@@ -1370,6 +1370,8 @@ def _compile_one_candidate(
     visual_verification: dict[str, Any] | None,
     effect_coverage: tuple[dict[str, Any], ...] = (),
     context_source_refs: frozenset[str] = frozenset(),
+    shared_source_refs: frozenset[str] = frozenset(),
+    cross_listed_refs: frozenset[str] = frozenset(),
     operation_at=None,
     require_visual_identity_evidence: bool = True,
 ) -> CompiledCandidateV1:
@@ -1490,7 +1492,17 @@ def _compile_one_candidate(
         candidate = replace(candidate, uncertainties=(*candidate.uncertainties, *formal_ref_uncertainties))
     # 通用时间口径：来源规则说“消息时间为准”时，发生日期一律取消息日期，没写的也按消息时间补。
     # 同一窗的上下文记录仍是证据，只让本候选承载业务的来源决定主件和发生时间。
+    # 同批另一条写账记录的来源（本条只引用了它上面的数）也只算旁证：本条有自己独占的来源时，
+    # 主件只从独占来源里挑，旁证不当主件、不挂图、不当幂等号；没有独占来源时照旧。
+    # 两条都有独占来源时，按读单自己列的先后认本主：本条头一个来源是自己独占的，别条也列的就是引用。
     fact_refs = tuple(ref for ref in source_refs if ref not in context_source_refs)
+    listed = [ref for ref in (str(item) for item in raw.get("source_refs") or []) if ref in fact_refs]
+    quoting = bool(listed) and listed[0] not in cross_listed_refs
+    side_refs = frozenset(ref for ref in fact_refs if ref in shared_source_refs or quoting and ref in cross_listed_refs)
+    if side_refs and len(side_refs) < len(fact_refs):
+        fact_refs = tuple(ref for ref in fact_refs if ref not in side_refs)
+    else:
+        side_refs = frozenset()
     primary_ref = None
     if spec.effect == "write" and fact_refs and fact_refs != source_refs:
         primary_ref = min(fact_refs, key=lambda ref: str(source_catalog[ref].get("occurred_at") or "9999"))
@@ -1618,6 +1630,8 @@ def _compile_one_candidate(
         if primary_id in ids:
             ids.remove(primary_id)
             ids.insert(0, primary_id)
+        side_ids = {_source_message_id(source_catalog[ref]) for ref in side_refs}
+        ids[:] = [value for value in ids if value not in side_ids]
     if (retype := policy.for_record(
         "visual_verification_after_sales_rough_weight_column_retype", candidate.record_type,
     )) is not None:
@@ -2092,6 +2106,19 @@ def compile_semantic_candidate_payload(
         ref for item in normalized_candidate_objects if item.get("record_type") == "source_reference"
         for ref in item.get("source_refs") or () if isinstance(ref, str) and ref.startswith("wechat:")
     )
+    # 只列了共用来源的写账记录才是这些来源的本主；同批别的记录也列了它们，就只是引用（读单把上一张单当出处也列上）。
+    write_ref_sets = [
+        frozenset(ref for ref in item.get("source_refs") or () if isinstance(ref, str) and ref.startswith("wechat:"))
+        for item in normalized_candidate_objects if item.get("record_type") != "source_reference"
+    ]
+    ref_uses = defaultdict(int)
+    for refs in write_ref_sets:
+        for ref in refs:
+            ref_uses[ref] += 1
+    shared_source_refs = frozenset(
+        ref for refs in write_ref_sets if refs and all(ref_uses[item] > 1 for item in refs) for ref in refs
+    )
+    cross_listed_refs = frozenset(ref for ref, uses in ref_uses.items() if uses > 1)
 
     # Materialize one candidate at a time so a bad model field cannot block
     # unrelated siblings in the same cluster.
@@ -2185,6 +2212,8 @@ def compile_semantic_candidate_payload(
                 visual_verification=visual_verification,
                 effect_coverage=candidate_effect_coverage,
                 context_source_refs=context_source_refs,
+                shared_source_refs=shared_source_refs,
+                cross_listed_refs=cross_listed_refs,
                 operation_at=operation_at,
                 require_visual_identity_evidence=require_visual_identity_evidence,
             )

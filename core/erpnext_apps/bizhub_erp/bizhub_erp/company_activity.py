@@ -199,8 +199,10 @@ def registered_by_kind(kind, agent_kinds=frozenset()) -> str:
 
 
 def _iso(value: datetime) -> str:
+	"""登记时间按站点时区给（带 +08:00）：总管、ERPNext 报表页直接读这一栏，给世界时会差 8 小时，
+	凌晨登记的日期还错一天（体检 12-19 P1-7）。"""
 	stamp = value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
-	return stamp.astimezone(timezone.utc).isoformat()
+	return stamp.astimezone(local_zone()).isoformat()
 
 
 def activity_item(*, key, module, action, business_date, recorded_at, source_ref, evidence_refs,
@@ -643,7 +645,9 @@ def _read_native_events(company, scope, module, doctypes, draft_filters, hooks, 
 			kind, label, _ = _activity_group(dt, doc, scope, hooks)
 			source = (hooks.stock_source(doc) if dt == "Stock Entry"
 					  else doc.get("bizhub_source") or doc.get("source_detail") or doc.get("bizhub_source_key"))
-			if not source or doc["docstatus"] == 2:
+			# 更正入口建的单一张一件：所有更正单的来源都写同一个值，按来源并会把同一天不相干的更正硬并成一件，
+			# 标题还只算第一张的差额。
+			if not source or doc["docstatus"] == 2 or doc.get("bizhub_source") == CORRECTION_SOURCE:
 				continue
 			day = doc.get("posting_date") or doc.get("transaction_date") or doc.get("business_date")
 			identity = (kind, label, day, source)
@@ -676,9 +680,10 @@ def native_source(scope, module, doctypes, draft_filters=()):
 		items = _read_native_events(company, scope, module, doctypes, draft_filters, hooks, window, agent_kinds)
 		if not window.target and not window.by_registration:
 			# 发票和发货、收货可能不在同一天过账。
+			# 更正单只在改账那天出现（进补记），回看它的记账日不再当成那天的业务，免得一件事两天各算一次（体检 12-19 P0-12）。
 			first, last = window.first.date().isoformat(), window.last.date().isoformat()
-			items = [item for item in items if first <= item["business_date"] < last
-					 or (item["business_date"] < first and first <= item["recorded_date"] < last)]
+			items = [item for item in items if (first <= item["recorded_date"] < last if item.get("correction") else (
+				first <= item["business_date"] < last or (item["business_date"] < first and first <= item["recorded_date"] < last)))]
 		items.sort(key=lambda row: (row["recorded_at"], row["activity_ref"]), reverse=True)
 		return items
 	return read

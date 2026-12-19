@@ -35,14 +35,29 @@ def _message_order(note):
                   for part in re.split(r"(\d+)", note.get("bizhub_office_message") or "")))
 
 
-def _day_state(day, today, notes, first):
+def _rest_days(company, start, end):
+    """企业的休息日：公司默认节假日表（ERPNext 自带 Holiday List）里的日子；公司没配节假日表时按周日休息。
+
+    为什么：日报日历原来按自然日判，周日没发日报也标“缺”（12 月 12-06、12-13 都是周日；12-19 体检 P1-17）。
+    休息日看企业自己在账本里配的节假日表；没配的按最常见的周日休息兜底，配了就以配的为准。"""
+    holiday_list = frappe.db.get_value("Company", company, "default_holiday_list") if company else None
+    if holiday_list:
+        return {getdate(day) for day in frappe.get_all("Holiday", pluck="holiday_date", filters={
+            "parent": holiday_list, "parenttype": "Holiday List", "holiday_date": ["between", [start, end]]})}
+    return {start + timedelta(days=offset) for offset in range((end - start).days + 1)
+            if (start + timedelta(days=offset)).weekday() == 6}
+
+
+def _day_state(day, today, notes, first, rest=frozenset()):
     if day in notes:
         return "received"
     if day > today:
         return "future"
     if day == today:
         return "today"
-    return "missing" if first and day >= first else "before"
+    if not first or day < first:
+        return "before"
+    return "rest" if day in rest else "missing"
 
 
 def execute(filters=None):
@@ -70,7 +85,9 @@ def execute(filters=None):
             latest_time = stamp
     first = next(iter(by_day), None)
     year_days = (start + timedelta(days=offset) for offset in range((end - start).days + 1))
-    states = {day.isoformat(): _day_state(day, today, by_day, first) for day in year_days}
+    company = filters.get("company") or frappe.defaults.get_user_default("Company") or frappe.defaults.get_global_default("company")
+    rest = _rest_days(company, start, end)
+    states = {day.isoformat(): _day_state(day, today, by_day, first, rest) for day in year_days}
     months = []
     for month in range(12, 0, -1):
         month_start = date(year, month, 1)

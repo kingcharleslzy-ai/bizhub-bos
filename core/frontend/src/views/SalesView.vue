@@ -35,7 +35,7 @@ import {
   useScopedRead,
   type LedgerChannel,
 } from '@/erpnext/documents'
-import { includesSearch, itemLabel, salesCategories, salesDocLabel, useItemsInGroup, useOrders, isPlanOrder, isOrderDue, useSalesItemAnalytics, useSalesActivityTotals, useSalesAging, useCustomers, customerTarget, useSalesDocuments, useSalesMonthHeads, useSalesMonthInvoices, useSalesYearAllInvoices, useSalesChannelLinks, monthRange, yearRange, type SalesDocType, type SalesDocument } from '../erpnext/sales'
+import { includesSearch, itemLabel, salesCategories, salesDocLabel, useItemsInGroup, useOrders, isPlanOrder, isOrderDue, useSalesItemAnalytics, useSalesActivityTotals, netSales, useSalesAging, useCustomers, customerTarget, useSalesDocuments, useSalesMonthHeads, useSalesMonthInvoices, useSalesYearAllInvoices, useSalesChannelLinks, monthRange, yearRange, type SalesDocType, type SalesDocument } from '../erpnext/sales'
 import { formatDecimalMoney as money, fmtNumber, sumAmount } from '@/utils/salesDisplay'
 import { erpnextBoot } from '../erpnext/session'
 import '../erpnext/sales-ledger.css'
@@ -145,7 +145,8 @@ function loadMonth(key: string) {
 const vat = useScopedRead(() => !channel.value && route.query.q ? 'search' : '', () => !channel.value && route.query.q ? useSalesDocuments('VAT Invoice', undefined, 2000) : undefined)
 const items = useScopedRead(() => category.value?.itemGroup || '', () => category.value ? useItemsInGroup(category.value.itemGroup) : undefined)
 const orders = useScopedRead(() => '', useOrders)
-const late = computed(() => (orders.value?.data || []).filter((order) => isPlanOrder(order) && isOrderDue(order)))
+const late = computed(() => (orders.value?.data || []).filter((order) => isPlanOrder(order) && isOrderDue(order)
+  && (!scopeFilter.value.customer || order.customer === scopeFilter.value.customer)))
 const analytics = useScopedRead(() => !channel.value && category.value ? String(year.value) : '', () => !channel.value && category.value ? {
   value: useSalesItemAnalytics(year.value, 'Value'), quantity: useSalesItemAnalytics(year.value, 'Quantity'),
 } : undefined)
@@ -165,12 +166,14 @@ const activity = useScopedRead(() => activityOpen.value ? activityDates.value.jo
   payment: useSalesDocuments('Payment Entry', activityDates.value),
   delivery: useSalesDocuments('Delivery Note', activityDates.value),
 } : undefined)
-const stats = useScopedRead(() => String(year.value), () => useSalesActivityTotals(year.value))
+// 页头四格跟着客户筛选走（体检 P1-4），销售按净销售（已减退货，所有者 12-19）。
+const stats = useScopedRead(() => `${year.value}|${scopeFilter.value.customer || ''}`, () => useSalesActivityTotals(year.value, scopeFilter.value.customer))
 const aging = useScopedRead(() => '', () => useSalesAging<{ party: string; party_name?: string; range2: number }>(true))
 const overdue = useScopedRead(() => '', () => useSalesAging<{ party: string; voucher_type: string; voucher_no: string; posting_date: string; range2: number }>())
 const agedVouchers = computed(() => (overdue.value?.data?.result || []).filter((row) => row?.voucher_no && Number(row.range2)))
 const lateInvoices = computed(() => new Set(agedVouchers.value.filter((row) => Number(row.range2) > 0).map((row) => row.voucher_no)))
-const lateParties = computed(() => (aging.value?.data?.result || []).filter((row) => row?.party && Number(row.range2) > 0)
+const lateParties = computed(() => (aging.value?.data?.result || []).filter((row) => row?.party && Number(row.range2) > 0
+  && (!scopeFilter.value.customer || row.party === scopeFilter.value.customer))
   .sort((a, b) => Number(b.range2) - Number(a.range2)))
 const itemCodes = computed(() => new Set(items.value?.data?.map((row) => row.name)))
 const categoryTotal = (rows?: { entity: string; total: number }[]) => (rows || [])
@@ -347,16 +350,18 @@ type Summary = 'year' | 'month' | 'category' | 'aging'
 const summary = ref<Summary>()
 const origin = useFinancialNumberOrigin()
 const statsPeriodEnd = computed(() => stats.value?.end || (year.value === siteYear.value ? today() : yearRange(year.value)[1]))
+const inCustomerScope = (doc: SalesDocument) => !scopeFilter.value.customer || doc.customer === scopeFilter.value.customer
 const periodAllInvoices = computed(() => {
   const [start] = yearRange(year.value)
   const end = statsPeriodEnd.value
-  return (yearInvoices.value?.data || []).filter((doc) => doc.posting_date >= start && doc.posting_date <= end)
+  return (yearInvoices.value?.data || []).filter((doc) => doc.posting_date >= start && doc.posting_date <= end && inCustomerScope(doc))
 })
 const periodChannelInvoices = computed(() => periodAllInvoices.value.filter((doc) => matchesChannelDoc('Sales Invoice', doc)))
 const channelYearNonReturnAll = computed(() => periodAllInvoices.value.filter((doc) => !doc.is_return))
 const channelYearNonReturn = computed(() => periodChannelInvoices.value.filter((doc) => !doc.is_return))
 const channelYearReturn = computed(() => periodChannelInvoices.value.filter((doc) => Boolean(doc.is_return)))
 const channelYearSale = computed(() => sumAmount(channelYearNonReturn.value.map((doc) => doc.grand_total)))
+const channelYearNet = computed(() => sumAmount(periodChannelInvoices.value.map((doc) => doc.grand_total)))
 const channelYearTotals = computed(() => [
   ...(channelYearNonReturn.value.length ? [{ n: channelYearNonReturn.value.length, is_return: 0, total: channelYearSale.value }] : []),
   ...(channelYearReturn.value.length ? [{ n: channelYearReturn.value.length, is_return: 1, total: sumAmount(channelYearReturn.value.map((doc) => doc.grand_total)) }] : []),
@@ -364,7 +369,7 @@ const channelYearTotals = computed(() => [
 const channelCategorySummary = computed(() => {
   const byItem = new Map<string, { entity: string; entity_name: string; total: number; quantity: number }>()
   if (!channel.value || !channelReady.value || !items.value?.data) return { value: 0, quantity: 0, rows: [] }
-  for (const doc of (yearInvoices.value?.data || []).filter((row) => matchesChannelDoc('Sales Invoice', row))) {
+  for (const doc of (yearInvoices.value?.data || []).filter((row) => matchesChannelDoc('Sales Invoice', row) && inCustomerScope(row))) {
     for (const line of doc.items || []) {
       if (!itemCodes.value.has(line.item_code)) continue
       const current = byItem.get(line.item_code) || {
@@ -392,60 +397,68 @@ const monthWindow = computed<[string, string]>(() => {
 })
 const monthAllInvoices = computed(() => {
   const [from, to] = monthWindow.value
-  return (yearInvoices.value?.data || []).filter((doc) => doc.posting_date >= from && doc.posting_date <= to)
+  return (yearInvoices.value?.data || []).filter((doc) => doc.posting_date >= from && doc.posting_date <= to && inCustomerScope(doc))
 })
 const monthChannelInvoices = computed(() => monthAllInvoices.value.filter((doc) => matchesChannelDoc('Sales Invoice', doc)))
 const monthChannelNonReturn = computed(() => monthChannelInvoices.value.filter((doc) => !doc.is_return))
 const monthChannelReturn = computed(() => monthChannelInvoices.value.filter((doc) => Boolean(doc.is_return)))
 const monthChannelSaleTotal = computed(() => sumAmount(monthChannelNonReturn.value.map((doc) => doc.grand_total)))
+const monthChannelNet = computed(() => sumAmount(monthChannelInvoices.value.map((doc) => doc.grand_total)))
 const monthChannelRows = computed(() => [
   ...(monthChannelNonReturn.value.length ? [{ is_return: 0, n: monthChannelNonReturn.value.length, total: monthChannelSaleTotal.value }] : []),
   ...(monthChannelReturn.value.length ? [{ is_return: 1, n: monthChannelReturn.value.length, total: sumAmount(monthChannelReturn.value.map((doc) => doc.grand_total)) }] : []),
 ])
 const monthAllReceipts = computed(() => {
   const [from, to] = monthWindow.value
-  return (channelLinks.value?.payments.data || []).filter((pe) => (pe.posting_date || '') >= from && (pe.posting_date || '') <= to)
+  return (channelLinks.value?.payments.data || []).filter((pe) => (pe.posting_date || '') >= from && (pe.posting_date || '') <= to
+    && (!scopeFilter.value.customer || pe.party === scopeFilter.value.customer))
 })
 const monthChannelReceipts = computed(() => monthAllReceipts.value.filter((pe) => matchesChannelDoc('Payment Entry', pe)))
 const monthChannelReceiptTotal = computed(() => sumAmount(monthChannelReceipts.value.map((pe) => pe.paid_amount)))
 
 // 全年销售和红字退货分开点（12-09 所有者要数字下面只放数，红字退货挪进点开后的“全年合计”，做法同本月）。
-function openYearSale(isReturn: number, expected: number) {
+// isReturn 为 null 是页头的净销售（销售单和红字退货一起）。
+function openYearSale(isReturn: number | null, expected: number) {
   const data = stats.value
   if (!data) return
-  const name = `${year.value} 年${isReturn ? '红字退货' : '销售'}`
-  const filters = { ...data.saleFilters, is_return: isReturn }
+  const name = `${year.value} 年${isReturn == null ? '净销售' : isReturn ? '红字退货' : '销售'}`
+  const filters = isReturn == null ? data.saleFilters : { ...data.saleFilters, is_return: isReturn }
   if (!channel.value) {
     void origin.open({ kind: 'sum', doctype: 'Sales Invoice', label: name, expected, filters })
     return
   }
-  const universe = isReturn ? periodAllInvoices.value.filter((doc) => Boolean(doc.is_return)) : channelYearNonReturnAll.value
+  const universe = isReturn == null ? periodAllInvoices.value
+    : isReturn ? periodAllInvoices.value.filter((doc) => Boolean(doc.is_return)) : channelYearNonReturnAll.value
+  const matched = isReturn == null ? periodChannelInvoices.value : isReturn ? channelYearReturn.value : channelYearNonReturn.value
   void origin.open({
     kind: 'sum',
     doctype: 'Sales Invoice',
     label: `${name} · ${channelTitle.value}`,
     expected,
-    filters: { ...filters, ...partitionNameFilter(universe, isReturn ? channelYearReturn.value : channelYearNonReturn.value) },
+    filters: { ...filters, ...partitionNameFilter(universe, matched) },
   })
 }
-function openMonthSale(isReturn: number, expected: number) {
+function openMonthSale(isReturn: number | null, expected: number) {
   const data = stats.value
   if (!data) return
   const key = data.end.slice(0, 7)
   const [from, end] = monthRange(key)
   const to = end < data.end ? end : data.end
-  const baseFilters = { ...data.monthFilters, posting_date: ['between', [from, to]], is_return: isReturn }
+  const period = { ...data.monthFilters, posting_date: ['between', [from, to]] }
+  const baseFilters = isReturn == null ? period : { ...period, is_return: isReturn }
+  const kind = isReturn == null ? '净销售' : isReturn ? '红字退货' : '销售'
   if (!channel.value) {
-    void origin.open({ kind: 'sum', doctype: 'Sales Invoice', expected, label: key + (isReturn ? ' 红字退货' : ' 销售'), filters: baseFilters })
+    void origin.open({ kind: 'sum', doctype: 'Sales Invoice', expected, label: `${key} ${kind}`, filters: baseFilters })
     return
   }
-  const universe = monthAllInvoices.value.filter((doc) => Number(Boolean(doc.is_return)) === isReturn)
-  const matched = monthChannelInvoices.value.filter((doc) => Number(Boolean(doc.is_return)) === isReturn)
+  const same = (doc: SalesDocument) => isReturn == null || Number(Boolean(doc.is_return)) === isReturn
+  const universe = monthAllInvoices.value.filter(same)
+  const matched = monthChannelInvoices.value.filter(same)
   void origin.open({
     kind: 'sum',
     doctype: 'Sales Invoice',
     expected,
-    label: `${key} ${isReturn ? '红字退货' : '销售'} · ${channelTitle.value}`,
+    label: `${key} ${kind} · ${channelTitle.value}`,
     filters: { ...baseFilters, ...partitionNameFilter(universe, matched) },
   })
 }
@@ -470,8 +483,8 @@ function closeSummary() {
 }
 watch([year, category, channel], closeSummary)
 const summaryTitles: Record<Summary, string> = { year: '全年合计', month: '本月合计', category: '年度品类销售明细', aging: '逾期超 180 天未收' }
-const monthSale = computed(() => stats.value?.monthSales.data?.find((row) => !row.is_return))
-const yearSale = computed(() => Number(stats.value?.totals.data?.find((row) => !row.is_return)?.total || 0))
+const monthSale = computed(() => netSales(stats.value?.monthSales.data))
+const yearSale = computed(() => netSales(stats.value?.totals.data))
 const lateTotal = computed(() => lateParties.value.reduce((sum, row) => sum + Number(row.range2 || 0), 0))
 function filter(key: string, value: string) {
   void router.replace({ query: { ...route.query, ...(key === 'cat' ? { variant: undefined } : {}), ...(key === 'year' ? { day: undefined, month: undefined } : {}), [key]: value || undefined } })
@@ -539,8 +552,8 @@ function categoryQuantity(month: Row[]) {
               <small>{{ fmtNumber(channelCategorySummary.quantity, 3, 'NaN') }} {{ category.unit }}</small>
             </template>
             <template v-else>
-              <b><UiNumberOrigin :value="money(channelYearSale)" :label="year + ' 年销售'" @open="summary = 'year'; openYearSale(0, channelYearSale)" /></b>
-              <small>{{ channelYearNonReturn.length }} 张</small>
+              <b><UiNumberOrigin :value="money(channelYearNet)" :label="year + ' 年销售'" @open="summary = 'year'; openYearSale(null, channelYearNet)" /></b>
+              <small>{{ periodChannelInvoices.length }} 张</small>
             </template>
           </template>
         </ReadBlock>
@@ -552,20 +565,20 @@ function categoryQuantity(month: Row[]) {
         </ReadBlock>
         <ReadBlock v-else :reads="stats?.totals || {}" label="年度销售">
           <template v-if="stats?.totals.data">
-            <b><UiNumberOrigin :value="money(yearSale)" :label="year + ' 年销售'" @open="summary = 'year'; openYearSale(0, yearSale)" /></b>
-            <small>{{ stats.totals.data.find((row) => !row.is_return)?.n || 0 }} 张</small>
+            <b><UiNumberOrigin :value="money(yearSale.total)" :label="year + ' 年销售'" @open="summary = 'year'; openYearSale(null, yearSale.total)" /></b>
+            <small>{{ yearSale.n }} 张</small>
           </template>
         </ReadBlock></div>
       <div class="ui-stat"><span>{{ year === siteYear ? '本月销售' : '12 月销售' }}</span>
         <ReadBlock v-if="channel" :reads="[...channelBaseReads, stats?.monthSales || {}]" label="本月销售">
           <template v-if="channelReady && stats">
-            <b><UiNumberOrigin :value="money(monthChannelSaleTotal)" label="本月销售" @open="summary = 'month'; openMonthSale(0, monthChannelSaleTotal)" /></b>
-            <small>{{ monthChannelNonReturn.length }} 张</small>
+            <b><UiNumberOrigin :value="money(monthChannelNet)" label="本月销售" @open="summary = 'month'; openMonthSale(null, monthChannelNet)" /></b>
+            <small>{{ monthChannelInvoices.length }} 张</small>
           </template>
         </ReadBlock>
         <ReadBlock v-else :reads="stats?.monthSales || {}" label="本月销售"><template v-if="stats?.monthSales.data">
-          <b><UiNumberOrigin :value="money(Number(monthSale?.total || 0))" label="本月销售" @open="summary = 'month'; openMonthSale(0, Number(monthSale?.total || 0))" /></b>
-          <small>{{ monthSale?.n || 0 }} 张</small>
+          <b><UiNumberOrigin :value="money(monthSale.total)" label="本月销售" @open="summary = 'month'; openMonthSale(null, monthSale.total)" /></b>
+          <small>{{ monthSale.n }} 张</small>
         </template></ReadBlock></div>
       <div class="ui-stat" :class="{ 'is-notice': lateParties.length }"><span>逾期超 180 天未收</span>
         <ReadBlock :reads="aging || {}" label="应收账龄"><template v-if="aging?.data">

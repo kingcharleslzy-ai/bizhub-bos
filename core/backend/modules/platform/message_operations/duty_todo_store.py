@@ -524,10 +524,12 @@ async def add_comment(todo_name: str, tag: str, text: str, /, **meta: Any) -> di
 def event_snapshot(event: dict[str, Any]) -> dict[str, Any]:
     # item_key 要留着：领办后交结果按它认“这是一件开着的异常”，值班台转关注靠它。12-07 前这里漏了它，
     # 领到手的系统异常转关注一律被拒“只有开着的异常能由值班台转为关注”（#3708 第一轮）。
+    # standing_hold 同理要留着：交结果时按领取快照认“这类事所有者定过常设暂挂”。
     return {key: event[key] for key in (
         "event_kind", "event_key", "object_id", "source_id", "scope", "subject", "status", "occurred_at",
         "fingerprint", "incident_key", "owner_todo_keys", "todo_key", "item_key", "direct_todo", "source_ref",
-        "owner_resolves_todo", "owner_reply_only", "case_suggestions", "batch", "members") if key in event}
+        "owner_resolves_todo", "owner_reply_only", "case_suggestions", "standing_hold", "batch", "members")
+        if key in event}
 
 
 def event_description(event: dict[str, Any], label: str) -> str:

@@ -1,7 +1,7 @@
 // 只归并展示。金额、收款余额和逐块明细都来自原销售单。
 import type { SalesDocument } from './sales'
 import { sourceMessageKey } from './documents'
-import { isWeightUnit, waybillFromNote } from './lineDetails'
+import { isWeightUnit } from './lineDetails'
 import { sumAmount } from '@/utils/salesDisplay'
 
 export interface SalesBatch extends SalesDocument {
@@ -40,7 +40,7 @@ function deliveryKeys(doc: SalesDocument) {
   const message = explicit ? (sourceMessageKey(explicit) || (/^\d+$/.test(explicit) ? `wechat:${explicit}` : explicit))
     : sourceMessageKey(source)
   const batch = /^(opening:sales_batches:[^:]+|bos:inventory:move:[^:]+)(?::|$)/.exec(source)?.[1]
-  const waybill = doc.lr_no?.trim() || waybillFromNote(doc.remarks)
+  const waybill = doc.lr_no?.trim()
   const refs: string[][] = []
   if (doc.po_no?.trim()) refs.push(['order', doc.po_no.trim()])
   if (waybill) refs.push(['waybill', waybill])

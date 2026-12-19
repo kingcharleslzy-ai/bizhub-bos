@@ -463,6 +463,13 @@ def delivery_follow(*, basis: str = "", cash: Mapping[str, Mapping[str, Any]] | 
                             continue
                         original, = matches
                         wanted = abs(Decimal(str(item["qty"]))) / Decimal(str(original["conversion_factor"]))
+                        # 退货确认时已对这行提前冲红（所有者 12-16「退货立刻就冲红」，按月对账的客户同样适用）：
+                        # 实物到仓只记退货入库，不再冲一次应收；只冲了一部分的说不清哪部分，停下交人核。
+                        ahead = Decimal(str(original.get("credited_ahead") or 0))
+                        if ahead >= wanted:
+                            continue
+                        if ahead:
+                            raise LedgerError("这块退货原销售行已提前冲红一部分，请核对后只冲尚未冲减的部分")
                         if original["remaining_quantity"] is None or wanted > original["remaining_quantity"]:
                             raise LedgerError("原销售行可冲红余量不足或不能确认")
                         credit_groups.setdefault(original["name"], []).append(

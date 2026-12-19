@@ -473,7 +473,7 @@ function state(entry: Entry) {
     <UiDetailPanel :open="expanded" title="欠款构成" :subtitle="name" @close="expanded = false">
     <ReadBlock :reads="balanceReads" label="欠款构成">
       <section v-if="debt && expanded" class="sales-customer-panel" aria-label="欠款构成">
-        <CustomerDebtBreakdown :customer="customer" :customer-name="name" :debt="debt" :invoices="outstanding.data || []" :estimated-invoices="estimated" :advances="advances.data || []" :sales-documents="!monthlyConfigured"
+        <CustomerDebtBreakdown :customer="customer" :customer-name="name" :debt="debt" :invoices="outstanding.data || []" :estimated-invoices="estimated" :advances="advances.data || []"
           @open-invoice="(name) => open({ doctype: 'Sales Invoice', name })" @open-payment="(name) => open({ doctype: 'Payment Entry', name })" />
       </section>
     </ReadBlock>

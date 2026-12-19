@@ -37,6 +37,7 @@ import {
   purchaseWords,
   supplierLink,
   supplierPaymentFilters,
+  unbilledPart,
   useCompanyCostCenter,
   useInputVatChannelLinks,
   useItemGroups,
@@ -45,8 +46,10 @@ import {
   usePurchaseChannelLinks,
   usePurchases,
   useReceivedVat,
+  useSubcontractProgress,
   useSupplierPayments,
   useSuppliers,
+  useUnbilledReceipts,
   type LedgerDocType,
   type PaymentRow,
   type PurchaseRow,
@@ -68,6 +71,8 @@ const channelTitle = computed(() => LEDGER_CHANNEL_TABS.find((tab) => tab.key ==
 const suppliers = useSuppliers()
 const purchases = paying ? null : usePurchases(props.year, props.supplier, 'Purchase Invoice')
 const orders = paying ? null : usePurchases(props.year, props.supplier, 'Purchase Order')
+const receipts = paying ? null : useUnbilledReceipts(props.year, props.supplier)
+const subcontracts = paying ? null : useSubcontractProgress(props.year, props.supplier)
 const payments = paying ? useSupplierPayments(props.year, props.supplier) : null
 const taxes = paying ? null : useReceivedVat(props.supplier)
 const groups = paying ? null : useItemGroups()
@@ -80,7 +85,7 @@ watch(channel, () => {
   expanded.clear()
   origin.close()
 })
-const reads = payments ? [payments] : [purchases!, orders!]
+const reads = payments ? [payments] : [purchases!, orders!, receipts!]
 watch(
   () => [
     channel.value,
@@ -226,26 +231,29 @@ interface LedgerRow {
   workshops: string[]; expectation?: string; pay?: string; mode?: string; lines: DocLine[]
   [field: string]: unknown
 }
-function purchaseRow(row: PurchaseRow, order: boolean): LedgerRow {
-  const type = order ? 'Purchase Order' : 'Purchase Invoice'
+function purchaseRow(row: PurchaseRow, order: boolean, receipt = false): LedgerRow {
+  const type = receipt ? 'Purchase Receipt' : order ? 'Purchase Order' : 'Purchase Invoice'
   const date = row.transaction_date || row.posting_date
   const categories = [...new Set((row.items || []).map((item) => categoryFor(item.item_group)))]
   const lines = purchaseGoods(row)
   // 开不了票的采购保留原因，不计入待收票。
   const noInvoice = row.bizhub_invoice_expectation === 'not_available'
   const vatReady = channel.value ? channelReady.value : vatRead.value
-  const missing = !order && !noInvoice && !row.is_return && Number(row.grand_total) > 0 && vatReady && !linkedVat.value.has(row.name)
+  const missing = !order && !receipt && !noInvoice && !row.is_return && Number(row.grand_total) > 0 && vatReady && !linkedVat.value.has(row.name)
+  // 委外采购单的收货进度认对应委外单（委外收货不回写采购单，体检 12-19 已收齐的显示 0%）。
+  const received = order && row.is_subcontracted ? subcontractReceived.value.get(row.name) ?? Number(row.per_received) : receipt ? 100 : Number(row.per_received)
   const expectation = !order && noInvoice ? ['开不了票', row.bizhub_invoice_expectation_reason].filter(Boolean).join('：')
     : ''
   return {
     key: `${type}:${row.name}`, name: row.name, type, date, supplier: row.supplier, supplierLabel: row.supplier_name || row.supplier,
-    words: lines.length > 1 ? lineSummary(lines) : purchaseWords(row), lines, amount: order ? purchaseOrderAmount(row) : Number(row.grand_total), note: humanRemarks(row.remarks),
+    words: lines.length > 1 ? lineSummary(lines) : purchaseWords(row), lines,
+    amount: order ? purchaseOrderAmount(row) : receipt ? unbilledPart(row) : Number(row.grand_total), note: humanRemarks(row.remarks),
     categories: categories.length ? categories : ['other'], missing, isReturn: Boolean(row.is_return), expectation,
     workshops: [...new Set((row.items || []).map((item) => workshopLabel(item.cost_center)).filter(Boolean))],
-    state: Number(row.per_received) >= 100 ? '已收货' : Number(row.per_received) > 0 ? '部分收货' : '',
-    pay: order || row.is_return ? '' : Number(row.outstanding_amount) > 0 ? '未付' : '已付',
+    state: received >= 100 ? '已收货' : received > 0 ? '部分收货' : '',
+    pay: order || receipt || row.is_return ? '' : Number(row.outstanding_amount) > 0 ? '未付' : '已付',
     effective_date: date, item_name: (row.items || []).map((item) => item.item_name).join('、'), supplier_label: row.supplier_name,
-    total_amount: order ? purchaseOrderAmount(row) : row.grand_total, quantity: row.items?.length === 1 ? row.items[0]?.qty : null,
+    total_amount: order ? purchaseOrderAmount(row) : receipt ? unbilledPart(row) : row.grand_total, quantity: row.items?.length === 1 ? row.items[0]?.qty : null,
     category: categories[0] || 'other', notes: humanRemarks(row.remarks),
   }
 }
@@ -262,12 +270,27 @@ const matchedYearOrders = computed(() => !channel.value
   ? allYearOrders.value
   : (channelIndex.value ? allYearOrders.value.filter((row) => channelIndex.value!.matchesOrder(row, channel.value)) : []))
 
+// 没开完应付单的收货单（所有者 11-13 到货先开收货单）：只在“全部”里列，按没开票部分算进年度、当月采购；银行流水、发票两档不含。
+const yearReceipts = computed(() => channel.value || receipts?.error ? [] : receipts?.data || [])
+const receiptYearTotal = computed(() => sumAmount(yearReceipts.value.map(unbilledPart)))
+const receiptMonthTotal = computed(() => {
+  if (!strip) return 0
+  const from = `${strip.end.slice(0, 7)}-01`
+  return sumAmount(yearReceipts.value.filter((row) => row.posting_date >= from && row.posting_date <= strip.end).map(unbilledPart))
+})
+// 一张采购单拆几张委外单时取最慢的那张，和采购详情同一个口径。
+const subcontractReceived = computed(() => {
+  const map = new Map<string, number>()
+  for (const row of subcontracts?.data || []) map.set(row.purchase_order, Math.min(map.get(row.purchase_order) ?? 100, Number(row.per_received)))
+  return map
+})
 const rows = computed<LedgerRow[]>(() => paying ? matchedYearPayments.value.map((row) => ({
   key: `Payment Entry:${row.name}`, name: row.name, type: 'Payment Entry', date: row.posting_date,
   supplier: row.party, supplierLabel: row.party_name || row.party,
   words: (row.references || []).length ? `挂到 ${row.references.length} 张单` : '付款', mode: row.mode_of_payment || '',
   amount: Number(row.paid_amount), note: humanRemarks(row.remarks), categories: [], missing: false, state: paymentState(row), workshops: [], lines: [],
-})) : [...matchedYearPurchases.value.map((row) => purchaseRow(row, false)), ...matchedYearOrders.value.map((row) => purchaseRow(row, true))]
+})) : [...matchedYearPurchases.value.map((row) => purchaseRow(row, false)), ...matchedYearOrders.value.map((row) => purchaseRow(row, true)),
+  ...yearReceipts.value.map((row) => purchaseRow(row, false, true))]
   .sort((a, b) => b.date.localeCompare(a.date) || b.key.localeCompare(a.key)))
 const unregistered = computed(() => rows.value.filter((row) => row.missing))
 const workshops = computed(() => [...new Set(rows.value.flatMap((row) => row.workshops))].sort((a, b) => a.localeCompare(b, 'zh-CN')))
@@ -333,13 +356,15 @@ const pendingOrderNote = computed(() => {
   const n = channel.value ? matchedYearOrders.value.length : Number(totals[1]?.data?.[0]?.n || 0)
   return n ? ` · 另有 ${n} 张订单待开应付单` : ''
 })
+// 页头采购数含没开完应付单的收货单；来源卡只列应付单，标题写明另含的收货单金额。
+const receiptNote = (amount: number) => amount ? ` · 另含收货单未开票 ${money(amount)}` : ''
 function openYearPurchaseOrigin() {
   if (!strip) return
   if (!channel.value) {
     void origin.open({
       kind: 'sum',
       doctype: 'Purchase Invoice',
-      label: `${props.year} 年采购${pendingOrderNote.value}`,
+      label: `${props.year} 年采购${receiptNote(receiptYearTotal.value)}${pendingOrderNote.value}`,
       filters: strip.yearFilters,
       expected: Number(yearTotal.value?.total || 0),
     })
@@ -360,7 +385,7 @@ function openMonthPurchaseOrigin() {
     void origin.open({
       kind: 'sum',
       doctype: 'Purchase Invoice',
-      label: baseLabel,
+      label: baseLabel + receiptNote(receiptMonthTotal.value),
       filters: strip.monthFilters,
       expected: Number(strip.month.data?.[0]?.total || 0),
     })
@@ -448,14 +473,14 @@ function saved() {
           <b><UiNumberOrigin :value="money(channelPurchaseYearTotal)" :label="year + ' 年采购'" @open="openYearPurchaseOrigin" /></b>
           <small>{{ matchedYearPurchases.length }} 笔</small></template></ReadBlock>
         <ReadBlock v-else :reads="totals" label="年度采购合计"><template v-if="yearTotal">
-          <b><UiNumberOrigin :value="money(yearTotal.total || 0)" :label="year + ' 年采购'" @open="openYearPurchaseOrigin" /></b>
-          <small>{{ yearTotal.n }} 笔</small></template></ReadBlock></div>
+          <b><UiNumberOrigin :value="money(Number(yearTotal.total || 0) + receiptYearTotal)" :label="year + ' 年采购'" @open="openYearPurchaseOrigin" /></b>
+          <small>{{ Number(yearTotal.n || 0) + yearReceipts.length }} 笔</small></template></ReadBlock></div>
       <div class="ui-stat"><span>{{ year === Number(siteToday().slice(0, 4)) ? '本月采购' : '12 月采购' }}</span>
         <ReadBlock v-if="channel" :reads="channelReadsForBlocks" label="本月采购合计"><template v-if="channelReady">
           <b><UiNumberOrigin :value="money(channelPurchaseMonthTotal)" :label="strip.end.slice(0, 7) + ' 采购（截至 ' + strip.end + '）'" @open="openMonthPurchaseOrigin" /></b>
           <small>{{ monthMatchedPurchases.length }} 张应付单</small></template></ReadBlock>
         <template v-else>
-          <b><UiNumberOrigin :value="strip.month.data?.[0] ? money(strip.month.data[0].total || 0) : null" :label="strip.end.slice(0, 7) + ' 采购（截至 ' + strip.end + '）'"
+          <b><UiNumberOrigin :value="strip.month.data?.[0] ? money(Number(strip.month.data[0].total || 0) + receiptMonthTotal) : null" :label="strip.end.slice(0, 7) + ' 采购（截至 ' + strip.end + '）'"
             @open="openMonthPurchaseOrigin" /></b>
           <small>{{ strip.month.data?.[0] ? `${strip.month.data[0].n} 张应付单` : '' }}</small>
         </template></div>

@@ -330,7 +330,7 @@ def shared_record_specs(roles):
         compiler='ignore',
         owner=None,
         effect='ignore',
-        description='明确无业务效果的来源；若来源可能含业务但不可读或关系不明，必须保留 uncertainty 并进入 Review，不得静默跳过。',
+        description='明确无业务效果的来源；若来源可能含业务但看不清或对不上对象，不交 ignore，改交 review 并写一句问所有者的话，不得静默跳过。',
         # Relation-first v1 also queries formal relations for ignore
         # candidates (read-only); it never grants write capabilities.
         context=('find_formal_relation_candidates',),

@@ -5,7 +5,7 @@ import MobilePager from './MobilePager.vue'
 import { usePlatinumCategories } from '@/erpnext/platinumCategories'
 import { useItemHotness, compareByRecentHotness } from '@/erpnext/itemHotness'
 import { matrixStock } from '@/erpnext/inventoryProfile'
-import { sayUom } from '@/utils/salesDisplay'
+import { fmtFixed, sayUom } from '@/utils/salesDisplay'
 import MobileRow from './MobileRow.vue'
 import MobileSection from './MobileSection.vue'
 import { siteToday } from '@/erpnext/documents'
@@ -67,6 +67,7 @@ const batchRows = computed(() => {
 })
 const totalLabel = computed(() => (props.page.form === 'matrix' ? (props.page as MatrixPageConfig).countedLabel || '在库' : '在库'))
 const num = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+// 按重量计的库存与电脑端一样固定显示两位小数。
 </script>
 
 <template>
@@ -76,7 +77,7 @@ const num = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDi
       <MobilePager :items="category.categories.value" :page-size="8" v-slot="{ rows }">
         <template v-for="group in rows" :key="group.name">
           <MobileRow :title="group.name" :clickable="Boolean(group.subtypes.length)" :aria-expanded="group.subtypes.length ? expanded === group.name : undefined"
-            :right="group.weightOnly ? num(category.stock(group).qty) + ' ' + sayUom(group.items[0]?.item.stock_uom || '') : num(category.stock(group).pieces) + ' ' + unit"
+            :right="group.weightOnly ? fmtFixed(category.stock(group).qty, 2) + ' ' + sayUom(group.items[0]?.item.stock_uom || '') : num(category.stock(group).pieces) + ' ' + unit"
             @select="expanded = expanded === group.name ? '' : group.name" />
           <div v-if="expanded === group.name" class="mobile-subtypes">
             <MobileRow v-for="model in group.subtypes" :key="model.key" :title="model.label" :right="num(category.stock(model).pieces) + ' ' + unit" />

@@ -1,14 +1,18 @@
 """销售应收区间：一段日期里本公司卖了多少钱，大屏“本月应收”“本年应收”和点开的明细读这一张。
 
-口径（总管 11-18 定）：本期有效销售单行（按开单日；红字退货是负数，照样算进去冲减；标估价的另记）
-＋本期发货单里还没开完票的行（行金额减已开票金额；行上没价的按它连着的销售订单行单价）。
-为什么含发货未开票：有的客户开票才确认应收，按出货就算进当期，不用等开票。
+口径（总管 11-18 定，12-19 按所有者“所有客户按真实发货逐笔记销售单”收口）：本期有效销售单行（按开单日；
+红字退货是负数，照样算进去冲减；标估价的另记；金额取扣过表头折扣的净额 base_net_amount）
+＋本期发货单里一行都还没记销售单的行（行上没价的按它连着的销售订单行单价）。
+为什么只认“整行还没记销售单”：12-03 起所有客户都按发货逐笔记销售单，发货行一旦记过销售单，
+它和销售单的差（单价改了、所有者同意少结）就不是没收的钱，不能再当应收。
+已关闭、已完成的发货单不会再记销售单，退货发货单的钱由红字销售单冲减，这两类都不算。
 货品类别照企业包 ``bizhub_profile_pack.salesCategories``（显示名对 ERPNext 货品分组，分组连下级，和网页“销售按品类看”
 同一份）；不在任何分组里记“未分组”，没配企业包就全记“未分组”。
 
 页面和总管读同一份（页面取数合同，所有者 12-12，#4271）：这套算法原来只在后台，搬到这里后后台改读本报表。
-筛选：company（默认本站默认公司）、from_date、to_date（默认本月）。每行一条销售单行或未开票发货单行；
-顶部汇总给开票、红字退货、发货未开票、合计、其中估价、各类别、张数。只读当前用户有权看的单据。
+筛选：company（默认本站默认公司）、from_date、to_date（默认本月）。每行一条销售单行或未记销售单的发货单行；
+顶部汇总给销售单、红字退货、发货未记销售单、合计、其中估价、各类别、张数（“开票”只指增值税发票，所有者 11-17）。
+只读当前用户有权看的单据。
 """
 
 import frappe
@@ -50,14 +54,16 @@ def read_window(company, first, last):
 	invoice_lines = frappe.get_list("Sales Invoice", filters=window, fields=[
 		"name", "customer", "customer_name", "posting_date", "is_return", "bizhub_estimated",
 		"`tabSales Invoice Item`.item_code as item_code", "`tabSales Invoice Item`.item_name as item_name",
-		"`tabSales Invoice Item`.qty as qty", "`tabSales Invoice Item`.amount as amount",
+		"`tabSales Invoice Item`.qty as qty", "`tabSales Invoice Item`.base_net_amount as amount",
 		"`tabSales Invoice Item`.uom as uom", "`tabSales Invoice Item`.rate as rate"],
 		order_by="posting_date asc, name asc, `tabSales Invoice Item`.idx asc", limit_page_length=0)
-	delivery_lines = frappe.get_list("Delivery Note", filters=[*window, ["per_billed", "<", 100]], fields=[
+	delivery_lines = frappe.get_list("Delivery Note", filters=[
+		*window, ["per_billed", "<", 100], ["is_return", "=", 0], ["status", "not in", ["Closed", "Completed"]],
+		["Delivery Note Item", "billed_amt", "=", 0]], fields=[
 		"name", "customer", "customer_name", "posting_date",
 		"`tabDelivery Note Item`.item_code as item_code", "`tabDelivery Note Item`.item_name as item_name",
 		"`tabDelivery Note Item`.qty as qty", "`tabDelivery Note Item`.uom as uom", "`tabDelivery Note Item`.rate as rate",
-		"`tabDelivery Note Item`.amount as amount", "`tabDelivery Note Item`.billed_amt as billed_amt",
+		"`tabDelivery Note Item`.base_net_amount as amount",
 		"`tabDelivery Note Item`.so_detail as so_detail"],
 		order_by="posting_date asc, name asc, `tabDelivery Note Item`.idx asc", limit_page_length=0)
 	# 发货单行上没价时按连着的销售订单行单价算（总管 11-18：发了货就算钱，价从订单来）。
@@ -79,7 +85,7 @@ def read_window(company, first, last):
 	for row in delivery_lines:
 		priced_by_order = not flt(row.amount)
 		amount = flt(row.amount) or flt(row.qty) * order_rates.get(row.so_detail, 0)
-		left = flt(amount - flt(row.billed_amt), 2)
+		left = flt(amount, 2)
 		if left:
 			rows.append({
 				"voucher_type": "Delivery Note", "voucher_no": row.name, "posting_date": row.posting_date,
@@ -101,9 +107,9 @@ def summarize(rows, labels):
 	for row in rows:
 		by_category[row["category"]] = by_category.get(row["category"], 0.0) + row["amount"]
 	return [
-		{"value": invoiced, "label": "开票", "datatype": "Currency"},
+		{"value": invoiced, "label": "销售单", "datatype": "Currency"},
 		{"value": returned, "label": "红字退货", "datatype": "Currency"},
-		{"value": unbilled, "label": "发货未开票", "datatype": "Currency"},
+		{"value": unbilled, "label": "发货未记销售单", "datatype": "Currency"},
 		{"value": flt(invoiced + returned + unbilled, 2), "label": "合计", "datatype": "Currency"},
 		{"value": flt(sum(row["amount"] for row in invoices if row["estimated"]), 2), "label": "其中估价", "datatype": "Currency"},
 		*({"value": flt(value, 2), "label": label, "datatype": "Currency"} for label, value in by_category.items()),

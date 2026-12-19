@@ -698,7 +698,8 @@ def build_plan(ours, opening, config, settings):
             label = moves[0].get('source_label') or source
             if not count:
                 # 备注不进指纹：只改说明文字不触发撤单重开。原有备注原样带到自带备注栏。
-                notes = list(dict.fromkeys(m['note'] for m in moves if m.get('note')))
+                # 按“；”分段去重：各行说明常是“本行说明；整单说明”，整句去重会把整单说明拼两遍。
+                notes = list(dict.fromkeys(part for m in moves if m.get('note') for part in m['note'].split('；') if part))
                 if business_days:
                     notes.append('业务日期：' + '、'.join(business_days))
                 if delivery:
@@ -710,7 +711,8 @@ def build_plan(ours, opening, config, settings):
                 else:
                     doc['remarks'] = '；'.join(['BizHub 来源：' + label, *notes, *summaries, *price_notes.get((day, typ), {})])
             note_field = 'note' if count else 'timeline_note'
-            timeline_note = '；'.join(dict.fromkeys(m[note_field] for m in moves if m.get(note_field)))
+            timeline_note = '；'.join(dict.fromkeys(part for m in moves if m.get(note_field)
+                                                   for part in m[note_field].split('；') if part))
             for part, chunk in reconciliation_parts(doc) if count else [('', doc)]:
                 key = source_key(NAMESPACE, 'move', f'{source}:{day}:{typ}' + (':' + part if part else ''),
                                  {k: ([{field: value for field, value in item.items()

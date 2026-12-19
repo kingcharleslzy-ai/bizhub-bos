@@ -817,7 +817,8 @@ def _with_duty_board(items: list[dict[str, Any]], board: Mapping[str, dict[str, 
     rows = []
     for item in items:
         task = next((board[key] for key in item["subject_keys"] if key in board), None)
-        if task is not None and item["kind"] == "attention" and task["state"] not in ("asking", "paused", "dev"):
+        # 关注交了开发仍是关注。
+        if task is not None and item["kind"] == "attention" and task["state"] not in ("asking", "paused"):
             task = None
         since, stamp = _duty_since(task["at"]) if task is not None else (None, "")
         if task is not None and task["state"] == "working" and not (since and current - since >= limit):

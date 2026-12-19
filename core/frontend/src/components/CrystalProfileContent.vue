@@ -213,6 +213,11 @@ const inboundOriginals = computed(() => {
 const receiptDate = computed(() => runs.data?.find(run => run.historical_inbound_date)?.historical_inbound_date
   || receipt.value?.move.posting_datetime.slice(0, 10))
 const sales = computed(() => timeline.value.filter(row => row.status?.value === 'sold'))
+// 轮次克重是数字栏，没登记存 0（切账后新提炉的全是 0）：0 当没登记，改看这批的入库实重，都没有就不写（体检 12-19 P1-2）。
+function runWeight(run: { crystal_weight_g?: number | null }) {
+  if (Number(run.crystal_weight_g) > 0) return `${run.crystal_weight_g} 克`
+  return receipt.value && unit.value === '克' ? receipt.value.qty : ''
+}
 const scrapped = computed(() => timeline.value.filter(row => row.status?.value === 'scrapped'))
 const zeroWeightScrap = computed(() => zeroWeightLiftScrap(batch, runs.data, moves.data))
 const returns = computed(() => timeline.value.filter(row => Number(row.sale?.is_return) === 1))
@@ -298,7 +303,7 @@ watch(() => props.step, async (step) => {
             <UiTag>{{ run.status }}</UiTag>
           </summary>
           <p>{{ [run.crystal_system, run.run_size, run.end_date ? `结束 ${run.end_date}` : '', run.grade,
-            run.crystal_weight_g != null ? `${run.crystal_weight_g} 克` : '',
+            runWeight(run),
             run.historical_inbound_date ? `入库 ${run.historical_inbound_date}` : ''].filter(Boolean).join(' · ') }}</p>
           <ul class="timeline">
             <li v-for="(stage, index) in stages(run.stages)" :key="index">

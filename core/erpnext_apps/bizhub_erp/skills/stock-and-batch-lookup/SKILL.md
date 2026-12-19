@@ -14,11 +14,12 @@ allowed-tools: list_documents get_document count_documents call_method
 - 按批次的余量读 `Batch` 的 `batch_qty`；要分仓的批次余量，跑官方报表“Batch-Wise Balance History”。
 
 ## 某段时间进出了什么
-- 逐笔进出读库存流水 `Stock Ledger Entry`（`posting_date`、`warehouse`、`item_code`、`batch_no`、`actual_qty`、`voucher_type`、`voucher_no`），`is_cancelled = 0`。
+- 逐笔进出读库存流水 `Stock Ledger Entry`（`posting_date`、`warehouse`、`item_code`、`actual_qty`、`voucher_type`、`voucher_no`、`serial_and_batch_bundle`），`is_cancelled = 0`。v16 的流水不再带批次号，批次记在流水挂的批次包上。
 - 也可跑官方报表“Stock Ledger”“Stock Balance”，用 `call_method` 调 `frappe.desk.query_report.run`，传报表名和筛选。
 
 ## 一件货的来龙去脉
-- 先认批次号，再按批次号筛库存流水，按时间排，逐笔看是哪张单据（采购入库、库存单、发货单、委外收货等）带来、带走。
+- 先认批次号，再查批次包 `Serial and Batch Bundle`：筛子表 `["Serial and Batch Entry","batch_no","=",批次号]`，加 `docstatus = 1`、`is_cancelled = 0`，取 `name`、`voucher_type`、`voucher_no`、`warehouse`、`type_of_transaction`、`total_qty`。
+- 再拿这些批次包号按 `serial_and_batch_bundle` 筛库存流水，按 `posting_date` 排，逐笔看是哪张单据（采购入库、库存单、发货单、委外收货等）带来、带走。
 - 要看单据细节，用 `get_document` 取那张单。
 
 ## 注意

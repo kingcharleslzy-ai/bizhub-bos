@@ -5,7 +5,7 @@ import { siteToday, useDesktopList, useDesktopViewList, useReport, useViewList, 
 import { erpnextBoot, ensureErpnextSession } from './session'
 
 export type PurchaseDocType = 'Purchase Invoice' | 'Purchase Order'
-export type LedgerDocType = PurchaseDocType | 'Payment Entry' | 'VAT Invoice'
+export type LedgerDocType = PurchaseDocType | 'Purchase Receipt' | 'Payment Entry' | 'VAT Invoice'
 
 export interface PurchaseItem {
   name: string
@@ -40,6 +40,9 @@ export interface PurchaseRow extends LedgerHead {
   grand_total: number
   outstanding_amount: number
   per_received: number
+  // 收货单的已开票比例、采购单是不是委外（委外采购单的收货进度看对应委外单）。
+  per_billed?: number
+  is_subcontracted?: number
   is_return?: number
   return_against?: string | null
   status?: string
@@ -146,6 +149,20 @@ export function usePurchases(year: number, supplier: string, type: PurchaseDocTy
 }
 
 export interface LedgerTotals { n: number; total: number; outstanding?: number; unallocated?: number }
+
+// 到货先开收货单、年底按发票补应付单（所有者 11-13）：没开完应付单的收货单按没开票部分算进采购（体检 12-19）。
+export function useUnbilledReceipts(year: number, supplier: string) {
+  return useDesktopViewList<PurchaseRow>(LEDGER, 'unbilled_receipts', { year, supplier },
+    ['desktop-unbilled-receipts', erpnextBoot.value?.default_company, year, supplier])
+}
+export const unbilledPart = (row: Pick<PurchaseRow, 'grand_total' | 'per_billed'>) =>
+  Math.round(Number(row.grand_total || 0) * (100 - Number(row.per_billed || 0))) / 100
+
+// 委外采购单的收货进度认对应委外单（委外收货不回写采购单的收货比例）。
+export function useSubcontractProgress(year: number, supplier: string) {
+  return useDesktopViewList<{ name: string; purchase_order: string; per_received: number }>(LEDGER, 'subcontract_progress', { year, supplier },
+    ['desktop-subcontract-progress', erpnextBoot.value?.default_company, year, supplier])
+}
 
 // 页头年度合计：在 ERPNext 服务端数和求和，不拿整年单据到页面里加（和下面按年读的流水同一组筛选）。
 export function useProcurementTotals(year: number, supplier: string, part: 'purchases' | 'payments' | 'vat') {

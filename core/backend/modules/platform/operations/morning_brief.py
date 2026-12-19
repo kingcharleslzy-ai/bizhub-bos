@@ -441,11 +441,11 @@ async def build_generic_morning_brief(*, today: date | None = None) -> str:
         lines.append(f"今日到期未交订单：{len(due)} 项（{'、'.join(due[:3])}{suffix}）")
     else:
         lines.append("今日到期未交订单：无")
-    if not queue or queue.get("total") is None:
+    owner_rows = owner_todo_rows(queue)
+    if owner_rows is None:
         lines.append(f"要你处理：暂未读到（请看「{OWNER_PAGE_LABEL}」页）")
     else:
-        total = int(queue.get("total") or 0)
-        lines.append(f"要你处理：{total} 件" if total else "要你处理：没有")
+        lines.append(f"要你处理：{len(owner_rows)} 件" if owner_rows else "要你处理：没有")
     return "\n".join(lines[:5])
 
 
@@ -497,26 +497,33 @@ def owner_facing_text(value: Any, *, limit: int = OWNER_DECISION_TEXT_LIMIT, req
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
-def format_owner_decisions(queue: dict[str, Any] | None) -> list[str]:
-    """“要你拿主意”：只取“要你处理”那一栏（和页面同一份工作队列），最多三条，不带编号。
+def owner_todo_rows(board: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+    """工作台报表 Attention Board 的“要你处理”栏（值班台在待办下问所有者、还没回的）；读不到回 None。"""
+    if not board or board.get("items") is None:
+        return None
+    return [row for row in board["items"] if row.get("tab") == "todo"]
 
-    交给开发的、在“异常”“关注”栏里的都不进来。"""
-    if not queue or queue.get("total") is None:
+
+def format_owner_decisions(board: dict[str, Any] | None) -> list[str]:
+    """“要你拿主意”：只取“要你处理”那一栏（和工作台读同一张报表 Attention Board），最多三条，不带编号。
+
+    交给开发的、在“异常”“关注”栏里的都不进来。为什么读报表：原来读后台工作队列另算一套分栏，和工作台分法不一样
+    （12-19 体检 P1-11，所有者 12-01“三处统一读原生待办同一口径”）。"""
+    rows = owner_todo_rows(board)
+    if rows is None:
         return [f"要你拿主意：这会儿没读到，请到“{OWNER_PAGE_LABEL}”页看。"]
-    rows = [row for row in queue.get("items") or [] if row.get("category") == "processing_blocked"]
-    total = int(queue.get("total") or len(rows))
-    if not total:
+    if not rows:
         return ["要你拿主意：没有。"]
     texts = []
     for row in rows:
-        question = (row.get("duty_question") or {}).get("text")
-        text = owner_facing_text(question) or owner_facing_text(row.get("title")) or owner_facing_text(row.get("reason"))
+        question = (row.get("asking") or {}).get("question")
+        text = owner_facing_text(question) or owner_facing_text(row.get("description"))
         texts.append(text or "有一条记录要你看一下。")
     shown = texts[:OWNER_DECISION_LIMIT]
-    lines = [f"要你拿主意（{total} 件）："]
+    lines = [f"要你拿主意（{len(rows)} 件）："]
     lines.extend(f"· {text}" for text in shown)
-    if total > len(shown):
-        lines.append(f"另有 {total - len(shown)} 件在“{OWNER_PAGE_LABEL}”页。")
+    if len(rows) > len(shown):
+        lines.append(f"另有 {len(rows) - len(shown)} 件在“{OWNER_PAGE_LABEL}”页。")
     return lines
 
 
@@ -615,9 +622,9 @@ async def _safe(read: Callable[[], Awaitable[Any]], fallback: Any) -> Any:
 
 
 async def _owner_queue() -> dict[str, Any] | None:
-    from backend.modules.platform.agent_attention.public import read_work_queue
+    from .erpnext_client import read_attention_board
 
-    return await read_work_queue(None, category="processing_blocked")
+    return await read_attention_board()
 
 
 async def build_morning_brief(policy: MorningBriefPolicy) -> str:

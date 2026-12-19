@@ -15,10 +15,15 @@ import {
 } from '@/erpnext/electricity'
 import UiDetailPanel from '../components/ui/UiDetailPanel.vue'
 import UiPageHeader from '../components/ui/UiPageHeader.vue'
+import UiSourceTag from '../components/ui/UiSourceTag.vue'
 import UiTag from '../components/ui/UiTag.vue'
+import type { SourceOrigin } from '@/erpnext/sourceOrigin'
 import { type TagMeaning } from '../components/ui/tagMeaning'
 import { useListDetail } from '../composables/useListDetail'
 import { maskMoneyText } from '@/privacyMask'
+
+// 详情抽屉统一的中文「数据来源」（所有者 12-15；12-19 体检 P1-16）：电费、余额都是系统每天从国网自动拉的。
+const ELECTRICITY_ORIGIN: SourceOrigin = { kind: 'system', label: '国网账户自动拉取', meaning: 'info' }
 
 // 办公室 · 用电（W54，从运行预警挪来）：两家公司并排看。数据直读 ERPNext 扩展包报表 Office Electricity。
 // 三块：余额（一行一家 + 小曲线）、每天用电（一张图）、每月电费（一张表，月度摘要与账单明细合一）。
@@ -234,7 +239,7 @@ type MonthCell = { name: string, usage: number | null, charge: number | null, un
 const monthRows = computed(() => monthTotals.value.map((month) => {
   const cells: Record<string, MonthCell | undefined> = {}
   for (const key of companyKeys.value) cells[key] = month.rows.find((row) => row.company_key === key)
-  return { month: month.month, cells, total: month.charge, usageTotal: month.usage, comparison: month.comparison }
+  return { month: month.month, cells, total: month.charge, usageTotal: month.usage, comparison: month.comparison, missing: month.missing || [] }
 }))
 
 
@@ -276,9 +281,12 @@ const selectedMonth = computed(() => {
   const row = monthRows.value.find((item) => item.month === detailMonth.value)
   if (!row) return null
   const diffText = row.comparison ? `，比 ${monthLabel(row.comparison.month)}${row.comparison.less ? '少' : '多'} ${yuan(row.comparison.amount)} 元` : ''
+  // 某块表账单还没到：合计不全，写明缺哪块（12-19 体检 P1-18）。
+  const missingNames = row.missing.map((key) => companyName(companies.value.find((item) => item.key === key)) || key)
+  const missingText = missingNames.length ? `（${missingNames.join('、')}账单还没到，合计不全）` : ''
   return {
     row,
-    title: `${monthLabel(row.month)}两家用电 ${kwh(row.usageTotal)} 度，电费 ${yuan(row.total)} 元${diffText}`,
+    title: `${monthLabel(row.month)}两家用电 ${kwh(row.usageTotal)} 度，电费 ${yuan(row.total)} 元${missingText || diffText}`,
     companies: companies.value.map((company) => {
       const cell = row.cells[company.key]
       return { key: company.key, name: companyName(company), company, cell, perKwh: cell?.unitPrice ?? null }
@@ -428,7 +436,7 @@ onBeforeUnmount(() => chartObserver?.disconnect())
               <td class="is-num elec-col-use">{{ kwh(row.cells[key]?.usage) }} 度</td>
               <td class="is-num">{{ yuan(row.cells[key]?.charge) }} 元<small class="elec-cell-sub">{{ kwh(row.cells[key]?.usage) }} 度</small></td>
             </template>
-            <td class="is-num"><b>{{ yuan(row.total) }} 元</b></td>
+            <td class="is-num"><b>{{ yuan(row.total) }} 元</b><small v-if="row.missing.length" class="elec-cell-sub">缺表，不全</small></td>
             <td class="elec-col-caret elec-caret">›</td>
           </tr>
         </tbody>
@@ -440,6 +448,7 @@ onBeforeUnmount(() => chartObserver?.disconnect())
 
     <UiDetailPanel :open="Boolean(selectedBalance)" :title="selectedBalance?.title || ''" :subtitle="selectedBalance ? `${selectedBalance.name} · 余额` : ''" @close="clearSelection">
       <template v-if="selectedBalance">
+        <UiSourceTag :origin="ELECTRICITY_ORIGIN" />
         <table class="elec-table elec-table--panel">
           <tbody>
             <tr v-for="row in selectedBalance.rows" :key="row.key">
@@ -460,6 +469,7 @@ onBeforeUnmount(() => chartObserver?.disconnect())
 
     <UiDetailPanel :open="Boolean(selectedMonth)" :title="selectedMonth?.title || ''" :subtitle="selectedMonth ? `${monthLabel(selectedMonth.row.month)} · 国网账单` : ''" @close="clearSelection">
       <template v-if="selectedMonth">
+        <UiSourceTag :origin="ELECTRICITY_ORIGIN" />
         <table class="elec-table elec-table--panel">
           <tbody>
             <tr v-for="entry in selectedMonth.companies" :key="entry.key">

@@ -118,39 +118,57 @@ ANOMALY_LINE_LIMIT = 3
 ANOMALY_PAGE_LABEL = "异常"
 
 
-def _opened_local_date(item: dict[str, Any]) -> str:
-    """待办在 ERPNext 里开出来的那天（站点本地时间）。"""
-    return str((item.get("source_identity") or {}).get("opened_at") or "")[:10]
+def _description_field(row: dict[str, Any], name: str) -> str:
+    """待办说明里“对象：”“原因：”这类一行的值（工作台页面也是从说明里拆）。"""
+    for line in str(row.get("description") or "").splitlines():
+        label, sep, value = line.partition("：")
+        if sep and label.strip() == name:
+            return value.strip()
+    return ""
 
 
-def new_anomaly_lines(queue: dict[str, Any] | None, *, target_date: date) -> list[str] | None:
-    """这一天新出的业务异常（和“异常”页同一份工作队列），同一规则合成一条；交给开发、程序在修的不算。
+def new_anomaly_lines(board: dict[str, Any] | None, *, target_date: date) -> list[str] | None:
+    """这一天新出的异常（和工作台“异常”栏读同一张报表 Attention Board），同一规则合成一条；交给开发、程序在修、
+    值班台停住的不算。读不到返回 None。
 
-    读不到返回 None。"""
-    if not queue or queue.get("total") is None:
+    为什么读报表：原来读后台工作队列另算一套分栏，和工作台分法不一样（12-19 体检 P1-11，所有者 12-01“三处统一读
+    原生待办同一口径”）。"""
+    if not board or board.get("items") is None:
         return None
     from .morning_brief import owner_facing_text
 
     day = target_date.isoformat()
-    fresh = [row for row in queue.get("items") or []
-             if row.get("category") == "business_anomaly" and not row.get("duty_handoff")
-             and _opened_local_date(row) == day]
+    fresh = [row for row in board["items"]
+             if row.get("tab") == "anomaly" and (row.get("work") or {}).get("state") not in ("dev", "paused")
+             and str(row.get("since") or "")[:10] == day]
     groups: dict[str, list[dict[str, Any]]] = {}
     for row in fresh:
-        label = owner_facing_text(row.get("rule_label_zh") or row.get("family_label_zh"), limit=30)
-        groups.setdefault(label or owner_facing_text(row.get("title")) or "新的异常", []).append(row)
+        label = owner_facing_text(row.get("rule_label"), limit=30)
+        groups.setdefault(label or owner_facing_text(row.get("description")) or "新的异常", []).append(row)
     lines = []
     for label, rows in groups.items():
         subjects = [text for row in rows
-                    if (text := owner_facing_text(row.get("subject_label"), limit=20, require_chinese=False))]
+                    if (text := owner_facing_text(_description_field(row, "对象"), limit=20, require_chinese=False))]
         if subjects and subjects[0] != label:
             more = f"等 {len(rows)} 件" if len(rows) > 3 else ""
             lines.append(f"· {label}：{'、'.join(subjects[:3])}{more}")
         else:
-            reason = owner_facing_text(rows[0].get("reason"), limit=60)
+            reason = owner_facing_text(_description_field(rows[0], "原因"), limit=60)
             lines.append(f"· {label}" + (f"：{reason}" if reason and reason != label else "")
                          + (f"（{len(rows)} 件）" if len(rows) > 1 else ""))
     return lines
+
+
+def new_owner_questions(board: dict[str, Any] | None, *, target_date: date) -> int | None:
+    """这一天值班台新问所有者、还没回的件数（工作台“要你处理”栏、问的时刻在这一天）。读不到返回 None。
+
+    为什么：问过的事归“要你处理”、不算新异常，晚报原来只数异常，值班台下午新问的事所有者要到第二天早报才知道
+    （12-19 体检 P1-12）。"""
+    if not board or board.get("items") is None:
+        return None
+    day = target_date.isoformat()
+    return sum(1 for row in board["items"]
+               if row.get("tab") == "todo" and str((row.get("asking") or {}).get("at") or "")[:10] == day)
 
 
 def system_problem_lines(snapshot: dict[str, Any]) -> list[str]:
@@ -205,6 +223,9 @@ def format_daily_report(
     conclusion = "，".join(part for part in sections.conclusion if part) or "今天没有生产和出货记录"
     conclusion += (f"；新出异常 {problem_count} 条，见最后" if problem_count
                    else "；没有新出的异常" if anomalies is not None and not unavailable else "")
+    asked = facts.get("new_owner_questions")
+    if asked:
+        conclusion += f"；今天新问你 {asked} 件，在“要你处理”页"
 
     title_text = str(title_label or "").strip() or DEFAULT_REPORT_TITLE
     lines = [
@@ -218,14 +239,13 @@ def format_daily_report(
     return _trim_report_text("\n".join(lines))
 
 
-async def _new_anomalies(target_date: date) -> list[str] | None:
-    from backend.modules.platform.agent_attention.public import read_work_queue
+async def _attention_board() -> dict[str, Any] | None:
+    from .erpnext_client import read_attention_board
 
     try:
-        queue = await read_with_one_retry(lambda: read_work_queue(None, category="business_anomaly"))
+        return await read_with_one_retry(read_attention_board)
     except Exception:
         return None
-    return new_anomaly_lines(queue, target_date=target_date)
 
 
 async def _recorded_health(target_date: date) -> dict[str, Any]:
@@ -259,7 +279,9 @@ async def build_daily_report(
         facts["health_snapshot"] = await read_with_one_retry(lambda: _recorded_health(actual_date))
     except Exception:
         facts["health_snapshot"] = {"source": "Communication", "status": "unavailable", "alerts": []}
-    facts["new_anomalies"] = await _new_anomalies(actual_date)
+    board = await _attention_board()
+    facts["new_anomalies"] = new_anomaly_lines(board, target_date=actual_date)
+    facts["new_owner_questions"] = new_owner_questions(board, target_date=actual_date)
     return SupervisorDailyReport(
         target_date=actual_date,
         generated_at=generated_at,

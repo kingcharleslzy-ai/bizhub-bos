@@ -280,10 +280,11 @@ const minute = 60_000
 let lastBoard = 0
 let lastHealth = 0
 let lastUtilities = 0
+// 评论、往来记录不算控制室的业务变动：值班台每次领件、写进度都写评论，原来一写就整套重拉（12-19 体检 P1-19，
+// 12-03“单据真变才刷新”）。往来记录只刷消息平台那一块；断线时照旧按分钟兜底重读。
 const boardTypes = ['Sales Order', 'Delivery Note', 'Sales Invoice', 'Item', 'Item Group', 'Purchase Invoice',
-  'Payment Entry', 'Stock Entry', 'ToDo',
-  'Communication', 'Comment', 'Note']
-const types = [...boardTypes, 'Attendance', 'Electricity Record']
+  'Payment Entry', 'Stock Entry', 'ToDo', 'Note']
+const types = [...boardTypes, 'Communication', 'Attendance', 'Electricity Record']
 const online = useDocumentUpdates(types, boardEnabled, changes => {
   if (document.hidden) return
   if (boardTypes.some(type => changes.has(type))) {

@@ -52,6 +52,7 @@ from backend.schemas.dashboard import (
 )
 
 from .control_room_realtime import DocumentUpdates
+from .erpnext_client import read_attention_board
 from .company_activity_projection import LOCAL_ZONE, read_company_activity
 
 CONTROL_ROOM_PAYLOAD_TARGET_BYTES = 100_000
@@ -811,24 +812,52 @@ async def _read_control_room_activity(db: AsyncSession, policy: ControlRoomPolic
     return activity, previous, await _build_ai_work(db, policy)
 
 
-def _control_room_now(activity, previous, queue, *, dashboard_only=False) -> ControlRoomNow:
-    """Only display labels, a financial total, and view routes cross the screen boundary."""
+_TECHNICAL_SOURCE = ("wechat-technical:", "mail-technical:")
+
+
+def _control_room_pins(board, queue) -> tuple[list[ControlRoomPin], bool]:
+    """大屏“需要你看”：读工作台同一张报表 Attention Board，“要你处理”栏出黄点、“异常”栏出红点、值班台停住的置顶。
+
+    为什么：原来按后台工作队列另算一套分栏，和工作台分法不一样（12-19 体检 P1-11，所有者 12-01“三处统一读原生待办
+    同一口径”）。读单故障不在账本里，报表不管（工作台也是照旧叠后台工作队列这一路），这里同样从工作队列补上。"""
     paused_pins: list[ControlRoomPin] = []
     pins: list[ControlRoomPin] = []
-    for row in queue["items"]:
-        paused = (row.get("duty_handoff") or {}).get("state") == "paused"
-        category = row["category"]
-        if not paused and category not in ("business_anomaly", "processing_blocked"):
+    # 报表按账本权限给行，这里再按当前账号能看的业务模块筛（和原来工作队列同一范围）：只看某几个模块的账号不亮别的模块的点。
+    allowed = allowed_read_modules()
+    full = allowed is None or allowed == full_read_modules()
+
+    def visible(module):
+        if full:
+            return True
+        return module in allowed or any(item.rsplit(".", 1)[-1] == module for item in allowed)
+
+    def add(key, tab, module, label, paused):
+        (paused_pins if paused else pins).append(ControlRoomPin(
+            key=sha256(str(key).encode()).hexdigest()[:20], tone="red" if tab == "anomaly" else "amber",
+            text=f"{module} · {label}", route=f"/messages/attention?tab={tab}", pinned=paused))
+
+    for row in (board or {}).get("items") or []:
+        tab = row.get("tab")
+        if tab not in ("todo", "anomaly") or row.get("technical") or not visible(str(row.get("module") or "")):
             continue
-        # The queue title may be the complete question or quote from an owner or message.
-        module = module_label(row["owner_module_id"])
-        label = ("值班台停滞" if paused else "待确认" if category == "processing_blocked"
-                 else (row.get("duty_handoff") or {}).get("label") or "业务异常")
-        tab = "todo" if category == "processing_blocked" and not paused else "anomaly"
-        target = paused_pins if paused else pins
-        target.append(ControlRoomPin(key=sha256(str(row["item_key"]).encode()).hexdigest()[:20],
-            tone="red" if tab == "anomaly" else "amber", text=f"{module} · {label}",
-            route=f"/messages/attention?tab={tab}", pinned=paused))
+        work = row.get("work") or {}
+        paused = work.get("state") == "paused"
+        label = ("值班台停滞" if paused else "待确认" if tab == "todo"
+                 else work.get("handoff_label") or ("交开发处理" if work.get("state") == "dev" else "业务异常"))
+        module = "其他" if row.get("module") in (None, "", "__other__") else module_label(str(row["module"]))
+        add(row["key"], "anomaly" if paused else tab, module, label, paused)
+    for row in queue["items"]:
+        if row.get("category") != "business_anomaly" or not str(row.get("source_ref") or "").startswith(_TECHNICAL_SOURCE):
+            continue
+        paused = (row.get("duty_handoff") or {}).get("state") == "paused"
+        label = "值班台停滞" if paused else (row.get("duty_handoff") or {}).get("label") or "读单出错"
+        add(row["item_key"], "anomaly", module_label(row["owner_module_id"]), label, paused)
+    return paused_pins + pins, board is None or queue.get("total") is None
+
+
+def _control_room_now(activity, previous, queue, board, *, dashboard_only=False) -> ControlRoomNow:
+    """Only display labels, a financial total, and view routes cross the screen boundary."""
+    pins, pins_unknown = _control_room_pins(board, queue)
     belt: list[ControlRoomBeltRow] = []
     for data, day_label in [(activity, ""), (previous, "昨天")]:
         if not data:
@@ -845,9 +874,9 @@ def _control_room_now(activity, previous, queue, *, dashboard_only=False) -> Con
                 title += f" · {change}"
             belt.append(ControlRoomBeltRow(key=key, time=day_label or at.strftime("%H:%M"),
                 text=title, amount=None if dashboard_only else row.get("belt_amount"), route=f"/messages?business_date={date}"))
-    return ControlRoomNow(belt=belt[:CONTROL_ROOM_EVENT_LIMIT], pins=paused_pins + pins,
+    return ControlRoomNow(belt=belt[:CONTROL_ROOM_EVENT_LIMIT], pins=pins,
         belt_unknown=activity.get("total") is None,
-        pins_unknown=queue.get("total") is None)
+        pins_unknown=pins_unknown)
 
 
 _SCREEN_EVENT_LABELS = {
@@ -911,6 +940,7 @@ async def _build_control_room(db: AsyncSession, policy: ControlRoomPolicy) -> Da
     company_activity, previous_activity, ai_work = await _read_control_room_activity(db, policy)
     events = _build_events(company_activity)
     queue = await read_work_queue(db)
+    board = await read_attention_board()
     retained_attention_items = _retained_todos(queue)
     anomaly_by_key, modules, todos, lifecycle_todos, insights, status = _build_control_room_projection(
         policy, overview, events, retained_attention_items,
@@ -949,7 +979,7 @@ async def _build_control_room(db: AsyncSession, policy: ControlRoomPolicy) -> Da
         insights=insights,
         events=events,
         company_activity=company_activity,
-        now=_control_room_now(company_activity, previous_activity, queue, dashboard_only=dashboard_only),
+        now=_control_room_now(company_activity, previous_activity, queue, board, dashboard_only=dashboard_only),
         todos=todos,
         sources=_build_sources(overview, status),
         retained_attention_items=retained_attention_items,

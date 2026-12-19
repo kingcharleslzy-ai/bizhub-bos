@@ -6,7 +6,7 @@ import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { returnCaseLabel, useReturnCases } from '@/erpnext/customerSales'
 import { fmtNumber } from '@/utils/salesDisplay'
 
-// 退货案件过程（老页“拒收事件过程”）：客户提出 → 我方同意 → 寄出 → 签收复称 → 闭合；点开看逐块原发货和复称。
+// 退货案件过程（老页“拒收事件过程”）：客户提出 → 我方同意 → 寄出 → 签收入库 → 闭合；点开看逐块原发货和实收。
 const props = defineProps<{ names: string[] }>()
 const emit = defineEmits<{ open: [name: string] }>()
 const cases = useReturnCases(() => props.names)
@@ -20,7 +20,7 @@ const grams = (value: number | string | null | undefined) => value == null || va
     <p v-if="!cases.data?.length">没有退货案件。</p>
     <div v-else class="sales-customer-scroll">
       <table class="sales-customer-table">
-        <thead><tr><th>日期</th><th>案件</th><th>进度</th><th>实物</th><th>申报 → 复称</th><th>原发货</th><th>库存</th><th>财务</th></tr></thead>
+        <thead><tr><th>日期</th><th>案件</th><th>进度</th><th>实物</th><th>申报 → 实收</th><th>原发货</th><th>库存</th><th>财务</th></tr></thead>
         <tbody>
           <template v-for="row in cases.data" :key="row.name">
             <tr>
@@ -39,7 +39,7 @@ const grams = (value: number | string | null | undefined) => value == null || va
                 <details>
                   <summary>逐块 {{ row.items.length }} 块</summary>
                   <table class="sales-customer-table">
-                    <thead><tr><th v-if="SALES_CUSTOMER_PAGE_CONFIG.returnItemIdField">{{ OBJECT_PROFILE_LABELS.id }}</th><th>品名规格</th><th>原发货</th><th>申报</th><th>复称</th></tr></thead>
+                    <thead><tr><th v-if="SALES_CUSTOMER_PAGE_CONFIG.returnItemIdField">{{ OBJECT_PROFILE_LABELS.id }}</th><th>品名规格</th><th>原发货</th><th>申报</th><th>实收</th></tr></thead>
                     <tbody><tr v-for="(item, index) in row.items" :key="index">
                       <td v-if="SALES_CUSTOMER_PAGE_CONFIG.returnItemIdField">{{ item[SALES_CUSTOMER_PAGE_CONFIG.returnItemIdField] || '—' }}</td><td>{{ [item.item_name, item.spec].filter(Boolean).join(' ') || '—' }}</td>
                       <td>{{ grams(item.original_weight_g) }}</td>

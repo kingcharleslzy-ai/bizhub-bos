@@ -306,7 +306,8 @@ export function useMessageStockEntries(sourceIds: string[]) {
     doctype: 'Stock Entry',
     fields: ['name', 'posting_date', 'stock_entry_type', { items: ['item_name', 'qty', 'uom', 'batch_no'] }] as never,
     filters: { docstatus: 1, bizhub_source_message: ['in', sourceIds] } as never,
-    cacheKey: ['desktop-message-stock', ...sourceIds], limit: 0,
+    // 按来源消息号筛，数量本来有界；给个上限，不用 limit 0 全取（12-19 体检 P1-20）。
+    cacheKey: ['desktop-message-stock', ...sourceIds], limit: 500,
   })
 }
 

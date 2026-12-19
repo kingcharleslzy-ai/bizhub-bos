@@ -61,6 +61,8 @@ class OfficeArchiveProfile:
     folders: dict[str, tuple[str, str]]
     resolve_batch: Callable | None = None
     reference_only_notes: str = ""
+    # 企业的起算日（ISO 日期）：这天以前的老记录只作历史，不比对、不问所有者。空＝不设。
+    history_from: str = ""
 
 
 def _state_schema(db):

@@ -23,6 +23,32 @@ export interface ProcessingBatch {
   input_components: { component_role: string; weight_g: number | null }[]
   receipts: { name: string; posting_date: string }[]
   dispatch: { item_summary: string | null; quantity_text: string | null; remarks?: string | null } | null
+  equation?: ProcessingEquation
+}
+
+/**
+ * 一次回库一条等式（报表给数，页面只排版）：发货 + 上次余料 = 收货 + 这次余料 + 损耗 + 称重差异。
+ * 几批共用一张回库单时同一个 group，右边整张回库单的数每批都带着、页面只写一次；读不到的项是 null，页面写“—”。
+ */
+export interface ProcessingEquation {
+  group: string
+  batches: string[]
+  return_name: string | null
+  return_date: string | null
+  dispatch_g: number | null
+  ledger_dispatch_g: number | null
+  prior_residual_g: number | null
+  dispatch_total_g: number | null
+  prior_residual_total_g: number | null
+  received_g: number | null
+  residual_g: number | null
+  loss_g: number | null
+  delivered_g: number | null
+  weighing_diff_g: number | null
+  left_g: number | null
+  right_g: number | null
+  difference_g: number | null
+  missing: string[]
 }
 
 export type UnitQuantity = { unit: string; qty: number }
@@ -71,6 +97,12 @@ export type LedgerConfig = {
   title: string
   unit: string
   digits: number
+  /** 克重固定小数位（如 2 位：491.00 不写成 491）；不填按“最多 digits 位”。 */
+  fixedDigits?: boolean
+  /** 一次回库一条等式两边差多少以内不标红（企业参数）。 */
+  equationTolerance?: number
+  /** 页头汇总按报表 report_summary 的说法取（{year} 换成今年），title 是格上的字，pending 是挂在这格上的待核说明。 */
+  summaryCards?: { label: string; title: string; pending?: string }[]
   groupCountUnit: string
   defaultSegment: 'out' | 'back'
   defaultItemLabel: string
@@ -123,23 +155,4 @@ export function day(value: unknown) {
 /** 一种单位的数量合计（报表按单位分好的发出、收回、报废……）。 */
 export function unitQuantity(rows: UnitQuantity[] | undefined, unit: string) {
   return (rows || []).filter((row) => row.unit === unit).reduce((sum, row) => sum + Number(row.qty || 0), 0)
-}
-
-/**
- * 闭合：投入各项 = 回库成品 + 回库余料（没分开记的写回库合计）+ 加工方留存 + 损耗 + 差额，数都是报表给的，页面只排版。
- * 每项带名字、没有的项不写（12-08 真人验收 #3880：空项写成“-”读不懂）；差额照报表的闭合差额，算式两边就对得上。
- */
-export function closureFormula(batch: ProcessingBatch, weight: (value: unknown) => string) {
-  if (!batch.return_date) return ''
-  const term = (label: string, value: unknown) => value == null || value === '' ? '' : `${label} ${weight(value)}`
-  const left = (batch.input_components || [])
-    .map((part) => term(part.component_role === 'processor_carryover' ? '带入余料' : '发出', part.weight_g)).filter(Boolean)
-  const split = batch.returned_product_g != null || batch.returned_residual_g != null
-  const right = [
-    ...(split ? [term('回库成品', batch.returned_product_g), term('回库余料', batch.returned_residual_g)] : [term('回库', batch.returned_g)]),
-    term('加工方留存', batch.retained_g),
-    term('损耗', batch.reported_loss_g ?? batch.independent_loss_g),
-    Number(batch.difference_g || 0) ? term('差额', batch.difference_g) : '',
-  ].filter(Boolean)
-  return left.length && right.length ? `${left.join(' + ')} = ${right.join(' + ')}` : ''
 }

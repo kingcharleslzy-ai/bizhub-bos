@@ -8,7 +8,7 @@ import ProcurementAllocationsDetail from './ProcurementAllocationsDetail.vue'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { useDocumentSourceOrigin } from '@/erpnext/sourceOrigin'
-import { humanRemarks, useDocumentFiles } from '@/erpnext/documents'
+import { humanRemarks, useDesktopList, useDocumentFiles } from '@/erpnext/documents'
 import { purchaseAllocationTotal, purchaseGoods, supplierLink, useLedgerDoc, usePurchaseReceipts, usePurchaseRelations, type LedgerDocType, type PurchaseDocType, type PaymentRow, type PurchaseRow, type VatInvoiceRow } from '@/erpnext/procurement'
 import { purchaseOrderAmount } from '@/erpnext/sayings'
 import { writeReady } from '@/erpnext/write/gate'
@@ -23,6 +23,7 @@ const emit = defineEmits<{ saved: [] }>()
 const order = props.doctype === 'Purchase Order'
 const purchaseType: PurchaseDocType = order ? 'Purchase Order' : 'Purchase Invoice'
 const isPurchase = props.doctype === 'Purchase Invoice'
+const receiptDoc = props.doctype === 'Purchase Receipt'
 const pay = props.doctype === 'Payment Entry'
 const vat = props.doctype === 'VAT Invoice'
 const doc = useLedgerDoc<PurchaseRow | PaymentRow | VatInvoiceRow>(props.doctype, props.name)
@@ -33,7 +34,14 @@ const files = useDocumentFiles(props.doctype, props.name, 'procurement')
 const receipts = order || isPurchase ? usePurchaseReceipts(order ? 'purchase_order' : 'purchase_invoice', [props.name]) : null
 const relatedVat = isPurchase ? usePurchaseRelations<VatInvoiceRow>('VAT Invoice', props.name) : null
 const relatedPayments = isPurchase ? usePurchaseRelations<PaymentRow>('Payment Entry', props.name) : null
-const purchase = computed(() => order || isPurchase ? doc.doc as PurchaseRow | null : null)
+const purchase = computed(() => order || isPurchase || receiptDoc ? doc.doc as PurchaseRow | null : null)
+// 委外采购单的收货进度认对应委外单（委外收货不回写采购单的收货比例，体检 12-19 已收齐的显示 0%）。
+const subcontract = order ? useDesktopList<{ name: string; per_received: number }>({
+  doctype: 'Subcontracting Order', fields: ['name', 'per_received'], filters: { purchase_order: props.name, docstatus: 1 },
+  limit: 20, cacheKey: ['desktop-subcontract-of-order', props.name],
+}) : null
+const receivedPercent = computed(() => purchase.value?.is_subcontracted && subcontract?.data?.length
+  ? Math.min(...subcontract.data.map((row) => Number(row.per_received || 0))) : Number(purchase.value?.per_received || 0))
 const payment = computed(() => pay ? doc.doc as PaymentRow | null : null)
 const invoice = computed(() => vat ? doc.doc as VatInvoiceRow | null : null)
 const vatDetail = vat ? useVatDetailClassification('进项', () => invoice.value, () => props.vatSummary) : null
@@ -92,8 +100,9 @@ function saved() {
           <template v-if="doc.doc.payer_entity"><dt>我方主体</dt><dd>{{ doc.doc.payer_entity }}</dd></template>
           <template v-if="purchase">
             <dt>合计</dt><dd>{{ order && purchaseOrderAmount(purchase) === null ? '金额未定' : fmtAmount(purchase.grand_total) }}</dd>
-            <template v-if="!order"><dt>未付</dt><dd>{{ fmtAmount(purchase.outstanding_amount) }}</dd></template>
-            <dt>收货进度</dt><dd>{{ fmtNumber(purchase.per_received, 2) }}%</dd>
+            <template v-if="!order && !receiptDoc"><dt>未付</dt><dd>{{ fmtAmount(purchase.outstanding_amount) }}</dd></template>
+            <template v-if="receiptDoc"><dt>已开应付单</dt><dd>{{ fmtNumber(purchase.per_billed, 2) }}%</dd></template>
+            <template v-else><dt>收货进度</dt><dd>{{ fmtNumber(receivedPercent, 2) }}%</dd></template>
             <template v-if="purchase.schedule_date"><dt>预计到货</dt><dd>{{ purchase.schedule_date }}</dd></template>
             <template v-if="purchase.bill_date"><dt>开票日</dt><dd>{{ purchase.bill_date }}</dd></template>
           </template>
@@ -184,7 +193,7 @@ function saved() {
         <ErpnextOriginals :doctype="doctype" :name="name" view="procurement" :files="files" />
         <p v-if="checking" role="status">正在核对单据…</p>
         <div v-if="writeReady" class="purchase-actions">
-          <template v-if="purchase && !purchase.is_return">
+          <template v-if="purchase && !purchase.is_return && !receiptDoc">
             <UiButton :disabled="checking" @click="openForm('amend')">改单价、数量或日期</UiButton>
             <UiButton v-if="order" :disabled="checking" @click="openForm('price')">订单定价</UiButton>
             <UiButton :disabled="checking || !receipts?.data || !!receipts.error" @click="openForm('received')">

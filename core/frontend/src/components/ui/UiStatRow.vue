@@ -35,6 +35,10 @@ defineProps<{ label?: string }>()
   .ui-stats:has(> .ui-stat:nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ui-stats:has(> .ui-stat:nth-child(4):last-child) > .ui-stat:nth-child(3) { padding-left: 0; border-left: 0; }
 }
+/* 五格在宽屏下排成一行。 */
+@container main-content (800px <= width < 960px) {
+  .ui-stats:has(> .ui-stat:nth-child(5):last-child) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
 /* 六格摆不下一排时排成 3+3，不折成 4+2（12-14 实拍：合格率页展开总管后 4+2 不好看）。 */
 @container main-content (596px <= width < 1136px) {
   .ui-stats:has(> .ui-stat:nth-child(6):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); }

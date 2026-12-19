@@ -73,7 +73,7 @@ _DIRECT_TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
         },
     },
     "list_documents": {
-        "description": "List documents like frappe.get_list.",
+        "description": "List documents like frappe.get_list. 不给 fields 只回单号（name），要看哪些栏就在 fields 里列出。",
         "inputSchema": {
             "type": "object",
             "properties": {
