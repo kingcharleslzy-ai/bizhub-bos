@@ -446,7 +446,7 @@ function askForManualReview(item: AttentionItem) {
 }
 
 // 转关注、结案都要写一句原因（就地展开的那一行里写）；关注的快捷结案带固定说法，那一行里写了就接在后面。
-// 转关注、转异常、结案都走待办的统一处理入口当场办；转为异常没有统一入口的（不在登记规则里的待办）直接提示，不交值班台。
+// 转关注、转异常、结案都走待办的统一处理入口当场办；没有统一入口的（不在登记规则里的待办）不显示“转为异常”（12-19 体检 P1-13：点了就报错）。
 async function act(item: AttentionItem, kind: 'watch' | 'restore' | 'close' | 'no_waybill' | 'acknowledged') {
   const note = reply.value.trim()
   if ((kind === 'watch' || kind === 'close') && !note) {
@@ -675,7 +675,7 @@ onBeforeUnmount(() => {
                 <template v-if="isWatch(selected) || (selected.review && !reviewAction)">
                   <UiButton v-if="isMissingWaybill(selected)" :disabled="busy" @click="act(selected, 'no_waybill')">确认无需快递单号</UiButton>
                   <UiButton v-else :disabled="busy" @click="act(selected, 'acknowledged')">已知悉结案</UiButton>
-                  <UiButton v-if="isWatch(selected)" :disabled="busy" @click="act(selected, 'restore')">转为异常</UiButton>
+                  <UiButton v-if="isWatch(selected) && nativeActionKey(selected)" :disabled="busy" @click="act(selected, 'restore')">转为异常</UiButton>
                 </template>
                 <template v-else>
                   <UiButton :disabled="busy" @click="openCompose('watch')">转为关注</UiButton>

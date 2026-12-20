@@ -23,13 +23,14 @@ const record = props.record
 const payment = record?.doctype === 'Payment Entry' ? useDoc<PaymentRow>(record) : null
 const vat = record?.doctype === 'VAT Invoice' ? useDoc<VatInvoiceRow>(record) : null
 const invoice = record?.doctype === 'Purchase Invoice'
-const purchase = record && (invoice || record.doctype === 'Purchase Order') ? useDoc<PurchaseRow>(record) : null
+const receipt = record?.doctype === 'Purchase Receipt'
+const purchase = record && (invoice || receipt || record.doctype === 'Purchase Order') ? useDoc<PurchaseRow>(record) : null
 const resource = payment || vat || purchase
 const sourceOrigin = useDocumentSourceOrigin(() => record && resource?.doc
   ? { doc: resource.doc as unknown as Record<string, unknown>, doctype: record.doctype }
   : null)
 const state = computed(() => ({ loading: resource?.loading, data: resource?.doc, error: resource?.error, reload: resource?.reload }))
-const title = payment ? '付款详情' : vat ? '进项发票' : invoice ? '采购应付单' : purchase ? '采购订单' : '补付款'
+const title = payment ? '付款详情' : vat ? '进项发票' : invoice ? '采购应付单' : receipt ? '采购收货单' : purchase ? '采购订单' : '补付款'
 const editing = ref(!record)
 const busy = ref(false)
 // 补付款：这家供应商账上还有没分配完的付款（预付）时，顶上可以改成“用已有未分配付款抵扣”，选一笔去冲应付单。
@@ -89,7 +90,11 @@ const externalReference = computed(() => {
               <dt>应付金额</dt><dd>{{ money(purchase.doc.grand_total) }} 元</dd>
               <dt>未付金额</dt><dd>{{ money(purchase.doc.outstanding_amount) }} 元</dd>
             </template>
-            <dt>到货进度</dt><dd>{{ purchase.doc.per_received || 0 }}%</dd>
+            <template v-if="receipt">
+              <dt>收货金额</dt><dd>{{ money(purchase.doc.grand_total) }} 元</dd>
+              <dt>已开应付单</dt><dd>{{ purchase.doc.per_billed || 0 }}%</dd>
+            </template>
+            <template v-else><dt>到货进度</dt><dd>{{ purchase.doc.per_received || 0 }}%</dd></template>
             <template v-if="purchase.doc.payer_entity"><dt>付款主体</dt><dd>{{ purchase.doc.payer_entity }}</dd></template>
             <template v-if="externalReference"><dt>供应商单号</dt><dd>{{ externalReference }}</dd></template>
             <template v-if="humanRemarks(purchase.doc.remarks)"><dt>备注</dt><dd>{{ humanRemarks(purchase.doc.remarks) }}</dd></template>

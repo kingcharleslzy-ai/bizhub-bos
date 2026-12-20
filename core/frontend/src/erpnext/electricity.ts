@@ -57,6 +57,8 @@ export interface ElectricityMonth {
   charge: number
   rows: { name: string; company_key: string; usage: number | null; charge: number | null; unitPrice: number | null }[]
   comparison?: { month: string; less: boolean; amount: number }
+  /** 这个月账单还没到的表（company_key）：合计不全，不和上月比 */
+  missing?: string[]
 }
 
 export interface ElectricityDetail {

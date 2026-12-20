@@ -44,6 +44,12 @@ _SUPPLIER_SOURCES = (
           fields=("name", "transaction_date", "per_received", {"items": ["item_name", "qty", "uom"]}),
           filters={**_SUBMITTED, "supplier": "$param.supplier", "per_billed": 0, "transaction_date": _YEAR_RANGE},
           order_by="transaction_date desc, name desc", limit=200, params=(_SUPPLIER, _YEAR)),
+    # 到货先开收货单、年底按发票补应付单（所有者 11-13）：没开完应付单的收货单也是这家的采购，按没开票的部分
+    # （价税合计×(100−已开票%)÷100）算进年度采购（12-19 体检：到货先开收货单的采购，主页和流水看不到）。
+    _list("unbilled_receipts", "这家供应商某年还没开完应付单的采购收货单（没开票部分＝价税合计×(100−已开票%)÷100，算进年度采购）",
+          "Purchase Receipt", fields=("name", "posting_date", "grand_total", "per_billed", {"items": ["item_name", "qty", "uom", "rate", "amount"]}),
+          filters={**_SUPPLIER_INVOICES, "is_return": 0, "per_billed": ["<", 100]},
+          order_by="posting_date desc, name desc", limit=200, params=(_SUPPLIER, _YEAR)),
     _list("payments", "某年付给这家供应商的付款单（含没挂完的金额）", "Payment Entry",
           fields=("name", "posting_date", "paid_amount", "unallocated_amount", "mode_of_payment"),
           filters=_SUPPLIER_PAYMENTS, order_by="posting_date desc, name desc", limit=200, params=(_SUPPLIER, _YEAR)),
@@ -119,8 +125,19 @@ _OVERVIEW_SOURCES = (
     _list("invoices", "某年的采购应付单（含货品明细），可限一家供应商", "Purchase Invoice", fields=_LEDGER_PURCHASE_FIELDS,
           filters=_YEAR_INVOICES, order_by="posting_date desc, name desc", limit=2000, params=_LEDGER_PAGE),
     _list("unbilled_orders", "某年还没开应付单的采购订单，可限一家供应商", "Purchase Order",
-          fields=(*_PURCHASE_HEAD, "transaction_date", "schedule_date", "remarks", {"items": _ITEM_FIELDS}),
+          fields=(*_PURCHASE_HEAD, "transaction_date", "schedule_date", "remarks", "is_subcontracted", {"items": _ITEM_FIELDS}),
           filters=_YEAR_ORDERS, order_by="transaction_date desc, name desc", limit=2000, params=_LEDGER_PAGE),
+    # 还没开完应付单的采购收货单（所有者 11-13 到货先开收货单）：没开票部分算进年度采购和当月采购，见供应商主页同名来源。
+    _list("unbilled_receipts", "某年还没开完应付单的采购收货单（没开票部分＝价税合计×(100−已开票%)÷100，算进年度、当月采购），可限一家供应商",
+          "Purchase Receipt", fields=(*(field for field in _PURCHASE_HEAD if field != "per_received"),  # 收货单没有收货比例栏
+                                      "posting_date", "per_billed", "remarks", "is_return", {"items": _ITEM_FIELDS}),
+          filters={**_YEAR_INVOICES, "is_return": 0, "per_billed": ["<", 100]},
+          order_by="posting_date desc, name desc", limit=2000, params=_LEDGER_PAGE),
+    # 委外采购单的收货进度认对应委外单（委外收货不回写采购单的收货比例，体检 12-19 已收齐的显示 0%）。
+    _list("subcontract_progress", "某年委外单对应的采购单和收货进度（委外采购单的收货进度看这条），可限一家供应商",
+          "Subcontracting Order", fields=("name", "purchase_order", "per_received", "status"),
+          filters={"docstatus": 1, "company": "$company", "transaction_date": _YEAR_RANGE, "supplier": "$param.supplier"},
+          order_by="transaction_date desc, name desc", limit=2000, params=_LEDGER_PAGE),
     _list("payments", "某年付给供应商的付款单（含挂到哪些应付单），可限一家供应商", "Payment Entry",
           fields=_LEDGER_PAYMENT_FIELDS, filters=_YEAR_PAYMENTS, order_by="posting_date desc, name desc", limit=2000,
           params=_LEDGER_PAGE),

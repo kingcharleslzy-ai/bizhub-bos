@@ -353,6 +353,16 @@ async def read_origins(ledger, *, customer, item_codes, stock_unit, before, need
                 return []
             continue
         linked = by_delivery[detail] if from_delivery else [row]
+        # 退货一经确认就先对原销售行开红字冲减应收，实物到仓只入库（所有者 12-16「退货立刻就冲红 应收就减掉」，
+        # 按月对账的客户同样适用）。整块按编号认的退货才算：这一行唯一那张原销售行上已冲的量（提前冲的、到仓冲的、
+        # 扣重的都算），减去已退回的量，就是还没被实物用掉的提前冲红量。按件按规格退的行几块共用一行，分不清是哪次冲的，不算。
+        credited = credited_ahead = None
+        if evidence and len(linked) == 1:
+            factor = Decimal(str(linked[0]["conversion_factor"] or 1))
+            credit = invoice_qty.get(linked[0]["detail_name"])
+            if credit is not None and returned is not None:
+                credited = credit[0] * factor
+                credited_ahead = max(Decimal(0), credited - returned)
         reference_notes = list(match.get("reference_notes") or ())
         if tolerance_note:
             reference_notes.append(tolerance_note)
@@ -360,12 +370,14 @@ async def read_origins(ledger, *, customer, item_codes, stock_unit, before, need
                        "recorded_deductions": recorded_deductions(row),
                        "sold_quantity": Decimal(str(row["stock_qty"])), "returned_quantity_before": returned,
                        "remaining_quantity_before": remaining,
+                       "credited_quantity": credited, "credited_ahead": credited_ahead or Decimal(0),
                        **({"booked_weight_g": booked_weight, "measured_weight_g": measured_weight}
                           if tolerance_note and booked_weight is not None else {}),
                        "invoice_lines": [
                            {**native_reference(invoice), "rate": invoice["rate"],
                             "conversion_factor": invoice["conversion_factor"], "uom": invoice["uom"],
-                            "remaining_quantity": invoice_qty.get(invoice["detail_name"], (None, None))[1]}
+                            "remaining_quantity": invoice_qty.get(invoice["detail_name"], (None, None))[1],
+                            "credited_ahead": (credited_ahead or Decimal(0)) / Decimal(str(invoice["conversion_factor"] or 1))}
                            for invoice in linked
                        ]})
     if selected:

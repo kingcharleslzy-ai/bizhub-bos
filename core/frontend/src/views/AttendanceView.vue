@@ -7,6 +7,8 @@ import { useAttendance, useAttendancePerson, type AttendancePerson, type Attenda
 import UiButton from '../components/ui/UiButton.vue'
 import UiDetailPanel from '../components/ui/UiDetailPanel.vue'
 import UiPageHeader from '../components/ui/UiPageHeader.vue'
+import UiSourceTag from '../components/ui/UiSourceTag.vue'
+import type { SourceOrigin } from '@/erpnext/sourceOrigin'
 import UiStatRow from '../components/ui/UiStatRow.vue'
 import UiTabs from '../components/ui/UiTabs.vue'
 import { useListDetail } from '../composables/useListDetail'
@@ -225,6 +227,9 @@ function refresh() {
   })
 }
 
+// 详情抽屉统一的中文「数据来源」（所有者 12-15；12-19 体检 P1-16）：考勤是系统按时导入的得力考勤。
+const ATTENDANCE_ORIGIN: SourceOrigin = { kind: 'system', label: '得力考勤导入', meaning: 'info' }
+
 const drawer = computed(() => {
   const person = selectedPerson.value
   if (!person) return null
@@ -346,6 +351,7 @@ function cellClass(cell: Cell) {
 
     <UiDetailPanel :open="Boolean(drawer)" :title="drawer?.title || ''" :subtitle="drawer?.subtitle" @close="clearSelection">
       <template v-if="drawer">
+        <UiSourceTag :origin="ATTENDANCE_ORIGIN" />
         <div v-if="!drawer.ready" class="att-empty">正在读取</div>
         <div v-else class="att-cal">
           <div v-for="name in ['一', '二', '三', '四', '五', '六', '日']" :key="name" class="att-cal__wd">{{ name }}</div>

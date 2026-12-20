@@ -3160,7 +3160,9 @@ async def _patrol_production(
         overdue = False
         if latest_ev and latest_ev.get("stage") in end_stages_set and not b_cfg.get("receiptHandoffOnly"):
             term_day = _day(latest_ev.get("stage_date"))
-            grace = int(b_cfg.get("restartGraceDays") or b_cfg.get("idleDays") or 7)
+            # 和炉台同读 restartDays（所有者参数“提炉/停炉后超过该天数仍未化料即告警”）；
+            # 以前读不存在的 restartGraceDays，落到 idleDays 31 天（体检 12-19 P1-6）。
+            grace = int(b_cfg.get("restartDays") or b_cfg.get("idleDays") or 7)
             if term_day and (today - term_day).days > grace:
                 overdue = True
 

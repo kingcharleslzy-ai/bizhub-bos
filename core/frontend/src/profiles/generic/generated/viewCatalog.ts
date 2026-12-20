@@ -2,7 +2,7 @@
 // Source entries: backend/modules/*/view_catalog_entries.py
 import type { ViewCatalogEntry } from '@/profileContract'
 
-export const VIEW_CATALOG_VERSION = "ece7d6a02904c58e"
+export const VIEW_CATALOG_VERSION = "107a1cd71fb0e35c"
 
 export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
   {
@@ -4815,6 +4815,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "transaction_date",
           "schedule_date",
           "remarks",
+          "is_subcontracted",
           {
             "items": [
               "name",
@@ -4861,6 +4862,111 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           }
         ],
         "title": "某年还没开应付单的采购订单，可限一家供应商"
+      },
+      {
+        "doctype": "Purchase Receipt",
+        "fields": [
+          "name",
+          "supplier",
+          "supplier_name",
+          "company",
+          "status",
+          "grand_total",
+          "posting_date",
+          "per_billed",
+          "remarks",
+          "is_return",
+          {
+            "items": [
+              "name",
+              "item_name",
+              "item_group",
+              "qty",
+              "uom",
+              "rate",
+              "amount",
+              "cost_center"
+            ]
+          }
+        ],
+        "filters": {
+          "company": "$company",
+          "docstatus": 1,
+          "is_return": 0,
+          "per_billed": [
+            "<",
+            100
+          ],
+          "posting_date": [
+            "between",
+            [
+              "$param.year-01-01",
+              "$param.year-12-31"
+            ]
+          ],
+          "supplier": "$param.supplier"
+        },
+        "id": "unbilled_receipts",
+        "kind": "list",
+        "limit": 2000,
+        "order_by": "posting_date desc, name desc",
+        "params": [
+          {
+            "label": "供应商（档案里的供应商名，不填就是全部）",
+            "name": "supplier",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "default": "$this_year",
+            "label": "年份",
+            "name": "year",
+            "required": false,
+            "type": "int"
+          }
+        ],
+        "title": "某年还没开完应付单的采购收货单（没开票部分＝价税合计×(100−已开票%)÷100，算进年度、当月采购），可限一家供应商"
+      },
+      {
+        "doctype": "Subcontracting Order",
+        "fields": [
+          "name",
+          "purchase_order",
+          "per_received",
+          "status"
+        ],
+        "filters": {
+          "company": "$company",
+          "docstatus": 1,
+          "supplier": "$param.supplier",
+          "transaction_date": [
+            "between",
+            [
+              "$param.year-01-01",
+              "$param.year-12-31"
+            ]
+          ]
+        },
+        "id": "subcontract_progress",
+        "kind": "list",
+        "limit": 2000,
+        "order_by": "transaction_date desc, name desc",
+        "params": [
+          {
+            "label": "供应商（档案里的供应商名，不填就是全部）",
+            "name": "supplier",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "default": "$this_year",
+            "label": "年份",
+            "name": "year",
+            "required": false,
+            "type": "int"
+          }
+        ],
+        "title": "某年委外单对应的采购单和收货进度（委外采购单的收货进度看这条），可限一家供应商"
       },
       {
         "doctype": "Payment Entry",
@@ -5438,6 +5544,61 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           }
         ],
         "title": "这家供应商某年还没开应付单的采购订单"
+      },
+      {
+        "doctype": "Purchase Receipt",
+        "fields": [
+          "name",
+          "posting_date",
+          "grand_total",
+          "per_billed",
+          {
+            "items": [
+              "item_name",
+              "qty",
+              "uom",
+              "rate",
+              "amount"
+            ]
+          }
+        ],
+        "filters": {
+          "company": "$company",
+          "docstatus": 1,
+          "is_return": 0,
+          "per_billed": [
+            "<",
+            100
+          ],
+          "posting_date": [
+            "between",
+            [
+              "$param.year-01-01",
+              "$param.year-12-31"
+            ]
+          ],
+          "supplier": "$param.supplier"
+        },
+        "id": "unbilled_receipts",
+        "kind": "list",
+        "limit": 200,
+        "order_by": "posting_date desc, name desc",
+        "params": [
+          {
+            "label": "供应商（档案里的供应商名）",
+            "name": "supplier",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "default": "$this_year",
+            "label": "年份",
+            "name": "year",
+            "required": false,
+            "type": "int"
+          }
+        ],
+        "title": "这家供应商某年还没开完应付单的采购收货单（没开票部分＝价税合计×(100−已开票%)÷100，算进年度采购）"
       },
       {
         "doctype": "Payment Entry",
@@ -6560,6 +6721,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         ],
         "filters": {
           "company": "$company",
+          "customer": "$param.customer",
           "docstatus": 1,
           "is_opening": "No",
           "posting_date": [
@@ -6586,9 +6748,15 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "name": "to_date",
             "required": true,
             "type": "date"
+          },
+          {
+            "label": "客户（账本里的客户名，不填就是全部）",
+            "name": "customer",
+            "required": false,
+            "type": "string"
           }
         ],
-        "title": "一段日期内销售单和退货各自的张数、价税合计、未收（页头的年度合计传 1 月 1 日到今天）"
+        "title": "一段日期内销售单和退货各自的张数、价税合计、未收（页头的年度合计传 1 月 1 日到今天；两行相加是净销售；可限一个客户）"
       },
       {
         "doctype": "Sales Invoice",
@@ -6605,6 +6773,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         ],
         "filters": {
           "company": "$company",
+          "customer": "$param.customer",
           "docstatus": 1,
           "is_opening": "No",
           "posting_date": [
@@ -6631,9 +6800,15 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "name": "to_date",
             "required": true,
             "type": "date"
+          },
+          {
+            "label": "客户（账本里的客户名，不填就是全部）",
+            "name": "customer",
+            "required": false,
+            "type": "string"
           }
         ],
-        "title": "一段日期内销售单和退货各自的张数和价税合计（页头“本月”传当月一号到今天）"
+        "title": "一段日期内销售单和退货各自的张数和价税合计（页头“本月”传当月一号到今天；两行相加是净销售；可限一个客户）"
       },
       {
         "doctype": "Payment Entry",
@@ -6650,6 +6825,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         "filters": {
           "company": "$company",
           "docstatus": 1,
+          "party": "$param.customer",
           "party_type": "Customer",
           "payment_type": "Receive",
           "posting_date": [
@@ -6675,9 +6851,15 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "name": "to_date",
             "required": true,
             "type": "date"
+          },
+          {
+            "label": "客户（账本里的客户名，不填就是全部）",
+            "name": "customer",
+            "required": false,
+            "type": "string"
           }
         ],
-        "title": "一段日期内收客户款的笔数和金额（页头“本月收款”传当月一号到今天）"
+        "title": "一段日期内收客户款的笔数和金额（页头“本月收款”传当月一号到今天；可限一个客户，和销售额同一个范围）"
       },
       {
         "doctype": "Sales Invoice",
@@ -6695,7 +6877,6 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "company": "$company",
           "docstatus": 1,
           "is_opening": "No",
-          "is_return": 0,
           "posting_date": [
             "between",
             [
@@ -6722,7 +6903,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "date"
           }
         ],
-        "title": "一段日期内按月的销售额（不含退货）"
+        "title": "一段日期内按月的净销售额（已减退货）"
       },
       {
         "filters": {

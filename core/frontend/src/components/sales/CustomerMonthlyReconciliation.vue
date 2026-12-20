@@ -24,7 +24,7 @@ const onlyReturns = computed({
   set: enabled => { void router.replace({ query: { ...route.query, section: 'monthly', returns: enabled ? '1' : undefined } }) },
 })
 const metricLabels: Record<string, string> = {
-  shipped_g: '发货', rejected_g: '已入账拒收', reported_g: '退货申报', received_g: '退货复称', invoiced_g: '开票',
+  shipped_g: '发货', rejected_g: '已入账拒收', reported_g: '退货申报', received_g: '退货实收', invoiced_g: '开票',
 }
 // 单据行的克重落在对应的列下：发货、退货／拒收、已开票。计划行不列（计划在“计划订单”看）。
 const metricColumn: Record<string, number> = { shipped_g: 1, rejected_g: 2, reported_g: 2, received_g: 2, invoiced_g: 3 }
@@ -64,7 +64,7 @@ function toggle(month: string) {
 
 const grams = (value: number) => `${fmtNumber(value, 1)} 克`
 function returned(totals: Totals) {
-  const main = totals.rejected_g ? grams(totals.rejected_g) : totals.received_g ? `复称 ${grams(totals.received_g)}` : ''
+  const main = totals.rejected_g ? grams(totals.rejected_g) : totals.received_g ? `实收 ${grams(totals.received_g)}` : ''
   const claim = totals.reported_g > totals.received_g ? `申报 ${grams(totals.reported_g)}` : ''
   return { main: main || (claim ? '' : '—'), claim }
 }

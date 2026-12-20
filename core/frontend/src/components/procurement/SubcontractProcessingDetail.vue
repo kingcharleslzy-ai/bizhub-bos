@@ -12,13 +12,16 @@ import { humanRemarks } from '@/erpnext/documents'
 import { useDocumentSourceOrigin } from '@/erpnext/sourceOrigin'
 import { useStockEntryGroup, useSubcontractingOrderDocuments, warehouseName, type ProcessingDoc, type ProcessingDocLine } from '@/erpnext/subcontractProcessing'
 import { supplierLink } from '@/erpnext/procurement'
-import { fmtMoney, fmtNumber, sayUom } from '@/utils/salesDisplay'
-import { closureFormula, day, descriptionLines, unitQuantity, type ItemTarget, type ProcessingBatch, type ProcessingOrder, type ProcessingRow, type UnitQuantity } from './processingLedger'
+import { fmtFixed, fmtMoney, fmtNumber, sayUom } from '@/utils/salesDisplay'
+import { day, descriptionLines, unitQuantity, type ItemTarget, type ProcessingBatch, type ProcessingOrder, type ProcessingRow, type UnitQuantity } from './processingLedger'
 
 const props = defineProps<{
   row: ProcessingRow
   unit: string
   digits: number
+  fixedDigits?: boolean
+  /** 列表全部行：合并回库时写同一张回库单还有哪几批。 */
+  rows?: ProcessingRow[]
   documentWords: { out: string; back: string }
   borrowSettlementLabel?: string
   itemTarget?: ItemTarget
@@ -49,8 +52,13 @@ const sourceOrigin = useDocumentSourceOrigin(() => {
 function fmtWeight(value: unknown) {
   if (value == null || value === '') return ''
   const parsed = Number(value)
-  return Number.isFinite(parsed) ? `${fmtNumber(parsed, props.digits)} ${props.unit}` : ''
+  if (!Number.isFinite(parsed)) return ''
+  return `${props.fixedDigits ? fmtFixed(parsed, props.digits) : fmtNumber(parsed, props.digits)} ${props.unit}`
 }
+
+// 等式里的一项：读不到写“—”（不当 0）。
+const term = (value: unknown) => fmtWeight(value) || '—'
+const signed = (value: unknown) => Number(value) < 0 ? `− ${term(Math.abs(Number(value)))}` : `+ ${term(value)}`
 
 const quantity = (rows: UnitQuantity[] | undefined) => unitQuantity(rows, props.unit)
 
@@ -72,15 +80,31 @@ const fields = computed(() => {
     add('回库', (batch.receipts || []).map((receipt) => day(receipt.posting_date)).filter(Boolean).join('、') || '还没回库')
     // 从外面直接进加工的（老系统按加工方对账表补录，原单上没有公司发出仓），和公司发出的批次算法不一样。
     if (batch.external_direct) add('料从哪来', '外面直接进的加工方，原单上没有公司发出仓')
-    add('投入', (batch.input_components || []).map((part) => `${part.component_role === 'processor_carryover' ? '带入余料' : '发出'} ${fmtWeight(part.weight_g) || '-'}`).join(' + ')
-      || fmtWeight(batch.sent_g))
-    for (const [label, weight] of [['回库成品', batch.returned_product_g], ['回库余料', batch.returned_residual_g], ['加工方留存', batch.retained_g],
-      ['原单报损', batch.reported_loss_g], ['独立报损', batch.independent_loss_g]] as const) add(label, fmtWeight(weight))
-    add('闭合', closureFormula(batch, fmtWeight))
-    add('闭合差额', fmtWeight(batch.difference_g))
-    // 原单记的投入和库存单合计对不上时两个数都写出来，不替哪一个圆。
-    if (batch.observed_input_g != null && batch.input_g != null && Math.abs(Number(batch.observed_input_g) - Number(batch.input_g)) > 0.05)
-      add('原单记投入', `${fmtWeight(batch.observed_input_g)}（库存单合计 ${fmtWeight(batch.input_g)}）`)
+    // 一次回库一条等式（所有者 12-19）：发货 + 上次余料 = 收货 + 这次余料 + 损耗 + 称重差异，数都照报表。
+    const equation = batch.equation
+    if (!equation) return list
+    const dispatch = term(equation.dispatch_g)
+    const booked = equation.ledger_dispatch_g
+    // 发货按实称或加工方单据（含按件器具的净重）；和账上发出不一样时两个数都写。
+    add('发货', booked != null && equation.dispatch_g != null && Math.abs(Number(booked) - Number(equation.dispatch_g)) >= 0.005
+      ? `${dispatch}（账上 ${term(booked)}）` : dispatch)
+    add('上次余料', term(equation.prior_residual_g))
+    const others = (props.rows || []).filter((other) => equation.batches.includes(String(other.raw.name)) && other.key !== row.key)
+    if (others.length) {
+      add('合并回库', `同一张回库单还收了 ${others.map((other) => `${other.date.slice(5)} 发出的 ${other.what}`).join('、')}`)
+      add('几批合计', `发货 ${term(equation.dispatch_total_g)} + 上次余料 ${term(equation.prior_residual_total_g)}`)
+    }
+    if (equation.return_name) {
+      add('收货', term(equation.received_g))
+      add('这次余料', term(equation.residual_g))
+      add('损耗', term(equation.loss_g))
+      if (equation.delivered_g != null) add('加工方交付', term(equation.delivered_g))
+      if (equation.weighing_diff_g != null) add('称重差异', signed(equation.weighing_diff_g).replace(/^\+ /, ''))
+      const weighing = equation.weighing_diff_g == null ? '' : ` ${signed(equation.weighing_diff_g)}`
+      add('等式', `${term(equation.dispatch_total_g)} + ${term(equation.prior_residual_total_g)} = ${term(equation.received_g)} + ${term(equation.residual_g)} + ${term(equation.loss_g)}${weighing}`)
+      if (equation.difference_g != null && Math.abs(Number(equation.difference_g)) >= 0.005) add('两边差', term(equation.difference_g))
+      if (equation.missing.length) add('读不到', equation.missing.join('、'))
+    } else if (equation.missing.length) add('读不到', equation.missing.join('、'))
     return list
   }
   if (!order) return list
@@ -101,11 +125,10 @@ const fields = computed(() => {
   }
   if (order.direct_ship_offset) add('在途直发客户', `回货里扣掉 ${fmtWeight(order.direct_ship_offset)}`)
   if (row.out && order.remaining) add('还在外面', fmtWeight(order.remaining))
-  // 加工费照委外单服务行金额；对账进度照对应采购订单的已开票比例。
-  if (order.fee_amount) {
-    const billed = order.per_billed == null ? '' : order.per_billed >= 100 ? '，已对账' : order.per_billed > 0 ? '，部分对账' : '，未对账'
-    add('加工费', `${fmtMoney(order.fee_amount)}${billed}`)
-  }
+  // 加工费照委外单服务行金额；对账进度照对应采购订单的已开票比例。记成 0 的明写“未定价”，不藏起来
+  // （所有者 11-22 缺价不按 0 记；体检 12-19 有两张委外单记 0 看不出漏了）。
+  const billed = order.per_billed == null ? '' : order.per_billed >= 100 ? '，已对账' : order.per_billed > 0 ? '，部分对账' : '，未对账'
+  add('加工费', order.fee_amount ? `${fmtMoney(order.fee_amount)}${billed}` : `未定价（${fmtMoney(0)}）`)
   add('最近一次收回', row.backDate)
   return list
 })
@@ -119,10 +142,11 @@ function documentTitle(doc: ProcessingDoc) {
 }
 
 function lineQty(line: ProcessingDocLine) {
-  const digits = sayUom(line.uom) === props.unit ? props.digits : 3
-  const extra = [line.rejected ? `报废 ${fmtNumber(line.rejected, digits)}` : '', line.loss ? `损耗 ${fmtNumber(line.loss, digits)}` : '']
+  const same = sayUom(line.uom) === props.unit
+  const show = (value: unknown) => same && props.fixedDigits ? fmtFixed(value, props.digits) : fmtNumber(value, same ? props.digits : 3)
+  const extra = [line.rejected ? `报废 ${show(line.rejected)}` : '', line.loss ? `损耗 ${show(line.loss)}` : '']
     .filter(Boolean).join('，')
-  return `${fmtNumber(line.qty, digits)} ${sayUom(line.uom)}${extra ? `（${extra}）` : ''}`
+  return `${show(line.qty)} ${sayUom(line.uom)}${extra ? `（${extra}）` : ''}`
 }
 
 function lineWhere(line: ProcessingDocLine) {

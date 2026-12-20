@@ -1,10 +1,13 @@
 """客户应收取付款台账，欠税票取有开票约定的销售额与销项税票。"""
 
+import json
 from collections import defaultdict
 from decimal import Decimal
 
 import frappe
 from frappe import _
+
+from bizhub_erp.return_claims import customer_cases
 
 OPENING_KEY_PREFIX = "bos:sales_opening:unbilled:"
 NOTE = "未开税票金额按期初未开票余额、应开票销售和销项税票的价税合计计算。客户欠款取应收台账。"
@@ -51,6 +54,14 @@ def opening_order_lines(company, customer=None, as_of_date=None):
         where so.docstatus = 1 and so.company = %(company)s and so.bizhub_source_key like %(opening)s{only}
               {through('so.transaction_date')}
     """, params, as_dict=True)
+
+
+def physical_case_lines(cases):
+    """要退实物的退货案对应的原发货行。12-16 起退货确认即开红字、挂原发货行不动库存，靠它认“实物退回”，
+    不再误记“商业扣重”；明说不退实物的退货案（如按比例扣重）照旧是商业扣重。"""
+    return {(item.get("original_delivery"), item.get("original_delivery_item"))
+            for case in cases if case.get("physical_return_mode") != "not_required"
+            for item in case.get("items") or () if item.get("original_delivery")}
 
 
 def opening_qty(row):
@@ -116,15 +127,23 @@ def balances(company, customer=None, as_of_date=None):
           and not exists (select 1 from `tabVAT Invoice Face Line` f where f.parent=v.name)
     """, params, pluck=True))
     items = {}
-    for party, code, name, unit, qty, amount, returned, physical in frappe.db.sql(f"""
+    # 不动库存、挂原发货行的红字单逐行留原发货行，好按退货案认实物退回还是商业扣重。
+    origin = "case when s.is_return=1 and s.update_stock=0 and coalesce(d.is_return,0)=0 then coalesce(nullif(i.{0}, ''), o.{0}) end"
+    sales = frappe.db.sql(f"""
         select s.customer,i.item_code,it.item_name,it.stock_uom,sum(i.stock_qty),
                sum(case when s.base_net_total!=0 then i.base_net_amount*s.base_grand_total/s.base_net_total else 0 end),
-               s.is_return, coalesce(d.is_return,0) or s.update_stock
+               s.is_return, coalesce(d.is_return,0) or s.update_stock,
+               {origin.format("delivery_note")} as origin_delivery, {origin.format("dn_detail")} as origin_line
         from `tabSales Invoice` s join `tabSales Invoice Item` i on i.parent=s.name
         join tabItem it on it.name=i.item_code left join `tabDelivery Note` d on d.name=i.delivery_note
+        left join `tabSales Invoice Item` o on o.name=i.sales_invoice_item
         where {sale_scope} group by s.customer,i.item_code,it.item_name,it.stock_uom,s.is_return,
-          coalesce(d.is_return,0) or s.update_stock
-    """, params):
+          coalesce(d.is_return,0) or s.update_stock, origin_delivery, origin_line
+    """, params)
+    credit_customers = sorted({row[0] for row in sales if row[8]})
+    case_lines = physical_case_lines(customer_cases(company, json.dumps(credit_customers))) if credit_customers else set()
+    for party, code, name, unit, qty, amount, returned, physical, origin_delivery, origin_line in sales:
+        physical = physical or (origin_delivery, origin_line) in case_lines
         items[code] = name, unit
         detail = details[party, code]
         field = "shipped_qty" if not returned else ("returned_qty" if physical else "deducted_qty")

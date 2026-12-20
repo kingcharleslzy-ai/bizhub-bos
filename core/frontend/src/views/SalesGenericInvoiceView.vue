@@ -67,7 +67,10 @@ const stateTabs = computed(() => VAT_MATCH_STATES.map((item) => ({
     ? allRows.value.filter((row) => !item.value || row.matchState === item.value).length
     : null,
 })))
-const openTodoCount = computed(() => allRows.value.filter((row) => isVatOpenTodo(row.matchState)).length)
+// 页头三格跟着公司、客户筛选走（体检 P1-4），不再顶部全公司、下面单客户。
+const scopeRows = computed(() => allRows.value.filter((row) => (!route.query.entity || row.payer_entity === route.query.entity)
+  && (!route.query.party || row.party_name === route.query.party)))
+const openTodoCount = computed(() => scopeRows.value.filter((row) => isVatOpenTodo(row.matchState)).length)
 
 const rows = computed(() => allRows.value
   .filter((row) => (!route.query.entity || row.payer_entity === route.query.entity)
@@ -147,9 +150,9 @@ function clearFilters() {
       </template>
     </UiPageHeader>
     <UiStatRow v-if="vatReady" label="发票汇总" class="desktop-sales-strip">
-      <div class="ui-stat"><span>{{ year }} 年开票</span><b>{{ money(total(allRows)) }}</b><small>{{ allRows.length }} 张</small></div>
+      <div class="ui-stat"><span>{{ year }} 年开票</span><b>{{ money(total(scopeRows)) }}</b><small>{{ scopeRows.length }} 张</small></div>
       <div class="ui-stat" :class="{ 'is-notice': openTodoCount > 0 }"><span>没挂完</span><b>{{ openTodoCount }}<small>张</small></b></div>
-      <div v-if="files?.data && !files.hasNextPage" class="ui-stat"><span>缺原件</span><b>{{ allRows.filter(row => !withOriginal.has(row.name)).length }}<small>张</small></b><small>有原件 {{ allRows.filter(row => withOriginal.has(row.name)).length }} 张</small></div>
+      <div v-if="files?.data && !files.hasNextPage" class="ui-stat"><span>缺原件</span><b>{{ scopeRows.filter(row => !withOriginal.has(row.name)).length }}<small>张</small></b><small>有原件 {{ scopeRows.filter(row => withOriginal.has(row.name)).length }} 张</small></div>
     </UiStatRow>
     <!-- 筛选栏只占一行（所有者 12-09 批，共用 UiFilterBar）：左边挂接状态和搜索；中间客户；票状态、公司、发票标签、业务标签
          收进“筛选 (N)”并在下面列成可删小标签；最右年份、某天和刷新小图标。 -->

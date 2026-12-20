@@ -271,10 +271,14 @@ def _trim(value: Any) -> Any:
         return {key: _trim(item) for key, item in value.items()
                 if not str(key).startswith("_") and key not in ("owner", "modified_by", "idx", "doctype")
                 and item not in (None, "", [])}
+    # 截断时明说截了多少，免得模型当成后面没有数据（#469，审计 B8）。
     if isinstance(value, list):
-        return [_trim(item) for item in value[:60]]
+        kept = [_trim(item) for item in value[:60]]
+        if len(value) > 60:
+            kept.append(f"（结果已截断：共 {len(value)} 行，只显示前 60 行；可缩小筛选条件或分页再查）")
+        return kept
     if isinstance(value, str) and len(value) > 800:
-        return value[:800] + "…"
+        return value[:800] + f"…（已截断：全文 {len(value)} 字，只显示前 800 字）"
     return value
 
 

@@ -90,7 +90,7 @@ export function salesMonthlyProfile() {
   return pack?.salesMonthlyReconciliation
 }
 
-// 退货案件（原生待办上的退货栏）：一件一行，进度、实物、申报和复称克重、处置；逐块看原发货。
+// 退货案件（原生待办上的退货栏）：一件一行，进度、实物、申报和实收克重、处置；逐块看原发货。
 export interface ReturnCaseItem {
   [field: string]: number | string | null | undefined
   item_name?: string | null
@@ -117,7 +117,7 @@ export interface ReturnCase {
 }
 // 退货案件代号的说法，和老系统退货负责方一致。
 export const RETURN_CASE_LABELS: Record<string, Record<string, string>> = {
-  lifecycle: { reported: '客户提出', accepted: '我方同意', in_transit: '已寄出', received_pending_weigh: '已签收待复称', weighed: '已复称', closed: '已闭合' },
+  lifecycle: { reported: '客户提出', accepted: '我方同意', in_transit: '已寄出', received_pending_weigh: '已签收待入库', weighed: '已收货', closed: '已闭合' },
   physical: { required: '退实物', not_required: '不退实物' },
   inventory: { pending: '待回库', review_required: '待复核', applied: '已回库', not_applicable: '不涉及' },
   financial: { existing_quality_reject: '按质量拒收处理', pending: '待处理', confirmed: '已确认', not_applicable: '不涉及' },

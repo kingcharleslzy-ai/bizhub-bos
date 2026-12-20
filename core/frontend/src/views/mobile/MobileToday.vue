@@ -31,7 +31,7 @@ import { ATTENTION_LABELS, type AttentionItem } from '@/erpnext/attention'
 import { siteToday, useScopedRead } from '@/erpnext/documents'
 import { useDayActivity, type ActivityEvent } from '@/erpnext/companyActivity'
 import { fmtNumber, sayUom } from '@/utils/salesDisplay'
-import { itemLabel, salesOrderLines, useDueOrders, useSalesActivityTotals, useTradeNetSales, type SalesDocType } from '@/erpnext/sales'
+import { itemLabel, netSales, salesOrderLines, useDueOrders, useSalesActivityTotals, useTradeNetSales, type SalesDocType } from '@/erpnext/sales'
 import { useProcurementTotals } from '@/erpnext/procurement'
 import {
   growthSystems,
@@ -180,10 +180,8 @@ const stats = computed<MobileStat[]>(() => {
   const money = (value: unknown) => wan(value)
   if (!hasProductionProfile()) return items
   if (canSales.value) {
-    const monthRows = sales.value?.monthSales.data || []
-    const sold = monthRows.filter((row) => !row.is_return)
-    const soldTotal = sold.reduce((sum, row) => sum + Number(row.total || 0), 0)
-    const soldCount = sold.reduce((sum, row) => sum + Number(row.n || 0), 0)
+    // 净销售（已减退货），所有者 12-19「全站统一按净销售（已减退货）显示」。
+    const { total: soldTotal, n: soldCount } = netSales(sales.value?.monthSales.data)
     const paid = sales.value?.monthPaid.data?.[0]
     if (soldCount) items.push({ label: '销售', ...money(soldTotal), note: `${soldCount} 笔`, to: '/mobile/business' })
     if (paid?.n && paid.total != null) items.push({ label: '回款', ...money(paid.total), note: `${paid.n} 笔`, to: '/mobile/business' })

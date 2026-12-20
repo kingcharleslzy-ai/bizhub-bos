@@ -19,7 +19,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from backend.architecture.profile_registry import get_runtime_registry
+from backend.architecture.profile_registry import RuntimeRegistryError, get_runtime_registry
+from backend.kernel.runtime.public import batch_label
 
 from .business_evidence_media_service import document_original_files, read_evidence_file
 from .source_file_service import DOCUMENT_EXTENSIONS, MAX_IMAGE_PIXELS, PDF_WINDOW_MAX_PAGES, read_source_file
@@ -27,7 +28,13 @@ from .workbook_preview_service import load_workbook_sheets
 
 OFFICE_SYNC_SCOPE = "office-sync"
 _RESOLVED_MARK = "office-sync-resolved:"
-_FINGERPRINT_RE = re.compile(r"原件指纹\s*([0-9a-f]{12})")
+# 原件指纹只给程序认（关单核同一原件、补挂原件、照片批号），12-19 起写在待办说明的隐藏标记里，不进给人看的正文
+# （体检 P1-10）；老待办正文里的“原件指纹 xxx”照样认。
+_FINGERPRINT_RE = re.compile(r'(?:原件指纹\s*|data-bizhub-office-digest=")([0-9a-f]{12})')
+_DIGEST_MARK = '<p data-bizhub-office-digest="{}"></p>'
+# 员工电脑上的个人目录前缀（Users/<账号>/Desktop）不进待办正文，只留业务目录名。
+_PROFILE_DIRS = {"desktop", "桌面", "documents", "文档", "downloads", "下载"}
+_PHOTO_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".heic", ".bmp"})
 
 
 class Decision(BaseModel):
@@ -358,7 +365,8 @@ async def todo(erp, key, description, *, apply, close=False, item: dict | None =
             if rows and rows[0]["status"] == "Open":
                 await erp.update("ToDo", rows[0]["name"], {"status": "Closed"})
         else:
-            values, todo_name = {"description": escape(description), "status": "Open"}, (rows[0]["name"] if rows else None)
+            mark = _DIGEST_MARK.format(item["digest"][:12]) if item and item.get("digest") else ""
+            values, todo_name = {"description": escape(description) + mark, "status": "Open"}, (rows[0]["name"] if rows else None)
             if not rows:
                 created = await erp.insert("ToDo", {**values, "bizhub_source_key": key, "bizhub_todo_key": key})
                 todo_name = (created or {}).get("name") or next(iter(r["name"] for r in await erp.list("ToDo", fields=["name"], live=True, filters=[["bizhub_source_key", "=", key]])), None)
@@ -402,9 +410,21 @@ STATEMENTS = {
 
 
 def source_label(item):
+    """给人看的来源：谁的哪个文件、在哪个业务目录。员工电脑的个人目录前缀和原件指纹不写（12-19 体检 P1-10：
+    值班台照抄进问所有者的话里）；指纹另写在待办的隐藏标记里给程序认（见 ``todo``）。"""
     path = PureWindowsPath(item["windows_path"])
-    directory = "/".join(part for part in path.parent.parts[-3:] if part != path.anchor)
-    return f"{item['label']}的《{path.name}》（{directory or '根目录'}，原件指纹 {item['digest'][:12]}）"
+    parts = [part for part in path.parent.parts if part != path.anchor]
+    if len(parts) >= 2 and parts[0].casefold() == "users":
+        parts = parts[2:]
+    while parts and parts[0].casefold() in _PROFILE_DIRS:
+        parts = parts[1:]
+    directory = "/".join(parts[-3:])
+    return f"{item['label']}的《{path.name}》（{directory or '桌面'}）"
+
+
+def _history_note(history_from: str) -> str:
+    """企业设了起算日的，待办说明里写明：值班台照它只核起算日以后的记录，起算前的不问所有者（所有者第二节“老数据”）。"""
+    return f"{history_from} 以前的老记录只作历史，不比对、不问所有者。" if history_from else ""
 
 
 def _source_path_key(prefix: str, item: dict) -> str:
@@ -416,9 +436,15 @@ def _source_path_key(prefix: str, item: dict) -> str:
     return f"{OFFICE_SYNC_SCOPE}:{prefix}:{digest}"
 
 
-async def reconcile(erp, decision, item, tolerance, apply):
+async def reconcile(erp, decision, item, tolerance, apply, history_from=""):
     key = _source_path_key("reconcile", item)
-    note = f"{decision.party or '往来方待核'}，{decision.start} 至 {decision.end}，声明金额 {decision.amount}，数量 {decision.quantity}。{decision.evidence}。来源：{source_label(item)}。"
+    period = (str(decision.start or "")[:10], str(decision.end or "")[:10])
+    if history_from and all(period) and period[0] <= period[1] < history_from:
+        # 整张对账单都在起算日以前：老数据只作历史，不比对、不开待办（所有者第二节“老数据只指 2026 年以前”）。
+        await todo(erp, key, "", apply=apply, close=True, current_digest=item["digest"])
+        return {"status": "before_history_from", "history_from": history_from}
+    note = (f"{decision.party or '往来方待核'}，{decision.start} 至 {decision.end}，声明金额 {decision.amount}，数量 {decision.quantity}。"
+            f"{decision.evidence}。来源：{source_label(item)}。{_history_note(history_from)}")
     spec = STATEMENTS.get(decision.doctype)
     try:
         start = date.fromisoformat(decision.start or "")
@@ -496,14 +522,14 @@ async def apply_decision(erp, decision, item, profile, apply, services):
     if unread and decision.category in {"general_office_reference", "statement_reconciliation"}:
         # 没读全的：对账单不据片段算差额，一般参考也不静默归档，落关注交人核（事项 #419）。
         return await todo(erp, _source_path_key("reconcile", item),
-                          f"原件未全读（{unread}），分类、金额和差额待核。{decision.evidence}。来源：{source_label(item)}。",
-                          apply=apply, item=item)
+                          f"原件未全读（{unread}），分类、金额和差额待核。{decision.evidence}。来源：{source_label(item)}。"
+                          + _history_note(profile.history_from), apply=apply, item=item)
     if decision.category == "general_office_reference":
         await todo(erp, _source_path_key("voucher-review", item), "", apply=apply, close=True, current_digest=item["digest"])
         await todo(erp, _source_path_key("reconcile", item), "", apply=apply, close=True, current_digest=item["digest"])
         return {"status": "archived"}
     if decision.category == "statement_reconciliation":
-        return await reconcile(erp, decision, item, profile.tolerance, apply)
+        return await reconcile(erp, decision, item, profile.tolerance, apply, profile.history_from)
     photo = decision.category == "batch_item_photo"
     kind = "Batch" if photo else decision.doctype
     key = _source_path_key("voucher-review", item)
@@ -514,13 +540,16 @@ async def apply_decision(erp, decision, item, profile, apply, services):
         alert = "所列交期早于单据日期，请核实原件日期后再归档或立项。"
         return await todo(erp, key, f"{original_name} {alert}{decision.evidence}。来源：{source_label(item)}", apply=apply, item=item)
     raw_refs = [r.strip() for r in ([decision.reference] if decision.reference else []) + list(decision.references or ()) if r and r.strip()]
-    refs = list(dict.fromkeys(r for r in raw_refs if r in evidence))
+    # 单号须原样出现在原文里（防模型编号）。批次照片例外：说明准许模型把“demo-a01-001/001.jpg”这类目录加数字文件名
+    # 还原成大写批号，原文里本就没有这串字；照片的防线是下面按路径重认批号（企业 resolve_batch 或批号格式比对），
+    # 不再用原样包含卡掉。
+    refs = list({r.casefold(): r for r in raw_refs}.values()) if photo else list(dict.fromkeys(r for r in raw_refs if r in evidence))
     docs: list[dict[str, Any]] = []
-    if photo and len(refs) == 1 and decision.evidence and Path(original_name).suffix.lower() in {
-        ".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", ".heic", ".bmp",
-    }:
+    if photo and len(refs) == 1 and decision.evidence and Path(original_name).suffix.lower() in _PHOTO_SUFFIXES:
         if profile.resolve_batch:
-            docs = await profile.resolve_batch(erp, item["windows_path"], refs[0])
+            # 一张照片只挂一个批次：同一晶号查出几条启用批次（如期初批和轮次批并存）就交人核，不一并挂。
+            found = await profile.resolve_batch(erp, item["windows_path"], refs[0])
+            docs = found if len(found) == 1 else []
         elif {m.group().casefold() for m in re.finditer(profile.batch_pattern, evidence, re.I)} == {refs[0].casefold()}:
             docs = await erp.list("Batch", fields=["name", "image"], live=True,
                                   filters=[["disabled", "=", 0], ["name", "=", refs[0]]])
@@ -573,10 +602,15 @@ _OFFICE_DUTY_HINT = (
     "这是员工电脑采集的办公文件待办，原件已作为私有 File 挂在本待办（ToDo）下。"
     "先用 original_source_read(source_kind='todo_attachment', source_id=<ToDo编号或task_id>, sheet=..., start_row=..., page=...) 按表/按页精读原件，再核对正式记录。"
     "【防重复改账铁律】若既有进度备注（notes）和正式单据已证实前序轮次按所有者答复完成了改账，严禁重复改账！"
+    "待办说明写了起算日的，起算日以前的老记录只作历史：不比对、不补记、不问所有者，只核起算日以后的；"
+    "问所有者的话里不写原件指纹、电脑目录这类内部信息。"
     "办结方式（保持 ToDo 为 Open，调用 duty_board action='finish' outcome='done' 时通过 readback_json 交由负责方归档并原子关单）："
     "1) 已有所有者答复且核实正式账已办妥或无需改账：传 readback={'verified': True, ...} 直接 finish(done)；"
     "2) 核实账实一致零差额的对账表：在 readback 中带 'targets': ['Customer:<客户名>'] 或 ['Supplier:<供方名>']（把原表归档至往来方私有附件）并 finish(done)；"
     "3) 凭证附件核清对应 1～N 张有效单据（如 Stock Entry 修订单、Purchase Order、Delivery Note）：在 readback 中带 'targets': ['单据类型:单号', ...] 并 finish(done)；"
+    "先核目标单据的类型、往来方、单号或批号都和原件对得上，不把甲方或甲单的文件挂到乙单上；"
+    "单件实物照片（来源目录或文件名点名了一个批号）只挂它自己的批次 'Batch:<批号>'（写 ERPNext 里的完整批号，或能唯一认出的短批号如 A01-001），"
+    "严禁挂到多批次共用的入库单、发货单上（那样同单其他批次的档案卡都会串出这张照）；"
     "4) 账上尚无对应订单的新采购/销售合同：在 readback 中带 'contract': {'party_type': 'Supplier或Customer', 'party_name': '<名称>', 'start_date': 'YYYY-MM-DD', 'contract_terms': '<要点>'} 建官方 Contract 挂原件留底（不自动建应付/应收账）；若交期早于合同日期或要素冲突拿不准先 ask 所有者；"
     "5) 常规社保/个税完税证明、工会回单、宣传画册、证照扫描件等一般办公参考：在 readback 中带 'reference_only': True 并 finish(done)；"
     "6) 读完原件确有未解释账差或往来方冲突：用 duty_board(action='ask') 一句大白话问清所有者；若同一笔账差已在另一条未结关联待办提问所有者（尚无答复），用 duty_board(action='finish', outcome='watch', summary='关联待办 <编号> 已提问所有者，待答复后一并核对') 转为关注，切勿用 note(release=true) 反复空转。"
@@ -589,15 +623,55 @@ async def _resolve_party_name(erp, pt: str, pn: str) -> str | None:
     return str(rows[0]["name"]) if len(rows) == 1 else None
 
 
+async def _resolve_batch_ref(erp, ref: str) -> list[dict[str, Any]]:
+    """按完整批号或短批号（如 A01-001，批号里“物料:”前缀和“@轮次”后缀之外的那段）认启用批次。"""
+    short = re.split("[@＠]", ref, maxsplit=1)[0].casefold()
+    rows = await erp.list("Batch", fields=["name", "item", "image"], live=True, filters=[["disabled", "=", 0]],
+                          or_filters=[["name", "=", ref], *(["name", "like", f"{head}{ref}{tail}"]
+                                      for head, tail in (("%:", ""), ("%:", "@%"), ("%:", "＠%"), ("", "@%"), ("", "＠%")))])
+    return [row for row in rows if row["name"] == ref or (
+        not re.search("[@＠]", ref) and _batch_short(row["name"], row["item"]).casefold() == short)]
+
+
+def _batch_short(name: str, item: str | None) -> str:
+    return re.split("[@＠]", batch_label(name, item), maxsplit=1)[0]
+
+
+def _office_profile():
+    try:
+        return get_runtime_registry().resolve_capability("office.archive.sync_profile", "office_sync_profile")()
+    except RuntimeRegistryError:
+        return None
+
+
+def _photo_named_batches(profile, fname: str, source_text: str) -> set[str]:
+    """单件实物照片防挂错（#4640）：原件来源（目录和文件名，待办说明里“《文件名》（目录）”那一段）点名的批号。
+
+    为什么：把单件实物照挂到了多批共用的入库单上，同单其他批次的档案卡没有
+    单独照时会改看入库单原图，于是串出别人的照片。只认来源目录和文件名里的批号（企业批号格式），不读模型判断文字、
+    不猜照片内容；来源没点名批号的照片（如装箱单翻拍）照常按单据归档。
+    """
+    if profile is None or not profile.batch_pattern:
+        return set()
+    sources = re.findall(r"《[^》]*》（[^（）]*）", source_text)
+    text = sources[-1] if sources else fname
+    return {m.group().casefold() for m in re.finditer(profile.batch_pattern, text, re.I)}
+
+
 async def _apply_readback_archival(
     erp, todo_name: str, todo_files: list[dict[str, Any]], readback: Mapping[str, Any], *, allow_implicit_party: bool = True,
+    source_text: str = "",
 ) -> bool:
     _ = todo_name
     if not todo_files:
         return False
     f0 = todo_files[0]
     fname = str(f0.get("file_name") or Path(str(f0.get("file_url") or "source.bin")).name)
+    photo = Path(fname).suffix.lower() in _PHOTO_SUFFIXES
+    profile = _office_profile() if photo else None
+    named = _photo_named_batches(profile, fname, source_text) if photo else set()
     targets: list[tuple[str, str]] = []
+    batch_images: dict[str, str] = {}
     if isinstance(c := readback.get("contract"), Mapping):
         pt, pn, sdt = str(c.get("party_type") or "").strip(), str(c.get("party_name") or "").strip(), str(c.get("start_date") or "").strip()
         date.fromisoformat(sdt)
@@ -621,7 +695,20 @@ async def _apply_readback_archival(
             if not resolved_pn:
                 raise ValueError(f"未找到唯一往来方 {dt}:{nm}")
             targets.append((dt, resolved_pn))
+        elif dt == "Batch":
+            # 批次不是提交制单据，按单号找有效单（docstatus=1）永远找不到；以前因此单块照只能挂到入库单上（#4640）。
+            docs = await _resolve_batch_ref(erp, nm)
+            if len(docs) != 1:
+                raise ValueError(f"未找到唯一启用批次 Batch:{nm}（同号几条时写 ERPNext 里的完整批号）")
+            batch = docs[0]
+            if named and _batch_short(batch["name"], batch["item"]).casefold() not in named:
+                raise ValueError(f"{fname} 的来源目录和文件名点名的是 {'、'.join(sorted(named)).upper()}，不是 Batch:{nm}")
+            targets.append((dt, str(batch["name"])))
+            batch_images[str(batch["name"])] = str(batch.get("image") or "")
         else:
+            if named:
+                raise ValueError(f"{fname} 是单件实物照片（来源目录和文件名点名了 {'、'.join(sorted(named)).upper()}），"
+                                 f"只挂对应批次 Batch:<批号>，不挂到 {dt}:{nm}（多批共用的单会让同单其他批次的档案卡串出这张照）")
             docs = await _resolve_voucher_ref(erp, dt, nm)
             if len(docs) != 1:
                 raise ValueError(f"未找到唯一有效单据 {dt}:{nm}")
@@ -633,8 +720,22 @@ async def _apply_readback_archival(
                     targets.append((pt, resolved_pn))
     if targets:
         data = await read_evidence_file(erp, f0)
+        batch_folder = profile.folders.get("Batch") if profile else None
         for dt, nm in targets:
-            await _ensure_private_file(erp, dt, nm, fname, data)
+            file_row = await _ensure_private_file(erp, dt, nm, fname, data)
+            if not file_row:
+                raise ValueError(f"{fname} 没挂上 {dt}:{nm}")
+            if dt == "Batch" and batch_folder:
+                # 与办公同步自动归档（apply_decision）同一口径：批次上的单件照打企业配置的单件照标签、进对应文件夹，
+                # 批次还没有代表图就设成代表图；档案卡按这个标签取图。
+                registry = get_runtime_registry()
+                classify = registry.resolve_capability("platform.operations.composition", "attachment_classification")
+                apply_classifications = registry.resolve_capability(
+                    "platform.operations.composition", "apply_attachment_classifications")
+                change = classify(file_row, [batch_folder[0]], batch_folder[1], set_parent_image=not batch_images.get(nm))
+                if change and (await apply_classifications(
+                        erp, [{**change, "keep_parent_image": True}], preview=False)).get("skipped"):
+                    raise ValueError(f"{fname} 挂上 {dt}:{nm} 后单件照标签没打上")
             if dt in {"Customer", "Supplier"}:
                 await erp.production_reason(dt, nm, f"值班台核平办公对账单归档（{fname}）", preview=False)
         return True
@@ -648,7 +749,7 @@ async def office_sync_duty_resolved(event: dict[str, Any], *, db: Any = None, ow
         return True
     erp = _erp_client()
     try:
-        rows = await erp.list("ToDo", fields=["name", "status"], filters=[["bizhub_todo_key", "=", todo_key], ["status", "=", "Open"]], live=True)
+        rows = await erp.list("ToDo", fields=["name", "status", "description"], filters=[["bizhub_todo_key", "=", todo_key], ["status", "=", "Open"]], live=True)
         if not rows:
             return True
         todo_name = str(rows[0]["name"])
@@ -662,7 +763,8 @@ async def office_sync_duty_resolved(event: dict[str, Any], *, db: Any = None, ow
             )
             has_owner_reply = bool(owner_comments)
         if isinstance(readback, Mapping) and readback:
-            if await _apply_readback_archival(erp, todo_name, todo_files, readback, allow_implicit_party=not has_owner_reply):
+            if await _apply_readback_archival(erp, todo_name, todo_files, readback, allow_implicit_party=not has_owner_reply,
+                                              source_text=str(rows[0].get("description") or "")):
                 return True
             if bool(readback.get("reference_only")) or has_owner_reply:
                 return True

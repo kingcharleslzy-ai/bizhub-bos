@@ -1826,10 +1826,10 @@ def _sync_return_case(action, *, write=False, preview=False):
 	description = "<br>".join(escape(line) for line in (
 		f"退货案 {case.case_no}　{case.customer_name or ''}",
 		f"退货 {'、'.join(counted)}。" if counted and len(counted) == len(current) else
-		f"申报 {grams(case.claimed_weight_g)}，复称 {grams(case.actual_received_weight_g)}。",
+		f"申报 {grams(case.claimed_weight_g)}，实收 {grams(case.actual_received_weight_g)}。",
 		*(f"{row.crystal_id or row.item_name or row.source_key}：退货 {quantities[str(row.item_index)]}。"
 		  if str(row.item_index) in quantities else
-		  f"{row.crystal_id or row.source_key}：申报 {grams(row.claimed_weight_g)}，复称 {grams(row.actual_weight_g)}。"
+		  f"{row.crystal_id or row.source_key}：申报 {grams(row.claimed_weight_g)}，实收 {grams(row.actual_weight_g)}。"
 		  for row in current),
 		*([f"待办事项：{reason}"] if reason else []),
 	))

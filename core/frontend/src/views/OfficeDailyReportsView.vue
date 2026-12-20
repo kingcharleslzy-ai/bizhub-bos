@@ -21,6 +21,8 @@ import UiButton from '../components/ui/UiButton.vue'
 import { privacyLocked } from '@/privacyMask'
 import UiDetailPanel from '../components/ui/UiDetailPanel.vue'
 import UiPageHeader from '../components/ui/UiPageHeader.vue'
+import UiSourceTag from '../components/ui/UiSourceTag.vue'
+import type { SourceOrigin } from '@/erpnext/sourceOrigin'
 import { useListDetail } from '../composables/useListDetail'
 
 // 办公室 · 日报（W54）：当月和上个月两张月历并排（窄屏上下），更早的月份一行一月、点开看月历。
@@ -28,7 +30,7 @@ import { useListDetail } from '../composables/useListDetail'
 // 有日报的日子底下一条绿线；过去的日子没收到标淡黄“没收到”；以后的日子灰掉。
 // 点一天右侧直接出原图（便笺上挂的文件），可左右切前后一天。
 // 地址参数：?month=YYYY-MM（定年份并展开那个月）；?sel=YYYY-MM-DD 右侧详情。
-type DayState = 'has' | 'miss' | 'future' | 'before' | 'today'
+type DayState = 'has' | 'miss' | 'future' | 'before' | 'today' | 'rest'
 type DayRow = { date: string, day: number, weekday: number }
 type MonthRow = OfficeDailyMonth & { dayRows: DayRow[] }
 
@@ -76,7 +78,8 @@ function dayRow(date: string): DayRow {
   return { date, day: day || 0, weekday: weekday === 0 ? 7 : weekday }
 }
 
-const STATE_OF: Record<OfficeDailyState, DayState> = { received: 'has', missing: 'miss', today: 'today', future: 'future', before: 'before' }
+// 休息日（企业节假日表，没配按周日）没发日报不算缺（12-19 体检 P1-17）。
+const STATE_OF: Record<OfficeDailyState, DayState> = { received: 'has', missing: 'miss', today: 'today', future: 'future', before: 'before', rest: 'rest' }
 function dayState(day: DayRow): DayState {
   return STATE_OF[summary.value?.states?.[day.date] || 'before'] || 'before'
 }
@@ -171,6 +174,12 @@ const dayReports = computed<OfficeDailyNote[]>(() => (detailDate.value
   : []))
 const selectedReport = computed(() => dayReports.value[0] || null)
 const selectedFile = computed(() => selectedReport.value?.files?.[0] || null)
+// 详情抽屉统一的中文「数据来源」（所有者 12-15；12-19 体检 P1-16）：日报是从群里认出来的，标群名。
+const reportOrigin = computed<SourceOrigin | null>(() => {
+  if (!selectedReport.value) return null
+  const group = String(selectedReport.value.bizhub_office_group || '').trim()
+  return { kind: 'wechat', label: group ? `微信群 · ${group}` : '微信群', meaning: 'info' }
+})
 
 // 发的人写系统登记名：去掉职务后缀（如“姓名会计”→姓名）；系统自己转发的不写人名。
 function senderName(report: OfficeDailyNote) {
@@ -214,7 +223,7 @@ function stepLabel(day: DayRow | null | undefined, direction: 'prev' | 'next') {
 }
 
 function selectDay(day: DayRow) {
-  if (dayState(day) === 'future' || dayState(day) === 'before') return
+  if (['future', 'before', 'rest'].includes(dayState(day))) return
   select(day.date)
 }
 
@@ -272,7 +281,7 @@ watch(() => viewQuery.value.month, (raw) => {
               type="button"
               class="daily-day"
               :class="[`is-${dayState(day)}`, { 'is-selected': selectedKey === day.date }]"
-              :disabled="dayState(day) === 'future' || dayState(day) === 'before'"
+              :disabled="['future', 'before', 'rest'].includes(dayState(day))"
               @click="selectDay(day)"
             >
               {{ day.day }}
@@ -300,7 +309,7 @@ watch(() => viewQuery.value.month, (raw) => {
               type="button"
               class="daily-day"
               :class="[`is-${dayState(day)}`, { 'is-selected': selectedKey === day.date }]"
-              :disabled="dayState(day) === 'future' || dayState(day) === 'before'"
+              :disabled="['future', 'before', 'rest'].includes(dayState(day))"
               @click="selectDay(day)"
             >
               {{ day.day }}
@@ -314,6 +323,7 @@ watch(() => viewQuery.value.month, (raw) => {
 
     <UiDetailPanel :open="Boolean(selectedDay)" :title="panelTitle" :subtitle="panelSubtitle" @close="clearSelection">
       <template v-if="selectedDay">
+        <UiSourceTag :origin="reportOrigin" />
         <ReadBlock v-if="detailDate" :reads="dayRead" label="这天的日报">
           <button v-if="selectedReport && selectedFile" type="button" class="daily-image" data-sensitive="media" aria-label="放大看日报原图" @click="!privacyLocked && openOriginal(selectedReport)">
             <img :src="thumbHref(selectedFile as never) || selectedFile.file_url" alt="日报原图" loading="lazy" decoding="async" />
@@ -328,7 +338,7 @@ watch(() => viewQuery.value.month, (raw) => {
         </div>
         <details v-if="selectedReport" class="daily-more">
           <summary>更多依据</summary>
-          <p>来源：{{ selectedReport.bizhub_office_group || '-' }} · {{ senderName(selectedReport) || '发件人未知' }} · {{ String(selectedReport.bizhub_office_source_time || '').replace('T', ' ').slice(0, 16) }}</p>
+          <p>发件：{{ senderName(selectedReport) || '发件人未知' }} · {{ String(selectedReport.bizhub_office_source_time || '').replace('T', ' ').slice(0, 16) }}</p>
           <p>怎么认出的：—</p>
           <p v-if="dayReports.length > 1">这天一共 {{ dayReports.length }} 张，这里显示第一张。</p>
         </details>
@@ -364,7 +374,7 @@ watch(() => viewQuery.value.month, (raw) => {
 .daily-day.is-miss { background: var(--ds-warn-bg); }
 .daily-day.is-today { background: var(--ds-plan-bg); }
 .daily-day.is-today small { color: var(--ds-plan); }
-.daily-day.is-future, .daily-day.is-before { color: var(--ds-muted); cursor: default; }
+.daily-day.is-future, .daily-day.is-before, .daily-day.is-rest { color: var(--ds-muted); cursor: default; }
 .daily-day:not(:disabled):hover { box-shadow: inset 0 0 0 1px var(--ds-line-strong); }
 .daily-day.is-selected { box-shadow: inset 0 0 0 1.5px var(--ds-accent); }
 

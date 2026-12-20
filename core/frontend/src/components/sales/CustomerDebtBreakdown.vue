@@ -19,7 +19,6 @@ const props = defineProps<{
   invoices: OutstandingInvoice[]
   estimatedInvoices: ReturnType<typeof useEstimatedInvoices>
   advances: AdvancePayment[]
-  salesDocuments?: boolean
 }>()
 const emit = defineEmits<{ openInvoice: [name: string]; openPayment: [name: string] }>()
 const origin = useFinancialNumberOrigin()
@@ -64,14 +63,11 @@ const weight = (row: { remaining_qty?: number | null; stock_uom?: string | null 
         <details v-for="group in invoiceYears" :key="group.label" class="debt__fold">
           <summary>{{ group.label }} · {{ fmtNumber(group.rows.length, 0) }} 张 · <strong>{{ fmtMoney(group.amount) }}</strong></summary>
           <table v-if="group.rows.length" class="debt__table">
-            <thead><tr><th>{{ salesDocuments ? '开单日期' : '开票日期' }}</th><th>{{ salesDocuments ? '详情' : '发票号码' }}</th><th class="num">未回款</th></tr></thead>
+            <thead><tr><th>开单日期</th><th>详情</th><th class="num">未回款</th></tr></thead>
             <tbody>
               <tr v-for="row in group.rows" :key="row.name">
                 <td class="num">{{ row.posting_date }}</td>
-                <td>
-                  <button v-if="salesDocuments" type="button" @click="emit('openInvoice', row.name)">查看结算</button>
-                  <template v-else>{{ row.bizhub_tax_invoice_no || '—' }}</template>
-                </td>
+                <td><button type="button" @click="emit('openInvoice', row.name)">查看结算</button></td>
                 <td class="num"><strong>{{ fmtMoney(row.outstanding_amount) }}</strong></td>
               </tr>
             </tbody>
@@ -96,16 +92,13 @@ const weight = (row: { remaining_qty?: number | null; stock_uom?: string | null 
         </ReadBlock>
       </section>
       <section v-if="advances.length" aria-label="预收明细">
-        <h3>{{ salesDocuments ? '预收（已到账、还没分配）' : '预收（先付款、还没挂到发票）' }}</h3>
+        <h3>预收（已到账、还没分配）</h3>
         <table class="debt__table">
-          <thead><tr><th>到账日期</th><th>{{ salesDocuments ? "详情" : "流水号" }}</th><th class="num">还没挂的</th></tr></thead>
+          <thead><tr><th>到账日期</th><th>详情</th><th class="num">还没挂的</th></tr></thead>
           <tbody>
             <tr v-for="row in advances" :key="row.name">
               <td class="num">{{ row.posting_date }}</td>
-              <td>
-                <button v-if="salesDocuments" type="button" @click="emit('openPayment', row.name)">查看收款</button>
-                <template v-else>{{ row.reference_no || '—' }}</template>
-              </td>
+              <td><button type="button" @click="emit('openPayment', row.name)">查看收款</button></td>
               <td class="num">
                 <strong>{{ fmtMoney(row.unallocated_amount) }}</strong>
                 <small v-if="Math.abs(row.unallocated_amount - row.paid_amount) > 0.005"><br>原到账 {{ fmtMoney(row.paid_amount) }}</small>

@@ -616,7 +616,11 @@ export function useOriginalEvidence(primary: OriginalDocument, related: () => Or
         doctype: 'Communication', fields: ['name'], filters: { reference_doctype: doctype, reference_name: name }, limit: 100,
         cacheKey: ['desktop-original-references', doctype, name],
       })))
-  const names = computed(() => [...new Set([mail.value, bySource.value, ...(byDocument.value || [])]
+  // 单据自己已挂了图，就只认自己挂的，不再按来源消息号把原消息的图并进来。
+  // 为什么：一条消息常被几张单引用，挂图时已经挑过只属于本单的图；再按来源并图，会把别的单的图串进来
+  // 单据没挂图时照旧按来源找原图。
+  const ownImages = computed(() => (direct.data || []).some(file => THUMBNAIL_IMAGE.test(file.file_name)))
+  const names = computed(() => [...new Set([...(ownImages.value ? [] : [mail.value, bySource.value]), ...(byDocument.value || [])]
     .flatMap((read) => (read?.data || []).map((row) => row.name)))].sort())
   const attachments = useScopedRead(() => names.value.join('|'), () => names.value.map((name) => useDocumentFiles('Communication', name)))
   const fileReads = computed(() => [direct, ...(paired.value || []).map(({ files }) => files), ...(attachments.value || [])])
@@ -624,7 +628,8 @@ export function useOriginalEvidence(primary: OriginalDocument, related: () => Or
     ...(paired.value || []).map(({ source }) => source), ...fileReads.value].filter((read) => read != null))
   const files = computed(() => {
     const rows = fileReads.value.flatMap(read => read.data || [])
-      .filter(file => !/^(?:legacy-.*|.*-source-file)\.json$/i.test(file.file_name))
+      // 搬迁存档、来源文件和值班更正自动挂的改前快照（更正前快照-*.json）都是系统留底，不是原图原件，不列。
+      .filter(file => !/^(?:legacy-.*|.*-source-file|更正前快照-.*)\.json$/i.test(file.file_name))
       .filter(file => !options.imagesOnly || THUMBNAIL_IMAGE.test(file.file_name))
       .filter(file => {
         if (!options.onlyTags) return true

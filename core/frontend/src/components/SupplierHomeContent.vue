@@ -27,7 +27,7 @@ import { siteToday } from '../erpnext/documents'
 import { erpnextBoot } from '../erpnext/session'
 import ReadBlock from '../erpnext/ReadBlock.vue'
 import { useSupplierHistory, useSupplierPayables } from '../erpnext/supplierHome'
-import { purchaseLabel, supplierLink, useSuppliers, type Supplier, type LedgerDocType } from '../erpnext/procurement'
+import { purchaseLabel, supplierLink, unbilledPart, useSuppliers, type Supplier, type LedgerDocType } from '../erpnext/procurement'
 import { formatDecimalMoney as money } from '@/utils/salesDisplay'
 
 const props = defineProps<{ supplier: string; year: number; currentYear: number }>()
@@ -80,13 +80,16 @@ const buyRows = computed<Row[]>(() => {
   return [
     ...(history?.invoices.data || []).map((row) => ({ row, doctype: 'Purchase Invoice' as const, date: row.posting_date })),
     ...(history?.orders.data || []).map((row) => ({ row, doctype: 'Purchase Order' as const, date: row.transaction_date })),
+    ...(history?.receipts.data || []).map((row) => ({ row, doctype: 'Purchase Receipt' as const, date: row.posting_date })),
   ].filter(({ row, date }) => !term || [date, purchaseLabel(row), ...(row.items || []).map((line) => line.item_name)]
     .some((value) => value?.toLocaleLowerCase().includes(term)))
     .sort((a, b) => b.date.localeCompare(a.date))
     .map(({ row, doctype, date }) => ({
-      key: `${doctype}:${row.name}`, doctype, name: row.name, date, what: purchaseLabel(row), arrival: received(row.per_received),
-      amount: doctype === 'Purchase Order' ? null : Number(row.grand_total),
-      outstanding: doctype === 'Purchase Order' ? null : Number(row.outstanding_amount),
+      key: `${doctype}:${row.name}`, doctype, name: row.name, date, what: purchaseLabel(row),
+      arrival: doctype === 'Purchase Receipt' ? '已到货' : received(row.per_received),
+      // 收货单按没开应付单的部分记（所有者 11-13 到货先开收货单），未付等补了应付单再算。
+      amount: doctype === 'Purchase Order' ? null : doctype === 'Purchase Receipt' ? unbilledPart(row) : Number(row.grand_total),
+      outstanding: doctype === 'Purchase Invoice' ? Number(row.outstanding_amount) : null,
     }))
 })
 const vatRows = computed<Row[]>(() => (history?.vats.data || []).map((row) => ({
@@ -96,11 +99,15 @@ const vatRows = computed<Row[]>(() => (history?.vats.data || []).map((row) => ({
 const tabs = computed(() => [
   { key: 'pays', label: '款项', count: history?.payments.data ? payRows.value.length : null },
   { key: 'due', label: '应付', count: payables?.bills.data ? dueRows.value.length : null },
-  { key: 'buys', label: '历史采购', count: history?.invoices.data && history.orders.data ? buyRows.value.length : null },
+  { key: 'buys', label: '历史采购', count: history?.invoices.data && history.orders.data && history.receipts.data ? buyRows.value.length : null },
   { key: 'vat', label: '进项发票', count: history?.vats.data ? vatRows.value.length : null },
   { key: 'info', label: '资料' },
 ])
 const money2 = (value: unknown) => value == null ? '' : money(Number(value))
+// 年度采购＝采购应付单＋还没开完应付单的收货单（没开票部分）。
+const receiptTotal = computed(() => (history?.receipts.data || []).reduce((total, row) => total + unbilledPart(row), 0))
+const yearPurchase = computed(() => history?.purchaseTotals.data && history.receipts.data
+  ? Number(history.purchaseTotals.data[0]?.total || 0) + receiptTotal.value : null)
 const sum = (rows: Row[]) => rows.reduce((total, row) => total + Number(row.amount || 0), 0)
 const buyColumns = [
   { field: 'date', label: '日期', width: '92px' }, { field: 'what', label: '品名 × 数量' }, { field: 'arrival', label: '到货', width: '84px' },
@@ -187,8 +194,8 @@ function refreshed() {
       </div>
       <div class="ui-stat">
         <span>{{ year }} 年采购</span>
-        <ReadBlock :reads="history.purchaseTotals" label="年度采购合计"><b>{{ money(history.purchaseTotals.data?.[0]?.total) }}</b></ReadBlock>
-        <small>{{ history.purchaseTotals.data?.[0]?.n ?? 0 }} 张采购应付单</small>
+        <ReadBlock :reads="[history.purchaseTotals, history.receipts]" label="年度采购合计"><b>{{ money(yearPurchase) }}</b></ReadBlock>
+        <small>{{ history.purchaseTotals.data?.[0]?.n ?? 0 }} 张采购应付单{{ history.receipts.data?.length ? ` · ${history.receipts.data.length} 张收货单` : '' }}</small>
       </div>
       <div class="ui-stat">
         <span>收到进项发票</span>
@@ -223,7 +230,7 @@ function refreshed() {
         <BusinessSearchField v-model="search" placeholder="按日期、品名搜采购" @submit="appliedSearch = search.trim()" />
         <UiButton v-if="erpnextBoot?.bizhub_page_write" @click="entry = 'purchase'">补采购</UiButton>
       </div>
-      <ReadBlock :reads="tab === 'pays' ? history.payments : tab === 'due' ? payables.bills : tab === 'buys' ? [history.invoices, history.orders] : history.vats"
+      <ReadBlock :reads="tab === 'pays' ? history.payments : tab === 'due' ? payables.bills : tab === 'buys' ? [history.invoices, history.orders, history.receipts] : history.vats"
         :label="tab === 'pays' ? '付款记录' : tab === 'due' ? '未付采购应付单' : tab === 'buys' ? '历史采购' : '进项发票'">
         <DataView v-if="tab === 'due'" :spec="specs.due" :rows="dueRows" :row-key="(row) => String(row.key)" :row-clickable="() => true" compact
           empty-text="没有未付的采购应付单" @row-activate="open($event.doctype as RecordType, String($event.name))">

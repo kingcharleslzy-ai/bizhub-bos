@@ -11,7 +11,7 @@ function company(): string {
 }
 
 // received 收到；missing 过去没收到；today 今天还没收到；future 以后；before 第一份日报之前（不算没收到）。
-export type OfficeDailyState = 'received' | 'missing' | 'today' | 'future' | 'before'
+export type OfficeDailyState = 'received' | 'missing' | 'today' | 'future' | 'before' | 'rest'
 
 export interface OfficeDailySummary {
   row_kind: 'summary'

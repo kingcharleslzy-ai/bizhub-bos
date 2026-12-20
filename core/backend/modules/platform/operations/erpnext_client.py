@@ -314,6 +314,26 @@ async def read_numbered_todos(*, fields, filters, or_filters, order_by, live=Fal
         return None
 
 
+async def read_attention_board() -> dict[str, Any] | None:
+    """工作台那张报表 Attention Board 原样读回来（要你处理／值班台在办／异常／关注四栏只在那里算）。
+
+    为什么：大屏“需要你看”、早报“要你拿主意”、晚报“新问你／新异常”原来按后台工作队列另算一套分栏，和工作台分法不一样
+    （12-19 体检 P1-11；所有者 12-01“三处统一读原生待办同一口径”、12-12 页面取数合同）。读不到回 None，调用方写“没读到”。"""
+    try:
+        ledger = ErpClient.from_settings()
+        try:
+            report = await ledger.read_method_get("frappe.desk.query_report.run", report_name="Attention Board",
+                                                  filters=json.dumps({}))
+        finally:
+            await ledger.close()
+    except (LedgerError, LedgerUnavailable):
+        return None
+    if not isinstance(report, Mapping) or not isinstance(report.get("result"), list):
+        return None
+    return {"items": [row for row in report["result"] if isinstance(row, Mapping) and row.get("key")],
+            "complete": not report.get("message")}
+
+
 async def apply_numbered_todo_resolution(action):
     try:
         ledger = ErpClient.from_settings()

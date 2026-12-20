@@ -64,6 +64,11 @@ def _balance(row):
 
 
 def _monthly(records):
+    records = list(records)
+    first_month = {}
+    for record in records:
+        month = record.record_date.isoformat()[:7]
+        first_month[record.company_key] = min(month, first_month.get(record.company_key, month))
     months = {}
     for record in records:
         month = record.record_date.isoformat()[:7]
@@ -82,7 +87,14 @@ def _monthly(records):
             "unitPrice": _round(charge / usage, 2) if charge is not None and usage else None,
         })
     result = list(months.values())
+    # 某块表当月账单还没到：标出缺哪块表，合计不全、不和上月比（12-19 体检 P1-18：原来按 0 加，月合计少算、
+    # 环比也错，却不提示）。只认这块表开始有账单以后的月份，新装的表不算前面缺。
+    for month in result:
+        billed = {row["company_key"] for row in month["rows"] if row["charge"] is not None}
+        month["missing"] = sorted(key for key, start in first_month.items() if start <= month["month"] and key not in billed)
     for current, previous in zip(result, result[1:]):
+        if current["missing"] or previous["missing"]:
+            continue
         difference = current["charge"] - previous["charge"]
         current["comparison"] = {"month": previous["month"], "less": difference < 0, "amount": abs(difference)}
     return result

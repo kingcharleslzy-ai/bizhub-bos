@@ -1244,8 +1244,11 @@ class ErpStockAdapter:
             when = posting_time or _business_clock(head.submitted_at if head else submitted_at)
             if posting_time is None and active and not head:
                 when = min((str(doc['posting_time']) for _, doc in active if doc.get('posting_time')), default=when)
+            # 本条自己的来源图（如出库照片＋称重小图）都挂上，不只主件；同批别的记录的单子编译时已降为旁证、不在这里。
+            body = command.payload.get('payload')
+            own_ids = (body.get('source_message_ids') or ()) if isinstance(body, dict) else ()
             evidence = tuple(dict.fromkeys(f'msg:{int(value)}' for value in (
-                command.payload.get('source_image_id'), command.payload.get('context_message_id'),
+                command.payload.get('source_image_id'), command.payload.get('context_message_id'), *own_ids,
             ) if str(value or '').isdigit() and str(value) != command.source.ref))
             replay_rows = None
             if match_only and command.doc_type == 'material_inventory_event' and len(active) == 1 and len(lines) == 1:

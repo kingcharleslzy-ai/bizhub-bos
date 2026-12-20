@@ -6,7 +6,7 @@
 ``askingOf``、``dutyWorkOf``、``attentionTabOf``）里，这里照它一条一条搬过来，页面和总管读同一张报表“Attention Board”。
 
 只回结构（编号、模块、类别、分栏、在问的那条、值班台在办的状态和时间、各份待办原样），标题和原因仍由页面从第一份待办的说明里拆，
-显示文字不经过两套解析（#4271 摸底）。“要你处理”按当前登录人认，“值班台在办”的领取租约按服务器当前时间认，
+显示文字不经过两套解析（#4271 摸底）。“要你处理”按站点所有者角色认（不随谁在看变），“值班台在办”的领取租约按服务器当前时间认，
 租约到期时间一并回给页面，页面到点自己改判，不用重读。读单故障那一路在后台工作队列、不在账本里，报表不管，页面照旧叠上去。
 """
 
@@ -208,7 +208,7 @@ def parse_comment(row, owner):
 			return None
 		body = meta["text"] if isinstance(meta.get("text"), str) else _OWNER_PREFIX.sub("", text, count=1)
 		return {**base, "tag": _str(meta.get("t")), "meta": meta, "text": body}
-	if owner and author == owner and text:
+	if author in owner and text:
 		return {**base, "tag": "owner", "meta": {"t": "owner"}, "text": text}
 	return None
 
@@ -251,7 +251,7 @@ def _stall(timeline):
 
 def reply_todo(item, owner) -> str:
 	opened = [row for row in item["rows"] if row["status"] == "Open"]
-	mine = next((row for row in opened if row.get("allocated_to") == owner), None) or (opened[0] if opened else None)
+	mine = next((row for row in opened if row.get("allocated_to") in owner), None) or (opened[0] if opened else None)
 	return mine["name"] if mine else ""
 
 
@@ -325,13 +325,16 @@ def duty_work_of(item, comments, sources, now):
 
 
 def tab_of(item, work, asking, handled, with_todo=True):
-	"""分到哪一栏（网页 ``attentionTabOf``）：在问你的进“要你处理”，读单故障、停住、交开发的进“异常”，
-	值班台领在手上的和待核对的单进“值班台在办”（所有者 12-09），其余按分类分关注、异常。"""
+	"""分到哪一栏（网页 ``attentionTabOf``）：在问你的进“要你处理”，读单故障、停住的进“异常”，交开发的异常进“异常”，
+	值班台领在手上的和待核对的单进“值班台在办”（所有者 12-09），其余按分类分关注、异常。
+
+	本身是关注的（标签“关注”或转过关注），值班台交了开发仍留在“关注”。"""
 	if handled:
 		return None
 	if asking:
 		return "todo" if with_todo else None
-	if item["technical"] or (work or {}).get("state") in ("paused", "dev"):
+	state = (work or {}).get("state")
+	if item["technical"] or state == "paused" or (state == "dev" and not item["watched"]):
 		return "anomaly"
 	if (work or {}).get("state") == "working":
 		return "duty" if with_todo else None
@@ -351,8 +354,23 @@ def _rows(doctype, fields, filters, order_by, limit):
 	return rows
 
 
+# 所有者账号按站点里分配了这个角色的人认（后台同名配置 ERPNEXT_OWNER_ROLE 的默认值），不按当前登录人认。
+OWNER_ROLE = "BizHub 所有者"
+
+
+def owner_users():
+	"""所有者是谁：站点里分配了所有者角色、还在用的账号。为什么不认当前登录人：总管服务号、电视号来读时，
+	所有者已经回过的话也该算“已回话”，同一件事不能因为谁在看而一会儿在问你、一会儿不在（12-19 体检 P1-11，
+	所有者 12-01“三处统一读原生待办同一口径”）。站点没分配这个角色（通用试用站）才退回当前登录人。"""
+	users = frappe.get_all("Has Role", filters={"role": OWNER_ROLE, "parenttype": "User"}, pluck="parent")
+	enabled = set(frappe.get_all("User", filters={"name": ["in", users], "enabled": 1}, pluck="name")) if users else set()
+	return enabled or {frappe.session.user}
+
+
 def board(require_reference=False, *, owner=None, now=None):
-	owner = owner if owner is not None else frappe.session.user
+	owner = owner if owner is not None else owner_users()
+	if isinstance(owner, str):
+		owner = {owner}
 	now = now or datetime.now(timezone.utc)
 	scope = {"reference_type": ["is", "set"], "reference_name": ["is", "set"]} if require_reference else {}
 	opened = _rows("ToDo", TODO_FIELDS, {"status": "Open", "bizhub_todo_key": ["is", "set"], **scope},
@@ -390,7 +408,7 @@ def board(require_reference=False, *, owner=None, now=None):
 		sources = source_names.get(item["key"])
 		asking = asking_of(item, comments, owner, sources)
 		if asking and (item["key"] in handled or (require_reference and not any(
-			row["status"] == "Open" and row["name"] == asking["todo"] and row.get("allocated_to") == owner
+			row["status"] == "Open" and row["name"] == asking["todo"] and row.get("allocated_to") in owner
 			for row in item["rows"]
 		))):
 			asking = None

@@ -87,25 +87,29 @@ def reverse_index(numbers):
     return index
 
 
-def linked_documents(shipment, index, get_document, tasks):
+def document_refs(shipment, index, tasks):
     refs = explicit_links(shipment) | tasks.get(shipment.get("name"), set())
     for number in shipment_numbers(shipment):
         refs.update(index.get(number, ()))
+    return refs
+
+
+def linked_documents(shipment, index, get_document, tasks, refs=None):
     documents = []
-    for dt, name in sorted(refs):
+    for dt, name in sorted(document_refs(shipment, index, tasks) if refs is None else refs):
         try:
             doc = get_document(dt, name)
         except (frappe.DoesNotExistError, frappe.PermissionError):
             continue
         if dt == "ToDo":
             active = str(doc.get("bizhub_todo_key") or "").startswith("sales-return-case:") and doc.get("status") != "Cancelled"
-            if active and doc.reference_type in ("Delivery Note", "Sales Order") and doc.reference_name:
+            if active and doc.get("reference_type") in ("Delivery Note", "Sales Order") and doc.get("reference_name"):
                 from .return_claims import case_detail
                 try:
-                    origin = get_document(doc.reference_type, doc.reference_name)
+                    origin = get_document(doc.get("reference_type"), doc.get("reference_name"))
                 except (frappe.DoesNotExistError, frappe.PermissionError):
                     origin = None
-                doc = frappe._dict(doc.as_dict())
+                doc = frappe._dict(doc if isinstance(doc, dict) else doc.as_dict())
                 doc.customer = origin.get("customer") if origin else None
                 doc.customer_name = origin.get("customer_name") if origin else None
                 if origin:
@@ -115,6 +119,34 @@ def linked_documents(shipment, index, get_document, tasks):
         if active:
             documents.append(doc)
     return documents
+
+
+def batch_documents(refs):
+    """一次按单据类型批量读出要认的原单（表头全栏＋货品明细），代替逐张 get_doc。
+
+    为什么：运单报表原来每张运单认到的原单逐张 get_doc（连子表、逐张查权限），四百来张运单一次 4.3 秒
+    （12-19 体检 P1-15，12-03“禁全表硬扫”）。表头用 frappe.get_list 读（照样按当前用户权限过滤，没权限的读不到、
+    当作没认到，和原来逐张查权限跳过一致），明细只读这些单自己的行。企业扩展认原单要的栏（如来源、说明）都在表头全栏里。"""
+    by_type = defaultdict(set)
+    for dt, name in refs:
+        by_type[dt].add(name)
+    loaded = {}
+    for dt, names in by_type.items():
+        if not frappe.has_permission(dt, "read"):
+            continue
+        rows = frappe.get_list(dt, filters={"name": ["in", sorted(names)]}, fields=["*"], limit_page_length=len(names))
+        items_field = frappe.get_meta(dt).get_field("items")
+        children = defaultdict(list)
+        if items_field and items_field.options and rows:
+            for child in frappe.get_all(items_field.options, fields=["*"], order_by="idx asc",
+                                        filters={"parenttype": dt, "parentfield": "items",
+                                                 "parent": ["in", [row.name for row in rows]]}):
+                children[child.parent].append(child)
+        for row in rows:
+            row.doctype = dt
+            row["items"] = children.get(row.name, [])
+            loaded[(dt, row.name)] = row
+    return loaded
 
 
 def voucher_fact(doc, shipment, enterprise_fact):
@@ -204,10 +236,24 @@ def shipment_rows():
                                                    "parent": ["in", list(parents)]}, fields=["parent", *columns]):
             parents[link.parent].setdefault(field, []).append(link)
     index = reverse_index(set().union(*(shipment_numbers(row) for row in rows)))
-    get_document = lru_cache(maxsize=None)(_visible_document)
     tasks = return_task_links(parents)
+    refs = {row.name: document_refs(row, index, tasks) for row in rows}
+    refs_all = set().union(*refs.values())
+    loaded = batch_documents(refs_all)
+    single = lru_cache(maxsize=None)(_visible_document)
+
+    def get_document(dt, name):
+        doc = loaded.get((dt, name))
+        if doc is not None:
+            return doc
+        if (dt, name) in refs_all:
+            # 批量里没读到＝没有这张单或当前用户没权限，和原来逐张读时跳过一样。
+            raise frappe.DoesNotExistError
+        # 退货案的原发货单、销售订单不在批量里，照旧逐张读（只有挂了退货案的那几张）。
+        return single(dt, name)
+
     for row in rows:
-        row.update(project(row, linked_documents(row, index, get_document, tasks)))
+        row.update(project(row, linked_documents(row, index, get_document, tasks, refs[row.name])))
         for field in (PREFIX + "detail", PREFIX + "remark", PREFIX + "business_links", "shipment_delivery_note",
                       "pickup_from_type", "pickup_customer", "pickup_supplier"):
             row.pop(field, None)

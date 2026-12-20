@@ -103,6 +103,8 @@ export interface GrowthBoardRow {
   actual?: boolean
   late?: boolean
   received?: boolean
+  scrapped?: boolean
+  next_batch?: boolean
   // 工作站行（row_kind = station）另带：下一步、工序序列；完工后靠入库交接的品类再带上一次完工的去向
   observed_stage?: string
   predicted_stage?: string | null
@@ -360,9 +362,9 @@ export function qualificationOptions(rows: Record<string, any>[] | undefined) {
   }
 }
 
-// 报表给的合格率是百分数（×100），老页面按小数用；这里换回小数。
+// 报表给的合格率就是小数（0.8929＝89.29%），页面照用。
 function asFraction<T extends Record<string, any>>(row: T): T {
-  return { ...row, qualification_rate: Number(row.qualification_rate || 0) / 100 }
+  return { ...row, qualification_rate: Number(row.qualification_rate || 0) }
 }
 
 const OVERVIEW_GROUPS: Record<string, string> = {
@@ -379,7 +381,7 @@ export function qualificationOverview(rows: Record<string, any>[] | undefined) {
     if (row.row_kind !== 'group') continue
     if (row.group === 'weight_band') {
       groups.weight_distribution!.push({ label: row.label, count: row.total_count, full: row.full_count, half: row.half_count,
-        fail: row.fail_count, qualified_score: row.qualified_score, qualification_rate: Number(row.qualification_rate || 0) / 100 })
+        fail: row.fail_count, qualified_score: row.qualified_score, qualification_rate: Number(row.qualification_rate || 0) })
     } else if (OVERVIEW_GROUPS[row.group]) {
       groups[OVERVIEW_GROUPS[row.group]!]!.push(asFraction(row))
     }

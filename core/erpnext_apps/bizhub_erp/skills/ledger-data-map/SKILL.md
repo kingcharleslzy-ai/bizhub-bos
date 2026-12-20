@@ -27,5 +27,6 @@ allowed-tools: search_doctypes get_doctype_schema list_documents count_documents
 - 本月至今：从月初到当天，含首尾两天。
 
 ## 数数和汇总
-- 只要条数用 `count_documents`；要合计按对象分组，用 `list_documents` 的分组和求和，一次取全再算，不逐页拼。
+- 只要条数用 `count_documents`；带子表筛选时它数的是明细行数，不是单据数，要单据数就用 `list_documents` 只取 `name` 去重后数。
+- 要合计、按对象分组：`list_documents` 没有分组参数，`fields` 里写 `sum(...)` 会被账本拒绝。优先跑现成报表；身份有 `call_method` 时调 `frappe.client.get_list`，`fields` 用字典写法（如 `{"SUM":"grand_total","as":"total"}`）加 `group_by`，一次取全，不逐页拼。
 - 结果报数字、单位和截至日期；查无记录且对象、期间都认准了，就报零。

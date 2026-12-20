@@ -25,7 +25,7 @@ import { siteToday, useScopedRead } from '@/erpnext/documents'
 import { lineSummary } from '@/erpnext/lineDetails'
 import type { RecordLink } from '@/erpnext/customerSales'
 import { salesBatches, type SalesBatch } from '@/erpnext/salesBatches'
-import { salesOrderLines, useDueOrders, useOpenPlanOrderHeads, itemLabel, salesDocLabel, useOpenPlanOrders, useSalesActivityTotals, useSalesDocuments, type SalesDocType, type SalesOrderLine } from '@/erpnext/sales'
+import { salesOrderLines, useDueOrders, useOpenPlanOrderHeads, itemLabel, salesDocLabel, useOpenPlanOrders, netSales, useSalesActivityTotals, useSalesDocuments, type SalesDocType, type SalesOrderLine } from '@/erpnext/sales'
 import { purchaseGoods, purchaseWords, usePurchases, useProcurementTotals, type PurchaseDocType, type PurchaseRow } from '@/erpnext/procurement'
 import { purchaseOrderAmount } from '@/erpnext/sayings'
 import { useList } from 'frappe-ui'
@@ -112,11 +112,8 @@ const { readAll, readAt, readFailed } = useMobileReads(() => {
 })
 
 // ---- 销售 ----
-const month = computed(() => {
-  const rows = sales.value?.monthSales.data || []
-  const sold = rows.filter((row) => !row.is_return)
-  return { total: sold.reduce((sum, row) => sum + Number(row.total || 0), 0), n: sold.reduce((sum, row) => sum + Number(row.n || 0), 0) }
-})
+// 净销售（已减退货），所有者 12-19「全站统一按净销售（已减退货）显示」；各月柱子同口径。
+const month = computed(() => netSales(sales.value?.monthSales.data))
 const paid = computed(() => sales.value?.monthPaid.data?.[0])
 const bars = computed(() => {
   const byMonth = new Map((sales.value?.months.data || []).map((row) => [Number(row.m), Number(row.total || 0)]))
@@ -134,7 +131,7 @@ function openMonthSales() {
   const data = sales.value
   if (!data || !month.value.n) return
   void origin.open({ kind: 'sum', doctype: 'Sales Invoice', label: `${data.end.slice(0, 7)} 销售`, expected: month.value.total,
-    filters: { ...data.monthFilters, is_return: 0 } })
+    filters: data.monthFilters })
 }
 function openMonthPaid() {
   const data = sales.value
@@ -146,14 +143,14 @@ function openBar(m?: number) {
   const data = sales.value
   if (!data) return
   if (m == null) {
-    void origin.open({ kind: 'sum', doctype: 'Sales Invoice', label: `${year.value} 年销售`, expected: yearTotal.value, filters: { ...data.saleFilters, is_return: 0 } })
+    void origin.open({ kind: 'sum', doctype: 'Sales Invoice', label: `${year.value} 年销售`, expected: yearTotal.value, filters: data.saleFilters })
     return
   }
   const from = `${year.value}-${String(m).padStart(2, '0')}-01`
   const last = `${year.value}-${String(m).padStart(2, '0')}-${String(new Date(Date.UTC(year.value, m, 0)).getUTCDate()).padStart(2, '0')}`
   const to = last < data.end ? last : data.end
   void origin.open({ kind: 'sum', doctype: 'Sales Invoice', label: `${year.value} 年 ${m} 月销售`, expected: bars.value[m - 1]?.value ?? 0,
-    filters: { ...data.saleFilters, is_return: 0, posting_date: ['between', [from, to]] } })
+    filters: { ...data.saleFilters, posting_date: ['between', [from, to]] } })
 }
 const saleRows = computed(() => salesBatches(saleFlow.value?.data || []).map((batch) => ({
   key: batch.name, batch, customer: batch.customer_name || batch.customer, date: batch.posting_date,

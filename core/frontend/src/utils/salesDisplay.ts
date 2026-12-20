@@ -75,6 +75,16 @@ export function fmtNumber(value: unknown, digits = 0, empty = '-'): string {
   return parsed.toLocaleString('zh-CN', { maximumFractionDigits: digits })
 }
 
+// 固定几位小数（按重贵金属克重固定 2 位：491.00 不写成 491，称重本就有 2 位小数）；负数用“−”。
+// 件数、金额不走这里。
+export function fmtFixed(value: unknown, digits: number, empty = '-'): string {
+  if (value == null || value === '') return empty
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return empty
+  const text = Math.abs(parsed).toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits })
+  return `${parsed < 0 && Number(text.replace(/,/g, '')) !== 0 ? '−' : ''}${text}`
+}
+
 // 日期显示成 M/D（今年内）；不是日期原样返回。
 export function fmtMonthDay(value: unknown): string {
   const text = String(value ?? '').trim().slice(0, 10)

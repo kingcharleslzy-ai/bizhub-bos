@@ -4,7 +4,7 @@ import { computed, reactive } from 'vue'
 import { frappeRequest, useCall, useList, type UseListOptions, type UseListResponse } from 'frappe-ui'
 import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { liveResourceKey } from '@/api'
-import { fmtMoney, fmtNumber } from '@/utils/salesDisplay'
+import { fmtMoney, fmtNumber, sumAmount } from '@/utils/salesDisplay'
 import { readAllPartyPages, usePartyActivity, useExternalPartyList, viewListOptions, allocationFields, type Allocation, type VatFaceLine } from './procurement'
 import { humanRemarks, siteToday, useReport, useViewList, viewListCall, viewSourceCall } from './documents'
 import { erpnextBoot } from './session'
@@ -453,24 +453,30 @@ export function useTradeNetSales(date: string, scope: string) {
   })
 }
 
-export function useSalesActivityTotals(year: number) {
+/** 净销售（已减退货）：销售单和红字退货两行相加。所有者 12-19「全站统一按净销售（已减退货）显示」。 */
+export function netSales(rows?: ReadonlyArray<{ n?: number; total?: number }> | null) {
+  return { total: sumAmount((rows || []).map((row) => row.total)), n: (rows || []).reduce((sum, row) => sum + Number(row.n || 0), 0) }
+}
+
+export function useSalesActivityTotals(year: number, customer?: string) {
   const start = yearRange(year)[0]
   const end = year === Number(siteToday().slice(0, 4)) ? siteToday() : yearRange(year)[1]
-  const yearPeriod = periodParams([start, end])
-  const monthPeriod = periodParams([end.slice(0, 7) + '-01', end])
+  const yearPeriod = periodParams([start, end], customer)
+  const monthPeriod = periodParams([end.slice(0, 7) + '-01', end], customer)
+  const monthReceipts = periodParams([end.slice(0, 7) + '-01', end], customer)
   const totals = useViewList<{ n: number; is_return: number; total: number; outstanding: number }>(SALES, 'period_totals',
-    () => yearPeriod, { cacheKey: ['desktop-sales-year-totals', company(), start, end] })
+    () => yearPeriod, { cacheKey: ['desktop-sales-year-totals', company(), start, end, customer || ''] })
   const monthSales = useViewList<{ n: number; is_return: number; total: number }>(SALES, 'month_totals',
-    () => monthPeriod, { cacheKey: ['desktop-sales-month-totals', company(), end] })
+    () => monthPeriod, { cacheKey: ['desktop-sales-month-totals', company(), end, customer || ''] })
   const monthPaid = useViewList<{ n: number; total: number }>(SALES, 'period_receipts',
-    () => monthPeriod, { cacheKey: ['desktop-sales-month-paid', company(), end] })
+    () => monthReceipts, { cacheKey: ['desktop-sales-month-paid', company(), end, customer || ''] })
   const months = useViewList<{ m: number; total: number }>(SALES, 'monthly_sales',
-    () => yearPeriod, { cacheKey: ['desktop-sales-monthly', company(), start, end] })
+    () => periodParams([start, end]), { cacheKey: ['desktop-sales-monthly', company(), start, end] })
   return {
     totals, monthSales, monthPaid, months, end,
     saleFilters: viewListCall(SALES, 'period_totals', yearPeriod).filters,
     monthFilters: viewListCall(SALES, 'month_totals', monthPeriod).filters,
-    receiptFilters: viewListCall(SALES, 'period_receipts', monthPeriod).filters,
+    receiptFilters: viewListCall(SALES, 'period_receipts', monthReceipts).filters,
   }
 }
 

@@ -17,6 +17,7 @@ export function useSupplierHistory(supplier: string, year: number) {
   return {
     invoices: useViewList<PurchaseRow>(VIEW, 'invoices', params, { cacheKey: ['desktop-purchases', ...key] }),
     orders: useViewList<PurchaseRow & { transaction_date: string }>(VIEW, 'unbilled_orders', params, { cacheKey: ['desktop-unbilled-orders', ...key] }),
+    receipts: useViewList<PurchaseRow>(VIEW, 'unbilled_receipts', params, { cacheKey: ['desktop-unbilled-receipts', ...key] }),
     payments: useViewList<PaymentRow>(VIEW, 'payments', params, { cacheKey: ['desktop-supplier-payments', ...key] }),
     vats: useViewList<VatInvoiceRow>(VIEW, 'vats', params, { cacheKey: ['desktop-supplier-vat', ...key] }),
     purchaseTotals: useViewList<MoneyTotals>(VIEW, 'invoice_totals', params, { cacheKey: ['desktop-purchase-totals', ...key] }),
