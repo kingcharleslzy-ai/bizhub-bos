@@ -16,9 +16,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-SERVER_INFO = {"name": "bizhub-mcp", "version": "0.9.1"}
+SERVER_INFO = {"name": "bizhub-mcp", "version": "0.9.2"}
 REPOSITORY_URL = "https://github.com/kingcharleslzy-ai/bizhub-bos"
-RELEASE_TAG = "v0.9.1"
+RELEASE_TAG = "v0.9.2"
 PROTOCOL_VERSION = "2024-11-05"
 ACTION_NAMES = ["master_data", "inventory", "procurement", "sales"]
 STATUS = {
