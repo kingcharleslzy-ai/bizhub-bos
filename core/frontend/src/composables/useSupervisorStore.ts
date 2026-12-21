@@ -11,7 +11,7 @@ import { erpnextBoot } from '@/erpnext/session'
 import { directorCards, newDockId, validateConfirmCard, type ConfirmCard, type DockMessage } from '@/directorSession'
 import { translateErpWords } from '@/erpnext/write/nativeDocOps'
 import { sayStatus } from '@/erpnext/documents'
-import { authEpoch, getCurrentAccountName, hasPermission } from '@/stores/auth'
+import { authEpoch, getCurrentAccountName, getCurrentAccessProfile, hasPermission } from '@/stores/auth'
 
 export type TraceStep = { id: string; label: string; done: boolean }
 // 只读结果卡（总管提速第一期批 C）：卡上的数都由服务端照本轮查账结果原样给出，前端只排版，不算数。
@@ -558,6 +558,7 @@ async function send(text: string) {
   let finished = false
   let hasCard = false
   let sentChoice = false
+  let missingKey = false
   let lastSegment = ''
   let thinkingSince: number | undefined
   let newSection = false
@@ -666,7 +667,16 @@ async function send(text: string) {
           : '所选模型现在用不了，已换回默认模型，请再问一次。'
       }
     }
-    if (current() && !reply.error) reply.error = failureText(error)
+    // 官方流式客户端将非成功响应的 JSON 放在 payload，只有配置缺失才引导设置。
+    const detail = String(error?.payload?.detail || error?.response?.data?.detail || '')
+    missingKey = status === 503 && /未配置.*(?:API Key|密钥)/i.test(detail)
+    if (current() && missingKey) {
+      const admin = getCurrentAccessProfile().roles.includes('admin')
+      reply.error = admin ? '还没配置模型密钥，请在电脑端智能助手的设备间设置。' : '还没配置模型密钥，请联系管理员。'
+      reply.uiActions = admin
+        ? [{ kind: 'navigate', view_id: 'operations.agents', path: '/agents', query: { agent: 'models' }, label: '模型设置' }]
+        : [{ kind: 'navigate', view_id: 'sales.customers', path: '/sales/customers', label: '客户台账' }]
+    } else if (current() && !reply.error) reply.error = failureText(error)
   } finally {
     endThinking()
     reply.streaming = false
@@ -675,7 +685,7 @@ async function send(text: string) {
       if (!reply.content.trim() && !hasCard && !reply.uiActions?.length && !reply.error && !reply.cancelled) {
         reply.error = '总管没有返回答复，请重试。'
       }
-      if (reply.error) failedQuestion.value = content
+      if (reply.error) failedQuestion.value = missingKey ? null : content
       if (hasCard && !reply.content && !reply.uiActions?.length && !reply.trace?.length && !reply.reasoning && !reply.error) {
         const at = messages.value.indexOf(reply)
         if (at >= 0) messages.value.splice(at, 1)

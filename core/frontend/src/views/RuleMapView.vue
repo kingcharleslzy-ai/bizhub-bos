@@ -16,6 +16,8 @@ import UiTabs, { type UiTabItem } from '../components/ui/UiTabs.vue'
 import type { RuleItem, RuleMap, RuleSource, RuleSourceKey } from '../components/rule-map/ruleMapTypes'
 import { accountRoleLabel } from '@/components/settings/accountPresentation'
 import { desktopDeskRole } from '@/components/settings/settingsSurface'
+import { fieldLabel } from '@/erpnext/companyActivity'
+import { DOCUMENT_LABELS } from '@/erpnext/attention'
 import { deskDocument, deskSiteUrl } from '@/erpnext/documents'
 
 const route = useRoute()
@@ -30,6 +32,16 @@ const read = useReadResource<RuleMap>({
 const view = computed(() => read.data.value)
 const sources = computed(() => view.value?.sources || [])
 const rules = computed(() => view.value?.rules || [])
+
+// 表单定制的标题由后端按“单据 · 字段”给出。沿用单据卡与公司动态的中文栏名。
+function formTitle(rule: RuleItem) {
+  if (rule.doctype !== 'Property Setter') return rule.title
+  const [form, field] = rule.title.split(' · ')
+  if (!field) return form || rule.title
+  const doctype = Object.keys(DOCUMENT_LABELS).find(key => DOCUMENT_LABELS[key] === form) || form || ''
+  const label = field === 'naming_series' ? '编号规则' : field === 'lr_no' ? '运单号' : fieldLabel(doctype, field)
+  return `${form} · ${label === field && !/\p{Script=Han}/u.test(field) ? '表单字段' : label}`
+}
 
 // 地址上的筛选：src 哪一类真源，q 搜索词。
 const sourceKey = computed(() => String(route.query.src || 'all') as RuleSourceKey | 'all')
@@ -59,7 +71,7 @@ const extra = (source: RuleSource) => {
 const matched = computed(() => {
   const words = applied.value.toLowerCase().split(/\s+/).filter(Boolean)
   return rules.value.filter((rule) => (sourceKey.value === 'all' || rule.source === sourceKey.value)
-    && words.every((word) => `${rule.title} ${rule.say} ${rule.value} ${rule.tag}`.toLowerCase().includes(word)))
+    && words.every((word) => `${formTitle(rule)} ${rule.title} ${rule.say} ${rule.value} ${rule.tag}`.toLowerCase().includes(word)))
 })
 // “全部”时按四类分段排，每段一个小标题；单看一类时不再写段名。
 const sections = computed(() => sources.value
@@ -118,7 +130,10 @@ function clear() {
               <span class="tg">{{ rule.tag }}</span>
               <b v-if="rule.value" class="val">{{ accountRoleLabel(rule.value) }}</b>
             </span>
-            <span class="t">{{ rule.title }}</span>
+            <span class="t">{{ formTitle(rule) }}</span>
+            <details v-if="rule.doctype === 'Property Setter' && rule.title.includes(' · ')">
+              <summary>字段名</summary>{{ rule.title.split(' · ')[1] }}
+            </details>
             <span v-if="rule.say" class="say" :title="rule.say">{{ rule.say }}</span>
             <a v-if="deskHref(rule)" class="go" :href="deskHref(rule)" target="_blank" rel="noopener">在账本里看</a>
           </article>

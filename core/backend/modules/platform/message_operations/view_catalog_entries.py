@@ -131,7 +131,7 @@ VIEW_CATALOG_ENTRIES: tuple[dict[str, Any], ...] = (
           ), nav=_nav("workbench", "消息")),
 )
 
-# 与 native_funds.five_figures 同源。资金先列全部已关联账户（含停用），逐科目查借贷合计。
+# 与 native_funds.five_figures 同源。资金默认按银行和现金科目，企业可限定已关联账户。
 _END = source_param("to", "date", "所选月末，本月取今天", default="$today")
 _PERIOD = (source_param("from", "date", "所选月首日", required=True), _END)
 _DATES = {"company": "$company", "from_date": "$param.from", "to_date": "$param.to"}
@@ -145,12 +145,15 @@ _VAT = list_source("unallocated", "当前未分配销项税票，与应收分开
 STANDALONE_ENTRIES = (
     _view(
         "home.overview", "经营概况", ("老板五数", "经营首页", "账上资金", "客户还欠", "还欠供方", "库存占款", "本月净销售"),
-        "按公司本位币、月份查看。先查资金账户，再逐科目汇总借减贷。往来只加对应类型的未结额，库存加结存金额。"
+        "按公司本位币、月份查看。按银行与现金科目去重汇总借减贷，企业配置 finance.linkedBankAccountsOnly 开启时只取已关联公司银行户。往来只加对应类型的未结额，库存加结存金额。"
         "没有过账凭证或取数不全时不得报零。税票按当前分配状态另列。", "boss-home",
         params=(_param("month", "month"),), nav=_nav("home", "经营概况", landing_rank=0),
         sources=(
             _BANKS,
-            list_source("funds", "账上资金，已关联科目借方减贷方", "GL Entry",
+            list_source("fund_accounts", "银行与现金科目（含停用）", "Account",
+                        fields=("name", "account_type"), order_by="name asc", limit=500,
+                        filters={"company": "$company", "is_group": 0, "account_type": ["in", ["Bank", "Cash"]]}),
+            list_source("funds", "账上资金，资金科目借方减贷方", "GL Entry",
                         fields=({"SUM": "debit", "as": "debit"}, {"SUM": "credit", "as": "credit"}),
                         filters={"company": "$company", "is_cancelled": 0, "posting_date": ["<=", "$param.to"],
                                  "account": "$param.account"},

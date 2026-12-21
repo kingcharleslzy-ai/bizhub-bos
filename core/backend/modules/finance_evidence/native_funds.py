@@ -152,11 +152,30 @@ async def _guard(read: Callable[[], Awaitable[dict]]) -> dict:
 
 
 async def fund_accounts(erp, company: str) -> list[dict]:
-    """已确认资金账户：本公司已关联总账科目的公司银行账户（银行、微信、支付宝各自建档）。
-    已停用的也算：停用只挡以后办事，历史期末余额不能因停用就变；写入另由 ``_bank_account_for`` 只认启用的。"""
-    return await _get_list(erp, "Bank Account", fields=["name", "account", "account_name", "bank", "disabled"],
-                           filters=[["company", "=", company], ["is_company_account", "=", 1],
-                                    ["account", "is", "set"]], order_by="name asc")
+    """历史余额含停用科目。仅在企业明确指定时限已关联公司银行户，避免未核现金改变其银行口径。"""
+    boot = await erp.read_method_get("bizhub_erp.api.desktop_boot")
+    finance = (boot["bizhub_profile_pack"] or {}).get("finance") or {}
+    linked_only = finance.get("linkedBankAccountsOnly") is True
+    banks = {}
+    bank_status = "ok"
+    try:
+        rows = await _get_list(erp, "Bank Account", fields=["name", "account", "bank"],
+                               filters=[["company", "=", company], ["is_company_account", "=", 1],
+                                        ["account", "is", "set"]], order_by="name asc")
+    except (LedgerError, PermissionError) as exc:
+        if linked_only or _failure(exc)["status"] != "forbidden":
+            raise
+        rows = []
+        bank_status = "forbidden"
+    for row in rows:
+        banks.setdefault(row["account"], []).append(row)
+    if linked_only:
+        return [dict(account=name, account_type="Bank", banks=links) for name, links in banks.items()]
+    accounts = await _get_list(erp, "Account", fields=["name", "account_type"],
+                               filters=[["company", "=", company], ["is_group", "=", 0],
+                                        ["account_type", "in", ["Bank", "Cash"]]], order_by="name asc")
+    return [dict(account=row["name"], account_type=row["account_type"], bank_status=bank_status, banks=banks.get(row["name"], []))
+            for row in accounts]
 
 
 PARTY_TYPES = {"receivable": "Customer", "payable": "Supplier"}
@@ -173,10 +192,13 @@ async def _party_rows(erp, company: str, end: date, figure: str) -> list[dict] |
     return None if rows is None else [row for row in rows if row.get("party_type") == PARTY_TYPES[figure]]
 
 
-async def _source_spec(erp, company: str, figure: str, start: date, end: date) -> tuple[str, list, list, str] | None:
+async def _source_spec(erp, company: str, figure: str, start: date, end: date,
+                       funds_accounts: list[dict] | None = None) -> tuple[str, list, list, str] | None:
     """总账、库存、发票类来源：单据类型、筛选、列表栏和金额表达（与汇总同条件）。"""
     if figure == "funds":
-        accounts = [row["account"] for row in await fund_accounts(erp, company)]
+        if funds_accounts is None:
+            funds_accounts = await fund_accounts(erp, company)
+        accounts = [row["account"] for row in funds_accounts]
         if not accounts:
             return None
         return ("GL Entry", [["company", "=", company], ["is_cancelled", "=", 0], ["posting_date", "<=", end.isoformat()],
@@ -259,9 +281,9 @@ async def five_figures(erp, *, company: str, month: str, today: date,
         return dict(company=company, month=month, from_date=start.isoformat(), as_of=end.isoformat(), figures=cells)
     currency = companies[0].get("default_currency") or ""
 
-    async def reconciled(figure: str, value: Decimal) -> dict:
+    async def reconciled(figure: str, value: Decimal, accounts=None) -> dict:
         # 汇总数与来源流水同条件合计逐分对照，对不上照实说，不改任一边。
-        spec = await _source_spec(erp, company, figure, start, end)
+        spec = await _source_spec(erp, company, figure, start, end, accounts)
         count, total = await _aggregate(erp, spec[0], spec[1], spec[3])
         return dict(source=spec[0], total_count=count, lines_total=exact(total),
                     # 库存余额表逐行用浮点累加，大额合计会有万亿分之一级尾差；远小于账本最细的 0.001。
@@ -270,7 +292,7 @@ async def five_figures(erp, *, company: str, month: str, today: date,
     async def funds() -> dict:
         accounts = await fund_accounts(erp, company)
         if not accounts:
-            return _cell("uninitialized", reason="还没有已确认的资金账户")
+            return _cell("error", reason="没有可查的资金科目")
         if not await _ledger_opened(erp, company, end):
             return _cell("uninitialized", reason="期末前没有已过账凭证")
         by_account = {row["account"]: row for row in accounts}
@@ -280,7 +302,10 @@ async def five_figures(erp, *, company: str, month: str, today: date,
                                         ["posting_date", "<=", end.isoformat()], ["account", "in", list(by_account)]],
                                group_by="account")
         balances = {row["account"]: money(row.get("debit")) - money(row.get("credit")) for row in sums}
-        detail = [dict(bank_account=row["name"], account=row["account"], bank=row.get("bank") or "",
+        bank_names = {bank["name"]: row["account"] for row in accounts for bank in row["banks"]}
+        detail = [dict(bank_account=next((bank["name"] for bank in row["banks"]), ""),
+                       account=row["account"], account_type=row["account_type"],
+                       bank="、".join(bank["bank"] for bank in row["banks"] if bank.get("bank")),
                        balance=cents(balances.get(row["account"], Decimal(0)))) for row in accounts]
         try:
             # 未核流水只算到期末，金额按流水自己的币种分列；读不到只标这一项，不抹余额。
@@ -289,20 +314,25 @@ async def five_figures(erp, *, company: str, month: str, today: date,
                 {"SUM": "unallocated_amount", "as": "unallocated"}],
                 filters=[["company", "=", company], ["docstatus", "=", 1], ["date", "<=", end.isoformat()],
                          ["status", "in", ["Pending", "Unreconciled"]],
-                         ["bank_account", "in", [row["name"] for row in accounts]]],
-                group_by="bank_account, currency")
+                         ["bank_account", "in", list(bank_names)]],
+                group_by="bank_account, currency") if bank_names else []
+            by_currency = {}
+            for item in pending:
+                key = bank_names[item["bank_account"]], item["currency"]
+                group = by_currency.setdefault(key, dict(currency=item["currency"], count=0, amount=Decimal(0)))
+                group["count"] += int(item.get("count") or 0)
+                group["amount"] += money(item.get("unallocated"))
             for row in detail:
-                row["unreconciled"] = [dict(currency=item.get("currency"), count=int(item.get("count") or 0),
-                                            amount=exact(money(item.get("unallocated"))))
-                                       for item in pending if item.get("bank_account") == row["bank_account"]]
-            unreconciled_status = "ok"
+                row["unreconciled"] = [dict(group, amount=exact(group["amount"]))
+                                       for (account, _), group in by_currency.items() if account == row["account"]]
+            unreconciled_status = accounts[0].get("bank_status", "ok")
         except _READ_ERRORS as exc:
             unreconciled_status = _failure(exc)["status"]
         value = sum(balances.values(), Decimal(0))
         return dict(status="ok", value=cents(value), currency=currency, accounts=detail,
                     unreconciled_status=unreconciled_status, unreconciled_as_of=today.isoformat(),
                     # 官方流水只记当前核对状态、不留历史：未核是“期末前的流水里现在仍未核的”，回看旧月不是当时的数。
-                    note="按总账本位币余额，不是银行实时余额；未核流水按其币种单列，是期末前流水中截至今天仍未核的", check=await reconciled("funds", value))
+                    note="按总账本位币余额，不是银行实时余额；未核流水按其币种单列，是期末前流水中截至今天仍未核的", check=await reconciled("funds", value, accounts))
 
     async def party(figure: str) -> dict:
         report = PARTY_REPORTS[figure]

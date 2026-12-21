@@ -1,7 +1,8 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useCall, useDoc, useList, type UseListOptions, type UseListResponse } from 'frappe-ui'
-import { fmtAmount, fmtNumber, sayUom } from '@/utils/salesDisplay'
+import { fmtAmount, fmtNumber, sayUom, sumAmount, formatDecimalMoney } from '@/utils/salesDisplay'
 import { siteToday, useDesktopList, useDesktopViewList, useReport, useViewList, viewListCall, viewSourceCall } from './documents'
+import { purchaseOrderAmount } from './sayings'
 import { erpnextBoot, ensureErpnextSession } from './session'
 
 export type PurchaseDocType = 'Purchase Invoice' | 'Purchase Order'
@@ -152,11 +153,41 @@ export interface LedgerTotals { n: number; total: number; outstanding?: number; 
 
 // 到货先开收货单、年底按发票补应付单（所有者 11-13）：没开完应付单的收货单按没开票部分算进采购（体检 12-19）。
 export function useUnbilledReceipts(year: number, supplier: string) {
-  return useDesktopViewList<PurchaseRow>(LEDGER, 'unbilled_receipts', { year, supplier },
-    ['desktop-unbilled-receipts', erpnextBoot.value?.default_company, year, supplier])
+  return completeRead(useDesktopViewList<PurchaseRow>(LEDGER, 'unbilled_receipts', { year, supplier },
+    ['desktop-unbilled-receipts', erpnextBoot.value?.default_company, year, supplier]))
 }
 export const unbilledPart = (row: Pick<PurchaseRow, 'grand_total' | 'per_billed'>) =>
   Math.round(Number(row.grand_total || 0) * (100 - Number(row.per_billed || 0))) / 100
+
+export type PurchaseSource = PurchaseDocType | 'Purchase Receipt'
+
+// 订单只展示进度和原单价款，采购发生额只认应付单与收货未开部分。
+export function purchaseFlow(invoices: PurchaseRow[], orders: PurchaseRow[], receipts: PurchaseRow[]) {
+  const line = (doc: PurchaseRow, type: PurchaseSource) => ({
+    doc, type, date: doc.transaction_date || doc.posting_date, key: `${type}:${doc.name}`,
+    amount: type === 'Purchase Order' ? purchaseOrderAmount(doc) : type === 'Purchase Receipt' ? unbilledPart(doc) : Number(doc.grand_total),
+  })
+  return [...invoices.map(doc => line(doc, 'Purchase Invoice')), ...orders.map(doc => line(doc, 'Purchase Order')),
+    ...receipts.map(doc => line(doc, 'Purchase Receipt'))].sort((a, b) => b.date.localeCompare(a.date) || b.key.localeCompare(a.key))
+}
+
+export function purchaseSummary(invoices: LedgerTotals, receipts: PurchaseRow[]) {
+  const receiptTotal = sumAmount(receipts.map(unbilledPart))
+  return { ...invoices, n: Number(invoices.n || 0) + receipts.length,
+    total: sumAmount([invoices.total, receiptTotal]), receiptTotal }
+}
+
+export function ledgerSummary(rows: { type: LedgerDocType; amount: number | null }[]) {
+  const counted = rows.filter(row => row.type !== 'Purchase Order')
+  return { n: counted.length, total: sumAmount(counted.map(row => row.amount)) }
+}
+
+export function purchasePayment(row: PurchaseRow) {
+  const left = Number(row.outstanding_amount)
+  if (row.is_return) return ''
+  if (!(left > 0)) return '已付'
+  return left < Number(row.grand_total) ? `部分付款（余 ${formatDecimalMoney(left)} 元）` : '未付'
+}
 
 // 委外采购单的收货进度认对应委外单（委外收货不回写采购单的收货比例）。
 export function useSubcontractProgress(year: number, supplier: string) {
@@ -234,7 +265,7 @@ export function readAllPartyPages(list: PartyListPage) {
   watch(() => list.isFinished && !list.loading && !list.error && list.hasNextPage, more => { if (more) list.next() }, { immediate: true })
 }
 
-function completeRead<T>(list: UseListResponse<T>) {
+export function completeRead<T>(list: UseListResponse<T>) {
   const pages = list as typeof list & { hasPreviousPage: boolean; previous(): void }
   readAllPartyPages(pages)
   return reactive({

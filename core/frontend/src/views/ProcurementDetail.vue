@@ -16,7 +16,7 @@ import AmendPurchasePriceForm from '@/erpnext/write/AmendPurchasePriceForm.vue'
 import PaymentAllocationForm from '@/erpnext/write/PaymentAllocationForm.vue'
 import PurchaseLineForm from '@/erpnext/write/PurchaseLineForm.vue'
 import PurchaseReceivedForm from '@/erpnext/write/PurchaseReceivedForm.vue'
-import { fmtAmount, fmtNumber } from '@/utils/salesDisplay'
+import { fmtAmount, fmtNumber, sayUom } from '@/utils/salesDisplay'
 
 const props = defineProps<{ doctype: LedgerDocType; name: string; vatSummary?: VatClassifiedRow }>()
 const emit = defineEmits<{ saved: [] }>()
@@ -133,7 +133,7 @@ function saved() {
           <h3>货品明细</h3>
           <ul>
             <li v-for="item in purchaseGoods(purchase)" :key="item.name">
-              {{ item.item_name }} · {{ fmtNumber(item.qty, 3) }} {{ item.uom }}
+              {{ item.item_name }} · {{ fmtNumber(item.qty, 3) }} {{ sayUom(item.uom) }}
               <template v-if="!order"> · 单价 {{ fmtAmount(item.rate) }}
                 · 小计 {{ fmtAmount(item.amount) }}</template>
             </li>

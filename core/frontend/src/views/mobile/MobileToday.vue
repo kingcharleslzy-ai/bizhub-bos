@@ -149,6 +149,8 @@ const selected = computed<AttentionItem | null>(() => board.value?.items.value.f
 
 // ---- 商贸首日开箱：通用商贸站首屏给“投一张”主按钮，加最多两件真实等你处理的事（没有就不列），不放假数字 ----
 const setup = useOpeningProgress()
+const pendingSetup = computed(() => setup.mode.value && setup.mode.value !== 'undecided'
+  ? setup.progress.value?.steps.filter(step => step.status !== 'done') || [] : [])
 const openingHint = computed(() => setup.mode.value === 'undecided' && setup.progress.value
   ? { count: setup.progress.value.steps.filter(step => step.status === 'done').length, next: setup.next.value?.title } : null)
 const showOpenCard = computed(() => !hasProductionProfile() && canDirectIntake.value)
@@ -289,7 +291,12 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
       </button>
     </section>
 
-    <section v-if="showOpenCard || openingHint || showEntry || showScan" class="m-open" aria-label="开箱与投件">
+    <section v-if="showOpenCard || openingHint || pendingSetup.length || showEntry || showScan" class="m-open" aria-label="开箱与投件">
+      <details v-if="pendingSetup.length">
+        <summary>还有 {{ pendingSetup.length }} 步设置待核对</summary>
+        <MobileRow v-for="step in pendingSetup" :key="step.step" :title="step.title"
+          :sub="[...step.missing, ...step.unknown].join('、')" wrap />
+      </details>
       <MobileRow v-if="openingHint" title="开箱进度" :right="openingHint.count + ' / 5 步已就绪'"
         :sub="openingHint.next && '待核对 · ' + openingHint.next" wrap />
       <UiButton v-if="showOpenCard" variant="primary" class="m-open__main" @click="intakeOpen = true">投一张单据试试</UiButton>

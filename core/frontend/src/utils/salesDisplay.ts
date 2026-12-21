@@ -97,5 +97,15 @@ export function monthTitle(month: string): string {
   return matched ? `${Number(matched[2])} 月` : month
 }
 
+// 只替换账本标准名称，保留科目编号和公司后缀，编辑和提交仍用原值。
+const ledgerNames: Record<string, string> = {
+  Cash: '现金', Creditors: '应付账款', Debtors: '应收账款', Stores: '仓库', 'Finished Goods': '成品仓',
+  'Work In Progress': '在制品仓', 'Goods In Transit': '在途仓', 'Print and Stationery': '印刷及文具费',
+}
+export function displayLedgerName(value: string) {
+  return value.replace(/^(\d+ - )?([A-Za-z ]+?)(?= - |$)/, (text, prefix, name) =>
+    Object.prototype.hasOwnProperty.call(ledgerNames, name) ? (prefix || '') + ledgerNames[name] : text)
+}
+
 // 单位说人话：ERPNext 自带的计件单位 Nos 写成“件”，其余照原样（全站单位显示都经这里）。
 export const sayUom = (uom?: string | null) => (uom === 'Nos' ? '件' : uom || '')

@@ -4,7 +4,9 @@
 // 搜索仍走 erpnext/entry.ts 的 searchLink（官方 search_link，本人会话现取，权限由 ERPNext 判）。
 // AI 预填给了几个候选（黄）时，点开先列候选；人一打字就改成搜索。
 import { computed, ref, useAttrs, watch } from 'vue'
-import { Combobox } from 'frappe-ui'
+import { deskDocument } from '@/erpnext/documents'
+import { displayLedgerName } from '@/utils/salesDisplay'
+import { call, Combobox } from 'frappe-ui'
 import { searchLink, type LinkOption, type LinkTarget } from '@/erpnext/entry'
 
 defineOptions({ inheritAttrs: false })
@@ -51,7 +53,7 @@ function toOption(option: LinkOption): Option {
   // 预填候选可能把外文名称放在唯一一段说明里，保留它供人辨认。
   const keepName = !option.label && parts.length === 1
   const rest = parts.filter(part => part !== label && (item || keepName || /\p{Script=Han}/u.test(part)))
-  return { value: option.value, label, ...(rest.length ? { description: rest.slice(0, 2).join(' · ') } : {}) }
+  return { value: option.value, label: props.doctype === 'Warehouse' ? displayLedgerName(label) : label, ...(rest.length ? { description: rest.slice(0, 2).join(' · ') } : {}) }
 }
 
 const found = ref<Option[]>([])
@@ -61,7 +63,7 @@ const searching = ref(false)
 const typedSinceOpen = ref(false)
 
 const selected = computed<Option | null>(() => (props.modelValue
-  ? { value: props.modelValue, label: props.label || found.value.find(item => item.value === props.modelValue)?.label || props.modelValue }
+  ? { value: props.modelValue, label: props.label || found.value.find(item => item.value === props.modelValue)?.label || (props.doctype === 'Warehouse' ? displayLedgerName(props.modelValue) : props.modelValue) }
   : null))
 const options = computed<Option[]>(() => {
   const list = !typedSinceOpen.value && props.candidates?.length ? props.candidates.map(toOption) : found.value
@@ -69,17 +71,25 @@ const options = computed<Option[]>(() => {
   return current && !list.some(item => item.value === current.value) ? [current, ...list] : list
 })
 
+const createUrl = ref('')
 let timer = 0
 let seq = 0
 function search(text: string) {
+  createUrl.value = ''
+  const id = ++seq
   window.clearTimeout(timer)
   timer = window.setTimeout(async () => {
-    const id = ++seq
     searching.value = true
     const rows = await searchLink(props.doctype, text, props.company, !props.includeServices).catch(() => [])
     if (id !== seq) return
     found.value = rows.map(toOption)
     searching.value = false
+    const doctype = props.doctype
+    if (!rows.length && ['Item', 'Customer', 'Supplier', 'Warehouse'].includes(doctype)) {
+      const permission = await call<{ has_permission: boolean }>('frappe.client.has_permission',
+        { doctype, docname: '', perm_type: 'create' }).catch(() => null)
+      if (id === seq && permission?.has_permission) createUrl.value = deskDocument(doctype)
+    }
   }, 200)
 }
 
@@ -129,7 +139,11 @@ watch(() => [props.modelValue, props.label] as const, () => { if (!open.value) q
       @update:query="onQuery"
       @update:open="onOpen"
       @focus="selectAll"
-    />
+    >
+      <template v-if="createUrl" #footer>
+        <a :href="createUrl" target="_blank" rel="noopener" @mousedown.prevent>新建{{ doctype === 'Item' ? '货品' : doctype === 'Customer' ? '客户' : doctype === 'Supplier' ? '供应商' : '仓库' }}</a>
+      </template>
+    </Combobox>
   </div>
 </template>
 

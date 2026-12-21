@@ -2,6 +2,7 @@
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { snapshotDateTime } from '@bizhub-shared/snapshotFreshness'
+import { useCall } from 'frappe-ui'
 import { ensureErpnextSession } from '../erpnext/session'
 import { useAttendance, useAttendancePerson, type AttendancePerson, type AttendanceSummary } from '../erpnext/office'
 import UiButton from '../components/ui/UiButton.vue'
@@ -141,12 +142,19 @@ function clearDepartment() {
 const range = computed(() => (viewMode.value === 'week'
   ? { start: weekStart.value, end: addDays(weekStart.value, 6) }
   : { start: `${monthKey.value}-01`, end: addDays(`${monthKey.value}-01`, monthDays(monthKey.value).length - 1) }))
+// 官方应用清单按登录身份可读，普通员工无需开箱设置权限。
+const apps = useCall<Record<string, unknown>>({
+  url: '/api/v2/method/frappe.utils.change_log.get_versions', method: 'GET', immediate: false,
+})
+const enabled = computed(() => apps.data ? 'hrms' in apps.data : undefined)
 const attendance = useAttendance(range)
 function loadData() {
-  void ensureErpnextSession().then((state) => { if (state === 'ready') void attendance.reload() })
+  void ensureErpnextSession().then((state) => { if (state === 'ready' && enabled.value) void attendance.reload() })
 }
-onMounted(loadData)
-watch(range, loadData)
+onMounted(async () => {
+  if (await ensureErpnextSession() === 'ready') void apps.reload()
+})
+watch([range, enabled], loadData)
 const summary = computed(() => (attendance.data?.result || []).find((row): row is AttendanceSummary => row.row_kind === 'summary') || null)
 const personRows = computed(() => (attendance.data?.result || []).filter((row): row is AttendancePerson => row.row_kind === 'person'))
 const loading = computed(() => attendance.loading)
@@ -186,7 +194,7 @@ const monthRows = computed(() => groups.value.map((group) => ({
 
 // 顶上那排数（原来写在页头右边的一句）：这段时间多少人、迟到、只打一次卡、没打卡。
 const headerSummary = computed(() => {
-  if (loading.value && !summary.value) return null
+  if (error.value || !attendance.data?.result) return null
   const listed = new Set(groups.value.flatMap((group) => group.people.map((person) => person.key)))
   const total = personRows.value.filter((row) => listed.has(row.person.key))
     .reduce((sum, row) => ({ late: sum.late + row.count.late, single: sum.single + row.count.single, none: sum.none + row.count.none }), { late: 0, single: 0, none: 0 })
@@ -215,13 +223,13 @@ const drawerKey = computed(() => selectedPerson.value?.key || '')
 const drawerRange = computed(() => ({ start: `${drawerMonth.value}-01`, end: addDays(`${drawerMonth.value}-01`, monthDays(drawerMonth.value).length - 1) }))
 const drawerRead = useAttendancePerson(drawerKey, drawerRange)
 watch([drawerKey, drawerRange], ([key]) => {
-  if (key) void ensureErpnextSession().then((state) => { if (state === 'ready') void drawerRead.reload() })
+  if (enabled.value && key) void ensureErpnextSession().then((state) => { if (state === 'ready') void drawerRead.reload() })
 }, { immediate: true })
 
 // 标题行最右的刷新小图标：这一段考勤和右侧打开的这个人原地再读一次（不整页重载）。
 function refresh() {
   void ensureErpnextSession().then((state) => {
-    if (state !== 'ready') return
+    if (state !== 'ready' || !enabled.value) return
     void attendance.reload()
     if (drawerKey.value) void drawerRead.reload()
   })
@@ -263,6 +271,12 @@ function cellClass(cell: Cell) {
 
 <template>
   <div class="att-page">
+    <p v-if="enabled === false" class="att-empty">未启用考勤模块</p>
+    <p v-else-if="!enabled" class="att-empty">
+      {{ apps.error ? '未能确认考勤模块状态' : '正在读取' }}
+      <UiButton v-if="apps.error" @click="apps.reload()">刷新</UiButton>
+    </p>
+    <template v-else>
     <UiPageHeader title="考勤" refresh :refreshing="Boolean(attendance.loading)" @refresh="refresh">
       <template #actions>
         <UiTabs :tabs="WEEK_TABS" :model-value="viewMode" aria-label="一周或整月" @update:model-value="setView" />
@@ -290,7 +304,7 @@ function cellClass(cell: Cell) {
     <p v-if="syncLine" class="att-sync">{{ syncLine }}</p>
     <p v-if="department" class="att-filter">只看{{ department }} <button type="button" class="att-text-button" @click="clearDepartment">看全部</button></p>
 
-    <section class="att-card" :class="{ 'is-loading': loading }" aria-label="考勤">
+    <section v-if="!error" class="att-card" :class="{ 'is-loading': loading }" aria-label="考勤">
       <div v-if="loading && !overview" class="att-empty">正在读取</div>
       <div v-else-if="!groups.length" class="att-empty">这段时间没有考勤</div>
 
@@ -373,6 +387,7 @@ function cellClass(cell: Cell) {
         </details>
       </template>
     </UiDetailPanel>
+    </template>
   </div>
 </template>
 

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import UiDateField from '@/components/ui/UiDateField.vue'
 import { computed, reactive } from 'vue'
+import { deskDocument } from '@/erpnext/documents'
+import { displayLedgerName } from '@/utils/salesDisplay'
 import { useList } from 'frappe-ui'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiCard from '@/components/ui/UiCard.vue'
@@ -24,6 +26,7 @@ const accounts = useList<{ name: string; root_type: string; account_type: string
   doctype: 'Account', fields: ['name', 'root_type', 'account_type'], filters: { company, is_group: 0, disabled: 0 },
   orderBy: 'name asc', limit: 300, cacheKey: ['expense-accounts', ...scope()],
 })
+const cash = computed(() => accounts.data?.find(r => r.name === form.paid_from)?.account_type === 'Cash')
 const choices = computed(() => {
   const rows = accounts.data || []
   return [
@@ -59,6 +62,10 @@ const paying = computed(() => preview.value?.entries.some(entry => entry.kind ==
         <label>垫款职工<select v-model="form.employee"><option value="">选择职工</option>
           <option v-for="row in staff.data" :key="row.name" :value="row.name">{{ row.employee_name }} · {{ row.name }}</option>
         </select></label>
+        <template v-if="!staff.loading && !staff.error && staff.data?.length === 0">
+          <UiButton :href="deskDocument('Employee')" target="_blank" rel="noopener">新建职工</UiButton>
+          <UiButton @click="staff.reload()">刷新职工</UiButton>
+        </template>
         <UiButton v-if="staff.hasNextPage" @click="staff.next()">更多职工</UiButton>
         <label>报销金额<input v-model.trim="form.amount" inputmode="decimal"></label>
         <label>入账日期<UiDateField v-model="form.posting_date" /></label>
@@ -66,12 +73,12 @@ const paying = computed(() => preview.value?.entries.some(entry => entry.kind ==
         <template v-else>
           <label v-for="choice in choices.slice(0, form.stage === 'paid' ? 3 : 2)" :key="choice.key">{{ choice.label }}
             <select v-model="form[choice.key]"><option value="">选择科目</option>
-              <option v-for="row in choice.rows" :key="row.name">{{ row.name }}</option>
+              <option v-for="row in choice.rows" :key="row.name" :value="row.name">{{ displayLedgerName(row.name) }}</option>
             </select>
           </label>
           <UiButton v-if="accounts.hasNextPage" @click="accounts.next()">更多科目</UiButton>
           <label>成本中心<input v-model.trim="form.cost_center" placeholder="选填" maxlength="140"></label>
-          <label v-if="form.stage === 'paid'">银行流水或回单号<input v-model.trim="form.payment_reference" maxlength="140"></label>
+          <label v-if="form.stage === 'paid'">{{ cash ? '现金凭证号或备注' : '银行流水或回单号' }}<input v-model.trim="form.payment_reference" maxlength="140"></label>
         </template>
       </fieldset>
       <p v-if="staff.error || accounts.error" role="alert">职工或科目没读全，请核对访问权限。</p>
@@ -86,7 +93,7 @@ const paying = computed(() => preview.value?.entries.some(entry => entry.kind ==
       <div v-for="entry in preview.entries" :key="entry.kind">
         <strong>{{ entry.kind === 'accrual' ? '员工垫款记往来' : '付款清偿往来' }} {{ entry.cheque_no }}</strong>
         <div class="sheet"><table><thead><tr><th>科目</th><th>借方</th><th>贷方</th><th>成本中心</th></tr></thead>
-          <tbody><tr v-for="line in entry.lines" :key="line.account"><td>{{ line.account }}</td><td>{{ line.debit }}</td><td>{{ line.credit }}</td><td>{{ line.cost_center }}</td></tr></tbody>
+          <tbody><tr v-for="line in entry.lines" :key="line.account"><td>{{ displayLedgerName(line.account) }}</td><td>{{ line.debit }}</td><td>{{ line.credit }}</td><td>{{ line.cost_center }}</td></tr></tbody>
         </table></div>
       </div>
       <UiButton v-if="!result && (preview.status === 'pending_approval' || preview.status === 'ready')" variant="primary"

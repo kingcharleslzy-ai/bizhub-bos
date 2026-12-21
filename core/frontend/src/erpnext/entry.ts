@@ -17,6 +17,7 @@ export interface EntryLine {
   rate: number
   uom: string
   warehouse: string
+  manualWarehouse?: boolean
   batch_no?: string
   sellable_qty?: number | null
   /** 粘贴多行没唯一对上的：原文和候选，页面标黄给下拉。 */
@@ -72,15 +73,21 @@ export async function partyDefaults(scene: EntryScene, party: string, company: s
 }
 
 /** 选货品带价、单位、仓库、可卖余量：后端转一手（官方取价，去掉进价和估价）。 */
-export async function itemDefaults(scene: EntryScene, line: EntryLine, party: string, price_list: string, currency: string) {
+export async function itemDefaults(scene: EntryScene, line: EntryLine, party: string, price_list: string, currency: string, headerWarehouse = '') {
+  const selected = line.manualWarehouse ? line.warehouse : headerWarehouse
+  const warehouse = selected || line.warehouse
+  const item = line.item_code, previousWarehouse = line.warehouse
   const details = await getEntryItemDetails({
     doctype: scene.doctype, item_code: line.item_code, party, qty: line.qty || 1,
-    ...(line.uom ? { uom: line.uom } : {}), ...(line.warehouse ? { warehouse: line.warehouse } : {}),
+    ...(line.uom ? { uom: line.uom } : {}), ...(warehouse ? { warehouse } : {}),
     ...(price_list ? { price_list } : {}), ...(currency ? { currency } : {}),
   })
+  if (item !== line.item_code || previousWarehouse !== line.warehouse) return
   line.item_name = String(details.item_name || line.item_name || line.item_code)
   line.uom = String(details.uom || details.stock_uom || line.uom || '')
-  line.warehouse = String(details.warehouse || line.warehouse || '')
+  if (!line.manualWarehouse) {
+    line.warehouse = String(headerWarehouse || details.warehouse || line.warehouse || '')
+  }
   // ERPNext 取价回 rate 0、价目表价在 price_list_rate；0 要退到价目表价，不能当成有价。
   if (!line.rate) line.rate = Number(details.rate || details.price_list_rate || 0) || 0
   line.sellable_qty = details.sellable_qty ?? null

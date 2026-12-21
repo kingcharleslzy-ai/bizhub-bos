@@ -52,7 +52,7 @@ _ORDER_HEADER_FIELDS = {
     "Purchase Order": ("supplier", "transaction_date", "schedule_date", "currency", "buying_price_list",
                        "set_warehouse"),
 }
-_CLEARABLE_HEADER_FIELDS = ("po_no",)
+_CLEARABLE_HEADER_FIELDS = ("po_no", "set_warehouse")
 _ORDER_ROW_FIELDS = ("item_code", "qty", "uom", "rate", "warehouse", "delivery_date", "schedule_date")
 _DUPLICATE_DAYS = 3
 
@@ -208,6 +208,9 @@ def _clean_order(doctype: str, doc: Mapping[str, Any]) -> dict:
         if qty <= 0 or rate < 0:
             raise EntryRefused(f"第 {index} 行数量要大于 0、单价不能小于 0")
         clean = {field: row.get(field) for field in _ORDER_ROW_FIELDS if row.get(field) not in (None, "")}
+        # 同货品沿用原行，显式清仓也要覆盖旧仓；未传的仍保留。
+        if row.get("warehouse") == "":
+            clean["warehouse"] = ""
         clean.update(qty=float(qty), rate=float(rate))
         rows.append(clean)
     if not rows:

@@ -792,7 +792,7 @@ export function setupPwaLifecycle(options: PwaLifecycleOptions) {
         if (worker.state === 'installed' && navigator.serviceWorker.controller) {
           showWaitingUpdate(registration)
         } else if (worker.state === 'installed' && navigator.onLine) {
-          showStatusNotice('离线壳已准备好')
+          showStatusNotice('已可离线打开')
         }
       })
     }

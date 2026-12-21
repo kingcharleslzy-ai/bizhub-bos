@@ -26,8 +26,7 @@ import { lineSummary } from '@/erpnext/lineDetails'
 import type { RecordLink } from '@/erpnext/customerSales'
 import { salesBatches, type SalesBatch } from '@/erpnext/salesBatches'
 import { salesOrderLines, useDueOrders, useOpenPlanOrderHeads, itemLabel, salesDocLabel, useOpenPlanOrders, netSales, useSalesActivityTotals, useSalesDocuments, type SalesDocType, type SalesOrderLine } from '@/erpnext/sales'
-import { purchaseGoods, purchaseWords, usePurchases, useProcurementTotals, type PurchaseDocType, type PurchaseRow } from '@/erpnext/procurement'
-import { purchaseOrderAmount } from '@/erpnext/sayings'
+import { completeRead, purchaseGoods, purchaseWords, usePurchases, useProcurementTotals, purchaseFlow as purchaseLines, purchaseSummary, purchasePayment, useUnbilledReceipts, type PurchaseSource } from '@/erpnext/procurement'
 import { useList } from 'frappe-ui'
 import { authEpoch, hasPermission } from '@/stores/auth'
 import { erpnextBoot } from '@/erpnext/session'
@@ -37,7 +36,7 @@ import { canDirectIntake } from '@/erpnext/directIntake'
 import DirectIntakePanel from '@/components/intake/DirectIntakePanel.vue'
 import { hasProductionProfile } from '@/erpnext/production'
 import { inventoryPages } from '@/erpnext/inventoryProfile'
-import { formatDecimalMoney as money, fmtNumber, sayUom } from '@/utils/salesDisplay'
+import { formatDecimalMoney as money, fmtNumber, sayUom, displayLedgerName } from '@/utils/salesDisplay'
 import NumberOriginStatement from '@/components/ui/NumberOriginStatement.vue'
 import { useFinancialNumberOrigin } from '@/erpnext/numberOrigin'
 
@@ -73,7 +72,9 @@ const purchases = useScopedRead(() => (canPurchase.value ? `${year.value}:p` : '
 const payments = useScopedRead(() => (canPurchase.value ? `${year.value}:pay` : ''), () => (canPurchase.value ? useProcurementTotals(year.value, '', 'payments') : null))
 // 采购流水：今年的采购单和还没开应付的采购订单（和电脑采购页同一读法）。
 const purchaseFlow = useScopedRead(() => (canPurchase.value ? String(year.value) : ''), () => (canPurchase.value ? {
-  invoices: usePurchases(year.value, '', 'Purchase Invoice'), orders: usePurchases(year.value, '', 'Purchase Order'),
+  receipts: useUnbilledReceipts(year.value, ''),
+  invoices: completeRead(usePurchases(year.value, '', 'Purchase Invoice')),
+  orders: completeRead(usePurchases(year.value, '', 'Purchase Order')),
 } : null))
 // 没有企业库存页（通用商贸站）：读 ERPNext 自带库存余额，和电脑库存页同一份读法与四态（未开账、没权限、没读到、真有账）。
 const fallback = computed(() => canStock.value && seg.value === 'stock' && !inventoryPages.value.length && erpnextBoot.value?.default_company)
@@ -105,7 +106,7 @@ const { readAll, readAt, readFailed } = useMobileReads(() => {
     resources['Purchase Invoice|Purchase Order|Purchase Receipt'] = [
       ...(purchases.value || []),
       purchaseFlow.value?.invoices,
-      purchaseFlow.value?.orders,
+      purchaseFlow.value?.orders, purchaseFlow.value?.receipts,
     ]
   }
   return resources
@@ -169,7 +170,7 @@ const qtyText = (value: number, uom?: string) => `${fmtNumber(value, 3)} ${sayUo
 // 点一笔：同批的先列同批各张，再进单据卡；卡里的关联单同一层切换，“返回上一张”回到先前那张。
 type Card = { kind: 'sale'; doctype: SalesDocType; name: string }
   | { kind: 'order'; name: string; customer: string; customerName?: string; itemName?: string; itemIndex?: number }
-  | { kind: 'purchase'; doctype: PurchaseDocType; name: string }
+  | { kind: 'purchase'; doctype: PurchaseSource; name: string }
   | { kind: 'batch'; batch: SalesBatch }
 const card = ref<Card | null>(null)
 const trail = ref<Card[]>([])
@@ -212,24 +213,25 @@ const cardTitle = computed(() => {
   if (!current) return ''
   if (current.kind === 'batch') return `${current.batch.customer_name || current.batch.customer} 同批销售`
   if (current.kind === 'order') return '销售订单'
-  if (current.kind === 'purchase') return current.doctype === 'Purchase Order' ? '采购订单' : '采购单'
+  if (current.kind === 'purchase') return current.doctype === 'Purchase Order' ? '采购订单' : current.doctype === 'Purchase Receipt' ? '采购收货单' : '采购单'
   return salesDocLabel[current.doctype]
 })
 
 // ---- 采购 ----
-const purchaseTotals = computed(() => purchases.value?.[0]?.data?.[0])
+const purchaseTotals = computed(() => {
+  const invoices = purchases.value?.[0]?.data?.[0], receipts = purchaseFlow.value?.receipts
+  return invoices && receipts?.data ? purchaseSummary(invoices, receipts.data) : null
+})
 const unbilledOrders = computed(() => purchases.value?.[1]?.data?.[0])
 const paymentTotals = computed(() => payments.value?.[0]?.data?.[0])
 const purchaseRows = computed(() => {
-  const row = (doc: PurchaseRow, doctype: PurchaseDocType) => {
+  const flow = purchaseFlow.value
+  return purchaseLines(flow?.invoices.data || [], flow?.orders.data || [], flow?.receipts.data || []).map(({ doc, type, key, date, amount }) => {
     const lines = purchaseGoods(doc)
-    return { key: `${doctype}:${doc.name}`, doctype, name: doc.name, supplier: doc.supplier_name || doc.supplier, date: doc.transaction_date || doc.posting_date,
-      goods: lines.length > 1 ? lineSummary(lines) : purchaseWords(doc), amount: doctype === 'Purchase Order' ? purchaseOrderAmount(doc) : Number(doc.grand_total || 0),
-      label: doc.is_return ? '退给供应方' : doctype === 'Purchase Order' ? '订单' : '' }
-  }
-  return [...(purchaseFlow.value?.invoices.data || []).map((doc) => row(doc, 'Purchase Invoice')),
-    ...(purchaseFlow.value?.orders.data || []).map((doc) => row(doc, 'Purchase Order'))]
-    .sort((a, b) => String(b.date).localeCompare(String(a.date)) || b.name.localeCompare(a.name))
+    return { key, doctype: type, name: doc.name, supplier: doc.supplier_name || doc.supplier, date,
+      goods: lines.length > 1 ? lineSummary(lines) : purchaseWords(doc), amount,
+      label: doc.is_return ? '退给供应方' : type === 'Purchase Order' ? '订单' : type === 'Purchase Receipt' ? '收货未开应付' : purchasePayment(doc) }
+  })
 })
 </script>
 
@@ -284,8 +286,9 @@ const purchaseRows = computed(() => {
     </template>
 
     <template v-else-if="seg === 'purchase' && canPurchase">
-      <ReadBlock :reads="[...(purchases || []), ...(payments || [])]" label="今年的采购" reserve="150px">
-        <p v-if="!hasProductionProfile() && !purchaseTotals?.n && !paymentTotals?.n && !unbilledOrders?.n" class="m-mute">今年还没有采购和付款</p>
+      <ReadBlock :reads="[...(purchases || []), ...(payments || []), purchaseFlow?.receipts || {}]" label="今年的采购" reserve="150px">
+        <p v-if="!purchaseTotals" class="m-mute">正在核对采购</p>
+        <p v-else-if="!hasProductionProfile() && !purchaseTotals?.n && !paymentTotals?.n && !unbilledOrders?.n" class="m-mute">今年还没有采购和付款</p>
         <template v-else>
         <MobileStats :stats="[
           { label: '今年采购', ...wan(purchaseTotals?.total), note: `${purchaseTotals?.n || 0} 笔` },
@@ -297,7 +300,7 @@ const purchaseRows = computed(() => {
         </template>
       </ReadBlock>
       <MobileSection title="采购流水">
-        <ReadBlock :reads="[purchaseFlow?.invoices || {}, purchaseFlow?.orders || {}]" label="采购流水" reserve="128px">
+        <ReadBlock :reads="[purchaseFlow?.invoices || {}, purchaseFlow?.orders || {}, purchaseFlow?.receipts || {}]" label="采购流水" reserve="128px">
           <p v-if="!purchaseRows.length" class="m-mute">今年还没有采购</p>
           <MobilePager :items="purchaseRows" :page-size="8" v-slot="{ rows }">
             <MobileRow v-for="row in rows" :key="row.key" :title="row.supplier" :sub="[monthDay(row.date), row.goods].filter(Boolean).join(' · ')"
@@ -318,7 +321,7 @@ const purchaseRows = computed(() => {
           </div>
           <MobilePager v-else :items="stockRows" v-slot="{ rows }">
             <MobileRow v-for="row in rows" :key="JSON.stringify([row.item_code, row.warehouse])"
-              :title="row.item_name || row.item_code" :sub="row.warehouse"
+              :title="row.item_name || row.item_code" :sub="displayLedgerName(row.warehouse || '')"
               :right="fmtNumber(Number(row.bal_qty), 6) + ' ' + sayUom(row.stock_uom)"
               :right-sub="currency ? money(Number(row.bal_val)) + ' ' + currency : ''" wrap clickable @select="openErpDocument('Item', row.item_code)" />
           </MobilePager>

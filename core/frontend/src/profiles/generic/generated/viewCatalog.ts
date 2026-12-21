@@ -2,7 +2,7 @@
 // Source entries: backend/modules/*/view_catalog_entries.py
 import type { ViewCatalogEntry } from '@/profileContract'
 
-export const VIEW_CATALOG_VERSION = "107a1cd71fb0e35c"
+export const VIEW_CATALOG_VERSION = "c20c096a749af062"
 
 export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
   {
@@ -260,7 +260,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
       "库存占款",
       "本月净销售"
     ],
-    "description": "按公司本位币、月份查看。先查资金账户，再逐科目汇总借减贷。往来只加对应类型的未结额，库存加结存金额。没有过账凭证或取数不全时不得报零。税票按当前分配状态另列。",
+    "description": "按公司本位币、月份查看。按银行与现金科目去重汇总借减贷，企业配置 finance.linkedBankAccountsOnly 开启时只取已关联公司银行户。往来只加对应类型的未结额，库存加结存金额。没有过账凭证或取数不全时不得报零。税票按当前分配状态另列。",
     "discover": {
       "default_for": [],
       "searchable": true,
@@ -333,6 +333,30 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         "title": "资金账户与相应总账科目，按科目去重"
       },
       {
+        "doctype": "Account",
+        "fields": [
+          "name",
+          "account_type"
+        ],
+        "filters": {
+          "account_type": [
+            "in",
+            [
+              "Bank",
+              "Cash"
+            ]
+          ],
+          "company": "$company",
+          "is_group": 0
+        },
+        "id": "fund_accounts",
+        "kind": "list",
+        "limit": 500,
+        "order_by": "name asc",
+        "params": [],
+        "title": "银行与现金科目（含停用）"
+      },
+      {
         "doctype": "GL Entry",
         "fields": [
           {
@@ -371,7 +395,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           }
         ],
-        "title": "账上资金，已关联科目借方减贷方"
+        "title": "账上资金，资金科目借方减贷方"
       },
       {
         "doctype": "GL Entry",
@@ -8006,7 +8030,6 @@ export const VIEW_CATALOG_PINYIN_INITIALS: Readonly<Record<string, string>> = {
   "典": "d",
   "内": "n",
   "册": "c",
-  "再": "z",
   "写": "x",
   "决": "j",
   "况": "k",
@@ -8060,6 +8083,7 @@ export const VIEW_CATALOG_PINYIN_INITIALS: Readonly<Record<string, string>> = {
   "名": "m",
   "后": "h",
   "含": "h",
+  "启": "q",
   "告": "g",
   "员": "y",
   "周": "z",
@@ -8364,6 +8388,7 @@ export const VIEW_CATALOG_PINYIN_INITIALS: Readonly<Record<string, string>> = {
   "量": "l",
   "金": "j",
   "钉": "d",
+  "银": "y",
   "链": "l",
   "销": "x",
   "错": "c",
@@ -8581,7 +8606,6 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "内": "nei",
   "冈": "gang",
   "册": "ce",
-  "再": "zai",
   "冕": "mian",
   "写": "xie",
   "冠": "guan",
