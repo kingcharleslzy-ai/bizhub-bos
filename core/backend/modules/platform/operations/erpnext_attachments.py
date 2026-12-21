@@ -256,7 +256,7 @@ def _legacy_row(source_key: str) -> tuple[str, int] | None:
     return None
 
 
-async def _document_message_ids(erp, doctype: str, name: str) -> list[int]:
+async def document_message_ids(erp, doctype: str, name: str, *, include_origin: bool = True) -> list[int]:
     from backend.modules.platform.source_ingress.public import message_store
 
     links = await erp.list("Communication Link", parent="Communication", fields=["parent"], filters=[
@@ -270,7 +270,13 @@ async def _document_message_ids(erp, doctype: str, name: str) -> list[int]:
         rows.extend(await erp.list("Communication", fields=["bizhub_source_key"], live=True, filters=[
             wechat, ["name", "in", sorted({row["parent"] for row in links})],
         ], order_by="name asc"))
-    return [number for row in rows if (number := message_store.message_number(row["bizhub_source_key"]))]
+    numbers = [number for row in rows if (number := message_store.message_number(row["bizhub_source_key"]))]
+    if include_origin and doctype in SOURCE_MESSAGE_DOCTYPES:
+        doc = await erp.get(doctype, name, live=True)
+        origin = str(doc.get(SOURCE_MESSAGE_FIELD) or "")
+        if origin.isdecimal() and int(origin) > 0:
+            numbers.append(int(origin))
+    return numbers
 
 
 async def source_refs(db: AsyncSession | None, source_key: str, *, sources: Iterable[str] = (),
@@ -305,7 +311,7 @@ async def source_refs(db: AsyncSession | None, source_key: str, *, sources: Iter
         finally:
             await lookup.close()
     if erp is not None and document.get("name") and (legacy or source_key.startswith("bizhub:vat_invoice:")):
-        numbers += await _document_message_ids(erp, document["doctype"], document["name"])
+        numbers += await document_message_ids(erp, document["doctype"], document["name"], include_origin=False)
     numbers = list(dict.fromkeys(numbers))
     found = await message_store.get_messages(numbers) if numbers else {}
     return SourceRefs(messages=[number for number in numbers if number in found

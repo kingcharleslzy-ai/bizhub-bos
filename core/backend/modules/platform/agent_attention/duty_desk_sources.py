@@ -53,10 +53,10 @@ async def _events():
             "fingerprint": fingerprint, "incident_key": event_key,
             "todo_key": todo["key"], "item_key": f"{todo['kind']}:erpnext:{todo['key']}",
             "owner_reply_only": todo["kind"] not in {"anomaly", "todo"} and not hint,
+            "reference_doctype": todo["rows"][0].get("reference_type"),
+            "reference_name": todo["rows"][0].get("reference_name"),
             **({"case_hint": hint, "case_suggestions": list(rule.duty_suggestions), "owner_resolves_todo": bool(rule.duty_resolved),
-                **({"standing_hold": rule.duty_standing_hold} if rule.duty_standing_hold else {}),
-                "reference_doctype": todo["rows"][0].get("reference_type"),
-                "reference_name": todo["rows"][0].get("reference_name")} if hint else {}),
+                **({"standing_hold": rule.duty_standing_hold} if rule.duty_standing_hold else {})} if hint else {}),
             "round_todo_keys": [item["key"] for item in members],
             "round_item_keys": [f"{item['kind']}:erpnext:{item['key']}" for item in members],
         })

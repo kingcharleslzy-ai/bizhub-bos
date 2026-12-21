@@ -407,7 +407,7 @@ async def _count(filters: list) -> int:
     return int(value or 0)
 
 
-async def _links(names: list[str]) -> dict[str, list[tuple[str, str]]]:
+async def communication_links(names: list[str]) -> dict[str, list[tuple[str, str]]]:
     """挂了哪些单：自带挂接子表，加上自带的单一挂接（``reference_doctype``／``reference_name``，只挂一张时写在这里）。"""
     found: dict[str, list[tuple[str, str]]] = {name: [] for name in names}
     if not names:
@@ -435,7 +435,7 @@ async def _links(names: list[str]) -> dict[str, list[tuple[str, str]]]:
 
 
 async def _records(rows: list[dict[str, Any]], *, with_links: bool) -> list[SourceMessage]:
-    links = await _links([str(row["name"]) for row in rows]) if with_links else {}
+    links = await communication_links([str(row["name"]) for row in rows]) if with_links else {}
     return [message for row in rows if (message := _record(row, links.get(str(row["name"]), ()))) is not None]
 
 
@@ -1054,7 +1054,7 @@ async def save_message(message: SourceMessage) -> None:
     linked = bool(message.links)
     if not linked and (message.parse_status in _DONE_STATES or message.parse_status in _FAILED_STATES):
         # 取出来时没带挂单信息：先查一次，免得已挂单的被同包未完成兄弟、空挂接或整批隔离错记成“打开”。
-        linked = bool((await _links([message.name])).get(message.name))
+        linked = bool((await communication_links([message.name])).get(message.name))
     status = (await closures([(message.id, message.name, message.parse_status, message.parsed_type, linked, None)]))[message.id]
     values = {STATE_FIELD: message.parse_status, RESULT_FIELD: read_result_text(message), "status": status}
     try:
@@ -1098,7 +1098,7 @@ async def restate_messages(numbers: Iterable[int], *, wanted: dict[int, set[tupl
     have: dict[str, list[tuple[str, str]]] = {}
     names = [str(row["name"]) for row in rows]
     for start in range(0, len(names), 200):
-        have.update(await _links(names[start:start + 200]))
+        have.update(await communication_links(names[start:start + 200]))
     planned = []
     for row in rows:
         # 单一挂接（自带 reference 那一对）算挂着，但不抄进挂接子表。

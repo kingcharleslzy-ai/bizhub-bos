@@ -100,6 +100,7 @@ async def _own_journal(erp, name: str) -> dict[str, Any] | None:
 
 
 class JournalReader:
+    doctype = "Journal Entry"
     table = "erp_journal_entry"
     header_model = None
     fields = JOURNAL_FIELDS

@@ -505,6 +505,7 @@ async def _sync_doc_findings(
     due_dates: Mapping[str, date | None] | None = None,
     discovery: bool = False,
     details: Mapping[str, Any] | None = None,
+    superseded_codes: Iterable[str] = (),
 ) -> int:
     native = pack.get("nativeAttention") or {}
     config = native.get(scope) or {}
@@ -558,6 +559,9 @@ async def _sync_doc_findings(
         if row["description"]
     ]
     all_keys = [row["key"] for row in findings]
+    # 只有新提醒通过起算日、回看窗口和历史结案检查，才在同一次定向同步里撤下被替代项。
+    if items:
+        all_keys.extend(todo_key(scope, code, subj) for code in superseded_codes if code not in assessed)
     open_keys_ctx = _OPEN_TODO_KEYS_CTX.get()
     if not items and open_keys_ctx is not None and not any(k in open_keys_ctx for k in all_keys):
         return 0
@@ -585,10 +589,8 @@ async def _sync_doc_findings(
         }
     ])
     if open_keys_ctx is not None:
-        if not items:
-            open_keys_ctx.difference_update(all_keys)
-        else:
-            open_keys_ctx.update(it["key"] for it in items)
+        open_keys_ctx.difference_update(all_keys)
+        open_keys_ctx.update(it["key"] for it in items)
     return len(items)
 
 
@@ -3136,6 +3138,7 @@ async def _patrol_production(
         if parts[0] == "growth" and parts[2] == str(t.get("reference_name") or ""):
             open_pairs.add((parts[2], parts[1]))
 
+    early_codes = {str(c) for c in (cfg.get("earlyTerminalCodes") or ()) if str(c)}
     flagged: set[tuple[str, str]] = set()
     for st_name, cur_run in sorted(current_by_station.items()):
         w = station_map.get(st_name)
@@ -3184,9 +3187,10 @@ async def _patrol_production(
                 dates={issue["code"]: issue["event_date"]},
                 discovery=pair not in open_pairs,
                 details=_run_secondary_details(cur_run, profile),
+                # 提前结束要跟到下一轮开工。同一轮升级仍是这件事，由新提醒接替，不能两条都等开工。
+                superseded_codes=early_codes if issue["code"] in early_codes else (),
             )
 
-    early_codes = {str(c) for c in (cfg.get("earlyTerminalCodes") or ()) if str(c)}
     for t in company_open_todos:
         key = str(t.get("bizhub_todo_key") or "")
         parts = (key.split(":", 2) + ["", ""])[:3]

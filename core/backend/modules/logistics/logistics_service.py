@@ -2246,7 +2246,9 @@ async def _owner_confirmed_waybills(erp, doctype, names):
 def _document_waybill_check(doctype, doc):
     from backend.modules.sales_settlement.public import delivery_note_needs_no_waybill
 
-    return (bool(doc.get("lr_no")) or bool(canonical_waybill(doc.get("tracking_no")))
+    # 结案与运单台账按同一份原单字段登记取号，避免漏掉已在原单补齐的运单。
+    return (any(extract_waybill_numbers(doc.get(field)) for kind, field, *_ in erpnext_shipments.DOCUMENT_LINKS if kind == doctype)
+            or bool(doc.get("lr_no")) or bool(canonical_waybill(doc.get("tracking_no")))
             or (doctype == "Delivery Note" and (
                 delivery_note_needs_no_waybill(doc)
                 or _customer_is_waybill_exempt(doc.get("customer_name"))

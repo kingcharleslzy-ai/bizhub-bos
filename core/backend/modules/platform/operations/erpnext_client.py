@@ -1733,6 +1733,7 @@ def with_amendments(resolve, doctypes: tuple[str, ...], lines: Mapping[str, tupl
         finally:
             await erp.close()
 
+    resolve_refs.doctypes = doctypes  # 更正范围与正式翻号共用登记的单据类型。
     return resolve_refs
 
 

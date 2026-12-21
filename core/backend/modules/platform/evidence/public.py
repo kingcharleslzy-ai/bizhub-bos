@@ -64,7 +64,7 @@ _EDIT_SERVICE_EXPORTS = frozenset({
     "relay_owner_business_create",
     "relay_owner_business_edit",
     "relay_owner_business_replace",
-    "run_owner_correction_relay",
+    "run_owner_correction_relay", "VerifiedMessageIds", "resolve_edit_dataset_key", "translate_retired_edit",
     "reset_recent_edit_sources_cache",
     "row_key_for",
 })
@@ -183,7 +183,7 @@ __all__ = [
     "relay_owner_business_create",
     "relay_owner_business_edit",
     "relay_owner_business_replace",
-    "run_owner_correction_relay",
+    "run_owner_correction_relay", "VerifiedMessageIds", "resolve_edit_dataset_key", "translate_retired_edit",
     "reset_recent_edit_sources_cache",
     "row_key_for",
     "BusinessEditLinkageAdapter",
