@@ -35,7 +35,8 @@ READONLY_MCP_METHODS = frozenset({"initialize", "notifications/initialized", "pi
                                   "resources/directory/read"})
 HEARTBEAT_TODO_KEY = "duty:desk:consumer-heartbeat"
 SERVICE_FIELDS = {
-    "ToDo": {"name", "bizhub_todo_key", "status", "allocated_to", "description", "modified", "creation"},
+    "ToDo": {"name", "bizhub_todo_key", "status", "allocated_to", "description", "modified", "creation",
+             "reference_type", "reference_name"},
     "Comment": {"name", "owner", "content", "comment_email", "creation", "reference_name", "reference_doctype", "comment_type"},
     "Communication": {"name", "bizhub_source_key", "subject", "sender_full_name", "content", "communication_date",
                       "creation", "message_id", "status", "modified", "bizhub_read_state", "bizhub_read_result",
