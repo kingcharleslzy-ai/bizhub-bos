@@ -88,8 +88,9 @@
 
 | 渠道 | 固定版本 | 身份 | 用途 |
 | --- | --- | --- | --- |
-| 正式通用版（推荐） | [`v0.9.1`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.1) | 解析并核验这个固定标签 | 账本、通用运行时和网页入口按固定摘要拉取（通用底座 `c9623f3a5451`），管理员批准后即可开业 |
-| 上一正式版 | [`v0.9.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.0) | `ea0ced8a1d4b8a7e5898dd1efcdac7726f4a18db` | 通用底座 `5f35bf867411`，开放业务前须通过异地恢复演练 |
+| 正式通用版（推荐） | [`v0.9.2`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.2) | 解析并核验这个固定标签 | 通用底座 `6060149b579b`，修复登录后停在原页和带端口访问时实时推送中断的问题 |
+| 上一正式版 | [`v0.9.1`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.1) | `88cf24c0235fa94129abf3d79461383e52d2449b` | 通用底座 `c9623f3a5451`，管理员批准后即可开业 |
+| 旧正式版 | [`v0.9.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.0) | `ea0ced8a1d4b8a7e5898dd1efcdac7726f4a18db` | 通用底座 `5f35bf867411`，开放业务前须通过异地恢复演练 |
 | 旧正式版 | [`v0.8.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0) | 解析并核验这个固定标签 | 通用底座 `360724781273`，供已装用户核验或回退对照 |
 | 旧稳定版 | [`v0.3.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.3.0) | `1782417f4b05bb8abf657066f217453410128b92` | 旧版单公司部署（早期内核，不含上文通用版能力） |
 | 旧预览版 | [`v0.8.0-preview.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0-preview.3) | 解析并核验这个固定标签 | 通用版的早期预览（通用底座 `3b94d5fce13c`），仅供已装用户对照 |
@@ -102,7 +103,7 @@
 > 不要把它的 `origin` 改成新地址，否则安装器会以“来源不是官方公开仓”拒绝。
 > 改名后发布的固定版本起只认新地址 `kingcharleslzy-ai/bizhub-bos`。
 
-正式通用版 `v0.9.1` 的发布工作流先检查私有词，在全新 Ubuntu 24.04 上匿名拉取三件镜像，跑通冷装、九步业务流、备份恢复和
+正式通用版 `v0.9.2` 的发布工作流先检查私有词，在全新 Ubuntu 24.04 上匿名拉取三件镜像，跑通冷装、九步业务流、备份恢复和
 升级回退，再对校验和清单与镜像清单做 GitHub 制品证明。每套真实部署在客户数据进入前，仍须自行核验自己的 HTTPS 证书、域名或
 Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入方或装进已有的私有系统。
 
@@ -140,10 +141,10 @@ codex plugin list --json
 `bizhub-core`。如果你的助手没有这些命令，就在它的插件目录里添加同一个钉住
 提交号的仓库来源。不要把文件复制进全局技能目录，也不要再注册第二个 MCP。
 
-**也可以自己用命令行装**。在目标机通过已批准的 SSH 会话，从官方公开仓拉取固定标签。先核对标签、40 位提交号和校验和，再按[本版核验方法](../CHANGELOG.md#v091)验签，通过后才运行预检。GitHub 发布页的源码包 ZIP 不含提交、标签与官方仓来源元数据，直接解压运行 `bizhubctl plan` 会被来源核验拦截。
+**也可以自己用命令行装**。在目标机通过已批准的 SSH 会话，从官方公开仓拉取固定标签。先核对标签、40 位提交号和校验和，再按[本版核验方法](../CHANGELOG.md#v092)验签，通过后才运行预检。GitHub 发布页的源码包 ZIP 不含提交、标签与官方仓来源元数据，直接解压运行 `bizhubctl plan` 会被来源核验拦截。
 
 ```bash
-git clone --branch v0.9.1 --depth 1 https://github.com/kingcharleslzy-ai/bizhub-bos.git
+git clone --branch v0.9.2 --depth 1 https://github.com/kingcharleslzy-ai/bizhub-bos.git
 cd bizhub-bos
 git tag --points-at HEAD
 git rev-parse HEAD

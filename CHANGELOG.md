@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.9.2
+
+本版修复登录成功后仍停在登录页，以及通过带端口的地址访问时收不到实时推送的问题。
+
+- 账号登录和扫码确认后，系统会按新身份重新选择首页。带有有效回跳地址的账号登录仍会返回原页面。
+- 实时连接将浏览器访问的主机、端口和上游转发的协议交给账本核对。开业检查和只读接口权限保持不变。
+
+安装器使用[官方托管机构建的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/50729948756)，对应本仓提交 `6060149b579bc04033be94e81064e100519c4dc0`。镜像地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `4a52de19c4a394fb99863ee4272e387dfc426687980625672d926aa4b5fa588f`。
+
+**核验方法**
+
+在官方仓库的固定版本目录中运行。两份证明都应来自发布标签对应的提交。
+
+```bash
+git checkout --detach refs/tags/v0.9.2 &&
+python3 scripts/verify_checksums.py &&
+gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.9.2 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners &&
+gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.9.2 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
+```
+
+**已知限制**
+
+使用外部反向代理时，请保留访问地址中的端口，并由可信入口传递实际访问协议。本版不分发桌面或手机安装包。
+
+**Highlights (English)**
+
+Version `v0.9.2` fixes stalled navigation after sign-in and restores real-time updates when the site URL includes a port. The installer pins all three images from commit `6060149b579bc04033be94e81064e100519c4dc0`.
+
 ## v0.9.1
 
 本版简化了新站开业流程，更新了单据附件、退货、报表、工作台和手机页面。账本、通用运行时和网页入口都来自本仓提交 `c9623f3a5451daf84995b5d864d25d6318e64f8b`，按固定摘要从公开 GHCR 拉取。三件镜像的地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `34807c0a855a9d0d05161fcaa55b6f580b138a7214ee95170a81dfcdfb101ff6`。
