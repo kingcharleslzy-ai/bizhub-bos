@@ -43,6 +43,12 @@ const route = useRoute()
 // 一律用 ERPNext 账号登录（大屏电视也用它自己的只读账号）。
 const returnPath = computed(() => safeLoginReturnPath(route.query.returnTo) || safeLoginReturnPath(route.redirectedFrom?.fullPath))
 
+function enterApp(target = '/') {
+  // 根地址先转到当前登录页。身份已变，须让路由重新执行守卫选首页。
+  const { path, query, hash } = router.resolve(target)
+  return router.replace({ path, query, hash, force: true })
+}
+
 // 扫码登录（议题 #3990）：已登录手机出示的二维码就是本页网址带 device_key。打开本页不用码，点“确认登录”才用：
 // 扫码软件、聊天软件常先替人打开一遍网址做检查或预览，码要是一打开就用掉，真人再开已作废。
 const deviceKey = computed(() => (typeof route.query.device_key === 'string' ? route.query.device_key.trim() : ''))
@@ -53,7 +59,7 @@ async function handleDeviceLogin() {
   error.value = ''
   try {
     await loginWithDeviceCode(deviceKey.value)
-    await router.replace('/')
+    await enterApp()
   } catch (e: any) {
     error.value = e?.message || '登录失败'
   } finally {
@@ -110,7 +116,7 @@ async function handleLogin() {
     password.value = ''
     const desk = deskLoginReturn(route.hash)
     if (desk) window.location.replace(desk)
-    else await router.replace(returnPath.value || '/')
+    else await enterApp(returnPath.value || '/')
   } catch (e: any) {
     error.value = e.response?.data?.detail || e.message || '登录失败'
   } finally {
