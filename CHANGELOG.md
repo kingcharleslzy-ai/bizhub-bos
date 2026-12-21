@@ -1,5 +1,41 @@
 # Changelog
 
+## v0.9.3
+
+本版修正采购、资金和客户对账的数字，简化新站建档和日常值班。
+
+- 精简通用底座，值班更正按关联单据核对，去掉重复检查和文字猜测。值班账号可只读查看本人待办关联的单据类型和单号。手机打包工具升级后，原有的 18 条依赖安全告警已清零。
+- 录单时，表头指定的仓库会带到未单独指定仓库的货品行。手动选过仓库的行保留原选择。
+- 采购按月分组时，订单只展示进度。电脑和手机都把应付单与收货后尚未开应付的部分计入采购额。
+- 首页账上资金默认合计银行和现金科目，同一科目只算一次。企业可限定为只看已关联的公司银行账户。
+- 客户对账只在企业明确启用现结免票时抵减相应的未开票金额。退库与红字单无法唯一配对时，显示待核提示。
+- 建档时可从空列表新建资料，报销页可新增并刷新职工，导入流水时可建银行账户、查资金来源。未装人事模块或未配置模型时给出操作提示，手机列出待完成的开箱步骤。仓库、单位、付款方式、科目和表单字段优先显示中文。
+
+安装器使用[官方托管机构建的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/50762420182)，对应本仓提交 `aac3b7b39d424a641fb5e062066b56b7af3a6f49`。镜像地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `8f4a4a0aaea388d45521722e11a12f46f2358f8b114490797b09766b18ac4806`。
+
+**核验方法**
+
+在官方仓库的固定版本目录中运行。两份证明都应来自发布标签对应的提交。
+
+```bash
+git checkout --detach refs/tags/v0.9.3 &&
+python3 scripts/verify_checksums.py &&
+gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.9.3 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners &&
+gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.9.3 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
+```
+
+**已知限制**
+
+采购台账打开后，若有人补开了应付单，请刷新整个台账再查看来源。只刷新来源抽屉可能重复计算已开应付的收货金额。本版不分发桌面或手机安装包。
+
+**Highlights (English)**
+
+Version `v0.9.3` improves warehouse selection, purchase totals, cash balances, customer reconciliation and setup guidance. The installer pins all three images from commit `aac3b7b39d424a641fb5e062066b56b7af3a6f49`.
+
 ## v0.9.2
 
 本版修复登录成功后仍停在登录页，以及通过带端口的地址访问时收不到实时推送的问题。
