@@ -5,7 +5,7 @@ import { useDoc, useList } from 'frappe-ui'
 import ReadBlock from '../ReadBlock.vue'
 import { useScopedRead } from '../documents'
 import { company, goods, invoiceLabel, useSalesInvoiceCandidates, type SalesDocument } from '../sales'
-import { fmtMoney, formatDecimalMoney as money, sumAmount } from '@/utils/salesDisplay'
+import { displayLedgerName, fmtMoney, formatDecimalMoney as money, sumAmount } from '@/utils/salesDisplay'
 import { siteToday as today, useDocument, useModesOfPayment } from '@/erpnext/documents'
 import AllocationRows, { allocationErrors } from './AllocationRows.vue'
 import WritePanel from './WritePanel.vue'
@@ -174,7 +174,7 @@ const action = computed<MoneyAction | null>(() => {
       <label>到账日期 <UiDateField v-model="date" v-bind="guard.bind('date')" /><FieldError :guard="guard" name="date" /></label>
       <label>到账金额 <input v-model="amount" v-clamp="{ min: 0 }" type="number" min="0" step="0.01" inputmode="decimal" v-bind="guard.bind('amount')" /><FieldError :guard="guard" name="amount" /></label>
       <label>付款方式
-        <select v-model="mode" @change="modeTouched = true"><option value="">未填写</option><option v-for="row in modes?.data" :key="row.name">{{ row.name }}</option></select>
+        <select v-model="mode" @change="modeTouched = true"><option value="">未填写</option><option v-for="row in modes?.data" :key="row.name" :value="row.name">{{ displayLedgerName(row.name) }}</option></select>
       </label>
       <label>对方流水号（可不填） <input v-model="reference" /></label>
       <ReadBlock :reads="[outstanding!, modes!]" label="可冲销售单和付款方式">
@@ -187,7 +187,7 @@ const action = computed<MoneyAction | null>(() => {
       <label>收款日<UiDateField v-model="date" v-bind="guard.bind('date')" /><FieldError :guard="guard" name="date" /></label>
       <label>收款金额<input v-model="amount" v-clamp="{ min: 0 }" type="number" min="0" step="0.01" v-bind="guard.bind('amount')" /><FieldError :guard="guard" name="amount" /></label>
       <ReadBlock :reads="modes!" label="付款方式">
-        <label>付款方式<select v-model="mode" @change="modeTouched = true"><option value="">没写</option><option v-for="row in modes?.data" :key="row.name">{{ row.name }}</option></select></label>
+        <label>付款方式<select v-model="mode" @change="modeTouched = true"><option value="">没写</option><option v-for="row in modes?.data" :key="row.name" :value="row.name">{{ displayLedgerName(row.name) }}</option></select></label>
       </ReadBlock>
       <label>对方单号（可不填）<input v-model="reference" /></label>
     </template>

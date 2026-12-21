@@ -37,7 +37,7 @@ import {
   purchaseWords,
   supplierLink,
   supplierPaymentFilters,
-  unbilledPart,
+  ledgerSummary, purchaseFlow, purchasePayment, purchaseSummary,
   useCompanyCostCenter,
   useInputVatChannelLinks,
   useItemGroups,
@@ -52,10 +52,8 @@ import {
   useUnbilledReceipts,
   type LedgerDocType,
   type PaymentRow,
-  type PurchaseRow,
 } from '@/erpnext/procurement'
 import { useProcurementRoute } from '@/erpnext/procurementRoute'
-import { purchaseOrderAmount } from '@/erpnext/sayings'
 import { writeReady } from '@/erpnext/write/gate'
 import PurchaseLineForm from '@/erpnext/write/PurchaseLineForm.vue'
 import PaymentAllocationForm from '@/erpnext/write/PaymentAllocationForm.vue'
@@ -114,7 +112,7 @@ function selectStatus(next: string) {
 function showMissing() {
   set({ status: 'missing', missing: undefined, type: undefined, day: undefined, workshop: undefined, q: undefined, t: undefined, sel: undefined })
 }
-const caps = computed(() => reads.filter((read) => read.data && read.hasNextPage && !read.error))
+const caps = computed(() => (payments ? [payments] : [purchases!, orders!]).filter((read) => read.data && read.hasNextPage && !read.error))
 const tabs = [{ key: 'all', label: '全部品类' }, ...PROCUREMENT_CATEGORIES]
 const category = computed(() => value('type') || 'all')
 const day = computed(() => value('day'))
@@ -231,9 +229,8 @@ interface LedgerRow {
   workshops: string[]; expectation?: string; pay?: string; mode?: string; lines: DocLine[]
   [field: string]: unknown
 }
-function purchaseRow(row: PurchaseRow, order: boolean, receipt = false): LedgerRow {
-  const type = receipt ? 'Purchase Receipt' : order ? 'Purchase Order' : 'Purchase Invoice'
-  const date = row.transaction_date || row.posting_date
+function purchaseRow({ doc: row, type, date, amount }: ReturnType<typeof purchaseFlow>[number]): LedgerRow {
+  const order = type === 'Purchase Order', receipt = type === 'Purchase Receipt'
   const categories = [...new Set((row.items || []).map((item) => categoryFor(item.item_group)))]
   const lines = purchaseGoods(row)
   // 开不了票的采购保留原因，不计入待收票。
@@ -247,13 +244,14 @@ function purchaseRow(row: PurchaseRow, order: boolean, receipt = false): LedgerR
   return {
     key: `${type}:${row.name}`, name: row.name, type, date, supplier: row.supplier, supplierLabel: row.supplier_name || row.supplier,
     words: lines.length > 1 ? lineSummary(lines) : purchaseWords(row), lines,
-    amount: order ? purchaseOrderAmount(row) : receipt ? unbilledPart(row) : Number(row.grand_total), note: humanRemarks(row.remarks),
+    amount, note: humanRemarks(row.remarks),
     categories: categories.length ? categories : ['other'], missing, isReturn: Boolean(row.is_return), expectation,
     workshops: [...new Set((row.items || []).map((item) => workshopLabel(item.cost_center)).filter(Boolean))],
     state: received >= 100 ? '已收货' : received > 0 ? '部分收货' : '',
-    pay: order || receipt || row.is_return ? '' : Number(row.outstanding_amount) > 0 ? '未付' : '已付',
+    pay: order ? '订单' : receipt ? '收货未开应付' : purchasePayment(row),
+    unpaid: !order && !receipt && !row.is_return && Number(row.outstanding_amount) > 0,
     effective_date: date, item_name: (row.items || []).map((item) => item.item_name).join('、'), supplier_label: row.supplier_name,
-    total_amount: order ? purchaseOrderAmount(row) : receipt ? unbilledPart(row) : row.grand_total, quantity: row.items?.length === 1 ? row.items[0]?.qty : null,
+    total_amount: amount, quantity: row.items?.length === 1 ? row.items[0]?.qty : null,
     category: categories[0] || 'other', notes: humanRemarks(row.remarks),
   }
 }
@@ -272,12 +270,10 @@ const matchedYearOrders = computed(() => !channel.value
 
 // 没开完应付单的收货单（所有者 11-13 到货先开收货单）：只在“全部”里列，按没开票部分算进年度、当月采购；银行流水、发票两档不含。
 const yearReceipts = computed(() => channel.value || receipts?.error ? [] : receipts?.data || [])
-const receiptYearTotal = computed(() => sumAmount(yearReceipts.value.map(unbilledPart)))
-const receiptMonthTotal = computed(() => {
-  if (!strip) return 0
-  const from = `${strip.end.slice(0, 7)}-01`
-  return sumAmount(yearReceipts.value.filter((row) => row.posting_date >= from && row.posting_date <= strip.end).map(unbilledPart))
-})
+const monthReceipts = computed(() => yearReceipts.value.filter(row => strip &&
+  row.posting_date >= `${strip.end.slice(0, 7)}-01` && row.posting_date <= strip.end))
+const yearPurchases = computed(() => yearTotal.value && receipts?.data && !receipts.error && purchaseSummary(yearTotal.value, yearReceipts.value))
+const monthPurchases = computed(() => strip?.month.data?.[0] && receipts?.data && !receipts.error && purchaseSummary(strip.month.data[0], monthReceipts.value))
 // 一张采购单拆几张委外单时取最慢的那张，和采购详情同一个口径。
 const subcontractReceived = computed(() => {
   const map = new Map<string, number>()
@@ -289,15 +285,13 @@ const rows = computed<LedgerRow[]>(() => paying ? matchedYearPayments.value.map(
   supplier: row.party, supplierLabel: row.party_name || row.party,
   words: (row.references || []).length ? `挂到 ${row.references.length} 张单` : '付款', mode: row.mode_of_payment || '',
   amount: Number(row.paid_amount), note: humanRemarks(row.remarks), categories: [], missing: false, state: paymentState(row), workshops: [], lines: [],
-})) : [...matchedYearPurchases.value.map((row) => purchaseRow(row, false)), ...matchedYearOrders.value.map((row) => purchaseRow(row, true)),
-  ...yearReceipts.value.map((row) => purchaseRow(row, false, true))]
-  .sort((a, b) => b.date.localeCompare(a.date) || b.key.localeCompare(a.key)))
+})) : purchaseFlow(matchedYearPurchases.value, matchedYearOrders.value, yearReceipts.value).map(purchaseRow))
 const unregistered = computed(() => rows.value.filter((row) => row.missing))
 const workshops = computed(() => [...new Set(rows.value.flatMap((row) => row.workshops))].sort((a, b) => a.localeCompare(b, 'zh-CN')))
 const visible = computed(() => tableTransform.apply(rows.value).filter((row) => {
   if (!paying && category.value !== 'all' && !row.categories.includes(category.value)) return false
   if (!paying && status.value === 'missing' && !row.missing) return false
-  if (!paying && status.value === 'unpaid' && row.pay !== '未付') return false
+  if (!paying && status.value === 'unpaid' && !row.unpaid) return false
   if (!paying && workshop.value && !row.workshops.includes(workshop.value)) return false
   if (monthKey.value && row.date.slice(0, 7) !== monthKey.value) return false
   if (day.value && row.date !== day.value) return false
@@ -311,7 +305,11 @@ const unallocatedVisible = computed(() => {
   const names = new Set(visible.value.map((row) => row.name))
   return sumAmount(matchedYearPayments.value.filter((row) => names.has(row.name)).map((row) => row.unallocated_amount))
 })
-const sum = (entries: LedgerRow[]) => sumAmount(entries.map((row) => row.amount || 0))
+const sum = (entries: LedgerRow[]) => ledgerSummary(entries).total
+function summaryText(entries: LedgerRow[]) {
+  const { n, total } = ledgerSummary(entries)
+  return `${n} 笔 · ${money(total)}`
+}
 const yearTotal = computed(() => totals[0]?.data?.[0])
 const paymentBaseFilters = computed(() => supplierPaymentFilters(props.year, props.supplier))
 const channelPaymentTotal = computed(() => sumAmount(matchedYearPayments.value.map((row) => row.paid_amount)))
@@ -351,22 +349,21 @@ function openYearPaymentOrigin() {
     expected: channelPaymentTotal.value,
   })
 }
-// 全年采购只算已开采购应付单；还没开应付单的订单数原来写在数字下面，12-09 所有者要数字下面只放数，挪到点开后的来源卡标题里。
 const pendingOrderNote = computed(() => {
   const n = channel.value ? matchedYearOrders.value.length : Number(totals[1]?.data?.[0]?.n || 0)
   return n ? ` · 另有 ${n} 张订单待开应付单` : ''
 })
-// 页头采购数含没开完应付单的收货单；来源卡只列应付单，标题写明另含的收货单金额。
-const receiptNote = (amount: number) => amount ? ` · 另含收货单未开票 ${money(amount)}` : ''
 function openYearPurchaseOrigin() {
   if (!strip) return
   if (!channel.value) {
+    if (!yearPurchases.value) return
     void origin.open({
       kind: 'sum',
       doctype: 'Purchase Invoice',
-      label: `${props.year} 年采购${receiptNote(receiptYearTotal.value)}${pendingOrderNote.value}`,
+      label: `${props.year} 年采购${pendingOrderNote.value}`,
       filters: strip.yearFilters,
-      expected: Number(yearTotal.value?.total || 0),
+      expected: yearPurchases.value.total,
+      receipts: yearReceipts.value,
     })
     return
   }
@@ -382,12 +379,14 @@ function openMonthPurchaseOrigin() {
   if (!strip) return
   const baseLabel = `${strip.end.slice(0, 7)} 采购（截至 ${strip.end}）`
   if (!channel.value) {
+    if (!monthPurchases.value) return
     void origin.open({
       kind: 'sum',
       doctype: 'Purchase Invoice',
-      label: baseLabel + receiptNote(receiptMonthTotal.value),
+      label: baseLabel,
+      receipts: monthReceipts.value,
       filters: strip.monthFilters,
-      expected: Number(strip.month.data?.[0]?.total || 0),
+      expected: monthPurchases.value.total,
     })
     return
   }
@@ -472,18 +471,17 @@ function saved() {
         <ReadBlock v-if="channel" :reads="channelReadsForBlocks" label="年度采购合计"><template v-if="channelReady">
           <b><UiNumberOrigin :value="money(channelPurchaseYearTotal)" :label="year + ' 年采购'" @open="openYearPurchaseOrigin" /></b>
           <small>{{ matchedYearPurchases.length }} 笔</small></template></ReadBlock>
-        <ReadBlock v-else :reads="totals" label="年度采购合计"><template v-if="yearTotal">
-          <b><UiNumberOrigin :value="money(Number(yearTotal.total || 0) + receiptYearTotal)" :label="year + ' 年采购'" @open="openYearPurchaseOrigin" /></b>
-          <small>{{ Number(yearTotal.n || 0) + yearReceipts.length }} 笔</small></template></ReadBlock></div>
+        <ReadBlock v-else :reads="[...totals, receipts!]" label="年度采购合计"><template v-if="yearPurchases">
+          <b><UiNumberOrigin :value="money(yearPurchases.total)" :label="year + ' 年采购'" @open="openYearPurchaseOrigin" /></b>
+          <small>{{ yearPurchases.n }} 笔</small></template></ReadBlock></div>
       <div class="ui-stat"><span>{{ year === Number(siteToday().slice(0, 4)) ? '本月采购' : '12 月采购' }}</span>
         <ReadBlock v-if="channel" :reads="channelReadsForBlocks" label="本月采购合计"><template v-if="channelReady">
           <b><UiNumberOrigin :value="money(channelPurchaseMonthTotal)" :label="strip.end.slice(0, 7) + ' 采购（截至 ' + strip.end + '）'" @open="openMonthPurchaseOrigin" /></b>
           <small>{{ monthMatchedPurchases.length }} 张应付单</small></template></ReadBlock>
-        <template v-else>
-          <b><UiNumberOrigin :value="strip.month.data?.[0] ? money(Number(strip.month.data[0].total || 0) + receiptMonthTotal) : null" :label="strip.end.slice(0, 7) + ' 采购（截至 ' + strip.end + '）'"
-            @open="openMonthPurchaseOrigin" /></b>
-          <small>{{ strip.month.data?.[0] ? `${strip.month.data[0].n} 张应付单` : '' }}</small>
-        </template></div>
+        <ReadBlock v-else :reads="[strip.month, receipts!]" label="本月采购合计"><template v-if="monthPurchases">
+          <b><UiNumberOrigin :value="money(monthPurchases.total)" :label="strip.end.slice(0, 7) + ' 采购'" @open="openMonthPurchaseOrigin" /></b>
+          <small>{{ monthPurchases.n }} 笔</small>
+        </template></ReadBlock></div>
       <div class="ui-stat" :class="{ 'is-notice': channel ? channelPurchaseUnpaidTotal > 0 : Number(strip.unpaid.data?.[0]?.total) > 0 }"><span>未付合计</span>
         <ReadBlock v-if="channel" :reads="channelReadsForBlocks" label="未付采购合计"><template v-if="channelReady">
           <b><UiNumberOrigin :value="money(channelPurchaseUnpaidTotal)" :label="'未付采购单 · 所有年份'" @open="openUnpaidPurchaseOrigin" /></b>
@@ -572,13 +570,13 @@ function saved() {
       <ReadBlock v-if="orders" :reads="orders" label="采购订单" />
       <ReadBlock v-if="payments" :reads="payments" label="采购付款" />
       <template v-if="ledgerReady">
-        <p v-if="filtering || channel || caps.length" class="purchase-meta">当前筛选 {{ visible.length }} 笔 · {{ money(sum(visible)) }}
+        <p v-if="filtering || channel || caps.length" class="purchase-meta">当前筛选 {{ summaryText(visible) }}
           <template v-if="paying"> · 未分配 {{ money(unallocatedVisible) }}</template>
           <template v-if="caps.length || reads.some((read) => !read.data || read.error)"> · 只读了一部分</template>
         </p>
         <MonthFoldList :groups="months" :reference-year="year" :reset-key="`${category}:${channel}`" :expand-all="filtering"
           :aria-label="paying ? '付款按月流水' : '采购按月流水'" empty-text="当前筛选没有记录">
-          <template #summary="{ group }">· {{ group.rows.length }} 笔 · {{ money(sum(group.rows)) }}</template>
+          <template #summary="{ group }">· {{ summaryText(group.rows) }}</template>
           <template #month="{ group }">
             <DataView :spec="spec" :rows="group.rows" :row-key="rowKey" :row-clickable="() => true" compact
               :row-expanded="row => expanded.isOpen(String(row.key))"

@@ -3,10 +3,10 @@ import { frappeRequest } from 'frappe-ui'
 import { erpnextBoot } from './session'
 import { useSalesAging } from './sales'
 import { useStockBalance } from './inventory'
-import { usePayableSummary } from './procurement'
+import { usePayableSummary, purchaseSummary, unbilledPart, type PurchaseRow } from './procurement'
 import { sayDay, siteToday } from './documents'
 import { sayFinancialVoucher, sayLedgerMove } from './sayings'
-import { fmtNumber } from '@/utils/salesDisplay'
+import { fmtNumber, formatDecimalMoney, displayLedgerName } from '@/utils/salesDisplay'
 import { getBossFigureLines } from '@/api'
 import { DOCUMENT_LABELS } from './attention'
 
@@ -177,7 +177,7 @@ const precision = 0.0005
 
 /** 仓库说法：页面给的优先，不然去掉公司缩写（“成品库 - AB”→“成品库”）。 */
 export function originWarehouseLabel(warehouse: string, label?: string) {
-  return label || warehouse.replace(/ - [^-]+$/, '')
+  return label || displayLedgerName(warehouse.replace(/ - [^-]+$/, ''))
 }
 
 const baseWords: Record<OriginBaseKind | 'mixed', string> = {
@@ -389,6 +389,7 @@ interface PartyTarget extends FinancialTarget {
 }
 
 type DocumentTarget = FinancialTarget & {
+  receipts?: PurchaseRow[]
   filters: Record<string, unknown>
 } & ({ kind: 'sum'; doctype: 'Sales Invoice' | 'Purchase Invoice' | 'Payment Entry' }
   | { kind: 'open'; doctype: 'Purchase Invoice' })
@@ -474,10 +475,20 @@ async function readDocumentOrigin(target: DocumentTarget, retried = false): Prom
     if (retried) throw new RangeError('来源正在变动，请稍后再看。')
     return readDocumentOrigin(target, true)
   }
-  const listed = lines.length
+  const receipts = target.receipts || []
+  const combined = purchaseSummary({ n: scope.count, total: scope.total }, receipts)
+  const extra = receipts.map(row => ({
+    key: row.name, at: row.posting_date, action: '收货未开应付', groupAction: '收货未开应付',
+    where: row.supplier_name || row.supplier, qty: unbilledPart(row), voucher: { doctype: 'Purchase Receipt', name: row.name },
+  }))
   return { kind: 'report', source: target.kind === 'open' ? '未结清单据余额合计' : '所选期间单据金额合计',
-    expected: target.expected, unit: '元', money: true, total: scope.total, lines,
-    paging: { listed, total: scope.count, next: listed < scope.count ? { offset: listed, snapshot, version: scope.version } : null } }
+    expected: target.expected, unit: '元', money: true, total: receipts.length ? combined.total : scope.total,
+    breakdown: receipts.length ? [
+      { key: 'invoices', label: `应付单 · ${scope.count} 笔`, text: formatDecimalMoney(scope.total), money: true },
+      { key: 'receipts', label: `收货未开应付 · ${receipts.length} 笔`, text: formatDecimalMoney(combined.receiptTotal), money: true },
+    ] : undefined,
+    lines: [...extra, ...lines],
+    paging: { listed: lines.length + extra.length, total: combined.n, next: lines.length < scope.count ? { offset: lines.length, snapshot, version: scope.version } : null } }
 }
 
 async function readMoreDocuments(target: DocumentTarget, current: ReportStatement): Promise<ReportStatement> {
@@ -491,7 +502,8 @@ async function readMoreDocuments(target: DocumentTarget, current: ReportStatemen
   const lines = [...current.lines, ...page] as ReportStatement['lines']
   const listed = lines.length
   return { ...current, lines,
-    paging: { listed, total: scope.count, next: page.length && listed < scope.count ? { ...cursor, offset: listed } : null } }
+    paging: { listed, total: scope.count + (target.receipts?.length || 0),
+      next: page.length && cursor.offset + page.length < scope.count ? { ...cursor, offset: cursor.offset + page.length } : null } }
 }
 
 export function useFinancialNumberOrigin() {
@@ -560,7 +572,7 @@ interface FigureLinesPayload {
 type FigureCursor = { offset: number; snapshot: string; version: string }
 
 const figureSources: Record<BossFigureKey, string> = {
-  funds: '已确认资金账户的总账余额',
+  funds: '资金科目总账余额',
   receivable: '应收账款报表（客户）',
   payable: '应付账款报表（供方）',
   stock: '库存余额报表的库存金额（按成本）',

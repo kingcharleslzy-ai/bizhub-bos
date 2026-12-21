@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
+import { deskDocument, siteToday } from '@/erpnext/documents'
+import { bossFigureOpenable, bossFigureTarget, bossMonth, canSeeBossFigures, useBossFigures } from '@/erpnext/bossFigures'
+import { useBossFigureOrigin } from '@/erpnext/numberOrigin'
+import NumberOriginDrawer from '@/components/ui/NumberOriginDrawer.vue'
 import { useList } from 'frappe-ui'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiCard from '@/components/ui/UiCard.vue'
@@ -19,6 +23,10 @@ const counts = { new: '可导入', already: '跳过', dropped: '剔除', pending
 const groups = { new: '可导入', already: '已存在或重复，跳过', dropped: '汇总、说明等已剔除', pending: '处理中或状态待核，不入账', bad: '坏行', review: '异常转待办' }
 type Statement = Record<keyof typeof groups, Line[]> & { bank_account: string; currency: string }
 interface Result { created: string[]; already: unknown[]; conflicts: { reference: string; reason: string }[]; todos: string[] }
+const month = computed(() => bossMonth(siteToday()))
+const figures = useBossFigures(month)
+const funds = computed(() => figures.items.value.find(item => item.key === 'funds'))
+const origin = useBossFigureOrigin()
 const bank = ref('')
 const currency = ref('')
 const files = ref<File[]>([])
@@ -57,6 +65,9 @@ async function check(todo = false) {
 </script>
 
 <template>
+  <NumberOriginDrawer :origin="origin" @close="origin.close()" />
+  <UiButton v-if="canSeeBossFigures && funds" :disabled="!bossFigureOpenable(funds)"
+    @click="origin.open(bossFigureTarget(funds, month, figures.payload.value?.currency))">账上资金 {{ funds.text }} · 看来源</UiButton>
   <UiCard title="银行、微信与支付宝商户明细">
     <div class="flow">
       <div class="fields">
@@ -69,7 +80,8 @@ async function check(todo = false) {
           @input="currency = ($event.target as HTMLInputElement).value.trim().toUpperCase()"></label>
       </div>
       <p v-if="accounts.error" role="alert">资金账户没读到。<UiButton @click="accounts.reload()">重读</UiButton></p>
-      <p v-else-if="!accounts.loading && !accounts.data?.length">暂无可用的公司资金账户。</p>
+      <p v-else-if="!accounts.loading && !accounts.data?.length">暂无可用的公司资金账户。
+        <UiButton v-if="financeWrite" :href="deskDocument('Bank Account')" target="_blank" rel="noopener">新建银行账户</UiButton></p>
       <template v-if="financeWrite && selected">
         <BatchFiles v-model="files" :disabled="busy || checking" />
         <div class="actions">

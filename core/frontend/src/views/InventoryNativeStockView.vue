@@ -19,7 +19,7 @@ import { canDirectIntake } from '@/erpnext/directIntake'
 import { nativeStockStateText, useNativeStock } from '@/erpnext/nativeStock'
 import { authEpoch } from '@/stores/auth'
 import { erpnextBoot } from '@/erpnext/session'
-import { formatDecimalMoney as money, fmtNumber, sayUom } from '@/utils/salesDisplay'
+import { formatDecimalMoney as money, fmtNumber, sayUom, displayLedgerName } from '@/utils/salesDisplay'
 
 const route = useRoute()
 const router = useRouter()
@@ -58,7 +58,7 @@ const stats = computed(() => {
 })
 const balanceRows = computed(() => stock.balanceRows.value.filter((row) => Number(row.bal_qty) !== 0 || Number(row.bal_val) !== 0))
 const ledgerRows = computed(() => [...stock.ledgerRows.value].reverse())
-const warehouseLabel = (name?: string) => String(name || '').replace(/ - [^-]+$/, '')
+const warehouseLabel = (name?: string) => displayLedgerName(String(name || '').replace(/ - [^-]+$/, ''))
 const intakeOpen = ref(false)
 </script>
 
@@ -71,7 +71,7 @@ const intakeOpen = ref(false)
     <template #filters-main>
       <select :value="warehouse" aria-label="仓库" @change="update({ warehouse: ($event.target as HTMLSelectElement).value || undefined })">
         <option value="">全部仓库</option>
-        <option v-for="row in warehouses.data || []" :key="row.name" :value="row.name">{{ row.warehouse_name }}</option>
+        <option v-for="row in warehouses.data || []" :key="row.name" :value="row.name">{{ displayLedgerName(row.warehouse_name) }}</option>
       </select>
       <input v-model="itemDraft" class="native-stock__item" list="native-stock-items" aria-label="货品" placeholder="全部货品"
         @change="applyItem" @keydown.enter="applyItem" />

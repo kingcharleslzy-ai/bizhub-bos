@@ -34,7 +34,7 @@ import {
   type EntryBootFull, type EntryLine, type LinkOption, type OpenOrder, type OrderLine, type PrefillResult,
 } from '@/erpnext/entry'
 import { logout, isEntryOnlyAccount } from '@/stores/auth'
-import { fmtNumber, formatDecimalMoney } from '@/utils/salesDisplay'
+import { displayLedgerName, fmtNumber, formatDecimalMoney, sayUom } from '@/utils/salesDisplay'
 import { useRouter } from 'vue-router'
 
 type DraftRow = Record<string, any> & { name: string; owner: string; modified: string; grand_total?: number }
@@ -204,12 +204,22 @@ async function choseParty() {
   }
   void loadChips()
 }
+function setLineWarehouse(line: EntryLine, warehouse: string, manual = false) {
+  line.manualWarehouse = manual && Boolean(warehouse)
+  line.warehouse = warehouse || form.warehouse
+  line.sellable_qty = null
+  if (line.item_code && !line.raw) void fillItem(line)
+}
+function setWarehouse(warehouse: string) {
+  form.warehouse = warehouse
+  for (const line of lines.value) if (!line.manualWarehouse) setLineWarehouse(line, warehouse)
+}
 async function fillItem(line: EntryLine) {
   if (!scene.value || !line.item_code) return
   line.raw = undefined
   line.candidates = undefined
   try {
-    await itemDefaults(scene.value, line, form.party, form.priceList, form.currency)
+    await itemDefaults(scene.value, line, form.party, form.priceList, form.currency, form.warehouse)
   } catch (error) {
     problem.value = entryError(error).message
   }
@@ -284,13 +294,13 @@ function orderDoc(): Record<string, unknown> {
     [day]: form.date || undefined,
     ...(form.currency ? { currency: form.currency } : {}),
     ...(form.priceList ? { [doctype === 'Sales Order' ? 'selling_price_list' : 'buying_price_list']: form.priceList } : {}),
-    ...(form.warehouse ? { set_warehouse: form.warehouse } : {}),
+    set_warehouse: form.warehouse,
     // 客户订单号总带上：清空了就传空，后端据此清掉旧值（第一期遗留）。
     ...(doctype === 'Sales Order' ? { po_no: form.poNo } : {}),
     items: lines.value.filter(line => line.item_code).map(line => ({
       item_code: line.item_code, qty: Number(line.qty) || 0, rate: Number(line.rate) || 0,
       ...(line.uom ? { uom: line.uom } : {}),
-      ...(line.warehouse || form.warehouse ? { warehouse: line.warehouse || form.warehouse } : {}),
+      warehouse: line.manualWarehouse ? line.warehouse : form.warehouse || line.warehouse,
       ...(form.date ? { [day]: form.date } : {}),
     })),
   }
@@ -548,7 +558,7 @@ async function openRow(row: DraftRow) {
       })
       lines.value = (doc.items || []).map((item: Record<string, any>) => newLine({
         item_code: item.item_code, item_name: item.item_name, qty: Number(item.qty) || 0, rate: Number(item.rate) || 0,
-        uom: item.uom || '', warehouse: item.warehouse || '',
+        uom: item.uom || '', warehouse: item.warehouse || '', manualWarehouse: Boolean(item.warehouse && item.warehouse !== doc.set_warehouse),
       }))
       total.value = typeof doc.grand_total === 'number' ? doc.grand_total : null
       savedDoc.value = JSON.stringify(orderDoc())
@@ -744,7 +754,7 @@ async function signOut() {
               <div v-if="more" class="entry-fields entry-fields--four">
                 <div class="entry-field">
                   <span class="entry-field__label">仓库</span>
-                  <UiLinkPicker v-model="form.warehouse" doctype="Warehouse" :company="boot?.company" placeholder="默认按货品" aria-label="仓库" />
+                  <UiLinkPicker :model-value="form.warehouse" @update:model-value="setWarehouse" doctype="Warehouse" :company="boot?.company" placeholder="默认按货品" aria-label="仓库" />
                 </div>
                 <label v-if="scene.doctype === 'Sales Order'" class="entry-field">
                   <span class="entry-field__label">客户订单号</span><input v-model="form.poNo" class="entry-input" />
@@ -782,15 +792,18 @@ async function signOut() {
                           :tone="line.ai" :placeholder="line.raw ? `原文：${line.raw}` : '搜货品名称或规格'" :aria-label="`第 ${index + 1} 行货品`"
                           @picked="choseItem(line, $event)" />
                         <small v-if="line.item_code && (line.sellable_qty != null || form.priceList)" class="entry-line__meta">
-                          <template v-if="line.sellable_qty != null">可卖 {{ fmtNumber(line.sellable_qty, 2) }} {{ line.uom }}</template>
+                          <template v-if="line.sellable_qty != null">可卖 {{ fmtNumber(line.sellable_qty, 2) }} {{ sayUom(line.uom) }}</template>
                           <template v-if="line.sellable_qty != null && form.priceList && line.rate"> · </template>
                           <template v-if="form.priceList && line.rate">{{ form.priceList }}</template>
                         </small>
+                        <UiLinkPicker v-if="line.item_code && more" doctype="Warehouse" :company="boot.company"
+                          :model-value="line.warehouse" :placeholder="form.warehouse || '默认按货品'" :aria-label="`第 ${index + 1} 行仓库`"
+                          @update:model-value="setLineWarehouse(line, $event, true)" />
                         <FieldError :guard="guard" :name="`item:${line.key}`" />
                       </td>
                       <td class="num"><input v-model.number="line.qty" v-clamp="{ min: 0, decimals: 6 }" class="entry-input entry-input--num" data-entry-field type="number" min="0" step="any" inputmode="decimal" :aria-label="`第 ${index + 1} 行数量`"
                         v-bind="guard.bind(`qty:${line.key}`)" /><FieldError :guard="guard" :name="`qty:${line.key}`" /></td>
-                      <td class="mid" :class="{ 'entry-dim': !line.uom }">{{ line.uom || '—' }}</td>
+                      <td class="mid" :class="{ 'entry-dim': !line.uom }">{{ sayUom(line.uom) || '—' }}</td>
                       <td class="num"><input v-model.number="line.rate" v-clamp="{ min: 0, decimals: 6 }" class="entry-input entry-input--num" data-entry-field type="number" min="0" step="any" inputmode="decimal" :aria-label="`第 ${index + 1} 行单价`" /></td>
                       <td class="num entry-amount">{{ money((Number(line.qty) || 0) * (Number(line.rate) || 0)) }}</td>
                       <td class="mid">
@@ -806,7 +819,7 @@ async function signOut() {
                 </Tooltip>
                 <dl class="entry-sum">
                   <div class="entry-sum__line"><dt>共</dt><dd>{{ filledLines.length }} 行</dd>
-                    <template v-if="totalQty"><dt>· 总数量</dt><dd>{{ fmtNumber(totalQty.qty, 2) }} {{ totalQty.uom }}</dd></template></div>
+                    <template v-if="totalQty"><dt>· 总数量</dt><dd>{{ fmtNumber(totalQty.qty, 2) }} {{ sayUom(totalQty.uom) }}</dd></template></div>
                   <div class="entry-sum__total"><dt>合计金额</dt><dd>{{ currencyMark(form.currency) }}{{ money(shownTotal) }}</dd></div>
                 </dl>
               </div>
@@ -832,8 +845,8 @@ async function signOut() {
                   <thead><tr><th>货品</th><th class="num">数量</th><th class="mid">单位</th><th class="num">单价</th><th class="num">金额</th></tr></thead>
                   <tbody>
                     <tr v-for="(row, index) in preview.lines || []" :key="index">
-                      <td>{{ row.item_name || row.item_code }}<small v-if="row.warehouse" class="entry-line__meta">{{ row.warehouse }}</small></td>
-                      <td class="num">{{ fmtNumber(row.qty, 2) }}</td><td class="mid">{{ row.uom || '—' }}</td>
+                      <td>{{ row.item_name || row.item_code }}<small v-if="row.warehouse" class="entry-line__meta">{{ displayLedgerName(row.warehouse || '') }}</small></td>
+                      <td class="num">{{ fmtNumber(row.qty, 2) }}</td><td class="mid">{{ sayUom(row.uom) || '—' }}</td>
                       <td class="num">{{ money(row.rate) }}</td><td class="num">{{ money(row.amount) }}</td>
                     </tr>
                   </tbody>
@@ -882,13 +895,13 @@ async function signOut() {
                     <thead><tr><th>货品</th><th class="num">订购</th><th class="num">{{ scene.key === 'delivery' ? '已发' : '已收' }}</th><th class="num">还剩</th><th class="num">本次</th><th class="mid">单位</th><th v-if="more">批号</th></tr></thead>
                     <tbody>
                       <tr v-for="row in orderRows" :key="row.line" data-entry-row>
-                        <td>{{ row.item_name }}<small v-if="row.warehouse" class="entry-line__meta">{{ row.warehouse }}</small></td>
+                        <td>{{ row.item_name }}<small v-if="row.warehouse" class="entry-line__meta">{{ displayLedgerName(row.warehouse || '') }}</small></td>
                         <td class="num">{{ fmtNumber(row.ordered, 2) }}</td>
                         <td class="num entry-dim">{{ fmtNumber(row.done, 2) }}</td>
                         <td class="num">{{ fmtNumber(row.left, 2) }}</td>
                         <td class="num"><input v-model.number="row.qty" v-clamp="{ min: 0, max: row.left, decimals: 6 }" class="entry-input entry-input--num" data-entry-field type="number" min="0" :max="row.left" step="any" inputmode="decimal" :aria-label="`${row.item_name} 本次数量`"
                           v-bind="guard.bind(`qty:${row.line}`)" /><FieldError :guard="guard" :name="`qty:${row.line}`" /></td>
-                        <td class="mid">{{ row.uom || '—' }}</td>
+                        <td class="mid">{{ sayUom(row.uom) || '—' }}</td>
                         <td v-if="more"><input v-model="row.batch_no" class="entry-input" :aria-label="`${row.item_name} 批号`" /></td>
                       </tr>
                     </tbody>
@@ -925,7 +938,7 @@ async function signOut() {
                 <thead><tr><th>货品</th><th class="num">本次</th><th class="mid">单位</th><th>仓库</th><th class="num">办完还剩</th></tr></thead>
                 <tbody>
                   <tr v-for="row in review.lines || []" :key="row.line"><td>{{ row.item_name || row.item_code }}</td><td class="num">{{ fmtNumber(row.qty, 2) }}</td>
-                    <td class="mid">{{ row.uom || '—' }}</td><td>{{ row.warehouse }}</td><td class="num">{{ fmtNumber(row.remaining, 2) }}</td></tr>
+                    <td class="mid">{{ sayUom(row.uom) || '—' }}</td><td>{{ displayLedgerName(row.warehouse || '') }}</td><td class="num">{{ fmtNumber(row.remaining, 2) }}</td></tr>
                 </tbody>
               </table>
               <div class="entry-under">

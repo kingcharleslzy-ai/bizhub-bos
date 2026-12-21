@@ -35,7 +35,7 @@ export interface BossFigureCell {
   note?: string
   basis?: string
   check?: { source: string; total_count: number; lines_total: string; matches: boolean }
-  accounts?: { bank_account: string; account: string; bank: string; balance: string; unreconciled?: { currency: string; count: number; amount: string }[] }[]
+  accounts?: { account_type?: string; bank_account: string; account: string; bank: string; balance: string; unreconciled?: { currency: string; count: number; amount: string }[] }[]
   unreconciled_status?: CellStatus
   unreconciled_as_of?: string
   vouchers?: number
@@ -119,7 +119,7 @@ export function bossFigureTarget(item: BossFigureView, month: string, currency?:
   if (cell?.status === 'ok') {
     if (item.key === 'funds') {
       for (const row of cell.accounts || []) {
-        breakdown.push({ key: row.bank_account, label: row.bank || originWarehouseLabel(row.account), text: money(row.balance), money: true })
+        breakdown.push({ key: row.account, label: [row.account_type === 'Cash' ? '现金' : '银行', row.bank || originWarehouseLabel(row.account)].filter((part, i, all) => all.indexOf(part) === i).join(' · '), text: money(row.balance), money: true })
         for (const pending of row.unreconciled || []) {
           if (pending.count) breakdown.push({ key: `${row.bank_account}:${pending.currency}`, label: `其中未核流水（${pending.currency}）`,
             text: `${pending.count} 笔 · ${money(pending.amount)}`, money: true })

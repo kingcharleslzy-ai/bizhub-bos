@@ -111,7 +111,7 @@ const workflowConflicts = computed(() =>
 const tabs = computed(() => [
   { key: 'setup', label: '开箱建账', visible: canSeeBossFigures.value },
   { key: 'tax', label: '数电票', visible: taxReadable.value },
-  { key: 'funds', label: '资金明细', visible: financeWrite.value || hasPermission('sales.read') },
+  { key: 'funds', label: '导入资金流水', visible: financeWrite.value || hasPermission('sales.read') },
   { key: 'expense', label: '费用报销', visible: writeReady.value && hasPermission('procurement.write') },
 ].filter(tab => tab.visible))
 const selected = ref('')
@@ -293,7 +293,10 @@ watch([authEpoch, company, tab, financeWrite, privacyLocked], () => { importing.
           <OpeningImport v-for="table in OPENING_TABLES" :key="table.title" :title="table.title" :kinds="table.kinds"
             :counted="table.counted" @submitting="importing = true" />
         </template>
-        <p v-else-if="mode === 'opened' || mode === 'new_books'">已开账，期初只读。</p>
+        <template v-else-if="mode === 'opened' || mode === 'new_books'">
+          <p>已开账，期初只读。</p>
+          <OpeningImport v-if="financeWrite" title="主档维护" :kinds="['item', 'customer', 'supplier', 'warehouse', 'uom', 'item_price']" />
+        </template>
       </template>
       <TaxIntake v-else-if="tab === 'tax'" />
       <StatementImport v-else-if="tab === 'funds'" />
