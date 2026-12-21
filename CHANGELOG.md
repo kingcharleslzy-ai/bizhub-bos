@@ -1,6 +1,10 @@
 # Changelog
 
-## 未发版（main）
+## v0.9.1
+
+本版简化了新站开业流程，更新了单据附件、退货、报表、工作台和手机页面。账本、通用运行时和网页入口都来自本仓提交 `c9623f3a5451daf84995b5d864d25d6318e64f8b`，按固定摘要从公开 GHCR 拉取。三件镜像的地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `34807c0a855a9d0d05161fcaa55b6f580b138a7214ee95170a81dfcdfb101ff6`。
+
+**主要变化**
 
 - **开箱不再卡在恢复演练。** 装完由管理员显式批准一次（`restart --open-business --approve open-business:<plan_hash>`）即可登录录入；新站给 72 小时宽限，截止时间写进安装状态并在 `/backup-status.json` 显示，重启不重置。
 - **备份断了只提醒、不拦写。** 取消“异地备份租约过期只读降级”；宽限过后异地备份 72 小时没成功（或本机备份失败），公开状态 `status` 置为 `failed` 让管理页挂红条，并给值班台落一条“备份提醒”待办。收件与值班台服务号不再看任何备份租约，只在停站维护或未开业时关闭。
@@ -10,11 +14,34 @@
 - **宿主设了代理也能装。** 安装器本机与容器自检请求一律不走宿主 HTTP 代理（以前免代理名单写网段时会被送进代理返回 502）；拉镜像等外网请求不受影响。
 - **零私有词扫描少误伤。** 两个三字母材料词键改为整词匹配（前后不紧邻 ASCII 字母或数字才算命中），常见英文词里碰巧含这几个字母不再误报；其余键照旧按子串拦截。
 - **企业配置认两个新开关。** `set-profile` 可写 `enabledBlocks`（业务块按需显示，不写等于全开）和 `scanDirectSubmit`（扫码直提，不写按关）；名单明确列出 `hr` 时顺带装 ERPNext 官方人事应用，只装不卸。
-- **安装器认两种镜像来源。** 除原有的外部构建来源外，也认本仓官方 `generic-images.yml` 在主线或版本标签上的构建，运行时依赖锁新旧名二选一；本版仍用原来的镜像清单，换源在后续版本做。
+- **安装器兼容两种镜像来源。** 保留对原有外部构建来源的识别，支持本仓 `generic-images.yml` 在主线或版本标签上的构建。
 - **端到端脚本的私有词比对与其他三处同口径。** 两个材料词按整词判，其余键照旧按子串拦截。
 - **桌面端换成成熟的打包与更新组件。** 弃用已停更的 Squirrel 和自写更新器，改用 electron-builder（Windows NSIS 安装包、macOS dmg/zip）加 electron-updater；显示名和应用标识不变，老用户不用重新登录。发布时继续附老格式 `desktop-update.json`，0.1.37 可一键升到新安装包，新安装包会先静默卸掉旧 Squirrel 程序。桌面工作流收成一条，只用 GitHub 官方托管机。
 - **通用底座源码真开源，三镜像改由本仓自己构建。** 后端、前端、账本扩展包与构建配方放进 `core/`（上游单向导出）；`generic-images.yml` 只在 GitHub 官方托管机上构建三镜像，清单与三镜像各带来源证明并当场验签。
-- **安装器切到本仓镜像来源。** 镜像清单、钉死摘要、来源提交（`ab3337d6450f`）换成本仓运行 `50437855359` 的产物，底座 Frappe 16.67.0 / ERPNext 16.64.0 / HRMS 16.61.0；零私有词检查删掉“清单可写私有构建仓名”的过渡例外。
+- **安装器使用本仓镜像。** 本版锁定[托管机构建并验签的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/50560029597)，底座为 Frappe 16.67.0、ERPNext 16.64.0 和 HRMS 16.61.0。
+
+**核验方法**
+
+在官方仓库的固定版本目录中运行。两份证明都应来自发布标签对应的提交。
+
+```bash
+git checkout --detach refs/tags/v0.9.1 &&
+python3 scripts/verify_checksums.py &&
+gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.9.1 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners &&
+gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.9.1 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
+```
+
+**已知限制**
+
+请在管理员开放业务后再开启云端值班。桌面客户端和手机 App 仍在内测，本次发布不分发客户端安装包。
+
+**Highlights (English)**
+
+Version `v0.9.1` introduces one-step administrator approval for opening a new site, nightly local backups and on-demand restore drills. It pins three publicly built images from commit `c9623f3a5451daf84995b5d864d25d6318e64f8b` and includes fixes for attachments, returns, reports, the workbench and mobile web pages.
 
 ## v0.9.0
 
