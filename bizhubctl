@@ -73,7 +73,7 @@ INGRESS_ROLES = ("collector",)
 PUBLIC_REPOSITORY = "kingcharleslzy-ai/bizhub-bos"
 # The reviewed manifest bytes (including this repository's public image workflow,
 # run, attempt and SHA), pinned together with the three public image pins.
-REVIEWED_MANIFEST_SHA256 = "4a52de19c4a394fb99863ee4272e387dfc426687980625672d926aa4b5fa588f"
+REVIEWED_MANIFEST_SHA256 = "7964c6627658e41c86f08c5f63398ddb5adddda20740da6f1940e6f8eb1437a3"
 CLOUD_DUTY_TRACKS = ("off", "agno_api")
 MODEL_KEYS = ("DEEPSEEK_API_KEY", "KIMI_CODE_API_KEY", "DASHSCOPE_API_KEY", "SUPERVISOR_CLIPROXY_API_KEY")
 MODEL_ENV_VARS = (*MODEL_KEYS, "KIMI_CODE_BASE_URL", "SUPERVISOR_CLIPROXY_BASE_URL", "BIZHUB_AGENT_MODEL", "BIZHUB_AGENT_VISUAL_MODEL")
@@ -110,15 +110,15 @@ REQUIRED_SERVICES = (
 
 # Pinned immutable public container images (updated together with install/bootstrap.yaml).
 PINNED_IMAGES: dict[str, str] = {
-    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:77072ce05e2af1ddfda52b21c10cb88fa9bfb33087a52f4040fa65f1f4aa327d",
-    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:b8caffae684182b41734f3758dc74e4f6f5911fc1580993d6002390a0c3f178e",
-    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:2df707ef6616f37961beebb9f6a27e613b2a3bdf7f2ed3bc0db45ec546d72507",
+    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:362a1a732b88596fbe07465b55e481892ac4010a0e9f69c7114a5852e5180a9f",
+    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:893ea0caab186e0df10f258bc354a324fb890ae92873cd0c16933340b1966584",
+    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:2908086fac633566677e3d17fed94741ec21c2708b2d13b8675b23ffc2800456",
     "mariadb": "mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24",
     "redis": "redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881",
 }
 # Registry releases pull every image by digest; archive bundles stay empty.
 IMAGE_BUNDLES: dict[str, dict[str, str]] = {}
-CORE_SOURCE_COMMIT = "6060149b579bc04033be94e81064e100519c4dc0"
+CORE_SOURCE_COMMIT = "8e38f92a457018c5bb1da606febafd81727b55cc"
 # Registry-transport manifests may only name these repositories, each pinned by
 # "@" plus the manifest's own OCI digest; never a tag or another repository.
 REGISTRY_REPOSITORIES = {
