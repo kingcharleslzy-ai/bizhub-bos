@@ -41,6 +41,7 @@ const {
   setActiveAccount,
 } = require("./credential-store.cjs");
 const {
+  isOwnAppInternalUrl,
   ownSiteExternalUrl,
   remoteRequestAllowed,
 } = require("./network-policy.cjs");
@@ -979,8 +980,12 @@ async function openWorkspace(
     if (!isActiveView()) throw new Error("desktop_login_superseded");
   };
   workspaceView.setVisible(false);
-  // 新开窗口的链接一律不在客户端里开；本工作区自己网站的 https 地址交给系统浏览器（见 ownSiteExternalUrl）。
+  // 修饰键或中键触发新窗口时，工作台和扩展页沿用当前工作区的登录状态。
   workspaceView.webContents.setWindowOpenHandler(({ url }) => {
+    if (isOwnAppInternalUrl(url, profile.allowedOrigins) && allowedNavigation(url, profile.allowedOrigins)) {
+      if (isActiveView()) void workspaceView.webContents.loadURL(url).catch(() => {});
+      return { action: "deny" };
+    }
     const target = ownSiteExternalUrl(url, profile.allowedOrigins);
     if (target) void shell.openExternal(target).catch(() => {});
     return { action: "deny" };

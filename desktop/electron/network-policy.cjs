@@ -27,17 +27,34 @@ const OFFICIAL_EXTERNAL_HOSTS = new Set([
   "testflight.apple.com",
 ]);
 
-// 工作区页面里点了要“新开窗口”的链接（比如“到后台办”“打开 ERPNext 后台”、设置页下载链接）：
-// 客户端自己不开新窗口，只把本工作区自己网站的 https 地址（工作区签名档案里的网址及其子域名）
-// 以及官方客户端下载页/TestFlight 交给系统浏览器。别的网址、非 https、带账号密码的地址一律不开。
-function ownSiteExternalUrl(value, allowedOrigins) {
-  if (typeof value !== "string" || !Array.isArray(allowedOrigins)) return null;
+function newWindowUrl(value) {
+  if (typeof value !== "string") return null;
   try {
     const url = new URL(value);
-    if (url.protocol !== "https:" || url.username || url.password) return null;
-    if (url.port === "" && OFFICIAL_EXTERNAL_HOSTS.has(url.hostname.toLowerCase())) {
+    return url.protocol === "https:" && !url.username && !url.password ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+function isAppPath(pathname) {
+  return pathname === "/" || /^\/(?:app|ext)(?:\/|$)/.test(pathname);
+}
+
+function isOwnAppInternalUrl(value, allowedOrigins) {
+  const url = newWindowUrl(value);
+  return url !== null && Array.isArray(allowedOrigins) && allowedOrigins.includes(url.origin) && isAppPath(url.pathname);
+}
+
+// 后台和下载仍可外开。未获工作区授权的子域名也不能把工作台链接转交浏览器。
+function ownSiteExternalUrl(value, allowedOrigins) {
+  const url = newWindowUrl(value);
+  if (!url || !Array.isArray(allowedOrigins)) return null;
+  try {
+    if (url.port === "" && OFFICIAL_EXTERNAL_HOSTS.has(url.hostname.toLowerCase()) && !allowedOrigins.includes(url.origin)) {
       return url.href;
     }
+    if (isAppPath(url.pathname)) return null;
     const own = allowedOrigins.some((origin) => {
       const base = new URL(origin);
       return base.protocol === "https:" && (url.hostname === base.hostname || url.hostname.endsWith(`.${base.hostname}`));
@@ -49,6 +66,7 @@ function ownSiteExternalUrl(value, allowedOrigins) {
 }
 
 module.exports = {
+  isOwnAppInternalUrl,
   ownSiteExternalUrl,
   originForRemoteRequest,
   remoteRequestAllowed,
