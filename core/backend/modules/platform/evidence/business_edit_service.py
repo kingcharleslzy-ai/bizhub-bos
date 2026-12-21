@@ -1114,6 +1114,10 @@ OWNER_REQUESTER = "owner"
 _REQUESTER_MAX_LENGTH = 40
 
 
+class VerifiedMessageIds(tuple):
+    """仅内部领件入口核过的不可变消息号。外部工具传入的普通列表仍逐条查证。"""
+
+
 def _evidence_ids(values: Any, field: str) -> list[int]:
     raw = values if isinstance(values, (list, tuple)) else ()
     try:
@@ -1161,12 +1165,13 @@ async def relay_attribution(
         return f"{REQUEST_AGENT_EDITOR_PREFIX}:{agent}", f"{requester}的单子，由 {agent} 会话执行{action}：{quote}"
     basis = []
     if ids:
-        # 消息口：来源模块依赖证据层，不能反过来直接引用，经来源模块登记的组合能力取（同 source_trace_service）。
-        message_store = get_runtime_registry().resolve_capability("platform.source_ingress.composition", "message_store")
-        found = set(await message_store.get_messages(ids))
-        missing = [value for value in ids if value not in found]
-        if missing:
-            raise BusinessEditError(f"来源消息不存在：{missing}", code="evidence_message_missing")
+        if not isinstance(evidence_message_ids, VerifiedMessageIds):
+            # 消息口：来源模块依赖证据层，不能反过来直接引用，经来源模块登记的组合能力取（同 source_trace_service）。
+            message_store = get_runtime_registry().resolve_capability("platform.source_ingress.composition", "message_store")
+            found = set(await message_store.get_messages(ids))
+            missing = [value for value in ids if value not in found]
+            if missing:
+                raise BusinessEditError(f"来源消息不存在：{missing}", code="evidence_message_missing")
         basis.append(f"来源消息 {','.join(map(str, ids))}")
     if mail_ids:
         mail_store = get_runtime_registry().resolve_capability("platform.source_ingress.composition", "mail_store")
@@ -1208,7 +1213,7 @@ async def relay_owner_business_edit(
     acknowledge_warnings: bool = False,
     expected_preview_hash: str | None = None,
     void: bool = False,
-    evidence_message_ids: list[int] | None = None,
+    evidence_message_ids: list[int] | VerifiedMessageIds | None = None,
     evidence_mail_ids: list[int] | None = None,
     requested_by: str | None = None,
 ) -> dict[str, Any]:
@@ -1422,7 +1427,7 @@ async def relay_owner_business_create(
     relay_session_ref: str | None = None,
     apply: bool = False,
     expected_preview_hash: str | None = None,
-    evidence_message_ids: list[int] | None = None,
+    evidence_message_ids: list[int] | VerifiedMessageIds | None = None,
     evidence_mail_ids: list[int] | None = None,
     requested_by: str | None = None,
 ) -> dict[str, Any]:
@@ -1769,7 +1774,7 @@ async def relay_owner_business_replace(
     relay_session_ref: str | None = None,
     apply: bool = False,
     expected_preview_hash: str | None = None,
-    evidence_message_ids: list[int] | None = None,
+    evidence_message_ids: list[int] | VerifiedMessageIds | None = None,
     evidence_mail_ids: list[int] | None = None,
     requested_by: str | None = None,
 ) -> dict[str, Any]:
@@ -1876,7 +1881,7 @@ async def run_owner_correction_relay(
     create: bool = False,
     replace: bool = False,
     use_current_names: bool = False,
-    evidence_message_ids: list[int] | None = None,
+    evidence_message_ids: list[int] | VerifiedMessageIds | None = None,
     evidence_mail_ids: list[int] | None = None,
     requested_by: str | None = None,
 ) -> dict[str, Any]:
@@ -1918,7 +1923,7 @@ async def run_owner_correction_relay(
                         relay_session_ref=str(relay_session_ref or "") or None,
                         apply=mode == "apply",
                         expected_preview_hash=str(expected_preview_hash or "") or None,
-                        evidence_message_ids=list(evidence_message_ids or []),
+                        evidence_message_ids=evidence_message_ids,
                         evidence_mail_ids=list(evidence_mail_ids or []),
                         requested_by=str(requested_by or "") or None,
                     )
@@ -1932,7 +1937,7 @@ async def run_owner_correction_relay(
                         relay_session_ref=str(relay_session_ref or "") or None,
                         apply=mode == "apply",
                         expected_preview_hash=str(expected_preview_hash or "") or None,
-                        evidence_message_ids=list(evidence_message_ids or []),
+                        evidence_message_ids=evidence_message_ids,
                         evidence_mail_ids=list(evidence_mail_ids or []),
                         requested_by=str(requested_by or "") or None,
                     )
@@ -1950,7 +1955,7 @@ async def run_owner_correction_relay(
                         acknowledge_warnings=bool(acknowledge_warnings),
                         expected_preview_hash=str(expected_preview_hash or "") or None,
                         void=bool(void),
-                        evidence_message_ids=list(evidence_message_ids or []),
+                        evidence_message_ids=evidence_message_ids,
                         evidence_mail_ids=list(evidence_mail_ids or []),
                         requested_by=str(requested_by or "") or None,
                     )

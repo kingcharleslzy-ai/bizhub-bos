@@ -236,7 +236,7 @@ _ERPNEXT_ATTACHMENT_EXPORTS = frozenset({
     "link_mail_communication", "with_source_attachments", "without_declared_sources", "finish_source_attachments", "source_refs",
     "ATTACHMENT_PACK_VERSION", "derive_attachment_pack", "preview_attachment_pack", "apply_attachment_pack",
     "readback_attachments", "SourceRefs", "load_files", "with_source_messages", "source_attachment_payload",
-    "SOURCE_MESSAGE_DOCTYPES", "SOURCE_MESSAGE_FIELD", "read_source_message_documents",
+    "SOURCE_MESSAGE_DOCTYPES", "SOURCE_MESSAGE_FIELD", "read_source_message_documents", "document_message_ids",
     "PRODUCTION_ATTACHMENT_PACK_VERSION", "derive_production_attachment_pack", "preview_production_attachment_pack",
     "apply_production_attachment_pack", "readback_production_attachments",
 })

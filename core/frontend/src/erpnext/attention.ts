@@ -733,6 +733,8 @@ export function useDutyReview(selection: () => AttentionItem | null) {
   })
 }
 
+// 交开发的原始排障说明留在待办评论里，列表、详情和处理记录只显示跟进安排。
+const DEV_HANDOFF_TEXT = '值班台已转交开发人员处理，修好后会自动跟进。'
 const TIMELINE_LABELS: Record<string, string> = {
   ask: '值班台提问', owner: '所有者回答', note: '值班台进展', result: '处理结果', rerun: '发起重读',
 }
@@ -752,17 +754,27 @@ export function useAttentionTimeline(selection: () => AttentionItem | null, owne
   const records = computed(() => (comments.value?.data || [])
     .filter((row) => names.value.includes(row.reference_name))
     .sort((a, b) => a.creation.localeCompare(b.creation) || a.name.localeCompare(b.name)))
-  const entries = computed(() => records.value.flatMap((row) => {
-    const duty = parseDutyComment(row, owner())
-    const label = duty ? TIMELINE_LABELS[duty.tag] : '处理记录'
-    const content = duty ? String((duty.tag === 'ask' ? duty.meta.question : duty.tag === 'result' ? duty.meta.summary : '') || duty.text)
-      : plainText(row.content)
-    if (!label || !content || /BizHubReturnData:|data-bizhub-duty=/.test(content)) return []
-    const followUp = duty?.meta.follow_up_at
-    const text = [readable(content).trim(), typeof followUp === 'string'
-      ? `约定复核 ${readable(followUp.slice(0, 19))}` : ''].filter(Boolean).join('\n')
-    return text ? [{ key: row.name, at: row.creation, label, text }] : []
-  }))
+  const entries = computed(() => {
+    // 从结果倒查到本轮领取。同轮的排障笔记并入交开发结果，别的待办和其他轮次照常显示。
+    const handedOff = new Set<string>()
+    return [...records.value].reverse().flatMap((row) => {
+      const duty = parseDutyComment(row, owner())
+      const dev = duty?.tag === 'result' && duty.meta.outcome === 'dev'
+      if (dev) handedOff.add(duty.todo)
+      else if (duty?.tag === 'note') {
+        if (duty.meta.claim && handedOff.has(duty.todo)) return []
+      } else if (duty) handedOff.delete(duty.todo)
+      const label = duty ? TIMELINE_LABELS[duty.tag] : '处理记录'
+      const content = dev ? DEV_HANDOFF_TEXT
+        : duty ? String((duty.tag === 'ask' ? duty.meta.question : duty.tag === 'result' ? duty.meta.summary : '') || duty.text)
+          : plainText(row.content)
+      if (!label || !content || /BizHubReturnData:|data-bizhub-duty=/.test(content)) return []
+      const followUp = duty?.meta.follow_up_at
+      const text = [readable(content).trim(), typeof followUp === 'string'
+        ? `约定复核 ${readable(followUp.slice(0, 19))}` : ''].filter(Boolean).join('\n')
+      return text ? [{ key: row.name, at: row.creation, label, text }] : []
+    }).reverse()
+  })
   return { comments, copies, records, entries }
 }
 
@@ -783,7 +795,7 @@ export const recommendedOption = (options: string[]) => options.find((option) =>
 
 export interface DutyWork {
   state: 'working' | 'dev' | 'paused' | 'technical'
-  /** 值班台最近记的一句（进度或交开发的结论） */
+  /** 给用户看的进度或跟进安排 */
   text: string
   /** 开始办、交开发或暂停前最后一次领取的时间 */
   at: string
@@ -994,7 +1006,9 @@ function dutyWorkOf(work: BoardWork | null, item: AttentionItem, now: number): D
   const current = work?.until && now >= Date.parse(work.until) ? work.after ?? null : work
   if (!current) return null
   return {
-    state: current.state, text: current.state === 'technical' ? item.reason : readable(current.text).trim(), at: current.at,
+    state: current.state, at: current.at,
+    text: current.state === 'dev' ? DEV_HANDOFF_TEXT
+      : current.state === 'technical' ? item.reason : readable(current.text).trim(),
     ...(current.handoff_label ? { handoffLabel: current.handoff_label } : {}),
   }
 }

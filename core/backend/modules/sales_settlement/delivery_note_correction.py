@@ -118,6 +118,7 @@ def _values(doc):
 
 
 class DeliveryNoteReader:
+    doctype = DOCTYPE
     header_model = None
     table = "erp_delivery_note"
 
@@ -308,6 +309,7 @@ def normalize_delivery_confirmation(value):
 
 
 class SeparateDeliveryReader:
+    doctype = DOCTYPE
     header_model = None
     table = "erp_separate_delivery"
 

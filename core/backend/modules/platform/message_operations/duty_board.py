@@ -482,6 +482,7 @@ def _event_for(todo: dict[str, Any]) -> dict[str, Any]:
         "scope": key.split(":", 1)[0], "subject": subject, "source_ref": f"ToDo:{todo['name']}",
         **({"item_key": f"anomaly:erpnext:{key}"} if assigned else {}),
         "owner_reply_only": not assigned, "direct_todo": True,
+        "reference_type": todo.get("reference_type"), "reference_name": todo.get("reference_name"),
     }
 
 
@@ -1237,7 +1238,7 @@ async def _close_stale(db: AsyncSession, plan: dict[str, Any]) -> None:
         try:
             await store.add_comment(task.comment_target(), store.RESULT, summary, outcome="not_needed",
                                     summary=summary, source_state=state, code_version=semantic_runtime_code_version(),
-                                    event=store.event_snapshot(task.event))
+                                    event=task.event)
             await _resolve_task(task, "close", summary)
         except store.DutyStoreUnavailable:
             continue  # 这件刚变过：下一轮再收
@@ -1442,7 +1443,7 @@ async def _take(
     else:
         seen = (await _later_recorded([task.event], seen_by_event={event_key: _later_seen(task)})).get(event_key, [])
     await store.add_comment(task.comment_target(), store.CLAIM, "开始办这件", code_version=version,
-                            event=store.event_snapshot(task.event),
+                            event=task.event,
                             **({"later_recorded": [item["message_id"] for item in seen]} if seen else {}))
     task = await _reload(task.key, task.event)
     if task.lease() is None:
@@ -1531,56 +1532,50 @@ def _owner_reply_actionable(task: Task, reply: dict[str, Any]) -> bool:
     )
 
 
-async def _task_scope_texts(db: AsyncSession, event: Mapping[str, Any], descriptions: Iterable[str]) -> list[str]:
-    """本件自己的受信任文字：待办说明、事件上的对象与编号、来源原文（群消息待审就是员工的读单结果）。
-
-    内部值班更正口拿它核对“要改的单是不是本件的事”。凭所有者答复、凭来源证据两种依据共用这一份。
-    为什么共用（#4555）：原来只有凭答复时才带本件原文，凭来源证据时只剩那条消息的文字栏；原图消息的文字栏
-    是空的，结果凭原图改本件读单结果里点名的单也一律被拒，值班台只能交开发。
-    """
-    parts = [text for item in descriptions if (text := str(item or "").strip())]
-    for key in ("scope", "subject", "reference_name", "todo_key"):
-        if val := str(event.get(key) or "").strip():
-            parts.append(val)
-    for todo_key in event.get("round_todo_keys") or ():
-        if val := str(todo_key or "").strip():
-            parts.append(val)
-    try:
-        registry = get_runtime_registry()
-        expressions = {
-            kind: expression
-            for source in _sources(registry)
-            for kind, expression in (source.get("match_text") or {}).items()
-        }
-        for member in event.get("members") or [event]:
-            expression = expressions.get(str(member.get("event_kind") or ""))
-            if expression is None:
-                continue
-            raw = await _read_requested(db, expression, member)
-            if raw_text := str(raw or "").strip():
-                parts.append(raw_text)
-    except Exception:  # noqa: BLE001 - 来源原文读不到时退回已落盘的说明与编号
-        pass
-    return parts
-
-
-async def _task_reply_evidence(db: AsyncSession, task: Task, reply: dict[str, Any]) -> tuple[str, ...]:
-    """凭本人答复办时的受信任文字：本人答复、问句、答复前备注，加本件自己的文字。
-    只收答复当时已有的备注，避免答复后写备注自授权。"""
-    parts: list[str] = []
-    if reply_text := str(reply.get("text") or "").strip():
-        parts.append(reply_text)
-    reply_at = _utc_instant(reply.get("at"))
-    for ask in task.questions:
-        if text_val := str(ask.get("text") or "").strip():
-            parts.append(text_val)
-    for note in task.notes:
-        note_at = _utc_instant(note.get("at"))
-        if reply_at is not None and note_at is not None and note_at <= reply_at:
-            if text_val := str(note.get("text") or "").strip():
-                parts.append(text_val)
-    parts.extend(await _task_scope_texts(db, task.event, (store.plain(row.get("description")) for row in task.rows)))
-    return tuple(parts)
+async def _event_documents(event: Mapping[str, Any], messages=None) -> set[tuple[str, str]]:
+    """只认领件原单、原消息正式挂接和本批读单选定的正式引用。后到的同群凭证不能扩大目标。"""
+    doctype = event.get("reference_doctype") or event.get("reference_type")
+    name = event.get("reference_name")
+    if doctype and name:
+        return {(doctype, name)}
+    ids = _event_wechat_source_ids(event)
+    if messages is None:
+        messages = (await message_store.get_messages(ids, with_links=True)).values()
+    docs = {link for msg in messages for link in msg.links}
+    if ids:
+        erp = store._ledger()
+        try:
+            targets = await store._operations("read_source_message_documents")(erp, ids)
+            for mid in ids:
+                targets += await erp.lookup_legacy_reference(source_kind="wechat", source_id=mid)
+            for member in event.get("members") or [event]:
+                if member.get("event_kind") == "wechat_review":
+                    targets += await erp.lookup_legacy_reference(table="wechat_parse_reviews", legacy_id=member["object_id"])
+            docs.update((row["doctype"], row["name"]) for row in targets if row["doctype"] not in {"Communication", "File", "ToDo"})
+        finally:
+            await erp.close()
+    sources = {f"wechat:{mid}" for mid in ids}
+    if str(event.get("event_kind")).startswith("mail") and event.get("source_id"):
+        sources.add(f"mail:{event['source_id']}")
+        mail = await mail_store.get_mail(int(event["source_id"]), with_body=False)
+        if mail:
+            docs.update((await message_store.communication_links([mail.name]))[mail.name])
+    # 一批只读一次，且只取本件来源对应记录里的结构化引用，不扫风险说明或查询候选。
+    history = await source_cluster_store.source_history(source_refs=sources, exclude_statuses=("superseded",),
+                                                        blobs=("result_json",)) if sources else ()
+    latest = {}
+    for member, batch in history:
+        latest.setdefault(member.source_ref, batch)
+    for batch in {item.id: item for item in latest.values()}.values():
+        result = json.loads(batch.result_json or "{}")
+        trace = result.get("inference_tool_trace") or result.get("tool_bundle") or {}
+        for record in (trace.get("simple_reader") or {}).get("records") or ():
+            if any(latest.get(ref) is batch for ref in record.get("source_refs") or ()):
+                for target in (record.get("formal_refs") or {}).values():
+                    kind, _, number = str(target).partition(":")
+                    if kind and number:
+                        docs.add((kind, number))
+    return docs
 
 
 async def claimed_owner_reply(
@@ -1591,7 +1586,7 @@ async def claimed_owner_reply(
     *,
     answer_text: str = "",
     allow_source_evidence: bool = False,
-    include_evidence: bool = False,
+    for_correction: bool = False,
 ):
     """核验当前值班租约内的答复依据：
 
@@ -1616,10 +1611,17 @@ async def claimed_owner_reply(
             extra_desc = "\n".join(store.plain(row.get("description")) for row in task.rows)
         if not event.get("event_key"):
             raise PermissionError("当前任务缺少有效事项")
-        task_source_ids = _event_wechat_source_ids(event, extra_desc)
+        task_source_ids = _event_wechat_source_ids(event, "" if for_correction else extra_desc)
+        doctype = event.get("reference_doctype") or event.get("reference_type")
+        if for_correction and doctype and event.get("reference_name"):
+            erp = store._ledger()
+            try:
+                task_source_ids.update(await store._operations("document_message_ids")(erp, doctype, event["reference_name"]))
+            finally:
+                await erp.close()
         if not task_source_ids:
             raise PermissionError("当前任务没有关联的群消息来源")
-        found_messages = await message_store.get_messages(task_source_ids | set(evidence_ids))
+        found_messages = await message_store.get_messages(task_source_ids | set(evidence_ids), with_links=for_correction and not doctype)
         if any(mid not in found_messages for mid in evidence_ids):
             raise PermissionError("来源证据消息不存在")
         anchor_messages = [found_messages[mid] for mid in task_source_ids if mid in found_messages]
@@ -1636,21 +1638,15 @@ async def claimed_owner_reply(
             msg_group = str(getattr(found_messages[mid], "group_name", "") or "").strip()
             if not allowed_groups or msg_group not in allowed_groups:
                 raise PermissionError("来源证据消息不属于当前领办任务或同一业务群")
-        if include_evidence:
-            # 核对结论是值班台自己写的，只作署名，不算证据；值班台写的备注、问句同理不收。
-            evidence = (
-                *(text for mid in evidence_ids
-                  if (text := str(getattr(found_messages[mid], "content", "") or "").strip())),
-                *await _task_scope_texts(db, event, [extra_desc]),
-            )
-            return event, finding, canonical_id, evidence
+        if for_correction:
+            return event, finding, canonical_id, await _event_documents(event, anchor_messages)
         return event, finding, canonical_id
 
     raw_id = _normalize_owner_words_id(cleaned_answer_id)
     canonical_id = f"{_OWNER_WORDS_PREFIX}{raw_id}"
     if settings.generic_runtime and not str(task_id).startswith(store.KEY_PREFIX):
-        event, reply_text, evidence = await store.verify_assigned_owner_reply(str(task_id), str(claim_token), raw_id)
-        return (event, reply_text, canonical_id, evidence) if include_evidence else (event, reply_text, canonical_id)
+        event, reply_text = await store.verify_assigned_owner_reply(str(task_id), str(claim_token), raw_id)
+        return (event, reply_text, canonical_id, await _event_documents(event)) if for_correction else (event, reply_text, canonical_id)
     task = await _claimed(db, task_id, claim_token)
     replies = task.owner_replies
     if not task.event.get("event_key"):
@@ -1661,9 +1657,8 @@ async def claimed_owner_reply(
         raise PermissionError(f"answer_id 不是这件待办下最新一条所有者答复（最新一条是 owner-words:{replies[-1]['id']}）")
     if not _owner_reply_actionable(task, replies[-1]):
         raise PermissionError("这条所有者答复已经办结过，不能再凭它改账；还要改先问他")
-    if include_evidence:
-        evidence = await _task_reply_evidence(db, task, replies[-1])
-        return task.event, replies[-1]["text"], canonical_id, evidence
+    if for_correction:
+        return task.event, replies[-1]["text"], canonical_id, await _event_documents(task.event)
     return task.event, replies[-1]["text"], canonical_id
 
 
@@ -1685,7 +1680,7 @@ async def _claimed(db: AsyncSession, task_id: str, claim_token: str) -> Task:
     if bound.get("event_kind") == "mail_review":
         if current is None and await _source_state(db, get_runtime_registry(), bound) == "active":
             raise ValueError("邮件审核已换轮或当前轮无法核实，请重新领取")
-    task.event = store.event_snapshot(bound)
+    task.event = bound
     return task
 
 
@@ -1767,7 +1762,7 @@ async def finish_task(db: AsyncSession, *, task_id: str, claim_token: str, outco
             result = {"outcome": outcome, "summary": summary, "source_state": "watch",
                       "code_version": semantic_runtime_code_version()}
             await store.add_comment(task.comment_target(), store.RESULT, f"转为关注：{summary}", **result,
-                                    event=store.event_snapshot(task.event))
+                                    event=task.event)
             return {"status": "finished", "task_id": task.key, **result, "at": utc_now().isoformat()}
         kind = registry.duty_desk_event_kinds().get(task.event.get("event_kind")) or {}
         same = str(same_as or "").strip()
@@ -1838,7 +1833,7 @@ async def finish_task(db: AsyncSession, *, task_id: str, claim_token: str, outco
                   "code_version": semantic_runtime_code_version(), **({"hold_basis": basis} if basis else {})}
         label = {"done": "已办结", "not_needed": "已不需要", "shelved": "先放着", "dev": "交开发（程序在修）"}[outcome]
         await store.add_comment(task.comment_target(), store.RESULT, f"{label}：{summary}", **result,
-                                event=store.event_snapshot(task.event))
+                                event=task.event)
         if outcome == "dev" and task.held_by_owner:
             await ensure_duty_todo(task.event, task_key=task.key)  # 交开发不留在所有者的待办里
         elif not task.native or owner_resolves_todo:
@@ -2080,7 +2075,7 @@ async def _question_for_owner_receipt(task_ref: str, receipt: str):
     ], order_by="name asc")
     if len(rows) != 1:
         return None
-    todos = await store._list("ToDo", fields=[*store._TODO_FIELDS, "reference_type", "reference_name"],
+    todos = await store._list("ToDo", fields=store._TODO_FIELDS,
                               filters=[["name", "=", rows[0]["reference_name"]]], order_by="name asc")
     if len(todos) != 1:
         return None

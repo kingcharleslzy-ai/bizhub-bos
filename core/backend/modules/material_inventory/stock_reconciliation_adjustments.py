@@ -359,6 +359,7 @@ async def _lines_of(ledger: InventoryLedger, doc: Mapping[str, Any]) -> list[dic
 
 
 class ReconciliationReader:
+    doctype = "Stock Reconciliation"
     table = "erp_stock_reconciliation"
     header_model = None
     fields = RECONCILIATION_FIELDS

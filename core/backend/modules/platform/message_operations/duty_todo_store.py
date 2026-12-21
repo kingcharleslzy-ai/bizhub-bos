@@ -41,7 +41,7 @@ _EVENT = re.compile(r'data-bizhub-duty-event="([^"]*)"')
 _BREAK = re.compile(r"<br\s*/?>|</(?:p|div|li)>", re.I)
 _TAG = re.compile(r"<[^>]*>")
 _TODO_FIELDS = ["name", "bizhub_todo_key", "status", "allocated_to", "description", "modified", "creation",
-                "bizhub_attention_since", "bizhub_watch_reason", "_user_tags"]
+                "bizhub_attention_since", "bizhub_watch_reason", "_user_tags", "reference_type", "reference_name"]
 
 
 def duty_role() -> str:
@@ -290,7 +290,7 @@ async def verify_assigned_claim(task_id: str, claim_token: str) -> tuple[dict[st
             raise PermissionError("需要核对任务账号")
         rows = await erp.read_method("frappe.client.get_list", doctype="ToDo",
                                      filters=[["allocated_to", "=", user], ["status", "=", "Open"], ["name", "=", task_id]],
-                                     fields=["name", "allocated_to", "description", "modified", "status"], limit_page_length=1)
+                                     fields=["name", "allocated_to", "description", "modified", "status", "reference_type", "reference_name"], limit_page_length=1)
         if not isinstance(rows, list) or not rows:
             raise PermissionError("这件任务不在你手上了")
         task = rows[0]
@@ -305,21 +305,23 @@ async def verify_assigned_claim(task_id: str, claim_token: str) -> tuple[dict[st
             raise PermissionError("领件凭证无效或原件已变")
         desc = plain(task.get("description"))
         ev = stored_event(task) or {"event_key": f"todo:{task_id}", "subject": desc[:200]}
+        if task.get("reference_type") and task.get("reference_name"):
+            ev.update(reference_type=task["reference_type"], reference_name=task["reference_name"])
         parsed = [c for r in all_comments if (c := _comment(r, user)) is not None]
         return ev, parsed, desc
     finally:
         await erp.close()
 
 
-async def verify_assigned_owner_reply(task_id: str, claim_token: str, raw_answer_id: str) -> tuple[dict[str, Any], str, tuple[str, ...]]:
+async def verify_assigned_owner_reply(task_id: str, claim_token: str, raw_answer_id: str) -> tuple[dict[str, Any], str]:
     """通用站原生待办领件内，核实所有者本人在该待办下的最新未办结答复。"""
     if not raw_answer_id:
         raise PermissionError("需要当前领件及本人答复")
-    ev, parsed, desc = await verify_assigned_claim(task_id, claim_token)
+    ev, parsed, _ = await verify_assigned_claim(task_id, claim_token)
     replies = [c for c in parsed if c["tag"] == OWNER]
     if not replies or str(replies[-1]["id"]) != raw_answer_id or not replies[-1]["text"].strip():
         raise PermissionError("需要当前领件及本人最新答复")
-    return ev, replies[-1]["text"], tuple(p for p in (replies[-1]["text"].strip(), desc.strip()) if p)
+    return ev, replies[-1]["text"]
 
 
 async def assigned_task(action: str, *, preview: bool = False, task_id: str = "", claim_token: str = "",
@@ -342,7 +344,7 @@ async def assigned_task(action: str, *, preview: bool = False, task_id: str = ""
             start = 0
             while True:
                 rows = await erp.read_method("frappe.client.get_list", doctype="ToDo", filters=filters,
-                                             fields=["name", "allocated_to", "description", "modified", "status"],
+                                             fields=["name", "allocated_to", "description", "modified", "status", "reference_type", "reference_name"],
                                              order_by="creation asc, name asc", limit_start=start, limit_page_length=20)
                 if not isinstance(rows, list):
                     raise DutyStoreUnavailable("任务读取失败")
@@ -521,20 +523,8 @@ async def add_comment(todo_name: str, tag: str, text: str, /, **meta: Any) -> di
     return comment
 
 
-def event_snapshot(event: dict[str, Any]) -> dict[str, Any]:
-    # item_key 要留着：领办后交结果按它认“这是一件开着的异常”，值班台转关注靠它。12-07 前这里漏了它，
-    # 领到手的系统异常转关注一律被拒“只有开着的异常能由值班台转为关注”（#3708 第一轮）。
-    # standing_hold 同理要留着：交结果时按领取快照认“这类事所有者定过常设暂挂”。
-    return {key: event[key] for key in (
-        "event_kind", "event_key", "object_id", "source_id", "scope", "subject", "status", "occurred_at",
-        "fingerprint", "incident_key", "owner_todo_keys", "todo_key", "item_key", "direct_todo", "source_ref",
-        "owner_resolves_todo", "owner_reply_only", "case_suggestions", "standing_hold", "batch", "members")
-        if key in event}
-
-
 def event_description(event: dict[str, Any], label: str) -> str:
-    stored = event_snapshot(event)
-    payload = escape(json.dumps(stored, ensure_ascii=False, default=str), quote=True)
+    payload = escape(json.dumps(event, ensure_ascii=False, default=str), quote=True)
     subject = " ".join(str(part) for part in (event.get("scope"), event.get("subject")) if part)
     # 同一件事的每张待审都写在“来源”里：页面按这一行认出它们已在值班台这件里，不再各自单列。
     sources = "、".join(dict.fromkeys(str(item["event_key"]) for item in event.get("members") or [event]))
