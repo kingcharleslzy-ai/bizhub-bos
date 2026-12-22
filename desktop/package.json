@@ -38,6 +38,7 @@
     "extract-zip": "$extract-zip",
     "glob@>=7": "14.0.7",
     "minimatch@>=7": "11.0.18",
+    "plist": "5.2.2",
     "rimraf": "6.1.5",
     "semver@^7": "7.8.6",
     "tar": "8.1.9"
