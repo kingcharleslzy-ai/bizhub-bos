@@ -1000,7 +1000,7 @@ class ErpStockAdapter:
                         entry = deliveries.setdefault(review['identity'], (review, spec['doc']['customer'], set()))
                         entry[2].add((line, code))
                 for review, customer, line_keys in deliveries.values():
-                    actions.append(await inventory_review_action(db, None, kind='delivery_order_line_review',
+                    actions.append(await inventory_review_action(db, None, kind='delivery_order_line_review', erp=ledger.erp,
                         identity=review['identity'], message=f"{customer}，来源 {label}。{review['message']}", points=review['points'],
                         proof={'source': source_prefix(label), 'customer': customer, 'po': '', 'lines': sorted(line_keys)}))
                 return [*{action['keys'][0]: action for action in actions}.values(), *todo_actions]
@@ -1078,6 +1078,7 @@ class ErpStockAdapter:
 
     async def migrated_source_replay(self, db, ledger, preview):
         """A message can own several registrations. A parent-only match cannot authorize another movement."""
+        from backend.kernel.runtime.public import document_catalog
         from backend.modules.platform.source_ingress.public import message_store
 
         cmd = preview.command
@@ -1094,9 +1095,8 @@ class ErpStockAdapter:
         accepted_refs = {cmd.source.ref}
         if legacy_key:
             accepted_refs.add(f'{parent}:{legacy_key}')
-        historical_head = False
         if cmd.source.kind == 'msg':
-            if cmd.doc_type == 'material_inventory_event':
+            if material_message:
                 rows = await ledger.erp.list('Stock Entry', fields=['name'], filters=[
                     ['bizhub_source', 'like', f'{cmd.doc_type}:msg:{parent}:%']])
                 rows += await ledger.erp.list('Stock Entry', fields=['name'], filters=[
@@ -1147,23 +1147,31 @@ class ErpStockAdapter:
             archived = await self.archived_stock_source(ledger.erp, kind, doc)
             if archived and source and source != archived and not source.startswith('opening:'):
                 raise conflict
+            # 同一消息可报多种业务。只排除来源明确的已提交兄弟单，搬迁凭证仍逐笔核对。
+            submitted = doc.get('docstatus') == 1 and doc.get('company') == ledger.config.company
+            if (cmd.source.kind == 'msg' and submitted and source
+                    and not str(doc.get('bizhub_source_key') or '').startswith('opening:')):
+                other, _, ref = source.partition(':')
+                if (other != cmd.doc_type and (ref == f'msg:{parent}' or ref.startswith(f'msg:{parent}:'))
+                        and document_catalog().spec_for(other) is not None):
+                    continue
             source = archived or source or ''
             if source not in labels:
                 if (material_message and source.startswith(prefix)
-                        and kind == 'Stock Entry' and doc.get('docstatus') == 1 and doc.get('company') == ledger.config.company
+                        and kind == 'Stock Entry' and submitted
                         and len(preview.planned_moves) == 1):
                     if self.distinct_message_rows(message, cmd.source.ref.partition(':')[2], source[len(prefix):]):
                         continue
                 raise conflict
-            if (cmd.doc_type != 'material_inventory_event' or kind != 'Stock Entry' or doc.get('docstatus') != 1
-                    or doc.get('company') != ledger.config.company or len(preview.planned_moves) != 1
+            if (cmd.doc_type != 'material_inventory_event' or kind != 'Stock Entry' or not submitted
+                    or len(preview.planned_moves) != 1
                     or len(doc.get('items') or ()) != 1 or str(doc.get('posting_date')) != str(preview.document.business_date)):
                 raise conflict
             move, = preview.planned_moves
             if not await self.material_voucher_matches(db, ledger, move, doc):
                 raise conflict
             matches.append((kind, doc))
-        if len(matches) > 1 or (historical_head and not matches):
+        if len(matches) > 1:
             raise conflict
         if material_message and not matches:
             # Cancelled migrated movements may survive only in private originals.
@@ -2025,7 +2033,7 @@ class ErpStockAdapter:
                 proof={'customer': customer, 'item': map_row(row, ledger.settings, 'to')['item_code'],
                        'unit': row['item']['uom'], 'quantity': str(row['quantity']),
                        **({} if receipts else {'source': source_prefix(label), 'line': line})},
-                reference=('Stock Entry', receipts[0]) if receipts else None)
+                reference=('Stock Entry', receipts[0]) if len(receipts) == 1 else None)
             actions[action['keys'][0]] = action
         if actions:
             await ledger.erp.apply(list(actions.values()))

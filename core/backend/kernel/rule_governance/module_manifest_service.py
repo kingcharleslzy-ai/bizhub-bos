@@ -29,12 +29,8 @@ MODULE_BOUNDED_READBACK_PREVIEW_SCHEMA_VERSION = "module_evidence_bounded_readba
 MODULE_ACTION_GUIDANCE_SCHEMA_VERSION = "module_action_guidance.v1"
 
 MODULE_STANDARD_TOOLS = (
-    "platform_list_modules",
     "platform_get_module_manifest",
-    "platform_get_system_map",
-    "module_explain_metric",
     "module_get_evidence",
-    "module_list_anomalies",
     "module_preview_action",
 )
 
@@ -387,8 +383,8 @@ def _build_action_guidance(
     compact_writer_refs = _compact_writer_refs(active_writer_refs)
     source_refs = {
         "module_manifest": "backend/kernel/rule_governance/module_manifest_service.py",
-        "system_map": "platform_get_system_map",
-        "manifest_drift": "platform_check_manifest_drift",
+        "system_map": "bizhub://platform/system-map",
+        "manifest_drift": "scripts/architecture/audit_cp1a_system_map.py",
         "owner_registry": "backend/kernel/runtime/business_write_ownership_service.py" if compact_writer_refs else "",
         "owner_code": [manifest.get("owner") or "", *_formal_apply_owners(writer_refs=active_writer_refs, owner_preview=owner_preview)],
         "contracts": list(manifest.get("contracts") or []),
@@ -460,7 +456,7 @@ def _build_action_guidance(
             "generated_from": "current module_manifest_service runtime",
             "live_fetch_executed": False,
             "current_details_source": "MCP live readback, module manifest, owner registry, owner code, and current contracts",
-            "drift_check_tool": "platform_check_manifest_drift",
+            "drift_check_tool": "scripts/architecture/audit_cp1a_system_map.py",
         },
         "drift_flags": {
             "manifest_drift_check_available": True,
@@ -880,8 +876,8 @@ def _registry_drift_indexes(*, registry: RuntimeRegistry) -> tuple[frozenset[str
 
 
 def _working_tree_drift_indexes(root: Path) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
-    # Deferred on purpose: only the developer-facing MCP tools ask for the
-    # working tree, and web/worker processes must never import scripts/.
+    # Deferred on purpose: only the build-time audit asks for the working
+    # tree, and web/worker processes must never import scripts/.
     from scripts.architecture.audit_cp1a_system_map import (
         collect_backend_api_routes,
         collect_frontend_routes,
@@ -900,16 +896,6 @@ def _working_tree_drift_indexes(root: Path) -> tuple[frozenset[str], frozenset[s
 # receive (the MCP tool stamps its schema version onto it), so every hit hands
 # out its own copy.
 _MODULE_MANIFEST_DRIFT_CACHE: dict[tuple[str, str, str, str], dict[str, Any]] = {}
-
-
-def reset_module_manifest_source_index_cache() -> None:
-    """Drop the memoized module drift payloads.
-
-    Kept under its historical name because the MCP developer tools and tests
-    call it before reading drift from a working tree they just edited.
-    """
-
-    _MODULE_MANIFEST_DRIFT_CACHE.clear()
 
 
 def _code_refs(text: str) -> list[dict[str, str]]:
@@ -1158,7 +1144,7 @@ def check_module_manifest_drift(
             "summary": f"module_manifest.v1 has {len(high_items)} high-severity drift item(s).",
             "detail": "Only Resident AI derived rows may receive this report; business fact tables must not be written.",
             "route": alert_route,
-            "evidence_refs": ["bizhub://platform/manifest-drift"],
+            "evidence_refs": ["scripts/architecture/audit_cp1a_system_map.py"],
             "dedupe_key": "module_manifest_drift:critical",
             "needs_human": True,
             "allowed_auto_action": "readonly_recheck",
@@ -1623,47 +1609,6 @@ def build_system_map(*, registry: RuntimeRegistry) -> dict[str, Any]:
     }
 
 
-def explain_module_metric(module_id: str, metric: str, *, registry: RuntimeRegistry) -> dict[str, Any]:
-    manifest = get_module_manifest(module_id, registry=registry)
-    needle = str(metric or "").strip().lower()
-    if not needle:
-        raise ModuleManifestError("missing_metric", "metric is required")
-    for item in manifest["metrics"]:
-        haystack = f"{item.get('metric_id', '')} {item.get('label', '')}".lower()
-        if needle == str(item.get("metric_id", "")).lower() or needle in haystack:
-            return {
-                "schema_version": "module_metric_explanation.v1",
-                "module_id": manifest["module_id"],
-                "display_name": manifest["display_name"],
-                "metric": item,
-                "api_sources": item.get("read_apis") or item.get("sources") or [],
-                "service_owner": item.get("service") or manifest["owner"],
-                "tables": item.get("tables") or [],
-                "fields": item.get("fields") or [],
-                "calculation": item.get("calculation") or item.get("description"),
-                "writer_refs": manifest.get("writer_refs") or [],
-                "routes": manifest["routes"],
-                "read_apis": manifest["read_apis"],
-                "evidence_refs": manifest["evidence_refs"],
-                "source_refs": {
-                    "module_manifest": "backend/kernel/rule_governance/module_manifest_service.py",
-                    "code_owner": item.get("service") or manifest["owner"],
-                    "contracts": manifest["contracts"],
-                },
-                "contracts": manifest["contracts"],
-                "notes": [
-                    "This is a manifest explanation, not a live data query.",
-                    "Current numbers must be read from the listed formal API or live SQLite read-only evidence.",
-                    "Metric definitions cite module manifest, current contracts, and code owners; direct MCP SQL writers remain disabled.",
-                ],
-            }
-    raise ModuleManifestError(
-        "metric_not_found",
-        f"metric not found in module {module_id}: {metric}",
-        details={"available_metrics": [item["metric_id"] for item in manifest["metrics"]]},
-    )
-
-
 def metric_definitions(manifests: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
     """The generic metric (口径) table: every ``agent_context.metrics`` row a
     module registers in its runtime manifest, plus the top-level ``metrics``
@@ -1774,59 +1719,4 @@ def get_module_evidence(
         "live_fetch_executed": bool(include_bounded_preview),
         "bounded_preview_executed": bool(include_bounded_preview),
         "note": "Evidence lookup returns manifest pointers, read-only API/DB readback plans, and optional bounded readback previews. It never fetches protected bytes or writes business facts.",
-    }
-
-
-def list_module_anomalies(*, registry: RuntimeRegistry, module_id: str | None = None, severity: str | None = None) -> dict[str, Any]:
-    manifests = [get_module_manifest(module_id, registry=registry)] if module_id else _active_module_manifests(registry=registry)
-    resolved_module_id = manifests[0]["module_id"] if module_id else None
-    rows: list[dict[str, Any]] = []
-    _resident_ai_alert_route(registry=registry)  # Reject ambiguous providers.
-    attention_read_api = next((
-        str(item["read_api"])
-        for module in _runtime_manifests(registry=registry)
-        if any(str(cap).startswith("attention.notification_policy.")
-               for cap in (module.get("capabilities") or {}).get("provides") or [])
-        for item in (module.get("agent_context") or {}).get("anomaly_sources") or []
-        if item.get("source") == "ERPNext ToDo" and item.get("read_api")
-    ), None)
-    for manifest in manifests:
-        for anomaly in manifest["anomalies"]:
-            if severity and anomaly.get("severity") != severity:
-                continue
-            rows.append(
-                {
-                    "module_id": manifest["module_id"],
-                    "display_name": manifest["display_name"],
-                    "contracts": manifest["contracts"],
-                    "attention_sources": manifest["attention_sources"],
-                    **anomaly,
-                    "evidence": {
-                        "refs": anomaly.get("evidence_refs") or [],
-                        "lookup_tool": "module_get_evidence",
-                    },
-                    "business_impact": anomaly.get("business_impact"),
-                    "handling_entrypoint": anomaly.get("handling_entrypoint") or anomaly.get("read_api"),
-                    "current_read_plan": [
-                        {
-                            "step": "read_existing_source",
-                            "entrypoint": anomaly.get("read_api"),
-                            "source": anomaly.get("source"),
-                        },
-                        *([{
-                            "step": "check_resident_ai_attention",
-                            "entrypoint": attention_read_api,
-                            "source": "ERPNext ToDo",
-                        }] if attention_read_api else []),
-                    ],
-                }
-            )
-    return {
-        "schema_version": "module_anomaly_index.v1",
-        "module_id": resolved_module_id,
-        "severity": severity,
-        "count": len(rows),
-        "rows": rows,
-        "live_fetch_executed": False,
-        "source_policy": "Existing module anomaly APIs, Resident AI attention, external-sync status, and dashboard aggregation are reused; no second anomaly rule engine is created.",
     }

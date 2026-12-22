@@ -562,7 +562,7 @@ def preview_module_action(module_id: str, action: dict[str, Any]) -> dict[str, A
         "allowed_next_tools": (
             ["agent_get_business_write_ownership", "agent_run_company_tool"]
             if wants_business_write
-            else ["platform_get_module_manifest", "module_explain_metric", "module_get_evidence"]
+            else ["platform_get_module_manifest", "module_get_evidence"]
         ),
         "note": (
             "Preview only. Checks ran without apply/write; business_agent_semantic_runtime.v1 registered Owner remains the authorization boundary."

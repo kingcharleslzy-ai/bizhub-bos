@@ -434,9 +434,7 @@ class Task:
         # 默认关注仍按登记的核对规则办；只有明确挂起才等复核日。
         return any(row.get("bizhub_watch_reason") for row in self.rows)
 
-    @property
-    def stalled_claim(self) -> dict[str, Any] | None:
-        return store.stalled_claim(self.timeline, {str(row["name"]) for row in self.rows})
+    stalled_claim: dict[str, Any] | None = None
 
     @property
     def held_by_owner(self) -> bool:
@@ -519,6 +517,7 @@ async def _board(events: list[dict[str, Any]] | None):
     for row in rows:
         by_key.setdefault(str(row["bizhub_todo_key"]), []).append(row)
     timelines = await store.read_timelines(rows)
+    version = semantic_runtime_code_version()
     tasks = {}
     for key, copies in by_key.items():
         if key in source_keys and key not in current:
@@ -527,7 +526,8 @@ async def _board(events: list[dict[str, Any]] | None):
         if not opened:
             continue
         event = current.get(key) or _event_for(opened[0])
-        tasks[key] = Task(key, event, opened, _task_timeline(key, event, timelines, by_key))
+        tasks[key] = task = Task(key, event, opened, _task_timeline(key, event, timelines, by_key))
+        task.stalled_claim = await store.stalled_claim(task.timeline, opened, event, version)
     return tasks, by_key, timelines, current
 
 
@@ -1086,8 +1086,6 @@ async def _plan(db: AsyncSession, registry: Any) -> dict[str, Any]:
         if task.new_replies:
             answered.append((task, task.new_replies))
             continue
-        if task.stalled_claim:
-            continue
         result = task.last_result
         outcome = result["meta"].get("outcome") if result is not None else None
         # 交开发的件等修好后续办，不能让被动扫描提前结案。
@@ -1095,6 +1093,8 @@ async def _plan(db: AsyncSession, registry: Any) -> dict[str, Any]:
             if await _source_state(db, registry, task.event) == "resolved":
                 repair.append((task, "close", "已回读原单确认满足办结条件"))
                 continue
+        if task.stalled_claim and not later.get(task.event["event_key"]):
+            continue
         if task.watched and not task.instructed:
             review_at = _utc_instant(((task.last_result or {}).get("meta") or {}).get("follow_up_at"))
             # 复核时刻是带时区的（_utc_instant），任务板的钟 utc_now() 不带时区：换成同一种再比，不然一比就报错、整个任务板领不出件。
@@ -1442,6 +1442,11 @@ async def _take(
         seen = list(planned_later[event_key])
     else:
         seen = (await _later_recorded([task.event], seen_by_event={event_key: _later_seen(task)})).get(event_key, [])
+    if task.native and not task.event.get("reference_name"):
+        docs = await _review_documents(task)
+        if len(docs) == 1:
+            kind, name = next(iter(docs))
+            task.event.update(reference_doctype=kind, reference_name=name)
     await store.add_comment(task.comment_target(), store.CLAIM, "开始办这件", code_version=version,
                             event=task.event,
                             **({"later_recorded": [item["message_id"] for item in seen]} if seen else {}))
@@ -1530,6 +1535,28 @@ def _owner_reply_actionable(task: Task, reply: dict[str, Any]) -> bool:
         item["tag"] == store.NOTE and item["meta"].get("fixed")
         for item in _after(task.timeline, last_result["at"])
     )
+
+
+async def _review_documents(task: Task) -> set[tuple[str, str]]:
+    """旧原生待办只读创建方留下的结构化字段，不从问答、进度或文件名找单。"""
+    if not task.key.startswith(("inventory-review:", "office-sync:reconcile:")):
+        return set()
+    row = task.rows[0]
+    if row.get("reference_type") and row.get("reference_name"):
+        return {(row["reference_type"], row["reference_name"])}
+    description = row.get("description") or ""
+    erp = store._ledger()
+    try:
+        if task.key.startswith("inventory-review:"):
+            resolve = get_runtime_registry().resolve_capability("inventory.movement", "inventory_review_documents")
+            return await resolve(erp, settings.erpnext_company, description)
+        from backend.modules.platform.evidence.public import office_party
+
+        match = re.match(r"^([^，]+)，\d{4}-\d{2}-\d{2} 至 \d{4}-\d{2}-\d{2}，声明金额 ", store.plain(description))
+        party = await office_party(erp, match[1]) if match else None
+        return {party} if party else set()
+    finally:
+        await erp.close()
 
 
 async def _event_documents(event: Mapping[str, Any], messages=None) -> set[tuple[str, str]]:
@@ -1658,7 +1685,11 @@ async def claimed_owner_reply(
     if not _owner_reply_actionable(task, replies[-1]):
         raise PermissionError("这条所有者答复已经办结过，不能再凭它改账；还要改先问他")
     if for_correction:
-        return task.event, replies[-1]["text"], canonical_id, await _event_documents(task.event)
+        if task.key.startswith(("office-sync:reconcile:", "inventory-review:")):
+            documents = await _review_documents(task)
+        else:
+            documents = await _event_documents(task.event)
+        return task.event, replies[-1]["text"], canonical_id, documents
     return task.event, replies[-1]["text"], canonical_id
 
 
@@ -1691,12 +1722,13 @@ def _clean(value: Any, *, name: str, limit: int) -> str:
     return cleaned
 
 
-async def add_note(db: AsyncSession, *, task_id: str, claim_token: str, note: str, release: bool = False) -> dict[str, Any]:
+async def add_note(db: AsyncSession, *, task_id: str, claim_token: str, note: str, release: bool = False,
+                   rerun: bool = False, readback_verified: bool = False) -> dict[str, Any]:
     """记一笔；``release`` 放下这件事（下次启动再领），不交结果。"""
     async with _locked():
         task = await _claimed(db, task_id, claim_token)
-        await store.add_comment(task.comment_target(), store.NOTE, _clean(note, name="note", limit=2000),
-                                claim=str(claim_token))  # 带上领取凭据：记一笔就续一次租
+        await store.add_comment(task.comment_target(), store.RERUN if rerun else store.NOTE, _clean(note, name="note", limit=2000),
+                                claim=str(claim_token), readback_verified=readback_verified)  # 带上领取凭据：记一笔就续一次租
         if release:
             await store.add_comment(task.comment_target(), store.RELEASE, "先放下，下次再领")
     return {"status": "released" if release else "noted", "task_id": task.key}
@@ -1855,7 +1887,7 @@ async def rerun_with_hint(db: AsyncSession, *, task_id: str, claim_token: str, h
             raise ValueError("source_message_ids only applies to wechat reviews")
         result = await requeue_mail_with_hint(db, message_id=int(event["source_id"]), hint=hint, actor=ACTOR_REF,
                                               review_id=review_id)
-        await add_note(db, task_id=task.key, claim_token=claim_token,
+        await add_note(db, task_id=task.key, claim_token=claim_token, rerun=True,
                        note=f"已让员工带提示重读邮件 {int(event['source_id'])}：{str(hint).strip()}")
         return {"status": "requeued", "task_id": task.key, "mail_id": int(event["source_id"]), "requeue": result}
     if event["event_kind"] == "wechat_technical_failure":
@@ -1864,7 +1896,7 @@ async def rerun_with_hint(db: AsyncSession, *, task_id: str, claim_token: str, h
         hint = _clean(hint, name="hint", limit=REVIEW_HINT_LIMIT)
         source_id = int(event["source_id"])
         result = await _requeue_quarantined_source(db, source_id, hint=hint)
-        await add_note(db, task_id=task.key, claim_token=claim_token,
+        await add_note(db, task_id=task.key, claim_token=claim_token, rerun=True,
                        note=(f"来源 {source_id} 最近一次已读成功，没再重读，按那次结果收尾" if result.get("restored")
                              else f"已让员工带提示重读来源 {source_id} 的技术隔离批次：{hint}"))
         return {"status": "requeued", "task_id": task.key, "source_id": source_id, "requeue": result}
@@ -1874,7 +1906,7 @@ async def rerun_with_hint(db: AsyncSession, *, task_id: str, claim_token: str, h
     result = await requeue_review_with_hint(db=db, review_id=int(target), hint=hint, actor=ACTOR_REF,
                                             source_message_ids=source_message_ids)
     named = f"（一起取证来源 {', '.join(map(str, source_message_ids))}）" if source_message_ids else ""
-    await add_note(db, task_id=task.key, claim_token=claim_token,
+    await add_note(db, task_id=task.key, claim_token=claim_token, rerun=True,
                    note=f"已让员工带提示重做待审单 {target}{named}：{str(hint).strip()}")
     return {"status": "requeued", "task_id": task.key, "review_id": int(target), "requeue": result}
 

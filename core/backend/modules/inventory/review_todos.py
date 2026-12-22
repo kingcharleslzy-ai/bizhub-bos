@@ -5,7 +5,7 @@ import logging
 import re
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
-from html import escape
+from html import escape, unescape
 
 from backend.kernel.runtime.public import decode_comment_payload
 from backend.modules.platform.operations.public import ErpClient, LedgerError, LedgerUnavailable, fingerprint
@@ -38,7 +38,7 @@ def close_inventory_todo_action(todo, note):
 
 
 async def inventory_review_action(db, document_id, *, kind, identity, message, points,
-                                  proof, reference=None, preview=False):
+                                  proof, reference=None, preview=False, erp=None):
     """Report the inventory review event to ERPNext."""
     from backend.architecture.profile_registry import get_runtime_registry
 
@@ -55,6 +55,15 @@ async def inventory_review_action(db, document_id, *, kind, identity, message, p
     evidence = escape(json.dumps(proof, ensure_ascii=False, separators=(",", ":")))
     item = {"key": key, "status": rule["status"],
             "description": f'<p data-bizhub-review="{evidence}">{escape(message)}</p>'}
+    if erp is not None:
+        # 重送同一凭据只保留已挂的单号。预览时才补挂会让原本没变的发货被判为重复冲突。
+        linked = await erp.list("ToDo", fields=["description", "reference_type", "reference_name"], live=True,
+                                filters=[["bizhub_todo_key", "=", key], ["status", "=", "Open"]])
+        for row in linked:
+            if row.get("reference_name") and (mark := _PROOF.search(row["description"] or "")):
+                if unescape(mark[1]) == unescape(evidence):
+                    reference = row["reference_type"], row["reference_name"]
+                    break
     if reference:
         item.update(reference_doctype=reference[0], reference_name=reference[1])
     return _action(rule, key, [item])
@@ -102,18 +111,44 @@ async def _unit_done(ledger, proof, todo):
     return (await ledger.item_uom_factors(proof["item"])).get(proof["unit"], Decimal(0)) > 0
 
 
+async def _review_lines(erp, company, proof):
+    """一批可能拆成多单，只取本公司已提交且确实含待审行的单据。"""
+    source = proof.get("source") if isinstance(proof, dict) else None
+    if not isinstance(source, str) or not re.fullmatch(r"bos:inventory:move:[0-9a-f]{16}:", source):
+        return {}
+    delivery = bool(proof.get("lines"))
+    lines = {tuple(line) for line in proof["lines"]} if delivery else {(proof.get("line"), proof.get("item"))}
+    if any(len(line) != 2 or not all(line) for line in lines):
+        return {}
+    filters = [["company", "=", company], ["docstatus", "=", 1], ["bizhub_source_key", "like", source + "%"]]
+    matches = {}
+    for kind in (("Delivery Note",) if delivery else ("Delivery Note", "Stock Entry")):
+        scope = [["is_return", "=", int(not delivery)], ["customer", "=", proof["customer"]]] if kind == "Delivery Note" else []
+        for head in await erp.list(kind, fields=["name"], filters=filters + scope, live=True):
+            doc = await erp.get(kind, head["name"], live=True)
+            rows = [row for row in doc["items"] if (row.get(LINE_FIELD), row["item_code"]) in lines]
+            if rows:
+                matches[kind, head["name"]] = rows
+    return matches if lines == {(r[LINE_FIELD], r["item_code"]) for rows in matches.values() for r in rows} else {}
+
+
+async def inventory_review_documents(erp, company, description):
+    match = _PROOF.search(description or "")
+    if not match or not company:
+        return set()
+    try:
+        return set(await _review_lines(erp, company, decode_comment_payload(match[1])))
+    except (KeyError, TypeError, ValueError):
+        return set()
+
+
 async def _delivery_done(ledger, proof, todo):
-    heads = await ledger.erp.list("Delivery Note", fields=["name"], filters=[
-        ["company", "=", ledger.config.company], ["docstatus", "=", 1], ["is_return", "=", 0],
-        ["customer", "=", proof["customer"]], ["bizhub_source_key", "like", proof["source"] + "%"],
-    ])
-    lines, matches = {tuple(line) for line in proof["lines"]}, []
-    for head in heads:
-        for row in (await ledger.erp.get("Delivery Note", head["name"]))["items"]:
-            if (row.get(LINE_FIELD), row["item_code"]) in lines:
-                matches.append(row)
-    if (not lines or lines != {(row[LINE_FIELD], row["item_code"]) for row in matches}
-            or not all(row.get("against_sales_order") and row.get("so_detail") for row in matches)):
+    docs = await _review_lines(ledger.erp, ledger.config.company, proof)
+    # 新单号由账本提交后分配，sync_todos 不展开临时引用。复核时只给唯一原单补挂。
+    if len(docs) == 1:
+        todo["reference"] = next(iter(docs))
+    matches = [row for rows in docs.values() for row in rows]
+    if not matches or not all(row.get("against_sales_order") and row.get("so_detail") for row in matches):
         return False
     for order in {row["against_sales_order"] for row in matches}:
         doc = await ledger.erp.get("Sales Order", order)
@@ -199,7 +234,7 @@ _COMPLETION = {
 _PROOF = re.compile(r'\bdata-bizhub-review="([^"]+)"')
 
 
-async def sync_inventory_review_todos(db, *, module=None, record_type=None):
+async def sync_inventory_review_todos(db, *, module=None, record_type=None, keys=None):
     """Check open ERPNext tasks from the existing attention lifecycle, including native Desk corrections."""
     from backend.config import settings
     from backend.architecture.profile_registry import get_runtime_registry
@@ -217,8 +252,11 @@ async def sync_inventory_review_todos(db, *, module=None, record_type=None):
         try:
             actions, checked = [], set()
             for scope, kinds in scopes.items():
-                rows = await ledger.erp.list("ToDo", fields=["bizhub_todo_key", "description", "creation"], filters=[
-                    ["bizhub_todo_key", "like", f"{scope}:%"], ["status", "=", "Open"]])
+                if keys and not any(key.startswith(scope + ":") for key in keys):
+                    continue
+                scope_filter = ["bizhub_todo_key", "in", keys] if keys else ["bizhub_todo_key", "like", f"{scope}:%"]
+                rows = await ledger.erp.list("ToDo", fields=["bizhub_todo_key", "description", "creation",
+                    "reference_type", "reference_name"], filters=[scope_filter, ["status", "=", "Open"]], live=True)
                 for todo in rows:
                     key = todo["bizhub_todo_key"]
                     parts = key.split(":", 2)
@@ -238,6 +276,9 @@ async def sync_inventory_review_todos(db, *, module=None, record_type=None):
                         continue
                     if done:
                         actions.append(_action(kinds[kind], key, []))
+                    elif (ref := todo.get("reference")) and ref != (todo.get("reference_type"), todo.get("reference_name")):
+                        actions.append(_action(kinds[kind], key, [{"key": key, "description": todo["description"],
+                            "reference_doctype": ref[0], "reference_name": ref[1]}]))
             if actions:
                 await ledger.erp.apply(actions)
         finally:

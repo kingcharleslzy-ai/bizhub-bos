@@ -27,9 +27,6 @@ from .original_source_read import (
 from .agent_bundle_path_service import (
     validate_agent_bundle_name,
 )
-from .business_agent_visual_views import (
-    create_role_verification_views,
-)
 from .business_agent_semantic_compiler import (
     SemanticCandidateFailure,
     compile_semantic_candidate_payload,
@@ -125,7 +122,6 @@ from backend.kernel.runtime.public import repository_root  # noqa: E402
 REPO_ROOT = repository_root()
 ARTIFACT_ROOT = (settings.deploy_path("runtime", "business-agent-semantic-v1") if settings.generic_runtime
                  else REPO_ROOT / "scratch" / "business-agent-semantic-v1")
-MAX_DERIVED_VIEWS_PER_IMAGE = 2
 # A bounded 36-hour pool covers explicit "yesterday was wrong" corrections.
 # Time only limits what the relation model may inspect; it never establishes
 # a relation or authorizes a correction by proximity.
@@ -708,10 +704,6 @@ def _media_alias_identity(raw_path: str) -> str:
 
 async def _resolved_media(
     message: SemanticSourceMessage,
-    *,
-    role: str,
-    visual_view_dir: Path,
-    include_derived_views: bool = True,
 ) -> list[dict[str, Any]]:
     raw_paths = _raw_media_paths(message)
     media_kind = "attachment" if message.msg_type == "file" else "image"
@@ -727,7 +719,7 @@ async def _resolved_media(
             grouped_paths.append([raw_path])
         else:
             grouped_paths[group_index].append(raw_path)
-    for raw_index, aliases in enumerate(grouped_paths):
+    for aliases in grouped_paths:
         resolved = await resolve_live_media_path_async(aliases)
         if resolved is None:
             rows.append(
@@ -755,42 +747,6 @@ async def _resolved_media(
                 "view_kind": "overview",
             }
         )
-        if media_kind == "attachment":
-            continue
-        focus_views = []
-        if include_derived_views:
-            focus_views = await asyncio.to_thread(
-                create_role_verification_views,
-                role=role,
-                source_path=resolved,
-                output_dir=visual_view_dir,
-                output_stem=f"message-{message.id}-{raw_index + 1}",
-                max_crops=MAX_DERIVED_VIEWS_PER_IMAGE,
-                allow_trade_sales_sheet_focus=True,
-            )
-        for focus in focus_views[:MAX_DERIVED_VIEWS_PER_IMAGE]:
-            focus_path = Path(str(focus.get("path") or ""))
-            if not focus_path.is_file():
-                continue
-            focus_identity = str(focus_path.resolve())
-            if focus_identity in seen:
-                continue
-            seen.add(focus_identity)
-            rows.append(
-                {
-                    "kind": "image",
-                    "role": "derived_focus",
-                    "path": focus_identity,
-                    "source_path": aliases[0],
-                    "source_path_aliases": aliases,
-                    "view_kind": focus.get("view_kind")
-                    or "derived_focus",
-                    "position_hint": focus.get("position_hint"),
-                    "crop_box_normalized": focus.get(
-                        "crop_box_normalized"
-                    ),
-                }
-            )
     if not rows and message.msg_type in {"image", "mixed", "file"}:
         rows.append(
             {
@@ -808,9 +764,10 @@ async def build_semantic_group_manifest(
     *,
     adapter: SemanticGroupAgentAdapter,
     business_date: str,
-    visual_view_dir: Path,
-    include_derived_views: bool = False,
     historical: bool = False,
+    # 不再使用。回放量具装的是主线那一版回放脚本（deploy/replay/README.md 第 1 步），
+    # 还按名传这个参数；本改动合并、install_replay_facility.sh 换装量具后即删。
+    visual_view_dir: Path | None = None,
 ) -> SourceManifestV1:
     events: list[dict[str, Any]] = []
     for message in messages:
@@ -826,10 +783,7 @@ async def build_semantic_group_manifest(
             if message.wechat_timestamp is not None
             else None
         )
-        media = await _resolved_media(
-            message, role=adapter.role, visual_view_dir=visual_view_dir,
-            include_derived_views=include_derived_views,
-        )
+        media = await _resolved_media(message)
         text_blocks = [{"role": "wechat_message_text", "text": message.content or ""}]
         if message.msg_type == "file":
             from backend.modules.platform.evidence.public import read_source_file
@@ -927,8 +881,6 @@ async def build_semantic_group_prior_context(
         snapshots,
         adapter=adapter,
         business_date=business_date,
-        visual_view_dir=visual_view_dir / "source-views",
-        include_derived_views=False,
         historical=True,
     )
     return build_prior_context(
@@ -2021,8 +1973,6 @@ async def run_group_business_agent_semantic_for_date(
                 rows,
                 adapter=adapter,
                 business_date=business_date,
-                visual_view_dir=artifact_dir / "visual-views",
-                include_derived_views=False,
             )
             # 值班点名一起取证的来源要让模型一起看到：不按时间切段，只按窗口大小分页。
             if any(part.is_image for part in manifest.parts) and not any(

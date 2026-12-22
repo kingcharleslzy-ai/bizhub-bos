@@ -683,23 +683,20 @@ async def _execute_direct(erp: Any, name: str, args: dict[str, Any]) -> Any:
                 erp_exc_type="DoesNotExistError",
                 recovery_hint="请先调用 erp_search_doctypes 核对准确的单据类型名称。",
             )
+        from backend.architecture.profile_registry import get_runtime_registry
+
+        system_fields = get_runtime_registry().resolve_capability("platform.operations.composition", "DOCUMENT_SYSTEM_FIELDS")
         fields = [
             {
-                k: v
-                for k, v in {
-                    "fieldname": field.get("fieldname"),
-                    "label": field.get("label"),
-                    "fieldtype": field.get("fieldtype"),
-                    "options": field.get("options"),
-                    "reqd": bool(field.get("reqd")),
-                    "read_only": bool(field.get("read_only")),
-                }.items()
-                if v is not None
+                **{key: field[key] for key in ("fieldname", "label", "fieldtype", "options") if field.get(key)},
+                "reqd": bool(field.get("reqd")),
+                **({"read_only": True} if field.get("read_only") else {}),
+                **({"system_managed": True} if field.get("fieldname") in system_fields else {}),
             }
             for field in (meta.get("fields") or [])
             if isinstance(field, dict) and field.get("fieldtype") not in _LAYOUT_FIELDS
         ]
-        return {
+        schema = {
             "module": meta.get("module"),
             "title_field": meta.get("title_field"),
             "is_submittable": bool(meta.get("is_submittable")),
@@ -707,6 +704,9 @@ async def _execute_direct(erp: Any, name: str, args: dict[str, Any]) -> Any:
             "is_child_table": bool(meta.get("istable")),
             "fields": fields,
         }
+        if any(field.get("system_managed") for field in fields):
+            schema["system_managed_fields_note"] = "标有 system_managed 的栏位由系统自动维护，即使必填，新建或修改时也请勿填写。"
+        return schema
 
     if name == "list_documents":
         doctype = str(args.get("doctype") or "").strip()
@@ -1130,21 +1130,8 @@ def _shape(tool: str, params: dict[str, Any], name: str, args: dict[str, Any], d
         else:
             result["payload"] = inner
     elif name == "get_doctype_schema" and isinstance(data, dict):
-        # 保留顶层 is_single / is_child_table 及字段级 reqd，零额外请求即可区分普通表、单例表、子表与必填栏。
-        result["payload"] = {
-            "title_field": data.get("title_field"),
-            "is_submittable": bool(data.get("is_submittable")),
-            "is_single": bool(data.get("is_single")),
-            "is_child_table": bool(data.get("is_child_table")),
-            "fields": [
-                {
-                    **{key: field.get(key) for key in ("fieldname", "label", "fieldtype", "options") if field.get(key)},
-                    "reqd": bool(field.get("reqd")),
-                }
-                for field in data.get("fields") or []
-                if isinstance(field, dict) and field.get("fieldtype") not in _LAYOUT_FIELDS
-            ],
-        }
+        # 直接调用与总管共用上面筛过的字段，避免二次裁剪丢掉只读、系统维护标记。
+        result["payload"] = {key: value for key, value in data.items() if key != "module"}
     else:
         result["payload"] = data
     if isinstance(rows, list):

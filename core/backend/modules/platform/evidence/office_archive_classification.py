@@ -352,8 +352,8 @@ async def _ensure_private_file(erp, doctype: str, name: str, filename: str, cont
 
 # 不走统一入口（12-18 第二期核过）：历史办公待办多是没分派、没业务编号的，统一入口的同步遇到没分派的历史待办
 # 一律拒办，结案按编号又找不到这些老单；正式待办按来源键找、原地改，老单才能照常关和重开。
-async def todo(erp, key, description, *, apply, close=False, item: dict | None = None, current_digest: str | None = None):
-    rows = await erp.list("ToDo", fields=["name", "status", "description", "bizhub_todo_key"], live=True, filters=[["bizhub_source_key", "=", key]])
+async def todo(erp, key, description, *, apply, close=False, reference=None, item: dict | None = None, current_digest: str | None = None):
+    rows = await erp.list("ToDo", fields=["name", "status", "description", "bizhub_todo_key", "reference_type", "reference_name"], live=True, filters=[["bizhub_source_key", "=", key]])
     if len(rows) > 1:
         raise ValueError("值班提醒来源重复")
     if close and rows and rows[0]["status"] == "Open" and current_digest:
@@ -367,6 +367,9 @@ async def todo(erp, key, description, *, apply, close=False, item: dict | None =
         else:
             mark = _DIGEST_MARK.format(item["digest"][:12]) if item and item.get("digest") else ""
             values, todo_name = {"description": escape(description) + mark, "status": "Open"}, (rows[0]["name"] if rows else None)
+            if key.startswith(f"{OFFICE_SYNC_SCOPE}:reconcile:"):
+                # 同一路径换表后不能沿用上一份表的往来方。
+                values["reference_type"], values["reference_name"] = reference or (None, None)
             if not rows:
                 created = await erp.insert("ToDo", {**values, "bizhub_source_key": key, "bizhub_todo_key": key})
                 todo_name = (created or {}).get("name") or next(iter(r["name"] for r in await erp.list("ToDo", fields=["name"], live=True, filters=[["bizhub_source_key", "=", key]])), None)
@@ -459,24 +462,23 @@ async def reconcile(erp, decision, item, tolerance, apply, history_from=""):
         return await todo(erp, key, note + "单据口径或期间待核，账本金额和差额待定。", apply=apply, item=item)
     _, field, total_field = spec
     party_type = field.title()
-    parties = await erp.list(party_type, fields=["name"], live=True, or_filters=[
-        ["name", "=", decision.party], [field + "_name", "=", decision.party]])
-    if len(parties) != 1:
+    party = await office_party(erp, decision.party, party_type)
+    if not party:
         return await todo(erp, key, note + "往来方无法唯一确认，账本金额和差额待定。", apply=apply, item=item)
     fields = [total_field, "total_qty", "company"]
     if decision.doctype != "Subcontracting Receipt":
         fields.append("currency")
     rows = await erp.list(decision.doctype, fields=fields, live=True, filters=[
-        [field, "=", parties[0]["name"]], ["posting_date", "between", [start.isoformat(), end.isoformat()]],
+        [field, "=", party[1]], ["posting_date", "between", [start.isoformat(), end.isoformat()]],
         ["docstatus", "=", 1]])
     if len({(row.get("company"), row.get("currency")) for row in rows}) > 1:
-        return await todo(erp, key, note + "币种或公司不唯一，金额和差额待核。", apply=apply, item=item)
+        return await todo(erp, key, note + "币种或公司不唯一，金额和差额待核。", apply=apply, item=item, reference=party)
     total = sum((Decimal(str(row[total_field])) for row in rows), Decimal(0))
     count = sum((Decimal(str(row["total_qty"])) for row in rows), Decimal(0))
     difference = None if amount is None else amount - total
     note += f"账本金额 {total}，金额差 {difference}，账本数量 {count}。"
     if not rows or (difference is not None and abs(difference) > tolerance) or (qty is not None and qty != count):
-        return await todo(erp, key, note, apply=apply, item=item)
+        return await todo(erp, key, note, apply=apply, item=item, reference=party)
     await todo(erp, key, "", apply=apply, close=True, current_digest=item["digest"])
     return {"status": "reconciled_matched", "description": note}
 
@@ -617,10 +619,28 @@ _OFFICE_DUTY_HINT = (
 )
 
 
+async def office_party(erp, wording: str, party_type: str = "") -> tuple[str, str] | None:
+    """按主档正式名和登记写法取唯一在用档名。旧表未留方向时，客户和供应商合起来也必须唯一。"""
+    normalize = get_runtime_registry().resolve_capability("master-data.identity", "normalize_identity")
+    key = normalize(wording)
+    if not key:
+        return None
+    found = set()
+    for kind in (party_type,) if party_type else ("Customer", "Supplier"):
+        aliases = await erp.list("BizHub Alias", parent=kind, fields=["parent", "origin"], live=True,
+                                 filters=[["parenttype", "=", kind], ["parentfield", "=", "bizhub_aliases"]],
+                                 or_filters=[["alias", "=", wording], ["normalized_alias", "=", key]])
+        names = {a["parent"] for a in aliases if a.get("origin") != "tax_id"}
+        rows = await erp.list(kind, fields=["name"], live=True, filters=[["disabled", "=", 0]],
+                              or_filters=[["name", "in", sorted(names | {wording})],
+                                          [kind.lower() + "_name", "=", wording]])
+        found.update((kind, row["name"]) for row in rows)
+    return next(iter(found)) if len(found) == 1 else None
+
+
 async def _resolve_party_name(erp, pt: str, pn: str) -> str | None:
-    alt = "customer_name" if pt == "Customer" else "supplier_name"
-    rows = await erp.list(pt, fields=["name"], or_filters=[["name", "=", pn], [alt, "=", pn]], live=True)
-    return str(rows[0]["name"]) if len(rows) == 1 else None
+    party = await office_party(erp, pn, pt)
+    return party[1] if party else None
 
 
 async def _resolve_batch_ref(erp, ref: str) -> list[dict[str, Any]]:

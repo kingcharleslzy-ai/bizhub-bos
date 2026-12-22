@@ -2958,7 +2958,7 @@ async def _invoke_show_erp_attachments(
 
 _CHAT_CREATE_DENIED_DOCTYPES = frozenset({"Bank Transaction"})
 async def _precheck_payment_entry_create(
-    ctx: BotTurnContext, fields: Mapping[str, Any],
+    ctx: BotTurnContext, fields: Mapping[str, Any], *, denied: str = "",
 ) -> str | None:
     """新建单笔 Payment Entry 硬防呆：核实往来方与收付款科目真实存在、非汇总科目且同属一家公司，严禁填 clearance_date。"""
     if "clearance_date" in fields:
@@ -2989,7 +2989,7 @@ async def _precheck_payment_entry_create(
 
     party_res = await read_fn("erp_get_document", {"doctype": party_type, "name": party})
     if not isinstance(party_res, Mapping) or party_res.get("status") == "error" or not isinstance(party_res.get("payload"), Mapping):
-        return f"未在账本查到{party_type}「{party}」，请先查明准确往来方主键再出卡。"
+        return denied or f"未在账本查到{party_type}「{party}」，请先查明准确往来方主键再出卡。"
 
     requested_company = str(fields.get("company") or "").strip()
     acc_docs: dict[str, Mapping[str, Any]] = {}
@@ -2997,7 +2997,9 @@ async def _precheck_payment_entry_create(
         res = await read_fn("erp_get_document", {"doctype": "Account", "name": acc_name})
         doc = res.get("payload") if isinstance(res, Mapping) else None
         if not isinstance(res, Mapping) or res.get("status") == "error" or not isinstance(doc, Mapping):
-            return f"未在账本查到科目 {field_name}=「{acc_name}」，请先用只读查账确认准确科目名。"
+            return denied or f"未在账本查到科目 {field_name}=「{acc_name}」，请先用只读查账确认准确科目名。"
+        if denied and doc.get("company") and doc["company"] != ctx.claims.get("verified_company"):
+            return denied
         if int(doc.get("is_group") or 0) == 1:
             return f"科目 {field_name}=「{acc_name}」是汇总科目组，不能直接记账，请改用明细科目。"
         acc_docs[field_name] = doc
@@ -3005,9 +3007,9 @@ async def _precheck_payment_entry_create(
     from_company = str(acc_docs["paid_from"].get("company") or "").strip()
     to_company = str(acc_docs["paid_to"].get("company") or "").strip()
     if from_company and to_company and from_company != to_company:
-        return f"科目 paid_from（{from_company}）与 paid_to（{to_company}）不属于同一家公司，已拦截跨主体串户。"
+        return denied or f"科目 paid_from（{from_company}）与 paid_to（{to_company}）不属于同一家公司，已拦截跨主体串户。"
     if requested_company and ((from_company and from_company != requested_company) or (to_company and to_company != requested_company)):
-        return f"所选科目与 company=「{requested_company}」不一致，请核对该公司名下的收付款科目。"
+        return denied or f"所选科目与 company=「{requested_company}」不一致，请核对该公司名下的收付款科目。"
 
     from_type = str(acc_docs["paid_from"].get("account_type") or "").strip()
     to_type = str(acc_docs["paid_to"].get("account_type") or "").strip()
@@ -3029,7 +3031,7 @@ async def _precheck_payment_entry_create(
         mop_res = await read_fn("erp_get_document", {"doctype": "Mode of Payment", "name": mode_of_payment})
         mop_doc = mop_res.get("payload") if isinstance(mop_res, Mapping) else None
         if not isinstance(mop_res, Mapping) or mop_res.get("status") == "error" or not isinstance(mop_doc, Mapping):
-            return f"未在账本查到结算方式「{mode_of_payment}」，请先核实准确的结算方式名。"
+            return denied or f"未在账本查到结算方式「{mode_of_payment}」，请先核实准确的结算方式名。"
         mop_type = str(mop_doc.get("type") or "").strip()
         if mop_type in {"Bank", "Cash"} and mop_type != cash_bank_type:
             return f"结算方式「{mode_of_payment}」（{mop_type}）与所选资金科目「{cash_bank_acc}」（{cash_bank_type}）类型不一致。"
@@ -3098,6 +3100,47 @@ def _build_create_card_changes(
     ]
 
 
+async def _step_card_changes(ctx: BotTurnContext, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    from backend.kernel.runtime.public import acting_agent
+    from backend.modules.platform.operations.public import SOURCE_KEY, table_display
+
+    changes = []
+    for number, step in enumerate(steps, 1):
+        patch = step["patch"]
+        dt, _, name = step.get("row_key", "").removeprefix("erpnext.document:").partition(":")
+        dt = dt or patch["doctype"]
+        fields = patch.get("fields", {})
+        tables = patch.get("tables", {})
+        rows = [*patch.get("rows", []), *(row for items in tables.values() for row in items)]
+        keys = dict.fromkeys([*fields, *tables, *(key for row in rows for key in row)])
+        labels = await _create_card_field_labels(ctx, {"doctype": dt, "fields": keys}, {})
+        with acting_agent("director_agent"):
+            display = await (ctx.table_display_fn or table_display)({"erp": {"doctype": dt}, "columns": ["name"], "rows": []})
+        title = (display or {}).get(SOURCE_KEY, {}).get("label") or dt
+        labels.update(row="行号", _delete="删除", docstatus="提交状态", status="状态",
+                      rename_to="改名为", merge_into="合并到")
+
+        def describe(values):
+            return "，".join(f"{labels.get(k, k)} {v}" for k, v in values.items())
+
+        parts = [f"{'修改' if name else '新建'}{title} {name}".strip()]
+        if source := patch.get("from"):
+            ref = source["name"]
+            parts.append(f"来源 第{ref[1:]}步" if ref.startswith("$") else f"来源 {ref}")
+        if fields:
+            parts.append(describe(fields))
+        for key in ("status", "docstatus", "rename_to", "merge_into"):
+            if key in patch:
+                parts.append(describe({key: patch[key]}))
+        for table, items in tables.items():
+            parts.extend(f"{labels.get(table, '明细')} {describe(row)}" for row in items)
+        parts.extend(describe(row) for row in patch.get("rows", []))
+        if not name:
+            parts.append("可提交时直接提交" if patch.get("submit", True) else "仅保存")
+        changes.append({"field": f"steps.{number}", "label": f"第{number}步", "before": None, "after": "；".join(parts)})
+    return changes
+
+
 async def _invoke_preview_business_edit_card(
     ctx: BotTurnContext,
     *,
@@ -3156,22 +3199,36 @@ async def _invoke_preview_business_edit_card(
     config = getattr((specs_fn() or {}).get(clean_dataset), "requires_content_digest", False)
     if config and not is_create:
         target, name = "System Settings", "System Settings"
-    if (not can_confirm or (clean_dataset != "erpnext.document" and (not config or is_create))
-            or not isinstance(fields, Mapping)
-            or any(part.get("company", ctx.claims.get("verified_company")) != ctx.claims.get("verified_company")
-                   for part in (clean_patch, fields))
-            or clean_patch.get("doctype", target) != target
-            or not await can_preview_target(ctx, PREVIEW_EDIT_TOOL, target, name, "create" if is_create else "write")):
-        return {"status": "rejected", "reason": "permission_denied"}
-    if not config:
-        from backend.routers.auth import verified_document_change
-        if not await verified_document_change(ctx.claims, target, name, clean_patch, create=is_create):
+    steps = None
+    if is_create and clean_dataset == "erpnext.document" and "steps" in clean_patch:
+        from backend.routers.auth import document_step_denial, verified_document_steps
+        if not can_confirm:
+            raw = clean_patch["steps"]
+            first = raw[0] if isinstance(raw, list) and raw and isinstance(raw[0], dict) else {}
+            return {"status": "rejected", "reason": "permission_denied",
+                    "hint": "第 1 步：" + document_step_denial(not first.get("row_key"))}
+        errors: list[str] = []
+        steps = await verified_document_steps(ctx.claims, clean_patch, chat=ctx, errors=errors)
+        if not steps:
+            return {"status": "rejected", "reason": "permission_denied", "hint": errors[0]}
+        clean_patch = {"steps": steps}
+    else:
+        if (not can_confirm or (clean_dataset != "erpnext.document" and (not config or is_create))
+                or not isinstance(fields, Mapping)
+                or any(part.get("company", ctx.claims.get("verified_company")) != ctx.claims.get("verified_company")
+                       for part in (clean_patch, fields))
+                or clean_patch.get("doctype", target) != target
+                or not await can_preview_target(ctx, PREVIEW_EDIT_TOOL, target, name, "create" if is_create else "write")):
             return {"status": "rejected", "reason": "permission_denied"}
+        if not config:
+            from backend.routers.auth import verified_document_change
+            if not await verified_document_change(ctx.claims, target, name, clean_patch, create=is_create):
+                return {"status": "rejected", "reason": "permission_denied"}
     confirm_reason = f"仅预演，等待本人确认。请求内容为{clean_quote}"[:500]
 
     if is_create:
         target_dt = str(clean_patch.get("doctype") or "").strip()
-        if clean_dataset == "erpnext.document" or target_dt:
+        if not steps and (clean_dataset == "erpnext.document" or target_dt):
             target_fields = clean_patch.get("fields")
             if clean_dataset == "erpnext.document" and (not target_dt or not isinstance(target_fields, Mapping) or not target_fields):
                 return {"status": "rejected", "reason": "invalid_argument", "hint": "通用新建需要提供 doctype 和非空 fields"}
@@ -3216,20 +3273,25 @@ async def _invoke_preview_business_edit_card(
     normalized = dict(getattr(preview, "normalized_patch", None) or {})
     if is_create:
         doc_title = str(clean_patch.get("doctype") or getattr(spec, "label_zh", "") or resolved_dataset)
-        if resolved_dataset == "erpnext.document":
-            labels = await _create_card_field_labels(ctx, clean_patch, normalized)
+        if steps:
+            changes = await _step_card_changes(ctx, steps)
+            edits = sum("row_key" in step for step in steps)
+        else:
+            if resolved_dataset == "erpnext.document":
+                labels = await _create_card_field_labels(ctx, clean_patch, normalized)
+            changes = _build_create_card_changes(resolved_dataset, clean_patch, normalized, labels)
         card = {
             "card_version": 1,
             "kind": "business_edit",
             "create": True,
-            "title": f"新建记录：{doc_title}",
+            "title": f"多步合办（共 {len(steps)} 步）" if steps else f"新建记录：{doc_title}",
             "dataset_key": resolved_dataset,
             "row_key": clean_row,
-            "row_label": f"{doc_title}（新建）",
+            "row_label": f"新建 {len(steps) - edits} 张，修改 {edits} 张" if steps else f"{doc_title}（新建）",
             "patch": clean_patch,
             "expected_original": original_row,
             "reason": confirm_reason,
-            "changes": _build_create_card_changes(resolved_dataset, clean_patch, normalized, labels),
+            "changes": changes,
             "warnings": [str(getattr(i, "message", "")) for i in impacts if getattr(i, "level", "") == "warn"],
             "owner_quote": clean_quote,
             "can_confirm": can_confirm,
@@ -3595,6 +3657,9 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
 
         - 修改已有单据：传 create=false，row_key 写「单据类型:单号」，patch_json 写 {"fields": {...}, "rows": [...]}。
         - 新建单据/价目表/三主档/收付款：传 create=true，row_key 可留空，dataset_key="erpnext.document"，patch_json 写 {"doctype": "...", "fields": {...}, "tables": {...}, "submit": true/false}。
+        - 新建时只填业务栏位，切勿传入 name、docstatus、bizhub_source_key 等系统栏位，即使表定义标为必填，系统也会在提交时自动生成。
+        - 一次新建或修改 2～6 张关联单据，先查清每张所需字段，再合为一卡预演。create=true，dataset_key="erpnext.document"，row_key=""，
+          patch_json='{"steps":[{"patch":{"doctype":"...","fields":{...}}},{"row_key":"单据类型:单号","patch":{"fields":{...}}}]}'。不含作废或附件操作。
         - 新建 Payment Entry 前必须先查明真实往来方与收付款科目（paid_from/paid_to），严禁填 clearance_date。
         """
         try:

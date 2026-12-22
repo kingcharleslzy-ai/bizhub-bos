@@ -438,18 +438,41 @@ async def assigned_task(action: str, *, preview: bool = False, task_id: str = ""
         await erp.close()
 
 
-def stalled_claim(timeline: list[dict[str, Any]], open_names: set[str]) -> dict[str, Any] | None:
-    """同一张开着的待办，最近一次实质进展后是否已连续空领三次。"""
-    claims: dict[str, list[dict[str, Any]]] = {}
+async def stalled_claim(timeline, rows, event, version):
+    """按一件的领取轮次计数。两次只记进度就放下，或三次空领，等新事实再办。"""
+    names = {row["name"] for row in rows}
+    changed = max(filter(None, (parse_instant(row.get("modified")) for row in rows)), default=None)
+    attempts = []
+    released = noted = False
     for comment in reversed(timeline):
-        tag, todo = comment["tag"], comment["todo"]
-        if tag in {NOTE, ASK, RESULT, OWNER}:
+        tag, meta = comment["tag"], comment["meta"]
+        if tag in {ASK, RESULT, OWNER, RERUN} or meta.get("fixed") or meta.get("reopened") or meta.get("readback_verified"):
             break
-        if tag == CLAIM and todo in open_names:
-            attempts = claims.setdefault(todo, [])
-            attempts.append(comment)
-            if len(attempts) == 3:
-                return attempts[0]
+        if comment["todo"] not in names:
+            continue
+        if tag == RELEASE:
+            released = True
+        elif tag == NOTE:
+            noted = True
+        elif tag == CLAIM:
+            before = meta.get("event") or {}
+            at = _meta_instant(comment["at"])
+            if (meta.get("code_version") != version or (changed and at and changed > at)
+                    or (event.get("fingerprint") and before.get("fingerprint") != event["fingerprint"])
+                    or meta.get("later_recorded") or (noted and not released)):
+                break
+            if attempts and released != attempts[0][0]:
+                break
+            attempts.append((released, comment))
+            if len(attempts) >= (2 if released else 3):
+                kind = before.get("reference_doctype") or before.get("reference_type")
+                if kind and before.get("reference_name") and at:
+                    docs = await _list(kind, fields=["modified"], filters=[["name", "=", before["reference_name"]]],
+                                       order_by="name asc")
+                    if docs and (modified := parse_instant(docs[0]["modified"])) and modified > at:
+                        break
+                return attempts[0][1]
+            released = noted = False
     return None
 
 

@@ -42,7 +42,6 @@ from .group_agent_runtime_service import (
     parse_group_agent_json_blob,
     queue_group_agent_message,
 )
-from backend.kernel.runtime.public import repository_root
 from .parse_failure_record import ParseAttempt, record_parse_failure
 from .source_cluster_store import (
     BLOB_FIELDS,
@@ -60,11 +59,6 @@ from .review_todo_store import WechatReview, get_wechat_review, list_wechat_revi
 logger = logging.getLogger(__name__)
 
 
-_REQUEUE_PREFLIGHT_VIEW_DIR = (
-    repository_root()
-    / "scratch"
-    / "business-agent-semantic-requeue-preflight"
-)
 _RECALLED_PARSE_STATUSES = frozenset({"recalled", "recalled_review"})
 
 
@@ -251,8 +245,6 @@ async def _load_complete_cluster_messages(
         verification_snapshots,
         adapter=adapter,
         business_date=cluster.business_date,
-        visual_view_dir=_REQUEUE_PREFLIGHT_VIEW_DIR,
-        include_derived_views=False,
     )
     if current_manifest.unavailable_part_refs:
         raise ValueError("source cluster attachment preflight failed")

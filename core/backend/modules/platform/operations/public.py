@@ -275,6 +275,10 @@ def __getattr__(name: str):
         from .native_document_datasets import native_document_datasets
 
         return native_document_datasets
+    if name == "DOCUMENT_SYSTEM_FIELDS":
+        from .erpnext_document_dataset import _SYSTEM_FIELDS
+
+        return _SYSTEM_FIELDS
     if name == "erpnext_document_dataset":
         from .erpnext_document_dataset import erpnext_document_dataset
 
@@ -442,6 +446,7 @@ __all__ = [
     "BUSINESS_TZ",
     "native_document_datasets",
     "erpnext_document_dataset",
+    "DOCUMENT_SYSTEM_FIELDS",
     "COMMON_DOCTYPES",
     "AGENT_MANUAL_DATASET_KEY",
     "enterprise_agent_manual_dataset",

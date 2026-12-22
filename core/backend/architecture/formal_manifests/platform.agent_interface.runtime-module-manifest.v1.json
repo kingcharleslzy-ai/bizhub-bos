@@ -165,14 +165,6 @@
         ]
       },
       {
-        "tool_id": "context_get_task_boundary",
-        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
-        "read_only": true,
-        "agent_surfaces": [
-          "dev"
-        ]
-      },
-      {
         "tool_id": "docs_get_brainmap",
         "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
         "read_only": true,
@@ -210,14 +202,6 @@
         "live_readonly": true
       },
       {
-        "tool_id": "module_explain_metric",
-        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
-        "read_only": true,
-        "agent_surfaces": [
-          "dev"
-        ]
-      },
-      {
         "tool_id": "module_get_evidence",
         "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
         "read_only": true,
@@ -228,27 +212,11 @@
         "duty_desk": {}
       },
       {
-        "tool_id": "module_list_anomalies",
-        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
-        "read_only": true,
-        "agent_surfaces": [
-          "dev"
-        ]
-      },
-      {
         "tool_id": "module_preview_action",
         "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
         "read_only": true,
         "agent_surfaces": [
           "data"
-        ]
-      },
-      {
-        "tool_id": "platform_check_manifest_drift",
-        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
-        "read_only": true,
-        "agent_surfaces": [
-          "dev"
         ]
       },
       {
@@ -259,22 +227,6 @@
           "dev"
         ],
         "duty_desk": {}
-      },
-      {
-        "tool_id": "platform_get_system_map",
-        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
-        "read_only": true,
-        "agent_surfaces": [
-          "dev"
-        ]
-      },
-      {
-        "tool_id": "platform_list_modules",
-        "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
-        "read_only": true,
-        "agent_surfaces": [
-          "dev"
-        ]
       },
       {
         "tool_id": "platform_query_fact",

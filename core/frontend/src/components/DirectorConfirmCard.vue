@@ -26,8 +26,11 @@ const CHIPS: Record<string, Chip> = {
   dismissed: { text: '没有提交', tone: '' },
 }
 const isCreate = computed(() => card.value.kind === 'business_edit' && Boolean(card.value.create))
+const stepCount = computed(() => card.value.kind === 'business_edit' && card.value.create && Array.isArray(card.value.patch.steps)
+  ? card.value.patch.steps.length : 0)
 const chip = computed<Chip>(() => {
   if (!card.value.can_confirm && state.value === 'pending') return { text: '只读', tone: '' }
+  if (state.value === 'done' && stepCount.value) return { text: '已办妥', tone: 'ok' }
   if (state.value === 'done' && isCreate.value) return { text: '已新建', tone: 'ok' }
   return CHIPS[state.value] ?? { text: '等你确认', tone: 'warn' }
 })
@@ -36,11 +39,11 @@ const confirmLabel = computed(() => (
   card.value.kind === 'work_item_action'
     ? `确认：${card.value.action.label}`
     : isCreate.value
-      ? '确认新建'
+      ? stepCount.value ? `一次确认 ${stepCount.value} 步` : '确认新建'
       : '确认修改'
 ))
 const dismissLabel = computed(() => (
-  card.value.kind === 'work_item_action' ? '先不处理' : isCreate.value ? '不新建' : '不改'
+  card.value.kind === 'work_item_action' ? '先不处理' : stepCount.value ? '不提交' : isCreate.value ? '不新建' : '不改'
 ))
 const resultTone = computed(() => (state.value === 'done' ? 'ok' : state.value === 'dismissed' ? 'muted' : 'danger'))
 
@@ -84,9 +87,10 @@ function display(value: unknown): string {
     </template>
     <template v-else>
       <div class="confirm-card__diff">
-        <table>
+        <table :class="{ 'confirm-card__steps': stepCount }">
           <thead>
-            <tr v-if="isCreate"><th>字段</th><th>新建内容</th></tr>
+            <tr v-if="stepCount"><th>步骤</th><th>操作内容</th></tr>
+            <tr v-else-if="isCreate"><th>字段</th><th>新建内容</th></tr>
             <tr v-else><th>字段</th><th>现在</th><th>改成</th></tr>
           </thead>
           <tbody>
@@ -165,6 +169,9 @@ function display(value: unknown): string {
 .confirm-card__answer dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .confirm-card__diff { overflow-x: auto; border: 1px solid var(--wb-line-soft); border-radius: 6px; }
 .confirm-card__diff table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.confirm-card__steps { table-layout: fixed; }
+.confirm-card__steps th:first-child { width: 62px; }
+.confirm-card__steps td { vertical-align: top; line-height: 1.6; }
 .confirm-card__diff th, .confirm-card__diff td { padding: 6px 9px; border-bottom: 1px solid var(--wb-line-soft); text-align: left; word-break: break-all; overflow-wrap: anywhere; }
 .confirm-card__diff th { background: var(--wb-panel-soft); color: var(--wb-muted); font-size: 11px; }
 .confirm-card__diff tr:last-child td { border-bottom: 0; }

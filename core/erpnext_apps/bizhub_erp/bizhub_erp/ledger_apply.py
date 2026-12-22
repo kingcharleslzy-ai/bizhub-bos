@@ -82,6 +82,36 @@ _SALES_DELIVERY_TODO = "销售订单 % 第 % 行：%还差 %，交期 %"
 ORDER_OPS = ("order_items", "close_order", "reopen_order")
 LINK_OPS = ("reconcile", "unreconcile")
 _replacing_vat_invoice = ContextVar("_replacing_vat_invoice", default=None)
+# 正在写账口里办（写账口自己核来源键、重放和防重）；下面建单前检查按它放过，不靠调用方自报。
+_in_write_gate = ContextVar("_in_write_gate", default=False)
+# 带来源键唯一约束的账务单。E3 实测（12-21）：接口账号经原生建单不带来源键，同样内容能建出两张草稿，
+# 唯一约束管不到空值。所以接口账号（带写账角色、用接口钥匙）原生建这几类单必须带来源键；
+# 人在网页建单、数据导入、迁移、写账口内部、ERPNext 连带建的单（不核权限）都不拦。
+SOURCE_KEYED_VOUCHERS = frozenset({
+	"Sales Order", "Delivery Note", "Sales Invoice", "Purchase Order", "Purchase Receipt", "Purchase Invoice",
+	"Payment Entry", "Journal Entry", "Stock Entry", "Stock Reconciliation", "Subcontracting Order",
+	"Subcontracting Receipt",
+})
+
+
+@contextmanager
+def write_gate():
+	token = _in_write_gate.set(True)
+	try:
+		yield
+	finally:
+		_in_write_gate.reset(token)
+
+
+def require_assistant_source_key(doc, method=None):
+	from bizhub_erp.api import api_token_call
+
+	if (doc.doctype not in SOURCE_KEYED_VOUCHERS or doc.get("bizhub_source_key") or _in_write_gate.get()
+			or doc.flags.ignore_permissions or frappe.flags.in_import or frappe.flags.in_migrate
+			or frappe.flags.in_install or frappe.flags.in_patch or not api_token_call()
+			or WRITER_ROLE not in frappe.get_roles()):
+		return
+	frappe.throw("接口账号建账务单必须带来源键（bizhub_source_key），请走写账口或带上来源键", frappe.ValidationError)
 
 
 @contextmanager
@@ -175,7 +205,8 @@ def page_amend(payload: str | None = None) -> dict:
 		items[row][key] = bundle.name
 
 	cancelled = [original.name]
-	new_doc = _amend_in_place(original, doc, cancelled=cancelled)
+	with write_gate():
+		new_doc = _amend_in_place(original, doc, cancelled=cancelled)
 	if reason := str(request.get("reason") or "").strip():
 		for voucher in (original, new_doc):
 			_timeline_note(doctype, voucher.name, escape(reason, quote=False), execute=True)
@@ -1023,6 +1054,11 @@ def _verify(action, created, created_docs):
 
 def execute(request: dict) -> dict:
 	"""执行器（权限由调用方核）：一串动作一次办完；``preview`` 做完整体回滚；全部已是目标样子就零写入。"""
+	with write_gate():
+		return _execute(request)
+
+
+def _execute(request: dict) -> dict:
 	actions = request.get("actions") or []
 	preview = bool(request.get("preview"))
 	if not actions:
@@ -3446,7 +3482,7 @@ def _invoice_from(action: dict, created: dict, created_docs: dict):
 	# 不带税表：销售收入不拆增值税、含税整笔记（A1 第 2 条，总管 11-18 选 A），来源单上有税表也不带过来。
 	target.update({"tc_name": "", "terms": "", "taxes_and_charges": ""})
 	target.set("taxes", [])
-	# 付款条件照留（客户／公司默认“180 天”）；来源单抄来的付款计划是按来源单日期算的，清掉让它按这张销售单的日期重算到期日。
+	# 付款条件照留（客户／公司默认付款条件）；来源单抄来的付款计划是按来源单日期算的，清掉让它按这张销售单的日期重算到期日。
 	target.update(dict(action.get("doc") or {}, ignore_pricing_rule=1, update_stock=0))
 	_redo_due_date(target)
 	target.bizhub_source_key = _fresh_key("Sales Invoice", target.get("bizhub_source_key"))

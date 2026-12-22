@@ -188,12 +188,6 @@
       {
         "access": "read_only",
         "gate_required": false,
-        "kind": "read_only_projection",
-        "ref": "backend/modules/platform/agent_runtime/business_agent_stage_reuse.py:reused_visual_result"
-      },
-      {
-        "access": "read_only",
-        "gate_required": false,
         "kind": "agent_entrypoint",
         "ref": "backend/modules/platform/agent_runtime/kimi_agent_client.py:call_kimi_chat_completions"
       },
@@ -304,12 +298,6 @@
         "ref": "scripts/replay_snapshot_compare.py:compare_erpnext_documents",
         "access": "read_only",
         "gate_required": false
-      },
-      {
-        "access": "read_only",
-        "gate_required": false,
-        "kind": "read_only_projection",
-        "ref": "backend/modules/platform/agent_runtime/business_agent_review_experience.py:classify_review_experience"
       },
       {
         "access": "mutating",

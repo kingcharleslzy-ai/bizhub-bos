@@ -41,14 +41,11 @@ from backend.modules.platform.agent_runtime.public import (
     list_business_write_owners,
     summarize_business_write_ownership,
 )
-from backend.kernel.rule_governance.public import ModuleManifestError, reset_module_manifest_source_index_cache
+from backend.kernel.rule_governance.public import ModuleManifestError
 from backend.modules.platform.agent_runtime.public import (
     build_system_map,
-    check_module_manifest_drift,
-    explain_module_metric,
     get_module_evidence,
     get_module_manifest,
-    list_module_anomalies,
     list_module_manifests,
 )
 from backend.modules.platform.agent_runtime.public import (
@@ -119,7 +116,6 @@ MCP_SERVER_BASE_INSTRUCTIONS = (
 LIVE_READONLY_MAX_TEXT_CHARS = 4_000
 LIVE_READONLY_MAX_SEARCH_RESULTS = 8
 MAX_SEARCH_LIMIT = 50
-MAX_SCRIPT_LIST_LIMIT = 500
 
 SCRIPT_MUTATION_POLICIES = {"live_write_possible", "ops_mutation"}
 SCRIPT_DISABLED_STATUSES = {"disabled_or_legacy", "retired"}
@@ -517,36 +513,6 @@ def _script_registry_row(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _script_registry_summary(items: list[dict[str, Any]]) -> dict[str, Any]:
-    by_policy: dict[str, int] = {}
-    by_category: dict[str, int] = {}
-    deprecated_count = 0
-    for item in items:
-        policy = str(item.get("policy") or "unknown")
-        category = str(item.get("category") or "unknown")
-        by_policy[policy] = by_policy.get(policy, 0) + 1
-        by_category[category] = by_category.get(category, 0) + 1
-        if item.get("deprecated", False):
-            deprecated_count += 1
-    return {
-        "schema_version": TOOL_SCHEMA_VERSION,
-        "source": "scripts/registry/scripts.json",
-        "total_registered": len(items),
-        "deprecated_count": deprecated_count,
-        "active_count": len(items) - deprecated_count,
-        "by_policy": dict(sorted(by_policy.items())),
-        "by_category": dict(sorted(by_category.items())),
-        "mcp_surface": [
-            "ops_list_registered_scripts",
-            "ops_find_related_scripts",
-            "ops_get_registered_script",
-            "ops_run_registered_script",
-        ],
-        "one_tool_per_script": False,
-        "dynamic_registry_tooling": True,
-    }
-
-
 def _json_ready(value: Any) -> Any:
     return json.loads(json.dumps(value, ensure_ascii=False, default=str))
 
@@ -644,7 +610,6 @@ def _autonomous_readonly_policy() -> dict[str, Any]:
         ],
         "recommended_supporting_tools": [
             _tool_plan("docs_search_contracts", "先查 current-contracts 是否已有口径或 owner。"),
-            _tool_plan("platform_get_system_map", "跨模块定位 route/API/service/table/writer/evidence/action guidance。"),
             _tool_plan("ops_find_related_scripts", "需要脚本时先找 registry 里已有只读脚本，不默认新写临时脚本。"),
             _tool_plan("erpnext.list_documents", "当前单据和账用 ERPNext 官方查账工具只读查；禁止写。"),
         ],
@@ -798,16 +763,6 @@ class BizhubMcpService:
                 "uri": uri,
                 "mime_type": "application/json",
                 "text": json.dumps(build_system_map(), ensure_ascii=False, indent=2),
-            }
-        if uri == "bizhub://platform/manifest-drift":
-            return {
-                "uri": uri,
-                "mime_type": "application/json",
-                "text": json.dumps(
-                    self._check_manifest_drift_against_current_source(),
-                    ensure_ascii=False,
-                    indent=2,
-                ),
             }
         if uri.startswith("bizhub://project-history/search"):
             parsed = urlparse(uri)
@@ -1003,14 +958,6 @@ class BizhubMcpService:
                 input_schema=_json_schema({}),
             ),
             BizhubMcpTool(
-                name="context_get_task_boundary",
-                namespace="context",
-                title="Classify task boundary",
-                description="Classify a user prompt into diagnosis, safe_fix, operator, deploy, or draft_only hints.",
-                canonical_owner="CURRENT_RULES.md + change-triage contract",
-                input_schema=_json_schema({"prompt": {"type": "string"}}, required=["prompt"]),
-            ),
-            BizhubMcpTool(
                 name="docs_search_contracts",
                 namespace="docs",
                 title="Search BizHub contracts",
@@ -1067,33 +1014,12 @@ class BizhubMcpService:
                 ),
             ),
             BizhubMcpTool(
-                name="platform_list_modules",
-                namespace="platform",
-                title="List module manifests",
-                description="List BizHub module_manifest.v1 summaries, optionally filtered by category.",
-                canonical_owner="backend/kernel/rule_governance/module_manifest_service.py",
-                input_schema=_json_schema(
-                    {
-                        "category": {"type": "string"},
-                        "include_details": {"type": "boolean"},
-                    }
-                ),
-            ),
-            BizhubMcpTool(
                 name="platform_get_module_manifest",
                 namespace="platform",
                 title="Read one module manifest",
                 description="Return one module_manifest.v1 record for a BizHub module.",
                 canonical_owner="backend/kernel/rule_governance/module_manifest_service.py",
                 input_schema=_json_schema({"module_id": {"type": "string"}}, required=["module_id"]),
-            ),
-            BizhubMcpTool(
-                name="platform_get_system_map",
-                namespace="platform",
-                title="Read BizHub system map",
-                description="Return module route/API/writer/health/evidence/action-guidance indexes generated from module manifests.",
-                canonical_owner="backend/kernel/rule_governance/module_manifest_service.py",
-                input_schema=_json_schema({}),
             ),
             BizhubMcpTool(
                 name="platform_query_fact",
@@ -1126,31 +1052,6 @@ class BizhubMcpService:
                 ),
             ),
             BizhubMcpTool(
-                name="platform_check_manifest_drift",
-                namespace="platform",
-                title="Check module manifest drift",
-                description=(
-                    "Verify module_manifest.v1 route/API/service/table/writer declarations against repo-local code. "
-                    "This is read-only and can produce a Resident AI agent_report payload for derived observations."
-                ),
-                canonical_owner="backend/kernel/rule_governance/module_manifest_service.py",
-                input_schema=_json_schema({"module_id": {"type": "string"}}),
-            ),
-            BizhubMcpTool(
-                name="module_explain_metric",
-                namespace="platform",
-                title="Explain a module metric",
-                description="Explain a metric from module_manifest.v1, including formal API and evidence pointers. This does not query live data.",
-                canonical_owner="backend/kernel/rule_governance/module_manifest_service.py",
-                input_schema=_json_schema(
-                    {
-                        "module_id": {"type": "string"},
-                        "metric": {"type": "string"},
-                    },
-                    required=["module_id", "metric"],
-                ),
-            ),
-            BizhubMcpTool(
                 name="module_get_evidence",
                 namespace="platform",
                 title="Find module evidence pointers",
@@ -1166,19 +1067,6 @@ class BizhubMcpService:
                         "preview_limit": {"type": "integer", "minimum": 0, "maximum": 5},
                     },
                     required=["ref"],
-                ),
-            ),
-            BizhubMcpTool(
-                name="module_list_anomalies",
-                namespace="platform",
-                title="List module anomaly contracts",
-                description="List anomaly sources and close rules declared in module_manifest.v1. This does not query live anomaly rows.",
-                canonical_owner="backend/kernel/rule_governance/module_manifest_service.py",
-                input_schema=_json_schema(
-                    {
-                        "module_id": {"type": "string"},
-                        "severity": {"type": "string"},
-                    }
                 ),
             ),
             BizhubMcpTool(
@@ -1210,51 +1098,12 @@ class BizhubMcpService:
                 ),
             ),
             BizhubMcpTool(
-                name="ops_list_registered_scripts",
-                namespace="ops",
-                title="List registered scripts",
-                description=(
-                    "List scripts exposed through the single dynamic MCP registry surface. "
-                    "This replaces one-MCP-tool-per-script wrappers."
-                ),
-                canonical_owner="scripts/registry/scripts.json + backend/modules/platform/agent_interface/bizhub_mcp_service.py",
-                input_schema=_json_schema(
-                    {
-                        "category": {"type": "string"},
-                        "policy": {"type": "string"},
-                        "status": {"type": "string"},
-                        "include_deprecated": {"type": "boolean"},
-                        "limit": {"type": "integer", "minimum": 1, "maximum": MAX_SCRIPT_LIST_LIMIT},
-                        "offset": {"type": "integer", "minimum": 0},
-                    }
-                ),
-            ),
-            BizhubMcpTool(
                 name="ops_get_registered_script",
                 namespace="ops",
                 title="Read one registered script",
                 description="Return one script registry row plus resolved file path and MCP execution boundary.",
                 canonical_owner="scripts/registry/scripts.json",
                 input_schema=_json_schema({"script": {"type": "string"}}, required=["script"]),
-            ),
-            BizhubMcpTool(
-                name="ops_plan_registered_script",
-                namespace="ops",
-                title="Plan a registered script run",
-                description=(
-                    "Resolve one scripts/registry/scripts.json entry into the exact command, typed action, "
-                    "timeout and execution gates that ops_run_registered_script would enforce. "
-                    "It never executes; the dev surface plans, the data surface runs."
-                ),
-                canonical_owner="scripts/registry/scripts.json + backend/modules/platform/agent_interface/bizhub_mcp_service.py",
-                input_schema=_json_schema(
-                    {
-                        "script": {"type": "string"},
-                        "action": {"type": "string"},
-                        "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 900},
-                    },
-                    required=["script"],
-                ),
             ),
             BizhubMcpTool(
                 name="ops_run_registered_script",
@@ -1871,12 +1720,6 @@ class BizhubMcpService:
                 "Route/API/writer/health/evidence indexes generated from module manifests.",
                 mime_type="application/json",
             ),
-            BizhubMcpResource(
-                "bizhub://platform/manifest-drift",
-                "BizHub Module Manifest Drift",
-                "Repo-local drift check for module_manifest.v1 route/API/service/table/writer declarations.",
-                mime_type="application/json",
-            ),
         ]
         return {resource.uri: resource for resource in resources}
 
@@ -1961,7 +1804,6 @@ class BizhubMcpService:
                         "include_recent": True,
                     },
                 ),
-                _tool_plan("platform_get_system_map", "需要跨模块定位时，先读当前 route/API/writer/evidence/action guidance 地图。"),
                 _tool_plan(
                     "live_read_health",
                     "运营或部署类问题需要 runtime / deploy marker 时先取 health 计划，显式允许后再运行。",
@@ -1977,35 +1819,6 @@ class BizhubMcpService:
                 "canonical_owner_rule": "wrap existing owners; do not duplicate business facts",
             },
             "tools": sorted(self._tools),
-        }
-
-    def _tool_context_get_task_boundary(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        prompt = str(arguments.get("prompt") or "")
-        lowered = prompt.lower()
-        strong_readonly = any(token in lowered for token in ("先不改", "只读", "先别改", "只读排查"))
-        live_write = any(token in lowered for token in ("写 live", "写库", "修数据", "补录", "改数据"))
-        deploy = any(token in lowered for token in ("部署", "上线", "云主机", "正式机", "正式站"))
-        draft = any(token in lowered for token in ("草案", "计划", "先讨论", "设计"))
-        if strong_readonly:
-            boundary = "diagnosis"
-        elif live_write:
-            boundary = "operator"
-        elif deploy:
-            boundary = "deploy"
-        elif draft:
-            boundary = "draft_only"
-        else:
-            boundary = "safe_fix_candidate"
-        return {
-            "schema_version": TOOL_SCHEMA_VERSION,
-            "boundary": boundary,
-            "requires_live_backup": boundary == "operator",
-            "requires_deploy_dry_run": boundary == "deploy",
-            "notes": [
-                "Formal conclusions require code, current contracts, ERPNext readonly reads/formal API, or deployment evidence.",
-                "Business writes cannot bypass existing gate/review/preview/apply.",
-                "Routine diagnosis/testing reads ERPNext with the read-only erpnext tools or uses bounded redacted fixtures; never download the old live DB.",
-            ],
         }
 
     def _tool_docs_search_contracts(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -2102,23 +1915,6 @@ class BizhubMcpService:
             business_fact=(str(arguments.get("business_fact") or "").strip() or None),
         )
 
-    def _tool_platform_list_modules(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        category = str(arguments.get("category") or "").strip() or None
-        return {
-            "schema_version": TOOL_SCHEMA_VERSION,
-            "module_manifest_schema_version": "module_manifest.v1",
-            "source": "backend/kernel/rule_governance/module_manifest_service.py",
-            "category": category,
-            "include_details": bool(arguments.get("include_details")),
-            "modules": list_module_manifests(
-                include_details=bool(arguments.get("include_details")),
-                category=category,
-            ),
-            "business_fact_write_mode": "delegate_to_existing_backend_gate_single_writer",
-            "direct_mcp_sql_writer_enabled": False,
-            "live_fetch_executed": False,
-        }
-
     def _tool_platform_get_module_manifest(self, arguments: dict[str, Any]) -> dict[str, Any]:
         try:
             manifest = get_module_manifest(str(arguments.get("module_id") or ""))
@@ -2130,13 +1926,6 @@ class BizhubMcpService:
             "source": "backend/kernel/rule_governance/module_manifest_service.py",
             "live_fetch_executed": False,
         }
-
-    def _tool_platform_get_system_map(self, _arguments: dict[str, Any]) -> dict[str, Any]:
-        payload = build_system_map()
-        payload["mcp_schema_version"] = TOOL_SCHEMA_VERSION
-        payload["source"] = "backend/kernel/rule_governance/module_manifest_service.py"
-        payload["live_fetch_executed"] = False
-        return payload
 
     def _tool_platform_query_fact(self, arguments: dict[str, Any]) -> dict[str, Any]:
         fact_id = str(arguments.get("fact_id") or "").strip()
@@ -2240,48 +2029,6 @@ class BizhubMcpService:
             }
         )
 
-    def _tool_platform_check_manifest_drift(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        try:
-            payload = self._check_manifest_drift_against_current_source(
-                module_id=(str(arguments.get("module_id") or "").strip() or None),
-            )
-        except ModuleManifestError as exc:
-            raise BizhubMcpError(exc.code, exc.message) from exc
-        payload["mcp_schema_version"] = TOOL_SCHEMA_VERSION
-        return payload
-
-    def _check_manifest_drift_against_current_source(
-        self,
-        *,
-        module_id: str | None = None,
-    ) -> dict[str, Any]:
-        """Read drift from the working tree as it is right now.
-
-        Web and worker processes compare manifests against the build-time
-        Runtime Registry, which cannot change without a restart. An MCP client
-        is an Agent that edits the working tree between calls and runs in its
-        own stdio process, so the developer-facing drift read asks for the
-        working tree explicitly and drops the memoized payloads first.
-        """
-
-        reset_module_manifest_source_index_cache()
-        return check_module_manifest_drift(
-            module_id=module_id,
-            repo_root=self.repo_root,
-            source="working_tree",
-        )
-
-    def _tool_module_explain_metric(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        try:
-            payload = explain_module_metric(
-                str(arguments.get("module_id") or ""),
-                str(arguments.get("metric") or ""),
-            )
-        except ModuleManifestError as exc:
-            raise BizhubMcpError(exc.code, exc.message) from exc
-        payload["mcp_schema_version"] = TOOL_SCHEMA_VERSION
-        return payload
-
     def _tool_module_get_evidence(self, arguments: dict[str, Any]) -> dict[str, Any]:
         if (relayed := self._relay_to_deployment("module_get_evidence", arguments)) is not None:
             return relayed
@@ -2305,17 +2052,6 @@ class BizhubMcpService:
             payload["bounded_preview_executed"] = DEV_SURFACE_UNAVAILABLE
         return payload
 
-    def _tool_module_list_anomalies(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        try:
-            payload = list_module_anomalies(
-                module_id=(str(arguments.get("module_id") or "").strip() or None),
-                severity=(str(arguments.get("severity") or "").strip() or None),
-            )
-        except ModuleManifestError as exc:
-            raise BizhubMcpError(exc.code, exc.message) from exc
-        payload["mcp_schema_version"] = TOOL_SCHEMA_VERSION
-        return payload
-
     def _tool_module_preview_action(self, arguments: dict[str, Any]) -> dict[str, Any]:
         try:
             payload = preview_module_action(
@@ -2326,46 +2062,6 @@ class BizhubMcpService:
             raise BizhubMcpError(exc.code, exc.message) from exc
         payload["mcp_schema_version"] = TOOL_SCHEMA_VERSION
         return payload
-
-    def _tool_ops_list_registered_scripts(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        category = str(arguments.get("category") or "").strip()
-        policy = str(arguments.get("policy") or "").strip()
-        status = str(arguments.get("status") or "").strip()
-        include_deprecated = bool(arguments.get("include_deprecated"))
-        limit = max(1, min(int(arguments.get("limit") or 50), MAX_SCRIPT_LIST_LIMIT))
-        offset = max(0, int(arguments.get("offset") or 0))
-        items = _load_script_registry(self.repo_root)
-        filtered = []
-        for item in items:
-            if category and str(item.get("category") or "") != category:
-                continue
-            if policy and str(item.get("policy") or "") != policy:
-                continue
-            if status and str(item.get("status") or "") != status:
-                continue
-            if item.get("deprecated", False) and not include_deprecated:
-                continue
-            filtered.append(item)
-        filtered.sort(key=lambda row: (str(row.get("category") or ""), str(row.get("name") or "")))
-        rows = [_script_registry_row(item) for item in filtered[offset : offset + limit]]
-        return {
-            "schema_version": TOOL_SCHEMA_VERSION,
-            "source": "scripts/registry/scripts.json",
-            "summary": _script_registry_summary(items),
-            "filters": {
-                "category": category or None,
-                "policy": policy or None,
-                "status": status or None,
-                "include_deprecated": include_deprecated,
-                "limit": limit,
-                "offset": offset,
-            },
-            "total_matching": len(filtered),
-            "returned_count": len(rows),
-            "rows": rows,
-            "mcp_execution_tool": "ops_run_registered_script",
-            "new_per_script_mcp_tools": False,
-        }
 
     def _tool_ops_find_related_scripts(self, arguments: dict[str, Any]) -> dict[str, Any]:
         query = str(arguments.get("query") or "")
@@ -2425,9 +2121,8 @@ class BizhubMcpService:
     def _plan_registered_script(self, arguments: dict[str, Any]) -> _RegisteredScriptPlan:
         """Resolve one registry-declared script invocation without running it.
 
-        Both ``ops_plan_registered_script`` (dev surface) and
-        ``ops_run_registered_script`` (data surface) go through this one
-        resolution; only the latter enforces the execution gates and executes.
+        ``ops_run_registered_script`` goes through this resolution, then enforces
+        the execution gates and executes.
         """
 
         item = _find_registered_script(self.repo_root, str(arguments.get("script") or ""))
@@ -2481,27 +2176,6 @@ class BizhubMcpService:
             display_command=display_command,
             timeout_seconds=timeout_seconds,
         )
-
-    def _tool_ops_plan_registered_script(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        plan = self._plan_registered_script(arguments)
-        return {
-            "schema_version": TOOL_SCHEMA_VERSION,
-            "script": plan.item.get("name"),
-            "action": plan.action_name,
-            "policy": plan.policy,
-            "command": plan.display_command,
-            "timeout_seconds": plan.timeout_seconds,
-            "business_fact_write_possible": plan.is_mutating,
-            "registry_enforced": True,
-            "executed": False,
-            "execution": {
-                "tool": "ops_run_registered_script",
-                "surface": "data",
-                "typed_actions_declared": isinstance(plan.action_registry, dict),
-                "required_profiles": ["operator", "production-agent"] if plan.is_mutating else sorted(VALID_PROFILES),
-                "requires_allow_mutation": plan.is_mutating,
-            },
-        }
 
     def _tool_ops_run_registered_script(self, arguments: dict[str, Any]) -> dict[str, Any]:
         plan = self._plan_registered_script(arguments)

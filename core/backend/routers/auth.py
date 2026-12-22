@@ -582,7 +582,81 @@ async def verified_session_client(claims: Mapping[str, object], *, read_only: bo
     return ErpClient(client=_erpnext_http(headers))
 
 
-async def verified_document_change(claims, doctype, name, patch, *, create=False, void=False):
+def document_step_denial(create: bool) -> str:
+    return f"当前账号无该单据{'新建' if create else '修改'}权限或不属于本公司"
+
+
+async def verified_document_steps(claims, patch, *, chat=None, errors: list[str] | None = None):
+    """出卡、预演、确认都逐单按本人权限核验。返回核过的规范步骤，任一步不合格就整批拒绝。"""
+    from backend.modules.platform.agent_interface.bot_cluster_team import (
+        BotTurnContext, PREVIEW_EDIT_TOOL, _CHAT_CREATE_DENIED_DOCTYPES, _precheck_payment_entry_create, can_preview_target,
+    )
+    from backend.modules.platform.evidence.public import BusinessEditError
+    from backend.modules.platform.operations.erpnext_document_dataset import _split, normalize_steps, step_versions
+
+    def reject(message: str, number: int = 0) -> None:
+        if errors is not None:
+            errors.append(f"第 {number} 步：{message}" if number else message)
+
+    if set(patch) != {"steps"} or not isinstance(patch["steps"], list):
+        return reject("合办只传 steps 清单，其余参数写进各步")
+    try:
+        steps = normalize_steps(patch["steps"])
+    except BusinessEditError as exc:
+        return reject(str(exc))
+    except Exception:
+        return reject("请核对 steps 清单格式")
+
+    try:
+        outputs, versions = {}, {}
+        for number, step in enumerate(steps, 1):
+            changes = step.get("patch", {})
+            create, void = "row_key" not in step, step.get("void", False)
+            denied = document_step_denial(create)
+            try:
+                dt, name = (changes.get("doctype"), "") if create else _split(step["row_key"])
+            except BusinessEditError as exc:
+                return reject(str(exc), number)
+            fields = changes.get("fields", {})
+            if fields.get("company", settings.erpnext_company) != settings.erpnext_company:
+                return reject(denied, number)
+            if not dt:
+                return reject("新建请在 patch 中填写 doctype（单据类型）", number)
+            if "files" in changes:
+                return reject("合办不支持附件，请移除 files 后单独办理附件", number)
+            if chat and void:
+                return reject("总管合办不支持作废，请移除作废步骤", number)
+            if create and dt in _CHAT_CREATE_DENIED_DOCTYPES:
+                return reject(f"{dt} 暂不支持在总管对话中直接起草新建", number)
+            if changes.get("merge_into") and not await permits_target(claims, dt, changes["merge_into"], "write"):
+                return reject(denied, number)
+            if source := changes.get("from"):
+                ref = source["name"]
+                if ref.startswith("$"):
+                    if outputs.get(ref) != source["doctype"]:
+                        return reject("from.name 的 $序号须指向前面已办出单据的步骤，from.doctype 须与该步单据类型一致", number)
+                elif not await permits_target(claims, source["doctype"], ref, "read"):
+                    return reject(denied, number)
+            if chat and not await can_preview_target(chat, PREVIEW_EDIT_TOOL, dt, name, "create" if create else "write"):
+                return reject(denied, number)
+            reasons = []
+            if not await verified_document_change(claims, dt, name, changes, create=create, void=void,
+                                                  versions=versions, errors=reasons):
+                return reject(reasons[0] if reasons else denied, number)
+            if create and dt == "Payment Entry":
+                hint = await _precheck_payment_entry_create(chat or BotTurnContext(claims=claims), fields, denied=denied)
+                if hint:
+                    return reject(hint, number)
+            if not void:
+                outputs[f"${number}"] = dt
+        step_versions.set(versions)
+        return steps
+    except Exception:
+        return reject(denied, number)
+
+
+async def verified_document_change(claims, doctype, name, patch, *, create=False, void=False, versions=None,
+                                   errors: list[str] | None = None):
     """预演和确认共用同一次原生判权，修订已提交单还要有新建、撤销及重提权。"""
     if not doctype or (not create and not name):
         return False
@@ -592,11 +666,27 @@ async def verified_document_change(claims, doctype, name, patch, *, create=False
             if not await permits_target(claims, doctype, name, "create" if create else "write"):
                 return False
             actions = set()
+            if versions is not None:
+                from backend.modules.platform.operations.erpnext_document_dataset import _allowed, _check_doc_allowed
+                from backend.modules.platform.evidence.public import BusinessEditError
+                meta = await erp.doctype_meta(doctype)
+                # 只传出类型限制。单据实例、公司或权限检查失败时不透露原单信息。
+                try:
+                    _allowed(meta, creating=create)
+                except BusinessEditError as exc:
+                    if errors is not None:
+                        errors.append(str(exc))
+                    return False
             if create:
-                if patch.get("submit") is not False and int((await erp.doctype_meta(doctype)).get("is_submittable") or 0):
+                if patch.get("submit") is not False and int((meta if versions is not None else await erp.doctype_meta(doctype)).get("is_submittable") or 0):
                     actions.add("submit")
             else:
                 current = await erp.get(doctype, name, live=True)
+                if versions is not None:
+                    _check_doc_allowed(doctype, current)
+                    if not current.get("modified") or f"{doctype}:{name}" in versions:
+                        return False
+                    versions[f"{doctype}:{name}"] = str(current["modified"])
                 status = int(current.get("docstatus") or 0)
                 if status == 2:
                     return False

@@ -1411,22 +1411,6 @@
         "duty_desk": {}
       },
       {
-        "tool_id": "ops_list_registered_scripts",
-        "entrypoint": "backend.modules.platform.operations.public:registered_tool_ids",
-        "read_only": true,
-        "agent_surfaces": [
-          "dev"
-        ]
-      },
-      {
-        "tool_id": "ops_plan_registered_script",
-        "entrypoint": "backend.modules.platform.operations.public:registered_tool_ids",
-        "read_only": true,
-        "agent_surfaces": [
-          "dev"
-        ]
-      },
-      {
         "tool_id": "ops_run_registered_script",
         "entrypoint": "backend.modules.platform.operations.public:registered_tool_ids",
         "read_only": false,

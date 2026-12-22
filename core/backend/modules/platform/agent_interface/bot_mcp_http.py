@@ -636,7 +636,7 @@ _TARGET_OUT_OF_SCOPE = "目标单据没有关联这件待办、原始消息或�
 
 async def _require_correction_target_in_scope(
     *, event: Mapping[str, Any], spec: Any, row_key: str, documents: set[tuple[str, str]],
-    patch: Mapping[str, Any], task_key: str, create: bool = False,
+    patch: Mapping[str, Any], task_key: str, create: bool = False, owner_answer: bool = False,
 ) -> None:
     """只按正式类型和单号核对。凭证属于同群，不等于该群的每张单都能改。"""
     from backend.modules.platform.agent_runtime.public import LINKED_DOCS_METHOD
@@ -646,18 +646,29 @@ async def _require_correction_target_in_scope(
     validators = edit_field_validators()
     targets, parties, files = set(), set(), []
 
+    office = task_key.startswith("office-sync:reconcile:")
+    if office and (not owner_answer or len(documents) != 1 or next(iter(documents))[0] not in {"Customer", "Supplier"}):
+        raise _RelayRefused("target_out_of_scope", _TARGET_OUT_OF_SCOPE)
+
+    def party_links(row):
+        return {(dt, row[col]) for dt, col in (
+            ("Customer", "customer"), ("Supplier", "supplier"), (row.get("party_type"), "party")
+        ) if dt and row.get(col)}
+
     def new_links(fields, tables, kind):
-        # 只认原生关联栏。表头有往来方也必须逐行核对核销目标。
-        refs = _extract_upstream_refs(kind, fields)[0]
-        for rows in tables.values():
-            for row in rows:
-                refs.extend(_extract_upstream_refs(kind, row)[0])
-        targets.update(refs)
-        linked = {(dt, fields[col]) for dt, col in (
-            ("Customer", "customer"), ("Supplier", "supplier"), (fields.get("party_type"), "party")
-        ) if dt and fields.get(col)}
-        parties.update(linked)
-        return bool(linked or refs)
+        # 日记账的核销原单用 reference_type，收付款用 reference_doctype。每行都要核。
+        bound = False
+        for row in (fields, *(r for rows in tables.values() for r in rows if isinstance(r, Mapping))):
+            if office and row.get("company") and row["company"] != settings.erpnext_company:
+                raise _RelayRefused("target_out_of_scope", _TARGET_OUT_OF_SCOPE)
+            refs = _extract_upstream_refs(kind, row)[0]
+            if office and row.get("reference_type") and row.get("reference_name"):
+                refs.append((row["reference_type"], row["reference_name"]))
+            linked = party_links(row) if office or row is fields else set()
+            targets.update(refs)
+            parties.update(linked)
+            bound |= bool(linked or refs)
+        return bound
 
     if spec.key == "erpnext.document":
         if create and "steps" in patch:
@@ -673,9 +684,9 @@ async def _require_correction_target_in_scope(
             refs = _referenced_documents(change)
             if key := step.get("row_key"):
                 refs.append(key)
-            elif kind:
+            if office or (not key and kind):
                 bound = new_links(change.get("fields") or {}, change.get("tables") or {}, kind)
-                if not bound and not change.get("from") and not (event.get("scope") == spec.key and event.get("reference_type") == kind):
+                if not key and kind and not bound and not change.get("from") and not (event.get("scope") == spec.key and event.get("reference_type") == kind):
                     raise _RelayRefused("target_out_of_scope", _TARGET_OUT_OF_SCOPE)
             for ref in refs:
                 dt, _, name = str(ref).strip().removeprefix("erpnext.document:").partition(":")
@@ -693,26 +704,39 @@ async def _require_correction_target_in_scope(
         key = row_key.removeprefix(f"{spec.row_prefix}:")
         if create and parent:
             key = str(patch.get(parent) or "").strip()
+        tables = {field: validators[field](patch[field]) for field in spec.row_field_kinds.keys() & patch.keys()
+                  if field in validators}
+        if office or (create and not parent):
+            bound = new_links(patch, tables if office else {}, kind)
+            if create and not parent and not bound and event.get("scope") != spec.key:
+                raise _RelayRefused("target_out_of_scope", _TARGET_OUT_OF_SCOPE)
         if not create or parent:
             if not (spec.key == event.get("scope") and key and key == str(event.get("object_id") or "")):
                 refs = {(dt, key.partition("/")[0] if parent else key.removeprefix(f"{dt}:")) for dt in types}
-                if not refs.intersection(documents):
+                if office or not refs.intersection(documents):
                     targets.add((types[0], key.removeprefix(f"{types[0]}:") if not parent else key.partition("/")[0]))
-        elif not new_links(patch, {}, kind) and event.get("scope") != spec.key:
-            raise _RelayRefused("target_out_of_scope", _TARGET_OUT_OF_SCOPE)
-        for field in spec.row_field_kinds.keys() & patch.keys():
-            if field in validators:
-                for row in validators[field](patch[field]):
+        if not office:
+            for rows in tables.values():
+                for row in rows:
                     if isinstance(row, Mapping):
                         targets.update(_extract_upstream_refs(kind, row)[0])
 
     if any(kind in _NON_ADMIN_TRACE_DENIED_DOCTYPES for kind, _ in targets):
         raise _RelayRefused("target_out_of_scope", _SYSTEM_DOCTYPE_DENIED)
     # 从已有单据生成、对冲、拆批、合并和多步里的每张旧单，分别核正式链接，不通过同名往来方传递授权。
+    if office and (not settings.erpnext_company or not parties <= documents or targets & documents):
+        raise _RelayRefused("target_out_of_scope", _TARGET_OUT_OF_SCOPE)
     missing = (targets | parties) - documents
     if missing:
         erp = ErpClient.from_settings()
         try:
+            # 办公对账只凭本件已核验的本人答复逐张查原单，不沿客户的关联图扩散。
+            if office:
+                for kind, name in targets:
+                    doc = await erp.get(kind, name, live=True)
+                    if (doc.get("company") == settings.erpnext_company and doc.get("docstatus") == 1
+                            and party_links(doc) == documents):
+                        missing.discard((kind, name))
             for kind, name in documents:
                 if kind in {"Customer", "Supplier"}:
                     continue  # 往来方本身不能授权改它的全部历史单。
@@ -1073,7 +1097,7 @@ def _build_duty_desk_handlers(
         from backend.modules.platform.evidence.public import (
             BusinessEditError,
             edit_dataset_specs,
-            run_owner_correction_relay, VerifiedMessageIds, resolve_edit_dataset_key, translate_retired_edit,
+            run_owner_correction_relay, VerifiedMessageIds, resolve_edit_dataset_key,
         )
 
         clean_mode = str(mode or "preview").strip()
@@ -1090,9 +1114,6 @@ def _build_duty_desk_handlers(
                 raise _RelayRefused("invalid_arguments", "改、作废、换单要填 row_key；新建才留空并传 create=true。")
             patch = _relay_json_arg(patch_json, "patch_json")
             expected_original = _relay_json_arg(expected_original_json, "expected_original_json")
-            if not create and not replace:
-                clean_dataset_key, clean_row_key, patch, expected_original = translate_retired_edit(
-                    clean_dataset_key, clean_row_key, patch, expected_original)
             clean_dataset_key = resolve_edit_dataset_key(clean_dataset_key)
             spec = edit_dataset_specs().get(clean_dataset_key)
             async with sf() as session:
@@ -1109,6 +1130,7 @@ def _build_duty_desk_handlers(
                     await _require_correction_target_in_scope(
                         event=event, spec=spec, row_key=clean_row_key, documents=documents, create=create,
                         patch=patch, task_key=str(task_id or "").strip(),
+                        owner_answer=canonical_answer_id.startswith("owner-words:") and bool(reply.strip()),
                     )
         except BusinessEditError as exc:
             return _refused_json("agent_relay_owner_correction", _RelayRefused("invalid_arguments", str(exc)))
@@ -1141,6 +1163,16 @@ def _build_duty_desk_handlers(
                 requested_by="值班台" if evidence_ids else "owner",
                 evidence_message_ids=evidence_ids,
             )
+            if clean_mode == "apply" and result.get("readback_verified") and not settings.generic_runtime:
+                from backend.modules.platform.message_operations.public import add_note
+
+                # 有些负责方已同步关单。留痕失败不能把已落账误报成失败，诱发重复写入。
+                try:
+                    async with sf() as session:
+                        await add_note(session, task_id=task_id, claim_token=claim_token, readback_verified=True,
+                                       note=f"更正已写入并回读：{result.get('row_key') or clean_row_key}")
+                except Exception:
+                    logger.warning("更正已回读，待办已关闭或进度未写入", exc_info=True)
             if clean_mode == "apply" and evidence_ids and not void and isinstance(result, dict) \
                     and result.get("mode") == "apply":
                 if linked := await _link_correction_to_sources(

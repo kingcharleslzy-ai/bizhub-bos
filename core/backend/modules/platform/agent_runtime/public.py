@@ -71,32 +71,11 @@ def strict_live_readonly_read_apis(module_id: str | None = None):
     return query(module_id, registry=installed_agent_host().registry)
 
 
-def check_module_manifest_drift(*, module_id: str | None = None, repo_root=None, source="runtime_registry"):
-    from backend.kernel.rule_governance.public import check_module_manifest_drift as query
-    from .agent_host import installed_agent_host
-
-    return query(registry=installed_agent_host().registry, module_id=module_id, repo_root=repo_root, source=source)
-
-
-def explain_module_metric(module_id: str, metric: str):
-    from backend.kernel.rule_governance.public import explain_module_metric as query
-    from .agent_host import installed_agent_host
-
-    return query(module_id, metric, registry=installed_agent_host().registry)
-
-
 def get_module_evidence(ref: str, *, module_id: str | None = None, include_bounded_preview: bool = False, preview_limit: int = 3, db_path=None):
     from backend.kernel.rule_governance.public import get_module_evidence as query
     from .agent_host import installed_agent_host
 
     return query(ref, registry=installed_agent_host().registry, module_id=module_id, include_bounded_preview=include_bounded_preview, preview_limit=preview_limit, db_path=db_path)
-
-
-def list_module_anomalies(*, module_id: str | None = None, severity: str | None = None):
-    from backend.kernel.rule_governance.public import list_module_anomalies as query
-    from .agent_host import installed_agent_host
-
-    return query(registry=installed_agent_host().registry, module_id=module_id, severity=severity)
 
 
 def runtime_module_is_enabled(module_id: str, *, registry=None) -> bool:
@@ -938,11 +917,8 @@ __all__ = [
     "reduce_source_terminal_status",
     "QUEUED_WECHAT_SOURCE_STATUSES",
     "build_system_map",
-    "check_module_manifest_drift",
-    "explain_module_metric",
     "get_module_evidence",
     "get_module_manifest",
-    "list_module_anomalies",
     "list_module_manifests",
     "strict_live_readonly_read_apis",
     "erpnext_site_instructions",

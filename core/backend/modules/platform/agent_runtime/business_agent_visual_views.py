@@ -21,7 +21,6 @@ def create_role_verification_views(
     output_dir: Path,
     output_stem: str,
     max_crops: int,
-    allow_trade_sales_sheet_focus: bool = True,
     expected_label_count: int | None = None,
     complete_label_manifest: bool = False,
 ) -> list[dict[str, Any]]:
