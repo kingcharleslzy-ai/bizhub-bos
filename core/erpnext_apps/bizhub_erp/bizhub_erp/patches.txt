@@ -1,9 +1,8 @@
 [pre_model_sync]
 
 [post_model_sync]
-bizhub_erp.patches.allow_ledger_writer_over_bill
-bizhub_erp.patches.default_payment_terms_180
-bizhub_erp.patches.service_items
+# 12-21 删掉三条单家企业的默认值补丁（180 天账期、写账号可超额开票、四个收费项）：已跑过的站点数据照留；
+# Frappe 新装应用把补丁一律记为已跑、并不执行，通用新站本来就不套用，留着只是企业事实挂在通用包里。
 bizhub_erp.patches.file_lookup_indexes #2
 execute:from bizhub_erp.prepared_reports import REPORTS; frappe.db.set_value("Report", {"name": ["in", REPORTS]}, "prepared_report", 1)
 # 客户总数对账现算 0.03 秒（12-13 正式站实测），预先生成反而让隔几天才看的人（只读号、总管）读到几天前那份，关掉回到现算（#4414）。

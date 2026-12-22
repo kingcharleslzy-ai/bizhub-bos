@@ -46,6 +46,7 @@ def __getattr__(name: str):
 
         return message_platform_router
     if name in {
+        "add_note",
         "claimed_owner_reply",
         "call_duty_board",
         "duty_board_open_tasks",
@@ -58,6 +59,7 @@ def __getattr__(name: str):
         from . import duty_board as _duty_board
 
         return {
+            "add_note": _duty_board.add_note,
             "claimed_owner_reply": _duty_board.claimed_owner_reply,
             "call_duty_board": _duty_board.call_duty_board,
             "duty_board_open_tasks": _duty_board.open_tasks,
@@ -103,6 +105,7 @@ __all__ = ["MODULE_ID", "edit_datasets", "message_platform_router", "module_is_e
 __all__.extend([
     "call_duty_board",
     "duty_board_open_tasks",
+    "add_note",
     "claimed_owner_reply",
     "duty_board_finished_tasks",
     "duty_board_asked_question",

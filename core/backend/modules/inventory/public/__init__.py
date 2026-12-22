@@ -103,3 +103,11 @@ async def native_stock_report(*args, **kwargs):
 
 
 __all__.append("native_stock_report")
+
+
+async def inventory_review_documents(erp, company, description):
+    from ..review_todos import inventory_review_documents as read
+    return await read(erp, company, description)
+
+
+__all__.append("inventory_review_documents")

@@ -220,7 +220,6 @@
       "agent_run_company_tool",
       "agent_view_source_images",
       "context_get_startup_context",
-      "context_get_task_boundary",
       "docs_get_brainmap",
       "docs_get_contract",
       "docs_search_contracts",
@@ -228,19 +227,12 @@
       "history_search_project_history",
       "live_read_health",
       "live_read_message_image_metadata",
-      "module_explain_metric",
       "module_get_evidence",
-      "module_list_anomalies",
       "module_preview_action",
       "ops_find_related_scripts",
       "ops_get_registered_script",
-      "ops_list_registered_scripts",
-      "ops_plan_registered_script",
       "ops_run_registered_script",
-      "platform_check_manifest_drift",
       "platform_get_module_manifest",
-      "platform_get_system_map",
-      "platform_list_modules",
       "platform_query_fact"
     ],
     "migration_catalog": {
@@ -1779,7 +1771,6 @@
       "agent_run_company_tool",
       "agent_view_source_images",
       "context_get_startup_context",
-      "context_get_task_boundary",
       "docs_get_brainmap",
       "docs_get_contract",
       "docs_search_contracts",
@@ -1787,19 +1778,12 @@
       "history_search_project_history",
       "live_read_health",
       "live_read_message_image_metadata",
-      "module_explain_metric",
       "module_get_evidence",
-      "module_list_anomalies",
       "module_preview_action",
       "ops_find_related_scripts",
       "ops_get_registered_script",
-      "ops_list_registered_scripts",
-      "ops_plan_registered_script",
       "ops_run_registered_script",
-      "platform_check_manifest_drift",
       "platform_get_module_manifest",
-      "platform_get_system_map",
-      "platform_list_modules",
       "platform_query_fact"
     ],
     "migration_set_digest": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
@@ -4783,14 +4767,6 @@
               "dev"
             ],
             "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
-            "read_only": true,
-            "tool_id": "context_get_task_boundary"
-          },
-          {
-            "agent_surfaces": [
-              "dev"
-            ],
-            "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
             "live_readonly": true,
             "read_only": true,
             "tool_id": "docs_get_brainmap"
@@ -4825,14 +4801,6 @@
           },
           {
             "agent_surfaces": [
-              "dev"
-            ],
-            "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
-            "read_only": true,
-            "tool_id": "module_explain_metric"
-          },
-          {
-            "agent_surfaces": [
               "dev",
               "data"
             ],
@@ -4840,14 +4808,6 @@
             "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
             "read_only": true,
             "tool_id": "module_get_evidence"
-          },
-          {
-            "agent_surfaces": [
-              "dev"
-            ],
-            "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
-            "read_only": true,
-            "tool_id": "module_list_anomalies"
           },
           {
             "agent_surfaces": [
@@ -4861,34 +4821,10 @@
             "agent_surfaces": [
               "dev"
             ],
-            "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
-            "read_only": true,
-            "tool_id": "platform_check_manifest_drift"
-          },
-          {
-            "agent_surfaces": [
-              "dev"
-            ],
             "duty_desk": {},
             "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
             "read_only": true,
             "tool_id": "platform_get_module_manifest"
-          },
-          {
-            "agent_surfaces": [
-              "dev"
-            ],
-            "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
-            "read_only": true,
-            "tool_id": "platform_get_system_map"
-          },
-          {
-            "agent_surfaces": [
-              "dev"
-            ],
-            "entrypoint": "backend.modules.platform.agent_interface.public:registered_tool_ids",
-            "read_only": true,
-            "tool_id": "platform_list_modules"
           },
           {
             "agent_surfaces": [
@@ -5148,12 +5084,6 @@
           {
             "access": "read_only",
             "gate_required": false,
-            "kind": "read_only_projection",
-            "ref": "backend/modules/platform/agent_runtime/business_agent_stage_reuse.py:reused_visual_result"
-          },
-          {
-            "access": "read_only",
-            "gate_required": false,
             "kind": "agent_entrypoint",
             "ref": "backend/modules/platform/agent_runtime/kimi_agent_client.py:call_kimi_chat_completions"
           },
@@ -5264,12 +5194,6 @@
             "gate_required": false,
             "kind": "read_only_projection",
             "ref": "scripts/replay_snapshot_compare.py:compare_erpnext_documents"
-          },
-          {
-            "access": "read_only",
-            "gate_required": false,
-            "kind": "read_only_projection",
-            "ref": "backend/modules/platform/agent_runtime/business_agent_review_experience.py:classify_review_experience"
           },
           {
             "access": "mutating",
@@ -8044,22 +7968,6 @@
             "live_readonly": true,
             "read_only": true,
             "tool_id": "ops_get_registered_script"
-          },
-          {
-            "agent_surfaces": [
-              "dev"
-            ],
-            "entrypoint": "backend.modules.platform.operations.public:registered_tool_ids",
-            "read_only": true,
-            "tool_id": "ops_list_registered_scripts"
-          },
-          {
-            "agent_surfaces": [
-              "dev"
-            ],
-            "entrypoint": "backend.modules.platform.operations.public:registered_tool_ids",
-            "read_only": true,
-            "tool_id": "ops_plan_registered_script"
           },
           {
             "agent_surfaces": [

@@ -90,17 +90,6 @@
     },
     {
       "discovery": "repository_source_scan",
-      "kind": "mcp_tool",
-      "owner_count": 1,
-      "owner_module_id": "platform.agent_interface",
-      "ref": "context_get_task_boundary",
-      "source": "backend/modules/platform/agent_interface/bizhub_mcp_service.py",
-      "status": "owned",
-      "surface_key": "0cc38fb6dc1117c847650127f6fafed27c2f2b30f634a463729f9ec8c51e5ef8",
-      "transition_only": false
-    },
-    {
-      "discovery": "repository_source_scan",
       "kind": "job",
       "owner_count": 1,
       "owner_module_id": "platform.operations",
@@ -1047,28 +1036,6 @@
     },
     {
       "discovery": "repository_source_scan",
-      "kind": "mcp_tool",
-      "owner_count": 1,
-      "owner_module_id": "platform.agent_interface",
-      "ref": "platform_check_manifest_drift",
-      "source": "backend/modules/platform/agent_interface/bizhub_mcp_service.py",
-      "status": "owned",
-      "surface_key": "6d51a47154c8d4a411e80a0691394bf8042976256b560f702a2efaa0e21f5fa3",
-      "transition_only": false
-    },
-    {
-      "discovery": "repository_source_scan",
-      "kind": "mcp_tool",
-      "owner_count": 1,
-      "owner_module_id": "platform.agent_interface",
-      "ref": "module_list_anomalies",
-      "source": "backend/modules/platform/agent_interface/bizhub_mcp_service.py",
-      "status": "owned",
-      "surface_key": "6dcc05bd82c0045e4020b2a688914e6a3a7414009517f2526d196966331273b3",
-      "transition_only": false
-    },
-    {
-      "discovery": "repository_source_scan",
       "kind": "route",
       "owner_count": 1,
       "owner_module_id": "entry",
@@ -1388,17 +1355,6 @@
     },
     {
       "discovery": "repository_source_scan",
-      "kind": "mcp_tool",
-      "owner_count": 1,
-      "owner_module_id": "platform.operations",
-      "ref": "ops_list_registered_scripts",
-      "source": "backend/modules/platform/agent_interface/bizhub_mcp_service.py",
-      "status": "owned",
-      "surface_key": "8dfbe4a44a1ec3117190b10daef8d6ff200019a02bc52ae1757d0054c2647017",
-      "transition_only": false
-    },
-    {
-      "discovery": "repository_source_scan",
       "kind": "job",
       "owner_count": 1,
       "owner_module_id": "attendance",
@@ -1520,17 +1476,6 @@
     },
     {
       "discovery": "repository_source_scan",
-      "kind": "mcp_tool",
-      "owner_count": 1,
-      "owner_module_id": "platform.operations",
-      "ref": "ops_plan_registered_script",
-      "source": "backend/modules/platform/agent_interface/bizhub_mcp_service.py",
-      "status": "owned",
-      "surface_key": "98bd95331d963acd20a084a7c6bc3fedf5c42af88ff4d5639aa8ef741269815d",
-      "transition_only": false
-    },
-    {
-      "discovery": "repository_source_scan",
       "kind": "route",
       "owner_count": 1,
       "owner_module_id": "platform.message_operations",
@@ -1549,17 +1494,6 @@
       "source": "backend/modules/platform/agent_interface/bizhub_mcp_service.py",
       "status": "owned",
       "surface_key": "9951c022fb1f3fda4a08abaa961dbefe909d5868f72a9f0c78d76a6554780a3b",
-      "transition_only": false
-    },
-    {
-      "discovery": "repository_source_scan",
-      "kind": "mcp_tool",
-      "owner_count": 1,
-      "owner_module_id": "platform.agent_interface",
-      "ref": "platform_get_system_map",
-      "source": "backend/modules/platform/agent_interface/bizhub_mcp_service.py",
-      "status": "owned",
-      "surface_key": "995995c1781b24f531da34cbcd5ccb75b6733831db006fc750bac876487d96ce",
       "transition_only": false
     },
     {
@@ -1861,17 +1795,6 @@
     },
     {
       "discovery": "repository_source_scan",
-      "kind": "mcp_tool",
-      "owner_count": 1,
-      "owner_module_id": "platform.agent_interface",
-      "ref": "platform_list_modules",
-      "source": "backend/modules/platform/agent_interface/bizhub_mcp_service.py",
-      "status": "owned",
-      "surface_key": "ba823c85a2ec8ae68d5d50ff3826d919321aecf7089b188bad555f77b27dde09",
-      "transition_only": false
-    },
-    {
-      "discovery": "repository_source_scan",
       "kind": "job",
       "owner_count": 1,
       "owner_module_id": "platform.agent_runtime",
@@ -2088,17 +2011,6 @@
       "source": "frontend/src/router/index.ts",
       "status": "owned",
       "surface_key": "cbead632184baae831ed4ad8c04747a15f55166ed3eefa7919e7b0f9803d49d7",
-      "transition_only": false
-    },
-    {
-      "discovery": "repository_source_scan",
-      "kind": "mcp_tool",
-      "owner_count": 1,
-      "owner_module_id": "platform.agent_interface",
-      "ref": "module_explain_metric",
-      "source": "backend/modules/platform/agent_interface/bizhub_mcp_service.py",
-      "status": "owned",
-      "surface_key": "cc7da16614b12309ce78751d06e4482444b0a8448bbf09f5807e79f728942be4",
       "transition_only": false
     },
     {
@@ -2593,9 +2505,9 @@
   "status": "declaration_gap",
   "summary": {
     "declared_not_independently_discoverable_count": 0,
-    "owned_count": 235,
+    "owned_count": 227,
     "owner_conflict_count": 0,
-    "surface_count": 235,
+    "surface_count": 227,
     "unresolved_count": 0
   }
 }

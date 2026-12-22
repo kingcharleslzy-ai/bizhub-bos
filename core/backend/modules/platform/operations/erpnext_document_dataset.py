@@ -41,6 +41,7 @@ import base64
 import hashlib
 import json
 import re
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
 from typing import Any, Mapping
@@ -97,6 +98,8 @@ _NO_DATA = frozenset({
 _INT_TYPES = frozenset({"Int", "Check"})
 _FLOAT_TYPES = frozenset({"Float", "Currency", "Percent"})
 # 预演和落账在同一请求内完成，确认时重做预演，进程之间不共享上次确认。
+# 页面逐单判权时读到的版本同时绑定确认指纹和执行器的行锁，避免等确认时覆盖他人修改。
+step_versions: ContextVar[dict[str, str] | None] = ContextVar("document_step_versions", default=None)
 _PREVIEW_SCHEMA: ContextVar[tuple[str, str, str] | None] = ContextVar("erpnext_preview_schema", default=None)
 # ERPNext 锁账（会计设置“冻结日期”）拦下改旧单的原话：改冻结日期前的旧收付款单时即触发此报错。
 _LOCKED = re.compile(r"You are not authorized to add or update entries before ([0-9]{4}-[0-9]{2}-[0-9]{2})")
@@ -221,7 +224,14 @@ def _coerce(doctype: str, meta: Mapping[str, Any], key: str, value: Any, *, crea
     ERPNext 保存时自己重算的，同一事务的 verify 会照实报“要 X 存成 Y”、整笔撤回。"""
 
     field = _fields(meta).get(key)
-    if field is None or key in _SYSTEM_FIELDS:
+    if key in _SYSTEM_FIELDS:
+        # 拒绝说明会过滤带下划线的内部标识，保留表定义的栏名让调用方知道该去掉哪一栏。
+        label = (field or {}).get("label") or key.replace("_", " ")
+        raise BusinessEditError(
+            f"{document_label(doctype)}的“{label}”是系统自动维护栏位，新建或修改时请勿填写。请去掉{key}后重试。",
+            code="field_not_allowed",
+        )
+    if field is None:
         raise BusinessEditError(f"{document_label(doctype)}没有能改的“{key}”栏", code="field_not_allowed")
     label = field.get("label") or key
     kind = str(field.get("fieldtype") or "")
@@ -477,8 +487,25 @@ def normalize_split(value: Any) -> dict[str, Any]:
     return {**{key: _text(value[key]) for key in keys}, "qty": _amount(value["qty"], "拆出数量")}
 
 
+def _step_docstatus(value: Any) -> int:
+    try:
+        return int(value)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise BusinessEditError("docstatus 请填写整数") from exc
+
+
 _STEP_NORMALIZERS = {"fields": normalize_fields, "rows": normalize_rows, "tables": normalize_tables, _FILES: normalize_files,
-                     _FROM: normalize_from, _OFFSET: normalize_offset, _SPLIT: normalize_split}
+                     _FROM: normalize_from, _OFFSET: normalize_offset, _SPLIT: normalize_split,
+                     _DOCSTATUS: _step_docstatus, "submit": _is_delete_flag}
+
+
+@contextmanager
+def _step_errors(number: int):
+    # 规范化和判权后的单据规划都可能拒绝某个栏位，保留原拒绝码和修正提示。
+    try:
+        yield
+    except BusinessEditError as exc:
+        raise BusinessEditError(f"第 {number} 步：{exc}", code=exc.code) from exc
 
 
 def normalize_steps(value: Any) -> list[dict[str, Any]]:
@@ -489,7 +516,7 @@ def normalize_steps(value: Any) -> list[dict[str, Any]]:
     out = []
     for number, step in enumerate(value, 1):
         if not isinstance(step, dict) or not set(step) <= {"row_key", "patch", "void"}:
-            raise BusinessEditError(f"第 {number} 步只写 row_key、patch、void", code="invalid_value")
+            raise BusinessEditError(f"第 {number} 步：只写 row_key、patch、void", code="invalid_value")
         row_key, void, patch = _text(step.get("row_key")), step.get("void") is True, _json(step.get("patch"))
         if row_key and void == bool(patch) or not row_key and (void or not patch):
             raise BusinessEditError(f"第 {number} 步：改单写 row_key＋patch，作废写 row_key＋void: true；"
@@ -497,10 +524,9 @@ def normalize_steps(value: Any) -> list[dict[str, Any]]:
         if patch:
             allowed = _EDIT_KEYS if row_key else _CREATE_KEYS
             if not isinstance(patch, dict) or not set(patch) <= allowed:
-                raise BusinessEditError(f"第 {number} 步的 patch 只能写 {'、'.join(sorted(allowed))}", code="field_not_allowed")
-            patch = {key: _STEP_NORMALIZERS[key](item) if key in _STEP_NORMALIZERS else
-                     int(item) if key == _DOCSTATUS else _is_delete_flag(item) if key == "submit" else _text(item)
-                     for key, item in patch.items()}
+                raise BusinessEditError(f"第 {number} 步：patch 只能写 {'、'.join(sorted(allowed))}", code="field_not_allowed")
+            with _step_errors(number):
+                patch = {key: _STEP_NORMALIZERS.get(key, _text)(item) for key, item in patch.items()}
         out.append({"row_key": row_key, "patch": patch} if row_key and patch else
                    {"row_key": row_key, "void": True} if row_key else {"patch": patch})
     return out
@@ -1249,7 +1275,7 @@ async def _plan_steps(erp: ErpClient, steps: list[dict[str, Any]], *, reason: st
     # 整批办过就整批不再办：前面几步办完后单据已变了样，照现状重新规划会把后面的步当新的再办一遍。
     if done := await erp.list("Comment", fields=["reference_doctype", "reference_name"], live=True,
                               filters=[["content", "like", f"%整批重放键 {batch}%"]]):
-        return "", batch, [], None, f"{done[0]['reference_doctype']}:{done[0]['reference_name']}", {_STEPS: steps}
+        return "", batch, [], None, f"{done[0]['reference_doctype']}:{done[0]['reference_name']}", {_STEPS: steps}, {}
     targets = [str(step["row_key"]) for step in steps if step.get("row_key")]
     if len(set(targets)) != len(targets):
         raise BusinessEditError("同一张单在几步里只能出现一次，要改的栏写进同一步", code="invalid_value")
@@ -1265,8 +1291,14 @@ async def _plan_steps(erp: ErpClient, steps: list[dict[str, Any]], *, reason: st
                     doctype, fields=["docstatus"], filters=[["name", "=", name]], live=True)) and int(rows[0]["docstatus"]) == 2:
                 outputs[number], last_ref = (doctype, name), f"{doctype}:{name}"
                 continue
-            planned = await _plan(erp, row_key, None if step.get("void") else patch, reason=reason, actor=actor)
+            with _step_errors(number):
+                planned = await _plan(erp, row_key, None if step.get("void") else patch, reason=reason, actor=actor)
             part, part_files = (planned[0], planned[1]) if planned else ([], {})
+            if version := (step_versions.get() or {}).get(f"{doctype}:{name}"):
+                for action in part:
+                    if action.get("name") == name and action.get("doctype") == doctype:
+                        action["expected_modified"] = version
+                        break
             output = next((action["new_name"] for action in part if action.get("op") == "rename"), name)
             ref = f"{doctype}:{output}"
         else:
@@ -1279,7 +1311,8 @@ async def _plan_steps(erp: ErpClient, steps: list[dict[str, Any]], *, reason: st
                     raise BusinessEditError(f"第 {number} 步 from 写的是{document_label(source['doctype'])}，第 {earlier} 步办出的是"
                                             f"{document_label(outputs[int(earlier)][0])}", code="invalid_value")
                 patch = {**patch, _FROM: {**source, "name": outputs[int(earlier)][1]}}
-            _doctype, _key, part, part_files, ref, _given = await _plan_create(erp, patch, reason=reason, actor=actor, batch=batch)
+            with _step_errors(number):
+                _doctype, _key, part, part_files, ref, _given = await _plan_create(erp, patch, reason=reason, actor=actor, batch=batch)
             output = ""
         produced = any(action.get("ref") in ("amended", "created") for action in part)
         for action in part:
@@ -1300,7 +1333,7 @@ async def _plan_steps(erp: ErpClient, steps: list[dict[str, Any]], *, reason: st
         doctype, name = last_ref.split(":", 1)
         actions.append({"op": "comment", "doctype": doctype, "name": name, "step": len(steps),
                         "note": f"{_MARK}{actor}（{reason}）：{len(steps)} 步一次办完；整批重放键 {batch}"})
-    return "", batch, actions, files or None, last_ref, {_STEPS: steps}
+    return "", batch, actions, files or None, last_ref, {_STEPS: steps}, outputs
 
 
 async def _create(db: Any, values: dict[str, Any], *, reason: str, actor: str) -> str:
@@ -1311,7 +1344,7 @@ async def _create(db: Any, values: dict[str, Any], *, reason: str, actor: str) -
         if _STEPS in values:
             if len(values) != 1:
                 raise BusinessEditError("steps 单独提一次，其余写进各步", code="field_not_allowed")
-            doctype, key, actions, files, ref, given = await _plan_steps(erp, values[_STEPS], reason=reason, actor=actor)
+            doctype, key, actions, files, ref, given, outputs = await _plan_steps(erp, values[_STEPS], reason=reason, actor=actor)
         else:
             doctype, key, actions, files, ref, given = await _plan_create(erp, values, reason=reason, actor=actor)
         if not actions:
@@ -1343,6 +1376,15 @@ async def _create(db: Any, values: dict[str, Any], *, reason: str, actor: str) -
         if not name and not operation:
             raise BusinessEditError(f"ERPNext 没回新建的{document_label(doctype)}单号", code="owner_refused")
     ref = f"{ref_doctype}:{name}"
+    # 只认本次执行器返回的新号和规划时的原单号。整批重放只有末单号，不能推测其余单号。
+    if _STEPS in values and outputs and not is_preview_only():
+        checks = {a["step"]: {key: a[key] for key in ("fields", "rows", "table_counts", "status_not") if key in a}
+                  for a in actions if a.get("op") == "verify"}
+        given["step_refs"] = [
+            {"doctype": dt, "name": str(created.get(target[1:]) or "") if target.startswith("$") else target,
+             "check": checks.get(index, {})}
+            for index, (dt, target) in outputs.items()
+        ]
     _CREATED.set({**(_CREATED.get() or {}), ref: given})
     return ref
 

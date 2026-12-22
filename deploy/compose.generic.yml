@@ -71,7 +71,9 @@ services:
         bench set-config -g webserver_host $$WEBSERVER_HOST;
         bench set-config -gp webserver_port $$WEBSERVER_PORT;
         bench set-config -gp server_script_enabled 0;
+        bench set-config -g flow_server_manager supervisor;
     environment:
+      # flow_server_manager：官方 AI 助手（Flow）守护进程按官方开关交给外部管理且不配管理进程，install/migrate 后不再自启。
       DB_HOST: db
       DB_PORT: "3306"
       REDIS_CACHE: redis-cache:6379

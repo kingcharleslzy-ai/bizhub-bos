@@ -21,8 +21,6 @@ from decimal import ROUND_HALF_UP, Decimal, DecimalException, InvalidOperation
 from types import MappingProxyType
 from typing import Any, Awaitable, Callable, Mapping
 
-from sqlalchemy import false, func, or_, select
-from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.architecture.profile_registry import get_runtime_registry
@@ -264,94 +262,13 @@ def edit_field_validators() -> dict[str, Callable[[Any], Any]]:
     return _edit_datasets()[1]
 
 
-# 退役的 16 个单单据薄包装数据集平滑转发映射：旧调用方/回调传旧 dataset_key 时自动转到通用安全壳 erpnext.document。
-_RETIRED_DATASET_ALIASES: dict[str, tuple[str, tuple[str, ...], tuple[str, ...], Mapping[str, str]]] = {
-    "native.master_item": ("Item", ("native.master_item",), (), MappingProxyType({})),
-    "native.master_customer": ("Customer", ("native.master_customer",), (), MappingProxyType({})),
-    "native.master_supplier": ("Supplier", ("native.master_supplier",), (), MappingProxyType({})),
-    "native.setting_item_price": ("Item Price", ("native.setting_item_price",), (), MappingProxyType({})),
-    "native.setting_price_list": ("Price List", ("native.setting_price_list",), (), MappingProxyType({})),
-    "native.setting_notification": ("Notification", ("native.setting_notification",), (), MappingProxyType({})),
-    "native.office_daily_note": ("Note", ("native.office_daily_note",), (), MappingProxyType({})),
-    "inventory_batch": ("Batch", ("inventory_batch", "erp_batch"), (), MappingProxyType({})),
-    "native.sales_delivery_note": ("Delivery Note", ("native.sales_delivery_note",), ("items",), MappingProxyType({})),
-    "native.sales_return_delivery_note": ("Delivery Note", ("native.sales_return_delivery_note",), ("items",), MappingProxyType({})),
-    "native.sales_output_vat_invoice": ("VAT Invoice", ("native.sales_output_vat_invoice",), (), MappingProxyType({})),
-    "native.procurement_receipt": ("Purchase Receipt", ("native.procurement_receipt",), ("items",), MappingProxyType({})),
-    "sales_money.order": ("Sales Order", ("sales_money.order", "erp_sales_order"), (), MappingProxyType({"order_line_quantities": "__order_qty__"})),
-    "production_run.size": ("Production Run", ("production_run.size", "erp_production_run"), (), MappingProxyType({})),
-    "processing_task": ("Processing Task", ("processing_task", "erp_processing_task"), (), MappingProxyType({})),
-    "coating_subcontracting.send_waybill": ("Stock Entry", ("coating_subcontracting.send_waybill", "erp_coating_send"), (), MappingProxyType({"waybill_no": "bizhub_stock_waybill"})),
-}
-_GENERIC_DOC_DATASET = "erpnext.document"
-_GENERIC_DOC_KEYS = frozenset({"fields", "rows", "status", "docstatus"})
-
-
-def _translate_retired_payload(
-    payload: Mapping[str, Any] | None,
-    tables: tuple[str, ...],
-    renames: Mapping[str, str],
-) -> dict[str, Any] | None:
-    if payload is None or not isinstance(payload, Mapping) or not payload:
-        return dict(payload) if isinstance(payload, Mapping) else None
-    if set(payload) <= _GENERIC_DOC_KEYS:
-        return dict(payload)
-    header: dict[str, Any] = {}
-    rows: list[dict[str, Any]] = []
-    for key, val in payload.items():
-        if key in tables:
-            raw = json.loads(val) if isinstance(val, str) and val.strip().startswith("[") else val
-            if isinstance(raw, list):
-                rows.extend(item for item in raw if isinstance(item, dict))
-        elif renames.get(key) == "__order_qty__":
-            raw = json.loads(val) if isinstance(val, str) and val.strip()[:1] in {"[", "{"} else val
-            if isinstance(raw, Mapping):
-                rows.extend({"row": str(rk), "qty": qv} for rk, qv in raw.items())
-            elif isinstance(raw, list):
-                rows.extend({"row": str(item["row"]), "qty": item["qty"]} for item in raw if isinstance(item, Mapping) and "row" in item)
-        else:
-            header[renames.get(key, key)] = val
-    out: dict[str, Any] = {}
-    if header:
-        out["fields"] = header
-    if rows:
-        out["rows"] = rows
-    return out
-
-
-def translate_retired_edit(
-    dataset_key: str,
-    row_key: str,
-    patch: dict[str, Any] | None,
-    expected_original: Mapping[str, Any] | None = None,
-) -> tuple[str, str, dict[str, Any], Mapping[str, Any] | None]:
-    """退役旧薄包装数据集平滑转发到 erpnext.document（自动补 DocType: 前缀并转换扁平栏位）。"""
-    key = str(dataset_key or "").strip()
-    alias = _RETIRED_DATASET_ALIASES.get(key)
-    if alias is None:
-        return key, row_key, dict(patch or {}), expected_original
-    doctype, prefixes, tables, renames = alias
-    text = str(row_key or "").strip()
-    for prefix in prefixes:
-        if text.startswith(f"{prefix}:"):
-            text = text[len(prefix) + 1:].strip()
-            break
-    if text and not text.startswith(f"{_GENERIC_DOC_DATASET}:") and not text.startswith(f"{doctype}:"):
-        text = f"{doctype}:{text}"
-    new_patch = _translate_retired_payload(patch, tables, renames) or {}
-    new_orig = _translate_retired_payload(expected_original, tables, renames) if expected_original is not None else None
-    return _GENERIC_DOC_DATASET, text, new_patch, new_orig
-
-
 def resolve_edit_dataset_key(dataset_key: str) -> str:
-    """数据集键；也认已退役转发别名和表名：只有一个能改这张表的数据集时就是它（Agent 不用先背数据集清单）。"""
+    """数据集键；也认表名：只有一个能改这张表的数据集时就是它（Agent 不用先背数据集清单）。"""
 
     specs = edit_dataset_specs()
     key = str(dataset_key or "").strip()
     if key in specs:
         return key
-    if key in _RETIRED_DATASET_ALIASES and _GENERIC_DOC_DATASET in specs:
-        return _GENERIC_DOC_DATASET
     matches = [spec.key for spec in specs.values() if spec.rows.table == key and not create_only_dataset(spec)]
     return matches[0] if len(matches) == 1 else key
 
@@ -376,11 +293,6 @@ def _recent_edit_sources() -> tuple[RecentEditSource, ...]:
     if _RECENT_EDIT_SOURCES is None:
         _RECENT_EDIT_SOURCES = assemble_recent_edit_sources(get_runtime_registry())
     return _RECENT_EDIT_SOURCES
-
-
-def reset_recent_edit_sources_cache() -> None:
-    global _RECENT_EDIT_SOURCES
-    _RECENT_EDIT_SOURCES = None
 
 
 class BusinessEditError(ValueError):
@@ -465,14 +377,6 @@ def refusal_reason(exc: BaseException) -> str:
     text = _INTERNAL_TOKEN.sub("", text or str(exc))
     text = re.sub(r"\s{2,}", " ", re.sub(r"(?<=[：:，,；;])\s*[：:，,；;]+", "", text)).strip(" ：:，,；;")
     return text if re.search(r"[一-鿿]", text) else "被负责方拦下了，没有写入"
-
-
-# 覆盖表行状态：active = 已退役的平台原地覆写留下的历史行（读侧仍叠加，不再新写）；
-# document = 已落为单据更正，只留审计、读侧不叠加。
-OVERRIDE_ACTIVE = "active"
-OVERRIDE_DOCUMENT = "document"
-# 交给数据集 Owner 更正、已写进正式行（不做读侧叠加），仍在“最近人工修改”里列出。
-OVERRIDE_OWNER = "owner"
 
 
 def row_key_for(spec: DatasetSpec, row_id: int | str) -> str:
@@ -1010,9 +914,6 @@ async def preview_business_edit(
     直接拦住；给了原值就逐个核对给出的字段。
     ``refs_owned``：调用方已经在入口翻过号（:func:`own_refs`），这里不再翻。
     """
-    dataset_key, row_key, patch, expected_original = translate_retired_edit(
-        dataset_key, row_key, patch, expected_original,
-    )
     spec = edit_dataset_specs().get(dataset_key)
     if spec is None:
         return BusinessEditPreviewOut(
@@ -1237,9 +1138,6 @@ async def relay_owner_business_edit(
         action="作废" if void else "更正", evidence_mail_ids=evidence_mail_ids, requested_by=requested_by)
     session_note = f"；会话 {str(relay_session_ref).strip()[:160]}" if str(relay_session_ref or "").strip() else ""
     reason = f"{basis}{session_note}"
-    dataset_key, row_key, patch, expected_original = translate_retired_edit(
-        dataset_key, row_key, patch, expected_original,
-    )
     dataset_key = resolve_edit_dataset_key(dataset_key)
     spec = edit_dataset_specs().get(dataset_key)
     given_key = row_key
@@ -1414,7 +1312,10 @@ async def _owner_create(
     if not persisted or mismatched:
         raise _ReadbackMismatch(f"写后回读不一致（{', '.join(mismatched) or '新行不存在'}）",
                                 row_id=row_id if persisted else None)
-    return spec, normalized, row_id, {field: persisted.get(field) for field in sorted(normalized)}
+    readback = {field: persisted.get(field) for field in sorted(normalized)}
+    if request_ref and "steps" in normalized and "step_refs" in persisted:
+        readback["step_refs"] = persisted["step_refs"]
+    return spec, normalized, row_id, readback
 
 
 async def relay_owner_business_create(
@@ -1494,9 +1395,6 @@ async def apply_business_edit(
     """
     if not isinstance(expected_original, Mapping):
         raise BusinessEditError("每个要改的字段都要带上修改前看到的原值", code="original_missing")
-    dataset_key, row_key, patch, expected_original = translate_retired_edit(
-        dataset_key, row_key, patch, expected_original,
-    )
     if not refs_owned:
         row_key, patch = await own_refs(db, edit_dataset_specs().get(dataset_key), row_key, patch)
     # 保存时由下面的负责方调用本身把关（拦截原因原样带出），预览不再预演一遍。
@@ -1570,30 +1468,6 @@ async def apply_business_edit(
             impacts=saved_impacts,
         ),
     )
-
-
-async def apply_business_overrides(
-    db: AsyncSession,
-    *,
-    dataset_key: str,
-    rows: list[dict[str, Any]],
-    row_key_getter: Any,
-) -> list[dict[str, Any]]:
-    if not rows:
-        return rows
-    keys = [row_key_getter(row) for row in rows]
-    keys = [key for key in keys if key]
-    if not keys:
-        return rows
-    _ = db
-    for row in rows:
-        key = row_key_getter(row)
-        row["edit_meta"] = BusinessEditMetaOut(
-            dataset_key=dataset_key,
-            row_key=key,
-            has_override=False,
-        ).model_dump(mode="python")
-    return rows
 
 
 # 最近人工修改记录（只读公开面）：事实来自单据内核留痕（更正版本 + 提交后改字段关联），

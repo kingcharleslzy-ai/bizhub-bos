@@ -4,19 +4,31 @@ import frappe
 from frappe.permissions import add_permission, setup_custom_perms
 
 
-def prepare_custom_permissions(doctype, role_fixtures):
-    if not frappe.db.exists("DocType", doctype):
-        return  # Fresh install: the app's DocType is synced before after_install.
+def seed_missing_records():
+    """扩展包自带的角色、权限行、属性设置（seed/ 下三份）只在站点上还没有时建，已有的一概不碰。
 
-    # Frappe replaces the whole default permission table once any custom row exists.
-    setup_custom_perms(doctype)
-    # Fixtures match by name, but the old patch assigned a random name.
-    for role, fixture_name in role_fixtures:
-        for old_name in frappe.get_all("Custom DocPerm", filters={
-            "parent": doctype, "role": role, "permlevel": 0, "if_owner": 0,
-            "name": ["!=", fixture_name],
-        }, pluck="name"):
-            frappe.delete_doc("Custom DocPerm", old_name, ignore_permissions=True)
+    为什么：以前放在 fixtures 里，Frappe 每次 migrate 都强制整条重写；E2 实测（12-21）客户管理员改过扩展包
+    4 个角色的权限行、单价精度，升级一次就被打回，同角色同级的客户自建行还会被删。
+    权限行按“同单据、同角色、同权限级、同仅本人”认已有（客户删了重建的、早年起了别名的都算），
+    角色、属性设置按名字认。要改已有站点上的这几类行，另写补丁。
+    """
+    import json
+    from pathlib import Path
+
+    folder = Path(frappe.get_app_path("bizhub_erp", "seed"))
+    for kind in ("role", "custom_docperm", "property_setter"):
+        for row in json.loads((folder / f"{kind}.json").read_text(encoding="utf-8")):
+            if kind == "custom_docperm":
+                if not frappe.db.exists("DocType", row["parent"]) or frappe.db.exists("Custom DocPerm", {
+                        key: row.get(key, 0) for key in ("parent", "role", "permlevel", "if_owner")}):
+                    continue
+                # Frappe 一有自定义权限行就整张替代标准权限表：先把标准行复制成自定义行再补本应用这一行。
+                setup_custom_perms(row["parent"])
+            elif frappe.db.exists(row["doctype"], row["name"]):
+                continue
+            elif kind == "property_setter" and not frappe.db.exists("DocType", row["doc_type"]):
+                continue
+            frappe.get_doc(row).insert(ignore_permissions=True, set_name=row["name"])
 
 
 def prepare_fixtures():
@@ -78,35 +90,28 @@ def prepare_fixtures():
         for doctype in ("Employee", "Attendance", "Shift Type"):
             add_permission(doctype, "BizHub Ledger Writer", 0)
 
-    writer_doctypes = (
-        "Workstation", "Workstation Type", "Plant Floor", "BOM", "Stock Entry", "Stock Entry Type",
-        "Stock Reconciliation", "Comment", "File", "Production Run", "Account", "Batch", "Bin",
-        "DocType", "Item", "Property Setter", "Sales Invoice", "Serial and Batch Bundle",
-        "Stock Ledger Entry", "System Settings", "UOM", "Warehouse", "Shipment",
-    )
-    counter_doctypes = (
-        "Batch", "Bin", "Item", "Serial and Batch Bundle", "Stock Ledger Entry",
-        "Stock Reconciliation", "UOM", "Warehouse",
-    )
-    for doctype in dict.fromkeys((*writer_doctypes, *counter_doctypes)):
-        prepare_custom_permissions(doctype, (
-            (role, f"{prefix}-{frappe.scrub(doctype)}")
-            for role, prefix, doctypes in (
-                ("BizHub Ledger Writer", "bizhub-ledger-writer", writer_doctypes),
-                ("BizHub 盘点员", "bizhub-stock-counter", counter_doctypes),
-            )
-            if doctype in doctypes
-        ))
 
-    # Keep standard permissions on fresh installs and any existing custom rows on upgrades.
-    for doctype, name, filters in (
-        ("Custom DocPerm", "bizhub-stock-balance-report-stock_ledger_entry", {
-            "parent": "Stock Ledger Entry", "role": "BizHub 库存结存报表只读", "permlevel": 0, "if_owner": 0,
-        }),
-        ("Custom Role", "bizhub-stock-balance-report", {"report": "Stock Balance"}),
-    ):
-        for old_name in frappe.get_all(doctype, filters={**filters, "name": ["!=", name]}, pluck="name"):
-            frappe.delete_doc(doctype, old_name, ignore_permissions=True)
+def allow_stock_balance_report():
+    """库存结存报表放给本应用的只读角色：只往站点现有的报表角色里补这一个，不删也不覆盖站点自己配的。
+
+    为什么：报表一有“自定义角色”（Custom Role），Frappe 就只认它（取第一条），不再看报表自带角色。
+    以前把它当 fixtures 每次 migrate 整条重写、还删掉别的名字的那条，客户管理员在
+    “页面和报表的角色权限”里改过的角色升级一次就没了。没有时按报表自带角色起底再加上本角色，和原 fixtures 内容一致。
+    """
+    role, report = "BizHub 库存结存报表只读", "Stock Balance"
+    if not frappe.db.exists("Role", role) or not frappe.db.exists("Report", report):
+        return
+    name = frappe.db.get_value("Custom Role", {"report": report})
+    if not name:
+        roles = [row.role for row in frappe.get_doc("Report", report).roles]
+        frappe.get_doc({"doctype": "Custom Role", "report": report, "roles": [
+            {"role": item} for item in dict.fromkeys([*roles, role])]}).insert(
+            ignore_permissions=True, set_name="bizhub-stock-balance-report")
+        return
+    doc = frappe.get_doc("Custom Role", name)
+    if role not in {row.role for row in doc.roles}:
+        doc.append("roles", {"role": role})
+        doc.save(ignore_permissions=True)
 
 
 def sync_stocktake_check_permissions():

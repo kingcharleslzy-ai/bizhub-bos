@@ -58,6 +58,11 @@ export function validateConfirmCard(card: unknown): { ok: true } | { ok: false; 
       return { ok: false, reason: 'invalid_card' }
     }
     const fields = Object.keys(patch)
+    if ('steps' in patch && (value.create !== true || value.dataset_key !== 'erpnext.document'
+      || fields.length !== 1 || !Array.isArray(patch.steps) || !patch.steps.length || patch.steps.length > 6
+      || patch.steps.some(step => !plainObject(step) || step.void || !plainObject(step.patch)
+        || !(nonEmpty(step.row_key) || nonEmpty(step.patch.doctype)))
+      || value.changes?.length !== patch.steps.length)) return { ok: false, reason: 'invalid_card' }
     if (!fields.length) return { ok: false, reason: 'invalid_card' }
     if (value.create === true) {
       if (!nonEmpty(original.create_fingerprint)) return { ok: false, reason: 'invalid_card' }
@@ -170,6 +175,59 @@ export function directorCards(
   const receipts = new WeakMap<ConfirmCard, Record<string, any>>()
   const latest = (view: ConfirmCardView) => messages().find(m => m.confirm?.action_id === view.action_id)?.confirm
 
+  async function verifyDocument(doctype: string, name: string, patch: Record<string, any>, create: boolean, original = '',
+    check?: Record<string, any>, source?: string) {
+    const doc = await call<Record<string, unknown>>('frappe.client.get', { doctype, name })
+    if (doc.doctype !== doctype || doc.name !== name || doc.docstatus === 2) return false
+    if (original && original !== name && doc.amended_from !== original && patch.rename_to !== name && patch.merge_into !== name) return false
+    const matches = (actual: unknown, fields: unknown): boolean => plainObject(actual) && plainObject(fields)
+      && Object.entries(fields).every(([k, v]) => Object.prototype.hasOwnProperty.call(actual, k) && actual[k] === v)
+    if (patch.fields && !matches(doc, patch.fields)) return false
+    if (check) {
+      if (check.fields && !matches(doc, check.fields)) return false
+      if (check.status_not && (!doc.status || doc.status === check.status_not)) return false
+      for (const [table, count] of Object.entries(check.table_counts || {})) {
+        const rows = doc[table]
+        if (!Array.isArray(rows) || rows.length !== count) return false
+      }
+      for (const { table, index, values } of check.rows || []) {
+        const rows = doc[table]
+        if (!Array.isArray(rows) || !matches(rows[index], values)) return false
+      }
+      if (patch.rename_to || patch.merge_into) return name === (patch.rename_to || patch.merge_into)
+      if (patch.status && (check.status_not || check.fields?.status)) return true
+      if (patch.rows && (check.rows?.length || check.table_counts)) return true
+      if (create && check.fields?.docstatus == null) return false
+      if (create && patch.from) {
+        const children = Object.values(doc).filter(Array.isArray).flat().filter(plainObject)
+        if (!source || ![doc, ...children].some(item => Object.values(item).includes(source))) return false
+        return Object.entries(patch.tables || {}).every(([table, values]) => {
+          const records = doc[table]
+          return Array.isArray(values) && Array.isArray(records) && values.every(({ row, _delete, ...fields }) => {
+            const found = records.filter(item => Object.values(item).includes(row))
+            return _delete ? !found.length : found.length === 1 && matches(found[0], fields)
+          })
+        })
+      }
+    }
+    if (create) {
+      if (patch.doctype !== doctype || !patch.fields || (!check && patch.submit != null && doc.docstatus !== Number(patch.submit))) return false
+      return Object.entries(patch.tables || {}).every(([table, values]) => {
+        const records = doc[table]
+        return Array.isArray(values) && Array.isArray(records) && records.length === values.length
+          && values.every((fields, i) => matches(records[i], fields))
+      })
+    }
+    if (patch.docstatus != null && doc.docstatus !== patch.docstatus) return false
+    if (patch.status != null && doc.status !== patch.status) return false
+    if (!patch.rows?.length) return Boolean(patch.fields && Object.keys(patch.fields).length || patch.docstatus != null || patch.status != null)
+    const children = Object.values(doc).filter(Array.isArray).flat().filter(plainObject)
+    return patch.rows.every(({ row, ...fields }: Record<string, unknown>) => {
+      const line = children.find(child => child.name === row)
+      return Boolean(line) && matches(line, fields)
+    })
+  }
+
   async function verify(card: ConfirmCard) {
     const result = receipts.get(card)
     if (card.kind === 'work_item_action') {
@@ -186,6 +244,22 @@ export function directorCards(
       return result.status === 'applied' && (read?.verified === true || read?.formal_readback_verified === true)
     }
     if (result && (!result.saved || result.dataset_key !== card.dataset_key || (!card.create && result.row_key !== card.row_key))) return false
+    if (card.create && Array.isArray(card.patch.steps)) {
+      const steps = card.patch.steps
+      const refs = result?.step_refs
+      if (!steps.length || !Array.isArray(refs) || refs.length !== steps.length) return false
+      const checks = await Promise.all(steps.map(({ row_key, patch }, i) => {
+        const ref = refs[i]
+        const row = String(row_key || '').replace(/^erpnext\.document:/, '')
+        const pos = row.indexOf(':')
+        const dt = row ? row.slice(0, pos) : patch.doctype
+        if (!nonEmpty(ref?.name) || ref.doctype !== dt || (row && pos < 1)) return false
+        const source = patch.from?.name
+        const origin = source?.startsWith('$') ? refs[Number(source.slice(1)) - 1]?.name : source
+        return verifyDocument(dt, ref.name, patch, !row, row.slice(pos + 1), ref.check, origin)
+      }))
+      return checks.every(Boolean)
+    }
     const patch = result?.preview?.normalized_patch || card.patch
     // 自动编号的新单不能靠名称片段、备注或近似金额认领。回执丢失只凭明确主键查证。
     const explicit = patch.doctype && patch.fields?.name ? patch.doctype + ':' + patch.fields.name : ''
@@ -197,27 +271,7 @@ export function directorCards(
       const pos = key.indexOf(':')
       if (pos < 1 || !key.slice(pos + 1)) return false
       const doctype = key.slice(0, pos), name = key.slice(pos + 1)
-      const doc = await call<Record<string, unknown>>('frappe.client.get', { doctype, name })
-      if (doc.doctype !== doctype || doc.name !== name || doc.docstatus === 2) return false
-      const matches = (actual: unknown, fields: unknown): boolean => plainObject(actual) && plainObject(fields)
-        && Object.entries(fields).every(([k, v]) => Object.prototype.hasOwnProperty.call(actual, k) && actual[k] === v)
-      if (patch.fields && !matches(doc, patch.fields)) return false
-      if (card.create) {
-        if (patch.doctype !== doctype || !patch.fields || (patch.submit != null && doc.docstatus !== Number(patch.submit))) return false
-        return Object.entries(patch.tables || {}).every(([table, values]) => {
-          const records = doc[table]
-          return Array.isArray(values) && Array.isArray(records) && records.length === values.length
-            && values.every((fields, i) => matches(records[i], fields))
-        })
-      }
-      if (patch.docstatus != null && doc.docstatus !== patch.docstatus) return false
-      if (patch.status != null && doc.status !== patch.status) return false
-      if (!patch.rows?.length) return Boolean(patch.fields && Object.keys(patch.fields).length || patch.docstatus != null || patch.status != null)
-      const children = Object.values(doc).filter(Array.isArray).flat().filter(plainObject)
-      return patch.rows.every(({ row, ...fields }: Record<string, unknown>) => {
-        const line = children.find(child => child.name === row)
-        return Boolean(line) && matches(line, fields)
-      })
+      return verifyDocument(doctype, name, patch, !!card.create)
     }
     const { data } = await previewBusinessEdit({ dataset_key: card.dataset_key, row_key: row, patch })
     if (data?.row_key !== row || data?.dataset_key !== card.dataset_key || !data?.original_row) return false

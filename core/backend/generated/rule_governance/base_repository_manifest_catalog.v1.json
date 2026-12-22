@@ -8243,7 +8243,7 @@
           {
             "kind": "runtime_manifest",
             "ref": "module://platform.agent_interface/runtime-manifest.v1",
-            "sha256": "198fb5fa0e32e9bc275ead2faf402a30f7ac1b04b6a3622a315cd6a421ee5365"
+            "sha256": "69ebec3b1e9b00e9d6ae3c686496c8934ca3c5c6cc899ed69e62c411c7907b4e"
           }
         ],
         "mapping_packages": [],
@@ -8258,7 +8258,7 @@
           "platform.agent_interface.read"
         ]
       },
-      "runtime_manifest_sha256": "198fb5fa0e32e9bc275ead2faf402a30f7ac1b04b6a3622a315cd6a421ee5365",
+      "runtime_manifest_sha256": "69ebec3b1e9b00e9d6ae3c686496c8934ca3c5c6cc899ed69e62c411c7907b4e",
       "schema_version": "bizhub.runtime-module-manifest.v2",
       "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
       "source_kind": "generic",
@@ -8508,20 +8508,6 @@
           "mechanism_module_id": "platform.agent_interface",
           "mechanism_public_api": "backend.modules.platform.agent_interface.public:module_is_enabled",
           "placement_status": "formal",
-          "ref": "context_get_task_boundary",
-          "source_ref": "backend.modules.platform.agent_interface.public:module_is_enabled",
-          "surface_key": "c5b8ca893b5b29583700e02f6d173c0ce4714d9d5bc075316b46827151a01fec",
-          "surface_owner_module_id": "platform.agent_interface",
-          "target_binding_kind": "mcp_tool_provider",
-          "target_binding_ref": "backend.modules.platform.agent_interface.public:registered_tool_ids"
-        },
-        {
-          "activation": "profile_selected",
-          "customer_provider_module_id": null,
-          "kind": "mcp_tool",
-          "mechanism_module_id": "platform.agent_interface",
-          "mechanism_public_api": "backend.modules.platform.agent_interface.public:module_is_enabled",
-          "placement_status": "formal",
           "ref": "docs_get_brainmap",
           "source_ref": "backend.modules.platform.agent_interface.public:module_is_enabled",
           "surface_key": "8ce9d68653a5f727144d95fa1775ecef4e160861a4973f8dcd41f390c13ad8f9",
@@ -8578,37 +8564,9 @@
           "mechanism_module_id": "platform.agent_interface",
           "mechanism_public_api": "backend.modules.platform.agent_interface.public:module_is_enabled",
           "placement_status": "formal",
-          "ref": "module_explain_metric",
-          "source_ref": "backend.modules.platform.agent_interface.public:module_is_enabled",
-          "surface_key": "93c78c68263c89be8b32fe7ea69e5d08c476ad68dc27b2cfc4c7b0574132573b",
-          "surface_owner_module_id": "platform.agent_interface",
-          "target_binding_kind": "mcp_tool_provider",
-          "target_binding_ref": "backend.modules.platform.agent_interface.public:registered_tool_ids"
-        },
-        {
-          "activation": "profile_selected",
-          "customer_provider_module_id": null,
-          "kind": "mcp_tool",
-          "mechanism_module_id": "platform.agent_interface",
-          "mechanism_public_api": "backend.modules.platform.agent_interface.public:module_is_enabled",
-          "placement_status": "formal",
           "ref": "module_get_evidence",
           "source_ref": "backend.modules.platform.agent_interface.public:module_is_enabled",
           "surface_key": "1dc8a294d3c69c6b80c3d7b67666bb9557d9064a742ed85a3bc11cb51dcd5744",
-          "surface_owner_module_id": "platform.agent_interface",
-          "target_binding_kind": "mcp_tool_provider",
-          "target_binding_ref": "backend.modules.platform.agent_interface.public:registered_tool_ids"
-        },
-        {
-          "activation": "profile_selected",
-          "customer_provider_module_id": null,
-          "kind": "mcp_tool",
-          "mechanism_module_id": "platform.agent_interface",
-          "mechanism_public_api": "backend.modules.platform.agent_interface.public:module_is_enabled",
-          "placement_status": "formal",
-          "ref": "module_list_anomalies",
-          "source_ref": "backend.modules.platform.agent_interface.public:module_is_enabled",
-          "surface_key": "4423c2b12d80609e95b4b7fd686e4d4d2df37e7e42d975f59a41ffb23619ac11",
           "surface_owner_module_id": "platform.agent_interface",
           "target_binding_kind": "mcp_tool_provider",
           "target_binding_ref": "backend.modules.platform.agent_interface.public:registered_tool_ids"
@@ -8634,51 +8592,9 @@
           "mechanism_module_id": "platform.agent_interface",
           "mechanism_public_api": "backend.modules.platform.agent_interface.public:module_is_enabled",
           "placement_status": "formal",
-          "ref": "platform_check_manifest_drift",
-          "source_ref": "backend.modules.platform.agent_interface.public:module_is_enabled",
-          "surface_key": "0751c975a4cb0e10eb802d5adcb1f771216eab102de32f29a5a34e9dca2aa4b6",
-          "surface_owner_module_id": "platform.agent_interface",
-          "target_binding_kind": "mcp_tool_provider",
-          "target_binding_ref": "backend.modules.platform.agent_interface.public:registered_tool_ids"
-        },
-        {
-          "activation": "profile_selected",
-          "customer_provider_module_id": null,
-          "kind": "mcp_tool",
-          "mechanism_module_id": "platform.agent_interface",
-          "mechanism_public_api": "backend.modules.platform.agent_interface.public:module_is_enabled",
-          "placement_status": "formal",
           "ref": "platform_get_module_manifest",
           "source_ref": "backend.modules.platform.agent_interface.public:module_is_enabled",
           "surface_key": "abf84cf8cb9625953c4cb50d7dcc48574833eec144ca4601dc1009258f38f67e",
-          "surface_owner_module_id": "platform.agent_interface",
-          "target_binding_kind": "mcp_tool_provider",
-          "target_binding_ref": "backend.modules.platform.agent_interface.public:registered_tool_ids"
-        },
-        {
-          "activation": "profile_selected",
-          "customer_provider_module_id": null,
-          "kind": "mcp_tool",
-          "mechanism_module_id": "platform.agent_interface",
-          "mechanism_public_api": "backend.modules.platform.agent_interface.public:module_is_enabled",
-          "placement_status": "formal",
-          "ref": "platform_get_system_map",
-          "source_ref": "backend.modules.platform.agent_interface.public:module_is_enabled",
-          "surface_key": "289697fae8855524c78f122ab592383e2bdc57db2ab453fd12a356186fd77199",
-          "surface_owner_module_id": "platform.agent_interface",
-          "target_binding_kind": "mcp_tool_provider",
-          "target_binding_ref": "backend.modules.platform.agent_interface.public:registered_tool_ids"
-        },
-        {
-          "activation": "profile_selected",
-          "customer_provider_module_id": null,
-          "kind": "mcp_tool",
-          "mechanism_module_id": "platform.agent_interface",
-          "mechanism_public_api": "backend.modules.platform.agent_interface.public:module_is_enabled",
-          "placement_status": "formal",
-          "ref": "platform_list_modules",
-          "source_ref": "backend.modules.platform.agent_interface.public:module_is_enabled",
-          "surface_key": "23f931af760b214180298d0b633648f712f151b6d2745165b97eb624a0849890",
           "surface_owner_module_id": "platform.agent_interface",
           "target_binding_kind": "mcp_tool_provider",
           "target_binding_ref": "backend.modules.platform.agent_interface.public:registered_tool_ids"
@@ -8887,7 +8803,7 @@
           {
             "kind": "runtime_manifest",
             "ref": "module://platform.agent_runtime/runtime-manifest.v1",
-            "sha256": "0ed676dfa79c68c72c8f68fe10ce4fd14e0745ce75f37365ad5299bb0de03890"
+            "sha256": "8bdbf8514ee8958659d0a1dbb933dedc18915b3b05286ed5f52e64ee791e6f45"
           }
         ],
         "mapping_packages": [],
@@ -8907,7 +8823,7 @@
           "platform.agent_runtime.read"
         ]
       },
-      "runtime_manifest_sha256": "0ed676dfa79c68c72c8f68fe10ce4fd14e0745ce75f37365ad5299bb0de03890",
+      "runtime_manifest_sha256": "8bdbf8514ee8958659d0a1dbb933dedc18915b3b05286ed5f52e64ee791e6f45",
       "schema_version": "bizhub.runtime-module-manifest.v2",
       "source_commit": "4543ad8ddbdef8d6e6b09ca071b484d577008c05",
       "source_kind": "generic",
@@ -9255,20 +9171,6 @@
           "mechanism_module_id": "platform.agent_runtime",
           "mechanism_public_api": "backend.modules.platform.agent_runtime.public:module_is_enabled",
           "placement_status": "formal",
-          "ref": "read_only_projection|backend/modules/platform/agent_runtime/business_agent_review_experience.py:classify_review_experience",
-          "source_ref": "backend/modules/platform/agent_runtime/business_agent_review_experience.py:classify_review_experience",
-          "surface_key": "d9405290656b8a7ceae04fdbb5a7df595b763bfa868a3fb820721f4c99dc7898",
-          "surface_owner_module_id": "platform.agent_runtime",
-          "target_binding_kind": "execution_provider",
-          "target_binding_ref": "backend/modules/platform/agent_runtime/business_agent_review_experience.py:classify_review_experience"
-        },
-        {
-          "activation": "profile_selected",
-          "customer_provider_module_id": null,
-          "kind": "execution_entrypoint",
-          "mechanism_module_id": "platform.agent_runtime",
-          "mechanism_public_api": "backend.modules.platform.agent_runtime.public:module_is_enabled",
-          "placement_status": "formal",
           "ref": "read_only_projection|backend/modules/platform/agent_runtime/business_agent_semantic_gate.py:inspect_business_agent_semantic_fingerprints",
           "source_ref": "backend/modules/platform/agent_runtime/business_agent_semantic_gate.py:inspect_business_agent_semantic_fingerprints",
           "surface_key": "b31ad90414a83d6fc384b8e058a8c5fb912618d1cd3483d7d11ed56bba29536a",
@@ -9317,20 +9219,6 @@
           "surface_owner_module_id": "platform.agent_runtime",
           "target_binding_kind": "execution_provider",
           "target_binding_ref": "backend/modules/platform/agent_runtime/business_agent_stage_reuse.py:reused_inference_result"
-        },
-        {
-          "activation": "profile_selected",
-          "customer_provider_module_id": null,
-          "kind": "execution_entrypoint",
-          "mechanism_module_id": "platform.agent_runtime",
-          "mechanism_public_api": "backend.modules.platform.agent_runtime.public:module_is_enabled",
-          "placement_status": "formal",
-          "ref": "read_only_projection|backend/modules/platform/agent_runtime/business_agent_stage_reuse.py:reused_visual_result",
-          "source_ref": "backend/modules/platform/agent_runtime/business_agent_stage_reuse.py:reused_visual_result",
-          "surface_key": "419465366e5f4e5c905687766ac40785d67ebe488c71d905f1b37128393d8158",
-          "surface_owner_module_id": "platform.agent_runtime",
-          "target_binding_kind": "execution_provider",
-          "target_binding_ref": "backend/modules/platform/agent_runtime/business_agent_stage_reuse.py:reused_visual_result"
         },
         {
           "activation": "profile_selected",
@@ -11356,7 +11244,7 @@
           {
             "kind": "runtime_manifest",
             "ref": "module://platform.operations/runtime-manifest.v1",
-            "sha256": "d7bc4cf8bc0f9a29425372460b03980862753babb83fd7c9ceed76ad2570ba2c"
+            "sha256": "0d6808b4cd6caea6254450e39d2d44721a34818ea7c8fb6dead693f65c130fca"
           }
         ],
         "mapping_packages": [],
@@ -11376,7 +11264,7 @@
           "platform.operations.read"
         ]
       },
-      "runtime_manifest_sha256": "d7bc4cf8bc0f9a29425372460b03980862753babb83fd7c9ceed76ad2570ba2c",
+      "runtime_manifest_sha256": "0d6808b4cd6caea6254450e39d2d44721a34818ea7c8fb6dead693f65c130fca",
       "schema_version": "bizhub.runtime-module-manifest.v2",
       "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
       "source_kind": "generic",
@@ -13113,34 +13001,6 @@
           "ref": "ops_get_registered_script",
           "source_ref": "backend.modules.platform.operations.public:module_is_enabled",
           "surface_key": "6d2d3e46c1f5873fca456d92868b29770ab498ee35261a8a706b816346bae33e",
-          "surface_owner_module_id": "platform.operations",
-          "target_binding_kind": "mcp_tool_provider",
-          "target_binding_ref": "backend.modules.platform.operations.public:registered_tool_ids"
-        },
-        {
-          "activation": "profile_selected",
-          "customer_provider_module_id": null,
-          "kind": "mcp_tool",
-          "mechanism_module_id": "platform.operations",
-          "mechanism_public_api": "backend.modules.platform.operations.public:module_is_enabled",
-          "placement_status": "formal",
-          "ref": "ops_list_registered_scripts",
-          "source_ref": "backend.modules.platform.operations.public:module_is_enabled",
-          "surface_key": "eaa76a8d10dbc44b8cb30117e2e4c305645bfdaf5eb1832a2fd5cd9b66efa96f",
-          "surface_owner_module_id": "platform.operations",
-          "target_binding_kind": "mcp_tool_provider",
-          "target_binding_ref": "backend.modules.platform.operations.public:registered_tool_ids"
-        },
-        {
-          "activation": "profile_selected",
-          "customer_provider_module_id": null,
-          "kind": "mcp_tool",
-          "mechanism_module_id": "platform.operations",
-          "mechanism_public_api": "backend.modules.platform.operations.public:module_is_enabled",
-          "placement_status": "formal",
-          "ref": "ops_plan_registered_script",
-          "source_ref": "backend.modules.platform.operations.public:module_is_enabled",
-          "surface_key": "e994383f70fe9a1dcf537c11ecc1c5a2f05f1e350aa7b04794a231108ddecfc3",
           "surface_owner_module_id": "platform.operations",
           "target_binding_kind": "mcp_tool_provider",
           "target_binding_ref": "backend.modules.platform.operations.public:registered_tool_ids"
@@ -15886,11 +15746,11 @@
     },
     {
       "path": "backend/architecture/formal_manifests/platform.agent_interface.runtime-module-manifest.v1.json",
-      "sha256": "0baa49686ae659b43b408c7cc5b8150c51a886e63df5e6ddc45c42cbf3f9cae7"
+      "sha256": "e9ac035c46e4c268be4675b61087df899174f30e4a57bdc36b41bf519fcbf427"
     },
     {
       "path": "backend/architecture/formal_manifests/platform.agent_runtime.runtime-module-manifest.v1.json",
-      "sha256": "da241d72cc77437b544cac58a51a90fde955fa58c08fc15335e3421c7f606a26"
+      "sha256": "ad14f6d3ac314906a17c8c54c6307d8e16423589f88ea5eab5bfb06d186b65ed"
     },
     {
       "path": "backend/architecture/formal_manifests/platform.business_edit.runtime-module-manifest.v1.json",
@@ -15910,7 +15770,7 @@
     },
     {
       "path": "backend/architecture/formal_manifests/platform.operations.runtime-module-manifest.v1.json",
-      "sha256": "2de928fedb3baf12fda6aa8afa8eb95bed369c89efcbbae2343552b8a465e153"
+      "sha256": "9c6893eb405e2339d606708030305eb34f0e57202ffca9442bd794c4e989e9bb"
     },
     {
       "path": "backend/architecture/formal_manifests/platform.source_ingress.runtime-module-manifest.v1.json",

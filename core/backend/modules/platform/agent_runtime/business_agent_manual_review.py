@@ -1175,60 +1175,6 @@ async def apply_workbench_manual_edit(
     return {**_applied_result(outcome), **message_projection}
 
 
-async def dismiss_business_agent_review(
-    *,
-    db: AsyncSession,
-    review: WechatReview,
-    message: SourceMessage,
-    reviewer: str,
-    authenticated_actor: str | None = None,
-) -> dict[str, Any]:
-    """Reject one current projection without invoking a business writer."""
-
-    if review.review_status != "pending":
-        raise BusinessAgentManualReviewError(
-            "business_agent_review_not_pending"
-        )
-    review_payload = _json_object(review.suggested_data_json)
-    if review_payload.get("schema_version") != REVIEW_VERSION:
-        raise BusinessAgentManualReviewError(
-            "business_agent_review_contract_required"
-        )
-    decision = await _decision_for_review(
-        db,
-        review_payload=review_payload,
-    )
-    await invalidate_decision_v2(
-        db,
-        decision_id=decision.decision_id,
-        reason=f"human_rejected:{reviewer}",
-    )
-    review.review_status = "rejected"
-    review.reviewer = reviewer
-    review.reviewed_at = utc_now()
-    await save_review(review)
-    message_projection = (
-        await reconcile_wechat_message_after_review_resolution(
-            db,
-            message=message,
-            resolved_review=review,
-            original_decision_id=decision.decision_id,
-            agent_name=decision.agent_name,
-            reviewer_label=f"human_review:{reviewer}",
-            terminal_parsed_type=message.parsed_type,
-            terminal_parsed_data_json=message.parsed_data_json,
-            terminal_parse_status="skipped",
-        )
-    )
-    await db.flush()
-    return {
-        "status": "rejected",
-        "decision_id": decision.decision_id,
-        "write_performed": False,
-        **message_projection,
-    }
-
-
 async def review_retraction_decision(db: AsyncSession, *, review: WechatReview) -> DecisionRecord:
     """撤回前先认出这张待审对应的读单决定（只读）：认不到就在作废 ERPNext 单据之前拒掉，不留半截。
 

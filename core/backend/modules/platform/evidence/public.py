@@ -51,7 +51,6 @@ _EDIT_SERVICE_EXPORTS = frozenset({
     "RecentEditSource",
     "RecentEditSourceContribution",
     "apply_business_edit",
-    "apply_business_overrides",
     "assemble_edit_datasets",
     "assemble_recent_edit_sources",
     "create_only_dataset",
@@ -64,8 +63,7 @@ _EDIT_SERVICE_EXPORTS = frozenset({
     "relay_owner_business_create",
     "relay_owner_business_edit",
     "relay_owner_business_replace",
-    "run_owner_correction_relay", "VerifiedMessageIds", "resolve_edit_dataset_key", "translate_retired_edit",
-    "reset_recent_edit_sources_cache",
+    "run_owner_correction_relay", "VerifiedMessageIds", "resolve_edit_dataset_key",
     "row_key_for",
 })
 
@@ -81,7 +79,7 @@ def __getattr__(name: str):
         from . import office_archive_sync
 
         return getattr(office_archive_sync, name)
-    if name in {"OFFICE_SYNC_ATTENTION_ROWS", "OFFICE_SYNC_SCOPE", "office_sync_attention_behavior", "office_sync_duty_resolved"}:
+    if name in {"OFFICE_SYNC_ATTENTION_ROWS", "OFFICE_SYNC_SCOPE", "office_party", "office_sync_attention_behavior", "office_sync_duty_resolved"}:
         from . import office_archive_classification
 
         return getattr(office_archive_classification, name)
@@ -168,7 +166,6 @@ __all__ = [
     "RecentEditSource",
     "RecentEditSourceContribution",
     "apply_business_edit",
-    "apply_business_overrides",
     "business_edit_write_permissions",
     "preview_business_edit_create",
     "assemble_edit_datasets",
@@ -183,8 +180,7 @@ __all__ = [
     "relay_owner_business_create",
     "relay_owner_business_edit",
     "relay_owner_business_replace",
-    "run_owner_correction_relay", "VerifiedMessageIds", "resolve_edit_dataset_key", "translate_retired_edit",
-    "reset_recent_edit_sources_cache",
+    "run_owner_correction_relay", "VerifiedMessageIds", "resolve_edit_dataset_key",
     "row_key_for",
     "BusinessEditLinkageAdapter",
     "BusinessEditLinkageContext",
@@ -229,6 +225,7 @@ __all__ = [
     "store_cached_preview",
     "OFFICE_SYNC_ATTENTION_ROWS",
     "OFFICE_SYNC_SCOPE",
+    "office_party",
     "office_sync_attention_behavior",
     "office_sync_duty_resolved",
     "DEFAULT_STIGNORE_TEMPLATE",

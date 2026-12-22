@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 import frappe
 from frappe.utils import flt, get_datetime, get_time, getdate, nowtime
 
-from bizhub_erp.ledger_apply import WRITER_ROLE, _active_by_key, _attach, _decoded_files, _fresh_key, _refs
+from bizhub_erp.ledger_apply import WRITER_ROLE, _active_by_key, _attach, _decoded_files, _fresh_key, _refs, write_gate
 from bizhub_erp.money_common import _company, _request
 from bizhub_erp.procurement_money import _number
 
@@ -483,6 +483,11 @@ def _receive(request, company, files):
 def apply(payload=None):
     if WRITER_ROLE not in frappe.get_roles():
         frappe.throw("这个口子只给写账接口账号用", frappe.PermissionError)
+    with write_gate():
+        return _apply(payload)
+
+
+def _apply(payload):
     request = _request(payload)
     company = _company()
     if request.get("company") != company:

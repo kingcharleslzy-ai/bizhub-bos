@@ -44,13 +44,13 @@
     },
     {
       "module_id": "platform.agent_interface",
-      "module_manifest_sha256": "198fb5fa0e32e9bc275ead2faf402a30f7ac1b04b6a3622a315cd6a421ee5365",
+      "module_manifest_sha256": "69ebec3b1e9b00e9d6ae3c686496c8934ca3c5c6cc899ed69e62c411c7907b4e",
       "module_version": "0.1.0-rg2",
       "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d"
     },
     {
       "module_id": "platform.agent_runtime",
-      "module_manifest_sha256": "0ed676dfa79c68c72c8f68fe10ce4fd14e0745ce75f37365ad5299bb0de03890",
+      "module_manifest_sha256": "8bdbf8514ee8958659d0a1dbb933dedc18915b3b05286ed5f52e64ee791e6f45",
       "module_version": "0.1.5-rg2",
       "source_commit": "4543ad8ddbdef8d6e6b09ca071b484d577008c05"
     },
@@ -80,7 +80,7 @@
     },
     {
       "module_id": "platform.operations",
-      "module_manifest_sha256": "d7bc4cf8bc0f9a29425372460b03980862753babb83fd7c9ceed76ad2570ba2c",
+      "module_manifest_sha256": "0d6808b4cd6caea6254450e39d2d44721a34818ea7c8fb6dead693f65c130fca",
       "module_version": "0.1.1-rg2",
       "source_commit": "d4588ce03b88f689dcf3d7f3027613616230414d"
     },

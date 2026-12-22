@@ -1792,6 +1792,13 @@ class InventoryLedger:
         actions.extend(reviews)
         if actions:
             await self._apply(actions, rows=rows, preview=preview_mode)
+            if not preview_mode and any(spec.get("delivery_reviews") for spec in wanted.values()):
+                # 待办与发货单同事务建，正式单号提交后才有。只复核这一批，不等人工处理。
+                from .review_todos import sync_inventory_review_todos
+                keys = [item["key"] for action in reviews for item in action.get("items", ())
+                        if ":delivery_order_line_review:" in item.get("key", "")]
+                if keys:
+                    await sync_inventory_review_todos(None, keys=keys)
             if closures and not preview_mode:
                 await self._verify_zero_weight_closures(closures)
         return {

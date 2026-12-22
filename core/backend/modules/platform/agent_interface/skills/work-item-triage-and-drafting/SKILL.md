@@ -19,8 +19,12 @@ description: 异常待办根因排查与合规起草确认卡：答复值班台�
    - 先只读查清原单字段与当前值，调用 `preview_business_edit_card(dataset_key="erpnext.document", row_key="单据类型:单号", patch_json='{"fields": {...}, "rows": [...]}', owner_quote=..., create=False)`。
    - 草稿单（`docstatus=0`）严禁物理删除，一律按安全壳口径标记弃用并保留改前快照。
 3. **新建单据、价目表（`Item Price`）、三主档（`Customer`/`Supplier`/`Item`）或收付款（`Payment Entry`）**：
+   - 新建只填业务栏位，查表标有 `system_managed` 的系统栏即使必填也不要传。
+   - 预演明确指出字段或步骤怎么改时，按提示修正参数后再预演一次。
    - 必须先只读查实关联往来方、货品、币种与科目是否存在；新建 `Payment Entry` 前必须先查清本公司真实的 `paid_from` / `paid_to` 科目，绝不盲猜科目、严禁填 `clearance_date`、不碰银行流水清账。
    - 调用 `preview_business_edit_card(dataset_key="erpnext.document", row_key="", patch_json='{"doctype": "...", "fields": {...}, "tables": {...}, "submit": true/false}', owner_quote=..., create=True)`。
+   - 一次新建或修改 2～6 张关联单据，先查清各单所需字段，再用一张卡预演，传 `create=true, dataset_key="erpnext.document", row_key="", patch_json='{"steps":[...]}'`。
+     每步新建写 `{"patch":{"doctype":"...","fields":{...}}}`，修改写 `{"row_key":"单据类型:单号","patch":{"fields":{...}}}`，不含作废。
 4. **调整巡检天数或业务阈值**：
    - 必须先调用 `preview_threshold_impact(threshold_key, new_value)` 跑 8 秒有界历史预演（近 120 天受影响单数与前 5 条真单样例）；
    - 再调用 `preview_business_edit_card(dataset_key="owner_thresholds", row_key="<模块>/<阈值键>", patch_json='{"value": 新值}', owner_quote=...)`。

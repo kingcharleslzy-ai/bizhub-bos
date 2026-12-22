@@ -8,9 +8,6 @@ from itertools import groupby
 from .production_config import production_profile, status_roles
 
 
-GROWTH_INBOUND_REPORTING_START = date(2026, 1, 1)
-
-
 def growth_actual_run_filters(*, profile=None):
 	prof = production_profile(override=profile)
 	prefix = (prof.get("keys") or {}).get("sample_source_key_prefix") or ""

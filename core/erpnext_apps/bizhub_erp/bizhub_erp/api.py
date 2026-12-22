@@ -14,6 +14,21 @@ def active_role_recipients(roles, *, required=True):
 	return recipients
 
 
+# 纯只读号（只挂下面这几个只读角色，外加系统自动给的角色）不能建、改、删待办、便签、附件。
+# 为什么：E3 实测（12-21）Frappe 自带权限把待办、附件给了 All 角色，便签给了 Desk User，只读号经接口能建、改、删。
+# 那几行 All 权限不动（录单岗、值班台、所有者照常指派和上传），只按角色把纯只读号的写拦下；
+# ERPNext 自己连带建的（不核权限，比如预先生成的报表文件、指派）不受影响。
+READONLY_ROLES = frozenset({"BizHub 只读查询", "BizHub 只读查看", "BizHub 库存结存报表只读"})
+_AUTOMATIC_ROLES = frozenset({"All", "Guest", "Desk User"})
+
+
+def readonly_side_table_permission(doc, ptype=None, user=None, debug=False):
+	if ptype not in ("create", "write", "delete"):
+		return True
+	roles = set(frappe.get_roles(user)) - _AUTOMATIC_ROLES
+	return not roles or not roles <= READONLY_ROLES
+
+
 @frappe.whitelist()
 def translate(texts: str | list | None = None, context: str | None = None) -> dict[str, str]:
 	"""把页面上要显示的 ERPNext 原词（客户分组、地区、计量单位这类）按登录账号的语言翻好返回。
@@ -79,6 +94,12 @@ def _drop_device_login_key(user: str) -> None:
 	frappe.cache.delete_value(slot)
 
 
+def api_token_call() -> bool:
+	"""这次请求带接口钥匙或 OAuth 令牌（Authorization 头），不是浏览器里真人登录的会话。"""
+	request = getattr(frappe.local, "request", None)
+	return bool(request and request.headers.get("Authorization"))
+
+
 def _request_origin() -> str:
 	"""平板要打开的网址用页面自己的网址开头（浏览器每次 POST 都带 Origin）。
 
@@ -98,7 +119,9 @@ def device_login_qr() -> dict:
 	from frappe.www.login import _generate_temporary_login_link
 
 	user = frappe.session.user
-	if not user or user == "Guest":
+	# 只给浏览器里真人登录的会话出码：E3 实测（12-21）只读号拿接口钥匙经 REST 调这里能换出浏览器会话，
+	# 让“只认真人会话”的确认绕过去。接口钥匙、OAuth 令牌一律拒。
+	if not user or user == "Guest" or api_token_call():
 		raise frappe.PermissionError
 	origin = _request_origin()
 	_drop_device_login_key(user)

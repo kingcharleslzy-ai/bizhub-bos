@@ -151,11 +151,7 @@ async def read_source_metadata(db: AsyncSession, *, message_id: int) -> dict[str
         complete = isinstance(raw_paths, (list, str)) and isinstance(parsed, dict)
     except (TypeError, ValueError):
         complete, raw_paths, parsed = False, None, {}
-    with tempfile.TemporaryDirectory(prefix="bizhub-source-metadata-") as raw_dir:
-        media = await _resolved_media(
-            snapshot_semantic_source_message(message), role="source",
-            visual_view_dir=Path(raw_dir), include_derived_views=False,
-        )
+    media = await _resolved_media(snapshot_semantic_source_message(message))
     hashes: list[str] = []
     for item in media:
         try:
@@ -284,8 +280,6 @@ async def recheck_source_image_fact(
             [snapshot_semantic_source_message(message)],
             adapter=adapter,
             business_date=business_date,
-            visual_view_dir=view_dir,
-            include_derived_views=False,
         )
         source_catalog = source_catalog_from_manifest(manifest)
         source = source_catalog.get(source_ref) or {}
@@ -546,10 +540,7 @@ async def read_source_image_batch(
         messages[current_id] = message
         if str(message.msg_type or "").strip().casefold() not in {"image", "mixed"}:
             continue
-        media = await _resolved_media(
-            snapshot_semantic_source_message(message), role="source",
-            visual_view_dir=Path("/nonexistent-derived-views-disabled"), include_derived_views=False,
-        )
+        media = await _resolved_media(snapshot_semantic_source_message(message))
         rows: list[dict[str, Any]] = []
         for item in media:
             if budget <= 0:
@@ -616,10 +607,7 @@ async def read_source_message_originals(
     }
     if str(message.msg_type or "").strip().casefold() not in {"image", "mixed"}:
         return result
-    media = await _resolved_media(
-        snapshot_semantic_source_message(message), role="source",
-        visual_view_dir=Path("/nonexistent-derived-views-disabled"), include_derived_views=False,
-    )
+    media = await _resolved_media(snapshot_semantic_source_message(message))
     for item in media:
         if item.get("status_hint") or not item.get("path"):
             if file_issues is not None:

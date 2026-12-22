@@ -34,15 +34,12 @@ _MODULE_MANIFEST_EXPORTS = frozenset(
         "ModuleManifestError",
         "build_system_map",
         "check_module_manifest_drift",
-        "explain_module_metric",
         "get_metric_definition",
         "get_module_evidence",
         "get_module_manifest",
-        "list_module_anomalies",
         "list_metric_definitions",
         "list_module_manifests",
         "metric_definitions",
-        "reset_module_manifest_source_index_cache",
         "strict_live_readonly_read_apis",
         # Owner-preview internals still bound by platform.agent_runtime; they
         # are listed here so that dependency stays declared and auditable

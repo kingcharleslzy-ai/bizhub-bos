@@ -6,6 +6,7 @@ import hashlib
 import json
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..database import begin_write_transaction
@@ -35,6 +36,10 @@ class BusinessEditVoidablePreviewRequest(BusinessEditPreviewRequest):
     # 作废这一行（补丁须为空）：有单据的生成作废版本，交 Owner 的由 Owner 作废，其余预览就拦。
     void: bool = False
     create: bool = False
+
+
+class BusinessEditSaveResponse(BusinessEditApplyOut):
+    step_refs: list[dict[str, Any]] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class BusinessEditSaveRequest(BusinessEditApplyRequest):
@@ -118,11 +123,16 @@ async def _create_preview(db, data, *, rehearse=False):
                 raise
             impacts.append(BusinessEditImpactOut(level="block", code=str(getattr(exc, "code", "") or "create_rehearsal_blocked")[:80],
                                                  message=f"试建被负责方拦下：{refusal_reason(exc)}"))
+    versions = {}
+    if resolved_key == "erpnext.document" and "steps" in normalized:
+        from backend.modules.platform.operations.erpnext_document_dataset import step_versions
+        versions = step_versions.get() or {}
     fingerprint = hashlib.sha256(json.dumps(
         _canonical_fingerprint_value({
             "dataset_key": resolved_key,
             "row_key": data.row_key,
             "patch": normalized,
+            **({"versions": versions} if versions else {}),
             "reason": data.reason or "",
         }),
         sort_keys=True, default=str,
@@ -149,12 +159,14 @@ async def preview_business_edit_create(
 
 
 async def _authorize_target(claims, data):
-    from .auth import verified_document_change
+    from .auth import verified_document_change, verified_document_steps
     authorize_business_edit(claims, data.dataset_key)
     key = resolve_edit_dataset_key(str(data.dataset_key))
     spec = edit_dataset_specs().get(key)
     if spec and spec.requires_content_digest:
         allowed = await permits_target(claims, "System Settings", "System Settings", "write")
+    elif key == "erpnext.document" and data.create and "steps" in data.patch:
+        allowed = not data.void and await verified_document_steps(claims, data.patch)
     elif key == "erpnext.document":
         doctype, _, name = str(data.row_key).partition(":")
         if data.create:
@@ -188,7 +200,7 @@ async def preview_edit(
     )
 
 
-@router.post("/apply", response_model=BusinessEditApplyOut)
+@router.post("/apply", response_model=BusinessEditSaveResponse)
 async def apply_edit(
     data: BusinessEditSaveRequest,
     db: AsyncSession = Depends(get_business_history_session),
@@ -218,8 +230,9 @@ async def apply_edit(
             raise HTTPException(409, refusal_reason(exc)) from exc
         from backend.schemas.source_trace import BusinessEditMetaOut
         from backend.timeutils import utc_now
-        return BusinessEditApplyOut(dataset_key=preview.dataset_key, row_key=row_key, saved=True,
+        return BusinessEditSaveResponse(dataset_key=preview.dataset_key, row_key=row_key, saved=True,
             live_saved_at=utc_now(), preview=preview,
+            step_refs=_readback.get("step_refs"),
             edit_meta=BusinessEditMetaOut(dataset_key=preview.dataset_key, row_key=row_key,
                                          editor=actor, reason=data.reason))
     try:
