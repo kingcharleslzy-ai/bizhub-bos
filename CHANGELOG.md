@@ -1,5 +1,40 @@
 # Changelog
 
+## v0.9.5
+
+本版只修备份：和总管说过话以后，每晚的本机备份和升级不再失败。系统功能、账本和三件镜像都和 v0.9.3、v0.9.4 一样。
+
+- 以前备份时碰到不认识的工作文件，会整份拒绝。和总管说过一次话就会多出这样一个文件，从当晚起本机备份失败，也升不到新版；账没有动。现在不认识的文件照样存进备份，恢复时一起放回；能自动重做的临时文件和登录凭据不带。
+- v0.9.3、v0.9.4 上已经碰到的，照升级说明升到这一版即可，账和设置都在，不用先清什么。升完当晚的备份就会成功，也可以马上运行一次 `sudo ./bizhubctl backup`。
+- 开了值班台、它最近一次办事又没办成的机器，升级末尾会提示值班台没通过检查；站这时已经在新版上。以前停在这一步时，每晚备份还指着旧版的程序，现在会先改指到新版；备份时碰到同样情况，也不再把已经做好的那份备份删掉。
+
+安装器沿用 v0.9.3 的[官方托管机构建的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/50762420182)，对应本仓提交 `aac3b7b39d424a641fb5e062066b56b7af3a6f49`。镜像地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `8f4a4a0aaea388d45521722e11a12f46f2358f8b114490797b09766b18ac4806`。
+
+**核验方法**
+
+在官方仓库的固定版本目录中运行。两份证明都应来自发布标签对应的提交。
+
+```bash
+git checkout --detach refs/tags/v0.9.5 &&
+python3 scripts/verify_checksums.py &&
+gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.9.5 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners &&
+gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.9.5 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
+```
+
+**已知限制**
+
+- 新站头 72 小时里本机备份失败，页面上不提醒；72 小时以后管理页顶上有红条，值班台多一条“备份提醒”。想随时确认，运行 `sudo ./bizhubctl status`，看 `local_backup` 是不是 `ok`。
+- AI 自动读单和 AI 总管对话这一版还用不了，v0.9.3、v0.9.4 也一样，等下一版：自动读单开了也读不出来，消息会留着没读；总管对话填了模型钥匙也答不上。先不用为它们配置。账本、页面录入、对账和报表不受影响。
+- 国内镜像站由第三方维护，都不通时会改走官方地址，可能要几个小时。本版不分发桌面或手机安装包。
+
+**Highlights (English)**
+
+Version `v0.9.5` only fixes backups. Talking to the supervisor assistant once used to leave a work file that the backup refused, so nightly local backups and updates failed from then on (the ledger was never touched). Unknown files are now saved and restored with the rest, while rebuildable temporary files and credentials stay out. Sites on `v0.9.3` or `v0.9.4` that already hit this can update directly. The three images are the same as in `v0.9.3`. Automatic AI document reading and the AI supervisor chat are not usable yet in this version or in `v0.9.3`/`v0.9.4`; they are planned for the next release.
+
 ## v0.9.4
 
 本版只改下载：国内装得下来。系统功能、账本和三件镜像都和 v0.9.3 一样。

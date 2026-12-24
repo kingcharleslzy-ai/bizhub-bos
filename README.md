@@ -28,8 +28,11 @@
 > [!NOTE]
 > 能力随固定版本逐步开放。某个固定版本到底带哪些能力，以该版本的
 > [更新记录](CHANGELOG.md)、该版本自带的说明和装后 `bizhubctl verify`
-> 回读为准。当前正式通用版是 `v0.9.4`。三件镜像从公开镜像仓库按固定摘要增量拉取，
+> 回读为准。当前正式通用版是 `v0.9.5`。三件镜像从公开镜像仓库按固定摘要增量拉取，
 > 可选工人默认关闭、支持按需组合同时开启（多渠道收件、自动读单、云端值班）；桌面客户端与手机 App 仍是内测。
+>
+> **这一版还用不了、等下一版的两项**：AI 自动读单（开了也读不出来，消息会留着没读），AI 总管对话（填了模型钥匙也答不上）。
+> 先不用为它们配置模型钥匙；账本、页面录入、对账和报表照常用。
 
 ## 让 AI 助手帮你装
 
@@ -107,13 +110,16 @@ static web edge with desktop and mobile web pages. All parts come from pinned
 immutable public container images; the target never builds frontend code.
 
 - **Install only from a fixed release** listed above, never from `main`.
-  The current generally available release is `v0.9.4`. It pulls all three
+  The current generally available release is `v0.9.5`. It pulls all three
   images from public GHCR by immutable digest, layer by layer.
   This repository was renamed from `bizhub-installer` to `bizhub-bos`; the
   installer inside `v0.8.0-preview.3` and `v0.3.0` accepts only the old origin,
   so clone those tags from `https://github.com/kingcharleslzy-ai/bizhub-installer.git`
   (GitHub redirects it here). Releases published after the rename accept only
   `kingcharleslzy-ai/bizhub-bos`.
+- **Not usable yet in `v0.9.5`, planned for the next release**: automatic AI
+  document reading and the AI supervisor chat. Do not configure model keys for
+  them yet. The ledger, manual entry, reconciliation and reports work.
 - **Try it online first**: <https://qilinshuzhi.com/bizhub/try>.
 - **Hardware**: Ubuntu 24.04 x86_64 with Docker Engine and Compose v2. Minimum
   4 cores, 8 GB RAM plus 4 GB swap, and 50 GB free disk; recommended 4 cores,
@@ -123,7 +129,7 @@ immutable public container images; the target never builds frontend code.
   `bizhub-core` plugin with one `bizhub-bootstrap` Skill and one `bizhub-mcp`;
   run preflight and plan; mutate only after the user approves the exact plan
   hash; the user types the administrator password in the target's TTY.
-- **Opening for business** in `v0.9.4` requires one administrator approval with
+- **Opening for business** in `v0.9.5` requires one administrator approval with
   `bizhubctl restart --open-business --approve open-business:<plan_hash>`.
   A nightly local backup is enabled automatically; an encrypted `restic`
   offsite repository is recommended and adds a second copy. Backup age never

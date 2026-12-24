@@ -61,7 +61,7 @@ def _load_toml(text: str) -> dict[str, Any]:
     return tomllib.loads(text)
 
 
-VERSION = "0.9.4"
+VERSION = "0.9.5"
 COMPOSE_PROJECT = "bizhub"
 RUNTIME_CONTAINER = "bizhub-runtime"
 EDGE_CONTAINER = "bizhub-edge"
@@ -2083,6 +2083,20 @@ def evidence(state, decrypt=True, *, whole_database=False):
     return result
 
 
+def runtime_fingerprint(path):
+    if path.suffix not in {".db", ".sqlite"}:
+        if path.name in PERSISTENT:
+            json.loads(path.read_bytes())
+        return file_digest(path)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise RuntimeError("session database integrity failure")
+        digest = hashlib.sha256()
+        for line in db.iterdump():
+            digest.update(line.encode() + b"\n")
+        return digest.hexdigest()
+
+
 def runtime_snapshot(stage=None):
     inventory = {}
     for name in RUNTIME_VOLUMES:
@@ -2094,35 +2108,24 @@ def runtime_snapshot(stage=None):
             if not path.is_file():
                 continue
             relative = path.relative_to(base)
-            if path.name not in PERSISTENT:
-                if (relative.as_posix() == "data/rule-map/checks.json"
-                        or path.name.startswith(".") or path.name.endswith(("-wal", "-shm", ".lock", ".tmp", ".log", ".pyc"))
-                        or re.search(r"heartbeat|status|lease|credential|token|cache|sandbox", str(relative), re.I)):
-                    continue
-                # No customer filename, path or content in logs.
-                ref = hashlib.sha256(relative.as_posix().encode()).hexdigest()[:12]
-                raise RuntimeError(f"unclassified persistent state in {name} ({ref}); review before backup")
-            if path.name == "supervisor_team.db":
-                with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-                    if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                        raise RuntimeError("session database integrity failure")
-                    digest = hashlib.sha256()
-                    for line in db.iterdump():
-                        digest.update(line.encode() + b"\n")
-                    if stage:
-                        target = stage / name / relative
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        with closing(sqlite3.connect(target)) as copy:
-                            db.backup(copy)
-                    fingerprint = digest.hexdigest()
-            else:
-                json.loads(path.read_bytes())
-                fingerprint = file_digest(path)
-                if stage:
-                    target = stage / name / relative
-                    target.parent.mkdir(parents=True, exist_ok=True)
+            # Rebuildable work files, mirrors of originals kept elsewhere, and credentials stay out.
+            if path.name not in PERSISTENT and (
+                    relative.as_posix() == "data/rule-map/checks.json" or relative.parts[0] == "runtime"
+                    or any(part.startswith(".") for part in relative.parts)
+                    or path.name.endswith(("-wal", "-shm", ".lock", ".tmp", ".log", ".pyc"))
+                    or re.search(r"heartbeat|status|lease|credential|token|cache|sandbox|office-(?:mirror|drop)", str(relative), re.I)):
+                continue
+            # A file the program started writing later is saved like the rest. Refusing it used to fail
+            # every nightly backup of a customer who had merely uploaded one office file.
+            inventory[name][str(relative)] = runtime_fingerprint(path)
+            if stage:
+                target = stage / name / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if path.suffix in {".db", ".sqlite"}:
+                    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db, closing(sqlite3.connect(target)) as copy:
+                        db.backup(copy)
+                else:
                     shutil.copyfile(path, target)
-            inventory[name][str(relative)] = fingerprint
     return inventory
 
 
@@ -2323,7 +2326,7 @@ def restore_data(stage, state, *, disaster, window=None):
         for name, entries in meta["volumes"].items():
             for entry in entries:
                 rel = Path(entry)
-                if rel.is_absolute() or ".." in rel.parts or rel.name not in PERSISTENT:
+                if rel.is_absolute() or ".." in rel.parts:
                     raise RuntimeError("invalid persistent state entry")
                 dest = volume(name) / rel
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -2637,11 +2640,19 @@ def backup_instance(args):
     try:
         os.mkdir(snap_dir, 0o700)
         window = freeze(state)
+        meta = None
         try:
             meta = snapshot(state, snap_dir, window, args.label, rehearsal=args.rehearsal)
         finally:
             if closed_window(state) == window:
-                resume(state)
+                try:
+                    resume(state)
+                except Exception:
+                    # The site is open again and only an optional worker failed its check (for example the duty
+                    # desk's last task went wrong). The set is complete; deleting it lost that night's backup.
+                    if meta is None or (current_state() or {}).get("status") != "installed":
+                        raise
+                    result["workers"] = "failed"
             else:
                 raise RuntimeError("backup isolation changed; site left in maintenance_interrupted state")
         local.update(status="ok", last_ok_at=meta["created_at"])
@@ -3151,9 +3162,11 @@ def update_instance(args):
     recreate_erp = ids["erp"] != previous["image_ids"]["erp"] or schema_migrated or (
         reoverlaid_custom is not None and reoverlaid_custom is not old_custom
     )
-    resume(candidate, recreate_erp=recreate_erp)
+    # Before resume: an unhealthy duty worker makes resume raise with the site already on this version,
+    # and the nightly backup would keep running the previous version's program.
     if candidate.get("mode") == "live":
         ensure_backup_timer()
+    resume(candidate, recreate_erp=recreate_erp)
     return {"status": "updated", "health": candidate["health"], "resources": candidate["resources"],
             "company_profile_transition": transition, "schema_migrated": schema_migrated,
             "snapshot_id": snap_id, "snapshot_path": str(snap_dir)}
@@ -5312,17 +5325,9 @@ def verify_offsite_drill(args: argparse.Namespace) -> dict[str, Any]:
             for entry, expected_fp in entries.items():
                 rel = Path(entry)
                 target = stage / vname / rel
-                if rel.is_absolute() or ".." in rel.parts or rel.name not in PERSISTENT or not target.is_file() or target.is_symlink():
+                if rel.is_absolute() or ".." in rel.parts or not target.is_file() or target.is_symlink():
                     raise RuntimeError("invalid persistent runtime file in snapshot")
-                if target.name == "supervisor_team.db":
-                    with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as db:
-                        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                            raise RuntimeError("snapshot session database integrity failure")
-                        actual_fp = hashlib.sha256(b"".join(ln.encode("utf-8") + b"\n" for ln in db.iterdump())).hexdigest()
-                else:
-                    json.loads(target.read_bytes())
-                    actual_fp = file_digest(target)
-                if actual_fp != expected_fp:
+                if runtime_fingerprint(target) != expected_fp:
                     raise RuntimeError(f"snapshot persistent volume digest mismatch in {vname}")
 
         snap_custom = meta.get("custom_pack")

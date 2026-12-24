@@ -554,7 +554,7 @@ def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp
     public = cli.PUBLIC_REPOSITORY + "/.github/workflows/generic-images.yml@refs/"
     locks = {k: digest for k in ("generic.lock.json", "package-lock.json")}
     for change in (dict(source_sha="b" * 40), dict(github_run_attempt=0), dict(workflow_ref="unverified"),
-                   dict(installer_min="v0.9.5-preview.1"), dict(workers=["health"]), dict(images=images[1:]),
+                   dict(installer_min="v0.9.6-preview.1"), dict(workers=["health"]), dict(images=images[1:]),
                    dict(images=[dict(images[0], config_id="sha256:" + "a" * 64), *images[1:]]),
                    dict(workflow_ref=cli.PUBLIC_REPOSITORY + "/.github/workflows/erpnext-image.yml@refs/heads/main"),
                    dict(workflow_ref=public + "heads/dev"), dict(workflow_ref=public + "tags/latest"),
