@@ -1,5 +1,39 @@
 # Changelog
 
+## v0.9.4
+
+本版只改下载：国内装得下来。系统功能、账本和三件镜像都和 v0.9.3 一样。
+
+- 安装或升级时，公司时区在国内的，镜像先走国内镜像站，不通自动换下一条，最后才走官方地址。每份镜像照旧按固定摘要核对，内容不对会被拒收。时区不在国内的，照旧走官方地址。
+- 机器上已经有自己的镜像站设置的，一律不动。
+- 下载时会写正在下哪一份、从哪条路下。没下下来会说清先查什么，原样再运行一次即可，下好的部分不会重下。
+- 说明书补了 Ubuntu 自带的 Docker 包、国内下载慢怎么办、源码克隆卡住怎么办。
+
+安装器沿用 v0.9.3 的[官方托管机构建的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/50762420182)，对应本仓提交 `aac3b7b39d424a641fb5e062066b56b7af3a6f49`。镜像地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `8f4a4a0aaea388d45521722e11a12f46f2358f8b114490797b09766b18ac4806`。
+
+**核验方法**
+
+在官方仓库的固定版本目录中运行。两份证明都应来自发布标签对应的提交。
+
+```bash
+git checkout --detach refs/tags/v0.9.4 &&
+python3 scripts/verify_checksums.py &&
+gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.9.4 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners &&
+gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.9.4 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
+```
+
+**已知限制**
+
+国内镜像站由第三方维护，都不通时会改走官方地址，可能要几个小时。从旧版 Docker 升到 29 的机器认不了镜像站设置，安装器会提示，办法见安装说明“国内下载慢或下不来”。本版不分发桌面或手机安装包。
+
+**Highlights (English)**
+
+Version `v0.9.4` only changes how images are downloaded. When the company time zone is in mainland China, install and update try domestic registry mirrors first and fall back to the official registries. Every image is still pinned and checked by digest, and existing mirror settings on the host are left alone. The three images are the same as in `v0.9.3`.
+
 ## v0.9.3
 
 本版修正采购、资金和客户对账的数字，简化新站建档和日常值班。

@@ -61,7 +61,7 @@ def _load_toml(text: str) -> dict[str, Any]:
     return tomllib.loads(text)
 
 
-VERSION = "0.9.3"
+VERSION = "0.9.4"
 COMPOSE_PROJECT = "bizhub"
 RUNTIME_CONTAINER = "bizhub-runtime"
 EDGE_CONTAINER = "bizhub-edge"
@@ -1631,6 +1631,69 @@ def release_manifest(source):
     return data
 
 
+# 国内直连 Docker Hub 不通、ghcr.io 每秒 1.5 MB（2026-12-24 国内宽带直连实测），镜像站每秒几十 MB。
+# 用 Docker 自带的“按仓库指定镜像站”：排前面的先走，不通它自己换下一个，最后才走官方地址。
+# 只给 pull：只按摘要取内容，内容不对 Docker 自己拒收；这台机器上别的软件按标签找版本，仍旧问官方。
+# 29.1 起每次拉完还要问一句“有没有附带签名”，不给 referrers 就会去敲官方的门，敲不开整张算失败；29.0 又不认这个词。
+IMAGE_MIRRORS = {
+    "ghcr.io": ("https://ghcr.io", ("https://ghcr.nju.edu.cn", "https://ghcr.1ms.run")),
+    "docker.io": ("https://registry-1.docker.io", ("https://docker.m.daocloud.io", "https://docker.1ms.run")),
+}
+CHINA_TIMEZONES = {"Asia/Shanghai", "Asia/Chongqing", "Asia/Urumqi", "Asia/Harbin", "Asia/Kashgar"}
+IMAGE_LABELS = {"erp": "账本程序（约 2.6 GB，最大的一份）", "runtime": "业务程序", "edge": "网页", "mariadb": "数据库", "redis": "缓存"}
+
+
+def reachable(base):
+    try:
+        with build_opener(ProxyHandler({})).open(base + "/v2/", timeout=8):
+            return True
+    except HTTPError as exc:
+        return exc.code == 401  # 要先领匿名令牌，算通
+    except OSError:
+        return False
+
+
+def use_image_mirrors(plan):
+    """时区在国内的，先走国内镜像站。已有的镜像站设置一律不动。"""
+    if (plan.get("company_profile") or {}).get("timezone") not in CHINA_TIMEZONES:
+        return
+    info = json.loads(run(["docker", "info", "--format", "{{json .}}"]).stdout)
+    if "io.containerd.snapshotter.v1" not in json.dumps(info.get("DriverStatus")):
+        print("这台机器的 Docker 用的是老的存放方式，认不了国内镜像站的设置，只能走官方地址，可能很慢或下不来。"
+              "办法见说明书“国内下载慢或下不来”。", file=sys.stderr)
+        return
+    version = [int(part) for part in re.findall(r"\d+", info["ServerVersion"])[:2]]
+    allowed = '"pull", "referrers"' if version >= [29, 1] else '"pull"'
+    ours = "# 由 BizHub 安装器写入\n"
+    for registry, (official, mirrors) in IMAGE_MIRRORS.items():
+        path = ROOT / "etc/docker/certs.d" / registry / "hosts.toml"
+        text = f'{ours}server = "{official}"\n' + "".join(f'\n[host."{mirror}"]\n  capabilities = [{allowed}]\n' for mirror in mirrors)
+        if registry == "docker.io" and (info.get("RegistryConfig") or {}).get("Mirrors") or path.exists() and not path.read_text(encoding="utf-8").startswith(ours):
+            print(f"{registry}：沿用这台机器上已有的镜像站设置。", file=sys.stderr)
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        for source in mirrors:
+            if reachable(source):
+                print(f"{registry} 的镜像从国内镜像站 {source[8:]} 下。", file=sys.stderr)
+                break
+            print(f"{source[8:]} 不通，换下一条。", file=sys.stderr)
+        else:
+            print(f"国内镜像站都不通，改走官方地址 {registry}，会慢很多，可能要几个小时。也可以按 Ctrl+C 停下，过一会儿再运行同一条命令。", file=sys.stderr)
+
+
+def pull_image(name, ref):
+    label = IMAGE_LABELS.get(name, name)
+    print(f"正在下载：{label}", file=sys.stderr)
+    try:
+        run(["docker", "pull", ref])
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(
+            f"{label}没下下来，镜像站和官方地址都没拉动。先看这台机器能不能上网，过几分钟把同一条命令原样再运行一次，"
+            "下好的部分不会重下；还是不行，看说明书“国内下载慢或下不来”。Docker 的原话："
+            + ((exc.stderr or "").strip().splitlines() or ["没有说明"])[-1]) from exc
+
+
 def pull_registry_images(manifest):
     """Pull each reviewed digest layer by layer, then bind it to the manifest identity."""
     expected = f"{REVIEWED_MANIFEST_SHA256}  manifest.json".encode("ascii")
@@ -1638,7 +1701,7 @@ def pull_registry_images(manifest):
         raise ValueError("SHA256SUMS differs from reviewed manifest")
     for image in manifest["images"]:
         name, ref = image["name"], image["registry_ref"]
-        run(["docker", "pull", ref])
+        pull_image(name, ref)
         payload = json.loads(run(["docker", "image", "inspect", ref]).stdout)
         if not isinstance(payload, list) or len(payload) != 1 or not isinstance(payload[0], dict):
             raise RuntimeError(f"pulled {name} image inspection is invalid")
@@ -1693,6 +1756,7 @@ def prepare_images(plan, *, custom_state: Any = _AUTO_CUSTOM):
     if plan["source"].get("manifest_sha256") != REVIEWED_MANIFEST_SHA256:
         raise RuntimeError("image manifest differs from approved plan")
     manifest = release_manifest(plan["source"])
+    use_image_mirrors(plan)
     if manifest:
         load_manifest_images(manifest)
     else:
@@ -1701,7 +1765,7 @@ def prepare_images(plan, *, custom_state: Any = _AUTO_CUSTOM):
     pulled = {image["name"] for image in manifest["images"]} if manifest and registry_transport(manifest) else set()
     for key, ref in plan["images"].items():
         if key not in IMAGE_BUNDLES and key not in pulled:
-            run(["docker", "pull", ref])
+            pull_image(key, ref)
         image = json.loads(run(["docker", "image", "inspect", ref]).stdout)[0]
         if manifest and key in IMAGE_BUNDLES and (
                 image["Id"] != IMAGE_BUNDLES[key]["image_id"]

@@ -4,7 +4,7 @@ status: stable
 repository:
   id: github://kingcharleslzy-ai/bizhub-bos
   url: https://github.com/kingcharleslzy-ai/bizhub-bos
-  release_tag: v0.9.3
+  release_tag: v0.9.4
   checksums_path: install/CHECKSUMS.sha256
 
 delivery:
