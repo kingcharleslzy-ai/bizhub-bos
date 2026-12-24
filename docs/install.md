@@ -88,8 +88,10 @@
 
 | 渠道 | 固定版本 | 身份 | 用途 |
 | --- | --- | --- | --- |
-| 正式通用版（推荐） | [`v0.9.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.3) | 解析并核验这个固定标签 | 通用底座 `aac3b7b39d42`，修正指定仓库、采购合计、现金余额和客户对账，改进新站建档 |
-| 上一正式版 | [`v0.9.2`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.2) | `8e7c13963e7b0457fd54ee52cf0f1a5d19a69a08` | 通用底座 `6060149b579b`，修复登录后停在原页和带端口访问时实时推送中断的问题 |
+| 正式通用版（推荐） | [`v0.9.5`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.5) | 解析并核验这个固定标签 | 通用底座 `aac3b7b39d42`（和 v0.9.3 同一套镜像），和总管说过话以后每晚备份、升级不再失败 |
+| 上一正式版 | [`v0.9.4`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.4) | `cce7be96e2d0c994d6f0c79af38c3d813e1dedfa` | 通用底座 `aac3b7b39d42`（和 v0.9.3 同一套镜像），国内安装和升级先走国内镜像站 |
+| 旧正式版 | [`v0.9.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.3) | `66c45dd9e9394e4d5d1c054944915f517997786c` | 通用底座 `aac3b7b39d42`，修正指定仓库、采购合计、现金余额和客户对账，改进新站建档 |
+| 旧正式版 | [`v0.9.2`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.2) | `8e7c13963e7b0457fd54ee52cf0f1a5d19a69a08` | 通用底座 `6060149b579b`，修复登录后停在原页和带端口访问时实时推送中断的问题 |
 | 旧正式版 | [`v0.9.1`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.1) | `88cf24c0235fa94129abf3d79461383e52d2449b` | 通用底座 `c9623f3a5451`，管理员批准后即可开业 |
 | 旧正式版 | [`v0.9.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.0) | `ea0ced8a1d4b8a7e5898dd1efcdac7726f4a18db` | 通用底座 `5f35bf867411`，开放业务前须通过异地恢复演练 |
 | 旧正式版 | [`v0.8.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0) | 解析并核验这个固定标签 | 通用底座 `360724781273`，供已装用户核验或回退对照 |
@@ -104,7 +106,7 @@
 > 不要把它的 `origin` 改成新地址，否则安装器会以“来源不是官方公开仓”拒绝。
 > 改名后发布的固定版本起只认新地址 `kingcharleslzy-ai/bizhub-bos`。
 
-正式通用版 `v0.9.3` 的发布工作流先检查私有词，在全新 Ubuntu 24.04 上匿名拉取三件镜像，跑通冷装、九步业务流、备份恢复和
+正式通用版 `v0.9.5` 的发布工作流先检查私有词，在全新 Ubuntu 24.04 上匿名拉取三件镜像，跑通冷装、九步业务流、备份恢复和
 升级回退，再对校验和清单与镜像清单做 GitHub 制品证明。每套真实部署在客户数据进入前，仍须自行核验自己的 HTTPS 证书、域名或
 Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入方或装进已有的私有系统。
 
@@ -142,17 +144,26 @@ codex plugin list --json
 `bizhub-core`。如果你的助手没有这些命令，就在它的插件目录里添加同一个钉住
 提交号的仓库来源。不要把文件复制进全局技能目录，也不要再注册第二个 MCP。
 
-**也可以自己用命令行装**。在目标机通过已批准的 SSH 会话，从官方公开仓拉取固定标签。先核对标签、40 位提交号和校验和，再按[本版核验方法](../CHANGELOG.md#v093)验签，通过后才运行预检。GitHub 发布页的源码包 ZIP 不含提交、标签与官方仓来源元数据，直接解压运行 `bizhubctl plan` 会被来源核验拦截。
+**也可以自己用命令行装**。在目标机通过已批准的 SSH 会话，从官方公开仓拉取固定标签。先核对标签、40 位提交号和校验和，再按[本版核验方法](../CHANGELOG.md#v095)验签，通过后才运行预检。GitHub 发布页的源码包 ZIP 不含提交、标签与官方仓来源元数据，直接解压运行 `bizhubctl plan` 会被来源核验拦截。
 
 ```bash
-git clone --branch v0.9.3 --depth 1 https://github.com/kingcharleslzy-ai/bizhub-bos.git
+git clone --branch v0.9.5 --depth 1 https://github.com/kingcharleslzy-ai/bizhub-bos.git
 cd bizhub-bos
 git tag --points-at HEAD
 git rev-parse HEAD
 python3 scripts/verify_checksums.py
 ```
 
-验签通过后，在同一目录继续。
+验签要用 GitHub 的命令行工具 `gh`。没装也能继续：安装器会改按固定摘要核对镜像，并提示一句。
+机器上还没有 Docker 的，Ubuntu 24.04 直接用系统自带的包装，国内源就下得动：
+
+```bash
+sudo apt-get update && sudo apt-get install -y docker.io docker-compose-v2
+```
+
+其他系统按 [Docker 官方步骤](https://docs.docker.com/engine/install/ubuntu/)装 Docker Engine 29 以上和 Compose 插件。
+
+核验通过后，在同一目录继续。
 
 ```bash
 sudo ./bizhubctl preflight
@@ -184,6 +195,32 @@ sudo ./bizhubctl status
 
 固定路径：配置 `/etc/bizhub`；数据库和安装状态 `/var/lib/bizhub`；备份
 `/var/backups/bizhub`。
+
+<a id="china-download"></a>
+#### 国内下载慢或下不来
+
+安装要下约 3 GB 镜像，屏幕上会写正在下哪一份、从哪条路下；单份下载期间没有输出是正常的。
+`--timezone` 填国内时区（如 `Asia/Shanghai`）的，安装和升级都先走国内镜像站，不通自动换下一条，最后才走官方地址。
+内容按固定摘要核对，镜像站给错了 Docker 会拒收。做法是在 `/etc/docker/certs.d/ghcr.io/` 和 `/etc/docker/certs.d/docker.io/`
+各写一个 `hosts.toml`；这两处已经有你自己的设置的，一律不动。
+
+- **提示没下下来**：先确认这台机器能上网，过几分钟把同一条命令原样再运行一次，下好的部分不会重下。
+- **公司有自己的镜像站**：把地址写进上面两个文件，删掉第一行“由 BizHub 安装器写入”（留着的话下次会被改回来），格式见 [containerd 说明](https://containerd.io/docs/2.1/hosts/)，再运行安装。
+- **提示 Docker 是老的存放方式**：Docker 29 以上全新安装的才认这个设置，从旧版升上来的不认。机器上没有别的容器在用的，
+  在 `/etc/docker/daemon.json` 里加 `{"features": {"containerd-snapshotter": true}}`，再 `sudo systemctl restart docker`；
+  换了以后原来下好的镜像要重新下，已经在用本系统的不要自己换。
+- **源码克隆卡住**：国内连 GitHub 时快时慢，同一份 6 MB 的源码快时几秒，慢时几分钟不动。超过一分钟没动静，按 Ctrl+C 再来一次；
+  试两次还不行，从加速站克隆，再把来源改回官方：
+
+  ```bash
+  git clone --branch v0.9.5 --depth 1 https://ghproxy.net/https://github.com/kingcharleslzy-ai/bizhub-bos.git
+  cd bizhub-bos
+  git remote set-url origin https://github.com/kingcharleslzy-ai/bizhub-bos.git
+  git rev-parse HEAD
+  ```
+
+  最后打印的 40 位提交号要和 GitHub 发布页上的一模一样才能装；对上了，内容就是官方那份。加速站是别人办的，哪天不通换一个就行。
+- 发布页附件和 `raw.githubusercontent.com` 国内常打不开，安装用不到它们。
 
 ### 第 3 步：管理员批准开放业务（备份自动开启）
 
@@ -260,6 +297,8 @@ bizhubctl install 或 update
 - 不要为了绕过失败的检查而把应用端口暴露到公网、关闭认证、直接改数据库或删除已有数据。
 
 ## 可选通用工人
+
+**这一版先别开自动读单（`generic_reader`），也不用为总管对话填模型钥匙：这两项还用不了，等下一版。**
 
 全局后台循环和所有可选工人默认关闭。可通过 `--worker` 按需开启一个或多个组合工种（例如 `--worker channel_intake,generic_reader`），也可与 `--cloud-duty agno_api` 同时并存开启（单台主机即可同时运行多渠道收件、自动读单与云端值班）；`--worker off` 关闭。支持直连客户自配的国内大模型接口（如 DeepSeek、Kimi、通义千问）或兼容模型网关，不强制绑定老微信群名单。详见[工人前提和签名镜像组](operations.md#generic-workers)。
 
