@@ -61,7 +61,7 @@ def _load_toml(text: str) -> dict[str, Any]:
     return tomllib.loads(text)
 
 
-VERSION = "0.9.3"
+VERSION = "0.9.5"
 COMPOSE_PROJECT = "bizhub"
 RUNTIME_CONTAINER = "bizhub-runtime"
 EDGE_CONTAINER = "bizhub-edge"
@@ -1631,6 +1631,69 @@ def release_manifest(source):
     return data
 
 
+# 国内直连 Docker Hub 不通、ghcr.io 每秒 1.5 MB（2026-12-24 国内宽带直连实测），镜像站每秒几十 MB。
+# 用 Docker 自带的“按仓库指定镜像站”：排前面的先走，不通它自己换下一个，最后才走官方地址。
+# 只给 pull：只按摘要取内容，内容不对 Docker 自己拒收；这台机器上别的软件按标签找版本，仍旧问官方。
+# 29.1 起每次拉完还要问一句“有没有附带签名”，不给 referrers 就会去敲官方的门，敲不开整张算失败；29.0 又不认这个词。
+IMAGE_MIRRORS = {
+    "ghcr.io": ("https://ghcr.io", ("https://ghcr.nju.edu.cn", "https://ghcr.1ms.run")),
+    "docker.io": ("https://registry-1.docker.io", ("https://docker.m.daocloud.io", "https://docker.1ms.run")),
+}
+CHINA_TIMEZONES = {"Asia/Shanghai", "Asia/Chongqing", "Asia/Urumqi", "Asia/Harbin", "Asia/Kashgar"}
+IMAGE_LABELS = {"erp": "账本程序（约 2.6 GB，最大的一份）", "runtime": "业务程序", "edge": "网页", "mariadb": "数据库", "redis": "缓存"}
+
+
+def reachable(base):
+    try:
+        with build_opener(ProxyHandler({})).open(base + "/v2/", timeout=8):
+            return True
+    except HTTPError as exc:
+        return exc.code == 401  # 要先领匿名令牌，算通
+    except OSError:
+        return False
+
+
+def use_image_mirrors(plan):
+    """时区在国内的，先走国内镜像站。已有的镜像站设置一律不动。"""
+    if (plan.get("company_profile") or {}).get("timezone") not in CHINA_TIMEZONES:
+        return
+    info = json.loads(run(["docker", "info", "--format", "{{json .}}"]).stdout)
+    if "io.containerd.snapshotter.v1" not in json.dumps(info.get("DriverStatus")):
+        print("这台机器的 Docker 用的是老的存放方式，认不了国内镜像站的设置，只能走官方地址，可能很慢或下不来。"
+              "办法见说明书“国内下载慢或下不来”。", file=sys.stderr)
+        return
+    version = [int(part) for part in re.findall(r"\d+", info["ServerVersion"])[:2]]
+    allowed = '"pull", "referrers"' if version >= [29, 1] else '"pull"'
+    ours = "# 由 BizHub 安装器写入\n"
+    for registry, (official, mirrors) in IMAGE_MIRRORS.items():
+        path = ROOT / "etc/docker/certs.d" / registry / "hosts.toml"
+        text = f'{ours}server = "{official}"\n' + "".join(f'\n[host."{mirror}"]\n  capabilities = [{allowed}]\n' for mirror in mirrors)
+        if registry == "docker.io" and (info.get("RegistryConfig") or {}).get("Mirrors") or path.exists() and not path.read_text(encoding="utf-8").startswith(ours):
+            print(f"{registry}：沿用这台机器上已有的镜像站设置。", file=sys.stderr)
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        for source in mirrors:
+            if reachable(source):
+                print(f"{registry} 的镜像从国内镜像站 {source[8:]} 下。", file=sys.stderr)
+                break
+            print(f"{source[8:]} 不通，换下一条。", file=sys.stderr)
+        else:
+            print(f"国内镜像站都不通，改走官方地址 {registry}，会慢很多，可能要几个小时。也可以按 Ctrl+C 停下，过一会儿再运行同一条命令。", file=sys.stderr)
+
+
+def pull_image(name, ref):
+    label = IMAGE_LABELS.get(name, name)
+    print(f"正在下载：{label}", file=sys.stderr)
+    try:
+        run(["docker", "pull", ref])
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError(
+            f"{label}没下下来，镜像站和官方地址都没拉动。先看这台机器能不能上网，过几分钟把同一条命令原样再运行一次，"
+            "下好的部分不会重下；还是不行，看说明书“国内下载慢或下不来”。Docker 的原话："
+            + ((exc.stderr or "").strip().splitlines() or ["没有说明"])[-1]) from exc
+
+
 def pull_registry_images(manifest):
     """Pull each reviewed digest layer by layer, then bind it to the manifest identity."""
     expected = f"{REVIEWED_MANIFEST_SHA256}  manifest.json".encode("ascii")
@@ -1638,7 +1701,7 @@ def pull_registry_images(manifest):
         raise ValueError("SHA256SUMS differs from reviewed manifest")
     for image in manifest["images"]:
         name, ref = image["name"], image["registry_ref"]
-        run(["docker", "pull", ref])
+        pull_image(name, ref)
         payload = json.loads(run(["docker", "image", "inspect", ref]).stdout)
         if not isinstance(payload, list) or len(payload) != 1 or not isinstance(payload[0], dict):
             raise RuntimeError(f"pulled {name} image inspection is invalid")
@@ -1693,6 +1756,7 @@ def prepare_images(plan, *, custom_state: Any = _AUTO_CUSTOM):
     if plan["source"].get("manifest_sha256") != REVIEWED_MANIFEST_SHA256:
         raise RuntimeError("image manifest differs from approved plan")
     manifest = release_manifest(plan["source"])
+    use_image_mirrors(plan)
     if manifest:
         load_manifest_images(manifest)
     else:
@@ -1701,7 +1765,7 @@ def prepare_images(plan, *, custom_state: Any = _AUTO_CUSTOM):
     pulled = {image["name"] for image in manifest["images"]} if manifest and registry_transport(manifest) else set()
     for key, ref in plan["images"].items():
         if key not in IMAGE_BUNDLES and key not in pulled:
-            run(["docker", "pull", ref])
+            pull_image(key, ref)
         image = json.loads(run(["docker", "image", "inspect", ref]).stdout)[0]
         if manifest and key in IMAGE_BUNDLES and (
                 image["Id"] != IMAGE_BUNDLES[key]["image_id"]
@@ -2019,6 +2083,20 @@ def evidence(state, decrypt=True, *, whole_database=False):
     return result
 
 
+def runtime_fingerprint(path):
+    if path.suffix not in {".db", ".sqlite"}:
+        if path.name in PERSISTENT:
+            json.loads(path.read_bytes())
+        return file_digest(path)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise RuntimeError("session database integrity failure")
+        digest = hashlib.sha256()
+        for line in db.iterdump():
+            digest.update(line.encode() + b"\n")
+        return digest.hexdigest()
+
+
 def runtime_snapshot(stage=None):
     inventory = {}
     for name in RUNTIME_VOLUMES:
@@ -2030,35 +2108,24 @@ def runtime_snapshot(stage=None):
             if not path.is_file():
                 continue
             relative = path.relative_to(base)
-            if path.name not in PERSISTENT:
-                if (relative.as_posix() == "data/rule-map/checks.json"
-                        or path.name.startswith(".") or path.name.endswith(("-wal", "-shm", ".lock", ".tmp", ".log", ".pyc"))
-                        or re.search(r"heartbeat|status|lease|credential|token|cache|sandbox", str(relative), re.I)):
-                    continue
-                # No customer filename, path or content in logs.
-                ref = hashlib.sha256(relative.as_posix().encode()).hexdigest()[:12]
-                raise RuntimeError(f"unclassified persistent state in {name} ({ref}); review before backup")
-            if path.name == "supervisor_team.db":
-                with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-                    if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                        raise RuntimeError("session database integrity failure")
-                    digest = hashlib.sha256()
-                    for line in db.iterdump():
-                        digest.update(line.encode() + b"\n")
-                    if stage:
-                        target = stage / name / relative
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        with closing(sqlite3.connect(target)) as copy:
-                            db.backup(copy)
-                    fingerprint = digest.hexdigest()
-            else:
-                json.loads(path.read_bytes())
-                fingerprint = file_digest(path)
-                if stage:
-                    target = stage / name / relative
-                    target.parent.mkdir(parents=True, exist_ok=True)
+            # Rebuildable work files, mirrors of originals kept elsewhere, and credentials stay out.
+            if path.name not in PERSISTENT and (
+                    relative.as_posix() == "data/rule-map/checks.json" or relative.parts[0] == "runtime"
+                    or any(part.startswith(".") for part in relative.parts)
+                    or path.name.endswith(("-wal", "-shm", ".lock", ".tmp", ".log", ".pyc"))
+                    or re.search(r"heartbeat|status|lease|credential|token|cache|sandbox|office-(?:mirror|drop)", str(relative), re.I)):
+                continue
+            # A file the program started writing later is saved like the rest. Refusing it used to fail
+            # every nightly backup of a customer who had merely uploaded one office file.
+            inventory[name][str(relative)] = runtime_fingerprint(path)
+            if stage:
+                target = stage / name / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if path.suffix in {".db", ".sqlite"}:
+                    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db, closing(sqlite3.connect(target)) as copy:
+                        db.backup(copy)
+                else:
                     shutil.copyfile(path, target)
-            inventory[name][str(relative)] = fingerprint
     return inventory
 
 
@@ -2259,7 +2326,7 @@ def restore_data(stage, state, *, disaster, window=None):
         for name, entries in meta["volumes"].items():
             for entry in entries:
                 rel = Path(entry)
-                if rel.is_absolute() or ".." in rel.parts or rel.name not in PERSISTENT:
+                if rel.is_absolute() or ".." in rel.parts:
                     raise RuntimeError("invalid persistent state entry")
                 dest = volume(name) / rel
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -2573,11 +2640,19 @@ def backup_instance(args):
     try:
         os.mkdir(snap_dir, 0o700)
         window = freeze(state)
+        meta = None
         try:
             meta = snapshot(state, snap_dir, window, args.label, rehearsal=args.rehearsal)
         finally:
             if closed_window(state) == window:
-                resume(state)
+                try:
+                    resume(state)
+                except Exception:
+                    # The site is open again and only an optional worker failed its check (for example the duty
+                    # desk's last task went wrong). The set is complete; deleting it lost that night's backup.
+                    if meta is None or (current_state() or {}).get("status") != "installed":
+                        raise
+                    result["workers"] = "failed"
             else:
                 raise RuntimeError("backup isolation changed; site left in maintenance_interrupted state")
         local.update(status="ok", last_ok_at=meta["created_at"])
@@ -3087,9 +3162,11 @@ def update_instance(args):
     recreate_erp = ids["erp"] != previous["image_ids"]["erp"] or schema_migrated or (
         reoverlaid_custom is not None and reoverlaid_custom is not old_custom
     )
-    resume(candidate, recreate_erp=recreate_erp)
+    # Before resume: an unhealthy duty worker makes resume raise with the site already on this version,
+    # and the nightly backup would keep running the previous version's program.
     if candidate.get("mode") == "live":
         ensure_backup_timer()
+    resume(candidate, recreate_erp=recreate_erp)
     return {"status": "updated", "health": candidate["health"], "resources": candidate["resources"],
             "company_profile_transition": transition, "schema_migrated": schema_migrated,
             "snapshot_id": snap_id, "snapshot_path": str(snap_dir)}
@@ -5248,17 +5325,9 @@ def verify_offsite_drill(args: argparse.Namespace) -> dict[str, Any]:
             for entry, expected_fp in entries.items():
                 rel = Path(entry)
                 target = stage / vname / rel
-                if rel.is_absolute() or ".." in rel.parts or rel.name not in PERSISTENT or not target.is_file() or target.is_symlink():
+                if rel.is_absolute() or ".." in rel.parts or not target.is_file() or target.is_symlink():
                     raise RuntimeError("invalid persistent runtime file in snapshot")
-                if target.name == "supervisor_team.db":
-                    with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as db:
-                        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                            raise RuntimeError("snapshot session database integrity failure")
-                        actual_fp = hashlib.sha256(b"".join(ln.encode("utf-8") + b"\n" for ln in db.iterdump())).hexdigest()
-                else:
-                    json.loads(target.read_bytes())
-                    actual_fp = file_digest(target)
-                if actual_fp != expected_fp:
+                if runtime_fingerprint(target) != expected_fp:
                     raise RuntimeError(f"snapshot persistent volume digest mismatch in {vname}")
 
         snap_custom = meta.get("custom_pack")
