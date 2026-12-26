@@ -35,7 +35,7 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
 核对仓库、发布标签、提交号和 `install/CHECKSUMS.sha256`（用户没指定版本的，用 `docs/install.md` 固定版本表里标“推荐”的那个，告诉他一声，不让他挑；绝不用移动分支 `main`）。
 
 - **有插件命令的助手**：回读确认当前会话只启用唯一一个装在已核验发布提交上的 `bizhub-core@bizhub-public`、唯一一个 `bizhub-bootstrap` 技能与唯一一个 `bizhub-mcp`。
-- **没有插件命令的助手（如 WorkBuddy）**：不装插件和 MCP，也不在用户电脑上装 git。先按下面第 2 步连上服务器，在服务器上取固定版本、跑 `python3 scripts/verify_checksums.py`（连不动 GitHub 时照 `docs/install.md` 的“源码克隆卡住”），再读那份代码里的本文件继续。下文提到 `bizhub_…` 工具的地方，改在服务器上用 `bizhubctl` 或读网页的 `/backup-status.json`。
+- **没有插件命令的助手（如 WorkBuddy）**：不装插件和 MCP，也不在用户电脑上装 git。先按下面第 2 步连上服务器，在服务器上取固定版本、跑 `python3 scripts/verify_checksums.py`（连不动 GitHub 时照 `docs/install.md` 的“源码克隆卡住”），再读那份代码里的本文件继续。用 WorkBuddy 的，另照 `docs/install.md` 的“用 WorkBuddy 装，助手多做这六件”做。下文提到 `bizhub_…` 工具的地方，改在服务器上用 `bizhubctl` 或读网页的 `/backup-status.json`。
 
 ### 2. 用大白话问清三件事（目标机器、访问方式、公司信息）
 
