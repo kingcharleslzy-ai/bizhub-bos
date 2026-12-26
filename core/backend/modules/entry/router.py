@@ -21,12 +21,12 @@ from . import expense, prefill, service
 
 router = APIRouter(prefix="/api/entry", tags=["entry"])
 logger = logging.getLogger(__name__)
-_SESSION_ROLES = frozenset({"admin", "entry"})
+_SESSION_ROLES = frozenset({"admin", "entry", "finance"})  # 财务兼录单岗时才有录入权，见 auth.py
 
 
 @asynccontextmanager
 async def _session(claims, *, read_only: bool = False):
-    from backend.modules.platform.operations.public import LedgerError, LedgerUnavailable, LedgerStockShortage
+    from backend.modules.platform.operations.public import LedgerError, LedgerUnavailable, LedgerStockShortage, refusal_text
 
     if not settings.manual_entry_enabled:
         raise HTTPException(404, "本站没有开员工录入")
@@ -43,9 +43,9 @@ async def _session(claims, *, read_only: bool = False):
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
     except (ValueError, LedgerStockShortage) as exc:
-        raise HTTPException(409, str(exc)) from exc
+        raise HTTPException(409, refusal_text(exc)) from exc
     except LedgerError as exc:
-        raise HTTPException(403 if exc.status_code in (401, 403) else 409, str(exc)) from exc
+        raise HTTPException(403 if exc.status_code in (401, 403) else 409, refusal_text(exc)) from exc
     except (LedgerUnavailable, TimeoutError) as exc:
         raise HTTPException(503, "账本暂时连不上，结果待核，请稍后在列表里核对") from exc
 
@@ -142,7 +142,7 @@ async def entry_boot(claims=Depends(require_auth)):
     async with _session(claims, read_only=True) as erp:
         scenes = await service.scene_grants(erp)
         names = await _supervisors(erp, claims)
-        expense_open = not await expense.hrms_installed(erp)
+        expense_open = not await expense.owner.hrms_installed(erp)
     # 预填：零模型的票据、表格总能用；拍照、语音、贴文字的模型识别看 model（不能用就页面不出入口，方案 3.4）。
     # 语音看本站开没开、配没配识别钥匙（不通时页面灰掉“按住说”、切打字）。
     return {"user": claims["erpnext_user"], "account_name": claims.get("account_name"), "role": claims.get("role"),
@@ -284,21 +284,36 @@ async def entry_fulfillment_draft(payload: MovementIn, claims=Depends(require_au
     return {"status": "draft", **service.draft_summary(draft)}
 
 
+async def _review_draft(erp, action, name: str) -> tuple[Any, dict, dict]:
+    """核对和入账共用：重新映射、逐行比对、发货再看库存够不够。两边算的必须是同一份，入账才认得出预览之后变没变。"""
+    draft = await erp.get(action.target, name, live=True)
+    if int(draft.get("docstatus") or 0) != 0:
+        raise HTTPException(409, "这张单已入账或作废")
+    request = _movement(service.movement_from_draft(action, draft))
+    try:
+        preview, mapped = await action.preview(erp, request, settings.erpnext_company, drafts=True)
+        problems = action.draft_differences(draft, mapped) if mapped is not None else []
+    except ValueError as exc:  # 原单余量变了之类：照样把草稿内容交回页面，主管才改得动，不然这张草稿只剩丢弃一条路。
+        preview, problems = {"original": request.original}, [str(exc)]
+    if preview.get("draft") and preview["draft"] != name:
+        problems.append("凭证号对应的是另一张草稿")
+    if action.target == "Delivery Note":
+        from backend.modules.platform.operations.public import LedgerError
+
+        try:
+            problems += await service.stock_shortages(erp, draft.get("items") or [])
+        except LedgerError as exc:
+            if exc.status_code != 403:  # 这个账号看不了库存就不先说，账本提交时照样会拦。
+                raise
+    return request, draft, {**preview, "name": name, "draft_modified": draft.get("modified"), "problems": problems,
+                            "movement": request.canonical()}
+
+
 @router.post("/fulfillment/review")
 async def entry_fulfillment_review(payload: FulfillmentRefIn, claims=Depends(require_auth)):
     """主管核对员工存的发货、收货草稿：重新映射、逐行比对，只读。"""
-    action = _action(payload.record_type)
     async with _session(claims, read_only=True) as erp:
-        draft = await erp.get(action.target, payload.name, live=True)
-        if int(draft.get("docstatus") or 0) != 0:
-            raise HTTPException(409, "这张单已入账或作废")
-        request = _movement(service.movement_from_draft(action, draft))
-        preview, mapped = await action.preview(erp, request, settings.erpnext_company, drafts=True)
-        problems = action.draft_differences(draft, mapped) if mapped is not None else []
-        if preview.get("draft") and preview["draft"] != payload.name:
-            problems.append("凭证号对应的是另一张草稿")
-    result = {**preview, "name": payload.name, "draft_modified": draft.get("modified"), "problems": problems,
-              "movement": request.canonical()}
+        _request, _draft, result = await _review_draft(erp, _action(payload.record_type), payload.name)
     return {**result, "preview_hash": _proof(claims, result)}
 
 
@@ -306,16 +321,8 @@ async def entry_fulfillment_review(payload: FulfillmentRefIn, claims=Depends(req
 async def entry_fulfillment_apply(payload: FulfillmentRefIn, claims=Depends(require_auth)):
     action = _action(payload.record_type)
     async with _session(claims) as erp:
-        draft = await erp.get(action.target, payload.name, live=True)
-        if int(draft.get("docstatus") or 0) != 0:
-            raise HTTPException(409, "这张单已入账或作废")
-        request = _movement(service.movement_from_draft(action, draft))
-        preview, mapped = await action.preview(erp, request, settings.erpnext_company, drafts=True)
-        problems = action.draft_differences(draft, mapped) if mapped is not None else []
-        if preview.get("draft") and preview["draft"] != payload.name:
-            problems.append("凭证号对应的是另一张草稿")
-        current = {**preview, "name": payload.name, "draft_modified": draft.get("modified"), "problems": problems,
-                   "movement": request.canonical()}
+        request, draft, current = await _review_draft(erp, action, payload.name)
+        problems = current["problems"]
         if not hmac.compare_digest(payload.expected_preview_hash or "", _proof(claims, current)):
             raise HTTPException(409, detail={"message": "草稿或原单在预览之后有变化，请重新预览", "current": current})
         if problems:

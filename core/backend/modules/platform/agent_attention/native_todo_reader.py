@@ -190,10 +190,10 @@ async def resolve_native_todo(key, *, outcome, note, opened_at=None, modified=No
     action = {"op": "resolve_todo", "key": key, "outcome": outcome, "note": note,
               "expected": {row["name"]: row["modified"] for row in target["rows"]}}
     await _ledger("apply_numbered_todo_resolution")(action)
-    # 本进程刚改了待办：给人看的队列下次现算（kernel read_summary 的统一口径）。
-    from backend.kernel.runtime.public import forget_summaries
+    # 本进程刚改了待办：给人看的队列下次现算（kernel read_snapshot 的口径）。
+    from backend.kernel.runtime.public import forget_snapshots
 
-    forget_summaries()
+    forget_snapshots()
     current = next(iter(await _load("Open", key=key)), None)
     if outcome == "close":
         return {"verified": current is None, "closed": current is None}

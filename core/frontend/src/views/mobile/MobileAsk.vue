@@ -12,7 +12,10 @@ import MobileHoldToTalk from '@/components/mobile/MobileHoldToTalk.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import { useRouter } from 'vue-router'
 import BosMark from '@/components/BosMark.vue'
+import AssistantPicker from '@/components/supervisor/AssistantPicker.vue'
+import SupervisorAsks from '@/components/supervisor/SupervisorAsks.vue'
 import SupervisorFeed from '@/components/supervisor/SupervisorFeed.vue'
+import { useMobileBoard } from '@/components/mobile/mobileRead'
 import SupervisorRuns from '@/components/supervisor/SupervisorRuns.vue'
 import SupervisorModelPicker from '@/components/supervisor/SupervisorModelPicker.vue'
 import { getSupervisorViews } from '@/api'
@@ -22,7 +25,8 @@ import { setPwaUpdateHold } from '@/pwaUpdate'
 import { canAccessPath } from '@/stores/auth'
 
 const store = useSupervisorStore()
-const { messages, busy, tab, activeRunCount, canAsk, focusSignal } = store
+const { board } = useMobileBoard()
+const { messages, busy, tab, activeRunCount, canAsk, focusSignal, assistant, who } = store
 const draft = ref('')
 const heard = ref('')
 const voiceEnabled = ref(false)
@@ -39,24 +43,11 @@ function back() {
 }
 
 const scrollHost = () => content.value?.closest<HTMLElement>('[data-slot="mobile-shell-scroll"]') || null
-const scrollToEnd = useSupervisorScroll(scrollHost)
-
-// 字体和语音按钮可能晚于消息到达。重排前已在底部才跟随，保留上翻时的阅读位置。
-watch(content, (page, _, onCleanup) => {
-  const host = scrollHost()
-  if (!page || !host) return
-  let height = page.offsetHeight
-  const observer = new ResizeObserver(() => {
-    if (height - host.scrollTop - host.clientHeight <= 1) scrollToEnd()
-    height = page.offsetHeight
-  })
-  observer.observe(page)
-  onCleanup(() => observer.disconnect())
-})
+const scrollToEnd = useSupervisorScroll(scrollHost, () => content.value)
 
 const voice = useHoldToTalk({
   available: () => voiceEnabled.value && canAsk.value && !busy.value,
-  context: () => ({ pageTitle: '总管' }),
+  context: () => ({ pageTitle: who.value }),
   onPartial: (text) => { heard.value = text },
   onFinal: (text) => {
     heard.value = ''
@@ -144,17 +135,18 @@ onBeforeUnmount(() => {
 
 <template>
     <div ref="content" class="m-ask" :class="{ 'is-writing': typing || !voiceReady }">
+    <SupervisorAsks v-if="tab === 'chat'" class="m-ask__asks" :board="board" workbench="/mobile/todo" />
     <MobilePage class="m-ask__page">
-      <MobilePageHead title="问" back :runs="activeRunCount" :in-runs="tab === 'runs'" @back="back" @toggle-runs="store.selectTab(tab === 'runs' ? 'chat' : 'runs')" />
+      <MobilePageHead title="问" back :runs="assistant ? undefined : activeRunCount" :in-runs="tab === 'runs'" @back="back" @toggle-runs="store.selectTab(tab === 'runs' ? 'chat' : 'runs')" />
       <div class="m-ask__tools">
-        <span class="m-ask__brand"><BosMark />总管</span>
+        <span class="m-ask__brand"><BosMark /><AssistantPicker /></span>
         <UiButton variant="link" :disabled="!canAsk || store.unresolved.value" @click="askReset">{{ confirmingReset ? '确认清空' : '新会话' }}</UiButton>
       </div>
       <p v-if="!canAsk" class="m-ask__note">这个账号现在不能问总管。</p>
       <section class="m-ask__feed">
         <SupervisorFeed v-if="tab === 'chat'" />
         <SupervisorRuns v-else />
-        <RouterLink v-if="tab === 'chat' && !messages.length && canAccessPath('/mobile/agents')" class="m-ask__agents" to="/mobile/agents">
+        <RouterLink v-if="tab === 'chat' && !messages.length && canAccessPath('/customize/assistants')" class="m-ask__agents" to="/customize/assistants">
           <span>智能助手</span>
         </RouterLink>
       </section>
@@ -174,7 +166,7 @@ onBeforeUnmount(() => {
         <div v-else class="m-ask__row">
           <button type="button" class="m-ask__btn" aria-label="返回" @click="back"><ChevronLeft :size="24" /></button>
           <button v-if="voiceReady" type="button" class="m-ask__btn" aria-label="切换语音" @click="typing = false"><Mic :size="22" /></button>
-          <textarea ref="input" v-model="draft" class="m-ask__input" rows="1" placeholder="问总管…" aria-label="输入问题"
+          <textarea ref="input" v-model="draft" class="m-ask__input" rows="1" :placeholder="`问${who}…`" aria-label="输入问题"
             :disabled="!canAsk" enterkeyhint="send" @keydown.enter.exact="onEnter"></textarea>
           <!-- 换模型只在打字栏里（12-13 微调）：默认语音态一颗按钮都不加；没有可选单（非老板、管理员）就不画。 -->
           <SupervisorModelPicker v-if="store.modelSwitch.value" variant="mobile" />
@@ -190,6 +182,7 @@ onBeforeUnmount(() => {
 .m-ask { display: flex; flex-direction: column; min-height: 100%; max-width: 100%; overflow-x: clip; touch-action: pan-y; }
 .m-ask__page, .m-ask__feed { min-width: 0; max-width: 100%; overflow-x: hidden; touch-action: pan-y; }
 .m-ask > .m-ask__page { flex: 1 0 auto; min-height: 0; }
+.m-ask__asks { position: sticky; top: 0; z-index: 5; }
 .m-ask__tools { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-3); min-width: 0; }
 .m-ask.is-writing { --m-tail: 8px; }
 .m-ask__brand { display: flex; align-items: center; gap: 7px; font-weight: 600; }

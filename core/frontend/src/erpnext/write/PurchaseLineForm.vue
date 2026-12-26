@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import UiDateField from '@/components/ui/UiDateField.vue'
-import { computed, ref, useId } from 'vue'
-import { useList } from 'frappe-ui'
+import { computed, ref, shallowRef, useId, watch } from 'vue'
+import { call, useList } from 'frappe-ui'
 import { fmtAmount } from '@/utils/salesDisplay'
 import ReadBlock from '../ReadBlock.vue'
 import { useSuppliers, type PaymentRow } from '../procurement'
@@ -9,6 +9,7 @@ import { siteToday } from '@/erpnext/documents'
 import WritePanel from './WritePanel.vue'
 import type { MoneyAction } from './gate'
 import FieldError from '@/components/ui/FieldError.vue'
+import NativeDocEditPanel from './NativeDocEditPanel.vue'
 import { useFormGuard, vClamp } from '@/utils/formGuard'
 
 const props = defineProps<{ supplier?: string; payment?: PaymentRow }>()
@@ -45,6 +46,17 @@ function choose(name: string) {
   selected.value = itemOptions.value.find((item) => item.name === name)
   unit.value = selected.value?.stock_uom || ''
 }
+// 办事前现场核对：同一家、同一种货已经收过、还没开应付的，先说出来——在这里再补一笔会把同一批货记两遍。
+const unbilled = shallowRef<{ purchase_receipt: string; posting_date: string; qty: number; uom: string }[]>([])
+watch([supplier, () => selected.value?.name], async ([party, item], _, stale) => {
+  let current = true
+  stale(() => { current = false })
+  unbilled.value = []
+  if (!party || !item) return
+  const found = await call<{ candidates?: typeof unbilled.value }>('bizhub_erp.procurement_money.purchase_receipt_candidates',
+    { payload: JSON.stringify({ supplier: party, item_code: item }) }).catch(() => null)
+  if (current) unbilled.value = found?.candidates || []
+})
 // 逐栏的错：点“预览”后在出错的栏旁标红写原因（原来的几条防错照旧）。
 const guard = useFormGuard(() => ({
   supplier: !supplier.value ? '请选择供应商。' : '',
@@ -86,6 +98,11 @@ const action = computed<MoneyAction | null>(() => selected.value && !guard.inval
         <option v-for="row in itemOptions" :key="row.name" :value="row.name">{{ row.item_name }}</option>
       </select><FieldError :guard="guard" name="item" /></label>
     </ReadBlock>
+    <div v-if="unbilled.length" role="alert">
+      <p>这家的这种货已经收过、还没开应付单。是同一批货，就打开收货单点“开应付单”，不要在这里再记一笔。</p>
+      <NativeDocEditPanel v-for="row in unbilled.slice(0, 3)" :key="row.purchase_receipt" view readonly doctype="Purchase Receipt"
+        :name="row.purchase_receipt" :label="`${row.posting_date} 收货 ${row.qty} ${row.uom}`" />
+    </div>
     <div class="purchase-fields">
       <label>数量 <input v-model.number="qty" v-clamp="{ min: 0 }" type="number" min="0" step="any" v-bind="guard.bind('qty')"><FieldError :guard="guard" name="qty" /></label>
       <label>单位 <input v-model="unit" :list="unitListId" v-bind="guard.bind('unit')"><FieldError :guard="guard" name="unit" /></label>

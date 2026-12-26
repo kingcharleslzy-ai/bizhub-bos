@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import UiDateField from '@/components/ui/UiDateField.vue'
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useList } from 'frappe-ui'
 import { useCustomers } from '../sales'
 import { fmtAmount } from '@/utils/salesDisplay'
@@ -13,7 +13,10 @@ import FieldError from '@/components/ui/FieldError.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import { useFormGuard } from '@/utils/formGuard'
 
-const props = defineProps<{ direction: '进项' | '销项'; supplier?: string }>()
+export interface VatFace { number: string; date: string; seller_name: string; seller_tax_id: string; buyer_name: string; buyer_tax_id: string
+  net: string; tax: string; total: string; original_number: string }
+// face：原件上已经认出来的票面，直接带进表里，人核对后再记。
+const props = defineProps<{ direction: '进项' | '销项'; supplier?: string; face?: VatFace }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const buying = props.direction === '进项'
 const partyLabel = buying ? '供应商' : '客户'
@@ -22,9 +25,14 @@ const entities = buying ? useDesktopList<{ name: string; entity_name: string }>(
   doctype: 'Payer Entity', fields: ['name', 'entity_name'], filters: { disabled: 0 }, orderBy: 'entity_name asc', limit: 100,
 }) : useList<{ name: string; entity_name?: string }>({ doctype: 'Payer Entity', fields: ['name'], orderBy: 'name asc', limit: 100 })
 const form = reactive({
-  party: props.supplier || '', payer_entity: '', party_name: '', party_tax_id: '', invoice_no: '', posting_date: siteToday(),
-  grand_total: '' as number | string, net_total: '' as number | string, tax_amount: '' as number | string, return_against: '',
+  party: props.supplier || '', payer_entity: '', party_name: (buying ? props.face?.seller_name : props.face?.buyer_name) || '',
+  party_tax_id: (buying ? props.face?.seller_tax_id : props.face?.buyer_tax_id) || '', invoice_no: props.face?.number || '',
+  posting_date: props.face?.date || siteToday(), grand_total: props.face ? Number(props.face.total) : '' as number | string,
+  net_total: props.face ? Number(props.face.net) : '' as number | string, tax_amount: props.face ? Number(props.face.tax) : '' as number | string,
+  return_against: props.face?.original_number || '',
 })
+// 只有一个我方主体就直接用它，不让人再选一次。
+watch(() => entities.data, rows => { if (!form.payer_entity && rows?.length === 1) form.payer_entity = rows[0]!.name }, { immediate: true })
 const { reading, fileError, readFile, attachments } = useOriginalFileInput(buying ? '原件是空文件。' : '原件没读到，请重新选择。')
 // 上传框不用浏览器自带的样子（英文系统下写着“Choose File”，12-14 实拍）：藏起来，按钮点开选文件，旁边写文件名。
 const filePicker = ref<HTMLInputElement | null>(null)

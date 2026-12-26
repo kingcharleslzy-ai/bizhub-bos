@@ -69,7 +69,7 @@ export type BusinessCardManifest = {
   status_label?: string | null
   // 提供方声明的状态色调：完成 / 待人处理 / 异常；缺省为灰。
   status_tone?: BusinessCardStatusTone | null
-  // 提供方给出的一句人话摘要（如“寄给广州中辉 663 晶片 200 片，10/18 签收”）。
+  // 提供方给出的一句人话摘要（如“寄给样板门店甲 C 套件 8 套，4/12 签收”）。
   headline?: string | null
   key_numbers?: BusinessCardKeyNumber[]
   related?: BusinessCardRelated[]

@@ -5,6 +5,7 @@ from html import escape, unescape
 import json
 from types import SimpleNamespace
 
+from backend.modules.inventory.public.erpnext import delivery_instructions
 from backend.modules.platform.operations.public import ErpClient, LedgerError, LedgerUnavailable, digest
 
 DOCTYPE = "Shipment"
@@ -122,6 +123,55 @@ async def formal_waybill_rows(erp, wanted=None, *, include_evidence=False):
                 if wanted is None or number in wanted:
                     result.append((number, doctype, row))
     return result
+
+
+async def fill_missing_waybill(*, tracking_no, record_type, documents, logistics_requirement=None):
+    """先发货、后到快递单（或后到的装箱清单写着自提、走别家快递）：补到读单核到的原单上，返回补了哪几张。
+
+    为什么：同一票货先报装箱单、后发下单截图，原单当时没号，后到的号只作参考就没人写回，还反过来报缺单号（#4791）；写着自提的也一样（#4861）。
+    只补空栏，不覆盖。核到的单据须是同一种业务、出自同一条来源（防止退货的运单写进原发货单）；
+    那条来源的单据已有号，或这个号已记在别的单上，都不动，缺号照旧报。"""
+    from backend.modules.sales_settlement.public import delivery_note_needs_no_waybill, requirement_labels
+    from .logistics_service import normalize_waybill
+
+    fields = {doctype: field for doctype, field, _extra, evidence in DOCUMENT_LINKS if "bizhub_source" in evidence}
+    number = normalize_waybill(tracking_no)
+    # 没有单号才看物流要求；它只记在发货单的说明栏。
+    requirement = None if number else requirement_labels().get(str(logistics_requirement or ""))
+    erp = ErpClient.from_settings()
+    try:
+        sources = set()
+        for doctype, field in fields.items():
+            names = [name for kind, name in documents if kind == doctype]
+            if names:
+                rows = await erp.list(doctype, fields=["bizhub_source"], filters=[["name", "in", names]], live=True)
+                sources.update(row["bizhub_source"] for row in rows
+                               if str(row.get("bizhub_source") or "").startswith(f"{record_type}:"))
+        if not (number or requirement) or len(sources) != 1:
+            return []
+        found = [(doctype, field, row) for doctype, field in fields.items()
+                 for row in await erp.list(doctype, fields=["name", "modified", field,
+                                                            *(("instructions", "transporter") if doctype == "Delivery Note" else ())], live=True,
+                                           filters=[["docstatus", "=", 1], ["bizhub_source", "=", *sources]])]
+        if any(row.get(field) for _doctype, field, row in found):
+            return []
+        if requirement:
+            found = [item for item in found if item[0] == "Delivery Note" and not delivery_note_needs_no_waybill(item[2])]
+        elif await formal_waybill_rows(erp, {number}):
+            return []
+        if not found:
+            return []
+        note = f"后到的消息补物流要求 {requirement}" if requirement else f"后到的快递单补运单号 {number}"
+        # Frappe 的 save 在事务内锁定原单，核对传入的 modified，再写入新的时间戳。
+        await erp.apply([{"op": "set", "doctype": doctype, "name": row["name"],
+                          "values": {**({"instructions": delivery_instructions(row.get("instructions"), requirement)}
+                                        if requirement else {field: number}), "modified": row["modified"]}}
+                         for doctype, field, row in found]
+                        + [{"op": "comment", "doctype": doctype, "name": row["name"],
+                            "note": note} for doctype, _field, row in found])
+        return [(doctype, row["name"]) for doctype, _field, row in found]
+    finally:
+        await erp.close()
 
 
 def links_for_display(doc, formal=()):

@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 import json
 import math
+import re
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -109,10 +110,31 @@ def stream_failure_detail(exc: BaseException) -> str:
     return f'{json.dumps({"code": getattr(exc, "code", None)})} {exc}'
 
 
-def transient_stream_failure(exc: Exception) -> bool:
-    from .cliproxy_agent_client import classify_cliproxy_failure
+def classify_model_failure(detail: str, *, status_code: int | None = None) -> tuple[str, bool]:
+    """厂商回的错误文字和状态码 → （类别，能不能稍后重试）。"""
 
-    return classify_cliproxy_failure(stream_failure_detail(exc))[1]
+    normalized = str(detail or "").lower()
+    if status_code == 403 and ("access_terminated_error" in normalized or "usage limit" in normalized):
+        # Kimi 5 小时额度用完回的是 403，不是钥匙错。
+        return "model_quota_exhausted", False
+    if status_code in {401, 403}:
+        return "model_auth_error", False
+    if "auth_unavailable" in normalized or "no auth available" in normalized:
+        return "model_auth_unavailable", True
+    if "overloaded" in normalized:
+        return "model_overloaded", True
+    if status_code == 429 or "rate_limit" in normalized or "rate limit" in normalized:
+        return "model_rate_limited", True
+    if (re.search(r'"(?:code|type)"\s*:\s*"(?:server_error|internal_server_error)"', normalized)
+            or "request_timeout" in normalized or "stream disconnected before completion" in normalized
+            or "stream closed before response.completed" in normalized
+            or status_code in {408, 500, 502, 503, 504}):
+        return "model_transport", True
+    return "model_response_error", False
+
+
+def transient_stream_failure(exc: Exception) -> bool:
+    return classify_model_failure(stream_failure_detail(exc))[1]
 
 
 @asynccontextmanager
@@ -133,7 +155,7 @@ async def _joined_stream(stream: Any) -> AsyncIterator[Any]:
 
 def _chat_messages(instructions: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Project the common Responses history onto Chat, keeping parallel calls together."""
-    messages: list[dict[str, Any]] = [{"role": "system", "content": instructions}]
+    messages: list[dict[str, Any]] = [{"role": "system", "content": instructions}] if instructions else []
     for item in items:
         kind = item.get("type")
         if kind == "function_call":
@@ -214,11 +236,14 @@ class JoinedResponsesModel:
         from httpx import RemoteProtocolError
 
         settings = dict(model_settings)
+        if tools:
+            # 不带工具的单轮调用不发空工具表：Chat 接口拒收空数组。
+            settings["parallel_tool_calls"] = parallel_tool_calls
         if self.model_api == "chat_completions":
             stream = await self.openai_client.chat.completions.create(
                 model=self.model, messages=_chat_messages(system_instructions, input),
-                tools=[{"type": "function", "function": tool.definition()} for tool in tools],
-                stream=True, stream_options={"include_usage": True}, parallel_tool_calls=parallel_tool_calls, **settings,
+                **({"tools": [{"type": "function", "function": tool.definition()} for tool in tools]} if tools else {}),
+                stream=True, stream_options={"include_usage": True}, **settings,
             )
             return await _chat_turn(stream)
 
@@ -228,9 +253,9 @@ class JoinedResponsesModel:
         history = [item if "reasoning_content" not in item else
                    {"role": item["role"], "content": item["content"]} for item in input]
         stream = await self.openai_client.responses.create(
-            model=self.model, instructions=system_instructions, input=history, stream=True,
-            tools=[{"type": "function", **tool.definition()} for tool in tools],
-            parallel_tool_calls=parallel_tool_calls, **settings,
+            model=self.model, input=history, stream=True,
+            **({"instructions": system_instructions} if system_instructions else {}),
+            **({"tools": [{"type": "function", **tool.definition()} for tool in tools]} if tools else {}), **settings,
         )
         response = None
         completed_items = {}

@@ -483,11 +483,15 @@ def _forecast_quantile(values: list[int], quantile: float) -> int:
 	return ordered[index]
 
 
-def _sample_based_forecast(doc, active_rows, *, system_cfg, rules, complete_stage: str, attn_cfg, today: date) -> tuple[str | None, str] | None:
+def _sample_based_forecast(doc, active_rows, *, system_cfg, rules, complete_stage: str, attn_cfg, today: date, prof: dict) -> tuple[str | None, str] | None:
 	"""面向按历史样本估算周期的生产系统（无固定 planDaysBySize）：按站点配置与历史已完成轮次动态估算。"""
+	from bizhub_erp.production_attention import _station_system
+
+	fallback_map = (system_cfg.get("forecast") or {}).get("stageFallbackDays") or prof.get("secondaryStageFallbackDays") or {}
 	non_terminal = [
 		row for row in active_rows
 		if row.get("stage") not in rules.end_stages
+		and (not fallback_map or row.get("stage") in fallback_map)
 		and row.get("source_kind") not in ("migration", "migration_only")
 		and (d := _parse_iso_day(row.get("stage_date"))) is not None
 		and 0 <= (today - d).days <= 120
@@ -500,26 +504,42 @@ def _sample_based_forecast(doc, active_rows, *, system_cfg, rules, complete_stag
 	anchor_day = _parse_iso_day(anchor.get("stage_date"))
 	if anchor_day is None:
 		return None
-	lookback_start = (today - timedelta(days=485)).isoformat()
+	lookback_start = today - timedelta(days=485)
 	history_start = today - timedelta(days=365)
+	roles = status_roles(profile=prof)
+	sample_prefix = (prof.get("keys") or {}).get("sample_source_key_prefix") or ""
 	past_runs = frappe.get_all("Production Run", filters={
 		"crystal_system": doc.get("crystal_system"),
 		"docstatus": ["<", 2],
-		"start_date": [">=", lookback_start],
-	}, fields=["name", "workstation"], page_length=0)
+		"status": ["not in", sorted(roles["not_actual"])],
+	}, fields=["name", "workstation", "bizhub_source_key"], page_length=0)
 	samples: list[tuple[str, int]] = []
+	ws_has_prior_complete = False
+	doc_ws = str(doc.get("workstation") or "")
+	check_station_system = bool(attn_cfg.get("workstationSystems"))
 	if past_runs:
 		ws_by_run = {row.name: str(row.workstation or "") for row in past_runs}
+		sample_runs = {row.name for row in past_runs if sample_prefix and str(row.get("bizhub_source_key") or "").startswith(sample_prefix)}
 		stage_rows = frappe.get_all("Production Run Stage", filters={
 			"parent": ["in", list(ws_by_run)],
 			"parenttype": "Production Run",
 			"voided": 0,
 			"stage": ["in", [anchor_stage, complete_stage]],
-		}, fields=["parent", "stage", "stage_date"], page_length=0)
+			"stage_date": ["between", [lookback_start.isoformat(), today.isoformat()]],
+		}, fields=["parent", "stage", "stage_date", "source_kind"], page_length=0)
 		by_parent = defaultdict(dict)
 		for row in stage_rows:
-			if day := _parse_iso_day(row.stage_date):
-				by_parent[row.parent][row.stage] = min(day, by_parent[row.parent].get(row.stage, day)) if row.stage == anchor_stage else max(day, by_parent[row.parent].get(row.stage, day))
+			if row.get("source_kind") in ("migration", "migration_only"):
+				continue
+			day = _parse_iso_day(row.stage_date)
+			if not day:
+				continue
+			ws = ws_by_run[row.parent]
+			if check_station_system and _station_system(ws, day, attn_cfg) != doc.get("crystal_system"):
+				continue
+			if row.stage == complete_stage and ws == doc_ws and row.parent not in sample_runs:
+				ws_has_prior_complete = True
+			by_parent[row.parent][row.stage] = max(day, by_parent[row.parent].get(row.stage, day))
 		for parent, pair in by_parent.items():
 			s_day, c_day = pair.get(anchor_stage), pair.get(complete_stage)
 			if s_day and c_day and c_day >= history_start:
@@ -527,8 +547,7 @@ def _sample_based_forecast(doc, active_rows, *, system_cfg, rules, complete_stag
 				if 30 <= diff <= 120:
 					samples.append((ws_by_run[parent], diff))
 	all_days = [days for _, days in samples]
-	ws_days = [days for ws, days in samples if ws == str(doc.get("workstation") or "")]
-	fallback_map = (system_cfg.get("forecast") or {}).get("stageFallbackDays") or {}
+	ws_days = [days for ws, days in samples if ws == doc_ws]
 	fb = fallback_map.get(anchor_stage)
 	if len(all_days) >= 5:
 		point = _forecast_quantile(all_days, 0.50)
@@ -550,22 +569,25 @@ def _sample_based_forecast(doc, active_rows, *, system_cfg, rules, complete_stag
 		late_days = win_end + 7
 		confidence = "低"
 	if ws_days:
+		base_point = point
 		weight = min(len(ws_days), 3)
 		ws_center = _forecast_quantile(ws_days, 0.50)
-		point = round((point * 4 + ws_center * weight) / (4 + weight))
-		shift = round((point - _forecast_quantile(all_days, 0.50)) / 2) if len(all_days) >= 5 else 0
+		point = round((base_point * 4 + ws_center * weight) / (4 + weight))
+		shift = round((point - base_point) / 2)
 		win_start = min(max(30, win_start + shift), point)
 		win_end = max(point, win_end + shift)
 		late_days = max(late_days + shift, win_end + 4)
 		if len(all_days) >= 20 and len(ws_days) >= 3:
 			confidence = "高"
 	expected = anchor_day + timedelta(days=point)
+	source_label = f"正式工序「{anchor_stage}」" if ws_has_prior_complete else f"工序估算「{anchor_stage}」"
+	station_term = prof["terms"]["station"]
 	basis = (
-		f"锚点：{anchor_day.isoformat()} 正式工序「{anchor_stage}」；置信度：{confidence}；"
+		f"锚点：{anchor_day.isoformat()} {source_label}；置信度：{confidence}；"
 		f"估算：{point} 天，窗口 {win_start}–{win_end} 天；"
 		f"推迟日：{(anchor_day + timedelta(days=win_end)).isoformat()}；"
 		f"延后日：{(anchor_day + timedelta(days=late_days)).isoformat()}；"
-		f"ERPNext 样本 {len(all_days)} 个，同工位 {len(ws_days)} 个"
+		f"ERPNext 样本 {len(all_days)} 个，同{station_term} {len(ws_days)} 个"
 	)
 	return expected.isoformat(), basis
 
@@ -632,6 +654,7 @@ def _sync_derived_run_fields(doc, previous) -> None:
 		return
 
 	attn_cfg = normalize_attention_config(settings_for("growth"), profile=prof)
+	today = _parse_iso_day(getattr(doc.flags, "bizhub_today", None) or nowdate()) or date.today()
 	plan_by_size = system_cfg.get("planDaysBySize") or {}
 	if plan_by_size:
 		# 已完工轮次保留原预计日，不覆盖。
@@ -646,6 +669,7 @@ def _sync_derived_run_fields(doc, previous) -> None:
 			if row.get("stage") in offsets
 			and row.get("stage") not in rules.end_stages
 			and row.get("source_kind") not in ("migration", "migration_only")
+			and str(row.get("stage_date") or "")[:10] <= today.isoformat()
 		]
 		if not non_terminal:
 			return
@@ -662,16 +686,17 @@ def _sync_derived_run_fields(doc, previous) -> None:
 		grace_days = int(attn_cfg.get("primaryForecastGraceDays", 4))
 		late = expected + timedelta(days=window_radius + grace_days)
 		cal_text = f"，历史校准提前 {-calibration} 天" if calibration < 0 else (f"，历史校准延后 {calibration} 天" if calibration > 0 else "")
+		size_plan_suffix = prof["terms"].get("size_plan_suffix") or "规格"
 		doc.expected_lift_date = expected.isoformat()
-		doc.forecast_basis = f"{anchor_day.isoformat()} {anchor.get('stage')}起算，按{doc.get('run_size')}规格计划{cal_text}；延后日：{late.isoformat()}"
+		doc.forecast_basis = f"{anchor_day.isoformat()} {anchor.get('stage')}起算，按{doc.get('run_size')}{size_plan_suffix}计划{cal_text}；延后日：{late.isoformat()}"
 		return
 
 	if board.get("receiptHandoffOnly"):
 		if not is_active_status(doc.get("status"), profile=prof) and doc.get("expected_lift_date"):
 			return
-		today = _parse_iso_day(nowdate()) or date.today()
 		result = _sample_based_forecast(
-			doc, active_rows, system_cfg=system_cfg, rules=rules, complete_stage=complete_stage, attn_cfg=attn_cfg, today=today,
+			doc, active_rows, system_cfg=system_cfg, rules=rules, complete_stage=complete_stage,
+			attn_cfg=attn_cfg, today=today, prof=prof,
 		)
 		if result is not None:
 			doc.expected_lift_date, doc.forecast_basis = result

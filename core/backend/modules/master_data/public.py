@@ -2,12 +2,7 @@
 
 from __future__ import annotations
 
-from .contracts import (
-    MASTER_DATA_REF_FIELDS,
-    contract_scalar_ok,
-    digest_json,
-    is_master_data_ref,
-)
+from .contracts import is_master_data_ref
 from .matching import normalize_identity
 from .name_types import NAME_TYPES, NameType, scope_key
 from .policy import default_normalize_name, normalize_business_identifier
@@ -41,11 +36,8 @@ __all__ = [
     "selected_master_records",
     "native_item_names",
     "read_party",
-    "MASTER_DATA_REF_FIELDS",
     "MasterDataError",
-    "contract_scalar_ok",
     "is_master_data_ref",
-    "digest_json",
     "default_normalize_name",
     "normalize_business_identifier",
     "normalize_identity",
@@ -54,13 +46,13 @@ __all__ = [
 
 # 客户模块调用通用主数据写入、查找、人工处理时只走这个公开入口（放在末尾：这些模块
 # 导入本模块已定义好的 MasterDataError 等名称）。
-from . import commands, intents, lookup, resolution, writes  # noqa: E402
+from . import commands, lookup, writes  # noqa: E402
 from .item_identity import bulk_line_identity, classify_bulk_item
 
-from .name_snapshots import NameAliasSnapshot, ProvidedNameAliases  # noqa: E402
+from .name_snapshots import NameAliasSnapshot  # noqa: E402
 
-__all__ += ["commands", "intents", "lookup", "resolution", "writes", "NameAliasSnapshot", "ProvidedNameAliases"]
-__all__ += ["bulk_line_identity", "classify_bulk_item", "project_item_names", "project_names"]
+__all__ += ["commands", "lookup", "writes", "NameAliasSnapshot"]
+__all__ += ["bulk_line_identity", "classify_bulk_item", "project_item_names"]
 from .document_hints import (  # noqa: E402
     CORRECTION_WORDS,
     SUPPLEMENT_WORDS,
@@ -78,18 +70,6 @@ def project_item_names(connection, names, *, policy=None) -> dict[str, str]:
     return {
         name: lookup.project_name(connection, "product", name, policy=policy or DEFAULT_POLICY)
         for name in dict.fromkeys(str(value or "").strip() for value in names)
-    }
-
-
-def project_names(connection, domain, references, *, policy=None) -> dict[tuple, str]:
-    """Batch read-only labels keyed by (formal identity, original wording)."""
-    from .policy import DEFAULT_POLICY
-
-    return {
-        (entity_id, name): lookup.project_name(
-            connection, domain, name, entity_id=entity_id, policy=policy or DEFAULT_POLICY,
-        )
-        for entity_id, name in dict.fromkeys(references)
     }
 
 
@@ -159,40 +139,40 @@ _SESSION_ENTRY_EXPORTS = frozenset({
     "remember_previewed_row",
     "STAGED_ENTITY_DOMAINS",
     "entity_record",
-    "alias_candidate_review",
-    "confirm_alias_candidate",
-    "count_alias_candidates",
     "ensure_party_role",
     "is_safe_unique_party_containment_candidate",
-    "list_alias_candidates",
     "merge_unit_into",
     "party_formal_names_with_role",
     "party_roles_for_wording",
-    "preview_resolution",
-    "record_governance",
-    "reject_alias_candidate",
+    "remember_confirmed_alias",
     "remember_resolutions",
     "resolve",
     "run_standard_read",
     "run_standard_write",
     "search_master_data",
     "stage_entity",
+    "stage_entity_record",
     "unique_party_label_with_role",
-    "withdraw_alias_candidate",
 })
 _INSTALLED_EXPORTS = frozenset({"assemble_master_data_policy", "installed_master_data_policy"})
 _PARTY_PROFILE_EXPORTS = frozenset({
-    "BUSINESS_PARTY_PROFILE_CONTRACT_VERSION",
-    "apply_business_party_profile_update",
     "load_party_alias_canonical_map",
     "load_party_display_labels",
-    "load_party_name_index",
     "load_party_role_scoped_name",
-    "preview_business_party_profile_update",
+})
+
+
+_TRADE_REFERENCE_EXPORTS = frozenset({
+    "FormalReference", "MASTER_DATA_AUTO_ALIASES_KEY", "TradeMasterDataError", "assert_explicit_reference",
+    "chosen_party", "master_row", "note_auto_alias", "resolve_reference",
 })
 
 
 def __getattr__(name: str):
+    if name in _TRADE_REFERENCE_EXPORTS:
+        from . import trade_references
+
+        return getattr(trade_references, name)
     if name in _SESSION_ENTRY_EXPORTS:
         from . import session_entry
 
@@ -208,4 +188,4 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__ += sorted(_SESSION_ENTRY_EXPORTS | _INSTALLED_EXPORTS | _PARTY_PROFILE_EXPORTS)
+__all__ += sorted(_TRADE_REFERENCE_EXPORTS | _SESSION_ENTRY_EXPORTS | _INSTALLED_EXPORTS | _PARTY_PROFILE_EXPORTS)

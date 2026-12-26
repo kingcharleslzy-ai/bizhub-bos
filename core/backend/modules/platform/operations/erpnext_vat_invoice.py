@@ -6,7 +6,6 @@ ERPNext 写读的共用部分，不含任何业务判断：分配（分到哪几
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Mapping
 
@@ -17,30 +16,6 @@ DIRECTION = {"issued": "销项", "received": "进项"}
 REFERENCE_DOCTYPE = {"issued": "Sales Invoice", "received": "Purchase Invoice"}
 PARTY_TYPE = {"issued": "Customer", "received": "Supplier"}
 _CENT = Decimal("0.01")
-
-
-@dataclass(frozen=True)
-class InvoiceFacts:
-    """没进税票归档、只在开票／收票单据里人工确认过的票（票面同税票一样的几项），单头从单据来。"""
-
-    direction: str
-    own_company_tax_id: str
-    own_company_legal_name: str
-    normalized_invoice_number: str
-    invoice_number: str
-    invoice_date: Any
-    total_amount: Any
-    amount_without_tax: Any
-    tax_amount: Any
-    buyer_legal_name: str = ""
-    buyer_tax_id: str = ""
-    seller_legal_name: str = ""
-    seller_tax_id: str = ""
-    positive_flag: str = ""
-    invoice_status: str = ""
-    invoice_type: str = ""
-    id: Any = None
-    party: str = ""              # 单据上认出的往来方（账本里的叫法）；分不到单时用它挂对方
 
 
 def printed_face_lines(entries: Any) -> list[dict[str, str]] | None:

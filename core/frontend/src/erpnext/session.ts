@@ -1,7 +1,7 @@
 // 桌面版直读 ERPNext 的登录状态和启动数据（当前是谁、公司、企业配置包、能不能写账、站点时区、防伪令牌）。
 // ERPNext 的接口和桌面版在同一个网址下（正式由门口网关转发 /api/method、/api/resource、/api/v2、/files、/private/files），
 // 所以浏览器自己带 ERPNext 的登录凭证；frappe-ui 的取数从 window.csrf_token 读防伪令牌，这里在启动读口回来后写上。
-import { readonly, ref } from 'vue'
+import { readonly, ref, shallowRef } from 'vue'
 
 export interface BizHubNativeVoiceBridge {
   start: (onPcmChunk: (chunk: ArrayBuffer) => void, onLevel?: (rms0to100: number) => void) => Promise<void>
@@ -116,3 +116,5 @@ export function resetErpnextSession() {
 
 export const erpnextSessionState = readonly(state)
 export const erpnextBoot = readonly(boot)
+// 插件关着的那几块页面（后台 /api/auth/me 给的）：菜单、搜索里收起，和企业没开的业务块同一个筛法。
+export const closedPages = shallowRef<ReadonlySet<string>>(new Set())

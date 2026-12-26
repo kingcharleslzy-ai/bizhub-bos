@@ -20,25 +20,17 @@ class ControlRoomMetric(BaseModel):
 class ControlRoomModule(BaseModel):
     key: str
     title: str
-    group: str
     route: str
     primary_label: str
     primary_value: str
     primary_unit: str = ""
     status: str = "ok"
     anomaly_count: int = 0
-    formal_subject_count: int = 0
     current_anomaly_count: int = 0
-    formal_anomaly_refs: list[str] = Field(default_factory=list)
     retained_attention_count: int = 0
-    retained_attention_refs: list[str] = Field(default_factory=list)
     severity: str = "ok"
     summary: str = ""
     display_summary: str = ""
-    why_watch: str = ""
-    freshness: str = ""
-    trend_label: str = ""
-    scene_asset: str | None = None
     metrics: list[ControlRoomMetric] = Field(default_factory=list)
     # 大屏画图用的结构化小事实（工序台数、规格片数等），只放汇总，不放明细行。
     facts: dict[str, Any] = Field(default_factory=dict)
@@ -89,70 +81,8 @@ class ControlRoomModuleOrigin(BaseModel):
     lines: list[ControlRoomOriginLine] = Field(default_factory=list)
 
 
-class ControlRoomChainStep(BaseModel):
-    key: str
-    title: str
-    value: str
-    unit: str = ""
-    status: str = "ok"
-    route: str
-
-
-class ControlRoomEvent(BaseModel):
-    id: str
-    title: str
-    summary: str
-    time_text: str = ""
-    source: str = ""
-    tone: str = "neutral"
-    route: str = "/messages"
-    activity_ref: str | None = None
-    business_date: str | None = None
-    recorded_at: str | None = None
-    recorded_date: str | None = None
-    action: str | None = None
-    effect_kind: str | None = None
-    details: list[dict[str, Any]] = Field(default_factory=list)
-    changes: list[dict[str, Any]] = Field(default_factory=list)
-    view_target: dict[str, Any] = Field(default_factory=dict)
-
-
-class ControlRoomTodo(BaseModel):
-    key: str
-    title: str
-    count: int
-    severity: str = "warning"
-    route: str
-    notification_class: str = "dashboard_only"
-    subject_refs: list[str] = Field(default_factory=list)
-    sample_items: list[dict[str, Any]] = Field(default_factory=list)
-    display_summary: str = ""
-
-
-class ControlRoomInsight(BaseModel):
-    key: str
-    title: str
-    status: str = "ok"
-    headline: str
-    detail: str = ""
-    action: str = ""
-    display_summary: str = ""
-    route: str
-
-
-class ControlRoomSource(BaseModel):
-    key: str
-    label: str
-    status: str = "ok"
-    detail: str = ""
-
-
 class ControlRoomAttentionBrief(BaseModel):
-    """控制室回包里的关注事项：只带看板要用的标题、状态、建议与绑定键。
-
-    证据、复查计划、Owner 预览等大明细留在 ``ControlRoomResidentObservation``
-    （关注事项与工作队列专题接口），控制室回包不再逐条携带。
-    """
+    """控制室回包里的关注事项：只带看板要用的标题、状态、建议与绑定键。"""
 
     item_key: str = ""
     director_advice: dict[str, Any] = Field(default_factory=dict)
@@ -184,29 +114,6 @@ class ControlRoomAttentionBrief(BaseModel):
     can_restore: bool = False
     route: str = "/dashboard/marvis"
     priority_score: int = 0
-    feedback_status: str | None = None
-
-
-class ControlRoomResidentObservation(ControlRoomAttentionBrief):
-    subject_items: list[dict[str, Any]] = Field(default_factory=list)
-    latest_formal_progress: dict[str, Any] = Field(default_factory=dict)
-    user_priority: dict[str, Any] = Field(default_factory=dict)
-    module_context: dict[str, Any] = Field(default_factory=dict)
-    evidence_refs: list[dict[str, Any]] = Field(default_factory=list)
-    evidence_readback_plans: list[dict[str, Any]] = Field(default_factory=list)
-    bounded_readback_preview: list[dict[str, Any]] = Field(default_factory=list)
-    module_drift: dict[str, Any] = Field(default_factory=dict)
-    drift_resolved: bool = False
-    drift_remaining: int | None = None
-    anomaly_sources: list[dict[str, Any]] = Field(default_factory=list)
-    action_preview: dict[str, Any] = Field(default_factory=dict)
-    owner_preview: dict[str, Any] = Field(default_factory=dict)
-    real_owner_preview: dict[str, Any] = Field(default_factory=dict)
-    owner_preview_missing: list[dict[str, Any]] = Field(default_factory=list)
-    owner_preview_status: str | None = None
-    missing_context: list[dict[str, Any]] = Field(default_factory=list)
-    suggested_recheck: dict[str, Any] = Field(default_factory=dict)
-    owner_refs: dict[str, Any] = Field(default_factory=dict)
 
 
 class ControlRoomDirectorSummary(BaseModel):
@@ -224,28 +131,6 @@ class ControlRoomDirectorSummary(BaseModel):
     prompt_version: str = ""
     primary_observation_key: str | None = None
     attention_items: list[ControlRoomAttentionBrief] = Field(default_factory=list)
-
-
-class ResidentAiFeedbackIn(BaseModel):
-    observation_key: str = ""
-    feedback_type: str
-    module: str = ""
-    note: str = ""
-    subject_refs: list[str] = Field(default_factory=list)
-    # 页面看到的关注事项来源版本；整条关注事项的反馈必须带上，由反馈 Owner 核对。
-    source_hash: str = ""
-    close_condition: Literal[
-        "next_formal_melting",
-        "formal_growth_terminal",
-        "formal_processing_completion",
-    ] | None = None
-
-
-class ResidentAiFeedbackOut(BaseModel):
-    status: str
-    observation_key: str
-    feedback_status: str
-    observation_status: str = "unmatched"
 
 
 class ControlRoomBeltRow(BaseModel):
@@ -279,17 +164,8 @@ class DashboardControlRoom(BaseModel):
     overview_stale: bool = False
     title: str = "控制室看板"
     status: str = "ok"
-    payload_target_bytes: int = 100000
-    payload_bytes: int | None = None
     modules: list[ControlRoomModule] = Field(default_factory=list)
-    chain: list[ControlRoomChainStep] = Field(default_factory=list)
-    insights: list[ControlRoomInsight] = Field(default_factory=list)
-    events: list[ControlRoomEvent] = Field(default_factory=list)
-    company_activity: dict[str, Any] | None = None
     now: ControlRoomNow | None = None
-    todos: list[ControlRoomTodo] = Field(default_factory=list)
-    sources: list[ControlRoomSource] = Field(default_factory=list)
-    retained_attention_items: list[ControlRoomAttentionBrief] = Field(default_factory=list)
     director_summary: ControlRoomDirectorSummary = Field(default_factory=ControlRoomDirectorSummary)
     # 大屏“Marvis 今日工作量”：读取消息数、自动登记数、每栏 AI/人工登记数（见 _build_ai_work）。
     ai_work: dict[str, Any] = Field(default_factory=dict)
@@ -306,20 +182,16 @@ class WorkQueueItem(BaseModel):
     owner_module_id: str
     source_ref: str
     occurrence_key: str | None = None
-    incident_seq: int | None = None
     subject_refs: list[str] = Field(default_factory=list)
-    subject_items: list[dict[str, Any]] = Field(default_factory=list)
     subject_count: int = 0
     subject_label: str = ""
     title: str = ""
     layer: str = "business_anomaly"
     presentation_modules: list[str] = Field(default_factory=list)
-    attention_subject: dict[str, Any] | None = None
     source_state: str = "open"
     lifecycle_status: str = "open"
     severity: str = "warning"
     priority_score: int = 0
-    feedback_status: str = ""
     notification_class: str = "dashboard_only"
     reason: str = ""
     anomaly_type: str = ""
@@ -334,12 +206,8 @@ class WorkQueueItem(BaseModel):
     route: str = "/dashboard/marvis"
     source_updated_at: str = ""
     observed_at: str = ""
-    human_answer_id: int | None = None
-    delivery_fingerprint: str | None = None
-    standing_policy_ref: str | None = None
     source_identity: dict[str, Any] = Field(default_factory=dict)
     answer_binding: dict[str, Any] = Field(default_factory=dict)
-    execution_progress: list[dict[str, Any]] = Field(default_factory=list)
     retained_context: dict[str, Any] = Field(default_factory=dict)
     category: str = "business_anomaly"
     requires_judgment: bool = False

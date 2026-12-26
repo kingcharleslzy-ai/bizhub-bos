@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, nullcontext, suppress
 from datetime import date, datetime
 import hmac
 import json
@@ -12,10 +12,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from starlette.datastructures import UploadFile
 from backend.config import settings
 from backend.modules.platform.operations.public import (
-    LedgerError, LedgerUnavailable, LedgerStockShortage, MAX_REQUEST_BYTES, TableRejected, opening_setup,
+    LedgerError, LedgerUnavailable, LedgerStockShortage, MAX_REQUEST_BYTES, TableRejected, opening_setup, refusal_text,
 )
-from backend.modules.platform.source_ingress.public import intake_channel_status, message_store
-from backend.modules.platform.agent_runtime.public import compile_movement
+from backend.modules.platform.source_ingress.public import intake_as_person, intake_channel_status, message_store
 from backend.modules.trade_core.public import digest_json
 from backend.modules.inventory.public import native_stock_report
 from backend.modules.finance_evidence.public import einvoice_intake, expense_claims, fund_statement_import, native_funds
@@ -23,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.modules.platform.agent_attention.public import get_business_history_session
 from .auth import (
+    FINANCE_ROLE,
     authorize_management_permissions,
     current_authenticated_actor,
     require_auth,
@@ -33,7 +33,6 @@ from ..schemas.message_platform import (
     NotificationSwitchSetIn,
     NotificationSwitchesOut,
     WorkItemActionIn,
-    SubmissionActionIn,
     FeeEntryIn,
     TransferReconcileIn,
     ExpenseClaimIn,
@@ -57,7 +56,6 @@ async def get_summary():
 
 
 _SWITCH_RESPONSE_KEYS = {
-    "wechat_followup": "wechat_push_enabled",
     "runtime_alert": "runtime_alert_enabled",
     "daily_brief": "daily_brief_push_enabled",
 }
@@ -80,57 +78,70 @@ async def get_notification_switches():
 
 @router.post("/notification-switches", response_model=NotificationSwitchesOut)
 async def set_notification_switch_route(payload: NotificationSwitchSetIn):
-    from backend.modules.platform.operations.external_sync_service import allowed_external_connector_keys
-
     resolved_key = _SWITCH_RESPONSE_KEYS.get(payload.key, payload.key)
     try:
         state = set_connector_switch(
             key=resolved_key,
             enabled=payload.enabled,
             actor=current_authenticated_actor() or "management_user",
-            allowed_external_keys=allowed_external_connector_keys(),
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="未登记的连接器开关") from exc
     return _switches_payload(state)
 
 
+def _finance_own_card(claims, item_key: str) -> None:
+    """财务只点派给他的单据卡片：派没派给他，由下面取卡片时用他本人的账号核。
+    为什么在这里挡：读单出错、异常、值班台开关走同一个口子，那几样不核派给谁，是老板的事。"""
+    if claims.get("role") == "finance" and not item_key.startswith(("review:wechat:", "review:erpnext:expense-claim:")):
+        raise HTTPException(403, "这件事没派给你，请老板来办")
+
+
 @router.post("/work-items/actions/preview")
 async def preview_work_item_action_route(
-    payload: WorkItemActionIn, db: AsyncSession = Depends(get_business_history_session),
+    payload: WorkItemActionIn, db: AsyncSession = Depends(get_business_history_session), claims=Depends(require_auth),
 ):
     """待办处理预览（只读）：网页卡片、总监对话等所有渠道共用。"""
 
+    _finance_own_card(claims, payload.item_key)
     from backend.modules.platform.agent_runtime.public import WorkItemActionError, preview_work_item_action
 
     try:
-        return await preview_work_item_action(
-            db, item_key=payload.item_key, action_id=payload.action_id, note=payload.note,
-        )
+        with intake_as_person():
+            return await preview_work_item_action(
+                db, item_key=payload.item_key, action_id=payload.action_id, note=payload.note, edits=payload.edits,
+            )
     except WorkItemActionError as exc:
         raise HTTPException(status_code=409 if exc.code.endswith(("not_open", "mismatch")) else 400,
                             detail={"code": exc.code, "message": exc.message}) from exc
 
 
 @router.post("/work-items/actions/apply")
-async def apply_work_item_action_route(payload: WorkItemActionIn, db: AsyncSession = Depends(get_business_history_session)):
+async def apply_work_item_action_route(
+    payload: WorkItemActionIn, db: AsyncSession = Depends(get_business_history_session), claims=Depends(require_auth),
+):
     """待办处理执行：带回预览指纹，写库由各类待办自己的 Owner 完成并回读。"""
 
+    _finance_own_card(claims, payload.item_key)
     from backend.modules.platform.agent_runtime.public import WorkItemActionError, apply_work_item_action
 
+    # 和网页“交给值班台”同一条规矩：现在没人接就不交，免得事情石沉大海。
+    if settings.generic_runtime and payload.action_id in ("handoff", "rerun_hint") and (gap := await _duty_gap()):
+        raise HTTPException(400, {"code": "duty_not_ready", "message": f"{gap}，现在交过去没人接，这件还在你手上"})
     try:
-        return await apply_work_item_action(
-            db, item_key=payload.item_key, action_id=payload.action_id, note=payload.note,
-            expected_preview_hash=payload.expected_preview_hash or "",
-            actor=current_authenticated_actor() or "management_user", source="message_platform_web",
-        )
+        with intake_as_person():
+            return await apply_work_item_action(
+                db, item_key=payload.item_key, action_id=payload.action_id, note=payload.note, edits=payload.edits,
+                expected_preview_hash=payload.expected_preview_hash or "",
+                actor=current_authenticated_actor() or "management_user", source="message_platform_web",
+            )
     except WorkItemActionError as exc:
         raise HTTPException(status_code=409 if exc.code.endswith(("not_open", "mismatch")) else 400,
                             detail={"code": exc.code, "message": exc.message}) from exc
     except (ValueError, LookupError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise HTTPException(status_code=409, detail=refusal_text(exc)) from exc
 
 
 @asynccontextmanager
@@ -143,7 +154,9 @@ async def _personal(claims, *, read_only=False, allow_api_key=False):
     try:
         if is_api_key and (_STATUS_DIR / "access.json").exists() and not _active_lease_verified():
             raise PermissionError("请先完成异地加密备份与恢复验通解锁正式账本")
-        erp = await verified_session_client(claims, read_only=read_only, allow_api_key=allow_api_key)
+        # 财务也能在这里办账（所有者定过收付款由老板和财务入账）；放他进哪几个写口子见 auth.py。
+        erp = await verified_session_client(claims, read_only=read_only, allow_api_key=allow_api_key,
+                                            allow_roles=frozenset({"admin", "finance"}))
         try:
             if not read_only or is_api_key:
                 companies = await erp.read_method_get("frappe.client.get_list", doctype="Company",
@@ -156,9 +169,9 @@ async def _personal(claims, *, read_only=False, allow_api_key=False):
     except PermissionError as exc:
         raise HTTPException(403, str(exc)) from exc
     except (ValueError, LedgerStockShortage, message_store.OriginalMismatch) as exc:
-        raise HTTPException(409, str(exc)) from exc
+        raise HTTPException(409, refusal_text(exc)) from exc
     except LedgerError as exc:
-        raise HTTPException(403 if exc.status_code in (401, 403) else 409, str(exc)) from exc
+        raise HTTPException(403 if exc.status_code in (401, 403) else 409, refusal_text(exc)) from exc
     except (LedgerUnavailable, message_store.MessageStoreUnavailable, TimeoutError) as exc:
         raise HTTPException(503, "未取得完整回执，请用原请求号核查") from exc
 
@@ -187,81 +200,18 @@ async def recall_submission(request_id: str, claims=Depends(require_auth)):
                                                     files=[], recall=True)
 
 
-async def _evidence(erp, receipt, claims):
-    row = await message_store.get_message(receipt)
-    if (not row or not message_store.ready_for_reader(row) or not row.source
-            or row.source.get("sender") != claims["erpnext_user"]
-            or row.source.get("tenant") != settings.erpnext_company or row.source.get("connection") != settings.erpnext_site):
-        raise PermissionError("原件未齐、已撤回或无权使用")
-    doc = await erp.get("Communication", row.name, live=True)
-    if (doc.get("bizhub_source_key") != message_store.source_key(receipt)
-            or doc.get("reference_doctype") != "Company" or doc.get("reference_name") != settings.erpnext_company):
-        raise PermissionError("往来记录与原件不一致")
-    return row
-
-
 @router.get("/submissions/{receipt}")
 async def submission_detail(receipt: int, claims=Depends(require_auth)):
+    """投的人看自己这一批读到哪了。别人交的看不到；记没记成、停在哪，看消息和待办。"""
     async with _personal(claims, read_only=True) as erp:
-        row = await _evidence(erp, receipt, claims)
-        return dict(receipt=receipt, communication=row.name, source=row.source, status=row.parse_status,
-                    result=json.loads(row.parsed_data_json or "{}"))
-
-
-# 补证待办不走统一入口（12-18 第二期核过）：这里用员工本人会话，统一入口的同步只认接口写账账号。
-async def _attach_receipt(erp, row, target, name, user, originals):
-    # 账已成立。补证失败只能留待办，重入仍按原业务键找到该单。
-    todo_key = f"fulfillment:{target}:{name}:{row.id}"
-    try:
-        for entry, raw in originals:
-            await message_store.attach_verified(erp, target, name, entry, raw)
-    except (LedgerError, LedgerUnavailable, message_store.MessageStoreUnavailable, PermissionError, ValueError):
-        try:
-            pending = await erp.read_method("frappe.client.get_list", doctype="ToDo",
-                filters={"bizhub_todo_key": todo_key}, fields=["name"], limit_page_length=1)
-            if not pending:
-                await erp.insert("ToDo", dict(allocated_to=user, reference_type=target, reference_name=name,
-                    bizhub_todo_key=todo_key, description=f"已提交，请补挂收件 {row.id} 的原件"))
-            return "pending_evidence"
-        except (LedgerError, LedgerUnavailable):
-            return "pending_evidence_and_todo"
-    return "attached"
-
-
-async def _movement(payload, claims, *, apply):
-    async with _personal(claims) as erp:
-        action, request = compile_movement(payload.movement, receipt=payload.receipt)
-        authorize_management_permissions(claims, "procurement.write" if action.target == "Purchase Receipt" else "sales.write")
-        for permission in ("create", "submit"):
-            grant = await erp.read_method_get("frappe.client.has_permission", doctype=action.target, docname="",
-                                              perm_type=permission)
-            if not grant or not grant.get("has_permission"):
-                raise PermissionError("没有原生制单或提交权限")
-        # 同机单写，确认与撤回互斥。重查原单版本、余量、业务凭证及本人原件。
-        async with message_store.ingress_lock() if apply else nullcontext():
-            row = await _evidence(erp, payload.receipt, claims)
-            originals = [(entry, await message_store.read_original(erp, "Communication", row.name, entry))
-                         for entry in request.evidence(row.source["media"])]
-            preview, mapped = await action.preview(erp, request, settings.erpnext_company)
-            proof = digest_json([claims["jti"], row.name, row.source, request.canonical(), preview])
-            if not apply:
-                return {**preview, "receipt": row.id, "preview_hash": proof, "movement": request.canonical()}
-            if not hmac.compare_digest(payload.expected_preview_hash or "", proof):
-                raise HTTPException(409, detail={"message": "原单、凭证或余量有变化，请重新确认", "current": preview})
-            name = preview.get("document") or await action.submit(erp, mapped, preview, request)
-            attached = await _attach_receipt(erp, row, action.target, name, claims["erpnext_user"], originals)
-            return dict(status="recorded", document=name, doctype=action.target, evidence=attached,
-                        already_recorded=mapped is None)
-
-
-@router.post("/fulfillment/preview")
-async def preview_movement(payload: SubmissionActionIn, claims=Depends(require_auth)):
-    return await _movement(payload, claims, apply=False)
-
-
-@router.post("/fulfillment/apply")
-async def confirm_movement(payload: SubmissionActionIn, claims=Depends(require_auth)):
-    return await _movement(payload, claims, apply=True)
+        row = await message_store.personal_message(erp, receipt)
+        if not row or not row.source or row.source.get("channel") == "direct" and row.source.get("sender") != claims["erpnext_user"]:
+            raise PermissionError("这是别人交的原件，或者你没有权限看")
+    # 读单一次一张。只说“没读完”，投的人不知道是在排队还是坏了，会重复投；所以告诉他前面还有几张（只给张数，不露别人交的是什么）。
+    ahead = await message_store.count_messages(
+        groups=[*settings.group_list, message_store.DIRECT_GROUP], states=["agent_pending"], until=row.occurred_at,
+    ) if row.parse_status == "agent_pending" and row.occurred_at else None
+    return dict(receipt=receipt, communication=row.name, source=row.source, status=row.parse_status, ahead=ahead)
 
 
 @router.get("/stock/{report}")
@@ -288,21 +238,6 @@ async def five_figures(month: str, claims=Depends(require_auth)):
     async with _personal(claims, read_only=True) as erp:
         return await native_funds.five_figures(erp, company=settings.erpnext_company, month=month,
                                                today=_business_today(), stock_reader=native_stock_report)
-
-
-@router.get("/figures/documents")
-async def document_lines(doctype: str, amount_field: str, filters: str = "[]", offset: int = 0, limit: int = 10,
-                         snapshot: str = "", version: str = "", claims=Depends(require_auth)):
-    """所选期间单据金额同条件分页，翻到最后一笔，合计同筛选。"""
-    authorize_management_permissions(claims, "sales.read", "procurement.read")
-    async with _personal(claims, read_only=True) as erp:
-        try:
-            return await native_funds.document_lines(erp, company=settings.erpnext_company, doctype=doctype,
-                                                     amount_field=amount_field, filters=filters,
-                                                     offset=offset, limit=limit, snapshot=snapshot,
-                                                     version=version)
-        except json.JSONDecodeError as exc:
-            raise HTTPException(422, "筛选不是有效清单") from exc
 
 
 @router.get("/figures/{figure}/lines")
@@ -375,10 +310,8 @@ async def confirm_transfer(payload: TransferReconcileIn, claims=Depends(require_
     return await _transfer(payload, claims, True)
 
 
-# —— Wave 4 通用财税与开箱：数电票收件、资金明细导入、期初官方工具预览续办、不装人事模块的费用报销（合议 6.1、6.4）。
+# —— Wave 4 通用财税与开箱：数电票收件、资金明细导入、零期初确认、不装人事模块的费用报销（合议 6.1、6.4）。
 # 全部本人账本会话，先预览、带预览摘要确认后才写；写入同机串行（沿用资金单写锁），确认前重读再比预览。
-
-_OPENING_KINDS = {*opening_setup.MASTER_SPECS, "stock", "sales_invoices", "purchase_invoices", "balance", "zero"}
 
 
 async def _form(request: Request, *, fields: set[str], max_files: int):
@@ -538,21 +471,56 @@ def _active_lease_verified() -> bool:
         return False
 
 
-def _duty_ready() -> bool:
-    # 安装器将值班身份隔离在工种容器，网页服务只挂探活摘要。沿用该容器的健康口径。
-    if not settings.cloud_duty_desk_enabled:
-        return bool(settings.erpnext_duty_task_user)
-    from backend.modules.platform.agent_runtime.public import read_cloud_duty_status
+async def _duty_gap() -> str:
+    """值班台现在为什么接不了活，空＝接得了。安装器将值班身份隔离在工种容器，网页服务没有它的钥匙，
+    故障只看得到它每轮挂出来的探活摘要；开没开、填没填大模型钥匙、老板有没有按暂停按现在的算，不等它下一轮。"""
+    from backend.modules.platform.agent_runtime.public import agent_model_routing, read_cloud_duty_status, read_duty_control
 
+    if not settings.cloud_duty_desk_enabled:
+        return "值班台没开"
+    if not agent_model_routing.model_ready("duty-desk"):
+        return "大模型钥匙还没填，值班台干不了活"
     status = read_cloud_duty_status()
     try:
-        probe = datetime.fromisoformat(status["last_probe_at"]).timestamp()
+        alive = 0 <= time.time() - datetime.fromisoformat(status["last_probe_at"]).timestamp() < 900
     except (KeyError, TypeError, ValueError, OverflowError, OSError):
-        return False
-    return (status.get("enabled") is True and status.get("track") == settings.duty_desk_track
-            and status.get("status") in ("ok", "idle", "idle_patrol_checked")
-            and status.get("auth_expired") is False and status.get("consecutive_failures") == 0
-            and 0 <= time.time() - probe < 900)
+        alive = False
+    if not alive:
+        return "值班台没在运行"
+    paused = status.get("status") == "paused"
+    with suppress(Exception):  # 开关只有老板读得到；读不到就照它上一轮挂出来的说
+        paused = (await read_duty_control())["state"] == "paused"
+    if paused:
+        return "值班台暂停着"
+    return f"值班台停下来了（{status.get('last_error') or '出了故障'}）" if status.get("status") == "blocked" else ""
+
+
+@router.get("/handover")
+async def handover_receivers(claims=Depends(require_auth)):
+    """老板能把一件事交给谁：站点里的财务，和有自己账号的值班台（现在接不了活就带上原因）；``me`` 是收回来派给谁。
+    交出、留话、收回由本人直接改账本自带的待办和评论，不经这里。一个都没有就回空，页面不出按钮。"""
+    people: list[dict] = []
+    if claims.get("role") != "admin" or claims.get("credential_kind") != "session":
+        return {"me": "", "people": people}
+    erp = await verified_session_client(claims, read_only=True)
+    try:
+        async def holding(role):
+            return await erp.read_method_get(
+                "frappe.client.get_list", doctype="User", fields='["name","full_name"]', order_by="name asc", limit_page_length=0,
+                filters=json.dumps([["enabled", "=", 1], ["name", "!=", "Administrator"], ["Has Role", "role", "=", role]])) or []
+
+        owners, finance = await holding(settings.erpnext_owner_role), await holding(FINANCE_ROLE)
+    except (LedgerError, LedgerUnavailable) as exc:
+        raise HTTPException(503, "可以交给谁暂时没读到") from exc
+    finally:
+        await erp.close()
+    # 待办不能派给系统管理员账号（账本不许），用它登录的就收回到第一个老板账号名下。
+    names = [row["name"] for row in owners]
+    me = claims["erpnext_user"] if claims["erpnext_user"] in names else next(iter(names), "")
+    people += [{"user": row["name"], "label": row.get("full_name") or row["name"], "gap": ""} for row in finance if row["name"] not in names]
+    if duty := settings.erpnext_duty_task_user.strip():
+        people.append({"user": duty, "label": "值班台", "gap": await _duty_gap(), "duty": True})
+    return {"me": me, "people": people if me else []}
 
 
 async def _runtime_facts(sender: str) -> dict:
@@ -574,7 +542,10 @@ async def _runtime_facts(sender: str) -> dict:
         if row["state"] == "ready":
             ready.append(row["label"])
         details.append(row["label"] + labels.get(row["state"], "待核实"))
-    return {"model": bool(settings.agent_model), "duty": _duty_ready(), "backup": _offsite_verified(),
+    from backend.modules.platform.agent_runtime.public import agent_model_routing
+
+    return {"model": agent_model_routing.model_ready("supervisor"),
+            "duty": not await _duty_gap(), "backup": _offsite_verified(),
             "channels": ready, "channel_details": details}
 
 
@@ -586,90 +557,30 @@ async def opening_progress(claims=Depends(require_auth)):
                                                   runtime=await _runtime_facts(claims["erpnext_user"]))
 
 
-@router.get("/opening/{kind}/template")
-async def opening_template(kind: str, claims=Depends(require_auth)):
-    from fastapi.responses import Response
-
-    authorize_management_permissions(claims, "dashboard.read", "sales.read", "procurement.read")
-    async with _personal(claims, read_only=True, allow_api_key=True):
-        try:
-            filename, csv_text = opening_setup.blank_template_csv(kind)
-        except opening_setup.OpeningRefused as exc:
-            raise HTTPException(404, str(exc)) from exc
-    return Response(
-        content=csv_text.encode("utf-8"),
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
-    )
-
-
-async def _opening(kind: str, request: Request, claims, apply: bool):
-    if kind not in _OPENING_KINDS:
-        raise HTTPException(404, "未登记的期初资料")
+async def _zero_opening(request: Request, claims, apply: bool):
     authorize_management_permissions(claims, "sales.write", "procurement.write")
+    body = await request.json()
+    if not isinstance(body, dict) or set(body) - {"expected_preview_hash"}:
+        raise HTTPException(422, "零期初确认只收预览摘要参数")
+    company = settings.erpnext_company
     async with _personal(claims, read_only=not apply, allow_api_key=True) as erp:
-        company = settings.erpnext_company
-        if kind == "zero":
-            expected = ""
-            content_type = (request.headers.get("content-type") or "").lower()
-            if "application/json" in content_type:
-                body = await request.json()
-                if not isinstance(body, dict) or set(body) - {"expected_preview_hash"}:
-                    raise HTTPException(422, "零期初确认只收预览摘要参数")
-                expected = str(body.get("expected_preview_hash") or "")
-            elif "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
-                form = await request.form(max_files=0, max_fields=1, max_part_size=4096)
-                expected = str(form.get("expected_preview_hash") or "")
-                await form.close()
-            return await _confirm(
-                claims,
-                apply=apply,
-                expected=expected,
-                plan=lambda: opening_setup.zero_opening_preview(erp, company=company),
-                execute=lambda preview: opening_setup.zero_opening_apply(erp, preview, user=str(claims["erpnext_user"])),
-            )
-        form, files = await _form(request, fields={"cutoff", "expected_preview_hash"}, max_files=1)
-        content = files[0][1]
-        try:
-            cutoff = date.fromisoformat(str(form.get("cutoff") or "")) if kind in {"stock", "sales_invoices",
-                                                                                    "purchase_invoices", "balance"} else None
-        except ValueError as exc:
-            raise HTTPException(422, "期初截止日写成 YYYY-MM-DD") from exc
-
-        async def plan():
-            try:
-                if kind in opening_setup.MASTER_SPECS:
-                    return await opening_setup.master_preview(erp, company=company, kind=kind, content=content)
-                if kind == "stock":
-                    return await opening_setup.opening_stock_preview(erp, company=company, cutoff=cutoff, content=content)
-                if kind == "balance":
-                    return await opening_setup.opening_balance_preview(erp, company=company, cutoff=cutoff, content=content)
-                return await opening_setup.opening_invoice_preview(
-                    erp, company=company, cutoff=cutoff, content=content,
-                    invoice_type="Sales" if kind == "sales_invoices" else "Purchase")
-            except TableRejected as exc:
-                raise HTTPException(422, str(exc)) from exc
-
-        async def execute(preview):
-            if kind in opening_setup.MASTER_SPECS:
-                return await opening_setup.master_apply(erp, preview)
-            if kind == "stock":
-                return await opening_setup.opening_stock_apply(erp, preview)
-            if kind == "balance":
-                return await opening_setup.opening_balance_apply(erp, preview)
-            return await opening_setup.opening_invoice_apply(erp, preview)
-        return await _confirm(claims, apply=apply, expected=str(form.get("expected_preview_hash") or ""),
-                              plan=plan, execute=execute)
+        return await _confirm(
+            claims,
+            apply=apply,
+            expected=str(body.get("expected_preview_hash") or ""),
+            plan=lambda: opening_setup.zero_opening_preview(erp, company=company),
+            execute=lambda preview: opening_setup.zero_opening_apply(erp, preview, user=str(claims["erpnext_user"])),
+        )
 
 
-@router.post("/opening/{kind}/preview")
-async def opening_preview(kind: str, request: Request, claims=Depends(require_auth)):
-    return await _opening(kind, request, claims, False)
+@router.post("/opening/zero/preview")
+async def zero_opening_preview(request: Request, claims=Depends(require_auth)):
+    return await _zero_opening(request, claims, False)
 
 
-@router.post("/opening/{kind}/apply")
-async def opening_apply(kind: str, request: Request, claims=Depends(require_auth)):
-    return await _opening(kind, request, claims, True)
+@router.post("/opening/zero/apply")
+async def zero_opening_apply(request: Request, claims=Depends(require_auth)):
+    return await _zero_opening(request, claims, True)
 
 
 # —— 费用报销（不装人事模块） ——

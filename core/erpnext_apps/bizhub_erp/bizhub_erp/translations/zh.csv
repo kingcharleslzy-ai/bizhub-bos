@@ -34,3 +34,6 @@ Manufacture,生产入库,Stock Entry
 Repack,改包装,Stock Entry
 Send to Subcontractor,发给加工方,Stock Entry
 Disassemble,拆件,Stock Entry
+Your password was changed by {0},您的登录密码被 {0} 重设了
+Series,编号规则
+Sub Total,小计

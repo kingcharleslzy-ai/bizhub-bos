@@ -24,7 +24,6 @@ CONTRIBUTION_SYMBOL = "office_daily_policy_contribution"
 class OfficeDailyPolicy:
     # 企业参数
     group_name: str
-    page_titles: tuple[str, ...]
     # 还放在客户模块里的通用小工具
     owner_write_date: Callable[..., Any]
     message_write_date: Callable[..., Any]

@@ -2,10 +2,8 @@
 
 - ``GET /api/bots/catalog``：返回总管目录、引擎协议与可选 ACP 插槽状态；
 - ``POST /api/bots/agui``：官方 AG-UI 流式协议入口（复用 Agno ``run_entity`` + ``EventEncoder``，零手写 SSE）；
-- ``POST /api/bots/mcp``：无状态 Streamable HTTP MCP 入口（复用 ``FastMCP``，按登录角色隔离只读/SQL/预演卡，零静默写账）；
 - ``GET /api/bots/session`` / ``POST /api/bots/session/reset``：按登录人读写/重置唯一主窗口持久会话；
 - ``GET /api/bots/runs``：列出当前登录人的后台在办与已完成 Team 任务；
-- ``POST /api/bots/todo-lease`` / ``DELETE /api/bots/todo-lease``：ERPNext 原生 10 分钟多窗口待办交互租约（#4118）；
 - ``GET /api/bots/workbuddy-plugin.zip``：同源导出通用 WorkBuddy 插件 zip（100% 无密钥）；
 - ``GET /api/bots/support-bundle.json``：导出经 Gate-B 强脱敏扫描零命中的一键故障诊断包。
 """
@@ -19,18 +17,13 @@ from typing import Any, Mapping
 from zoneinfo import ZoneInfo
 
 from ag_ui.core import RunAgentInput
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
 from backend.modules.platform.agent_attention.public import get_business_history_session
 from backend.modules.platform.agent_runtime.public import agent_model_routing as routing
-from backend.modules.platform.message_operations.public import (
-    acquire_interactive_chat_lease,
-    release_interactive_chat_lease,
-)
 from backend.modules.platform.operations.public import (
     channel_status,
     get_supervisor_alerts_payload,
@@ -43,8 +36,16 @@ from backend.routers.auth import (
     require_auth,
 )
 
+from . import assistants
 from .acp_cli_slot import acp_slot_status
-from .bot_cluster_catalog import export_workbuddy_plugin_zip_bytes, load_bot_catalog
+from .bot_cluster_catalog import (
+    PREVIEW_CUSTOMIZE_TOOL,
+    PREVIEW_EDIT_TOOL,
+    PREVIEW_THRESHOLD_TOOL,
+    PREVIEW_WORK_ITEM_TOOL,
+    export_workbuddy_plugin_zip_bytes,
+    load_bot_catalog,
+)
 from .bot_cluster_team import (
     BotRuntimeConfigError,
     ModelChoiceRejected,
@@ -58,14 +59,8 @@ from .bot_cluster_team import (
     stream_supervisor_agui,
     supervisor_switch_options,
 )
-from .bot_mcp_http import PUBLIC_MCP_PREVIEW_TOOLS, handle_public_bot_mcp_request
 
 router = APIRouter(prefix="/api/bots", tags=["bots"])
-
-
-class BotTodoLeaseIn(BaseModel):
-    todo_name: str = Field(..., min_length=1, max_length=140)
-    lease_id: str | None = Field(default=None, max_length=128)
 
 
 @router.get("/catalog")
@@ -76,10 +71,11 @@ async def get_bot_cluster_catalog(
     claims = await _scoped_claims(claims)
     current_management_authorization("alerts.read")
     catalog = load_bot_catalog()
+    preview_tools = {PREVIEW_EDIT_TOOL, PREVIEW_WORK_ITEM_TOOL, PREVIEW_THRESHOLD_TOOL, PREVIEW_CUSTOMIZE_TOOL}
     payload = catalog.catalog_payload(acp_slot=acp_slot_status())
     for bot in payload["bots"]:
         bot["tool_surface"] = [name for name in bot["tool_surface"]
-                               if name not in PUBLIC_MCP_PREVIEW_TOOLS or can_preview_tool(claims, name)]
+                               if name not in preview_tools or can_preview_tool(claims, name)]
     try:
         primary, _ = resolve_bot_route_configs(catalog.default_bot_id)
         payload["chinese_reasoning"] = routing.model_spec(primary.model).chinese_reasoning
@@ -92,9 +88,19 @@ async def get_bot_cluster_catalog(
     return payload
 
 
+async def _whom(claims: dict[str, object], name: str | None) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """这一问找谁：没点名是总管，要总管的查看权；点了名是老板另加的助手，能不能找由账本判，查账用他本人的账号。"""
+    if not name:
+        current_management_authorization("alerts.read")
+        return await _scoped_claims(claims), None
+    assistant = await assistants.find(claims, name)
+    if "alerts.read" in claims["permissions"]:
+        return await _scoped_claims(claims), assistant
+    return {**claims, "verified_company": settings.erpnext_company.strip(), "preview_tools": ()}, assistant
+
+
 async def _scoped_claims(claims):
     from backend.routers.auth import verified_session_client
-    from .bot_cluster_catalog import PREVIEW_EDIT_TOOL, PREVIEW_THRESHOLD_TOOL, PREVIEW_WORK_ITEM_TOOL
 
     company = settings.erpnext_company.strip()
     if not await permits_target(claims, "Company", company, "read"):
@@ -115,6 +121,9 @@ async def _scoped_claims(claims):
                 for _tool, dt, name in probes))
             tools.extend(tool for (tool, _dt, _name), grant in zip(probes, grants)
                          if grant and grant.get("has_permission"))
+            # 能改系统设置的本人（系统管理员）才给出定制卡；具体改哪张单出卡时再按那张单问一次权限。
+            if PREVIEW_THRESHOLD_TOOL in tools:
+                tools.append(PREVIEW_CUSTOMIZE_TOOL)
         finally:
             await erp.close()
     except Exception:
@@ -129,7 +138,8 @@ async def post_bot_cluster_agui(
     claims: dict[str, object] = Depends(require_auth),
 ):
     """只读查账与安全壳预演官方 AG-UI 流式入口（绑定登录人持久会话，绝不静默落账）。"""
-    current_management_authorization("alerts.read")
+    forwarded = run_input.forwarded_props if isinstance(run_input.forwarded_props, Mapping) else {}
+    claims, assistant = await _whom(claims, str(forwarded.get("assistant") or ""))
     try:
         # 强安全与费用防线（#4164）：严禁从请求 forwarded_props 接受 provider/model/reasoning_effort 覆盖，
         # 防止只读/电视/外部账号绕过服务端设备间主备路由与按量备用每日花费上限。
@@ -137,14 +147,14 @@ async def post_bot_cluster_agui(
     except BotRuntimeConfigError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
-    claims = await _scoped_claims(claims)
-    model_choice = _checked_model_choice(run_input, claims)
     stream = stream_supervisor_agui(
         run_input,
         claims=claims,
         db=db,
-        catalog=load_bot_catalog(),
-        model_choice=model_choice,
+        catalog=assistants.catalog_for(assistant) if assistant else load_bot_catalog(),
+        # 助手用它单子上写的型号；当场换模型只对总管。
+        model_choice=assistants.model_choice(assistant) if assistant else _checked_model_choice(run_input, claims),
+        session_window=assistants.window(assistant) if assistant else None,
     )
     return StreamingResponse(
         stream,
@@ -175,34 +185,26 @@ def _checked_model_choice(run_input: RunAgentInput, claims: Mapping[str, Any]) -
         raise HTTPException(400, str(exc)) from exc
 
 
-@router.post("/mcp")
-async def post_bot_cluster_mcp(
-    request: Request,
-    db: AsyncSession = Depends(get_business_history_session),
-    claims: dict[str, object] = Depends(require_auth),
-) -> Response:
-    """三端工具合一：公网认证无状态 Streamable HTTP MCP（按角色隔离只读/SQL/预演卡，物理无静默落账）。"""
-    current_management_authorization("alerts.read")
-    return await handle_public_bot_mcp_request(request, claims=await _scoped_claims(claims), db=db)
-
-
 @router.get("/session")
 async def get_bot_cluster_session(
     last_n_runs: int | None = Query(default=None, ge=1, le=100),
+    assistant: str | None = Query(default=None, max_length=140),
     claims: dict[str, object] = Depends(require_auth),
 ) -> dict[str, Any]:
-    """只读：读取当前登录人在服务端 SQLite 持久化的唯一主窗口会话历史。"""
-    current_management_authorization("alerts.read")
-    return await get_supervisor_session(claims=await _scoped_claims(claims), last_n_runs=last_n_runs)
+    """只读：读取当前登录人和总管（点了名就是那位助手）的会话历史。"""
+    claims, found = await _whom(claims, assistant)
+    return await get_supervisor_session(claims=claims, last_n_runs=last_n_runs,
+                                        session_window=assistants.window(found) if found else None)
 
 
 @router.post("/session/reset")
 async def post_bot_cluster_session_reset(
+    assistant: str | None = Query(default=None, max_length=140),
     claims: dict[str, object] = Depends(require_auth),
 ) -> dict[str, Any]:
-    """清空当前登录人自己的主窗口历史会话，开启新一轮连续对话（只影响本人会话，不触及账本）。"""
-    current_management_authorization("alerts.read")
-    return await reset_supervisor_session(claims=claims)
+    """清空当前登录人自己和总管（点了名就是那位助手）的历史会话，开启新一轮连续对话（只影响本人会话，不触及账本）。"""
+    claims, found = await _whom(claims, assistant)
+    return await reset_supervisor_session(claims=claims, session_window=assistants.window(found) if found else None)
 
 
 @router.get("/runs")
@@ -215,33 +217,7 @@ async def get_bot_cluster_runs(
     return await list_supervisor_runs(claims=await _scoped_claims(claims), limit=limit)
 
 
-@router.post("/todo-lease")
-async def post_bot_todo_lease(
-    data: BotTodoLeaseIn,
-    claims: dict[str, object] = Depends(require_auth),
-) -> dict[str, Any]:
-    """为指定待办与窗口申请/续期 10 分钟交互避让租约（需 alerts.write 且拒收只读账号）。"""
-    current_management_authorization("alerts.write")
-    actor = str(claims.get("account_name") or claims.get("erpnext_user") or "用户").strip()
-    return await acquire_interactive_chat_lease(data.todo_name, actor=actor, lease_id=data.lease_id)
-
-
-@router.delete("/todo-lease")
-async def delete_bot_todo_lease(
-    todo_name: str | None = Query(default=None, max_length=140),
-    lease_id: str | None = Query(default=None, max_length=128),
-    data: BotTodoLeaseIn | None = Body(default=None),
-    claims: dict[str, object] = Depends(require_auth),
-) -> dict[str, Any]:
-    """释放指定窗口的待办交互租约，不影响其他仍打开窗口的 10 分钟避让。"""
-    current_management_authorization("alerts.write")
-    resolved_name = str(todo_name or (data.todo_name if data else "") or "").strip()
-    resolved_lease_id = str(lease_id or (data.lease_id if data else "") or "").strip() or None
-    actor = str(claims.get("account_name") or claims.get("erpnext_user") or "用户").strip()
-    return await release_interactive_chat_lease(resolved_name, actor=actor, lease_id=resolved_lease_id)
-
-
-async def build_redacted_support_bundle(*, extra_diagnostics: Mapping[str, Any] | None = None) -> dict[str, Any]:
+async def build_redacted_support_bundle() -> dict[str, Any]:
     """汇总当前系统健康、脱敏模型渠道/路由与近期错误码摘要，并经 Gate-B 强扫描确认零敏感词命中。"""
     now_iso = datetime.now(ZoneInfo(settings.business_timezone)).isoformat(timespec="seconds")
     try:
@@ -318,8 +294,6 @@ async def build_redacted_support_bundle(*, extra_diagnostics: Mapping[str, Any] 
         },
         "acp_slot": acp_slot_status(),
     }
-    if extra_diagnostics:
-        raise HTTPException(400, "诊断不接收外部内容")
 
     scrubbed, remaining, redacted_count = scrub_support_bundle(raw_bundle)
     if remaining:

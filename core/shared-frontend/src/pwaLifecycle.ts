@@ -33,7 +33,6 @@ type DeferredUpdate = {
 
 const CHECK_UPDATE_EVENT = 'bizhub:pwa-check-update'
 const UPDATE_STATE_EVENT = 'bizhub:pwa-update-state'
-const INSTALL_RESOLVED_EVENT = 'bizhub:pwa-install-resolved'
 const DEFAULT_POLL_MS = 5 * 60_000
 const DEFER_MS = 30 * 60_000
 // 空闲时换新版（12-09 起）：原来静默更新只在页面转到后台时才切，电视大屏、一直开着的工作台从不转后台，
@@ -89,7 +88,6 @@ export async function requestPwaInstall(): Promise<PwaInstallResult> {
   await prompt.prompt()
   const choice = await prompt.userChoice
   sharedInstallPrompt = null
-  window.dispatchEvent(new CustomEvent(INSTALL_RESOLVED_EVENT))
   return choice.outcome
 }
 
@@ -100,7 +98,6 @@ export function setupPwaLifecycle(options: PwaLifecycleOptions) {
   const storageNamespace = baseUrl.replace(/[^a-z0-9]+/gi, '-') || 'root'
   const deferredStorageKey = `bizhub.pwa.update.deferred.${storageNamespace}`
   const activationStorageKey = `bizhub.pwa.update.activate.${storageNamespace}`
-  const installDismissedStorageKey = `bizhub.pwa.install.dismissed.${storageNamespace}`
   const channelName = `bizhub-pwa-update-${storageNamespace}`
   const idleReloadStorageKey = `bizhub.pwa.update.idle-reload.${storageNamespace}`
 
@@ -171,22 +168,6 @@ export function setupPwaLifecycle(options: PwaLifecycleOptions) {
         font-weight: 700;
         line-height: 1.35;
       }
-      .bizhub-pwa-notice button.bizhub-pwa-notice__close {
-        min-width: 28px;
-        padding: 0 6px;
-        background: transparent;
-        color: inherit;
-      }
-      /* 安装提示在窄屏放到顶部安全区下方：不压底部导航，也不压侧栏左下角的退出账号。 */
-      @media (max-width: 768px) {
-        .bizhub-pwa-notice--install {
-          top: calc(12px + env(safe-area-inset-top));
-          right: 16px;
-          bottom: auto;
-          left: 16px;
-          max-width: none;
-        }
-      }
       .bizhub-pwa-notice--offline {
         right: 50%;
         bottom: 14px;
@@ -195,17 +176,6 @@ export function setupPwaLifecycle(options: PwaLifecycleOptions) {
         background: #78350f;
       }
       .bizhub-pwa-notice span { min-width: 0; overflow-wrap: anywhere; }
-      .bizhub-pwa-notice button {
-        flex: 0 0 auto;
-        min-height: 28px;
-        padding: 0 10px;
-        border: 0;
-        border-radius: 6px;
-        background: #fff;
-        color: #111827;
-        font: inherit;
-        cursor: pointer;
-      }
       .bizhub-pwa-update-backdrop {
         position: fixed;
         inset: 0;
@@ -303,44 +273,18 @@ export function setupPwaLifecycle(options: PwaLifecycleOptions) {
     updateNotice = null
   }
 
-  function showStatusNotice(
-    message: string,
-    actionLabel?: string,
-    action?: () => void,
-    autoCloseMs = 2400,
-    dismiss?: { label: string; onDismiss: () => void; className?: string },
-  ) {
+  function showStatusNotice(message: string, autoCloseMs = 2400) {
     installLifecycleStyles()
     removeStatusNotice()
     const notice = document.createElement('div')
-    notice.className = ['bizhub-pwa-notice', dismiss?.className].filter(Boolean).join(' ')
+    notice.className = 'bizhub-pwa-notice'
     notice.setAttribute('role', 'status')
     const label = document.createElement('span')
     label.textContent = message
     notice.appendChild(label)
-    if (actionLabel && action) {
-      const button = document.createElement('button')
-      button.type = 'button'
-      button.textContent = actionLabel
-      button.addEventListener('click', action)
-      notice.appendChild(button)
-    }
-    if (dismiss) {
-      const close = document.createElement('button')
-      close.type = 'button'
-      close.className = 'bizhub-pwa-notice__close'
-      close.textContent = '×'
-      close.setAttribute('aria-label', dismiss.label)
-      close.title = dismiss.label
-      close.addEventListener('click', () => {
-        dismiss.onDismiss()
-        removeStatusNotice()
-      })
-      notice.appendChild(close)
-    }
     document.body.appendChild(notice)
     updateNotice = notice
-    if (!actionLabel && autoCloseMs > 0) statusTimer = window.setTimeout(removeStatusNotice, autoCloseMs)
+    if (autoCloseMs > 0) statusTimer = window.setTimeout(removeStatusNotice, autoCloseMs)
   }
 
   function syncConnectivityNotice() {
@@ -650,7 +594,7 @@ export function setupPwaLifecycle(options: PwaLifecycleOptions) {
       showStatusNotice('请先处理当前确认或录音，再更新')
       return
     }
-    if (manual) showStatusNotice('正在检查更新', undefined, undefined, 0)
+    if (manual) showStatusNotice('正在检查更新', 0)
     latestVersionCommit = await readVersionCommit()
     if (buildCommit && latestVersionCommit && latestVersionCommit !== buildCommit) staleSince ??= Date.now()
     else if (buildIsCurrent()) staleSince = null
@@ -692,27 +636,12 @@ export function setupPwaLifecycle(options: PwaLifecycleOptions) {
     void checkVersionAndWorker()
   }
 
+  // 只接住，不弹条：浮着的条放顶上压铃铛、放底下压“批准”，挪过两次都压东西。手机在“账号与设置 → 安装到桌面”装，
+  // 电脑用浏览器地址栏自带的安装图标。拦下默认动作，是不让手机浏览器自己从底部弹一条。
   function handleInstallPrompt(event: Event) {
     if (!options.enableInstallPrompt) return
     event.preventDefault()
     sharedInstallPrompt = event as InstallPromptEvent
-    // 关掉过就不再浮出提示；安装入口仍在手机工作台顶栏“安装”按钮里（读同一个安装事件）。
-    if (installPromptDismissed()) return
-    showStatusNotice(`可安装${options.appLabel}`, '安装', () => {
-      void requestPwaInstall()
-    }, 0, {
-      label: '关闭安装提示，不再显示',
-      className: 'bizhub-pwa-notice--install',
-      onDismiss: () => writeLocalState(installDismissedStorageKey, String(Date.now())),
-    })
-  }
-
-  function installPromptDismissed() {
-    try {
-      return Boolean(window.localStorage.getItem(installDismissedStorageKey))
-    } catch {
-      return false
-    }
   }
 
   function handleActivationSignal() {
@@ -726,7 +655,6 @@ export function setupPwaLifecycle(options: PwaLifecycleOptions) {
   window.addEventListener('offline', syncConnectivityNotice)
   window.addEventListener('focus', automaticCheck)
   window.addEventListener('beforeinstallprompt', handleInstallPrompt)
-  window.addEventListener(INSTALL_RESOLVED_EVENT, removeStatusNotice)
   window.addEventListener(CHECK_UPDATE_EVENT, () => void checkVersionAndWorker({ manual: true }))
   window.addEventListener('storage', (event) => {
     if (event.key === activationStorageKey && event.newValue) handleActivationSignal()

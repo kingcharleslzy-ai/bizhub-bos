@@ -1,10 +1,9 @@
-"""同类已办旧单只读试跑（三方合议 4.4“怎样试”）：改规则或别名之前，拿已办件和同类最近几件比一比。
+"""同类已办旧单只读试跑（三方合议 4.4“怎样试”）：改读单说明、主档或别名之前，拿已办件和同类最近几件比一比。
 
-两种试法：
-- 只改确定性映射（别名、默认值这类模型看不到的）：用当时存下的读数，按当前主档和原单只读再核一遍
-  （``NativeAction.suggest``，只读岗口），比对象、数量、余量，注明当前主档变化。不调模型。
-- 模型所见变化（工作说明、候选说明）：用候选说明真重读，先报预计请求数和今天剩余额度，本人点头（``confirm_cost``）才调；
-  模型只见原件和同公司原单行，不给执行工具。
+两种试法，走的都是正式读单那条链（同一份说明、同一套整理和负责方预览）：
+- 不给说明：用当时模型交的那几条，按现在的账再核一遍，列出现在核不过的。不调模型。
+- 给一段候选说明：把说明当“带提示重读”的提示交给读单，真重读，和当时交的逐栏比。先报要读几件，本人点头才调；
+  模型只见原件和本人看得到的正式单，不给执行工具。
 
 两种都不产生新正式决定、业务草稿、消息回执、待办或外发：不改读单状态、不记评论、不写单据，整段在只读预演上下文里跑。
 只拿本人有权看原件的那几件。不能承诺重建旧时余额：主档和余量按现在的算，变化照实标出来。
@@ -19,91 +18,84 @@ from backend.config import settings
 
 MAX_SAMPLES = 5
 _DONE_STATES = ("pending_review", "parsed", "reviewed", "imported")
+_WORDS = ("notes", "reason_zh")  # 模型自己写的话，每次措辞都不同，不比
 
 
-def _stored(message: Any) -> dict[str, Any]:
-    try:
-        data = json.loads(message.parsed_data_json or "{}")
-    except ValueError:
-        return {}
-    return data if isinstance(data, dict) else {}
+async def _read_batch(message: Any) -> dict[str, Any]:
+    """当时读这条的那一批：一起读的来源号，和模型交的几条。没有就是空的。"""
+    from .agent_runtime_bindings import GENERIC_READER
+    from .source_cluster_store import latest_cluster_for_source
+
+    batch = await latest_cluster_for_source(f"wechat:{message.id}", agent_name=GENERIC_READER, blobs=("result_json",))
+    result = json.loads(batch.result_json or "{}") if batch else {}
+    read = (result.get("inference_tool_trace") or {}).get("simple_reader") or {}
+    refs = [item["source_ref"] for item in (result.get("semantic_candidates") or {}).get("source_coverage") or []]
+    return {"sources": sorted({int(ref.split(":")[1]) for ref in refs}), "records": read["records"],
+            "not_recorded": read.get("not_recorded") or []} if refs and read.get("records") else {}
 
 
-def _brief(suggestion: dict[str, Any]) -> dict[str, Any]:
-    movement = suggestion.get("movement") or {}
-    preview = suggestion.get("preview") or {}
-    return {"record_type": movement.get("record_type"), "original": movement.get("original"),
-            "voucher": movement.get("voucher"),
-            "lines": [{"line": row.get("line"), "qty": row.get("qty")} for row in movement.get("lines") or []],
-            "item_codes": sorted({row.get("item_code") for row in preview.get("lines") or [] if row.get("item_code")}),
-            "remaining": {row.get("line"): row.get("remaining") for row in preview.get("lines") or [] if "remaining" in row}}
+def compare(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """当时交的几条和这次交的几条比：少了、多了，或同一种单上哪几栏不同。"""
+    from .review_reason_presentation import field_label_zh
 
+    def spread(item):
+        """明细一行行摊开比：整张明细当一栏，只说得出“这条记录不同”，看不出哪行哪个数变了。"""
+        rows = {name: value for name, value in (item.get("facts") or {}).items() if isinstance(value, list) and value and isinstance(value[0], dict)}
+        return {**{name: value for name, value in (item.get("facts") or {}).items() if name not in rows},
+                **{f"{name}[{index}].{leaf}": value for name, lines in rows.items() for index, line in enumerate(lines) for leaf, value in line.items()}}
 
-def compare(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
-    """当时确认的结果和新候选比：对象、数量、遗漏、去向、疑问，以及只因主档或余量变了的地方。"""
-    old = [_brief(s) for s in before.get("suggestions") or []]
-    new = [_brief(s) for s in after.get("suggestions") or []]
-    key = lambda row: (row["record_type"], row["original"], row["voucher"])  # noqa: E731
-    old_by, new_by = {key(r): r for r in old}, {key(r): r for r in new}
-    changes = []
-    for k in sorted(set(old_by) | set(new_by), key=str):
-        a, b = old_by.get(k), new_by.get(k)
-        if a is None:
-            changes.append({"kind": "新多出", "object": list(k)})
-        elif b is None:
-            changes.append({"kind": "遗漏", "object": list(k)})
-        else:
-            if a["lines"] != b["lines"]:
-                changes.append({"kind": "数量不同", "object": list(k), "before": a["lines"], "after": b["lines"]})
-            if a["item_codes"] != b["item_codes"]:
-                changes.append({"kind": "货品不同", "object": list(k), "before": a["item_codes"], "after": b["item_codes"]})
-            if a["remaining"] != b["remaining"]:
-                changes.append({"kind": "主档或余量变了", "object": list(k), "before": a["remaining"], "after": b["remaining"]})
-    questions = sorted(set(after.get("unresolved") or []) - set(before.get("unresolved") or []))
-    if questions:
-        changes.append({"kind": "新疑问", "items": questions})
-    return {"same": not changes, "changes": changes}
+    def differs(old, new):
+        was, now = spread(old), spread(new)
+        return [(name, was.get(name) or "空", now.get(name) or "空") for name in sorted({*was, *now})
+                if name.rpartition(".")[2] not in _WORDS and (was.get(name) or None) != (now.get(name) or None)]
 
-
-async def _resuggest(erp: Any, stored: dict[str, Any]) -> dict[str, Any]:
-    """确定性试法：当时的读数原样，按现在的原单和主档只读再核一遍。"""
-    from .compiler_policy import native_movement_contract
-
-    model, owners = native_movement_contract()
-    out: dict[str, Any] = {"suggestions": [], "unresolved": list(stored.get("unresolved") or [])}
-    for suggestion in stored.get("suggestions") or []:
-        movement = model.model_validate(suggestion.get("movement") or {})
-        owner = owners.get(movement.record_type)
-        if owner is None:
-            out["unresolved"].append("本站已不启用这类单据动作")
+    rest, changes = list(after), []
+    for old in before:
+        same = [new for new in rest if (new["record_type"], new["action"]) == (old["record_type"], old["action"])]
+        if not same:
+            changes.append({"kind": "当时交的有一条这次没有"})
             continue
-        try:
-            preview = await owner.suggest(erp, movement, settings.erpnext_company)
-        except (ValueError, PermissionError) as exc:
-            out["unresolved"].append(str(exc))
-            continue
-        out["suggestions"].append({"movement": movement.canonical(), "preview": preview})
-    return out
+        new = min(same, key=lambda item: len(differs(old, item)))
+        rest.remove(new)
+        changes += [{"kind": f"{field_label_zh(name, record_type=old['record_type'])}当时是“{was}”，这次是“{now}”"} for name, was, now in differs(old, new)]
+    return changes + [{"kind": "这次多出一条"} for _ in rest]
 
 
-async def _reread(erp: Any, message: Any, instructions: str) -> dict[str, Any]:
-    """模型试法：候选说明附在原说明后真重读；编译、只读核原单，一概不落库。"""
-    from .agent_runtime_bindings import GENERIC_READER, _generic_proposal, binding_for_agent
-    from .agent_host import installed_agent_host
-    from .compiler_policy import compile_movement
+async def _try(erp: Any, batch: dict[str, Any], instructions: str) -> list[dict[str, Any]]:
+    """把那一批照正式读法再走一遍，回和当时不一样的地方。"""
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    from backend.database import async_session
+    from .agent_runtime_bindings import GENERIC_READER, binding_for_agent
+    from .business_agent_semantic_group_runtime import (
+        _GroupPreparation, build_semantic_group_manifest, semantic_group_model_config, snapshot_semantic_source_message,
+    )
+    from .business_agent_semantic_inference import read_semantic_knowledge
+    from .contributions import with_clarifications
+    from .erpnext_read_tools import READ_TOOLS, DirectErpReadSession
+    from .original_source_read import source_message_store
+    from .simple_reader import records_to_semantic_payload, run_simple_reader
 
     binding = binding_for_agent(GENERIC_READER)
-    ledger_error = installed_agent_host().registry.resolve_capability("platform.operations.composition", "LedgerError")
-    result = await _generic_proposal(erp, message, binding.adapter, ledger_error, extra_instructions=instructions)
-    out: dict[str, Any] = {"suggestions": [], "unresolved": list((result or {}).get("unresolved") or [])}
-    for record in (result or {}).get("records") or []:
-        try:
-            action, movement = compile_movement(record, receipt=int(message.id))
-            out["suggestions"].append({"movement": movement.canonical(),
-                                       "preview": await action.suggest(erp, movement, settings.erpnext_company)})
-        except (ValueError, PermissionError, ledger_error) as exc:
-            out["unresolved"].append(str(exc))
-    return out
+    messages = [message for _, message in sorted((await source_message_store().get_messages(batch["sources"])).items())]
+    rows, model_config = [snapshot_semantic_source_message(message) for message in messages], semantic_group_model_config(binding.adapter)
+    with TemporaryDirectory(prefix="trial-reread-") as folder:
+        manifest = await build_semantic_group_manifest(
+            rows, adapter=binding.adapter, business_date=binding.resolve_business_date(messages[0]) or "", erp=erp, originals_dir=Path(folder))
+        knowledge = with_clarifications(read_semantic_knowledge(manifest=manifest), [instructions])
+        async with async_session() as db:
+            preparation = _GroupPreparation(db=db, adapter=binding.adapter, manifest=manifest, rows=rows, windows=None, model_config=model_config,
+                                            artifact_dir=Path(folder), sdk_settings=None, use_sdk=True, knowledge=knowledge)
+            if not instructions:
+                failures = await preparation.check_candidates(records_to_semantic_payload(
+                    agent_name=GENERIC_READER, manifest=manifest, records=batch["records"], not_recorded=batch["not_recorded"]), {})
+                return [{"kind": failure.detail_zh or failure.reason} for failure in failures]
+            read = await run_simple_reader(
+                db=db, manifest=manifest, windows=None, model_config=model_config, request_id=Path(folder).name, prior_context=None,
+                knowledge=knowledge, visual_view_dir=Path(folder) / "views", check_candidates=preparation.check_candidates,
+                erp_server_factory=lambda: DirectErpReadSession(role="reader", erp=erp._client, allowed_tools=READ_TOOLS))
+    return compare(batch["records"], read.tool_bundle["simple_reader"]["records"])
 
 
 def cost_token(actor: str, message_ids: list[int], instructions: str) -> str:
@@ -119,8 +111,8 @@ async def trial_reread(*, message_ids: list[int], actor: str, can_read: Callable
                        sample: int = 3) -> dict[str, Any]:
     """拿点名的已办件加同类最近几件（同一群/渠道）只读试跑。
 
-    ``instructions`` 为空＝只改确定性映射，用存下的读数；不为空＝模型所见变化，要 ``confirm_cost`` 才真调模型，
-    不点头只回预计请求数和今天额度。"""
+    ``instructions`` 为空＝用当时交的几条按现在的账核；不为空＝带这段说明真重读，``confirm_token`` 对上才调模型，
+    不点头只回要读几件。"""
     from backend.kernel.runtime.public import preview_only
     from .original_source_read import source_message_store
 
@@ -137,16 +129,17 @@ async def trial_reread(*, message_ids: list[int], actor: str, can_read: Callable
             if len(picked) >= len(named) + max(0, min(int(sample), MAX_SAMPLES)):
                 break
             picked.setdefault(int(message.id), message)
-    rows, skipped = [], []
+    rows, batches, skipped = [], {}, []
     for message in picked.values():
-        if message.parse_status not in _DONE_STATES or not _stored(message):
+        batches[message.id] = await _read_batch(message) if message.parse_status in _DONE_STATES else {}
+        if not batches[message.id]:
             skipped.append({"message": int(message.id), "reason": "还没读完或没有存下的读数"})
         elif not await can_read(message):
             skipped.append({"message": int(message.id), "reason": "你没有看这件原件的权限"})
         else:
             rows.append(message)
     model_mode = bool(str(instructions or "").strip())
-    estimate = {"requests": len(rows) if model_mode else 0, "used_today": None, "limit": None}
+    estimate = {"requests": len(rows) if model_mode else 0}
     token = cost_token(actor, [int(m.id) for m in rows], instructions)
     if model_mode and confirm_token != token:
         # 没点头，或点头时的那批原件、说明和现在抽到的不一样（换了消息号、改了说明、同群又办完了新件）：重新请本人确认试读件数。
@@ -158,9 +151,8 @@ async def trial_reread(*, message_ids: list[int], actor: str, can_read: Callable
     try:
         with preview_only():
             for message in rows:
-                stored = _stored(message)
-                after = await (_reread(erp, message, instructions) if model_mode else _resuggest(erp, stored))
-                results.append({"message": int(message.id), "group": message.group_name, **compare(stored, after)})
+                changes = await _try(erp, batches[message.id], str(instructions or "").strip())
+                results.append({"message": int(message.id), "group": message.group_name, "same": not changes, "changes": changes})
     finally:
         await erp.close()
     return {"status": "ok", "mode": "model" if model_mode else "mapping", "estimate": estimate,

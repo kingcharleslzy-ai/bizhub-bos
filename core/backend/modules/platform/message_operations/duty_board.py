@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -25,7 +25,6 @@ import json
 import re
 import threading
 from typing import Any
-from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, text
@@ -40,7 +39,6 @@ from backend.modules.platform.agent_runtime.public import (
     read_decision_store, review_todo_store,
     semantic_runtime_code_version, source_cluster_store,
 )
-from backend.modules.platform.workflow.public import task_store
 from backend.modules.platform.source_ingress.public import (
     TERMINAL_REVIEW_STATUSES, mail_rereading, mail_store, message_store, requeue_mail_with_hint, submit_mail_workbench_review,
 )
@@ -48,14 +46,8 @@ from backend.timeutils import utc_now
 from . import duty_todo_store as store
 from .ai_patrol_service import legacy_owner_words, lookup_owner_words
 
-MODULE_ID = "platform.message_operations"
-LEGACY_WORKFLOW_ID = "agent.duty.board"
-LEGACY_ACTOR_REF = "duty-board"
-ACTOR_REF = LEGACY_ACTOR_REF
+ACTOR_REF = "duty-board"
 LEASE_SECONDS = store.LEASE_SECONDS
-INTERACTIVE_CHAT_LEASE_SECONDS = store.INTERACTIVE_CHAT_LEASE_SECONDS
-_TODO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,139}$")
-_LEASE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 # shelved：所有者说先放着。来源照旧开着、什么都不动；来源指纹变了（如没挂余额变了）才重新出现。
 # watch：值班台自己判定这件异常只需留意、不用处理，转为关注（原因记在待办上，所有者能转回异常；所有者 12-06 定）。
 OUTCOMES = ("done", "not_needed", "shelved", "dev", "watch")
@@ -86,10 +78,6 @@ async def _locked():
         yield
     finally:
         _LOCK.release()
-
-
-def _legacy_scope() -> str:
-    return "duty-board-v1:" + str(get_runtime_registry().payload["profile_id"])
 
 
 def _sources(registry: Any) -> list[dict[str, Any]]:
@@ -124,7 +112,7 @@ async def _current_events(db: AsyncSession, registry: Any, *, source_errors: lis
             if (mail.id in seen or mail.native_status != "Open"
                     or (mail.agent_status == "retry_pending" and mail.agent_summary != "semantic_technical_retry")):
                 continue
-            rows.append({"event_kind": "mail_technical_failure", "event_key": f"mail-technical:{mail.id}:{mail.agent_status}",
+            rows.append({"event_kind": "mail_technical_failure", "event_key": f"mail-technical:{mail.id}",
                          "object_id": mail.id, "source_id": mail.id, "scope": mail.customer_key,
                          "subject": mail.subject or "", "status": mail.agent_status,
                          "occurred_at": str(mail.received_at or mail.created_at or ""),
@@ -403,32 +391,6 @@ class Task:
             return None
         return claim
 
-    def interactive_chat_lease(self, *, now: datetime | None = None) -> dict[str, Any] | None:
-        """网页端或手机端正在就这条待办实时对话的 10 分钟交互租约（按独立 ``lease_id`` 追踪多窗口状态，根治 #4118）。
-        仅当存在任一 ``lease_id`` 最新标记为 ``CHAT_LEASE`` 且距今不满 10 分钟时返回该租约；
-        独立于值班台 30 分钟 ``CLAIM`` 租约，不触发 ``stalled_claim``。"""
-        marks = self._of(store.CHAT_LEASE, store.CHAT_LEASE_RELEASE)
-        if not marks:
-            return None
-        latest_by_lease: dict[str, dict[str, Any]] = {}
-        for item in marks:
-            meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
-            # 缺省 lease_id 归入空键槽，与具名窗口隔离，旧释放或无编号释放绝不误解其他窗口。
-            lid = str(meta.get("lease_id") or "").strip()
-            latest_by_lease[lid] = item
-        current = now or datetime.now(timezone.utc)
-        active: list[tuple[datetime, dict[str, Any]]] = []
-        for item in latest_by_lease.values():
-            if item.get("tag") != store.CHAT_LEASE:
-                continue
-            instant = _utc_instant(item.get("at"))
-            if instant is not None and (current - instant).total_seconds() < INTERACTIVE_CHAT_LEASE_SECONDS:
-                active.append((instant, item))
-        if not active:
-            return None
-        active.sort(key=lambda pair: pair[0])
-        return active[-1][1]
-
     @property
     def watched(self) -> bool:
         # 默认关注仍按登记的核对规则办；只有明确挂起才等复核日。
@@ -517,7 +479,6 @@ async def _board(events: list[dict[str, Any]] | None):
     for row in rows:
         by_key.setdefault(str(row["bizhub_todo_key"]), []).append(row)
     timelines = await store.read_timelines(rows)
-    version = semantic_runtime_code_version()
     tasks = {}
     for key, copies in by_key.items():
         if key in source_keys and key not in current:
@@ -527,7 +488,7 @@ async def _board(events: list[dict[str, Any]] | None):
             continue
         event = current.get(key) or _event_for(opened[0])
         tasks[key] = task = Task(key, event, opened, _task_timeline(key, event, timelines, by_key))
-        task.stalled_claim = await store.stalled_claim(task.timeline, opened, event, version)
+        task.stalled_claim = await store.stalled_claim(task.timeline, opened, event)
     return tasks, by_key, timelines, current
 
 
@@ -659,7 +620,7 @@ async def _hold_basis(db: AsyncSession, registry: Any, task: Task,
     _, _, source_id = str(answer["event_key"]).partition("wechat-review:")
     if not source_id.isdecimal():
         return None
-    original = await _shelved_result(db, answer)
+    original = await _shelved_result(answer)
     if original is None:
         return None
     result, old_event, replies, original_key, words = original
@@ -689,10 +650,9 @@ async def _hold_basis(db: AsyncSession, registry: Any, task: Task,
             "source_message_id": message.id, "evidence": [*scope, *lines(message)]}
 
 
-async def _shelved_result(db: AsyncSession, answer: dict[str, Any]):
+async def _shelved_result(answer: dict[str, Any]):
     """那句回话所在那件事最后一次“先放着”的结果、当时的事件、当时挂上的回话和任务编号
-    （值班台自己的待办；11-26 以前的从小库读）。"""
-    event_key = str(answer["event_key"])
+    （值班台自己的待办）。"""
     key = await _todo_key_of_comment(answer.get("id"))
     rows = await store.read_todos([key], statuses=("Open", "Closed")) if key else []
     if rows:
@@ -705,8 +665,7 @@ async def _shelved_result(db: AsyncSession, answer: dict[str, Any]):
                        and (not asks or item["at"] > asks[-1]["at"]) and item["at"] <= last["at"]]
             words = [item for item in timeline if item["tag"] == store.OWNER]
             return last, last["meta"].get("event") or _event_for(rows[0]), replies, key, words
-    legacy = await _legacy_shelved_result(db, event_key)
-    return (*legacy[:3], f"workflow-run:{legacy[3]}", []) if legacy else None
+    return None
 
 
 async def _todo_key_of_comment(comment_id: Any) -> str | None:
@@ -718,18 +677,6 @@ async def _todo_key_of_comment(comment_id: Any) -> str | None:
                              filters=[["name", "=", raw], ["reference_doctype", "=", "ToDo"]], order_by="creation asc")
     todos = await _todos_by_name({str(rows[0]["reference_name"])}) if rows else []
     return str(todos[0]["bizhub_todo_key"]) if todos else None
-
-
-async def _legacy_shelved_result(db: AsyncSession, event_key: str):
-    found = await task_store().list_tasks(db, workflow_id=LEGACY_WORKFLOW_ID, actor_ref=LEGACY_ACTOR_REF,
-                                          scope=_legacy_scope(), statuses=("success",),
-                                          trigger_prefix=f"{event_key}#", order_by="name desc", limit=1)
-    if not found:
-        return None
-    run, state = found[0]
-    checkpoint = state["checkpoint"]
-    result = checkpoint.get("result") or {}
-    return {"meta": result}, checkpoint["event"], list(checkpoint.get("owner_replies") or []), int(run.id)
 
 
 # 运单、采购单这类长编号（可带两位字母前缀）；只拿来认“说的是不是同一批货”。
@@ -952,7 +899,7 @@ async def _latest_read(db: AsyncSession, message_id: int, kind: str = "wechat"):
 
 
 async def _requeue_quarantined_source(
-    db: AsyncSession, message_id: int, *, hint: str | None = None,
+    db: AsyncSession, message_id: int, *, hint: str | None = None, actor: str = ACTOR_REF,
 ) -> dict[str, Any]:
     """被隔离的来源：交给它最近所在那一窗的员工，走技术补救重排（只重排还停在技术失败的成员）。"""
     from backend.modules.platform.agent_runtime.public import (
@@ -967,7 +914,7 @@ async def _requeue_quarantined_source(
     if binding is None:
         raise ValueError("source has no persisted cluster or semantic agent to rerun")
     return await requeue_business_agent_semantic_cluster(
-        db=db, cluster_row_id=int(cluster.id), adapter=binding.adapter, actor=ACTOR_REF,
+        db=db, cluster_row_id=int(cluster.id), adapter=binding.adapter, actor=actor,
         reason="duty_board_hinted_technical_recovery" if hint else "duty_board_fixed_technical_recovery",
         force_new_execution=True, hint=hint,
     )
@@ -1220,15 +1167,11 @@ def _candidates(plan: dict[str, Any]) -> list[tuple[str, Any, Any]]:
         ((task, mode) for task, mode in plan["other"] if task.voluntary_release_at is not None),
         key=lambda pair: pair[0].voluntary_release_at or datetime.min.replace(tzinfo=timezone.utc),
     )
-    raw = ([("answered", task, replies) for task, replies in plan["answered"]]
+    return ([("answered", task, replies) for task, replies in plan["answered"]]
            + [("fresh", event, None) for event in plan["fresh"]]
            + [("reopen", event, mode) for event, mode in plan["reopen"]]
            + [("other", task, mode) for task, mode in unreleased]
            + [("other", task, mode) for task, mode in released])
-    return [
-        entry for entry in raw
-        if not (isinstance(entry[1], Task) and entry[1].interactive_chat_lease() is not None)
-    ]
 
 
 async def _close_stale(db: AsyncSession, plan: dict[str, Any]) -> None:
@@ -1308,7 +1251,6 @@ async def _raw_packet(db: AsyncSession, registry: Any, task: Task, *, claim_toke
         # 这条之后同群已入账的同类单据：先按正式记录核这道题是不是已被它办掉（见 _later_recorded）。
         **({"later_recorded": later, "later_recorded_hint": LATER_RECORDED_HINT} if later else {}),
         "notes": task.notes, "questions": task.questions, "owner_replies": task.owner_replies,
-        "earlier_task": await _earlier_task(db, event),
         # 只在真领到时读（预览和上线逐件组装不读，免得每两分钟多扫一遍评论）。
         **({"open_dev_handoffs": await _open_dev_handoffs(exclude=task.key)} if claim_token else {}),
     }
@@ -1334,29 +1276,6 @@ async def _open_dev_handoffs(*, exclude: str = "") -> list[dict[str, Any]]:
                       "event_kind": event.get("event_kind"),
                       "summary": str(meta.get("summary") or "")[:DEV_HANDOFF_SUMMARY_LIMIT]})
     return items
-
-
-async def _earlier_task(db: AsyncSession, event: dict[str, Any]) -> dict[str, Any] | None:
-    """11-26 切换时还开着的旧任务（小库里，只读）：同一件事上问过的话、所有者回的话、记过的进度和交开发的依据，
-    交给值班台接着办，不重新问一遍。只接切换时在办的那一批，不搬历史。"""
-    keys = {str(event.get("event_key") or "")} - {""}
-    if event.get("event_kind") not in store.MESSAGE_EVENT_KINDS:
-        keys.add(str(event.get("incident_key") or ""))
-        keys.discard("")
-    rows = await task_store().list_tasks(db, workflow_id=LEGACY_WORKFLOW_ID, actor_ref=LEGACY_ACTOR_REF,
-                                         scope=_legacy_scope(), statuses=("queued", "running", "abandoned", "blocked"),
-                                         order_by="name desc", limit=200)
-    for run, state in rows:
-        checkpoint = state["checkpoint"]
-        old = checkpoint.get("event") or {}
-        if not keys & {str(old.get("event_key") or ""), str(old.get("incident_key") or "")}:
-            continue
-        result = checkpoint.get("result") or {}
-        return {"task": f"workflow-run:{int(run.id)}", "status": run.status, "event_key": old.get("event_key"),
-                "questions": checkpoint.get("questions") or [], "owner_replies": checkpoint.get("owner_replies") or [],
-                "notes": (checkpoint.get("notes") or [])[-10:],
-                "result": {key: result.get(key) for key in ("outcome", "summary", "at") if result.get(key)} or None}
-    return None
 
 
 async def _reload(key: str, event: dict[str, Any]) -> Task:
@@ -1443,7 +1362,10 @@ async def _take(
     else:
         seen = (await _later_recorded([task.event], seen_by_event={event_key: _later_seen(task)})).get(event_key, [])
     if task.native and not task.event.get("reference_name"):
-        docs = await _review_documents(task)
+        try:
+            docs = await _review_documents(task.key, task.rows[0])
+        except PermissionError:
+            docs = ()  # 还没认出是哪一家：照样领出去核
         if len(docs) == 1:
             kind, name = next(iter(docs))
             task.event.update(reference_doctype=kind, reference_name=name)
@@ -1456,6 +1378,7 @@ async def _take(
     return task, seen
 
 
+_REVIEW_KEYS = ("office-sync:reconcile:", "office-sync:voucher-review:", "inventory-review:")
 _OWNER_WORDS_PREFIX = "owner-words:"
 _SOURCE_EVIDENCE_PREFIX = "source-evidence:"
 
@@ -1537,24 +1460,25 @@ def _owner_reply_actionable(task: Task, reply: dict[str, Any]) -> bool:
     )
 
 
-async def _review_documents(task: Task) -> set[tuple[str, str]]:
+async def _review_documents(key: str, row: Mapping[str, Any]) -> set[tuple[str, str]]:
     """旧原生待办只读创建方留下的结构化字段，不从问答、进度或文件名找单。"""
-    if not task.key.startswith(("inventory-review:", "office-sync:reconcile:")):
+    if not key.startswith(_REVIEW_KEYS):
         return set()
-    row = task.rows[0]
     if row.get("reference_type") and row.get("reference_name"):
         return {(row["reference_type"], row["reference_name"])}
     description = row.get("description") or ""
+    if not key.startswith("inventory-review:"):
+        from backend.modules.platform.evidence.public import UNREAD_PARTY, statement_wording
+
+        # 对账表是哪一家只看待办挂着的关联：同步认出来的它挂，认不出的值班台核清后挂。没挂就不许改账，不当成没有往来方的厂内件。
+        if (wording := statement_wording(description)) and wording != UNREAD_PARTY:
+            raise PermissionError(f"还没登记“{wording}”是账上哪一家：核清后用 duty_board(action='note', party='Customer:<账上的客户名>'"
+                                  " 或 'Supplier:<供方名>', note='<凭什么认定>') 挂上，再改账")
+        return set()
     erp = store._ledger()
     try:
-        if task.key.startswith("inventory-review:"):
-            resolve = get_runtime_registry().resolve_capability("inventory.movement", "inventory_review_documents")
-            return await resolve(erp, settings.erpnext_company, description)
-        from backend.modules.platform.evidence.public import office_party
-
-        match = re.match(r"^([^，]+)，\d{4}-\d{2}-\d{2} 至 \d{4}-\d{2}-\d{2}，声明金额 ", store.plain(description))
-        party = await office_party(erp, match[1]) if match else None
-        return {party} if party else set()
+        resolve = get_runtime_registry().resolve_capability("inventory.movement", "inventory_review_documents")
+        return await resolve(erp, settings.erpnext_company, description)
     finally:
         await erp.close()
 
@@ -1673,7 +1597,11 @@ async def claimed_owner_reply(
     canonical_id = f"{_OWNER_WORDS_PREFIX}{raw_id}"
     if settings.generic_runtime and not str(task_id).startswith(store.KEY_PREFIX):
         event, reply_text = await store.verify_assigned_owner_reply(str(task_id), str(claim_token), raw_id)
-        return (event, reply_text, canonical_id, await _event_documents(event)) if for_correction else (event, reply_text, canonical_id)
+        if not for_correction:
+            return event, reply_text, canonical_id
+        key = str(event.get("todo_key") or "")
+        return event, reply_text, canonical_id, await (
+            _review_documents(key, event) if key.startswith(_REVIEW_KEYS) else _event_documents(event))
     task = await _claimed(db, task_id, claim_token)
     replies = task.owner_replies
     if not task.event.get("event_key"):
@@ -1685,8 +1613,8 @@ async def claimed_owner_reply(
     if not _owner_reply_actionable(task, replies[-1]):
         raise PermissionError("这条所有者答复已经办结过，不能再凭它改账；还要改先问他")
     if for_correction:
-        if task.key.startswith(("office-sync:reconcile:", "inventory-review:")):
-            documents = await _review_documents(task)
+        if task.key.startswith(_REVIEW_KEYS):
+            documents = await _review_documents(task.key, task.rows[0])
         else:
             documents = await _event_documents(task.event)
         return task.event, replies[-1]["text"], canonical_id, documents
@@ -1723,10 +1651,12 @@ def _clean(value: Any, *, name: str, limit: int) -> str:
 
 
 async def add_note(db: AsyncSession, *, task_id: str, claim_token: str, note: str, release: bool = False,
-                   rerun: bool = False, readback_verified: bool = False) -> dict[str, Any]:
-    """记一笔；``release`` 放下这件事（下次启动再领），不交结果。"""
+                   rerun: bool = False, readback_verified: bool = False, party: str = "") -> dict[str, Any]:
+    """记一笔；``release`` 放下这件事（下次启动再领），不交结果；``party`` 登记这张对账表是哪一家（``name_office_party``）。"""
     async with _locked():
         task = await _claimed(db, task_id, claim_token)
+        if party:
+            await store.name_party(db, task.rows[0], party, note)
         await store.add_comment(task.comment_target(), store.RERUN if rerun else store.NOTE, _clean(note, name="note", limit=2000),
                                 claim=str(claim_token), readback_verified=readback_verified)  # 带上领取凭据：记一笔就续一次租
         if release:
@@ -1788,8 +1718,10 @@ async def finish_task(db: AsyncSession, *, task_id: str, claim_token: str, outco
         summary = _clean(summary, name="summary", limit=2000)
         if outcome == "watch":
             # 所有者 12-06 原话：“关注值班台不处理 但是值班台可以决定哪些是关注 或者改异常为关注”。
-            if not (task.native and str(task.event.get("item_key") or "").startswith("anomaly:")):
-                raise ValueError("只有开着的异常能由值班台转为关注")
+            item_key_str = str(task.event.get("item_key") or "")
+            if not (task.native and (item_key_str.startswith("anomaly:")
+                                     or (task.event.get("owner_resolves_todo") and item_key_str.startswith("review:")))):
+                raise ValueError("只有开着的异常或本模块待核事项能由值班台转为关注")
             await _resolve_task(task, "watch", f"值班台：{summary}"[:500])
             result = {"outcome": outcome, "summary": summary, "source_state": "watch",
                       "code_version": semantic_runtime_code_version()}
@@ -1807,7 +1739,7 @@ async def finish_task(db: AsyncSession, *, task_id: str, claim_token: str, outco
         confirmation = str(words[-1]["text"]) if owner_resolves_todo and outcome == "done" and words else ""
         state = await _source_state(
             db, registry, task.event, owner_confirmation=confirmation,
-            readback=readback if outcome == "done" else None,
+            readback=readback if outcome == "done" or outcome == "not_needed" and "same_as" in (readback or {}) else None,
         )
         # 查清无需入账或已由其他负责方入账，都用上面核过非空的结论结掉领取的这一轮。
         # 邮件审核不以所有者回话为前提，也不重读邮件或重做账。
@@ -1913,6 +1845,36 @@ async def rerun_with_hint(db: AsyncSession, *, task_id: str, claim_token: str, h
 
 # ----------------------------------------------------------------- 给页面和其他模块读
 
+READ_FAILED_ADVICE = ("这条没读成，还没记账。先点“重读”再试一次；还是不行，到“定制”的“连接器”里点“试一下”，看读照片的模型通不通；"
+                      "通了还读不成，就看原件到“录入”里自己记，记完回来点“不入账”。")
+
+
+async def _generic_read_failures() -> list[dict[str, Any]]:
+    failed = list((await open_wechat_read_failures()).values())
+    await _batch_wechat(failed)
+    return failed
+
+
+async def settle_read_failure(db: AsyncSession, *, message_id: int, reread: bool, actor: str) -> bool:
+    """通用版的人在“没读成”那件上点的两种处理，同一批几条消息一起办：重读和值班台走同一个重排入口；不入账就标成不用记。
+    回来的是现读核过的结果：重读的已排上队，或者这件不再列着。"""
+    failed = await _generic_read_failures()
+    batch = next((row["batch"] for row in failed if row["source_id"] == message_id), None)
+    if batch is None:
+        raise ValueError("这条已经处理过了，请刷新")
+    if reread:
+        try:
+            await _requeue_quarantined_source(db, message_id, actor=actor)
+        except ValueError as exc:
+            raise ValueError("这条没法自动重读，请看原件，到“录入”里自己记，记完回来点“不入账”") from exc
+        return (await message_store.get_message(message_id)).parse_status == "agent_pending"
+    for number in batch:
+        if any(row["source_id"] == number for row in failed):
+            message = await message_store.set_parse_state(number, "skipped")
+            await message_store.comment_on_message(message, f"不入账：{actor.removeprefix('management:')} 在待办上点的")
+    return not any(row["source_id"] == message_id for row in await _generic_read_failures())
+
+
 async def open_tasks(db: AsyncSession | None) -> list[dict[str, Any]]:
     """值班台手上还开着的事（现读待办和评论），待办清单据此挂到对应那一行：
 
@@ -1923,8 +1885,15 @@ async def open_tasks(db: AsyncSession | None) -> list[dict[str, Any]]:
     - ``working``：持有有效租约或刚收到回话，``text`` 是值班台最近记的进度，
       ``at`` 是这件任务开始的时刻。
     """
-    events = await _current_events(db, get_runtime_registry()) if db is not None else None
-    tasks, _, _, current = await _board(events)
+    if settings.generic_runtime:
+        # 通用版网页没有值班台的钥匙：值班台在问、在办的，页面直接读账本里的待办和评论；这里只补读坏了、还没进账的消息，
+        # 不然客户不知道有一张没记上。同一批几条消息算一件。
+        # 程序报的原因多半是英文代码，不放卡上，留在那条消息自己的记录里。
+        failed = [{**row, "reason": READ_FAILED_ADVICE} for row in await _generic_read_failures()]
+        tasks, current = {}, {row["incident_key"]: row for row in reversed(failed)}
+    else:
+        events = await _current_events(db, get_runtime_registry()) if db is not None else None
+        tasks, _, _, current = await _board(events)
     rows = []
     for key, task in tasks.items():
         if key in current:
@@ -1971,9 +1940,7 @@ async def open_tasks(db: AsyncSession | None) -> list[dict[str, Any]]:
 
 async def finished_tasks(db: AsyncSession, *, offset: int = 0, limit: int = 200,
                          completed_date: Any = None) -> dict[str, Any]:
-    """值班办完的事（处理记录）：已办结、已不需要、先放着、交开发；``completed_date`` 按结果日期（上海时间）筛。
-
-    11-26 起的从待办下的“结果”评论读，更早的从小库旧任务记录读（只读）。"""
+    """值班办完的事（处理记录）：已办结、已不需要、先放着、交开发；``completed_date`` 按结果日期（上海时间）筛。"""
     comments = await store.read_result_comments()
     todos = {str(row["name"]): row for row in await _todos_by_name({item["todo"] for item in comments})}
     zone = ZoneInfo(settings.business_timezone)
@@ -1989,7 +1956,6 @@ async def finished_tasks(db: AsyncSession, *, offset: int = 0, limit: int = 200,
                       **{key: comment["meta"][key] for key in ("dev_level", "owner_notice", "same_as")
                          if comment["meta"].get(key)},
                       "todo": comment["todo"], "task_key": str(todo.get("bizhub_todo_key") or "")})
-    items += await _legacy_finished(db, completed_date=completed_date)
     return {"total": len(items), "items": items[offset:offset + limit]}
 
 
@@ -1998,176 +1964,6 @@ async def _todos_by_name(names: set[str]) -> list[dict[str, Any]]:
         return []
     return await store._list("ToDo", fields=["name", "bizhub_todo_key", "description"],
                              filters=[["name", "in", sorted(names)]], order_by="creation asc")
-
-
-def _normalize_lease_id(lease_id: str | None, *, generate: bool) -> str:
-    clean = str(lease_id or "").strip()
-    if clean and _LEASE_ID_RE.fullmatch(clean):
-        return clean
-    if not clean and generate:
-        return f"chat-{uuid4().hex[:16]}"
-    return ""
-
-
-async def acquire_interactive_chat_lease(
-    todo_name: str,
-    actor: str = "",
-    lease_id: str | None = None,
-) -> dict[str, Any]:
-    """为正在实时对话的 ERPNext ToDo 写入 10 分钟交互租约评论（按独立 lease_id 隔离多窗口）；
-    空值、非法参数或未连 ERPNext 时优雅跳过。"""
-    clean_name = str(todo_name or "").strip()
-    if not clean_name or not _TODO_NAME_RE.fullmatch(clean_name):
-        return {"status": "skipped", "reason": "invalid_todo_name"}
-    clean_lease_id = _normalize_lease_id(lease_id, generate=True)
-    if not clean_lease_id:
-        return {"status": "skipped", "reason": "invalid_lease_id", "todo_name": clean_name}
-    clean_actor = " ".join(str(actor or "").split()).strip()[:80] or "用户"
-    try:
-        rows = await _todos_by_name({clean_name})
-        if not rows:
-            return {"status": "skipped", "reason": "todo_not_found", "todo_name": clean_name}
-        with store._duty_identity():
-            comment = await store.add_comment(
-                clean_name,
-                store.CHAT_LEASE,
-                f"{clean_actor}正在与总管实时对话（后台自动避让 10 分钟）",
-                actor=clean_actor,
-                lease_id=clean_lease_id,
-                lease_seconds=INTERACTIVE_CHAT_LEASE_SECONDS,
-            )
-    except store.DutyStoreUnavailable:
-        return {"status": "skipped", "reason": "erpnext_unavailable", "todo_name": clean_name}
-    return {
-        "status": "acquired",
-        "todo_name": clean_name,
-        "lease_id": clean_lease_id,
-        "lease_seconds": INTERACTIVE_CHAT_LEASE_SECONDS,
-        "comment_id": comment["id"],
-    }
-
-
-async def release_interactive_chat_lease(
-    todo_name: str,
-    actor: str = "",
-    lease_id: str | None = None,
-) -> dict[str, Any]:
-    """释放指定窗口（lease_id）的待办交互租约，绝不误解其他仍打开窗口的避让状态。"""
-    clean_name = str(todo_name or "").strip()
-    if not clean_name or not _TODO_NAME_RE.fullmatch(clean_name):
-        return {"status": "skipped", "reason": "invalid_todo_name"}
-    clean_lease_id = _normalize_lease_id(lease_id, generate=False)
-    if not clean_lease_id:
-        return {"status": "skipped", "reason": "missing_or_invalid_lease_id", "todo_name": clean_name}
-    clean_actor = " ".join(str(actor or "").split()).strip()[:80] or "用户"
-    try:
-        rows = await _todos_by_name({clean_name})
-        if not rows:
-            return {"status": "skipped", "reason": "todo_not_found", "todo_name": clean_name}
-        with store._duty_identity():
-            comment = await store.add_comment(
-                clean_name,
-                store.CHAT_LEASE_RELEASE,
-                f"{clean_actor}已结束该窗口实时对话，释放本窗口后台避让",
-                actor=clean_actor,
-                lease_id=clean_lease_id,
-            )
-    except store.DutyStoreUnavailable:
-        return {"status": "skipped", "reason": "erpnext_unavailable", "todo_name": clean_name}
-    return {
-        "status": "released",
-        "todo_name": clean_name,
-        "lease_id": clean_lease_id,
-        "comment_id": comment["id"],
-    }
-
-
-async def _legacy_finished(db: AsyncSession, *, completed_date: Any) -> list[dict[str, Any]]:
-    rows = await task_store().list_tasks(db, workflow_id=LEGACY_WORKFLOW_ID, actor_ref=LEGACY_ACTOR_REF,
-                                         scope=_legacy_scope(), statuses=("success", "blocked"),
-                                         order_by="modified desc, name desc", limit=2000)
-    items = []
-    for run, state in rows:
-        result = state["checkpoint"].get("result") or {}
-        at = str(result.get("at") or "")
-        if completed_date is not None and at:
-            local = datetime.fromisoformat(at).replace(tzinfo=timezone.utc).astimezone(
-                ZoneInfo(settings.business_timezone)).date()
-            if local != completed_date:
-                continue
-        items.append({"task_id": f"workflow-run:{int(run.id)}", "event": state["checkpoint"]["event"],
-                      "outcome": result.get("outcome"), "summary": result.get("summary") or "", "at": at})
-    return items
-
-
-async def _question_for_owner_receipt(task_ref: str, receipt: str):
-    """用同一待办、本轮出现、原答复之前的问题核对办理来源。"""
-    rows = await store._list("Comment", fields=["reference_name"], filters=[
-        ["name", "=", receipt], ["reference_doctype", "=", "ToDo"], ["comment_type", "=", "Comment"],
-    ], order_by="name asc")
-    if len(rows) != 1:
-        return None
-    todos = await store._list("ToDo", fields=store._TODO_FIELDS,
-                              filters=[["name", "=", rows[0]["reference_name"]]], order_by="name asc")
-    if len(todos) != 1:
-        return None
-    todo = todos[0]
-    key = todo.get("bizhub_todo_key")
-    event = _event_for(todo)
-    if not key or task_ref not in (todo["name"], key, event["event_key"]):
-        return None
-    siblings = await store.read_todos([key], statuses=("Open", "Closed"))
-    timeline = (await store.read_timelines(siblings)).get(key, [])
-    current = Task(key, event, siblings, timeline)
-    for index, comment in enumerate(current.timeline):
-        if comment["id"] != receipt or comment["tag"] != store.OWNER:
-            continue
-        asked = next((item for item in reversed(current.timeline[:index]) if item["tag"] == store.ASK), None)
-        if asked and asked["at"] < comment["at"]:
-            return {"event": event, "todo": todo["name"], "status": todo["status"],
-                    "reference_type": todo.get("reference_type"), "reference_name": todo.get("reference_name"),
-                    "text": asked["meta"].get("question") or asked["text"], "at": asked["at"],
-                    "question_id": asked["id"], "answer": comment["text"], "answered_at": comment["at"]}
-    return None
-
-
-async def asked_question(db: AsyncSession, *, event_key: str, answered_at: datetime | None = None,
-                         owner_receipt: str | None = None) -> dict[str, Any] | None:
-    """值班台就这件事最近问所有者的那句话（和问的时刻）；没问过就是 None。
-
-    给了 ``answered_at``（所有者回话的时刻）就只认那之前问的最后一句：一句回话答的是它之前的问题，
-    后来再追问的不能拿来套旧回话。"""
-    if owner_receipt is not None:
-        return await _question_for_owner_receipt(event_key, owner_receipt)
-    cutoff = _utc_instant(answered_at) if answered_at is not None else None
-    latest = None
-    try:
-        key, _ = await task_key_for_event(db, event_key)
-        rows = await store.read_todos([key], statuses=("Open", "Closed"))
-        timeline = (await store.read_timelines(rows)).get(key, []) if rows else []
-    except (ValueError, store.DutyStoreUnavailable):
-        timeline = []
-    for item in timeline:
-        if item["tag"] != store.ASK:
-            continue
-        if cutoff is not None and not ((asked := _utc_instant(item["at"])) and asked <= cutoff):
-            continue
-        if latest is None or str(item["at"]) > str(latest["at"]):
-            latest = {"text": item["meta"].get("question") or item["text"], "at": item["at"]}
-    return latest or await _legacy_asked_question(db, event_key=event_key, cutoff=cutoff)
-
-
-async def _legacy_asked_question(db: AsyncSession, *, event_key: str, cutoff: datetime | None):
-    latest = None
-    for _run, state in await task_store().list_tasks(db, workflow_id=LEGACY_WORKFLOW_ID, actor_ref=LEGACY_ACTOR_REF,
-                                                     scope=_legacy_scope(), trigger_prefix=f"{event_key}#",
-                                                     order_by="name desc", limit=20):
-        for question in state["checkpoint"].get("questions") or []:
-            if cutoff is not None and not ((asked := _utc_instant(question.get("at"))) and asked <= cutoff):
-                continue
-            if latest is None or str(question.get("at") or "") > str(latest.get("at") or ""):
-                latest = question
-    return {"text": latest["text"], "at": latest.get("at")} if latest else None
 
 
 async def dev_handoffs(db: AsyncSession, *, since: Any = None) -> dict[str, Any]:
@@ -2255,7 +2051,7 @@ async def escalate_handoff(db: AsyncSession, *, task_key: str, question: str,
 async def call_duty_board(db: AsyncSession, *, action: str, **arguments: Any) -> dict[str, Any]:
     if settings.generic_runtime:
         # 通用站心跳由云值班进程记录在已有的状态文件，绝不调用账务批量写口。
-        return await store.assigned_task(action, **arguments)
+        return await store.assigned_task(action, db=db, **arguments)
     # 值班每次用任务板（只看不领的预览、领任务、记进度、提问、交结果）就是它的心跳：线上健康检查按这条心跳
     # 判断值班台有没有停（时间用服务器的）。本机定时器每 2 分钟先预览一次、没活不起模型，这一步就是
     # “去看有没有活”，所以预览也记心跳（心跳是运维状态，不是任务板数据：预览仍不改任务板）。
@@ -2307,7 +2103,7 @@ async def _call_duty_board(db: AsyncSession, *, action: str, **arguments: Any) -
     if action not in handlers:
         raise ValueError(f"action must be one of {['next', *handlers]}")
     allowed = {
-        "note": ("note", "release"), "ask": ("question", "suggestions"),
+        "note": ("note", "release", "party"), "ask": ("question", "suggestions"),
         "finish": ("outcome", "summary", "readback", "related_reply_id", "dev_level", "owner_notice", "same_as"), "rerun": ("hint", "review_id", "source_message_ids"),
     }[action]
     return await handlers[action](db, task_id=str(arguments["task_id"]), claim_token=str(arguments.get("claim_token") or ""),

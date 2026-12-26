@@ -36,7 +36,9 @@ DEFAULT_PROFILE: dict[str, Any] = {
 		"growing": "",
 		"defaultStages": ["开工", "进行中", "完工", "中止"],
 		"defaultEndStages": ["完工", "中止"],
+		"sameDayConflictPairs": [],
 	},
+	"secondaryStageFallbackDays": {},
 	"terms": {
 		"station": "工位",
 		"station_id": "工位号",
@@ -46,6 +48,7 @@ DEFAULT_PROFILE: dict[str, Any] = {
 		"item_id": "批号",
 		"item_unit": "件",
 		"size_col": "规格",
+		"size_plan_suffix": "规格",
 		"size_labels": {"large": "大型", "small": "小型"},
 		"size_code_map": {"大": "large", "小": "small"},
 		"size_suffix": "",
@@ -84,6 +87,7 @@ DEFAULT_PROFILE: dict[str, Any] = {
 		"batch_label_prefix": "",
 		"migrated_receipt_prefixes": (),
 		"plan_run_no_prefix": "计划-",
+		"plan_basis_prefix": "微信计划 + 来源消息 ",
 		"qualification_prefix": "",
 		# 按重量分合格档、分重量段由企业配置给；通用站没配就不分档、全部计合格。
 		"qualification_thresholds": {},
@@ -108,8 +112,8 @@ DEFAULT_PROFILE: dict[str, Any] = {
 		"waiting_complete_overdue": "待完工（已超期）",
 	},
 	"anomalyMessages": {
-		"restart_overdue": ["终态后超过宽限仍未开工", "核对后续开工安排；中止未完工时核对完工记录"],
-		"early_terminal_restart_overdue": ["提前结束且超过宽限仍未开工", "核对提前结束原因和下一批开工"],
+		"restart_overdue": ["完工或中止后，过了约定天数还没开工", "核对后续开工安排；中止未完工时核对完工记录"],
+		"early_terminal_restart_overdue": ["提前中止后，过了约定天数还没开工", "核对提前结束原因和下一批开工"],
 		"terminal_conflict": ["终态工序早于轮次开始", "核对轮次与终态记录"],
 		"stage_mismatch": ["实际工序偏离计划窗口", "核对实际工序及工序日期"],
 		"early_terminal": ["观察到本轮生产提前结束", "核实提前中止或完工的原因"],
@@ -126,7 +130,7 @@ DEFAULT_PROFILE: dict[str, Any] = {
 		"wrong_terminal_note": "{item}：{lift_day} 完工、{inbound} 已入库，那次完工是真的；{later_day} 又写的{later_stage}多半是车间提前写的计划没改，写错了，请人工确认后划掉。",
 		# 提前结束本轮的动态说明（所有者 2026-12-10 拍板：“2 要写清楚”：写明实际日期、终态名、原预计日、提前天数）。
 		"early_terminal_detail": "{actual_date} {stage}，比原预计（{expected}）提前 {days} 天",
-		"early_terminal_restart_overdue_detail": "{actual_date} {stage}，比原预计（{expected}）提前 {days} 天，且超过宽限仍未{start_stage}",
+		"early_terminal_restart_overdue_detail": "{actual_date} {stage}，比原预计（{expected}）提前 {days} 天，过了约定天数还没{start_stage}",
 		"inferred_completion": "中止后已入库，反推完工",
 		"handoff_no_completion": "暂无完工",
 		"receipt_action_check": "补查正式完工记录",

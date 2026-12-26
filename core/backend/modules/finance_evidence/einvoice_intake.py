@@ -13,6 +13,7 @@ import hashlib
 from decimal import Decimal
 from typing import Any
 
+from backend.modules.procurement_settlement.public import ticket_gaps
 from backend.modules.platform.operations.public import Carrier, Ticket, face_dict, group_tickets, read_carrier
 
 DIRECTION_TEXT = {"issued": "销项", "received": "进项"}
@@ -32,35 +33,10 @@ async def _list(erp, doctype: str, fields: list[str], filters: list) -> list[dic
     return await erp.list(doctype, fields=fields, filters=filters, live=True)
 
 
-async def _allocated(erp, doctype: str) -> dict[str, Decimal]:
-    """各张发票已分到的税票额：和扩展包写口同一口径，算全部已提交税票的分配行（票面“已作废”但仍留着的分配也占额度）。"""
-    rows = await _list(erp, "VAT Invoice", ["name", "invoice_status",
-                                            "`tabVAT Invoice Allocation`.reference_doctype as reference_doctype",
-                                            "`tabVAT Invoice Allocation`.reference_name as reference_name",
-                                            "`tabVAT Invoice Allocation`.allocated_amount as allocated_amount"],
-                       [["docstatus", "=", 1]])
-    out: dict[str, Decimal] = {}
-    for row in rows:
-        if row.get("reference_doctype") == doctype and row.get("reference_name"):
-            out[row["reference_name"]] = out.get(row["reference_name"], Decimal(0)) + _money(row.get("allocated_amount"))
-    return out
-
-
-async def _needs_ticket_filters(erp, doctype: str, company: str) -> list:
-    """要开票的发票范围，和扩展包按先后挂票同一口径：不含期初单；有“不开发票”栏的排除勾了的；
-    只看本位币发票（税票按人民币开，外币单原币额不能直接减税票分配额）。"""
-    base = (await _list(erp, "Company", ["default_currency"], [["name", "=", company]]) or [{}])[0].get("default_currency")
-    filters = [["company", "=", company], ["docstatus", "=", 1], ["is_opening", "!=", "Yes"], ["currency", "=", base]]
-    meta = await erp.doctype_meta(doctype)
-    if any(field.get("fieldname") == "bizhub_no_vat_invoice" for field in meta.get("fields") or []):
-        filters.append(["bizhub_no_vat_invoice", "=", 0])
-    return filters
-
-
 async def own_identity(erp, company: str) -> tuple[str, str]:
     rows = await _list(erp, "Company", ["name", "tax_id", "company_name", "default_currency"], [["name", "=", company]])
     if not rows or not str(rows[0].get("tax_id") or "").strip():
-        raise ValueError("本公司还没登记税号，先在公司主体里补税号再收票")
+        raise ValueError("本公司还没登记税号，分不清是开出的还是收到的票。请到账本后台打开“公司”（Company），填上税号再来收票")
     return str(rows[0]["tax_id"]).strip().upper(), str(rows[0].get("company_name") or company)
 
 
@@ -74,23 +50,14 @@ async def _recorded(erp, company: str, direction: str, number: str) -> list[dict
 
 async def _candidates(erp, company: str, direction: str, counterparty_tax_id: str, total: Decimal) -> dict:
     """对方按税号认往来方；列该方要开票、本位币、正负与票面一致、还没配满税票的发票，剩余等于票额且唯一的才预选。"""
-    party_type, field = PARTY[direction]
+    party_type, _ = PARTY[direction]
     parties = [row["name"] for row in await _list(erp, party_type, ["name"], [["tax_id", "=", counterparty_tax_id]])]
     if len(parties) != 1:
         return {"party": None, "parties": parties, "candidates": [], "preselected": None,
                 "reason": "对方税号在往来方里找不到" if not parties else "同一税号对应几家往来方，请本人选"}
-    doctype = INVOICE_DOCTYPE[direction]
-    filters = await _needs_ticket_filters(erp, doctype, company)
-    invoices = await _list(erp, doctype, ["name", "posting_date", "grand_total", "is_return", "currency"],
-                           [*filters, [field, "=", parties[0]]])
-    allocated = await _allocated(erp, doctype)
-    rows = []
-    for row in invoices:
-        left = _money(row.get("grand_total")) - allocated.get(row["name"], Decimal(0))
-        if left and (left > 0) == (total > 0):
-            rows.append({"name": row["name"], "posting_date": str(row.get("posting_date") or "")[:10],
-                         "grand_total": str(_money(row.get("grand_total"))), "unmatched": str(left)})
-    rows.sort(key=lambda row: (row["posting_date"], row["name"]))
+    rows = [{"name": row["name"], "posting_date": str(row.get("posting_date") or "")[:10],
+             "grand_total": str(_money(row.get("grand_total"))), "unmatched": str(row["left"])}
+            for row in await ticket_gaps(erp, INVOICE_DOCTYPE[direction], company, party=parties[0]) if row["left"] * total > 0]
     exact = [row["name"] for row in rows if Decimal(row["unmatched"]) == total]
     return {"party": parties[0], "parties": parties, "candidates": rows[:_MAX_CANDIDATES],
             "preselected": exact[0] if len(exact) == 1 else None,
@@ -206,21 +173,13 @@ async def tax_match_status(erp, *, company: str, direction: str) -> dict:
     doctype = INVOICE_DOCTYPE[direction]
     vats = await _list(erp, "VAT Invoice", ["name", "invoice_no", "grand_total", "unallocated_amount", "invoice_status"],
                        [["company", "=", company], ["direction", "=", DIRECTION_TEXT[direction]], ["docstatus", "=", 1]])
-    needs = await _list(erp, doctype, ["name", "grand_total", "currency"],
-                        await _needs_ticket_filters(erp, doctype, company))
+    needs = await ticket_gaps(erp, doctype, company)
     balances = await _list(erp, doctype, ["name", "outstanding_amount", "party_account_currency"],
                            [["company", "=", company], ["docstatus", "=", 1]])
-    allocated = await _allocated(erp, doctype)
     ticket_only = [{"vat_invoice": row["name"], "invoice_no": row["invoice_no"],
                     "unallocated": str(_money(row.get("unallocated_amount")))}
                    for row in vats if _money(row.get("unallocated_amount")) and row.get("invoice_status") != "已作废"]
-    invoice_only, matched = [], 0
-    for row in needs:
-        left = _money(row.get("grand_total")) - allocated.get(row["name"], Decimal(0))
-        if left:
-            invoice_only.append({"invoice": row["name"], "currency": row.get("currency"), "unmatched": str(left)})
-        else:
-            matched += 1
+    invoice_only = [{"invoice": row["name"], "currency": row.get("currency"), "unmatched": str(row["left"])} for row in needs if row["left"]]
     outstanding: dict[str, Decimal] = {}
     for row in balances:
         key = str(row.get("party_account_currency") or "")
@@ -229,7 +188,7 @@ async def tax_match_status(erp, *, company: str, direction: str) -> dict:
     for row in invoice_only:
         unmatched[str(row["currency"] or "")] = unmatched.get(str(row["currency"] or ""), Decimal(0)) + Decimal(row["unmatched"])
     return {"direction": direction, "ticket_without_invoice": ticket_only, "invoice_without_ticket": invoice_only,
-            "fully_allocated_invoices": matched,
+            "fully_allocated_invoices": len(needs) - len(invoice_only),
             "unallocated_ticket_total": str(sum((Decimal(r["unallocated"]) for r in ticket_only), Decimal(0))),
             "unmatched_invoice_total_by_currency": {k: str(v) for k, v in unmatched.items()},
             "party_outstanding_by_currency": {k: str(v) for k, v in outstanding.items()}}

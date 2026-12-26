@@ -103,10 +103,6 @@ class ExistingDocumentRule:
     processor_shortfall_tolerance: Decimal = Decimal("0")
     processor_balance_scope: str = "party"
     processor_event_types: tuple[tuple[str, str], ...] = ()
-    source_document_types: tuple[tuple[str, str], ...] = ()
-    source_measure_fields: tuple[str, ...] = ()
-    source_fact_fields: tuple[tuple[str, str, str], ...] = ()
-    source_quality_fields: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)

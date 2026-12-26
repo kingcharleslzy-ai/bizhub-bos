@@ -5,7 +5,6 @@ import asyncio
 from dataclasses import dataclass, replace
 from typing import Any
 
-from .business_agent_stage_reuse import visual_result_from_checkpoint
 from .execution import execution_scope
 from .source_journal import SourceClusterStateError
 
@@ -20,7 +19,6 @@ class InferenceCheckpoint:
 @dataclass
 class PreparedBatch:
     value: Any
-    historical_visual_fingerprints: dict[str, str] | None = None
 
 
 @dataclass
@@ -64,11 +62,20 @@ async def _save_checkpoint(store, claim, updates):
 
 
 # 发版停进程时读完手上这批再停：收到停止后不再领新批，手上的读完；最多等多久由服务的停止时限定（发布入口一处）。
-_DRAIN = {"requested": False, "active": 0}
+_DRAIN = {"requested": False, "active": 0, "restart": False}
 
 
 def request_source_drain() -> None:
     _DRAIN["requested"] = True
+
+
+def request_worker_restart() -> None:
+    """收件开关变了：官方客户端的线程收不回来，只能整个进程重起。真正退出在 worker_main，手上的批读完再走。"""
+    _DRAIN["restart"] = True
+
+
+def worker_restart_requested() -> bool:
+    return _DRAIN["restart"]
 
 
 def active_source_executions() -> int:
@@ -111,43 +118,23 @@ async def _run_source_lifecycle(*, manifest, identity, store, preparation, consu
             # Name snapshots follow the committed revision before any context, prompt or compile reads them.
             await store.refresh_published_snapshots()
             inference = preparation.reuse(claim, manifest)
-            # A stored extraction may need its original visual evidence. A missing
-            # or interrupted checkpoint gets one fresh read through the active reader.
-            while True:
-                reused = inference is not None
-                if inference is None:
-                    context = await preparation.read_context(manifest)
-                    await store.release_reads()
-                    inference = await preparation.infer(manifest, context)
-                    calls += inference.model_call_count
-                inference = preparation.sanitize(inference, manifest)
-                await _save_checkpoint(store, claim, inference.updates)
-                await store.journal.renew_source_cluster_execution_budget_after_checkpoint(claim=claim, budget=budget,
-                    completed_stage="semantic_inference", timeout_seconds=store.timeout_seconds)
-                await store.commit()
+            if inference is None:
+                if claim.reused_result is not None:
+                    claim = replace(claim, reuse_mode="full_inference", reused_result=None, reuse_source_cluster_id=None)
+                context = await preparation.read_context(manifest)
                 await store.release_reads()
-                # 编译所读的名称快照随已提交代次刷新（停用即退出新解析，不等进程重启）。
-                await store.refresh_published_snapshots()
-                prepared = await preparation.compile(inference, visual=None)
-                await store.release_reads()
-                expected = prepared.historical_visual_fingerprints
-                if expected is None:
-                    break
-                visual = (claim.reused_result or {}).get("visual_verification") if reused else None
-                if isinstance(visual, dict) and claim.reuse_mode == "deterministic_only" and (
-                    visual.get("candidate_fingerprints") == expected
-                    and not any(f.get("retryable") or f.get("category") == "execution_budget"
-                                for f in visual.get("technical_failures") or ())
-                ):
-                    restored = visual_result_from_checkpoint(visual)
-                    payload = {**restored.to_payload(), "candidate_fingerprints": expected}
-                    prepared = await preparation.compile(inference, visual=(payload, restored))
-                    await store.release_reads()
-                    break
-                if not reused:
-                    raise ValueError("reader_returned_legacy_candidates_without_checkpoint")
-                claim = replace(claim, reuse_mode="full_inference", reused_result=None, reuse_source_cluster_id=None)
-                inference = None
+                inference = await preparation.infer(manifest, context)
+                calls += inference.model_call_count
+            inference = preparation.sanitize(inference, manifest)
+            await _save_checkpoint(store, claim, inference.updates)
+            await store.journal.renew_source_cluster_execution_budget_after_checkpoint(claim=claim, budget=budget,
+                completed_stage="semantic_inference", timeout_seconds=store.timeout_seconds)
+            await store.commit()
+            await store.release_reads()
+            # 编译所读的名称快照随已提交代次刷新（停用即退出新解析，不等进程重启）。
+            await store.refresh_published_snapshots()
+            prepared = await preparation.compile(inference)
+            await store.release_reads()
             budget.check()
             pending = await consumer.consume(prepared, claim)
             # Prepared, Decision/Owner/Review and source completion share this commit.

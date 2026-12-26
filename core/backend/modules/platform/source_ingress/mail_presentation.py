@@ -62,18 +62,6 @@ def _json_dict(value: Any) -> dict[str, Any]:
     return loaded if isinstance(loaded, dict) else {}
 
 
-def _json_list(value: Any) -> list[Any]:
-    if isinstance(value, list):
-        return value
-    if not isinstance(value, str) or not value.strip():
-        return []
-    try:
-        loaded = json.loads(value)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return []
-    return loaded if isinstance(loaded, list) else []
-
-
 def _clean_text(value: Any, *, limit: int = 1000) -> str:
     text = " ".join(str(value or "").split()).strip()
     if len(text) <= limit:
@@ -323,20 +311,6 @@ def _template_field_value(template: dict[str, Any], label: str) -> str:
     return ""
 
 
-def _other_template(sources: list[dict[str, Any]]) -> dict[str, Any]:
-    return {
-        "title": "其他",
-        "fields": [
-            _field("业务摘要", _first_value(sources, "summary", "business_summary_zh")),
-            _field("邮件日期", _first_value(sources, "message_date")),
-            _field("发件人", _first_value(sources, "sender")),
-            _field("需要回复", _first_value(sources, "requires_reply")),
-        ],
-        "items": [],
-        "columns": [],
-    }
-
-
 def _compact_template(template: dict[str, Any]) -> dict[str, Any]:
     """Keep recognized facts visible and collapse missing values into one list."""
 
@@ -367,22 +341,18 @@ def _compact_template(template: dict[str, Any]) -> dict[str, Any]:
     return compact
 
 
+# 以前随【读单】评论一起存、页面和 AI 都不读的内容；沿用上次好结果时顺手去掉，不再往回写。
+_RETIRED_PAYLOAD_KEYS = ("template", "source_excerpt", "formal_links", "related_entities", "content_hash")
+
+
 def _sanitize_persisted_display(payload: dict[str, Any]) -> dict[str, Any]:
     """Apply display-only hygiene without changing last-good business semantics."""
 
     clean = dict(payload)
     for key in ("headline", "ai_advice", "source_summary"):
         clean[key] = _first_display_text(clean.get(key), limit=800 if key != "headline" else 240)
-    excerpt = dict(clean.get("source_excerpt") or {})
-    excerpt["summary"] = _first_display_text(
-        excerpt.get("summary"),
-        clean.get("source_summary"),
-        limit=800,
-    )
-    excerpt["original_text"] = _first_display_text(excerpt.get("original_text"), limit=4000)
-    clean["source_excerpt"] = excerpt
-    if isinstance(clean.get("template"), dict):
-        clean["template"] = _compact_template(clean["template"])
+    for key in _RETIRED_PAYLOAD_KEYS:
+        clean.pop(key, None)
     return clean
 
 
@@ -397,22 +367,6 @@ def _technical_payload(message: Any) -> dict[str, Any]:
             else ""
         ),
     }
-
-
-def persisted_presentation_payload(
-    row: MessagePresentation | None,
-    *,
-    message: Any | None = None,
-) -> dict[str, Any]:
-    payload = read_persisted_presentation_payload(row)
-    if not payload:
-        return {}
-    if message is not None:
-        payload = dict(payload)
-        payload["technical"] = _technical_payload(message)
-        if str(message.agent_status or "") in FAILURE_AGENT_STATUSES:
-            payload["last_good_preserved"] = True
-    return payload
 
 
 def _pending_business_review_reason_zh(message: Any) -> str:
@@ -494,14 +448,11 @@ async def upsert_mail_presentations(
             and bool(read_persisted_presentation_payload(row))
             and str(message.agent_status or "") in FAILURE_AGENT_STATUSES
         )
-        related_entities = related_by_message.get(int(message.id), {})
         projection = profile.build_presentation(
             message,
             persisted=row,
-            related_entities=related_entities,
+            related_entities=related_by_message.get(int(message.id), {}),
         )
-        if related_entities:
-            projection["related_entities"] = related_entities
         if row is None:
             created += 1
         else:
@@ -564,7 +515,3 @@ async def refresh_mail_presentation_safely(
         )
         return False
     return True
-
-
-# 平台自己还有一个按存储行读回的同名函数（business_message_presentations）；对外用这个名字区分。
-mail_persisted_presentation_payload = persisted_presentation_payload

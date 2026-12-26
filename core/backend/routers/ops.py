@@ -9,18 +9,15 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from ..schemas.external_sync import (
-    ExternalSyncBusinessAttentionOut,
     ExternalSyncStatusPayloadOut,
 )
-from backend.modules.platform.agent_attention.public import build_dashboard_anomaly_summary
 from backend.modules.platform.operations.team_accounts import router as team_accounts_router
 from backend.modules.platform.operations.external_sync_service import (
     build_external_sync_status_payload,
 )
-from backend.modules.platform.workflow.public import summarize_workflow_runs
 
 router = APIRouter(prefix="/api/ops", tags=["ops"])
-# 设置页“团队成员与岗位”（事项 #241）：挂在运维口下，沿用 management:operations 的认人和读写权，各接口另核原生系统管理员。
+# 设置“成员和权限”（事项 #241）：挂在运维口下，沿用 management:operations 的认人和读写权，各接口另核原生系统管理员。
 router.include_router(team_accounts_router)
 logger = logging.getLogger(__name__)
 
@@ -39,25 +36,6 @@ class ClientPerformanceMetricIn(BaseModel):
 @router.get("/external-sync/status", response_model=ExternalSyncStatusPayloadOut)
 async def get_external_sync_status():
     return await build_external_sync_status_payload()
-
-
-@router.get("/workflow/summary")
-async def get_workflow_summary() -> dict[str, Any]:
-    """只读：流程账本执行次数和证据条数。"""
-
-    return await summarize_workflow_runs(None)
-
-
-@router.get(
-    "/external-sync/business-attention",
-    response_model=ExternalSyncBusinessAttentionOut,
-)
-async def get_external_sync_business_attention():
-    summary = await build_dashboard_anomaly_summary(db=None)
-    return {
-        "contract": "external-sync.business-attention.v1",
-        "modules": [row for row in summary["modules"] if row["key"] == "logistics"],
-    }
 
 
 @router.post("/client-performance")
@@ -95,7 +73,7 @@ async def upload_office_drop_batch(
     claims: dict = Depends(__import__("backend.routers.auth", fromlist=["require_auth"]).require_auth),
 ) -> dict[str, Any]:
     from backend.config import settings
-    from backend.modules.platform.agent_runtime.public import agent_model_routing
+    from backend.modules.platform.agent_runtime.public import agent_model_routing, company_rules
     from backend.modules.platform.evidence.public import FolderInboxTransport
     from backend.modules.platform.message_operations.public import connector_switch_enabled
     from backend.modules.platform.operations.public import apply_attachment_classifications, attachment_classification
@@ -116,9 +94,10 @@ async def upload_office_drop_batch(
                                  drop_root=settings.deploy_path("data", "office-drop"),
                                  state_db=profile.root / "index" / "office_folder_inbox.sqlite")
     services = SimpleNamespace(
-        call_model=lambda **kw: agent_model_routing.call_routed_cliproxy_responses(
+        call_model=lambda **kw: agent_model_routing.call_routed_model(
             "office-archive", base_url=settings.supervisor_cliproxy_base_url, api_key=settings.supervisor_cliproxy_api_key,
             model=settings.agent_model, metadata={"agent_id": "office-archive"}, **kw),
+        company_rules=lambda: company_rules("office-archive"),
         attachment_classification=attachment_classification, apply_attachment_classifications=apply_attachment_classifications)
     try:
         erp = await verified_session_client(claims)

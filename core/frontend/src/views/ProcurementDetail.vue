@@ -2,17 +2,19 @@
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import { sayVatBusinessClassification, useVatDetailClassification, type VatClassifiedRow } from '@/erpnext/write/nativeDocOps'
 import { computed, ref } from 'vue'
+import { useList } from 'frappe-ui'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiSourceTag from '@/components/ui/UiSourceTag.vue'
 import ProcurementAllocationsDetail from './ProcurementAllocationsDetail.vue'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { useDocumentSourceOrigin } from '@/erpnext/sourceOrigin'
-import { humanRemarks, useDesktopList, useDocumentFiles } from '@/erpnext/documents'
+import { humanRemarks, useDesktopList, useDocumentFiles, useScopedRead } from '@/erpnext/documents'
 import { purchaseAllocationTotal, purchaseGoods, supplierLink, useLedgerDoc, usePurchaseReceipts, usePurchaseRelations, type LedgerDocType, type PurchaseDocType, type PaymentRow, type PurchaseRow, type VatInvoiceRow } from '@/erpnext/procurement'
-import { purchaseOrderAmount } from '@/erpnext/sayings'
+import { purchaseOrderAmount, sayRejected } from '@/erpnext/sayings'
 import { writeReady } from '@/erpnext/write/gate'
 import AmendPurchasePriceForm from '@/erpnext/write/AmendPurchasePriceForm.vue'
+import LedgerDraftButton from '@/erpnext/write/LedgerDraftButton.vue'
 import PaymentAllocationForm from '@/erpnext/write/PaymentAllocationForm.vue'
 import PurchaseLineForm from '@/erpnext/write/PurchaseLineForm.vue'
 import PurchaseReceivedForm from '@/erpnext/write/PurchaseReceivedForm.vue'
@@ -75,6 +77,20 @@ const externalReference = computed(() => {
 function receivingLinks() {
   return [...new Set((purchase.value?.items || []).map((item) => item.purchase_receipt).filter(Boolean))]
 }
+const linkedReceipts = useScopedRead(() => receivingLinks().join(), () => isPurchase && receivingLinks().length
+  ? usePurchaseReceipts('name', receivingLinks() as string[]) : undefined)
+const subcontractReceipts = useScopedRead(() => order && purchase.value?.is_subcontracted ? props.name : '', () => order && purchase.value?.is_subcontracted
+  ? usePurchaseReceipts('purchase_order', [props.name], 'Subcontracting Receipt') : undefined)
+const receiptRows = computed(() => [...(receipts?.data || []),
+  ...(linkedReceipts.value?.data || []).filter((row) => !receipts?.data?.some((known) => known.name === row.name)),
+  ...(subcontractReceipts.value?.data || [])])
+// 这张应付单的货退回去了、还没冲应付的：ERPNext 采购退货不会自己开借项凭证。
+const receiptNames = computed(() => isPurchase ? [...new Set([...receivingLinks(), ...(receipts?.data || []).map((row) => row.name)])] : [])
+const returns = useScopedRead(() => receiptNames.value.join(), () => receiptNames.value.length ? useList<{ name: string; posting_date: string; grand_total: number }>({
+  doctype: 'Purchase Receipt', fields: ['name', 'posting_date', 'grand_total'], limit: 20,
+  filters: { docstatus: 1, is_return: 1, per_billed: ['<', 100], return_against: ['in', receiptNames.value as string[]] },
+  cacheKey: ['desktop-unbilled-returns', ...receiptNames.value as string[]],
+}) : undefined)
 function saved() {
   write.value = null
   emit('saved')
@@ -84,7 +100,7 @@ function saved() {
 <template>
   <ReadBlock :reads="{ ...doc, data: doc.doc }" label="单据详情">
     <template v-if="doc.doc">
-      <AmendPurchasePriceForm v-if="write === 'amend' || write === 'price'" :key="write" :name="name" :doctype="purchaseType"
+      <AmendPurchasePriceForm v-if="write === 'amend' || write === 'price'" :key="write" :name="name" :doctype="receiptDoc ? 'Purchase Receipt' : purchaseType"
         :pricing="write === 'price'" @close="write = null" @saved="saved" />
       <PurchaseReceivedForm v-else-if="write === 'received'" :name="name" :doctype="purchaseType"
         :date="receipts?.data?.length === 1 ? receipts.data[0]?.posting_date : undefined"
@@ -133,28 +149,36 @@ function saved() {
           <h3>货品明细</h3>
           <ul>
             <li v-for="item in purchaseGoods(purchase)" :key="item.name">
-              {{ item.item_name }} · {{ fmtNumber(item.qty, 3) }} {{ sayUom(item.uom) }}
+              {{ item.item_name }} · {{ sayRejected(item) ? `实收 ${fmtNumber(item.received_qty, 3)}` : fmtNumber(item.qty, 3) }} {{ sayUom(item.uom) }}
+              <template v-if="sayRejected(item)"> · {{ sayRejected(item) }}</template>
               <template v-if="!order"> · 单价 {{ fmtAmount(item.rate) }}
                 · 小计 {{ fmtAmount(item.amount) }}</template>
             </li>
           </ul>
         </section>
-        <ReadBlock v-if="receipts" :reads="receipts" label="收货单">
+        <ReadBlock v-if="receipts" :reads="subcontractReceipts ? [receipts, subcontractReceipts] : receipts" label="收货单">
           <section class="purchase-detail-section">
             <h3>收货单</h3>
-            <ul v-if="receipts.data?.length || receivingLinks().length || previousOrders.length">
-              <li v-for="receipt in receipts.data" :key="receipt.name">
-                <NativeDocEditPanel view doctype="Purchase Receipt" :name="receipt.name" :label="receipt.posting_date + ' 收货'" @saved="receipts?.reload(); saved()" />
+            <ul v-if="receiptRows.length || receivingLinks().length || previousOrders.length">
+              <li v-for="receipt in receiptRows" :key="receipt.name">
+                <NativeDocEditPanel view :doctype="subcontractReceipts?.data?.includes(receipt) ? 'Subcontracting Receipt' : 'Purchase Receipt'" :name="receipt.name" :label="receipt.posting_date + ' 收货'" @saved="receipts?.reload(); saved()" />
+                <span v-for="line in receipt.items?.filter(sayRejected)" :key="line.name"> · {{ line.item_name }} 实收 {{ fmtNumber(line.received_qty, 3) }} {{ sayUom(line.uom || line.stock_uom) }}，{{ sayRejected(line) }}</span>
                 <span v-if="humanRemarks(receipt.remarks)"> · {{ humanRemarks(receipt.remarks) }}</span>
+                <LedgerDraftButton v-if="isPurchase" label="退货" :from="{ doctype: 'Purchase Receipt', name: receipt.name }" target="Purchase Receipt" :draft="{ return_against: receipt.name }" />
               </li>
-              <li v-for="reference in receivingLinks().filter((name) => !receipts?.data?.some((row) => row.name === name))" :key="reference">
+              <li v-for="reference in receivingLinks().filter((name) => !receiptRows.some((row) => row.name === name))" :key="reference">
                 <NativeDocEditPanel v-if="reference" view doctype="Purchase Receipt" :name="reference" label="查看关联收货单" @saved="saved" />
+                <LedgerDraftButton v-if="isPurchase && reference" label="退货" :from="{ doctype: 'Purchase Receipt', name: reference }" target="Purchase Receipt" :draft="{ return_against: reference }" />
               </li>
               <li v-for="reference in previousOrders" :key="reference">
                 <NativeDocEditPanel view doctype="Purchase Order" :name="reference" label="查看关联采购订单" @saved="saved" />
               </li>
             </ul>
             <p v-else>暂无收货单。</p>
+            <ul v-if="returns?.data?.length">
+              <li v-for="row in returns.data" :key="row.name">{{ row.posting_date }} 退货 {{ fmtAmount(Math.abs(row.grand_total)) }}，还没冲应付
+                <LedgerDraftButton label="冲应付" :from="{ doctype: 'Purchase Receipt', name: row.name }" target="Purchase Invoice" :draft="{ 'items.purchase_receipt': row.name }" /></li>
+            </ul>
           </section>
         </ReadBlock>
         <ReadBlock v-if="relatedVat" :reads="relatedVat" label="采购已挂发票">
@@ -202,6 +226,10 @@ function saved() {
             <RouterLink v-if="isPurchase" :to="toPayments">去付款挂接</RouterLink>
             <RouterLink v-if="isPurchase" :to="toVat">查看进项税票</RouterLink>
           </template>
+          <UiButton v-if="purchase && receiptDoc && !purchase.is_return && purchase.status !== 'Closed' && Number(purchase.per_billed || 0) < 100"
+            :disabled="checking" @click="openForm('price')">开应付单</UiButton>
+          <LedgerDraftButton v-if="purchase && receiptDoc && !purchase.is_return && purchase.status !== 'Return Issued'" label="退货" :from="{ doctype, name }"
+            :target="doctype" :draft="{ return_against: name }" />
           <template v-if="payment">
             <UiButton :disabled="checking" @click="openForm('payment')">改挂或撤挂</UiButton>
             <UiButton v-if="payment.unallocated_amount > 0" :disabled="checking" @click="openForm('putPurchase')">补采购并挂上</UiButton>

@@ -114,6 +114,21 @@ def allow_stock_balance_report():
         doc.save(ignore_permissions=True)
 
 
+def close_builtin_assistant():
+    """官方自带的 AI 助手不开；“已连接应用”只留系统管理员能看。
+
+    为什么：大模型钥匙存进官方“模型服务商”以后，只要再有人启用一个型号，官方助手就会用这把钥匙陪人聊天，
+    绕开总管、多花一份钱。官方按“看不看得到助手对话”决定亮不亮按钮，收回看的权限就关上了。
+    “已连接应用”官方默认所有登录的人都能看编号，收件机器人存进去后没必要给员工看。
+    逐行收回，不删行：删光了会退回官方默认。只在装机和升级补丁里各跑一次，管理员以后在“角色权限管理”里改了就以他的为准。
+    """
+    for doctype, rows in (("Flow Session", {}), ("Connected App", {"role": "All"})):
+        setup_custom_perms(doctype)
+        for name in frappe.get_all("Custom DocPerm", filters={"parent": doctype, "read": 1, **rows}, pluck="name"):
+            frappe.db.set_value("Custom DocPerm", name, "read", 0)
+        frappe.clear_cache(doctype=doctype)
+
+
 def sync_stocktake_check_permissions():
     """Keep site-specific read roles when standard stocktake permissions change."""
     doctype = "BizHub Stocktake Check"

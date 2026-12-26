@@ -1,25 +1,25 @@
 from __future__ import annotations
 
+import asyncio
+from contextlib import asynccontextmanager
 from datetime import date
+from json import JSONDecodeError
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from backend.config import settings
 from backend.routers.auth import permits_target, require_auth
-from .erpnext_client import LedgerError, PrivateNoteOwnershipError
+from .erpnext_client import LedgerError, LedgerUnavailable, refusal_text
 from backend.schemas.supervisor import (
     SupervisorAlertsOut,
-    SupervisorBootstrapOut,
     SupervisorTodayBriefOut,
     SupervisorWechatBootstrapOut,
     SupervisorWechatEventsOut,
 )
-from . import agent_team_service
+from . import agent_team_service, web_keys
 from .supervisor_service import (
     get_supervisor_alerts_payload,
-    get_supervisor_bootstrap_payload,
-    refresh_supervisor_bootstrap_payload,
 )
 from .supervisor_wechat_event_service import (
     count_wechat_events,
@@ -30,30 +30,11 @@ from .supervisor_wechat_event_service import (
 router = APIRouter(prefix="/api/supervisor", tags=["supervisor"])
 
 
-@router.get("/bootstrap", response_model=SupervisorBootstrapOut)
-async def get_supervisor_bootstrap(
-    force_refresh: bool = Query(default=False, deprecated=True),
-):
-    # Backward-compatible query acceptance: GET is always pure read now.
-    # Call POST /bootstrap/refresh for an explicit derived snapshot write.
-    _ = force_refresh
-    payload = await get_supervisor_bootstrap_payload(db=None)
-    return SupervisorBootstrapOut(**payload)
-
-
 @router.get("/today-brief", response_model=SupervisorTodayBriefOut)
 async def get_supervisor_today_brief(day: date | None = Query(default=None, alias="date")):
     from .morning_brief import today_brief
 
     return await today_brief(day)
-
-
-@router.post("/bootstrap/refresh", response_model=SupervisorBootstrapOut)
-async def refresh_supervisor_bootstrap(
-    force: bool = Query(default=True),
-):
-    payload = await refresh_supervisor_bootstrap_payload(force=force)
-    return SupervisorBootstrapOut(**payload)
 
 
 @router.get("/alerts", response_model=SupervisorAlertsOut)
@@ -91,19 +72,9 @@ async def get_agent_team_board(claims: dict[str, object] = Depends(require_auth)
     return await agent_team_service.team_job_board(None, claims)
 
 
-@router.get("/agent-team/templates")
-async def get_agent_team_templates(claims: dict[str, object] = Depends(require_auth)):
-    return agent_team_service.role_templates(claims)
-
-
 @router.get("/agent-team/activity")
 async def get_agent_team_activity():
     return agent_team_service.agent_activity()
-
-
-@router.get("/agent-team/usage")
-async def get_agent_team_usage(days: int = Query(default=7, ge=1, le=31)):
-    return agent_team_service.usage_report(days)
 
 
 @router.get("/agent-team/channels")
@@ -149,145 +120,167 @@ async def reset_agent_team_route(agent_id: str, data: AgentRouteVersion, claims:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-# ---------------------------------------------------------------- 每家公司一份配置（三方合议 4.4）
-# 读：有查看权的人看生效摘要；所有者还能看全文和历史版本。预演、试跑、采用只认所有者本人登录（路由依赖已挡只读号）。
-class CompanySettingsIn(BaseModel):
-    config: dict = Field(default_factory=dict)
-    expected_digest: str = Field(pattern="^[a-f0-9]{64}$")
+# 设置页填钥匙（所有者 12-24 定：加密存在账本里，见 saved_keys）。请求体自己读、不用数据模型：
+# 模型校验失败的回包会把提交的内容原样带回来。
+async def _require_key_owner(claims: dict[str, object]) -> str:
+    actor = _require_owner(claims)
+    if not await permits_target(claims, "Company", settings.erpnext_company, "write"):
+        raise HTTPException(status_code=403, detail="只有管理员能填钥匙")
+    return actor
 
 
-class CompanySettingsAdoptIn(CompanySettingsIn):
-    preview_hash: str = Field(pattern="^[a-f0-9]{64}$")
-    reason: str = Field(min_length=1, max_length=500)
+@asynccontextmanager
+async def _key_ledger(claims: dict[str, object]):
+    """填钥匙、停用都用管理员本人登录的会话写账本：账本不许他改就存不进，改动记在他名下。"""
+    from backend.modules.platform.source_ingress.public import channel_scan
+    from backend.routers.auth import verified_session_client
+
+    try:
+        erp = await verified_session_client(claims)
+        try:
+            yield erp
+        finally:
+            await erp.close()
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from None
+    except channel_scan.Stopped as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="没看懂提交的内容，请重填" if isinstance(exc, JSONDecodeError) else str(exc)) from None
+    except LedgerError as exc:
+        denied = exc.status_code in (401, 403)
+        raise HTTPException(status_code=403 if denied else 409, detail="你的账号在账本里不能改钥匙，请让系统管理员来填" if denied
+                            else f"账本没收下：{refusal_text(exc)}") from None
+    except LedgerUnavailable:
+        raise HTTPException(status_code=503, detail="账本暂时连不上，存没存上还不知道。请过一会儿打开这一页看状态") from None
+
+
+@router.get("/keys")
+async def get_web_keys(claims: dict[str, object] = Depends(require_auth)):
+    await _require_key_owner(claims)
+    return {"keys": web_keys.list_keys()}
+
+
+@router.post("/keys/{key}")
+async def post_web_key(key: str, request: Request, claims: dict[str, object] = Depends(require_auth)):
+    actor = await _require_key_owner(claims)
+    async with _key_ledger(claims) as erp:
+        return {"message": await web_keys.save_key(key, await request.json(), erp=erp, actor=actor)}
+
+
+@router.post("/keys/{key}/remove")
+async def remove_web_key(key: str, claims: dict[str, object] = Depends(require_auth)):
+    await _require_key_owner(claims)
+    async with _key_ledger(claims) as erp:
+        return {"message": await web_keys.remove_key(key, erp=erp)}
+
+
+@router.post("/keys/{key}/test")
+async def test_web_key(key: str, name: str = Query(default="", max_length=140), claims: dict[str, object] = Depends(require_auth)):
+    """连接器页“试一下”：拿存着的钥匙重新问一遍平台。``name`` 只有邮箱用，是哪一个邮箱。"""
+    await _require_key_owner(claims)
+    async with _key_ledger(claims) as erp:
+        return {"message": await web_keys.test_key(key, name, erp=erp)}
+
+
+@router.post("/keys/{key}/scan")
+async def start_web_key_scan(key: str, claims: dict[str, object] = Depends(require_auth)):
+    """扫码建机器人：向平台要一张码。"""
+    await _require_key_owner(claims)
+    async with _key_ledger(claims):
+        return {"url": await web_keys.start_scan(key)}
+
+
+@router.post("/keys/{key}/scan/done")
+async def finish_web_key_scan(key: str, claims: dict[str, object] = Depends(require_auth)):
+    """页面每隔几秒问一次扫完没有；扫完了当场验过存进账本，回包里不带钥匙。"""
+    actor = await _require_key_owner(claims)
+    async with _key_ledger(claims) as erp:
+        return {"message": await web_keys.finish_scan(key, erp=erp, actor=actor)}
+
+
+class KeyModelIn(BaseModel):
+    model: str = Field(min_length=1, max_length=80)
+
+
+@router.post("/keys/{key}/model")
+async def post_web_key_model(key: str, data: KeyModelIn, claims: dict[str, object] = Depends(require_auth)):
+    await _require_key_owner(claims)
+    async with _key_ledger(claims) as erp:
+        return {"message": await web_keys.choose_model(key, data.model, erp=erp)}
+
+
+@router.post("/keys/wecom_archive/prepare")
+async def prepare_wecom_archive(claims: dict[str, object] = Depends(require_auth)):
+    """接会话存档第一步：回服务器地址和公钥，由管理员登记到企业微信后台。私钥存在账本里，不给人看。"""
+    await _require_key_owner(claims)
+    async with _key_ledger(claims) as erp:
+        return await web_keys.prepare_archive(erp=erp)
+
+
+class IntakeGroupIn(BaseModel):
+    channel: str = Field(min_length=1, max_length=40)
+    group: str = Field(min_length=1, max_length=200)
+    enabled: bool
+    name: str = Field(default="", max_length=140)
+
+
+@router.post("/intake-groups")
+async def post_intake_group(data: IntakeGroupIn, claims: dict[str, object] = Depends(require_auth)):
+    """勾上或去掉一个群的收件，下一条消息就按新的办。"""
+    from backend.modules.platform.source_ingress.public import intake_groups
+
+    actor = await _require_key_owner(claims)
+    try:
+        intake_groups.set_group(data.channel, data.group, enabled=data.enabled, name=data.name, actor=actor)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {"ok": True}
+
+
+class ReaderWriteModesIn(BaseModel):
+    modes: dict[str, bool] = Field(min_length=1, max_length=60)  # 哪种单 → 直接记（真）还是先给人点（假）
+
+
+@router.get("/reader-write-modes")
+async def get_reader_write_modes(claims: dict[str, object] = Depends(require_auth)):
+    from backend.modules.platform.agent_runtime.public import reader_write_modes
+
+    await _require_key_owner(claims)
+    return await reader_write_modes()
+
+
+@router.post("/reader-write-modes")
+async def post_reader_write_modes(data: ReaderWriteModesIn, claims: dict[str, object] = Depends(require_auth)):
+    """这种单读完直接记，还是先给人点一下；下一批读单就按新的办，已经停下来的照旧等人点。"""
+    from backend.modules.platform.agent_runtime.public import set_reader_write_modes
+
+    actor = await _require_key_owner(claims)
+    try:
+        await set_reader_write_modes(data.modes, actor=actor)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {"ok": True}
 
 
 class TrialRunIn(BaseModel):
-    message_ids: list[int] = Field(min_length=1, max_length=5)
+    message_ids: list[int] = Field(min_length=1, max_length=10)  # 点名最多 5 件，点头时连同群带上的 5 件一起送回
     instructions: str = Field(default="", max_length=2000)
     confirm_token: str = Field(default="", max_length=64)
     sample: int = Field(default=3, ge=0, le=5)
 
 
-def _settings_error(exc: Exception) -> HTTPException:
-    from .company_settings import CompanySettingsError
-
-    if isinstance(exc, CompanySettingsError):
-        return HTTPException(status_code=409 if exc.code in {"stale_digest", "preview_changed"} else 422,
-                             detail={"code": exc.code, "message": exc.message})
-    return HTTPException(status_code=422, detail=str(exc))
-
-
-async def _validated(data: CompanySettingsIn, claims: dict[str, object]) -> tuple[dict, dict, dict]:
-    from . import company_settings as cs
-
-    current = await cs.read_company_settings()
-    if data.expected_digest != current["digest"]:
-        raise cs.CompanySettingsError("stale_digest", "配置刚被改过，请按最新内容重新起草")
-    context = await cs.site_context(cs.tool_permitted(claims))
-    normalized = cs.validate(data.config, **context)
-    return current, normalized, context
-
-
-def _settings_preview_hash(current: dict, normalized: dict, actor: str) -> str:
-    import hashlib
-    import json
-
-    from .company_settings import digest
-
-    return hashlib.sha256(json.dumps([current["digest"], current.get("version") or "", digest(normalized), actor]).encode()).hexdigest()
-
-
-async def _require_company_read(claims: dict[str, object]) -> None:
-    """本公司配置只给对本公司有原生读权的人看（同站别家公司的账号看不到）。"""
-    if not await permits_target(claims, "Company", settings.erpnext_company, "read"):
-        raise HTTPException(status_code=403, detail="无权查看本公司配置")
-
-
-@router.get("/company-settings")
-async def get_company_settings(claims: dict[str, object] = Depends(require_auth)):
-    from . import company_settings as cs
-
-    await _require_company_read(claims)
-    try:
-        current = await cs.read_company_settings()
-    except (LedgerError, PrivateNoteOwnershipError) as exc:
-        # 配置便笺这个账号读不到（还没建、别人建的私有便笺、或账本拒绝）：照实回“读不到”，不报 500（通用站首日真机，12-12）。
-        if isinstance(exc, LedgerError) and exc.status_code not in (401, 403, 404, 417):
-            raise
-        return {"digest": cs.digest({}), "exists": False, "unreadable": True, "summary": cs.summary({})}
-    owner = claims.get("role") == "admin" and claims.get("read_only") is False
-    return {"digest": current["digest"], "exists": current["exists"], "summary": cs.summary(current["config"]),
-            **({"config": current["config"]} if owner else {})}
-
-
-@router.get("/company-settings/history")
-async def get_company_settings_history(claims: dict[str, object] = Depends(require_auth)):
-    from . import company_settings as cs
-
-    _require_owner(claims)
-    await _require_company_read(claims)
-    return {"versions": await cs.history()}
-
-
-@router.post("/company-settings/preview")
-async def preview_company_settings(data: CompanySettingsIn, claims: dict[str, object] = Depends(require_auth)):
-    """只读：校验、逐栏对比，给出采用时要带回的预演指纹。回退＝把历史版本的配置原样送来预演。"""
-    from . import company_settings as cs
-
-    actor = _require_owner(claims)
-    await _require_company_read(claims)
-    try:
-        current, normalized, _ = await _validated(data, claims)
-    except (cs.CompanySettingsError, ValueError) as exc:
-        raise _settings_error(exc) from exc
-    return {"diff": cs.diff(current["config"], normalized), "config": normalized, "base_digest": current["digest"],
-            "new_digest": cs.digest(normalized), "preview_hash": _settings_preview_hash(current, normalized, actor)}
-
-
-@router.post("/company-settings/adopt")
-async def adopt_company_settings(data: CompanySettingsAdoptIn, claims: dict[str, object] = Depends(require_auth)):
-    """本人点采用：服务身份按旧摘要保存并回读，再由本人会话在审批待办下记经办人、原因和前后摘要；后一步失败报未闭合。"""
-    from backend.routers.auth import verified_session_client
-
-    from . import company_settings as cs
-
-    actor = _require_owner(claims)
-    if not await permits_target(claims, "Company", settings.erpnext_company, "write"):
-        raise HTTPException(status_code=403, detail="无权配置本公司")
-    try:
-        erp = await verified_session_client(claims)  # 先核本人会话还有效、权限没变（撤权即拒）
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    try:
-        current, normalized, _ = await _validated(data, claims)
-        if _settings_preview_hash(current, normalized, actor) != data.preview_hash:
-            raise cs.CompanySettingsError("preview_changed", "和预演时的内容不一样，请重新预演")
-        saved = await cs.save_company_settings(normalized, expected_digest=current["digest"])
-        note = (f"公司配置已采用：经办人 {actor}；原因：{data.reason}；"
-                f"摘要 {current['digest'][:12]} → {saved['digest'][:12]}")
-        try:
-            if normalized.get("approval_ref"):
-                await erp.insert("Comment", dict(reference_doctype="ToDo", reference_name=normalized["approval_ref"],
-                                                  comment_type="Comment", content=note))
-            else:
-                await erp.insert("ToDo", dict(allocated_to=claims.get("erpnext_user"), status="Closed",
-                                               description=note))
-            closed = True
-        except Exception:  # noqa: BLE001  # 配置已存好，经办记录没记上：照实报未闭合，不回滚、不冒充
-            closed = False
-    except (cs.CompanySettingsError, ValueError) as exc:
-        raise _settings_error(exc) from exc
-    finally:
-        await erp.close()
-    return {"status": "adopted" if closed else "adopted_unclosed", "digest": saved["digest"],
-            "summary": cs.summary(saved["config"]),
-            **({} if closed else {"message": "配置已保存，但经办记录没记上，请在审批待办下补一句"})}
+# 真重读一件就要几分钟，几件挨着读，网关 5 分钟就断：放在后台跑，没跑完先回“正在算”，网页原样再问就接着等同一趟。
+# 网页就一个进程，正在跑、还没取走的放内存里（和扫码建机器人同一个做法）。
+_trials: dict[str, asyncio.Task] = {}
 
 
 @router.post("/company-settings/trial-run")
 async def trial_run_company_settings(data: TrialRunIn, claims: dict[str, object] = Depends(require_auth)):
     """同类已办旧单只读试跑：不给候选说明就按存下的读数核，给了就先报额度、点头才真重读；什么都不写。"""
+    from backend.kernel.runtime.public import SnapshotPreparing
     from backend.modules.platform.agent_runtime.public import trial_reread
+    from backend.modules.platform.source_ingress.public import intake_as_person
 
     actor = _require_owner(claims)
 
@@ -302,9 +295,22 @@ async def trial_run_company_settings(data: TrialRunIn, claims: dict[str, object]
 
     if claims.get("credential_kind") != "session":
         raise HTTPException(status_code=403, detail="请本人登录后试跑")
+
+    async def run():
+        with intake_as_person():  # 网页自己那把收件钥匙看不到群里来的消息
+            return await trial_reread(message_ids=data.message_ids, actor=actor, can_read=can_read, open_erp=open_erp,
+                                      instructions=data.instructions, confirm_token=data.confirm_token, sample=data.sample)
+
+    key = f"{actor} {data.model_dump_json()}"
+    if not (task := _trials.get(key)):
+        task = _trials[key] = asyncio.create_task(run())
+        # 十分钟没人来取就丢：隔久了主档早改过，不能拿旧结果当这次的。
+        task.add_done_callback(lambda done: done.get_loop().call_later(600, lambda: _trials.get(key) is done and _trials.pop(key)))
+    if not (await asyncio.wait({task}, timeout=25))[0]:
+        raise SnapshotPreparing("试跑")
+    _trials.pop(key, None)
     try:
-        return await trial_reread(message_ids=data.message_ids, actor=actor, can_read=can_read, open_erp=open_erp,
-                                  instructions=data.instructions, confirm_token=data.confirm_token, sample=data.sample)
+        return task.result()
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:

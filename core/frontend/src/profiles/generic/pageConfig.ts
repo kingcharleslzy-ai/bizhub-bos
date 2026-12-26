@@ -2,8 +2,8 @@ import type { Change, Field, NativeDoc } from '@/erpnext/write/nativeDocOps'
 import type { TagMeaning } from '@/components/ui/tagMeaning'
 
 export const ATTACHMENT_TAG_CONFIG = {
-  options: ['实物主图', '多件合拍入库照', '加工过程照', '发货实拍照', '退货实拍照', '生产记录表',
-    '入库留底', '领料产出单', '装箱发货单', '采购收货单', '合同协议', '发票回单', '日常办公文档'] as readonly string[],
+  // 只放哪家公司都用得上的几类：生产、领料、合拍这些是做加工的公司自己的叫法，买卖货的客户看不懂。
+  options: ['实物主图', '送货单', '收货单', '订单', '发货照片', '退货照片', '发票', '对账单', '收付款凭证', '合同协议', '其他'] as readonly string[],
   objectPhotoSectionTitle: '实物照片',
   primaryObjectPhotoTag: '实物主图',
   groupInboundPhotoTag: '多件合拍入库照',
@@ -50,6 +50,7 @@ export const OBJECT_PROFILE_LABELS = { object: '实物', id: '实物编号', sho
 
 // 不带企业层时通用页面的配置：没有企业自己的模块、品类、来源和专项页。
 export const MESSAGE_SOURCE_CONFIG = {
+  tags: ['销售', '采购', '收付款', '库存', '物流', '办公', '闲聊', '其他'],
   wechatGroups: [] as readonly string[],
   runMailPath: '',
   mailLabel: '',
@@ -94,6 +95,8 @@ export const SALES_DISPLAY_CONFIG = {
 export const MESSAGE_FAILURE_LABELS: Array<{ pattern: RegExp; label: string }> = []
 export const PROCESSING_REVIEW_LABELS: Record<string, string> = {}
 export const SUBCONTRACT_REVIEW_LABELS: Record<string, string> = {}
+export const RECORD_DOCUMENTS: Record<string, string[]> = {}
+export const PLUGIN_ICONS: Record<string, string> = {}
 export const STAGE_COLORS: Record<string, string> = {}
 export const INPUT_MATERIAL_LABEL = '原料'
 export const MARKET_MATERIAL_LABEL = '贵金属'
@@ -118,8 +121,6 @@ export const SHIPMENT_KIND_TAGS: Record<string, { label: string; meaning: TagMea
   other: { label: '其他', meaning: 'info' },
 }
 export const SHIPMENT_FILTER_LABELS = { subcontract: '委外', sales: '销售', purchase: '采购', stock: '库存', return: '退货', private: '私人' }
-
-export const MAIL_CANDIDATE_LABELS: Record<string, string> = {}
 
 export const STOCK_SPEC_FAMILY = { primary: '', primaryLabel: '', related: '', relatedLabel: '' }
 

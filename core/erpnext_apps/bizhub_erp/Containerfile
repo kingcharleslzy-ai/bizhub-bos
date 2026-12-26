@@ -47,5 +47,9 @@ WORKDIR /home/frappe/frappe-bench
 COPY --chown=frappe:frappe erpnext_apps/bizhub_erp apps/bizhub_erp
 # 官方镜像的静态文件放在 /home/frappe/frappe-bench/assets（启动时链到 sites/assets），每个应用一条链接指到它的 public；
 # 跟 bench build 给 frappe、erpnext 建的一样，/assets/bizhub_erp/ 就跟着镜像走。
-RUN ./env/bin/pip install --no-cache-dir --no-deps -e apps/bizhub_erp \
+# 删掉官方的 erpnext/tests/utils.py：它一被载入就往正在用的账里建一批测试公司并自己提交（官方说是故意的，frappe/erpnext#53970），
+# 而账本接口按名字找方法时先载入再查权限，管理员叫到任何测试模块的名字就中。
+# 人事扩展自己那份也靠引用它才跑，跟着失效。正式功能没有引用它，不跑官方测试用不到。
+RUN rm apps/erpnext/erpnext/tests/utils.py \
+    && ./env/bin/pip install --no-cache-dir --no-deps -e apps/bizhub_erp \
     && ln -sfn /home/frappe/frappe-bench/apps/bizhub_erp/bizhub_erp/public assets/bizhub_erp

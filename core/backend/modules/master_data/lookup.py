@@ -274,27 +274,10 @@ def supported_domains(policy: MasterDataPolicy = DEFAULT_POLICY) -> frozenset[st
     return STANDARD_DOMAINS | frozenset(policy.extra_search) | frozenset(policy.name_types)
 
 
-def read_name_group(connection, key: str, *, purpose: str, policy: MasterDataPolicy = DEFAULT_POLICY) -> dict[str, Any]:
-    """组只用于已登记用途，绝不从组中猜一个精确成员。"""
-    import json
-    from . import writes
-    from .public import MasterDataError
-
-    writes.require_active(connection, "name_group", key, policy=policy)
-    source = master_source(connection)
-    row = source.name_value("name_group", key)
-    attributes = json.loads(row["attributes_json"])
-    if not purpose or attributes.get("purpose") != purpose:
-        raise MasterDataError("master_data_group_purpose_invalid", key)
-    members = source.ordered_name_group_members(row["name"])
-    return {"key": key, "canonical_name": row["canonical_name"], "purpose": purpose,
-            "members": [{"domain": item["member_type"], "id": item["member_id"] if item["member_id"] is not None else item["member_key"]} for item in members]}
-
-
 def _search_registered(connection, policy, domain, raw_text, source_scope, any_scope=False):
     declaration = policy.name_types[domain]
     scope = "" if any_scope else scope_key(source_scope, declaration)
-    rows = catalog_rows(connection, domain, declaration, policy.name_catalogs)
+    rows = catalog_rows(connection, domain, declaration)
     by_id = {row["id"]: row for row in rows}
     normalized = policy.normalize_alias(domain, raw_text)
     result = []
@@ -323,7 +306,7 @@ def confirmed_alias_map(
     """
     declaration = policy.name_types[domain]
     scope = scope_key(source_scope, declaration)
-    active = {row["id"] for row in catalog_rows(connection, domain, declaration, policy.name_catalogs)
+    active = {row["id"] for row in catalog_rows(connection, domain, declaration)
               if row["status"] == "active"}
     found: dict[str, set[int | str]] = {}
     for alias in aliases(connection, domain, ("confirmed",)):
@@ -647,7 +630,7 @@ def resolve_name(
     if entity_id is not None:
         try:
             if domain in policy.name_types:
-                target_key(entity_id, policy.name_types[domain])
+                target_key(entity_id)
             elif not is_master_data_ref(entity_id):
                 raise ValueError("invalid numeric reference")
         except ValueError:

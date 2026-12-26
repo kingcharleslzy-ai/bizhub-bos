@@ -16,7 +16,7 @@ async def collector_job() -> None:
 
 
 async def channel_intake_job() -> None:
-    """通用收件渠道工种：原生收信、企微、飞书、钉钉，按配置各自守护（channel_intake.py）。"""
+    """通用收件渠道工种：原生收信、企微、飞书、钉钉、微信群（会话存档），按配置各自守护（channel_intake.py）。"""
     from .channel_intake import channel_intake_loop
 
     await channel_intake_loop()
@@ -28,8 +28,14 @@ def enabled_intake_channels() -> list[str]:
     return enabled_channels()
 
 
+def report_intake_channel(channel: str, state: str) -> None:
+    from .channel_intake import report
+
+    report(channel, state)
+
+
 def intake_channel_status() -> list[dict]:
-    """四个收件渠道的只读状态（未配置已禁用 / 已授权就绪 / 异常与上次成功时间）。"""
+    """各收件渠道的只读状态（未配置已禁用 / 已授权就绪 / 异常与上次成功时间）。"""
     from .channel_intake import channel_status
 
     return channel_status()
@@ -70,26 +76,26 @@ _MAIL_EXPORTS = {
         "is_formal_outgoing_invoice_candidate", "mail_evidence_kinds", "mail_source_admission",
     ), "mail_admission"),
     **dict.fromkeys((
-        "json_file_status", "latest_datetime", "latest_file_time", "mail_pending_count", "mail_sync_summary",
+        "json_file_status", "latest_datetime", "latest_file_time", "mail_sync_summary",
         "mail_thread_message_ids", "message_mail_channel", "open_communication_followups",
         "open_mail_review_rows", "read_mail_messages", "read_mail_reviews", "report_file_status",
         "settle_mail_review", "requeue_mail_with_hint", "mail_owner_hints", "mail_rereading",
     ), "mail_channel"),
     **dict.fromkeys(("body_text_from_html", "mail_display_body_text", "normalize_mail_display_text"), "mail_text_service"),
     **dict.fromkeys((
-        "ACTION_REVIEW_STATUSES", "INFO_REVIEW_STATUSES", "OPEN_REVIEW_STATUSES", "TERMINAL_REVIEW_STATUSES",
-        "count_mail_workbench_conversations", "get_mail_workbench_message_detail",
+        "INFO_REVIEW_STATUSES", "OPEN_REVIEW_STATUSES", "TERMINAL_REVIEW_STATUSES",
+        "get_mail_workbench_message_detail",
         "import_mail_workbench_from_report", "import_raw_mail_bundle_from_report",
-        "list_mail_workbench_messages", "reconcile_raw_mail_attachment_duplicates", "search_mail_evidence",
-        "summarize_mail_workbench_pending", "record_mail_communication_review",
+        "reconcile_raw_mail_attachment_duplicates",
+        "record_mail_communication_review",
     ), "mail_workbench_service"),
     **dict.fromkeys((
         "FAILURE_AGENT_STATUSES", "MISSING_DISPLAY_VALUES", "_clean_text", "_compact_template",
         "_dedupe_labels", "_field", "_first_display_text", "_first_items", "_first_text", "_first_value",
-        "_is_display_value", "_json_dict", "_json_list", "_nested", "_number_text", "_other_template",
+        "_is_display_value", "_json_dict", "_nested", "_number_text",
         "_pending_business_review_reason_zh", "_presentation_sources", "_sanitize_persisted_display",
         "_split_display_fields", "_technical_payload", "_template_field_value", "_unique_item_value",
-        "_visible_columns", "mail_persisted_presentation_payload", "refresh_mail_presentation",
+        "_visible_columns", "refresh_mail_presentation",
         "refresh_mail_presentation_safely", "upsert_mail_presentations",
     ), "mail_presentation"),
 }
@@ -115,6 +121,22 @@ def __getattr__(name: str):
         from . import mail_store
 
         return getattr(mail_store, name)
+    if name == "intake_groups":
+        from . import intake_groups
+
+        return intake_groups
+    if name == "wecom_archive_receiver":
+        from . import wecom_archive_receiver
+
+        return wecom_archive_receiver
+    if name == "channel_scan":
+        from . import channel_scan
+
+        return channel_scan
+    if name == "channel_check":
+        from . import channel_check
+
+        return channel_check
     if name == "private_qa_doc":
         # 私聊问题记成往来记录的写法（存档收件和运维补老推送记录共用一种）。
         from .wecom_archive_receiver import private_qa_doc
@@ -124,10 +146,6 @@ def __getattr__(name: str):
         from .workbench_policy import compact_source_record_link
 
         return compact_source_record_link
-    if name == "inspect_message_image_metadata":
-        from .message_media_identity_service import inspect_message_image_metadata
-
-        return inspect_message_image_metadata
     if name in {"wechat_router", "wechat_image_router"}:
         from backend.routers.wechat import image_router as wechat_image_router, router as wechat_router
 
@@ -152,20 +170,15 @@ def __getattr__(name: str):
 
         return _tokens
     if name in {
-        "DraftKindContext",
-        "DraftKindRule",
         "HeadlineSource",
         "MailMessageRead",
         "MailReviewRead",
         "MessageMailChannel",
-        "ReviewEditorContext",
-        "ReviewEditorRule",
         "WorkbenchContribution",
         "WorkbenchPolicy",
         "WorkbenchRecordFetchContext",
         "WorkbenchRecordSource",
-        "WorkbenchSectionHelpers",
-        "WorkbenchSectionRenderer",
+        "WorkbenchSection",
         "WorkbenchSliceContext",
         "assemble_workbench_policy",
         "reset_workbench_policy_cache",
@@ -178,7 +191,6 @@ def __getattr__(name: str):
         "PRESENTATION_SCHEMA_VERSION",
         "load_business_message_presentations",
         "persisted_presentation_payload",
-        "presentation_summary",
         "MessagePresentation",
     }:
         from . import business_message_presentations as _presentations
@@ -196,6 +208,7 @@ def __getattr__(name: str):
         "IngressPolicy",
         "IngressPolicyContribution",
         "assemble_ingress_policy",
+        "intake_as_person",
         "ingress_policy",
         "reset_ingress_policy_cache",
     }:
@@ -203,15 +216,11 @@ def __getattr__(name: str):
 
         return getattr(_ingress_policy, name)
     if name in {
-        "AGENT_IMAGE_READ_HUMAN_TEXT",
-        "AGENT_IMAGE_READ_TEXT",
-        "count_workbench_messages_by_group",
         "WorkbenchEntryRelayError",
         "refresh_wechat_presentations_for_sources_safely",
         "relay_owner_workbench_entry",
         "run_owner_workbench_entry_relay",
         "upsert_wechat_presentations",
-        "workbench_evidence_messages_for_review",
     }:
         # ``upsert_wechat_presentations`` is the declared provider of
         # ``ingress.presentation_projection.platform.source_ingress``: the
@@ -245,32 +254,28 @@ def registered_tool_ids() -> tuple[str, ...]:
 __all__ = [
     *sorted(_MAIL_EXPORTS),
     "message_store",
+    "MessageStoreUnavailable",
     "private_qa_doc",
     "mail_workbench_image_router",
     "mail_workbench_router",
     "document_catalog_contribution",
     "compact_source_record_link",
-    "inspect_message_image_metadata",
     "MODULE_ID",
     "IngressPolicy",
     "IngressPolicyContribution",
     "assemble_ingress_policy",
+    "intake_as_person",
     "ingress_policy",
     "reset_ingress_policy_cache",
-    "DraftKindContext",
-    "DraftKindRule",
     "HeadlineSource",
     "MailMessageRead",
     "MailReviewRead",
     "MessageMailChannel",
-    "ReviewEditorContext",
-    "ReviewEditorRule",
     "WorkbenchContribution",
     "WorkbenchPolicy",
     "WorkbenchRecordFetchContext",
     "WorkbenchRecordSource",
-    "WorkbenchSectionHelpers",
-    "WorkbenchSectionRenderer",
+    "WorkbenchSection",
     "WorkbenchSliceContext",
     "assemble_workbench_policy",
     "reset_workbench_policy_cache",
@@ -283,6 +288,7 @@ __all__ = [
     "channel_intake_job",
     "enabled_intake_channels",
     "intake_channel_status",
+    "report_intake_channel",
     "execution_result_success_for_title",
     "send_worktool_text_to_recipient",
     "worktool_title_is_wechat_target",
@@ -290,17 +296,12 @@ __all__ = [
     "load_business_message_presentations",
     "PRESENTATION_SCHEMA_VERSION",
     "persisted_presentation_payload",
-    "presentation_summary",
     "MessagePresentation",
-    "AGENT_IMAGE_READ_HUMAN_TEXT",
-    "AGENT_IMAGE_READ_TEXT",
-    "count_workbench_messages_by_group",
     "WorkbenchEntryRelayError",
     "refresh_wechat_presentations_for_sources_safely",
     "relay_owner_workbench_entry",
     "run_owner_workbench_entry_relay",
     "upsert_wechat_presentations",
-    "workbench_evidence_messages_for_review",
     "module_is_enabled",
     "wechat_image_router",
     "wechat_router",

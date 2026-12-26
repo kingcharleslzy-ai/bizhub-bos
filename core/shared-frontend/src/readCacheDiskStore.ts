@@ -10,7 +10,7 @@ const META = 'meta'
 export const READ_CACHE_DISK_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 const READ_CACHE_DISK_MAX_ENTRIES = 300
 
-type DiskRow = { key: string; fetchedAt: number; version: StoredRead['version']; kind: 'response' | 'raw'; body: unknown }
+type DiskRow = { key: string; fetchedAt: number; kind: 'response' | 'raw'; body: unknown }
 
 function done<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -35,7 +35,6 @@ function toRow(record: StoredRead): DiskRow {
   return {
     key: record.key,
     fetchedAt: record.fetchedAt,
-    version: record.version,
     kind: isResponse ? 'response' : 'raw',
     body: isResponse
       ? { data: value!.data, status: value!.status, statusText: value!.statusText, headers: { ...(value!.headers as object) } }
@@ -47,7 +46,6 @@ function fromRow(row: DiskRow): StoredRead {
   return {
     key: row.key,
     fetchedAt: row.fetchedAt,
-    version: row.version,
     value: row.kind === 'response' ? { ...(row.body as object), config: {} } : row.body,
   }
 }

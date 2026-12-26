@@ -29,7 +29,6 @@ from backend.modules.platform.agent_runtime.public import (
 from backend.modules.platform.agent_runtime.public import (
     DeterministicContextResult,
     close_deterministic_business_context,
-    close_visual_deterministic_business_context,
     merge_deterministic_context_results,
 )
 from backend.modules.platform.agent_runtime.public import SEMANTIC_RUNTIME_VERSION
@@ -49,9 +48,6 @@ from backend.modules.platform.agent_runtime.public import (
     log_business_agent_semantic_fingerprints,
 )
 from backend.modules.platform.agent_runtime.public import (
-    exclude_visual_failed_candidates,
-)
-from backend.modules.platform.agent_runtime.public import (
     BUSINESS_BURST_WINDOW_TEXT_CHARS,
     SourceManifestV1,
     plan_source_windows,
@@ -69,7 +65,6 @@ from backend.modules.platform.agent_runtime.public import (
 )
 from backend.modules.platform.agent_runtime.public import (
     reused_inference_result,
-    visual_candidate_fingerprints,
 )
 from backend.modules.platform.source_ingress.public import (
     OUTGOING_INVOICE_OWNER_NOT_APPLIED,
@@ -376,6 +371,7 @@ def _outgoing_invoice_owner_failure(
     source_admission: str,
     executions: Any,
     technical_failures: list[dict[str, Any]],
+    records: Any = (),
 ) -> dict[str, Any] | None:
     if source_admission != "outgoing_invoice":
         return None
@@ -385,6 +381,15 @@ def _outgoing_invoice_owner_failure(
         item.readback is not None
         and (item.action == "write" or item.preview.status == "duplicate")
         for item in executions
+    ):
+        return None
+    # 票先从税局导入、邮件后到：读单核出票号就是账上那张（交单时已核单据在），不必再写一遍。
+    # 原来只认“这次写的”，这种邮件每次发版都重读一轮、永远隔离（邮件 432 一天半 45 次，#4791）。没认到票的照旧报。
+    if any(
+        record.get("record_type") == "invoice"
+        and record.get("action") == "context"
+        and str((record.get("formal_refs") or {}).get("invoice_number") or "").startswith("VAT Invoice:")
+        for record in records or ()
     ):
         return None
     if any(
@@ -499,117 +504,35 @@ class _MailPreparation:
         }
         return checkpoint
 
-    async def compile(self, checkpoint, *, visual=None):
+    async def compile(self, checkpoint):
         db, config = self.db, self.config
         manifest, source_catalog = self.manifest, self.source_catalog
         message_id = self.message_id
         inference = checkpoint.value
-        if visual is None:
-            deterministic_context = await close_deterministic_business_context(
-                db,
-                agent_name=require_mail_channel_profile().semantic_role,
-                semantic_payload=inference.semantic_candidates,
-                source_catalog=source_catalog,
-                source_scope="mail",
-            )
-            await db.rollback()
-            base_context = merge_deterministic_context_results(
-                DeterministicContextResult(
-                    tool_bundle=inference.tool_bundle,
-                    failures=(),
-                    context_call_count=0,
-                ),
-                deterministic_context,
-            )
-            semantic_candidates_after_context = (
-                normalize_mail_candidate_uncertainties_after_context(
-                    inference.semantic_candidates,
-                    tool_bundle=base_context.tool_bundle,
-                    source_catalog=source_catalog,
-                )
-            )
-            deterministic_context_failures = tuple(
-                SemanticCandidateFailure(
-                    candidate_ref=candidate_ref,
-                    source_refs=failure.source_refs,
-                    category=failure.category,
-                    reason=failure.reason,
-                    retryable=failure.retryable,
-                )
-                for failure in deterministic_context.failures
-                for candidate_ref in failure.candidate_refs
-            )
-            initial_compile = compile_semantic_candidate_payload(
-                agent_name=require_mail_channel_profile().semantic_role,
-                semantic_payload=semantic_candidates_after_context,
-                source_catalog=source_catalog,
-                tool_bundle=base_context.tool_bundle,
-            )
-            self.initial = SimpleNamespace(base_context=base_context,
-                semantic_candidates_after_context=semantic_candidates_after_context,
-                deterministic_context_failures=deterministic_context_failures)
-            if inference.runtime_version != simple_reader_runtime().SIMPLE_READER_VERSION and semantic_candidates_after_context.get("candidates"):
-                fingerprints = visual_candidate_fingerprints(
-                    initial_compile.compiled,
-                    source_hashes={ref: manifest.source_sha256(ref) for ref in manifest.source_refs},
-                    semantic_payload=semantic_candidates_after_context,
-                )
-                return PreparedBatch(self.initial, fingerprints)
-        base_context = self.initial.base_context
-        semantic_candidates_after_context = self.initial.semantic_candidates_after_context
-        deterministic_context_failures = self.initial.deterministic_context_failures
-        if visual is None:
-            # 简单读法不盲看：整理按“没有盲看结果”走，负责方预览照旧。
-            visual_payload, visual = None, simple_reader_runtime().unperformed_visual_result()
-        else:
-            visual_payload, visual = visual
-        visual_context = (
-            await close_visual_deterministic_business_context(
-                db,
-                agent_name=require_mail_channel_profile().semantic_role,
-                semantic_payload=semantic_candidates_after_context,
-                source_catalog=source_catalog,
-                source_scope="mail",
-                visual_verification=visual_payload,
-            )
+        deterministic_context = await close_deterministic_business_context(
+            db,
+            agent_name=require_mail_channel_profile().semantic_role,
+            semantic_payload=inference.semantic_candidates,
+            source_catalog=source_catalog,
+            source_scope="mail",
         )
         await db.rollback()
-        merged_context = (
-            merge_deterministic_context_results(
-                base_context,
-                visual_context,
-            )
-            if visual_context.tool_bundle is not None
-            else DeterministicContextResult(
-                tool_bundle=base_context.tool_bundle,
-                failures=tuple(
-                    [*base_context.failures, *visual_context.failures]
-                ),
-                context_call_count=(
-                    base_context.context_call_count
-                    + visual_context.context_call_count
-                ),
+        merged_context = merge_deterministic_context_results(
+            DeterministicContextResult(
+                tool_bundle=inference.tool_bundle,
+                failures=(),
+                context_call_count=0,
+            ),
+            deterministic_context,
+        )
+        semantic_candidates_for_final_compile = (
+            normalize_mail_candidate_uncertainties_after_context(
+                inference.semantic_candidates,
+                tool_bundle=merged_context.tool_bundle,
+                source_catalog=source_catalog,
             )
         )
-        visual_context_failed_candidate_refs = {
-            candidate_ref
-            for failure in visual_context.failures
-            for candidate_ref in failure.candidate_refs
-        }
-        semantic_candidates_for_final_compile = {
-            **semantic_candidates_after_context,
-            "candidates": [
-                candidate
-                for candidate in semantic_candidates_after_context.get(
-                    "candidates"
-                )
-                or []
-                if not isinstance(candidate, dict)
-                or str(candidate.get("candidate_ref") or "")
-                not in visual_context_failed_candidate_refs
-            ],
-        }
-        visual_context_failures = tuple(
+        context_failures = tuple(
             SemanticCandidateFailure(
                 candidate_ref=candidate_ref,
                 source_refs=failure.source_refs,
@@ -617,7 +540,7 @@ class _MailPreparation:
                 reason=failure.reason,
                 retryable=failure.retryable,
             )
-            for failure in visual_context.failures
+            for failure in deterministic_context.failures
             for candidate_ref in failure.candidate_refs
         )
         final_compile = compile_semantic_candidate_payload(
@@ -625,41 +548,15 @@ class _MailPreparation:
             semantic_payload=semantic_candidates_for_final_compile,
             source_catalog=source_catalog,
             tool_bundle=merged_context.tool_bundle,
-            visual_verification=visual_payload,
-        )
-        visual_failed_candidate_refs = set(
-            visual.failed_candidate_refs
-        )
-        compile_failures = tuple(
-            [
-                *deterministic_context_failures,
-                *visual_context_failures,
-                *[
-                    item
-                    for item in final_compile.failures
-                    if item.candidate_ref
-                    not in visual_failed_candidate_refs
-                ],
-            ]
-        )
-        runnable_compiled = exclude_visual_failed_candidates(
-            final_compile.compiled,
-            visual,
-            semantic_payload=semantic_candidates_for_final_compile,
         )
         combined_usage = {
-            "input_tokens": int(inference.usage.get("input_tokens") or 0)
-            + int(visual.usage.get("input_tokens") or 0),
-            "output_tokens": int(inference.usage.get("output_tokens") or 0)
-            + int(visual.usage.get("output_tokens") or 0),
-            "cached_tokens": int(inference.usage.get("cached_tokens") or 0)
-            + int(visual.usage.get("cached_tokens") or 0),
-            "visual_call_count": visual.model_call_count,
+            key: int(inference.usage.get(key) or 0)
+            for key in ("input_tokens", "output_tokens", "cached_tokens")
         }
-        return PreparedBatch(SimpleNamespace(inference=inference, visual=visual,
-            visual_payload=visual_payload, merged_context=merged_context, final_compile=final_compile,
+        return PreparedBatch(SimpleNamespace(inference=inference, merged_context=merged_context, final_compile=final_compile,
             semantic_candidates_for_final_compile=semantic_candidates_for_final_compile,
-            compile_failures=compile_failures, runnable_compiled=runnable_compiled, combined_usage=combined_usage))
+            compile_failures=(*context_failures, *final_compile.failures),
+            runnable_compiled=final_compile.compiled, combined_usage=combined_usage))
 
 
 class _MailConsumer:
@@ -705,8 +602,7 @@ class _MailConsumer:
         db, manifest = self.db, self.preparation.manifest
         message_id, source_admission = self.message_id, self.source_admission
         windows, use_sdk = self.preparation.windows, self.preparation.use_sdk
-        inference, visual = prepared.value.inference, prepared.value.visual
-        visual_payload, merged_context = prepared.value.visual_payload, prepared.value.merged_context
+        inference, merged_context = prepared.value.inference, prepared.value.merged_context
         final_compile = prepared.value.final_compile
         semantic_candidates_for_final_compile = prepared.value.semantic_candidates_for_final_compile
         compile_failures, runnable_compiled = prepared.value.compile_failures, prepared.value.runnable_compiled
@@ -750,37 +646,7 @@ class _MailConsumer:
             }
             for item in inference.technical_failures
         ]
-        visual_failures = [
-            {
-                **dict(item),
-                "category": str(
-                    item.get("category")
-                    or "blind_visual_verification"
-                ),
-                "reason": str(
-                    item.get("reason")
-                    or "blind_visual_verification_failed"
-                ),
-                "source_refs": [
-                    str(source_ref)
-                    for source_ref in item.get("source_refs") or []
-                ],
-                "retryable": bool(item.get("retryable")),
-                "failure_fingerprint": _fingerprint(
-                    str(
-                        item.get("category")
-                        or "blind_visual_verification"
-                    ),
-                    str(
-                        item.get("reason")
-                        or "blind_visual_verification_failed"
-                    ),
-                    message_id,
-                ),
-            }
-            for item in visual.technical_failures
-        ]
-        technical_failures = inference_failures + visual_failures + [
+        technical_failures = inference_failures + [
             {
                 "category": item.category,
                 "reason": item.reason,
@@ -807,10 +673,6 @@ class _MailConsumer:
             source_ref
             for item in compile_failures
             for source_ref in item.source_refs
-        } | {
-            source_ref
-            for item in visual_failures
-            for source_ref in item["source_refs"]
         }
         for source_ref in sorted(
             set(final_compile.compiled.source_retry_refs)
@@ -841,6 +703,7 @@ class _MailConsumer:
             source_admission=source_admission,
             executions=coordinated.executions,
             technical_failures=technical_failures,
+            records=((inference.tool_bundle or {}).get("simple_reader") or {}).get("records"),
         )
         if invoice_owner_failure is not None:
             technical_failures.append(invoice_owner_failure)
@@ -862,7 +725,6 @@ class _MailConsumer:
             "window_count": len(windows),
             "semantic_candidates": inference.semantic_candidates,
             "tool_bundle": merged_context.tool_bundle,
-            "visual_verification": visual_payload,
             "executions": [
                 {
                     "decision_id": item.decision_id,
@@ -883,7 +745,6 @@ class _MailConsumer:
                 inference.context_call_count
                 + merged_context.context_call_count
             ),
-            "visual_call_count": visual.model_call_count,
             "processed_part_refs": list(inference.processed_part_refs),
             "window_results": list(inference.window_results),
         }
@@ -1158,9 +1019,13 @@ async def mail_agent_consumer_loop(
     )
     await asyncio.sleep(40)
     from backend.modules.platform.agent_runtime.public import schedule_review_explanation_backfill
+    from backend.modules.platform.message_operations.public import closed_by_plugins
     explanation_task = None
     try:
         while True:
+            if spec.label in closed_by_plugins("agents"):  # 带它来的插件关着
+                await asyncio.sleep(interval)
+                continue
             explanation_task = schedule_review_explanation_backfill(explanation_task, agent_name=require_mail_channel_profile().semantic_role)
             sleep_seconds = float(interval)
             try:

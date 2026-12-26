@@ -34,6 +34,8 @@ def _company() -> str:
 
 
 def _run(request: dict, actions: list, summary: str, docs_key: str | None = None) -> dict:
+	# 有人看过这几笔、确认这次是另一笔：同日同额防重只放行点了名的这几笔。以前答了也记不进，前一笔没流水号时怎么填都过不去（#4807）。
+	frappe.flags.bizhub_distinct_from = [str(name) for name in request.get("distinct_from") or ()]
 	result = execute({"preview": bool(request.get("preview")), "actions": actions, "files": request.get("files") or {}})
 	docs = result.get("created") or {}
 	return {"status": result["status"], "docs": docs, "cancelled": result.get("cancelled") or [], "summary": summary,
@@ -57,36 +59,69 @@ def held(party_type: str, party: str) -> bool:
 	return party_type == "Supplier" and bool(party) and bool(frappe.db.get_value("Supplier", party, "bizhub_no_unallocated_reminder"))
 
 
+class AllocationReminder:
+	"""收付款单、增值税发票多认两件事，给“按先后也挂不下”“按先后也分不下”两条提醒的判断用（#4825）。
+
+	为什么：账本现在只许提醒的判断看这张单自己，不许查库，也不认 abs。照旧写法一碰就整条报错：
+	开票那条会把开票拦住，按天跑的那条会连累当天别的提醒。要查库的判断都写成单据上的一个属性。
+	"""
+
+	@property
+	def party_held(self):
+		return held(self.party_type, self.party)
+
+	@property
+	def beyond_tolerance(self):
+		"""剩下没分的算不算数：客户按客户栏的尾差（没填按 10 元），供应方一分也算。"""
+		left = abs(round(flt(self.unallocated_amount), 9))
+		if self.party_type == "Customer":
+			return left > flt(frappe.db.get_value("Customer", self.party, "bizhub_amount_tolerance") or 10)
+		return left >= 0.01
+
+
+def _vat_room(doctype: str, filters: dict, *, reserved=None, lock=False) -> list:
+	"""要开票的应收（应付），从早到晚，各带还差多少票（``left``，分）：不含期初单、勾了“不开发票”的；票面作废但仍留着的分配也占额度。"""
+	filters = {**filters, "docstatus": 1, "is_opening": ["!=", "Yes"]}
+	if frappe.get_meta(doctype).has_field("bizhub_no_vat_invoice"):
+		filters["bizhub_no_vat_invoice"] = 0
+	targets = frappe.db.get_values(doctype, filters, ["name", "posting_date", "grand_total", "currency"], as_dict=True,
+		order_by="posting_date asc, name asc", for_update=lock)
+	used = {name: cents(amount) for name, amount in (reserved or {}).items()}
+	for row in frappe.db.get_values("VAT Invoice Allocation", {"reference_doctype": doctype,
+			"reference_name": ["in", [row.name for row in targets]], "docstatus": 1},
+			["reference_name", "allocated_amount"], as_dict=True, for_update=lock) if targets else ():
+		used[row.reference_name] = used.get(row.reference_name, 0) + cents(row.allocated_amount)
+	for row in targets:
+		row.left = cents(row.grand_total) - used.get(row.name, 0)
+	return targets
+
+
+@frappe.whitelist(methods=["GET"])
+def vat_gaps(doctype: str, company: str, party: str = "") -> list:
+	"""“收票”页和读单问的那份 ``_vat_room``。只看本位币：税票按人民币开，外币单的原币额不能直接减。"""
+	for needed in (doctype, "VAT Invoice"):
+		frappe.has_permission(needed, "read", throw=True)
+	party_field = {reference: field for _type, reference, field in DIRECTIONS.values()}[doctype]
+	return [{**row, "left": row.left / 100} for row in _vat_room(doctype, {"company": company,
+		"currency": frappe.get_cached_value("Company", company, "default_currency"), **({party_field: party} if party else {})})]
+
+
 def _vat_rows_by_date(doc: dict, direction: str, amount: float, *, reserved=None, lock=False) -> list:
 	"""同一账本、同一往来方，按未开票余额分配；我方开票主体不限制候选。"""
 	_party_type, reference_doctype, party_field = DIRECTIONS[direction]
-	filters = {"company": doc["company"], party_field: doc["party"], "docstatus": 1,
-		"is_return": 0, "is_opening": ["!=", "Yes"]}
-	if frappe.get_meta(reference_doctype).has_field("bizhub_no_vat_invoice"):
-		filters["bizhub_no_vat_invoice"] = 0
-	targets = frappe.db.get_values(reference_doctype, filters, ["name", "grand_total"], as_dict=True,
-		order_by="posting_date asc, name asc", for_update=lock)
-	if not targets:
-		return []
-	used = {}
-	for row in frappe.db.get_values("VAT Invoice Allocation", {"reference_doctype": reference_doctype,
-			"reference_name": ["in", [row.name for row in targets]], "docstatus": 1},
-			["reference_name", "allocated_amount"], as_dict=True, for_update=lock):
-		used[row.reference_name] = used.get(row.reference_name, 0) + cents(row.allocated_amount)
-	for name, reserved_amount in (reserved or {}).items():
-		used[name] = used.get(name, 0) + cents(reserved_amount)
+	targets = _vat_room(reference_doctype, {"company": doc["company"], party_field: doc["party"], "is_return": 0},
+		reserved=reserved, lock=lock)
 	left, rows = cents(amount), []
-	exact = [row for row in targets if cents(row.grand_total) - used.get(row.name, 0) == left]
+	exact = [row for row in targets if row.left == left]
 	if len(exact) == 1:
 		return [{"reference_doctype": reference_doctype, "reference_name": exact[0].name, "allocated_amount": left / 100}]
 	if direction == "进项" and left < 10000:
 		return []
 	for row in targets:
-		room = cents(row.grand_total) - used.get(row.name, 0)
 		if left <= 0:
 			break
-		if room > 0:
-			take = min(room, left)
+		if row.left > 0:
+			take = min(row.left, left)
 			rows.append({"reference_doctype": reference_doctype, "reference_name": row.name, "allocated_amount": take / 100})
 			left -= take
 	return rows
@@ -102,8 +137,8 @@ def _bank_account(company: str, mode: str | None, *, receive: bool = False, enti
 	"""承兑收款须核定企业的应收票据科目，付款方式上已配的默认科目须与它一致。"""
 	default_account = frappe.db.get_value("Mode of Payment Account",
 		{"parent": mode, "company": company}, "default_account") if mode else None
-	if receive and mode == "承兑":
-		spec = (frappe.conf.get("bizhub_profile_pack") or {}).get("acceptanceReceivableAccount") or {}
+	spec = (frappe.conf.get("bizhub_profile_pack") or {}).get("acceptanceReceivableAccount") or {}
+	if receive and mode == "承兑" and (spec or not default_account):
 		if isinstance(spec, dict) and spec.get("account_number") and spec.get("account_name"):
 			accounts = frappe.get_all("Account", filters={"company": company, "account_number": spec["account_number"],
 				"account_name": spec["account_name"], "root_type": "Asset", "disabled": 0, "is_group": 0},
@@ -113,12 +148,86 @@ def _bank_account(company: str, mode: str | None, *, receive: bool = False, enti
 					frappe.throw("承兑付款方式的默认科目与本公司登记的应收票据科目不同，请核对后再收款")
 				return accounts[0].name
 		frappe.throw("承兑收款找不到本公司的应收票据明细科目，请核对付款方式默认科目和企业结算参数")
-	if not (default_account and frappe.get_cached_value("Account", default_account, "account_type") == "Cash"):
+	if not default_account or mode == "转账":
 		# 转账按付款主体专属银行户记账：多付款主体共用账套核算时，若主体通过会计维度过滤绑定了唯一银行户则入该户
-		# （避免误落默认基本户，#3924）；现金收付款照付款方式默认科目记。
+		# （避免误落默认基本户，#3924）；别的方式自己填了账户的（现金、微信、支付宝）照它记，不然微信付的又进了银行户（#4795）。
 		if bank := _entity_bank_account(company, entity):
 			return frappe.db.get_value("Bank Account", bank, "account")
-	return default_account or frappe.get_cached_value("Company", company, "default_bank_account")
+	if account := default_account or frappe.get_cached_value("Company", company, "default_bank_account"):
+		return account
+	# 公司没设默认银行账户：同 ERPNext 自带取法，全公司只有一个银行科目就用它，有几个就不替人选。
+	if len(banks := _own_banks(company)) != 1:
+		# 空着往下走，账本只会报“目标汇率是必填项”，看不出缺的是银行账户。
+		frappe.throw("还没告诉系统转账的钱进出哪个银行账户。请到账本后台打开“公司”（Company），在“默认银行账户”里选一个再记；"
+			"科目表里还没有银行户的，先在“科目表”的银行存款下面加一个")
+	return banks[0]
+
+
+def _own_banks(company: str) -> list:
+	"""本公司在用的银行科目，微信、支付宝的钱包不算；只看有没有、是不是唯一，最多取两个。"""
+	wallets = frappe.get_all("Mode of Payment Account", {"company": company, "parent": ["in", ["微信", "支付宝"]]}, pluck="default_account")
+	return frappe.get_all("Account", {"company": company, "account_type": "Bank", "is_group": 0, "disabled": 0,
+		"name": ["not in", wallets]}, pluck="name", limit=2)
+
+
+def ensure_company_basics(doc, method=None):
+	"""新公司存下来时，把程序记钱要用、ERPNext 开张时没有的两样补齐；已经有的公司不动。"""
+	_ensure_own_entity(doc)
+	_ensure_payment_modes()
+
+
+def seed_company_basics():
+	"""已经在用的公司，升级时补上（同 ensure_company_basics）。"""
+	if company := frappe.db.get_value("Company", {}, "name", order_by="creation asc"):
+		ensure_company_basics(frappe.get_doc("Company", company))
+
+
+def _ensure_own_entity(doc):
+	"""登记税票必选“我方主体”。一个主体都没有时，照公司名和税号补一个；已经登记过主体的公司不动。"""
+	entities = frappe.get_all("Payer Entity", fields=["name", "tax_id"], limit=2)
+	if not entities:
+		frappe.get_doc({"doctype": "Payer Entity", "entity_name": doc.name, "tax_id": doc.tax_id}).insert(ignore_permissions=True)
+	elif len(entities) == 1 and entities[0].name == doc.name and doc.tax_id and not entities[0].tax_id:
+		frappe.db.set_value("Payer Entity", doc.name, "tax_id", doc.tax_id)
+
+
+def _ensure_payment_modes():
+	"""页面和读单要用“转账、现金、承兑、其他”，ERPNext 开张建的却是英文名，新公司勾“现金已收款”、读单记收付款
+	都会说找不到付款方式。自带的英文名改成中文，缺的补上；停用的、已有中文名的不动。"""
+	from frappe.model.rename_doc import rename_doc
+
+	for old, new in {"Cash": "现金", "Wire Transfer": "转账", "Cheque": "支票", "Credit Card": "信用卡",
+			"Bank Draft": "银行汇票"}.items():
+		if frappe.db.get_value("Mode of Payment", old, "enabled") and not frappe.db.exists("Mode of Payment", new):
+			rename_doc("Mode of Payment", old, new, ignore_permissions=True, show_alert=False)
+	for name, kind in {"现金": "Cash", "转账": "Bank", "承兑": "Bank", "其他": "General"}.items():
+		if not frappe.db.exists("Mode of Payment", name):
+			frappe.get_doc({"doctype": "Mode of Payment", "mode_of_payment": name, "type": kind}).insert(ignore_permissions=True)
+
+
+def ensure_wallet_modes(company: str):
+	"""微信、支付宝各有自己的付款方式和账户，收付的钱不再混进现金、银行户（#4795）。通用版安装器装好、升级时各调一次；
+	客户建过的钱包户接着用；配好的、停用的不动，有好几个的不替他挑。补不上的跳过，不挡升级：收到这种钱时会停下来问。"""
+	from frappe.database.database import savepoint
+
+	group = frappe.db.get_value("Account", {"company": company, "account_type": "Bank", "is_group": 1, "disabled": 0, "root_type": "Asset"})
+	for name in ("微信", "支付宝"):
+		with savepoint():
+			mode = frappe.get_doc("Mode of Payment", name) if frappe.db.exists("Mode of Payment", name) else frappe.get_doc(
+				{"doctype": "Mode of Payment", "mode_of_payment": name, "type": "Bank", "enabled": 1})
+			if not mode.enabled or any(row.company == company for row in mode.accounts):
+				continue
+			wallets = frappe.get_all("Account", {"company": company, "account_type": ["in", ["Bank", "Cash"]], "disabled": 0,
+				"is_group": 0, "account_name": ["like", f"{name}%"]}, pluck="name", limit=2)
+			if not wallets and group and not frappe.db.exists("Account", {"company": company, "account_name": f"{name}钱包"}):
+				wallets = [frappe.get_doc({"doctype": "Account", "company": company, "account_name": f"{name}钱包",
+					"parent_account": group, "account_type": "Bank"}).insert(ignore_permissions=True).name]
+			if len(wallets) == 1:
+				mode.append("accounts", {"company": company, "default_account": wallets[0]})
+				mode.save(ignore_permissions=True)
+	# 没设默认银行账户的公司，账本自带的建单页也只在就一个银行科目时用它；多出钱包户以后把原来那一个写明。
+	if len(banks := _own_banks(company)) == 1 and not frappe.db.get_value("Company", company, "default_bank_account"):
+		frappe.db.set_value("Company", company, "default_bank_account", banks[0])
 
 
 def _entity_bank_account(company: str, entity: str | None) -> str | None:
@@ -607,9 +716,10 @@ def check_duplicate_payment(doc, method=None):
 			frappe.throw(f"这笔流水已记在 {same}，请在原收付款单上办理核销")
 	day = frappe.utils.getdate(doc.posting_date)
 	dates = ["between", [frappe.utils.add_days(day, -1), frappe.utils.add_days(day, 1)]]
+	confirmed = frappe.flags.bizhub_distinct_from or ()   # 有人看过这几笔、答了“是另一笔”（见 _run），别的照拦
 	for name, previous, posting, mode in frappe.db.get_values("Payment Entry",
 			{**scope, "posting_date": dates, "paid_amount": doc.paid_amount},
 			["name", "reference_no", "posting_date", "mode_of_payment"], for_update=True):
-		if (posting == day and not (reference and _real_receipt_reference(previous))
+		if name not in confirmed and (posting == day and not (reference and _real_receipt_reference(previous))
 				or not reference and not doc.get("bizhub_source_key") and mode == doc.mode_of_payment):
 			frappe.throw(f"{doc.party} 已有同账户同金额的收付款单 {name}，若确为两笔请填不同流水号")

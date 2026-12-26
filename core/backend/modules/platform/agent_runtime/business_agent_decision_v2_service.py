@@ -29,14 +29,16 @@ from .decision_journal import (
     ACTIVE_STATES, TERMINAL_STATES, DECISION_ACTIONS,
     BusinessAgentDecisionV2Error, DecisionJournal,
 )
+from backend.config import settings
 from .read_decision_store import DecisionRecord, ErpDecisionJournal, get_decision
 
 DECISION_MODES = {"enforced", "review_only"}
 
 
 def business_agent_decision_mode() -> str:
+    # 整链急停开关：企业站没配按停着算。通用版每种单读完停不停另有自己的开关（默认直接记），没配就照开，不让漏配把整条链悄悄停掉。
     value = str(
-        os.getenv("BIZHUB_BUSINESS_AGENT_DECISION_MODE") or "review_only"
+        os.getenv("BIZHUB_BUSINESS_AGENT_DECISION_MODE") or ("enforced" if settings.generic_runtime else "review_only")
     ).strip().lower()
     return value if value in DECISION_MODES else "review_only"
 

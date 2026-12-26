@@ -28,7 +28,7 @@ from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping
 
 from .decision_journal import ACTIVE_STATES, BusinessAgentDecisionV2Error, DecisionJournal
-from .source_cluster_store import site_text, utc_value
+from .source_cluster_store import doc_value, site_text, utc_value
 
 DOCTYPE = "BizHub Read Decision"
 
@@ -135,12 +135,6 @@ def _record(values: Mapping[str, Any]) -> DecisionRecord:
     return DecisionRecord(**{key: values[key] for key in _RECORD_FIELDS if key in values})
 
 
-def _doc_value(value: Any) -> Any:
-    if isinstance(value, datetime):
-        return site_text(value)
-    return value
-
-
 def _active_key(state: str, source_key: str) -> str | None:
     return source_key if state in ACTIVE_STATES else None
 
@@ -155,7 +149,7 @@ def _operations(symbol: str) -> Any:
 
 
 def _ledger():
-    return _operations("ErpClient").from_settings()
+    return _operations("ErpClient").for_reader_records()
 
 
 def _ledger_errors() -> tuple[type[BaseException], ...]:
@@ -324,7 +318,7 @@ async def source_communication_for(source_kind: str | None, source_id: Any) -> s
 
 
 def _new_doc(values: Mapping[str, Any]) -> dict[str, Any]:
-    doc = {key: _doc_value(value) for key, value in values.items()
+    doc = {key: doc_value(value) for key, value in values.items()
            if key not in _READ_ONLY and value is not None}
     doc["decision_id"] = str(values["decision_id"])
     doc["active_source_key"] = _active_key(str(values.get("state") or ""), str(values.get("source_key") or ""))
@@ -373,7 +367,7 @@ async def save_decision_where(decision_id: str, *, when: Callable[[DecisionRecor
             for key, value in changes.items():
                 if key in _READ_ONLY:
                     continue
-                doc[key] = _doc_value(value)
+                doc[key] = doc_value(value)
             doc["active_source_key"] = _active_key(str(doc.get("state") or ""), str(doc.get("source_key") or ""))
             sent_modified = doc.get("modified")
             try:

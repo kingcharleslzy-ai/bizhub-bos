@@ -9,6 +9,7 @@
 （没改过的助手照代码里的默认，删掉改动即恢复默认）；``model-usage.json`` 按（日期、助手、模型）
 累计调用、请求、失败、备用切换、输入输出字数和耗时。几个进程（网页、后台读单）同时写，
 用同一把文件锁串行读改写，原子替换落盘，权限 600。这里不碰 ERPNext 和老库。
+云端值班台的进程关在沙盒里，对上面这个目录只能读，它的用量记在自己能写的状态目录，读数时两本并成一份（#4889）。
 
 密钥只在本进程里用来发请求，任何读口都不返回密钥字符。
 """
@@ -30,6 +31,7 @@ from typing import Any, Iterator, Mapping
 from zoneinfo import ZoneInfo
 
 from backend.config import settings
+from .agent_runtime_bindings import GENERIC_READER
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +42,8 @@ USAGE_KEEP_DAYS = 62
 USAGE_STARTED_ON = "2026-12-04"
 # 逐次运行历史只留最近这么多笔（和按天合计同一个文件）：按会话、批次、任务号查哪一次慢、哪一次失败（总蓝图第一期，事项 #419）。
 USAGE_RECENT_KEEP = 300
+# 旧单回放用的是同一批助手和模型，花费要算进当天按量上限，但不能算成真助手干的活（12-24 页面 70 次里只有 7 次是真的，#4889）。
+REPLAY_USAGE_ID = "replay"
 
 
 @dataclass(frozen=True)
@@ -57,10 +61,12 @@ class ChannelSpec:
 CHANNELS: tuple[ChannelSpec, ...] = (
     ChannelSpec("gemini", "Google Gemini", "Google", "海外", "经美国模型网关，会员授权与赠送密钥池化轮换", "responses"),
     ChannelSpec("us_gateway", "GPT（美国模型网关）", "OpenAI", "海外", "经美国模型网关，会员池优先、官方接口兜底", "responses"),
-    ChannelSpec("deepseek", "DeepSeek 深度求索", "深度求索", "国内", "北京正式机直连官方接口", "chat_completions",
+    ChannelSpec("deepseek", "DeepSeek 深度求索", "深度求索", "国内", "服务器直连官方接口", "chat_completions",
                 "deepseek_base_url", "deepseek_api_key"),
-    ChannelSpec("kimi", "Kimi 月之暗面", "月之暗面", "国内", "北京正式机直连官方接口", "chat_completions",
+    ChannelSpec("kimi", "Kimi 月之暗面", "月之暗面", "国内", "服务器直连官方接口", "chat_completions",
                 "kimi_code_base_url", "kimi_code_api_key"),
+    ChannelSpec("other", "其他模型", "自己填的服务商", "国内", "服务器直连填的接口地址", "chat_completions",
+                "other_model_base_url", "other_model_api_key"),
 )
 CHANNEL_BY_ID = {channel.channel_id: channel for channel in CHANNELS}
 GATEWAY_CHANNELS = frozenset({"us_gateway", "gemini"})
@@ -79,6 +85,7 @@ class ModelSpec:
     # 按量付费：每次调用真花钱（不是会员池）。做备用时受每天花费上限管（见 per_use_fallback_allowed）。
     per_use: bool = False
     # 只控制总管的思考展示。未声明的型号只展示查账进度，工具往返仍保留模型原文。
+    # Kimi K3.1 Pro 不声明：12-25 样板机上存的 49 段思考里 29 段是英文，客户看不懂（#4795）。
     chinese_reasoning: bool = False
 
 
@@ -123,7 +130,7 @@ MODELS: tuple[ModelSpec, ...] = (
     ModelSpec("deepseek-v4-pro", "DeepSeek V4 Pro", "deepseek", ("深度推理", "国内直连", "工具调用"), False,
               efforts=_DEEPSEEK_EFFORTS, chinese_reasoning=True),
     ModelSpec("k3.1-pro", "Kimi K3.1 Pro", "kimi", ("多模态认图", "深度推理", "国内直连"), True,
-              efforts=_KIMI_EFFORTS, chinese_reasoning=True),
+              efforts=_KIMI_EFFORTS),
     ModelSpec("k3", "Kimi K3", "kimi", ("多模态认图", "国内直连"), True,
               efforts=_KIMI_EFFORTS, chinese_reasoning=True),
 )
@@ -145,15 +152,8 @@ def is_per_use(model_id: str | None) -> bool:
 def per_use_spend_usd(day: str | None = None) -> float:
     """这一天（默认今天）按量付费模型的花费估算：输入、输出字数照官方单价折美元；缓存命中不打折，宁可多算。"""
 
-    data = _read_json(store_dir() / USAGE_FILE, {})
-    days = data.get("days") if isinstance(data.get("days"), dict) else {}
-    agents = days.get(day or business_day())
-    if not isinstance(agents, dict):
-        return 0.0
     input_tokens = output_tokens = 0
-    for models in agents.values():
-        if not isinstance(models, dict):
-            continue
+    for models in _stored_usage_days().get(day or business_day(), {}).values():
         for model_id, row in models.items():
             if isinstance(row, dict) and is_per_use(model_id):
                 input_tokens += int(row.get("input_tokens") or 0)
@@ -207,12 +207,22 @@ def is_timeout_failure(exc: BaseException) -> bool:
 
 
 def is_retired(model_id: str | None) -> bool:
-    return str(model_id or "").strip().lower().startswith(RETIRED_MODEL_PREFIXES)
+    return not _is_other(model_id) and str(model_id or "").strip().lower().startswith(RETIRED_MODEL_PREFIXES)
+
+
+def _is_other(model_id: str | None) -> bool:
+    """是不是“其他模型”里填的那个型号。和登记过的重名时（比如从别处买的 DeepSeek），登记的那家接着就算登记的那家。"""
+    if not model_id or model_id != settings.other_model_id:
+        return False
+    known = _MODEL_BY_ID.get(model_id)
+    return known is None or not channel_configured(known.channel_id)
 
 
 def channel_of(model_id: str) -> str:
-    """模型属于哪条渠道：登记过的按登记，没登记的按厂商型号前缀认。"""
+    """模型属于哪条渠道：“其他模型”里填的那个算那家，登记过的按登记，没登记的按厂商型号前缀认。"""
 
+    if _is_other(model_id):
+        return "other"
     known = _MODEL_BY_ID.get(model_id)
     if known is not None:
         return known.channel_id
@@ -224,6 +234,9 @@ def channel_of(model_id: str) -> str:
 
 
 def model_spec(model_id: str) -> ModelSpec:
+    if _is_other(model_id):  # 各家的思考档位写法不一样，不替它选，照它自己的默认
+        return ModelSpec(model_id, model_id, "other", ("多模态认图", "工具调用") if settings.other_model_vision else ("工具调用",),
+                         settings.other_model_vision, efforts=())
     known = _MODEL_BY_ID.get(model_id)
     if known is not None:
         return known
@@ -278,22 +291,25 @@ class AgentRouteSpec:
 
 
 _ALL_CHANNELS = tuple(channel.channel_id for channel in CHANNELS)
+ASSISTANT_ID = "assistant:"  # 老板自己加的助手（账本里的官方助手单）在用量、活动里的编号前缀，后面接名字
+# 名字就是“定制 → 助手”门牌上的字，写规矩“（只给某某）”也认它，全站只在这里起名。
 AGENT_ROUTES: tuple[AgentRouteSpec, ...] = (
     AgentRouteSpec("supervisor", "总管", False, True, _ALL_CHANNELS),
-    AgentRouteSpec("duty-desk", "云端值班台", False, True, _ALL_CHANNELS),
+    # 走外部命令行工具时，模型由那个工具自己的配置定，在页面上换了不起作用，所以不给换。
+    AgentRouteSpec("duty-desk", "值班台", False, True, _ALL_CHANNELS, switchable=settings.duty_desk_track != "acp_cli"),
     AgentRouteSpec("director", "值班总监问答助手", False, True, _ALL_CHANNELS),
-    AgentRouteSpec("director-brief", "控制室总监简报助手", False, False, ("us_gateway", "gemini", "deepseek")),
+    AgentRouteSpec("director-brief", "简报", False, False, ("us_gateway", "gemini", "deepseek")),
     *(AgentRouteSpec(reader["agent_id"], reader["name"], True, True, _ALL_CHANNELS)
       for reader in settings.agent_team_readers),
-    *(() if any(r.get("agent_id") == "generic_reader" for r in settings.agent_team_readers)
-      else (AgentRouteSpec("generic_reader", "通用读单员", True, True, _ALL_CHANNELS),)),
+    *(() if any(r.get("agent_id") == GENERIC_READER for r in settings.agent_team_readers)
+      else (AgentRouteSpec(GENERIC_READER, "读单助手", True, True, _ALL_CHANNELS),)),
     # 看图复核的发送口只接美国网关和 Kimi 两种。
-    AgentRouteSpec("visual-verifier", "视觉复核助手", True, False, ("us_gateway", "gemini", "kimi")),
+    AgentRouteSpec("visual-verifier", "复核", True, False, ("us_gateway", "gemini", "kimi")),
     # 办公归档在后台主机发起、正式机代发：此前设 switchable=False（只跟主模型走、无后备），12-07 后台主机两次因单槽主通道偶发拥堵
     # 无后备直接整轮崩溃退出；按所有者 12-07 拍板（owner-decisions 第十二节）一并放开主备切换并默认以官方按量通道应急兜底。
-    AgentRouteSpec("office-archive", "办公归档识单助手", False, False, ("us_gateway", "gemini")),
+    AgentRouteSpec("office-archive", "档案", False, False, ("us_gateway", "gemini")),
     # 员工手动录入的快速预填（事项 #225，方案 FINAL-PLAN 3.2）：单独登记一位助手，用量按助手名分开记，不和读单、总管混；
-    # 走统一单轮路由口（call_routed_responses），默认不设备用，不占“每天 5 美元”按量兜底（见 default_route）。
+    # 走统一单轮路由口（call_routed_model），默认不设备用，不占“每天 5 美元”按量兜底（见 default_route）。
     AgentRouteSpec("entry-prefill", "录入预填助手", False, False, _ALL_CHANNELS),
 )
 AGENT_ROUTE_BY_ID = {agent.agent_id: agent for agent in AGENT_ROUTES}
@@ -309,7 +325,8 @@ def _emergency_gateway_fallback(primary_model: str | None) -> str | None:
 def default_route(agent_id: str) -> tuple[str, str | None]:
     """没改过时的主备：主通道优先，未显式配置其他后备的助手默认以官方按量通道应急兜底（所有者 12-07）。"""
 
-    if agent_id in {"director", "supervisor", "duty-desk"}:
+    # 通用版值班台要自己对原图，和读单用同一个型号：DeepSeek 看不了图，两家钥匙都填时不能先用它（#4823）。
+    if agent_id in {"director", "supervisor", "duty-desk"} and not (agent_id == "duty-desk" and settings.generic_runtime):
         deepseek_ready = bool(str(settings.deepseek_api_key or "").strip())
         gateway_ready = channel_configured("us_gateway")
         fallback_enabled = bool(settings.supervisor_deepseek_fallback_enabled)
@@ -347,8 +364,12 @@ def default_route(agent_id: str) -> tuple[str, str | None]:
         if channel_configured("us_gateway"):
             return settings.resolved_agent_visual_model, None
         if channel_configured("kimi"):
+            if channel_of(settings.agent_model) == "kimi":  # 客户自己配了 Kimi 型号就用它：开放平台和会员接口的型号名不一样。
+                return settings.agent_model, None
             kimi_model = str(settings.business_agent_wechat_visual_model or "").strip()
             return (kimi_model if channel_of(kimi_model) == "kimi" else "k3.1-pro"), None
+        if channel_configured("other"):
+            return settings.other_model_id, None
         if channel_configured("deepseek"):
             return DEFAULT_SUPERVISOR_DEEPSEEK_MODEL, None
         return settings.resolved_agent_visual_model, None
@@ -408,8 +429,8 @@ def available_models(agent_id: str, gateway_models: tuple[str, ...] = ()) -> lis
     for model_id in gateway_models:
         if model_id not in candidates and gateway_chat_channel(model_id):
             candidates[model_id] = model_spec(model_id)
-    for model_id in default_route(agent_id):
-        if model_id and model_id not in candidates:
+    for model_id in (*default_route(agent_id), settings.other_model_id):
+        if model_id and (model_id not in candidates or _is_other(model_id)):
             candidates[model_id] = model_spec(model_id)
     return [
         model for model in candidates.values()
@@ -426,6 +447,13 @@ def channel_configured(channel_id: str) -> bool:
     channel = CHANNEL_BY_ID[channel_id]
     return bool(str(getattr(settings, channel.base_url_field, "") or "").strip()
                 and str(getattr(settings, channel.api_key_field, "") or "").strip())
+
+
+def model_ready(agent_id: str) -> bool:
+    """这位助手现在能不能干活：主模型那家的钥匙配了；要看照片的，选中的型号也得会看图（只填 DeepSeek 时能问总管，读不了照片）。"""
+    primary = effective_route(agent_id)["primary_model"]
+    return bool(primary and channel_configured(channel_of(primary))
+                and (model_spec(primary).vision or not AGENT_ROUTE_BY_ID[agent_id].needs_vision))
 
 
 @dataclass(frozen=True)
@@ -461,9 +489,22 @@ def store_dir() -> Path:
     return Path(settings.deploy_path("data", "agent-team"))
 
 
+def usage_dirs() -> tuple[Path, ...]:
+    """用量和开工收工可能记在哪：大家共用的目录，加上值班台自己的状态目录。"""
+
+    return tuple(dict.fromkeys((store_dir(), Path(settings.cloud_duty_status_path).parent)))
+
+
+def usage_dir() -> Path:
+    """本进程往哪记：共用目录写得进就记那里，沙盒里只读的记在值班台自己的目录。"""
+
+    shared, *own = usage_dirs()
+    return own[0] if own and shared.is_dir() and not os.access(shared, os.W_OK) else shared
+
+
 @contextmanager
-def _locked() -> Iterator[Path]:
-    directory = store_dir()
+def _locked(directory: Path | None = None) -> Iterator[Path]:
+    directory = directory or store_dir()
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     with open(directory / ".lock", "a+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
@@ -580,7 +621,7 @@ def save_route(agent_id: str, *, expected_digest: str, primary_model: str, fallb
     if spec is None:
         raise AgentRouteError("没有这位助手")
     if not spec.switchable:
-        raise AgentRouteError("这位助手跟美国网关主模型走，不单独切换")
+        raise AgentRouteError("这位助手的模型不在这里换")
     allowed = {model.model_id for model in available_models(agent_id, gateway_models)}
     primary = str(primary_model or "").strip()
     fallback = str(fallback_model or "").strip() or None
@@ -641,22 +682,24 @@ def business_day(at: datetime | None = None) -> str:
         ZoneInfo(settings.business_timezone)).date().isoformat()
 
 
-def record_usage(agent_id: str, model: str, *, run: bool, ok: bool, fallback: bool,
+def record_usage(agent_id: str, model: str, *, run: bool, ok: bool, fallback: bool, requests: int = 1,
                  input_tokens: int = 0, output_tokens: int = 0, elapsed_ms: int = 0, ref: str = "") -> None:
-    """记一次模型请求；记不进去只写一行日志，不影响业务调用。
+    """记一次模型请求；记不进去只写一行日志，不影响业务调用。外部命令行工具一轮里问了几次，由 ``requests`` 一次记清。
 
     按天合计之外，逐次留一笔（时刻、助手、模型、``ref`` 关联号、成败、耗时、用字）：``ref`` 是这次请求属于哪个
     会话、读单批次或任务（调用口本来就带着的请求号），页面按它把同一件事的几次请求串起来。"""
 
+    replay = bool(settings.agent_usage_replay)
+    agent_id = REPLAY_USAGE_ID if replay else agent_id
     try:
         day = business_day()
         now = datetime.now(ZoneInfo(settings.business_timezone)).isoformat(timespec="seconds")
-        with _locked() as directory:
+        with _locked(usage_dir()) as directory:
             data = _read_json(directory / USAGE_FILE, {})
             days = data.get("days") if isinstance(data.get("days"), dict) else {}
             row = days.setdefault(day, {}).setdefault(agent_id or "other", {}).setdefault(model or "unknown", {})
             row["runs"] = int(row.get("runs") or 0) + (1 if run else 0)
-            row["requests"] = int(row.get("requests") or 0) + 1
+            row["requests"] = int(row.get("requests") or 0) + max(1, int(requests or 1))
             row["failed"] = int(row.get("failed") or 0) + (0 if ok else 1)
             row["fallback"] = int(row.get("fallback") or 0) + (1 if fallback else 0)
             row["input_tokens"] = int(row.get("input_tokens") or 0) + max(0, int(input_tokens or 0))
@@ -666,20 +709,38 @@ def record_usage(agent_id: str, model: str, *, run: bool, ok: bool, fallback: bo
             cutoff = (datetime.fromisoformat(day) - timedelta(days=USAGE_KEEP_DAYS)).date().isoformat()
             days = {key: value for key, value in days.items() if key >= cutoff}
             recent = [item for item in data.get("recent") or () if isinstance(item, dict)]
-            recent.append({"at": now, "agent_id": agent_id or "other", "model": model or "unknown",
-                           "ref": str(ref or "")[:120], "ok": bool(ok), "fallback": bool(fallback),
-                           "elapsed_ms": max(0, int(elapsed_ms or 0)), "input_tokens": max(0, int(input_tokens or 0)),
-                           "output_tokens": max(0, int(output_tokens or 0))})
+            if not replay:  # 回放一件就是几十次请求，进来会把真助手的“最近几次”挤掉。
+                recent.append({"at": now, "agent_id": agent_id or "other", "model": model or "unknown",
+                               "ref": str(ref or "")[:120], "ok": bool(ok), "fallback": bool(fallback),
+                               "elapsed_ms": max(0, int(elapsed_ms or 0)), "input_tokens": max(0, int(input_tokens or 0)),
+                               "output_tokens": max(0, int(output_tokens or 0))})
             _write_json(directory / USAGE_FILE, {"version": 1, "started_on": USAGE_STARTED_ON, "days": days,
                                                  "recent": recent[-USAGE_RECENT_KEEP:]})
     except Exception:  # noqa: BLE001
         logger.warning("agent model usage not recorded agent=%s model=%s", agent_id, model, exc_info=True)
 
 
+def _stored_usage_days() -> dict[str, dict[str, dict[str, dict[str, Any]]]]:
+    """按天合计：几个目录里的并成一份，同一天、同一位、同一模型的数相加，``last_at`` 取晚的。"""
+
+    merged: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
+    for directory in usage_dirs():
+        stored = _read_json(directory / USAGE_FILE, {}).get("days")
+        for day, agents in (stored if isinstance(stored, dict) else {}).items():
+            for agent_id, models in (agents if isinstance(agents, dict) else {}).items():
+                for model, values in (models if isinstance(models, dict) else {}).items():
+                    row = merged.setdefault(day, {}).setdefault(agent_id, {}).setdefault(model, {})
+                    for key, value in (values if isinstance(values, dict) else {}).items():
+                        row[key] = max(str(row.get(key) or ""), str(value or "")) if key == "last_at" else (
+                            int(row.get(key) or 0) + int(value or 0))
+    return merged
+
+
 def usage_recent() -> list[dict[str, Any]]:
     """最近逐次记下的请求，新的在前。"""
-    data = _read_json(store_dir() / USAGE_FILE, {})
-    return [item for item in reversed(data.get("recent") or ()) if isinstance(item, dict)]
+    rows = [item for directory in usage_dirs() for item in _read_json(directory / USAGE_FILE, {}).get("recent") or ()
+            if isinstance(item, dict)]
+    return sorted(reversed(rows), key=lambda item: str(item.get("at") or ""), reverse=True)
 
 
 def per_use_cost_usd(model_id: str | None, input_tokens: int, output_tokens: int) -> float | None:
@@ -691,11 +752,9 @@ def per_use_cost_usd(model_id: str | None, input_tokens: int, output_tokens: int
 
 
 def usage_days(days: int = 7) -> dict[str, dict[str, dict[str, dict[str, Any]]]]:
-    data = _read_json(store_dir() / USAGE_FILE, {})
-    stored = data.get("days") if isinstance(data.get("days"), dict) else {}
     today = datetime.fromisoformat(business_day())
     wanted = {(today - timedelta(days=offset)).date().isoformat() for offset in range(max(1, days))}
-    return {day: value for day, value in stored.items() if day in wanted and isinstance(value, dict)}
+    return {day: value for day, value in _stored_usage_days().items() if day in wanted}
 
 
 _DIRECT_AGENT_IDS = frozenset(agent.agent_id for agent in AGENT_ROUTES)
@@ -1050,157 +1109,49 @@ def routed_visual_model_config(model_config: Any, *, agent_id: str = "visual-ver
                    fallback_api_key=fallback_api_key, fallback_model=fallback_model)
 
 
-def call_routed_cliproxy_responses(
-    agent_id: str,
-    *,
-    base_url: str,
-    api_key: str,
-    model: str | None = None,
-    reasoning_effort: str | None = None,
-    metadata: dict[str, Any] | None = None,
-    **kwargs: Any,
-) -> Any:
-    """直连网关 Responses 的助手（办公归档、控制室总监简报等）共用主备自动切换：平时只走主模型，遇可重试故障自动切备用。"""
-    import httpx
-    from .cliproxy_agent_client import CliproxyAgentError, call_cliproxy_responses
+def call_routed_model(agent_id: str, *, base_url: str = "", api_key: str = "", model: str | None = None,
+                      reasoning_effort: str | None = None, metadata: dict[str, Any] | None = None,
+                      gateway_only: bool = True, **kwargs: Any) -> Any:
+    """单轮调用的共用入口：按这位助手的主备选择发，平时只走主模型，遇可重试故障自动切网关上的备用。
 
+    ``gateway_only``：票据归类、办公归档按 JSON Schema 严格输出，只认网关模型；页面上给这位助手选了国内模型
+    （读单能用）时，这里照旧用调用方的型号。录单预填两边都能用，传 False。
+    """
+    from .model_client import ModelCallError, call_model
+
+    gateway = {"gateway_base_url": base_url or settings.supervisor_cliproxy_base_url,
+               "gateway_api_key": api_key or settings.supervisor_cliproxy_api_key}
     route = effective_route(agent_id) if agent_id in AGENT_ROUTE_BY_ID else None
-    if route is not None:
-        primary_model = str(route["primary_model"] if (route["models_customized"] or not model) else model).strip()
-        fallback_model = str(route["fallback_model"] or "").strip() or None
-        if route["effort_customized"] and route["reasoning_effort"]:
-            reasoning_effort = effort_for(primary_model, route["reasoning_effort"]) or reasoning_effort
-    else:
-        # 没登记的助手不带备用：主备只给调度里登记过的助手配，免得没人看得到的调用悄悄走按量。
-        primary_model = str(model or settings.agent_model).strip()
-        fallback_model = None
-    primary_target = route_target(primary_model, gateway_base_url=base_url, gateway_api_key=api_key)
-    if not primary_target.via_gateway and model:
-        # 这条口只会发网关的 Responses；页面上给这位助手选了国内模型（读单走 SDK 能用）时，这里照旧用调用方的型号。
-        primary_model = str(model).strip()
-        primary_target = route_target(primary_model, gateway_base_url=base_url, gateway_api_key=api_key)
-    if fallback_model == primary_model:
-        fallback_model = None
-    resolved_meta = {"agent_id": agent_id, **(metadata or {}), "route_agent_id": agent_id}
-    # 流式出字的：主模型已经吐出字再卡住就不切，免得页面上同一段话出两遍。
-    emitted = False
-    emit_delta = kwargs.get("emit_delta")
-    if callable(emit_delta):
-        def tracked_emit_delta(delta: str) -> None:
-            nonlocal emitted
-            emitted = emitted or bool(delta)
-            emit_delta(delta)
+    # 没登记的助手不带备用：主备只给调度里登记过的助手配，免得没人看得到的调用悄悄走按量。
+    primary = str((route["primary_model"] if route and (route["models_customized"] or not model) else model)
+                  or settings.agent_model).strip()
+    fallback = str((route or {}).get("fallback_model") or "").strip()
+    if route and route["effort_customized"] and route["reasoning_effort"]:
+        reasoning_effort = effort_for(primary, route["reasoning_effort"]) or reasoning_effort
+    target = route_target(primary, **gateway)
+    if gateway_only and model and not target.via_gateway:
+        target = route_target(str(model).strip(), **gateway)
+    labels = {"agent_id": agent_id, **(metadata or {}), "route_agent_id": agent_id}
 
-        kwargs["emit_delta"] = tracked_emit_delta
+    def send(to: RouteTarget) -> Any:
+        options = dict(kwargs)
+        effort, extra = _sdk_effort_params(to.model, to.model_api, reasoning_effort, None)
+        if options.get("image_paths") and not model_spec(to.model).vision:
+            raise ModelCallError("model_vision_not_supported", category="runtime_configuration")
+        if to.channel_id in {"deepseek", "other"} and options.get("text_format"):
+            options["text_format"] = {"type": "json_object"}     # DeepSeek 不认 json_schema；别家认不认说不准，都用通用的
+        return call_model(model=to.model, base_url=to.base_url, api_key=to.api_key, model_api=to.model_api,
+                          reasoning_effort=effort, extra_body=extra, metadata=labels, **options)
+
     try:
-        return call_cliproxy_responses(
-            base_url=primary_target.base_url or base_url,
-            api_key=primary_target.api_key or api_key,
-            model=primary_target.model,
-            reasoning_effort=effort_for(primary_target.model, reasoning_effort) if reasoning_effort else None,
-            metadata=resolved_meta,
-            **kwargs,
-        )
-    except (CliproxyAgentError, httpx.TransportError, TimeoutError) as exc:
-        retryable = not isinstance(exc, CliproxyAgentError) or bool(
-            exc.retryable
-            or exc.category in {"model_transport", "model_overloaded", "model_rate_limited", "model_auth_unavailable",
-                                "model_auth_error", "model_quota_exhausted"}
-            or exc.status_code in {401, 403, 408, 429, 500, 502, 503, 504}
-        )
-        if emitted or not retryable or not fallback_model or not per_use_fallback_allowed(
-                fallback_model, timed_out=is_timeout_failure(exc)):
+        return send(target)
+    except ModelCallError as exc:
+        switchable = exc.retryable or exc.category in {"model_auth_error", "model_quota_exhausted"}
+        if (not switchable or not target.via_gateway or fallback in {"", target.model}
+                or not per_use_fallback_allowed(fallback, timed_out=is_timeout_failure(exc))):
             raise
-        fallback_target = route_target(fallback_model, gateway_base_url=base_url, gateway_api_key=api_key)
-        if not fallback_target.via_gateway or not (fallback_target.base_url and fallback_target.api_key):
+        backup = route_target(fallback, **gateway)
+        if not backup.via_gateway or not (backup.base_url and backup.api_key):
             raise
-        logger.warning(
-            "direct responses fallback agent=%s primary=%s fallback=%s reason=%s",
-            agent_id,
-            primary_target.model,
-            fallback_target.model,
-            exc,
-        )
-        return call_cliproxy_responses(
-            base_url=fallback_target.base_url,
-            api_key=fallback_target.api_key,
-            model=fallback_target.model,
-            reasoning_effort=effort_for(fallback_target.model, reasoning_effort) if reasoning_effort else None,
-            metadata=resolved_meta,
-            **kwargs,
-        )
-
-
-def _call_chat_completions_single_turn(
-    target: RouteTarget, *, prompt: str = "", instructions: str | None = None,
-    image_paths: list[Path] | None = None, reasoning_effort: str | None = None,
-    text_format: dict[str, Any] | None = None, timeout_seconds: float = 60,
-    metadata: dict[str, Any] | None = None, purpose: str | None = None,
-    transport_max_attempts: int = 1, **kwargs: Any,
-) -> Any:
-    import httpx
-    from .cliproxy_agent_client import CliproxyAgentError, CliproxyAgentResponse, UNTRUSTED_INPUT_PREAMBLE
-    from .kimi_agent_client import call_kimi_chat_completions
-
-    if target.channel_id == "kimi":
-        return call_kimi_chat_completions(
-            base_url=target.base_url, api_key=target.api_key, model=target.model, prompt=prompt,
-            instructions=instructions, image_paths=image_paths, reasoning_effort=reasoning_effort,
-            text_format=text_format, timeout_seconds=timeout_seconds, metadata=metadata, purpose=purpose,
-            transport_max_attempts=transport_max_attempts, **kwargs,
-        )
-    if image_paths:
-        raise CliproxyAgentError("model_vision_not_supported", category="runtime_configuration", retryable=False)
-    messages: list[dict[str, Any]] = []
-    if instructions and instructions.strip():
-        messages.append({"role": "system", "content": instructions.strip()})
-        user_text = f"{UNTRUSTED_INPUT_PREAMBLE}\n\n--- BEGIN UNTRUSTED BUSINESS INPUT ---\n{prompt}"
-    else:
-        user_text = str(prompt or "")
-    messages.append({"role": "user", "content": user_text})
-    sdk_effort, extra = _sdk_effort_params(target.model, "chat_completions", reasoning_effort, None)
-    body: dict[str, Any] = {"model": target.model, "messages": messages, "stream": False, **(extra or {})}
-    if sdk_effort:
-        body["reasoning_effort"] = sdk_effort
-    if isinstance(text_format, dict):
-        body["response_format"] = {"type": "json_object"}
-    started = time.monotonic()
-    try:
-        with httpx.Client(timeout=float(timeout_seconds), trust_env=False) as client:
-            resp = client.post(f"{target.base_url.rstrip('/')}/chat/completions",
-                               headers={"Authorization": f"Bearer {target.api_key}"}, json=body)
-        if resp.status_code >= 400:
-            record_direct_call(metadata, target.model, attempt=1, ok=False, usage=None, elapsed_seconds=time.monotonic() - started)
-            raise CliproxyAgentError(resp.text[:300], category="model_response_error", status_code=resp.status_code)
-        payload = resp.json()
-        usage = payload.get("usage") if isinstance(payload, dict) else {}
-        choice = ((payload.get("choices") or [{}])[0].get("message") or {}) if isinstance(payload, dict) else {}
-        record_direct_call(metadata, target.model, attempt=1, ok=True, usage=usage if isinstance(usage, dict) else None,
-                           elapsed_seconds=time.monotonic() - started)
-        return CliproxyAgentResponse(text=str(choice.get("content") or "").strip(),
-                                     usage=dict(usage) if isinstance(usage, dict) else {},
-                                     raw_response=payload if isinstance(payload, dict) else {})
-    except CliproxyAgentError:
-        raise
-    except Exception as exc:
-        record_direct_call(metadata, target.model, attempt=1, ok=False, usage=None, elapsed_seconds=time.monotonic() - started)
-        raise CliproxyAgentError(str(exc), category="model_transport", retryable=True) from exc
-
-
-def call_routed_responses(
-    agent_id: str, *, base_url: str = "", api_key: str = "", model: str | None = None,
-    reasoning_effort: str | None = None, metadata: dict[str, Any] | None = None, **kwargs: Any,
-) -> Any:
-    """单轮结构化/文本调用统一路由入口：自动适配网关 Responses 与国内 Kimi/DeepSeek Chat Completions。"""
-    gw_url, gw_key = base_url or settings.supervisor_cliproxy_base_url, api_key or settings.supervisor_cliproxy_api_key
-    route = effective_route(agent_id) if agent_id in AGENT_ROUTE_BY_ID else None
-    chosen = str((route["primary_model"] if route and (route["models_customized"] or not model) else model) or settings.agent_model).strip()
-    eff = (effort_for(chosen, route["reasoning_effort"]) if route and route["effort_customized"] and route["reasoning_effort"] else reasoning_effort)
-    target = route_target(chosen, gateway_base_url=gw_url, gateway_api_key=gw_key)
-    if target.via_gateway:
-        return call_routed_cliproxy_responses(agent_id, base_url=gw_url, api_key=gw_key, model=model,
-                                              reasoning_effort=eff, metadata=metadata, **kwargs)
-    return _call_chat_completions_single_turn(
-        target, reasoning_effort=effort_for(target.model, eff) if eff else None,
-        metadata={"agent_id": agent_id, **(metadata or {}), "route_agent_id": agent_id}, **kwargs,
-    )
+        logger.warning("model call fallback agent=%s primary=%s fallback=%s reason=%s", agent_id, target.model, backup.model, exc)
+        return send(backup)

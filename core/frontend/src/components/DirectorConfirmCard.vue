@@ -1,40 +1,28 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import type { ConfirmCardView } from '../directorSession'
+import { CARD_CHIPS, type CardChip, type ConfirmCardView } from '../directorSession'
 
 // 总监对话里的“请所有者确认”卡片。卡片本身不写库：确认后由父组件用当前登录身份
 // 调现有待办处理/保存入口，结果写回 state/message。
 const props = defineProps<{ confirm: ConfirmCardView }>()
-const emit = defineEmits<{ (event: 'confirm', acknowledged: boolean): void; (event: 'dismiss'): void }>()
+const emit = defineEmits<{ (event: 'confirm', acknowledged: boolean): void; (event: 'dismiss'): void; (event: 'undo'): void }>()
 
 const acknowledged = ref(false)
 const card = computed(() => props.confirm.card)
 const state = computed(() => props.confirm.state)
 const open = computed(() => state.value === 'pending' || state.value === 'failed')
-const needsAck = computed(() => card.value.kind === 'business_edit' && card.value.warnings.length > 0)
+const needsAck = computed(() => card.value.kind !== 'work_item_action' && card.value.warnings.length > 0)
 
-type Chip = { text: string; tone: string }
-const CHIPS: Record<string, Chip> = {
-  pending: { text: '等你确认', tone: 'warn' },
-  submitting: { text: '提交中…', tone: '' },
-  reading: { text: '正在回读', tone: '' },
-  unverified: { text: '待核对', tone: 'warn' },
-  done: { text: '已改好', tone: 'ok' },
-  stale: { text: '没有保存', tone: 'danger' },
-  forbidden: { text: '没有权限', tone: 'danger' },
-  failed: { text: '没有保存', tone: 'danger' },
-  dismissed: { text: '没有提交', tone: '' },
-}
-const isCreate = computed(() => card.value.kind === 'business_edit' && Boolean(card.value.create))
-const stepCount = computed(() => card.value.kind === 'business_edit' && card.value.create && Array.isArray(card.value.patch.steps)
-  ? card.value.patch.steps.length : 0)
-const chip = computed<Chip>(() => {
+const isCreate = computed(() => card.value.kind === 'business_edit' ? Boolean(card.value.create)
+  : card.value.kind === 'customize' && card.value.steps.every(step => step.op === 'create'))
+const stepCount = computed(() => card.value.kind === 'business_edit' ? card.value.steps || 0 : 0)
+const chip = computed<CardChip>(() => {
   if (!card.value.can_confirm && state.value === 'pending') return { text: '只读', tone: '' }
   if (state.value === 'done' && stepCount.value) return { text: '已办妥', tone: 'ok' }
   if (state.value === 'done' && isCreate.value) return { text: '已新建', tone: 'ok' }
-  return CHIPS[state.value] ?? { text: '等你确认', tone: 'warn' }
+  return CARD_CHIPS[state.value]
 })
-const reference = computed(() => (card.value.kind === 'work_item_action' ? card.value.item_key : card.value.row_label))
+const reference = computed(() => (card.value.kind === 'work_item_action' ? card.value.item_key : card.value.kind === 'business_edit' ? card.value.row_label : ''))
 const confirmLabel = computed(() => (
   card.value.kind === 'work_item_action'
     ? `确认：${card.value.action.label}`
@@ -45,7 +33,7 @@ const confirmLabel = computed(() => (
 const dismissLabel = computed(() => (
   card.value.kind === 'work_item_action' ? '先不处理' : stepCount.value ? '不提交' : isCreate.value ? '不新建' : '不改'
 ))
-const resultTone = computed(() => (state.value === 'done' ? 'ok' : state.value === 'dismissed' ? 'muted' : 'danger'))
+const resultTone = computed(() => (state.value === 'done' ? 'ok' : state.value === 'dismissed' || state.value === 'undone' ? 'muted' : 'danger'))
 
 function display(value: unknown): string {
   if (value === null || value === undefined || value === '') return '空'
@@ -103,8 +91,8 @@ function display(value: unknown): string {
         </table>
       </div>
       <div v-if="needsAck && open" class="confirm-card__impact">
-        <span v-for="warning in card.warnings" :key="warning">会跟着变：{{ warning }}</span>
-        <label v-if="card.can_confirm"><input v-model="acknowledged" type="checkbox"> 我知道会跟着变</label>
+        <span v-for="warning in card.warnings" :key="warning">{{ card.kind === 'customize' ? warning : `会跟着变：${warning}` }}</span>
+        <label v-if="card.can_confirm"><input v-model="acknowledged" type="checkbox"> {{ card.kind === 'customize' ? '我知道了' : '我知道会跟着变' }}</label>
       </div>
       <p class="confirm-card__who">你的原话：“{{ card.owner_quote }}”</p>
     </template>
@@ -131,7 +119,10 @@ function display(value: unknown): string {
       <span>{{ confirm.message || '还没核实结果，请勿重复提交。' }}</span>
       <button type="button" @click="emit('confirm', false)">重新核对</button>
     </div>
-    <p v-else class="confirm-card__result" :class="`confirm-card__result--${resultTone}`">{{ confirm.message }}</p>
+    <template v-else>
+      <p class="confirm-card__result" :class="`confirm-card__result--${resultTone}`">{{ confirm.message }}</p>
+      <div v-if="confirm.undo?.length" class="confirm-card__actions"><button type="button" @click="emit('undo')">撤回</button></div>
+    </template>
   </div>
 </template>
 
@@ -168,7 +159,8 @@ function display(value: unknown): string {
 .confirm-card__answer dt { color: var(--wb-muted); }
 .confirm-card__answer dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .confirm-card__diff { overflow-x: auto; border: 1px solid var(--wb-line-soft); border-radius: 6px; }
-.confirm-card__diff table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+/* 手机上全站表格最窄 500（App.vue），卡里不跟：不然“改成”那一栏被挤到屏幕外，点确认时看不见。 */
+.confirm-card__diff table { width: 100%; min-width: 0; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .confirm-card__steps { table-layout: fixed; }
 .confirm-card__steps th:first-child { width: 62px; }
 .confirm-card__steps td { vertical-align: top; line-height: 1.6; }

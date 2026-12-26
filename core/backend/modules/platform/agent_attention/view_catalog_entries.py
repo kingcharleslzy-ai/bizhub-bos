@@ -19,7 +19,7 @@ from scripts.architecture.view_catalog import (
 
 
 VIEW_CATALOG_ENTRIES: tuple[dict[str, Any], ...] = (
-    _view("attention.workbench", "异常和关注", ("异常和关注", "异常与关注", "全部异常", "所有异常", "attention workbench"),
+    _view("attention.workbench", "异常和关注", ("异常和关注", "异常与关注", "待审", "全部异常", "所有异常", "attention workbench"),
           "所有模块的异常和关注一个工作台：左列待办、右边详情，可按模块、异常或关注、规则和文字筛，看已关掉的历史；直读 ERPNext 原生待办。",
           "attention-workbench",
           params=(_param("m", "string"), _param("q", "string"), _param("rule", "string")),

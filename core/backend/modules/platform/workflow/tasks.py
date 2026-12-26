@@ -18,7 +18,7 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 from . import workflow_ledger_service as ledger
-from .workflow_ledger_service import WorkflowRunRecord, ensure_workflow_definition, start_workflow_run
+from .workflow_ledger_service import WorkflowRunRecord, ensure_workflow_definition  # noqa: F401
 from backend.timeutils import utc_now
 
 
@@ -79,19 +79,6 @@ async def read_task(
 ) -> tuple[WorkflowRunRecord, dict[str, Any]]:
     run = await ledger.get_workflow_run(run_id)
     return run, _checked(run, workflow_id=workflow_id, actor_ref=actor_ref, scope=scope)
-
-
-async def list_tasks(
-    db: Any, *, workflow_id: str, actor_ref: str, scope: str, statuses: tuple[str, ...] | None = None,
-    trigger_refs: tuple[str, ...] | list[str] | None = None, trigger_prefix: str | None = None,
-    order_by: str = "name desc", limit: int | None = None,
-) -> list[tuple[WorkflowRunRecord, dict[str, Any]]]:
-    """Read-only listing of one identity's tasks with their fenced state (same checks as ``read_task``)."""
-    runs = await ledger.list_workflow_runs(
-        workflow_id=workflow_id, actor_ref=actor_ref, environment=scope, statuses=statuses,
-        trigger_refs=trigger_refs, trigger_prefix=trigger_prefix, order_by=order_by, limit=limit,
-    )
-    return [(run, _checked(run, workflow_id=workflow_id, actor_ref=actor_ref, scope=scope)) for run in runs]
 
 
 def request_dedupe_key(*, workflow_id: str, actor_ref: str, scope: str, request_key: str) -> str:
@@ -168,7 +155,7 @@ async def _transition(
 
 async def claim_task(
     db: Any, *, run_id: int, workflow_id: str, actor_ref: str, scope: str,
-    lease_seconds: float = 30, reopen_blocked: bool = False,
+    lease_seconds: float = 30,
 ) -> tuple[TaskClaim, dict[str, Any]]:
     if not math.isfinite(lease_seconds) or lease_seconds <= 0:
         raise ValueError("lease_seconds must be finite and positive")
@@ -176,8 +163,7 @@ async def claim_task(
     # "abandoned" is the sweep's terminal verdict on a dead executor, not on
     # the task: the same request key may reclaim it, and a checkpoint that had
     # already started still forces the readback fence downstream.
-    # "blocked" waits on a code fix; its consumer may reopen the same task once one ships.
-    if run.status not in {"queued", "running", "abandoned"} and not (reopen_blocked and run.status == "blocked"):
+    if run.status not in {"queued", "running", "abandoned"}:
         raise TaskConflict("task is already terminal")
     if run.status != "abandoned" and state["token"] and state["lease_until"] > _now():
         raise TaskConflict("task already has an active executor")

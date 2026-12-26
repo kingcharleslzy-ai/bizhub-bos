@@ -380,9 +380,10 @@ export function useStockBalance(
 
 export function useErpTranslations(words: MaybeRefOrGetter<(string | null | undefined)[]>, scope: string) {
   const list = computed(() => [...new Set(toValue(words).filter((word): word is string => Boolean(word)))].sort())
-  const translations = useCall<Record<string, string>, { texts: string }>({
+  const translations = useCall<Record<string, string>, { texts: string; _lang: string }>({
     url: '/api/v2/method/bizhub_erp.api.translate',
-    params: () => ({ texts: JSON.stringify(list.value) }),
+    // 页面一律中文，不照账号语言翻：正式站账号的语言是英文，不带就原样回英文（同 translateErpWords，#4003）。
+    params: () => ({ texts: JSON.stringify(list.value), _lang: 'zh' }),
     cacheKey: ['desktop-inventory-translations', scope],
     immediate: false,
     refetch: false,

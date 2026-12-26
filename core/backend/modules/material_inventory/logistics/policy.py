@@ -91,7 +91,7 @@ async def _no_result(*args, **kwargs):
 
 
 async def _no_signed_returns(db, **kwargs):
-    return {"advanced": 0, "return_case_ids": [], "reconciled_case_ids": []}
+    return {"advanced": 0, "return_case_ids": []}
 
 
 async def _standard_labels(db, ids):

@@ -15,7 +15,6 @@ from typing import TYPE_CHECKING, Any, Iterable, Sequence
 
 from .contracts import PRODUCT_PURPOSE, is_native_id, native_id
 from .matching import normalize_identity
-from .schema import STANDARD_TABLES
 
 if TYPE_CHECKING:
     from .name_types import NameType
@@ -113,14 +112,16 @@ def vocabulary_entries(vocabulary: dict, policy: MasterDataPolicy):
             yield _vocabulary_domain(purpose, policy), key, row
 
 
-def resource_columns(policy: MasterDataPolicy) -> dict[str, list[str]]:
-    """现役更正与写后回读按原顺序返回字段，企业扩展列仍由策略提供。"""
-    columns = {table.name: [column.name for column in table.columns] for table in STANDARD_TABLES}
-    columns["product_specs"] = (
-        "id canonical_name product_id width_mm length_mm thickness_mm family_key status successor_spec_id created_at updated_at"
-    ).split()
-    columns["material_items"] = "id canonical_name default_unit default_unit_id category is_active created_at updated_at".split()
-    return {table: [*names, *policy.extension_columns.get(table, ())] for table, names in columns.items()}
+# 单据、更正和写后回读约定的返回栏名（顺序也是约定）；企业扩展列由策略补在后面。
+_COLUMNS = {
+    "business_parties": "id canonical_name legal_name status successor_party_id created_at updated_at",
+    "business_contacts": "id party_id contact_name normalized_name contact_role email_domain source status created_at updated_at",
+    "products": "id canonical_name product_family status successor_product_id created_at updated_at",
+    "measurement_units": "id canonical_code display_name dimension factor_to_base status created_at updated_at",
+    "product_specs": "id canonical_name product_id width_mm length_mm thickness_mm family_key status successor_spec_id"
+                     " created_at updated_at",
+    "material_items": "id canonical_name default_unit default_unit_id category is_active created_at updated_at",
+}
 
 
 class Row(tuple):
@@ -152,14 +153,13 @@ _FEW = 5  # 按编号取几档时，不超过这么多就逐个按条件问，�
 class ErpnextNativeSource:
     """在一次主档读写内共享 ERPNext 查询结果。"""
 
-    native = True
 
     def __init__(self, erp: Any, policy: MasterDataPolicy, loop: asyncio.AbstractEventLoop):
         self._erp = erp
         self._policy = policy
         self._loop = loop
         self._read_cache: tuple[object | None, dict[Any, Any]] = (erp.write_revision, {})
-        self._columns = resource_columns(policy)
+        self._columns = {table: [*names.split(), *policy.extension_columns.get(table, ())] for table, names in _COLUMNS.items()}
 
     @property
     def _memo(self) -> dict[Any, Any]:
@@ -268,6 +268,11 @@ class ErpnextNativeSource:
                 if party_id in _numbers(doc, "business_parties") and int(doc.get("bizhub_party_id") or 0) > 0:
                     return self.party_names(party_number(doc))
         return names
+
+    def party_id_of(self, doctype: str, name: str) -> int | None:
+        """账本里的客户、供应商档名 → 往来方编号；没有这一家返回空。"""
+        doc = self._names(doctype, [name]).get(name)
+        return None if doc is None else party_number(doc)
 
     def merged_numbers(self, party_id: int) -> list[int]:
         return sorted({number for _, doc in self._party_docs(party_id) if party_number(doc) == party_id
@@ -743,91 +748,10 @@ class ErpnextNativeSource:
             return []
         return [doc["name"] for doc, numbers, _ in self._items(table, int(entity_id)) if int(entity_id) in numbers]
 
-    def contact_party_status(self, contact_id: int) -> Row | None:
-        row = next((row for row in self.active_contacts() if row["id"] == int(contact_id)), None)
-        return None if row is None else Row(("party_id", "status"), (row["party_id"], row["status"]))
-
-    def active_contact_email_domains(self, party_id: int) -> list[Row]:
-        return _rows(("email_domain",), (row for row in self.active_contacts()
-                                         if row["party_id"] == int(party_id) and row["status"] == "active"))
-
-    # ---- 待确认名称＝原生待办（来源键 bos:master:candidate:<指纹>；开着＝待确认，关了＝驳回）
-
-    def rejected_alias_candidate_id(self, domain: str, normalized_text: str, entity_id: int | str) -> Row | None:
-        key = _candidate_key(domain, normalized_text, entity_id)
-        found = self.candidate_todo(key)
-        return Row(("id",), (native_id("ToDo", key),)) if found is not None and found["status"] != "Open" else None
-
-    def _candidate_rows(self) -> list[dict[str, Any]]:
-        key = ("candidate_rows",)
-        memo = self._memo
-        if key not in memo:
-            todos = self._wait(self._erp.list("ToDo", fields=_TODO_FIELDS, order_by="creation desc",
-                                              filters=[["bizhub_source_key", "like", "bos:master:candidate:%"]], live=True))
-            by_type: dict[str, set[str]] = defaultdict(set)
-            for todo in todos:
-                if todo.get("reference_type") and todo.get("reference_name"):
-                    by_type[todo["reference_type"]].add(todo["reference_name"])
-            documents = {doctype: self._names(doctype, names) for doctype, names in by_type.items()
-                         if doctype in _MASTER_FIELDS}
-            memo[key] = [_candidate_row(todo, documents, self._policy) for todo in todos]
-        return memo[key]
-
-    def alias_candidates(self, status: str, domain: str | None, limit: int) -> list[dict[str, Any]]:
-        rows = [row for row in self._candidate_rows() if row["status"] == status and (not domain or row["domain"] == domain)]
-        return rows[:max(1, min(500, int(limit)))]
-
-    def alias_candidate(self, candidate_id: int) -> dict[str, Any] | None:
-        return next((row for row in self._candidate_rows() if row["id"] == int(candidate_id)), None)
-
-    def alias_candidate_count(self, status: str, domain: str | None) -> int:
-        return len([row for row in self._candidate_rows()
-                    if row["status"] == status and (not domain or row["domain"] == domain)])
-
-    def catalog_count(self, table: str) -> int:
-        """主档条数（写入意图前后留痕用）：按原生档计数，不为数个数整份取。"""
-        def count(doctype: str, filters: list) -> int:
-            return len(self._wait(self._erp.list(doctype, fields=["name"], filters=filters, live=True)))
-
-        if table == "business_parties":
-            return sum(count(doctype, [["bizhub_party_id", ">", 0]]) for doctype in ("Customer", "Supplier"))
-        if table == "business_party_identifiers":
-            return (sum(count(doctype, [["tax_id", "is", "set"]]) for doctype in ("Customer", "Supplier"))
-                    + count("Contact", [["mobile_no", "is", "set"]]))
-        if table in ("material_items", "product_specs"):
-            return len(self._wait(self._erp.list(
-                "BizHub Master Ref", parent="Item", fields=["parent"],
-                filters=[["parenttype", "=", "Item"], ["parentfield", "=", "bizhub_master_refs"], ["ref_table", "=", table]],
-                live=True)))
-        if table == "measurement_units":
-            return count("UOM", [["bizhub_unit_id", ">", 0]])
-        return len(self.table(table))
-
-    def active_identifier_party(self, identifier_type: str, normalized_value: str) -> Row | None:
-        row = next((row for row in self.active_identifiers()
-                    if row["identifier_type"] == identifier_type and row["normalized_value"] == normalized_value), None)
-        return None if row is None else Row(("party_id",), (row["party_id"],))
-
-    def write_intent(self, key: str) -> None:
-        # 全量历史站不另存写入意图（意图办完的结果就是主档本身）；重交时调用方先认到已建的主档，不再走意图。
-        return None
-
     def party_role(self, party_id: int, role: str) -> Row | None:
         hit = any(row["party_id"] == int(party_id) and row["role_key"] == role
                   for row in self.party_roles(int(party_id)))
         return Row(("1",), (1,)) if hit else None
-
-    def confirmed_unscoped_alias(self, domain: str, normalized_alias: str) -> dict[str, Any] | None:
-        row = next((row for row in self._domain_aliases(domain) if row["normalized_alias"] == normalized_alias
-                    and row["source_scope"] == "" and row["alias_status"] == "confirmed"), None)
-        return None if row is None else {"id": row["id"], "entity_key": row["entity_key"], "evidence_json": row["evidence_json"]}
-
-    def alias_evidence(self, alias_id: int) -> dict[str, Any] | None:
-        for domain in (*_ALIAS_TABLE, *self._policy.name_types):
-            row = next((row for row in self._domain_aliases(domain) if row["id"] == int(alias_id)), None)
-            if row is not None:
-                return {"evidence_json": row["evidence_json"]}
-        return None
 
     def _name_values(self) -> list[dict[str, Any]]:
         memo = self._memo
@@ -850,33 +774,11 @@ class ErpnextNativeSource:
         return memo["name_values"]
 
     def name_catalog_rows(self, domain: str, declaration: NameType) -> list[Row]:
-        columns = (declaration.key_column, declaration.label_column, declaration.status_column)
-        if declaration.table == "master_data_name_values":
-            rows = (row for row in self._name_values() if row["domain"] == domain)
-        elif declaration.table == "locations":
-            rows = ({"key": name, "display_name": row.get("warehouse_name") or name, "status": _status(row.get("disabled"))}
-                    for name, row in self._documents("Warehouse").items() if not _flag(row.get("is_group")))
-        else:
-            rows = self.table(declaration.table)
-        return _rows(columns, rows)
-
-    # ------------------------------------------------------------------ 企业规则要的几问
-
-    def tax_invoices(self, direction: str, legal_name: str) -> list[tuple[int, str]]:
-        """补登税号只核对同方向、同全称且未取消的票。证据回执仍用原编号。"""
-        key = ("invoices", direction, legal_name)
-        memo = self._memo
-        if key not in memo:
-            filters = [["docstatus", "!=", 2], ["direction", "=", direction]]
-            if legal_name:
-                filters.append(["party_name", "=", legal_name])
-            rows = self._wait(self._erp.list(
-                "VAT Invoice", fields=["name", "direction", "party_name", "party_tax_id"],
-                filters=filters,
-                order_by="name asc", live=True))
-            memo[key] = [(native_id("VAT Invoice", row["name"]), row.get("party_tax_id") or "") for row in rows
-                         if row.get("direction") == direction and (row.get("party_name") or "") == legal_name]
-        return memo[key]
+        if declaration.table == "locations":
+            return [(name, row.get("warehouse_name") or name, _status(row.get("disabled")))
+                    for name, row in self._documents("Warehouse").items() if not _flag(row.get("is_group"))]
+        return _rows(("value_key", "canonical_name", "status"),
+                     (row for row in self._name_values() if row["domain"] == domain))
 
     def entity(self, table: str, entity_id: int) -> dict[str, Any] | None:
         row = self._one_row(table, entity_id)
@@ -964,14 +866,6 @@ class ErpnextNativeSource:
         return any(row["domain"] == domain and row["normalized_name"] == normalized_name and row["value_key"] != other_than
                    for row in self._name_values())
 
-    def proposal_candidate(self, domain: str, normalized_text: str, source_key: str, entity_id: int | str,
-                           source_scope: str) -> dict[str, Any] | None:
-        found = self.candidate_todo(_candidate_key(domain, normalized_text, entity_id))
-        if found is None:
-            return None
-        return {"suggested_entity_id": entity_id if isinstance(entity_id, int) else None,
-                "suggested_entity_key": entity_id if isinstance(entity_id, str) else None, "source_scope": source_scope}
-
     def canonical_names(self, table: str) -> list[str]:
         if table in ("product_specs", "material_items"):
             # 只取名字：按老主档编号子表认是哪一类货品，不连带取货品组、单位、叫法。
@@ -979,10 +873,6 @@ class ErpnextNativeSource:
                                              filters=[["BizHub Master Ref", "ref_table", "=", table]], live=True))
             return sorted({row.get("item_name") or row["name"] for row in rows})
         return [row["canonical_name"] for row in self.table(table)]
-
-    def standard_state(self, tables: Iterable[str]) -> None:
-        # 不为一个预览口令整份取主档：执行时照计划重算一遍、和预览不一致就拒收，这一道还在。
-        return None
 
     # ------------------------------------------------------------------ 原生写口认档用的（见 erpnext_commands）
 
@@ -1017,71 +907,8 @@ class ErpnextNativeSource:
     def item_spec_family(self, item: str) -> str:
         return str((self._names("Item", [item]).get(item) or {}).get("bizhub_spec_family") or "")
 
-    def candidate_todo(self, source_key: str) -> dict[str, Any] | None:
-        """这条待确认名称的原生待办（任何状态）。"""
-        rows = self._wait(self._erp.list("ToDo", fields=_TODO_FIELDS, filters=[["bizhub_source_key", "=", source_key]],
-                                         live=True))
-        return rows[0] if rows else None
-
-
 _ALIAS_TABLE = {"party": "business_parties", "unit": "measurement_units", "product": "products",
                 "spec": "product_specs", "material": "material_items"}
-_TODO_FIELDS = ["name", "status", "description", "reference_type", "reference_name", "bizhub_source_key",
-                "bizhub_todo_key", "creation", "modified"]
-
-
-def _candidate_key(domain: str, normalized_text: str, entity: Any) -> str:
-    from backend.kernel.runtime.public import alias_candidate_fingerprint, alias_candidate_source_key
-
-    return alias_candidate_source_key(alias_candidate_fingerprint(
-        {"domain": domain, "normalized_text": normalized_text,
-         "suggested_entity_id": entity if isinstance(entity, int) else None,
-         "suggested_entity_key": entity if isinstance(entity, str) else None}))
-
-
-_CANDIDATE_LINES = {"对象": "raw_text", "建议主档": "suggested_canonical_name", "来源": "source_key"}
-
-
-def _candidate_row(todo: dict[str, Any], documents: dict[str, dict[str, dict[str, Any]]],
-                   policy: MasterDataPolicy) -> dict[str, Any]:
-    """一张待确认名称待办 → 统一口径的待确认名称（对象、建议主档、来源从待办正文读，所指主档从待办挂的单据认）。"""
-    from html import unescape
-
-    found = {"raw_text": "", "suggested_canonical_name": "", "source_key": ""}
-    for line in unescape(str(todo.get("description") or "")).replace("<br>", "\n").replace("</p>", "\n").split("\n"):
-        label, separator, value = line.replace("<p>", "").strip().partition("：")
-        if separator and label in _CANDIDATE_LINES and not found[_CANDIDATE_LINES[label]]:
-            found[_CANDIDATE_LINES[label]] = value.strip()
-    doctype, name = todo.get("reference_type") or "", todo.get("reference_name") or ""
-    doc = documents.get(doctype, {}).get(name) or {}
-    domain, entity_id, entity_key = "", None, None
-    if doctype in ("Customer", "Supplier") and doc:
-        domain, entity_id = "party", int(doc.get("bizhub_party_id") or 0) or native_id("business_parties", name)
-    elif doctype == "UOM" and int(doc.get("bizhub_unit_id") or 0) > 0:
-        domain, entity_id = "unit", int(doc["bizhub_unit_id"])
-    elif doctype == "Item Group" and int(doc.get("bizhub_product_id") or 0) > 0:
-        domain, entity_id = "product", int(doc["bizhub_product_id"])
-    elif doctype == "Item":
-        refs = sorted((ref.get("ref_table"), int(ref.get("ref_id") or 0)) for ref in doc.get("bizhub_master_refs", ())
-                      if ref.get("ref_table") in ("product_specs", "material_items") and ref.get("ref_id"))
-        if refs:
-            domain, entity_id = ("spec" if refs[0][0] == "product_specs" else "material"), refs[0][1]
-    elif doctype == "BizHub Vocabulary" and doc:
-        purpose, key = str(doc.get("purpose") or ""), str(doc.get("value_key") or "")
-        if purpose == PRODUCT_PURPOSE and key.isdecimal():
-            domain, entity_id = "product", int(key)
-        else:
-            domain, entity_key = _vocabulary_domain(purpose, policy), key
-    return {
-        "id": native_id("ToDo", str(todo.get("bizhub_source_key") or todo["name"])), "domain": domain,
-        "raw_text": found["raw_text"], "normalized_text": normalize_identity(found["raw_text"]),
-        "suggested_entity_type": domain, "suggested_entity_id": entity_id, "suggested_entity_key": entity_key,
-        "suggested_canonical_name": found["suggested_canonical_name"], "business_role": "", "source_kind": "",
-        "source_id": None, "source_key": found["source_key"], "source_scope": "", "agent_name": "", "confidence": None,
-        "strong_anchors_json": "[]", "evidence_json": "{}",
-        "status": "candidate" if todo.get("status") == "Open" else "rejected", "reviewed_by": "", "reviewed_at": None,
-        "review_note": "", "created_at": todo.get("creation"), "updated_at": todo.get("modified"), "_todo": todo,
-    }
 
 
 def _spec_ids(item: dict) -> set[int]:

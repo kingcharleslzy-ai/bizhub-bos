@@ -16,14 +16,7 @@ type HistoryItem = {
   resolution_reason: string; lifecycle_label: string
   first_seen_at: string | null; resolved_at: string | null
   observation_key?: string
-  subject_items?: Array<{
-    subject_ref?: string; subject_label?: string; original_reason?: string
-    reason_source?: string; reason_observed_at?: string; reason_business_date?: string
-    lifecycle_status?: string; lifecycle_label?: string; can_restore?: boolean
-    latest_formal_progress?: { status?: string; label?: string; observed_at?: string; evidence_refs?: string[] }
-  }>
 }
-type HistorySubjectRow = HistoryItem & { key: string; subject_label: string; reason_label: string; reason_observed_at: string | null; anomaly_reason: string; resolution_reason: string; lifecycle_label: string; resolved_at: string | null }
 const offset = ref(0)
 const pageSize = 25
 // 走统一读缓存：同一模块同一页再进直接显示，业务版本变了后台换新；换模块或翻页换一份资源。
@@ -41,27 +34,6 @@ const history = useReadResource<HistoryItem[]>({
 const rows = computed<HistoryItem[]>(() => (history.data.value || []).slice(0, pageSize))
 const hasMore = computed(() => (history.data.value || []).length > pageSize)
 const historyLoading = computed(() => history.initialLoading.value)
-const historyRows = computed<HistorySubjectRow[]>(() => rows.value.flatMap((item) => {
-  const subjects = Array.isArray(item.subject_items) && item.subject_items.length ? item.subject_items : [null]
-  return subjects.map((subject, index) => {
-    const progress = subject?.latest_formal_progress
-    const evidence = Array.isArray(progress?.evidence_refs) && progress?.evidence_refs?.length
-      ? ` · 依据 ${progress.evidence_refs.join('、')}`
-      : ''
-    return {
-      ...item,
-      key: `${item.observation_key || item.id}:${subject?.subject_ref || index}`,
-      subject_label: cleanRowText(subject?.subject_label || item.title),
-      reason_label: subject?.reason_source === 'followup_formal_basis' ? '后续正式记录依据' : '原异常原因',
-      reason_observed_at: subject?.reason_observed_at || null,
-      anomaly_reason: subject?.original_reason || item.anomaly_reason || '原异常原因缺失（旧记录未提供可信原始证据）',
-      resolution_reason: progress?.label ? `${progress.label}${evidence}` : item.resolution_reason,
-      lifecycle_label: subject?.lifecycle_label || item.lifecycle_label,
-      resolved_at: progress?.observed_at || item.resolved_at,
-    }
-  })
-}))
-
 function load(nextOffset: number) {
   if (nextOffset === offset.value) history.refresh()
   else offset.value = nextOffset
@@ -82,11 +54,11 @@ watch(() => historyModule.value?.module, () => { offset.value = 0 })
     <div v-if="historyLoading" class="history-state" role="status">正在读取历史异常…</div>
     <template v-else>
       <p v-if="!rows.length" class="history-state">暂无已归档的异常记录。未曾保存的历史异常不会自动补录。</p>
-      <article v-for="item in historyRows" :key="item.key" class="history-record">
-        <header><h2>{{ item.subject_label }}</h2><span class="history-status">{{ item.lifecycle_label }}</span></header>
+      <article v-for="item in rows" :key="item.observation_key || item.id" class="history-record">
+        <header><h2>{{ cleanRowText(item.title) }}</h2><span class="history-status">{{ item.lifecycle_label }}</span></header>
         <p class="history-time">首次发现 {{ time(item.first_seen_at) }} · 结束记录 {{ time(item.resolved_at) }}</p>
         <dl>
-          <dt>{{ item.reason_label }}</dt><dd>{{ item.anomaly_reason }}<small v-if="item.reason_observed_at">依据记录于 {{ time(item.reason_observed_at) }}</small></dd>
+          <dt>原异常原因</dt><dd>{{ item.anomaly_reason || '原异常原因缺失（旧记录未提供可信原始证据）' }}</dd>
           <dt>消除／归档原因</dt><dd>{{ item.resolution_reason }}</dd>
         </dl>
       </article>

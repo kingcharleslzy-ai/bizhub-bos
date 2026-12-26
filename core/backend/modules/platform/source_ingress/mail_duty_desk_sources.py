@@ -50,19 +50,22 @@ def duty_desk_source(registry: Any, *, include_recent_closed: bool, cutoff: str,
             return []
         # 邮件这一轮待审 = 最新一份还在待审的代理审核单（同微信待审单号）；换轮即新事件。
         rounds: dict[int, int] = {}
+        clicks: set[int] = set()
         for review in await review_todo_store.list_reviews(
                 review_todo_store.MAIL, sources=["agent"], statuses=["needs_review"],
                 source_ids=[mail.id for mail in mails]):
-            rounds[review.mail_message_id] = max(review.id, rounds.get(review.mail_message_id, 0))
+            if review.id >= rounds.get(review.mail_message_id, 0):
+                rounds[review.mail_message_id] = review.id
+                (clicks.add if review_todo_store.awaits_click(review) else clicks.discard)(review.mail_message_id)
         events = []
         for mail in mails:
             round_id = rounds.get(mail.id)
             failure = open_kind(mail) == "mail_technical_failure"
-            if not failure and round_id is None:
+            if not failure and (round_id is None or mail.id in clicks):
                 continue
             events.append({
                 "event_kind": "mail_technical_failure" if failure else "mail_review",
-                "event_key": (f"mail-technical:{mail.id}:{mail.agent_status or mail.review_status}" if failure
+                "event_key": (f"mail-technical:{mail.id}" if failure
                               else f"mail-review:{mail.id}:{round_id}"),
                 "object_id": mail.id, "source_id": mail.id, "scope": mail.customer_key,
                 "subject": mail.agent_classification or "",

@@ -11,6 +11,18 @@ from bizhub_erp.attention_keys import todo_key
 from bizhub_erp.ledger_apply import _sync_todos
 
 
+class SalesOrderLine:
+	"""销售订单行多认一件事：所在的订单还在不在办。“交期过 7 天没发完”的判断要用它（#4825）。
+
+	为什么：账本现在只许提醒的判断看这张单自己，不许查库（见 money_common.AllocationReminder）。
+	"""
+
+	@property
+	def order_open(self):
+		return bool(frappe.db.exists("Sales Order", {
+			"name": self.parent, "docstatus": 1, "status": ["not in", ["Closed", "Completed", "On Hold"]]}))
+
+
 def attention_paused():
     return bool(frappe.flags.in_import)
 
@@ -66,7 +78,7 @@ def finding_rows(scope, doc, config, assessed, *, subject=None, dates=None, deta
         if reason:
             lines = [(rule["label"], reason)]
             if details:
-                lines = [*details.items(), ("异常类型", code), ("类别", rule["kind"]),
+                lines = [*details.items(), ("异常类型", rule["label"]), ("类别", rule["kind"]),
                          ("业务时间", date_of_event), ("原因", reason)]
             description = sanitize_html("<br>".join(f"{escape(label)}：{escape(str(value))}"
                                                     for label, value in lines), linkify=True)
@@ -77,41 +89,52 @@ def finding_rows(scope, doc, config, assessed, *, subject=None, dates=None, deta
         }
 
 
+def due_window(rule=None):
+    """软提醒的回看窗口（含首尾两天）；规则写了 ``unlimitedLookback`` 从它自己的起算日看起，没配天数不限。"""
+    from frappe.utils import nowdate
+
+    today = day(nowdate())
+    if rule and rule.get("unlimitedLookback") is True:
+        return day(rule["from"]), today
+    days = (frappe.conf.get("bizhub_profile_pack") or {}).get("attentionDailyLookbackDays")
+    return (today - timedelta(days=days - 1), today) if days and days > 0 else None
+
+
+def due_findings(scope, doc, assessed, *, subject=None, dates=None, due_dates=None, details=None):
+    """这张单这一轮该写的判定结果：早于规则起算日的、提醒日不在回看窗口里的不写；每行带提醒日 ``due_date``。"""
+    config = settings_for(scope)
+    if not assessed or not config.get("roles"):
+        return []
+    findings = []
+    for row in finding_rows(scope, doc, config, assessed, subject=subject, dates=dates, details=details):
+        due = row["due_date"] = (due_dates or {}).get(row["code"]) or row["event_date"]
+        window = due_window(config["rules"][row["code"]])
+        if (not row["description"] or row["kind"] == "拦" or not window
+                or (due and window[0] <= due <= window[1])):
+            findings.append(row)
+    return findings
+
+
+def sync_action(scope, findings):
+    """把判定结果拼成 ``_sync_todos`` 认的一个动作：有说明的开着，没说明的关掉。"""
+    config = settings_for(scope)
+    raised = [row for row in findings if row["description"]]
+    return {"scope": scope, "roles": config["roles"], "keys": [row["key"] for row in findings],
+            "items": [{"key": row["key"], "description": row["description"],
+                       "reference_doctype": row["doctype"], "reference_name": row["document"]} for row in raised],
+            "alert_keys": [row["key"] for row in raised
+                           if row["kind"] == "异常" and config["rules"][row["code"]].get("push")],
+            "priority": config.get("priority", "Medium"), "reopen_closed": False,
+            "reopen_after": {row["key"]: row["due_date"].isoformat() for row in raised}}
+
+
 def sync(scope, doc, assessed, *, subject=None, dates=None, due_dates=None, details=None):
     """Synchronize numbered ToDos for one document (used by private document checks)."""
     if doc.get("docstatus") == 2 or attention_paused():
         return
-    config = settings_for(scope)
-    if not assessed or not config.get("roles"):
-        return
-    findings = list(finding_rows(scope, doc, config, assessed, subject=subject, dates=dates, details=details))
-    due_dates = due_dates or {}
-    event_dates = {row["key"]: due_dates.get(row["code"]) or row["event_date"] for row in findings}
+    findings = due_findings(scope, doc, assessed, subject=subject, dates=dates, due_dates=due_dates, details=details)
     if findings:
-        from frappe.utils import nowdate
-
-        today = day(nowdate())
-        days = (frappe.conf.get("bizhub_profile_pack") or {}).get("attentionDailyLookbackDays")
-        default_window = (today - timedelta(days=days - 1), today) if days and days > 0 else None
-        filtered = []
-        for row in findings:
-            rule = config["rules"][row["code"]]
-            window = (day(rule["from"]), today) if rule.get("unlimitedLookback") is True else default_window
-            if (not row["description"] or row["kind"] == "拦" or not window
-                    or ((ev := event_dates[row["key"]]) and window[0] <= ev <= window[1])):
-                filtered.append(row)
-        findings = filtered
-    if not findings:
-        return
-    items = [{"key": row["key"], "description": row["description"],
-              "reference_doctype": row["doctype"], "reference_name": row["document"]}
-             for row in findings if row["description"]]
-    alerts = [row["key"] for row in findings if row["description"] and row["kind"] == "异常"
-              and config["rules"][row["code"]].get("push")]
-    new_event_dates = {row["key"]: event_dates[row["key"]].isoformat() for row in findings if row["description"]}
-    _sync_todos({"scope": scope, "roles": config["roles"], "keys": [row["key"] for row in findings],
-                 "items": items, "alert_keys": alerts, "priority": config.get("priority", "Medium"),
-                 "reopen_closed": False, "reopen_after": new_event_dates}, execute=True)
+        _sync_todos(sync_action(scope, findings), execute=True)
 
 
 # 编号待办的分类标签：ERPNext 自带没有“建待办时按规则自动打标签”的组件（分配规则只管派给谁，不打标签），
@@ -134,7 +157,9 @@ def todo_kind(key, watch_reason=None):
     if not subject:
         # 和后端读待办同一个认法：只有两段的编号（如 ``growth-watch:<摘要>``、``sales-return-case:<案号>``）按常驻关注认类型。
         code = "resident_attention"
-    return kinds.get(f"{scope}:{code}") or kinds.get(scope) or "异常"
+    # 群消息、邮件读出来等人点的单，和办公文件等值班台核的，在哪家都是“待审”；没有企业包的通用站也要认得，不然进“异常”栏。
+    return kinds.get(f"{scope}:{code}") or kinds.get(scope) or (
+        "待审" if f"{scope}:{code}" in ("wechat-review:pending", "mail-review:pending", "office-sync:voucher-review", "expense-claim:entry") else "异常")
 
 
 class _TagLinkTitle:
@@ -163,8 +188,30 @@ def validate_todo_assignment(key, user, *, for_update=True):
         frappe.throw("待办必须分派给已启用的经办人")
 
 
+def _note_why_closed(doc):
+    """编号待办关掉时没写理由的，在它的时间线补一句为什么关、看的是哪张单；说明里已写“关闭原因”、值班台已交结果的不重复写。
+
+    为什么：所有者 12-06“关闭异常必须写合理理由进备注”，12-10 至 12-24 关掉的 225 条里 82 条没写，多半是程序自动关的（#4875）。
+    哪条路关的都经待办自己的保存，所以只写在这里。"""
+    before = doc.get_doc_before_save()
+    if doc.status != "Closed" or not before or before.status != "Open" or not doc.get("bizhub_todo_key"):
+        return
+    if ("关闭原因：" in (doc.description or "") and doc.description != before.description) or frappe.db.exists("Comment", {
+            "reference_doctype": "ToDo", "reference_name": doc.name, "content": ["like", '%data-bizhub-duty-tag="result"%'],
+            "creation": [">", before.modified]}):
+        return
+    refs = [(doc.reference_type, doc.reference_name)] if doc.reference_type and doc.reference_name else []
+    if doc.reference_type == "Communication":  # 待审挂的是来源消息，单号在消息的关联里
+        refs = frappe.get_all("Communication Link", {"parent": doc.reference_name}, ["link_doctype", "link_name"], as_list=True)
+    names = "、".join(f"{frappe._(kind)} {name}" for kind, name in refs[:5])
+    why = doc.flags.get("bizhub_close_reason") or (
+        "这条待审已经处理完" if todo_kind(doc.bizhub_todo_key) == "待审" else f"{frappe.utils.get_fullname()} 关的，没写原因")
+    doc.add_comment("Comment", escape(f"关闭原因：{why}" + (f"（{names}）" if names else "") + "。"))
+
+
 def tag_todo(doc, method=None):
-    """新建、重开编号待办时核验归属和分类。个人待办和历史结案不受影响。"""
+    """新建、重开编号待办时核验归属和分类，关掉时补理由。个人待办和历史结案不受影响。"""
+    _note_why_closed(doc)
     if doc.status != "Open" or doc.flags.get("bizhub_tagging"):
         return
     key = doc.get("bizhub_todo_key")

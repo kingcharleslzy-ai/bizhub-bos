@@ -27,14 +27,10 @@ from .business_agent_registry import (
     stable_json,
 )
 from .business_agent_visual_views import create_model_requested_region_view
-from .cliproxy_agent_client import (
-    CliproxyAgentError,
-    build_cliproxy_request_metadata,
-    call_cliproxy_responses,
-)
+from .erpnext_read_tools import company_rules
 from .execution import current_execution_budget
-from .kimi_agent_client import call_kimi_chat_completions
 from .local_image_normalize_service import prepare_agent_semantic_overview_local_path
+from .model_client import ModelCallError, call_model, model_request_metadata
 from .semantic_fact_helpers import PARTY_NAME_FIELD_ROLES
 
 
@@ -462,11 +458,10 @@ def _visual_provider_config(model_config: VisualModelConfig, *, fallback: bool =
 
 def _call_visual_provider(provider: _VisualProviderConfig, **kwargs: Any) -> Any:
     kwargs = _provider_request(kwargs)
-    if provider.provider == "cliproxy":
-        return call_cliproxy_responses(base_url=provider.base_url, api_key=provider.api_key, model=provider.model, **kwargs)
-    if provider.provider == "kimi":
-        return call_kimi_chat_completions(base_url=provider.base_url, api_key=provider.api_key, model=provider.model, **kwargs)
-    raise CliproxyAgentError(f"visual_provider_unsupported:{provider.provider}", category="runtime_configuration", retryable=False)
+    model_api = {"cliproxy": "responses", "kimi": "chat_completions"}.get(provider.provider)
+    if model_api is None:
+        raise ModelCallError(f"visual_provider_unsupported:{provider.provider}", category="runtime_configuration", retryable=False)
+    return call_model(base_url=provider.base_url, api_key=provider.api_key, model=provider.model, model_api=model_api, **kwargs)
 
 
 def _call_visual_with_technical_fallback(*, model_config: VisualModelConfig, request_kwargs: dict[str, Any]) -> _VisualProviderCall:
@@ -475,7 +470,7 @@ def _call_visual_with_technical_fallback(*, model_config: VisualModelConfig, req
     fallback = _visual_provider_config(model_config, fallback=True)
     try:
         response = _call_visual_provider(primary, **request_kwargs)
-    except CliproxyAgentError as primary_exc:
+    except ModelCallError as primary_exc:
         primary_calls = max(1, int(getattr(primary_exc, "attempts_used", 0) or 0))
         from .agent_model_routing import is_timeout_failure, per_use_fallback_allowed
 
@@ -492,7 +487,7 @@ def _call_visual_with_technical_fallback(*, model_config: VisualModelConfig, req
         )
         try:
             response = _call_visual_provider(fallback, **request_kwargs)
-        except CliproxyAgentError as fallback_exc:
+        except ModelCallError as fallback_exc:
             fallback_calls = max(1, int(getattr(fallback_exc, "attempts_used", 0) or 0))
             fallback_exc.attempts_used = primary_calls + fallback_calls
             raise fallback_exc from primary_exc
@@ -743,6 +738,7 @@ async def _reread_target_through_zoomed_region_view(
             "必须结合原页保留完整全文、表头、各行对应关系和单位，不得把放大区域"
             "单独作为整页结果；局部仍不清楚就保持unreadable，不猜测或换算。"
         )
+    instructions += await company_rules("visual-verifier", only_named=True)
     output_schema = _blind_output_schema([target])
     request_kwargs: dict[str, Any] = {
         "instructions": instructions,
@@ -751,12 +747,10 @@ async def _reread_target_through_zoomed_region_view(
         "reasoning_effort": model_config.reasoning_effort,
         "image_detail": model_config.image_detail,
         "timeout_seconds": model_config.timeout_seconds,
-        "stream": True,
         "tools": [],
         "tool_choice": "none",
-        "parallel_tool_calls": False,
         "text_format": {"type": "json_schema", "name": "business_agent_visual_verification", "strict": True, "schema": output_schema},
-        "metadata": build_cliproxy_request_metadata(
+        "metadata": model_request_metadata(
             agent_id=agent_name, agent_role="business_agent_semantic_visual_verifier",
             run_mode=run_mode, request_id=request_id,
             extra={"runtime_fingerprint": runtime_fingerprint(), "call_purpose": "blind_visual_verification_zoom_reread", "queue_wait_seconds": queue_wait_seconds},
@@ -766,7 +760,7 @@ async def _reread_target_through_zoomed_region_view(
     }
     try:
         call = await asyncio.to_thread(_call_visual_with_technical_fallback, model_config=model_config, request_kwargs=request_kwargs)
-    except CliproxyAgentError as exc:
+    except ModelCallError as exc:
         raise BusinessAgentVisualVerificationError(str(exc), category=exc.category, retryable=exc.retryable, model_call_count=max(1, int(getattr(exc, "attempts_used", 0) or 0))) from exc
     _, actual = _decode_visual_response(response=call.response, output_schema=output_schema, targets=[target])
     return call, actual[str(target["target_ref"])], view
@@ -845,7 +839,7 @@ async def verify_business_agent_visual_fields(
                 "可见文字，保留表格栏名、对应行、页眉页脚及手写注记，不能遗漏数量的"
                 "限定文字。read_value与visible_text保留原文，不换算数量、不推断业务结论、"
                 "不使用库存或候选值。注明原文区域；看不清的文字在原位置标为[无法辨认]，"
-                "并返回unreadable。"
+                "其余照抄，仍返回readable；整页都看不清才返回unreadable。"
             )
         targets.append(target)
     if not targets:
@@ -864,7 +858,7 @@ async def verify_business_agent_visual_fields(
         "只有在完整原图确实无法可靠看清某个 target 时，才可调用 request_source_regions 请求局部放大区域。"
         "target_kind=extract_missing 表示主读没有该值，只按图面返回该字段本身，不得补充解释或借用相邻字段。"
         "看不清时 read_value=null 且 readability=unreadable。严格按 JSON Schema 输出，每个 target_ref 恰好返回一次。"
-    )
+    ) + await company_rules("visual-verifier", only_named=True)
     output_schema = _blind_output_schema(targets)
     request_tools = [_request_source_regions_tool(targets)] if (visual_view_dir is not None and bool(getattr(model_config, "region_tools_enabled", True))) else []
     request_kwargs: dict[str, Any] = {
@@ -874,12 +868,10 @@ async def verify_business_agent_visual_fields(
         "reasoning_effort": model_config.reasoning_effort,
         "image_detail": model_config.image_detail,
         "timeout_seconds": model_config.timeout_seconds,
-        "stream": True,
         "tools": request_tools,
         "tool_choice": "auto" if request_tools else "none",
-        "parallel_tool_calls": False,
         "text_format": {"type": "json_schema", "name": "business_agent_visual_verification", "strict": True, "schema": output_schema},
-        "metadata": build_cliproxy_request_metadata(
+        "metadata": model_request_metadata(
             agent_id=agent_name, agent_role="business_agent_semantic_visual_verifier",
             run_mode=run_mode, request_id=request_id,
             extra={"runtime_fingerprint": runtime_fingerprint(), "call_purpose": "blind_visual_verification", "queue_wait_seconds": queue_wait_seconds},
@@ -891,7 +883,7 @@ async def verify_business_agent_visual_fields(
     model_call_count = 0
     try:
         first_call = await asyncio.to_thread(_call_visual_with_technical_fallback, model_config=model_config, request_kwargs=request_kwargs)
-    except CliproxyAgentError as exc:
+    except ModelCallError as exc:
         raise BusinessAgentVisualVerificationError(str(exc), category=exc.category, retryable=exc.retryable, model_call_count=max(1, int(getattr(exc, "attempts_used", 0) or 0))) from exc
     response = first_call.response
     model_call_count += first_call.model_call_count
@@ -907,7 +899,7 @@ async def verify_business_agent_visual_fields(
             **request_kwargs,
             "prompt": stable_json({**prompt_payload, "images": image_rows, "requested_regions": requests}),
             "image_paths": image_paths, "tools": [], "tool_choice": "none",
-            "metadata": build_cliproxy_request_metadata(
+            "metadata": model_request_metadata(
                 agent_id=agent_name, agent_role="business_agent_semantic_visual_verifier",
                 run_mode=run_mode, request_id=request_id,
                 extra={"runtime_fingerprint": runtime_fingerprint(), "call_purpose": "blind_visual_verification_region_followup", "queue_wait_seconds": queue_wait_seconds},
@@ -916,7 +908,7 @@ async def verify_business_agent_visual_fields(
         }
         try:
             followup_call = await asyncio.to_thread(_call_visual_with_technical_fallback, model_config=model_config, request_kwargs=followup_kwargs)
-        except CliproxyAgentError as exc:
+        except ModelCallError as exc:
             raise BusinessAgentVisualVerificationError(str(exc), category=exc.category, retryable=exc.retryable, model_call_count=model_call_count + max(1, int(getattr(exc, "attempts_used", 0) or 0))) from exc
         response = followup_call.response
         model_call_count += followup_call.model_call_count
@@ -934,7 +926,7 @@ async def verify_business_agent_visual_fields(
             raise
         try:
             response = await asyncio.to_thread(_call_visual_provider, fallback, **request_kwargs)
-        except CliproxyAgentError as fallback_exc:
+        except ModelCallError as fallback_exc:
             raise BusinessAgentVisualVerificationError(str(fallback_exc), category=fallback_exc.category, retryable=fallback_exc.retryable, model_call_count=model_call_count + max(1, int(getattr(fallback_exc, "attempts_used", 0) or 0))) from primary_exc
         model_call_count += 1
         responses.append(response)

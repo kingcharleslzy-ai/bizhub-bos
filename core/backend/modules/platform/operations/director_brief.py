@@ -17,7 +17,6 @@ import hashlib
 import json
 import logging
 import re
-import time
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -30,12 +29,12 @@ from backend.config import settings
 from backend.schemas.dashboard import ControlRoomDirectorSummary
 from backend.timeutils import utc_now
 from backend.modules.platform.agent_runtime.public import (
-    CliproxyAgentError,
+    ModelCallError,
     agent_model_routing,
+    company_rules,
 )
 from backend.modules.platform.agent_attention.public import (
     read_work_queue,
-    serialize_observation,
 )
 
 logger = logging.getLogger(__name__)
@@ -193,7 +192,7 @@ def _summary_from_row(
     )
 
 
-async def build_company_operations_context(db: AsyncSession, *, context: dict[str, Any] | None = None, include_resolutions: bool = False, activity_date: date | None = None) -> dict[str, Any]:
+async def build_company_operations_context(db: AsyncSession, *, context: dict[str, Any] | None = None) -> dict[str, Any]:
     """Bound the director's presentation of the same formal work projection."""
     from backend.modules.platform.agent_attention.public import allowed_read_modules, full_read_modules
 
@@ -212,15 +211,14 @@ async def build_company_operations_context(db: AsyncSession, *, context: dict[st
             "module": work["owner_module_id"], "category": work["category"],
             "title": retained.get("title") or work["title"], "fact_text": work["reason"],
             "severity": work["severity"], "priority_score": work["priority_score"],
-            "lifecycle_status": work["lifecycle_status"], "feedback_status": work["feedback_status"],
-            "subject_refs": work["subject_refs"], "subject_items": work["subject_items"],
+            "lifecycle_status": work["lifecycle_status"],
+            "subject_refs": work["subject_refs"],
             "route": "/messages?item_key=" + work["item_key"], "status": "active"})
-    activity_day = activity_date or utc_now().replace(tzinfo=timezone.utc).astimezone(LOCAL_ZONE).date()
+    activity_day = utc_now().replace(tzinfo=timezone.utc).astimezone(LOCAL_ZONE).date()
     activity = (context or {}).get("company_activity")
     scope = activity.get("scope", {}) if isinstance(activity, dict) else {}
     # A control-room read already carries this request's authorized formal feed.
-    # Reuse only the same authorized day/scope; report builders with an explicit
-    # target day continue to perform their existing dated read.
+    # Reuse only the same authorized day/scope.
     same_scope = (
         scope.get("start_date") == str(activity_day)
         and scope.get("end_date") == str(activity_day)
@@ -230,11 +228,10 @@ async def build_company_operations_context(db: AsyncSession, *, context: dict[st
         and scope.get("activity_ref") is None
         and scope.get("date_basis") == "business_date"
     )
-    if activity_date is not None or not same_scope:
+    if not same_scope:
         activity = await read_company_activity(db, start_date=activity_day, end_date=activity_day, limit=20,
                                                date_basis="business_date")
     plans = await read_today_company_plans(db, business_date=activity_day)
-    resolutions = await read_work_queue(db, allowed_modules=allowed, category="progress", execution_status="closed", execution_date=activity_day, limit=6) if include_resolutions else None
     plans_missing = plans["total"] is None and plans.get("error") != "legacy_plans_unavailable"
     return {"source": "company_work_items", "attention_items": items[:6], "context_items": items[:6],
         "category_counts": queue["category_counts"], "requires_judgment_count": queue["requires_judgment_count"],
@@ -242,8 +239,8 @@ async def build_company_operations_context(db: AsyncSession, *, context: dict[st
         "completeness": {**queue["completeness"],
             "company_activity":{"status":"ok" if activity["total"] is not None else "unknown", "count":activity["total"], "sources":activity["completeness"]},
             "today_plans":{"status":plans["status"], "count":plans["total"]}},
-        "recent_execution": resolutions,
-        "partial": queue["total"] is None or activity["total"] is None or plans_missing or (resolutions is not None and resolutions["total"] is None),
+        "recent_execution": None,
+        "partial": queue["total"] is None or activity["total"] is None or plans_missing,
         "truncated": len(items) > 6, "recent_resolved_count": 0,
         "attention_total": len(items) if queue["total"] is not None else None, "known_attention_total": len(items),
         "current_candidate_count": queue["known_total"], "db_active_count": sum(work["kind"] == "attention" for work in queue["items"]),
@@ -269,9 +266,7 @@ def _with_operations_evidence(summary: ControlRoomDirectorSummary, context: dict
 
 
 def _director_item(item: dict[str, Any]) -> dict[str, Any]:
-    return {**serialize_observation(item), "item_key": item.get("item_key", ""),
-            "source_identity": item.get("source_identity") or {}, "answer_binding": item.get("answer_binding") or {},
-            "director_advice": item.get("director_advice") or {}}
+    return {**item, "director_advice": item.get("director_advice") or {}}
 
 
 async def get_cached_director_summary(
@@ -385,7 +380,7 @@ def normalize_director_agent_payload(raw: str) -> dict[str, Any]:
         last_stop = max(clipped.rfind("。"), clipped.rfind("；"), clipped.rfind("，"))
         text = (clipped[: last_stop + 1] if last_stop >= 90 else clipped).strip()
     if len(text) < DIRECTOR_TEXT_MIN_CHARS:
-        raise CliproxyAgentError("director brief text is too short")
+        raise ModelCallError("director brief text is too short")
     return {"summary": text, "attention_advice": advice_items}
 
 
@@ -418,7 +413,6 @@ def _director_brief_instructions(policy: DirectorBriefPolicy) -> str:
         "- suggested_action 说明老板或操作人员下一步该让谁查什么证据，不能写命令或技术字段。\n"
         "- 优先看统一事项及其完整性；排队/运行不是异常，解除关注不等于解决。company_activity 是登记动态，不是产量；计划/更正不得算完成。来源 partial 必须说明，不能新增或关闭事项。\n"
         "- lifecycle_status=priority_by_user 且 detail_text 已写明用户确认口径时，必须保留该口径；不要重复追问用户已回答的原因或处理方式，除非输入事实显示正式状态已实质变化。\n"
-        "- resident_observations 里的 module_context / module_drift / drift_resolved / drift_remaining / evidence_readback_plans / bounded_readback_preview / action_preview / owner_preview / owner_preview_status / missing_context / suggested_recheck / owner 只用于判断复查路径、实证入口和已有负责人，不能当业务事实本身。\n"
         "- 像人讲话，直接说明现在最该盯什么、为什么、先处理哪件事；不要机械堆字段。\n"
         "- 只使用输入事实，不能发明客户、金额、炉号、异常、原因或处理结果。\n"
         "- 不要写 API、hash、字段名、脚本、模型、LLM、prompt、缓存等技术词。\n"
@@ -428,10 +422,6 @@ def _director_brief_instructions(policy: DirectorBriefPolicy) -> str:
 
 def _director_brief_input(context: dict[str, Any]) -> str:
     return f"控制室事实 JSON：\n{json.dumps(context, ensure_ascii=False, indent=2, default=str)}"
-
-
-def build_director_prompt(policy: DirectorBriefPolicy, context: dict[str, Any]) -> str:
-    return f"{_director_brief_instructions(policy)}\n\n{_director_brief_input(context)}"
 
 
 def _store_ready_brief(
@@ -507,19 +497,11 @@ async def _record_failed_brief(
     return {"status": "failed", "input_hash": input_hash[:12], "error": str(exc)[:240]}
 
 
-async def _refresh_resident_attention_with_session(policy: DirectorBriefPolicy, session: AsyncSession) -> tuple[dict[str, Any], dict[str, Any]]:
-    context = await policy.build_context(session)
-    attention_context = await build_company_operations_context(session, context=context)
-    context = _company_director_context(context, attention_context)
-    return context, attention_context
-
-
 def _advice_binding(item: dict[str, Any]) -> dict[str, Any]:
     answer = item.get("answer_binding") or {}
     return {"item_key":item.get("item_key"), "source_identity":item.get("source_identity") or {},
             "answer_round":{key:answer[key] for key in ("case_id", "event_key", "review_id", "review_version", "delivery_fingerprint", "human_answer_id") if key in answer},
-            "subject_refs":item.get("subject_refs") or [],
-            "user_decision":{key:(item.get("user_priority") or {})[key] for key in ("note", "recorded_at", "source_feedback_id", "close_condition", "active_subject_refs", "resolved_subject_refs", "restored_subject_refs") if key in (item.get("user_priority") or {})}}
+            "subject_refs":item.get("subject_refs") or []}
 
 
 def _bound_director_advice(advice, current_items):
@@ -550,31 +532,15 @@ def _cached_director_items(row, items):
     return [{**item, "director_advice": advice.get(item["item_key"], {})} for item in items]
 
 
-async def refresh_resident_attention_once(policy: DirectorBriefPolicy, db: AsyncSession | None = None) -> dict[str, Any]:
-    """Refresh Resident AI derived attention without calling the director LLM."""
-
-    policy.require_enabled()
-    if not settings.dashboard_director_brief_enabled:
-        return {"status": "disabled"}
-
-    async with _refresh_lock, (nullcontext(db) if db is not None else AsyncSession()) as session:
-        _context, attention_context = await _refresh_resident_attention_with_session(policy, session)
-        return {
-            "status": "ready",
-            "source": "resident_attention",
-            "observations": attention_context["db_active_count"],
-            "current_candidate_count": attention_context["current_candidate_count"],
-            "db_active_count": attention_context["db_active_count"],
-        }
-
-
 async def refresh_director_brief_once(policy: DirectorBriefPolicy, db: AsyncSession | None = None) -> dict[str, Any]:
     policy.require_enabled()
     if not settings.dashboard_director_brief_enabled:
         return {"status": "disabled"}
 
     async with _refresh_lock, (nullcontext(db) if db is not None else AsyncSession()) as session:
-        context, attention_context = await _refresh_resident_attention_with_session(policy, session)
+        context = await policy.build_context(session)
+        attention_context = await build_company_operations_context(session, context=context)
+        context = _company_director_context(context, attention_context)
         input_hash = director_context_hash(context)
         business_date = str(context.get("business_date") or "").strip()
         now = utc_now()
@@ -611,7 +577,7 @@ async def refresh_director_brief_once(policy: DirectorBriefPolicy, db: AsyncSess
                     _director_brief_input(context),
                     agent_id=policy.route_agent_id,
                     agent_label="控制室总监简报",
-                    instructions=_director_brief_instructions(policy),
+                    instructions=_director_brief_instructions(policy) + await company_rules(policy.route_agent_id),
                     include_erp_tools=False,
                     db=session,
                 ),
@@ -667,26 +633,19 @@ async def director_brief_refresh_loop(
     policy.require_enabled()
     interval = max(int(interval_seconds or settings.dashboard_director_brief_refresh_interval_seconds or 120), 60)
     brief_interval = max(int(brief_interval_seconds or settings.dashboard_director_brief_interval_seconds or 1800), interval)
-    next_brief_refresh_at = 0.0
-    while True:
-        # 冷页面快照（总览/消息摘要/工作队列）由 dashboard_snapshot_refresh_loop
-        # 按数据变化信号重算；本循环只保留简报与驻留注意力刷新。
-        # 片台账写入即过账（批次 2A）：单据提交时由内核过账，刷新循环不再周期补写。
-        try:
-            from backend.kernel.runtime.public import read_request_scope
+    from backend.kernel.runtime.public import read_request_scope
 
-            current = time.monotonic()
+    while True:
+        # 冷页面快照（总览/消息摘要/工作队列）由 dashboard_snapshot_refresh_loop 按数据变化信号重算；本循环只管简报。
+        delay = interval
+        try:
             # 一轮刷新里各模块对外部账本的逐个读只取一次（和网页查看请求同一个只读范围；要写的模块写时自己作废）
             async with read_request_scope():
-                if current >= next_brief_refresh_at:
-                    result = await refresh_director_brief_once(policy)
-                    next_brief_refresh_at = time.monotonic() + brief_interval
-                    logger.info("director brief refresh result: %s", result)
-                else:
-                    result = await refresh_resident_attention_once(policy)
-                    logger.info("resident attention refresh result: %s", result)
+                result = await refresh_director_brief_once(policy)
+            logger.info("director brief refresh result: %s", result)
+            delay = brief_interval
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("director brief refresh loop failed")
-        await asyncio.sleep(interval)
+        await asyncio.sleep(delay)

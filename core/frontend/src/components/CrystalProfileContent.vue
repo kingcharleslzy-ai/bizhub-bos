@@ -19,7 +19,7 @@ import {
 import { batchLabel, batchNote, useBatchMoves, useErpTranslations, type BatchBalance, type BatchMove, type BatchInfo } from '../erpnext/inventory'
 import { useCrystalProcessingTasks } from '../erpnext/production'
 import { requestCardAction, activeCardAction } from '@/composables/useCardActions'
-import { applyBusinessEdit, getBusinessEditPermissions, previewBusinessEdit } from '@/api'
+import { newConfirmKey, pageApply, refusalText } from '@/erpnext/write/gate'
 import { hasPermission } from '@/stores/auth'
 import { formatHumanText } from '@/utils/businessText'
 import { useProcessingQueue } from '../erpnext/processingQueue'
@@ -53,15 +53,13 @@ async function registerOutput(task: NonNullable<typeof tasks.data>[number]) {
   const pending = () => !props.readonly && task.requirement_kind === 'seed_cut' && pendingSeedTasks.value.has(task.name)
   if (registering.value || !pending()) return
   registering.value = true
-  const target = { dataset_key: 'erpnext.document', row_key: `Processing Task:${task.name}` }
+  const target = { doctype: 'Processing Task', name: task.name }
   const notice = `保存后这轮加工完结，加工中仓剩余的${INPUT_MATERIAL_LABEL}按自用耗用出库。`
   const editorKey = 'bizhub.businessEdit.editor'
   try {
-    const permissions = (await getBusinessEditPermissions())[target.dataset_key]
-    if (!permissions?.length || !permissions.every(hasPermission)) throw new Error('没有登记完工的权限')
-    const original = (await previewBusinessEdit({ ...target, patch: {} })).data.original_row
-    const seen = original?.fields || original
-    if (!seen || !pending() || activeCardAction.value) throw new Error('请重新打开在切任务核对')
+    if (!hasPermission('operations.write')) throw new Error('没有登记完工的权限')
+    const seen = await readDoc(target.doctype, target.name)
+    if (!pending() || activeCardAction.value) throw new Error('请重新打开在切任务核对')
     let editor = ''
     try { editor = localStorage.getItem(editorKey) || '' } catch { /* 本机不允许保存时手填 */ }
     let confirm = ''
@@ -82,20 +80,24 @@ async function registerOutput(task: NonNullable<typeof tasks.data>[number]) {
         if (qty !== task.seed_quantity) fields.seed_quantity = qty
         if (date !== task.seed_quantity_confirmed_date) fields.seed_quantity_confirmed_date = date
         if (!Object.keys(fields).length) throw new Error('没有修改内容')
-        const request = { ...target, patch: { fields }, reason: reason.trim(), editor: editor.trim() }
-        const { data } = await previewBusinessEdit(request)
-        const impacts = data.impacts || []
-        const messages = impacts.map((i: { message: string }) => formatHumanText(i.message)).join('；')
-        if (!data.can_apply || impacts.some((i: { level: string }) => i.level === 'block')) {
-          throw new Error(messages || '保存被规则拦截')
-        }
-        confirm = `${date} 完工 ${qty} 条。${notice}${messages}`
-        const expected = Object.fromEntries(Object.keys(fields).map(key => [key, seen[key] ?? null]))
+        const labels: Record<string, string> = { seed_quantity: '完工条数', seed_quantity_confirmed_date: '数量确认日' }
+        const changed = Object.entries(fields).map(([key, value]) => `${labels[key]} ${seen[key] || '空'}→${value}`).join('；')
+        const snapshot = `更正前快照-${task.name}-${String(seen.modified).replace(/\D/g, '').slice(0, 14)}.json`
+        const request = { key: newConfirmKey(), actions: [
+          { op: 'attach', ...target, file_name: snapshot },
+          { op: 'edit', ...target, expected_modified: seen.modified, values: fields },
+          { op: 'verify', ...target, fields },
+          { op: 'comment', ...target, note: `【通用更正】${editor.trim()}（${reason.trim()}）：${changed}；改前原样见附件 ${snapshot}` },
+        ] }
+        const send = (preview: boolean) => pageApply(request, preview).catch((error) => {
+          throw new Error(formatHumanText(refusalText(error)) || '没有保存，请重新核对')
+        })
+        await send(true)
+        confirm = `${date} 完工 ${qty} 条。${notice}`
         save = async () => {
           if (!pending()) throw new Error('这条任务已不在切，请重新核对')
-          await applyBusinessEdit({ ...request, expected_original: { fields: expected },
-            acknowledge_warnings: impacts.some((i: { level: string }) => i.level === 'warn') })
-          try { localStorage.setItem(editorKey, request.editor) } catch { /* 不影响登记 */ }
+          await send(false)
+          try { localStorage.setItem(editorKey, editor.trim()) } catch { /* 不影响登记 */ }
         }
       },
     })

@@ -33,9 +33,7 @@ async def send_and_record_worktool_text(
     event_type: str,
     source: str,
     severity: str = "info",
-    status_success: str = "sent",
     due_at: Any | None = None,
-    related_supervisor_message_id: int | None = None,
     meta: dict[str, Any] | None = None,
     idempotency_key: str | None = None,
 ) -> list[str]:
@@ -48,7 +46,6 @@ async def send_and_record_worktool_text(
         content=text,
         source=source,
         due_at=due_at,
-        related_supervisor_message_id=related_supervisor_message_id,
         meta=meta,
         idempotency_key=idempotency_key,
     )
@@ -69,7 +66,7 @@ async def send_and_record_worktool_text(
     message_id = str(result.get("message_id") or "")
     await safe_update_wechat_event(
         event_id,
-        status=status_success,
+        status="sent",
         sent_at=local_now(),
         external_message_ids=[message_id] if message_id else [],
     )

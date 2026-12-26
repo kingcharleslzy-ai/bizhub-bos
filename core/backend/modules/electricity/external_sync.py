@@ -118,7 +118,8 @@ def _sgcc_electricity_status(
         "runbook": "docs/current-contracts/external-sync-center.md#国网",
     }
     if not payload:
-        return _source_status(
+        # 没有采集快照、也从没入库过一条用电的公司就是没接国网，连接器页不列它。
+        return {"never_used": latest_data_dates is not None and not any(latest_data_dates.values())} | _source_status(
             now=now,
             source_key="sgcc_electricity",
             display_name="国家电网用电",

@@ -11,10 +11,9 @@ exists and never changes a count: group counts are per subject.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Iterable, Mapping
 
 from .attention_policy import attention_modules, attention_rules
-from .current_anomaly_projection_service import current_anomaly_identity_count
 
 # 平台自带模块的中文名与异常页（唯一一份）；企业私有模块经 attention policy 的
 # ``attention_modules`` 登记，登记的条目优先。
@@ -119,20 +118,6 @@ def rule_labels_by_type() -> dict[str, str]:
     return labels
 
 
-def rule_close_hint_zh(rule_id: str) -> str:
-    rule = attention_rules().get(str(rule_id or ""))
-    return rule.close_hint_zh if rule else ""
-
-
-# 规则没写“怎样算解决”时页面说的话：异常页和规则页同一份。
-REVIEW_CLOSE_HINT_ZH = "完成这条人工复核后自动消失。"
-DEFAULT_CLOSE_HINT_ZH = "相关正式记录保存后系统会立即复查，确认不再出现即自动关闭。"
-
-
-def default_close_hint_zh(*, review: bool) -> str:
-    return REVIEW_CLOSE_HINT_ZH if review else DEFAULT_CLOSE_HINT_ZH
-
-
 def annotate_rule_catalog(items: Iterable[dict[str, Any]]) -> None:
     for item in items:
         item.update(rule_catalog_fields(item))
@@ -158,7 +143,7 @@ def group_attention_items(items: Iterable[Mapping[str, Any]]) -> list[dict[str, 
         first = members[0]
         category, owner, _family = key.split("|", 2)
         fields = fields_by_key[key]
-        count = current_anomaly_identity_count(members) or len(members)
+        count = len(members)
         owner_label = module_label(owner)
         subjects: list[str] = []
         for member in members:
@@ -188,31 +173,3 @@ def group_attention_items(items: Iterable[Mapping[str, Any]]) -> list[dict[str, 
     order = {category: index for index, category in enumerate(CATEGORY_ORDER)}
     groups.sort(key=lambda group: (order.get(group["category"], len(order)), -group["count"], group["group_key"]))
     return groups
-
-
-def registered_rule_texts(*, can_read: Callable[[str], bool]) -> dict[str, list[dict[str, Any]]]:
-    """Every registered anomaly rule's text, keyed ``<module>:<family>``, for the read-only rule map.
-
-    Reads the same catalog every client uses (``label_zh`` … ``close_hint_zh``);
-    a module the login may not read is left out.  Nothing is counted or
-    evaluated here: this is the rule text, not the current anomalies.
-    """
-
-    from .attention_policy import attention_policy
-
-    nav = attention_policy().nav_badges
-    permissions = dict(nav.module_permissions) if nav is not None else {}
-    families: dict[str, list[dict[str, Any]]] = {}
-    for rule_id, rule in attention_rules().items():
-        parts = rule_id.split(".")
-        if len(parts) < 4 or not rule.label_zh:
-            continue
-        module = parts[1]
-        if module in permissions and not can_read(permissions[module]):
-            continue
-        families.setdefault(f"{module}:{rule.family_key}", []).append({
-            "label_zh": rule.label_zh,
-            "kind_zh": rule.native_kind or "异常",
-            "close_hint_zh": rule.close_hint_zh or default_close_hint_zh(review=rule.native_kind == "待审"),
-        })
-    return families

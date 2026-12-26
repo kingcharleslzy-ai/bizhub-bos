@@ -9,15 +9,11 @@
 from __future__ import annotations
 
 LIFECYCLE_STATES = ("reported", "accepted", "in_transit", "received_pending_weigh", "weighed", "closed")
-PHYSICAL_RETURN_MODES = ("required", "not_required", "mixed", "unknown")
 FINANCIAL_ADJUSTMENT_STATUSES = ("pending", "confirmed", "not_applicable")
-INVENTORY_RESOLUTION_STATUSES = ("pending", "review_required", "applied", "not_applicable")
 INSPECTION_OUTCOMES = ("restocked_saleable", "retained_defective", "returned_to_customer")
 
 __all__ = [
     "FINANCIAL_ADJUSTMENT_STATUSES",
     "INSPECTION_OUTCOMES",
-    "INVENTORY_RESOLUTION_STATUSES",
     "LIFECYCLE_STATES",
-    "PHYSICAL_RETURN_MODES",
 ]

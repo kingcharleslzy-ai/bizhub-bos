@@ -15,6 +15,8 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.architecture.profile_registry import get_runtime_registry
+
 from .business_agent_review_experience_event_service import (
     derive_confirmed_field_evidence,
 )
@@ -23,6 +25,7 @@ from .semantic_fact_helpers import (
     MASTER_DATA_NAME_FIELD_DOMAINS,
     PARTY_NAME_FIELD_ROLES,
 )
+from .source_cluster_store import _ledger_errors
 
 REVIEW_ALIAS_DOMAINS = ("party", "spec", "unit")
 
@@ -87,6 +90,7 @@ async def _unique_active_exact_entity_id(
 ) -> int | None:
     """Close one wording to exactly one active formal entity, or None."""
 
+    exact_methods = get_runtime_registry().resolve_capability("master-data.identity", "lookup").SERVER_EXACT_MATCH_METHODS
     search = await compiler_policy().context_data.search_master_data(
         db,
         domain=domain,
@@ -99,8 +103,7 @@ async def _unique_active_exact_entity_id(
         for item in search.get("candidates") or []
         if str(item.get("status") or "") == "active"
         and float(item.get("score") or 0) >= 0.99
-        and str(item.get("matchMethod") or "")
-        in compiler_policy().services.SERVER_EXACT_MATCH_METHODS
+        and str(item.get("matchMethod") or "") in exact_methods
     }
     return next(iter(exact_ids)) if len(exact_ids) == 1 else None
 
@@ -182,7 +185,7 @@ async def remember_review_confirmed_aliases(
                     ),
                     review_note=f"审核修正确认的{label}写法",
                 )
-        except IntegrityError as exc:
+        except (IntegrityError, *_ledger_errors()) as exc:  # 点的人没有改客户档的权限：单已经记成，只是没记住这个叫法
             notes.append(f"{pointer}: 记别名失败（{exc}），不影响本次入账")
             continue
         except ValueError:

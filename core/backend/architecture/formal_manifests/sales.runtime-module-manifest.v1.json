@@ -1,0 +1,130 @@
+{
+  "dependencies": [
+    "kernel.profile_registry",
+    "trade_core",
+    "master_data",
+    "inventory",
+    "kernel.runtime",
+    "procurement",
+    "platform.operations",
+    "platform.agent_runtime"
+  ],
+  "module_id": "sales",
+  "package": {
+    "backend": "backend.modules.sales",
+    "public_api": "backend.modules.sales.public:calculate_segmented_pricing"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "capabilities": {
+    "provides": [
+      "sales.order",
+      "sales.fulfillment",
+      "sales.return",
+      "sales.return-case",
+      "agent.contracts.sales"
+    ]
+  },
+  "activation": {
+    "disabled_error_code": "sales_module_disabled"
+  },
+  "ownership": {
+    "record_types": [
+      {
+        "canonical_writer": "backend/modules/trade_core/native_fulfillment.py:record_movement",
+        "owner_ref": "native-fulfillment:delivery",
+        "record_type": "delivery",
+        "apply_entrypoint": "backend/modules/trade_core/native_fulfillment.py:record_movement",
+        "business_write": {
+          "domain": "trade",
+          "auto_write_enabled": true,
+          "allowed_auto_entrypoints": [
+            "backend/modules/platform/agent_runtime/business_agent_semantic_coordinator.py:execute_semantic_business_agent_batch"
+          ],
+          "allowed_review_entrypoint": "backend/modules/platform/agent_runtime/business_agent_manual_review.py:apply_business_agent_review_edit",
+          "business_fact_tables": [
+            "Delivery Note"
+          ],
+          "notes": "有订单对订单，没有订单照送货单，发货和应收由账本原生一次办成；同一凭证号只记一张。",
+          "order": 1
+        }
+      },
+      {
+        "canonical_writer": "backend/modules/trade_core/native_fulfillment.py:record_movement",
+        "owner_ref": "native-fulfillment:sales_return",
+        "record_type": "sales_return",
+        "apply_entrypoint": "backend/modules/trade_core/native_fulfillment.py:record_movement",
+        "business_write": {
+          "domain": "trade",
+          "auto_write_enabled": true,
+          "allowed_auto_entrypoints": [
+            "backend/modules/platform/agent_runtime/business_agent_semantic_coordinator.py:execute_semantic_business_agent_batch"
+          ],
+          "allowed_review_entrypoint": "backend/modules/platform/agent_runtime/business_agent_manual_review.py:apply_business_agent_review_edit",
+          "business_fact_tables": [
+            "Delivery Note",
+            "Sales Invoice"
+          ],
+          "notes": "退货入库和原应收单上的红字由账本原生一次办成；没写原单号的按客户和货品找；货没到的先减应收，到了再入库。同一凭证号只记一张。",
+          "order": 2
+        }
+      },
+      {
+        "canonical_writer": "backend/modules/trade_core/native_fulfillment.py:record_movement",
+        "owner_ref": "native-fulfillment:allowance",
+        "record_type": "allowance",
+        "apply_entrypoint": "backend/modules/trade_core/native_fulfillment.py:record_movement",
+        "business_write": {
+          "domain": "trade",
+          "auto_write_enabled": true,
+          "allowed_auto_entrypoints": [
+            "backend/modules/platform/agent_runtime/business_agent_semantic_coordinator.py:execute_semantic_business_agent_batch"
+          ],
+          "allowed_review_entrypoint": "backend/modules/platform/agent_runtime/business_agent_manual_review.py:apply_business_agent_review_edit",
+          "business_fact_tables": [
+            "Sales Invoice"
+          ],
+          "notes": "在原应收单上减一笔，不动货；同一凭证号只记一张。",
+          "order": 3
+        }
+      },
+      {
+        "canonical_writer": "backend/modules/trade_core/native_direct.py:record_waybill",
+        "owner_ref": "native-fulfillment:waybill",
+        "record_type": "waybill",
+        "apply_entrypoint": "backend/modules/trade_core/native_direct.py:record_waybill",
+        "business_write": {
+          "domain": "trade",
+          "auto_write_enabled": true,
+          "allowed_auto_entrypoints": [
+            "backend/modules/platform/agent_runtime/business_agent_semantic_coordinator.py:execute_semantic_business_agent_batch"
+          ],
+          "allowed_review_entrypoint": "backend/modules/platform/agent_runtime/business_agent_manual_review.py:apply_business_agent_review_edit",
+          "business_fact_tables": [
+            "Delivery Note"
+          ],
+          "notes": "后到的快递单号补到原发货单的空栏，不另记发货。",
+          "order": 4
+        }
+      },
+      {
+        "canonical_writer": "backend/modules/trade_core/native_fulfillment.py:record_movement",
+        "owner_ref": "native-fulfillment:sales_order",
+        "record_type": "sales_order",
+        "apply_entrypoint": "backend/modules/trade_core/native_fulfillment.py:record_movement",
+        "business_write": {
+          "domain": "trade",
+          "auto_write_enabled": true,
+          "allowed_auto_entrypoints": [
+            "backend/modules/platform/agent_runtime/business_agent_semantic_coordinator.py:execute_semantic_business_agent_batch"
+          ],
+          "allowed_review_entrypoint": "backend/modules/platform/agent_runtime/business_agent_manual_review.py:apply_business_agent_review_edit",
+          "business_fact_tables": [
+            "Sales Order"
+          ],
+          "notes": "只记订单，不出应收；后来的话改原来那张（账本自带更新明细、关闭订单），不多出一张。",
+          "order": 5
+        }
+      }
+    ]
+  }
+}

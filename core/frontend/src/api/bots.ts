@@ -17,13 +17,14 @@ export async function getBotCatalog(): Promise<{ chinese_reasoning: boolean }> {
   return response.data
 }
 
-export async function getBotSession(): Promise<BotSession> {
-  const response = await api.get('/api/bots/session')
+// assistant 空着就是总管，写名字就是老板另加的那位；每位各有一条对话。
+export async function getBotSession(assistant: string): Promise<BotSession> {
+  const response = await api.get('/api/bots/session', { params: { assistant: assistant || undefined } })
   return response.data
 }
 
-export async function resetBotSession(): Promise<void> {
-  await api.post('/api/bots/session/reset')
+export async function resetBotSession(assistant: string): Promise<void> {
+  await api.post('/api/bots/session/reset', undefined, { params: { assistant: assistant || undefined } })
 }
 
 export async function getBotRuns(limit = 20): Promise<{ runs: BotRun[] }> {

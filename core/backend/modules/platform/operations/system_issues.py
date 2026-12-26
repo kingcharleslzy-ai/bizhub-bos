@@ -14,7 +14,7 @@
 - 程序报错：工具调用、网页接口、后台常驻任务里没接住的程序错误，出事当场报（``report_program_error``）；
   发了新版、新版上没再出就自动关，再出再开。
 - 系统故障／系统告警（含正式机运行告警已确认的严重故障）、外部来源断了／滞后、
-  定时任务失败、排队卡住、本机（Mac）每小时任务没报心跳、群消息没读完：
+  定时任务失败、本机（Mac）每小时任务没报心跳、群消息没读完：
   健康巡检每轮（工作时间 10 分钟一轮）按当前情况整份同步（``sync_system_issues``），好了自动关。
 
 关注不推、不进值班台；异常进值班台按四级办（第十节）。私有内容不出这家企业：待办和报错日志都在本企业自己的账本里。
@@ -47,8 +47,6 @@ HEALTH_WARNING = "health_warning"
 SOURCE_DOWN = "source_down"
 SOURCE_LAGGING = "source_lagging"
 JOB_FAILED = "job_failed"
-JOB_STUCK = "job_stuck"
-JOB_QUEUED = "job_queued"
 MAC_JOB_SILENT = "mac_job_silent"
 READ_OVERDUE = "read_overdue"
 WATCH_STALE = "watch_stale"
@@ -71,11 +69,6 @@ RULE_CATALOG_ROWS = (
      "采集恢复正常就自动结束。"),
     (JOB_FAILED, "定时任务失败", "system", "系统出问题", "定时任务", "dashboard_only",
      "这项定时任务下一次跑成功就自动结束。"),
-    (JOB_STUCK, "排队卡住", "system", "系统出问题", "排队请求", "dashboard_only",
-     "请求开始跑或被撤下就自动结束。"),
-    # 前面有请求在跑、队伍在动，只是排得久：关注，不交值班台（所有者 12-06“异常变多了”）。
-    (JOB_QUEUED, "排队等得久", "system", "系统出问题", "排队请求", "dashboard_only",
-     "轮到开始跑或被撤下就自动结束；前面那件卡住了会另报“排队卡住”。"),
     # 群消息收到后过了静默窗口还没读完：业务事实没入账，算异常不算一般告警（所有者 12-07：“这种没读单或读单失败为什么不报异常”）。
     (READ_OVERDUE, "群消息没读完", "system", "系统出问题", "群消息", "dashboard_only",
      "这些消息读完（入账、转待审或确认不用记）就自动结束。"),
@@ -89,7 +82,7 @@ RULE_CATALOG_ROWS = (
     (MAC_JOB_SILENT, "本机定时任务停了", "system", "系统出问题", "定时任务", "urgent_attention",
      "这项任务重新报上心跳就自动结束。"),
 )
-_WATCH_BY_DEFAULT = (HEALTH_WARNING, SOURCE_LAGGING, JOB_QUEUED)
+_WATCH_BY_DEFAULT = (HEALTH_WARNING, SOURCE_LAGGING)
 NATIVE_RULE_BEHAVIOR = {
     **{code: {"duty_case_hint": _HINT} for code, *_ in RULE_CATALOG_ROWS if code not in _WATCH_BY_DEFAULT},
     **{code: {"native_kind": "关注"} for code in _WATCH_BY_DEFAULT},
@@ -104,8 +97,6 @@ PROGRAM_ERROR_TYPES: tuple[type[BaseException], ...] = (
 _REPORT_INTERVAL_SECONDS = 600  # 同一个错在本进程里 10 分钟只写一次报错日志
 _recent_reports: dict[str, float] = {}
 _recent_lock = threading.Lock()
-_REPLAY_WAIT_MINUTES = 60
-_REPLAY_RUN_HOURS = 6  # 一件回放跑了这么久还没完，算它卡住
 _KEY_SUBJECT = re.compile(r"[^0-9A-Za-z_.-]+")
 
 
@@ -255,7 +246,7 @@ def _health_items(snapshot: dict[str, Any]) -> tuple[dict[str, list[dict[str, An
         title = str(alert.get("title") or "").strip()
         if not title:
             continue
-        if title.startswith("总监健康快照刷新失败") or title == "健康快照尚未生成":
+        if title.startswith("总监健康快照刷新失败"):
             partial = True
         code = HEALTH_CRITICAL if alert.get("severity") == "critical" else HEALTH_WARNING
         items[code].append({"key": _key(code, f"{alert.get('module') or ''}|{title}"), "description": _description(
@@ -332,59 +323,6 @@ async def _failed_job_items() -> list[dict[str, Any]] | None:
         return None
 
 
-def _replay_queue_items(now: datetime | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """副本回放排队，返回（卡住，排得久）。队列不在这台机器上就都不判。
-
-    - 前面有请求在跑（队伍在动），排着的超过一小时只算“排队等得久”（关注）；
-    - 正在跑的那件跑了 6 小时还没完，或者没有在跑的、排着的超过一小时没开始（发版、内存、磁盘挡着），算“排队卡住”（异常）。
-    """
-    root = Path(settings.replay_queue_root)
-    incoming = root / "requests" / "incoming"
-    if not incoming.is_dir():
-        return [], []
-    now = now or datetime.now(timezone.utc)
-
-    def status_of(request_id: str) -> dict[str, Any]:
-        try:
-            return json.loads((root / "results" / request_id / "status.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-
-    def local(instant: datetime) -> str:
-        from zoneinfo import ZoneInfo
-
-        return instant.astimezone(ZoneInfo(settings.business_timezone)).strftime("%Y-%m-%d %H:%M:%S")
-
-    stuck, queued = [], []
-    running = sorted((root / "requests" / "running").glob("*.json"))
-    for path in running:
-        started = _parse_instant(status_of(path.stem).get("at"))
-        if started and now - started > timedelta(hours=_REPLAY_RUN_HOURS):
-            stuck.append({"key": _key(JOB_STUCK, f"replay-{path.stem}"), "description": _description(
-                对象=f"副本回放请求 {path.stem}",
-                原因=f"开始跑了 {int((now - started).total_seconds() // 3600)} 小时还没完，后面的都在等它",
-                来源="副本回放排队", 业务时间=local(started))})
-    for path in sorted(incoming.glob("*.json")):
-        try:
-            submitted = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
-        except OSError:
-            continue
-        waited = now - submitted
-        if waited < timedelta(minutes=_REPLAY_WAIT_MINUTES):
-            continue
-        minutes = int(waited.total_seconds() // 60)
-        if running:
-            queued.append({"key": _key(JOB_QUEUED, f"replay-{path.stem}"), "description": _description(
-                对象=f"副本回放请求 {path.stem}", 原因=f"排了 {minutes} 分钟还没轮到，前面有请求在跑",
-                来源="副本回放排队", 业务时间=local(submitted))})
-            continue
-        why = str(status_of(path.stem).get("why") or "没有请求在跑，队列也没开始它")
-        stuck.append({"key": _key(JOB_STUCK, f"replay-{path.stem}"), "description": _description(
-            对象=f"副本回放请求 {path.stem}", 原因=f"排了 {minutes} 分钟没开始：{why}"[:500],
-            来源="副本回放排队", 业务时间=local(submitted))})
-    return stuck, queued
-
-
 def _runtime_alert_items(now: datetime | None = None) -> list[dict[str, Any]] | None:
     """正式机运行告警（``runtime_health_alert.py`` 每 5 分钟写的决定文件）：已确认的严重故障开一件“系统故障”；
     决定文件超过 30 分钟没更新，说明告警定时器自己停了，也算一件。这台机器上没有这个文件就不判；读坏了返回 None（只开不关）。"""
@@ -399,13 +337,13 @@ def _runtime_alert_items(now: datetime | None = None) -> list[dict[str, Any]] | 
     evaluated = _parse_instant(decision.get("evaluated_at"))
     if evaluated is None or now - evaluated > timedelta(minutes=30):
         return [{"key": _key(HEALTH_CRITICAL, "runtime-alert-timer"), "description": _description(
-            对象="正式机运行告警没在跑", 原因=f"告警决定最后更新于 {decision.get('evaluated_at') or '（读不到）'}，超过 30 分钟",
-            来源="正式机运行告警", 业务时间=_now_text())}]
+            对象="服务器运行告警没在跑", 原因=f"告警决定最后更新于 {decision.get('evaluated_at') or '（读不到）'}，超过 30 分钟",
+            来源="服务器运行告警", 业务时间=_now_text())}]
     if decision.get("lifecycle_status") != "open":
         return []
     title = str(decision.get("title") or "系统严重故障").removeprefix("BizHub 系统告警：")
     return [{"key": _key(HEALTH_CRITICAL, f"runtime-{decision.get('incident_seq') or title}"), "description": _description(
-        对象=title, 原因=str(decision.get("body") or "")[:500], 来源="正式机运行告警",
+        对象=title, 原因=str(decision.get("body") or "")[:500], 来源="服务器运行告警",
         业务时间=str(decision.get("incident_started_at") or "")[:19].replace("T", " "))}]
 
 
@@ -442,40 +380,6 @@ async def _mac_job_items(now: datetime | None = None) -> list[dict[str, Any]] | 
     return items
 
 
-# 业务提醒巡检（委外、库存销售盘点、加工、生产四类，洁净核心 3C 从账本扩展包搬到后端健康巡检里跑）连续几轮没跑成才报：
-# 发版重启那一两轮读不到账本是常事，不为它惊动值班台。为什么要报（#4269）：以前某一类出错只写日志，这一类提醒会静悄悄停掉。
-_PATROL_FAIL_ROUNDS = 3
-
-
-def _soft_attention_patrol_items() -> list[dict[str, Any]] | None:
-    """业务提醒巡检某一类连续几轮没跑成，算“定时任务失败”；下一轮跑成自动关。状态读不到这轮不判。"""
-    from backend.modules.platform.agent_attention.public import read_external_soft_attention_patrol_state
-
-    try:
-        state = read_external_soft_attention_patrol_state()
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("soft attention patrol state unreadable: %s", exc)
-        return None
-    from zoneinfo import ZoneInfo
-
-    def local(value: Any) -> str:
-        instant = _parse_instant(value)
-        return instant.astimezone(ZoneInfo(settings.business_timezone)).strftime("%Y-%m-%d %H:%M") if instant else ""
-
-    items = []
-    for name, row in state.items():
-        failures = int(row.get("consecutive_failures") or 0)
-        if failures < _PATROL_FAIL_ROUNDS:
-            continue
-        last = local(row.get("last_success_at"))
-        items.append({"key": _key(JOB_FAILED, f"soft_attention_{name}"), "description": _description(
-            对象=f"业务提醒巡检：{row.get('label') or name}",
-            原因=(f"连续 {failures} 轮没跑成（{row.get('last_error') or '原因没记到'}）；"
-                  f"{'最后一次跑成是 ' + last if last else '还没跑成过'}，这一类提醒在跑成之前不会更新，跑成后自动从那时起补查"),
-            来源="健康巡检", 业务时间=local(row.get("first_failed_at")) or _now_text())})
-    return items
-
-
 def _per_use_capped_items() -> list[dict[str, Any]] | None:
     """今天按量付费模型花费到了每天上限（兜底已停）。读不到用量这轮不判。"""
     from backend.modules.platform.agent_runtime.public import agent_model_routing
@@ -500,7 +404,7 @@ _WATCH_STALE_HOURS = 6
 
 
 def _stale_watch_items(todos: list[dict[str, Any]], now: datetime | None = None) -> list[dict[str, Any]]:
-    """规则默认归关注的系统问题（告警、来源滞后、排队等得久……）挂了 6 小时还开着、也没人写过关注原因：
+    """规则默认归关注的系统问题（告警、来源滞后）挂了 6 小时还开着、也没人写过关注原因：
     本该自己好却没好，多半是判法或链条有毛病（12-06“群消息没读完”误报就是这样），另开一条异常交值班台查。
     原来那条关掉，这条下一轮跟着关；值班台或所有者写过关注原因的（认定只需留意）不再升。"""
     from zoneinfo import ZoneInfo
@@ -567,17 +471,13 @@ async def sync_system_issues(snapshot: dict[str, Any]) -> dict[str, int]:
     jobs = await _failed_job_items()
     runtime = _runtime_alert_items()
     mac_jobs = await _mac_job_items()
-    replay_stuck, replay_queued = _replay_queue_items()
     read_overdue = _read_overdue_items(snapshot)
     per_use = _per_use_capped_items()
-    patrols = _soft_attention_patrol_items()
     plan: list[tuple[str, list[dict[str, Any]], bool]] = [
         (HEALTH_CRITICAL, health[HEALTH_CRITICAL] + (runtime or []), health_partial or runtime is None),
         (HEALTH_WARNING, health[HEALTH_WARNING], health_partial),
         *((code, rows, sources_partial) for code, rows in sources.items()),
-        (JOB_FAILED, (jobs or []) + (patrols or []), jobs is None or patrols is None),
-        (JOB_STUCK, replay_stuck, False),
-        (JOB_QUEUED, replay_queued, False),
+        (JOB_FAILED, jobs or [], jobs is None),
         (MAC_JOB_SILENT, mac_jobs or [], mac_jobs is None),
         (READ_OVERDUE, read_overdue or [], read_overdue is None),
         (PER_USE_CAPPED, per_use or [], per_use is None),

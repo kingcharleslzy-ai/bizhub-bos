@@ -321,7 +321,6 @@ export function useOpsBoard(options: OpsBoardOptions) {
   const BASIC: Array<{ key: string, match: RegExp, group: string, name: string, scope: string }> = [
     { key: 'ingest', match: /ingest|消息同步/i, group: '微信', name: '收群消息', scope: '三个业务群的消息进系统' },
     { key: 'private-qa', match: /私聊/, group: '微信', name: '微信里问系统', scope: '你在私聊里提问、系统回答' },
-    { key: 'backup-qa', match: /备用|ClawBot/i, group: '微信', name: '备用问答', scope: '主问答坏了时顶上；没人问时在休眠' },
     { key: 'push', match: /主动|WorkTool|发送/i, group: '微信', name: '主动发微信', scope: '早晚报、告警、问你确认' },
     { key: 'backend', match: /^$/, group: '后台', name: '', scope: '页面、接口、数据库' },
   ]
@@ -348,10 +347,6 @@ export function useOpsBoard(options: OpsBoardOptions) {
         last = `${when(latest)} 收到`
         lines.push(`最近一条群消息 ${when(latest)} 收到。`)
       }
-    } else if (meta.key === 'backup-qa') {
-      const channel = wechat.value?.channel_status || digests.value.supervisor_channel || {}
-      const used = serverTime(channel.last_used_at)
-      if (used) lines.push(`上次用到是 ${when(used)}。`)
     } else if (meta.key === 'push') {
       // 最近发的那一种（早报 / 晚报），写最先发出的那个时间（主微信先发）。
       const sent = todayBriefs.value
@@ -422,7 +417,7 @@ export function useOpsBoard(options: OpsBoardOptions) {
   })
 
   const GROUP_ORDER = ['微信', '后台', '外面拉来的数据']
-  const ROW_ORDER = ['ingest', 'private-qa', 'backup-qa', 'push', 'backend', 'agents',
+  const ROW_ORDER = ['ingest', 'private-qa', 'push', 'backend', 'agents',
     'src:sf_laas', 'src:deli_attendance', 'src:attendance', ...MESSAGE_SOURCE_CONFIG.mail.sourceKeys.map(key => 'src:' + key), 'src:sgcc_electricity', 'src:sgcc', 'src:tax_invoice_archive']
   function rowRank(row: StatusRow) {
     const index = ROW_ORDER.indexOf(row.key)
@@ -914,8 +909,8 @@ export function useOpsBoard(options: OpsBoardOptions) {
   const sendErrors = useScopedRead(() => failedPushId.value, () => (failedPushId.value ? useSendErrors(failedPushId.value) : null))
 
 
-  // 分房间：微信里问系统、备用问答、主动发微信归总监室；收群消息（喂读单助手）、后台、外面拉来的数据归设备间。
-  const DIRECTOR_KEYS = ['private-qa', 'backup-qa', 'push']
+  // 分房间：微信里问系统、主动发微信归总监室；收群消息（喂读单助手）、后台、外面拉来的数据归设备间。
+  const DIRECTOR_KEYS = ['private-qa', 'push']
   const directorRows = computed(() => statusRows.value.filter((row) => DIRECTOR_KEYS.includes(row.key)))
   const deviceRows = computed(() => statusRows.value.filter((row) => !DIRECTOR_KEYS.includes(row.key)))
   const DEVICE_GROUPS: Array<[string, string]> = [['微信', '收群消息'], ['后台', '后台'], ['外面拉来的数据', '外面拉来的数据']]

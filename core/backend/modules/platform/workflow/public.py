@@ -13,25 +13,8 @@ def job_factory() -> None:
     return None
 
 
-def registered_tool_ids() -> tuple[str, ...]:
-    return ()
-
-
 def __getattr__(name: str):
-    if name in {
-        "abandon_stale_workflow_runs",
-        "attach_workflow_artifact",
-        "ensure_workflow_definition",
-        "finish_workflow_run",
-        "link_workflow_business_entity",
-        "record_workflow_step",
-        "start_workflow_run",
-        "summarize_workflow_runs",
-        "workflow_run_to_dict",
-        "get_workflow_run",
-        "list_workflow_runs",
-        "WorkflowLedgerUnavailable",
-    }:
+    if name in {"abandon_stale_workflow_runs", "list_workflow_runs"}:
         from . import workflow_ledger_service as _workflow_ledger_service
 
         return getattr(_workflow_ledger_service, name)
@@ -45,11 +28,7 @@ def task_store():
 
 
 __all__ = [
-    "MODULE_ID", "module_is_enabled", "task_store",
-    "abandon_stale_workflow_runs", "attach_workflow_artifact", "ensure_workflow_definition",
-    "finish_workflow_run", "link_workflow_business_entity", "record_workflow_step",
-    "start_workflow_run", "summarize_workflow_runs", "workflow_run_to_dict",
-    "get_workflow_run", "list_workflow_runs", "WorkflowLedgerUnavailable",
+    "MODULE_ID", "module_is_enabled", "task_store", "abandon_stale_workflow_runs", "list_workflow_runs",
 ]
 
 

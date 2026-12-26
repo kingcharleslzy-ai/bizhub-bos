@@ -51,7 +51,7 @@ def _scan_sources() -> tuple[dict[str, Any], ...]:
                     fields=("name", "report_date", "reference_type", "reference_name", "item_code", "batch_no", "status",
                             "docstatus", "owner", "modified"),
                     filters=scanned, order_by="modified desc", limit=50),
-        list_source("scan_job_cards", "还没完工的工序卡（报工时选）", "Job Card",
+        list_source("scan_job_cards", "还没完工的工序卡（看做到几件；报工在手机“扫一扫”，插件打开才有）", "Job Card",
                     fields=("name", "work_order", "operation", "production_item", "for_quantity", "total_completed_qty", "status"),
                     filters={"company": "$company", "docstatus": 0}, order_by="modified desc", limit=100),
     )
@@ -61,7 +61,8 @@ VIEW_CATALOG_ENTRIES: tuple[dict[str, Any], ...] = (
     view_entry(
         "entry.workbench", "录入", ("记一笔", "录单", "手动录入", "接客户订单", "采购下单", "发货出库", "到货入库", "我的草稿", "待入账"),
         "员工手动录入：接客户订单、采购下单、发货出库、到货入库四类，员工只存草稿，有入账权的人预览后入账。"
-        "左栏我的草稿、待入账，一行一张；不含收款、付款、销售单。手机扫码办事（查批次在哪几个仓、移库、报工、质检）的数也登记在这页。",
+        "左栏我的草稿、待入账，一行一张；不含收款、付款、销售单。"
+        "手机扫码办事不在这页办，在手机“今天 → 扫一扫”（有这一行的公司），只是数登记在这里：查批次、移库一直有，报工、质检要先打开插件“车间报工、质检”，工单和工序卡在账本后台开。",
         "entry-workbench", nav=view_nav("entry", "录入", landing_rank=0),
         sources=(*_sources(), *_scan_sources()),
     ),

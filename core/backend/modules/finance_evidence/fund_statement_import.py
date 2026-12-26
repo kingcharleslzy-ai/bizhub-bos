@@ -5,11 +5,15 @@
 并先读本账户所属银行在官方 Bank 上登记的列映射（bank_transaction_mapping），再补常见表头别名。
 - 先选定资金账户和币种；处理中、待结算的不入账；交易订单表、商户结算汇总不当单笔流水。
 - 防重按“资金账户＋机构流水号＋方向金额”核正式流水：同一文件换列重投零增量；已有回单记成的付款单只预选，
-  须本人确认后在官方对账工具逐笔核销；缺唯一标识、同号异额进原生待办。
+  须本人确认后在官方对账工具逐笔核销；同号异额进原生待办。
+- 不少银行导出的明细没有流水号栏。这种行照官方银行流水导入的比法，按“账户＋日期＋方向金额＋对方＋摘要”认，
+  文件里有几行一样的，账上就该有几笔：账上已有的不重建，多出来的才建。同日同额但对方或摘要不同的，账上那笔
+  说不清是不是它，进待办。为什么不整行拦下：没有这一栏的银行，每一行都得手工登记，等于不能导入。
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, replace
 from datetime import date
@@ -26,7 +30,7 @@ _CENT = Decimal("0.01")
 # 规范字段 → 常见表头（去空白、去括号单位后比较）。官方 Bank 的列映射另外叠加在前面。
 COLUMNS = {
     "date": ("交易日期", "记账日期", "交易时间", "记账时间", "发生时间", "入账时间", "日期", "date", "transactiondate"),
-    "reference": ("资金流水单号", "账务流水号", "交易流水号", "银行流水号", "流水号", "交易参考号", "凭证号",
+    "reference": ("资金流水单号", "账务流水号", "交易流水号", "银行流水号", "流水号", "支付宝流水号", "交易参考号", "凭证号",
                   "transactionid", "referencenumber"),
     "deposit": ("贷方发生额", "收入金额", "收入", "贷方金额", "deposit"),
     "withdrawal": ("借方发生额", "支出金额", "支出", "借方金额", "withdrawal"),
@@ -68,7 +72,10 @@ class Line:
     kind: str = "normal"    # normal / fee
     status: str = "settled"
 
-    def key(self, account: str) -> tuple[str, str, str, str]:
+    def key(self, account: str) -> tuple[str, ...]:
+        if not self.reference:
+            return (account, self.date, self.direction, str(self.amount),
+                    self.counterparty[:140].strip(), self.description[:500].strip())
         return account, self.reference, self.direction, str(self.amount)
 
     def view(self) -> dict:
@@ -242,8 +249,43 @@ async def _existing(erp, bank_account: str, references: list[str]) -> dict[str, 
     return found
 
 
+async def _existing_unnumbered(erp, bank_account: str, dates: list[str]) -> list[dict]:
+    """没有流水号的行拿来比的账上流水：本账户、文件里这些无号行的日期范围内、未作废的。"""
+    if not dates:
+        return []
+    return await erp.list("Bank Transaction", fields=["name", "date", "transaction_id", "deposit", "withdrawal",
+                                                      "bank_party_name", "description", "docstatus"],
+                          filters=[["bank_account", "=", bank_account],
+                                   ["date", "between", [min(dates), max(dates)]], ["docstatus", "<", 2]], live=True)
+
+
+def _classify_unnumbered(line: Line, bank_account: str, rows: list[dict], nth: int, in_file: set) -> dict:
+    """没有流水号的一行：这是文件里第 nth 行一模一样的，账上一样的不足 nth 笔才算新的一笔。
+    ``in_file`` 是这份文件所有无号行的身份：账上那笔就是文件里另一行时，不拿来怀疑这一行。"""
+    field = "deposit" if line.direction == "in" else "withdrawal"
+    near = [row for row in rows if str(row.get("date") or "")[:10] == line.date and money(row.get(field)) == line.amount]
+
+    def identity(row: dict) -> tuple | None:
+        return None if row.get("transaction_id") else replace(
+            line, reference="", counterparty=str(row.get("bank_party_name") or ""),
+            description=str(row.get("description") or "")).key(bank_account)
+    same = [row for row in near if identity(row) == line.key(bank_account)]
+    if any(row.get("docstatus") == 0 for row in same):
+        return {"kind": "review", "bank_transactions": [r["name"] for r in same],
+                "reason": "同一笔已有未提交的草稿流水，请先在原生页面处理草稿"}
+    if len(same) >= nth:
+        return {"kind": "already", "bank_transaction": same[nth - 1]["name"], "reason": "已导入，不重复建流水"}
+    other = [row["name"] for row in near if row not in same and identity(row) not in in_file]
+    if other:
+        return {"kind": "review", "bank_transactions": other,
+                "reason": "这份明细没有流水号，账上同一天已有同金额的流水，对方或摘要不同，请核对是不是同一笔"}
+    return {"kind": "new"}
+
+
 async def _vouchers(erp, company: str, gl_account: str, line: Line) -> list[str]:
     """已由回单截图记成的付款单（同参考号、同资金科目、同方向同额）：导入流水后只预选它核销，不另记收付款。"""
+    if not line.reference:
+        return []
     field = "paid_to" if line.direction == "in" else "paid_from"
     amount_field = "received_amount" if line.direction == "in" else "paid_amount"
     rows = await erp.list("Payment Entry", fields=["name", amount_field],
@@ -255,8 +297,6 @@ async def _vouchers(erp, company: str, gl_account: str, line: Line) -> list[str]
 def _classify(line: Line, bank_account: str, rows: list[dict], ambiguous_in_file: bool) -> dict:
     """一条明细对正式流水的判断，预览和执行共用：只有已提交且流水号、方向、金额都相同的才算已导入。
     同一流水号在文件里有几种收支、或账上同号不同额、或只有草稿，都不建、进待办，不静默跳过。"""
-    if not line.reference:
-        return {"kind": "review", "reason": "缺机构流水号，无法防重，请本人核对后在原生页面登记"}
     if ambiguous_in_file:
         return {"kind": "review", "reason": "同一流水号在文件里有不同收支或金额，进待办核实"}
     field = "deposit" if line.direction == "in" else "withdrawal"
@@ -279,6 +319,10 @@ async def statement_preview(erp, *, company: str, bank_account: str, currency: s
     parsed = parse_statement(file_name, content, currency=currency.upper(), bank_mapping=context["mapping"])
     references = sorted({line.reference for line in parsed["lines"] if line.reference})
     existing = await _existing(erp, context["bank_account"], references)
+    unnumbered = await _existing_unnumbered(erp, context["bank_account"],
+                                            [line.date for line in parsed["lines"] if not line.reference])
+    in_file = {line.key(context["bank_account"]) for line in parsed["lines"] if not line.reference}
+    counts: dict[tuple, int] = {}
     new, already, review = [], [], []
     keys_by_reference: dict[str, set] = {}
     for line in parsed["lines"]:
@@ -286,18 +330,23 @@ async def statement_preview(erp, *, company: str, bank_account: str, currency: s
             keys_by_reference.setdefault(line.reference, set()).add(line.key(context["bank_account"]))
     seen: set = set()
     for line in parsed["lines"]:
-        verdict = _classify(line, context["bank_account"], existing.get(line.reference, []),
-                            len(keys_by_reference.get(line.reference, ())) > 1)
-        if verdict["kind"] == "new" and line.key(context["bank_account"]) in seen:
-            verdict = {"kind": "already", "reason": "本文件内重复行"}
-        seen.add(line.key(context["bank_account"]))
+        key = line.key(context["bank_account"])
+        nth = counts[key] = counts.get(key, 0) + 1
+        if not line.reference:
+            verdict = _classify_unnumbered(line, context["bank_account"], unnumbered, nth, in_file)
+        else:
+            verdict = _classify(line, context["bank_account"], existing.get(line.reference, []),
+                                len(keys_by_reference.get(line.reference, ())) > 1)
+            if verdict["kind"] == "new" and key in seen:
+                verdict = {"kind": "already", "reason": "本文件内重复行"}
+        seen.add(key)
         if verdict["kind"] == "already":
             already.append({**line.view(), **{k: v for k, v in verdict.items() if k != "kind"}})
         elif verdict["kind"] == "review":
             review.append({**line.view(), **{k: v for k, v in verdict.items() if k != "kind"}})
         else:
             vouchers = await _vouchers(erp, company, context["gl_account"], line)
-            new.append({**line.view(), "preselected": vouchers[0] if len(vouchers) == 1 else None,
+            new.append({**line.view(), "nth": nth, "preselected": vouchers[0] if len(vouchers) == 1 else None,
                         "voucher_candidates": vouchers})
     return {"action": "fund_statement_import", "company": company, "bank_account": context["bank_account"],
             "currency": currency.upper(), "file_name": file_name, "new": new, "already": already,
@@ -305,6 +354,9 @@ async def statement_preview(erp, *, company: str, bank_account: str, currency: s
 
 
 def _source_key(bank_account: str, line: dict) -> str:
+    if not line["reference"]:
+        digest = hashlib.sha256(f"{line['counterparty'][:140]}\n{line['description'][:500]}".encode()).hexdigest()[:16]
+        return f"bizhub:bank_txn:{bank_account}:{line['date']}:{digest}:{line['nth']}:{line['direction']}:{line['amount']}"
     return f"bizhub:bank_txn:{bank_account}:{line['reference']}:{line['direction']}:{line['amount']}"
 
 
@@ -313,16 +365,27 @@ async def statement_apply(erp, preview: dict, *, user: str) -> dict:
     预选的付款单不在这里核销：本人确认后在官方对账工具逐笔核（native_funds 已有的 reconcile_vouchers 路径）。"""
     await _need(erp, "Bank Transaction", "create", "submit")
     created, skipped, conflicts = [], [], []
+
+    def as_line(line: dict) -> Line:
+        return Line(line["row"], line["date"], line["reference"], line["direction"], Decimal(line["amount"]),
+                    preview["currency"], line["counterparty"], line["description"])
+    in_file = {as_line(line).key(preview["bank_account"])
+               for line in (*preview["new"], *preview["already"], *preview["review"]) if not line["reference"]}
     for line in preview["new"]:
         key = _source_key(preview["bank_account"], line)
-        again = (await _existing(erp, preview["bank_account"], [line["reference"]])).get(line["reference"], [])
-        line_obj = Line(line["row"], line["date"], line["reference"], line["direction"], Decimal(line["amount"]),
-                        preview["currency"], line["counterparty"], line["description"])
-        verdict = _classify(line_obj, preview["bank_account"], again, False)
+        line_obj = as_line(line)
+        if line["reference"]:
+            again = (await _existing(erp, preview["bank_account"], [line["reference"]])).get(line["reference"], [])
+            verdict = _classify(line_obj, preview["bank_account"], again, False)
+        else:
+            verdict = _classify_unnumbered(
+                line_obj, preview["bank_account"],
+                await _existing_unnumbered(erp, preview["bank_account"], [line["date"]]), line["nth"], in_file)
         if verdict["kind"] != "new":
             # 预览后账上有了同号流水：已提交同额的算已导入；其余不建，照实回报。
             (skipped if verdict["kind"] == "already" else conflicts).append(
-                verdict.get("bank_transaction") or {"reference": line["reference"], "reason": verdict["reason"]})
+                verdict.get("bank_transaction") or {"reference": line["reference"] or f"第 {line['row']} 行",
+                                                    "reason": verdict["reason"]})
             continue
         amount = float(Decimal(line["amount"]))
         doc = await erp.insert("Bank Transaction", {

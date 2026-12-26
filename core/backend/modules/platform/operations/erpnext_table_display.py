@@ -144,15 +144,6 @@ def _display_key(table: Mapping[str, Any]) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def cached_display(table: Mapping[str, Any]) -> dict[str, Any] | None:
-    """已经算好的这张表的显示规矩（同步取，没算过或不是 ERPNext 表回 None）。"""
-
-    if not table.get("erp"):
-        return None
-    entry = _DISPLAY.get(_display_key(table))
-    return entry[1] if entry and entry[0] > monotonic() else None
-
-
 async def table_display(table: Mapping[str, Any]) -> dict[str, Any] | None:
     """这张 ERPNext 原始表各栏怎么显示：{栏: {label, format?, enum?, hidden?}}；不是 ERPNext 表或读不到回 None。"""
 

@@ -1,0 +1,22 @@
+{
+  "dependencies": [
+    "kernel.profile_registry",
+    "master_data",
+    "trade_core",
+    "kernel.runtime",
+    "platform.operations"
+  ],
+  "module_id": "inventory",
+  "package": {
+    "backend": "backend.modules.inventory",
+    "public_api": "backend.modules.inventory.public:count_rows"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "capabilities": {
+    "provides": [
+      "inventory.movement",
+      "inventory.balance",
+      "inventory.stocktake"
+    ]
+  }
+}

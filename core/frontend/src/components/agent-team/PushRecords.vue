@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // 总监主动发的微信（原“运行预警 · 微信推送”页）：一件事一行（主、备微信合并，同一天同类确认合并），按天折叠，
 // 可按类型看；点一行就地展开发到哪、几点发的，微信原文和发送出错记录收在“更多依据”。
+import { ChevronRight } from '@lucide/vue'
 import UiButton from '../ui/UiButton.vue'
+import UiFold from '../ui/UiFold.vue'
 import UiTabs from '../ui/UiTabs.vue'
 import UiTag from '../ui/UiTag.vue'
 import type { OpsBoard } from './opsBoard'
@@ -25,10 +27,9 @@ function toggle(key: string) {
     <p v-else-if="!board.pushDays.value.length" class="push__muted">{{ board.typeFilter.value === 'all' ? '最近没有推送' : '最近没有这类推送' }}</p>
     <section v-for="entry in board.pushDays.value" :key="entry.day" class="push__day">
       <button type="button" class="push__head" :aria-expanded="board.dayOpen(entry)" @click="board.toggleDay(entry)">
-        <strong>{{ board.dayTitle(entry.day) }}</strong>
+        <ChevronRight :size="14" :stroke-width="1.75" aria-hidden="true" /><strong>{{ board.dayTitle(entry.day) }}</strong>
         <span class="push__summary">· {{ entry.summary }}<template v-if="entry.day === board.todayKey && board.eveningDue.value"> · {{ board.eveningDue.value }}</template></span>
         <span v-if="entry.failed" class="push__hint">{{ entry.failed }} 条没发出去</span>
-        <span aria-hidden="true">{{ board.dayOpen(entry) ? '▾' : '▸' }}</span>
       </button>
       <template v-if="board.dayOpen(entry)">
         <div v-for="item in entry.items" :key="item.key" class="push__item" :class="{ 'is-open': board.selectedKey.value === item.key }">
@@ -46,8 +47,7 @@ function toggle(key: string) {
             <p v-if="item.muted">{{ item.muted }}。</p>
             <p v-for="(line, index) in board.channelSummary(item)" :key="index">{{ line }}。</p>
             <div v-if="item.jump" class="push__jump"><UiButton :to="item.jump.to">{{ item.jump.action }}</UiButton></div>
-            <details class="push__more">
-              <summary>更多依据</summary>
+            <UiFold class="push__more" title="更多依据">
               <p class="push__muted">微信原文</p>
               <pre v-for="(text, index) in [...new Set(item.originals)]" :key="index">{{ text }}</pre>
               <p v-for="(channel, index) in item.channels" :key="`c${index}`">{{ channel.name }}：{{ board.when(channel.time) }} · {{ board.channelStatusText(channel.status) }}</p>
@@ -55,7 +55,7 @@ function toggle(key: string) {
                 <p class="push__muted">发送出错记录：</p>
                 <p v-for="row in board.sendErrors.value.data" :key="row.name">{{ row.creation.slice(5, 16) }} {{ board.plain(row.method || '') }}</p>
               </template>
-            </details>
+            </UiFold>
           </div>
         </div>
       </template>
@@ -71,10 +71,12 @@ function toggle(key: string) {
 .push__bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--ds-space-2); }
 .push__day { display: grid; gap: 2px; min-width: 0; }
 .push__head {
-  display: flex; align-items: baseline; gap: var(--ds-space-2); width: 100%; padding: 6px var(--ds-space-2);
+  display: flex; align-items: center; gap: var(--ds-space-2); width: 100%; padding: 6px var(--ds-space-2) 6px 0;
   border: 0; border-bottom: 1px solid var(--ds-line); background: transparent; color: var(--ds-text);
   font: inherit; font-size: var(--ds-fs-caption); text-align: left; cursor: pointer;
 }
+.push__head svg { flex: none; color: var(--ds-muted); }
+.push__head[aria-expanded='true'] svg { transform: rotate(90deg); }
 .push__summary { flex: 1; min-width: 0; overflow: hidden; color: var(--ds-secondary); text-overflow: ellipsis; white-space: nowrap; }
 .push__item { border-radius: var(--ds-radius); }
 .push__item.is-open { background: var(--ds-card-soft); }
@@ -92,7 +94,6 @@ function toggle(key: string) {
 .push__detail p { margin: 0; }
 .push__kicker { color: var(--ds-muted); font-size: var(--ds-fs-tag); }
 .push__jump { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--ds-space-2); color: var(--ds-secondary); }
-.push__more summary { color: var(--ds-muted); cursor: pointer; }
 .push__more p { margin: var(--ds-space-1) 0 0; color: var(--ds-secondary); }
 .push__more pre { max-height: 240px; margin: var(--ds-space-1) 0 0; overflow: auto; font-size: var(--ds-fs-tag); white-space: pre-wrap; }
 .push__muted { margin: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); }

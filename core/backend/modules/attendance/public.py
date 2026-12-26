@@ -58,13 +58,6 @@ def supervisor_policy_contribution():
     return provide()
 
 
-async def ensure_morning_attendance_followup(*args, **kwargs):
-    """Formal ``attendance.morning-followup`` job entrypoint."""
-    from .morning_followup_job import ensure_morning_attendance_followup as run
-
-    return await run(*args, **kwargs)
-
-
 __all__ = [
     "AttendanceOwnerError",
     "AttendanceImportPreview",
@@ -78,7 +71,6 @@ __all__ = [
     "build_morning_attendance_brief",
     "build_morning_attendance_brief_result",
     "supervisor_policy_contribution",
-    "ensure_morning_attendance_followup",
 ]
 
 

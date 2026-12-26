@@ -26,7 +26,6 @@ from backend.modules.platform.agent_runtime.local_image_normalize_service import
     convert_hevc_bytes_to_jpeg_bytes,
     maybe_convert_wxgf_base64_to_jpeg_base64,
 )
-from backend.kernel.runtime.cache_invalidation_service import invalidate_business_read_caches
 from backend.modules.platform.evidence.public import media_delivery_policy
 from backend.modules.platform.evidence.image_preview_cache_service import load_cached_preview, prepare_browser_preview, store_cached_preview
 from backend.modules.platform.evidence.live_media_resolver import resolve_live_media_path_async
@@ -281,7 +280,6 @@ async def apply_business_source_correction(
             await _open_source_correction_review(db, message_id, record_type, str(exc))
         raise HTTPException(409, detail=str(exc)) from exc
     await db.commit()
-    invalidate_business_read_caches()
     await refresh_wechat_presentations_for_sources_safely(
         db,
         source_ids=[int(result.get("source_message_id") or 0)],

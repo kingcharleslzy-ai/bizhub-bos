@@ -28,13 +28,16 @@ from zoneinfo import ZoneInfo
 
 from .bot_cluster_catalog import (
     ALLOWED_REALTIME_BOT_TOOLS,
+    ARCHIVE_SEARCH_TOOL,
     BOT_SKILL_NAMES,
     BotCatalog,
     BotCatalogError,
     BotSpec,
     DEFAULT_SKILLS_DIR,
     ERP_READONLY_SQL_TOOL,
+    GENERIC_PAGE_CALIBER_RULES_ZH,
     OPEN_ERP_VIEW_TOOL,
+    PREVIEW_CUSTOMIZE_TOOL,
     PREVIEW_EDIT_TOOL,
     PREVIEW_THRESHOLD_TOOL,
     READ_TEAM_BOARD_TOOL,
@@ -44,6 +47,7 @@ from .bot_cluster_catalog import (
     READ_VIEW_DATA_TOOL,
     SHOW_ERP_ATTACHMENTS_TOOL,
     SHOW_RESULT_CARDS_TOOL,
+    SHOW_SETUP_CARD_TOOL,
     TRACE_DOCUMENT_CHAIN_TOOL,
     compose_bot_instructions,
     load_bot_catalog,
@@ -63,17 +67,19 @@ def _card_advice(advice: Any) -> dict[str, str]:
     """出卡助手给的一句建议与理由：去首尾空白、截到上限；没写就不放这一栏。"""
     text = " ".join(str(advice or "").split())[:CONFIRM_ADVICE_MAX]
     return {"advice": text} if text else {}
-DEFAULT_HISTORY_RUNS = 12
+# 近几轮连工具调用一起原样带给模型，不许只裁工具：裁掉后旧轮次只剩“我先查现值，再出确认卡”这半句，
+# 模型照着学，说完就停（12-24 样板公司；同一句真模型各问 30 次，裁到最近 4 次工具有 7～9 次只说不做，不裁 0 次）。
+# 一轮中位 8 千字、最大 3.4 万字，资料一起带以后留 8 轮。
+DEFAULT_HISTORY_RUNS = 8
 SUPERVISOR_TIMEZONE = "Asia/Shanghai"
 SUPERVISOR_DATETIME_FORMAT = "%Y-%m-%d %H:%M:%S (%A, UTC+8)"
 LEADER_TOOL_CALL_LIMIT = 18
 READONLY_AGENT_TOOL_CALL_LIMIT = 10
-MAX_HISTORY_TOOL_CALLS = 4
 MAX_SAME_REPORT_CALLS_PER_TURN = 4
 TEAM_MAX_ITERATIONS = 6
 PAST_SESSIONS_SEARCH_LIMIT = 5
-# Agno 连历史工具结果一起计数。为追问预留历史额度，本轮前 7 条无需压缩，也不向网关请求计数。
-TOOL_COMPRESSION_RESULT_LIMIT = MAX_HISTORY_TOOL_CALLS + 8
+# 只数本轮的工具结果，前 7 条不压缩，也不向网关请求计数。
+TOOL_COMPRESSION_RESULT_LIMIT = 8
 MAX_TOOL_CONTEXT_JSON_BYTES = 24 * 1024
 MAX_TOOL_CONTEXT_PREVIEW_ROWS = 50
 SESSION_SUMMARY_LAST_N_RUNS = 6
@@ -179,12 +185,8 @@ class BotTurnContext:
     readonly_sql_fn: Callable[[str], Awaitable[dict[str, Any]]] | None = None
     table_display_fn: Callable[[Mapping[str, Any]], Awaitable[dict[str, Any] | None]] | None = None
     readonly_compute_fn: Callable[..., Awaitable[dict[str, Any]]] | None = None
-    preview_edit_fn: Callable[..., Awaitable[Any]] | None = None
-    preview_create_fn: Callable[..., Awaitable[Any]] | None = None
     preview_work_item_fn: Callable[..., Awaitable[dict[str, Any]]] | None = None
     read_work_queue_fn: Callable[..., Awaitable[dict[str, Any]]] | None = None
-    write_permissions_fn: Callable[[str], tuple[str, ...]] | None = None
-    dataset_specs_fn: Callable[[], Mapping[str, Any]] | None = None
     views_loader_fn: Callable[[Mapping[str, Any]], list[dict[str, Any]]] | None = None
     column_dict_loader_fn: Callable[[], Mapping[str, Any] | None] | None = None
     preview_threshold_impact_fn: Callable[..., Awaitable[dict[str, Any]]] | None = None
@@ -257,17 +259,15 @@ def default_team_db_file() -> Path:
 _SHARED_TEAM_DBS: dict[str, Any] = {}
 
 
-def open_team_db(db_file: str | Path | None = None, *, shared: bool = True) -> Any:
+def open_team_db(db_file: str | Path | None = None) -> Any:
     from agno.db.sqlite import AsyncSqliteDb
 
     path = Path(db_file).resolve() if db_file is not None else default_team_db_file()
     path.parent.mkdir(parents=True, exist_ok=True)
     key = str(path)
-    if shared:
-        if key not in _SHARED_TEAM_DBS:
-            _SHARED_TEAM_DBS[key] = AsyncSqliteDb(db_file=key)
-        return _SHARED_TEAM_DBS[key]
-    return AsyncSqliteDb(db_file=key)
+    if key not in _SHARED_TEAM_DBS:
+        _SHARED_TEAM_DBS[key] = AsyncSqliteDb(db_file=key)
+    return _SHARED_TEAM_DBS[key]
 
 
 def resolve_model_config(
@@ -301,6 +301,8 @@ def resolve_model_config(
         ("kimi", exp_model or "kimi-k2-0905-preview",
          exp_base or str(settings.kimi_code_base_url or PROVIDER_DEFAULT_BASE_URLS["kimi"]).strip(),
          exp_key or str(settings.kimi_code_api_key or "").strip(), "chat_completions"),
+        ("other", exp_model or settings.other_model_id, exp_base or settings.other_model_base_url,
+         exp_key or settings.other_model_api_key, "chat_completions"),
         ("dashscope", exp_model or "qwen-plus",
          exp_base or str(settings.dashscope_base_url or PROVIDER_DEFAULT_BASE_URLS["dashscope"]).strip(),
          exp_key or str(settings.dashscope_api_key or "").strip(), "chat_completions"),
@@ -324,7 +326,29 @@ def resolve_model_config(
             return BotModelConfig(
                 provider=prov, model=mdl, base_url=url, api_key=key, reasoning_effort=effort, model_api=api_kind,
             )
-    raise BotRuntimeConfigError("尚未配置任何可用的大模型 API Key，请先在系统设置中填写任一厂家密钥")
+    raise BotRuntimeConfigError("未配置任何可用的大模型 API Key，请管理员到 定制 → 连接器 填一把")
+
+
+_NO_BALANCE = re.compile(r"insufficient[ _]balance|insufficient_quota|exceeded.{0,20}quota|arrearage|余额不足|欠费", re.I)
+
+
+async def model_failure(model_id: str, detail: str) -> tuple[str | None, str]:
+    """总管没答上时分清是不是模型服务的事，免得人对着“稍后重试”白试：没钱只能认服务商的原话（列型号照样能通），
+    钥匙不对、连不上用设备间同一套探测。都不是才说稍后重试。"""
+    from backend.modules.platform.agent_runtime.public import agent_model_routing as routing
+    from backend.modules.platform.operations.public import channel_status
+
+    if _NO_BALANCE.search(detail):
+        return "model_no_balance", "大模型账户没有余额了，再问也是这样。请管理员到服务商那边充值后再问。"
+    try:
+        status = ((await channel_status(force=True))["by_id"].get(routing.channel_of(model_id)) or {}).get("status")
+    except Exception:
+        status = None
+    if status == "rejected":
+        return "model_key_rejected", "大模型服务商不认现在这把钥匙，再问也是这样。请管理员换一把新钥匙。"
+    if status == "down":
+        return "model_unreachable", "服务器现在连不上大模型服务商。请管理员检查服务器的外网，通了再问。"
+    return None, "这次没答上，请稍后重试。"
 
 
 def _routed_model_config(model_id: str | None, effort: str | None) -> BotModelConfig | None:
@@ -899,7 +923,7 @@ def build_routed_bot_model(
         primary_cfg, fallback_cfg = model_config, fallback_config
     else:
         primary_cfg, fallback_cfg = resolve_bot_route_configs(
-            spec.id,
+            spec.skill_name,  # 老板另加的助手借总管这份说明书，也跟总管的主备走
             provider=provider,
             model=model,
             reasoning_effort=reasoning_effort,
@@ -911,6 +935,23 @@ def build_routed_bot_model(
         fallback_config=fallback_cfg,
         session_key=session_key,
     )
+
+
+def _chosen_bot_model(spec: BotSpec, choice: tuple[str, str], session_key: str) -> Any:
+    """点名用某个型号（老板当场换的，或助手单子上写的）：只经服务端核过的（型号, 思考档）进来。"""
+    from backend.modules.platform.agent_runtime.public import agent_model_routing as routing
+
+    chosen_id, effort = choice
+    config, fallback = _routed_model_config(chosen_id, effort or None), None
+    if config is None:
+        raise BotRuntimeConfigError("所选模型的渠道没有配好钥匙")
+    # 备用照设备间的配（按量备用仍受每天 5 美元上限管，见 per_use_fallback_allowed），和所选相同就不设。
+    fallback_id = str(routing.effective_route("supervisor").get("fallback_model") or "").strip()
+    if fallback_id and fallback_id != chosen_id:
+        fallback = _routed_model_config(fallback_id, effort or None)
+    # 换了型号就换一把粘连键：缓存和加密思考都跟着型号走，不和默认模型那条混。
+    return build_routed_bot_model(spec, model_config=config, fallback_config=fallback,
+                                  session_key=f"{session_key}-{hashlib.sha256(chosen_id.encode('utf-8')).hexdigest()[:8]}")
 
 
 def _parse_json_arg(raw: str, *, expected_type: type | tuple[type, ...], field_name: str) -> Any:
@@ -961,11 +1002,8 @@ def can_preview_tool(claims: Mapping[str, Any], tool: str) -> bool:
         return False
     if tool == PREVIEW_WORK_ITEM_TOOL:
         return _claims_have_permissions(claims, ("messages.review",))
-    if tool == PREVIEW_THRESHOLD_TOOL:
+    if tool in {PREVIEW_THRESHOLD_TOOL, PREVIEW_EDIT_TOOL, PREVIEW_CUSTOMIZE_TOOL}:
         return _claims_have_permissions(claims, ("operations.write",))
-    if tool == PREVIEW_EDIT_TOOL:
-        from backend.modules.platform.evidence.public import business_edit_write_permissions
-        return _claims_have_permissions(claims, business_edit_write_permissions("erpnext.document"))
     return False
 
 
@@ -991,6 +1029,7 @@ _MESSAGE_ORIGINALS_PROMPT = """## 查微信消息、邮件原文（本会话是�
 - 微信消息：`communication_medium` 是 `Chat`；`subject` 是群名，`sender_full_name` 是发的人，`communication_date` 是时间，`content` 是正文；`bizhub_read_state` 是读单状态，`bizhub_read_result` 里有消息类型和读成了哪类单。
 - 邮件：`communication_medium` 是 `Email`；另看 `sender`、`recipients`、`subject`、`content`。
 - 从单据找它的来源消息：单据来源栏（`bizhub_source`）里带 `msg:<消息号>` 的，对应通信记录 `bizhub_source_key` 等于 `opening:wechat_messages:<消息号>`；带 `mail:<邮件号>` 的对应 `opening:mail_messages:<邮件号>`。
+- 查已归档的办公文件（对账表、领用表、库存表、合同、装箱单）及微信/邮件文档附件全文：用 `search_archived_documents`，回答时说清文件名、来源渠道、工作表或页码与行号出处。
 - 回答时引原话要原样引，说清是谁、哪个群、什么时间发的；没查到就说没查到，不凭印象补。"""
 
 
@@ -1049,7 +1088,7 @@ def _bounded_tool_json_for_context(out: Mapping[str, Any], *, max_bytes: int = M
     has_next_page = bool(out.get("has_next_page"))
 
     if isinstance(rows, list) and rows:
-        fetched_rows = len(rows)
+        fetched_rows = int(out.get("fetched_rows") or len(rows))  # 几个来源并一包时会再裁一次，行数还照头一次的说
         if upstream_truncated:
             idx_hint = (
                 f"上游查询已被分页或行数上限截断（当前仅取回 {fetched_rows} 行局部数据，真实总数未知），"
@@ -1084,7 +1123,7 @@ def _bounded_tool_json_for_context(out: Mapping[str, Any], *, max_bytes: int = M
         # 先尝试在 <=50 行内逐步收缩，尽量保留 display_table + rows；若单行仍超大则优先保 rows 再收缩行数。
         for include_display in (True, False):
             for keep in (MAX_TOOL_CONTEXT_PREVIEW_ROWS, 30, 20, 10, 5, 3, 1, 0):
-                if keep > fetched_rows:
+                if keep > len(rows):
                     continue
                 candidate = dict(base)
                 candidate["preview_rows"] = keep
@@ -2466,7 +2505,7 @@ async def _invoke_read_view_sources(ctx: BotTurnContext, *, view_id: str, source
     results = await asyncio.gather(*(one(source_id, params) for source_id, params in picks))
     budget = max(8 * 1024, VIEW_SOURCES_CONTEXT_BYTES // len(results))
     parts = [json.loads(_bounded_tool_json_for_context(out, max_bytes=budget)) for out in results]
-    failed = [part["source_id"] for part in parts if part.get("status") != "ok"]
+    failed = [part["source_id"] for part in parts if part.get("status") not in ("ok", "empty")]  # empty＝查到了、就是没有记录，照实报没有
     return json.dumps({
         "status": "ok" if len(failed) < len(parts) else "error",
         "tool": READ_VIEW_DATA_TOOL,
@@ -2481,6 +2520,7 @@ async def _invoke_read_view_sources(ctx: BotTurnContext, *, view_id: str, source
 # 为什么：长表格写进正文，手机上要左右滑，模型逐字抄表也慢（第零期末轮成文占 46%）。改成模型按本轮查账结果编号
 # 点名，服务端照结果原样出卡；卡上每个数都出自本轮某个已返回的结果，模型不写数字。
 RESULT_CARDS_CAP = "result_cards.v1"
+SETUP_CARD_CAP = "setup_card.v1"
 MAX_RESULT_CARDS = 3
 MAX_CARD_COLUMNS = 5
 MAX_CARD_ROWS = 8
@@ -2610,6 +2650,15 @@ def _metric_too_long(value: Any) -> bool:
     return isinstance(value, str) and len(value.strip()) > METRIC_VALUE_MAX_CHARS
 
 
+def _computed_table(value: Any) -> dict[str, Any]:
+    """算好的一行行（按客户汇总这类）当查账结果出表。为什么：原先表格卡只收原始结果，老板问“谁欠我”，数 35 秒就算好，出卡被退三次、重查近四分钟。"""
+    if isinstance(value, Mapping):
+        value = next((item for item in value.values() if isinstance(item, list)), None)
+    rows = value if isinstance(value, list) and all(isinstance(row, Mapping) for row in value) else []
+    return {"rows": rows, "columns": [{"label": name, "format": "decimal2" if any(isinstance(row.get(name), float) for row in rows) else ""}
+                                      for name in (rows[0] if rows else ()) if re.search(r"[\u4e00-\u9fff]", str(name))]}
+
+
 def _build_result_card(ctx: BotTurnContext, spec: Mapping[str, Any], number: int) -> tuple[dict[str, Any] | None, str]:
     kind = str(spec.get("kind") or "").strip()
     title = str(spec.get("title") or "").strip()[:40]
@@ -2645,13 +2694,15 @@ def _build_result_card(ctx: BotTurnContext, spec: Mapping[str, Any], number: int
         card = {"kind": "result_metric", "card_id": card_id, "title": title or None, "items": items,
                 "source": {"filters_text": [], "read_at": datetime.now(ZoneInfo(SUPERVISOR_TIMEZONE)).strftime("%Y-%m-%d %H:%M")}}
         return card, ""
+    results = ctx.erp_results if kind == "metric" or spec.get("compute_index") is None else [
+        {"display_table": _computed_table(item.get("result"))} for item in ctx.compute_results]
     try:
-        index = int(spec.get("result_index"))
+        index = int(spec.get("result_index" if results is ctx.erp_results else "compute_index"))
     except (TypeError, ValueError):
-        return None, f"第 {number} 张：要写 result_index（本轮查账结果编号）。"
-    if not 0 < index <= len(ctx.erp_results):
-        return None, f"第 {number} 张：本轮没有编号 {index} 的查账结果（可用 1..{len(ctx.erp_results)}）。"
-    stored = ctx.erp_results[index - 1]
+        return None, f"第 {number} 张：要写 result_index（本轮查账结果编号）或 compute_index（算好的结果编号）。"
+    if not 0 < index <= len(results):
+        return None, f"第 {number} 张：本轮没有编号 {index} 的结果（可用 1..{len(results)}）。"
+    stored = results[index - 1]
     table = stored.get("display_table") if isinstance(stored.get("display_table"), Mapping) else None
     rows = list((table or {}).get("rows") or [])
     if str(stored.get("status") or "ok") != "ok" or not table or not rows:
@@ -2842,6 +2893,7 @@ _PROJECTION_KEYS = {
     "navigate": ("kind", "view_id", "path", "query", "label"),
     "open_doc": ("kind", "doctype", "name", "label"),
     "show_evidence": ("kind", "doctype", "name", "title", "file_count"),
+    "setup_card": ("kind", "name", "label"),
 }
 
 
@@ -2863,7 +2915,7 @@ def _build_card_projection(ctx: BotTurnContext, published: Sequence[Mapping[str,
     created_at = datetime.now(ZoneInfo(SUPERVISOR_TIMEZONE)).strftime("%Y-%m-%d %H:%M")
     for envelope in ctx.confirm_cards:
         card = envelope.get("card") if isinstance(envelope.get("card"), Mapping) else {}
-        items.append({"kind": "confirm_stub", "title": str(card.get("title") or "确认卡")[:40], "created_at": created_at})
+        items.append({"kind": "confirm_stub", "title": str(card.get("title") or "确认卡")[:40], "created_at": created_at, "action_id": envelope.get("action_id")})
     if not items:
         return None
     projection = {"v": CARD_PROJECTION_VERSION, "items": items}
@@ -3048,299 +3100,188 @@ async def _precheck_payment_entry_create(
     return None
 
 
-async def _create_card_field_labels(
-    ctx: BotTurnContext, clean_patch: Mapping[str, Any], normalized: Mapping[str, Any],
-) -> dict[str, str]:
-    """新建确认卡的栏名照单据元数据显示（和总管出表同一套取法），不再手写中文栏名字典。"""
-    doctype = str(normalized.get("doctype") or clean_patch.get("doctype") or "")
-    raw_fields = normalized.get("fields") if isinstance(normalized.get("fields"), Mapping) else clean_patch.get("fields")
-    if not doctype or not isinstance(raw_fields, Mapping):
-        return {}
-    from backend.kernel.runtime.public import acting_agent
-    from backend.modules.platform.operations.public import field_labels
-
-    # 权限同源：元数据和翻译沿用总监只读账号，和出表补查同一条规矩。
-    with acting_agent("director_agent"):
-        return await field_labels(doctype, [str(key) for key in raw_fields])
-
-
-def _build_create_card_changes(
-    dataset_key: str,
-    clean_patch: Mapping[str, Any],
-    normalized: Mapping[str, Any],
-    labels: Mapping[str, str],
-) -> list[dict[str, Any]]:
-    if dataset_key == "erpnext.document":
-        changes: list[dict[str, Any]] = []
-        dt = str(normalized.get("doctype") or clean_patch.get("doctype") or "")
-        if dt:
-            changes.append({"field": "doctype", "label": "单据类型", "before": None, "after": dt})
-        raw_fields = normalized.get("fields") if isinstance(normalized.get("fields"), Mapping) else clean_patch.get("fields")
-        if isinstance(raw_fields, Mapping):
-            for fk, fv in raw_fields.items():
-                changes.append({
-                    "field": f"fields.{fk}",
-                    "label": str(labels.get(str(fk)) or fk),
-                    "before": None,
-                    "after": fv,
-                })
-        raw_tables = normalized.get("tables") if isinstance(normalized.get("tables"), Mapping) else clean_patch.get("tables")
-        if isinstance(raw_tables, Mapping):
-            for tk, tv in raw_tables.items():
-                changes.append({"field": f"tables.{tk}", "label": f"明细（{tk}）", "before": None, "after": tv})
-        # 始终明确展示建完是否直接提交（默认 submit=True），绝不隐藏自动提交行为。
-        sub = normalized.get("submit")
-        if sub is None:
-            sub = clean_patch.get("submit")
-        changes.append({"field": "submit", "label": "建完即提交", "before": None, "after": True if sub is None else bool(sub)})
-        return changes
-    return [
-        {"field": f, "label": str(labels.get(f) or f), "before": None, "after": normalized.get(f, v)}
-        for f, v in clean_patch.items()
-    ]
-
-
-async def _step_card_changes(ctx: BotTurnContext, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    from backend.kernel.runtime.public import acting_agent
-    from backend.modules.platform.operations.public import SOURCE_KEY, table_display
-
-    changes = []
-    for number, step in enumerate(steps, 1):
-        patch = step["patch"]
-        dt, _, name = step.get("row_key", "").removeprefix("erpnext.document:").partition(":")
-        dt = dt or patch["doctype"]
-        fields = patch.get("fields", {})
-        tables = patch.get("tables", {})
-        rows = [*patch.get("rows", []), *(row for items in tables.values() for row in items)]
-        keys = dict.fromkeys([*fields, *tables, *(key for row in rows for key in row)])
-        labels = await _create_card_field_labels(ctx, {"doctype": dt, "fields": keys}, {})
-        with acting_agent("director_agent"):
-            display = await (ctx.table_display_fn or table_display)({"erp": {"doctype": dt}, "columns": ["name"], "rows": []})
-        title = (display or {}).get(SOURCE_KEY, {}).get("label") or dt
-        labels.update(row="行号", _delete="删除", docstatus="提交状态", status="状态",
-                      rename_to="改名为", merge_into="合并到")
-
-        def describe(values):
-            return "，".join(f"{labels.get(k, k)} {v}" for k, v in values.items())
-
-        parts = [f"{'修改' if name else '新建'}{title} {name}".strip()]
-        if source := patch.get("from"):
-            ref = source["name"]
-            parts.append(f"来源 第{ref[1:]}步" if ref.startswith("$") else f"来源 {ref}")
-        if fields:
-            parts.append(describe(fields))
-        for key in ("status", "docstatus", "rename_to", "merge_into"):
-            if key in patch:
-                parts.append(describe({key: patch[key]}))
-        for table, items in tables.items():
-            parts.extend(f"{labels.get(table, '明细')} {describe(row)}" for row in items)
-        parts.extend(describe(row) for row in patch.get("rows", []))
-        if not name:
-            parts.append("可提交时直接提交" if patch.get("submit", True) else "仅保存")
-        changes.append({"field": f"steps.{number}", "label": f"第{number}步", "before": None, "after": "；".join(parts)})
-    return changes
-
-
 async def _invoke_preview_business_edit_card(
     ctx: BotTurnContext,
     *,
     dataset_key: str,
     row_key: str,
     patch: Mapping[str, Any],
-    owner_quote: str,
     create: bool = False,
     advice: str = "",
 ) -> dict[str, Any]:
-    """Run controlled savepoint rehearsal via ``preview_business_edit`` / ``preview_business_edit_create`` and build ConfirmCard v1."""
-    clean_dataset = str(dataset_key or "").strip()
-    is_create = bool(create)
-    clean_row = str(row_key or "").strip()
-    clean_quote = str(ctx.user_message or "本人登录会话请求预演，尚未确认").strip()
+    """出改账确认卡：按本人权限规划成一串站内动作，用本人会话在站内试办一遍，卡上带这串动作。
+
+    点确认时页面拿卡上的 ``request`` 直接调站内同一个入口（``bizhub_erp.ledger_apply.page_apply``），外部后台不再经手写账。
+    """
+    from backend.modules.platform.evidence.public import BusinessEditError, edit_dataset_specs
+    from backend.modules.platform.operations.public import (
+        LedgerError, LedgerUnavailable, page_apply,
+    )
+
+    def rejected(reason: str, hint: str = "") -> dict[str, Any]:
+        return {"status": "rejected", "reason": reason, **({"hint": hint} if hint else {})}
+
+    clean_dataset, clean_row = str(dataset_key or "").strip(), str(row_key or "").strip()
+    clean_quote = str(ctx.user_message or "").strip()
     if not clean_dataset or not isinstance(patch, Mapping) or not patch:
-        return {"status": "rejected", "reason": "invalid_argument", "hint": "需要提供 dataset_key 和非空 patch"}
-    if not is_create and not clean_row:
-        return {"status": "rejected", "reason": "invalid_argument", "hint": "修改已有记录需要提供 row_key"}
-    if is_create and not clean_row:
-        dt_hint = str(patch.get("doctype") or clean_dataset).strip().replace(" ", "_")[:40]
-        clean_row = f"new:{dt_hint}:{uuid.uuid4().hex[:8]}"
+        return rejected("invalid_argument", "需要提供 dataset_key 和非空 patch")
+    if not create and not clean_row:
+        return rejected("invalid_argument", "修改已有记录需要提供 row_key")
     if len(patch) > CONFIRM_MAX_PATCH_FIELDS:
-        return {"status": "rejected", "reason": "too_many_fields", "hint": f"单次改账字段不能超过 {CONFIRM_MAX_PATCH_FIELDS} 个"}
+        return rejected("too_many_fields", f"单次改账字段不能超过 {CONFIRM_MAX_PATCH_FIELDS} 个")
     if not clean_quote or len(clean_quote) > CONFIRM_QUOTE_MAX:
-        return {"status": "rejected", "reason": "invalid_owner_quote", "hint": "需要附上用户原话（1~1000 字）"}
+        return rejected("invalid_owner_quote", "需要附上用户原话（1~1000 字）")
+    if not can_preview_tool(ctx.claims, PREVIEW_EDIT_TOOL):
+        return rejected("permission_denied")
 
-    preview_fn, preview_create_fn = ctx.preview_edit_fn, ctx.preview_create_fn
-    write_perm_fn, specs_fn = ctx.write_permissions_fn, ctx.dataset_specs_fn
-    if (
-        (not is_create and preview_fn is None)
-        or (is_create and preview_create_fn is None)
-        or write_perm_fn is None
-        or specs_fn is None
-    ):
-        from backend.modules.platform.evidence.public import (
-            business_edit_write_permissions,
-            edit_dataset_specs,
-            preview_business_edit,
-            preview_business_edit_create,
-        )
+    from backend.routers.auth import current_authenticated_actor, verified_document_steps, verified_session_client
 
-        preview_fn = preview_fn or preview_business_edit
-        preview_create_fn = preview_create_fn or preview_business_edit_create
-        write_perm_fn = write_perm_fn or business_edit_write_permissions
-        specs_fn = specs_fn or edit_dataset_specs
+    actor = current_authenticated_actor() or str(ctx.claims.get("erpnext_user") or "")
+    reason = f"本人在总管对话里确认，原话：{clean_quote}"[:500]
+    clean_patch = {str(key): value for key, value in patch.items()}
+    is_document = clean_dataset == "erpnext.document"
+    combined = create and "steps" in clean_patch
+    warnings: list[str] = []
+    try:
+        erp = await verified_session_client(ctx.claims)
+    except PermissionError:
+        return rejected("permission_denied")
+    try:
+        if is_document:
+            steps, denied = await verified_document_steps(ctx, clean_patch if combined else {"steps": [
+                {"patch": clean_patch} if create else {"row_key": clean_row, "patch": clean_patch}]})
+            if not steps:
+                return rejected("permission_denied", denied)
+            actions = [{"op": "change", **step} for step in steps]
+            if combined:
+                edits = sum("row_key" in step for step in steps)
+                title, row_label = f"多步合办（共 {len(steps)} 步）", f"新建 {len(steps) - edits} 张，修改 {edits} 张"
+            elif create:
+                title, row_label = f"新建记录：{clean_patch['doctype']}", f"{clean_patch['doctype']}（新建）"
+            else:
+                title, row_label = "改已入账记录", steps[0]["row_key"].replace(":", " ", 1)
+        elif clean_dataset == "owner_thresholds" and not create:
+            if not await can_preview_target(ctx, PREVIEW_EDIT_TOOL, "System Settings", "System Settings", "write"):
+                return rejected("permission_denied")
+            from backend.modules.platform.agent_runtime.public import plan_threshold_card
 
-    required_perms = tuple(write_perm_fn(clean_dataset) or ())
-    can_confirm = _claims_have_permissions(ctx.claims, required_perms)
-    clean_patch = {str(k): v for k, v in patch.items()}
-    # 没有可验证的原生目标时，拒绝读旧值、候选及保存点演练。
-    target, _, name = clean_row.partition(":")
-    if is_create:
-        target, name = str(clean_patch.get("doctype") or ""), ""
-    fields = clean_patch.get("fields", clean_patch)
-    config = getattr((specs_fn() or {}).get(clean_dataset), "requires_content_digest", False)
-    if config and not is_create:
-        target, name = "System Settings", "System Settings"
-    steps = None
-    if is_create and clean_dataset == "erpnext.document" and "steps" in clean_patch:
-        from backend.routers.auth import document_step_denial, verified_document_steps
-        if not can_confirm:
-            raw = clean_patch["steps"]
-            first = raw[0] if isinstance(raw, list) and raw and isinstance(raw[0], dict) else {}
-            return {"status": "rejected", "reason": "permission_denied",
-                    "hint": "第 1 步：" + document_step_denial(not first.get("row_key"))}
-        errors: list[str] = []
-        steps = await verified_document_steps(ctx.claims, clean_patch, chat=ctx, errors=errors)
-        if not steps:
-            return {"status": "rejected", "reason": "permission_denied", "hint": errors[0]}
-        clean_patch = {"steps": steps}
-    else:
-        if (not can_confirm or (clean_dataset != "erpnext.document" and (not config or is_create))
-                or not isinstance(fields, Mapping)
-                or any(part.get("company", ctx.claims.get("verified_company")) != ctx.claims.get("verified_company")
-                       for part in (clean_patch, fields))
-                or clean_patch.get("doctype", target) != target
-                or not await can_preview_target(ctx, PREVIEW_EDIT_TOOL, target, name, "create" if is_create else "write")):
-            return {"status": "rejected", "reason": "permission_denied"}
-        if not config:
-            from backend.routers.auth import verified_document_change
-            if not await verified_document_change(ctx.claims, target, name, clean_patch, create=is_create):
-                return {"status": "rejected", "reason": "permission_denied"}
-    confirm_reason = f"仅预演，等待本人确认。请求内容为{clean_quote}"[:500]
-
-    if is_create:
-        target_dt = str(clean_patch.get("doctype") or "").strip()
-        if not steps and (clean_dataset == "erpnext.document" or target_dt):
-            target_fields = clean_patch.get("fields")
-            if clean_dataset == "erpnext.document" and (not target_dt or not isinstance(target_fields, Mapping) or not target_fields):
-                return {"status": "rejected", "reason": "invalid_argument", "hint": "通用新建需要提供 doctype 和非空 fields"}
-            if target_dt in _CHAT_CREATE_DENIED_DOCTYPES:
-                return {"status": "rejected", "reason": "doctype_not_supported_in_chat", "hint": f"{target_dt} 暂不支持在总管对话中直接起草新建"}
-            if target_dt == "Payment Entry" and isinstance(target_fields, Mapping):
-                if err_hint := await _precheck_payment_entry_create(ctx, target_fields):
-                    return {"status": "rejected", "reason": "payment_entry_precheck_failed", "hint": err_hint}
-        try:
-            preview = await preview_create_fn(
-                ctx.db,
-                dataset_key=clean_dataset,
-                row_key=clean_row,
-                patch=clean_patch,
-                reason=confirm_reason,
-                rehearse=can_confirm,
-            )
-        except Exception as exc:
-            detail = getattr(exc, "detail", None) or str(exc)
-            return {"status": "rejected", "reason": "create_blocked", "hint": str(detail)}
-    else:
-        preview = await preview_fn(
-            ctx.db, dataset_key=clean_dataset, row_key=clean_row, patch=clean_patch, rehearse_document_edit=can_confirm,
-        )
-
-    impacts = list(getattr(preview, "impacts", None) or [])
-    block = next((item for item in impacts if getattr(item, "level", "") == "block"), None)
-    original_row = dict(getattr(preview, "original_row", None) or {})
-    if block is not None or not getattr(preview, "can_apply", False) or not original_row:
-        return {
-            "status": "rejected",
-            "reason": "create_blocked" if is_create else "edit_blocked",
-            "code": str(getattr(block, "code", "row_missing")),
-            "hint": str(getattr(block, "message", "预演未通过，未生成确认卡")),
-        }
-    if is_create and not str(original_row.get("create_fingerprint") or "").strip():
-        return {"status": "rejected", "reason": "create_blocked", "hint": "缺少新建指纹，未生成确认卡"}
-
-    resolved_dataset = str(getattr(preview, "dataset_key", "") or clean_dataset)
-    spec = (specs_fn() or {}).get(resolved_dataset)
-    labels = dict(getattr(spec, "field_labels_zh", {}) or {})
-    normalized = dict(getattr(preview, "normalized_patch", None) or {})
-    if is_create:
-        doc_title = str(clean_patch.get("doctype") or getattr(spec, "label_zh", "") or resolved_dataset)
-        if steps:
-            changes = await _step_card_changes(ctx, steps)
-            edits = sum("row_key" in step for step in steps)
+            actions, before, after = await plan_threshold_card(
+                clean_row.removeprefix("threshold:"), clean_patch, reason=reason, actor=actor)
+            title = "调整业务阈值"
+            warnings += filter(None, [ctx.threshold_impacts.get(clean_row)])
+            changes = [{"field": "value", "label": "数值", "before": before, "after": after}]
+            row_label = edit_dataset_specs()[clean_dataset].label_zh
         else:
-            if resolved_dataset == "erpnext.document":
-                labels = await _create_card_field_labels(ctx, clean_patch, normalized)
-            changes = _build_create_card_changes(resolved_dataset, clean_patch, normalized, labels)
-        card = {
-            "card_version": 1,
-            "kind": "business_edit",
-            "create": True,
-            "title": f"多步合办（共 {len(steps)} 步）" if steps else f"新建记录：{doc_title}",
-            "dataset_key": resolved_dataset,
-            "row_key": clean_row,
-            "row_label": f"新建 {len(steps) - edits} 张，修改 {edits} 张" if steps else f"{doc_title}（新建）",
-            "patch": clean_patch,
-            "expected_original": original_row,
-            "reason": confirm_reason,
-            "changes": changes,
-            "warnings": [str(getattr(i, "message", "")) for i in impacts if getattr(i, "level", "") == "warn"],
-            "owner_quote": clean_quote,
-            "can_confirm": can_confirm,
-            **_card_advice(advice),
-        }
-    else:
-        extra_warnings = []
-        if clean_dataset == "owner_thresholds":
-            if impact_note := ctx.threshold_impacts.get(clean_row):
-                extra_warnings.append(impact_note)
-        card = {
-            "card_version": 1,
-            "kind": "business_edit",
-            "title": "调整企业自定义厂规" if clean_dataset == "enterprise.agent_manual" else "调整业务阈值" if clean_dataset == "owner_thresholds" else "改已入账记录",
-            "dataset_key": clean_dataset,
-            "row_key": clean_row,
-            "row_label": str(getattr(spec, "label_zh", "") or clean_dataset),
-            "patch": clean_patch,
-            "expected_original": {**{f: original_row.get(f) for f in clean_patch},
-                                  **({"content_digest": original_row["content_digest"]} if config else {})},
-            "reason": confirm_reason,
-            "changes": [
-                {"field": f, "label": str(labels.get(f) or f), "before": original_row.get(f), "after": normalized.get(f, v)}
-                for f, v in clean_patch.items()
-            ],
-            "warnings": [*extra_warnings, *(str(getattr(i, "message", "")) for i in impacts if getattr(i, "level", "") == "warn")],
-            "owner_quote": clean_quote,
-            "can_confirm": can_confirm,
-            **_card_advice(advice),
-        }
-    envelope = {"action_id": f"confirm-{uuid.uuid4().hex[:12]}", "type": "request_owner_confirmation", "card": card}
+            return rejected("permission_denied")
+        if not actions:
+            return rejected("nothing_to_change", "账上已经是这个样子，没有要改的。")
+        request = {"key": uuid.uuid4().hex, "actions": actions, "reason": reason}
+        result = await page_apply(erp, request, preview=True)
+        if is_document:
+            changes, request["expect"] = result.get("changes") or [], result.get("expect")
+    except (BusinessEditError, LedgerError) as exc:
+        return rejected("create_blocked" if create else "edit_blocked", str(exc))
+    except LedgerUnavailable:
+        return rejected("ledger_unavailable", "账本暂时连不上，没有出卡，也没有写任何东西，请稍后再试。")
+    finally:
+        await erp.close()
+    if result.get("status") != "preview":
+        existing = "、".join(str(name) for name in (result.get("created") or {}).values())
+        return rejected("create_blocked" if create else "edit_blocked",
+                        f"这份已经办过了（{existing}），没有重复创建" if existing else "账上已经是这个样子，没有要改的。")
+    if not create:
+        warnings.append(edit_dataset_specs()[clean_dataset].risk_label)
+    card = {
+        "card_version": 1,
+        "kind": "business_edit",
+        **({"create": True} if create else {}),
+        **({"steps": len(steps)} if combined else {}),
+        "title": title,
+        "dataset_key": clean_dataset,
+        "row_key": clean_row,
+        "row_label": row_label,
+        "changes": changes,
+        "warnings": warnings,
+        "owner_quote": clean_quote,
+        "can_confirm": True,
+        **_card_advice(advice),
+    }
+    envelope = {"action_id": f"confirm-{uuid.uuid4().hex[:12]}", "type": "request_owner_confirmation",
+                "card": {**card, "request": request}}
     ctx.confirm_cards.append(envelope)
     ctx.tool_calls.append({"tool": PREVIEW_EDIT_TOOL, "status": "ok", "sources": [f"dataset:{clean_dataset}"]})
     return {
         "status": "preview_ready",
         "action_id": envelope["action_id"],
-        "can_confirm": can_confirm,
-        "create": is_create,
+        "can_confirm": True,
+        "create": create,
         "card": card,
-        "message": (
-            "已完成安全壳保存点真试建并生成新建确认卡，等待登录人点击确认后写入账本。"
-            if is_create and can_confirm
-            else "已生成只读新建预览确认卡（当前账号无提交权限），未写入正式账本。"
-            if is_create
-            else "已完成安全壳真保存点预演并生成改账确认卡，等待登录人点击确认后提交。"
-            if can_confirm
-            else "已生成只读改账预览确认卡（当前账号无提交权限），未写入正式账本。"
-        ),
+        "message": f"已在账本里试办一遍并撤回，{'新建' if create else '改账'}确认卡已生成，等登录人点确认才写入账本。",
     }
+
+
+def _setup_cards() -> dict[str, str]:
+    """能弹流程卡的几家：填得了钥匙的（见 ``saved_keys``），加上邮箱，再加插件页里点一下就能开关的。"""
+    from backend.kernel.runtime.saved_keys import KEY_PROVIDERS
+    from backend.modules.platform.message_operations.public import plugins
+
+    return {**{key: provider.label for key, provider in KEY_PROVIDERS.items()}, "mail": "邮箱",
+            **{one["key"]: one["name"] for one in plugins() if one["block"] == "pack"}}
+
+
+async def _invoke_show_setup_card(ctx: BotTurnContext, connector: str) -> dict[str, Any]:
+    """只告诉网页弹哪一张。谁能办和连接器页填钥匙同一条线（老板、管理员本人，且改得了本公司）；真存钥匙时那边会再判一次。"""
+    from backend.config import settings
+    from backend.routers.auth import permits_target
+
+    key, cards = str(connector or "").strip(), _setup_cards()
+    if key not in cards:
+        return {"status": "rejected", "hint": f"只有这几家有流程卡：{'、'.join(cards.values())}。别的请到“定制 → 连接器”看"}
+    if not _is_admin_own_session(ctx) or not await permits_target(ctx.claims, "Company", settings.erpnext_company, "write"):
+        return {"status": "rejected", "hint": f"这个账号改不了设置。请告诉他：{cards[key]}要老板（管理员）的账号来办，他在这里说同一句话就行"}
+    if SETUP_CARD_CAP not in ctx.client_caps:
+        return {"status": "rejected", "hint": "这里弹不出流程卡。请他在网页或手机上问总管同一句话；网页开了很久的，先刷新一下"}
+    _append_ui_action(ctx, {"kind": "setup_card", "name": key, "label": cards[key]})
+    ctx.tool_calls.append({"tool": SHOW_SETUP_CARD_TOOL, "status": "ok", "sources": ["connectors"]})
+    return {"status": "ok", "message": "流程卡已经弹在这条回复下面，上次办到一半的会接着办。只回一句“照卡上做就行”，步骤在卡上，不用复述。"}
+
+
+async def _invoke_preview_customize_card(ctx: BotTurnContext, *, changes: Any, advice: str = "") -> dict[str, Any]:
+    """出定制确认卡：用本人会话读官方现值，算出改前改后和要存的几步；点确认时页面用他自己的登录走账本官方保存。"""
+    from backend.modules.platform.operations.public import (
+        CustomizeRefused, LedgerError, LedgerUnavailable, plan_customize_card,
+    )
+    from backend.routers.auth import verified_session_client
+
+    def rejected(reason: str, hint: str = "") -> dict[str, Any]:
+        return {"status": "rejected", "reason": reason, **({"hint": hint} if hint else {})}
+
+    clean_quote = str(ctx.user_message or "").strip()
+    if not clean_quote or len(clean_quote) > CONFIRM_QUOTE_MAX:
+        return rejected("invalid_owner_quote", "需要附上用户原话（1~1000 字）")
+    if not can_preview_tool(ctx.claims, PREVIEW_CUSTOMIZE_TOOL):
+        return rejected("permission_denied", "只有系统管理员本人能改定制")
+    try:
+        erp = await verified_session_client(ctx.claims)
+    except PermissionError:
+        return rejected("permission_denied")
+    try:
+        plan = await plan_customize_card(erp, [row for row in changes if isinstance(row, Mapping)])
+    except CustomizeRefused as exc:
+        return rejected("edit_blocked", str(exc))
+    except LedgerUnavailable:
+        return rejected("ledger_unavailable", "账本暂时连不上，没有出卡，请稍后再试。")
+    except LedgerError as exc:
+        return rejected("edit_blocked", str(exc))
+    finally:
+        await erp.close()
+    card = {"card_version": 1, "kind": "customize", **plan, "owner_quote": clean_quote, "can_confirm": True, **_card_advice(advice)}
+    envelope = {"action_id": f"confirm-{uuid.uuid4().hex[:12]}", "type": "request_owner_confirmation", "card": card}
+    ctx.confirm_cards.append(envelope)
+    ctx.tool_calls.append({"tool": PREVIEW_CUSTOMIZE_TOOL, "status": "ok", "sources": ["customize"]})
+    return {"status": "preview_ready", "action_id": envelope["action_id"], "can_confirm": True,
+            "changes": plan["changes"], "warnings": plan["warnings"],
+            "message": "确认卡已生成，还没改；等登录人点确认才会存进账本。"}
 
 
 async def _invoke_preview_work_item_action_card(
@@ -3353,6 +3294,8 @@ async def _invoke_preview_work_item_action_card(
     advice: str = "",
 ) -> dict[str, Any]:
     """只读预演待办/关注处理并生成 ``kind='work_item_action'`` 统一确认卡（复用 ``preview_work_item_action``）。"""
+    from backend.config import settings
+
     clean_key = str(item_key or "").strip()
     clean_action = str(action_id or "").strip()
     clean_note = str(note or "").strip()
@@ -3362,7 +3305,9 @@ async def _invoke_preview_work_item_action_card(
     if not clean_quote or len(clean_quote) > CONFIRM_QUOTE_MAX:
         return {"status": "rejected", "reason": "invalid_owner_quote", "hint": "需要附上用户原话（1~1000 字）"}
 
-    if not await can_preview_target(ctx, PREVIEW_WORK_ITEM_TOOL, "ToDo", clean_key.removeprefix("duty:"), "write"):
+    # 通用版给的是队列里的事项编号，不是账本的待办号：先按只读预演认出是哪条待办，再核本人能不能办（见下）。
+    if not settings.generic_runtime and not await can_preview_target(
+            ctx, PREVIEW_WORK_ITEM_TOOL, "ToDo", clean_key.removeprefix("duty:"), "write"):
         return {"status": "rejected", "reason": "permission_denied"}
     preview_fn = ctx.preview_work_item_fn
     queue_fn = ctx.read_work_queue_fn
@@ -3395,6 +3340,7 @@ async def _invoke_preview_work_item_action_card(
                 or str(src_id.get("duty_event_key") or "") == raw_key
                 or str(src_id.get("task_id") or "") == raw_key
                 or str(ev.get("todo") or "") == raw_key
+                or (src_id.get("review_id") and raw_key == f"wechat-review:pending:{src_id['review_id']}")
                 or raw_key in subj_keys
             ):
                 matches.append(row)
@@ -3446,6 +3392,10 @@ async def _invoke_preview_work_item_action_card(
     final_key = str((preview or {}).get("item_key") or resolved_key).strip()
     if not isinstance(action, Mapping) or not preview_hash or not final_key:
         return {"status": "rejected", "reason": "invalid_preview", "hint": "待办预演结果不完整，未生成确认卡"}
+    if settings.generic_runtime and not (
+            await can_preview_target(ctx, PREVIEW_WORK_ITEM_TOOL, "ToDo", str(preview["todo"]), "write") if preview.get("todo")
+            else can_preview_tool(ctx.claims, PREVIEW_WORK_ITEM_TOOL) and _is_admin_own_session(ctx)):  # 值班开关不是待办，只有老板能动
+        return {"status": "rejected", "reason": "permission_denied"}
 
     can_confirm = _claims_have_permissions(ctx.claims, ("messages.review",))
     action_label = str(action.get("label") or clean_action).strip()
@@ -3610,8 +3560,8 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         ``cards_json`` 如 ``[{"result_index": 2, "kind": "table", "title": "本月销售单", "columns": ["客户", "日期", "金额"]},
         {"result_index": 3, "kind": "metric", "title": "本月合计", "fields": ["合计"]}]``：
         - result_index 是本轮查账结果的编号；columns／fields 只能挑该结果里的中文栏名（最多 5 个）；
-        - 指标卡（metric）只接单行汇总结果（一个数或一小段字），或写 ``compute_index``（readonly_compute 按查账结果编号算出的结果）配 fields；
-          一串编号（炉号、单号）放表格卡，不放指标卡；
+        - 指标卡（metric）只接单行汇总结果（一个数或一小段字）；一串编号（炉号、单号）放表格卡，不放指标卡；
+        - 自己汇总过的（按客户合计、毛利）用 ``compute_index``（readonly_compute 按查账结果编号算出的结果）代替 result_index，两种卡都行，栏名用中文；
         - 用户问单个货品或单个客户时，严禁把未筛选的全公司多行大表直接贴成卡片，应先用 ``readonly_compute`` 绑定查账序号抽出目标对象后再出单品指标卡或单品分月表；
         - ``answer``：查完了就把给老板看的大白话结论写在这里（一句结论，口径、未证实项另起一行），卡片合格就直接作为本轮答复发出、
           不用再写正文；金额照抄查账结果原值，不换算万元，不抄表。还要接着查账就不写 answer。
@@ -3651,7 +3601,7 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         create: bool = False,
         advice: str = "",
     ) -> str:
-        """受控改账与新建预演：走通用单据安全壳（erpnext.document）保存点真预演并生成确认卡（绝不静默落账）。
+        """受控改账与新建预演：走通用单据（erpnext.document）保存点真预演并生成确认卡（绝不静默落账）。
 
         - advice：一句话写你建议批不批、为什么（120 字内，只显示在卡上给本人看，不影响执行）。
 
@@ -3667,8 +3617,7 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         except (ValueError, json.JSONDecodeError) as exc:
             return json.dumps({"status": "rejected", "reason": "invalid_patch_json", "hint": str(exc)}, ensure_ascii=False)
         payload = await _invoke_preview_business_edit_card(
-            turn_ctx, dataset_key=dataset_key, row_key=row_key, patch=patch, owner_quote="", create=create,
-            advice=advice,
+            turn_ctx, dataset_key=dataset_key, row_key=row_key, patch=patch, create=create, advice=advice,
         )
         return json.dumps(payload, ensure_ascii=False, default=str)
 
@@ -3678,7 +3627,7 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         note: str = "",
         advice: str = "",
     ) -> str:
-        """待办/关注处理预演：复用到统一待办处理安全壳生成确认卡（支持 answer_duty 答复值班台、close 带原因关关注、as_is/restore/handoff 等），绝不静默提交。
+        """待办/关注处理预演：复用统一待办处理，预演后生成确认卡（支持 answer_duty 答复值班台、close 带原因关关注、as_is/restore/handoff 等），绝不静默提交。
         advice：一句话写你建议批不批、为什么（120 字内，只显示在卡上给本人看，不影响执行）。"""
         payload = await _invoke_preview_work_item_action_card(
             turn_ctx, item_key=item_key, action_id=action_id, owner_quote="", note=note, advice=advice,
@@ -3690,7 +3639,7 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         new_value: float,
         module_id: str = "",
     ) -> str:
-        """只读：调业务阈值前的 8 秒有界历史影响预演（限近 120 天、先算受影响单数再抽最多 5 条真单样例，绝不写库）。"""
+        """只读：调业务阈值前的 8 秒有界历史影响预演（先算受影响单数再抽最多 5 条真单样例，绝不写库）。"""
         if not await can_preview_target(turn_ctx, PREVIEW_THRESHOLD_TOOL, "System Settings", "System Settings", "write"):
             return json.dumps({"status": "rejected", "reason": "permission_denied"})
         fn = turn_ctx.preview_threshold_impact_fn
@@ -3714,6 +3663,38 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         })
         return json.dumps(payload, ensure_ascii=False, default=str)
 
+    async def preview_customize_card(changes_json: str, advice: str = "") -> str:
+        try:
+            changes = _parse_json_arg(changes_json, expected_type=list, field_name="changes_json")
+        except (ValueError, json.JSONDecodeError) as exc:
+            return json.dumps({"status": "rejected", "reason": "invalid_changes_json", "hint": str(exc)}, ensure_ascii=False)
+        return json.dumps(await _invoke_preview_customize_card(turn_ctx, changes=changes, advice=advice), ensure_ascii=False, default=str)
+
+    from backend.modules.platform.operations.public import catalog_hint
+
+    preview_customize_card.__doc__ = f"""改“定制”里的东西：账本怎么管的开关、左边菜单、写给助手的规矩、加一位或改一位助手。读官方现值，出改前改后的确认卡，绝不直接改。
+
+        - 用户说“库存不够也让出库”“没有订单也能发货”“把采购藏起来”“以后送货单没写单价先问我”“加一个财务总管”这类话，用这个，不要用 preview_business_edit_card。
+        - 只有“老王就是王氏五金”这种说某个客户、供方、货品另有叫法的，不写成规矩：先查清是哪一个，再用 preview_business_edit_card 给它加别名。
+        - 加助手直接出卡，不先反问：没说的栏照“现成的”或默认填，本人在卡上看了再定。
+        - changes_json 是一串改动，按顺序存，最多 6 步。开关写 [{{"item": "allow_negative_stock", "value": "开"}}]。
+        - 一张单一条的写 {{"item": "键", "action": "create|update|delete", "record": "单号，新建不填", "fields": {{"栏": 值}}}}。
+        - 以前出过的卡换一轮、刷新页面就作废了。同一件事本人又说一遍，就照样再出一张，不要叫人去找上面那张。
+        - advice：一句话写你建议改不改、为什么（120 字内，只显示在卡上）。
+        - 不在下面清单里的改不了，照实说；有事发邮件提醒现在没有（接邮箱只是收单子），直说，不出规矩卡；不替用户收钥匙、密码。
+        能改的：
+{catalog_hint()}"""
+
+    async def show_setup_card(connector: str) -> str:
+        return json.dumps(await _invoke_show_setup_card(turn_ctx, connector), ensure_ascii=False)
+
+    show_setup_card.__doc__ = f"""用户说“帮我连接一下飞书”“接上邮箱收单子”“换一把大模型的钥匙”“飞书怎么停用”，或者要打开、停用下面哪个插件管的功能，就弹出那一家的流程卡，一步步带他办完。
+
+        - connector 填英文那一半：{'、'.join(f'{key}={label}' for key, label in _setup_cards().items())}。没说清是哪一家的，先问一句。
+        - 直接弹，别先说“我来打开”：有的账号弹不出，看了结果再开口。
+        - 半路关掉、刷新过、说“接着弄”的，照样再弹一次，会接着上次那一步。
+        - 绝不在聊天里要钥匙、密码、授权码、编号。用户自己贴过来的，不复述、不使用，请他填进卡里；贴的是钥匙就提醒他换一把新的，那把已经留在聊天里了。"""
+
     async def read_team_board() -> str:
         """只读：读单员和值班台现在怎样——上次成功、最后回报、积压几件、手上哪件、为什么停、今天用量和上限。
 
@@ -3724,6 +3705,19 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         board = await team_job_board(turn_ctx.db, turn_ctx.claims)
         turn_ctx.tool_calls.append({"tool": READ_TEAM_BOARD_TOOL, "status": "ok", "sources": ["team_board"]})
         return json.dumps(board, ensure_ascii=False, default=str)
+
+    async def search_archived_documents(query: str, channel: str = "", limit: int = 10) -> str:
+        """只读（仅老板或管理员本人会话）：在已归档的办公文件、微信群文档附件、邮件正文及附件中做全文检索，返回文件名、归属位置、页签或页码、修改时间、指纹前缀与匹配片段。
+        channel 可留空（查全部）或填 office / wechat / mail；支持中文词组、带连字符批次单号（如 K20-204）及短词查询。"""
+        if not _is_admin_own_session(turn_ctx):
+            return json.dumps({"status": "error", "error_code": "permission_denied", "message": "归档原件全文检索仅对老板或管理员本人开放。"}, ensure_ascii=False)
+        from backend.modules.platform.evidence.public import search_archived_documents as _search_archive
+
+        payload = await _search_archive(query, channel=channel, limit=limit)
+        status = str(payload.get("status") or "ok")
+        srcs = [f"archive:{h.get('source_ref')}" for h in (payload.get("hits") or ())[:5] if isinstance(h, Mapping) and h.get("source_ref")]
+        turn_ctx.tool_calls.append({"tool": ARCHIVE_SEARCH_TOOL, "status": status, "sources": srcs or ["archive_fts"]})
+        return json.dumps(payload, ensure_ascii=False, default=str)
 
     registry: dict[str, Callable[..., Any]] = {
         "erp_search_doctypes": erp_search_doctypes,
@@ -3745,14 +3739,20 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         PREVIEW_EDIT_TOOL: preview_business_edit_card,
         PREVIEW_WORK_ITEM_TOOL: preview_work_item_action_card,
         PREVIEW_THRESHOLD_TOOL: preview_threshold_impact,
+        PREVIEW_CUSTOMIZE_TOOL: preview_customize_card,
+        SHOW_SETUP_CARD_TOOL: show_setup_card,
         READ_TEAM_BOARD_TOOL: read_team_board,
+        ARCHIVE_SEARCH_TOOL: search_archived_documents,
     }
     can_sql = _can_use_readonly_sql(turn_ctx)
+    is_admin_own = _is_admin_own_session(turn_ctx)
     selected: list[str] = []
     for name in tool_surface:
-        if name in (PREVIEW_EDIT_TOOL, PREVIEW_WORK_ITEM_TOOL, PREVIEW_THRESHOLD_TOOL) and not can_preview_tool(turn_ctx.claims, name):
+        if name in (PREVIEW_EDIT_TOOL, PREVIEW_WORK_ITEM_TOOL, PREVIEW_THRESHOLD_TOOL, PREVIEW_CUSTOMIZE_TOOL) and not can_preview_tool(turn_ctx.claims, name):
             continue
         if name == ERP_READONLY_SQL_TOOL and not can_sql:
+            continue
+        if name == ARCHIVE_SEARCH_TOOL and not is_admin_own:
             continue
         if name == SHOW_RESULT_CARDS_TOOL and RESULT_CARDS_CAP not in turn_ctx.client_caps:
             # 只给声明了卡片能力的网页；企业微信、后台任务、对外工具口没有卡片，照旧出完整文字。
@@ -3761,19 +3761,6 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
     if can_sql and "erp_call_method" in selected and ERP_READONLY_SQL_TOOL not in selected:
         selected.append(ERP_READONLY_SQL_TOOL)
     return [registry[name] for name in selected]
-
-
-def _format_todo_context(todo_context: Mapping[str, Any] | None) -> str:
-    if not isinstance(todo_context, Mapping) or not todo_context:
-        return ""
-    lines = ["## 当前关联待办上下文（仅作本轮只读参考）"]
-    for key, label in (
-        ("todo_name", "待办编号"), ("task_key", "事项键"), ("module_label", "所属模块"),
-        ("title", "标题"), ("reference_type", "关联单据类型"), ("reference_name", "关联单号"), ("summary", "摘要"),
-    ):
-        if val := str(todo_context.get(key) or "").strip():
-            lines.append(f"- {label}：{val}")
-    return "\n".join(lines) if len(lines) > 1 else ""
 
 
 def _load_bot_skills(bot_id: str, *, skills_dir: Path | None = None) -> Any:
@@ -3831,7 +3818,16 @@ def _build_compression_manager(aux_model: Any) -> Any:
     """Agno 3.3.2 原生大工具结果压缩器：仅在上下文超阈值时压缩冗长工具返回，绝不截断 turn_ctx.erp_results 原始行。"""
     from agno.compression.manager import CompressionManager
 
-    return CompressionManager(
+    class ThisTurnOnly(CompressionManager):
+        """Agno 连历史里的结果一起数、一起压，压过的又不存回去，每问一句都要重压一遍；这里只看本轮的。"""
+
+        async def ashould_compress(self, messages: Any, *args: Any, **kwargs: Any) -> bool:
+            return await super().ashould_compress([m for m in messages if not m.from_history], *args, **kwargs)
+
+        async def acompress(self, messages: Any, *args: Any, **kwargs: Any) -> None:
+            await super().acompress([m for m in messages if not m.from_history], *args, **kwargs)
+
+    return ThisTurnOnly(
         model=aux_model,
         compress_tool_results=True,
         compress_token_limit=None,
@@ -3925,7 +3921,6 @@ def build_supervisor_team(
     page_context: Mapping[str, Any] | None = None,
     include_ui_views: bool = False,
     skills_dir: Path | None = None,
-    auxiliary_model: Any = None,
     enable_session_summaries: bool = False,
     search_past_sessions: bool = True,
     time_in_dependencies: bool = False,
@@ -3948,11 +3943,7 @@ def build_supervisor_team(
         return build_routed_bot_model(spec)
 
     leader_model = _pick_model(leader_spec)
-    aux_model = (
-        auxiliary_model
-        if auxiliary_model is not None
-        else _build_auxiliary_fast_model(leader_model, use_fallback_only=(model is not None))
-    )
+    aux_model = _build_auxiliary_fast_model(leader_model, use_fallback_only=(model is not None))
     runtime_deps = _build_runtime_dependencies(
         turn_ctx.claims,
         page_context=page_context,
@@ -3990,7 +3981,7 @@ def build_supervisor_team(
         members=[],
         instructions=compose_bot_instructions(leader_spec, site_context=site_context, enterprise_rules=extra_rules),
         tools=build_agno_tools(leader_spec.tool_surface, turn_ctx),
-        skills=_load_bot_skills(leader_spec.id, skills_dir=skills_dir),
+        skills=_load_bot_skills(leader_spec.skill_name, skills_dir=skills_dir),
         db=session_db,
         compress_tool_results=compress_tools,
         compression_manager=compression_manager,
@@ -4008,7 +3999,6 @@ def build_supervisor_team(
         timezone_identifier=SUPERVISOR_TIMEZONE,
         datetime_format=SUPERVISOR_DATETIME_FORMAT,
         tool_call_limit=LEADER_TOOL_CALL_LIMIT,
-        max_tool_calls_from_history=MAX_HISTORY_TOOL_CALLS,
         enable_agentic_memory=False,
         learning=None,
         markdown=True,
@@ -4102,6 +4092,15 @@ async def _supervisor_chunks(stream: Any) -> AsyncIterator[Any]:
             yield chunk
 
 
+async def _company_context(claims: Mapping[str, Any], assistant: str) -> tuple[str, tuple[str, ...]]:
+    """站点说明人人都给（官方对外接口也给每个登录的人），停用的、点名只给别的助手的那几条先去掉；
+    随程序来的企业厂规带定价，只给本来就能找总管的人。"""
+    from backend.modules.platform.operations.public import manual_rules_for
+
+    site_text, rules = await load_site_readonly_context()
+    return manual_rules_for(assistant, site_text), rules if {"alerts.read", "*"} & set(claims.get("permissions") or ()) else (GENERIC_PAGE_CALIBER_RULES_ZH,)
+
+
 async def stream_supervisor_agui(
     run_input: Any,
     *,
@@ -4109,20 +4108,18 @@ async def stream_supervisor_agui(
     db: Any = None,
     model_config: BotModelConfig | None = None,
     model_override: Any = None,
-    session_db_override: Any = None,
     catalog: BotCatalog | None = None,
     site_context: str | None = None,
     enterprise_rules: Sequence[str] = (),
     erp_read_fn: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
-    preview_edit_fn: Callable[..., Awaitable[Any]] | None = None,
-    write_permissions_fn: Callable[[str], tuple[str, ...]] | None = None,
-    dataset_specs_fn: Callable[[], Mapping[str, Any]] | None = None,
     model_choice: tuple[str, str] | None = None,
+    session_window: str | None = None,
 ) -> AsyncIterator[str]:
     """Stream official AG-UI SSE frames via Agno's ``run_entity`` + ``EventEncoder``.
 
     ``model_choice``：老板、管理员本人这一问选的（型号, 思考档），只由入口按白名单核过后传入
-    （见 ``resolve_supervisor_model_choice``）；不传就走设备间默认。"""
+    （见 ``resolve_supervisor_model_choice``）；不传就走设备间默认。
+    ``session_window``：问的是老板另加的助手时由入口给，和总管各一条对话。"""
     from ag_ui.core import CustomEvent, EventType, RunErrorEvent
     from ag_ui.encoder import EventEncoder
     from agno.os.interfaces.agui.input import extract_context, extract_user_input
@@ -4137,7 +4134,8 @@ async def stream_supervisor_agui(
     session_id = resolve_session_id(
         user_id,
         requested_thread_id=getattr(run_input, "thread_id", None),
-        session_window=forwarded.get("session_window") if isinstance(forwarded.get("session_window"), str) else None,
+        session_window=session_window or (
+            forwarded.get("session_window") if isinstance(forwarded.get("session_window"), str) else None),
     )
     todo_context = forwarded.get("todo_context") if isinstance(forwarded.get("todo_context"), Mapping) else None
     client_page_ctx: dict[str, Any] = {}
@@ -4147,7 +4145,7 @@ async def stream_supervisor_agui(
         client_page_ctx.update(forwarded["page_context"])
 
     if site_context is None:
-        loaded_site, loaded_rules = await load_site_readonly_context()
+        loaded_site, loaded_rules = await _company_context(claims, leader_spec.name_zh)
         resolved_site = loaded_site
         resolved_rules = tuple(enterprise_rules) or loaded_rules
     else:
@@ -4161,28 +4159,15 @@ async def stream_supervisor_agui(
         # 一人一个粘连键（站点＋账号的摘要，不含账号原文）：同一人换窗口、隔几分钟再问也落到同一上游账号，
         # 说明书前段能复用缓存；不同人键不同。
         from backend.config import settings
-        from backend.modules.platform.agent_runtime.public import agent_model_routing as routing
 
         sticky_key = "bizhub-supervisor-" + hashlib.sha256(
             f"{settings.erpnext_site or ''}\0{user_id}".encode("utf-8")).hexdigest()[:24]
-        chosen_config, chosen_fallback = model_config, None
-        if model_choice is not None and model_config is None:
-            chosen_id, chosen_effort = model_choice
-            chosen_config = _routed_model_config(chosen_id, chosen_effort or None)
-            if chosen_config is None:
-                raise BotRuntimeConfigError("所选模型的渠道没有配好钥匙")
-            # 备用照设备间的配（按量备用仍受每天 5 美元上限管，见 per_use_fallback_allowed），和所选相同就不设。
-            fallback_id = str(routing.effective_route("supervisor").get("fallback_model") or "").strip()
-            if fallback_id and fallback_id != chosen_id:
-                chosen_fallback = _routed_model_config(fallback_id, chosen_effort or None)
-            # 换了型号就换一把粘连键：缓存和加密思考都跟着型号走，不和默认模型那条混。
-            sticky_key += "-" + hashlib.sha256(chosen_id.encode("utf-8")).hexdigest()[:8]
-        resolver = lambda spec: build_routed_bot_model(
-            spec, model_config=chosen_config, fallback_config=chosen_fallback, session_key=sticky_key)
+        resolver = (lambda spec: _chosen_bot_model(spec, model_choice, sticky_key)) if model_choice and model_config is None else (
+            lambda spec: build_routed_bot_model(spec, model_config=model_config, session_key=sticky_key))
 
     user_text = str(extract_user_input(run_input.messages or []) or "").strip()
     raw_caps = forwarded.get("client_caps")
-    client_caps = frozenset(cap for cap in raw_caps if cap == RESULT_CARDS_CAP) if isinstance(raw_caps, list) else frozenset()
+    client_caps = frozenset(cap for cap in raw_caps if cap in (RESULT_CARDS_CAP, SETUP_CARD_CAP)) if isinstance(raw_caps, list) else frozenset()
     views_loader, session_glossary = await _load_turn_session_projection(claims)
     turn_ctx = BotTurnContext(
         db=db,
@@ -4190,13 +4175,10 @@ async def stream_supervisor_agui(
         user_message=user_text,
         client_caps=client_caps,
         erp_read_fn=erp_read_fn,
-        preview_edit_fn=preview_edit_fn,
-        write_permissions_fn=write_permissions_fn,
-        dataset_specs_fn=dataset_specs_fn,
         views_loader_fn=views_loader,
     )
 
-    session_db = session_db_override or open_team_db()
+    session_db = open_team_db()
     # 清空 run_input.context 与 state：防止客户端覆盖服务端可信 dependencies，并关闭无用的 AG-UI state delta 计算（避免缺可选包 jsonpatch 刷警告）。
     bound_input = run_input.model_copy(update={
         "thread_id": session_id,
@@ -4250,8 +4232,9 @@ async def stream_supervisor_agui(
                     type=EventType.CUSTOM, name="bizhub_model_capabilities", value={"chinese_reasoning": capability},
                 ))
             if ev_type == EventType.RUN_ERROR:
-                code = "cancelled" if event.code == "cancelled" else None
-                event = RunErrorEvent(type=ev_type, code=code, message="答复已中断" if code else "总管这次没答上，请稍后重试。")
+                code, message = (("cancelled", "答复已中断") if event.code == "cancelled" else
+                                 await model_failure(str(getattr(team.model, "id", "") or ""), str(event.message or "")))
+                event = RunErrorEvent(type=ev_type, code=code, message=message)
             elif ev_type == EventType.TOOL_CALL_ARGS:
                 event = event.model_copy(update={"delta": _public_tool_args(event.delta)})
             elif ev_type == EventType.TOOL_CALL_RESULT:
@@ -4305,8 +4288,8 @@ def _run_card_projection(run: Any) -> list[dict[str, Any]]:
 async def get_supervisor_session(
     *,
     claims: Mapping[str, Any],
+    session_window: str | None = None,
     last_n_runs: int | None = None,
-    session_db_override: Any = None,
 ) -> dict[str, Any]:
     """Read the authenticated user's persistent single-window conversation history from SQLite.
 
@@ -4315,8 +4298,8 @@ async def get_supervisor_session(
     from agno.db.base import SessionType
 
     user_id = resolve_user_id(claims)
-    session_id = default_session_id(user_id)
-    session_db = session_db_override or open_team_db()
+    session_id = resolve_session_id(user_id, session_window=session_window)
+    session_db = open_team_db()
     sess = await session_db.get_session(session_id=session_id, session_type=SessionType.TEAM, user_id=user_id)
     if sess is None:
         return {"session_id": session_id, "user_id": user_id, "messages": [], "run_count": 0,
@@ -4351,69 +4334,33 @@ async def get_supervisor_session(
                                   "created_at": getattr(run, "created_at", None)}
                 run_messages.append(last_assistant)
             last_assistant["ui_actions"] = items
+        elif run_messages and _run_status_text(run) not in {"COMPLETED", "RUNNING", "PENDING"}:
+            carded = any('"preview_ready"' in str(msg.content) for msg in run.messages)
+            run_messages.append({"id": f"{run.run_id}:unfinished", "role": "assistant", "created_at": None, "content": "这句没答完，" + (
+                "当时出过一张确认卡。点过的先看改没改成，没点过的再说一遍" if carded else "请再问一次")})
         messages.extend(run_messages)
     return {"session_id": session_id, "user_id": user_id, "messages": messages, "run_count": len(sess.runs or []),
             "cards_v": CARD_PROJECTION_VERSION, "has_more": has_more}
 
 
-async def reset_supervisor_session(*, claims: Mapping[str, Any], session_db_override: Any = None) -> dict[str, Any]:
+async def reset_supervisor_session(*, claims: Mapping[str, Any], session_window: str | None = None) -> dict[str, Any]:
     """Clear the authenticated user's persistent single-window session to start fresh."""
     user_id = resolve_user_id(claims)
-    session_id = default_session_id(user_id)
-    session_db = session_db_override or open_team_db()
+    session_id = resolve_session_id(user_id, session_window=session_window)
+    session_db = open_team_db()
     deleted = bool(await session_db.delete_session(session_id=session_id, user_id=user_id))
     return {"status": "reset", "session_id": session_id, "user_id": user_id, "deleted": deleted}
-
-
-async def start_background_team_run(
-    prompt: str,
-    *,
-    claims: Mapping[str, Any],
-    db: Any = None,
-    model_config: BotModelConfig | None = None,
-    model_override: Any = None,
-    session_db_override: Any = None,
-    catalog: BotCatalog | None = None,
-    site_context: str = "",
-    todo_context: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Kick off a detached background Agno Team run persisted into the user's main SQLite session."""
-    user_id = resolve_user_id(claims)
-    session_id = default_session_id(user_id)
-    resolver = None if model_override is not None else (lambda spec: build_routed_bot_model(spec, model_config=model_config))
-    session_db = session_db_override or open_team_db()
-    views_loader, session_glossary = await _load_turn_session_projection(claims)
-    turn_ctx = BotTurnContext(db=db, claims=dict(claims), user_message=str(prompt or "").strip(), views_loader_fn=views_loader)
-    team = build_supervisor_team(
-        model=model_override,
-        model_resolver=resolver,
-        turn_ctx=turn_ctx,
-        session_db=session_db,
-        catalog=catalog,
-        site_context=site_context,
-        custom_glossary=session_glossary,
-        todo_context=todo_context,
-    )
-    out = await team.arun(str(prompt or "").strip(), session_id=session_id, user_id=user_id, background=True)
-    status = getattr(out, "status", None)
-    return {
-        "run_id": str(getattr(out, "run_id", "") or ""),
-        "session_id": session_id,
-        "user_id": user_id,
-        "status": status.value if hasattr(status, "value") else str(status or "PENDING"),
-    }
 
 
 async def list_supervisor_runs(
     *,
     claims: Mapping[str, Any],
     limit: int = 20,
-    session_db_override: Any = None,
 ) -> dict[str, Any]:
     """List persisted background and completed Team runs for the authenticated user."""
     user_id = resolve_user_id(claims)
     session_id = default_session_id(user_id)
-    session_db = session_db_override or open_team_db()
+    session_db = open_team_db()
     rows = await session_db.get_runs(user_id=user_id, session_id=session_id, limit=max(1, min(int(limit or 20), 100)))
     runs = []
     for run in rows or []:
@@ -4448,10 +4395,8 @@ async def run_supervisor_team_reply(
     session_id: str | None = None,
     user_id: str = "wechat-supervisor-bot",
     catalog: BotCatalog | None = None,
-    session_db_override: Any = None,
-    model_override: Any = None,
 ) -> str:
-    """无状态/企微单轮只读问答入口：直接走 Agno v3 Team 与设备间主备路由，永不静默写账。"""
+    """单轮只读问答入口（企微问话）：直接走 Agno v3 Team 与设备间主备路由，永不静默写账。"""
     from backend.modules.platform.agent_runtime.public import agent_activity
 
     clean_prompt = str(prompt or "").strip()
@@ -4459,22 +4404,20 @@ async def run_supervisor_team_reply(
         raise ValueError("问题不能为空")
     active_catalog = catalog or load_bot_catalog()
     leader_spec = active_catalog.leader()
-    site_text, enterprise_rules = await load_site_readonly_context()
     # 企微与后台转发入口一律强制只读身份，绝不放行真保存点预演写权限。
     readonly_claims: dict[str, Any] = {
         **(dict(claims) if isinstance(claims, Mapping) else {}),
         "read_only": True,
         "permissions": ["alerts.read"],
     }
+    site_text, enterprise_rules = await _company_context(readonly_claims, leader_spec.name_zh)
     resolved_user = resolve_user_id({"sub": user_id})
     resolved_session = str(session_id or "").strip() or f"wechat:{resolved_user}:{uuid.uuid4().hex[:12]}"
-    resolver = None if model_override is not None else (lambda spec: build_routed_bot_model(spec))
-    session_db = session_db_override or open_team_db()
+    session_db = open_team_db()
     views_loader, session_glossary = await _load_turn_session_projection(readonly_claims)
     turn_ctx = BotTurnContext(db=db, claims=readonly_claims, user_message=clean_prompt, views_loader_fn=views_loader)
     team = build_supervisor_team(
-        model=model_override,
-        model_resolver=resolver,
+        model_resolver=build_routed_bot_model,
         turn_ctx=turn_ctx,
         session_db=session_db,
         catalog=active_catalog,
@@ -4485,7 +4428,7 @@ async def run_supervisor_team_reply(
     summary_text = clean_prompt[:24] + ("…" if len(clean_prompt) > 24 else "")
     async with agent_activity.working(
         leader_spec.id,
-        f"企微问答：{summary_text}",
+        f"正在处理：{summary_text}",
         ("理解问题", "查账汇总", "整理答复"),
     ):
         out = await team.arun(clean_prompt, session_id=resolved_session, user_id=resolved_user)
@@ -4501,7 +4444,6 @@ async def run_readonly_agno_agent(
     instructions: str = "",
     include_erp_tools: bool = True,
     db: Any = None,
-    model_override: Any = None,
 ) -> dict[str, Any]:
     """后台只读单 Agent（大屏控制室简报、早报筛选等）：绑定设备间主备路由、6 个只读 ERP 工具与用量回写。"""
     from agno.agent import Agent
@@ -4510,19 +4452,14 @@ async def run_readonly_agno_agent(
     if not clean_prompt:
         return {"text": "", "model": "", "usage": {}}
 
-    if model_override is not None:
-        sdk_model = model_override
-        model_name = str(getattr(model_override, "id", "") or "override")
-    else:
-        primary_cfg, fallback_cfg = resolve_bot_route_configs(agent_id)
-        sdk_model = build_routed_agno_model(
-            agent_id=agent_id,
-            agent_label=agent_label,
-            primary_config=primary_cfg,
-            fallback_config=fallback_cfg,
-            track_activity=True,
-        )
-        model_name = primary_cfg.model
+    primary_cfg, fallback_cfg = resolve_bot_route_configs(agent_id)
+    sdk_model = build_routed_agno_model(
+        agent_id=agent_id,
+        agent_label=agent_label,
+        primary_config=primary_cfg,
+        fallback_config=fallback_cfg,
+        track_activity=True,
+    )
 
     site_text, enterprise_rules = ("", ())
     if include_erp_tools:
@@ -4563,7 +4500,7 @@ async def run_readonly_agno_agent(
         }
     return {
         "text": str(getattr(out, "content", "") or "").strip(),
-        "model": model_name,
+        "model": primary_cfg.model,
         "usage": usage,
         "tool_calls": list(turn_ctx.tool_calls),
     }

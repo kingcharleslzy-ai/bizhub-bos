@@ -29,6 +29,7 @@ from bizhub_erp.stock_batch_rules import batch_label
 SALES = "erpnext_sales_activity"
 PROCUREMENT = "erpnext_procurement_activity"
 STOCK = "erpnext_inventory"
+RECEIPTS = "erpnext_sales_receipts"  # 企业自己接了“客户回款”这个来源的，用它的说法；没接的这里一笔一件列
 # 统一更正入口新建的单据（如盘点更正单）在来源栏写这个值：它更正的是以前记错的账，不是记账那天发生的业务。
 # 为什么：12-07 更正搬迁旧账建的贵金属盘点单按记账日进了“今天”，被当成当天真盘点（所有者 12-07：
 # “那明明是我们修复 bug 又没真的盘点，你应该记到补记里才对吧”）。据此放进“补记”。
@@ -237,20 +238,33 @@ def _row_source(document):
 
 # ---- 原生单据：读、配对、折叠、合并、说成一件 ----
 
+def _is_allowance(doctype, doc):
+	"""只少收钱、不退货的红字单：明细里一行货品都没有（账本自带的写法，折让行只有名目和金额）。
+
+	为什么：折让以前跟退货一个说法，写成“销售退货 · 1 个 · 已冲红”，看的人以为货退回来了。"""
+	return doctype == "Sales Invoice" and bool(doc.get("is_return")) and not any(
+		row.get("item_code") for row in doc.get("items") or ())
+
+
 def _activity_group(doctype, doc, scope, hooks):
 	returning = bool(doc.get("is_return"))
-	if doctype in {"Sales Invoice", "Delivery Note"}:
+	if _is_allowance(doctype, doc):
+		group = ("sales_return_inbound", "销售折让", "")
+	elif doctype in {"Sales Invoice", "Delivery Note"}:
 		group = ("sales_return_inbound" if returning else "sales_batch", "销售退货" if returning else "销售", "")
 	else:
+		# 收货收进外协仓：这家做完没送回，直接转给下一家了，不能说成回库。
+		passed_on = doctype == "Subcontracting Receipt" and doc.get("supplier_warehouse") in {
+			row.get("warehouse") for row in doc.get("items") or ()}
 		group = {
 			"VAT Invoice": ("vat_invoice", "开票" if scope == SALES else "收票", ""),
 			"Purchase Invoice": ("procurement_batch", "采购退货" if returning else "采购", ""),
 			"Purchase Receipt": ("procurement_batch", "采购退货" if returning else "采购到货", ""),
 			"Purchase Order": ("purchase_order", "采购下单", ""),
-			"Payment Entry": ("purchase_payment", "付供应商", ""),
+			"Payment Entry": ("sales_payment", "收款", "") if scope == SALES else ("purchase_payment", "付供应商", ""),
 			"Stock Reconciliation": ("Stock Reconciliation", "库存盘点", ""),
 			"Subcontracting Order": ("subcontracting_order", "委外发出", ""),
-			"Subcontracting Receipt": ("subcontracting_receipt", "委外回库", ""),
+			"Subcontracting Receipt": ("subcontracting_receipt", "转下一家" if passed_on else "委外回库", ""),
 		}.get(doctype)
 	return hooks.classify(doctype, doc, group) if hooks.classify else group
 
@@ -277,9 +291,13 @@ def _read_activity_documents(company, scope, doctypes, draft_filters, hooks, win
 		if doctype == "VAT Invoice":
 			filters.append(["direction", "=", "销项" if scope == SALES else "进项"])
 		if doctype == "Payment Entry":
-			filters.extend([["party_type", "=", "Supplier"], ["payment_type", "=", "Pay"]])
+			filters.extend([["party_type", "=", "Customer"], ["payment_type", "=", "Receive"]] if scope == SALES
+						   else [["party_type", "=", "Supplier"], ["payment_type", "=", "Pay"]])
 		if doctype == "Purchase Order":
 			filters.append(["is_subcontracted", "=", 0])
+		if doctype in _PAIR_FIELDS:
+			# 期初应收应付是开账前的旧账，不算当天买卖（所有者 12-23 定，和账本自带销售分析、采购分析同一口径）。
+			filters.append(["is_opening", "=", "No"])
 		visible = [["docstatus", "=", 0 if draft_filters else 1]]
 		if target:
 			selections = [filters + [["name", "=", target[1]], ["docstatus", "in", [0, 1, 2] if draft_filters else [1, 2]]]]
@@ -318,7 +336,8 @@ def _parents_for_child_links(doctype, links):
 def _linked_movements(doctype, invoices, movements, return_case):
 	"""按 ERPNext 明细上的挂接两头都找；搬迁导入的老单没挂接，就按同一来源认。"""
 	movement_type, forward, line_field, reverse, reverse_line, party = _PAIR_FIELDS[doctype]
-	active = [doc for doc in invoices if doc["docstatus"] == 1]
+	# 作废的也配：发货连应收一起作废是一件事，以前只配生效的，作废后动态里一件变两条。作废的只跟作废的配、只认明细上的挂接。
+	active = [doc for doc in invoices if doc["docstatus"] in (1, 2)]
 	if not active:
 		return {}
 	needed = set().union(*(_child_values(doc, forward) for doc in active))
@@ -334,7 +353,7 @@ def _linked_movements(doctype, invoices, movements, return_case):
 		linked_names, linked_rows = _child_values(doc, forward), _child_values(doc, line_field)
 		source = _row_source(doc)
 		case = return_case(doc) if return_case else ""
-		eligible = [movement for movement in movements.values() if movement["docstatus"] == 1
+		eligible = [movement for movement in movements.values() if movement["docstatus"] == doc["docstatus"]
 					and doc.get("company") == movement.get("company")
 					and doc.get(party) == movement.get(party)
 					and bool(doc.get("is_return")) == bool(movement.get("is_return"))]
@@ -342,7 +361,7 @@ def _linked_movements(doctype, invoices, movements, return_case):
 				  or linked_rows & _child_values(movement, "name")
 				  or doc["name"] in _child_values(movement, reverse)
 				  or _child_values(doc, "name") & _child_values(movement, reverse_line)]
-		if not linked:
+		if not linked and doc["docstatus"] == 1:
 			by_source = [movement for movement in eligible if
 						 (source and source == _row_source(movement))
 						 or (case and case == return_case(movement))]
@@ -375,7 +394,20 @@ def _line_facts(row):
 			"batch": batch_label(row.get("batch_no"), row.get("item_code")),
 			"spec": row.get("spec") or "", "qty": row.get("qty"),
 			"uom": row.get("uom") or row.get("stock_uom") or "",
-			"rate": row.get("rate"), "amount": row.get("amount"), "group": row.get("item_group") or ""}
+			"rate": row.get("rate"), "amount": row.get("amount"), "group": row.get("item_group") or "", **_received(row)}
+
+
+def _received(row):
+	"""采购收货、委外回库的官方栏位分良品（``qty``）、次品（``rejected_qty``）和实收：有次品才带，没有的行照旧。
+
+	为什么：只带良品数，页面上 330 片写成 303 片，所有者以为次品没登记（12-24，#4863）。委外回库的单价官方把次品的
+	加工费也摊到良品上（10 元变 10.891089），给人看的照加工方的价：每片加工费 × 实收。"""
+	facts = {}
+	if row.get("rejected_qty"):
+		facts = {key: row.get(key) for key in ("received_qty", "rejected_qty", "warehouse", "rejected_warehouse")}
+	if row.get("service_cost_per_qty") and row.get("received_qty"):
+		facts.update(rate=row["service_cost_per_qty"], amount=row["service_cost_per_qty"] * row["received_qty"])
+	return facts
 
 
 def _shown_rows(doctype, doc, rows):
@@ -418,6 +450,16 @@ def _quantity_summary(lines):
 	return "、".join(f"{plain_number(qty)} {unit}" for unit, qty in totals.items() if qty)
 
 
+def _rejected_summary(lines):
+	"""标题数的是实收；有次品的再写明良品、次品各多少。"""
+	units = {line["uom"] for line in lines if line.get("rejected_qty")}
+	if not units:
+		return ""
+	good = _quantity_summary([line for line in lines if line["uom"] in units])
+	bad = _quantity_summary([{**line, "qty": line.get("rejected_qty")} for line in lines])
+	return "（" + "，".join(f"{word} {text}" for word, text in (("良品", good), ("次品", bad)) if text) + "）"
+
+
 def _message_source(doc):
 	for fieldname in ("bizhub_source_message", "bizhub_source", "source_detail", "bizhub_source_key"):
 		value = unquote(str(doc.get(fieldname) or ""))
@@ -451,7 +493,9 @@ def _project_native(scope, module, records, hooks, vat, enhance_line, agent_kind
 		for row in movement.get("items") or () if row.get("name")
 	}
 	matched_delivery_lines = set()
-	lines, sources, refs, related = [], set(), [], []
+	receipt_lines = {row["name"]: row for dt, receipt in records if dt == "Purchase Receipt"
+					 for row in receipt.get("items") or () if row.get("name")}
+	lines, amount_only, sources, refs, related = [], [], set(), [], []
 	for dt, record in records:
 		child_rows = record.get("items") or ()
 		if dt == "Subcontracting Receipt":
@@ -465,6 +509,8 @@ def _project_native(scope, module, records, hooks, vat, enhance_line, agent_kind
 			if _is_stocktake_correction(dt, record):
 				before, after = _stocktake_change(row)
 				line["spec"] = " ".join(filter(None, (line["spec"], f"账面 {plain_number(before)} → {plain_number(after)}")))
+			if dt == "Purchase Invoice" and row.get("pr_detail") in receipt_lines:   # 应付单只记良品，实收和次品在收货单上
+				line.update(_received(receipt_lines[row["pr_detail"]]))
 			if dt == "Sales Invoice" and row.get("dn_detail") in delivery_lines:
 				movement = line_facts(delivery_lines[row["dn_detail"]])
 				matched_delivery_lines.add(row["dn_detail"])
@@ -474,6 +520,9 @@ def _project_native(scope, module, records, hooks, vat, enhance_line, agent_kind
 				if movement["uom"] != line["uom"] and movement["uom"] == "克":
 					line["weight_g"] = abs(movement["qty"])
 			facts.append(line)
+			if not row.get("item_code"):
+				# 按票面补记的行没挂货品，只有名目和金额，数量是凑数的 1：标题不拿它当货的数量（不然写成“采购 · 2 Nos”）。
+				amount_only.append(line)
 		if dt == doctype:
 			lines.extend(facts)
 		if source := _message_source(record):
@@ -487,6 +536,9 @@ def _project_native(scope, module, records, hooks, vat, enhance_line, agent_kind
 			if name not in matched_delivery_lines and fact["batch"] and fact["batch"] not in represented_batches:
 				lines.append(fact)
 				represented_batches.add(fact["batch"])
+	if doctype == "Purchase Invoice":   # 整行都是次品的不开应付，从收货单补上
+		billed = {row.get("pr_detail") for row in doc.get("items") or ()}
+		lines.extend(line_facts(row) for name, row in receipt_lines.items() if name not in billed and row.get("rejected_qty"))
 	if hooks.activity_lines:
 		lines = hooks.activity_lines(records, lines)
 	stock_effect = any(dt == "Delivery Note" or (dt == "Sales Invoice" and record.get("update_stock"))
@@ -494,7 +546,10 @@ def _project_native(scope, module, records, hooks, vat, enhance_line, agent_kind
 	tags = []
 	if kind in {"sales_batch", "sales_return_inbound"} and stock_effect:
 		tags.append("已回库" if kind == "sales_return_inbound" else "已出库")
-	if kind == "sales_return_inbound" and any(dt == "Sales Invoice" for dt, _ in records):
+	allowance = _is_allowance(doctype, doc)
+	if allowance:
+		tags.append("已减应收")
+	elif kind == "sales_return_inbound" and any(dt == "Sales Invoice" for dt, _ in records):
 		tags.append("已冲红")
 	if kind == "sales_batch" and any(record["name"] in vat for dt, record in records if dt == "Sales Invoice"):
 		tags.append("已开票" if all(vat.get(record["name"], 0) >= (record.get("grand_total") or 0) - 0.005
@@ -506,8 +561,10 @@ def _project_native(scope, module, records, hooks, vat, enhance_line, agent_kind
 	correction = doc.get("bizhub_source") == CORRECTION_SOURCE
 	if correction:
 		label = "盘点更正" if doctype == "Stock Reconciliation" else "更正旧账"
-	quantity = (_correction_summary(doc, lambda row: line_facts(row)["uom"]) if _is_stocktake_correction(doctype, doc)
-				else hooks.quantity_summary(lines, service) if hooks.quantity_summary else _quantity_summary(lines))
+	arrived = [{**line, "qty": line.get("received_qty") or line["qty"]} for line in lines]
+	quantity = ("" if allowance else _correction_summary(doc, lambda row: line_facts(row)["uom"]) if _is_stocktake_correction(doctype, doc)
+				else (hooks.quantity_summary(arrived, service) if hooks.quantity_summary
+					  else _quantity_summary([line for line in arrived if line not in amount_only])) + _rejected_summary(lines))
 	screen_label = hooks.screen_label(doctype, label) if hooks.screen_label else label
 	screen = " · ".join(filter(None, (screen_label, quantity, *tags)))
 	headline = " · ".join(filter(None, (label, quantity)))
@@ -593,7 +650,7 @@ def _read_native_events(company, scope, module, doctypes, draft_filters, hooks, 
 	groups, hidden = {}, set()
 	if scope in (SALES, PROCUREMENT):
 		invoice_type = "Sales Invoice" if scope == SALES else "Purchase Invoice"
-		movement_type = _PAIR_FIELDS[invoice_type][0]
+		movement_type, _, line_field = _PAIR_FIELDS[invoice_type][:3]
 		extra = _invoices_for_movements(invoice_type, documents)
 		invoices = [doc for (dt, _), doc in (documents | extra).items() if dt == invoice_type]
 		movements = {name: doc for (dt, name), doc in documents.items() if dt == movement_type}
@@ -606,6 +663,13 @@ def _read_native_events(company, scope, module, doctypes, draft_filters, hooks, 
 			if invoice_key in extra:
 				documents[invoice_key] = extra[invoice_key]
 			roots = {claimed_by[record[1]["name"]] for record in records if record[1]["name"] in claimed_by}
+			if roots and documents[invoice_key]["docstatus"] == 2:
+				# 同一行货的票开错作废、重开又作废：每张票各占一行，发货只跟第一张。并成一行，一批货会按票数翻倍（1 块写成 2 块）。
+				# 一车货分开开票、一起作废的不重行，照旧并成一件。
+				billed = _child_values(documents[invoice_key], line_field)
+				others = [documents[root] for root in roots] + [row for root in roots for dt, row in groups[root] if dt == invoice_type]
+				if any(billed & _child_values(other, line_field) for other in others):
+					records, roots = [record for record in records if record[1]["name"] not in claimed_by], set()
 			if roots:
 				parent = next(root for root in groups if root in roots)
 				groups[parent].append((invoice_type, documents[invoice_key]))
@@ -740,7 +804,9 @@ def read_activity(*, from_date: date, to_date: date, activity_ref: str | None = 
 	agent_kinds = frozenset(part.agent_source_kinds)
 	sources = [*part.sources]
 	modules = {**_NATIVE_MODULES, **part.native_modules}
-	sources.extend((scope, native_source(scope, modules[scope], _DOCTYPES[scope])) for scope in (STOCK, SALES, PROCUREMENT))
+	# 企业自己没接收款来源的，公司动态里原来只见付款、不见收款，直接记进来的一笔都看不到（#4795 走查）。
+	doctypes = {**_DOCTYPES, SALES: {**_DOCTYPES[SALES], "Payment Entry": "posting_date"}} if RECEIPTS not in dict(part.sources) else _DOCTYPES
+	sources.extend((scope, native_source(scope, modules[scope], doctypes[scope])) for scope in (STOCK, SALES, PROCUREMENT))
 	sources.extend((source["key"], native_source(source["key"], source["module"], source["doctypes"], source.get("draft_filters") or ()))
 				   for source in part.draft_sources)
 	items, states = [], {}

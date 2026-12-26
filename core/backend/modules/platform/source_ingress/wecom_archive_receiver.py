@@ -6,6 +6,9 @@
 - 群消息照原来的计划规则（群映射、初始状态、跳过、去重、媒体没就绪先不收）经消息口收；
 - 单聊里发给机器人那几个收件人的文字（私聊问答）另建一条往来记录给机器人读，不是群消息、不走消息口的消息号。
 撤回的规则在收件入口（``scripts/apply_wecom_shadow_to_live.py``）里，规则不变。
+
+通用版的微信群渠道（``wecom_archive_channel``）只用这里和企业微信打交道的那几段：官方组件、拉取、解密、下原图、游标、
+核编号密钥；群、去重、补取和读单走通用收件口，不用下面的群映射和计划规则。
 """
 
 from __future__ import annotations
@@ -13,11 +16,16 @@ from __future__ import annotations
 import base64
 import ctypes
 import hashlib
+import io
 import json
 import math
 import mimetypes
 import os
+import platform
 import re
+import tarfile
+import urllib.parse
+import urllib.request
 import zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -26,6 +34,8 @@ from html import escape
 from pathlib import Path
 from typing import Any, Callable, Iterable
 from zoneinfo import ZoneInfo
+
+import certifi
 
 from backend.timeutils import utc_now
 
@@ -54,9 +64,10 @@ _CONTENT_TYPES = {"text", "image", "file"}
 class ArchiveRuntimeConfig:
     corp_id: str
     secret: str
-    private_key_path: Path
+    private_key_pem: bytes
     sdk_lib_path: Path
     media_root: Path
+    key_from: str  # 账本 / 服务器，写进健康文件：看清楚都用上账本那份了，才删服务器上的
 
 
 class WeComFinanceSdk:
@@ -66,7 +77,9 @@ class WeComFinanceSdk:
         self._sdk = self._lib.NewSdk()
         if not self._sdk:
             raise RuntimeError("NewSdk returned null")
-        ret = self._lib.Init(self._sdk, _c(corp_id), _c(secret))
+        # v4 起多一个根证书参数。官方说传空就用系统的，实测在精简 Linux 里找不到、一律连不上（返回 10001），所以指明已装的那份；
+        # 老版本只认前三个参数，多传的不看。
+        ret = self._lib.Init(self._sdk, _c(corp_id), _c(secret), _c(certifi.where()))
         if ret != 0:
             self.close()
             raise RuntimeError(f"Init failed ret={ret}")
@@ -140,7 +153,7 @@ class WeComFinanceSdk:
     def _bind(self) -> None:
         lib = self._lib
         lib.NewSdk.restype = ctypes.c_void_p
-        lib.Init.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+        lib.Init.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
         lib.Init.restype = ctypes.c_int
         lib.GetChatData.argtypes = [ctypes.c_void_p, ctypes.c_ulonglong, ctypes.c_uint, ctypes.c_char_p,
                                     ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p]
@@ -206,19 +219,28 @@ def resolve_runtime_config(*, config_json: str | None = None, corp_id: str | Non
     frontend_root = str(site_config_value("frontend_root") or "")
     secret_root = Path(frontend_root, "secrets", "wecom-archive") if frontend_root else None
     config = json.loads(Path(config_json).read_text(encoding="utf-8")) if config_json else {}
-    resolved_corp = _first_non_empty(corp_id, os.environ.get("WECOM_ARCHIVE_CORP_ID"), config.get("corp_id"),
-                                     settings.wecom_archive_corp_id)
-    resolved_secret = _first_non_empty(secret, os.environ.get("WECOM_ARCHIVE_SECRET"), config.get("archive_secret"),
-                                       settings.wecom_archive_secret)
-    missing = [name for name, value in (("corp_id", resolved_corp), ("secret", resolved_secret)) if not value]
-    if missing:
-        raise RuntimeError(f"missing config: {', '.join(missing)}")
+    # 三样要么都用账本的，要么都用服务器的，不混着用。账本一时连不上就用服务器那份；那份删了以后，这一分钟不收、下一分钟接着收。
+    settings.refresh_ledger_keys(intake=True)
+    if settings.wecom_archive_private_key:
+        key_from, resolved_corp, resolved_secret = "账本", settings.wecom_archive_corp_id, settings.wecom_archive_secret
+        pem = settings.wecom_archive_private_key.encode()
+    else:
+        key_from = "服务器"
+        resolved_corp = _first_non_empty(corp_id, os.environ.get("WECOM_ARCHIVE_CORP_ID"), config.get("corp_id"),
+                                         settings.wecom_archive_corp_id)
+        resolved_secret = _first_non_empty(secret, os.environ.get("WECOM_ARCHIVE_SECRET"), config.get("archive_secret"),
+                                           settings.wecom_archive_secret)
+        missing = [name for name, value in (("corp_id", resolved_corp), ("secret", resolved_secret)) if not value]
+        if missing:
+            raise RuntimeError(f"missing config: {', '.join(missing)}")
+        pem = Path(_first_non_empty(
+            private_key, os.environ.get("WECOM_ARCHIVE_PRIVATE_KEY_PATH"), config.get("private_key_path"),
+            settings.wecom_archive_private_key_path, secret_root and secret_root / "wecom_archive_private.pem")).read_bytes()
     return ArchiveRuntimeConfig(
         corp_id=resolved_corp,
         secret=resolved_secret,
-        private_key_path=Path(_first_non_empty(
-            private_key, os.environ.get("WECOM_ARCHIVE_PRIVATE_KEY_PATH"), config.get("private_key_path"),
-            settings.wecom_archive_private_key_path, secret_root and secret_root / "wecom_archive_private.pem")),
+        private_key_pem=pem,
+        key_from=key_from,
         sdk_lib_path=Path(_first_non_empty(
             sdk_lib, os.environ.get("WECOM_ARCHIVE_SDK_LIB_PATH"), settings.wecom_archive_sdk_lib_path,
             secret_root and secret_root / "sdk" / "C_sdk" / "libWeWorkFinanceSdk_C.so")),
@@ -226,10 +248,111 @@ def resolve_runtime_config(*, config_json: str | None = None, corp_id: str | Non
     )
 
 
-def load_private_key(private_key_path: Path):
+def load_private_key(pem: bytes):
     from cryptography.hazmat.primitives import serialization
 
-    return serialization.load_pem_private_key(private_key_path.read_bytes(), password=None)
+    return serialization.load_pem_private_key(pem, password=None)
+
+
+# ---------------------------------------------------------------- 网页上接会话存档用的（通用版）
+
+# 官方组件的包里没有许可文件，开通协议又写明不得复制传播，所以不随发布包带：头一次用时从官方地址下载，摘要对上才用。
+# 换新版：到 https://developer.work.weixin.qq.com/document/path/91774 取新地址，和摘要一起改这里。
+_SDK_PACKAGES = {
+    "x86_64": ("https://wwcdn.weixin.qq.com/node/wwcomm/sdk_x86_v4_20261022.113b0111.tgz",
+               "afad1dddd4c490dba0c5e9e027d9139491f6aa8fde4a2c22b2d6276c0e5cdc04"),
+    "aarch64": ("https://wwcdn.weixin.qq.com/node/wwcomm/sdk_arm_v4_20261022.4ce4e9d4.tgz",
+                "ae19f8838c5aad5c9c97a1f41f4e6033f4b07b49c6c14c83cc0429a2ecb44602"),
+}
+_API = "https://qyapi.weixin.qq.com/cgi-bin"
+_STEP_ZH = {
+    40001: "存档密钥不对，要用“会话内容存档”那一页里的 Secret", 40013: "企业编号不对，在“我的企业”最下面",
+    41004: "没填存档密钥", 48002: "这不是会话存档的密钥，要用“会话内容存档”那一页里的 Secret",
+    60020: "服务器地址还没登记，填到“会话内容存档”的 IP 地址里", 301052: "会话存档已经到期，要续费",
+    301053: "会话存档还没开通",
+}
+
+
+def official_sdk(folder: Path) -> Path:
+    """官方组件放在数据目录下一个名字带 cache 的文件夹（备份不带走，丢了会再下）；/tmp 在容器里不许执行，不能放。"""
+    if platform.machine() not in _SDK_PACKAGES:
+        raise RuntimeError(f"企业微信没有给这种服务器（{platform.machine()}）的会话存档组件")
+    url, digest = _SDK_PACKAGES[platform.machine()]
+    target = folder / f"libWeWorkFinanceSdk_C-{digest[:12]}.so"
+    if target.is_file():
+        return target
+    with urllib.request.urlopen(url, timeout=120) as response:
+        package = response.read()
+    if hashlib.sha256(package).hexdigest() != digest:
+        raise RuntimeError("企业微信官方组件和核对过的不一样，没有使用")
+    with tarfile.open(fileobj=io.BytesIO(package)) as archive:
+        member = next(item for item in archive.getmembers() if item.isfile() and item.name.endswith("/libWeWorkFinanceSdk_C.so"))
+        library = archive.extractfile(member).read()
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    partial = target.with_suffix(".tmp")
+    partial.write_bytes(library)
+    partial.replace(target)
+    return target
+
+
+def new_private_key() -> str:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+
+
+def public_key_of(private_key: str) -> str:
+    from cryptography.hazmat.primitives import serialization
+
+    return serialization.load_pem_private_key(private_key.encode(), password=None).public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+
+
+def _ask(path: str, query: dict[str, str], body: dict[str, Any] | None = None) -> dict[str, Any]:
+    """问企业微信一句。用标准库：密钥只能放在网址里传，换成 httpx 会把整条网址记进日志。"""
+    request = urllib.request.Request(f"{_API}/{path}?{urllib.parse.urlencode(query)}",
+                                     data=None if body is None else json.dumps(body).encode())
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return json.loads(response.read())
+    except (OSError, ValueError):
+        raise RuntimeError("服务器连不上企业微信，请先检查服务器的外网") from None
+
+
+def server_address() -> str:
+    """这台服务器出去的地址：拿一个假编号去问，企业微信拒绝时会说“来自哪个地址”，就是它要登记的那个。"""
+    found = re.search(r"from ip: ([0-9a-fA-F.:]+)", str(_ask("gettoken", {"corpid": "ww0", "corpsecret": "0"}).get("errmsg")))
+    return found.group(1) if found else ""
+
+
+def _refusal(answer: dict[str, Any]) -> str:
+    code, words = int(answer.get("errcode") or 0), str(answer.get("errmsg") or "")
+    words = re.sub(r",? hint: \[\d+\]|, more info at \S+", "", words)
+    return f"{_STEP_ZH.get(code, '企业微信没通过')}（平台原话：{code} {words}）" if code else ""
+
+
+def _access(corp_id: str, secret: str) -> tuple[str, dict[str, Any]]:
+    answer = _ask("gettoken", {"corpid": corp_id, "corpsecret": secret})
+    return str(answer.get("access_token") or ""), answer
+
+
+def check_archive(corp_id: str, secret: str) -> tuple[bool, str]:
+    """当场问企业微信：(编号和密钥认不认, 还差哪一步)。第二项是空的就是都办好了。"""
+    token, answer = _access(corp_id, secret)
+    if not token:
+        return int(answer.get("errcode") or 0) == 60020, _refusal(answer)
+    answer = _ask("msgaudit/get_permit_user_list", {"access_token": token}, {})
+    if refusal := _refusal(answer):
+        return True, refusal
+    return True, "" if answer.get("ids") else "“会话内容存档”的开启范围里还没有人，把在群里的那个同事选上"
+
+
+def internal_group_name(corp_id: str, secret: str, room_id: str) -> str:
+    """只有本公司同事的群能问到群名；带微信用户的群，会话存档的密钥问不到，回空。"""
+    token, _ = _access(corp_id, secret)
+    return str(_ask("msgaudit/groupchat/get", {"access_token": token}, {"roomid": room_id}).get("roomname") or "") if token else ""
 
 
 def decrypt_random_key(private_key: Any, encrypted_random_key: str) -> bytes:
@@ -506,6 +629,20 @@ def load_mapping(path: str | Path | None) -> dict[str, dict[str, str]]:
     }
 
 
+def server_group_names() -> list[str]:
+    """服务器上定时收件的那一家，群映射文件里在收的群名（设置页只显示）；没有这份文件或读不到就是空的。"""
+    from backend.kernel.runtime.public import site_config_value
+
+    root = str(site_config_value("frontend_root") or "")
+    path = os.environ.get("WECOM_ARCHIVE_MAPPING_JSON") or (
+        root and Path(root, "wecom-archive-shadow", "room_sender_mapping.observed.json"))
+    try:
+        mapping = load_mapping(path)
+    except (OSError, ValueError):
+        return []
+    return sorted({name for room, name in mapping["rooms"].items() if room not in mapping["ignored_rooms"]})
+
+
 def source_message_id(seq: int) -> str:
     return f"{ARCHIVE_SOURCE_PREFIX}{int(seq):012d}"
 
@@ -523,15 +660,6 @@ def format_wechat_timestamp(dt: datetime | None) -> str | None:
 
 def route_for_group(group_name: str, msg_type: str, content: str | None = None) -> tuple[str | None, str, dict[str, Any] | None]:
     text = "".join(str(content or "").strip().split())
-    from backend.config import settings
-    if settings.runtime_profile_id == "generic":
-        from backend.modules.platform.agent_runtime.public import binding_for_group
-
-        binding = binding_for_group(group_name)
-        if binding is None:
-            return None, "pending", None
-        spec = binding.runtime_spec
-        return spec.queue_parsed_type, spec.pending_parse_status, None
     if "采购" in group_name or "销售" in group_name or "发货" in group_name or "下单" in group_name:
         return "trade_ledger_agent_queue", "agent_pending", None
     if "加工" in group_name:
@@ -702,10 +830,6 @@ async def build_plan(rows: list[dict[str, Any]], *, mapping: dict[str, dict[str,
     blockers: Counter[str] = Counter()
     pending_cutoff = datetime.now(timezone.utc) - timedelta(days=pending_floor_max_age_days)
     pending_seqs: list[int] = []
-    from backend.config import settings
-    generic = settings.runtime_profile_id == "generic"
-    # 未识别或同名发送者不能共用一份额度，也不能进入同一批次。
-    sender_counts = Counter(message_store.verified_sender(v) for v in mapping["senders"].values()) if generic else {}
     pending_media = expired_pending = out_of_scope = 0
 
     for seq in sorted(content):
@@ -723,9 +847,6 @@ async def build_plan(rows: list[dict[str, Any]], *, mapping: dict[str, dict[str,
         wechat_dt = wecom_time_to_beijing(row["msg_time_ms"])
         if recall:
             parsed_type, parse_status, parsed_data = "ignore", "recalled", {"_source_recall": recall}
-        elif generic and group_name and (not sender_id or not message_store.verified_sender(sender)
-                                        or sender_counts.get(message_store.verified_sender(sender)) != 1):
-            parsed_type, parse_status, parsed_data = None, "pending_review", {"reason": "sender_unverified"}
         elif group_name:
             parsed_type, parse_status, parsed_data = route_for_group(group_name, msg_type, row["content"])
         else:
@@ -1104,5 +1225,5 @@ def write_ingest_status(path: Path, payload: dict[str, Any]) -> None:
         "media_downloaded_count": int(payload.get("media_downloaded_count") or 0),
         "error_count": int(payload.get("error_count") or 0), "pending_media": pending_media,
         "out_of_scope": int(payload.get("out_of_scope") or 0), "pending_expired": pending_expired,
-        "permanent_failed": permanent_failed, "error": str(payload.get("error") or "")[:500] or None,
+        "permanent_failed": permanent_failed, "key_from": payload.get("key_from"), "error": str(payload.get("error") or "")[:500] or None,
     })

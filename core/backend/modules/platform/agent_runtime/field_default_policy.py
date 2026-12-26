@@ -23,6 +23,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Sequence
 
+from .business_agent_semantic_contract import candidate_rows
+
 _DIMENSIONS = r"\d+(?:\.\d+)?\s*[*xX×＊]\s*\d+(?:\.\d+)?\s*[*xX×＊]\s*\d+(?:\.\d+)?"
 _LINE_SPLIT = re.compile(r"\r\n|[\n\r；;]")
 _NUMBER_AFTER = r"\s*[:：=–—-]?\s*(\d+)(?![\d.*xX×＊])"
@@ -198,11 +200,9 @@ def fill_report_field(
         return
     default = field_default_for(defaults, record_type=record_type, field=scope.field,
                                 item_category=scope.item_category, source_group=str(source.get("group_name") or ""))
-    for item in candidate.get("items") or []:
-        facts = item.get("facts") or []
-        quantity_fact = next((fact for fact in facts if fact.get("field") == "quantity"), {})
-        quantity = quantity_fact.get("integer_value") or quantity_fact.get("number_value")
-        if not isinstance(quantity, (int, float)) or quantity <= 0:
+    for _, row in candidate_rows(candidate.get("facts") or {}):
+        quantity = row.get("quantity")
+        if not isinstance(quantity, (int, float)) or isinstance(quantity, bool) or quantity <= 0:
             continue
         choices = set(attribute_report_quantity([source.get("content")], int(quantity), scope=scope,
                                                 record_type=record_type, default=default))
@@ -211,28 +211,16 @@ def fill_report_field(
             continue
         selected = next(iter(values))
         by_default = {basis for _value, basis in choices} == {"enterprise_default"}
-        note = f"来源没写{scope.field_label_zh}，按企业缺省值" if by_default else "日报同消息表头按位置归属"
-        fact = next((fact for fact in facts if fact.get("field") == scope.field), None)
-        if fact and fact.get("text_value"):
-            # 写了不同的值仍是冲突，不覆盖；写了缺省值则补上依据。
-            if by_default and _key(fact["text_value"]) == selected:
-                fact["semantic_note"] = note
-            continue
-        if fact is None:
-            fact = {"field": scope.field, "value_kind": "text", "text_value": None,
-                    "number_value": None, "integer_value": None, "boolean_value": None,
-                    "text_values": [], "number_values": [], "integer_values": [], "unit": None,
-                    "semantic_note": None}
-            facts.append(fact)
-            item["facts"] = facts
-        fact.update(value_kind="text", text_value=selected, semantic_note=note)
+        if row.get(scope.field):
+            continue  # 写了不同的值仍是冲突，不覆盖。
+        row[scope.field] = selected
         candidate["uncertainties"] = [
             uncertainty for uncertainty in candidate.get("uncertainties") or []
             if not (uncertainty.get("field") == scope.field and uncertainty.get("kind") == "missing_source"
-                    and uncertainty.get("item_ref") in {None, item.get("item_ref")})
+                    and uncertainty.get("item_ref") in {None, row["item_ref"]})
         ]
         candidate.setdefault("evidence", []).append({
-            "source_ref": refs[0], "field": scope.field, "item_ref": item.get("item_ref"),
+            "source_ref": refs[0], "field": scope.field, "item_ref": row["item_ref"],
             "raw_text": selected, "visible_text": selected,
             "region": f"企业缺省值（来源没写{scope.field_label_zh}）" if by_default else "日报表头及其下数量行",
             "medium": "text", "readability": "readable",

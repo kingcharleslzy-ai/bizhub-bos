@@ -1,6 +1,6 @@
 // Pure view-catalog projections for the management shell: sidebar derivation
-// and director-launcher matching. Only type imports so node --test can load it.
-import type { ViewCatalogEntry } from './profileContract'
+// and matching what someone says into the TV remote. Only type imports so node --test can load it.
+import type { MenuRow, ViewCatalogEntry } from './profileContract'
 
 // 业务块按需显示（第四期 4.2 b，企业配置 enabledBlocks）：和后端 view_catalog_router.block_visible 同一条规矩，
 // 后端筛总管和外部助手读的目录，这里筛导航、搜索和落地页（前端导航按打包的目录算，不经后端目录）。
@@ -26,6 +26,7 @@ export type ViewAccess = {
 }
 
 export type CatalogModuleNavItem = {
+  row: MenuRow
   label: string
   icon: string
   to: string
@@ -106,7 +107,6 @@ export function extractRuntimeExtViews(
       }
     }
     const rawSurface = row.surface && typeof row.surface === 'object' ? (row.surface as Record<string, unknown>) : {}
-    const rawHints = row.hints && typeof row.hints === 'object' ? (row.hints as Record<string, unknown>) : {}
     const params: ViewCatalogEntry['params'] = Array.isArray(row.params)
       ? row.params
           .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object' && typeof (p as Record<string, unknown>).name === 'string' && String((p as Record<string, unknown>).name).trim()))
@@ -137,11 +137,6 @@ export function extractRuntimeExtViews(
       nav,
       surface: { web: true, desktop: rawSurface.desktop !== false },
       permissions: strList(row.permissions),
-      hints: {
-        example_questions: strList(rawHints.example_questions),
-        metrics: strList(rawHints.metrics),
-        dimensions: strList(rawHints.dimensions),
-      },
     })
   }
   return out
@@ -155,29 +150,61 @@ function placed(views: readonly ViewCatalogEntry[]) {
   return views.filter((view) => view.nav !== null)
 }
 
-export function deriveModuleNavGroups(views: readonly ViewCatalogEntry[], access: ViewAccess): CatalogModuleNavGroup[] {
-  const nav = placed(views)
-  return NAV_GROUP_ORDER.map((group) => {
-    const orders = [...new Set(nav.filter((view) => view.nav!.group === group).map((view) => view.nav!.module_order))]
-      .sort((left, right) => left - right)
-    const items = orders.flatMap((order) => {
-      const landings = nav
-        .filter((view) => view.nav!.group === group && view.nav!.module_order === order && view.nav!.landing)
-        .sort((left, right) => left.nav!.landing!.rank - right.nav!.landing!.rank)
-      const chosen = landings.find(({ route_path }) => access.canAccessPath(route_path) && access.canExposePath(route_path))
-      if (!chosen) return []
-      const moduleNav = chosen.nav!
-      const item: CatalogModuleNavItem = {
-        label: moduleNav.module_label,
-        icon: moduleNav.icon,
-        to: chosen.route_path,
-        activePrefixes: [...moduleNav.active_prefixes],
-      }
-      if (moduleNav.landing!.badge_key) item.badgeKey = moduleNav.landing!.badge_key
-      return [item]
-    })
-    return { label: group, items }
-  }).filter((group) => group.items.length > 0)
+export const isDivider = (row: MenuRow) => row.type === 'Section Break'
+const APP_BASE = '/app'
+
+/** 菜单一行在本人这里点开是哪：出厂的一项落到它能开的第一个页签，加出来的一页就是那个网址。开不了就回 null，左边不出。 */
+export function menuItemOf(row: MenuRow, views: readonly ViewCatalogEntry[], access: ViewAccess): CatalogModuleNavItem | null {
+  if (!row.url) return null
+  const open = ({ route_path }: ViewCatalogEntry) => access.canAccessPath(route_path) && access.canExposePath(route_path)
+  const base = { row, label: row.label, icon: row.icon || '' }
+  const landings = placed(views).filter((view) => view.nav!.module && view.nav!.module === row.key && view.nav!.landing)
+    .sort((left, right) => left.nav!.landing!.rank - right.nav!.landing!.rank)
+  if (landings.length) {
+    const nav = landings.find(open)
+    if (!nav) return null
+    const badgeKey = nav.nav!.landing!.badge_key
+    return { ...base, to: nav.route_path, activePrefixes: [...nav.nav!.active_prefixes], ...(badgeKey ? { badgeKey } : {}) }
+  }
+  const path = row.url.startsWith(`${APP_BASE}/`) ? row.url.slice(APP_BASE.length) : row.url
+  const view = views.find((item) => item.kind === 'page' && item.route_path === path)
+  if (!view || !open(view)) return null
+  // 客户自己的 /ext/ 页按它登记的地址亮；从某一项的页签里单拎出来的一页，只在它自己那一页亮。
+  return { ...base, to: path, activePrefixes: view.nav && !view.nav.module ? [...view.nav.active_prefixes] : [path] }
+}
+
+/** 能加到左边的页：有自己的地址、平时在某一项的页签里、现在还不在左边的。 */
+export function addablePages(rows: readonly MenuRow[], views: readonly ViewCatalogEntry[], access: ViewAccess): MenuRow[] {
+  return paletteViews(views, access)
+    .filter((view) => view.kind === 'page' && view.nav?.section_catalog && view.nav.landing?.rank !== 0)
+    .map((view) => addedRow(view.title, `${APP_BASE}${view.route_path}`, 'file-text'))
+    .filter((row) => !rows.some((there) => there.url === row.url))
+}
+const addedRow = (label: string, url: string, icon: string): MenuRow => ({ type: 'Link', link_type: 'URL', added: 1, hidden: 0, label, icon, url })
+
+/** 客户自己做的 /ext/ 页登记在企业配置里；菜单单里还没有它，就补在它写的那一组最后。 */
+export function withOwnPages(rows: readonly MenuRow[], views: readonly ViewCatalogEntry[], access: ViewAccess): MenuRow[] {
+  const out = [...rows]
+  const own = placed(views).filter(({ nav, route_path }) => !nav!.module && nav!.landing && !rows.some((row) => row.url === route_path)
+    && access.canAccessPath(route_path) && access.canExposePath(route_path))
+  for (const { nav, route_path } of own.sort((left, right) => (left.nav!.module_order ?? 0) - (right.nav!.module_order ?? 0))) {
+    const group = out.findIndex((row) => isDivider(row) && row.label === nav!.group)
+    const next = out.findIndex((row, index) => index > group && isDivider(row))
+    out.splice(group < 0 || next < 0 ? out.length : next, 0, addedRow(nav!.module_label || nav!.label, route_path, nav!.icon || ''))
+  }
+  return out
+}
+
+export function deriveModuleNavGroups(rows: readonly MenuRow[], views: readonly ViewCatalogEntry[], access: ViewAccess): CatalogModuleNavGroup[] {
+  const groups: CatalogModuleNavGroup[] = [{ label: '', items: [] }]
+  for (const row of withOwnPages(rows, views, access)) {
+    if (isDivider(row)) groups.push({ label: row.label, items: [] })
+    else {
+      const item = row.hidden ? null : menuItemOf(row, views, access)
+      if (item) groups[groups.length - 1]!.items.push(item)
+    }
+  }
+  return groups.filter((group) => group.items.length > 0)
 }
 
 export function deriveSectionNavItems(
@@ -209,8 +236,6 @@ export type ViewHit = {
   view: ViewCatalogEntry
   score: number
   exact: boolean
-  // Every query word hit a title or alias (exact, substring or pinyin initials).
-  strong: boolean
   // Every query word hit a title or alias, allowing one wrong character.
   named: boolean
 }
@@ -219,9 +244,7 @@ const SCORE_TITLE_EXACT = 100
 const SCORE_ALIAS_EXACT = 90
 const SCORE_TITLE_CONTAINS = 40
 const SCORE_ALIAS_CONTAINS = 35
-const SCORE_INITIALS = 25
 const SCORE_FUZZY_NAME = 20
-const SCORE_HINT = 12
 const SCORE_DESCRIPTION = 10
 const MIN_SPLIT_PART = 2
 const MAX_SPLIT_TOKEN = 8
@@ -234,30 +257,6 @@ const CJK = /[一-鿿]/
 
 export function normalizeSearchText(text: string) {
   return text.toLowerCase().replace(/[\s，。！？、,.!?；;：:"'“”‘’]+/g, '')
-}
-
-function initialsOptions(text: string, initials: Readonly<Record<string, string>>): string[] {
-  const options: string[] = []
-  for (const character of text.toLowerCase()) {
-    if (/[a-z0-9]/.test(character)) options.push(character)
-    else if (initials[character]) options.push(initials[character])
-  }
-  return options
-}
-
-function initialsMatch(text: string, token: string, initials: Readonly<Record<string, string>>) {
-  const options = initialsOptions(text, initials)
-  for (let start = 0; start + token.length <= options.length; start += 1) {
-    let matched = true
-    for (let offset = 0; offset < token.length; offset += 1) {
-      if (!options[start + offset]?.includes(token[offset] ?? '')) {
-        matched = false
-        break
-      }
-    }
-    if (matched) return true
-  }
-  return false
 }
 
 // Some substring of text is within edit distance 1 of token (Sellers' algorithm).
@@ -280,37 +279,30 @@ export function fuzzyContains(text: string, token: string) {
   return false
 }
 
-function hintTexts(view: ViewCatalogEntry) {
-  const hints = view.hints
-  return hints ? [...hints.example_questions, ...hints.metrics, ...hints.dimensions] : []
-}
-
-function tokenScore(view: ViewCatalogEntry, token: string, initials: Readonly<Record<string, string>>) {
+function tokenScore(view: ViewCatalogEntry, token: string) {
   const title = normalizeSearchText(view.title)
   const aliases = view.aliases.map(normalizeSearchText)
   if (title === token) return SCORE_TITLE_EXACT
   if (aliases.includes(token)) return SCORE_ALIAS_EXACT
   if (title.includes(token)) return SCORE_TITLE_CONTAINS
   if (aliases.some((alias) => alias.includes(token))) return SCORE_ALIAS_CONTAINS
-  if (/^[a-z]+$/.test(token) && [view.title, ...view.aliases].some((text) => initialsMatch(text, token, initials))) return SCORE_INITIALS
   // One wrong/missing/extra character, e.g. a speech-to-text slip.
   if ([...token].length >= 3 && CJK.test(token) && [view.title, ...view.aliases].some((text) => fuzzyContains(text, token))) {
     return SCORE_FUZZY_NAME
   }
-  if (hintTexts(view).some((text) => normalizeSearchText(text).includes(token))) return SCORE_HINT
   if (normalizeSearchText(view.description).includes(token)) return SCORE_DESCRIPTION
   return 0
 }
 
 // An unspaced word that matches nothing as a whole may be two names in either
 // order ("订单客户" = "客户 订单"): best two-part split where both parts hit.
-function splitScore(view: ViewCatalogEntry, token: string, initials: Readonly<Record<string, string>>) {
+function splitScore(view: ViewCatalogEntry, token: string) {
   const characters = [...token]
   if (!CJK.test(token) || characters.length < MIN_SPLIT_PART * 2 || characters.length > MAX_SPLIT_TOKEN) return null
   let best: { score: number; low: number } | null = null
   for (let cut = MIN_SPLIT_PART; cut <= characters.length - MIN_SPLIT_PART; cut += 1) {
-    const left = tokenScore(view, characters.slice(0, cut).join(''), initials)
-    const right = tokenScore(view, characters.slice(cut).join(''), initials)
+    const left = tokenScore(view, characters.slice(0, cut).join(''))
+    const right = tokenScore(view, characters.slice(cut).join(''))
     if (!left || !right) continue
     const candidate = { score: left + right, low: Math.min(left, right) }
     if (!best || candidate.score > best.score) best = candidate
@@ -341,17 +333,17 @@ function queryTokens(query: string) {
   return query.toLowerCase().split(/[\s，,、]+/).map(normalizeSearchText).filter(Boolean)
 }
 
-function matchView(view: ViewCatalogEntry, tokens: readonly string[], initials: Readonly<Record<string, string>>): ViewHit | null {
+function matchView(view: ViewCatalogEntry, tokens: readonly string[]): ViewHit | null {
   let score = 0
   let low = Infinity
   for (const token of tokens) {
-    const value = tokenScore(view, token, initials)
+    const value = tokenScore(view, token)
     if (value) {
       score += value
       low = Math.min(low, value)
       continue
     }
-    const split = splitScore(view, token, initials)
+    const split = splitScore(view, token)
     if (!split) return null
     score += split.score
     low = Math.min(low, split.low)
@@ -362,12 +354,11 @@ function matchView(view: ViewCatalogEntry, tokens: readonly string[], initials: 
     view,
     score: score + (exact ? 200 : 0) + (view.kind === 'page' ? 1 : 0),
     exact,
-    strong: exact || low >= SCORE_INITIALS,
     named: exact || low >= SCORE_FUZZY_NAME,
   }
 }
 
-// Catalog views the launcher may open right now: searchable, no unfilled
+// Catalog views the TV remote may open right now: searchable, no unfilled
 // required parameter, route permission and product surface both allowed.
 export function paletteViews(views: readonly ViewCatalogEntry[], access: ViewAccess) {
   return views.filter((view) => view.discover.searchable
@@ -376,14 +367,10 @@ export function paletteViews(views: readonly ViewCatalogEntry[], access: ViewAcc
     && access.canExposePath(view.route_path))
 }
 
-// Word order free, one-character typo tolerant, title/alias above semantic
-// hints above description. The raw words and their spoken-verb-stripped form
+// Word order free, one-character typo tolerant, title/alias above
+// description. The raw words and their spoken-verb-stripped form
 // both count; each view keeps its better hit.
-export function searchViews(
-  views: readonly ViewCatalogEntry[],
-  query: string,
-  initials: Readonly<Record<string, string>>,
-): ViewHit[] {
+export function searchViews(views: readonly ViewCatalogEntry[], query: string): ViewHit[] {
   const tokens = queryTokens(query)
   if (!tokens.length) return []
   const variants = [tokens, spokenQueryTokens(tokens)].filter((item): item is string[] => Boolean(item))
@@ -391,7 +378,7 @@ export function searchViews(
   views.forEach((view) => {
     let best: ViewHit | null = null
     for (const variant of variants) {
-      const hit = matchView(view, variant, initials)
+      const hit = matchView(view, variant)
       if (hit && (!best || hit.score > best.score)) best = hit
     }
     if (best) hits.push(best)
@@ -399,8 +386,8 @@ export function searchViews(
   return hits.sort((left, right) => right.score - left.score)
 }
 
-// Direct open only when unambiguous among the hits found by name (semantic
-// hint/description hits only list): one such hit, the entity default among
+// Direct open only when unambiguous among the hits found by name (description
+// hits only list): one such hit, the entity default among
 // them, or the single one whose name equals the whole query.
 export function resolveDirectTarget(allHits: readonly ViewHit[]): ViewCatalogEntry | null {
   const hits = allHits.filter((hit) => hit.named)
@@ -411,54 +398,6 @@ export function resolveDirectTarget(allHits: readonly ViewHit[]): ViewCatalogEnt
   if (defaults.length === 1) return defaults[0]?.view ?? null
   const exact = hits.filter((hit) => hit.exact)
   return exact.length === 1 ? exact[0]?.view ?? null : null
-}
-
-export const SEMANTIC_MIN_CHARACTERS = 2
-
-// Semantic (T2) candidates are only worth a request when no title/alias hit
-// already answers the text.
-export function needsSemanticCandidates(text: string, hits: readonly ViewHit[]) {
-  return [...normalizeSearchText(text)].length >= SEMANTIC_MIN_CHARACTERS && !hits.some((hit) => hit.strong)
-}
-
-// A semantic reply is shown only while the input still holds the text it was
-// asked for and no newer request started.
-export function semanticReplyIsCurrent(
-  request: { seq: number; text: string },
-  current: { seq: number; text: string },
-) {
-  return request.seq === current.seq && normalizeSearchText(request.text) === normalizeSearchText(current.text)
-}
-
-export type LauncherRow =
-  | { kind: 'view'; view: ViewCatalogEntry; section: 'pages' | 'semantic'; reason?: string }
-  | { kind: 'doc'; doctype: string; name: string; title: string }
-  | { kind: 'ask'; text: string }
-
-export type LauncherEnterAction =
-  | { kind: 'open'; view: ViewCatalogEntry }
-  | { kind: 'doc'; doctype: string; name: string }
-  | { kind: 'ask'; text: string }
-  | { kind: 'none' }
-
-// Enter: an arrow-key selection wins; else the unambiguous local target; else
-// the sentence goes to the director (when that entry is available).
-export function launcherEnterAction(options: {
-  rows: readonly LauncherRow[]
-  selectedIndex: number | null
-  directTarget: ViewCatalogEntry | null
-  text: string
-  askAvailable: boolean
-}): LauncherEnterAction {
-  const selected = options.selectedIndex === null ? null : options.rows[options.selectedIndex]
-  if (selected?.kind === 'view') return { kind: 'open', view: selected.view }
-  // 单据只在用户用 ↑↓ 或鼠标选中时打开；没选时回车照旧（唯一页面就打开，否则问总管）。
-  if (selected?.kind === 'doc') return { kind: 'doc', doctype: selected.doctype, name: selected.name }
-  if (selected?.kind === 'ask') return { kind: 'ask', text: selected.text }
-  if (options.directTarget) return { kind: 'open', view: options.directTarget }
-  const text = options.text.trim()
-  if (options.askAvailable && text) return { kind: 'ask', text }
-  return { kind: 'none' }
 }
 
 // Voice transcripts: the ASR hears the right syllables but may pick a common

@@ -3,18 +3,22 @@
 // - 群消息来源键 opening:wechat_messages:<号>，邮件 opening:mail_messages:<号>，都是收到（Received）；搬进来的老消息类型栏是空的，只按来源键认。
 // - 状态用自带的：Open 没读完、Linked 已入账、Closed 不用记；关联事项另读工作台，不改写读单结果。
 // - 标题、建议在这条消息最新那条带 data-bizhub-presentation 标记的【读单】评论：第一行是标题，“建议：”开头那行是建议。
-// - 分类是自带标签 _user_tags（固定 11 个词）；原图是挂在它上的私有附件；挂了哪些单在 timeline_links，只挂一张时也写在 reference_doctype/reference_name。
+// - 分类是自带标签 _user_tags（通用词表在后端，页面列哪几个由各家 pageConfig 给）；原图是挂在它上的私有附件；挂了哪些单在 timeline_links，只挂一张时也写在 reference_doctype/reference_name。
 // 声明的例外（消息内容不在本机留存，见 docs/current-contracts/management-access.md）：消息正文和读单评论的读法不带缓存键，每次现读。
-import { MESSAGE_FAILURE_LABELS } from '@bizhub-desktop-profile/pageConfig'
+import { MESSAGE_FAILURE_LABELS, MESSAGE_SOURCE_CONFIG } from '@bizhub-desktop-profile/pageConfig'
 import { useCall, useDoc, useList } from 'frappe-ui'
 import { watch } from 'vue'
+import { DIRECT_INTAKE_DECLARED } from './directIntake'
 import { lineSummary, type DocLine } from './lineDetails'
 import { humanRemarks, markedJson, shortDate, sayStatus, useViewList, viewListCall, type DocumentFile } from './documents'
 import { erpnextBoot } from './session'
 
 export const WECHAT_PREFIX = 'opening:wechat_messages:'
 export const MAIL_PREFIX = 'opening:mail_messages:'
-export const MESSAGE_TAGS = ['销售', '采购', '收付款', '库存', '生长', '加工', '外协', '物流', '办公', '闲聊', '其他']
+// 分类只列本企业开了的业务（各家在 pageConfig 里给）。
+export const MESSAGE_TAGS = MESSAGE_SOURCE_CONFIG.tags
+/** 群名栏给人看的说法：群没起名时是微信给的群号；网页、手机和外部通道投进来的是固定代号。 */
+export const groupLabel = (subject: string) => /@chatroom$/i.test(subject) ? '未命名的群' : subject === 'bizhub:submissions' ? '投来的单据' : subject
 export const DIRECT_FAILURE_LIMIT = 500
 export const OPEN_CANDIDATE_LIMIT = 500
 
@@ -76,7 +80,8 @@ export function useRecentWechat(group?: string) {
   return useList<{ name: string; subject: string; communication_date: string }>({
     doctype: 'Communication',
     fields: ['name', 'subject', 'communication_date'],
-    filters: { bizhub_source_key: ['like', `${WECHAT_PREFIX}%`], sent_or_received: 'Received',
+    // 通用版的邮件也编了同一套收件号，不挡掉的话每封邮件的标题都会被当成一个群。
+    filters: { bizhub_source_key: ['like', `${WECHAT_PREFIX}%`], sent_or_received: 'Received', communication_medium: ['!=', 'Email'],
       subject: group || ['not like', '%@chatroom'] } as never,
     orderBy: 'communication_date desc, name desc',
     limit: group ? 1 : 300,
@@ -211,6 +216,13 @@ export function useOpenFailureCandidates(source: MessageSource, search: string, 
   return useViewList<{ name: string; bizhub_read_state: string }>(VIEW, `${source.channel}_reading`, () => scopeParams({ source, search, tag }))
 }
 
+/** 通用版读单一次一张：这条在排队的话，同一个来源里前面还有几条没读（候选按时间倒排）。不在排队的回 null。 */
+export function queueAhead(candidates: { name: string; bizhub_read_state: string }[], name: string): number | null {
+  const queue = DIRECT_INTAKE_DECLARED ? candidates.filter((row) => row.bizhub_read_state === 'agent_pending') : []
+  const at = queue.findIndex((row) => row.name === name)
+  return at < 0 ? null : queue.length - 1 - at
+}
+
 export interface ParseFailure { name: string; reference_name: string; content?: string; creation: string }
 const FAILURE_FILTER = { reference_doctype: 'Communication', comment_type: 'Comment', content: ['like', '%【读单出错】%'] }
 export function useParseFailuresAmong(names: string[]) {
@@ -325,6 +337,12 @@ export function readHeadline(read: ReadComment | undefined, stock?: MessageStock
   return plainLine((textLines(read.content)[0] || '').replace(/^【读单】/, ''))
 }
 
+/** 投进来的原件没写话，列表拿读出来的“哪一家、什么单”当题目。 */
+export function depositTitle(read: ReadComment | undefined) {
+  const rows: { party_name?: string }[] = (read && readPresentation(read).payload?.formal_result?.sections || []).flatMap((part: any) => part.rows || [])
+  return [...new Set(rows.map(row => row.party_name)), readHeadline(read).replace(/^.{0,12}其他消息：/, '')].filter(Boolean).join(' · ')
+}
+
 export function messageStockSources(doc: MessageRow | null, read?: ReadComment): string[] {
   if (!doc?.bizhub_source_key?.startsWith(WECHAT_PREFIX)) return []
   const pack = read && readPresentation(read).payload?.event_package
@@ -354,13 +372,13 @@ export function messageTags(row: MessageRow, read?: ReadComment) {
   if (isContextMessage(row, read)) return []
   return String(row._user_tags || '').split(',').map((item) => item.trim()).filter((item) => MESSAGE_TAGS.includes(item))
 }
-/** 挂了哪些单：时间线挂接，再加 reference 那一张，去重。 */
+/** 挂了哪些单：时间线挂接，再加 reference 那一张，去重；收信时自动带上的联系人、公司不是单据。 */
 export function linkedDocuments(doc: MessageDoc | null | undefined) {
   if (!doc) return []
   const rows = [...(doc.timeline_links || []).map((link) => ({ doctype: link.link_doctype, name: link.link_name }))]
   if (doc.reference_doctype && doc.reference_name) rows.push({ doctype: doc.reference_doctype, name: doc.reference_name })
   const seen = new Set<string>()
-  return rows.filter((row) => row.doctype && row.name && row.doctype !== 'Communication' && !seen.has(`${row.doctype}:${row.name}`) && seen.add(`${row.doctype}:${row.name}`))
+  return rows.filter((row) => row.doctype && row.name && !['Communication', 'Contact', 'Company'].includes(row.doctype) && !seen.has(`${row.doctype}:${row.name}`) && seen.add(`${row.doctype}:${row.name}`))
 }
 
 /** 读单评论里藏着的整份展示（读单线照值班台的写法藏成 data-bizhub-presentation 标记，里面的 payload_json 是读单那时的完整判断）。
@@ -421,7 +439,7 @@ export function failureLines(failure: ParseFailure | undefined) {
     if (/\b(?:ReviewExperienceIdempotencyConflict|review_experience_event_unique_identity_conflict)\b/i.test(line)) {
       return '审核留痕重复，等待自动收尾'
     }
-    return '自动读单核对未通过，已交值班台复核'
+    return '自动读单核对没通过，还没入账，在待办里办'
   }))
   return { head, reasons: [...reasons] }
 }
@@ -440,11 +458,13 @@ export function useMessageImages(names: string[]) {
 }
 
 /** 明确作为补充证据的消息显示关联状态，仍有待办或读单失败时优先提示。 */
-export type MessageState = '已入账' | '读单出错' | '没读完' | '不用记' | '已撤回' | '已关联'
+export type MessageState = '已入账' | '读单出错' | '没读完' | '等你确认' | '不用记' | '已撤回' | '已关联'
 export function messageState(row: MessageRow, open: { failed: boolean }, read?: ReadComment): MessageState {
   if (row.bizhub_read_state === 'recalled') return '已撤回'
   if (row.status === 'Closed') return '不用记'
   if (row.status === 'Linked') return isContextMessage(row, read) ? '已关联' : '已入账'
+  // 通用版没有值班台替人审：读完没直接记上的，就等人在待办里点。
+  if (DIRECT_INTAKE_DECLARED && row.bizhub_read_state === 'pending_review') return '等你确认'
   return open.failed ? '读单出错' : '没读完'
 }
 
@@ -458,7 +478,7 @@ export function humanAdvice(read: ReadComment | undefined) {
     .filter((part) => part && !PROGRAM_WORDS.test(part)).map(plainLine).join('')
 }
 
-/** 跳过的话：读单结果里写了哪几句没记、为什么（读单线补出来以前是空的，页面不显示这一段）。 */
+/** 跳过的明细：读单结果里写了哪几道没记、为什么；没有跳过的就不带这一栏。 */
 export interface SkippedLine { text: string; reason: string }
 export function readSkipped(read: ReadComment | undefined): SkippedLine[] {
   return read ? readPresentation(read).skipped : []

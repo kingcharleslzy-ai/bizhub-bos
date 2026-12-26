@@ -21,11 +21,11 @@ from backend.kernel.runtime.public import (
     record_digest,
     row_refs,
 )
-from backend.modules.master_data.public import intents as standard_intents
+from backend.modules.platform.operations.public import owner_write_date, resolve_write_time
 
 from .ledger_documents import ledger_identities, native_uom, purchase_material, purchase_source_snapshot
 from .policy import procurement_settlement_policy
-from .subcontract_fees import subcontract_fee_policy, subcontract_fee_relation
+from .subcontract_fees import subcontract_fee_policy
 
 MODULE_ID = "procurement_settlement"
 PROCUREMENT_BATCH = "procurement_batch"
@@ -135,10 +135,10 @@ class ProcurementBatchOwner(RecordDocumentOwner):
         for index, entry, material_source, inventory_effect, _weight in entries:
             if materialized:
                 seq_no = entry.get("seq_no")
-                purchase_date = policy.resolve_write_time(entry["purchase_date"])[0] if entry.get("purchase_date") else None
+                purchase_date = resolve_write_time(entry["purchase_date"])[0] if entry.get("purchase_date") else None
             else:
                 seq_no = entry.get("seq_no") if entry.get("seq_no") not in ("", None) else index
-                purchase_date = policy.resolve_write_time(entry.get("purchase_date"), existing=business_date)[0]
+                purchase_date = resolve_write_time(entry.get("purchase_date"), existing=business_date)[0]
             lines.append(
                 {
                     "seq_no": seq_no,
@@ -158,7 +158,7 @@ class ProcurementBatchOwner(RecordDocumentOwner):
                     "invoice_expectation": str(entry.get("invoice_expectation") or "unknown"),
                     "invoice_expectation_note": str(entry.get("invoice_expectation_note") or ""),
                     "purchase_date": purchase_date,
-                    "goods_received_date": policy.resolve_write_time(entry.get("goods_received_date"), semantic="history")[0],
+                    "goods_received_date": resolve_write_time(entry.get("goods_received_date"), semantic="history")[0],
                     "material_source": material_source,
                     "inventory_effect": inventory_effect,
                     "spec": str(entry.get("spec") or "").strip() or None,
@@ -171,7 +171,7 @@ class ProcurementBatchOwner(RecordDocumentOwner):
 
     async def normalize(self, db, payload, ctx, *, purchase_snapshot=None):
         policy = procurement_settlement_policy()
-        await policy.owner_write_date(db, payload, ctx, "business_date")
+        await owner_write_date(db, payload, ctx, "business_date")
         doc = await super().normalize(db, payload, ctx)
         if purchase_snapshot is None:
             purchase_snapshot = await purchase_source_snapshot(db, ctx)
@@ -191,12 +191,6 @@ class ProcurementBatchOwner(RecordDocumentOwner):
             if subcontract_fee_policy([line["item_name"]]) is not None:
                 named.append(line)
                 continue
-            planned_name = standard_intents.previewed_creation_name(
-                "material", line["item_name"], source_id=int(ctx.source.ref),
-            ) if ctx.source.kind == "msg" and line.get("material_item_id") is None else None
-            if planned_name is not None:
-                named.append({**line, "item_name": planned_name})
-                continue
             material = await policy.resolve_material_name(
                 db, "material", line["item_name"], entity_id=line.get("material_item_id"),
                 source_scope=str(payload.get("source_scope") or ""),
@@ -211,10 +205,6 @@ class ProcurementBatchOwner(RecordDocumentOwner):
         doc = replace(doc, lines=tuple(defaulted), digest=record_digest(self.shape.doc_type, defaulted, BATCH_LEGACY_FIELDS))
         if extra_header:
             doc = replace(doc, header={**doc.header, **extra_header})
-        # 加工费行指回同一来源的委外单：消息、复核与页面更正同一处连。
-        relation = await subcontract_fee_relation(db, doc.lines, getattr(ctx, "source", None))
-        if relation is not None and relation not in doc.relations:
-            doc = replace(doc, relations=(*doc.relations, relation))
         return doc
 
     def header(self, payload, ctx):

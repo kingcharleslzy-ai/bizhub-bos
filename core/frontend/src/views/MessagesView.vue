@@ -5,7 +5,7 @@
 // “全部”里“不用记”的（“收到”这类）照样读回来，但连着的几条收成一行“藏了 N 条”，点开才显示。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { toast } from 'frappe-ui'
-import { ATTENTION_LIST_CHANGED_EVENT, applyWorkItemAction, dataVersionSync, getDashboardWorkQueue, liveResourceKey, previewWorkItemAction, runMailAgent } from '@/api'
+import { ATTENTION_LIST_CHANGED_EVENT, applyWorkItemAction, getDashboardWorkQueue, liveResourceKey, previewWorkItemAction, runMailAgent } from '@/api'
 import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { createReadResourceCache } from '@bizhub-shared/readResourceCache'
 import { hasPermission } from '@/stores/auth'
@@ -24,7 +24,7 @@ import ChatBubble from '@/components/chat/ChatBubble.vue'
 import ChatGroupList from '@/components/chat/ChatGroupList.vue'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
 import DirectIntakePanel from '@/components/intake/DirectIntakePanel.vue'
-import { canDirectIntake } from '@/erpnext/directIntake'
+import { canDirectIntake, queueWord } from '@/erpnext/directIntake'
 import AttentionReference from '@/components/attention/AttentionReference.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import type { TagMeaning } from '@/components/ui/tagMeaning'
@@ -36,8 +36,8 @@ import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import { humanRemarks, siteToday, thumbHref, useScopedRead, withAttachmentTitles } from '@/erpnext/documents'
 import { ensureErpnextSession, erpnextBoot } from '@/erpnext/session'
 import {
-  DIRECT_FAILURE_LIMIT, MAIL_PREFIX, MESSAGE_TAGS, OPEN_CANDIDATE_LIMIT, failureLines, humanAdvice, isMail, linkedDocuments, messageState, messageTags,
-  isContextMessage, messageStockSources, readExplanation, readHeadline, readSkipped, stockMessageSummary, useMessageStockEntries, sourceForMessage, textLines, useDirectParseFailures, useIncomingEmailAccounts, useLinkedMessage,
+  DIRECT_FAILURE_LIMIT, MAIL_PREFIX, MESSAGE_TAGS, OPEN_CANDIDATE_LIMIT, queueAhead, failureLines, groupLabel, humanAdvice, isMail, linkedDocuments, messageState, messageTags,
+  isContextMessage, depositTitle, messageStockSources, readExplanation, readHeadline, readSkipped, stockMessageSummary, useMessageStockEntries, sourceForMessage, textLines, useDirectParseFailures, useIncomingEmailAccounts, useLinkedMessage,
   useMailboxReplies, useMessageDoc, useMessageImages, useMessagePage, useOpenFailureCandidates, useMessageMatches, useUnnumberedMessageTodos, useParseFailureOf, useParseFailuresAmong,
   useReadComments, useRecentWechat, type MessageDoc, type MessageRow, type MessageSource, type MessageState, type MessageStatus, type ReadComment,
 } from '@/erpnext/messages'
@@ -265,7 +265,7 @@ const rows = computed(() => candidates.value.filter(row => {
   if (!isCounted.value && tagFilter.value && !messageTags(row, comment).includes(tagFilter.value)) return false
   if (status.value !== 'pending') return true
   const state = messageState(row, { failed: failedSet.value.has(row.name) }, comment)
-  return state === '没读完' || state === '读单出错'
+  return state === '没读完' || state === '读单出错' || state === '等你确认'
 }))
 // 只有图没有字的那几条：读它们挂的原图画缩略图。
 const pictureNames = computed(() => rows.value.filter((row) => !textLines(row.content).length).map((row) => row.name).sort())
@@ -347,16 +347,18 @@ function crystalNumbers(items: { batch_no?: string }[]) {
 
 // ---- 一条怎么说 ----
 const STATE_MEANING: Record<MessageState, TagMeaning> = {
-  已入账: 'done', 已关联: 'done', 读单出错: 'error', 没读完: 'info', 不用记: 'info', 已撤回: 'info',
+  已入账: 'done', 已关联: 'done', 读单出错: 'error', 没读完: 'info', 等你确认: 'notice', 不用记: 'info', 已撤回: 'info',
 }
 function stateWord(row: MessageRow): MessageState {
   return messageState(row, { failed: failedSet.value.has(row.name) },
     row.name === selectedName.value ? currentRead.value || latestRead.value.get(row.name) : latestRead.value.get(row.name))
 }
+// 搜索、按分类看时手里只有一部分在排队的，数出来不准，就不说。
+const queueText = (row: MessageRow) => (search.value || tagFilter.value ? '' : queueWord(queueAhead(failureCandidates.value?.data || [], row.name)))
 function stateTag(row: MessageRow) {
-  const text = stateWord(row)
+  const text = [stateWord(row), queueText(row)].filter(Boolean).join('，')
   const labels = [...new Set(reviewByMessage.value.get(row.name)?.map(item => item.label))]
-  return { text: [text, ...labels].join(' · '), meaning: labels.length ? 'notice' as const : STATE_MEANING[text] }
+  return { text: [text, ...labels].join(' · '), meaning: labels.length ? 'notice' as const : STATE_MEANING[stateWord(row)] }
 }
 function who(row: Pick<MessageRow, 'sender_full_name' | 'sender'>) {
   return String(row.sender_full_name || row.sender || '').replace(/\s*<[^>]*>\s*$/, '').trim()
@@ -364,7 +366,8 @@ function who(row: Pick<MessageRow, 'sender_full_name' | 'sender'>) {
 function bubbleLines(row: MessageRow) {
   // 邮件在气泡里只写主题和读单标题；群消息写原话。
   if (isMail(row)) return [row.subject?.trim() || readHeadline(latestRead.value.get(row.name)) || '邮件']
-  return textLines(row.content)
+  const title = row.content === '原件投递' && depositTitle(latestRead.value.get(row.name))
+  return title ? [title] : textLines(row.content)
 }
 const rowTime = (row: MessageRow) => row.communication_date.slice(11, 16)
 const dayKey = (row: MessageRow) => row.communication_date.slice(0, 10)
@@ -441,10 +444,9 @@ watch(() => [rows.value.map((row) => row.name).join(','), selectedName.value] as
 })
 
 // ---- 左边的信息源 ----
-// 群没起名时群名栏是微信给的群号（…@chatroom），页面写“未命名的群”。
-const groupLabel = (subject: string) => (/@chatroom$/i.test(subject) ? '未命名的群' : subject)
 const groupItems = computed(() => sources.value.map((source) => ({
   ...source,
+  label: groupLabel(source.label),
   time: source.channel === 'wechat' ? shortDay(lastAtByGroup.value.get(source.label)) : undefined,
 })))
 function shortDay(value?: string | null) {
@@ -486,7 +488,6 @@ const RETURN_REFRESH_MS = 60_000
 let refreshTimer: number | undefined
 let dirtyWhenHidden = false
 let lastRefresh = Date.now()
-let stopVersionChange: (() => void) | undefined
 
 function refreshMessageData() {
   dirtyWhenHidden = false
@@ -540,7 +541,7 @@ function scheduleLiveRefresh() {
 }
 
 function refreshOnReturn() {
-  if (document.visibilityState === 'visible' && (dirtyWhenHidden || (!dataVersionSync.isTracking() && Date.now() - lastRefresh >= RETURN_REFRESH_MS))) {
+  if (document.visibilityState === 'visible' && (dirtyWhenHidden || Date.now() - lastRefresh >= RETURN_REFRESH_MS)) {
     scheduleLiveRefresh()
   }
 }
@@ -550,12 +551,10 @@ onMounted(() => {
     if (state === 'ready' && !board.ready.value) return board.reload()
   }).catch(() => {})
   window.addEventListener(ATTENTION_LIST_CHANGED_EVENT, scheduleLiveRefresh)
-  stopVersionChange = dataVersionSync.onChange(scheduleLiveRefresh)
   document.addEventListener('visibilitychange', refreshOnReturn)
 })
 onBeforeUnmount(() => {
   window.clearTimeout(refreshTimer)
-  stopVersionChange?.()
   window.removeEventListener(ATTENTION_LIST_CHANGED_EVENT, scheduleLiveRefresh)
   document.removeEventListener('visibilitychange', refreshOnReturn)
 })
@@ -610,7 +609,7 @@ const shownBody = computed(() => (fullBody.value ? bodyLines.value : bodyLines.v
 // 马上处理新邮件：读单助手平时自动跑，想马上看结果时点一下（照老消息页菜单里那一项，调同一个口子）；跑完重读列表。
 const canRunMail = computed(() => MESSAGE_SOURCE_CONFIG.runMailPath && hasPermission('messages.review'))
 const mailRunning = ref(false)
-// “投一张”：本人直投原件（通用档案才有收件口），右侧抽屉里交、看回执、撤回、逐行确认收发退。
+// “投一张”：本人直投原件（通用档案才有收件口），右侧抽屉里交、看回执、撤回。
 const intakeOpen = ref(false)
 async function runMailNow() {
   if (mailRunning.value) return
@@ -754,7 +753,8 @@ async function runMailNow() {
                   <p>{{ headline }}</p>
                   <p v-if="advice" class="messages-muted">建议：{{ advice }}</p>
                 </template>
-                <p v-else class="messages-muted">{{ stateWord(doc) === '不用记' ? '这条没有要记的业务。' : '读单结果没有留在这条消息上。' }}</p>
+                <p v-else class="messages-muted">{{ stateWord(doc) === '不用记' ? '这条没有要记的业务。' : stateWord(doc) === '已入账' ? '已经记成单据。' : queueText(doc) ? `在排队等读单，${queueText(doc)}。读单一次读一张。` : '读单结果没有留在这条消息上。' }}</p>
+                <p v-if="skipped.length">跳过 {{ skipped.length }} 处：{{ skipped.map((line) => [line.text, line.reason].filter(Boolean).join('，')).join('；') }}</p>
               </ReadBlock>
             </section>
 
@@ -768,11 +768,6 @@ async function runMailNow() {
                 </p>
               </ReadBlock>
               <AttentionReference compact v-for="item in documents" :key="`${item.doctype}:${item.name}`" :doctype="item.doctype" :name="item.name" />
-            </section>
-
-            <section v-if="skipped.length" aria-label="跳过的话">
-              <h3>跳过的话</h3>
-              <p v-for="(line, index) in skipped" :key="index" class="messages-skip"><s>{{ line.text }}</s><template v-if="line.reason">：{{ line.reason }}</template></p>
             </section>
 
             <section v-if="explanation.reason" aria-label="判断依据">
@@ -836,7 +831,6 @@ async function runMailNow() {
 .messages-kicker{color:var(--ds-muted);font-size:var(--ds-fs-tag)}
 .messages-tags{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px!important}
 .messages-muted{color:var(--ds-secondary);font-size:var(--ds-fs-caption)}
-.messages-skip s{color:var(--ds-muted)}
 .messages-actions{display:flex;gap:var(--ds-space-2);margin-top:4px}
 .messages-failure{padding:var(--ds-space-3) var(--ds-space-4);border-radius:var(--ds-radius);background:var(--ds-danger-bg)}
 .messages-failure h3{color:var(--ds-danger)}

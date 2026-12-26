@@ -20,16 +20,12 @@ from backend.config import settings
 from backend.modules.platform.operations.clawbot_supervisor_brief_state import (
     LOCAL_TZ,
     brief_due_at,
-    load_push_state,
     local_now,
 )
 from .erpnext_client import ErpClient, LedgerError
 from .supervisor_service import (
-    _build_supervisor_snapshot_view,
-    _load_latest_wecom_archive_ingest_run,
     read_latest_supervisor_health_snapshot,
 )
-from .supervisor_health_coverage_service import build_supervisor_health_coverage, systemd_unit_state
 
 logger = logging.getLogger(__name__)
 
@@ -41,11 +37,9 @@ _DIRECTION_OF_PREFIX = {prefix: direction for direction, prefix in _KEY_PREFIX.i
 _DELIVERY_STATUS = {
     "sending": "Sending",
     "sent": "Sent",
-    "sent_after_ack": "Sent",
     "retry_sent": "Sent",
     "blocked_policy": "Rejected",
     "failed_bridge_unready": "Rejected",
-    "skipped_window_expired": "Rejected",
     "retry_pending": "Scheduled",
     "retry_exhausted": "Expired",
     "received": "",
@@ -199,14 +193,13 @@ async def record_wechat_event(
     sent_at: datetime | None = None,
     received_at: datetime | None = None,
     external_message_ids: list[str] | None = None,
-    related_supervisor_message_id: int | None = None,
     error: str | None = None,
     meta: dict[str, Any] | None = None,
     idempotency_key: str | None = None,
 ) -> str:
     """建一条往来记录（同一身份已有就更新那一条），返回它的单号。``db`` 留着兼容老调用，不再用。"""
 
-    del db, related_supervisor_message_id
+    del db
     meta = dict(meta or {})
     direction = _normalize_direction(direction)
     severity = _normalize_severity(severity)
@@ -308,7 +301,6 @@ def serialize_wechat_event(row: dict[str, Any]) -> dict[str, Any]:
         "sent_at": _local_iso(sent) if row.get("delivery_status") == "Sent" else None,
         "received_at": _local_iso(row.get("communication_date")) if direction == "inbound" else None,
         "external_message_ids": [item for item in str(row.get("message_id") or "").split(",") if item],
-        "related_supervisor_message_id": None,
         "error": None,
         "meta": {"fingerprint": parsed["identity"].split(".")[0]} if parsed.get("event_type") == "runtime_alert"
         and "." in parsed.get("identity", "") else {},
@@ -397,10 +389,6 @@ async def find_wechat_events(
 ARCHIVE_QA_INBOUND_PREFIX = "wechat_in:inbound_user:info:wecom_archive_qa:"
 
 
-def archive_qa_inbound_key(seq: int, sender_id: str) -> str:
-    return f"{ARCHIVE_QA_INBOUND_PREFIX}{int(seq)}@{str(sender_id or '').strip().replace(':', '_')}"
-
-
 async def list_open_archive_qa(*, since: datetime, limit: int = 50) -> list[dict[str, Any]]:
     """还没答的私聊问题（往来记录状态 Open、问的时刻不早于 ``since``），按存档序号从小到大。
 
@@ -484,70 +472,46 @@ def _recipient_names() -> list[str]:
     return settings.clawbot_recipient_list or ["wx-a", "wx-b"]
 
 
-def _brief_statuses_for_today() -> list[dict[str, Any]]:
+async def _brief_statuses_for_today() -> list[dict[str, Any]]:
+    """今天早晚报每人发没发：直接看往来记录。"""
+
     now = local_now()
-    today = now.date()
-    state = load_push_state()
-    recipients = state.get("recipients") if isinstance(state.get("recipients"), dict) else {}
     result: list[dict[str, Any]] = []
-    for recipient_name in _recipient_names():
-        recipient_state = recipients.get(recipient_name) if isinstance(recipients, dict) else {}
-        briefs = recipient_state.get("briefs") if isinstance(recipient_state, dict) else {}
-        for kind in ("morning", "evening"):
-            due_at = brief_due_at(kind, today)
-            key = f"{today.isoformat()}:{kind}"
-            item = briefs.get(key) if isinstance(briefs, dict) else None
-            item = item if isinstance(item, dict) else {}
+    for kind, label in (("morning", "早报"), ("evening", "晚报")):
+        due_at = brief_due_at(kind, now.date())
+        sent = {row["recipient_name"]: row for row in reversed(await find_wechat_events(
+            direction="outbound", event_type=f"{kind}_brief", since=due_at))} if now >= due_at else {}
+        for recipient_name in _recipient_names():
+            row = sent.get(recipient_name) or {}
             result.append(
                 {
                     "recipient_name": recipient_name,
                     "kind": kind,
-                    "label": "早报" if kind == "morning" else "晚报",
-                    "due_at": due_at.astimezone(LOCAL_TZ).isoformat(),
-                    "status": item.get("status") or ("pending" if now < due_at else "not_sent"),
-                    "updated_at": item.get("updated_at"),
-                    "error": item.get("error"),
+                    "label": label,
+                    "due_at": due_at.isoformat(),
+                    "status": row.get("status") or ("pending" if now < due_at else "not_sent"),
+                    "updated_at": row.get("updated_at"),
+                    "error": None,
                 }
             )
     return result
 
 
-def _systemd_unit_state(unit: str) -> dict[str, Any]:
-    return systemd_unit_state(unit, trim_text=_trim_text)
-
-
-async def _health_coverage(db: AsyncSession | None, snapshot: dict[str, Any]) -> list[dict[str, Any]]:
-    coverage = snapshot.get("health_coverage")
-    if not isinstance(coverage, list):
-        module_digests = snapshot.get("module_digests") if isinstance(snapshot.get("module_digests"), dict) else {}
-        coverage_payload = (
-            module_digests.get("health_coverage") if isinstance(module_digests.get("health_coverage"), dict) else {}
-        )
-        coverage = coverage_payload.get("items") if isinstance(coverage_payload.get("items"), list) else []
-    if coverage:
-        return [item for item in coverage if isinstance(item, dict)]
-    return await build_supervisor_health_coverage(
-        db,
-        snapshot,
-        latest_wecom_ingest_loader=_load_latest_wecom_archive_ingest_run,
-        systemd_unit_state_loader=_systemd_unit_state,
-    )
-
-
-async def get_wechat_bootstrap_payload(*, db: AsyncSession | None = None) -> dict[str, Any]:
+async def get_wechat_bootstrap_payload() -> dict[str, Any]:
     snapshot = await read_latest_supervisor_health_snapshot()
     critical_count = sum(1 for item in snapshot.get("alerts") or [] if item.get("severity") == "critical")
     warning_count = sum(1 for item in snapshot.get("alerts") or [] if item.get("severity") == "warning")
     today_text = local_now().date().isoformat()
     try:
         events, next_before_id = await list_wechat_events(limit=50, date_text=today_text)
+        today_briefs = await _brief_statuses_for_today()
     except LedgerError as exc:
         # 这个账号读不到消息记录（没开微信通知、没有读权）：今天的消息记为空，不报 500（通用站首日真机，12-12）。
         if exc.status_code not in (401, 403, 404, 417):
             raise
-        events, next_before_id = [], None
+        events, next_before_id, today_briefs = [], None, []
     return {
-        "snapshot": _build_supervisor_snapshot_view(snapshot),
+        "snapshot": {**snapshot, "checks": {}},
         "alert_summary": {
             "overall_status": snapshot.get("overall_status") or "ok",
             "generated_at": snapshot.get("generated_at"),
@@ -555,9 +519,8 @@ async def get_wechat_bootstrap_payload(*, db: AsyncSession | None = None) -> dic
             "warning_count": warning_count,
             "alerts": snapshot.get("alerts") or [],
         },
-        "today_briefs": _brief_statuses_for_today(),
+        "today_briefs": today_briefs,
         "recent_events": events,
         "next_before_id": next_before_id,
-        "channel_status": (snapshot.get("module_digests") or {}).get("supervisor_channel") or {},
-        "health_coverage": await _health_coverage(db, snapshot),
+        "health_coverage": snapshot.get("health_coverage") or [],
     }

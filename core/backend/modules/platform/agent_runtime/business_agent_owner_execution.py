@@ -926,14 +926,32 @@ async def _filter_submitted_source_reference_documents(
     return [pair for pair in pairs if pair in submitted]
 
 
+async def _fill_missing_waybill(facts: dict[str, Any], documents: list[tuple[str, str]]) -> None:
+    """后到的运单号或“自提”交物流模块补回原单的空栏；本企业没装物流模块就只挂单。"""
+    from .agent_host import installed_agent_host
+
+    registry = installed_agent_host().registry
+    capability = "logistics.waybill-backfill"
+    if documents and any(capability in (module.get("capabilities") or {}).get("provides", [])
+                         for module in registry.payload.get("modules", [])):
+        await registry.resolve_capability(capability, "fill_missing_waybill")(
+            tracking_no=facts.get("tracking_no"), logistics_requirement=facts.get("logistics_requirement"),
+            record_type=facts["observed_type"], documents=documents)
+
+
 async def _link_source_reference_documents_for_executions(
     *,
     source_id: int,
     executions: list[CandidateExecution],
 ) -> list[str]:
-    """补充凭据（source_reference）收尾时，把已核实的已提交正式业务单据经唯一挂单口挂到该群消息上（#4210）。"""
+    """补充凭据（source_reference）收尾时，把已核实的已提交正式业务单据经唯一挂单口挂到该群消息上（#4210）。
+    重发的、认出已经记过的那张也在这里挂：不走写入口就没人挂，点开消息看不到它对应哪张单（#4807）。"""
     raw_documents: list[Any] = []
+    waybills: list[dict[str, Any]] = []
     for item in executions:
+        recorded = (item.preview.preview_result or {}) if item.preview.status == "duplicate" else {}
+        if name := recorded.get("erp_docname") or recorded.get("payment_ref"):
+            raw_documents.append(f"{recorded.get('erp_doctype') or 'Payment Entry'}:{name}")
         if (
             item.action != "context"
             or item.decision_state != "consumed"
@@ -943,12 +961,17 @@ async def _link_source_reference_documents_for_executions(
         payload = item.preview.normalized_command.get("payload")
         if isinstance(payload, dict) and isinstance(payload.get("documents"), list):
             raw_documents.extend(payload["documents"])
+            if payload.get("tracking_no") or payload.get("logistics_requirement"):
+                waybills.append(payload)
     if not raw_documents:
         return []
     pairs = _source_reference_document_links(raw_documents, _source_message_doctypes())
     pairs = await _filter_submitted_source_reference_documents(pairs)
     if not pairs:
         return []
+    for facts in waybills:
+        await _fill_missing_waybill(facts, [
+            pair for pair in _source_reference_document_links(facts["documents"], _source_message_doctypes()) if pair in pairs])
     return await source_message_store().link_documents(
         [(doctype, name, [source_id]) for doctype, name in pairs]
     )
@@ -1666,10 +1689,7 @@ async def promote_source_cluster_owner_effects(
             else ()
         ),
     )
-    obsolete_return_refs = compiler_policy().services.obsolete_inspected_return_candidate_refs(
-        semantic_candidates,
-        {ref: {"content": content} for ref, content in source_text_by_ref.items()},
-    )
+    obsolete_return_refs = compiler_policy().services.obsolete_inspected_return_candidate_refs(semantic_candidates)
 
     replacements: dict[str, dict[str, Any]] = {}
     promoted: list[CandidateExecution] = []

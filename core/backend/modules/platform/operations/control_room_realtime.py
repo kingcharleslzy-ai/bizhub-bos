@@ -20,23 +20,23 @@ INTERVAL = 120
 _RECONCILED_ONLY = frozenset({"Comment"})
 
 
-async def _watermarks(erp):
-    """各单据类型各自的水位，对账时只给真变了的类型记一次变动。"""
+async def _watermarks(erp, comments):
+    """各单据类型各自的水位，对账时只给真变了的类型记一次变动。``comments``：这个账号看不看得了评论，看不了就不读。"""
     comment_filter = [["reference_doctype", "=", "ToDo"]]
 
     async def count(kind, filters):
         return await erp.read_method_get("frappe.client.get_count", doctype=kind, filters=json.dumps(filters))
 
     kinds = [kind for kind in DOCUMENT_TYPES if kind != "Comment"]
-    *latest, comment_latest, comment_count, open_todos = await asyncio.gather(
-        *(erp.latest_modification(kind) for kind in kinds),
-        erp.read_method("frappe.client.get_list", doctype="Comment", fields=["name", "creation"],
-                        filters=comment_filter, order_by="creation desc, name desc", limit_page_length=1),
-        count("Comment", comment_filter), count("ToDo", {"status": "Open"}),
+    open_todos, *latest = await asyncio.gather(
+        count("ToDo", {"status": "Open"}), *(erp.latest_modification(kind) for kind in kinds),
+        *((erp.read_method("frappe.client.get_list", doctype="Comment", fields=["name", "creation"],
+                           filters=comment_filter, order_by="creation desc, name desc", limit_page_length=1),
+           count("Comment", comment_filter)) if comments else ()),
     )
     marks = dict(zip(kinds, latest))
     marks["ToDo"] = (marks["ToDo"], open_todos)
-    marks["Comment"] = (comment_latest, comment_count)
+    marks["Comment"] = tuple(latest[len(kinds):])
     return marks
 
 
@@ -46,12 +46,16 @@ class DocumentUpdates:
         self.connection = 0
         self.kinds = dict.fromkeys(DOCUMENT_TYPES, 0)
         self.checked_at = 0.0
+        self.comments = False
         self.task = None
         self.ready = asyncio.Event()
 
     def version(self, kinds=()):
         """不给类型：任一类型变了就变；给了类型：只跟这几类。没连上或对账过期回 None。"""
         if not self.ready.is_set() or monotonic() - self.checked_at >= INTERVAL + 15:
+            return None
+        # 评论看不了就不知道它变没变：要跟评论的调用方照“没连上”处理（按时间重算），别的类型照常实时。
+        if not self.comments and (not kinds or "Comment" in kinds):
             return None
         if not kinds:
             return self.revision
@@ -98,9 +102,11 @@ class DocumentUpdates:
                     if kind not in _RECONCILED_ONLY:
                         await socket.emit("doctype_subscribe", kind, namespace=namespace)
                 erp = ErpClient(base_url=url, site=site, token=token)
+                grant = await erp.read_method_get("frappe.client.has_permission", doctype="Comment", docname="", perm_type="read")
+                self.comments = bool(grant and grant.get("has_permission"))
                 previous = None
                 while not gone.is_set():
-                    current = await _watermarks(erp)
+                    current = await _watermarks(erp, self.comments)
                     if gone.is_set():
                         break
                     if previous is None:

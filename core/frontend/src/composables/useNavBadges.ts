@@ -7,27 +7,19 @@
 // read from the same ERPNext Sales Order list and due rule as the plan page.
 // A resolution action closes its attention through the backend targeted
 // recheck and publishes ATTENTION_CHANGED_EVENT, which re-reads immediately.
-// Changes made anywhere else arrive over one `/api/attention/stream` connection
-// (W70): each new list version re-reads the badges and tells open anomaly pages
-// (ATTENTION_LIST_CHANGED_EVENT).  Without the stream the shell polls
-// `/api/attention/version` every 30 s and re-reads only when it moves.
-// The connection lifecycle lives in shared-frontend/src/liveStream.ts; the same
-// connection's `data_version` and the shell's load/visible/focus/route checks
-// feed the business-version sync (dataVersionSync), which keeps page caches fresh.
+// 别处改的（另一台电脑、手机、值班台、读单）跟 ERPNext 官方实时通知（erpnext/realtime.ts）：待办一有变动，
+// 重读角标并告诉正显示待办的页面（ATTENTION_LIST_CHANGED_EVENT）。不轮询版本号；通知连着时每 5 分钟、
+// 断着时每 2 分钟兜底读一次（和手机页 mobileRead 同一口径）。
 import type { ComputedRef } from 'vue'
 import { computed, effectScope, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { createLiveStream } from '@bizhub-shared/liveStream'
 import {
   ATTENTION_CHANGED_EVENT,
   ATTENTION_LIST_CHANGED_EVENT,
-  AttentionStreamUnavailable,
-  dataVersionSync,
-  getAttentionVersion,
   getNavBadges,
-  openAttentionStream,
 } from '../api'
 import { modulesOf, useSharedAttentionBoard } from '../erpnext/attention'
+import { useDocumentUpdates } from '../erpnext/realtime'
 import { salesOrderLines, useDueOrders } from '../erpnext/sales'
 import { ensureErpnextSession } from '../erpnext/session'
 import { createNavBadgeLoadScheduler } from '../navBadgeSchedule'
@@ -47,14 +39,16 @@ export const SALES_PLAN_DUE_BADGE_KEY = '/sales/plans'
 
 // Route changes reuse a fresh read for this long; list changes always re-read.
 const NAV_BADGE_CACHE_MS = 180000
-// Route-change reads and opening the push stream wait for the page's own data.
+// Route-change reads wait for the page's own data.
 // The first read after the shell renders only waits for the first idle moment.
 const NAV_BADGE_DELAY_MS = 6500
 const NAV_BADGE_IDLE_TIMEOUT_MS = 1500
-export const ATTENTION_VERSION_POLL_MS = 30000
-// 应用壳唯一那条推送连着：页面不再定时轮询，断线时才补读。
-let attentionStreamHealthy = false
-export const isAttentionStreamHealthy = () => attentionStreamHealthy
+// 一有变动等一秒就重读；值班台、读单会连着改好几条待办，所以两次重读至少隔 15 秒。
+const ATTENTION_CHANGE_DELAY_MS = 1000
+const ATTENTION_CHANGE_INTERVAL_MS = 15000
+// 官方实时通知连着没有：客户端通知（useDesktopAttention）断线时才自己补读。
+let attentionRealtimeOnline = false
+export const isAttentionRealtimeOnline = () => attentionRealtimeOnline
 
 // 业务模块（企业登记的 attentionModules 的键）→ 导航角标键。子模块登记为“也在库存里显示”（presentedIn），
 // 所以侧栏库存和库存的“异常”项数的是库存及其关联模块（每条事只属一个模块，不会数两遍），子模块页签只数自己的条目。
@@ -279,64 +273,32 @@ export function useNavBadges(shell: NavBadgeShellState) {
     navBadgeLastLoadedAt = result.status === 'fulfilled' ? Date.now() : 0
   }
 
-  // ---- 推送与版本：应用壳唯一一条推送连接（shared-frontend/src/liveStream.ts），
-  // attention 版本驱动角标与异常页，data_version 交给业务版本复核（dataVersionSync）。
-  // 流不可用时 30 s 轮询 attention 版本（角标）；业务版本的断线轮询由 dataVersionSync 自己管。
-  let versionPollTimer: number | null = null
-  let knownVersion = ''
-  // The stream opens with the first (delayed) badge read so it never competes
-  // with the primary route data of the first page.
-  let streamReady = false
-  let streamStartTimer: number | null = null
-  let stopVersionChange = () => {}
+  // ---- 别处改的待办：官方实时通知。窗口在后台时只记下“有变动”，回到窗口再读。
+  let changeTimer: number | null = null
+  let fallbackTimer: number | null = null
+  let changedWhileHidden = false
+  let lastAttentionReadAt = Date.now()
 
-  // The first push also reconciles pages read before the delayed stream opened.
-  function acceptAttentionVersion(version: string) {
-    if (!version) return
-    const first = knownVersion === ''
-    const changed = !first && version !== knownVersion
-    knownVersion = version
-    if (!first && !changed) return
-    if (changed) scheduleNavBadgeLoad(0, true)
-    window.dispatchEvent(new CustomEvent(ATTENTION_LIST_CHANGED_EVENT, { detail: { version } }))
-  }
-
-  const liveStream = createLiveStream({
-    open: ({ onEvent, onChunk }) => openAttentionStream({ onEvent, onChunk }),
-    wanted: () => started && streamReady && badgeShellActive() && document.visibilityState === 'visible',
-    onEvent: (event, data) => {
-      if (data && typeof data === 'object' && 'data_version' in data) dataVersionSync.accept(data.data_version)
-      if (event === 'attention_changed' && data?.version) acceptAttentionVersion(String(data.version))
-    },
-    onHealthChange: (healthy) => {
-      attentionStreamHealthy = healthy
-      dataVersionSync.setStreamHealthy(healthy)
-    },
-    // Auth failures stop here; the next login/visibility sync reconnects.
-    isAuthFailure: (reason) => reason instanceof AttentionStreamUnavailable && (reason.status === 401 || reason.status === 403),
-  })
-
-  async function pollAttentionVersion() {
-    // The live stream already carries every version; poll only while it is down.
-    if (liveStream.isHealthy()) return
-    if (!started || !badgeShellActive() || document.hidden) return
-    try {
-      const response = await getAttentionVersion()
-      acceptAttentionVersion(String(response.data?.version || ''))
-    } catch {
-      // Badges keep their last value; the next poll or stream event recovers.
+  function publishAttentionListChange() {
+    if (changeTimer !== null) window.clearTimeout(changeTimer)
+    changeTimer = null
+    if (!started || !badgeShellActive()) return
+    if (document.hidden) {
+      changedWhileHidden = true
+      return
     }
+    changedWhileHidden = false
+    lastAttentionReadAt = Date.now()
+    scheduleNavBadgeLoad(0, true)
+    window.dispatchEvent(new CustomEvent(ATTENTION_LIST_CHANGED_EVENT))
   }
 
-  function syncAttentionStream() {
-    liveStream.sync()
-  }
-
-  // 首次加载、回到可见、重新聚焦、路由返回：合并成一次业务版本复核（短时间内去重）。
-  function checkDataVersion() {
-    if (route.name === 'login' || !isAuthenticated() || document.visibilityState !== 'visible') return
-    void dataVersionSync.check()
-  }
+  const realtimeOnline = useDocumentUpdates(['ToDo'], shellActive, () => {
+    if (changeTimer !== null) return
+    const wait = Math.max(ATTENTION_CHANGE_DELAY_MS, lastAttentionReadAt + ATTENTION_CHANGE_INTERVAL_MS - Date.now())
+    changeTimer = window.setTimeout(publishAttentionListChange, wait)
+  })
+  watch(realtimeOnline, (online) => { attentionRealtimeOnline = online }, { immediate: true })
 
   function startNavBadges() {
     started = true
@@ -344,30 +306,21 @@ export function useNavBadges(shell: NavBadgeShellState) {
       scheduleNavBadgeLoad(0, true)
     }
     window.addEventListener(ATTENTION_CHANGED_EVENT, refreshAttentionBadges)
-    // 业务版本前进（另一端写入）：待发货等角标也跟着读。
-    stopVersionChange = dataVersionSync.onChange(() => scheduleNavBadgeLoad(0, true))
-    dataVersionSync.start()
-    checkDataVersion()
-    // 后台窗口断开推送流；回到可见或重新聚焦时立即补读角标（不等空闲）并重连，
-    // 两个事件挨着到达只读一次。
+    // 回到可见或重新聚焦时立即补读角标（不等空闲），两个事件挨着到达只读一次。
     const refreshBadgesWhenVisible = () => {
-      syncAttentionStream()
-      if (document.visibilityState !== 'visible') return
-      checkDataVersion()
-      badgeLoads.refreshOnReturn()
-    }
-    const refreshBadgesOnFocus = () => {
-      if (document.visibilityState !== 'visible') return
-      checkDataVersion()
+      if (document.hidden) return
+      if (changedWhileHidden) publishAttentionListChange()
       badgeLoads.refreshOnReturn()
     }
     document.addEventListener('visibilitychange', refreshBadgesWhenVisible)
-    window.addEventListener('focus', refreshBadgesOnFocus)
-    versionPollTimer = window.setInterval(() => { void pollAttentionVersion() }, ATTENTION_VERSION_POLL_MS)
+    window.addEventListener('focus', refreshBadgesWhenVisible)
+    fallbackTimer = window.setInterval(() => {
+      if (Date.now() - lastAttentionReadAt >= (realtimeOnline.value ? 5 : 2) * 60_000) publishAttentionListChange()
+    }, 60_000)
     stopBadgeListeners = () => {
       window.removeEventListener(ATTENTION_CHANGED_EVENT, refreshAttentionBadges)
       document.removeEventListener('visibilitychange', refreshBadgesWhenVisible)
-      window.removeEventListener('focus', refreshBadgesOnFocus)
+      window.removeEventListener('focus', refreshBadgesWhenVisible)
     }
   }
 
@@ -375,25 +328,14 @@ export function useNavBadges(shell: NavBadgeShellState) {
     // 首屏后第一个空闲时刻（最长 NAV_BADGE_IDLE_TIMEOUT_MS）就读，不再等 6.5 秒；
     // 按强制读取排，随后的路由切换不会把它推迟。
     scheduleNavBadgeLoad(0, true)
-    if (streamStartTimer !== null) window.clearTimeout(streamStartTimer)
-    streamStartTimer = window.setTimeout(() => {
-      streamStartTimer = null
-      streamReady = true
-      syncAttentionStream()
-    }, NAV_BADGE_DELAY_MS)
   }
 
   function stopNavBadges() {
     started = false
-    streamReady = false
-    if (streamStartTimer !== null) window.clearTimeout(streamStartTimer)
     stopBadgeListeners()
-    stopVersionChange()
-    dataVersionSync.stop()
-    liveStream.close()
-    if (versionPollTimer !== null) {
-      window.clearInterval(versionPollTimer)
-    }
+    if (changeTimer !== null) window.clearTimeout(changeTimer)
+    if (fallbackTimer !== null) window.clearInterval(fallbackTimer)
+    changeTimer = fallbackTimer = null
     badgeLoads.cancel()
   }
 
@@ -404,8 +346,7 @@ export function useNavBadges(shell: NavBadgeShellState) {
     lastLegacyBadges = null
     navBadgeLastLoadedAt = 0
     salesPlanDueLoaded = false
-    liveStream.reset()
-    knownVersion = ''
+    changedWhileHidden = false
   }
 
   watch(
@@ -417,8 +358,6 @@ export function useNavBadges(shell: NavBadgeShellState) {
       // 刚登录进来（从不显示导航的登录页回到页面）：共用那份读数立刻重读，不等路由切换的空闲延迟；
       // 此时账号资料已到位，读单故障的权限开关才会打开，不用刷新页面就能读全。
       scheduleNavBadgeLoad(wasActive ? NAV_BADGE_DELAY_MS : 0, !wasActive)
-      syncAttentionStream()
-      checkDataVersion()
     },
   )
 

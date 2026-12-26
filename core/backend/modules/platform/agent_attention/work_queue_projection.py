@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
-from backend.kernel.runtime.public import AsyncReadModelCache, current_acting_agent, decode_comment_payload
+from backend.kernel.runtime.public import SharedCompute, current_acting_agent, decode_comment_payload
 from backend.kernel.runtime.public import find_crystal_ids
 from .work_item_actions import (
     work_item_actions,
@@ -26,13 +26,13 @@ from .work_item_actions import (
 
 from .attention_policy import attention_policy, attention_runtime_registry
 from .attention_rule_catalog import annotate_rule_catalog, group_attention_items, module_label, module_route
-from .current_anomaly_projection_service import current_anomaly_identity_count
 
 WORK_QUEUE_SCHEMA_VERSION = "work_queue_item.v1"
 WORK_QUEUE_RESPONSE_SCHEMA_VERSION = "work_queue.response.v1"
 
 WORK_QUEUE_KINDS = ("anomaly", "attention", "todo", "review")
 HANDED_TO_DUTY_DESK = "handed_to_duty_desk"
+OWNER_CLICKS = "owner_clicks"  # 读好了只等人点一下的单，值班台不领（review_todo_store.awaits_click）
 _STAMP = re.compile(r"\d{4}-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})")
 
 
@@ -127,10 +127,7 @@ def _make_item(
     owner_module_id: str,
     source_ref: str,
     occurrence_key: str | None = None,
-    incident_seq: int | None = None,
     subject_refs: list[str] | None = None,
-    subject_items: list[dict[str, Any]] | None = None,
-    subject_count: int | None = None,
     subject_label: str = "",
     layer: str = "business_anomaly",
     presentation_modules: list[str] | None = None,
@@ -138,7 +135,6 @@ def _make_item(
     lifecycle_status: str = "open",
     severity: str = "warning",
     priority_score: int = 0,
-    feedback_status: str = "",
     notification_class: str = "dashboard_only",
     reason: str = "",
     anomaly_type: str = "",
@@ -148,12 +144,8 @@ def _make_item(
     route: str = settings.ops_attention_route,
     source_updated_at: str = "",
     observed_at: str = "",
-    human_answer_id: int | None = None,
-    delivery_fingerprint: str | None = None,
-    standing_policy_ref: str | None = None,
     source_identity: dict[str, Any] | None = None,
     answer_binding: dict[str, Any] | None = None,
-    execution_progress: list[dict[str, Any]] | None = None,
     retained_context: dict[str, Any] | None = None,
     subject_keys: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -172,10 +164,8 @@ def _make_item(
         "owner_module_id": owner_module_id,
         "source_ref": source_ref,
         "occurrence_key": occurrence_key,
-        "incident_seq": incident_seq,
         "subject_refs": [str(ref) for ref in (subject_refs or []) if str(ref).strip()],
-        "subject_items": list(subject_items or []),
-        "subject_count": max(0, int(subject_count if subject_count is not None else len(subject_refs or []))),
+        "subject_count": len(subject_refs or []),
         "subject_label": subject_label,
         "title": title,
         "layer": layer,
@@ -184,7 +174,6 @@ def _make_item(
         "lifecycle_status": lifecycle_status,
         "severity": severity,
         "priority_score": priority_score,
-        "feedback_status": feedback_status,
         "notification_class": notification_class,
         "reason": reason,
         # Formal anomaly rule type (``cutting_idle``, ``early_terminal`` …) so
@@ -197,12 +186,8 @@ def _make_item(
         "route": route,
         "source_updated_at": source_updated_at,
         "observed_at": observed_at,
-        "human_answer_id": human_answer_id,
-        "delivery_fingerprint": delivery_fingerprint,
-        "standing_policy_ref": standing_policy_ref,
         "source_identity": source_identity or {"status": "known", "source_ref": source_ref},
         "answer_binding": answer_binding or {},
-        "execution_progress": list(execution_progress or []),
         "retained_context": dict(retained_context or {}),
         # 这一行是哪件事：来源在收集时就给定的正式身份（消息、邮件、关注、异常发生），
         # 值班台案件带的是它所办那件事的身份；同一身份就是同一件事。
@@ -271,9 +256,11 @@ async def collect_work_queue_review_items(
                                  "review_version": _iso(review.created_at)},
                 # 微信待审由值班台接手（先看原图、能办就办），要你定的由值班台问一句才进“要你处理”。
                 answer_binding={"requires_judgment": False, "target": "wechat_review", "review_id": review.id,
-                                "status": HANDED_TO_DUTY_DESK},
+                                "status": HANDED_TO_DUTY_DESK} if not review_store.awaits_click(review)
+                else {"requires_judgment": True, "target": "wechat_review", "review_id": review.id, "status": OWNER_CLICKS},
                 source_updated_at=_iso(review.created_at),
                 observed_at=observed_at,
+                retained_context={"evidence": {"todo": review.name}} if settings.generic_runtime else None,
             )
         )
 
@@ -317,7 +304,8 @@ async def collect_work_queue_review_items(
                                      "review_round": decision.id if decision is not None and decision.source == "agent"
                                      and decision.decision_status == "needs_review" else None},
                     answer_binding={"requires_judgment": True, "target": "mail_review",
-                                    "status": "review_editor"},
+                                    "status": OWNER_CLICKS if decision is not None and review_store.awaits_click(decision)
+                                    else "review_editor"},
                     source_updated_at=_iso(row.updated_at or row.received_at),
                     observed_at=observed_at,
                 )
@@ -474,9 +462,9 @@ async def close_work_item(db: AsyncSession, *, item: Mapping[str, Any], note: st
     await _resident_apply([{"op": "comment", "doctype": target[0], "name": target[1], "note": content}])
     _QUEUE_COMMENT_CACHE.clear()
     _QUEUE_SCANS.clear()
-    from backend.kernel.runtime.public import forget_summaries
+    from backend.kernel.runtime.public import forget_snapshots
 
-    forget_summaries()
+    forget_snapshots()
     return key
 
 
@@ -507,14 +495,15 @@ def _resident_ledger_errors() -> tuple[type[BaseException], ...]:
 
 
 def _duty_desk_absent() -> bool:
-    """通用站没开云端值班台：这套部署没有值班台，常驻助手评论、值班任务板都不存在，按“没有”算，不算读不到。
+    """通用站没开云端值班台，或值班台还在等大模型钥匙：这套部署没有值班台在干活，常驻助手评论、值班任务板都不存在，按“没有”算，不算读不到。
 
     为什么：安装器只给通用站后端一把核对身份的钥匙，值班台那把（任务服务）只发给单独的云端值班容器，且默认不开
     （所有者 12-12 首日真机：工作台这两块回 403、早报“要你处理：暂未读到”）。没开就不会有值班台的待办和评论，
     照“0 件”报才是实情；开了照旧去读，读不到照实标出来。企业站不走这里。"""
     from backend.config import settings
+    from backend.modules.platform.agent_runtime.public import agent_model_routing
 
-    return settings.generic_runtime and not settings.cloud_duty_desk_enabled
+    return settings.generic_runtime and not (settings.cloud_duty_desk_enabled and agent_model_routing.model_ready("duty-desk"))
 
 
 def _resident_identity():
@@ -527,7 +516,8 @@ def _resident_identity():
 async def _resident_call(work):
     try:
         with _resident_identity():
-            erp = _resident_ledger("ErpClient").from_settings()
+            # 通用版没有值班台那把默认钥匙（后端手上那把只核对“这是谁”，读评论一律被拒），和读单别的记录一样用读单账号；企业版照旧。
+            erp = _resident_ledger("ErpClient").for_reader_records()
         try:
             return await work(erp)
         finally:
@@ -581,7 +571,7 @@ def resident_comment_body(decision: str, text: str, /, **meta: Any) -> str:
 # 本进程结案时清掉。按动作号认案件、防重复的读法照旧现读。
 _QUEUE_COMMENT_TTL_SECONDS = 60
 _QUEUE_COMMENT_CACHE: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]]]] = {}
-_QUEUE_SCANS = AsyncReadModelCache()
+_QUEUE_SCANS = SharedCompute()
 _QUEUE_BACKGROUND: dict[tuple, asyncio.Task] = {}
 
 
@@ -594,7 +584,7 @@ async def _refresh_queue_comments(key: tuple[Any, ...]) -> list[dict[str, Any]]:
             _QUEUE_COMMENT_CACHE[key] = (time.monotonic() + _QUEUE_COMMENT_TTL_SECONDS, rows)
         return rows
 
-    return await _QUEUE_SCANS.singleflight(("comments", *key), refresh, detached=True)
+    return await _QUEUE_SCANS.run(("comments", *key), refresh)
 
 
 async def _refresh_queue_comments_quietly(key: tuple[Any, ...]) -> None:
@@ -854,14 +844,14 @@ def _with_duty_board(items: list[dict[str, Any]], board: Mapping[str, dict[str, 
 
 
 def _classify_item(item: dict[str, Any]) -> None:
-    """一行落在哪个标签：“要你处理”只放值班台在待办下问所有者、还没回的那句（``duty_question``）；
+    """一行落在哪个标签：“要你处理”放值班台在待办下问所有者、还没回的那句（``duty_question``），和只等他点一下的单；
     值班台卡住的进“异常”；其余由那件事本身决定。
 
     和客户端工作台 ``attentionTabOf`` 同一口径（工作台“要你处理的”只认 ``asking``）：没被提问的待审
     （微信、邮件）和沟通待回复进“进度”（值班台接手，或所有者在卡片上自己办），不再掉进“要你处理”；
     大屏“需要你看”、早报“要你拿主意”读的就是这里的类别。"""
 
-    if item.get("duty_question"):
+    if item.get("duty_question") or item["answer_binding"].get("status") == OWNER_CLICKS:
         category = "processing_blocked"
     elif item.get("duty_handoff"):
         category = "business_anomaly"
@@ -912,7 +902,6 @@ def _normalize_work_queue_query(
 
 
 async def _native_work_items(observed_at: str) -> list[dict[str, Any]]:
-    from .attention_occurrence_service import normalize_attention_occurrence
     from .duty_desk_sources import native_duty_event_key
     from .native_todo_reader import read_native_attention
 
@@ -921,9 +910,9 @@ async def _native_work_items(observed_at: str) -> list[dict[str, Any]]:
     # 通用档案按本人凭证读待办（ToDo 自带权限按人分）：各人读到的各算各的，不合并给别人。
     reader = current_authenticated_actor() if settings.generic_runtime else None
     items = []
-    for todo in await _QUEUE_SCANS.singleflight(
+    for todo in await _QUEUE_SCANS.run(
         ("todos", current_acting_agent(), _QUEUE_SCANS.generation, *((reader,) if reader else ())),
-        read_native_attention, detached=True,
+        read_native_attention,
     ):
         key, module, kind = todo["key"], todo["module"], todo["kind"]
         row = todo["rows"][0]
@@ -954,12 +943,6 @@ async def _native_work_items(observed_at: str) -> list[dict[str, Any]]:
                 "doctype": doctype, "name": name, "todo": row["name"],
             }},
         )
-        item["attention_subject"] = normalize_attention_occurrence({
-            "type": todo["code"], "occurrence_key": key, "rule_id": todo["rule_id"],
-            "subject": todo["label"], "reason": todo["reason"], "row_key": reference,
-            "waybill_no": todo["waybill_no"],
-            "route": item["route"],
-        }, owner_module=module)["attention_subject"]
         items.append(item)
     return items
 
@@ -1016,13 +999,11 @@ def _recount_work_queue_items(
 
     categories = ("business_anomaly", "processing_blocked", "retained_attention", "progress")
     current_items = [item for item in items if item["lifecycle_status"] != "resolved"]
-    counts = {kind: current_anomaly_identity_count([item for item in current_items if item["kind"] == kind])
+    counts = {kind: sum(item["kind"] == kind for item in current_items)
               if completeness.get(kind, {}).get("status") == "ok" else None
               for kind in WORK_QUEUE_KINDS}
     complete = all(state["status"] == "ok" for state in completeness.values())
-    category_counts = {category: (current_anomaly_identity_count([item for item in current_items if item["category"] == category])
-                        if category in {"business_anomaly", "retained_attention"}
-                        else sum(item["category"] == category for item in current_items))
+    category_counts = {category: sum(item["category"] == category for item in current_items)
                        if complete else None for category in categories}
     judgment_count = sum(item["requires_judgment"] for item in current_items) if complete else None
     return counts, category_counts, judgment_count
@@ -1071,7 +1052,7 @@ async def apply_work_queue_query(
         kept = _drop_closed(merged, closed)
         try:
             async with (db.begin_nested() if db is not None else nullcontext()):
-                board = {} if _duty_desk_absent() else await _duty_board(db)
+                board = await _duty_board(db)
         except Exception as exc:  # 读不到任务板不让整张清单读挂，照实标出来
             board, complete = {}, False
             completeness["duty_board"] = {"status": "error", "count": None, "error": type(exc).__name__}
@@ -1207,4 +1188,4 @@ async def build_work_queue(
            now, include_operational, offset, limit, category, requires_judgment, execution_status, execution_date)
     from backend.kernel.runtime.public import once_per_read
 
-    return await once_per_read("work_queue", key, lambda: _QUEUE_SCANS.singleflight(key, read_native, detached=True))
+    return await once_per_read("work_queue", key, lambda: _QUEUE_SCANS.run(key, read_native))

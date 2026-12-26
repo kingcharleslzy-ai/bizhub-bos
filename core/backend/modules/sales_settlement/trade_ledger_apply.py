@@ -18,11 +18,11 @@ from backend.modules.platform.agent_runtime.public import (
     require_trade_record_module_enabled,
 )
 
-from backend.modules.platform.source_ingress.public import SourceMessage
+from backend.modules.platform.source_ingress.public import SourceMessage, message_store
 from .policy import settlement_policy
 from .sales_payment_service import SalesPaymentError, normalize_sales_payment_reference, sales_payment_write_date
 from .sales_settlement_service import SalesSettlementError, resolve_own_company_identity
-from backend.modules.platform.operations.public import LedgerError
+from backend.modules.platform.operations.public import LedgerError, resolve_write_time, write_date_input
 from backend.modules.platform.agent_runtime.public import (
     _to_int,
     resolve_message_business_date,
@@ -45,7 +45,7 @@ async def apply_sales_invoice_payload(
     require_trade_record_module_enabled("sales_invoice")
 
     policy = settlement_policy()
-    invoice_date = policy.resolve_write_time(
+    invoice_date = resolve_write_time(
         payload.get("invoice_date") if payload.get("invoice_date") not in (None, "")
         else payload.get("business_date"), semantic="history"
     )[0] or resolve_message_business_date(message)
@@ -88,7 +88,6 @@ async def _apply_sales_invoice_direct(
 
     from backend.kernel.runtime.public import preview_only
     from . import sales_money
-    from .erpnext_ledger import Ledger
     from .ledger_documents import party_name
 
     raw_number = str(payload.get("invoice_number") or payload.get("invoice_no") or "").strip()
@@ -171,6 +170,7 @@ class SalesPaymentInput:
     evidence_message_ids: tuple[int, ...]
     notes: str
     entity: str = ""
+    paid_earlier: bool = False
 
 
 async def apply_sales_payment_command(
@@ -188,7 +188,7 @@ async def apply_sales_payment_command(
         customer_party_id = _to_int(payload.get("customer_party_id"))
         if customer_party_id is None:
             raise SalesPaymentError("customer_party_id_missing")
-        value, frozen = settlement_policy().write_date_input(payload, "payment_date", ("business_date",))
+        value, frozen = write_date_input(payload, "payment_date", ("business_date",))
         reference = normalize_sales_payment_reference(payload.get("reference_no"))
         business_date = await sales_payment_write_date(db, value,
             source_message_id=message.id,
@@ -206,7 +206,7 @@ async def apply_sales_payment_command(
         entity = ""
         if raw_entity:
             try:
-                entity, _ = resolve_own_company_identity(raw_entity)
+                entity, _ = await resolve_own_company_identity(raw_entity)
             except SalesSettlementError as exc:
                 exc.field = "payee_name"
                 raise
@@ -218,6 +218,7 @@ async def apply_sales_payment_command(
             evidence_message_ids=tuple(evidence_ids),
             notes=str(payload.get("notes") or ""),
             entity=entity,
+            paid_earlier=payload.get("paid_earlier") is True,
         )
         source = _sales_payment_source(
             int(message.id),
@@ -227,13 +228,14 @@ async def apply_sales_payment_command(
             amount=command.amount,
         )
         result = await _receive_payment_direct(db, command=command, reference=reference, message=message,
-                                               source_kind=source_kind, dry_run=dry_run, source=source,
+                                               dry_run=dry_run, source=source,
                                                confirmed_correction=confirmed_correction)
     except (SalesPaymentError, TypeError, ValueError, DocumentKernelError, LedgerError) as exc:
         # 口子拦下（大白话原因）交模型或值班台；ERPNext 暂时连不上不在这里接，照读单现成的等待重试走，整件不记。
         identity = getattr(exc, "occurrence_identity", None)   # 没流水号、像是已记过的同一笔：交值班台判断
         return {"type": "sales_payment", "created": 0, "error": str(exc), "risk_code": getattr(exc, "risk_code", None),
-            "error_field":getattr(exc,"field",None),"observed_value":{"occurrence_identity": identity} if identity else getattr(exc,"observed_value",None),
+            "no_write_right": getattr(exc, "status_code", None) == 403, "refused": getattr(exc, "status_code", None) == 417,
+            "error_field":getattr(exc,"field",None),"observed_value":getattr(exc,"observed_value",None),
             **({"error_code": "sales_payment_existing_relation_requires_confirmation"} if identity else {})}
     allocated = Decimal(str(result["allocated_amount"]))
     response = {
@@ -262,40 +264,70 @@ def _has_real_bank_reference(value: Any) -> bool:
     return bool(ref) and not ref.startswith(_INTERNAL_PAYMENT_REF_PREFIXES)
 
 
+async def _earlier_receipt(ledger, *, customer: str, day: date_type, amount: Decimal) -> str:
+    """单据写“已预付”、没写哪天到账：说的是以前的钱，账上早该有，新单由账本自带的预收自动抵，这里不新记也不另挂。
+    没挂完的预收加上这天起新开的单已抵掉的预收，够这个数就回那笔收款；不够就停下，把这家已有的收款、退货、对账表摆给值班台。
+    自动抵是账本自带的开关，有的公司有意留着预收不抵、没打开：够数同样不新记，挂哪张由人定。
+    为什么：有张装箱单的“已预付”其实是退货抵的，被按消息日又记成一笔收款，这家全年收款多出一截（12-24，#4869）。"""
+    mine = [["docstatus", "=", 1], ["company", "=", ledger.config.company]]
+    paid = await ledger.erp.list("Payment Entry", live=True, order_by="posting_date desc", filters=[
+        *mine, ["payment_type", "=", "Receive"], ["party_type", "=", "Customer"], ["party", "=", customer]],
+        fields=["name", "posting_date", "paid_amount", "unallocated_amount"])
+    bills = await ledger.erp.list("Sales Invoice", live=True, order_by="posting_date desc", filters=[*mine, ["customer", "=", customer]],
+                                  fields=["name", "posting_date", "grand_total", "is_return", "total_advance"])
+    free = [row for row in paid if row["unallocated_amount"]]
+    used = [row for row in bills if row["total_advance"] and str(row["posting_date"])[:10] >= day.isoformat()]
+    there = sum((Decimal(str(value)) for value in (*(row["unallocated_amount"] for row in free), *(row["total_advance"] for row in used))), Decimal(0))
+    if there >= amount:
+        return free[0]["name"] if free else (await ledger.erp.get("Sales Invoice", used[0]["name"], live=True))["advances"][0]["reference_name"]
+    sheets = await ledger.erp.list("File", live=True, order_by="creation desc", limit_page_length=1, fields=["file_name"], filters=[
+        ["attached_to_doctype", "=", "Customer"], ["attached_to_name", "=", customer], ["file_name", "like", "%对账%"]])
+    told = lambda rows, field: "、".join(f"{str(row['posting_date'])[:10]} {abs(row[field]):,.2f} 元" for row in rows[:8]) or "没有"  # noqa: E731
+    error = SalesPaymentError(
+        f"单据写以前已付 {amount:,.2f} 元，没写哪天到账。账上{customer}没用掉的预收只有 {there:,.2f} 元，对不上，先不新记收款。"
+        f"已有收款：{told(paid, 'paid_amount')}；退货：{told([row for row in bills if row['is_return']], 'grand_total')}；"
+        f"最近一份对账表：{sheets[0]['file_name'] if sheets else '客户档案里没存'}。"
+        "请核这笔是哪次付的，还是退货抵的；确实是一笔还没记过的收款，再按原样入账。")
+    error.field, error.risk_code, error.observed_value = "amount", "formal_relation_ambiguous", {"say": str(error)}
+    raise error
+
+
 async def _receive_payment_direct(
-    db, *, command, reference, message, source_kind, dry_run, source=None, confirmed_correction: bool = False,
+    db, *, command, reference, message, dry_run, source=None, confirmed_correction: bool = False,
 ) -> dict:
     """销售的钱只认 ERPNext（第 6 步）：读单收款直接调销售钱直写口子，本地不存收款决定。来源键沿用原来的收款身份
-    （消息号，带票号的“消息:票号”，同消息多笔无号收款带稳定槽位），切换前后同一条消息重交照样认作已记过。没号的转账、承兑读单自己记照旧拦（复核来的放行）。
+    （消息号，带票号的“消息:票号”，同消息多笔无号收款带稳定槽位），切换前后同一条消息重交照样认作已记过。
+    没号的转账、承兑和付款一个做法：没有像是同一笔的就先记（待核银行流水），有像的才停下问。为什么：所有者 12-07、12-10
+    “没凭据的收付款照记”；原来这里另有一道“没号就拦”，和付款两样，答过“是另一笔”也记不进。
     ERPNext 暂时连不上照读单现成的等待重试走、整件不记；口子拦下的大白话原因交模型或值班台。"""
 
     from contextlib import nullcontext
 
     from backend.kernel.runtime.public import preview_only
-    from backend.modules.platform.operations.public import DistinctPaymentRequired, payment_mode_name
+    from backend.modules.platform.operations.public import DistinctPaymentRequired, chosen_payment_mode
     from . import sales_money
     from .erpnext_ledger import Ledger, payment_identity
     from .ledger_documents import party_name
 
-    if command.payment_method in {"bank_acceptance", "bank_transfer"} and not reference and not str(source_kind).startswith("review"):
-        raise SalesPaymentError("payment_reference_required_for_auto_apply")
     source = source or (f"{int(message.id)}:{reference}" if reference else str(int(message.id)))
     source_key = payment_identity("msg", source)
     customer = await party_name(db, command.customer_party_id)
-    if not reference and command.payment_method in {"", "unknown"} and not confirmed_correction:
+    if not reference and not confirmed_correction:
         # 暂记收款已按后期银行回单或银行流水补实（写入真实银行流水号或清账日期）后，重放原暂记消息不得回滚银行事实（所有者 12-10 选 A）。
         ledger = Ledger.open()
         try:
             existing_ref = await ledger.current("Payment Entry", source_key)
             existing = await ledger.erp.get("Payment Entry", existing_ref["name"], live=True) if existing_ref else None
+            same = bool(existing) and str(existing.get("party") or "").strip() == customer and (
+                Decimal(str(existing.get("paid_amount") or 0)) == Decimal(str(command.amount)))
+            # 同一张单上另一笔（这次新付的）已记过，不等于“以前付的”那笔也记过：金额不同照样先对，不去改那一张。
+            if command.paid_earlier and not same:
+                name = await _earlier_receipt(ledger, customer=customer, day=command.business_date, amount=Decimal(str(command.amount)))
+                return {"created": 0, "updated": 0, "payment_ref": name, "deduplicated": True,
+                        "reason": "payment_already_in_ledger", "allocated_amount": Decimal(0)}
         finally:
             await ledger.close()
-        if (
-            existing
-            and str(existing.get("party") or "").strip() == customer
-            and Decimal(str(existing.get("paid_amount") or 0)) == Decimal(str(command.amount))
-            and (_has_real_bank_reference(existing.get("reference_no")) or bool(existing.get("clearance_date")))
-        ):
+        if same and (_has_real_bank_reference(existing.get("reference_no")) or bool(existing.get("clearance_date"))):
             return {
                 "created": 0,
                 "updated": 0,
@@ -306,11 +338,13 @@ async def _receive_payment_direct(
             }
     request = {
         "customer": customer, "posting_date": command.business_date.isoformat(), "amount": str(command.amount),
-        "mode_of_payment": payment_mode_name(command.payment_method), "reference_no": reference,
+        "mode_of_payment": await chosen_payment_mode(command.payment_method), "reference_no": reference,
         **({"entity": command.entity} if command.entity else {}),
         "allocations": [], "auto_allocate": True, "source_key": source_key,
         "source_message": source, "basis": command.notes, "evidence_message_ids": list(command.evidence_message_ids),
-        "receipt_source_messages": list(command.evidence_message_ids),
+        # 查重只看前后几天，同一张截图隔得久了再发会漏：发过同一张图的消息记下的收款也算“像是同一笔”。
+        "receipt_source_messages": [*command.evidence_message_ids,
+                                    *await message_store.same_original_messages(command.evidence_message_ids)],
         "receipt_window_days": int(settlement_policy().threshold("payment_duplicate_window_days")),
     }
     # 旧扩展包不认识候选核对：第一趟始终只预览，只有负责方认回原单或给出现场版本才能继续。
@@ -323,7 +357,8 @@ async def _receive_payment_direct(
             raise SalesPaymentError("收款现场核对未返回有效版本，请核对收款入口后重试")
         await DistinctPaymentRequired.check_answer(db, candidates=result["candidate_ids"], party_id=command.customer_party_id,
             amount=command.amount, day=command.business_date, record_type="sales_payment", source_message_id=int(message.id))
-        request["receipt_version"] = result["receipt_version"]
+        # 走到这里，候选要么没有，要么有人看过答了“是另一笔”：把看过的这几笔告诉账本，账本的同日同额防重只放行它们。
+        request.update(receipt_version=result["receipt_version"], distinct_from=result["candidate_ids"])
         with preview_only() if dry_run else nullcontext():
             result = await sales_money.receive_payment(request, db=db)
         if result.get("status") != "receipt_check":

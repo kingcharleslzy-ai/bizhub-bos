@@ -150,7 +150,7 @@ interface ReportStatement extends OriginStatementSummary {
   source: string
   balances?: { key: string; label: string; quantity: number }[]
   /** 这个数的构成（如各资金账户余额、毛利）：一行一项，文字已排好。 */
-  breakdown?: { key: string; label: string; text: string; money?: boolean }[]
+  breakdown?: { key: string; label: string; text: string; money?: boolean; href?: string; action?: string }[]
   paging?: OriginPaging
   lines: (OriginQuantityLine | OriginBalanceLine | OriginOpenLine)[]
 }
@@ -425,7 +425,7 @@ async function readPartyBalance(target: PartyTarget): Promise<ReportStatement> {
 
 // 所选期间单据金额的来源（审计 P1-3）：首页快开前 10 笔，接着能一页页翻到最后一笔，“已列 X / 共 N 笔”的 N 和合计同条件取。
 // 同一筛选按建单时刻定快照（首页记下当时最晚的建单时刻，之后只翻到它为止），笔数、合计、最晚修改时刻任一变了就请从头翻，
-// 免得重复或漏笔；和后端 figures/documents 同一做法。直读本人账本单据列表（不开通用收件口的企业档案也能翻），
+// 免得重复或漏笔。直读本人账本单据列表（不开通用收件口的企业档案也能翻），
 // 总管照同一列表加筛选也能取到同一个数（页面取数合同）。
 const documentOrder = 'posting_date desc, creation desc, name desc'
 type DocumentCursor = { offset: number; snapshot: string; version: string }

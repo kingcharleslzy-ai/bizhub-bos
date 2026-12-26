@@ -18,6 +18,7 @@
   "dt": "Stock Entry",
   "fieldname": "bizhub_correction_remarks",
   "label": "更正说明",
+  "print_hide": 1,
   "fieldtype": "Small Text",
   "insert_after": "bizhub_reported_loss_g",
   "allow_on_submit": 1,
@@ -149,7 +150,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "report_hide": 1
@@ -170,7 +171,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "insert_after": "bizhub_source_key",
@@ -192,7 +193,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP"
  },
@@ -212,7 +213,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "report_hide": 1
@@ -247,7 +248,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "report_hide": 1
@@ -268,7 +269,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP"
  },
@@ -288,7 +289,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "report_hide": 1
@@ -309,7 +310,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "report_hide": 1
@@ -330,11 +331,11 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "insert_after": "bizhub_source_key",
-  "description": "这笔收款来自哪条群消息（消息号）。直写收款认“已记过”按它查，老收款由决定包补上（T9，总管 11-18）。",
+  "description": "这笔收款来自哪条消息（消息号）。记账时自动带上，认“记过没有”也按它查。",
   "report_hide": 1
  },
  {
@@ -353,7 +354,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP"
  },
@@ -373,7 +374,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "report_hide": 1
@@ -394,7 +395,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "report_hide": 1
@@ -415,7 +416,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP"
  },
@@ -435,7 +436,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "report_hide": 1
@@ -456,7 +457,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "report_hide": 1
@@ -477,7 +478,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP"
  },
@@ -497,7 +498,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "report_hide": 1
@@ -518,7 +519,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "report_hide": 1
@@ -539,7 +540,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP"
  },
@@ -559,7 +560,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "report_hide": 1
@@ -640,7 +641,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "report_hide": 1
@@ -651,6 +652,7 @@
   "dt": "Sales Order",
   "fieldname": "bizhub_order_sources",
   "label": "下单来源及原消息号",
+  "print_hide": 1,
   "fieldtype": "Small Text",
   "insert_after": "bizhub_source_key",
   "read_only": 1,
@@ -673,7 +675,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "report_hide": 1
@@ -694,7 +696,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "insert_after": "bizhub_source_key",
@@ -728,7 +730,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "report_hide": 1
@@ -749,7 +751,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "insert_after": "bizhub_source_key",
@@ -771,7 +773,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "report_hide": 1
@@ -792,7 +794,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "insert_after": "bizhub_source_key",
@@ -814,7 +816,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "insert_after": "bizhub_source"
@@ -835,7 +837,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "insert_after": "bizhub_recorded_received_qty"
@@ -856,7 +858,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "report_hide": 1
@@ -877,7 +879,7 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "insert_after": "bizhub_source_key",
@@ -1059,6 +1061,7 @@
   "fieldname": "bizhub_pickup_context_message",
   "fieldtype": "Data",
   "label": "领料上下文消息编号",
+  "print_hide": 1,
   "insert_after": "bizhub_pickup_target_spec",
   "search_index": 1,
   "module": "BizHub ERP",
@@ -1095,6 +1098,7 @@
   "fieldname": "bizhub_billing_deductions",
   "fieldtype": "Long Text",
   "label": "已确认不计费数量",
+  "print_hide": 1,
   "insert_after": "bizhub_customer_shipment_no",
   "allow_on_submit": 1,
   "read_only": 1,
@@ -1108,6 +1112,7 @@
   "fieldname": "bizhub_no_vat_invoice",
   "fieldtype": "Check",
   "label": "本行不开票",
+  "print_hide": 1,
   "default": "0",
   "insert_after": "bizhub_billing_deductions",
   "read_only": 1,
@@ -1121,6 +1126,7 @@
   "fieldname": "bizhub_no_vat_invoice_basis",
   "fieldtype": "Small Text",
   "label": "不开票依据",
+  "print_hide": 1,
   "insert_after": "bizhub_no_vat_invoice",
   "read_only": 1,
   "allow_on_submit": 1,
@@ -1133,6 +1139,7 @@
   "fieldname": "bizhub_no_vat_invoice",
   "fieldtype": "Check",
   "label": "不开票",
+  "print_hide": 1,
   "default": "0",
   "insert_after": "bizhub_tax_invoice_no",
   "description": "本单约定不开增值税票。ERPNext 销售单没有这个按单状态，客户和税类别是按户设置的。",
@@ -1146,6 +1153,7 @@
   "fieldname": "bizhub_deduction_credit",
   "fieldtype": "Check",
   "label": "只冲账扣重",
+  "print_hide": 1,
   "insert_after": "bizhub_tax_invoice_no",
   "read_only": 1,
   "no_copy": 1,
@@ -1167,11 +1175,11 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "insert_after": "bizhub_source_key",
-  "description": "这张销售单来自哪条群消息（消息号）。写账口按来源带上，2026 年历史单由重搬决定包补上。",
+  "description": "这张销售单来自哪条消息（消息号）。记账时自动带上。",
   "report_hide": 1
  },
  {
@@ -1190,11 +1198,11 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "insert_after": "bizhub_source_key",
-  "description": "这张发货单来自哪条群消息（消息号）。写账口按来源带上，2026 年历史单由重搬决定包补上。",
+  "description": "这张发货单来自哪条消息（消息号）。记账时自动带上。",
   "report_hide": 1
  },
  {
@@ -1213,11 +1221,11 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "insert_after": "bizhub_source_key",
-  "description": "这张应付单来自哪条群消息（消息号）。写账口按来源带上，2026 年历史单由重搬决定包补上。",
+  "description": "这张应付单来自哪条消息（消息号）。记账时自动带上。",
   "report_hide": 1
  },
  {
@@ -1236,11 +1244,11 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "insert_after": "bizhub_source_key",
-  "description": "这张收货单来自哪条群消息（消息号）。写账口按来源带上，2026 年历史单由重搬决定包补上。",
+  "description": "这张收货单来自哪条消息（消息号）。记账时自动带上。",
   "report_hide": 1
  },
  {
@@ -1259,11 +1267,11 @@
   "in_standard_filter": 0,
   "reqd": 0,
   "hidden": 0,
-  "print_hide": 0,
+  "print_hide": 1,
   "translatable": 0,
   "module": "BizHub ERP",
   "insert_after": "bizhub_source_key",
-  "description": "这张库存凭证来自哪条群消息（消息号）。写账口按来源带上，搬迁的老凭证由来源消息决定包补上（总管 11-28）。",
+  "description": "这张库存凭证来自哪条消息（消息号）。记账时自动带上。",
   "report_hide": 1
  },
  {
@@ -1277,6 +1285,7 @@
   "read_only": 1,
   "no_copy": 1,
   "hidden": 1,
+  "print_hide": 1,
   "module": "BizHub ERP",
   "report_hide": 1
  },
@@ -1389,6 +1398,7 @@
   "read_only": 1,
   "no_copy": 1,
   "hidden": 1,
+  "print_hide": 1,
   "module": "BizHub ERP",
   "report_hide": 1
  },
@@ -1398,6 +1408,7 @@
   "dt": "Shipment",
   "fieldname": "bizhub_logistics_source",
   "label": "物流来源",
+  "print_hide": 1,
   "fieldtype": "Data",
   "insert_after": "tracking_status_info",
   "read_only": 1,
@@ -1412,6 +1423,7 @@
   "dt": "Shipment",
   "fieldname": "bizhub_logistics_status_code",
   "label": "承运方状态码",
+  "print_hide": 1,
   "fieldtype": "Data",
   "insert_after": "bizhub_logistics_source",
   "read_only": 1,
@@ -1509,6 +1521,7 @@
   "dt": "Shipment",
   "fieldname": "bizhub_logistics_detail",
   "label": "账单及寄收补充资料",
+  "print_hide": 1,
   "fieldtype": "Long Text",
   "insert_after": "bizhub_logistics_latest_event",
   "read_only": 1,
@@ -1521,6 +1534,7 @@
   "dt": "Shipment",
   "fieldname": "bizhub_logistics_attribution_closed",
   "label": "物流归属异常已关闭",
+  "print_hide": 1,
   "fieldtype": "Check",
   "insert_after": "bizhub_logistics_detail",
   "in_standard_filter": 1,
@@ -1559,6 +1573,7 @@
   "dt": "Shipment",
   "fieldname": "bizhub_logistics_billing_tail",
   "label": "月结账号尾号",
+  "print_hide": 1,
   "fieldtype": "Data",
   "insert_after": "bizhub_logistics_customer_order_no",
   "read_only": 1,
@@ -1571,6 +1586,7 @@
   "dt": "Shipment",
   "fieldname": "bizhub_logistics_has_freight",
   "label": "承运方已报运费",
+  "print_hide": 1,
   "fieldtype": "Check",
   "insert_after": "bizhub_logistics_billing_tail",
   "read_only": 1,
@@ -1596,6 +1612,7 @@
   "dt": "Shipment",
   "fieldname": "bizhub_manual_delivery_event",
   "label": "最近一次人工到货操作",
+  "print_hide": 1,
   "fieldtype": "Long Text",
   "insert_after": "bizhub_logistics_detail",
   "read_only": 1,
@@ -1621,6 +1638,7 @@
   "dt": "Shipment",
   "fieldname": "bizhub_logistics_business_links",
   "label": "收货、委外及库存单据",
+  "print_hide": 1,
   "fieldtype": "Table",
   "insert_after": "shipment_delivery_note",
   "read_only": 1,
@@ -1695,6 +1713,7 @@
   "read_only": 1,
   "no_copy": 1,
   "hidden": 1,
+  "print_hide": 1,
   "module": "BizHub ERP",
   "report_hide": 1
  },
@@ -1821,6 +1840,7 @@
   "read_only": 1,
   "no_copy": 1,
   "hidden": 1,
+  "print_hide": 1,
   "module": "BizHub ERP",
   "report_hide": 1
  },
@@ -1835,6 +1855,7 @@
   "read_only": 1,
   "no_copy": 1,
   "hidden": 1,
+  "print_hide": 1,
   "module": "BizHub ERP",
   "report_hide": 1
  },
@@ -1849,6 +1870,7 @@
   "read_only": 1,
   "no_copy": 1,
   "hidden": 1,
+  "print_hide": 1,
   "module": "BizHub ERP",
   "report_hide": 1
  },
@@ -1863,6 +1885,7 @@
   "read_only": 1,
   "no_copy": 1,
   "hidden": 1,
+  "print_hide": 1,
   "module": "BizHub ERP",
   "report_hide": 1
  },
@@ -1877,6 +1900,7 @@
   "read_only": 1,
   "no_copy": 1,
   "hidden": 1,
+  "print_hide": 1,
   "module": "BizHub ERP",
   "report_hide": 1
  },
@@ -1949,6 +1973,7 @@
   "allow_on_submit": 1,
   "search_index": 1,
   "hidden": 1,
+  "print_hide": 1,
   "read_only": 1,
   "no_copy": 1,
   "module": "BizHub ERP"
@@ -1964,6 +1989,7 @@
   "allow_on_submit": 1,
   "search_index": 1,
   "hidden": 1,
+  "print_hide": 1,
   "read_only": 1,
   "no_copy": 1,
   "module": "BizHub ERP"
@@ -1979,6 +2005,7 @@
   "allow_on_submit": 1,
   "search_index": 1,
   "hidden": 1,
+  "print_hide": 1,
   "read_only": 1,
   "no_copy": 1,
   "module": "BizHub ERP"
@@ -1994,6 +2021,7 @@
   "allow_on_submit": 1,
   "search_index": 1,
   "hidden": 1,
+  "print_hide": 1,
   "read_only": 1,
   "no_copy": 1,
   "module": "BizHub ERP"
@@ -2009,6 +2037,7 @@
   "allow_on_submit": 1,
   "search_index": 1,
   "hidden": 1,
+  "print_hide": 1,
   "read_only": 1,
   "no_copy": 1,
   "module": "BizHub ERP"
@@ -2024,6 +2053,7 @@
   "allow_on_submit": 1,
   "search_index": 1,
   "hidden": 1,
+  "print_hide": 1,
   "read_only": 1,
   "no_copy": 1,
   "module": "BizHub ERP"
@@ -2039,6 +2069,7 @@
   "allow_on_submit": 1,
   "search_index": 1,
   "hidden": 1,
+  "print_hide": 1,
   "read_only": 1,
   "no_copy": 1,
   "module": "BizHub ERP"
@@ -2054,6 +2085,7 @@
   "allow_on_submit": 1,
   "search_index": 1,
   "hidden": 1,
+  "print_hide": 1,
   "read_only": 1,
   "no_copy": 1,
   "module": "BizHub ERP"
@@ -2069,6 +2101,7 @@
   "allow_on_submit": 1,
   "search_index": 1,
   "hidden": 1,
+  "print_hide": 1,
   "read_only": 1,
   "no_copy": 1,
   "module": "BizHub ERP"
@@ -2263,6 +2296,7 @@
   "dt": "Purchase Invoice",
   "fieldname": "bizhub_invoice_expectation",
   "label": "开票预期",
+  "print_hide": 1,
   "fieldtype": "Select",
   "insert_after": "bill_date",
   "options": "\nunknown\nexpected\nnot_available",
@@ -2274,6 +2308,7 @@
   "dt": "Purchase Invoice",
   "fieldname": "bizhub_invoice_expectation_reason",
   "label": "开不了的原因",
+  "print_hide": 1,
   "fieldtype": "Small Text",
   "insert_after": "bizhub_invoice_expectation",
   "module": "BizHub ERP"

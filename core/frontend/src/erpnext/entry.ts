@@ -6,6 +6,7 @@ import { call } from 'frappe-ui'
 import { onScopeDispose, ref, watch, type Ref } from 'vue'
 import api, { getEntryItemDetails, type EntryBoot, type EntryScene } from '@/api'
 import { siteToday } from './documents'
+import { money } from './sayings'
 
 export type LinkOption = { value: string; description?: string; label?: string }
 
@@ -27,6 +28,8 @@ export interface EntryLine {
   flash?: number
   /** AI 预填的这一行对上主档的程度：绿=唯一对上，黄=有几个候选，红=没对上。人一改就去掉标记。 */
   ai?: 'green' | 'yellow' | 'red'
+  /** 原件这一行说不通的地方（没写数量、金额对不上）：写在这行下面，人一改就去掉。 */
+  doubt?: string
   /** 人动过这一行（改货品、数量、单价）：再预填也不覆盖。 */
   touched?: boolean
   /** 这一行来自预填的哪一行原文：再预填同一张单据时据此认出“人已接手的行”，不重复加（原文栏会在选定货品后清掉，这个不清）。 */
@@ -45,16 +48,37 @@ export const dateField = (doctype: string) => (doctype === 'Sales Order' ? 'deli
 export const dateLabel = (doctype: string) => (doctype === 'Sales Order' ? '交期' : '到货日期')
 
 /** 往来方、货品搜索：官方 search_link，只列在用的（货品只列能记库存的，订单入账前预检同一口径）。 */
-export const linkTargets = ['Customer', 'Supplier', 'Item', 'Warehouse', 'Item Group', 'UOM', 'Employee'] as const
+export const linkTargets = ['Customer', 'Supplier', 'Item', 'Warehouse', 'Item Group', 'UOM', 'Employee', 'Sales Order', 'Purchase Order', 'Delivery Note', 'Sales Invoice', 'Account'] as const
 export type LinkTarget = typeof linkTargets[number]
-export async function searchLink(doctype: LinkTarget, txt: string, company?: string, stockOnly = true): Promise<LinkOption[]> {
-  if (!linkTargets.includes(doctype) || (doctype === 'Warehouse' && !company)) return []
+/** 选原单（订单、发货单、应收单）：最近的在前，写日期、金额和哪一家；给了往来方就先只列他家的。
+ * 为什么：官方链接搜索只回单号，客户退货换一张原单时认不出是哪一次，只能去别处抄单号来打。 */
+const DOCUMENT_PARTY: Partial<Record<LinkTarget, 'customer' | 'supplier'>> = {
+  'Sales Order': 'customer', 'Delivery Note': 'customer', 'Sales Invoice': 'customer', 'Purchase Order': 'supplier',
+}
+async function searchDocuments(doctype: LinkTarget, side: 'customer' | 'supplier', txt: string, filters: Record<string, unknown>, party: string): Promise<LinkOption[]> {
+  const day = doctype === 'Sales Order' || doctype === 'Purchase Order' ? 'transaction_date' : 'posting_date'
+  const read = (own: Record<string, unknown>) => call<Record<string, any>[]>('frappe.client.get_list', {
+    doctype, fields: ['name', day, `${side}_name`, 'grand_total'], filters: { ...filters, ...own }, order_by: `${day} desc, creation desc`,
+    limit_page_length: 20, ...(txt && { or_filters: { name: ['like', `%${txt}%`], [`${side}_name`]: ['like', `%${txt}%`] } }),
+  })
+  // 原件上的名字和账上全名对不上时他家一张也查不到，就列全部，不留空框。
+  let rows = party ? await read({ [`${side}_name`]: party }) : []
+  if (!rows.length) rows = await read({})
+  return rows.map((row) => ({ value: row.name, label: `${String(row[day]).slice(5)} · ${money(row.grand_total)} 元 · ${row.name}`, description: row[`${side}_name`] }))
+}
+export async function searchLink(doctype: LinkTarget, txt: string, company?: string, stockOnly = true, party = ''): Promise<LinkOption[]> {
+  if (!linkTargets.includes(doctype) || ((doctype === 'Warehouse' || doctype === 'Account') && !company)) return []
   const filters: Record<string, unknown> = doctype === 'Item' ? { disabled: 0, ...(stockOnly && { is_stock_item: 1 }), has_variants: 0 }
     : doctype === 'Warehouse' ? { is_group: 0, disabled: 0, company }
+    : doctype === 'Account' ? { root_type: 'Expense', is_group: 0, disabled: 0, company }
     : doctype === 'Item Group' ? { is_group: 0 }
     : doctype === 'UOM' ? { enabled: 1 }
     : doctype === 'Employee' ? { status: 'Active' }
+    : doctype === 'Sales Order' || doctype === 'Purchase Order' ? { docstatus: 1, status: ['not in', ['Closed', 'Completed']] }
+    : doctype === 'Delivery Note' || doctype === 'Sales Invoice' ? { docstatus: 1, is_return: 0 }
     : { disabled: 0 }
+  const side = DOCUMENT_PARTY[doctype]
+  if (side) return searchDocuments(doctype, side, txt, filters, party)
   const rows = await call<LinkOption[]>('frappe.desk.search.search_link', { doctype, txt, filters, page_length: 10 })
   return Array.isArray(rows) ? rows : []
 }
@@ -127,7 +151,7 @@ export async function pasteRows(text: string): Promise<EntryLine[]> {
     const price = Number(rate.replace(/,/g, ''))
     return newLine({
       item_code: pick?.value || '', item_name: pick ? String(pick.description || pick.value) : '',
-      qty: quantity > 0 ? quantity : 1, rate: price >= 0 && rate ? price : 0,
+      qty: quantity > 0 ? quantity : 0, rate: price >= 0 && rate ? price : 0,
       ...(pick ? {} : { raw: name, candidates: options }),
     })
   }))
@@ -248,7 +272,10 @@ export function useOpenOrders(scene: Readonly<Ref<EntryScene | null>>) {
   return { orders, orderSearch, orderLoading, orderError, hasMore, loadOrders }
 }
 
-/** 订单逐行余量：订购数 − 已发（已收）。 */
+/** 没填送货单号时用的自编号：带“自编”两字，不会被当成对方的单号；同一张表单从头到尾用同一个，重存不重复。 */
+export const autoVoucher = () => `自编${siteToday().replace(/-/g, '')}-${[...crypto.getRandomValues(new Uint8Array(3))].map(byte => byte.toString(16).padStart(2, '0')).join('').toUpperCase()}`
+
+/** 订单逐行余量：订购数 − 已发（已收）；本次数量先按还剩的填好，人只改数。 */
 export async function orderLines(scene: EntryScene, name: string): Promise<OrderLine[]> {
   const delivery = scene.key === 'delivery'
   const doc = await call<Record<string, any>>('frappe.client.get', { doctype: delivery ? 'Sales Order' : 'Purchase Order', name })
@@ -256,7 +283,7 @@ export async function orderLines(scene: EntryScene, name: string): Promise<Order
     const ordered = Number(row.qty) || 0
     const done = Number(delivery ? row.delivered_qty : row.received_qty) || 0
     return { line: row.name, item_code: row.item_code, item_name: row.item_name || row.item_code, uom: row.uom || '',
-      warehouse: row.warehouse || '', ordered, done, left: Math.max(ordered - done, 0), qty: 0, batch_no: '' }
+      warehouse: row.warehouse || '', ordered, done, left: Math.max(ordered - done, 0), qty: Math.max(ordered - done, 0), batch_no: '' }
   }).filter((row: OrderLine) => row.left > 0)
 }
 
@@ -313,7 +340,7 @@ export type EntryBootFull = EntryBoot & EntryBootExtras
 
 export type PrefillState = 'green' | 'yellow' | 'red' | 'text'
 export interface PrefillMatch { text: string; value: string; label: string; state: PrefillState; candidates: { value: string; label: string }[] }
-export interface PrefillLine extends PrefillMatch { qty: number | null; rate: number | null; rate_source: string; uom: string; unit_text: string; item_name?: string; sellable_qty?: number | null }
+export interface PrefillLine extends PrefillMatch { qty: number | null; rate: number | null; rate_source: string; uom: string; unit_text: string; doubt?: string; item_name?: string; sellable_qty?: number | null }
 export interface PrefillResult {
   status: 'ok' | 'manual'; source: 'einvoice' | 'table' | 'model'; message: string; elapsed_ms: number
   party?: PrefillMatch; date?: string; amount?: number | null; remark?: string; lines?: PrefillLine[]
@@ -352,13 +379,15 @@ export function mergePrefillLines(lines: EntryLine[], result: PrefillLine[]): En
   }).map(row => newLine({
     item_code: row.state === 'green' ? row.value : '',
     item_name: row.state === 'green' ? String(row.item_name || row.label || row.value) : '',
-    qty: row.qty && row.qty > 0 ? row.qty : 1,
+    // 原件没写数量就空着等人填（存之前会拦），不替人写 1：以前默认 1 还标成已对上，会静默少记。
+    qty: row.qty && row.qty > 0 ? row.qty : 0,
+    doubt: row.doubt || undefined,
     rate: row.rate ?? 0,
     uom: row.uom || '',
     sellable_qty: row.sellable_qty ?? null,
     raw: row.text,
     from: row.text,
-    ai: row.state === 'green' ? 'green' : row.state === 'yellow' ? 'yellow' : 'red',
+    ai: row.state === 'green' ? (row.doubt ? 'yellow' : 'green') : row.state === 'yellow' ? 'yellow' : 'red',
     ...(row.state === 'yellow' ? { candidates: row.candidates.map(option => ({ value: option.value, description: option.label })) } : {}),
   }))
   return [...kept, ...fresh]

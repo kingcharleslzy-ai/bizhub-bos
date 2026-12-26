@@ -67,8 +67,3 @@ class ExternalSyncStatusPayloadOut(BaseModel):
     sources: list[ExternalSyncSourceStatusOut]
     connector_hub: dict[str, Any] = Field(default_factory=dict)
     contract: dict[str, Any] = Field(default_factory=dict)
-
-
-class ExternalSyncBusinessAttentionOut(BaseModel):
-    contract: str = "external-sync.business-attention.v1"
-    modules: list[dict[str, Any]] = Field(default_factory=list)

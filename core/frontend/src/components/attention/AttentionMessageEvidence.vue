@@ -10,10 +10,10 @@ import UiButton from '@/components/ui/UiButton.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import type { MessageSource } from '@/erpnext/attention'
 import { erpnextFileLoader, fileHref, thumbHref, useDocumentFiles, withAttachmentTitles } from '@/erpnext/documents'
-import { isMail, linkedDocuments, textLines, useLinkedMessage, useMessageDoc } from '@/erpnext/messages'
+import { groupLabel, isMail, linkedDocuments, textLines, useLinkedMessage, useMessageDoc } from '@/erpnext/messages'
 import { privacyLocked } from '@/privacyMask'
 
-const props = defineProps<{ source: MessageSource }>()
+const props = defineProps<{ source: MessageSource; pick?: string }>()
 const emit = defineEmits<{ documents: [docs: ReturnType<typeof linkedDocuments>] }>()
 const name = 'name' in props.source ? props.source.name : ''
 
@@ -38,8 +38,7 @@ const sender = computed(() => String(message.value?.sender_full_name || message.
 const channel = computed(() => {
   if (!message.value) return ''
   if (isMail(message.value)) return '邮件'
-  const subject = String(message.value.subject || '')
-  return /@chatroom$/i.test(subject) ? '群消息' : subject || '群消息'
+  return groupLabel(String(message.value.subject || '')) || '群消息'
 })
 const when = computed(() => String(message.value?.communication_date || '').replace('T', ' ').slice(0, 16))
 const lines = computed(() => textLines(message.value?.content))
@@ -70,7 +69,7 @@ const contextLink = computed(() => (name ? { path: '/messages/inbox', query: { m
 </script>
 
 <template>
-  <AttentionMessageEvidence v-if="!name && resolved" :source="{ name: resolved }" @documents="emit('documents', $event)" />
+  <AttentionMessageEvidence v-if="!name && resolved" :source="{ name: resolved }" :pick="pick" @documents="emit('documents', $event)" />
   <ReadBlock v-else-if="!name && linked" :reads="linked" label="原消息">
     <p v-if="linked.data && !resolved" class="message-evidence__mute">原来那条消息没找到。</p>
   </ReadBlock>
@@ -96,6 +95,7 @@ const contextLink = computed(() => (name ? { path: '/messages/inbox', query: { m
     </ReadBlock>
 
     <ReadBlock v-if="files" :reads="files" label="消息里的图">
+      <p v-if="pick && images.length > 1" class="message-evidence__mute">一次投了 {{ images.length }} 张，这件是“{{ pick }}”那张</p>
       <ul v-if="images.length" class="message-evidence__photos" aria-label="消息里的图">
         <li v-for="(file, index) in images" :key="file.name">
           <button type="button" class="message-evidence__photo" data-sensitive="media" :title="privacyLocked ? '隐私模式已隐藏原件图片' : file.title" @click="openEvidence(index)">

@@ -30,7 +30,7 @@ from .business_agent_decision_v2_service import (
 from .business_agent_deterministic_context import (
     close_deterministic_business_context,
 )
-from .compiler_policy import compiler_policy
+from .agent_runtime_bindings import binding_for_agent
 from .business_text_catalog import is_semantic_agent_of_kind
 from .business_agent_owner import (
     BusinessAgentOwnerStateChanged,
@@ -131,14 +131,8 @@ async def _validated_wechat_sources(
         raise BusinessAgentManualReviewError(
             "manual_review_source_set_incomplete"
         )
-    services = compiler_policy().services
-    allowed_groups = (
-        {services.growth_wechat_group_name}
-        if agent_name == "growth-image-agent"
-        else {services.processing_wechat_group_name}
-        if agent_name == "processing-chain-agent"
-        else services.trade_wechat_group_names
-    )
+    binding = binding_for_agent(agent_name)
+    allowed_groups = binding.runtime_spec.group_names if binding else ()
     dates = {
         row.wechat_timestamp.date().isoformat()
         for row in rows
@@ -208,30 +202,19 @@ async def _refresh_human_review_formal_context(
     server-owned context planner used by the semantic runtime (客户、原单等正式对象和自动读单同一套认法).
     It does not accept a caller-supplied formal ID or create a second relation rule.  The facts are
     the edit projected into the record's fact vocabulary (the same projection the compiler uses):
-    root scalars as candidate facts, each list of rows as items of that collection.
+    root scalars, plus each list of rows with a row reference.
     """
 
     projected = _human_edit_fact_projection(record_type=record_type, business_date=business_date,
                                             payload=deepcopy(edited_payload))
 
-    def typed(value: Any) -> dict[str, Any]:
-        # 和读单事实同一种取值栏：布尔、整数、数、文字
-        if isinstance(value, bool):
-            return {"boolean_value": value}
-        if isinstance(value, int):
-            return {"integer_value": value}
-        if isinstance(value, (float, Decimal)):
-            return {"number_value": float(value)}
-        return {"text_value": str(value)}
+    def stated(row: dict[str, Any]) -> dict[str, Any]:
+        return {field: float(value) if isinstance(value, Decimal) else value if isinstance(value, (bool, int, float)) else str(value)
+                for field, value in row.items() if value not in (None, "") and not isinstance(value, (dict, list))}
 
-    def scalar_facts(row: dict[str, Any]) -> list[dict[str, Any]]:
-        return [{"field": field, **typed(value)} for field, value in row.items()
-                if value not in (None, "") and not isinstance(value, (dict, list))]
-
-    facts = scalar_facts(projected)
-    items = [{"item_ref": f"{field}[{index}]", "collection": field, "facts": scalar_facts(row)}
-             for field, rows in projected.items() if isinstance(rows, list)
-             for index, row in enumerate(rows) if isinstance(row, dict)]
+    facts = {**stated(projected), **{
+        field: [{"item_ref": f"{field}[{index}]", **stated(row)} for index, row in enumerate(rows) if isinstance(row, dict)]
+        for field, rows in projected.items() if isinstance(rows, list)}}
     context_result = await close_deterministic_business_context(
         db,
         agent_name=agent_name,
@@ -243,7 +226,6 @@ async def _refresh_human_review_formal_context(
                     "record_type": record_type,
                     "source_refs": list(source_refs),
                     "facts": facts,
-                    "items": items,
                     "evidence": [],
                 }
             ],
@@ -837,7 +819,6 @@ async def apply_business_agent_review_edit(
     edited_payload: dict[str, Any],
     reviewer: str,
     terminal_review_status: str = "approved",
-    authenticated_actor: str | None = None,
     answered_review_field_updates: dict[str, Any] | None = None,
     source_correction_candidate: CompiledCandidateV1 | None = None,
     answer_recovery_context: dict[str, Any] | None = None,

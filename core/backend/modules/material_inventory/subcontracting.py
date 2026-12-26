@@ -58,6 +58,22 @@ async def dispatch_request(command, lines, *, source_warehouse, supplier_warehou
     return {"operation": "dispatch", "source_prefix": prefix, "groups": results}
 
 
+async def handover_terms(ledger, *, order, supplier, item_code, spec, day, unprocessed, fee_item, price_rows, direct=None):
+    """送回来的不是委外单上那一家：可能是上一家做完直接转给它接着做的，给出它那道的费用货品和单价。
+
+    是不是真的转交、是哪一批、数够不够，由账本核（``bizhub_erp.subcontracting``）；这里只从价目表取价。
+    同一家送回的、查不到它做哪道加工的，返回 None，照原来的规矩办。"""
+    if not order or (await ledger.erp.get(ORDER, order))["supplier"] == supplier:
+        return None
+    try:
+        fee = await fee_item(supplier)
+    except LedgerError:
+        return None
+    priced, = await price_rows(supplier, day, [{"item_code": item_code}], {item_code: spec})
+    return {"fee_item": fee, "rate": priced["rate"], "rate_basis": priced.get("rate_basis"),
+            "unprocessed_quantity": unprocessed, "direct_quantity": direct}
+
+
 async def write_subcontracting(db, open_ledger, prepare, *, dry_run, submitted_at, remarks):
     dry_run = dry_run or is_preview_only()
     posting_time = _business_clock(submitted_at)

@@ -31,35 +31,6 @@ __all__ = [
 
 
 def __getattr__(name: str):
-    if name == "get_tax_invoice_detail":
-        from .tax_invoice_service import get_tax_invoice_detail as _get_tax_invoice_detail
-
-        return _get_tax_invoice_detail
-    if name == "read_migrated_tax_invoice":
-        from .tax_invoice_service import read_migrated_tax_invoice
-
-        return read_migrated_tax_invoice
-    if name == "exact_sales_invoice_rows":
-        from .tax_invoice_service import _exact_sales_invoice_rows
-
-        return _exact_sales_invoice_rows
-    if name == "issued_tax_invoice_resolution_map":
-        from .tax_invoice_service import _issued_tax_invoice_resolution_map
-
-        return _issued_tax_invoice_resolution_map
-    if name == "build_issued_tax_invoice_resolution_map":
-        from .issued_invoice_resolution import build_issued_tax_invoice_resolution_map
-
-        return build_issued_tax_invoice_resolution_map
-    if name == "apply_tax_invoice_archive":
-        # 开出、收到发票的唯一通用入口（owner-delegation）：各采集来源只把票交到这里。
-        from .tax_invoice_service import apply_tax_invoice_archive as _apply_tax_invoice_archive
-
-        return _apply_tax_invoice_archive
-    if name == "TaxInvoiceArchiveError":
-        from .tax_invoice_service import TaxInvoiceArchiveError as _TaxInvoiceArchiveError
-
-        return _TaxInvoiceArchiveError
     if name == "OWNER_THRESHOLD_DEFAULTS":
         from .bank_payment_proof_attention import OWNER_THRESHOLD_DEFAULTS as _OWNER_THRESHOLD_DEFAULTS
 
@@ -81,13 +52,6 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__.append("get_tax_invoice_detail")
-__all__.append("read_migrated_tax_invoice")
-__all__.append("exact_sales_invoice_rows")
-__all__.append("issued_tax_invoice_resolution_map")
-__all__.append("build_issued_tax_invoice_resolution_map")
-__all__.append("TaxInvoiceArchiveError")
-__all__.append("apply_tax_invoice_archive")
 __all__.append("OWNER_THRESHOLD_DEFAULTS")
 __all__.append("THRESHOLD_IMPACT_PREVIEWERS")
 
@@ -107,12 +71,6 @@ __all__.append("attention_policy_contribution")
 __read_api__: tuple[str, ...] = (
     "OWNER_THRESHOLD_DEFAULTS",
     "THRESHOLD_IMPACT_PREVIEWERS",
-    "TaxInvoiceArchiveError",
-    "get_tax_invoice_detail",
-    "read_migrated_tax_invoice",
-    "exact_sales_invoice_rows",
-    "issued_tax_invoice_resolution_map",
-    "build_issued_tax_invoice_resolution_map",
 )
 
 

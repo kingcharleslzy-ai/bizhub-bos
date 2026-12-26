@@ -20,7 +20,7 @@ import { registerProfileBusinessIcons } from '@bizhub-profile/businessIcons'
 import { registerMoneyMask } from '@bizhub-shared/presentationText'
 import { maskMoneyText } from './privacyMask'
 import { isAuthenticated } from './stores/auth'
-import { authScopeKey, dataVersionSync } from './api'
+import { authScopeKey } from './api'
 import { openReadCacheDiskStore } from '@bizhub-shared/readCacheDiskStore'
 import { sharedReadCache } from '@bizhub-shared/readResourceCache'
 import { clearLoadRecoveryAttempts, rememberFailedPath, scheduleAutomaticReload } from './loadRecovery'
@@ -61,10 +61,6 @@ app.component('EmptyState', EmptyState)
 app.use(router)
 setupPerformanceTelemetry(router)
 setupPwaLifecycle()
-
-// 首个业务版本复核与首页的懒加载并行发出：通常在页面首批读取前就知道版本，
-// 这批数据就能按版本复用；没赶上的按 30 秒 TTL，过期后后台换新。
-void dataVersionSync.check()
 
 // 本机留存的上次内容（所有者 2026-11-12 定，只开电脑端）：登录着才读回，只读回当前账号和权限范围的那部分，其余删掉；
 // 读回的只用来先显示，页面照常向服务器换新。最多等一小会儿，不拖住页面出现。

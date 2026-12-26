@@ -119,7 +119,7 @@ const fields = computed(() => {
     add('实损', lost ? fmtWeight(lost) : '')
     return list
   }
-  for (const [label, rows] of [['发出', order.supplied], ['收回合格', order.accepted], ['报废', order.rejected], ['损耗', order.loss], ['退回', order.returned]] as const) {
+  for (const [label, rows] of [['发出', order.supplied], ['收回良品', order.accepted], ['次品', order.rejected], ['损耗', order.loss], ['退回', order.returned]] as const) {
     const count = quantity(rows)
     if (count) add(label, fmtWeight(count))
   }
@@ -144,7 +144,7 @@ function documentTitle(doc: ProcessingDoc) {
 function lineQty(line: ProcessingDocLine) {
   const same = sayUom(line.uom) === props.unit
   const show = (value: unknown) => same && props.fixedDigits ? fmtFixed(value, props.digits) : fmtNumber(value, same ? props.digits : 3)
-  const extra = [line.rejected ? `报废 ${show(line.rejected)}` : '', line.loss ? `损耗 ${show(line.loss)}` : '']
+  const extra = [line.rejected ? `次品 ${show(line.rejected)}${line.rejectedTo ? ` 进 ${warehouseName(line.rejectedTo)}` : ''}` : '', line.loss ? `损耗 ${show(line.loss)}` : '']
     .filter(Boolean).join('，')
   return `${show(line.qty)} ${sayUom(line.uom)}${extra ? `（${extra}）` : ''}`
 }

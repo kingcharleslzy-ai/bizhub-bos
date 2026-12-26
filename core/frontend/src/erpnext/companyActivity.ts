@@ -5,7 +5,7 @@ import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { liveResourceKey } from '@/api'
 import { COLUMN_DICTIONARY } from '@bizhub-desktop-profile/generated/columnDictionary'
 import { fieldEntry, isHiddenField } from '@/dataView'
-import { DOCUMENT_DETAIL_FIELDS, DOCUMENT_FIELDS, dutyCommentMeta } from './attention'
+import { DOCUMENT_DETAIL_FIELDS, DOCUMENT_FIELDS, dutyCommentMeta, plainText } from './attention'
 import { humanRemarks, sayStatus, viewListCall, viewSourceCall, type ReportReply } from './documents'
 import { SAYINGS, kindOfDelivery, kindOfInvoice, kindOfVat, sayRelated, toEvent, type DocEvent, type EventKind } from './sayings'
 
@@ -115,50 +115,26 @@ export function useDayActivity(day: string, { immediate = true } = {}) {
   return { reads: [read], events, lateEvents }
 }
 
-/** “打开这张单”：去对应模块页并对准这张单（各页自己认的地址参数），不写单号。 */
-export function docPage(event: Pick<ActivityEvent, 'doctype' | 'name' | 'date' | 'customer'> & { kind?: string }): { path: string; query?: Record<string, string> } | null {
-  const year = String(event.date || '').slice(0, 4)
-  switch (event.doctype) {
-    case 'Sales Invoice':
-    case 'Delivery Note':
-      return { path: '/sales', query: { year, ...(event.customer ? { customer: event.customer } : {}), day: event.date } }
+/** 客户端里能直接对准这一张单的页面（打开就选中它）；没有的回 null，在原地弹单据卡。
+ * 待办的“打开原单据”、公司动态的“打开这张单”和全站单据卡共用（#4009）。 */
+export function pinpointPage(doctype: string, name: string, value: Record<string, unknown>): { path: string; query: Record<string, string> } | null {
+  const year = String(value.posting_date || value.transaction_date || value.invoice_date || '').slice(0, 4)
+  switch (doctype) {
     case 'Payment Entry':
-      return event.kind === 'supplierPayment'
-        ? { path: '/procurement', query: { section: 'payments', year, sel: `Payment Entry:${event.name}` } }
-        : { path: '/sales', query: { year, ...(event.customer ? { customer: event.customer } : {}), day: event.date } }
+      return value.party_type === 'Supplier' ? { path: '/procurement', query: { section: 'payments', year, sel: `Payment Entry:${name}` } } : null
     case 'Purchase Invoice':
+      // 期初应付不在采购流水里（期初不算当年采购），原地弹单据卡。
+      return value.is_opening === 'Yes' ? null : { path: '/procurement', query: { year, sel: `${doctype}:${name}` } }
     case 'Purchase Order':
     case 'Purchase Receipt':
-      return { path: '/procurement', query: { year, sel: `${event.doctype}:${event.name}` } }
+      return { path: '/procurement', query: { year, sel: `${doctype}:${name}` } }
     case 'VAT Invoice':
-      return event.kind === 'vatIn'
-        ? { path: '/procurement/invoices', query: { year, sel: event.name } }
-        : { path: '/sales/invoices', query: { year } }
-    case 'Subcontracting Order':
-    case 'Subcontracting Receipt':
-    case 'Stock Entry':
-    case 'Stock Reconciliation':
-      return { path: '/inventory/stock' }
+      return value.direction === '进项' ? { path: '/procurement/invoices', query: { year, sel: name } } : null
     case 'Production Run':
-      return { path: '/growth/current', query: { filter: 'all', ...(event.name ? { run: event.name } : {}) } }
-    case 'Processing Task':
-      return { path: '/processing' }
+      return { path: '/growth/current', query: { filter: 'all', run: name } }
     default:
       return null
   }
-}
-
-/** 客户端里能直接对准这一张单的页面（打开就选中它）；只能筛到那一天或那一类的不算，回 null。
- * 待办的“打开原单据”和全站单据卡共用（#4009）：能对准的去自己的页面，其余在原地弹单据卡。 */
-export function pinpointPage(doctype: string, name: string, value: Record<string, unknown>) {
-  const page = docPage({
-    doctype,
-    name,
-    date: String(value.posting_date || value.transaction_date || value.invoice_date || ''),
-    customer: String(value.customer || (value.party_type === 'Customer' ? value.party : '') || ''),
-    kind: value.party_type === 'Supplier' ? 'supplierPayment' : value.direction === '进项' ? 'vatIn' : '',
-  })
-  return page?.query?.sel || page?.query?.run ? page : null
 }
 
 /** 更正的是哪张旧单：读原单，按说法模板说成“11-08 销售 1,000 片…”，不写单号。 */
@@ -216,7 +192,7 @@ export function versionChanges(row: VersionRow, doctype = ''): { field: string; 
     return [
       ...named,
       ...(rows ? [{ field: '', label: '明细', from: '', to: `改了 ${rows} 行` }] : []),
-      ...(others ? [{ field: '', label: '其他', from: '', to: `${others} 处系统栏` }] : []),
+      ...(others ? [{ field: '', label: '另外', from: '', to: `${others} 处小改动` }] : []),
     ]
   } catch {
     return []
@@ -265,16 +241,6 @@ export interface DutyRecord {
   text: string
 }
 
-function decode(value: string) {
-  const area = document.createElement('textarea')
-  area.innerHTML = value
-  return area.value
-}
-
-function plainText(html: string) {
-  return decode(html.replace(/<br\s*\/?>|<\/(?:p|div|li)>/gi, '\n').replace(/<[^>]*>/g, '')).trim()
-}
-
 /** 值班台交过的结果，最新的在前；一次读 limit 条，往前翻就加大 limit（页面用 useScopedRead 按条数重建）。 */
 export function useDutyRecords(limit: number) {
   // 照登记读（页面取数合同 #4271，公司动态 records）；条数随“再看更早的”加大，第一页就是登记的 60 条。
@@ -306,7 +272,20 @@ export function useRecordTodo(name: string) {
   })
 }
 
+/** 12-24 以前改单口的留言把署名、会话、防重键、快照名都写在正文里，新建的还把每一栏抄一遍：只留为什么、改了什么。
+ *  现在写的已经没有这些（扩展包 document_change，#4863），这里只管旧留言。 */
+function sayOldChange(text: string): string {
+  const match = /^【通用更正】[^（]*（([\s\S]*?)；会话 [^）]*）：([\s\S]*)$/.exec(text) || /^【通用更正】[^（]*（([\s\S]*)）：([\s\S]*)$/.exec(text)
+  if (!match) return text
+  const why = match[1]!.replace(/^\S+ 凭来源[^：]*核对后(?:更正|补记|作废)：/, '看了原件：')
+    .replace(/^所有者经 \S+ 会话(?:更正|补记|作废)，原话：/, '老板说：')
+    .replace(/^(.{1,40}?)的单子，由 \S+ 会话执行(?:更正|补记|作废)：/, '$1提的：').replace(/[。；]+$/, '')
+  const what = match[2]!.startsWith('单据类型 ') ? '' : match[2]!.replace(/；?改前原样见附件 \S+/g, '')
+    .replace(/；?(?:整批)?重放键 \w+/g, '').replace(/（[a-z_0-9]+） ?/g, ' ').replace(/(?:明细 )?\b[a-z_]+ (?=第 \d+ 行)/g, '').replace(/\bqty\b/g, '数量')
+  return `${why}${what && `。${what}`}`
+}
+
 /** 读单、值班台写的说明给人看：一行一行过共用去杂字（documents.ts 的 humanRemarks），内部单号、来源标记、程序代号不上页面。 */
 export function eventPlainText(html: string | null | undefined) {
-  return plainText(String(html || '')).split('\n').map((line) => humanRemarks(line)).filter(Boolean).join('\n')
+  return sayOldChange(plainText(String(html || ''))).split('\n').map((line) => humanRemarks(line)).filter(Boolean).join('\n')
 }

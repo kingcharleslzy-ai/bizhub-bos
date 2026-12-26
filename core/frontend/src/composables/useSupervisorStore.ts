@@ -4,14 +4,15 @@
 // - 改账确认卡：后端发来的卡片直接用现有 DirectorConfirmCard 和它的提交逻辑（directorSession.directorCards），不另写一套。
 import { computed, nextTick, ref, watch } from 'vue'
 import type { AgentSubscriber, HttpAgent } from '@ag-ui/client'
-import { applyBusinessEdit, applyWorkItemAction } from '@/api'
+import { applyWorkItemAction } from '@/api'
 import { createSupervisorAgent, getBotCatalog, getBotRuns, getBotSession, resetBotSession, type BotRun } from '@/api/bots'
 import { setPwaUpdateHold } from '@/pwaUpdate'
 import { erpnextBoot } from '@/erpnext/session'
-import { directorCards, newDockId, validateConfirmCard, type ConfirmCard, type DockMessage } from '@/directorSession'
+import { directorCards, newDockId, validateConfirmCard, type ConfirmCard, type ConfirmState, type DockMessage } from '@/directorSession'
 import { translateErpWords } from '@/erpnext/write/nativeDocOps'
 import { sayStatus } from '@/erpnext/documents'
 import { authEpoch, getCurrentAccountName, getCurrentAccessProfile, hasPermission } from '@/stores/auth'
+import { assistants, loadAssistants } from './useAssistants'
 
 export type TraceStep = { id: string; label: string; done: boolean }
 // 只读结果卡（总管提速第一期批 C）：卡上的数都由服务端照本轮查账结果原样给出，前端只排版，不算数。
@@ -34,7 +35,7 @@ export type ResultCardDigest = {
   kind: 'card_digest'; card_id: string; title: string; headline_text: string
   open_view?: ResultTableCard['open_view']; source: ResultCardSource
 }
-export type ConfirmStub = { kind: 'confirm_stub'; title: string; created_at: string }
+export type ConfirmStub = { kind: 'confirm_stub'; title: string; created_at: string; action_id: string }
 export type SupervisorUiAction =
   | { kind: 'navigate'; view_id: string; path: string; query?: Record<string, string>; label: string }
   | { kind: 'show_evidence'; doctype: string; name: string; title?: string; file_count?: number }
@@ -43,8 +44,9 @@ export type SupervisorUiAction =
   | ResultMetricCard
   | ResultCardDigest
   | ConfirmStub
-// 告诉后端这个网页会画结果卡；没声明的通道（企业微信、后台、对外工具口）后端不给出卡工具，照旧出完整文字。
-const CLIENT_CAPS = ['result_cards.v1']
+  | { kind: 'setup_card'; name: string; label: string }
+// 告诉后端这个网页会画结果卡、流程卡；没声明的通道（企业微信、后台、对外工具口）后端不给出卡工具，照旧出完整文字。
+const CLIENT_CAPS = ['result_cards.v1', 'setup_card.v1']
 export type SupervisorMessage = DockMessage & {
   key: string
   trace?: TraceStep[]
@@ -72,6 +74,8 @@ const TOOL_LABELS: Record<string, string> = {
   show_erp_attachments: '查原图附件',
   show_result_cards: '整理结果卡片',
   preview_business_edit_card: '预演改账确认卡',
+  preview_customize_card: '出改定制的确认卡',
+  show_setup_card: '打开流程卡',
   preview_work_item_action_card: '预演待办处理确认卡',
   preview_threshold_impact: '预演阈值历史影响',
   read_team_board: '看读单员和值班台状态',
@@ -259,7 +263,8 @@ function parseUiAction(raw: unknown): SupervisorUiAction | null {
     }
   }
   // 只认标题和时间，不含任何可提交内容；页面上只显示一行失效提示（所有者 12-13：旧确认卡不恢复成可点）。
-  if (value.kind === 'confirm_stub') return { kind: 'confirm_stub', title: text(value.title) || '确认卡', created_at: text(value.created_at) }
+  if (value.kind === 'confirm_stub') return { kind: 'confirm_stub', title: text(value.title) || '确认卡', created_at: text(value.created_at), action_id: text(value.action_id) }
+  if (value.kind === 'setup_card') return text(value.name) ? { kind: 'setup_card', name: text(value.name), label: text(value.label) } : null
   if (value.kind === 'open_doc') {
     const doctype = String(value.doctype || '').trim()
     const name = String(value.name || '').trim()
@@ -331,15 +336,13 @@ function uiActionKey(action: SupervisorUiAction) {
   // 结果卡靠 card_id 区分，不然同一轮第二张卡会被当成重复吞掉。
   if (action.kind === 'result_table' || action.kind === 'result_metric' || action.kind === 'card_digest') return `${action.kind}:${action.card_id}`
   if (action.kind === 'confirm_stub') return `confirm_stub:${action.title}:${action.created_at}`
-  return `${action.kind}:${action.doctype}:${action.name}`
+  return `${action.kind}:${'doctype' in action ? action.doctype : ''}:${action.name}`
 }
 
 const storedOpen = readLocal(OPEN_KEY)
 const sidebarOpen = ref(storedOpen === null ? typeof window !== 'undefined' && window.innerWidth >= 1280 : storedOpen === '1')
 const storedWidth = Number(readLocal(WIDTH_KEY))
 const sidebarWidth = ref(storedWidth >= SUPERVISOR_WIDTH_MIN && storedWidth <= SUPERVISOR_WIDTH_MAX ? storedWidth : SUPERVISOR_WIDTH_DEFAULT)
-// 电脑壳层此刻能不能摆出右侧边栏（App.vue 按路由和窗口宽度写入）；⌘K 据此决定把问题交给边栏还是自己答。
-const dockAvailable = ref(false)
 // 每次要输入框拿焦点就加一，边栏和手机页各自盯着它。
 const focusSignal = ref(0)
 
@@ -347,15 +350,33 @@ let agent: HttpAgent | null = null
 let boundAccount: string | null = null
 // 换账号就加一：还在路上的旧请求回来时一对，不一样就丢掉，上一位的对话不会露给这一位。
 let accountGeneration = 0
-const canAsk = computed(() => {
+// 现在和谁说话：空着是总管，写名字是老板另加的那位。每位各有一条对话，换一位就换一条。
+const assistant = ref('')
+const who = computed(() => assistant.value || '总管')
+const askable = computed(() => {
   void authEpoch.value
-  return hasPermission('alerts.read')
+  return [...(hasPermission('alerts.read') ? [''] : []), ...assistants.value.filter(row => row.enabled).map(row => row.name)]
 })
+const canAsk = computed(() => askable.value.includes(assistant.value))
+/** 换一位说话。没答完、还有没点的确认卡时先不换，免得那张卡不见了。 */
+function talkTo(name: string): boolean {
+  if (name === assistant.value) return true
+  if (!askable.value.includes(name) || busy.value || unresolved.value) return false
+  assistant.value = name
+  void loadSession()
+  return true
+}
 const activeRunCount = computed(() => runs.value.filter((run) => ACTIVE_RUN.has(String(run.status || '').toUpperCase())).length)
 
 // 卡片属于会话。插卡当下先上锁，切页、停流和后台同步都不得丢失未决动作。
 const pendingCards = computed(() => messages.value.filter(({ confirm }) => confirm?.card.can_confirm
   && ['pending', 'submitting', 'reading', 'unverified', 'failed'].includes(confirm.state)))
+// 每张确认卡走到哪一步记在这台设备上（只记编号和状态）：写账是页面直接找账本，服务端不知道点没点，刷新后靠它说出改没改成。
+const CARD_STATES_KEY = 'bizhub.supervisor.card-states.v1'
+export const readCardStates = (): Record<string, ConfirmState> => JSON.parse(readLocal(CARD_STATES_KEY) || '{}')
+watch(() => messages.value.flatMap(({ confirm }) => (confirm ? [[confirm.action_id, confirm.state === 'submitting' || confirm.state === 'reading' ? 'unverified' : confirm.state]] : [])), now => {
+  if (now.length) writeLocal(CARD_STATES_KEY, JSON.stringify(Object.fromEntries(Object.entries({ ...readCardStates(), ...Object.fromEntries(now) }).slice(-60))))
+}, { flush: 'sync' })
 // 服务端会话返回对话正文和跑完那一轮的只读卡片（确认卡只有不可提交的存根）。页面被系统回收时只留下本标签页、
 // 本人有未决动作的标记，不保存对话、卡片、金额或签字数据，不能根据历史重建可提交按钮。
 const interrupted = ref(false)
@@ -374,12 +395,12 @@ const unresolved = computed(() => interrupted.value || pendingCards.value.length
 watch(unresolved, held => { setPwaUpdateHold('supervisor-confirm', held); rememberHold(held) }, { flush: 'sync', immediate: true })
 
 const cards = directorCards(
-  () => messages.value as DockMessage[], () => busy.value, () => {}, () => {}, applyBusinessEdit, applyWorkItemAction,
+  () => messages.value as DockMessage[], () => busy.value, () => {}, () => {}, applyWorkItemAction,
 )
 
 // 换账号、退出：上一位的对话和在办一律清掉，不带进这次登录。
 function ensureAccount() {
-  const current = JSON.stringify([getCurrentAccountName(), erpnextBoot.value?.user, erpnextBoot.value?.default_company, authEpoch.value])
+  const current = JSON.stringify([getCurrentAccountName(), erpnextBoot.value?.user, erpnextBoot.value?.default_company, authEpoch.value, assistant.value])
   if (current === boundAccount) return
   pendingMarker = ''
   interrupted.value = false
@@ -448,7 +469,7 @@ const cardsVersionOf = (session: unknown) => (session as { cards_v?: unknown } |
 let catalogRevision = 0
 let refreshAfterReply = false
 async function refreshModelCapabilities() {
-  if (!canAsk.value) return
+  if (!canAsk.value || assistant.value) return // 另加的助手用它单子上写的模型，不在对话里换
   if (busy.value) {
     refreshAfterReply = true
     return
@@ -471,7 +492,7 @@ async function loadSession(force = false) {
   sessionState.value = 'loading'
   const generation = accountGeneration
   try {
-    const session = await getBotSession()
+    const session = await getBotSession(assistant.value)
     if (generation !== accountGeneration) return
     if (!busy.value) messages.value = withPendingCards(toMessages(session.messages || [], cardsVersionOf(session)))
     sessionState.value = 'ready'
@@ -488,7 +509,7 @@ async function syncFromServer() {
   void refreshModelCapabilities()
   try {
     const generation = accountGeneration
-    const session = await getBotSession()
+    const session = await getBotSession(assistant.value)
     if (busy.value || generation !== accountGeneration) return
     const fresh = toMessages(session.messages || [], cardsVersionOf(session))
     const local = messages.value.filter((item) => !item.confirm && (item.content || item.uiActions?.length))
@@ -500,7 +521,7 @@ async function syncFromServer() {
 }
 
 async function loadRuns(quiet = false) {
-  if (!canAsk.value) return
+  if (!canAsk.value || assistant.value) return
   if (!quiet) runsState.value = 'loading'
   try {
     const generation = accountGeneration
@@ -523,7 +544,7 @@ async function newConversation() {
   if (unresolved.value) return
   if (busy.value) cancel()
   const generation = accountGeneration
-  await resetBotSession()
+  await resetBotSession(assistant.value)
   if (generation !== accountGeneration || unresolved.value) return
   messages.value = []
   saveModelChoice(null)
@@ -534,10 +555,12 @@ async function newConversation() {
 
 function failureText(error: any) {
   const status = Number(error?.status || error?.response?.status || 0)
+  const detail = error?.payload?.detail
+  if (assistant.value && [403, 503].includes(status) && typeof detail === 'string') return detail
   if (status === 401) return '登录已过期，请重新登录后再问。'
   if (status === 403) return '当前账号没有问总管的权限。'
-  if (status === 503) return '总管暂时没接上，请稍后再试。'
-  return '总管这次没答上，请稍后重试。'
+  if (status === 503) return `${who.value}暂时没接上，请稍后再试。`
+  return `${who.value}这次没答上，请稍后重试。`
 }
 
 // 一问：先放上这句和一条空回答，事件一到就往回答里填字、加进度、挂确认卡。
@@ -640,7 +663,7 @@ async function send(text: string) {
     },
     onRunErrorEvent: ({ event }) => {
       if (!current()) return
-      reply.error = event.code === 'cancelled' ? '答复已中断，请重试。' : '总管这次没答上，请稍后重试。'
+      reply.error = event.code === 'cancelled' ? '答复已中断，请重试。' : event.message || `${who.value}这次没答上，请稍后重试。`
     },
   }
 
@@ -653,7 +676,7 @@ async function send(text: string) {
     // 在点发送这一刻取所选：答到一半再换只管下一问。
     const choice = legalChoice(modelChoice.value)
     sentChoice = Boolean(choice)
-    const forwardedProps: Record<string, unknown> = { client_caps: CLIENT_CAPS }
+    const forwardedProps: Record<string, unknown> = { client_caps: CLIENT_CAPS, assistant: assistant.value || undefined }
     if (choice) forwardedProps.model_choice = { option_id: choice.option_id, reasoning_effort: choice.effort }
     await agent.runAgent({ runId: newDockId('run'), forwardedProps }, subscriber)
   } catch (error: any) {
@@ -672,9 +695,9 @@ async function send(text: string) {
     missingKey = status === 503 && /未配置.*(?:API Key|密钥)/i.test(detail)
     if (current() && missingKey) {
       const admin = getCurrentAccessProfile().roles.includes('admin')
-      reply.error = admin ? '还没配置模型密钥，请在电脑端智能助手的设备间设置。' : '还没配置模型密钥，请联系管理员。'
+      reply.error = admin ? '还没填大模型的钥匙。到 定制 → 连接器 填一把，填好就能问。' : '还没填大模型的钥匙，请联系管理员。'
       reply.uiActions = admin
-        ? [{ kind: 'navigate', view_id: 'operations.agents', path: '/agents', query: { agent: 'models' }, label: '模型设置' }]
+        ? [{ kind: 'navigate', view_id: 'operations.connectors', path: '/customize/connectors', query: {}, label: '填大模型钥匙' }]
         : [{ kind: 'navigate', view_id: 'sales.customers', path: '/sales/customers', label: '客户台账' }]
     } else if (current() && !reply.error) reply.error = failureText(error)
   } finally {
@@ -683,7 +706,7 @@ async function send(text: string) {
     if (generation === accountGeneration) {
       if (!finished && !reply.error && !reply.cancelled) reply.error = '连接中断，答复可能不完整。'
       if (!reply.content.trim() && !hasCard && !reply.uiActions?.length && !reply.error && !reply.cancelled) {
-        reply.error = '总管没有返回答复，请重试。'
+        reply.error = `${who.value}没有返回答复，请重试。`
       }
       if (reply.error) failedQuestion.value = missingKey ? null : content
       if (hasCard && !reply.content && !reply.uiActions?.length && !reply.trace?.length && !reply.reasoning && !reply.error) {
@@ -717,7 +740,10 @@ if (typeof window !== 'undefined') {
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') void syncFromServer()
   })
-  watch([authEpoch, () => erpnextBoot.value?.user, () => erpnextBoot.value?.default_company], ensureAccount, { flush: 'sync' })
+  watch([authEpoch, () => erpnextBoot.value?.user, () => erpnextBoot.value?.default_company, assistant], ensureAccount, { flush: 'sync' })
+  watch(() => erpnextBoot.value?.user, () => void loadAssistants(), { immediate: true })
+  // 换了账号、那位停用了或改了名：回到能找的第一位（老板是总管，员工是他能找的那位）。
+  watch(askable, list => { if (!list.includes(assistant.value)) assistant.value = list[0] || '' }, { immediate: true, flush: 'sync' })
 }
 
 // ---- 电脑右侧边栏的开合与宽度 ----
@@ -731,8 +757,8 @@ function setSidebarWidth(width: number, save = true) {
   if (save) writeLocal(WIDTH_KEY, String(sidebarWidth.value))
 }
 
-// ⌘K 里打了一句话、不是要跳页面：交给右边这唯一的总管来答。
-function askFromLauncher(text: string) {
+// 在线试用里点一句现成的问话：展开右边的总管替客人问。
+function askInSidebar(text: string) {
   setSidebarOpen(true)
   void loadSession()
   void send(text)
@@ -753,9 +779,9 @@ export function useSupervisorStore() {
     runsState,
     activeRunCount,
     canAsk,
+    assistant, who, askable, talkTo,
     sidebarOpen,
     sidebarWidth,
-    dockAvailable,
     focusSignal,
     loadSession,
     refreshModelCapabilities,
@@ -771,26 +797,39 @@ export function useSupervisorStore() {
     retry,
     unresolved, interrupted, finishManualReview,
     confirmCard: cards.confirmCard,
+    undoCard: cards.undoCard,
     dismissCard: cards.dismissCard,
     setSidebarOpen,
     setSidebarWidth,
-    askFromLauncher,
+    askInSidebar,
     setUiActionNavigator,
   }
 }
 
 // 只跟随贴近底部的读者。上滑查看前文时，后续增量不拉回底部。
-export function useSupervisorScroll(host: () => HTMLElement | null) {
+export function useSupervisorScroll(host: () => HTMLElement | null, page: () => HTMLElement | null | undefined) {
   const last = computed(() => messages.value[messages.value.length - 1])
   const scrollToEnd = () => void nextTick(() => {
     const el = host()
     if (el) el.scrollTop = el.scrollHeight
   })
   watch([() => messages.value.length, tab], scrollToEnd)
-  watch(() => [last.value?.content, last.value?.reasoning, last.value?.trace?.length, last.value?.streaming, displayMode.value], () => {
+  watch(() => [last.value?.content, last.value?.reasoning, last.value?.trace?.length, last.value?.streaming, last.value?.uiActions?.length, displayMode.value], () => {
     const el = host()
     if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 48) scrollToEnd()
   })
+  // 字体、语音按钮、流程卡可能晚于消息到达。重排前已在底部才跟随，保留上翻时的阅读位置。
+  watch(page, (el, _, onCleanup) => {
+    const box = host()
+    if (!el || !box) return
+    let height = el.offsetHeight
+    const observer = new ResizeObserver(() => {
+      if (height - box.scrollTop - box.clientHeight <= 1) scrollToEnd()
+      height = el.offsetHeight
+    })
+    observer.observe(el)
+    onCleanup(() => observer.disconnect())
+  }, { flush: 'post' })
   return scrollToEnd
 }
 

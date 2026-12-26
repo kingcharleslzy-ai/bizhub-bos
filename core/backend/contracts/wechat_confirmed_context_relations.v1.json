@@ -26,7 +26,7 @@
     {
       "cluster_id": "bac_234877d42e21046cb1daff67",
       "authority": "business_owner_confirmed",
-      "logic_summary": "济南张乐退回大晶体的原图、改正后文字和已撤回前文属于同一业务事件。",
+      "logic_summary": "客户退回大晶体的原图、改正后文字和已撤回前文属于同一业务事件。",
       "steps": [
         {
           "source_ref": "wechat:18277",

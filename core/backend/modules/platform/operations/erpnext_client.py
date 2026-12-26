@@ -10,7 +10,7 @@ import random
 import re
 from urllib.parse import unquote, urlencode
 import weakref
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any, Mapping
@@ -77,7 +77,7 @@ class LedgerUnavailable(RuntimeError):
     retryable = True
 
 
-# 哪个助手在调 ERPNext：读单员工、总监各用自己的账号（11-26 第 4 件建的），没标的（值班台、页面）照旧用原来那把。
+# 哪个助手在调 ERPNext：读单员工、总监各用自己的账号（11-26 第 4 件建的），没标的（页面）照旧用原来那把。
 # “是哪个助手”由内核的当前助手标记给（读单处理一窗、总监跑读数工具时设）。
 _AGENT_TOKENS = {
     "reader_agent": ("erpnext_reader_agent_api_token", "ERPNEXT_READER_AGENT_API_TOKEN", "读单"),
@@ -119,6 +119,10 @@ def erpnext_token(default: str | None = None) -> str:
     from backend.kernel.runtime.public import current_acting_agent
 
     identity = current_acting_agent()
+    # 值班台单独配了账号就用它自己的：改了账，时间线上要看得出是值班台改的，不和读单记的混在一起（#4823）。
+    # 没单独配的站点照旧用原来那把，所以不放进上面“没配就报错”的表。
+    if identity == "duty_desk" and (own := settings.erpnext_duty_task_api_token.strip()):
+        return own
     if identity not in _AGENT_TOKENS:
         return str(settings.erpnext_api_token if default is None else default).strip()
     field, env, label = _AGENT_TOKENS[identity]
@@ -230,6 +234,7 @@ def _person_http(base_url: str, headers: dict[str, str]) -> httpx.AsyncClient:
 
 _APPLY_PATH = "/api/method/bizhub_erp.ledger_apply.apply"
 _APPLY_TIMEOUT_SECONDS = 600
+_PAGE_APPLY_PATH = "/api/method/bizhub_erp.ledger_apply.page_apply"
 # 网址里查询串超过这个长度就改用请求正文传条件（常见代理上限约 8KB，留出余量）。
 _MAX_QUERY_CHARS = 4000
 
@@ -273,14 +278,21 @@ async def native_history_from(erp: ErpClient) -> str | None:
 
 @asynccontextmanager
 async def full_history_reader(*, strict=False):
-    """Lend the configured client to a read on the full-history site."""
+    """Lend the configured client to a read on the full-history site.
+
+    通用版从第一天起账就在账本里、没有老库：不用设“原生库存账起点”（那是整库搬迁才有的开账时刻），读写都直接借出。
+    为什么放在这里：原来只有主档那一处放行，消息页的“记成了什么”、待审单核对已有记录照样当成老站读空，
+    已经入账的单被说成“没认出要记的业务”（#4795）。"""
+    from backend.config import settings
+
     try:
         erp = ErpClient.from_settings()
     except LedgerUnavailable:
         yield None
         return
     try:
-        start = await erp.native_history_from() if strict else await native_history_from(erp)
+        start = settings.generic_runtime or (
+            await erp.native_history_from() if strict else await native_history_from(erp))
         yield erp if start else None
     finally:
         await erp.close()
@@ -290,14 +302,16 @@ async def full_history_reader(*, strict=False):
 async def full_history_writer():
     """写入口判站（严格）：没配 ERPNext 的部署只有老库，借出 None；配了就必须读到开关，
     读不到（没权限、账本不通、值不是日期）一律上抛，不许把全量历史站当正式站去写老库。
-    全量历史站借出客户端，正式站借出 None。"""
+    全量历史站借出客户端，正式站借出 None；通用版直接借出（见 ``full_history_reader``）。"""
+    from backend.config import settings
+
     try:
         erp = ErpClient.from_settings()
     except LedgerUnavailable:
         yield None
         return
     try:
-        yield erp if await erp.native_history_from() else None
+        yield erp if settings.generic_runtime or await erp.native_history_from() else None
     finally:
         await erp.close()
 
@@ -384,6 +398,26 @@ class ErpClient:
         if not (base_url and token):
             raise LedgerUnavailable("ERPNext 账本没配置：ERPNEXT_BASE_URL／ERPNEXT_API_TOKEN")
         return cls(base_url=base_url, site=site, token=token)
+
+    @classmethod
+    def for_books(cls, config: Any) -> ErpClient:
+        """销售、采购、库存三本账开连接都走这里：通用版网页上有人在点，就用他本人的账号记，记不记得进由账本按他的权限判；
+        没有人在点（读单、后台、企业版）照配置里的钥匙。"""
+        person = _person_headers()
+        return cls._for_person(str(config.base_url), str(config.site or ""), person) if person else cls(config)
+
+    @classmethod
+    def for_reader_records(cls) -> ErpClient:
+        """读单自己的记录（批次、结论、待审、评论、开关）用的连接。通用版不管谁在页面上看，都用读单账号存取：
+        这些是程序要读全的事实（读没读过、答没答过），跟着看的人的权限走会缺一块、重读重记。
+        人能不能看这条待办、能不能记这张单，仍用他本人的账号判。企业版只有一把钥匙，照旧。"""
+        from backend.config import settings
+        from backend.kernel.runtime.public import acting_agent
+
+        if not settings.generic_runtime:
+            return cls.from_settings()
+        with acting_agent("reader_agent"):
+            return cls.from_settings()
 
     @classmethod
     def _for_person(cls, base_url: str, site: str, credential: dict[str, str]) -> ErpClient:
@@ -785,24 +819,11 @@ class ErpClient:
         await self.call("frappe.client.save", doc=dict(doc))
 
     async def private_note_state(self, key: str, title: str, change=None) -> dict:
-        def change_dict(state):
-            change(state)
-            return state, True
-
-        return await self._private_note(key, title, dict, change_dict if change is not None else None)
-
-    async def private_note_list(self, key: str, title: str, change=None):
-        """List edits return their result and whether the snapshot needs saving."""
-        return await self._private_note(key, title, list, change)
-
-    async def _private_note(self, key, title, state_type, change):
         """读取私有 Note；修改按原生版本保存，竞争时对最新内容重算。"""
         from backend.kernel.runtime.public import is_preview_only
 
         owner = await self.read_method_get("frappe.auth.get_logged_user")
         filters = [["bizhub_source_key", "=", key]]
-        if state_type is list:
-            filters.extend([["owner", "=", owner], ["public", "=", 0]])
 
         async def read():
             rows = await self.list("Note", fields=["name"], filters=filters, live=True)
@@ -815,25 +836,23 @@ class ErpClient:
 
         doc = await read()
         for attempt in range(4):
-            state = json.loads(base64.b64decode(doc["content"], validate=True)) if "name" in doc else state_type()
-            if not isinstance(state, state_type):
+            state = json.loads(base64.b64decode(doc["content"], validate=True)) if "name" in doc else {}
+            if not isinstance(state, dict):
                 raise ValueError("私有笔记内容格式不正确")
             if change is None:
                 return state
-            result, changed = change(state)
-            if not changed:
-                return result
-            encoded = base64.b64encode(json.dumps(state, ensure_ascii=False, sort_keys=state_type is dict,
-                                                  separators=(",", ":"), allow_nan=state_type is list).encode()).decode()
+            change(state)
+            encoded = base64.b64encode(json.dumps(state, ensure_ascii=False, sort_keys=True,
+                                                  separators=(",", ":"), allow_nan=False).encode()).decode()
             if doc.get("content") == encoded or is_preview_only() or ("name" not in doc and not state):
-                return result
+                return state
             doc["content"] = encoded
             try:
                 if "name" in doc:
                     await self.save(doc)
                 else:
                     await self.insert("Note", doc)
-                return result
+                return state
             except LedgerError:
                 if attempt == 3:
                     raise
@@ -885,116 +904,51 @@ class ErpClient:
 
     async def apply_production(self, actions: list[dict[str, Any]], *, preview: bool = False,
                                cancellations=()) -> dict[str, Any]:
-        """Apply the Owners' production plan through Frappe's document APIs."""
-        from .erpnext_attachments import (PRODUCTION_DOCUMENTS, acting_message_ids, attach_production_sources,
-                                          link_source_messages, message_ids, production_sources, source_texts)
+        """经站内 ``bizhub_erp.ledger_apply.apply`` 同事务原子执行生产轮次与加工任务写账及计划作废。"""
+        from .erpnext_attachments import PRODUCTION_DOCUMENTS
 
-        result = {"status": "already_done", "created": {}, "inserted": [], "set": [], "linked": [], "cancelled": []}
-        sourced: list[tuple[str, str, list[int]]] = []
-        remaining = [action for action in actions if action["doctype"] not in PRODUCTION_DOCUMENTS]
-        # 生产单据的“note”由下面记成更正理由评论；别的单据（如批次）改值带 note 时同样在时间线记一句，
-        # 更正入口按这句认“已经改过”。
-        masters = [part for action in remaining for part in (
-            (action, {"op": "comment", "doctype": action["doctype"], "name": action["name"], "note": action["note"]})
-            if action["op"] == "set" and action.get("note") else (action,))]
-
-        async def ledger_batch(batch):
-            if batch:
-                response = await self.apply(batch, preview=preview)
-                if response["status"] != "already_done":
-                    result["status"] = response["status"]
-                result["created"].update(response.get("created", {}))
-                result["set"].extend(response.get("set", ()))
-                result["cancelled"].extend(response.get("cancelled", ()))
-
-        await ledger_batch(masters)
+        batch: list[dict[str, Any]] = []
         for action in actions:
-            doctype = action["doctype"]
-            if doctype not in PRODUCTION_DOCUMENTS:
+            if action["doctype"] not in PRODUCTION_DOCUMENTS:
+                batch.append(action)
+                if action["op"] == "set" and action.get("note"):
+                    batch.append({
+                        "op": "comment", "doctype": action["doctype"], "name": action["name"], "note": action["note"],
+                    })
                 continue
-            # Preserve the old request's wire representation for dates and exact numeric values.
-            patch = json.loads(json.dumps(action.get("values", {}), default=str))
-            if action["op"] == "ensure":
-                values = json.loads(json.dumps(action["doc"], default=str))
-                key = values["bizhub_source_key"]
-                ref = action.get("ref") or key
-                current = await self.production_by_source(doctype, key)
-                if current is None:
-                    current = {"doctype": doctype, **values}
-                    result["status"] = "preview" if preview else "applied"
-                    if not preview:
-                        current = await self.insert(doctype, current)
-                    result["inserted"].append(current.get("name") or key)
-            elif action["op"] == "set":
-                ref = action.get("ref")
-                current = await self.get(doctype, action["name"])
-                key = current["bizhub_source_key"]
-                if action.get("bizhub_source_key", key) != key:
-                    raise LedgerError("生产单号与来源键不一致，请重新预览")
-            else:
+            if action["op"] not in {"ensure", "set"}:
                 raise LedgerError("无效的生产写入动作")
-            name = current.get("name")
-            updated = _production_patch(current, patch)
-            pending = updated != current
-            if pending:
-                if int(current.get("docstatus") or 0) != 0:
-                    raise LedgerError("生产单已提交或作废，请重新预览")
-                expected = action.get("expected_modified")
-                if expected and current["modified"] != expected:
-                    raise LedgerError("这张生产单已变化，请重新预览")
-            if ref:
-                result["created"][ref] = name or key
-            if pending:
-                if not preview:
-                    await self.save(updated)
-                result["set"].append(name)
-                result["status"] = "preview" if preview else "applied"
-            # Save first. A replay can fill missing evidence even when the source stage is already present.
-            if name and int(current.get("docstatus") or 0) != 2:
-                attached = await attach_production_sources(
-                    self, updated, sources=action.get("sources", ()), preview=preview,
-                )
-                note = action.get("note") or (action.get("doc") or patch).get("remarks")
-                commented = await self.production_reason(doctype, name, note, preview=preview)
-                if attached or commented:
-                    result["linked"].append(name)
-                    result["status"] = "preview" if preview else "applied"
-                numbers = message_ids(source_texts(key, action.get("sources") or production_sources(updated)))
-                numbers += [number for number in acting_message_ids() if number not in numbers]
-                if numbers:
-                    sourced.append((name, doctype, numbers))
-
-        for action in cancellations:
-            name = action.get("name") or result["created"].get(action["ref"])
-            if action.get("ref") and name in (None, action["ref"]):
-                current = await self.production_by_source("Production Run", action["ref"])
-            else:
-                current = await self.get("Production Run", name)
-            if current is None and preview:
-                result["status"] = "preview"
-                continue
-            if current is None or current.get("status") != "计划":
-                raise LedgerError("计划已变化，请重新预览")
-            name = current["name"]
-            status = int(current["docstatus"])
-            reason = action["reason"]
-            if status == 2:
-                continue
-            if status == 0 and action.get("modified") and current["modified"] != action["modified"]:
-                raise LedgerError("计划已变化，请重新预览")
-            if status == 1 and current.get("remarks") != reason:
-                raise LedgerError("计划已变化，请重新预览")
-            if not preview:
-                if status == 0:
-                    await self.call("frappe.client.submit", doc={**current, "remarks": reason})
-                await self.production_reason("Production Run", name, reason, preview=False)
-                await self.cancel("Production Run", name)
-            result["cancelled"].append(name)
-            result["status"] = "preview" if preview else "applied"
-        if sourced and not preview:
-            # 生产单（炉次、加工任务）同样挂回来源消息。
-            await link_source_messages(sourced, {name: name for name, _doctype, _numbers in sourced})
-        return result
+            item: dict[str, Any] = {
+                "op": "production_upsert",
+                "mode": action["op"],
+                "doctype": action["doctype"],
+            }
+            for field in (
+                "ref", "name", "doc", "values", "expected_modified", "bizhub_source_key", "note", "sources", "today",
+            ):
+                if field in action and action[field] is not None:
+                    item[field] = action[field]
+            batch.append(item)
+        for cancel in cancellations:
+            batch.append({
+                "op": "production_cancel_plan",
+                "doctype": "Production Run",
+                **{k: cancel[k] for k in ("name", "ref", "modified", "reason") if k in cancel},
+            })
+        if not batch:
+            return {
+                "status": "already_done", "created": {}, "inserted": [], "set": [], "linked": [], "cancelled": [],
+            }
+        response = await self.apply(batch, preview=preview)
+        docs = response.get("production_documents") or []
+        return {
+            "status": response["status"],
+            "created": dict(response.get("created") or {}),
+            "inserted": [row["name"] for row in docs if row.get("inserted")],
+            "set": list(response.get("set") or ()),
+            "linked": [row["name"] for row in docs if row.get("linked")],
+            "cancelled": list(response.get("cancelled") or ()),
+        }
 
     async def production_by_source(self, doctype: str, key: str) -> dict[str, Any] | None:
         if not key.strip():
@@ -1013,19 +967,6 @@ class ErpClient:
                                           "comment_type": "Comment", "content": escape(note, quote=False)})
         return True
 
-    async def run_doc_method(self, doc: Mapping[str, Any], method: str,
-                             args: Any = None) -> tuple[dict[str, Any], Any]:
-        """单据自带的白名单方法（Frappe 自带 ``run_doc_method``，表单上的按钮走的就是它，如付款对账的“取未挂”“分配”“对账”）：
-        返回（方法跑完后的单据, 方法的返回值）。"""
-        body: dict[str, Any] = {"method": method, "docs": json.dumps(dict(doc), ensure_ascii=False, default=str)}
-        if args is not None:
-            body["args"] = json.dumps(args, ensure_ascii=False, default=str)
-        doctype = doc.get("doctype", "")
-        payload = await self._write("POST", "/api/method/run_doc_method", json=body,
-                                   write_target=_DOCUMENT_LABELS.get(doctype, doctype))
-        docs = payload.get("docs") if isinstance(payload, dict) else None
-        return (dict(docs[0]) if docs else dict(doc)), (payload or {}).get("message")
-
     @classmethod
     async def apply_configured(cls, actions: list[dict[str, Any]]) -> dict[str, Any]:
         """Run a deferred batch through the same configured write-account entry."""
@@ -1034,6 +975,25 @@ class ErpClient:
             return await client.apply(actions)
         finally:
             await client.close()
+
+    async def page_apply(self, request: Mapping[str, Any], *, preview: bool) -> dict[str, Any]:
+        """站内改单口（扩展包 ``ledger_apply.page_apply``）：试办整体回滚，真办要带试办给的指纹。
+
+        总管确认卡用本人会话只试办，真办由页面拿同一份 ``request`` 直接调站内；值班台用接口账号两步都从这里走。"""
+        from backend.config import settings
+        from backend.kernel.runtime.public import current_acting_agent
+
+        # 有本人在点的，按他本人的权限办；值班台用它自己的账号改（所有者 12-07 放开，每家都一样，#4823）。别的程序账号不许批量写账。
+        if settings.generic_runtime and not preview and not self.replica_identity and current_acting_agent() != "duty_desk":
+            raise LedgerError("通用预览没有本人确认及可核实的提交回执，禁止批量写账", status_code=403)
+        send = self._send if preview else self._write
+        response = await send("POST", _PAGE_APPLY_PATH, timeout=_APPLY_TIMEOUT_SECONDS,
+                              **({} if preview else {"write_target": "改单"}), json={
+            "payload": json.dumps({**request, "preview": preview}, ensure_ascii=False, default=str)})
+        message = response.get("message")
+        if not isinstance(message, dict) or message.get("status") not in {"applied", "already_done", "preview"}:
+            raise LedgerUnavailable("账本返回不完整：改单口")
+        return message
 
     async def apply(self, actions: list[dict[str, Any]], *, preview: bool = False,
                     files: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -1048,14 +1008,15 @@ class ErpClient:
                                           without_declared_sources)
 
         from backend.config import settings
-        if settings.generic_runtime and not preview:
-            from backend.routers.auth import has_verified_edit
-            # 本人用自己的凭证给自己看得到的编号待办结案、转关注（工作台卡片先预览再带指纹执行）：只改待办状态，
-            # 不碰单据和钱，ERPNext 照本人权限核（扩展包 _resolve_todo 要求本人读得到这件待办），不当批量写账拦。
-            own_todo_decision = bool(self.replica_identity) and bool(actions) and all(
-                action.get("op") == "resolve_todo" for action in actions)
-            if not (has_verified_edit() or own_todo_decision):
-                raise LedgerError("通用预览没有本人确认及可核实的提交回执，禁止批量写账", status_code=403)
+        if settings.generic_runtime and not preview and actions and all(action.get("op") == "comment" for action in actions):
+            # 只记评论，不碰单据和钱：走账本原生评论。为什么：公司选“先给人点一下”时，读单账号没有记账的角色，进不了写账口。
+            for action in actions:
+                note = {"reference_doctype": action["doctype"], "reference_name": action["name"],
+                        "comment_type": "Comment", "content": action["note"]}
+                if not await self.list("Comment", fields=["name"], filters=[[k, "=", v] for k, v in note.items()],
+                                       limit_page_length=1, live=True):
+                    await self.insert("Comment", note)
+            return {"status": "applied", "created": {}}
         actions = with_source_messages(await self._todo_actions(actions))
         sourced = [] if preview else source_message_documents(actions)
         plan = None
@@ -1090,14 +1051,26 @@ class ErpClient:
             # 没随请求挂上的图紧接着补上；账本暂时连不上照样报出去，这笔记账整笔重来（单据认作已办过，只补缺的图）。
             await finish_source_attachments(self, plan, message)
         if sourced and message["status"] != "preview":
+            created_links = dict(message.get("created") or {})
+            extra_sourced = list(sourced)
+            for ref, kind, numbers in sourced:
+                if ref in {"growth_daily", "processing_tasks"}:
+                    for row in message.get("production_documents") or ():
+                        if row.get("doctype") == kind and row.get("name"):
+                            doc_name = str(row["name"])
+                            created_links[doc_name] = doc_name
+                            extra_sourced.append((doc_name, kind, numbers))
             # 记成的单挂回来源消息（消息页“已入账”和“挂了哪些单”读它）；挂不上同样整笔重来。
-            await link_source_messages(sourced, message.get("created") or {})
+            await link_source_messages(extra_sourced, created_links)
         if not preview:
             documents: dict[str, set[str]] = {}
             created = message.get("created") or {}
             for ref, kind, _files, _inline in (plan.entries if plan else ()):
                 if name := created.get(ref):
                     documents.setdefault(kind, set()).add(name)
+            for row in message.get("production_documents") or ():
+                if row.get("doctype") and row.get("name"):
+                    documents.setdefault(str(row["doctype"]), set()).add(str(row["name"]))
             for action in actions:
                 op = action.get("op")
                 if op in {"sync_communication", "attach", "office_sync"} or action.get("attachments"):
@@ -1132,35 +1105,10 @@ class ErpClient:
         return result
 
 
-def _production_patch(current: dict[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
-    """Merge only the approved fields and stage keys, preserving native child row names."""
-    def patch(before, wanted):
-        return {**before, **{key: value for key, value in wanted.items()
-                            if not _same_production_value(key, before.get(key), value)}}
-
-    updated = patch(current, {key: value for key, value in values.items() if key != "stages"})
-    if "stages" in values:
-        stages = {row["bizhub_line_key"]: row for row in current.get("stages", ())}
-        seen = set()
-        for row in values["stages"]:
-            key = row.get("bizhub_line_key")
-            if not key or key in seen:
-                raise LedgerError("同一轮的阶段来源行键不能为空或重复")
-            seen.add(key)
-            stages[key] = patch(stages[key], row) if key in stages else dict(row)
-        updated["stages"] = list(stages.values())
-    return updated
-
-
-def _same_production_value(key, current, desired):
-    if key in {"human_confirmed", "voided", "crystal_weight_g", "seed_quantity", "target_thickness_mm"}:
-        return float(current or 0) == float(desired or 0)
-    return str(current or "") == str(desired or "")
-
-
 # 原生“将来某时点变负”的报错：……needed in 仓库 on 2026-11-15 10:00:00 for <a href="/desk/stock-entry/MAT-STE-…">…</a>；
 # “现在就不够”的没有 “on … for …” 这一段。
 _FUTURE_NEGATIVE = re.compile(r'needed in .*? on (\d{4}-\d{2}-\d{2}(?: [\d:.]+)?) for <a href="/(?:desk|app)/([a-z-]+)/([^"]+)"')
+_SHORT_NOW = re.compile(r'([\d.,]+) units of (?:Item )?(.+?) needed in (?:Warehouse )?(.+?) to complete this transaction\.')
 
 
 def _stock_refusal(response: httpx.Response) -> RuntimeError:
@@ -1168,7 +1116,8 @@ def _stock_refusal(response: httpx.Response) -> RuntimeError:
     message = _server_message(response)
     hit = _FUTURE_NEGATIVE.search(message)
     if not hit:
-        return LedgerStockShortage(message)
+        # 账本语言得留英文（上面靠英文原句分两种），给人看的这句在这里换成中文；认不出的照原话。
+        return LedgerStockShortage(_SHORT_NOW.sub(r"\2 在 \3 还差 \1。", re.sub(r"<[^>]+>", "", message)))
     text = re.sub(r"<[^>]+>", "", message)
     voucher = unquote(hit.group(3))
     exc = LedgerFutureNegative(f"补记这一笔会让后面的结存变负：从 {hit.group(1)} 起，后面的 {voucher} 已经用掉了这批货。{text}")
@@ -1197,6 +1146,16 @@ def _server_failure(response: httpx.Response) -> str:
     if exception:
         return "：" + exception[:500]
     return "：" + (str(payload.get("exc_type") or "") or _server_message(response))
+
+
+def refusal_text(exc: Exception | str) -> str:
+    """账本拒收的话给人看时只留原因：去掉“POST /api/method/… → 417：”这段请求说明、网页标记和英文异常类名。
+    页面各出口都从这里取；程序内部要认异常种类的照旧读原文。"""
+    from html import unescape
+
+    text = re.sub(r"^[A-Z]+ /.*? → [0-9]{3}：?", "", str(exc), flags=re.S)
+    text = unescape(re.sub(r"<[^>]+>", "", text)).strip()
+    return re.sub(r"^(?:[A-Za-z_]+\.)*[A-Za-z]+(?:Error|Exception|Rejected)\s*[:：]\s*", "", text).strip()
 
 
 def _server_message(response: httpx.Response) -> str:
@@ -1228,34 +1187,37 @@ def base_key(source_key: str) -> str:
     return str(source_key or "").split("~", 1)[0]
 
 
-# 付款方式：本地代码 ↔ ERPNext 付款方式（Mode of Payment）名，销售、采购只认这一张（总管 11-18 定）。本地代码照旧当稳定身份用；
-# 加一种付款方式：ERPNext 里开一个，这里加一行。认的时候还要它在 ERPNext 里开着（:func:`require_enabled_payment_mode`）。
-PAYMENT_MODE_NAMES = {"bank_transfer": "转账", "cash": "现金", "bank_acceptance": "承兑", "other": "其他"}
-PAYMENT_METHOD_CODES = frozenset({*PAYMENT_MODE_NAMES, "unknown"})   # unknown＝没说，账本上留空
+# 通用版直接写账本“付款方式”（Mode of Payment）的名字，客户在账本里加一种就认得。这四个代码是企业版读单说明里的老写法，
+# 换成账本的名字；以后加付款方式不改这里。
+PAYMENT_MODE_NAMES = {"bank_transfer": "转账", "cash": "现金", "bank_acceptance": "承兑", "other": "其他", "unknown": ""}
 
 
 def payment_mode_name(code: str | None) -> str:
-    """本地代码 → ERPNext 付款方式名；没说（unknown、空）或不在表里的给空，账本上留空。"""
+    """付款方式 → 账本里的名字：老代码换成名字，本来就是名字的原样；没说的给空，账本上留空。"""
 
-    return PAYMENT_MODE_NAMES.get(str(code or ""), "")
-
-
-def payment_mode_code(name: str | None, default: str | None = "unknown") -> str | None:
-    """ERPNext 付款方式名 → 本地代码；空或不在表里的给 ``default``（读回时当“没说”，认页面输入时传 None 好拦下）。"""
-
-    return next((code for code, mode in PAYMENT_MODE_NAMES.items() if mode == str(name or "").strip()), default)
+    return PAYMENT_MODE_NAMES.get(str(code or ""), str(code or ""))
 
 
-async def require_enabled_payment_mode(erp: Any, code: str | None) -> str:
-    """写账前认付款方式：对到 ERPNext 名，再看它在 ERPNext 里开着没有，停用了就拒；没说的给空（留空）。"""
+async def enabled_payment_modes() -> list[str]:
+    # 用读单自己的账号查：答待办的员工没有会计角色也得看见有哪几种可选。
+    return [row["name"] for row in await ErpClient.for_reader_records().list(
+        "Mode of Payment", fields=["name"], filters=[["enabled", "=", 1]], order_by="name asc", live=True)]
 
-    name = payment_mode_name(code)
-    if not name:
-        return ""
-    rows = await erp.list("Mode of Payment", fields=["name", "enabled"], filters=[["name", "=", name]])
-    if not rows or not int(rows[0].get("enabled") or 0):
-        raise LedgerError(f"付款方式“{name}”在 ERPNext 里没开，不能记；先在 ERPNext 里开上它")
-    return name
+
+async def chosen_payment_mode(value: str | None) -> str:
+    """新记收付款时单子上写哪种付款方式。通用版只认账本里开着的那几种，没写的、账本里没有的都停下来问；企业版照旧。
+    为什么：以前只有四种可挑，微信一会儿算现金、一会儿算转账，没写的悄悄记进银行户，对现金、对流水时才发现（#4795）。"""
+    from backend.config import settings
+    from backend.kernel.runtime.public import TradeMasterDataError
+
+    name = payment_mode_name(value)
+    if not settings.generic_runtime or name in (modes := await enabled_payment_modes()):
+        return name
+    said = f"账本的“付款方式”里没有开着的“{name}”" if name else "看不出这笔钱是用什么付的"
+    error = TradeMasterDataError(f"{said}，先没记。请从这几种里选一种：{'、'.join(modes)}。",
+                                 risk_code="source_required_field_missing", field="payment_method")
+    error.observed_value = {"say": str(error)}  # 待办卡上照这句说，不然只说“没写全”，看不出缺哪一样
+    raise error
 
 
 class DistinctPaymentRequired(ValueError):
@@ -1264,6 +1226,9 @@ class DistinctPaymentRequired(ValueError):
     def __init__(self, candidates: list[str], identity: dict[str, Any]):
         super().__init__("payment_existing_relation_requires_confirmation:" + ",".join(candidates))
         self.occurrence_identity = identity
+        # 不说整句，页面会套通用的“金额在系统里找不到能对上的已有记录”，意思正好反了（#4795，12-26 老板看不懂）。
+        self.observed_value = {"occurrence_identity": identity, "say": f"账上已经记过同一家、同金额、日期相近的一笔（{'、'.join(candidates)}），像是同一笔。"
+                               "确实是另一笔，点“按原样入账”；就是同一笔，点“不入账”。"}
 
     @classmethod
     async def check_answer(cls, db, *, candidates, party_id, amount, day, record_type, source_message_id):
@@ -1283,12 +1248,15 @@ class DistinctPaymentRequired(ValueError):
 
 async def require_distinct_payment(db: Any, erp: Any, *, payment_type: str, party_type: str, party: str, party_id: int,
                                    amount: Any, day: Any, window_days: int, own_source_messages: Any, record_type: str,
-                                   source_message_id: int) -> None:
-    """没有真实流水号的付款：摆出同往来方、同金额、日期窗口内的原单，再核对所有者的答复。"""
+                                   source_message_id: int, own_source_key: str = "") -> list[str]:
+    """没有真实流水号的付款：摆出同往来方、同金额、日期窗口内的原单，再核对所有者的答复；回来的是答过“是另一笔”的那几笔。
+
+    同一条消息记下的算自己，不问；这条消息里的第二笔起（带 ``own_source_key``）只有自己那张才算自己，和前一笔像就要问。"""
     from datetime import timedelta
     from decimal import Decimal
 
     from backend.config import settings
+    from backend.modules.platform.source_ingress.public import message_store
 
     # 通用模板没有真实流水号时只给候选。已有企业继续使用各自批准的防重窗口。
     scope = []
@@ -1304,14 +1272,19 @@ async def require_distinct_payment(db: Any, erp: Any, *, payment_type: str, part
         window_days = 3
     window = timedelta(days=int(window_days))
     own = {str(value) for value in own_source_messages}
-    rows = await erp.list("Payment Entry", fields=["name", "bizhub_source_message", "paid_amount"], filters=[
+    # 窗口外、但发过同一张图的消息记下的也算（同一张回单隔几天又发一遍）。
+    resent = {str(value) for value in await message_store.same_original_messages(own_source_messages)} - own
+    rows = await erp.list("Payment Entry", fields=["name", "bizhub_source_message", "bizhub_source_key", "paid_amount"], filters=[
         *scope,
-        ["docstatus", "=", 1], ["payment_type", "=", payment_type], ["party_type", "=", party_type], ["party", "=", party],
-        ["posting_date", ">=", (day - window).isoformat()], ["posting_date", "<=", (day + window).isoformat()]], live=settings.generic_runtime)
+        ["docstatus", "=", 1], ["payment_type", "=", payment_type], ["party_type", "=", party_type], ["party", "=", party]],
+        or_filters=[["posting_date", "between", [(day - window).isoformat(), (day + window).isoformat()]],
+                    *([["bizhub_source_message", "in", sorted(resent)]] if resent else [])], live=settings.generic_runtime)
     others = sorted(row["name"] for row in rows if Decimal(str(row.get("paid_amount") or 0)) == Decimal(str(amount))
-                    and str(row.get("bizhub_source_message") or "") not in own)
+                    and not (str(row.get("bizhub_source_key") or "").startswith(f"{own_source_key}:") if own_source_key
+                             else str(row.get("bizhub_source_message") or "") in own))
     await DistinctPaymentRequired.check_answer(db, candidates=others, party_id=party_id, amount=amount, day=day,
                                               record_type=record_type, source_message_id=source_message_id)
+    return others
 
 
 def free_line_fields(rate: Any) -> dict[str, Any]:
@@ -1329,21 +1302,32 @@ def free_line_fields(rate: Any) -> dict[str, Any]:
 MIGRATION_KEY_PREFIX = "opening:"
 # 整库搬迁衍生出的来源名（一张老行搬成应收、付款、红字、出货几张）：去掉这些尾巴就是老表名。
 _MIGRATION_DERIVED_SUFFIXES = ("_receivable", "_payable", "_payment", "_credit", "_ship")
+# 按“<身份>:<版本摘要或随单派生段>”写来源键的单据，身份自身至少三段（<命名空间>:<种类>:<对象号>），末段只可能是
+# digest(12 位十六进制) / fingerprint(16 位十六进制) 或随单派生角色后缀；自身就是完整身份的来源键（如两段渠道来源键、
+# 三段办公日报或工序任务来源键、四段 24 位摘要手工凭证键）末段就是对象号，不能剥掉。
+_TRAILING_VERSION_TAIL_RE = re.compile(
+    r"[0-9a-f]{12}|[0-9a-f]{16}|invoice|no-vat|cash|purchase|order|send"
+)
 
 
 def identity_of(source_key: str) -> str:
-    """来源键去掉内容摘要（和 ``~n``）＝ 单子的身份。
+    """来源键去掉内容摘要或随单派生尾段（和 ``~n``）＝ 单子的身份。
 
-    整库搬迁写的来源键 ``opening:<老表>:<老行号>`` 最后一段是老行号，不是摘要：身份到老行号为止，
-    不砍它（砍了同一类搬迁单据全并成一个身份）；更正时在它后面接的指纹照常去掉，修订单和原单同一个身份。
-    没有老行号的搬迁键（``opening:sha256:<摘要>``）身份就是这三段。"""
+    - 整库搬迁写的来源键 ``opening:<老表>:<老行号>`` 最后一段是老行号，身份到老行号为止；更正时后面接的指纹照常去掉。
+      没有老行号的搬迁键（``opening:sha256:<摘要>``）身份就是这三段。
+    - 非搬迁键只有当前缀已含至少三段身份（``prefix.count(":") >= 2``）且末段属于追加的内容摘要（12/16 位十六进制）
+      或随单派生角色（``invoice``/``no-vat``/``cash``/``purchase``/``order``/``send``）时才剥掉末段；不带版本摘要的直写键
+      （``wechat:<号>``、``mail:<号>``、``office-daily:msg:<号>``、``bizhub:processing-task:<指纹>`` 等）原样保留完整身份。"""
 
     key = base_key(source_key)
     if key.startswith(MIGRATION_KEY_PREFIX):
         parts = key.split(":")
         end = next((index for index, part in enumerate(parts[2:], 2) if part.isdecimal()), 2)
         return ":".join(parts[: end + 1])
-    return key.rsplit(":", 1)[0]
+    prefix, sep, tail = key.rpartition(":")
+    if sep and prefix.count(":") >= 2 and _TRAILING_VERSION_TAIL_RE.fullmatch(tail):
+        return prefix
+    return key
 
 
 def source_key_patterns(identity: str) -> list[str]:
@@ -1477,11 +1461,17 @@ async def call_ledger_method(open_ledger, method: str, payload: Mapping[str, Any
     except LedgerError as exc:
         if type(exc) is not LedgerError:
             raise
-        # 只留扩展包给的那句大白话（去掉“POST /api/method/… → 417：”这段请求说明）
-        raise LedgerError(str(exc).split("：", 1)[-1]) from exc
+        raise LedgerError(refusal_text(exc), status_code=exc.status_code) from exc
     finally:
         await ledger.close()
-    return dict(message or {})
+    message = dict(message or {})
+    if message_ids and not preview and (docs := message.get("docs") or {}).get("payment"):
+        # 收付款走账本自己的方法，不经上面那个一次办完的口子，以前没人把单挂回消息：记上了的收付款在消息页显示“不用记”，
+        # 点开也看不出记成了哪笔（#4795 走查）。
+        from .erpnext_attachments import link_source_messages
+
+        await link_source_messages([("payment", "Payment Entry", message_ids)], docs)
+    return message
 
 
 # 整库换上后，换上前存下的正式站单号在新站可能换了号：接收程序把原单号记在“原正式站单号”栏。
@@ -1877,58 +1867,6 @@ async def remap_prior_names(value: Any, *, names: Mapping[str, tuple[str, ...]],
 
 # ---------------------------------------------------------------- 任意单据原生更正（作废＋修订／原单保存）
 
-# 照 ERPNext 原生“修订”（Amend）复制原单：系统栏、子表的行号和父单栏不带，其余（含不复制栏）照抄，行的先后照旧。
-_NATIVE_COPY_SKIP = frozenset({"name", "owner", "creation", "modified", "modified_by", "docstatus", "idx",
-                               "parent", "parentfield", "parenttype", "amended_from"})
-_NATIVE_BUNDLE_FIELDS = ("serial_and_batch_bundle", "rejected_serial_and_batch_bundle")
-
-
-def native_copy(doc: Mapping[str, Any]) -> dict[str, Any]:
-    """一张单（含子表）的原生修订底稿：去掉系统栏和以下划线开头的缓存栏，子表逐行同样处理、保持原先后。"""
-
-    def child_rows(value: Any) -> bool:
-        return isinstance(value, list) and bool(value) and all(isinstance(row, Mapping) for row in value)
-
-    return {key: [native_copy(row) for row in value] if child_rows(value) else value
-            for key, value in doc.items() if key not in _NATIVE_COPY_SKIP and not str(key).startswith("_")}
-
-
-def native_revision_copy(doctype: str, after: Mapping[str, Any], *, clone_bundles: bool = True) -> dict[str, Any]:
-    """改好的单据 → 修订单底稿（:func:`native_copy`）。
-
-    ``clone_bundles=True``（默认，供 ``ledger_apply.revise`` / ``_amend_in_place`` 使用）：保留原行上的
-    ``serial_and_batch_bundle`` / ``rejected_serial_and_batch_bundle`` 引用，由 Frappe 侧同一事务
-    在原单作废后自动克隆新草稿批次包并挂入修订单（改了批号/序列号时 Frappe 侧自动切回批号栏）；
-    ``clone_bundles=False``：仅当旧直写通道不走 ``_amend_in_place`` 时退回批号栏做法。"""
-
-    new = native_copy(after)
-    if clone_bundles:
-        return new
-    for table_rows in new.values():
-        if not (isinstance(table_rows, list) and table_rows and all(isinstance(row, dict) for row in table_rows)):
-            continue
-        for index, row in enumerate(table_rows, 1):
-            if not any(row.get(field) for field in _NATIVE_BUNDLE_FIELDS):
-                continue
-            if row.get("rejected_serial_and_batch_bundle") or not (row.get("batch_no") or row.get("serial_no")):
-                raise LedgerError(f"{document_label(doctype)} {after.get('name')} 第 {index} 行用了批次包，请走通用更正 revise 通道自动克隆")
-            for field in _NATIVE_BUNDLE_FIELDS:
-                row.pop(field, None)
-            row["use_serial_batch_fields"] = 1
-    return new
-
-
-def _native_same(current: Any, wanted: Any) -> bool:
-    if current in (None, "") or wanted in (None, ""):
-        return current in (None, "") and wanted in (None, "")
-    try:
-        from decimal import Decimal
-
-        return Decimal(str(current).strip()) == Decimal(str(wanted).strip())
-    except (ArithmeticError, ValueError):
-        return str(current).strip() == str(wanted).strip()
-
-
 def fingerprint(content):
     return digest(content, length=16)
 
@@ -1944,13 +1882,6 @@ def fresh_key(key, taken):
         candidate = f"{key}~{number}"
     taken.add(candidate)
     return candidate
-
-
-async def _native_free_key(erp: ErpClient, doctype: str, base: str) -> str:
-    """修订单的来源键：原单的键（去掉 ``~n``）没人占就用它，占了照扩展包 ``_fresh_key`` 的写法接 ``~n``。"""
-    rows = await erp.list(doctype, fields=["bizhub_source_key"], filters=[["bizhub_source_key", "like", f"{base}%"]],
-                          live=True)
-    return fresh_key(base, {str(row.get("bizhub_source_key") or "") for row in rows})
 
 
 def native_revision_actions(originals, submitted, *, note, require_active=False, check_modified=True):
@@ -1974,55 +1905,3 @@ def native_revision_actions(originals, submitted, *, note, require_active=False,
         actions.extend({"op": "comment", "doctype": doctype, "name": name, "note": note}
                        for doctype, name in targets)
     return actions
-
-
-async def native_amend_actions(erp: ErpClient, doctype: str, doc: Mapping[str, Any], *,
-                               header: Mapping[str, Any], rows: Mapping[str, Mapping[str, Mapping[str, Any]]],
-                               note: str | Callable[[dict], str], submittable: bool, amend_row_key: str = "",
-                               ref: str = "amended") -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """把“这张单改这几栏、这几行”写成扩展包执行器（``ledger_apply``）一次办完的动作，返回 (动作, 改后的样子)。
-
-    - 能提交的单（已提交）：同一事务里原生作废原单、按原单整份照抄改好再提交（``amended_from`` 指回原单，来源键、
-      来源、来源消息照抄，键被作废原单占着由执行器接 ``~n``），再在新单时间线记一句 ``note``。
-      ``amend_row_key`` 非空时改用执行器自带的 ``amend`` 动作（它另把收款、发票分配改指新单），行按这个键指原单行。
-    - 不能提交的单：原单上原生保存这几栏（ERPNext 自己记修改记录），同一事务记 ``note``。
-    ``rows``：{子表栏: {原单行号: {栏: 新值}}}。和原单一样就返回空动作。ERPNext 拦下（如下游有效单挂着）由执行器报原因。"""
-
-    name = str(doc["name"])
-    header = {key: value for key, value in header.items() if not _native_same(doc.get(key), value)}
-    changes: dict[str, dict[str, dict[str, Any]]] = {}
-    for table, table_rows in rows.items():
-        have = {str(row.get("name")): row for row in doc.get(table) or ()}
-        for line, fields in table_rows.items():
-            if line not in have:
-                raise LedgerError(f"{document_label(doctype)} {name} 里没有明细行 {line}")
-            changed = {key: value for key, value in fields.items() if not _native_same(have[line].get(key), value)}
-            if changed:
-                changes.setdefault(table, {})[line] = changed
-    after = {**dict(doc), **header,
-             **{table: [{**row, **changes.get(table, {}).get(str(row.get("name")), {})} for row in doc.get(table) or ()]
-                for table in changes}}
-    if not header and not changes:
-        return [], after
-    note = note(after) if callable(note) else note
-    comment = {"op": "comment", "doctype": doctype, "note": note}
-    if not submittable:
-        if changes:
-            raise LedgerError(f"{document_label(doctype)}不能提交，这里只改表头栏位")
-        return [{"op": "set", "doctype": doctype, "name": name, "values": header}, {**comment, "name": name}], after
-    if int(doc.get("docstatus") or 0) != 1:
-        raise LedgerError(f"{document_label(doctype)} {name} 不是已提交的单，不能作废后修订")
-    if "bizhub_source_key" not in doc:
-        raise LedgerError(f"{document_label(doctype)}没有来源键栏，执行器不能修订，请在 ERPNext 原单上修订")
-    base = base_key(str(doc.get("bizhub_source_key") or "")) or f"bizhub:native_amend:{doctype}:{name}"
-    if amend_row_key:
-        if header or set(changes) - {"items"}:
-            raise LedgerError(f"{document_label(doctype)}这里只改明细行")
-        return [{"ref": ref, "op": "amend", "doctype": doctype, "name": name,
-                 "items": [{amend_row_key: line, **fields} for line, fields in changes["items"].items()],
-                 "doc": {"bizhub_source_key": await _native_free_key(erp, doctype, base)}},
-                {**comment, "name": f"${ref}"}, {**comment, "name": name}], after
-    new = native_revision_copy(doctype, after)
-    new["bizhub_source_key"] = base
-    submitted = [{"doctype": doctype, "doc": new, "ref": ref}]
-    return native_revision_actions([(doctype, doc)], submitted, note=note), after

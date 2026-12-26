@@ -1,6 +1,6 @@
 // 页面读取资源的通用组合式：同一 key 的页面共用一份数据（readResourceCache.ts）。
 // key 要包含认证范围、资源和查询参数；返回 null（或 enabled=false）时不读取、不显示数据。
-// 语义见 createResourceObserver：有缓存同步显示、版本变化后台换新不清屏、失败保旧值、换 key 不串数据。
+// 语义见 createResourceObserver：有缓存同步显示、标旧后台换新不清屏、失败保旧值、换 key 不串数据。
 import { computed, onScopeDispose, ref, shallowRef, toValue, watch, type MaybeRefOrGetter } from 'vue'
 import { createResourceObserver, sharedReadCache, type ReadOptions, type ReadResourceCache } from '../readResourceCache'
 import { reportReadFailure } from '../readFailures'
@@ -15,7 +15,7 @@ export function useReadResource<T>(options: {
   fetcher: () => Promise<T>
   enabled?: MaybeRefOrGetter<boolean>
   cache?: ReadResourceCache
-  // 默认跟业务版本走；数据不在主库（版本不反映它）的资源改用 TTL 等选项。
+  // 默认 30 秒内复用；要别的有效期或失败时旧值的去留，在这里写。
   readOptions?: Omit<ReadOptions, 'force'>
   // 只是页面边角的后台读取（没读到也不影响页面主要的数）：失败不盖住整页，自己提示。默认 false。
   background?: boolean

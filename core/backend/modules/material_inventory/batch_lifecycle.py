@@ -238,33 +238,3 @@ def unique_batches_by_identity(
         if identity in wanted:
             found.setdefault(identity, set()).add(row["batch_no"])
     return {identity: next(iter(batches)) for identity, batches in found.items() if len(batches) == 1}
-
-
-async def batch_receipt_dates(
-    ledger: InventoryLedger, wanted: set[str], warehouses: list[str], receipt_type: str, *, through: date,
-) -> dict[str, date]:
-    """Return a date only for one submitted receipt, including its unambiguous repack chain."""
-    ancestors = await ledger.repack_batch_ancestors(wanted, through=through)
-    child = "`tabStock Entry Detail`"
-    rows = await ledger.erp.list("Stock Entry", fields=[
-        "name", "posting_date", "posting_time", f"{child}.batch_no as batch_no", f"{child}.name as stock_row",
-    ], filters=[
-        ["company", "=", ledger.config.company], ["docstatus", "=", 1],
-        ["purpose", "=", "Material Receipt"], ["stock_entry_type", "=", receipt_type],
-        ["items.t_warehouse", "in", warehouses], ["items.batch_no", "in", sorted(wanted | ancestors)],
-        ["posting_date", "<=", through.isoformat()],
-    ])
-    # The same forward-chain rules reject a fork or cycle even if only
-    # one branch leads back to a requested batch.
-    paths = await ledger.repack_batch_paths({row["batch_no"] for row in rows} & ancestors, through=through)
-
-    receipts = defaultdict(dict)
-    for row in rows:
-        batch = row["batch_no"]
-        day = date.fromisoformat(str(row["posting_date"])[:10])
-        identity = row["name"], row["stock_row"]
-        if batch in wanted:
-            receipts[batch][identity] = day
-        if (path := paths.get(batch)) and path[-1][1] in wanted:
-            receipts[path[-1][1]][identity] = day
-    return {batch: next(iter(days.values())) for batch, days in receipts.items() if len(days) == 1}

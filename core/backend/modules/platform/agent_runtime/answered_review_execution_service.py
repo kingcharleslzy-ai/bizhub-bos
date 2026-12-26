@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+from contextvars import ContextVar
 from copy import deepcopy
 from typing import Any
 
 from backend.architecture.profile_registry import get_runtime_registry
+from backend.config import settings
 
 from jsonschema import Draft202012Validator
 from sqlalchemy.exc import IntegrityError
@@ -574,25 +576,6 @@ async def answer_case_event_keys(db: AsyncSession, event_key: str) -> list[str]:
         "wechat", source_ids=[review.wechat_message_id], id_at_most=review.id, any_types=[record_type],
     )] if review.wechat_message_id is not None else []
     return [f"wechat-review:{int(value)}" for value in ids] or [key]
-
-
-def _experience_actor(answer_authority: dict[str, Any] | None, actor: str) -> str:
-    """纠错经验上记“谁确认的”。
-
-    为什么（所有者 12-06 问“助手为啥啥经验都记不住”）：经验当真值的门槛只认人
-    （user:/review:/management: 开头）。值班台替所有者执行时 actor 记的是 ``ai-duty-desk:<答复号>``，
-    所有者经 Agent 转交时是 ``owner_via_agent:<Agent>``，门槛认不出是人，所有者亲口定过、
-    回读也核过的纠正全被降成“只留记录”（12-06 正式站查到 180 件 authenticated_actor_missing）。
-    这里只把已核实的所有者授权认成人：原话（owner_words，上面已核对是这件事下所有者的原话、原文一致）
-    和待办处理（owner_work_item_action，转交已由 relay_attribution 核过是所有者原话）。
-    值班台自己重看来源（source_evidence）是 AI 的判断，不是人确认，照旧只留记录。门槛本身不改。
-    """
-    kind = (answer_authority or {}).get("authority")
-    if kind == "owner_words":
-        return f"review:owner-words:{answer_authority['feedback_id']}"[:120]
-    if kind == "owner_work_item_action" and actor.startswith("owner_via_agent:"):
-        return f"review:{actor}"[:120]
-    return actor
 
 
 async def _verify_answer_authority(
@@ -1286,6 +1269,8 @@ async def execute_answered_wechat_review(
                 or resolution.get("customer_sales_policy")):
             raise AnsweredReviewExecutionError("answered_review_occurrence_confirmation_invalid",
                 "确认另一笔须在这张单只剩重复这一条疑点时单独提交：其余疑点请先答复，且不得同时修改业务身份")
+        if owner_action is not None or preview_only and settings.generic_runtime:  # 只预览时没存下，读不回来
+            _CLICKED_DISTINCT.set(deepcopy(identity))
         review_payload["confirmed_distinct_occurrence"] = {
             "identity": deepcopy(identity), "answer_id": normalized_answer_id, "answer_text": normalized_answer}
         review.suggested_data_json = json.dumps(review_payload, ensure_ascii=False)
@@ -1420,8 +1405,9 @@ async def execute_answered_wechat_review(
     # 所有者明确选了“按原样入账”（统一处理入口的 apply_as_is）：不改任何字段，按待审单内容
     # 原样走 Owner，与网页审核页直接“通过”同一口径；其余答复仍须至少改一个正式字段。
     confirm_as_is = resolution.get("confirm_as_is") is True
+    # 本人在待办卡上改几栏再点（带登录身份）的，意思是“改了这几栏，其余照原样”，可以和改动一起交；通用版值班台照抄卡上的答法也是。
     if confirm_as_is and (
-        disposition != "apply" or field_updates or master_data_resolutions
+        disposition != "apply" or (field_updates and owner_action is None and not settings.generic_runtime) or master_data_resolutions
         or resolution.get("customer_sales_policy") or occurrence_decision is not None
     ):
         raise AnsweredReviewExecutionError(
@@ -1447,9 +1433,13 @@ async def execute_answered_wechat_review(
         deepcopy(owner_payload) if disposition == "apply" else None
     )
     _apply_answered_field_updates(owner_payload, record_type, field_updates)
+    if settings.generic_runtime and actor.startswith("ai-duty-desk:source-evidence:") and field_updates and any(was.get("rate") is None and now.get("rate") is not None for was, now in zip(
+            alias_original_payload.get("lines") or [], owner_payload.get("lines") or [])):  # 填上就不算“用账上的价”，也就不停下来给人看了（#4945）
+        raise AnsweredReviewExecutionError("answered_review_field_value_invalid", "原件没写的单价你不能替它填。老板说过价的，answer_id 换成领到的那个再填；没说过的，别的补好就交，价会停给老板看")
     action_evidence = None
     # 所有者 2026-11-14 原话：“两笔数据按照可能性最大的记录 但是备注要备注上思考过程自己为什么这么选择，
-    # 以后碰到类似情况都要这样，怀疑的事件都可以加备注字段”；2026-11-27 又答“证据明确就照记”。
+    # 以后碰到类似情况都要这样，怀疑的事件都可以加备注字段”；2026-11-27 又答“证据明确就照记”，
+    # 并定单据备注最多两句（按什么记的、还有哪种可能），证据和推理留在待办或时间线。
     # 负责方动作也一样：值班台凭自己重看的来源可以执行，理由写进 answer_text、由负责方记进备注；
     # 要不要先问所有者由值班台按规矩判断，入口不一刀切（所有者 2026-09-03 原话：“我的设想里 除非这个
     # 异常确实是数据出问题，那么值班台确实解决不了的可以上报”）。
@@ -1526,6 +1516,7 @@ async def execute_answered_wechat_review(
     if (
         disposition == "apply"
         and field_updates
+        and not confirm_as_is
         and not master_data_resolutions
         and not reclassifying
     ):
@@ -1636,7 +1627,6 @@ async def execute_answered_wechat_review(
             edited_payload=owner_payload,
             reviewer=actor,
             terminal_review_status="modified",
-            authenticated_actor=_experience_actor(answer_authority, actor),
             answered_review_field_updates=deepcopy(field_updates),
             source_correction_candidate=source_candidate,
             **({"answered_review_action": action_evidence} if action_evidence is not None else {}),
@@ -1780,9 +1770,14 @@ async def _finish_answered_owner(db, *, result, review, message, resolution, eve
     }
 
 
+_CLICKED_DISTINCT: ContextVar[dict[str, Any] | None] = ContextVar("clicked_distinct_occurrence", default=None)
+
+
 async def confirmed_distinct_occurrence(db: AsyncSession, *, record_type: str, source_message_id: int,
                                         identity: dict[str, Any]) -> bool:
     """Read the exact human answer already bound to this source and collision identity."""
+    if identity == _CLICKED_DISTINCT.get():  # 本人正在待办卡上点的就是这一笔、这一组候选
+        return True
     reviews = await list_reviews(
         "wechat", source_ids=[source_message_id], types=[record_type], statuses=("pending", "modified"),
     )
@@ -1816,15 +1811,12 @@ async def run_answered_wechat_review_transaction(
     """答复待审单的统一事务编排入口（MCP 与云端值班台进程内直调共用）。
 
     负责预览/执行状态机、操作锁续办、可选晶体片盘点联动、正式单据回读校验、
-    事务提交、消息展示刷新与进程内读缓存作废。
+    事务提交与消息展示刷新。
     """
 
     from contextlib import AsyncExitStack, nullcontext
 
-    from backend.kernel.runtime.public import (
-        invalidate_business_read_caches,
-        preview_only as owner_preview_only,
-    )
+    from backend.kernel.runtime.public import preview_only as owner_preview_only
     from . import review_todo_store
 
     if mode not in {"apply", "preview"}:
@@ -1961,8 +1953,6 @@ async def run_answered_wechat_review_transaction(
                 )
             else:
                 result["presentation_refresh_succeeded"] = None
-            if status == "applied":
-                invalidate_business_read_caches()
         elif status in {"already_applied", "partial_resolution_recorded"}:
             result["presentation_refresh_succeeded"] = None
 

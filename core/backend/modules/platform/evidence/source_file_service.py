@@ -15,18 +15,15 @@ from threading import BoundedSemaphore
 import tempfile
 from typing import Any
 
-from openpyxl import load_workbook
 if __name__ == "__main__":
     # 解析子进程不导入后端配置、站点环境或账本客户端。
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from workbook_preview_service import MAX_WORKBOOK_BYTES, WorkbookCapacityError, load_workbook_sheets, workbook_cell_capacity
+    from workbook_preview_service import MAX_WORKBOOK_BYTES, WorkbookCapacityError, load_workbook_sheets
 else:
     from backend.kernel.runtime.public import repository_root
-    from .workbook_preview_service import MAX_WORKBOOK_BYTES, WorkbookCapacityError, load_workbook_sheets, workbook_cell_capacity
+    from .workbook_preview_service import MAX_WORKBOOK_BYTES, WorkbookCapacityError, load_workbook_sheets
 
 stable_json = partial(json.dumps, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
-VISION_SOURCE = (Path() if __name__ == "__main__" else repository_root()) / "scripts" / "office_archive_vision_ocr.swift"
-DEFAULT_VISION_TOOL = (Path() if __name__ == "__main__" else Path(tempfile.gettempdir())) / "bizhub-source-file-vision-ocr"
 TEXT_EXTENSIONS = {".csv", ".htm", ".html", ".json", ".txt", ".xml"}
 IMAGE_EXTENSIONS = {".bmp", ".gif", ".heic", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
 DOCUMENT_EXTENSIONS = TEXT_EXTENSIONS | {".doc", ".docx", ".xls", ".xlsm", ".xlsx", ".pdf", ".ppt", ".pptx", ".rtf", ".wps", ".ofd"}
@@ -155,110 +152,12 @@ MAX_TEXT_ATTACHMENT_BYTES = 5 * 1024 * 1024
 # never widen past these, and windowed workbooks additionally pass the ZIP
 # expansion pre-check before openpyxl materializes shared strings/styles.
 PDF_WINDOW_MAX_PAGES = 10
-WORKBOOK_WINDOW_MAX_ROWS = 200
-WORKBOOK_WINDOW_MAX_COLUMNS = 64
-# Merged-range metadata is coordinates only, but still bounded in entry count
-# so a sheet with thousands of window-intersecting merges cannot grow the
-# window read without limit.
-WORKBOOK_WINDOW_MERGED_RANGE_MAX = 64
+WORKBOOK_WINDOW_MAX_ROWS, WORKBOOK_WINDOW_MAX_COLUMNS = 200, 64
 WORKBOOK_WINDOW_MEMBER_COUNT_MAX = 4096
 WORKBOOK_WINDOW_MEMBER_UNCOMPRESSED_MAX = 128 * 1024 * 1024
 WORKBOOK_WINDOW_TOTAL_UNCOMPRESSED_MAX = 256 * 1024 * 1024
-
-def _complete_workbook_text(path: Path) -> tuple[str, dict[str, Any]]:
-    """Serialize whole-workbook rows; oversize inputs fail instead of truncate.
-
-    The business agent's whole-workbook contract (all sheets, every row,
-    formula sources, 500k-cell capacity refusal) lives here unchanged; the
-    bounded supervisor window read is :func:`_workbook_window_text`.
-    """
-
-    if path.stat().st_size > MAX_WORKBOOK_BYTES:
-        raise SourceFileReadError(
-            "source_file_workbook_exceeds_safe_file_limit",
-            category="source_manifest",
-            retryable=False,
-        )
-    _workbook_zip_window_budget_error(path)
-    workbook = load_workbook(
-        BytesIO(path.read_bytes()),
-        read_only=True,
-        data_only=False,
-        keep_links=False,
-    )
-    lines: list[str] = []
-    total_cells = 0
-    total_rows = 0
-    try:
-        sheet_shapes = [
-            {
-                "name": worksheet.title,
-                "rows": int(worksheet.max_row or 0),
-                "columns": int(worksheet.max_column or 0),
-            }
-            for worksheet in workbook.worksheets
-        ]
-        try:
-            total_cells = workbook_cell_capacity(workbook)
-        except WorkbookCapacityError as exc:
-            raise SourceFileReadError("source_file_workbook_exceeds_complete_cell_limit") from exc
-        lines.append(
-            stable_json(
-                {
-                    "schema_version": "source_file_workbook_complete_rows.v1",
-                    "filename": path.name,
-                    "sheet_count": len(sheet_shapes),
-                    "sheets": sheet_shapes,
-                    "truncated": False,
-                }
-            )
-        )
-        for worksheet, shape in zip(workbook.worksheets, sheet_shapes, strict=True):
-            worksheet.reset_dimensions()
-            shape["rows"], shape["columns"] = 0, 0
-            for row_index, row in enumerate(
-                worksheet.iter_rows(),
-                start=1,
-            ):
-                shape["rows"] = row_index
-                shape["columns"] = max(shape["columns"], len(row))
-                cells = [
-                    {
-                        "column": cell.column_letter,
-                        "value": cell.value,
-                    }
-                    for cell in row
-                    if cell.value not in (None, "")
-                ]
-                # Row ordinals are retained even for blank rows; semantic
-                # windows may split the resulting line stream without losing
-                # table order.
-                lines.append(
-                    stable_json(
-                        {
-                            "sheet": shape["name"],
-                            "row": row_index,
-                            "cells": cells,
-                        }
-                    )
-                )
-                total_rows += 1
-    finally:
-        workbook.close()
-    if not lines:
-        raise SourceFileReadError(
-            "source_file_workbook_has_no_worksheets",
-            category="source_manifest",
-            retryable=False,
-        )
-    lines[0] = stable_json({"schema_version": "source_file_workbook_complete_rows.v1", "filename": path.name, "sheet_count": len(sheet_shapes), "sheets": sheet_shapes, "truncated": False})
-    return "\n".join(lines), {
-        "preview_status": "workbook_complete_rows",
-        "preview_truncated": False,
-        "source_sheet_count": len(sheet_shapes),
-        "source_row_count": total_rows,
-        "source_cell_capacity": total_cells,
-    }
+WORKBOOK_INLINE_SHEET_MAX_NONEMPTY, WORKBOOK_INLINE_TOTAL_MAX_NONEMPTY = 120, 240
+WORKBOOK_FOLD_HEAD_NONEMPTY, WORKBOOK_FOLD_TAIL_NONEMPTY = 45, 25
 
 def _validate_window_bounds(start: int, end: int, *, limit: int, unit: str) -> None:
     """Hard window contract: explicit ranges validate, they are never widened."""
@@ -318,217 +217,82 @@ def _workbook_zip_window_budget_error(path: Path) -> None:
             retryable=False,
         )
 
-def _workbook_merged_range_metadata(
-    path: Path,
-    sheet_xml_member: str,
-    *,
-    row_start: int,
-    row_end: int,
-) -> tuple[list[dict[str, Any]], int]:
-    """Bounded merged-range coordinates read straight from the sheet XML.
+def _fmt_wb_cell(val: Any, fml: Any = None) -> str:
+    has_fml = isinstance(fml, str) and fml.startswith("=")
+    if val in (None, ""):
+        return f"[公式未缓存:{fml}]" if has_fml else ""
+    if isinstance(val, float) and not isinstance(val, bool):
+        txt = str(int(val)) if val.is_integer() else (f"{round(val, 6):.6f}".rstrip("0").rstrip(".") if abs(val - round(val, 6)) < 1e-9 else str(val))
+    else:
+        txt = str(val) if isinstance(val, (int, bool)) else " ".join(str(val).splitlines()).strip()
+    return f"{txt} ({fml})" if (has_fml and txt) else (f"[公式未缓存:{fml}]" if has_fml else txt)
 
-    Read-only worksheets never materialize merged cells — that coordinate
-    expansion is exactly what this window read refuses — so the ranges
-    intersecting the window are taken from the ZIP member itself: coordinate
-    metadata only, a bounded number of entries, and no cell object is ever
-    created for the covered area. One huge range stays one bounded entry.
-    """
-
-    import zipfile
-    from xml.etree.ElementTree import iterparse
-
-    from openpyxl.utils import range_boundaries
-
-    entries: list[dict[str, Any]] = []
-    relevant = 0
-    try:
-        with zipfile.ZipFile(path) as archive:
-            with archive.open(sheet_xml_member) as sheet_stream:
-                for _event, element in iterparse(sheet_stream, events=("end",)):
-                    if element.tag.rpartition("}")[2] == "mergeCell":
-                        ref = str(element.get("ref") or "")
-                        try:
-                            min_col, min_row, _max_col, max_row = range_boundaries(ref)
-                        except ValueError:
-                            pass
-                        else:
-                            if not (max_row < row_start or min_row > row_end):
-                                relevant += 1
-                                if len(entries) < WORKBOOK_WINDOW_MERGED_RANGE_MAX:
-                                    entries.append({
-                                        "range": ref,
-                                        "anchor_row": int(min_row),
-                                        "anchor_column_index": int(min_col),
-                                    })
-                    element.clear()
-    except (zipfile.BadZipFile, KeyError, RuntimeError, OSError) as exc:
-        raise SourceFileReadError(
-            f"source_file_workbook_sheet_xml_unavailable:{type(exc).__name__}",
-            category="source_manifest",
-            retryable=False,
-        ) from exc
-    return entries, relevant
-
-def _workbook_window_text(
-    path: Path,
-    *,
-    sheet: str | None,
-    row_start: int,
-    row_end: int,
-) -> tuple[str, dict[str, Any]]:
-    """One bounded single-sheet window with its merged-range annotations.
-
-    The workbook stays ``read_only``: openpyxl's normal loader instantiates a
-    MergedCell for every coordinate of every merged range, so one small XML
-    carrying ``A1:XFD1048576`` — on the selected sheet or any other — would
-    exhaust memory before any row budget could act. Merged ranges that
-    intersect the window come from the sheet XML as bounded coordinate
-    metadata instead, and keep their anchor value even when the anchor row
-    sits before the requested start, so a window on rows 2-4 still shows the
-    D1 remark that governs those rows.
-    """
-
+def _render_workbook_text(path: Path, *, filename: str, sheet: str | None = None, row_start: int | None = None, row_end: int | None = None) -> tuple[str, dict[str, Any]]:
     from openpyxl.utils import get_column_letter
 
     if path.stat().st_size > MAX_WORKBOOK_BYTES:
-        raise SourceFileReadError(
-            "source_file_workbook_exceeds_safe_file_limit",
-            category="source_manifest",
-            retryable=False,
-        )
-    _workbook_zip_window_budget_error(path)
-    workbook = load_workbook(
-        BytesIO(path.read_bytes()),
-        read_only=True,
-        data_only=False,
-        keep_links=False,
-    )
+        raise SourceFileReadError("source_file_workbook_exceeds_safe_file_limit")
+    with path.open("rb") as original:
+        is_ooxml = original.read(8) != bytes.fromhex("d0cf11e0a1b11ae1")
+    if is_ooxml:
+        _workbook_zip_window_budget_error(path)
+    windowed = row_start is not None or row_end is not None
+    start, end = (int(row_start or 1), int(row_end if row_end is not None else (row_start or 1))) if windowed else (1, 0)
+    if windowed:
+        _validate_window_bounds(start, end, limit=WORKBOOK_WINDOW_MAX_ROWS, unit="行")
     try:
-        sheet_shapes = [
-            {
-                "name": worksheet.title,
-                "rows": int(worksheet.max_row or 0),
-                "columns": int(worksheet.max_column or 0),
-            }
-            for worksheet in workbook.worksheets
-        ]
-        total_cells = sum(item["rows"] * item["columns"] for item in sheet_shapes)
-        if sheet is not None:
-            selected = [
-                (worksheet, shape)
-                for worksheet, shape in zip(workbook.worksheets, sheet_shapes, strict=True)
-                if shape["name"] == sheet
-            ]
-            if not selected:
-                raise SourceFileReadError(
-                    f"source_file_workbook_sheet_not_found:{sheet}",
-                    category="source_manifest",
-                    retryable=False,
-                )
-        else:
-            # A row window without a sheet is the first sheet plus the small
-            # roster above; never the same span on every sheet at once.
-            selected = [(workbook.worksheets[0], sheet_shapes[0])] if sheet_shapes else []
-        if not selected:
-            raise SourceFileReadError(
-                "source_file_workbook_has_no_worksheets",
-                category="source_manifest",
-                retryable=False,
-            )
-        worksheet, shape = selected[0]
-        merged_entries, merged_relevant = _workbook_merged_range_metadata(
-            path, worksheet._worksheet_path, row_start=row_start, row_end=row_end,
-        )
-        wanted_anchors = {
-            (entry["anchor_row"], entry["anchor_column_index"])
-            for entry in merged_entries
-        }
-        anchor_values: dict[tuple[int, int], Any] = {}
-        # Read at most the capped anchor cells, never the sparse rows/columns
-        # between an early remark and a distant requested window.
-        for anchor_row, anchor_col in (coord for coord in wanted_anchors if coord[0] < row_start):
-            anchor_values[(anchor_row, anchor_col)] = worksheet.cell(row=anchor_row, column=anchor_col).value
-        row_lines: list[str] = []
-        total_rows = 0
-        nonempty_rows = 0
-        cells_beyond_column_budget = 0
-        for row_index, row in enumerate(
-            worksheet.iter_rows(min_row=row_start, max_row=row_end),
-            start=row_start,
-        ):
-            cells = []
-            for cell in row:
-                if cell.value in (None, ""):
-                    continue
-                coord = (cell.row, cell.column)
-                if coord in wanted_anchors:
-                    anchor_values[coord] = cell.value
-                if cell.column > WORKBOOK_WINDOW_MAX_COLUMNS:
-                    cells_beyond_column_budget += 1
-                    continue
-                cells.append({"column": cell.column_letter, "value": cell.value})
-            row_lines.append(stable_json({
-                "sheet": shape["name"],
-                "row": row_index,
-                "cells": cells,
-            }))
-            total_rows += 1
+        val_sheets, datemode = load_workbook_sheets(path, data_only=True)
+        fml_sheets = load_workbook_sheets(path, data_only=False, expand_merged_dates=False)[0] if is_ooxml else {}
+    except WorkbookCapacityError as exc:
+        raise SourceFileReadError("source_file_workbook_exceeds_complete_cell_limit") from exc
+    except ValueError as exc:
+        raise SourceFileReadError(str(exc)) from exc
+    if not val_sheets:
+        raise SourceFileReadError("source_file_workbook_has_no_worksheets")
+    shapes, indexed, total_rows, total_cells = [], {}, 0, 0
+    for sname, rows in val_sheets.items():
+        frows, max_col, nonempty = (fml_sheets.get(sname) or ()), max(map(len, rows), default=0), []
+        total_rows, total_cells = total_rows + len(rows), total_cells + len(rows) * max_col
+        for r_idx, row in enumerate(rows, 1):
+            frow = frows[r_idx - 1] if r_idx - 1 < len(frows) else ()
+            cells = [(c_idx, ct) for c_idx in range(max(len(row), len(frow)))
+                     if (ct := _fmt_wb_cell(row[c_idx] if c_idx < len(row) else None, frow[c_idx] if c_idx < len(frow) else None))]
             if cells:
-                nonempty_rows += 1
-    finally:
-        workbook.close()
-    sheet_max_row = int(shape["rows"])
-    merged_ranges = [
-        {
-            "range": entry["range"],
-            "anchor_row": entry["anchor_row"],
-            "anchor_column": get_column_letter(entry["anchor_column_index"]),
-            "anchor_value": anchor_values.get(
-                (entry["anchor_row"], entry["anchor_column_index"]),
-            ),
-        }
-        for entry in merged_entries
-    ]
-    merged_anchor_nonempty_count = sum(
-        1 for item in merged_ranges if item["anchor_value"] not in (None, "")
-    )
-    # One completeness truth shared by the text header and the summary: every
-    # way this window did NOT cover the sheet is listed, and ``truncated`` is
-    # exactly "some coverage exists beyond this window".
-    coverage = {
-        "unread_rows_before_window": max(0, min(row_start - 1, sheet_max_row)),
-        "rows_beyond_window": max(0, sheet_max_row - row_end),
-        "other_sheet_count": max(0, len(sheet_shapes) - 1),
-        "cells_beyond_column_budget": cells_beyond_column_budget,
-        "merged_ranges_capped": merged_relevant > len(merged_entries),
-    }
-    truncated = any(bool(value) for value in coverage.values())
-    lines = [stable_json({
-        "schema_version": "source_file_workbook_complete_rows.v1",
-        "filename": path.name,
-        "sheet_count": len(sheet_shapes),
-        "sheets": sheet_shapes,
-        "truncated": truncated,
-        "selected_sheet": shape["name"],
-        "row_window": {"start": row_start, "end": row_end},
-        "merged_ranges": merged_ranges,
-        **coverage,
-    })]
-    lines.extend(row_lines)
-    return "\n".join(lines), {
-        "preview_status": "workbook_window_rows",
-        "preview_truncated": truncated,
-        "source_sheet_count": len(sheet_shapes),
-        "selected_sheet": shape["name"],
-        "sheet_max_row": sheet_max_row,
-        "row_window": {"start": row_start, "end": row_end},
-        "returned_row_count": total_rows,
-        "returned_nonempty_row_count": nonempty_rows,
-        "merged_range_count": merged_relevant,
-        "merged_anchor_nonempty_count": merged_anchor_nonempty_count,
-        "source_cell_capacity": total_cells,
-        **coverage,
-    }
+                parts = [f"{get_column_letter(c + 1)}:{t}" for c, t in cells if c < WORKBOOK_WINDOW_MAX_COLUMNS]
+                nonempty.append((r_idx, f"第{r_idx}行: " + " | ".join(parts), len(cells) - len(parts)))
+        shapes.append({"name": sname, "rows": len(rows), "columns": max_col, "nonempty_rows": len(nonempty)})
+        indexed[sname] = nonempty
+    roster, parser = "、".join(f"{s['name']}({s['rows']}行/非空{s['nonempty_rows']}行)" for s in shapes), ("openpyxl" if is_ooxml else "xlrd")
+    if windowed:
+        chosen = sheet if sheet is not None else shapes[0]["name"]
+        if chosen not in val_sheets:
+            raise SourceFileReadError(f"source_file_workbook_sheet_not_found:{chosen}")
+        max_r, win = len(val_sheets[chosen]), [it for it in indexed[chosen] if start <= it[0] <= end]
+        cov = {"unread_rows_before_window": max(0, min(start - 1, max_r)), "rows_beyond_window": max(0, max_r - end),
+               "other_sheet_count": max(0, len(shapes) - 1), "cells_beyond_column_budget": sum(it[2] for it in win), "merged_ranges_capped": False}
+        hdr = f"工作簿：{filename}（共 {len(shapes)} 个页签：{roster}）\n[页签：{chosen} 行窗口 {start}..{end} / 共 {max_r} 行，窗口内非空 {len(win)} 行]"
+        return "\n".join([hdr, *(it[1] for it in win)]), {
+            "preview_status": "workbook_window_rows", "preview_truncated": any(bool(v) for v in cov.values()),
+            "source_sheet_count": len(shapes), "sheets": shapes, "selected_sheet": chosen, "sheet_max_row": max_r,
+            "row_window": {"start": start, "end": end}, "returned_row_count": max(0, min(end, max_r) - start + 1) if start <= max_r else 0,
+            "returned_nonempty_row_count": len(win), "merged_range_count": 0, "merged_anchor_nonempty_count": 0,
+            "source_cell_capacity": total_cells, "excel_datemode": datemode, "parser": parser, **cov}
+    lines, folded, budget = [f"工作簿：{filename}（共 {len(shapes)} 个页签：{roster}）"], False, 0
+    for s in shapes:
+        sname, s_rows = s["name"], indexed[s["name"]]
+        lines.append(f"[页签：{sname}]（共 {s['rows']} 行，非空 {len(s_rows)} 行）")
+        if len(s_rows) <= WORKBOOK_INLINE_SHEET_MAX_NONEMPTY and budget + len(s_rows) <= WORKBOOK_INLINE_TOTAL_MAX_NONEMPTY:
+            lines.extend(it[1] for it in s_rows)
+            budget += len(s_rows)
+            continue
+        folded, hn = True, min(WORKBOOK_FOLD_HEAD_NONEMPTY if budget < WORKBOOK_INLINE_TOTAL_MAX_NONEMPTY else 15, max(1, len(s_rows) - 10))
+        tn = min(WORKBOOK_FOLD_TAIL_NONEMPTY if budget < WORKBOOK_INLINE_TOTAL_MAX_NONEMPTY else 10, max(0, len(s_rows) - hn))
+        head, tail = s_rows[:hn], (s_rows[-tn:] if tn else [])
+        ms, me = head[-1][0] + 1, ((tail[0][0] - 1) if tail else s["rows"])
+        lines.extend([*(it[1] for it in head), f"…（本页签第 {ms}~{me} 行内共 {len(s_rows) - len(head) - len(tail)} 行非空明细已折叠；请调 view_source 传入工作簿 part_ref、sheet=\"{sname}\"、row_start={ms}、row_end={min(me, ms + WORKBOOK_WINDOW_MAX_ROWS - 1)} 按行翻看）", *(it[1] for it in tail)])
+        budget += len(head) + len(tail)
+    return "\n".join(lines), {"preview_status": "workbook_complete_rows", "preview_truncated": folded, "source_sheet_count": len(shapes),
+                              "sheets": shapes, "source_row_count": total_rows, "source_cell_capacity": total_cells, "excel_datemode": datemode, "parser": parser}
 
 def read_pdf_text(
     path: Path,
@@ -582,48 +346,6 @@ def read_pdf_text(
         **({"page_window": {"start": window_start, "end": window_end}} if page_window is not None else {}),
     }
 
-def ensure_vision_tool(tool: Path) -> None:
-    if tool.is_file() and tool.stat().st_mtime_ns >= VISION_SOURCE.stat().st_mtime_ns:
-        return
-    tool.parent.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
-        ["swiftc", "-O", "-framework", "Vision", str(VISION_SOURCE), "-o", str(tool)],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError((proc.stderr or proc.stdout or "swiftc failed")[-1500:])
-
-def run_vision_ocr(
-    entries: list[dict[str, Any]], tool: Path = DEFAULT_VISION_TOOL, timeout_seconds: int = 900,
-) -> dict[int, dict[str, Any]]:
-    if not entries:
-        return {}
-    ensure_vision_tool(tool)
-    with tempfile.TemporaryDirectory(prefix="office-evidence-ocr-") as temp_name:
-        temp = Path(temp_name)
-        input_path = temp / "input.json"
-        output_path = temp / "output.jsonl"
-        input_path.write_text(json.dumps(entries, ensure_ascii=False), encoding="utf-8")
-        proc = subprocess.run(
-            [str(tool), str(input_path), str(output_path)],
-            text=True,
-            capture_output=True,
-            check=False,
-            timeout=timeout_seconds,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError((proc.stderr or proc.stdout or "Vision OCR failed")[-1500:])
-        return {
-            int(payload["archive_file_id"]): payload
-            for payload in (
-                json.loads(line)
-                for line in output_path.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            )
-        }
-
 def decode_text(path: Path) -> str:
     raw = path.read_bytes()
     for encoding in ("utf-8-sig", "gb18030", "utf-16", "latin-1"):
@@ -661,8 +383,8 @@ def _find_soffice(explicit: str | None = None) -> str | None:
     return next((str(c) for c in candidates if c and Path(c).is_file()), None)
 
 
-def convert_with_soffice(path: Path, extension: str, destination: Path, soffice: str) -> Path:
-    target_format = {".xls": "xlsx", ".xlsx": "xlsx", ".xlsm": "xlsx", ".ppt": "pptx", ".pptx": "pptx",
+def convert_with_soffice(path: Path, extension: str, destination: Path, soffice: str, target_format: str = "") -> Path:
+    target_format = target_format or {".xls": "xlsx", ".xlsx": "xlsx", ".xlsm": "xlsx", ".ppt": "pptx", ".pptx": "pptx",
                      ".wps": "docx", ".doc": "docx", ".docx": "docx", ".rtf": "docx"}[extension]
     profile_dir, out_dir = destination / "lo_profile", destination / "lo_out"
     profile_dir.mkdir(parents=True, exist_ok=True)
@@ -674,6 +396,18 @@ def convert_with_soffice(path: Path, extension: str, destination: Path, soffice:
     if proc.returncode != 0 or not candidates:
         raise RuntimeError((proc.stderr or proc.stdout or "soffice conversion failed")[-500:])
     return candidates[0]
+
+
+def office_to_pdf(path: Path, extension: str, destination: Path) -> Path | None:
+    """内容画在图里、抽不出字的文档转成 PDF；转不了返回空，由调用方照读不出处理。"""
+    source, soffice = destination / f"original{extension}", _find_soffice()
+    if not soffice or extension not in {".doc", ".docx", ".wps", ".rtf", ".ppt", ".pptx"}:
+        return None
+    source.write_bytes(path.read_bytes())
+    try:
+        return convert_with_soffice(source, extension, destination, soffice, "pdf")
+    except (RuntimeError, subprocess.SubprocessError):
+        return None
 
 
 def extract_ofd(path: Path) -> str:
@@ -895,6 +629,7 @@ def read_source_file(path: Path | bytes, *, filename: str | None = None, **optio
                 target = Path(tmp, "input" + ext)
                 target.write_bytes(data)
             allowed = {k: v for k, v in options.items() if k in {"page_start", "page_end", "row_start", "row_end", "sheet", "pdf_page_markers"}}
+            allowed["display_name"] = Path(filename).name
             cmd = [sys.executable, "-I", "-B", str(Path(__file__).resolve())]
             if sys.platform == "darwin":
                 cmd[:0] = ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)(deny network*)(deny process-fork)(deny file-write*)"]
@@ -922,12 +657,10 @@ def read_source_file(path: Path | bytes, *, filename: str | None = None, **optio
 
 
 def _read_snapshot(
-    path: Path | bytes, *, filename: str | None = None,
+    path: Path | bytes, *, filename: str | None = None, display_name: str | None = None,
     page_start: int | None = None, page_end: int | None = None,
     sheet: str | None = None, row_start: int | None = None, row_end: int | None = None,
-    soffice: str | None = None, vision_tool: Path | None = None,
-    max_pdf_ocr_pages: int | None = None, vision_timeout_seconds: int = 900,
-    pdf_page_markers: bool = True,
+    soffice: str | None = None, pdf_page_markers: bool = True,
 ) -> tuple[str, dict[str, Any]]:
     """Read one source original, with explicit bounded windows or complete coverage."""
     if not isinstance(path, bytes) and (not path.is_file() or path.stat().st_size > MAX_WORKBOOK_BYTES):
@@ -940,8 +673,7 @@ def _read_snapshot(
             snapshot = Path(tmp) / Path(filename or "source.pdf").name
             snapshot.write_bytes(content)
             return read_source_file(snapshot, filename=filename, page_start=page_start, page_end=page_end,
-                sheet=sheet, row_start=row_start, row_end=row_end, soffice=soffice, vision_tool=vision_tool,
-                max_pdf_ocr_pages=max_pdf_ocr_pages, vision_timeout_seconds=vision_timeout_seconds,
+                sheet=sheet, row_start=row_start, row_end=row_end, soffice=soffice,
                 pdf_page_markers=pdf_page_markers)
     extension = Path(filename or path.name).suffix.casefold()
     with path.open("rb") as original:
@@ -958,59 +690,10 @@ def _read_snapshot(
         return text, {**metadata, "preview_status": "document_text", "parser": "ofd_xml"}
     if extension in IMAGE_EXTENSIONS:
         metadata.update(media_kind="image", role="source_image", preview_status="image_original", parser="original_image")
-        if vision_tool is None:
-            return "", metadata
-        result = run_vision_ocr([{"archive_file_id": 1, "local_path": str(path)}], vision_tool, vision_timeout_seconds).get(1, {})
-        if result.get("error"):
-            raise SourceFileReadError(str(result["error"]))
-        return str(result.get("text") or ""), {**metadata, "parser": "apple_vision"}
+        return "", metadata
     if extension in {".xlsx", ".xlsm", ".xls"}:
-        with path.open("rb") as original:
-            is_ooxml = original.read(8) != bytes.fromhex("d0cf11e0a1b11ae1")
-        if row_start is not None or row_end is not None:
-            start, end = int(row_start or 1), int(row_end or row_start or 1)
-            _validate_window_bounds(start, end, limit=WORKBOOK_WINDOW_MAX_ROWS, unit="行")
-            if is_ooxml:
-                text, info = _workbook_window_text(path, sheet=sheet, row_start=start, row_end=end)
-                return text, {**metadata, **info, "parser": "openpyxl"}
-        elif is_ooxml:
-            text, info = _complete_workbook_text(path)
-            return text, {**metadata, **info, "parser": "openpyxl"}
-        sheets, datemode = load_workbook_sheets(path, data_only=False)
-        if sum(len(row) for rows in sheets.values() for row in rows) > 500_000:
-            raise SourceFileReadError("工作簿单元格超限")
-        shapes = [{"name": name, "max_row": len(rows), "max_column": max(map(len, rows), default=0)} for name, rows in sheets.items()]
-        lines = [stable_json({"schema_version": "source_file_workbook_complete_rows.v1", "filename": filename or path.name, "sheets": shapes, "excel_datemode": datemode, "truncated": False})]
-        windowed = row_start is not None or row_end is not None
-        chosen_name = (sheet if sheet and sheet in sheets else next(iter(sheets), "")) if windowed else ""
-        if windowed and sheet and sheet not in sheets:
-            raise SourceFileReadError(f"工作表不存在: {sheet}（可选: {list(sheets)}）")
-        selected = sheets if not windowed else ({chosen_name: sheets[chosen_name]} if chosen_name else {})
-        returned_rows = 0
-        nonempty_rows = 0
-        for name, rows in selected.items():
-            for index, values in enumerate(rows, 1):
-                if windowed and not (start <= index <= end):
-                    continue
-                returned_rows += 1
-                if any(v not in (None, "") for v in values):
-                    nonempty_rows += 1
-                lines.append(stable_json({"sheet": name, "row": index, "values": values}))
-        extra_meta = {}
-        if windowed and chosen_name:
-            max_r = len(sheets[chosen_name])
-            extra_meta = {
-                "selected_sheet": chosen_name,
-                "sheet_max_row": max_r,
-                "row_window": {"start": start, "end": min(end, max(max_r, start))},
-                "returned_row_count": returned_rows,
-                "returned_nonempty_row_count": nonempty_rows,
-                "rows_beyond_window": max(0, max_r - end),
-                "unread_rows_before_window": max(0, start - 1),
-                "other_sheet_count": max(0, len(sheets) - 1),
-                "sheets": shapes,
-            }
-        return "\n".join(lines), {**metadata, **extra_meta, "preview_status": "workbook_complete_rows" if not windowed else "workbook_window_rows", "preview_truncated": False, "source_sheet_count": len(sheets), "source_row_count": sum(map(len, sheets.values())), "parser": "xlrd"}
+        text, info = _render_workbook_text(path, filename=display_name or filename or path.name, sheet=sheet, row_start=row_start, row_end=row_end)
+        return text, {**metadata, **info}
     if extension == ".pdf":
         window = None
         if page_start is not None or page_end is not None:
@@ -1018,24 +701,11 @@ def _read_snapshot(
             _validate_window_bounds(start, end, limit=PDF_WINDOW_MAX_PAGES, unit="页")
             window = (start, end)
         text, info = read_pdf_text(path, page_window=window, page_markers=pdf_page_markers)
-        unread_pages = set(info.get("pages_without_text", [])) - set(info.get("blank_pages", []))
-        if window is None and (info.get("preview_error") or info.get("unavailable_pages") or unread_pages):
-            if vision_tool is None:
-                raise SourceFileReadError("source_file_pdf_requires_visual_read")
-            count = int(info.get("page_count") or 0)
-            if not count or (max_pdf_ocr_pages is not None and max_pdf_ocr_pages < count):
-                raise SourceFileReadError("source_file_pdf_exceeds_complete_ocr_page_limit")
-            with tempfile.TemporaryDirectory(prefix="source-file-pdf-") as tmp:
-                converter = shutil.which("pdftoppm") or "/opt/homebrew/bin/pdftoppm"
-                subprocess.run([converter, "-png", "-r", "180", str(path), str(Path(tmp) / "page")], capture_output=True, check=True, timeout=300)
-                pages = sorted(Path(tmp).glob("page-*.png"))
-                if len(pages) != count:
-                    raise SourceFileReadError("source_file_pdf_page_coverage_incomplete")
-                results = run_vision_ocr([{"archive_file_id": index, "local_path": str(page)} for index, page in enumerate(pages, 1)], vision_tool, vision_timeout_seconds)
-                if len(results) != count or any(row.get("error") for row in results.values()):
-                    raise SourceFileReadError("source_file_pdf_ocr_incomplete")
-                text = "\n\n".join(f"[page {index}]\n{results[index].get('text') or ''}" for index in range(1, count + 1))
-                info.update(pages_with_text=[index for index in results if str(results[index].get("text") or "").strip()], pages_without_text=[index for index in results if not str(results[index].get("text") or "").strip()], unavailable_pages=[])
+        if window is None and (info.get("preview_error") or info.get("unavailable_pages")):
+            raise SourceFileReadError("source_file_pdf_unreadable")
+        # 扫描件（整页是图、抽不出字）照收，没字的页记下来，交读单时把页面图附上：供应商邮件寄来的扫描发票没法叫人重发（#4795）。
+        if scanned := sorted(set(info.get("pages_without_text", [])) - set(info.get("blank_pages", []))):
+            info["scanned_pages"] = scanned
         return text, {**metadata, **info, "preview_status": "pdf_text", "parser": "pypdf"}
     if extension in TEXT_EXTENSIONS:
         if path.stat().st_size > MAX_TEXT_ATTACHMENT_BYTES:

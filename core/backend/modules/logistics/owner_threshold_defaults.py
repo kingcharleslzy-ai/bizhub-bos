@@ -24,19 +24,19 @@ def OWNER_THRESHOLD_DEFAULTS() -> dict[str, dict[str, Any]]:
     return {
         "sf_sending_attribution_grace_hours": {
             "value": 1.0,
-            "unit": "hours",
+            "unit": "小时",
             "note": "顺丰下单后等待销售群发货单证据的归属宽限",
             "source": "logistics/owner_threshold_defaults.py",
         },
         "customer_return_attribution_window_days": {
             "value": 7,
-            "unit": "days",
+            "unit": "天",
             "note": "客户退货寄件人归属的签收前后窗口",
             "source": "logistics/owner_threshold_defaults.py",
         },
         "waybill_wechat_form_lookback_hours": {
             "value": 24,
-            "unit": "hours",
+            "unit": "小时",
             "note": "运单缺微信发货单核对时回看微信消息的时长",
             "source": "logistics/owner_threshold_defaults.py",
         },

@@ -342,7 +342,7 @@ def direct_datasets() -> tuple[DatasetSpec, ...]:
         return DatasetSpec(
             key=f"procurement_money.{key}", rows=_Reader(table, fields, reader), row_prefix=table, ref_rows=True,
             allowed_fields=frozenset(allowed), required_fields=frozenset(), create_fields=frozenset(creation),
-            create_required_fields=frozenset(required), allow_manual_create=create is not None,
+            create_required_fields=frozenset(required),
             row_field_kinds=row_field_kinds, field_kinds=fields, field_labels_zh={field: _LABELS[field] for field in fields},
             owner_create=create, owner_edit=edit, owner_void=void,
             resolve_refs=with_amendments(refs, amended) if amended else refs,

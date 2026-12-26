@@ -5,6 +5,7 @@ import ReadBlock from '../ReadBlock.vue'
 import { type SalesDocument } from '../sales'
 import WritePanel from './WritePanel.vue'
 import type { MoneyAction } from './gate'
+import { bookedAsPair } from './nativeDocOps'
 import FieldError from '@/components/ui/FieldError.vue'
 import { useFormGuard, vClamp } from '@/utils/formGuard'
 
@@ -57,7 +58,8 @@ const action = computed<MoneyAction | null>(() => {
       <section v-for="item in invoice.doc?.items" :key="item.name">
         <strong>{{ item.item_name }}</strong>
         <template v-if="rows[item.name]">
-          <label>合格数量（{{ item.uom }}）<input v-model="rows[item.name]!.qty" v-clamp="{ min: 0 }" type="number" min="0" step="any" v-bind="guard.bind(`qty:${item.name}`)" />
+          <span v-if="bookedAsPair(invoice.doc)">{{ item.qty }} {{ item.uom }}（数量错了改发货单，应收会跟着改）</span>
+          <label v-else>合格数量（{{ item.uom }}）<input v-model="rows[item.name]!.qty" v-clamp="{ min: 0 }" type="number" min="0" step="any" v-bind="guard.bind(`qty:${item.name}`)" />
             <FieldError :guard="guard" :name="`qty:${item.name}`" /></label>
           <label>单价<input v-model="rows[item.name]!.rate" v-clamp="{ min: 0 }" type="number" min="0" step="any" v-bind="guard.bind(`rate:${item.name}`)" />
             <FieldError :guard="guard" :name="`rate:${item.name}`" /></label>

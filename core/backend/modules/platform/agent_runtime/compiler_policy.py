@@ -27,7 +27,6 @@ from backend.architecture.core_business_operation_gate import (
 
 
 _CRYSTAL_MATERIALS = "crystal_materials"
-_DASHBOARD_MARVIS = "dashboard_marvis"
 _GROWTH = "growth"
 _INVENTORY = "inventory_extensions"
 _MAIL = "record:po_order"
@@ -35,6 +34,7 @@ _MASTER_DATA = "master_data_extensions"
 _OFFICE_DAILY = "office_daily"
 _PROCESSING = "processing"
 _PROCUREMENT = "procurement_extensions"
+_PROCUREMENT_SETTLEMENT = "procurement_settlement"
 _SALES = "sales_extensions"
 _TRADE_ADAPTER = "trade_adapter"
 
@@ -45,21 +45,74 @@ def _module_leaf(module_id: str) -> str:
     return str(module_id or "").rsplit(".", 1)[-1]
 
 
-def _slot(module_id: str, *, record_types: frozenset[str] | None = None) -> Any:
+_REJECT = object()
+
+
+def _slot(module_id: str, *, record_types: frozenset[str] | None = None, absent: Any = _REJECT) -> Any:
     """Declare the module that provides this slot; the default stays absent.
 
     ``record_types`` declares the only record types the slot applies to, so
     the compiler asks ``for_record`` instead of repeating a type check at each
     call site (and never reads the slot, absent or not, for other types).
+
+    ``absent`` 是每种单据都要过一遍的附加规矩在“没装这个模块”时的取值：没有这家的规矩就是什么都不加。
+    只给“附加核对、附加说明”这类用；负责写单、预览、回读的插槽不给，没装照旧拒绝，不静默跳过。
     """
 
     metadata: dict[str, Any] = {"module_id": module_id}
+    if absent is not _REJECT:
+        metadata["absent"] = absent
     if record_types is not None:
         metadata["record_types"] = frozenset(record_types)
     return field(default=None, metadata=metadata)
 
 
-_SALES_BATCH_ONLY = frozenset({"sales_batch"})
+def _no_risks(*_args: Any, **_kwargs: Any) -> list[Any]:
+    return []
+
+
+def _no_refs(*_args: Any, **_kwargs: Any) -> frozenset[str]:
+    return frozenset()
+
+
+def _same_candidate(candidate: Any) -> Any:
+    return candidate
+
+
+def _same_uncertainties(*, candidate: Any, **_kwargs: Any) -> Any:
+    return candidate.uncertainties
+
+
+def _nothing(*_args: Any, **_kwargs: Any) -> None:
+    return None
+
+
+async def _nothing_async(*_args: Any, **_kwargs: Any) -> None:
+    return None
+
+
+def _spec_as_written(value: Any) -> str | None:
+    """没登记规格叫法的企业：规格照原件写的比（和 ``sales_settlement.policy`` 的取值一样）。
+
+    为什么：同一张单还没办完又投一次，比对两张是不是同一张时要看规格；没有取值就整条读不成（12-24 样板机，发票投了两次）。"""
+    return str(value or "").strip() or None
+
+
+def _master_data(symbol: str) -> Callable[..., Any]:
+    """通用主数据自己的做法：企业没交自己的写法时，查找、认名、建档都用它。"""
+
+    def call(*args: Any, **kwargs: Any) -> Any:
+        from .agent_host import installed_agent_host
+
+        return installed_agent_host().registry.resolve_capability("master-data.identity", symbol)(*args, **kwargs)
+
+    return call
+
+
+def _agent_master_data_domains() -> dict[str, tuple[str, ...]]:
+    from .business_agent_registry import agent_master_data_domains
+
+    return agent_master_data_domains()
 
 
 @dataclass(frozen=True)
@@ -88,7 +141,7 @@ def _absent_module_id(slot_role: str, *, registry: Any) -> str:
 
     matches = [
         module_id
-        for module_id in module_disabled_codes(root=registry.repo_root)
+        for module_id in module_disabled_codes(registry=registry)
         if _module_leaf(module_id) == slot_role
     ]
     if len(matches) == 1:
@@ -134,12 +187,12 @@ class TypedCompilePolicy(_PolicyGroup):
     procurement_invoice_required_route: Callable[..., Any] | None = _slot(_PROCUREMENT)
     procurement_invoice_classification_choices_zh: str | None = _slot(_PROCUREMENT)
     procurement_batch_evidence_fields: Callable[..., Any] | None = _slot(_PROCUREMENT)
-    procurement_payment_evidence_fields: Callable[..., Any] | None = _slot(_PROCUREMENT)
-    canonicalize_spec_text: Callable[..., Any] | None = _slot(_MASTER_DATA)
+    procurement_payment_evidence_fields: Callable[..., Any] | None = _slot(_PROCUREMENT_SETTLEMENT)
+    canonicalize_spec_text: Callable[..., Any] | None = _slot(_MASTER_DATA, absent=_spec_as_written)
     standard_spec_family_members: Any = _slot(_MASTER_DATA)
     spec_literal_text: Callable[..., Any] | None = _slot(_MASTER_DATA)
     is_safe_unique_party_containment_candidate: Callable[..., Any] | None = _slot(
-        _MASTER_DATA
+        _MASTER_DATA, absent=_master_data("is_safe_unique_party_containment_candidate")
     )
     normalize_finished_product_quality: Callable[..., Any] | None = _slot(_PROCESSING)
     parse_slice_quality_notes: Callable[..., Any] | None = _slot(_PROCESSING)
@@ -147,24 +200,18 @@ class TypedCompilePolicy(_PolicyGroup):
     published_quality_aliases: Callable[..., Any] | None = _slot(_PROCESSING)
     customer_activity_window_days: Callable[..., Any] | None = _slot(_PROCESSING)
     scope_processing_review_evidence: Callable[..., Any] | None = _slot(_PROCESSING)
-    parse_warehouse_event_input_components: Callable[..., Any] | None = _slot(_INVENTORY)
     # 人工编辑器交来的器具出入库事件负载补齐成负责方要的形状（方向、加工方、默认加工方式）。
     project_human_warehouse_event_payload: Callable[..., Any] | None = _slot(_INVENTORY)
     fill_warehouse_event_formal_semantic: Callable[..., Any] | None = _slot(_INVENTORY)
     warehouse_event_formal_link_summary: Callable[..., Any] | None = _slot(_INVENTORY)
     mail_evidence_missing_fields: Callable[..., Any] | None = _slot(_MAIL)
     resolve_mail_return_disposition: Callable[..., Any] | None = _slot(_MAIL)
-    compile_sales_payload: Callable[..., Any] | None = _slot(_SALES)
-    compile_sales_evidence: Callable[..., Any] | None = _slot(_SALES)
-    compile_customer_order_context: Callable[..., Any] | None = _slot(_SALES)
-    compile_slice_return_payload: Callable[..., Any] | None = _slot(_SALES)
     apply_sales_formal_identities: Callable[..., Any] | None = _slot(_SALES)
     sales_document_closure_risks: Callable[..., Any] | None = _slot(_SALES)
     slice_return_batch_context_attempted: Callable[..., Any] | None = _slot(
         _SALES
     )
     normalize_growth_worksheet_kind: Callable[..., Any] | None = _slot(_GROWTH)
-    TradeMasterDataError: type[Exception] | None = _slot(_MASTER_DATA)
     normalize_sales_treatment_state: Callable[..., Any] | None = _slot(_MASTER_DATA)
     normalize_human_sales_states: Callable[..., Any] | None = _slot(_MASTER_DATA)
     default_vat_rate: Callable[..., Any] | None = _slot(_SALES)
@@ -180,40 +227,14 @@ class DeterministicContextPolicy(_PolicyGroup):
 
 
 @dataclass(frozen=True, repr=False)
-class VisualVerifierPolicy(_PolicyGroup):
-    worksheet_material: str | None = _slot(_GROWTH)
-    is_own_company_identity: Callable[..., Any] | None = _slot(_MASTER_DATA)
-    own_company_prompt_rule: Callable[..., Any] | None = _slot(_MASTER_DATA)
-    GROWTH_WORKSHEET_KIND_VISUAL_TARGET_KIND: str | None = _slot(_GROWTH)
-    INVOICE_PARTY_DIRECTION_TARGET_KIND: str | None = _slot(_PROCUREMENT)
-    INVOICE_PARTY_DIRECTION_VALIDATION: Any = _slot(_PROCUREMENT)
-    is_invoice_party_direction_field: Callable[..., Any] | None = _slot(_PROCUREMENT)
-    is_warehouse_event_group_total_quantity_evidence: Callable[..., Any] | None = _slot(
-        _INVENTORY
-    )
-    WAREHOUSE_EVENT_INPUT_MATERIAL_TOTAL_TARGET_KIND: str | None = _slot(_INVENTORY)
-    is_warehouse_event_input_material_total_field: Callable[..., bool] | None = _slot(
-        _INVENTORY
-    )
-    warehouse_event_visual_reading_instruction: Callable[..., str | None] | None = _slot(
-        _INVENTORY
-    )
-    label_field_reading_instruction: Callable[..., str | None] | None = _slot(
-        _PROCESSING
-    )
-    missing_label_region_hint: Callable[[int], str] | None = _slot(_PROCESSING)
-    label_manifest_reading_instruction: str | None = _slot(_PROCESSING)
-
-
-@dataclass(frozen=True, repr=False)
 class ContextDataPolicy(_PolicyGroup):
-    sales_evidence_relation_baseline: Callable[..., Awaitable[Any]] | None = _slot(_SALES)
-    AGENT_MASTER_DATA_DOMAINS: Any = _slot(_MASTER_DATA)
-    search_master_data: Callable[..., Awaitable[Any]] | None = _slot(_MASTER_DATA)
+    AGENT_MASTER_DATA_DOMAINS: Any = _slot(_MASTER_DATA, absent=_agent_master_data_domains)
+    search_master_data: Callable[..., Awaitable[Any]] | None = _slot(
+        _MASTER_DATA, absent=_master_data("search_master_data")
+    )
     # 读单窗口随来源下发的已登记规格家族叫法与成员；没登记的企业不下发。
-    agent_spec_families: Callable[..., Awaitable[Any]] | None = _slot(_MASTER_DATA)
     load_party_alias_canonical_map: Callable[..., Awaitable[Any]] | None = _slot(
-        _MASTER_DATA
+        _MASTER_DATA, absent=_master_data("load_party_alias_canonical_map")
     )
     get_growth_dashboard_recent_lift_reference: Callable[..., Awaitable[Any]] | None = (
         _slot(_GROWTH)
@@ -238,65 +259,39 @@ class ContextDataPolicy(_PolicyGroup):
     coating_order_candidates: Callable[..., Awaitable[Any]] | None = _slot(_CRYSTAL_MATERIALS)
     # 企业在通用销售、采购关系候选上登记的扩展（扩展列与解释）；没登记的企业只读标准列。
     sales_relation_extension: Any = _slot(_SALES)
-    procurement_relation_extension: Any = _slot(_PROCUREMENT)
-    load_crystal_weight_ledger_for_visual: Callable[
-        ..., Awaitable[Any]
-    ] | None = _slot(_INVENTORY)
     # 读单认晶体号时“同一块”的称重容差（克）；没登记的企业按重量完全相等。
     ledger_weight_tolerance_g: Callable[[], Any] | None = _slot(_INVENTORY)
-    formal_sales_linkage_predicate: Callable[..., Any] | None = _slot(_MASTER_DATA)
-    resolve_master_data: Callable[..., Awaitable[Any]] | None = _slot(_MASTER_DATA)
+    resolve_master_data: Callable[..., Awaitable[Any]] | None = _slot(_MASTER_DATA, absent=_master_data("resolve"))
     remember_master_data_resolutions: Callable[..., Awaitable[Any]] | None = _slot(
-        _MASTER_DATA
+        _MASTER_DATA, absent=_master_data("remember_resolutions")
     )
 
 
 @dataclass(frozen=True, repr=False)
 class SemanticCompilePolicy(_PolicyGroup):
     same_batch_relation_dependencies: Callable[..., Any] | None = _slot(_SALES)
-    project_sales_evidence_relation: Callable[..., Any] | None = _slot(_SALES, record_types=_SALES_BATCH_ONLY)
+    same_batch_fee_dependencies: Callable[..., Any] | None = _slot(_PROCUREMENT)
+    # 收到的发票只留参考、不记账时，留给人看的理由。
+    procurement_invoice_context_reason_zh: str | None = _slot(_PROCUREMENT)
     prepare_office_daily_semantic_payload: Callable[..., Any] | None = _slot(_OFFICE_DAILY)
     _normalize_office_daily_semantics: Callable[..., Any] | None = _slot(_OFFICE_DAILY)
     _normalize_material_inventory_semantics: Callable[..., Any] | None = _slot(_INVENTORY)
-    source_time_rules: tuple[Any, ...] | None = _slot(_TRADE_ADAPTER)
+    source_time_rules: tuple[Any, ...] | None = _slot(_TRADE_ADAPTER, absent=())
     _normalize_explicit_semantic_identifiers: Callable[..., Any] | None = _slot(_MASTER_DATA)
     normalize_processing_quality_and_expand: Callable[..., Any] | None = _slot(_PROCESSING)
-    resolve_growth_worksheet_pair: Callable[..., Any] | None = _slot(_GROWTH)
-    normalize_growth_visual_payload: Callable[..., Any] | None = _slot(_GROWTH)
-    _normalize_growth_daily_semantics: Callable[..., Any] | None = _slot(_GROWTH)
-    _normalize_growth_cross_document_identity_leakage: Callable[..., Any] | None = _slot(
-        _GROWTH
-    )
     normalize_growth_stage_entries: Callable[..., Any] | None = _slot(_GROWTH)
     remap_growth_owner_risk_fields: Callable[..., Any] | None = _slot(_GROWTH)
     payload_after_nonblocking_secondary_stage_risks: Callable[..., Any] | None = _slot(
         _GROWTH
     )
-    processing_source_identifier_risks: Callable[..., Any] | None = _slot(_PROCESSING)
-    PROCESSING_COMPILER_KEYS: Any = _slot(_PROCESSING)
-    _normalize_processing_semantic_identifiers_and_count_units: (
-        Callable[..., Any] | None
-    ) = _slot(_PROCESSING)
-    _processing_source_spec_risks: Callable[..., Any] | None = _slot(_PROCESSING)
+    processing_source_identifier_risks: Callable[..., Any] | None = _slot(_PROCESSING, absent=_no_risks)
+    PROCESSING_COMPILER_KEYS: Any = _slot(_PROCESSING, absent=frozenset())
+    _processing_source_spec_risks: Callable[..., Any] | None = _slot(_PROCESSING, absent=_no_risks)
     _processing_uncertainties_after_unique_text_normalization: (
         Callable[..., Any] | None
-    ) = _slot(_PROCESSING)
-    _apply_complete_processing_pickup_missing_label_extractions: (
-        Callable[..., Any] | None
-    ) = _slot(_PROCESSING)
-    _apply_complete_processing_pickup_source_manifests: Callable[..., Any] | None = _slot(
-        _PROCESSING
-    )
-    _propagate_unique_processing_source_spec: Callable[..., Any] | None = _slot(
-        _PROCESSING
-    )
-    merge_same_event_pickup_candidates: Callable[..., Any] | None = _slot(
-        _PROCESSING
-    )
-    _assert_processing_task_source_identifier_coverage: Callable[..., Any] | None = _slot(
-        _PROCESSING
-    )
-    normalize_processing_source_shape: Callable[..., Any] | None = _slot(_PROCESSING)
+    ) = _slot(_PROCESSING, absent=_same_uncertainties)
+    apply_processing_default_report_scope: Callable[..., Any] | None = _slot(_PROCESSING)
+    normalize_processing_candidate_counts_and_units: Callable[..., Any] | None = _slot(_PROCESSING)
     apply_processing_seed_cut_text_rules: Callable[..., Any] | None = _slot(_PROCESSING)
     normalize_crystal_movement_business_purpose: Callable[..., Any] | None = _slot(
         _INVENTORY
@@ -307,17 +302,8 @@ class SemanticCompilePolicy(_PolicyGroup):
     _normalize_warehouse_event_semantic_enums: Callable[..., Any] | None = _slot(_INVENTORY)
     _warehouse_event_return_weight_uncertainties_after_complete_links: (
         Callable[..., Any] | None
-    ) = _slot(_INVENTORY)
-    _visual_risks_after_warehouse_event_weight_column_closure: Callable[..., Any] | None = _slot(
-        _INVENTORY
-    )
-    _visual_risks_after_warehouse_event_group_quantity_closure: Callable[..., Any] | None = _slot(
-        _INVENTORY
-    )
+    ) = _slot(_INVENTORY, absent=_same_uncertainties)
     _fold_warehouse_event_shipment_context_candidates: Callable[..., Any] | None = _slot(
-        _INVENTORY
-    )
-    _rewrite_folded_warehouse_event_effect_coverage: Callable[..., Any] | None = _slot(
         _INVENTORY
     )
     read_document_routing: Callable[..., Any] | None = _slot(_INVENTORY)
@@ -325,23 +311,12 @@ class SemanticCompilePolicy(_PolicyGroup):
     compile_warehouse_event_detail_supplements: Callable[..., Awaitable[Any]] | None = _slot(
         _INVENTORY
     )
-    PAYMENT_IDENTITY_TARGET_KIND: str | None = _slot(_PROCUREMENT)
-    _canonical_own_company_from_visual: Callable[..., Any] | None = _slot(_PROCUREMENT)
-    _targeted_payment_reference_from_visual: Callable[..., Any] | None = _slot(
-        _PROCUREMENT
-    )
     _customer_order_uncertainties_after_context_closure: Callable[..., Any] | None = _slot(
-        _PROCUREMENT
+        _PROCUREMENT, absent=_same_uncertainties
     )
     _procurement_payment_uncertainties_without_purchase_relation_questions: (
         Callable[..., Any] | None
-    ) = _slot(_PROCUREMENT)
-    _apply_visual_payment_identity_resolutions: Callable[..., Any] | None = _slot(
-        _PROCUREMENT
-    )
-    _apply_visual_payment_reference_resolutions: Callable[..., Any] | None = _slot(
-        _PROCUREMENT
-    )
+    ) = _slot(_PROCUREMENT_SETTLEMENT)
     _normalize_procurement_semantic_enums: Callable[..., Any] | None = _slot(_PROCUREMENT)
     _normalize_procurement_contract_receipt_uncertainty: Callable[..., Any] | None = _slot(
         _PROCUREMENT
@@ -349,10 +324,10 @@ class SemanticCompilePolicy(_PolicyGroup):
     _normalize_procurement_payment_semantic_enums: Callable[..., Any] | None = _slot(
         _PROCUREMENT
     )
-    invoice_direction_risks: Callable[..., Any] | None = _slot(_PROCUREMENT)
+    invoice_direction_risks: Callable[..., Any] | None = _slot(_PROCUREMENT, absent=_no_risks)
     normalize_mail_schedule_review_context: Callable[..., Any] | None = _slot(_MAIL)
     normalize_materialized_mail_context_uncertainties: Callable[..., Any] | None = _slot(
-        _MAIL
+        _MAIL, absent=_same_candidate
     )
     _enrich_mail_po_candidates_from_source_documents: Callable[..., Any] | None = _slot(
         _MAIL
@@ -360,35 +335,11 @@ class SemanticCompilePolicy(_PolicyGroup):
     _normalize_outgoing_mail_thread_context: Callable[..., Any] | None = _slot(
         _MAIL
     )
-    _mail_material_context_risks: Callable[..., Any] | None = _slot(_MAIL)
-    _normalize_mail_context_uncertainties: Callable[..., Any] | None = _slot(_MAIL)
-    _normalize_mail_candidate_value_shapes: Callable[..., Any] | None = _slot(_MAIL)
-    _normalize_mail_return_dispatch_semantics: Callable[..., Any] | None = _slot(
-        _MAIL
-    )
-    _normalize_mail_return_case_correction_semantics: Callable[..., Any] | None = _slot(
-        _MAIL
-    )
-    _is_structural_single_crystal_sales_quantity: Callable[..., Any] | None = _slot(_SALES, record_types=_SALES_BATCH_ONLY)
-    is_visual_identity_header_field: Callable[..., Any] | None = _slot(_SALES, record_types=_SALES_BATCH_ONLY)
-    _aggregate_sales_piece_count_fields: Callable[..., Any] | None = _slot(_SALES, record_types=_SALES_BATCH_ONLY)
-    project_sales_shipment_as_warehouse_event: Callable[..., Any] | None = _slot(_SALES)
-    _sales_optional_unreadable_address_after_verified_fulfillment: (
-        Callable[..., Any] | None
-    ) = _slot(_SALES, record_types=_SALES_BATCH_ONLY)
-    sales_customer_identity_risks: Callable[..., Any] | None = _slot(_SALES, record_types=_SALES_BATCH_ONLY)
     _normalize_sales_semantic_enums: Callable[..., Any] | None = _slot(_SALES)
-    _normalize_sales_rough_summary_and_detail_rows: Callable[..., Any] | None = _slot(
-        _SALES
-    )
-    _normalize_sales_semantic_uncertainties: Callable[..., Any] | None = _slot(_SALES)
-    visual_verification_after_sales_rough_weight_column_retype: (
-        Callable[..., Any] | None
-    ) = _slot(_SALES, record_types=_SALES_BATCH_ONLY)
     standard_spec_family_key: Callable[..., Any] | None = _slot(_MASTER_DATA)
     matched_unique_formal_customer: Callable[..., Any] | None = _slot(_MASTER_DATA)
     uncertainties_after_unique_formal_relation: Callable[..., Any] | None = _slot(
-        _MASTER_DATA
+        _MASTER_DATA, absent=_same_uncertainties
     )
     unique_formal_relation_closed_fields: Callable[..., Any] | None = _slot(_MASTER_DATA)
     relation_identifier_label_zh: Callable[..., Any] | None = _slot(_MASTER_DATA)
@@ -396,9 +347,6 @@ class SemanticCompilePolicy(_PolicyGroup):
     DOCUMENT_ROUTING_TABLE: Any = _slot(_MASTER_DATA)
     DOCUMENT_ROUTING_PROJECTORS: Any = _slot(_MASTER_DATA)
     DOCUMENT_ROUTING_COUNTERPARTY_FIELDS: Any = _slot(_MASTER_DATA)
-    project_sales_shipment_as_coating: Callable[..., Any] | None = _slot(
-        _CRYSTAL_MATERIALS
-    )
     prepare_return_payload: Callable[..., Any] | None = _slot(_CRYSTAL_MATERIALS)
 
 
@@ -406,29 +354,21 @@ class SemanticCompilePolicy(_PolicyGroup):
 class AgentServicesPolicy(_PolicyGroup):
     """Slots the agent-runtime service shells read outside the compilers proper."""
 
-    read_source_interpretation_history: Callable[..., Awaitable[Any]] | None = _slot(_PROCUREMENT)
-    # WeChat review experience pack: formal group names and the legacy review
-    # reason labels retained only for rendering historical Review rows.
-    growth_wechat_group_name: str | None = _slot(_DASHBOARD_MARVIS)
-    processing_wechat_group_name: str | None = _slot(_DASHBOARD_MARVIS)
-    trade_wechat_group_names: Any = _slot(_DASHBOARD_MARVIS)
-    legacy_review_reason_labels: Any = _slot(_DASHBOARD_MARVIS)
-    furnace_workshop_total: int | None = _slot(_GROWTH)
-    canonicalize_spec_syntax: Callable[..., Any] | None = _slot(_MASTER_DATA)
-    SERVER_EXACT_MATCH_METHODS: Any = _slot(_MASTER_DATA)
     remember_management_confirmed_alias: Callable[..., Awaitable[Any]] | None = _slot(
-        _MASTER_DATA
+        _MASTER_DATA, absent=_master_data("remember_confirmed_alias")
     )
-    unit_code: Callable[..., Any] | None = _slot(_MASTER_DATA)
+    unit_code: Callable[..., Any] | None = _slot(_MASTER_DATA, absent=_nothing)
     # (类型, 用途, 叫法) → 已登记受控值代码或 None；由启用的主数据模块按本企业已确认关系提供。
-    name_wording: Callable[..., Any] | None = _slot(_MASTER_DATA)
-    stage_master_data_entity: Callable[..., Awaitable[Any]] | None = _slot(_MASTER_DATA)
-    ensure_party_role: Callable[..., Awaitable[Any]] | None = _slot(_MASTER_DATA)
+    name_wording: Callable[..., Any] | None = _slot(_MASTER_DATA, absent=_nothing)
+    stage_master_data_entity: Callable[..., Awaitable[Any]] | None = _slot(
+        _MASTER_DATA, absent=_master_data("stage_entity_record")
+    )
+    ensure_party_role: Callable[..., Awaitable[Any]] | None = _slot(
+        _MASTER_DATA, absent=_master_data("ensure_party_role")
+    )
     processing_source_crystal_ids: Callable[..., Any] | None = _slot(_PROCESSING)
     finished_product_quality_totals: Callable[..., Any] | None = _slot(_PROCESSING)
-    obsolete_inspected_return_candidate_refs: Callable[..., Any] | None = _slot(
-        _CRYSTAL_MATERIALS
-    )
+    obsolete_inspected_return_candidate_refs: Callable[..., Any] | None = _slot(_CRYSTAL_MATERIALS, absent=_no_refs)
     is_coating_outbound_text: Callable[..., Any] | None = _slot(_CRYSTAL_MATERIALS)
     is_coating_return_event: Callable[..., Any] | None = _slot(_CRYSTAL_MATERIALS)
     procurement_amount_candidates: Callable[..., Any] | None = _slot(_PROCUREMENT)
@@ -438,7 +378,7 @@ class AgentServicesPolicy(_PolicyGroup):
     # ``(agent_name, record_type, field_path)`` triples whose Review field has a
     # formal resolution path even though the field is not a leaf of the record's
     # own facts schema.  The platform only membership-tests this set.
-    owner_answerable_review_field_overrides: Any = _slot(_TRADE_ADAPTER)
+    owner_answerable_review_field_overrides: Any = _slot(_TRADE_ADAPTER, absent=frozenset())
 
 
 @dataclass(frozen=True, repr=False)
@@ -456,9 +396,7 @@ class OwnerPolicy(_PolicyGroup):
     apply_coating_outbound_payload: Callable[..., Awaitable[Any]] | None = _slot(
         _CRYSTAL_MATERIALS
     )
-    coating_return_relation_risk: Callable[..., Any] | None = _slot(
-        _CRYSTAL_MATERIALS
-    )
+    coating_return_relation_risk: Callable[..., Any] | None = _slot(_CRYSTAL_MATERIALS, absent=_nothing)
     readback_coating_return_outcome_totals: (
         Callable[..., Awaitable[Any]] | None
     ) = _slot(_CRYSTAL_MATERIALS)
@@ -473,20 +411,6 @@ class OwnerPolicy(_PolicyGroup):
     ) = _slot(_GROWTH)
     find_growth_stage_conflicts: Callable[..., Any] | None = _slot(_GROWTH)
     growth_stage_duplicate_conflicts: Callable[..., Any] | None = _slot(_GROWTH)
-    growth_crystal_prep_identity_conflict_risks: Callable[..., Any] | None = _slot(
-        _GROWTH
-    )
-    growth_crystal_prep_sequence_conflict_risks: Callable[..., Any] | None = _slot(
-        _GROWTH
-    )
-    growth_crystal_prep_batch_gap_risks: Callable[..., Any] | None = _slot(_GROWTH)
-    growth_crystal_prep_duplicate_identity_conflict_risks: (
-        Callable[..., Any] | None
-    ) = _slot(_GROWTH)
-    confirmed_growth_prediction_drift_events: Callable[..., Any] | None = _slot(_GROWTH)
-    confirmed_growth_prep_terminal_identity_ids: Callable[..., Any] | None = _slot(
-        _GROWTH
-    )
     growth_import_owner_risk: Callable[..., Any] | None = _slot(_GROWTH)
     partition_growth_owner_preview: Callable[..., Awaitable[Any]] | None = _slot(_GROWTH)
     growth_review_timeline_override: Callable[..., Any] | None = _slot(_GROWTH)
@@ -495,10 +419,8 @@ class OwnerPolicy(_PolicyGroup):
     ) = _slot(_GROWTH)
     # 器具出入库事件（登记方声明哪几种记录是这类事件）：写入被内核拦下时 → 带最接近正式单据逐件差额的审核风险。
     warehouse_event_record_types: Any = _slot(_INVENTORY)
-    warehouse_event_apply_error_risk: Callable[..., Awaitable[Any]] | None = _slot(
-        _INVENTORY
-    )
-    TRADE_ADAPTER_RECORD_TYPES: Any = _slot(_TRADE_ADAPTER)
+    warehouse_event_apply_error_risk: Callable[..., Awaitable[Any]] | None = _slot(_INVENTORY, absent=_nothing_async)
+    TRADE_ADAPTER_RECORD_TYPES: Any = _slot(_TRADE_ADAPTER, absent=frozenset())
     apply_trade_record: Callable[..., Awaitable[Any]] | None = _slot(
         _TRADE_ADAPTER
     )
@@ -508,7 +430,6 @@ class OwnerPolicy(_PolicyGroup):
     apply_mail_evidence_link: Callable[..., Awaitable[Any]] | None = _slot(_MAIL)
     preview_mail_evidence_link: Callable[..., Awaitable[Any]] | None = _slot(_MAIL)
     spec_text_variants: Callable[..., Any] | None = _slot(_MASTER_DATA)
-    TradeMasterDataError: type[Exception] | None = _slot(_MASTER_DATA)
     structure_trade_record_payload: Callable[..., Awaitable[Any]] | None = _slot(
         _MASTER_DATA
     )
@@ -531,18 +452,14 @@ class OwnerPolicy(_PolicyGroup):
     preview_processing_chain_result: Callable[..., Awaitable[Any]] | None = _slot(
         _PROCESSING
     )
-    processing_event_package_spec_conflict: Callable[..., Awaitable[Any]] | None = (
-        _slot(_PROCESSING)
+    processing_event_package_spec_conflict: Callable[..., Awaitable[Any]] | None = _slot(
+        _PROCESSING, absent=_nothing_async
     )
-    processing_pickup_requirement_risk: Callable[..., Any] | None = _slot(
-        _PROCESSING
-    )
-    processing_slice_count_error_risk: Callable[..., Any] | None = _slot(
-        _PROCESSING
-    )
+    processing_pickup_requirement_risk: Callable[..., Any] | None = _slot(_PROCESSING, absent=_nothing)
+    processing_slice_count_error_risk: Callable[..., Any] | None = _slot(_PROCESSING, absent=_nothing)
     processing_correction_override: Callable[..., Any] | None = _slot(_PROCESSING)
     processing_pickup_confirmed_crystal_ids: Callable[..., Any] | None = _slot(_PROCESSING)
-    partition_processing_owner_preview: Callable[..., Awaitable[Any]] | None = _slot(_PROCESSING)
+    partition_processing_owner_preview: Callable[..., Awaitable[Any]] | None = _slot(_PROCESSING, absent=None)
     match_recorded_processing_task: Callable[..., Awaitable[Any]] | None = _slot(_PROCESSING)
     processing_source_row_keys: Callable[..., Any] | None = _slot(_PROCESSING)
     normalize_low_risk_processing_tasks: Callable[..., Awaitable[Any]] | None = (
@@ -566,13 +483,13 @@ class OwnerPolicy(_PolicyGroup):
     )
     apply_procurement_payment_evidence_payload: (
         Callable[..., Awaitable[Any]] | None
-    ) = _slot(_PROCUREMENT)
+    ) = _slot(_PROCUREMENT_SETTLEMENT)
     preview_procurement_invoice_payload: Callable[..., Awaitable[Any]] | None = _slot(
         _PROCUREMENT
     )
     preview_procurement_payment_evidence_payload: (
         Callable[..., Awaitable[Any]] | None
-    ) = _slot(_PROCUREMENT)
+    ) = _slot(_PROCUREMENT_SETTLEMENT)
     normalize_material_command: Callable[..., Awaitable[Any]] | None = _slot(
         _INVENTORY
     )
@@ -586,9 +503,8 @@ class SemanticPreparation:
     """One customer's fixed preparation stages and independent checkpoint path."""
 
     prepare_payload: Callable[..., tuple[dict[str, Any], dict[str, Any] | None]]
-    prepare_candidates: Callable[..., tuple[list[tuple[int, Any]], list[dict[str, Any]]]]
+    prepare_candidates: Callable[..., tuple[list[dict[str, Any]], list[Any]]]
     prepare_checkpoint_payload: Callable[..., dict[str, Any]]
-    finalize_candidates: Callable[..., list[Any]] | None = None
 
 
 @dataclass(frozen=True)
@@ -603,7 +519,6 @@ class CompilerPolicyContribution:
     module_id: str
     typed: TypedCompilePolicy = TypedCompilePolicy()
     deterministic: DeterministicContextPolicy = DeterministicContextPolicy()
-    visual: VisualVerifierPolicy = VisualVerifierPolicy()
     context_data: ContextDataPolicy = ContextDataPolicy()
     semantic: SemanticCompilePolicy = SemanticCompilePolicy()
     services: AgentServicesPolicy = AgentServicesPolicy()
@@ -619,7 +534,6 @@ class CompilerPolicy:
     spec_only: bool
     typed: TypedCompilePolicy
     deterministic: DeterministicContextPolicy
-    visual: VisualVerifierPolicy
     context_data: ContextDataPolicy
     semantic: SemanticCompilePolicy
     services: AgentServicesPolicy
@@ -633,7 +547,6 @@ class CompilerPolicy:
 _POLICY_GROUP_TYPES = {
     "typed": TypedCompilePolicy,
     "deterministic": DeterministicContextPolicy,
-    "visual": VisualVerifierPolicy,
     "context_data": ContextDataPolicy,
     "semantic": SemanticCompilePolicy,
     "services": AgentServicesPolicy,
@@ -738,7 +651,7 @@ def assemble_compiler_policy(registry: Any) -> CompilerPolicy:
                     raise ValueError(
                         f"compiler_policy_slot_missing:{group}.{slot.name}"
                     )
-                value = AbsentModuleSlot(
+                value = slot.metadata["absent"] if "absent" in slot.metadata else AbsentModuleSlot(
                     module_id=provider, group=group, slot=slot.name, registry=registry,
                 )
             values[slot.name] = value
@@ -759,6 +672,28 @@ def compiler_policy() -> CompilerPolicy:
     from .agent_host import installed_agent_host
 
     return installed_agent_host().compiler_policy
+
+
+def same_batch_dependencies(compiled: Any) -> dict[str, tuple[str, ...]]:
+    """同批里要等别的命令先写完才认得出原单的：{命令: 要等的命令}。交单试核对跳过它们，正式写账排在后面并重查一次。"""
+
+    semantic = compiler_policy().semantic
+    kinds = {candidate.record_type for candidate in compiled.candidates}
+    return {
+        **(semantic.same_batch_relation_dependencies(compiled) if "sales_batch" in kinds else {}),
+        **same_batch_fees({"candidate_ref": item.candidate_ref, "record_type": item.record_type,
+                           "source_refs": item.source_refs, "facts": item.command.get("payload") or {}}
+                          for item in compiled.candidates),
+    }
+
+
+def same_batch_fees(records: Any) -> dict[str, tuple[str, ...]]:
+    """同批外发带的加工费：{费用记录: 外发记录}。它是外发的附属：等外发先写，也不和外发争来源的主件。"""
+
+    records = [{**item, "source_refs": item.get("source_refs") or (), "facts": item.get("facts") or {}} for item in records]
+    if not any(item.get("record_type") == "procurement_batch" for item in records):
+        return {}
+    return compiler_policy().semantic.same_batch_fee_dependencies(records)
 
 
 def semantic_preparation() -> SemanticPreparation:
@@ -793,14 +728,14 @@ def generic_compiler_policy(module_id: str) -> CompilerPolicyContribution:
     def prepare_payload(*, agent_name, semantic_payload, source_catalog, tool_bundle, **_):
         return checkpoint(semantic_payload, agent_name=agent_name, source_catalog=source_catalog), tool_bundle
 
-    def prepare_candidates(*, semantic_payload, raw_effect_coverage, agent_name, **_):
-        candidates = list(enumerate(semantic_payload.get("candidates") or []))
-        for _, candidate in candidates:
+    def prepare_candidates(*, semantic_payload, agent_name, **_):
+        candidates = list(semantic_payload.get("candidates") or [])
+        for candidate in candidates:
             if not isinstance(candidate, dict) or get_runtime_record_spec(
                 candidate.get("record_type"), agent_name=agent_name
             ) is None:
                 raise ValueError("该岗位没有对应记录规格")
-        return candidates, raw_effect_coverage
+        return candidates, []
 
     def materialize(*, spec, payload, source_refs, source_catalog, **_):
         from .agent_host import get_business_write_owner
@@ -821,43 +756,3 @@ def generic_compiler_policy(module_id: str) -> CompilerPolicyContribution:
         module_id=module_id, compile_owner_payload=materialize,
         preparation=SemanticPreparation(prepare_payload, prepare_candidates, checkpoint),
     )
-
-
-def native_movement_contract():
-    """只在本档案唯一的内置编译装配中取已装领域提供项，企业编译器不走此路。"""
-    from .agent_host import installed_agent_host
-
-    host = installed_agent_host()
-    policy = host.compiler_policy
-    if not policy.spec_only or not policy.preparation or not policy.compile_owner_payload:
-        raise PermissionError("未启用通用收发货编译")
-    resolve = host.registry.resolve_capability
-    model = resolve("trade.order-lifecycle", "Movement")
-    action_type = resolve("trade.order-lifecycle", "NativeAction")
-    owners = {}
-    for capability in ("procurement.receiving", "sales.fulfillment"):
-        actions = resolve(capability, "native_actions")()
-        if not actions:
-            raise ValueError("收发货负责方未配置")
-        for action in actions:
-            if (not isinstance(action, action_type) or not action.record_type
-                    or action.record_type in owners or not callable(action.preview)):
-                raise ValueError("收发货负责方冲突或缺少预演")
-            owners[action.record_type] = action
-    return model, owners
-
-
-def compile_movement(payload, *, receipt: int):
-    from .agent_runtime_bindings import GENERIC_READER
-
-    if type(receipt) is not int or receipt <= 0:
-        raise ValueError("缺少正式来源")
-    catalog = {f"wechat:{receipt}": {"source_id": receipt}}
-    data, _ = semantic_preparation().prepare_payload(agent_name=GENERIC_READER, semantic_payload=payload,
-                                                       source_catalog=catalog, tool_bundle=None)
-    model, owners = native_movement_contract()
-    request = model.model_validate(data)
-    owner = owners.get(request.record_type)
-    if not owner:
-        raise ValueError("未启用此单据动作")
-    return owner, request

@@ -122,7 +122,7 @@ def _source_ingress(symbol: str) -> Any:
 
 
 def _ledger():
-    return _operations("ErpClient").from_settings()
+    return _operations("ErpClient").for_reader_records()
 
 
 def _ledger_errors() -> tuple[type[BaseException], ...]:

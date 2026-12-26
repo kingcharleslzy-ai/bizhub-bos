@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from calendar import monthrange
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
@@ -29,25 +28,6 @@ FIGURES = ("funds", "receivable", "payable", "stock", "net_sales")
 PARTY_REPORTS = {"receivable": "Accounts Receivable", "payable": "Accounts Payable"}
 _ORDER = "posting_date desc, creation desc, name desc"
 _MAX_PAGE = 200
-_FIELD = re.compile(r"^[a-z_][a-z0-9_]{0,60}$")
-_OPS = frozenset({"=", "!=", ">", "<", ">=", "<=", "in", "not in", "between", "like", "is"})
-# 年度汇总等“所选期间单据金额”只开放页面已用的单据和金额栏；值为该栏的币种栏，None 表示公司本位币。
-DOCUMENT_AMOUNTS = {
-    "Sales Invoice": {"grand_total": "currency", "base_grand_total": None, "base_net_total": None,
-                      "outstanding_amount": "party_account_currency"},
-    "Purchase Invoice": {"grand_total": "currency", "base_grand_total": None, "base_net_total": None,
-                         "outstanding_amount": "party_account_currency"},
-    "Payment Entry": {"paid_amount": "paid_from_account_currency", "base_paid_amount": None,
-                      "received_amount": "paid_to_account_currency"},
-    "Sales Order": {"grand_total": "currency", "base_grand_total": None, "base_net_total": None},
-    "Purchase Order": {"grand_total": "currency", "base_grand_total": None, "base_net_total": None},
-    "Delivery Note": {"grand_total": "currency", "base_grand_total": None, "base_net_total": None},
-    "Purchase Receipt": {"grand_total": "currency", "base_grand_total": None, "base_net_total": None},
-}
-_PARTY_FIELD = {"Sales Invoice": "customer_name", "Purchase Invoice": "supplier_name", "Payment Entry": "party_name",
-                "Sales Order": "customer_name", "Purchase Order": "supplier_name", "Delivery Note": "customer_name",
-                "Purchase Receipt": "supplier_name"}
-_ORDER_DATE = {"Sales Order": "transaction_date", "Purchase Order": "transaction_date"}
 
 
 class FundsRefused(ValueError):
@@ -454,38 +434,6 @@ async def figure_lines(erp, *, company: str, figure: str, month: str, today: dat
         # 与五数同口径：期末前没有任何过账（库存看库存流水）就说未初始化，不给“0”。
         return dict(status="uninitialized", figure=figure, lines=[], listed=0, total_count=0)
     return dict(status="ok", figure=figure, from_date=start.isoformat(), as_of=end.isoformat(), **page)
-
-
-def _clean_filters(raw: Any) -> list:
-    if isinstance(raw, str):
-        raw = json.loads(raw or "[]")
-    if not isinstance(raw, list):
-        raise ValueError("筛选写成 [栏, 条件, 值] 的清单")
-    cleaned = []
-    for item in raw:
-        if (not isinstance(item, list) or len(item) != 3 or not isinstance(item[0], str)
-                or not _FIELD.match(item[0]) or item[1] not in _OPS or item[0] in {"company", "creation"}):
-            raise ValueError("筛选写成 [栏, 条件, 值]，公司由本站确定")
-        cleaned.append(list(item))
-    return cleaned
-
-
-async def document_lines(erp, *, company: str, doctype: str, amount_field: str, filters: Any, offset: int = 0,
-                         limit: int = 10, snapshot: str = "", version: str = "") -> dict:
-    """年度汇总等单据金额的同条件分页：首页可快开，继续翻到最后一笔，合计用同一筛选取。"""
-    amounts = DOCUMENT_AMOUNTS.get(doctype) or {}
-    if amount_field not in amounts:
-        raise ValueError("未登记的单据或金额栏")
-    offset, limit = _page(offset, limit)
-    conditions = [["company", "=", company], *_clean_filters(filters)]
-    # 原币金额不同币种不能相加：和合计同一次查询按币种分组，多于一种就请改用本位币栏。
-    currency_field = amounts[amount_field]
-    when = _ORDER_DATE.get(doctype, "posting_date")
-    fields = ["name", when, _PARTY_FIELD[doctype], "docstatus", amount_field, *([currency_field] if currency_field else [])]
-    page = await _list_page(erp, doctype, conditions, fields, amount_field, offset, limit,
-                            order=f"{when} desc, creation desc, name desc", snapshot=snapshot, version=version,
-                            currency_field=currency_field)
-    return dict(status="ok", **page)
 
 
 # —— 写入：手续费分录与内部划转对账 ——

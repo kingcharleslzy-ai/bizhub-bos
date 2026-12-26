@@ -8,8 +8,6 @@ export type BigScreenTone = 'ember' | 'laser' | 'laser-dim' | 'ink-2'
 export interface BigScreenConfig {
   /** 标题下一行：“生产控制屏 · A · B 产品”，products 那几个词加亮。 */
   subtitle: { lead: string; products: string[]; noun: string }
-  /** 控制室接口没给标题时用的标题。 */
-  fallbackTitle: string
   /** 电费户头的简称：户头名里含哪个词就简写成哪个；状态栏写“简称 余额”。 */
   electricityShortNames: string[]
   /** 邮件：哪些健康项算邮件同步、哪些告警词算邮件，事实报表快照过期时那句话。 */
@@ -24,7 +22,6 @@ export interface BigScreenConfig {
 
 export const DEFAULT_BIG_SCREEN_CONFIG: BigScreenConfig = {
   subtitle: { lead: '控制屏', products: [], noun: '' },
-  fallbackTitle: '控制屏',
   electricityShortNames: [],
   mail: { coverageNames: ['邮件同步'], alertKeywords: ['邮件', 'mail', 'outlook'], factReportStale: '邮件快照待刷新' },
   maskedMetrics: [],

@@ -15,6 +15,8 @@ bizhub_prepared_reports = [
 ]
 
 bizhub_stock_crystal_size = ["bizhub_erp.production_attention.find_crystal_size"]
+# 出厂左菜单是哪一份；公司自己的应用另带一份时在它自己的 hooks 里登记，后装的算数（customize.catalog 交给外面的 AI）。
+bizhub_menu = ["BizHub Menu"]
 # 打印模板里可用的二维码：直接用 Frappe 自带的出码函数（打印格式编辑器的二维码块也是它），批次标签用它把批次号印成码。
 jinja = {"methods": ["frappe.utils.print_format_generator.get_qr_code"]}
 
@@ -25,11 +27,18 @@ after_migrate = [
     "bizhub_erp.production_permissions.seed_missing_records",
     "bizhub_erp.production_permissions.sync_stocktake_check_permissions",
     "bizhub_erp.production_permissions.allow_stock_balance_report",
+    "bizhub_erp.attention_patrol.keep_run_logs",
+    "bizhub_erp.money_common.seed_company_basics",
+    "bizhub_erp.assistants.prepare",
 ]
 # 新装时 fixtures 在 after_install 之后才载入；本应用角色由 seed_missing_records 建好后再补报表角色。
 after_sync = [
     "bizhub_erp.production_permissions.seed_missing_records",
+    "bizhub_erp.production_permissions.close_builtin_assistant",
     "bizhub_erp.production_permissions.allow_stock_balance_report",
+    "bizhub_erp.attention_patrol.keep_run_logs",
+    "bizhub_erp.money_common.seed_company_basics",
+    "bizhub_erp.assistants.prepare",
 ]
 
 # 我们自己的栏位、会计维度、提醒进版本库；装应用或 migrate 时载入（Frappe 每次整条重写），ERPNext 升级不丢。
@@ -61,6 +70,10 @@ fixtures = [
 # 库存单总账不记往来方，加工方和备注不进账，改了不重过账；加工方名称随加工方一起带出，同样放开。
 # 链接栏显示名称（Frappe 自带“链接栏显示标题”）：货品号是内部编号（BH-M-…）、仓库名带公司缩写后缀，
 # ERPNext 桌面、总监出的表照 frappe.desk.link_title 显示货品名、仓库名（所有者 12-09 嫌总监表里有内部用语，#3994）。
+# 评论不留修改记录：读单和值班台报平安是反复改写同一条评论，官方每改一次记一条，样板机一小时近百条、一年上百万条（#4795）。
+# 评论被人改过，仍看得到最后谁改的、几时改的，只是不留改前的字。
+# 备注、说明、暂停付款原因、打印语言打印时不出：读单写给自己人看的话会交到客户、供应商手上（#4795）。发票、委外单的备注官方本来就不印。
+# 财务、销售、采购、仓管四个岗位先有名字、不带权限：助手单“谁能找它”要能勾到；权限仍由老板第一次给人选岗位时开（#4835）。
 
 
 scheduler_events = {
@@ -73,6 +86,12 @@ scheduler_events = {
     "cron": {
         "*/5 * * * *": [
             "bizhub_erp.prepared_reports.refresh_recent",
+        ],
+        # 软提醒巡检：整轮一个任务，不挂单据事件（逐单入队曾压满后台队列，#4704）。
+        "*/10 * * * *": [
+            "bizhub_erp.attention_patrol.subcontracting",
+            "bizhub_erp.attention_patrol.stock",
+            "bizhub_erp.bank_proof_attention.patrol",
         ],
     },
 }
@@ -92,20 +111,45 @@ extend_doctype_class = {
     "Prepared Report": "bizhub_erp.prepared_reports.PreparedReportMixin",
     "Notification Log": "bizhub_erp.prepared_reports.PreparedReportNotificationMixin",
     "Shipment": ["bizhub_erp.shipment.CarrierObservation"],
+    "Serial and Batch Bundle": "bizhub_erp.stock_batch_rules.RevisionBatchBundle",
+    "Email Account": "bizhub_erp.mail_receive.EmailAccountMixin",
+    "Sales Order Item": "bizhub_erp.native_attention.SalesOrderLine",
+    "Payment Entry": "bizhub_erp.money_common.AllocationReminder",
+    "VAT Invoice": "bizhub_erp.money_common.AllocationReminder",
 }
 
 before_request = ["bizhub_erp.files.keep_archive_cache_partition"]
 after_request = ["bizhub_erp.files.cache_archive_image"]
+# 外面的 AI 自助登记：官方照旧，只改拒绝时的错误名，WorkBuddy 才接得上（#4834）。
+override_whitelisted_methods = {
+    "frappe.integrations.oauth2.register_client": "bizhub_erp.customize.register_client",
+    # 看不到成本栏的人换个接口也要不到成本，原因在 cost_access。packed_item 那条是官方取价的另一个叫法。
+    "erpnext.stock.get_item_details.get_item_details": "bizhub_erp.cost_access.get_item_details",
+    "erpnext.stock.doctype.packed_item.packed_item.get_item_details": "bizhub_erp.cost_access.get_item_details",
+    "erpnext.stock.get_item_details.get_valuation_rate": "bizhub_erp.cost_access.get_valuation_rate",
+    "erpnext.stock.utils.get_incoming_rate": "bizhub_erp.cost_access.get_incoming_rate",
+    "erpnext.stock.utils.get_stock_balance": "bizhub_erp.cost_access.get_stock_balance",
+    "erpnext.stock.doctype.quick_stock_balance.quick_stock_balance.get_stock_item_details":
+        "bizhub_erp.cost_access.get_stock_item_details",
+}
 
 doc_events = {
     "*": {"on_cancel": "bizhub_erp.native_attention.close_cancelled_document_todos",
           "before_insert": "bizhub_erp.ledger_apply.require_assistant_source_key"},
-    "Payment Entry": {"validate": "bizhub_erp.money_common.check_duplicate_payment"},
+    "Payment Entry": {"validate": "bizhub_erp.money_common.check_duplicate_payment",
+                      "before_print": "bizhub_erp.bank_proof_attention.print_plain_reference"},
+    "Company": {"on_update": "bizhub_erp.money_common.ensure_company_basics"},
+    # 助手改名：写给它的规矩“（只给某某）”在这里跟着改，页面、总管、外面的 AI 改名都走到（#4835）。
+    "Flow Agent": {"after_rename": "bizhub_erp.assistants.follow_rename"},
+    # 外面的 AI 用本人账号登录：登记时只收跳回本人电脑的地址，原因写在函数里（所有者 12-24，#4834）。
+    "OAuth Client": {"validate": "bizhub_erp.customize.only_back_to_own_computer"},
     "File": {"after_insert": "bizhub_erp.files.queue_thumbnail",
              "on_trash": "bizhub_erp.files.remove_thumbnail"},
     "Shipment": {"on_update": "bizhub_erp.shipment.record_manual_event"},
     # 批次打开了改名（属性设置 Batch-main-allow_rename）：改名前挡合并和老式流水引用（#4590）。
     "Batch": {"before_rename": "bizhub_erp.stock_batch_rules.guard_batch_rename"},
+    # 只在库存单“作废＋修订”提交时生效：同一时刻的流水保持原单的先后（#4698）。
+    "Stock Ledger Entry": {"before_insert": "bizhub_erp.stock_batch_rules.restore_ledger_position"},
     "Production Run": {
         "validate": [
             "bizhub_erp.production_runs.validate_production_run",
@@ -138,12 +182,15 @@ doc_events = {
         "on_cancel": "bizhub_erp.production_attention.on_receipt_changed",
         "on_update_after_submit": "bizhub_erp.production_attention.on_receipt_changed",
     },
+    # 期初货放在哪个仓，以后到货、发货就默认走哪个仓（#4795）。
+    "Stock Reconciliation": {"on_submit": "bizhub_erp.stock_attention.keep_opening_warehouse"},
     "Delivery Note": {
         "before_submit": "bizhub_erp.stock_attention.validate_delivery",
-        "on_submit": "bizhub_erp.return_claims.delivery_changed",
-        "on_cancel": "bizhub_erp.return_claims.delivery_changed",
+        "on_submit": ["bizhub_erp.return_claims.delivery_changed", "bizhub_erp.subcontract_attention.bill_good_pieces"],
+        "on_cancel": ["bizhub_erp.return_claims.delivery_changed", "bizhub_erp.subcontract_attention.cancel_good_piece_bills"],
         "on_update_after_submit": "bizhub_erp.return_claims.delivery_changed",
     },
+    "Subcontracting Receipt": {"on_submit": "bizhub_erp.subcontract_attention.bill_good_pieces", "on_cancel": "bizhub_erp.subcontract_attention.cancel_good_piece_bills"},
     "Notification Log": {"after_insert": "bizhub_erp.ledger_apply.remind_from_notification"},
     # 发货单提交／作废、关闭、少发结清都经原生 set_status 落到订单 on_change：当场关掉已发完行的交期关注（所有者 12-07）。
     "Sales Order": {"on_change": "bizhub_erp.ledger_apply.sales_order_delivery_changed"},

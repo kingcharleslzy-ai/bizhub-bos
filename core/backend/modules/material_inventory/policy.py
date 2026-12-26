@@ -4,7 +4,7 @@
 ``material_inventory.policy.<模块号>`` 能力取到；必须恰好一家提供，否则拒绝运行。
 
 口子分两类：
-- 客户规则：物料别名从哪本主数据读、采购认领怎么随收货冲销联动、物料台账的来源说明。
+- 客户规则：物料台账的来源说明。
 - 还放在客户模块里的通用小工具（写入时间、写入日期）。它们挪进通用层后，就从这里
   删掉对应口子，改为直接引用。
 """
@@ -23,8 +23,6 @@ CONTRIBUTION_SYMBOL = "material_inventory_policy_contribution"
 @dataclass(frozen=True)
 class MaterialInventoryPolicy:
     # 客户规则
-    # (db, "material", statuses=...) → 物料别名行。
-    aliases_for: Callable[..., Any]
     # 物料台账页上的来源与写入边界说明。
     materials_contract: Callable[[], dict[str, Any]]
 

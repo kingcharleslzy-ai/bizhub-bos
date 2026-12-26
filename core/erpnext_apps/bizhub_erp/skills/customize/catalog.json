@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "settings": [
+    {"key": "allow_negative_stock", "label": "允许负库存", "note": "库存不够也能出库", "doctype": "Stock Settings", "field": "allow_negative_stock", "type": "check", "featured": true,
+     "impact": {"1": "库存不够的出库单也能记，账上会出现负数，成本先按估的算，补了入库才准。", "0": "库存不够的出库单会存不下来，要先补入库。"}},
+    {"key": "so_required", "label": "发货单、销售单必须先有销售订单", "note": "没有订单就先补订单", "doctype": "Selling Settings", "field": "so_required", "type": "yesno", "featured": true,
+     "impact": {"Yes": "没挂销售订单的发货单、销售单会记不进去，自动读单记的也一样。", "No": "没有销售订单也能直接记发货单、销售单。"}},
+    {"key": "po_required", "label": "采购收货单、应付单必须先有采购订单", "note": "没有订单就先补订单", "doctype": "Buying Settings", "field": "po_required", "type": "yesno", "featured": true,
+     "impact": {"Yes": "没挂采购订单的收货单、应付单会记不进去，自动读单记的也一样。", "No": "没有采购订单也能直接记收货单、应付单。"}},
+    {"key": "validate_selling_price", "label": "售价低于进价时拦下", "note": "拦下来问，不直接记", "doctype": "Selling Settings", "field": "validate_selling_price", "type": "check", "featured": true,
+     "impact": {"1": "卖得比进价或库存成本还低的单子会记不进去。", "0": "卖得比进价低也照常记。"}},
+    {"key": "over_delivery_receipt_allowance", "label": "超发、超收允许比例", "note": "比订单多出来的，多少以内放行", "doctype": "Stock Settings", "field": "over_delivery_receipt_allowance", "type": "percent", "options": ["0", "3", "5", "10"], "featured": true,
+     "impact": {"*": "比订单多出的数量超过这个比例，发货单、收货单会记不进去。"}},
+    {"key": "action_if_quality_inspection_is_rejected", "label": "质检不合格时", "note": "", "doctype": "Stock Settings", "field": "action_if_quality_inspection_is_rejected", "type": "select", "options": {"Stop": "拦下", "Warn": "只提醒"}, "featured": true,
+     "impact": {"Stop": "质检不合格的货，出入库单会记不进去。", "Warn": "质检不合格的货照常出入库，只提醒一句。"}},
+    {"key": "allow_negative_stock_for_batch", "label": "批次允许负库存", "note": "某一批不够也能从这一批出", "doctype": "Stock Settings", "field": "allow_negative_stock_for_batch", "type": "check",
+     "impact": {"1": "某一批数量不够也能从这一批出库，这一批的账会变成负数。", "0": "某一批数量不够时，这一批的出库单会记不进去。"}},
+    {"key": "stock_frozen_upto", "label": "库存冻结到", "note": "这一天以前的库存账不许再改", "doctype": "Stock Settings", "field": "stock_frozen_upto", "type": "date",
+     "impact": {"*": "这一天和以前的出入库单不能再补、不能再改。"}},
+    {"key": "dn_required", "label": "销售单必须先有发货单", "note": "没有发货单就先补发货单", "doctype": "Selling Settings", "field": "dn_required", "type": "yesno",
+     "impact": {"Yes": "没挂发货单的销售单会记不进去，自动读单记的也一样。", "No": "没有发货单也能直接记销售单。"}},
+    {"key": "maintain_same_sales_rate", "label": "整条销售流程保持同一单价", "note": "订单、发货、销售单的单价要一样", "doctype": "Selling Settings", "field": "maintain_same_sales_rate", "type": "check",
+     "impact": {"1": "发货单、销售单的单价和订单对不上时会按账本的设定拦下或提醒。", "0": "后面单子的单价可以和订单不一样。"}},
+    {"key": "pr_required", "label": "采购应付单必须先有收货单", "note": "没有收货单就先补收货单", "doctype": "Buying Settings", "field": "pr_required", "type": "yesno",
+     "impact": {"Yes": "没挂收货单的应付单会记不进去，自动读单记的也一样。", "No": "没有收货单也能直接记应付单。"}},
+    {"key": "maintain_same_rate", "label": "整条采购流程保持同一单价", "note": "订单、收货、应付单的单价要一样", "doctype": "Buying Settings", "field": "maintain_same_rate", "type": "check",
+     "impact": {"1": "收货单、应付单的单价和订单对不上时会按账本的设定拦下或提醒。", "0": "后面单子的单价可以和订单不一样。"}},
+    {"key": "over_billing_allowance", "label": "超额开票允许比例", "note": "比订单多开的金额，多少以内放行", "doctype": "Accounts Settings", "field": "over_billing_allowance", "type": "percent", "options": ["0", "3", "5", "10"],
+     "impact": {"*": "比订单多开的金额超过这个比例，销售单、应付单会记不进去。"}},
+    {"key": "check_supplier_invoice_uniqueness", "label": "供应商发票号不得重复", "note": "同一张发票不会记两次", "doctype": "Accounts Settings", "field": "check_supplier_invoice_uniqueness", "type": "check",
+     "impact": {"1": "同一家供应商同一个发票号，第二张应付单会记不进去。", "0": "同一个发票号可以记进两张应付单，重复了不会拦。"}},
+    {"key": "unlink_payment_on_cancellation_of_invoice", "label": "作废单据时自动解除收付款核销", "note": "作废以后，原来的收付款变回没对上单", "doctype": "Accounts Settings", "field": "unlink_payment_on_cancellation_of_invoice", "type": "check",
+     "impact": {"1": "作废一张已收付款的单子时，收付款会自动变回没对上单。", "0": "已经收付款的单子要先解除核销才能作废。"}},
+    {"key": "valuation_method", "label": "库存计价方法", "note": "只能看，要改先找会计定", "doctype": "Stock Settings", "field": "valuation_method", "type": "select", "options": {"FIFO": "先进先出", "Moving Average": "移动加权平均", "LIFO": "后进先出"}},
+    {"key": "stock_auth_role", "label": "冻结期内可改库存的角色", "note": "只能看，权限在账本后台改", "doctype": "Stock Settings", "field": "stock_auth_role", "type": "text"}
+  ],
+  "menu": {"key": "menu", "label": "左边菜单", "note": "藏起来只是不显示，谁能看没有变。写法 {\"item\": \"menu\", \"action\": \"hide|show|add|move\", \"page\": \"采购\"}；move 再写 \"before\" 或 \"after\": \"销售\"；没说只改自己的就是全公司，只改自己的加 \"scope\": \"me\""},
+  "rules": {"key": "rules", "label": "写给助手的规矩", "note": "用平常说话的写法，一行一条。写法 {\"item\": \"rules\", \"action\": \"add|stop|use|delete\", \"text\": \"老王就是王氏五金\"}；只给某一位的加 \"to\": [\"财务总管\"]；stop 停用、use 再用上、delete 删掉，text 照抄现有那条",
+    "begin": "<!-- 以下由企业负责人经 BizHub 维护（自定义厂规）；系统自动刷新不会覆盖 -->", "end": "<!-- 企业自定义厂规结束 -->",
+    "map_begin": "<!-- 以下由 BizHub 按本站 ERPNext 自动生成，会整段覆盖；人工内容写在这段之外 -->", "map_end": "<!-- 自动生成段结束 -->"},
+  "records": [
+    {"key": "assistant", "label": "助手", "doctype": "Flow Agent", "title_field": "title",
+     "note": "加一位助手，就是同一个总管换一份“管什么”来答话。",
+     "fields": {
+       "title": {"label": "名字", "note": "2 到 6 个字，全公司不能重名"},
+       "instructions": {"label": "管什么", "note": "用平常说话的写法，写清它盯什么、怎么回答"},
+       "tools": {"label": "能做什么", "row_field": "tool", "options": {"frappe/read_records": "查账", "frappe/update": "要改的先给我看"},
+                 "default": ["frappe/read_records", "frappe/update"], "note": "只查账、回答的，只留“查账”"},
+       "model": {"label": "用哪个模型", "link": "Flow Model", "default": "跟全公司一样"},
+       "roles": {"label": "谁能找它", "row_field": "role", "default": ["System Manager"],
+                 "options": {"System Manager": "老板", "BizHub 财务": "会计", "BizHub 销售录单": "销售", "BizHub 采购录单": "采购", "BizHub 仓管录单": "仓管"}},
+       "enabled": {"label": "在岗", "type": "check", "default": 1, "note": "关掉就先停用，不删"}
+     },
+     "templates": [
+       {"title": "财务总管", "figure": "ledger", "instructions": "盯应收应付、账期和回款。数都从账本里查，不估。", "roles": ["System Manager", "BizHub 财务"]},
+       {"title": "仓库管家", "figure": "folder", "instructions": "盯库存。快没货的、放了很久没动的，列出来给我。", "roles": ["System Manager", "BizHub 仓管录单"]},
+       {"title": "采购跟单", "figure": "hardhat", "instructions": "盯采购单。到期没到货的、比上次贵的，提醒我。", "roles": ["System Manager", "BizHub 采购录单"]}
+     ]}
+  ]
+}

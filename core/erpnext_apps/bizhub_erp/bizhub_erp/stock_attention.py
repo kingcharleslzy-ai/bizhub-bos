@@ -18,6 +18,31 @@ def quantity(value):
     return Decimal(str(value or 0))
 
 
+def keep_opening_warehouse(doc, method=None):
+    """期初库存提交时，把货品自带的“默认仓库”填成期初所在的那个仓。只填空的；同一样货分在几个仓的不替人选。
+
+    为什么（#4795 走查）：默认仓没人填，账本就把到货放进公司默认仓，期初货却在另一个仓，发货时两边都说不够，要先调拨。
+    填在货品上，收货、发货、订单和账本后台认的是同一个仓。安装包升级时照已有的期初单再走一遍这里。"""
+    if doc.purpose != "Opening Stock":
+        return
+    places = {}
+    for row in doc.items:
+        places.setdefault(row.item_code, set()).add(row.warehouse)
+    held = {row.parent: row for row in frappe.get_all("Item Default", filters={
+        "parenttype": "Item", "company": doc.company, "parent": ["in", list(places)]}, fields=["name", "parent", "default_warehouse"])}
+    for item, warehouses in places.items():
+        row = held.get(item)
+        if len(warehouses) != 1 or row and row.default_warehouse:
+            continue
+        warehouse, = warehouses
+        if row:
+            frappe.db.set_value("Item Default", row.name, "default_warehouse", warehouse)
+        else:
+            frappe.get_doc({"doctype": "Item Default", "parent": item, "parenttype": "Item", "parentfield": "item_defaults",
+                            "company": doc.company, "default_warehouse": warehouse}).insert(ignore_permissions=True)
+        frappe.clear_document_cache("Item", item)
+
+
 def batches(row):
     if row.get("batch_no"):
         return [row.get("batch_no")]
@@ -133,10 +158,10 @@ def _item_in_group(item_code, root):
     return root in get_ancestors_of("Item Group", group)
 
 
-def _delivery_link_gap(doc, config):
+def _delivery_link_gap(doc, config, in_group=_item_in_group):
     is_return = doc.get("is_return")
     relevant = [row for row in (doc.get("items") or []) if is_return
-                and any(_item_in_group(row.item_code, config[group]) for group in ("roughGroup", "sliceGroup"))]
+                and any(in_group(row.item_code, config[group]) for group in ("roughGroup", "sliceGroup"))]
     if relevant and not doc.get("return_against"):
         return "库存退货须关联原发货单。请先核对原发货单和发货行。"
     for row in (doc.get("items") or []):

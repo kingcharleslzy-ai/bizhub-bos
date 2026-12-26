@@ -9,6 +9,7 @@ import { batchLabel } from '../inventory'
 import { fmtNumber, formatDecimalMoney, sayUom } from '@/utils/salesDisplay'
 import { erpnextBoot } from '../session'
 import { humanRemarks, sayStatus, useScopedRead, viewListCall } from '../documents'
+import { sayRejected } from '../sayings'
 import { readCurrentRoles } from '../accounts'
 import { linkTargets, type LinkTarget } from '../entry'
 import { dependsOn } from './dependsOn'
@@ -16,7 +17,7 @@ import { writeReady } from './gate'
 
 type Row = Record<string, unknown>
 export interface NativeDoc extends Row { doctype: string; name: string; docstatus: number; modified: string; items?: Row[] }
-export type Mode = 'edit' | 'cancel' | 'close' | 'reopen' | 'note'
+export type Mode = 'edit' | 'cancel' | 'close' | 'reopen' | 'note' | 'duty'
 export interface Field {
   key: string; label: string
   type?: 'text' | 'textarea' | 'integer' | 'number' | 'date' | 'checkbox' | 'datetime-local'
@@ -127,10 +128,25 @@ export function errorText(error: unknown, amendment = false) {
     : '操作未确认，请重读单据核对状态、权限和关联单据。'
 }
 export const readDoc = (doctype: string, name: string) => call<NativeDoc>('frappe.client.get', { doctype, name })
+// 从这张单往后已经入账的单（开好的应收应付、退货）。清单用账本自带的；收付款不在里面，作废后自动退成预收预付。
+export async function followingDocs({ doctype, name }: NativeDoc): Promise<NativeDoc[]> {
+  const { docs } = await call<{ docs: { doctype: string; name: string }[] }>('frappe.desk.form.linked_with.get_submitted_linked_docs', { doctype, name })
+  return Promise.all(docs.map(row => readDoc(row.doctype, row.name)))
+}
+// 收货、发货、退货由系统连应收应付一次记成的，几张的来源键都是这个开头（后端 native_fulfillment 的 key）。
+// 为什么要一起认：单独作废应收，货不回库存。改数量时账本自己会带着应收应付一起改（ledger_apply 的 bills_to_redo）。
+export const bookedAsPair = (doc: object | null | undefined) => String((doc as Row | null)?.bizhub_source_key || '').startsWith('bos:fulfillment:')
+export const bookedTogether = async ({ doctype, name, ...doc }: NativeDoc): Promise<NativeDoc[]> => bookedAsPair(doc) ? Promise.all(
+  (await call<{ doctype: string; name: string }[]>('bizhub_erp.ledger_apply.booked_with', { doctype, name })).map(row => readDoc(row.doctype, row.name))) : []
+export const blockedByFollowing = (error: unknown) => {
+  const e = error as { messages?: string[]; message?: string; exc_type?: string }
+  return e?.exc_type === 'LinkExistsError' || /has already been submitted/.test([...(e?.messages || []), e?.message].join())
+}
 export async function customerDraft(): Promise<NativeDoc> {
   const settings = await call<Record<string, string>>('frappe.client.get', { doctype: 'Selling Settings' })
   return { doctype: 'Customer', name: '', modified: '', docstatus: 0, customer_type: 'Company',
-    customer_group: settings.customer_group || 'All Customer Groups', ...(settings.territory && { territory: settings.territory }),
+    // 销售设置没定默认客户组就空着：ERPNext 允许空，填总组反而存不进（新公司都没定）。
+    ...(settings.customer_group && { customer_group: settings.customer_group }), ...(settings.territory && { territory: settings.territory }),
     customer_name: '', tax_id: '', customer_details: '', disabled: 0 }
 }
 
@@ -281,7 +297,7 @@ async function bundleCopies(doc: NativeDoc, changes: Change[]) {
   return copies
 }
 export interface Progress { written?: string; commented?: boolean }
-export async function execute(original: NativeDoc, mode: Mode, changes: Change[], reason: string, step: Progress) {
+export async function execute(original: NativeDoc, mode: Mode, changes: Change[], reason: string, step: Progress, together: NativeDoc[] = []) {
   if (!writeReady.value || !canEditType(original.doctype) || !editableStatus(original)) throw Error('当前账号不可办理。')
   const { doctype, name } = original
   if (mode === 'edit' && changes.some(f => f.readonly || (doctype === 'Sales Invoice' && Number(original.update_stock) === 1 && f.key === 'batch_no')))
@@ -301,7 +317,10 @@ export async function execute(original: NativeDoc, mode: Mode, changes: Change[]
       })
       step.written = saved.name
     } else if (mode === 'cancel' && current?.docstatus === 1) {
-      await call('frappe.client.cancel', { doctype, name })
+      // 账本自带的“连着作废”：先后由它排，一张不成就都不动。
+      if (together.length) await call('frappe.desk.form.linked_with.cancel_all_linked_docs', {
+        docs: [original, ...together].map(row => ({ doctype: row.doctype, name: row.name, docstatus: 1 })) })
+      else await call('frappe.client.cancel', { doctype, name })
       step.written = name
     } else if (!name) {
       step.written = (await call<NativeDoc>('frappe.client.insert', { doc: cleanRow(proposed) })).name
@@ -346,13 +365,15 @@ export async function execute(original: NativeDoc, mode: Mode, changes: Change[]
   if (Number(saved.docstatus) !== expected || (mode === 'close' && saved.status !== 'Closed') ||
       (mode === 'reopen' && saved.status === 'Closed') || (amend && saved.amended_from !== name))
     throw Error('单据状态或关联原单与预览不一致，请核对。')
+  if (mode === 'cancel' && (await Promise.all(together.map(row => readDoc(row.doctype, row.name)))).some(row => Number(row.docstatus) !== 2))
+    throw Error('一起记的单没有都作废，请核对。')
   if (mode === 'edit') {
     compare(saved, changes)
     if (doctype === 'Processing Task' && Number(saved.human_confirmed) !== 1) throw Error('回读未确认人工更正标记。')
   }
   if (reason && !amend && !step.commented) {
     const user = erpnextBoot.value!.user
-    await call('frappe.desk.form.utils.add_comment', { reference_doctype: doctype, reference_name: saved.name,
+    for (const row of [saved, ...together]) await call('frappe.desk.form.utils.add_comment', { reference_doctype: row.doctype, reference_name: row.name,
       comment_email: user, comment_by: user, content: reason.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') })
     step.commented = true
   }
@@ -535,9 +556,13 @@ export function useNativeDocContents(doctype: string, name: string) {
   function cells(row: Row, rowType: string, list = fieldList(rowType)): Cell[] {
     const schema = fieldsByType.value.get(rowType)
     if (!schema) return []
-    return list.flatMap(([fieldname, label]) => {
+    const rejected = [row, ...(Array.isArray(row.items) ? row.items as Row[] : [])].some(line => Number(line.rejected_qty))
+    return list.flatMap(([fieldname, said]) => {
       const field = schema.get(fieldname)
       const value = row[fieldname]
+      // 收货行分良品、次品两栏，有次品时“数量”就是良品数；没有次品时实收和它一样，不重复列一行（#4863）。
+      const label = said === '数量' && rejected ? '良品' : said
+      if (fieldname === 'received_qty' && schema.has('rejected_qty') && Number(value) === Number(row.qty)) return []
       if (!field || (field.depends_on && !dependsOn(field.depends_on, row, original.doc!)) || tableTypes.has(field.fieldtype) || value == null || value === '' || typeof value === 'object') return []
       // 按元数据补出的栏一长串勾选框，没勾的不列（登记过的栏照旧写“否”）。
       if (field.fieldtype === 'Check') return !Number(value) && !registered(rowType, rowType === doctype) ? []
@@ -598,7 +623,7 @@ export function useNativeDocContents(doctype: string, name: string) {
         const details = cells(row, field.options!)
         if (!details.length) return []
         return [{ key: String(row.name || i), cells: details,
-          title: details.find(cell => ['item_name', 'printed_item_name', 'description', 'account', 'stage', 'reference_doctype', 'event_time', 'specification'].includes(cell.key))?.text || '' }]
+          title: [details.find(cell => ['item_name', 'printed_item_name', 'description', 'account', 'stage', 'reference_doctype', 'event_time', 'specification'].includes(cell.key))?.text, sayRejected(row)].filter(Boolean).join(' · ') }]
       })
       return detailRows.length ? [{ key: fieldname, label: tableLabel, rows: detailRows }] : []
     })

@@ -1,23 +1,29 @@
 """Application configuration — reads from environment variables."""
 
+import asyncio
 from datetime import date
+import logging
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, PrivateAttr, field_validator, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
 
 from backend.modules.trade_core.public import BUSINESS_TIMEZONE
+from backend.kernel.runtime import saved_keys
 from backend.kernel.runtime.site_config import get_site_config
+
+logger = logging.getLogger(__name__)
 
 # Defaults below that are paths inside the deployment are relative; they are
 # joined to ``deploy_root`` (or ``frontend_root``) when that is set, so the
 # directories are named once, in the site configuration.
 _DEPLOY_ROOT_PATH_FIELDS = (
+    # 模型请求排队的锁。程序目录在通用镜像里只读，锁写在那里会让读单一开始就失败。
+    "group_agent_heavy_lane_lock_path",
+    "business_agent_model_request_lock_path",
     "business_agent_model_request_auth_pool_status_path",
     "wecom_archive_callback_wake_path",
-    "clawbot_credentials_path",
-    "clawbot_push_state_path",
     "ai_patrol_push_state_path",
     "runtime_cache_root",
     "worktool_bridge_token_file",
@@ -49,11 +55,6 @@ class _SiteConfigSource(PydanticBaseSettingsSource):
                 alias = field.validation_alias
                 result[alias if isinstance(alias, str) else name] = value
         return result
-
-
-def _default_cliproxy_bin() -> str:
-    candidate = Path.home() / "cliproxyapi" / "current" / "cli-proxy-api.exe"
-    return str(candidate)
 
 
 def _normalize_bool_env(value: Any) -> Any:
@@ -96,8 +97,6 @@ class Settings(BaseSettings):
 
     # AI
     agent_team_readers: list[dict[str, str]] = Field(default_factory=list)
-    # 副本回放排队的根目录（scripts/replay_queue.py 的 --root）：系统问题巡检看排队卡住；这台机器上没有就不看。
-    replay_queue_root: str = "/home/ubuntu/bizhub-replay"
     deepseek_api_key: str = Field(default="", validation_alias="DEEPSEEK_API_KEY")
     deepseek_base_url: str = ""
     dashscope_api_key: str = Field(default="", validation_alias="DASHSCOPE_API_KEY")
@@ -132,6 +131,11 @@ class Settings(BaseSettings):
         default="",
         validation_alias="KIMI_CODE_BASE_URL",
     )
+    # 别家的大模型（通义、智谱、豆包、自己机房里的），只要说的是 OpenAI 那种接口；在连接器页填，存在账本里。
+    other_model_api_key: str = ""
+    other_model_base_url: str = ""
+    other_model_id: str = ""
+    other_model_vision: bool = False  # 填的时候真给它看过一张图，念对了才是真
     business_agent_semantic_reasoning_effort: str = Field(
         default="medium",
         validation_alias="BIZHUB_BUSINESS_AGENT_SEMANTIC_REASONING_EFFORT",
@@ -188,15 +192,14 @@ class Settings(BaseSettings):
     # 都可以用备用 key 作为后备”，又定了每天 5 美元，分份额不用另开报账口子也守住总数。
     agent_per_use_duty_desk_share_usd: float = Field(
         default=1.0, ge=0, validation_alias="BIZHUB_AGENT_PER_USE_DUTY_DESK_SHARE_USD")
+    # 旧单回放进程由外壳（deploy/replay/replay-wrap.sh）打开：它问模型的用量另记一行“旧单回放”，不算成真助手今天干的活。
+    agent_usage_replay: bool = Field(default=False, validation_alias="BIZHUB_AGENT_USAGE_REPLAY")
     agent_per_use_input_usd_per_million: float = Field(
         default=2.0, ge=0, validation_alias="BIZHUB_AGENT_PER_USE_INPUT_USD_PER_MILLION")
     agent_per_use_output_usd_per_million: float = Field(
         default=10.0, ge=0, validation_alias="BIZHUB_AGENT_PER_USE_OUTPUT_USD_PER_MILLION")
-    supervisor_cliproxy_bin: str = _default_cliproxy_bin()
     supervisor_cliproxy_base_url: str = ""
     supervisor_cliproxy_api_key: str = Field(default="", validation_alias="SUPERVISOR_CLIPROXY_API_KEY")
-    supervisor_cliproxy_connect_timeout_seconds: int = 5
-    supervisor_cliproxy_release_url: str = ""
     director_dock_enabled: bool = Field(default=False, validation_alias="BIZHUB_DIRECTOR_DOCK_ENABLED")
     director_intent_timeout_seconds: float = Field(default=12.0, gt=0, le=30, validation_alias="BIZHUB_DIRECTOR_INTENT_TIMEOUT_SECONDS")
     director_voice_enabled: bool = Field(default=False, validation_alias="BIZHUB_DIRECTOR_VOICE_ENABLED")
@@ -221,6 +224,11 @@ class Settings(BaseSettings):
     trade_ledger_agent_timeout_seconds: int = 600
     trade_ledger_agent_consumer_interval_seconds: int = 30
     trade_ledger_agent_queue_quiet_seconds: int = 600
+    # 通用版读单岗：多久看一次队列；群里同一个人停多久没再说话才读；隔多久算另一件事。网页拍照、邮件一次交齐，不等。
+    generic_reader_consumer_interval_seconds: int = 30
+    generic_reader_queue_quiet_seconds: int = 180
+    generic_reader_private_quiet_seconds: int = 60  # 单独聊的（所有者 12-25：等三分钟太久；超过一分钟才补的算另一件事）
+    generic_reader_cluster_gap_seconds: int = 20 * 60
     group_agent_backoff_base_seconds: int = Field(default=60, validation_alias="BIZHUB_GROUP_AGENT_BACKOFF_BASE_SECONDS")
     group_agent_backoff_max_seconds: int = Field(default=900, validation_alias="BIZHUB_GROUP_AGENT_BACKOFF_MAX_SECONDS")
     group_agent_backoff_jitter_ratio: float = Field(
@@ -277,6 +285,7 @@ class Settings(BaseSettings):
     wecom_archive_corp_id: str = Field(default="", validation_alias="WECOM_ARCHIVE_CORP_ID")
     wecom_archive_secret: str = Field(default="", validation_alias="WECOM_ARCHIVE_SECRET")
     wecom_archive_private_key_path: str = Field(default="", validation_alias="WECOM_ARCHIVE_PRIVATE_KEY_PATH")
+    wecom_archive_private_key: str = Field(default="", repr=False)  # 接存档时由服务器生成、存在账本里，见 saved_keys
     wecom_archive_sdk_lib_path: str = Field(default="", validation_alias="WECOM_ARCHIVE_SDK_LIB_PATH")
     wecom_archive_media_root: str = Field(default="./data/wecom_archive_media", validation_alias="WECOM_ARCHIVE_MEDIA_ROOT")
     wecom_archive_callback_wake_path: str = Field(
@@ -289,30 +298,12 @@ class Settings(BaseSettings):
     wecom_supervisor_bot_home_chatid: str = Field(default="", validation_alias="WECOM_SUPERVISOR_BOT_HOME_CHATID")
     wecom_supervisor_bot_ws_url: str = Field(default="", validation_alias="WECOM_SUPERVISOR_BOT_WS_URL")
     wecom_supervisor_bot_reply_timeout_seconds: int = Field(default=240, validation_alias="WECOM_SUPERVISOR_BOT_REPLY_TIMEOUT_SECONDS")
-    clawbot_credentials_path: str = Field(
-        default="secrets/clawbot_accounts.json",
-        validation_alias="CLAWBOT_CREDENTIALS_PATH",
-    )
     clawbot_supervisor_recipients: str = Field(default="", validation_alias="CLAWBOT_SUPERVISOR_RECIPIENTS")
-    clawbot_ilink_base_url: str = Field(default="", validation_alias="CLAWBOT_ILINK_BASE_URL")
-    clawbot_ilink_cdn_base_url: str = Field(
-        default="",
-        validation_alias="CLAWBOT_ILINK_CDN_BASE_URL",
-    )
-    clawbot_ilink_bot_type: str = Field(default="3", validation_alias="CLAWBOT_ILINK_BOT_TYPE")
-    clawbot_ilink_app_id: str = Field(default="bot", validation_alias="CLAWBOT_ILINK_APP_ID")
-    clawbot_ilink_client_version: int = Field(default=131335, validation_alias="CLAWBOT_ILINK_CLIENT_VERSION")
-    clawbot_ilink_channel_version: str = Field(default="2.1.7", validation_alias="CLAWBOT_ILINK_CHANNEL_VERSION")
     clawbot_reply_timeout_seconds: int = Field(default=240, validation_alias="CLAWBOT_SUPERVISOR_REPLY_TIMEOUT_SECONDS")
     clawbot_scheduled_briefs_enabled: bool = Field(default=False, validation_alias="CLAWBOT_SUPERVISOR_SCHEDULED_BRIEFS_ENABLED")
     clawbot_morning_brief_time: str = Field(default="08:30", validation_alias="CLAWBOT_SUPERVISOR_MORNING_BRIEF_TIME")
     clawbot_evening_brief_time: str = Field(default="18:00", validation_alias="CLAWBOT_SUPERVISOR_EVENING_BRIEF_TIME")
     clawbot_scheduled_brief_poll_seconds: int = Field(default=60, validation_alias="CLAWBOT_SUPERVISOR_BRIEF_POLL_SECONDS")
-    clawbot_context_window_minutes: int = Field(default=1430, validation_alias="CLAWBOT_SUPERVISOR_CONTEXT_WINDOW_MINUTES")
-    clawbot_push_state_path: str = Field(
-        default="state/clawbot_supervisor_push_state.json",
-        validation_alias="CLAWBOT_SUPERVISOR_PUSH_STATE_PATH",
-    )
     ai_patrol_push_state_path: str = Field(
         default="state/ai_patrol_push_state.json",
         validation_alias="AI_PATROL_PUSH_STATE_PATH",
@@ -359,10 +350,6 @@ class Settings(BaseSettings):
     )
     wecom_supervisor_archive_qa_to_user_ids: str = Field(default="", validation_alias="WECOM_SUPERVISOR_ARCHIVE_QA_TO_USER_IDS")
     wecom_supervisor_archive_qa_poll_seconds: int = Field(default=3, validation_alias="WECOM_SUPERVISOR_ARCHIVE_QA_POLL_SECONDS")
-    wecom_supervisor_archive_qa_clawbot_fallback_enabled: bool = Field(
-        default=True,
-        validation_alias="WECOM_SUPERVISOR_ARCHIVE_QA_CLAWBOT_FALLBACK_ENABLED",
-    )
     wecom_supervisor_archive_qa_wake_ingest_enabled: bool = Field(
         default=True,
         validation_alias="WECOM_SUPERVISOR_ARCHIVE_QA_WAKE_INGEST_ENABLED",
@@ -463,14 +450,6 @@ class Settings(BaseSettings):
     def team_self_service_enabled(self) -> bool:
         return self.generic_runtime if self.team_self_service_override is None else bool(self.team_self_service_override)
 
-    # 银行转账类收付款满这么多天仍无银行流水、清账日期或真实银行回单号，自动转“关注”（0 表示关闭；
-    # 通用默认 90 天，起算日按企业站点配置；所有者 2026-12-10 拍板，见 owner-decisions 第四节）。
-    bank_payment_proof_attention_days: int = Field(
-        default=90, ge=0, validation_alias="BIZHUB_BANK_PAYMENT_PROOF_ATTENTION_DAYS",
-    )
-    bank_payment_proof_attention_start_date: str = Field(
-        default="", validation_alias="BIZHUB_BANK_PAYMENT_PROOF_ATTENTION_START_DATE",
-    )
     duty_board_socket_path: str = Field(
         default="runtime/duty-board.sock",
         validation_alias="BIZHUB_DUTY_BOARD_SOCKET_PATH",
@@ -561,6 +540,62 @@ class Settings(BaseSettings):
                     object.__setattr__(self, name, str(Path(root) / value))
         return self
 
+    _server_values: dict[str, Any] = PrivateAttr(default_factory=dict)
+    _ledger_rows: dict[str, dict[str, Any]] = PrivateAttr(default_factory=dict)  # 账本里各条钥匙，最近一次取到的
+    _ledger_values: dict[str, Any] = PrivateAttr(default_factory=dict)           # 其中已经补进设置的栏
+
+    @model_validator(mode="after")
+    def _remember_server_values(self) -> "Settings":
+        self._server_values = {name: getattr(self, name) for name in saved_keys.SETTING_NAMES}
+        return self
+
+    def key_on_server(self, provider: str) -> bool:
+        """服务器配置里写没写这家的钥匙。写着的网页上不给改；账本里也有时以账本为准。"""
+
+        return any(str(self._server_values[name] or "").strip() for name, _ in saved_keys.KEY_PROVIDERS[provider].fields)
+
+    def ledger_key(self, provider: str) -> dict[str, Any]:
+        """账本里这家填好的那一条（谁、什么时候填的）；没填回空。"""
+
+        return saved_keys.entry(provider, self._ledger_rows)
+
+    def has_key(self, provider: str) -> bool:
+        return bool(self.ledger_key(provider)) or all(str(getattr(self, name) or "").strip()
+                                                      for name, _ in saved_keys.KEY_PROVIDERS[provider].fields)
+
+    def refresh_ledger_keys(self, *, intake: bool = False) -> bool:
+        """去账本取一次钥匙，补进设置；用到的值变了回 True。要连网，别在事件循环里直接调。
+
+        ``intake``：收件工人才带，用收件账号取收件密钥；别的进程只知道收件的“填没填”。
+        账本一时连不上就沿用上次取到的。账本里一条没有时，设置一栏都不碰。"""
+
+        if not (self.erpnext_base_url and self.erpnext_reader_agent_api_token):
+            return False
+        try:
+            rows = saved_keys.fetch(self.erpnext_base_url, self.erpnext_site, self.erpnext_reader_agent_api_token)
+            if intake and self.erpnext_ingress_api_token:
+                rows = {name: row for name, row in rows.items() if "api_key" in row}
+                rows.update(saved_keys.fetch(self.erpnext_base_url, self.erpnext_site, self.erpnext_ingress_api_token))
+        except Exception as exc:  # noqa: BLE001
+            logger.info("ledger keys not refreshed, keeping the last ones: %s", type(exc).__name__)
+            return False
+        self._ledger_rows = rows
+        values = saved_keys.setting_values(rows)
+        if self._server_values["agent_model"]:
+            values.pop("agent_model", None)  # 服务器上点了名的主模型不换
+        changed = values != self._ledger_values
+        for name in {*self._ledger_values, *values} if changed else ():
+            setattr(self, name, values.get(name, self._server_values[name]))
+        self._ledger_values = values
+        return changed
+
+    async def follow_ledger_keys(self) -> None:
+        """跟着账本里填的钥匙走：起来先取一次，以后半分钟一次。网页上存完当场另取，不等这里。"""
+
+        while True:
+            await asyncio.to_thread(self.refresh_ledger_keys)
+            await asyncio.sleep(30)
+
     def deploy_path(self, *parts: str) -> Path:
         """A path inside this deployment's root (relative to the working directory when unset)."""
 
@@ -623,7 +658,6 @@ class Settings(BaseSettings):
 
     @field_validator(
         "wecom_supervisor_archive_qa_enabled",
-        "wecom_supervisor_archive_qa_clawbot_fallback_enabled",
         "wecom_supervisor_archive_qa_wake_ingest_enabled",
         mode="before",
     )

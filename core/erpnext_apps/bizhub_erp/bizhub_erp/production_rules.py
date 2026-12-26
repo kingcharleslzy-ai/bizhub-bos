@@ -47,6 +47,7 @@ class StageRules:
 	repeat_seed_steps: tuple[str, ...]
 	repeat_seed_within_days: int
 	new_run_gap_days: int
+	same_day_conflict_pairs: frozenset[frozenset[str]] = frozenset()
 	strict_vocabulary: bool = True
 
 
@@ -112,6 +113,13 @@ def stage_rules(profile_pack, crystal_system: str, *, profile=None) -> StageRule
 	known = set(stages)
 	if not end_stages <= known or not set(seed_steps) <= known - end_stages:
 		raise ValueError("结束阶段和重复阶段须在词表内，且两者不能重叠")
+	prof = production_profile(override=profile, profile_pack=profile_pack)
+	raw_conflict_pairs = rules.get("sameDayConflictPairs")
+	if raw_conflict_pairs is None:
+		raw_conflict_pairs = [
+			pair for pair in ((prof.get("stages") or {}).get("sameDayConflictPairs") or [])
+			if isinstance(pair, list) and set(pair) <= known
+		]
 	return StageRules(
 		stages=stages,
 		end_stages=end_stages,
@@ -123,6 +131,9 @@ def stage_rules(profile_pack, crystal_system: str, *, profile=None) -> StageRule
 		repeat_seed_steps=seed_steps,
 		repeat_seed_within_days=_days(production.get("repeatSeedWithinDays"), "重复阶段间隔"),
 		new_run_gap_days=_days(production.get("newRunGapDays"), "新一轮间隔"),
+		same_day_conflict_pairs=frozenset(
+			frozenset(pair) for pair in _pairs(raw_conflict_pairs, known, "同日冲突阶段对")
+		),
 	)
 
 
@@ -400,3 +411,175 @@ def frozen_run_history(doc, *, profile=None):
 	return (str(doc.get("bizhub_source_key") or "").startswith(source_prefix)
 		and bool(start) and all(str(day)[:10] < "2026-01-01" for day in days if day)
 		and all(str(row.get("bizhub_line_key") or "").startswith(line_prefix) for row in rows))
+
+
+HUMAN_CONFIRMED_REWORK_PREFIX = "[human_confirmed_rework:"
+
+
+def starts_new_run(rules: StageRules, previous_stage: str | None, previous_date: date | None,
+                   stage: str | None, event_date: date | None) -> bool:
+	"""Whether ``(stage, event_date)`` opens a new production run after ``(previous_stage, previous_date)``."""
+	if not previous_stage or previous_date is None or not stage or event_date is None:
+		return False
+	if rules.terminal_followup == (previous_stage, stage):
+		return False
+	gap_days = (event_date - previous_date).days
+	cycle_start = rules.stages[0] if rules.stages else None
+	if stage == cycle_start:
+		return previous_stage in rules.end_stages or gap_days > rules.new_run_gap_days
+	if previous_stage in rules.end_stages and stage not in rules.end_stages and gap_days >= 0:
+		return True
+	return stage in rules.end_stages and gap_days > rules.new_run_gap_days
+
+
+def repeat_stage_outcome(rules: StageRules, history, step: str, on: date) -> dict | None:
+	"""Advance repeatable stage families within their configured window, or flag an oversized gap."""
+	family = rules.repeat_seed_steps
+	if not family or step not in family:
+		return None
+	earlier = [(name, day) for name, day in history if name in family and day < on]
+	if not earlier:
+		return None
+	previous_step, previous_date = max(earlier, key=lambda item: (item[1], family.index(item[0])))
+	latest = family.index(previous_step)
+	gap = (on - previous_date).days
+	if gap <= rules.repeat_seed_within_days and latest + 1 < len(family):
+		return {"kind": "next", "step": family[latest + 1], "previous_step": previous_step,
+		        "previous_date": previous_date, "gap_days": gap}
+	return {"kind": "gap", "step": step, "previous_step": previous_step,
+	        "previous_date": previous_date, "gap_days": gap}
+
+
+def _steps_back_later(rules: StageRules, order: dict[str, int], previous: dict, item: dict) -> bool:
+	prev_date, cur_date = previous.get("date"), item.get("date")
+	prev_order, cur_order = order.get(previous.get("stage")), order.get(item.get("stage"))
+	is_rework = bool(
+		prev_date is not None and cur_date is not None and cur_date > prev_date
+		and (previous.get("stage"), item.get("stage")) in rules.rework_pairs
+	)
+	return (
+		prev_date is not None and cur_date is not None and cur_date > prev_date
+		and prev_order is not None and cur_order is not None and cur_order < prev_order
+		and not is_rework
+	)
+
+
+def _comparison_segments(rules: StageRules, items: list[dict]) -> list[list[dict]]:
+	order = {name: idx for idx, name in enumerate(rules.stages)}
+	cycle_start = rules.stages[0] if rules.stages else None
+	segments: list[list[dict]] = []
+	previous = None
+	for item in items:
+		prev_date = previous.get("date") if previous else None
+		cur_date = item.get("date")
+		if (
+			not segments
+			or starts_new_run(rules, previous.get("stage"), prev_date, item.get("stage"), cur_date)
+			or _steps_back_later(rules, order, previous, item)
+			or HUMAN_CONFIRMED_REWORK_PREFIX in str(item.get("notes") or "")
+			or (item.get("stage") == cycle_start and prev_date is not None and cur_date is not None and cur_date > prev_date)
+		):
+			segments.append([item])
+		else:
+			segments[-1].append(item)
+		previous = item
+	return segments
+
+
+def _select_comparison_events(rules: StageRules, rows: list[dict], *, stage: str, event_date: date) -> list[dict]:
+	order = {name: idx for idx, name in enumerate(rules.stages)}
+	grouped = _comparison_segments(rules, sorted(rows, key=lambda item: (item["date"], str(item.get("id") or ""))))
+	if not grouped:
+		return []
+	candidate_index = 0
+	for index, run in enumerate(grouped):
+		start_date = run[0]["date"]
+		next_start = grouped[index + 1][0]["date"] if index + 1 < len(grouped) else None
+		if event_date < start_date:
+			return run
+		candidate_index = index
+		if next_start is None or event_date < next_start:
+			break
+	candidate = [item for item in grouped[candidate_index] if item["date"] <= event_date]
+	if not candidate:
+		return []
+	latest = candidate[-1]
+	if starts_new_run(rules, latest["stage"], latest["date"], stage, event_date):
+		return []
+	if _steps_back_later(rules, order, latest, {"stage": stage, "date": event_date}):
+		return [latest]
+	return candidate
+
+
+def route_order_violations(rules: StageRules, rows: list[dict], *, stage: str, event_date: date,
+                           lenient_future: bool = False) -> list[dict]:
+	"""Check R2 stage order, R3 date order, and R6 same-day conflict over one run's stage window."""
+	comparison = _select_comparison_events(rules, rows, stage=stage, event_date=event_date)
+	if not comparison:
+		return []
+	evidence = [
+		{
+			"id": item.get("id"),
+			"stage": item["stage"],
+			"date": str(item["date"]),
+			"source": item.get("source"),
+			"source_wechat_message_id": item.get("source_wechat_message_id"),
+		}
+		for item in comparison[-5:]
+	]
+	if all(item["date"] > event_date for item in comparison):
+		first_future = comparison[0]
+		if (stage in rules.end_stages and first_future["stage"] not in rules.end_stages) or lenient_future:
+			return []
+		return [{
+			"rule": "R3_date_order",
+			"reason": f"R3_date_order: 新{stage}({event_date}) 早于已有{first_future['stage']}({first_future['date']})",
+			"existing": evidence,
+			"conflict_event_id": first_future.get("id"),
+		}]
+	cycle_start = rules.stages[0] if rules.stages else None
+	if stage == cycle_start and event_date > comparison[-1]["date"]:
+		return []
+	repeat = repeat_stage_outcome(rules, [(item["stage"], item["date"]) for item in comparison], stage, event_date)
+	if repeat is not None:
+		if repeat["kind"] == "next":
+			return []
+		return [{
+			"rule": "R2_stage_order",
+			"reason": (
+				f"R2_stage_order: 新{stage} 距上次{repeat['previous_step']}({repeat['previous_date']}) "
+				f"{repeat['gap_days']} 天"
+			),
+			"existing": evidence,
+			"conflict_event_id": next(
+				(item.get("id") for item in reversed(comparison) if item["stage"] == repeat["previous_step"]), None,
+			),
+		}]
+	order = {name: idx for idx, name in enumerate(rules.stages)}
+	cur_order = order.get(stage)
+	for item in comparison:
+		if item["date"] == event_date and frozenset({item["stage"], stage}) in rules.same_day_conflict_pairs:
+			return [{
+				"rule": "R6_same_day_conflict",
+				"reason": f"R6_same_day_conflict: 同日同工位出现 {item['stage']}/{stage}，优先怀疑写错或识别错误",
+				"existing": evidence,
+				"conflict_event_id": item.get("id"),
+			}]
+		earlier_stage, earlier_date = item["stage"], item["date"]
+		earlier_order = order.get(earlier_stage)
+		if earlier_order is None or cur_order is None or earlier_date is None:
+			continue
+		if earlier_stage in rules.end_stages and stage not in rules.end_stages:
+			continue
+		if (event_date > earlier_date and (earlier_stage, stage) in rules.rework_pairs) or (
+			frozenset({earlier_stage, stage}) in rules.same_day_swap_pairs
+		):
+			continue
+		if event_date > earlier_date and cur_order < earlier_order:
+			return [{
+				"rule": "R2_stage_order",
+				"reason": f"R2_stage_order: 新{stage}(order={cur_order}) < 已有{earlier_stage}(order={earlier_order})",
+				"existing": evidence,
+				"conflict_event_id": item.get("id"),
+			}]
+	return []

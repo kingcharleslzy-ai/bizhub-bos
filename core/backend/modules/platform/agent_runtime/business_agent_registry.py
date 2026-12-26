@@ -185,6 +185,7 @@ REVIEW_ASK_CLASSES: dict[str, str] = {
     "unclear_value": "读不清",
     "record_conflict": "和已有记录对不上",
     "new_entity": "系统里没有",
+    "confirm_first": "先给人点一下",
 }
 
 
@@ -272,6 +273,13 @@ REVIEW_RISK_DEFINITIONS: dict[str, dict[str, str]] = {
         "category": "owner",
         "title_zh": "这条记录在检查之后系统里的数据又变了，需要重新确认",
         "human_action_zh": "请按系统里最新的数据重新确认一次。",
+    },
+    # 只有写账程序会出：这种单在“读完怎么记”里拨成了先给人点一下（见 owner_threshold_defaults）。
+    "confirm_before_write": {
+        "ask_class": "confirm_first",
+        "category": "owner",
+        "title_zh": "这张单读好了，还没记",
+        "human_action_zh": "对着原图看一眼：对就按原样入账，不对就改了再入账。",
     },
 }
 
@@ -872,6 +880,8 @@ def compute_deterministic_fingerprint(
             "business_agent_semantic_coordinator.py",
             "business_agent_semantic_compiler.py",
             "semantic_fact_helpers.py",
+            "../../master_data/trade_references.py",
+            "../operations/business_write_time.py",
             "../../trade_core/public.py",
             "../../trade_core/reference_comparison.py",
             "../../sales_settlement/statement_reconciliation.py",

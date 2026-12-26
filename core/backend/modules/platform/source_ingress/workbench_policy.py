@@ -15,8 +15,8 @@ owns; only the display order of the contributing modules comes from
 
 from __future__ import annotations
 
-from datetime import date, datetime
-from dataclasses import dataclass
+from datetime import datetime
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 WORKBENCH_CAPABILITY_PREFIX = "ingress.workbench."
@@ -27,7 +27,6 @@ WORKBENCH_CONTRIBUTION_SYMBOL = "workbench_contribution"
 # customer record type, so both stay in the generic shell.
 DEFAULT_PRESENTATION_CATEGORY = "other"
 DEFAULT_PRESENTATION_CATEGORY_LABEL = "其他消息"
-PLATFORM_FINAL_TYPES: tuple[str, ...] = ("correction_note",)
 PLATFORM_FINAL_TYPE_LABELS: tuple[tuple[int, str, str], ...] = (
     (10, "business_agent_batch", "业务汇总"),
     (250, "correction_note", "业务纠错"),
@@ -36,43 +35,6 @@ PLATFORM_FINAL_TYPE_LABELS: tuple[tuple[int, str, str], ...] = (
     (340, "ignore", "忽略"),
     (350, "unknown", "未识别"),
 )
-@dataclass(frozen=True)
-class ReviewEditorContext:
-    """Everything ``_resolve_review_editor_type`` already resolved once."""
-
-    review_type: str
-    image_type: str
-    payload: dict[str, Any]
-
-
-@dataclass(frozen=True)
-class ReviewEditorRule:
-    """One ordered branch of the review editor-type dispatch chain."""
-
-    order: int
-    module_id: str
-    resolve: Callable[[ReviewEditorContext], str | None]
-
-
-@dataclass(frozen=True)
-class DraftKindContext:
-    """Everything ``_draft_payload`` already resolved once per draft."""
-
-    draft_source_type: str
-    image_type: str
-    record_type: str
-    batch_kind: str
-    is_linked_context: bool
-    payload: dict[str, Any]
-
-
-@dataclass(frozen=True)
-class DraftKindRule:
-    """One ordered branch of the draft ``(editor_type, final_type)`` chain."""
-
-    order: int
-    module_id: str
-    resolve: Callable[[DraftKindContext], tuple[str, str | None] | None]
 
 
 @dataclass(frozen=True)
@@ -178,23 +140,18 @@ class WorkbenchRecordSource:
 
 
 @dataclass(frozen=True)
-class WorkbenchSectionHelpers:
-    """Generic section builders the platform shell lends to the renderers."""
+class WorkbenchSection:
+    """One ordered section read back from a formal table: which rows, its title and fields.
 
-    written_flat_section: Callable[..., Any]
-    structured_result_sections: Callable[..., Any]
-    structured_first_value: Callable[..., Any]
-    structured_source_rows: Callable[..., Any]
+    ``value_labels`` is the owning module's wording for coded column values.
+    """
 
-
-@dataclass(frozen=True)
-class WorkbenchSectionRenderer:
-    """One ordered section of the workbench presentation, owned by a module."""
-
-    record_type_or_kind: str
+    record_key: str
     order: int
     module_id: str
-    render: Callable[..., Any]
+    title: str
+    fields: tuple[str, ...]
+    value_labels: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -224,28 +181,22 @@ class MailReviewRead:
     created_at: Any
     reviewed_at: Any
 
+    @property
+    def payload_json(self) -> str | None:
+        return self.final_data_json
+
 
 @dataclass(frozen=True)
 class MessageMailChannel:
     """一个企业的邮件渠道交给消息平台的读取口（都由该企业的邮件 Owner 实现）。
 
-    ``list_messages(db, *, status, page, page_size) -> {"items", "total"}``；
-    ``count_conversations(db, *, status) -> int``；``pending_summary(db) ->
-    {"total", "reply_required", "reply_required_ids", "action"}``；
-    ``sync_summary(db) -> dict``（同步时间与 report 情况）；``class_labels``
-    是邮件分类的中文名；``reply_required_label`` 是“待回复客户”提醒里这路邮件的叫法；
+    ``sync_summary(db) -> dict``（同步时间与 report 情况）；
     ``thread_message_ids(db, *, message_id) -> set[int]`` 是同一封邮件所在会话的全部邮件编号（没有会话时为空）。
     """
 
-    list_messages: Callable[..., Any]
-    count_conversations: Callable[..., Any]
-    pending_summary: Callable[..., Any]
     sync_summary: Callable[..., Any]
-    class_labels: Any = ()
-    reply_required_label: str = "邮件"
     read_messages: Callable[..., Any] | None = None
     read_reviews: Callable[..., Any] | None = None
-    pending_count: Callable[..., Any] | None = None
     thread_message_ids: Callable[..., Any] | None = None
 
 
@@ -259,29 +210,18 @@ class WorkbenchContribution:
     group_order: int | None = None
     group_categories: tuple[tuple[str, str], ...] = ()
     category_labels: tuple[tuple[str, str], ...] = ()
-    final_types: tuple[str, ...] = ()
     business_date_final_types: tuple[str, ...] = ()
-    agent_draft_parsed_types: tuple[str, ...] = ()
     final_type_labels: tuple[tuple[int, str, str], ...] = ()
-    structured_row_schemas: tuple[tuple[str, Any], ...] = ()
-    review_editor_rules: tuple[ReviewEditorRule, ...] = ()
-    draft_kind_rules: tuple[DraftKindRule, ...] = ()
     category_headline_labels: tuple[tuple[str, Callable[..., str]], ...] = ()
     record_sources: tuple[WorkbenchRecordSource, ...] = ()
-    structured_result_sections: tuple[WorkbenchSectionRenderer, ...] = ()
-    structured_result_suppressed_record_types: tuple[str, ...] = ()
-    written_sections: tuple[WorkbenchSectionRenderer, ...] = ()
+    written_sections: tuple[WorkbenchSection, ...] = ()
     category_formal_summaries: tuple[tuple[str, Callable[..., str]], ...] = ()
-    # 该类目从正式回读 sections 派生的人话标题覆盖与关键字段小表格；
-    # 钩子入参 {"sections": [...], "summary": {...}}，返回 {"headline": str, "facts_tables": [...]}。
-    category_presentation_facts: tuple[tuple[str, Callable[..., dict]], ...] = ()
-    # 消息平台的邮件渠道与列表标题人话句（presentation -> str，算不出给空）。
+    # 该类目从正式回读的几段（[{"title", "rows"}]）说成的一句标题；算不出给空。
+    category_section_headlines: tuple[tuple[str, Callable[..., str]], ...] = ()
+    # 消息平台的邮件渠道。
     message_mail_channel: MessageMailChannel | None = None
-    message_title_sentence: Callable[..., str] | None = None
     # 企业的邮件渠道参数（mail_channel_profile.MailChannelProfile）；交了它，邮件渠道由平台按参数生成。
     mail_channel_profile: Any = None
-    # 本企业消息待办的起算日：更早的消息不进待办（重开复核的照旧显示）；没登记的企业不限日期。
-    pending_cutoff: date | None = None
 
 
 @dataclass(frozen=True)
@@ -291,31 +231,20 @@ class WorkbenchPolicy:
     groups: tuple[str, ...]
     group_categories: dict[str, str]
     category_labels: dict[str, str]
-    final_types: frozenset[str]
     business_date_final_types: frozenset[str]
-    agent_draft_parsed_types: frozenset[str]
     final_type_labels: dict[str, str]
-    structured_row_schemas: dict[str, Any]
-    review_editor_rules: tuple[ReviewEditorRule, ...]
-    draft_kind_rules: tuple[DraftKindRule, ...]
     category_headline_labels: dict[str, Callable[..., str]]
     record_sources: tuple[WorkbenchRecordSource, ...]
-    structured_result_sections: tuple[WorkbenchSectionRenderer, ...]
-    structured_result_suppressed_record_types: frozenset[str]
-    written_sections: tuple[WorkbenchSectionRenderer, ...]
+    written_sections: tuple[WorkbenchSection, ...]
     category_formal_summaries: dict[str, Callable[..., str]]
-    category_presentation_facts: dict[str, Callable[..., dict]]
+    category_section_headlines: dict[str, Callable[..., str]]
     message_mail_channel: MessageMailChannel | None = None
-    message_title_sentence: Callable[..., str] | None = None
     mail_channel_profile: Any = None
-    pending_cutoff: date | None = None
 
 
 _SINGLE_VALUE_SLOTS = (
     "message_mail_channel",
-    "message_title_sentence",
     "mail_channel_profile",
-    "pending_cutoff",
 )
 
 
@@ -335,23 +264,16 @@ def assemble_workbench_policy(registry: Any) -> WorkbenchPolicy:
     category_labels: dict[str, str] = {
         DEFAULT_PRESENTATION_CATEGORY: DEFAULT_PRESENTATION_CATEGORY_LABEL
     }
-    final_types: set[str] = set(PLATFORM_FINAL_TYPES)
     business_date_final_types: set[str] = set()
-    agent_draft_parsed_types: set[str] = set(PLATFORM_FINAL_TYPES)
     ordered_labels: list[tuple[int, str, str]] = list(PLATFORM_FINAL_TYPE_LABELS)
-    structured_row_schemas: dict[str, Any] = {}
-    review_editor_rules: list[ReviewEditorRule] = []
-    draft_kind_rules: list[DraftKindRule] = []
     category_headline_labels: dict[str, Callable[..., str]] = {}
     record_sources: list[WorkbenchRecordSource] = []
     record_source_kinds: set[str] = set()
     record_keys: set[str] = set()
-    structured_result_sections: list[WorkbenchSectionRenderer] = []
-    structured_result_suppressed: set[str] = set()
-    written_sections: list[WorkbenchSectionRenderer] = []
-    section_slots: set[tuple[str, str, int]] = set()
+    written_sections: list[WorkbenchSection] = []
+    section_slots: set[tuple[str, int]] = set()
     category_formal_summaries: dict[str, Callable[..., str]] = {}
-    category_presentation_facts: dict[str, Callable[..., dict]] = {}
+    category_section_headlines: dict[str, Callable[..., str]] = {}
     slots: dict[str, Any] = {name: None for name in _SINGLE_VALUE_SLOTS}
 
     for module in registry.payload.get("modules", []):
@@ -379,17 +301,8 @@ def assemble_workbench_policy(registry: Any) -> WorkbenchPolicy:
                 )
         _merge_unique(group_categories, contribution.group_categories, "group_categories")
         _merge_unique(category_labels, contribution.category_labels, "category_labels")
-        final_types.update(contribution.final_types)
         business_date_final_types.update(contribution.business_date_final_types)
-        agent_draft_parsed_types.update(contribution.agent_draft_parsed_types)
         ordered_labels.extend(contribution.final_type_labels)
-        _merge_unique(
-            structured_row_schemas,
-            contribution.structured_row_schemas,
-            "structured_row_schemas",
-        )
-        review_editor_rules.extend(contribution.review_editor_rules)
-        draft_kind_rules.extend(contribution.draft_kind_rules)
         _merge_unique(
             category_headline_labels,
             contribution.category_headline_labels,
@@ -408,38 +321,22 @@ def assemble_workbench_policy(registry: Any) -> WorkbenchPolicy:
                     )
                 record_keys.add(record_key)
             record_sources.append(source)
-        for table, renderers in (
-            ("structured_result_sections", contribution.structured_result_sections),
-            ("written_sections", contribution.written_sections),
-        ):
-            for renderer in renderers:
-                if renderer.module_id != module_id:
-                    raise ValueError(
-                        f"workbench_policy_section_owner:{renderer.record_type_or_kind}"
-                    )
-                slot = (table, renderer.record_type_or_kind, renderer.order)
-                if slot in section_slots:
-                    raise ValueError(
-                        f"workbench_policy_duplicate:{table}."
-                        f"{renderer.record_type_or_kind}"
-                    )
-                section_slots.add(slot)
-                if table == "structured_result_sections":
-                    structured_result_sections.append(renderer)
-                else:
-                    written_sections.append(renderer)
-        structured_result_suppressed.update(
-            contribution.structured_result_suppressed_record_types
-        )
+        for section in contribution.written_sections:
+            if section.module_id != module_id:
+                raise ValueError(f"workbench_policy_section_owner:{section.record_key}")
+            if (section.record_key, section.order) in section_slots:
+                raise ValueError(f"workbench_policy_duplicate:written_sections.{section.record_key}")
+            section_slots.add((section.record_key, section.order))
+            written_sections.append(section)
         _merge_unique(
             category_formal_summaries,
             contribution.category_formal_summaries,
             "category_formal_summaries",
         )
         _merge_unique(
-            category_presentation_facts,
-            contribution.category_presentation_facts,
-            "category_presentation_facts",
+            category_section_headlines,
+            contribution.category_section_headlines,
+            "category_section_headlines",
         )
         for slot in _SINGLE_VALUE_SLOTS:
             value = getattr(contribution, slot)
@@ -458,7 +355,7 @@ def assemble_workbench_policy(registry: Any) -> WorkbenchPolicy:
     if slots["mail_channel_profile"] is not None and slots["message_mail_channel"] is None:
         from .mail_channel import message_mail_channel
 
-        slots["message_mail_channel"] = message_mail_channel(slots["mail_channel_profile"])
+        slots["message_mail_channel"] = message_mail_channel()
 
     final_type_labels: dict[str, str] = {}
     for _order, record_type, label in sorted(
@@ -474,42 +371,19 @@ def assemble_workbench_policy(registry: Any) -> WorkbenchPolicy:
         groups=tuple(groups),
         group_categories=group_categories,
         category_labels=category_labels,
-        final_types=frozenset(final_types),
         business_date_final_types=frozenset(business_date_final_types),
-        agent_draft_parsed_types=frozenset(agent_draft_parsed_types),
         final_type_labels=final_type_labels,
-        structured_row_schemas=structured_row_schemas,
-        review_editor_rules=tuple(
-            sorted(review_editor_rules, key=lambda rule: (rule.order, rule.module_id))
-        ),
-        draft_kind_rules=tuple(
-            sorted(draft_kind_rules, key=lambda rule: (rule.order, rule.module_id))
-        ),
         category_headline_labels=category_headline_labels,
         record_sources=tuple(
             sorted(record_sources, key=lambda source: (source.order, source.kind))
         ),
-        structured_result_sections=tuple(
-            sorted(
-                structured_result_sections,
-                key=lambda renderer: (renderer.order, renderer.record_type_or_kind),
-            )
-        ),
-        structured_result_suppressed_record_types=frozenset(
-            structured_result_suppressed
-        ),
         written_sections=tuple(
-            sorted(
-                written_sections,
-                key=lambda renderer: (renderer.order, renderer.record_type_or_kind),
-            )
+            sorted(written_sections, key=lambda section: (section.order, section.record_key))
         ),
         category_formal_summaries=category_formal_summaries,
-        category_presentation_facts=category_presentation_facts,
+        category_section_headlines=category_section_headlines,
         message_mail_channel=slots["message_mail_channel"],
-        message_title_sentence=slots["message_title_sentence"],
         mail_channel_profile=slots["mail_channel_profile"],
-        pending_cutoff=slots["pending_cutoff"],
     )
 
 
@@ -534,10 +408,6 @@ def reset_workbench_policy_cache() -> None:
     _WORKBENCH_HOST = None
 
 
-def workbench_groups() -> list[str]:
-    return list(workbench_policy().groups)
-
-
 def presentation_category_labels() -> dict[str, str]:
     return workbench_policy().category_labels
 
@@ -548,20 +418,8 @@ def presentation_category_for_group(group_name: str) -> str:
     )
 
 
-def supported_final_types() -> frozenset[str]:
-    return workbench_policy().final_types
-
-
-def agent_draft_parsed_types() -> frozenset[str]:
-    return workbench_policy().agent_draft_parsed_types
-
-
 def wechat_final_type_labels() -> dict[str, str]:
     return workbench_policy().final_type_labels
-
-
-def structured_row_schemas() -> dict[str, Any]:
-    return workbench_policy().structured_row_schemas
 
 
 def compact_source_record_link(rows, *, table_name, model_name, matched_by, limit):

@@ -51,8 +51,8 @@ async function submit() {
         <p v-if="activeCardAction.description" class="card-action__desc">{{ activeCardAction.description }}</p>
         <label v-for="field in activeCardAction.fields" :key="field.key" class="card-action__field">
           <span>{{ field.label }}<em v-if="field.required">必填</em></span>
-          <textarea v-if="field.type === 'textarea'" v-model="values[field.key]" rows="3" :placeholder="field.placeholder" />
-          <input v-else v-model="values[field.key]" :type="field.type === 'date' ? 'date' : 'text'" :inputmode="field.inputmode" :placeholder="field.placeholder" />
+          <textarea v-if="field.type === 'textarea'" v-model="values[field.key]" rows="3" :readonly="field.readonly" :placeholder="field.placeholder" />
+          <input v-else v-model="values[field.key]" :type="field.type === 'date' || field.type === 'password' ? field.type : 'text'" :autocomplete="field.type === 'password' ? 'new-password' : undefined" :inputmode="field.inputmode" :readonly="field.readonly" :placeholder="field.placeholder" />
         </label>
         <p v-if="error" class="card-action__error" role="alert">{{ error }}</p>
         <footer>

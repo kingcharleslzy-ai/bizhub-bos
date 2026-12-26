@@ -1,5 +1,4 @@
-"""业务会话（AsyncSession）里用通用主数据的入口：查找、认名、记住认名、预览解析、
-待确认名称的确认与驳回、补角色、新建主体，以及跑通用读写的通道。
+"""业务会话（AsyncSession）里用通用主数据的入口：查找、认名、记住认名、补角色、新建主体，以及跑通用读写的通道。
 
 规则一律取本企业已装的那份（``installed_master_data_policy``），没有企业交规则时用通用默认。
 
@@ -10,11 +9,9 @@
 from __future__ import annotations
 
 import asyncio
-import re
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from datetime import datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Callable, ClassVar, Mapping, TypeVar
@@ -24,8 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.architecture.profile_registry import RuntimeRegistryError, get_runtime_registry
 from backend.architecture.runtime_startup import declared_profile_id
 from backend.kernel.runtime.public import EditRowReader, canonical_decimal_text, is_preview_only
-from . import commands, lookup, matching, resolution, writes
-from .erpnext_commands import _WRITER, NativeMasterWriter, readback_targets, verify_readback
+from . import commands, lookup, matching, writes
+from .erpnext_commands import _WRITER, NativeMasterWriter, readback_targets, required_writer, verify_readback
 from .erpnext_source import ErpnextNativeSource, NoMasterTables
 from .installed import installed_master_data_policy
 from .public import MasterDataError
@@ -145,12 +142,6 @@ async def entity_record(db: AsyncSession, domain: str, entity_id: int) -> Any:
     return None if row is None else SimpleNamespace(**dict(row))
 
 
-async def record_governance(db: AsyncSession, **fields: Any) -> str:
-    """留一条主数据处理记录（字段见通用 ``writes.record_governance_action``）。"""
-
-    return await run_standard_write(db, lambda connection: writes.record_governance_action(connection, **fields))
-
-
 async def run_standard_read(db: AsyncSession | None, work: Callable[[Any], T]) -> T:
     """只读地跑一段通用主数据查找：每一问都经取数口直接按条件问 ERPNext（``erpnext_source``，不整份取主档拼内存库），
     这段程序要直接写 SQL 的一律拒绝、改走取数口。"""
@@ -246,256 +237,53 @@ async def party_formal_names_with_role(db: AsyncSession, role_key: str) -> list[
     return sorted({str(label).strip() for label in labels if str(label).strip()})
 
 
-def _camel_identity(decision: Mapping[str, Any]) -> dict[str, Any]:
-    names = {"party_id": "partyId", "normalized_alias": "normalizedAlias", "alias_id": "aliasId"}
-    return {names.get(key, key): value for key, value in decision.items()}
+async def remember_resolutions(db: AsyncSession, entries: list[Mapping[str, Any]] | None, **_source: Any) -> None:
+    """业务写成功后，把错字容忍认到的往来方写法记成叫法（来源记成错字容忍）；撞了别家的只跳过这一条。"""
+
+    policy = installed_master_data_policy()
+
+    def work(connection) -> None:
+        native = required_writer()
+        for entry in entries or []:
+            if str(entry.get("domain") or "") != "party":
+                continue
+            mark = native.checkpoint()
+            try:
+                writes.record_alias(connection, domain="party", entity_id=int(entry["entity_id"]),
+                                    raw_text=str(entry.get("raw_text") or ""), origin=policy.fuzzy_alias_origin, policy=policy)
+            except MasterDataError:
+                native.rollback(mark)
+
+    await run_standard_write(db, work)
 
 
-async def remember_resolutions(
-    db: AsyncSession,
-    entries: list[Mapping[str, Any]] | None,
-    *,
-    source_ref: str,
-    reviewer: str = "master_data_resolver",
-) -> list[dict[str, Any]]:
-    """Remember near-name resolutions as confirmed party aliases.
+async def remember_confirmed_alias(
+    db: AsyncSession, *, domain: str, raw_text: str, entity_id: int, source_scope: str, **_source: Any,
+) -> None:
+    """审核里人确认过的写法记成叫法；对象不在用、写法已归别的对象或是本公司名时拒收。"""
 
-    Call inside the transaction of the business write that used them, after
-    that write succeeded.  Each wording goes through the formal party alias
-    identity Owner in its own savepoint, so a collision only skips that alias.
-    Evidence carries ``origin=auto_fuzzy_unique`` for bulk withdrawal.
-    """
+    domain = str(domain or "").strip().casefold()
+    policy = installed_master_data_policy()
 
-    outcomes = await run_standard_write(
-        db,
-        lambda connection: resolution.remember_resolutions(
-            connection, entries, source_ref=source_ref, reviewer=reviewer, policy=installed_master_data_policy(),
-        ),
-    )
-    return [_camel_identity(item) for item in outcomes]
+    def remember(connection):
+        writes.require_active(connection, domain, int(entity_id), policy=policy)
+        return writes.record_alias(connection, domain=domain, entity_id=int(entity_id), raw_text=raw_text,
+                                   source_scope=source_scope if domain == "product" else "", policy=policy)
 
-
-async def preview_resolution(
-    db: AsyncSession,
-    *,
-    domain: str,
-    raw_text: str,
-    selected_canonical_ref: str | None,
-    confidence: float | None,
-    resolution_method: str,
-    strong_anchors: list[dict[str, Any]],
-    evidence_refs: list[str],
-    ambiguity_reasons: list[str],
-    source_kind: str,
-    source_id: int | None,
-    source_key: str,
-    source_scope: str,
-    business_role: str,
-    agent_name: str,
-    identity_values: list[str] | None = None,
-    decision_id: int | None = None,
-    server_verified_anchor_types: set[str] | None = None,
-    commit: bool = True,
-) -> dict[str, Any]:
-    """服务端核对 Agent 的选择并留解析记录（规则见通用 ``resolution.preview_resolution``）。"""
-
-    result = await run_standard_write(
-        db,
-        lambda connection: resolution.preview_resolution(
-            connection, domain=domain, raw_text=raw_text, selected_canonical_ref=selected_canonical_ref,
-            confidence=confidence, resolution_method=resolution_method, strong_anchors=strong_anchors,
-            evidence_refs=evidence_refs, ambiguity_reasons=ambiguity_reasons, source_kind=source_kind,
-            source_id=source_id, source_key=source_key, source_scope=source_scope, business_role=business_role,
-            agent_name=agent_name, identity_values=identity_values, decision_id=decision_id,
-            server_verified_anchor_types=server_verified_anchor_types, policy=installed_master_data_policy(),
-        ),
-    )
-    if commit:
-        await db.commit()
-    return result
-
-
-def _stored_time(value: Any) -> Any:
-    # 裸连接读出的时间是库里的文字；对外和按对象读出时一样给时间值。
-    return datetime.fromisoformat(value) if isinstance(value, str) and value else value
-
-
-def _candidate_view(payload: dict[str, Any]) -> dict[str, Any]:
-    return {**payload, "reviewedAt": _stored_time(payload["reviewedAt"]), "createdAt": _stored_time(payload["createdAt"])}
-
-
-def _require_candidate_status(status: str) -> None:
-    if status not in resolution.ALIAS_CANDIDATE_STATUSES:
-        raise ValueError("invalid alias candidate status")
-
-
-async def count_alias_candidates(db: AsyncSession, *, status: str = "candidate", domain: str | None = None) -> int:
-    """同一状态（默认待确认）下的待确认名称总数，不受列表条数上限影响。"""
-
-    _require_candidate_status(status)
-    return await run_standard_read(
-        db, lambda connection: master_source(connection).alias_candidate_count(status, domain),
-    )
-
-
-async def list_alias_candidates(
-    db: AsyncSession, *, status: str = "candidate", domain: str | None = None, limit: int = 100
-) -> list[dict[str, Any]]:
-    _require_candidate_status(status)
-    rows = await run_standard_read(
-        db, lambda connection: resolution.list_alias_candidates(connection, status=status, domain=domain, limit=limit))
-    return [_candidate_view(row) for row in rows]
-
-
-async def alias_candidate_review(db: AsyncSession, ref: str) -> dict[str, Any] | None:
-    """一条待确认名称现在办到哪了（更正入口按它预览、回读）：写法、种类、建议主档、办理结果（空＝还没办，
-    确认／驳回），确认了的话叫法现在挂在哪一家。``ref`` 是待确认名称编号，也可以给它的待办单号。"""
-
-    ref = str(ref or "").strip()
-
-    def read(connection) -> dict[str, Any] | None:
-        rows = master_source(connection)._candidate_rows()
-        # 编号、待办单号都认；搬迁带过来的那批，老库里的待确认名称编号记在待办键的末尾（…:alias_candidate_pending:170）。
-        row = next((item for item in rows if str(item["id"]) == ref or item["_todo"]["name"] == ref
-                    or str(item["_todo"].get("bizhub_todo_key") or "").endswith(f":alias_candidate_pending:{ref}")),
-                   None)
-        if row is None:
-            return None
-        row = dict(row)
-        todo = row.pop("_todo", None)
-        if todo is not None:
-            text = str(todo.get("description") or "")
-            decision = ("" if todo.get("status") == "Open" else "确认" if "已确认，登记成叫法" in text
-                        else "撤回" if resolution.WITHDRAWN_NOTE in text else "驳回")
-        else:
-            decision = {"confirmed": "确认", "rejected": "驳回", "deprecated": "撤回"}.get(row["status"], "")
-        suggested = row.get("suggested_entity_id")
-        target = f"{row['domain']}:{suggested}" if row.get("domain") and suggested is not None else ""
-        if decision in ("确认", "撤回") and todo is not None and (
-                named := re.search(r"(?:登记成叫法|不是驳回）)（([a-z_]+):(\d+)）", text)):
-            row["domain"], target = named.group(1), f"{named.group(1)}:{named.group(2)}"
-        elif decision == "确认" and row.get("domain"):
-            found = lookup.resolve(connection, row["domain"], row["raw_text"], policy=installed_master_data_policy())
-            target = f"{row['domain']}:{found.entity_id}" if found.entity_id is not None else target
-        return {"candidate_id": str(row["id"]), "raw_text": row["raw_text"], "domain": row["domain"],
-                "suggested": target if decision != "确认" else (f"{row['domain']}:{suggested}" if suggested else ""),
-                "suggested_name": row.get("suggested_canonical_name") or "", "source_key": row.get("source_key") or "",
-                "decision": decision, "target": target, "todo": (todo or {}).get("name") or ""}
-
-    return await run_standard_read(db, read)
-
-
-async def read_alias_candidate_fact(db: AsyncSession, *, ref: str) -> dict[str, Any]:
-    """业务事实“一条待确认名称的详情”：值班台按待办单号或编号查写法、建议主档、来源和办到哪了。
-    回的是业务事实查询口读的那几样（状态、条件、行、来源、说明）；主数据只依赖内核，不引平台的拼装。"""
-    state = await alias_candidate_review(db, ref)
-    return {"status": "ok" if state else "empty", "tool": "master_data_alias_candidate",
-            "params": {"ref": str(ref or "").strip()}, "summary": {}, "rows": [state] if state else [],
-            "sources": ["ERPNext ToDo"],
-            "message": None if state else "没有这条待确认名称（待办单号、编号、老编号都没对上）"}
-
-
-async def _full_site_candidate(db: AsyncSession, work: Callable[[Any], dict[str, Any]]) -> dict[str, Any]:
-    """待确认名称是原生待办，按编号确认＝给建议主档记叫法＋关待办，驳回＝关待办（一个请求办完）。"""
     try:
-        return _candidate_view(await run_standard_write(db, work))
+        await run_standard_write(db, remember)
     except MasterDataError as exc:
-        if exc.code == "master_data_candidate_missing":
-            raise LookupError("alias candidate not found") from exc
         raise ValueError(str(exc)) from exc
 
 
-def _entity_ref(value: str | None) -> tuple[str, int] | None:
-    """``party:21`` 这类正式对象引用 → （种类、编号）；空就是用建议主档。"""
-    domain, _, raw = str(value or "").strip().partition(":")
-    if not domain:
-        return None
-    if not raw.isdigit():
-        raise ValueError("要挂的主档写成 种类:编号，如 party:21")
-    return domain, int(raw)
+async def ensure_party_role(db: AsyncSession, *, party_id: int, role_key: str, **_context: Any) -> bool:
+    """给往来方补一个角色；已有就零写入回 False。角色在不在企业登记的范围里由调用方先核。"""
 
-
-async def confirm_alias_candidate(
-    db: AsyncSession, *, candidate_id: int, reviewer: str, review_note: str = "", entity_ref: str | None = None,
-) -> dict[str, Any]:
-    entity = _entity_ref(entity_ref)
-    return await _full_site_candidate(db, lambda connection: resolution.confirm_alias_candidate(
-        connection, candidate_id=int(candidate_id), reviewer=reviewer, review_note=review_note,
-        policy=installed_master_data_policy(), entity=entity))
-
-
-async def withdraw_alias_candidate(
-    db: AsyncSession, *, candidate_id: int, entity_ref: str, reviewer: str, review_note: str
-) -> dict[str, Any]:
-    """撤回一条过期的待确认名称（写法已是 ``entity_ref`` 那个主档的正式名称）。"""
-    entity = _entity_ref(entity_ref)
-    if entity is None:
-        raise ValueError("撤回要给 target（种类:编号），写法就是它的正式名称")
-    return await _full_site_candidate(db, lambda connection: resolution.withdraw_alias_candidate(
-        connection, candidate_id=int(candidate_id), entity=entity, reviewer=reviewer, review_note=review_note,
-        policy=installed_master_data_policy()))
-
-
-async def reject_alias_candidate(
-    db: AsyncSession, *, candidate_id: int, reviewer: str, review_note: str
-) -> dict[str, Any]:
-    return await _full_site_candidate(db, lambda connection: resolution.reject_alias_candidate(
-        connection, candidate_id=int(candidate_id), reviewer=reviewer, review_note=review_note))
-
-
-async def ensure_party_role(
-    db: AsyncSession,
-    *,
-    party_id: int,
-    role_key: str,
-    reason: str,
-    actor: str,
-    governance: Mapping[str, Any] | None = None,
-) -> bool:
-    """The one physical writer of a ``business_party_roles`` row.
-
-    An already-present ``(party_id, role_key)`` writes nothing and returns
-    ``False``; a new role is added inside the caller's transaction and the
-    call returns ``True``.  Callers keep validating ``role_key`` against
-    their own reviewed role constants before calling.  Pass ``governance``
-    (``module_key``/``source_kind``/``source_field`` plus
-    ``projection_before``/``projection_after`` mappings) to also record the
-    ``MasterDataGovernanceAction`` decision trail in the sales-policy write
-    style; without it only the role row is written.
-    """
-
-    party_id = int(party_id)
     role_key = str(role_key or "").strip()
     if not role_key:
         raise ValueError("party role key is required")
-    source = dict(governance or {})
-    projection_before = source.pop("projection_before", {})
-    projection_after = source.pop("projection_after", {})
-
-    def work(connection) -> bool:
-        if governance and writes.entity_row(connection, "party", party_id) is None:
-            raise ValueError("party role target party does not exist")
-        if not writes.ensure_role(connection, party_id=party_id, role_key=role_key):
-            return False
-        if governance:
-            party = writes.entity_row(connection, "party", party_id)
-            writes.record_governance_action(
-                connection,
-                domain="party",
-                entity_id=party_id,
-                label=party["canonical_name"],
-                raw_text=party["canonical_name"],
-                module_key=str(source.get("module_key") or "master_data"),
-                source_kind=str(source.get("source_kind") or "business_party_roles"),
-                source_field=str(source.get("source_field") or role_key),
-                before=projection_before,
-                after=projection_after,
-                reviewer=str(actor or "management"),
-                review_note=str(reason or ""),
-            )
-        return True
-
-    return await run_standard_write(db, work)
+    return await run_standard_write(
+        db, lambda connection: writes.ensure_role(connection, party_id=int(party_id), role_key=role_key))
 
 
 STAGED_ENTITY_DOMAINS = frozenset({"party", "product", "unit", "material"})
@@ -546,10 +334,8 @@ async def stage_entity(
             stock_uom = native.unit_name(unit_id, default_unit)
             entity_id = native.create_material(canonical_name=name, default_unit=default_unit, default_unit_id=unit_id)
             writes.record_governance_action(
-                connection, domain="material", entity_id=entity_id, label=name, raw_text=name,
-                source_kind="master_data_catalog", source_field="create_entity", before={},
-                after={"canonical_name": name, "default_unit": stock_uom},
-                reviewer=reviewer, review_note=str(review_note or ""),
+                connection, domain="material", entity_id=entity_id, label=name,
+                source_kind="master_data_catalog", source_field="create_entity", reviewer=reviewer, review_note=str(review_note or ""),
             )
             group, _tree = policy.erpnext_item_group(name, stock_uom)
             return int(entity_id), True, {
@@ -583,15 +369,23 @@ async def stage_entity(
             values["factor_to_base"] = canonical_decimal_text(Decimal(str(attrs["factorToBase"])))
     change = commands.MasterDataChange("create_entity", values, reviewer=reviewer, review_note=str(review_note or ""))
 
-    def work(connection) -> dict[str, Any]:
-        preview = commands.preview_change_in_transaction(connection, change, policy=policy)
-        return commands.apply_change_in_transaction(connection, preview, policy=policy)
-
     try:
-        result = await run_standard_write(db, work)
+        entity_id, created = await run_standard_write(
+            db, lambda connection: commands.apply_change(connection, change, policy=policy))
     except MasterDataError as exc:
         raise ValueError(str(exc)) from exc
-    return int(result["readback"]["entity_id"]), result["disposition"] == "applied"
+    return int(entity_id), created
+
+
+async def stage_entity_record(
+    db: AsyncSession, *, domain: str, canonical_name: str, attributes: Mapping[str, Any] | None,
+    reviewer: str = "formal_entity_stage",
+) -> tuple[Any, str]:
+    """同 ``stage_entity``，回 ``(正式档的标准字段, 名称)``：待审里“新建这一家再记单”用。"""
+
+    entity_id, _created = await stage_entity(
+        db, domain=domain, canonical_name=canonical_name, attributes=attributes, reviewer=reviewer)
+    return await entity_record(db, domain, entity_id), canonical_name
 
 
 # 预演新建时外部账本只算不存：负责方把“建出来会是什么样”记在这里，同一次预演里的回读认它（同销售收款的预演回读）。
@@ -651,19 +445,11 @@ __all__ = [
     "remember_previewed_row",
     "STAGED_ENTITY_DOMAINS",
     "entity_record",
-    "confirm_alias_candidate",
-    "count_alias_candidates",
-    "alias_candidate_review",
     "ensure_party_role",
     "is_safe_unique_party_containment_candidate",
     "merge_unit_into",
-    "list_alias_candidates",
     "party_formal_names_with_role",
     "party_roles_for_wording",
-    "preview_resolution",
-    "record_governance",
-    "read_alias_candidate_fact",
-    "reject_alias_candidate",
     "remember_resolutions",
     "resolve",
     "run_standard_read",
@@ -671,5 +457,4 @@ __all__ = [
     "search_master_data",
     "stage_entity",
     "unique_party_label_with_role",
-    "withdraw_alias_candidate",
 ]

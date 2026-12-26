@@ -40,10 +40,6 @@ class BusinessWriteOwnership:
     by_record_type: Mapping[str, BusinessWriteOwner]
 
 
-REVIEW_ONLY_ENTRYPOINT = (
-    "backend/modules/platform/agent_runtime/business_agent_manual_review.py:"
-    "apply_business_agent_review_edit"
-)
 
 
 class BusinessWriteOwnershipRegistryError(RuntimeError):
@@ -157,14 +153,3 @@ def summarize_business_write_ownership(*, catalog: BusinessWriteOwnership) -> di
         "mcp_direct_sql_writer_enabled": False,
         "policy": "Business facts may be auto-written only by existing backend apply/gate owners; MCP/SDK only delegate to those owners.",
     }
-
-
-def validate_business_write_ownership(*, catalog: BusinessWriteOwnership) -> list[str]:
-    issues: list[str] = []
-    seen: set[str] = set()
-    for owner in catalog.owners:
-        if owner.record_type in seen:
-            issues.append(f"duplicate record_type: {owner.record_type}")
-        seen.add(owner.record_type)
-        issues.extend(_owner_issues(owner))
-    return issues

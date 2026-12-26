@@ -7,7 +7,7 @@ import { erpnextBoot } from '../session'
 import { siteToday, useModesOfPayment } from '@/erpnext/documents'
 import { purchaseLabel, rankPurchaseCandidates, usePurchaseCandidates, vatNumber, type PurchaseRow, type VatInvoiceRow, type PaymentRow } from '../procurement'
 import { formatDecimalMoney as money } from '@/utils/salesDisplay'
-import { positiveAllocations, type MoneyAction } from './gate'
+import { payBasis, positiveAllocations, type MoneyAction } from './gate'
 import WritePanel from './WritePanel.vue'
 import AllocationRows, { allocationErrors } from './AllocationRows.vue'
 import UiButton from '@/components/ui/UiButton.vue'
@@ -105,7 +105,8 @@ const action = computed<MoneyAction>(() => ({
   payload: {
     allocations: allocations.value,
     ...(creating ? { supplier: props.supplier, posting_date: date.value, amount: available.value,
-      ...(mode.value ? { mode_of_payment: mode.value } : {}), ...(reference.value ? { reference_no: reference.value } : {}) }
+      ...(mode.value ? { mode_of_payment: mode.value } : {}), ...(reference.value ? { reference_no: reference.value } : {}),
+      ...payBasis(allocationRows.value, allocations.value) }
       : vat ? { vat_invoice: props.vat } : { payment_entry: props.payment }),
   },
 }))

@@ -18,7 +18,7 @@ import frappe
 from frappe.utils import flt
 
 from bizhub_erp.bizhub_erp.doctype.vat_invoice.vat_invoice import cents
-from bizhub_erp.ledger_apply import WRITER_ROLE, _linked, invoice_delivery_rates
+from bizhub_erp.ledger_apply import _linked, invoice_delivery_rates
 from bizhub_erp.money_common import (
 	_allocations as _money_allocations,
 	_bank_side, _by_date, _company, _digest, _distinct_slotted_source, _identity_of, _note, _put_vat_invoice, _request, _run,
@@ -74,11 +74,11 @@ def receive_payment(payload=None) -> dict:
 	备注写明；页面“先不挂、留作预收”不带它。"""
 	request = _request(payload)
 	allocations = _allocations(request.get("allocations"))
-	# 页面手工收款保持现有授权；群消息收款的候选版本只由已核过所有者答复的读单负责方提交。
+	# 群消息收款要带来源身份和来源消息，再按候选版本现场核对。程序账号自动记和人在待办上点了记是同一条路、同一把防重键
+	# （所有者定：收付款由老板和财务入账，手录和自动读单共用同一负责方），所以认 _request 的两种写账角色，不再只认程序账号。
 	group_receipt = bool(source_message(request.get("source_message")) or "receipt_version" in request
 		or "receipt_window_days" in request or str(request.get("source_key") or "").startswith("bos:sales_payment:src:msg%3A"))
-	if group_receipt and (WRITER_ROLE not in frappe.get_roles() or not request.get("source_key")
-			or not source_message(request.get("source_message"))):
+	if group_receipt and not (request.get("source_key") and source_message(request.get("source_message"))):
 		frappe.throw("群消息收款须经读单负责方核对", frappe.PermissionError)
 	customer = str(request.get("customer") or "").strip()
 	if customer:

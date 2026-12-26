@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 
-
 @dataclass(frozen=True)
 class ExternalSyncContext:
     """Everything the platform shell already resolved once per payload build."""
@@ -79,9 +78,3 @@ def external_sync_sources() -> list[ExternalSyncSource]:
             sorted(assembled.values(), key=lambda item: (item.order, item.key))
         )
     return list(_EXTERNAL_SYNC_SOURCES)
-
-
-def reset_external_sync_sources_cache() -> None:
-    global _EXTERNAL_SYNC_SOURCES, _EXTERNAL_SYNC_HOST
-    _EXTERNAL_SYNC_SOURCES = None
-    _EXTERNAL_SYNC_HOST = None

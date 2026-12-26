@@ -182,11 +182,14 @@ def utc_value(value: Any) -> datetime | None:
     return local.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def _doc_value(value: Any) -> Any:
+def doc_value(value: Any) -> Any:
     if isinstance(value, bool):
         return 1 if value else 0
     if isinstance(value, datetime):
         return site_text(value)
+    if isinstance(value, str) and value.startswith("{"):
+        # 账本把带网页标记的文字当网页清洗，JSON 里的引号会被改坏、整份读不回来；转义后读出来一字不差。
+        return value.replace("<", "\\u003c")
     return value
 
 
@@ -258,7 +261,7 @@ def _operations(symbol: str) -> Any:
 
 
 def _ledger():
-    return _operations("ErpClient").from_settings()
+    return _operations("ErpClient").for_reader_records()
 
 
 def _ledger_errors() -> tuple[type[BaseException], ...]:
@@ -475,9 +478,9 @@ async def insert_cluster(values: Mapping[str, Any], members: list[Mapping[str, A
     ordinals = [int(item["ordinal"]) for item in members]
     if len(set(refs)) != len(refs) or len(set(ordinals)) != len(ordinals):
         raise SourceClusterDuplicate("source_cluster_member_duplicate")
-    doc = {key: _doc_value(value) for key, value in values.items()
+    doc = {key: doc_value(value) for key, value in values.items()
            if key not in {"id", "created_at", "updated_at"} and value is not None}
-    doc["members"] = [{key: _doc_value(value) for key, value in item.items()
+    doc["members"] = [{key: doc_value(value) for key, value in item.items()
                        if key not in {"id", "cluster_id", "created_at", "updated_at"} and value is not None}
                       for item in members]
 
@@ -522,12 +525,12 @@ async def save_cluster_where(cluster_id: int, *, when: Callable[[dict[str, Any],
             for key, value in changes.items():
                 if key in {"id", "created_at", "updated_at", "members"}:
                     continue
-                doc[key] = _doc_value(value)
+                doc[key] = doc_value(value)
             for row in doc.get("members") or []:
                 for key, value in (member_changes.get(str(row["name"])) or {}).items():
                     if key in {"id", "cluster_id", "created_at", "updated_at"}:
                         continue
-                    row[key] = _doc_value(value)
+                    row[key] = doc_value(value)
             sent_modified = doc.get("modified")
             try:
                 saved = await erp.call("frappe.client.save", doc=doc)
@@ -789,7 +792,7 @@ def _superseded_values(error: str, now: datetime) -> dict[str, Any]:
 __all__ = [
     "BLOB_FIELDS", "DOCTYPE", "MEMBER_DOCTYPE", "ErpSourceJournal", "SourceClusterDuplicate",
     "SourceClusterMemberRecord", "SourceClusterRecord", "SourceClusterStoreUnavailable",
-    "cluster_values",
+    "cluster_values", "doc_value",
     "get_cluster", "get_clusters", "insert_cluster", "latest_cluster_for_source", "list_clusters", "list_members",
     "member_values", "save_cluster_where", "site_text", "source_history", "status_move_allowed", "utc_value",
 ]

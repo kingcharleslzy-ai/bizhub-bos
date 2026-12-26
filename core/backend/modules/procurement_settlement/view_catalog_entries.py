@@ -22,7 +22,9 @@ _SUPPLIER = _sparam("supplier", "string", "供应商（档案里的供应商名�
 _YEAR = _sparam("year", "int", "年份", default="$this_year")
 _YEAR_RANGE = ["between", ["$param.year-01-01", "$param.year-12-31"]]
 _SUBMITTED = {"docstatus": 1, "company": "$company"}
-_SUPPLIER_INVOICES = {**_SUBMITTED, "supplier": "$param.supplier", "posting_date": _YEAR_RANGE}
+_SUPPLIER_YEAR = {**_SUBMITTED, "supplier": "$param.supplier", "posting_date": _YEAR_RANGE}
+# 期初应付是开账前的旧账，不算当年采购（所有者 12-23 定，和销售页、账本自带的采购分析、销售分析同一口径）；还欠多少照算在未付里。
+_SUPPLIER_INVOICES = {**_SUPPLIER_YEAR, "is_opening": "No"}
 _SUPPLIER_PAYMENTS = {**_SUBMITTED, "payment_type": "Pay", "party_type": "Supplier", "party": "$param.supplier",
                       "posting_date": _YEAR_RANGE}
 _SUPPLIER_VATS = {**_SUBMITTED, "direction": "进项", "party": "$param.supplier", "posting_date": _YEAR_RANGE}
@@ -48,7 +50,7 @@ _SUPPLIER_SOURCES = (
     # （价税合计×(100−已开票%)÷100）算进年度采购（12-19 体检：到货先开收货单的采购，主页和流水看不到）。
     _list("unbilled_receipts", "这家供应商某年还没开完应付单的采购收货单（没开票部分＝价税合计×(100−已开票%)÷100，算进年度采购）",
           "Purchase Receipt", fields=("name", "posting_date", "grand_total", "per_billed", {"items": ["item_name", "qty", "uom", "rate", "amount"]}),
-          filters={**_SUPPLIER_INVOICES, "is_return": 0, "per_billed": ["<", 100]},
+          filters={**_SUPPLIER_YEAR, "is_return": 0, "per_billed": ["<", 100]},
           order_by="posting_date desc, name desc", limit=200, params=(_SUPPLIER, _YEAR)),
     _list("payments", "某年付给这家供应商的付款单（含没挂完的金额）", "Payment Entry",
           fields=("name", "posting_date", "paid_amount", "unallocated_amount", "mode_of_payment"),
@@ -110,7 +112,8 @@ _ALLOCATIONS = ["reference_name", "reference_doctype", "allocated_amount"]
 _LEDGER_PAYMENT_FIELDS = ("name", "company", "posting_date", "payment_type", "party", "party_name", "paid_amount",
                           "unallocated_amount", "remarks", "mode_of_payment", "paid_from_account_type", "reference_no",
                           {"references": _ALLOCATIONS})
-_YEAR_INVOICES = {"docstatus": 1, "company": "$company", "posting_date": _YEAR_RANGE, "supplier": "$param.supplier"}
+_YEAR_RECEIPTS = {"docstatus": 1, "company": "$company", "posting_date": _YEAR_RANGE, "supplier": "$param.supplier"}
+_YEAR_INVOICES = {**_YEAR_RECEIPTS, "is_opening": "No"}  # 期初不算当年采购，见 _SUPPLIER_INVOICES
 _YEAR_ORDERS = {"docstatus": 1, "company": "$company", "transaction_date": _YEAR_RANGE, "supplier": "$param.supplier",
                 "per_billed": 0}
 _YEAR_PAYMENTS = {"docstatus": 1, "payment_type": "Pay", "party_type": "Supplier", "company": "$company",
@@ -131,7 +134,7 @@ _OVERVIEW_SOURCES = (
     _list("unbilled_receipts", "某年还没开完应付单的采购收货单（没开票部分＝价税合计×(100−已开票%)÷100，算进年度、当月采购），可限一家供应商",
           "Purchase Receipt", fields=(*(field for field in _PURCHASE_HEAD if field != "per_received"),  # 收货单没有收货比例栏
                                       "posting_date", "per_billed", "remarks", "is_return", {"items": _ITEM_FIELDS}),
-          filters={**_YEAR_INVOICES, "is_return": 0, "per_billed": ["<", 100]},
+          filters={**_YEAR_RECEIPTS, "is_return": 0, "per_billed": ["<", 100]},
           order_by="posting_date desc, name desc", limit=2000, params=_LEDGER_PAGE),
     # 委外采购单的收货进度认对应委外单（委外收货不回写采购单的收货比例，体检 12-19 已收齐的显示 0%）。
     _list("subcontract_progress", "某年委外单对应的采购单和收货进度（委外采购单的收货进度看这条），可限一家供应商",
@@ -156,7 +159,7 @@ _OVERVIEW_SOURCES = (
           filters=_YEAR_PAYMENTS, limit=1, params=_LEDGER_PAGE),
     _list("period_totals", "一段日期内的采购应付单张数和金额（页面上的“本月采购”传当月一号到今天）", "Purchase Invoice",
           fields=_totals("grand_total"),
-          filters={"docstatus": 1, "company": "$company", "supplier": "$param.supplier",
+          filters={"docstatus": 1, "company": "$company", "supplier": "$param.supplier", "is_opening": "No",
                    "posting_date": ["between", ["$param.from_date", "$param.to_date"]]},
           limit=1, params=(_ANY_SUPPLIER, _FROM, _TO)),
     _list("unpaid_totals", "未付合计：现在所有还欠着的采购应付单张数和金额（不分年份）", "Purchase Invoice",

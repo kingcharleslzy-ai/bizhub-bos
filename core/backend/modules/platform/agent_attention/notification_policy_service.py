@@ -7,14 +7,11 @@ must never inspect Chinese prose, OCR text, filenames, or free-form reasons.
 Which rules are urgent is owner notification scope, not a platform rule.  Each
 enabled module declares the default ``notification_class`` of its own rules in
 the rule catalog (``AttentionRule`` in its ``attention.policy.<module_id>``
-contribution); this shell only reads those declarations.  The
-``attention.notification_policy.<module_id>`` capability remains the marker of
-the module that receives Resident AI alert routes.
+contribution); this shell only reads those declarations.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any
 
 from .attention_policy import assemble_attention_rules, attention_rules, attention_runtime_registry
@@ -31,12 +28,6 @@ ALLOWED_NOTIFICATION_CLASSES = {
     NOTIFICATION_URGENT_ATTENTION,
     NOTIFICATION_SYSTEM_CRITICAL,
 }
-
-@dataclass(frozen=True)
-class NotificationPolicyContribution:
-    """Marks the module that owns on-duty notification routing."""
-
-    module_id: str
 
 
 def assemble_urgent_business_anomaly_types(registry: Any) -> frozenset[str]:

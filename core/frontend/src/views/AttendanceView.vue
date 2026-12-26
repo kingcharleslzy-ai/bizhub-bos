@@ -290,7 +290,7 @@ function cellClass(cell: Cell) {
           <span class="att-step__label">{{ monthName(monthKey) }}</span>
           <UiButton aria-label="下个月" :disabled="monthKey >= thisMonth" @click="shiftMonth(1)">›</UiButton>
         </span>
-        <UiButton variant="secondary" :to="{ path: '/agents', query: { agent: 'models', sel: 'src:deli_attendance' } }">看得力考勤</UiButton>
+        <UiButton variant="secondary" :to="{ path: '/customize/assistants', query: { agent: 'models', sel: 'src:deli_attendance' } }">看得力考勤</UiButton>
       </template>
     </UiPageHeader>
 

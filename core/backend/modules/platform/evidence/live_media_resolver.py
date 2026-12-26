@@ -3,15 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import hashlib
-import os
-import stat
 import subprocess
-import time
 import uuid
 from functools import lru_cache
-from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any, Iterator
+from pathlib import Path, PurePosixPath
+from typing import Any
 
 from backend.config import settings
 from backend.kernel.runtime.public import (
@@ -22,12 +18,6 @@ from backend.kernel.runtime.public import (
 
 logger = logging.getLogger(__name__)
 _REPO_ROOT = repository_root()
-
-MAX_MEDIA_INSPECTION_BYTES = 32 * 1024 * 1024
-
-
-class MediaInspectionError(ValueError):
-    """A bounded metadata read failed; messages never contain filesystem paths."""
 
 
 def _normalize_source_path(value: str | None) -> str:
@@ -77,113 +67,6 @@ def _configured_direct_media_root_aliases() -> tuple[Path, ...]:
 
 def _configured_direct_media_roots() -> tuple[Path, ...]:
     return tuple(dict.fromkeys(root.resolve() for root in _configured_direct_media_root_aliases()))
-
-
-def _existing_inspection_candidates(raw_path: str) -> Iterator[Path]:
-    """Only local paths and already-cached manifest objects; never fetch media."""
-    if not raw_path or "\x00" in raw_path or any(
-        ".." in path.parts for path in (PurePosixPath(raw_path), PureWindowsPath(raw_path))
-    ):
-        raise MediaInspectionError("media_path_rejected")
-    source = Path(raw_path).expanduser()
-    if not PureWindowsPath(raw_path).drive:
-        if not source.is_absolute():
-            data_root = stable_runtime_data_root(
-                repo_root=_REPO_ROOT, live_media_cache_root=settings.live_media_cache_root)
-            source = (data_root.joinpath(*source.parts[1:]) if source.parts[:1] == ("data",)
-                      else _REPO_ROOT / source)
-        yield source.absolute()
-    # The normal resolver can download or unlink. Read only its existing
-    # mapping format, fresh and bounded, without invoking that execution path.
-    manifest_path = Path(settings.live_media_manifest_path)
-    try:
-        fd = os.open(manifest_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                raise MediaInspectionError("media_manifest_not_regular_file")
-            if info.st_size > 8 * 1024 * 1024:
-                raise MediaInspectionError("media_manifest_too_large")
-            raw = stream.read(8 * 1024 * 1024 + 1)
-        if len(raw) > 8 * 1024 * 1024:
-            raise MediaInspectionError("media_manifest_too_large")
-        payload = json.loads(raw)
-    except FileNotFoundError:
-        payload = {}
-    except (OSError, ValueError) as exc:
-        if isinstance(exc, MediaInspectionError):
-            raise
-        raise MediaInspectionError("media_manifest_unreadable") from None
-    items = payload.get("items", []) if isinstance(payload, dict) else []
-    if not isinstance(items, list) or len(items) > 20000:
-        raise MediaInspectionError("media_manifest_invalid")
-    matched = [item for item in items if isinstance(item, dict)
-               and _normalize_source_path(item.get("source_path")) == _normalize_source_path(raw_path)]
-    if len(matched) > 1:
-        raise MediaInspectionError("media_manifest_ambiguous")
-    if matched:
-        mapped = _safe_cache_path(cache_root=Path(settings.live_media_cache_root),
-                                  cos_key=matched[0].get("target_cos_key"))
-        if mapped is None:
-            raise MediaInspectionError("media_manifest_invalid")
-        yield mapped.absolute()
-
-
-def inspect_existing_media_bytes(raw_path: str) -> dict[str, Any]:
-    """Hash one existing selected file through no-follow directory descriptors.
-
-    Paths come from the source Owner, never from an MCP path argument. This
-    proves only current bytes, not whether they are original media.
-    """
-    roots = _configured_direct_media_root_aliases()
-    roots = tuple(dict.fromkeys((*roots, *(root.resolve() for root in roots))))
-    allowed = False
-    for candidate in _existing_inspection_candidates(raw_path):
-        root = next((root for root in roots if root in candidate.parents), None)
-        if root is None:
-            continue
-        allowed = True
-        descriptors: list[int] = []
-        try:
-            # Root aliases are trusted configuration; all descendants are
-            # opened relative to a held fd, rejecting links and FIFO/devices.
-            descriptors.append(os.open(root.resolve(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
-            parts = candidate.relative_to(root).parts
-            for part in parts[:-1]:
-                descriptors.append(os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                                           dir_fd=descriptors[-1]))
-            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                         dir_fd=descriptors[-1])
-            descriptors.append(fd)
-            before = os.fstat(fd)
-            if not stat.S_ISREG(before.st_mode):
-                raise MediaInspectionError("media_not_regular_file")
-            if before.st_size > MAX_MEDIA_INSPECTION_BYTES:
-                raise MediaInspectionError("media_too_large")
-            digest, size, deadline = hashlib.sha256(), 0, time.monotonic() + 5
-            while chunk := os.read(fd, 1024 * 1024):
-                size += len(chunk)
-                if size > MAX_MEDIA_INSPECTION_BYTES:
-                    raise MediaInspectionError("media_too_large")
-                if time.monotonic() > deadline:
-                    raise MediaInspectionError("media_read_timeout")
-                digest.update(chunk)
-            after = os.fstat(fd)
-            signature = lambda value: (value.st_dev, value.st_ino, value.st_size,
-                                        value.st_mtime_ns, value.st_ctime_ns)
-            if size != before.st_size or signature(before) != signature(after):
-                raise MediaInspectionError("media_changed_during_read")
-            return {"exists": True, "size": size, "sha256": digest.hexdigest()}
-        except FileNotFoundError:
-            continue
-        except OSError:
-            raise MediaInspectionError("media_path_unreadable_or_rejected") from None
-        finally:
-            for fd in reversed(descriptors):
-                os.close(fd)
-    if not allowed and not PureWindowsPath(raw_path).drive:
-        raise MediaInspectionError("media_path_rejected")
-    return {"exists": False, "size": None, "sha256": None}
 
 
 def _resolve_direct_media_path(raw_path: str) -> Path | None:

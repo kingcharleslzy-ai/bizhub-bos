@@ -264,12 +264,6 @@ def crystal_id_pattern(
     )
 
 
-def crystal_batch_pattern(*, grammar: IdentifierGrammar | None = None) -> str:
-    """Regex source of a prefixed batch without its number (``K26``)."""
-
-    return crystal_id_pattern(grammar=grammar).split("-", 1)[0]
-
-
 def parse_crystal_batch(value: Any, *, grammar: IdentifierGrammar | None = None) -> tuple[str | None, int | None]:
     """``K26`` -> (``K``, 26); (None, None) when not a prefixed batch."""
 
@@ -409,18 +403,6 @@ def parse_furnace_list(value: Any, *, grammar: IdentifierGrammar | None = None) 
             output.extend(range(start, end + 1))
             cursor = span.end()
     return output or None
-
-
-def furnace_list_prompt_rule_zh(*, grammar: IdentifierGrammar | None = None) -> str:
-    """How a reader turns one furnace cell into ``furnace_nos``, from the declaration."""
-
-    if _g(grammar).furnace_ranges_written:
-        return "空格、逗号或顿号隔开的独立数字不能与后面的连续范围合并，范围只展开其明确起点和终点"
-    return (
-        "炉号栏只逐个写整数，不写范围也不写小数：数字之间的任何符号（- . 、 , / + ~ 空格等）"
-        "都是分隔符，furnace_nos 从左到右逐个输出写出的整数，不得展开成连续炉号"
-    )
-
 
 
 def _waybill_re(grammar: IdentifierGrammar | None) -> re.Pattern[str]:

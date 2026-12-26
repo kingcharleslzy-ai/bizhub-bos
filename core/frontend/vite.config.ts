@@ -1,6 +1,5 @@
 import { execSync } from 'node:child_process'
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { extname, join, relative } from 'node:path'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 
 import { defineConfig, loadEnv, type Plugin } from 'vite'
@@ -38,74 +37,6 @@ function resolveDesktopProfile(): { name: string; desktop: string; shared: strin
 const activeDesktopProfile = resolveDesktopProfile()
 const desktopProfileDir = activeDesktopProfile.desktop
 
-const STATIC_MIME_TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.txt': 'text/plain; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.webp': 'image/webp',
-  '.ico': 'image/x-icon',
-  '.woff2': 'font/woff2',
-}
-
-function collectFilesRecursive(dir: string, root: string = dir): string[] {
-  if (!existsSync(dir)) return []
-  const files: string[] = []
-  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    const fullPath = join(dir, entry.name)
-    if (entry.isDirectory()) files.push(...collectFilesRecursive(fullPath, root))
-    else if (entry.isFile()) files.push(relative(root, fullPath).replace(/\\/g, '/'))
-  }
-  return files
-}
-
-function profilePublicAssetsPlugin(): Plugin {
-  const publicRoot = fileURLToPath(new URL(`${desktopProfileDir}/public`, import.meta.url))
-  return {
-    name: 'bizhub-profile-public-assets',
-    configureServer(server) {
-      if (!existsSync(publicRoot)) return
-      server.middlewares.use((request, response, next) => {
-        const requestPath = decodeURIComponent(String(request.url || '').split('?', 1)[0] || '')
-        const base = server.config.base || '/'
-        if (!requestPath.startsWith(base)) {
-          next()
-          return
-        }
-        const rel = requestPath.slice(base.length).replace(/^\/+/, '')
-        if (!rel || rel.includes('..')) {
-          next()
-          return
-        }
-        let target = join(publicRoot, rel)
-        if (existsSync(target) && statSync(target).isDirectory()) target = join(target, 'index.html')
-        if (!existsSync(target) || !statSync(target).isFile()) {
-          next()
-          return
-        }
-        response.statusCode = 200
-        const mime = STATIC_MIME_TYPES[extname(target).toLowerCase()]
-        if (mime) response.setHeader('Content-Type', mime)
-        response.end(readFileSync(target))
-      })
-    },
-    generateBundle() {
-      for (const rel of collectFilesRecursive(publicRoot)) {
-        this.emitFile({
-          type: 'asset',
-          fileName: rel,
-          source: readFileSync(join(publicRoot, rel)),
-        })
-      }
-    },
-  }
-}
-
 function gitValue(command: string): string | null {
   try {
     return execSync(command, { cwd: repoRoot, stdio: ['ignore', 'pipe', 'ignore'] })
@@ -116,12 +47,15 @@ function gitValue(command: string): string | null {
   }
 }
 
+// 打镜像时没有 git 目录，提交号由构建参数带进来，不然“备份和版本”页写“没读到”（#4795）。
+const buildCommit = process.env.GITHUB_SHA || gitValue('git rev-parse HEAD')
+
 function versionManifestPlugin(): Plugin {
   return {
     name: 'version-manifest',
     generateBundle() {
-      const commit = gitValue('git rev-parse HEAD')
-      const shortCommit = gitValue('git rev-parse --short HEAD')
+      const commit = buildCommit
+      const shortCommit = buildCommit?.slice(0, 10)
       const branch = gitValue('git rev-parse --abbrev-ref HEAD')
       const isDirty = !!gitValue('git status --porcelain')
 
@@ -345,7 +279,6 @@ export default defineConfig(({ mode }) => {
       fileViewerRenderers({ formats: ['pdf', 'docx', 'doc', 'xlsx', 'xls'], inject: false, copyAssets: { mode: 'both', publicDir: testRoot ? `${testRoot}/frontend-viewer-assets` : '.bizhub-test-cache/viewer-assets' } }),
       ...(enableVueDevTools ? [vueDevTools()] : []),
       pwaShellPlugin(),
-      profilePublicAssetsPlugin(),
       displayTextPlugin(),
       versionManifestPlugin(),
     ],
@@ -354,7 +287,7 @@ export default defineConfig(({ mode }) => {
       __VUE_I18N_FULL_INSTALL__: true, __VUE_I18N_LEGACY_API__: false, __INTLIFY_PROD_DEVTOOLS__: false,
       // 和 version.json 的 git.commit 同一个值：页面据此知道线上是不是换了版本（见 pwaLifecycle 的空闲换新版）。
       // 本机开发不比（mode 不是 production 时为 null）。
-      __BIZHUB_BUILD_COMMIT__: JSON.stringify(mode === 'production' ? gitValue('git rev-parse HEAD') : null),
+      __BIZHUB_BUILD_COMMIT__: JSON.stringify(mode === 'production' ? buildCommit : null),
     },
     // The legacy Word parser is loaded dynamically; prebundle it before opening a document.
     optimizeDeps: { include: ['@file-viewer/doc'] },

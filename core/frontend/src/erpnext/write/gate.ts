@@ -3,6 +3,7 @@ import { call, useCall } from 'frappe-ui'
 import type { Allocation } from '../procurement'
 import { erpnextBoot } from '../session'
 import router from '@/router'
+import { publishPageWrite } from '@/api'
 
 // 页面写账唯一门禁。手机页（/mobile 下各页签）只看不改：卡里的更正、改价、挂款、作废入口都跟着隐藏；
 // 待办回复走工作台待办动作，不经这里。路由切换时随当前路径响应式变化（路径不含 /app 前缀）。
@@ -40,6 +41,20 @@ export function salesInvoiceAmounts(lines?: Allocation[], amountOf: (amount: num
   return totals
 }
 
+// 站内确认口（总管确认卡、籽晶完结共用）：预览和确认交同一份内容，权限、版本冲突、重复提交都由站内按本人判。
+export interface PageRequest { key: string; actions: Record<string, unknown>[] }
+export const newConfirmKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
+  (byte) => byte.toString(16).padStart(2, '0')).join('')
+
+export async function pageApply(request: PageRequest, preview: boolean) {
+  const result = await call<{ status: 'preview' | 'applied' | 'already_done' }>('bizhub_erp.ledger_apply.page_apply',
+    { payload: JSON.stringify({ ...request, preview }) })
+  if (!preview) publishPageWrite()
+  return result.status
+}
+
+export const refusalText = (error: unknown) => plain(resultMessage(error, '')).trim()
+
 interface MoneyResult {
   status: 'preview' | 'applied' | 'already_done' | 'needs_review'
   docs?: Record<string, unknown>
@@ -59,13 +74,22 @@ export function positiveAllocations(
   })
 }
 
+/** 补付款的办理依据：挂了应付单就写付的是哪几张，不让人再写一遍；没挂（预付）才要人写。 */
+export function payBasis(rows: { key: string; text: string; plain?: string }[], allocations: Record<string, unknown>[]) {
+  const first = rows.find((row) => row.key === allocations[0]?.purchase_invoice)
+  return first ? { basis: `付 ${first.plain ?? first.text}${allocations.length > 1 ? ` 等 ${allocations.length} 张应付单` : ''}` } : {}
+}
+
 function plain(text: string) {
   return text.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ')
 }
 
 function resultMessage(error: unknown, fallback: string) {
   const details = error as { messages?: string[]; message?: string } | null
-  return details?.messages?.join('；') || details?.message || fallback
+  // 账本回的话前面常带一截英文错误类名（ValidationError: …），给人看时去掉。
+  const said = (details?.messages?.length ? details.messages : [details?.message || ''])
+    .map(text => text.replace(/^(?:[\w.]+(?:Error|Exception|Rejected):\s*)+/, ''))
+  return said.filter(Boolean).join('；') || fallback
 }
 
 function procurementSummary(text: string, request: MoneyAction, result?: MoneyResult) {

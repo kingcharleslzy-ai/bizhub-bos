@@ -7,6 +7,7 @@ question (加工群、销售群…) is that customer's question route, not this 
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import date, datetime
 from typing import Any
@@ -17,7 +18,14 @@ from backend.modules.platform.agent_attention.public import FACT_MAX_ROWS, fact_
 
 from . import message_store
 from .message_store import SourceMessage
-from .wechat_workbench_service import _image_count
+
+
+def _image_count(message: SourceMessage) -> int:
+    try:
+        paths = json.loads(message.image_paths_json or "[]")
+    except (TypeError, ValueError):
+        return 0
+    return len(paths) if isinstance(paths, list) else 0
 
 
 def _iso(value: Any) -> str | None:

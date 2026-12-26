@@ -37,7 +37,7 @@ export function sayVatNo(invoiceNo: string | null | undefined): string {
 }
 
 /** 一天的合计里分开加的几项。 */
-export const TALLIES = ['销售', '收款', '发货', '开票', '收票', '采购', '付款'] as const
+export const TALLIES = ['销售', '收款', '发货', '开票', '收票', '采购', '采购下单', '付款'] as const
 export type Tally = (typeof TALLIES)[number]
 
 export interface GoodsLine {
@@ -97,6 +97,16 @@ export function sayGoods(items: GoodsLine[] | undefined): string {
     return `${sayQty(qty)} ${sayUom(uoms[0])} ${names[0]}`
   }
   return `${names[0]} 等 ${names.length} 样`
+}
+
+/** 收货、委外回库一行里有次品时的那句：良品、次品各多少、进了哪个仓。没有次品回空，不多出一行。
+ *  为什么：只写良品数，330 片看着成了 303 片，所有者以为次品没登记（12-24，#4863）。 */
+export function sayRejected(line: { qty?: number | null; uom?: string; stock_uom?: string; rejected_qty?: number | null; warehouse?: string | null; rejected_warehouse?: string | null }): string {
+  if (!line.rejected_qty) return ''
+  const part = (word: string, qty: number, place?: string | null) =>
+    `${word} ${sayQty(qty)} ${sayUom(line.uom || line.stock_uom || '')}${place ? `（${place.replace(/ - [^-]+$/, '')}）` : ''}`
+  return [line.qty ? part('良品', line.qty, line.warehouse) : '', part('次品', line.rejected_qty, line.rejected_warehouse)]
+    .filter(Boolean).join('，')
 }
 
 function monthDay(date: string): string {
@@ -366,7 +376,7 @@ export const SAYINGS = {
     short: (doc) => `采购 ${sayGoods(doc.items)}`.trim(),
     note: (doc) => purchaseOrderAmount(doc) === null ? { label: '金额未定', tone: 'notice' } : { label: '订单金额', tone: 'info' },
     outsideNumbers: () => [],
-    tally: '采购',
+    tally: '采购下单', // 订单和它后来的应付单是同一笔钱，合在“采购”里会算两遍。
     supplierParty: true,
     date: (doc) => doc.transaction_date,
     amount: purchaseOrderAmount,

@@ -1,11 +1,12 @@
-"""通用收件渠道：原生收信、企微、飞书、钉钉统一落到同一收件和幂等入口（三方合议 6.2、第 4 批）。
+"""通用收件渠道：原生收信、企微、飞书、钉钉、微信群（会话存档）统一落到同一收件和幂等入口（三方合议 6.2、第 4 批）。
 
 为什么这样做：
 - 渠道只是投件的口子，原件、分号、额度、幂等、读单都走直投那一条（``message_store``），不另立收件表或读单岗位；
+- 群里只有文字的消息，把原话存成一份文字原件再走同一条（#4804）：收件口和写账都要求“一张单对得上一份原件”，这条规矩不破；
 - 长连接走官方客户端出站连接，不开公网回调端口；三家各自单独开关、默认关，凭据不全、没给来源额度就不连；
 - 先留最小收件（平台消息号和资源键）再按平台协议应答，之后才取原件：应答之前进程崩了，平台会重推，
   同一幂等键不重记；应答之后、取原件之前崩了，重启时按已留的资源键补取（企微原件链接五分钟过期，补不了就如实关单请重发）；
-- 发送者、群名、邮箱发件地址都只作证据，不是记账授权（三方合议 4.3）；机器人自己发的、别家企业的、没点名的群一律不收；
+- 发送者、群名、邮箱发件地址都只作证据，不是记账授权（三方合议 4.3）；机器人自己发的、别家企业的、没勾上的群一律不收（收不收哪个群见 ``intake_groups``）；
 - 一个渠道断了、撤权或没配，只记它自己的状态，不影响直投和其他渠道。
 
 渠道状态写在本机数据卷 ``channel-status.json``，总管任务板只读这份文件和配置（见 ``channel_status``）。
@@ -28,11 +29,12 @@ from typing import Any, Awaitable, Callable
 
 from backend.config import settings
 
-from . import message_store as store
+from . import intake_groups, message_store as store
 
 logger = logging.getLogger(__name__)
 
-CHANNEL_LABELS = {"imap": "邮箱收件", "wecom": "企微收件", "feishu": "飞书收件", "dingtalk": "钉钉收件"}
+CHANNEL_LABELS = {"imap": "邮箱收件", "wecom": "企微收件", "feishu": "飞书收件", "dingtalk": "钉钉收件",
+                  "wecom_archive": "微信群（会话存档）收件"}
 _SDK_MODULES = {"wecom": "wecom_aibot_sdk", "feishu": "lark_oapi", "dingtalk": "dingtalk_stream"}
 STATUS_FILE = "channel-status.json"
 IMAP_CURSOR_FILE = "imap-intake-cursor.json"
@@ -45,7 +47,15 @@ _status_lock = threading.Lock()
 
 
 class Ignored(Exception):
-    """不收这一条（机器人回声、别家企业、没点名的群、没有原件的消息）。只记日志，按平台协议正常应答。"""
+    """不收这一条（机器人回声、别家企业、没勾上的群、没有内容可读的消息）。只记日志，按平台协议正常应答。"""
+
+
+class Told(Ignored):
+    """不收，但要把这句话回给发的人：超过张数的整条不收，以前只记日志，发的人以为收了（#4795）。"""
+
+
+class GroupOff(Told):
+    """这个群没打开收件。带着给群里回的那段话：被 @ 了才回（所有者 12-25 在没打开的群里发单，没人告诉他没收）。"""
 
 
 @dataclass
@@ -58,14 +68,13 @@ class ChannelItem:
     external_id: str
     refs: list[dict[str, Any]]
     note: str = ""
+    sent_at: datetime | None = None
+    sender_name: str = ""  # 平台给的名字；没给就空着，页面不拿编号充数
+    single: bool = False
     evidence: dict[str, Any] = field(default_factory=dict)
     # 不落库的一次性取件参数（企微加密链接和密钥）：链接五分钟过期，没必要也不该长期保存。
     transient: list[dict[str, Any]] = field(default_factory=list)
     close_reason: str = ""  # 只有转写、没有原件时如实关单的原因
-
-
-def _names(value: str) -> frozenset[str]:
-    return frozenset(item.strip() for item in str(value or "").split(",") if item.strip())
 
 
 def channel_disabled_reason(channel: str) -> str | None:
@@ -73,10 +82,11 @@ def channel_disabled_reason(channel: str) -> str | None:
     if not settings.erpnext_site or not settings.erpnext_company:
         return "未配置已禁用"
     has_creds = {
-        "imap": bool(_names(settings.imap_intake_accounts) and settings.imap_intake_since.strip()),
-        "wecom": bool(settings.wecom_supervisor_bot_id and settings.wecom_supervisor_bot_secret),
-        "feishu": bool(settings.feishu_app_id and settings.feishu_app_secret and settings.feishu_tenant_key),
-        "dingtalk": bool(settings.dingtalk_client_id and settings.dingtalk_client_secret and settings.dingtalk_corp_id),
+        "imap": store.mail_intake_configured(),
+        "wecom": settings.has_key("wecom"),
+        "feishu": settings.has_key("feishu"),
+        "dingtalk": settings.has_key("dingtalk"),
+        "wecom_archive": store.wecom_archive_configured(),
     }[channel]
     if not has_creds:
         return "未配置已禁用"
@@ -113,15 +123,15 @@ def _write_json(path: Path, data: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
-def report(channel: str, state: str, error: str | None = None) -> None:
-    """state: connecting / ready / error。ready 才刷新“上次成功时间”；错误原因不带凭据。"""
+def report(channel: str, state: str | None = None, error: str | None = None) -> None:
+    """state: connecting / ready / error / empty（邮箱账户页还没有打开收信的）；不给就只报“还在”，好坏照旧。ready 才刷新“上次成功时间”；错误原因不带凭据。"""
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     try:
         with _status_lock:
             path = _data_dir() / STATUS_FILE
             data = _read_json(path)
             entry = data.setdefault(channel, {})
-            entry.update(state=state, updated_at=now)
+            entry.update(state=state or entry.get("state"), updated_at=now)
             if state == "ready":
                 entry.update(last_success_at=now, error=None)
             elif state == "error":
@@ -132,18 +142,33 @@ def report(channel: str, state: str, error: str | None = None) -> None:
         logger.warning("channel %s status not written", channel, exc_info=True)
 
 
+def heard(channel: str) -> None:
+    """平台刚送来一条同事发的（收不收都算）：页面“试一下”就等这个。群里的另有名单，这里主要给私聊用。"""
+    try:
+        with _status_lock:
+            path = _data_dir() / STATUS_FILE
+            data = _read_json(path)
+            data.setdefault(channel, {})["last_message_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            _write_json(path, data)
+    except OSError:
+        logger.warning("channel %s status not written", channel, exc_info=True)
+
+
 def _redact(text: str) -> str:
-    for secret in (settings.feishu_app_secret, settings.dingtalk_client_secret, settings.wecom_supervisor_bot_secret):
+    for secret in (settings.feishu_app_secret, settings.dingtalk_client_secret, settings.wecom_supervisor_bot_secret,
+                   settings.wecom_archive_secret):
         if secret:
             text = text.replace(secret, "[redacted]")
     return text
 
 
 def channel_status() -> list[dict[str, Any]]:
-    """四个渠道各一行：未配置已禁用 / 已授权就绪 / 异常，带上次成功时间。只读本机状态文件和配置。"""
+    """每个渠道一行：未配置已禁用 / 已授权就绪 / 异常，带上次成功时间。只读本机状态文件和配置。"""
     data = _read_json(_data_dir() / STATUS_FILE)
     rows = []
     for channel, label in CHANNEL_LABELS.items():
+        if channel == "wecom_archive" and not settings.generic_runtime:
+            continue  # 那家的会话存档由服务器上的定时收件在办，页面另有一行
         reason = channel_disabled_reason(channel)
         entry = data.get(channel) if isinstance(data.get(channel), dict) else {}
         state = "disabled" if reason else str(entry.get("state") or "connecting")
@@ -151,8 +176,11 @@ def channel_status() -> list[dict[str, Any]]:
             reason = f"异常：{entry.get('error') or '连接异常'}"
         elif state == "connecting" and not reason:
             reason = "连接中"
+        elif state == "empty":
+            state, reason = "disabled", "还没有打开收信的邮箱账户"
         rows.append(dict(channel=channel, label=label, state=state, reason=reason,
-                         last_success_at=entry.get("last_success_at"), updated_at=entry.get("updated_at")))
+                         last_success_at=entry.get("last_success_at"), updated_at=entry.get("updated_at"),
+                         last_message_at=entry.get("last_message_at")))
     return rows
 
 
@@ -164,13 +192,31 @@ _MAX_REFS = 10
 def _within_limit(refs: list[Any]) -> list[Any]:
     # 截掉多出的原件会让下游以为整批收妥：超过就整条不收，请本人分批发。
     if len(refs) > _MAX_REFS:
-        raise ValueError(f"一次最多 {_MAX_REFS} 个原件，请分批发送")
+        raise Told(f"一次最多收 {_MAX_REFS} 张图或文件，这条有 {len(refs)} 张，整条都没收下，请分几次发。")
     return refs
 
 
-def _allowed_conversation(chat_type_single: bool, conversation: str, allow: frozenset[str]) -> bool:
-    # 单聊只能是本人投件；群里谁都能发，必须是管理员点名的会话。
-    return chat_type_single or conversation in allow
+def _check_group(channel: str, single: bool, conversation: str, *, name: str = "", sender: str = "") -> None:
+    """单聊只能是本人投件；群里谁都能发，要管理员勾上才收。没勾的也登记一笔，页面上才列得出来。"""
+    heard(channel)
+    if not single and not intake_groups.seen(channel, conversation, name=name, sender=sender):
+        page = "企业微信机器人" if channel == "wecom" else CHANNEL_LABELS[channel].removesuffix("收件")
+        title = f"“{found}”" if (found := intake_groups.title(channel, conversation)) else "这个群（看是谁、几点发的）"
+        hint = "着急的话" if channel == "feishu" else "群里只有 @ 我的那条我才看得到。手机拍的单子"
+        raise GroupOff("这个群还没开收单，刚才那条没有留下。\n要在群里收单，请老板或管理员在电脑上开一下：\n"
+                       f"1. 打开“定制 → 连接器 → {page}”。\n2. 在“收哪些群”里找到{title}，打开它。\n"
+                       f"3. 回到这个群，@我 再发一次。\n{hint}，点我的头像，选“发消息”，单独发给我，不用开群。")
+
+
+def originals_or_text(refs: list[dict[str, Any]], text: str, *, single: bool) -> list[dict[str, Any]]:
+    """这条消息交什么原件：有图片、文件就交它们；群里只有文字的交原话。单聊文字不收；“收到、好的”用读单那边同一个判法跳过。"""
+    from backend.modules.platform.agent_runtime.public import is_trivial_acknowledgement_message
+
+    if refs:
+        return _within_limit(refs)
+    if single or not text or is_trivial_acknowledgement_message(content=text, image_paths_json=None):
+        raise Ignored("没有要读的内容")
+    return [dict(kind="text", text=text)]
 
 
 def parse_feishu(payload: dict[str, Any]) -> ChannelItem:
@@ -179,19 +225,21 @@ def parse_feishu(payload: dict[str, Any]) -> ChannelItem:
     event = payload.get("event") or {}
     sender = event.get("sender") or {}
     message = event.get("message") or {}
+    # 企业自建应用只收得到本企业的事件：没另配租户号就用事件自带的那个，配了照旧核对。
+    tenant = settings.feishu_tenant_key or str(header.get("tenant_key") or "")
     if (header.get("event_type") != "im.message.receive_v1" or header.get("app_id") != settings.feishu_app_id
-            or header.get("tenant_key") != settings.feishu_tenant_key):
+            or not tenant or header.get("tenant_key") != tenant):
         raise PermissionError("应用或租户与本公司配置不符")
     if sender.get("sender_type") != "user":
         raise Ignored("机器人或应用自己发的消息")
-    if sender.get("tenant_key") not in (None, "", settings.feishu_tenant_key):
+    if sender.get("tenant_key") not in (None, "", tenant):
         raise Ignored("别家企业的发送者")
     open_id = ((sender.get("sender_id") or {}).get("open_id") or "").strip()
     chat_id = str(message.get("chat_id") or "")
     if not open_id or not message.get("message_id") or not chat_id:
         raise Ignored("缺发送者、会话或消息号")
-    if not _allowed_conversation(message.get("chat_type") == "p2p", chat_id, _names(settings.feishu_intake_chats)):
-        raise Ignored("群未点名为收件会话")
+    single = message.get("chat_type") == "p2p"
+    _check_group("feishu", single, chat_id)
     try:
         content = json.loads(message.get("content") or "{}")
     except ValueError as exc:
@@ -202,44 +250,55 @@ def parse_feishu(payload: dict[str, Any]) -> ChannelItem:
         refs.append(dict(kind="image", key=content["image_key"]))
     elif kind == "file" and content.get("file_key"):
         refs.append(dict(kind="file", key=content["file_key"], name=str(content.get("file_name") or "")[:140]))
+    elif kind == "text":
+        texts.append(str(content.get("text") or ""))
     elif kind == "post":
         body = content if "content" in content else next((v for v in content.values() if isinstance(v, dict)), {})
         texts.append(str(body.get("title") or ""))
         for line in body.get("content") or []:
+            words: list[str] = []
             for node in line if isinstance(line, list) else []:
                 if node.get("tag") == "img" and node.get("image_key"):
                     refs.append(dict(kind="image", key=node["image_key"]))
                 elif node.get("tag") == "file" and node.get("file_key"):  # 富文本里夹的文件（官方客户端同样认）
                     refs.append(dict(kind="file", key=node["file_key"], name=str(node.get("file_name") or "")[:140]))
                 elif node.get("tag") == "text":
-                    texts.append(str(node.get("text") or ""))
-    if not refs:
-        raise Ignored("没有原件（文字、语音等不进收件）")
-    return ChannelItem(channel="feishu", org=settings.feishu_tenant_key, app=settings.feishu_app_id,
-                       conversation=chat_id, sender=open_id, external_id=str(message["message_id"]), refs=_within_limit(refs),
-                       note=" ".join(t for t in texts if t).strip()[:4000],
+                    words.append(str(node.get("text") or ""))
+            texts.append(" ".join(words))
+    text = "\n".join(t for t in texts if t)
+    for mention in message.get("mentions") or []:  # 正文里 @ 的人是占位符，换回名字
+        if mention.get("key"):
+            text = text.replace(str(mention["key"]), f"@{mention.get('name') or ''}")
+    text = text.strip()
+    return ChannelItem(channel="feishu", org=tenant, app=settings.feishu_app_id,
+                       conversation=chat_id, sender=open_id, external_id=str(message["message_id"]),
+                       refs=originals_or_text(refs, text, single=single), note=text[:4000], single=single,
                        evidence=dict(event_id=header.get("event_id"), chat_type=message.get("chat_type"),
                                      message_type=kind, create_time=message.get("create_time")))
 
 
 def parse_dingtalk(data: dict[str, Any], frame_id: str | None) -> ChannelItem:
     """钉钉 Stream 机器人消息。帧号只当证据（重投会换），正文 msgId 才是幂等键；downloadCode 只能用本机器人换取。"""
-    if (data.get("chatbotCorpId") != settings.dingtalk_corp_id or data.get("robotCode") != settings.dingtalk_client_id):
+    # 企业编号不用人填：机器人只装在自己公司，消息里带着。服务器上写了的照旧核对。
+    corp = settings.dingtalk_corp_id or str(data.get("chatbotCorpId") or "")
+    if not corp or data.get("chatbotCorpId") != corp or data.get("robotCode") != settings.dingtalk_client_id:
         raise PermissionError("企业或机器人与本公司配置不符")
     sender = str(data.get("senderStaffId") or data.get("senderId") or "").strip()
     if not sender or data.get("senderId") == data.get("chatbotUserId"):
         raise Ignored("机器人自己发的消息")
-    if data.get("senderCorpId") not in (None, "", settings.dingtalk_corp_id):
+    if data.get("senderCorpId") not in (None, "", corp):
         raise Ignored("别家企业的发送者")
     conversation = str(data.get("conversationId") or "")
     if not conversation or not data.get("msgId"):
         raise Ignored("缺会话或消息号")
-    if not _allowed_conversation(str(data.get("conversationType")) == "1", conversation,
-                                 _names(settings.dingtalk_intake_conversations)):
-        raise Ignored("群未点名为收件会话")
+    single = str(data.get("conversationType")) == "1"
+    _check_group("dingtalk", single, conversation, name=str(data.get("conversationTitle") or ""),
+                 sender=str(data.get("senderNick") or ""))
     kind, content = data.get("msgtype"), data.get("content") or {}
     refs, texts, close = [], [], ""
-    if kind == "picture" and content.get("downloadCode"):
+    if kind == "text":
+        texts.append(str((data.get("text") or {}).get("content") or ""))
+    elif kind == "picture" and content.get("downloadCode"):
         refs.append(dict(kind="image", code=content["downloadCode"]))
     elif kind == "file" and content.get("downloadCode"):
         refs.append(dict(kind="file", code=content["downloadCode"], name=str(content.get("fileName") or "")[:140]))
@@ -253,11 +312,11 @@ def parse_dingtalk(data: dict[str, Any], frame_id: str | None) -> ChannelItem:
         refs.append(dict(kind="transcript"))
         texts.append("【仅转写，未取得原声】" + str(content["recognition"]))
         close = "钉钉语音只收转写文字，请改发原单图片或文件"
-    if not refs:
-        raise Ignored("没有原件（文字、视频等不进收件）")
-    return ChannelItem(channel="dingtalk", org=settings.dingtalk_corp_id, app=settings.dingtalk_client_id,
-                       conversation=conversation, sender=sender, external_id=str(data["msgId"]), refs=_within_limit(refs),
-                       note=" ".join(texts).strip()[:4000], close_reason=close,
+    text = " ".join(texts).strip()
+    return ChannelItem(channel="dingtalk", org=corp, app=settings.dingtalk_client_id,
+                       conversation=conversation, sender=sender, external_id=str(data["msgId"]),
+                       refs=originals_or_text(refs, text, single=single), note=text[:4000], close_reason=close,
+                       single=single, sender_name=str(data.get("senderNick") or "").strip(),
                        evidence=dict(frame_id=frame_id, conversation_type=data.get("conversationType"),
                                      message_type=kind, create_at=data.get("createAt")))
 
@@ -274,8 +333,7 @@ def parse_wecom(frame: dict[str, Any]) -> ChannelItem:
     conversation = sender if single else str(body.get("chatid") or "")
     if not body.get("msgid") or not conversation:
         raise Ignored("缺会话或消息号")
-    if not _allowed_conversation(single, conversation, _names(settings.wecom_intake_chats)):
-        raise Ignored("群未点名为收件会话")
+    _check_group("wecom", single, conversation, sender=sender)
     kind = body.get("msgtype")
     parts = body.get("mixed", {}).get("msg_item", []) if kind == "mixed" else [body]
     transient, texts, close = [], [], ""
@@ -295,7 +353,7 @@ def parse_wecom(frame: dict[str, Any]) -> ChannelItem:
     return ChannelItem(channel="wecom", org="aibot", app=settings.wecom_supervisor_bot_id, conversation=conversation,
                        sender=sender, external_id=str(body["msgid"]),
                        refs=[dict(kind=item["kind"]) for item in _within_limit(transient)],
-                       note=" ".join(texts).strip()[:4000], transient=transient, close_reason=close,
+                       note=" ".join(texts).strip()[:4000], transient=transient, close_reason=close, single=single,
                        evidence=dict(req_id=(frame.get("headers") or {}).get("req_id"), chat_type=body.get("chattype"),
                                      message_type=kind))
 
@@ -321,14 +379,23 @@ def guess_filename(raw: bytes, name: str, fallback: str) -> str:
 
 
 _in_flight: set[int] = set()
+_answered: dict[tuple[str, str], float] = {}
 
 
-async def deliver(item: ChannelItem, fetch: Fetcher) -> store.SourceMessage | None:
-    """留收件 → 取原件 → 挂附件交读单。同一条已收过、已办完或正在取的不再重复。"""
+def _shown(item: ChannelItem) -> str:
+    """页面上写谁在哪发的。飞书、企微只给编号：写成“某群成员”，编号留在读单结果里核身份用。"""
+    place = CHANNEL_LABELS[item.channel].removesuffix("收件")
+    if item.single:
+        return f"{item.sender_name or '同事'} · {place}私聊"
+    return f"{item.sender_name or '某群成员'} · {intake_groups.title(item.channel, item.conversation) or place + '群'}"
+
+
+async def admit(item: ChannelItem) -> store.SourceMessage:
     message, _new = await store.admit_channel_message(
         channel=item.channel, org=item.org, app=item.app, conversation=item.conversation, sender=item.sender,
-        external_id=item.external_id, refs=item.refs, note=item.note, evidence=item.evidence)
-    return await finish(message, fetch, close_reason=item.close_reason)
+        external_id=item.external_id, refs=item.refs, note=item.note, sent_at=item.sent_at,
+        evidence={**item.evidence, "single": item.single}, shown=_shown(item))
+    return message
 
 
 async def finish(message: store.SourceMessage, fetch: Fetcher, *, close_reason: str = "") -> store.SourceMessage | None:
@@ -342,7 +409,8 @@ async def finish(message: store.SourceMessage, fetch: Fetcher, *, close_reason: 
         if resumed := await _resume_attached(message):
             return resumed
         try:
-            files = [await fetch(ref, index) for index, ref in enumerate(message.source.get("refs") or [], 1)]
+            files = [("群里的文字.txt", ref["text"].encode()) if ref.get("kind") == "text" else await fetch(ref, index)
+                     for index, ref in enumerate(message.source.get("refs") or [], 1)]
         except MediaGone as exc:
             return await store.close_channel_media(message.id, external, "expired", str(exc))
         except MediaRefused as exc:
@@ -356,6 +424,26 @@ async def finish(message: store.SourceMessage, fetch: Fetcher, *, close_reason: 
             return await store.close_channel_media(message.id, external, "refused", str(exc) or "原件损坏或格式不符")
     finally:
         _in_flight.discard(message.id)
+
+
+async def receipt(item: ChannelItem, message: store.SourceMessage, fetch: Fetcher) -> str | None:
+    """取原件，并给出回本人的那句话，三家共用。图真取到了才说“收到了”：12-25 钉钉的图没取下来，发的人什么都看不到。
+    单独发的，同一个人连着发几张只回头一张；群里每条都回，让人看得出没回就是没收到（飞书群里没 @ 它的除外，见 _feishu_receive）。"""
+    from backend.modules.platform.agent_runtime.public import generic_reader_ready
+
+    try:
+        done = await finish(message, fetch, close_reason=item.close_reason)
+    except FetchFailed as exc:  # 后台还会补取：不叫他现在就重发，免得两张都进来；也不关掉，断网时关了就真丢了
+        logger.warning("channel %s media fetch failed: %s", item.channel, exc)
+        done = None
+    source = done.source if done else {}
+    if source.get("media_status") != "ready":
+        return f"这张没收下：{source['reason']}" if source.get("reason") else "这张还在取，几分钟后工作台上没有，请再发一次。"
+    who, now = (item.conversation, item.sender), time.monotonic()
+    last, _answered[who] = _answered.get(who, -60), now
+    if item.single and now - last < 60:
+        return None
+    return "收到了，正在读。" if generic_reader_ready() else "收到了。"
 
 
 class FetchFailed(Exception):
@@ -421,6 +509,7 @@ async def recover_one(message: store.SourceMessage, fetch: Fetcher | None) -> No
 
 async def sweep(channel: str, fetcher_for: Callable[[store.SourceMessage], Fetcher | None]) -> None:
     """补取一轮。读不到待件列表只记日志、下轮再来，绝不让补取把连接带停（否则守护会再起一条同身份连接）。"""
+    report(channel)  # 长连接只在连上和收到东西时报，安静十分钟页面就写“没更新”；程序停了走不到这里，照样写
     try:
         pending = await store.pending_channel_messages(channel)
     except Exception as exc:  # noqa: BLE001
@@ -484,41 +573,83 @@ def _feishu_fetcher(message: store.SourceMessage) -> Fetcher:
     return lambda ref, index: _feishu_fetch(ref, index, message_id)
 
 
+_feishu_asked: set[str] = set()
+
+
+async def _feishu_group_name(message: dict[str, Any]) -> None:
+    """飞书的消息不带群名：每个群头一次见到时问一次。应用没开“获取群组信息”权限就问不到，由管理员勾选时自己起名。"""
+    chat_id = str(message.get("chat_id") or "")
+    if not chat_id or message.get("chat_type") == "p2p" or chat_id in _feishu_asked:
+        return
+    _feishu_asked.add(chat_id)
+    from lark_oapi.api.im.v1 import GetChatRequest
+
+    response = await asyncio.to_thread(_feishu["client"].im.v1.chat.get, GetChatRequest.builder().chat_id(chat_id).build())
+    if response.success() and response.data and response.data.name:
+        intake_groups.seen("feishu", chat_id, name=response.data.name)
+
+
 async def _feishu_receive(payload: dict[str, Any]) -> None:
-    item = parse_feishu(payload)
-    message, _new = await store.admit_channel_message(
-        channel=item.channel, org=item.org, app=item.app, conversation=item.conversation, sender=item.sender,
-        external_id=item.external_id, refs=item.refs, note=item.note, evidence=item.evidence)
+    event = (payload.get("event") or {}).get("message") or {}
+    await _guarded(_feishu_group_name(event), "feishu")  # 先问到群名，下面回话要用；每个群只问一次
+    message = await admit(item := parse_feishu(payload))
     report("feishu", "ready")
     # 先应答（本协程返回后官方客户端才回 200），原件另起任务取，慢下载不触发超时重推。
-    _spawn(finish(message, _feishu_fetcher(message)), "feishu")
+    # 飞书群里没 @ 它的也推来：那些收到了不出声，没收成的才说。
+    _spawn(receipt(item, message, _feishu_fetcher(message)), "feishu", lambda text: _feishu["say"](
+        event, text, if_asked=not item.single and text.startswith("收到了")))
 
 
 _background: set[asyncio.Task[Any]] = set()
 
 
-def _spawn(job: Awaitable[Any], channel: str) -> "asyncio.Task[Any]":
-    """本渠道唯一的后台任务入口：应答之后取原件、连接期间的补取循环（出错只记日志，留待补取）。"""
-    task = asyncio.get_running_loop().create_task(_guarded(job, channel))
+def _spawn(job: Awaitable[Any], channel: str, say: Callable[[str], Any] | None = None) -> "asyncio.Task[Any]":
+    """本渠道唯一的后台任务入口：应答之后取原件、回本人一句、连接期间的补取循环（出错只记日志，留待补取）。"""
+    task = asyncio.get_running_loop().create_task(_guarded(job, channel, say))
     _background.add(task)
     task.add_done_callback(_background.discard)
     return task
 
 
-async def _guarded(job: Awaitable[Any], channel: str) -> None:
+async def _guarded(job: Awaitable[Any], channel: str, say: Callable[[str], Any] | None = None) -> None:
     try:
-        await job
+        if (text := await job) and say:  # 官方回话都是同步请求，放线程里；回不出去记一行，不重试
+            await asyncio.to_thread(say, text)
     except Exception as exc:  # noqa: BLE001  # 留着待补取，补取循环会再试
-        logger.warning("channel %s media fetch failed: %s", channel, _redact(str(exc)))
+        logger.warning("channel %s fetch or reply failed: %s", channel, _redact(str(exc)))
+
+
+async def _why_not(channel: str) -> str:
+    """没连上时当场问平台一句，分清是网不通还是编号密钥不对。为什么：断外网时也叫人核对密钥，会把好钥匙换掉（12-25 断网试的）。"""
+    from .channel_check import check
+
+    try:
+        return (await check(channel, *((settings.feishu_app_id, settings.feishu_app_secret) if channel == "feishu"
+                                       else (settings.dingtalk_client_id, settings.dingtalk_client_secret))))[1]
+    except RuntimeError as exc:
+        return str(exc)
 
 
 def build_feishu(main_loop: asyncio.AbstractEventLoop) -> Any:
     """按官方 lark-oapi 建长连接客户端；只能在专用线程里调用（官方客户端首次导入时绑定当前线程的事件循环）。"""
     import lark_oapi as lark
-    from lark_oapi.api.im.v1 import GetMessageResourceRequest
+    from lark_oapi.api.im.v1 import GetMessageResourceRequest, ReplyMessageRequest, ReplyMessageRequestBody
+
+    def say(event: dict[str, Any], text: str, *, if_asked: bool = False) -> None:
+        """官方的“回复这条消息”。没打开的群里每一句飞书也推来：``if_asked`` 时 @ 的是本机器人才回。"""
+        client, asked = _feishu["client"], [(one.get("id") or {}).get("open_id") for one in event.get("mentions") or []]
+        who = lark.BaseRequest.builder().http_method(lark.HttpMethod.GET).uri("/open-apis/bot/v3/info").token_types(
+            {lark.AccessTokenType.TENANT}).build()
+        if if_asked and not (asked and json.loads(client.request(who).raw.content)["bot"]["open_id"] in asked):
+            return
+        body = ReplyMessageRequestBody.builder().msg_type("text").content(json.dumps({"text": text})).build()
+        got = client.im.v1.message.reply(
+            ReplyMessageRequest.builder().message_id(event["message_id"]).request_body(body).build())
+        if not got.success():
+            raise RuntimeError(f"飞书回话没成（{got.code}）")
 
     _feishu.update(client=lark.Client.builder().app_id(settings.feishu_app_id)
-                   .app_secret(settings.feishu_app_secret).build(), request=GetMessageResourceRequest)
+                   .app_secret(settings.feishu_app_secret).build(), request=GetMessageResourceRequest, say=say)
 
     def on_message(data: Any) -> None:
         payload = json.loads(lark.JSON.marshal(data))
@@ -533,12 +664,16 @@ def build_feishu(main_loop: asyncio.AbstractEventLoop) -> Any:
                 _seen_events.pop(event_id, None)
                 raise
             logger.info("feishu message not taken: %s", exc)
+            if isinstance(exc, Told):
+                asyncio.run_coroutine_threadsafe(_guarded(asyncio.to_thread(
+                    say, payload["event"]["message"], str(exc), if_asked=isinstance(exc, GroupOff)), "feishu"), main_loop)
         except Exception:
             # 没留住收件：让官方客户端回 500，飞书按协议重推，同一消息号不会重记。
             _seen_events.pop(event_id, None)
             raise
 
-    handler = lark.EventDispatcherHandler.builder("", "").register_p2_im_message_receive_v1(on_message).build()
+    handler = lark.EventDispatcherHandler.builder("", "").register_p2_im_message_receive_v1(on_message).register_p2_im_chat_member_bot_added_v1(
+        lambda _data: None).build()  # 被拉进群的通知用不上，不接官方客户端每次报错
 
     class _Client(lark.ws.Client):
         async def _connect(self) -> None:  # 官方 1.9.0 没有首次连上的回调，借连上这一步记状态
@@ -558,7 +693,8 @@ def build_feishu(main_loop: asyncio.AbstractEventLoop) -> Any:
 
     client = _Client(settings.feishu_app_id, settings.feishu_app_secret, event_handler=handler,
                      log_level=lark.LogLevel.WARNING)
-    client.on_reconnecting = lambda *args: report("feishu", "error", "断线重连中")
+    client.on_reconnecting = lambda *args: report(
+        "feishu", "error", asyncio.run_coroutine_threadsafe(_why_not("feishu"), main_loop).result() or "断线重连中")
     return client
 
 
@@ -598,8 +734,11 @@ async def _run_in_thread(channel: str, run: Callable[[], Any], fetcher_for: Call
 
 async def run_feishu() -> None:
     loop = asyncio.get_running_loop()
-    await _run_in_thread("feishu", lambda: build_feishu(loop).start(), _feishu_fetcher,
-                         lambda: bool(_feishu.get("client")))
+    try:
+        await _run_in_thread("feishu", lambda: build_feishu(loop).start(), _feishu_fetcher,
+                             lambda: bool(_feishu.get("client")))
+    except Exception as exc:
+        raise ConnectionError(await _why_not("feishu") or f"飞书没让连上（平台原话：{exc}）") from exc
 
 
 # ---------- 钉钉 ----------
@@ -642,9 +781,8 @@ async def _dingtalk_fetch(_handler: Any, ref: dict[str, Any], index: int) -> tup
             url = await _dingtalk_download_url(client, ref["code"])
             if not url:
                 raise RuntimeError("钉钉未给下载地址（可能撤权或下载码过期）")
-            if not url.startswith("https://"):
-                raise MediaRefused("下载地址不安全")
-            async with client.stream("GET", url) as response:
+            # 钉钉给的签名地址是 http 开头，同一个地址走 https 一样取得到（12-25 真扫时张张被拒，#4795）；明文不走。
+            async with client.stream("GET", url.replace("http://", "https://", 1)) as response:
                 if response.status_code in {403, 404, 410}:
                     raise MediaGone("原件已过期，请重新发送")
                 if response.status_code != 200:
@@ -665,21 +803,20 @@ async def _dingtalk_take(handler: Any, data: dict[str, Any], frame_id: str | Non
     """在主循环里留收件（收件写入、额度都在主循环），原件另起任务取。不收的正常返回，没留住的抛出。"""
     try:
         item = parse_dingtalk(data, frame_id)
-        message, _new = await store.admit_channel_message(
-            channel=item.channel, org=item.org, app=item.app, conversation=item.conversation,
-            sender=item.sender, external_id=item.external_id, refs=item.refs, note=item.note,
-            evidence=item.evidence)
+        message = await admit(item)
     except _not_taken() as exc:
         if _local_fault(exc):
             raise
         logger.info("dingtalk message not taken: %s", exc)
+        if isinstance(exc, Told):  # 钉钉群里 @ 了机器人的才推来
+            _spawn(asyncio.to_thread(handler.say, data, str(exc)), "dingtalk")
         return
-    _spawn(finish(message, lambda ref, index: _dingtalk_fetch(handler, ref, index),
-                  close_reason=item.close_reason), "dingtalk")
+    _spawn(receipt(item, message, lambda ref, index: _dingtalk_fetch(handler, ref, index)), "dingtalk",
+           lambda text: handler.say(data, text))
 
 
-def build_dingtalk(main_loop: asyncio.AbstractEventLoop | None = None) -> tuple[Any, Any]:
-    """按官方 dingtalk-stream 建客户端和机器人消息处理器。客户端跑在专用线程时给 ``main_loop``，收件交回主循环做。"""
+def build_dingtalk(main_loop: asyncio.AbstractEventLoop) -> tuple[Any, Any]:
+    """按官方 dingtalk-stream 建客户端和机器人消息处理器。客户端跑在专用线程，收件和问原因都交回 ``main_loop`` 做。"""
     import dingtalk_stream
 
     credential = dingtalk_stream.Credential(settings.dingtalk_client_id, settings.dingtalk_client_secret)
@@ -687,7 +824,8 @@ def build_dingtalk(main_loop: asyncio.AbstractEventLoop | None = None) -> tuple[
     class _Client(dingtalk_stream.DingTalkStreamClient):
         def open_connection(self):  # 官方客户端连不上只打日志，借这一步记状态
             result = super().open_connection()
-            report("dingtalk", "ready" if result else "error", None if result else "取不到连接地址（核对凭据和授权）")
+            why = None if result else asyncio.run_coroutine_threadsafe(_why_not("dingtalk"), main_loop).result() or "钉钉没让连上，正在重试"
+            report("dingtalk", "error" if why else "ready", why)
             return result
 
     class _Handler(dingtalk_stream.ChatbotHandler):
@@ -695,18 +833,20 @@ def build_dingtalk(main_loop: asyncio.AbstractEventLoop | None = None) -> tuple[
             # 官方客户端在本方法返回后才回执：先留收件再返回；没留住回系统异常让钉钉重投，同一 msgId 不重记。
             job = _dingtalk_take(self, callback.data or {}, getattr(callback.headers, "message_id", None))
             try:
-                if main_loop is None or main_loop is asyncio.get_running_loop():
-                    await job
-                else:
-                    await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(job, main_loop))
+                await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(job, main_loop))
             except Exception:  # noqa: BLE001
                 logger.warning("dingtalk intake not persisted", exc_info=True)
                 return dingtalk_stream.AckMessage.STATUS_SYSTEM_EXCEPTION, "retry"
             return dingtalk_stream.AckMessage.STATUS_OK, "OK"
 
+        def say(self, data: dict[str, Any], text: str) -> None:
+            got = self.reply_text(text, dingtalk_stream.ChatbotMessage.from_dict(data)) or {}
+            if got.get("errcode") != 0:
+                raise RuntimeError(f"钉钉回话没成（{got.get('errcode')}）")
+
     client = _Client(credential, logger=_DINGTALK_SDK_LOG)
     handler = _Handler()
-    handler.logger = _DINGTALK_SDK_LOG
+    handler.logger = logging.Logger("dingtalk", logging.CRITICAL)  # 回话出错时官方包会打出带票据的地址：不让打，我们自己记一行
     client.register_callback_handler(dingtalk_stream.ChatbotMessage.TOPIC, handler)
     return client, handler
 
@@ -759,6 +899,8 @@ async def wecom_receive(client: Any, frame: dict[str, Any]) -> str | None:
         return None
     try:
         item = parse_wecom(frame)
+    except Told as exc:  # 企微群里 @ 了机器人的才推来
+        return str(exc)
     except (Ignored, PermissionError) as exc:
         logger.info("wecom message not taken: %s", exc)
         return None
@@ -772,24 +914,13 @@ async def wecom_receive(client: Any, frame: dict[str, Any]) -> str | None:
     _wecom_links[item.external_id] = (time.monotonic() + WECOM_URL_TTL_SECONDS, fetch)
 
     try:
-        message, _new = await store.admit_channel_message(
-            channel=item.channel, org=item.org, app=item.app, conversation=item.conversation, sender=item.sender,
-            external_id=item.external_id, refs=item.refs, note=item.note, evidence=item.evidence)
+        message = await admit(item)
     except _not_taken() as exc:
         if _local_fault(exc):
             raise
         return f"未收件：{exc}" if isinstance(exc, ValueError) else None
-    try:
-        message = await finish(message, fetch, close_reason=item.close_reason)
-    except FetchFailed:
-        return "已收件，但原件暂时没取到；几分钟后仍未收妥请重新发送。"
     report("wecom", "ready")
-    status = (message.source.get("media_status") if message else None) or "pending"
-    if status == "ready":
-        return f"已收件（收件号 {message.id}），等待读单。"
-    if status == "pending":
-        return "已收件，原件还在取，稍后在工作台查看。"
-    return f"未收成原件：{message.source.get('reason') or '请重新发送'}"
+    return await receipt(item, message, fetch)
 
 
 # ---------- 原生收信（ERPNext Email Account 已收进的往来记录） ----------
@@ -816,33 +947,57 @@ def _stamp(value: datetime) -> str:
     return value.strftime("%Y-%m-%d %H:%M:%S.%f")
 
 
+async def _mailboxes(erp: Any, known: dict[str, str]) -> dict[str, str]:
+    """收哪些邮箱、各从几点起收。服务器点了名就照点名的；没点名的收“邮箱账户”页里打开了收信的。
+
+    没点名的从账户建好那一刻起收，最早只追到第一次看见它的前一天：刚建好就来的信不漏，用了几年的老账户今天才打开收信，
+    也不会把几年的旧信都读一遍。中途关掉收信的不留起点，再打开重新算。时刻都用账本自己的钟。"""
+    if named := intake_groups.names(settings.imap_intake_accounts):
+        return dict.fromkeys(sorted(named), settings.imap_intake_since.strip())
+    rows = await erp.read_method("frappe.client.get_list", doctype="Email Account")
+    if not isinstance(rows, list):
+        raise store.MessageStoreUnavailable("邮箱账户未读全")
+    return {str(row["name"]): known.get(str(row["name"])) or max(
+        str(row["creation"]), _stamp(datetime.fromisoformat(str(row["now"])) - timedelta(days=1))) for row in rows}
+
+
 async def imap_round(limit: int = 50) -> int:
     """读获准邮箱里起收时间之后、还没纳入的原生收信，逐封纳入通用收件。
 
-    只看配置点名的 ERPNext 邮箱账号；收哪些文件夹沿用该邮箱账号自带的 IMAP 文件夹表（ERPNext 只拉那里勾选的，
+    收哪些邮箱见 ``_mailboxes``；收哪些文件夹沿用该邮箱账号自带的 IMAP 文件夹表（ERPNext 只拉那里勾选的，
     往来记录上也不记文件夹）。起收时间之前的旧信一律不补读。
 
     为什么不按创建时间游标往前推：几个邮箱同时收信时，先建记录的信可能后提交，游标越过去就永远漏掉。
     这里每轮只查“还没收件号”的信，看过的最新创建时间往前留一小时余量；不收的信记进本机跳过名单（只留余量内的），
     一时收不进的（原件读不到、额度不够）过几分钟再试，连着一天不行才放弃。单封失败不挡后面的信。"""
-    accounts = sorted(_names(settings.imap_intake_accounts))
     state_path = _data_dir() / IMAP_CURSOR_FILE
     state = _read_json(state_path)
-    since = settings.imap_intake_since.strip()
-    # 新加了邮箱就从起收时间重扫一遍（已收的、已跳过的照样排除），免得新邮箱起收后的信落在旧进度之前漏掉。
-    high = str(state.get("high") or "") if state.get("accounts") == accounts else ""
     now = datetime.now(timezone.utc)
-    # 待重试的信一直留在查询范围里，直到收进或满一天放弃（再多留一小时余量后清出名单）。
-    failing = {name: entry for name, entry in (state.get("failing") or {}).items()
-               if now - datetime.fromisoformat(entry["first"]) <= _MAIL_GIVE_UP + _MAIL_LAG}
-    floor = since
-    if high:
-        floor = max(since, min([_stamp(datetime.fromisoformat(high) - _MAIL_LAG)]
-                               + [str(entry["at"]) for entry in failing.values()]))
-    skipped = {name: at for name, at in (state.get("skipped") or {}).items() if str(at) >= floor}
     erp = store._ledger()
     taken = 0
     try:
+        mailboxes = await _mailboxes(erp, state.get("since") or {})
+        if not mailboxes:
+            report("imap", "empty")
+            return 0
+        accounts, since = sorted(mailboxes), min(mailboxes.values())
+        # 新加了邮箱就从起收时间重扫一遍（已收的、已跳过的照样排除），免得新邮箱起收后的信落在旧进度之前漏掉。
+        high = str(state.get("high") or "") if state.get("accounts") == accounts else ""
+        # 待重试的信一直留在查询范围里，直到收进或满一天放弃（再多留一小时余量后清出名单）。
+        failing = {name: entry for name, entry in (state.get("failing") or {}).items()
+                   if now - datetime.fromisoformat(entry["first"]) <= _MAIL_GIVE_UP + _MAIL_LAG}
+        floor = since
+        if high:
+            floor = max(since, min([_stamp(datetime.fromisoformat(high) - _MAIL_LAG)]
+                                   + [str(entry["at"]) for entry in failing.values()]))
+        skipped = {name: at for name, at in (state.get("skipped") or {}).items() if str(at) >= floor}
+
+        def save() -> None:
+            _write_json(state_path, {"high": high, "skipped": skipped, "failing": failing, "accounts": accounts,
+                                     "since": mailboxes})
+
+        if state.get("since") != mailboxes:
+            save()
         await _check_mail_reader(erp)
         filters = [["communication_medium", "=", "Email"], ["sent_or_received", "=", "Received"],
                    ["email_account", "in", accounts], ["creation", ">=", floor], ["bizhub_source_key", "is", "not set"]]
@@ -860,8 +1015,11 @@ async def imap_round(limit: int = 50) -> int:
             if entry and now - datetime.fromisoformat(entry["last"]) < _MAIL_RETRY:
                 continue
             try:
+                if str(row.get("communication_date") or created) < mailboxes[str(row["email_account"])]:
+                    raise Ignored("起收时间之前的旧信")  # 账本第一次收信会把没读过的旧信一起拉进来
                 if await _adopt_one(erp, row):
                     taken += 1
+                    heard("imap")
                 else:
                     skipped[name] = created  # 已收过、同件重抓或账号对不上
                 failing.pop(name, None)
@@ -880,7 +1038,7 @@ async def imap_round(limit: int = 50) -> int:
                 else:
                     logger.info("imap mail %s retry later: %s", name, _redact(str(exc)))
                     failing[name] = {"first": first, "last": now.isoformat(), "at": created}
-            _write_json(state_path, {"high": high, "skipped": skipped, "failing": failing, "accounts": accounts})
+            save()
     finally:
         await erp.close()
     report("imap", "ready")
@@ -918,6 +1076,12 @@ async def run_imap(interval_seconds: int = 60) -> None:
         await asyncio.sleep(interval_seconds)
 
 
+async def run_wecom_archive() -> None:
+    from .wecom_archive_channel import run
+
+    await run()
+
+
 async def run_wecom() -> None:
     from .wecom_supervisor_bot_service import run_wecom_supervisor_bot
 
@@ -932,6 +1096,7 @@ async def run_wecom() -> None:
 
 _RUNNERS: dict[str, Callable[[], Awaitable[None]]] = {
     "imap": run_imap, "wecom": run_wecom, "feishu": run_feishu, "dingtalk": run_dingtalk,
+    "wecom_archive": run_wecom_archive,
 }
 
 
@@ -956,44 +1121,23 @@ async def _supervise(channel: str) -> None:
         await asyncio.sleep(delay)
 
 
-class _SwitchReload(Exception):
-    pass
+async def _watch_switch_changes(started: frozenset[str]) -> None:
+    """开关一变就请整个进程重起：官方客户端的线程收不回来，同进程另起会多出一条同身份连接。
 
+    同一条企微连接上还开着总管问答的，只关收件不算：收不收在 ``wecom_receive`` 里当场判。"""
+    from backend.modules.platform.agent_runtime.source_lifecycle import request_worker_restart
 
-def _dedicated_channel_intake_process() -> bool:
-    import sys
-
-    return any(a == "--role=channel_intake" or (i > 0 and sys.argv[i - 1] == "--role" and a == "channel_intake")
-               for i, a in enumerate(sys.argv))
-
-
-async def _watch_switch_changes(initial_non_wecom: frozenset[str], *, wake_on_any: bool = False) -> None:
-    while True:
+    keeps = {"wecom"} if settings.wecom_supervisor_bot_enabled else set()
+    while (current := frozenset(enabled_channels())) == started or current == started - keeps:
         await asyncio.sleep(3)
-        current_all = frozenset(enabled_channels())
-        if (current_all - {"wecom"}) != initial_non_wecom:
-            if _dedicated_channel_intake_process():
-                raise SystemExit(0)
-            raise _SwitchReload
-        if wake_on_any and current_all:
-            return
+    request_worker_restart()
+    await asyncio.Event().wait()
 
 
 async def channel_intake_loop() -> None:
-    """worker 工种 channel_intake：按配置与热开关起已就绪渠道；零启用渠道时静默休眠待命，飞书/钉钉/邮箱开关变动时干净退出交进程主管重启回收后台线程。"""
+    """worker 工种 channel_intake：按配置与热开关起已就绪渠道，零启用渠道时静默待命。"""
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    while True:
-        channels = enabled_channels()
-        non_wecom = frozenset(channels) - {"wecom"}
-        if not channels:
-            await _watch_switch_changes(non_wecom, wake_on_any=True)
-            continue
-        group = asyncio.gather(*(_supervise(channel) for channel in channels), _watch_switch_changes(non_wecom))
-        try:
-            await group
-        except _SwitchReload:
-            group.cancel()
-            await asyncio.gather(group, return_exceptions=True)
-            continue
-        logger.warning("channel intake idle: all channels yielded (%s)", ", ".join(channels))
-        await asyncio.Event().wait()
+    channels = enabled_channels()
+    for channel in CHANNEL_LABELS:
+        report(channel, "connecting")  # 上一轮的好坏不算数，停着的也一样：重新打开时页面先写“正在连”
+    await asyncio.gather(*(_supervise(channel) for channel in channels), _watch_switch_changes(frozenset(channels)))

@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from backend.modules.platform.operations.public import (
-    SupervisorBotPolicy,
-    SupervisorPolicyContribution,
-)
+from backend.modules.platform.operations.public import SupervisorPolicyContribution
 
 def supervisor_policy_contribution() -> SupervisorPolicyContribution:
     from .owner import MODULE_ID
@@ -13,8 +10,6 @@ def supervisor_policy_contribution() -> SupervisorPolicyContribution:
 
     return SupervisorPolicyContribution(
         module_id=MODULE_ID,
-        bot=SupervisorBotPolicy(
-            build_morning_attendance_brief_result=build_morning_attendance_brief_result,
-            attendance_module_is_enabled=module_is_enabled,
-        ),
+        build_morning_attendance_brief_result=build_morning_attendance_brief_result,
+        attendance_module_is_enabled=module_is_enabled,
     )

@@ -4,7 +4,7 @@
 所有者 11-27 批“直接拆桥”、总管 11-27 定：不再“整份取主档 → 拼可写内存库 → 老写法跑 → 整库比对 → 翻译 → 写后整份重取”。
 - 写原语照旧做判断（读经取数口按条件问 ERPNext，见 ``erpnext_source``），到写的那一步不写 SQL，改调这里对应的方法；
   每个方法的落法搬自 11-25 回放 17 类零差别的那套翻译规则（往来方放哪组、现结、全称叫法行、税号栏／税号叫法行、
-  原生改名合并带老编号、单位代码叫法行、产品类词表单据、规格／耗材货品编码、规格家族栏、待确认名称待办）。
+  原生改名合并带老编号、单位代码叫法行、产品类词表单据、规格／耗材货品编码、规格家族栏）。
 - 读口永远读不到本批没交的改动。同一批里新建的档，后面的动作按请求内引用 ``$来源键`` 接着用（补角色、加叫法、填税号
   直接并进建档动作）；本批改过名的档，后面的动作按新名办。
 - 写后只回读这一批动到的那几张档（按单据名取），逐条核：建档在、栏值对、子表行加上了／删掉了、改名到了。
@@ -16,8 +16,7 @@
 from __future__ import annotations
 
 from contextvars import ContextVar
-from datetime import date
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
+from typing import TYPE_CHECKING, Any, Iterable, Mapping
 
 from .contracts import PRODUCT_PURPOSE, is_native_id, native_id
 from .public import MasterDataError
@@ -45,11 +44,6 @@ _TAX_TYPES = ("tax_id", "unified_social_credit_code")
 MANAGEMENT_REVIEW_ORIGIN = "management_review"
 
 _WRITER: ContextVar["NativeMasterWriter | None"] = ContextVar("master_data_native_writer", default=None)
-
-
-def native_writer() -> "NativeMasterWriter | None":
-    """本次主档写入收原生动作的写口；不在 ``run_standard_write`` 里（只读、演示包）是 None。"""
-    return _WRITER.get()
 
 
 def required_writer() -> "NativeMasterWriter":
@@ -316,7 +310,7 @@ class NativeMasterWriter:
         if legal_name != old.get("legal_name") or canonical_name != old["canonical_name"]:
             self.origin_rows(docs, "legal_name", legal_name, canonical_name, "party")
 
-    def merge_party(self, plan: Mapping[str, Any], *, reviewer: str, review_note: str) -> None:
+    def merge_party(self, plan: Mapping[str, Any]) -> None:
         """往来方合并（总管 11-25 定 E）：原生合并客户、供应商（单据和联系人的链接随之迁到继任那家），被并掉的老编号连同
         它以前并进来的老编号挂进继任那家的老主档编号子表；叫法挪到继任那家；补角色；要记旧名就记成继任的叫法。"""
         source, target = int(plan["source"]["id"]), int(plan["target"]["id"])
@@ -593,7 +587,7 @@ class NativeMasterWriter:
         self.created[("material_items", material_id)] = {"Item": f"${ref}"}
         return material_id
 
-    def create_spec(self, *, canonical_name: str, product_id: Any) -> int:
+    def create_spec(self, *, canonical_name: str, product_id: Any, family: str = "") -> int:
         """规格货品编码沿用企业参数给的那一种写法（erpnext_spec_item）；这个货品已经有了（销售早建过）就只挂老编号。"""
         if self.policy.erpnext_spec_item is None:
             raise refuse("全量历史站新建规格：企业没有给规格货品编码规则")
@@ -607,7 +601,14 @@ class NativeMasterWriter:
         spec_id = self.allocate("product_specs")
         refs = [{"ref_table": "product_specs", "ref_id": spec_id},
                 *([{"ref_table": "products", "ref_id": int(product_id)}] if product_id else [])]
+        # 规格家族就是货品上的“规格家族”栏；家族词条还没有就在同一请求里建。
+        family_name = self.vocabulary_doc("name_group", f"spec_family:{family}", "spec_family", family) if family else ""
         if self.source.item_exists(code):
+            if family_name:
+                current = self.source.item_spec_family(code)
+                if current and current != family_name and self.source.vocabulary_active(current):
+                    raise refuse(f"货品 {code} 已在别的规格家族里：一个货品只能记一个规格家族")
+                self.add({"op": "set", "doctype": "Item", "name": code, "values": {"bizhub_spec_family": family_name}})
             self.rows("Item", code, "bizhub_master_refs", add=refs, match=("ref_table", "ref_id"))
             self.created[("product_specs", spec_id)] = {"Item": code}
             return spec_id
@@ -618,78 +619,12 @@ class NativeMasterWriter:
         self.add({"op": "master_insert", "ref": ref, "doctype": "Item", "doc": {
             "item_code": code, "item_name": str(canonical_name)[:140], **({"item_group": group} if group else {}),
             "stock_uom": unit, "is_stock_item": 1, "include_item_in_manufacturing": 0, "disabled": 0,
+            **({"bizhub_spec_family": family_name} if family_name else {}),
             "bizhub_source_key": f"{KEY}:product_specs:{spec_id}", "bizhub_master_refs": refs}})
         self.created[("product_specs", spec_id)] = {"Item": f"${ref}"}
         return spec_id
 
-    # ------------------------------------------------------------ 词表值和组（规格家族）
-    def set_name_value(self, values: Mapping[str, Any], before: Mapping[str, Any] | None) -> None:
-        domain, key = values["domain"], values["value_key"]
-        import json
-
-        attributes = json.loads(values.get("attributes_json") or "{}")
-        purpose = attributes.get("purpose") if domain == "name_group" else domain
-        if domain == "name_group" and attributes.get("member_type") != self.policy.erpnext_vocabulary_groups.get(purpose):
-            raise refuse(f"组 {key} 的成员类型 ERPNext 上没有对应栏")
-        existed = self.source.vocabulary_name(domain, key)
-        name = self.vocabulary_doc(domain, key, purpose, values["canonical_name"])
-        if existed:
-            self.add({"op": "set", "doctype": "BizHub Vocabulary", "name": name, "values": {
-                "display_name": values["canonical_name"], "disabled": int(values["status"] == "deprecated")}})
-        if "members" not in values:
-            return
-        old = {int(item[1]) for item in (before or {}).get("members", ()) if item[0] == "spec"}
-        new = set()
-        for member in values["members"]:
-            if member["domain"] != "spec" or not isinstance(member["id"], int):
-                raise refuse("组成员只接规格（记在货品“规格家族”栏）")
-            new.add(int(member["id"]))
-        for spec_id in sorted(old - new):
-            for item in self._items("product_specs", spec_id):
-                self.add({"op": "set", "doctype": "Item", "name": item, "values": {"bizhub_spec_family": ""}})
-        for spec_id in sorted(new - old):
-            for item in self._items("product_specs", spec_id):
-                current = self.source.item_spec_family(item)
-                if current and current != name and self.source.vocabulary_active(current):
-                    raise refuse(f"规格 {spec_id} 同时在两个组里：货品上只能记一个规格家族")
-                self.add({"op": "set", "doctype": "Item", "name": item, "values": {"bizhub_spec_family": name}})
-
-    # ------------------------------------------------------------ 待确认名称、处理记录
-    def propose_candidate(self, row: Mapping[str, Any]) -> int:
-        """一条待确认名称＝一张原生待办（来源键按指纹）；同指纹的待办已有（开着或关了）就不再动。"""
-        from backend.kernel.runtime.public import (
-            alias_candidate_description, alias_candidate_fingerprint, alias_candidate_source_key, todo_key,
-        )
-
-        candidate_fingerprint = alias_candidate_fingerprint(row)
-        source_key = alias_candidate_source_key(candidate_fingerprint)
-        candidate_id = native_id("ToDo", source_key)
-        if self.source.candidate_todo(source_key) is not None:
-            return candidate_id
-        domain, target = row["domain"], None
-        if row.get("suggested_entity_id") is not None and domain in ALIAS_TABLES:
-            docs = self.entity_docs(domain, int(row["suggested_entity_id"]))
-            target = docs[0] if docs else None
-        elif row.get("suggested_entity_key"):
-            found = self.source.vocabulary_name(domain, row["suggested_entity_key"])
-            target = ("BizHub Vocabulary", found) if found else None
-        # 所有者 11-25：关这条就是永久驳回，第一行写明（文字在 attention_keys.alias_candidate_description，搬迁共用）。
-        doc = {"description": alias_candidate_description(row), "status": "Open", "priority": "Medium",
-               "date": date.today().isoformat(),
-               "bizhub_todo_key": todo_key("master_data", "alias_candidate_pending", candidate_fingerprint),
-               "bizhub_source_key": source_key}
-        if target:
-            doc.update(reference_type=target[0], reference_name=target[1])
-        self.add({"op": "master_insert", "doctype": "ToDo", "doc": doc})
-        return candidate_id
-
-    def close_candidate(self, todo: Mapping[str, Any], note: str) -> None:
-        """确认或驳回一条待确认名称：关掉它的原生待办（同值班台关待办一个口子，原因记在待办上）。"""
-        if todo.get("status") != "Open":
-            return
-        self.add({"op": "resolve_todo", "key": todo["bizhub_todo_key"], "outcome": "close",
-                  "note": str(note or "").strip() or "已处理", "expected": {todo["name"]: str(todo["modified"])}})
-
+    # ------------------------------------------------------------ 处理记录
     def comment_target(self, domain: str, entity_id: Any) -> tuple[str, str] | None:
         if isinstance(entity_id, str) or domain not in ALIAS_TABLES:
             found = self.vocabulary_made.get((domain, entity_id)) or self.source.vocabulary_name(domain, entity_id)
@@ -803,5 +738,5 @@ def verify_readback(checks: Mapping[tuple[str, str], list], docs: Mapping[tuple[
     return drift
 
 
-__all__ = ["ALIAS_TABLES", "KEY", "MANAGEMENT_REVIEW_ORIGIN", "NativeMasterWriter", "SERIES", "native_writer",
+__all__ = ["ALIAS_TABLES", "KEY", "MANAGEMENT_REVIEW_ORIGIN", "NativeMasterWriter", "SERIES",
            "readback_targets", "required_writer", "refuse", "verify_readback"]

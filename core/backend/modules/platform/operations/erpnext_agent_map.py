@@ -13,20 +13,16 @@ ERPNext 自带的官方查账口（``/api/v2/mcp``）连上时把这段说明交
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from typing import Any
 
+from .customize_catalog import customize_catalog
 from .erpnext_client import ErpClient, document_label
 
-BEGIN_MARK = "<!-- 以下由 BizHub 按本站 ERPNext 自动生成，会整段覆盖；人工内容写在这段之外 -->"
-END_MARK = "<!-- 自动生成段结束 -->"
-MANUAL_BEGIN_MARK = "<!-- 以下由企业负责人经 BizHub 维护（自定义厂规）；系统自动刷新不会覆盖 -->"
-MANUAL_END_MARK = "<!-- 企业自定义厂规结束 -->"
-AGENT_MANUAL_DATASET_KEY = "enterprise.agent_manual"
-_AGENT_MANUAL_BACKUP_NOTE = ("enterprise-agent-manual-backup:v1", "企业自定义厂规改前备份")
-_AGENT_MANUAL_MAX_CHARS = 8000
-_THRESHOLD_IMPACT_WINDOW_DAYS = 120
-_THRESHOLD_IMPACT_SAMPLE_LIMIT = 5
+# 两段的记号只在定制目录里写一次，账本站内存规矩的口（bizhub_erp.customize）认的也是它。
+_MARKS = customize_catalog()["rules"]
+BEGIN_MARK, END_MARK = _MARKS["map_begin"], _MARKS["map_end"]
 _THRESHOLD_IMPACT_TIMEOUT_SECONDS = 8.0
 
 # ERPNext 自带、各企业都常查的业务单据；扩展应用自己的业务单据另从站点读出来。
@@ -68,6 +64,12 @@ PRINCIPLES = """【做事原则】
 先用名称、规格或别名认对象。目录核过仍不唯一或无匹配，给候选或指出缺项，只问一句；小歧义说明采用的口径。对象、期间、范围都核全，查无记录可报零。
 用对应账表一次分组取数。证据够就答，同一口径不重复找表。报错核栏位，字段空就说明缺什么。答进度时逐项报出已查到的预计日期、确认计划和实际发生的事，同日也分别报，计划或批次为空就说尚未登记。"""
 
+# 外面连进来的 AI 一上来就读到这一行，才知道有手册可看（议题 #4834）；放最前面是因为有的客户端只读开头一截。
+# 总管自己有出卡工具，不读这一行（bot_cluster_catalog 里去掉）。
+CUSTOMIZE_POINTER = ("【外面连进来的 AI】要改系统的样子和规矩（助手、左边菜单、写给助手的规矩、账本开关），先读手册“怎么定制”照着办："
+                     "单据 Flow Skill 的 bizhub_erp/customize，或资源 skill://bizhub_erp/customize/SKILL.md。"
+                     "这个账号读不到手册，就是改不了这些，照实说，请老板的账号来改。")
+
 # 只放 ERPNext／Frappe 本身的用法，各企业通用；不放针对某次答错补的句子。
 # 买卖额一句（#3767）：原来只写了销售，采购没写，模型照着“销售看发票”去汇总应付单，漏了已下单、已收货还没开应付单的采购。
 # 12-07 又发现不挂订单直接收货、还没开应付单的（如直接收货尚未开票的委外或采购批次）也漏了。所有者原意“有采购就算，不管收货开票”，
@@ -83,15 +85,14 @@ RECIPES = """【查法】frappe.client.get_list 可用 {"SUM":"栏","as":"名"} 
 报表的 item_code、warehouse 等多选条件只收列表，如 "item_code":["货号"]；带公司的报表 company 必填。
 问的事对得上业务页面已登记的取数来源（如销售流水、采购台账），优先照页面同一份来源取数；若页面无对应来源，或明确要看含未开单订单、收发货在内的全量成交（不管收没收货、开没开增值税发票、收没收付款），只算已提交（docstatus=1）的单，按每单最早一张汇总、沿明细链接去重：
 采购＝Purchase Order（transaction_date）＋明细 purchase_order 为空的 Purchase Receipt（posting_date）＋明细 purchase_order、purchase_receipt 都为空的 Purchase Invoice（posting_date）；
-销售＝Sales Order（transaction_date）＋明细 against_sales_order 为空的 Delivery Note＋明细 sales_order、delivery_note 都为空的 Sales Invoice（posting_date）。金额用 grand_total，退货单是负数，一并计入。
+销售＝Sales Order（transaction_date）＋明细 against_sales_order 为空的 Delivery Note＋明细 sales_order、delivery_note 都为空的 Sales Invoice（posting_date）。金额用 grand_total，退货单是负数，一并计入；发票只算 is_opening="No"，期初是开账前的旧账，不算当期买卖，只算在未收未付里。
 单张未收未付看 outstanding_amount；往来欠款以应收、应付汇总报表为准。
 追一批料的去向：先用 Stock Ledger 按批次看到最后一张单；若产出的货不挂批次，接着按产出货品＋入库仓查之后从该仓出去的单（Stock Entry、Delivery Note 等，看 s_warehouse），再对照出库前后该仓这个货的结存（Stock Balance 或 Stock Ledger 按 item_code、warehouse）判断这批是否已随之出去。这是按数量推断，回答写明依据；该仓还有余量、分不清是哪批时照实说分不清。"""
 
 
 CONFIG_LOOKUP = """【官方配置只读查证】
 先按当前身份查官方配置和 /desk 原生工具（自定义栏位、打印格式、批量核销等）。分开报告字段定义、本站现值、修改授权。无读权写“未查现值”，不提权，不拿默认值当现值。确实不能满足时附官方出处和缺口再转开发。
-账号、角色、权限、自定义栏位、系统设置、批量导入历史数据及以下配置，值班台、总管和普通确认卡都不得自行修改。须老板在运维会话明确授权后，由管理员在 /desk 或固定运维入口办理。
-企业厂规的人工段仍由总管按原权限通过 enterprise.agent_manual 专用确认卡办理，不得改自动生成段或设置字段。
+账号、角色、权限、自定义栏位、系统设置、批量导入历史数据及以下配置，值班台一律不得改。总管和外面连进来的 AI 只改手册“怎么定制”的目录里列着的几项，先给本人看、点了头再存；其余须老板在运维会话明确授权后，由管理员在 /desk 或固定运维入口办理。
 以下为 v16.61.0 字段类型与源码默认值，空表示未设，前五组是单例，Company 按具体公司名查。
 
 Selling Settings
@@ -467,7 +468,7 @@ async def render_generated_section(erp: ErpClient) -> str:
                                            set(ext_doctypes)))
 
     companies = await erp.list("Company", fields=["name", "abbr"], live=True)
-    parts = [BEGIN_MARK, PRINCIPLES, "", "【公司数据地图】"]
+    parts = [BEGIN_MARK, CUSTOMIZE_POINTER, PRINCIPLES, "", "【公司数据地图】"]
     if companies:
         parts.append("公司（报表和单据的 company 照此原样写）：" + "、".join(
             f"{row['name']}（缩写 {row['abbr']}）" if row.get("abbr") else str(row["name"]) for row in companies))
@@ -508,163 +509,32 @@ def merge_instructions(current: str, generated: str) -> str:
     return generated + ("\n\n" + manual if manual else "")
 
 
-def _strip_generated_block(full_text: str) -> str:
-    text = str(full_text or "")
-    start, end = text.find(BEGIN_MARK), text.find(END_MARK)
-    if start != -1 and end != -1 and end > start:
-        return (text[:start] + text[end + len(END_MARK):]).strip()
-    return text.strip()
+_RULE_MARK_RE = re.compile(r"\A（(停用|只给[^（）]+)）\s*")
 
 
-def extract_manual_instructions(full_text: str) -> str:
-    """读取 System Settings.agent_instructions 自动生成段以外的企业自定义厂规人工段。"""
+def manual_rules_for(assistant: str, text: str, *, only_named: bool = False) -> str:
+    """这位助手该看的规矩：停用的不给，写了“（只给某某）”的只给点了名的那几位，标记本身不带给它。
 
-    outside = _strip_generated_block(full_text)
-    if not outside:
-        return ""
-    m_start, m_end = outside.find(MANUAL_BEGIN_MARK), outside.find(MANUAL_END_MARK)
-    if m_start != -1 and m_end != -1 and m_end > m_start:
-        return outside[m_start + len(MANUAL_BEGIN_MARK):m_end].strip()
-    return outside
+    规矩一行一条，标记写在行首、全角括号、可以连写（“（停用）（只给财务总管）…”），几位之间用顿号。
+    为什么写成标记：规矩整段存在账本官方的“给 AI 的说明”里，外面连上来的 AI 也读得到，不另建单、不加栏
+    （所有者 12-24 点头的定制方案；议题 #4834）。
 
+    ``only_named``：只要点了它名字的。复核要只看原图独立读，先告诉它公司的往来和习惯，它就跟着猜了。
+    """
 
-def merge_manual_instructions(current: str, manual_text: str) -> str:
-    """仅替换 System Settings.agent_instructions 的企业自定义人工段，自动生成段逐字节保留不破坏。"""
-
-    text = str(current or "")
-    cleaned = str(manual_text or "").strip()
-    block = f"{MANUAL_BEGIN_MARK}\n{cleaned}\n{MANUAL_END_MARK}" if cleaned else ""
-
-    m_start, m_end = text.find(MANUAL_BEGIN_MARK), text.find(MANUAL_END_MARK)
-    if m_start != -1 and m_end != -1 and m_end > m_start:
-        prefix = text[:m_start].rstrip()
-        suffix = text[m_end + len(MANUAL_END_MARK):].lstrip()
-        parts = [p for p in (prefix, block, suffix) if p]
-        return "\n\n".join(parts)
-
-    g_start, g_end = text.find(BEGIN_MARK), text.find(END_MARK)
-    if g_start != -1 and g_end != -1 and g_end > g_start:
-        gen_part = text[g_start:g_end + len(END_MARK)]
-        parts = [p for p in (gen_part, block) if p]
-        return "\n\n".join(parts)
-
-    return block
-
-
-def _manual_digest(text: str) -> str:
-    import hashlib
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
-class _AgentManualRows:
-    table = AGENT_MANUAL_DATASET_KEY
-    header_model = "EnterpriseAgentManual"
-    external_ledger = True
-
-    async def __call__(self, db: Any, row_id: Any, *, fresh: bool = False) -> dict[str, Any] | None:
-        _ = (db, fresh)
-        if str(row_id or "").strip() not in {"default", f"{AGENT_MANUAL_DATASET_KEY}:default", "agent_manual:default"}:
-            return None
-        erp = ErpClient.from_settings()
-        try:
-            full_text = await _current_instructions(erp)
-        finally:
-            await erp.close()
-        return {
-            "id": "default",
-            "manual_rules": extract_manual_instructions(full_text),
-            "content_digest": _manual_digest(full_text),
-        }
-
-
-async def _edit_agent_manual(db: Any, row_id: Any, patch: dict[str, Any], *, reason: str, actor: str, expected_digest: str = "") -> None:
-    """将企业自定义厂规安全写入 ERPNext System Settings.agent_instructions 人工段，并在写前备份原文到账本私有便笺。"""
-    from backend.kernel.runtime.public import is_preview_only
-    from backend.modules.platform.evidence.public import BusinessEditError
-    from backend.timeutils import utc_now
-
-    _ = db
-    if str(row_id or "").strip() not in {"default", f"{AGENT_MANUAL_DATASET_KEY}:default", "agent_manual:default"}:
-        raise BusinessEditError("企业厂规行号固定为 default", code="row_missing")
-    if set(patch) != {"manual_rules"}:
-        raise BusinessEditError("企业厂规只允许修改 manual_rules 栏位", code="field_not_allowed")
-    new_manual = str(patch.get("manual_rules") or "").strip()
-    if len(new_manual) > _AGENT_MANUAL_MAX_CHARS:
-        raise BusinessEditError(f"企业厂规长度不能超过 {_AGENT_MANUAL_MAX_CHARS} 字", code="invalid_value")
-    if (any(ord(c) < 32 and c not in "\n\r\t" for c in new_manual)
-            or any(c in new_manual for c in ("<", ">", "\x60\x60\x60", "{{", "}}", "\u202e"))):
-        raise BusinessEditError("厂规只接受纯文本", code="invalid_value")
-    for forbidden in (BEGIN_MARK, END_MARK, MANUAL_BEGIN_MARK, MANUAL_END_MARK):
-        if forbidden in new_manual:
-            raise BusinessEditError("企业厂规内容不能包含系统保留标记", code="invalid_value")
-
-    erp = ErpClient.from_settings()
-    try:
-        doc = await erp.get("System Settings", "System Settings", live=True)
-        current = str(doc.get("agent_instructions") or "")
-        if not is_preview_only() and (not doc.get("modified") or expected_digest != _manual_digest(current)):
-            raise BusinessEditError("厂规已变化，请重新预览", code="stale_config")
-        before_manual = extract_manual_instructions(current)
-        desired = merge_manual_instructions(current, new_manual)
-        if is_preview_only():
-            return
-        if desired == current:
-            return
-        # 写前将改前原文备份进 ERPNext 私有便笺（随每晚账本自动备份，最多留最近 10 版，绝不写代码发布目录）。
-        def _record_backup(state: dict[str, Any]) -> None:
-            history = list(state.get("history") or [])
-            history.append({
-                "at": utc_now().isoformat(),
-                "actor": str(actor or "owner"),
-                "reason": str(reason or ""),
-                "before": before_manual,
-                "after": new_manual,
-            })
-            state["history"] = history[-10:]
-            state["latest_before"] = before_manual
-            state["latest_after"] = new_manual
-
-        await erp.private_note_state(*_AGENT_MANUAL_BACKUP_NOTE, _record_backup)
-        await erp.save({**doc, "agent_instructions": desired})
-        readback = await _current_instructions(erp)
-        if extract_manual_instructions(readback) != new_manual:
-            raise BusinessEditError("写后回读企业厂规与预期不一致，请核对账本系统设置", code="readback_mismatch")
-    finally:
-        await erp.close()
-
-    try:
-        from backend.modules.platform.agent_runtime.public import clear_erpnext_site_instructions_cache
-
-        clear_erpnext_site_instructions_cache()
-    except Exception:
-        pass
-
-
-def enterprise_agent_manual_dataset() -> Any:
-    """统一更正入口里的「企业自定义厂规」数据集（读写 ERPNext System Settings.agent_instructions 人工段）。"""
-    from backend.modules.platform.evidence.public import DatasetSpec
-
-    return DatasetSpec(
-        key=AGENT_MANUAL_DATASET_KEY,
-        rows=_AgentManualRows(),
-        ref_rows=True,
-        row_prefix="agent_manual",
-        allowed_fields=frozenset({"manual_rules"}),
-        field_kinds={"manual_rules": "text"},
-        label_zh="企业自定义厂规（账本人工段）",
-        field_labels_zh={"manual_rules": "自定义厂规正文"},
-        owner_edit=_edit_agent_manual,
-        requires_content_digest=True,
-        write_permissions=("operations.write",),
-        risk_label=(
-            "写入 ERPNext 系统设置（System Settings）的人工说明段：总管、值班台与读单助手会同源读取生效；"
-            "自动生成的数据地图段逐字节保留不覆盖，写入前自动备份改前原文到账本私有便笺，随时可一键恢复。"
-        ),
-        agent_hint=(
-            "企业自定义厂规固定行号 default，仅改 manual_rules（纯中文条款文本）。"
-            "先读现有人工作业段再把新增或修改后的完整人工段文本放入 patch.manual_rules，严禁修改自动生成段。"
-        ),
-    )
+    kept: list[str] = []
+    for line in str(text or "").splitlines():
+        lead = line[:len(line) - len(line.lstrip(" \t-•·*"))]
+        body, stopped, only = line[len(lead):], False, set()
+        while mark := _RULE_MARK_RE.match(body):
+            body = body[mark.end():]
+            if mark[1] == "停用":
+                stopped = True
+            else:
+                only |= {name.strip() for name in mark[1].removeprefix("只给").split("、")}
+        if not stopped and (assistant in only or not only and not only_named):
+            kept.append(lead + body)
+    return "\n".join(kept)
 
 
 async def preview_threshold_impact(
@@ -673,16 +543,14 @@ async def preview_threshold_impact(
     *,
     module_id: str = "",
     erp_read_fn: Any = None,
-    today: Any = None,
 ) -> dict[str, Any]:
-    """调整业务阈值前的 8 秒有界历史影响预演（限近 120 天、最多 5 条真单样例、严禁全表扫）。
+    """调整业务阈值前的 8 秒有界历史影响预演（最多 5 条真单样例）。
 
     由各业务模块经只读能力 ``THRESHOLD_IMPACT_PREVIEWERS`` 提供与正式巡检 100% 同源的筛选口径，
     平台层不再另写一套粗筛查询（#4190）。
     """
     from decimal import Decimal, InvalidOperation
 
-    from backend.config import settings
     from backend.modules.platform.agent_runtime.public import (
         list_owner_threshold_defaults,
         owner_threshold,
@@ -729,7 +597,7 @@ async def preview_threshold_impact(
         if raw_key == "bank_payment_proof_attention_days":
             matched_mod = mod or "finance_evidence"
             matched_spec = {
-                "value": int(settings.bank_payment_proof_attention_days or 90),
+                "value": 90,
                 "unit": "days",
                 "note": "银行转账收付款满期未补回单转关注的宽限天数",
             }
@@ -760,8 +628,6 @@ async def preview_threshold_impact(
         "note": note,
         "current_value": int(current_dec) if current_dec == current_dec.to_integral_value() else float(current_dec),
         "new_value": int(parsed_new) if parsed_new == parsed_new.to_integral_value() else float(parsed_new),
-        "window_days": _THRESHOLD_IMPACT_WINDOW_DAYS,
-        "sample_limit": _THRESHOLD_IMPACT_SAMPLE_LIMIT,
         "timeout_seconds": _THRESHOLD_IMPACT_TIMEOUT_SECONDS,
         "timed_out": False,
     }
@@ -800,9 +666,6 @@ async def preview_threshold_impact(
         new_value=parsed_new,
         base_result=base_result,
         read_fn=read_fn,
-        today=today,
-        window_days=_THRESHOLD_IMPACT_WINDOW_DAYS,
-        sample_limit=_THRESHOLD_IMPACT_SAMPLE_LIMIT,
         timeout_seconds=_THRESHOLD_IMPACT_TIMEOUT_SECONDS,
     )
 

@@ -13,7 +13,7 @@ import MobileRow from '@/components/mobile/MobileRow.vue'
 import MobileAttentionSheet from '@/components/mobile/MobileAttentionSheet.vue'
 import { monthDay, useMobileBoard } from '@/components/mobile/mobileRead'
 import { siteToday } from '@/erpnext/documents'
-import { ATTENTION_LABELS, attentionModules, type AttentionItem, type AttentionTab } from '@/erpnext/attention'
+import { ATTENTION_LABELS, moduleLabel, type AttentionItem, type AttentionTab } from '@/erpnext/attention'
 
 const route = useRoute()
 const router = useRouter()
@@ -41,13 +41,12 @@ function choose(key: string) { void router.replace({ query: { ...route.query, se
 const listOf = (key: Seg) => key === 'todo' ? asks.value : board.items.value.filter((item) => board.tabOf(item) === key)
 const tabs = computed(() => SEGS.map((item) => ({ key: item.key, label: item.label, count: ready.value ? listOf(item.key).length : null })))
 const rows = computed(() => listOf(seg.value))
-const moduleLabel = (key: string) => attentionModules.value.find((module) => module.key === key)?.label || '其他'
 
-const selectedKey = ref('')
+const selectedKey = ref(String(route.query.sel || '')) // 从总管那张卡点过来的，直接打开那一件
 const selected = computed<AttentionItem | null>(() => board.items.value.find((item) => item.key === selectedKey.value) || null)
 function sub(item: AttentionItem) {
-  const due = board.deadline(item)
-  return [moduleLabel(item.module), item.subject, due ? monthDay(due) + ' 前回复' : monthDay(item.since)].filter(Boolean).join(' · ')
+  const due = board.deadline(item), asked = board.askings.value.get(item.key)?.question || ''
+  return [moduleLabel(item.module), asked.includes(item.subject) ? '' : item.subject, asked || (item.subject ? '' : item.reason.split('\n')[0]!.replace(item.label, '')), due ? monthDay(due) + ' 前回复' : monthDay(item.since)].filter(Boolean).join(' · ')
 }
 </script>
 

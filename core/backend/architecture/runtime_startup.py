@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from threading import RLock
 
-from .profile_registry import RuntimeRegistry, RuntimeRegistryError, registry_files
+from .profile_registry import RuntimeRegistry, RuntimeRegistryError
 
 
 _REGISTRY: RuntimeRegistry | None = None
@@ -60,7 +60,7 @@ def initialize_runtime(
         _INITIALIZING = True
         try:
             if registry is None:
-                registry = RuntimeRegistry.load(repo_root, files=registry_files(profile_id))
+                registry = RuntimeRegistry.load(profile_id, repo_root=repo_root)
             if install_host:
                 from backend.modules.platform.agent_runtime.agent_host import initialize_agent_host
 

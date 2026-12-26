@@ -352,7 +352,8 @@ def _record(row: dict[str, Any], links: Iterable[tuple[str, str]] = ()) -> Sourc
     return SourceMessage(
         id=number, name=str(row.get("name") or ""), source_message_id=row.get("message_id") or None,
         group_name=DIRECT_GROUP if adopted else str(row.get("subject") or ""),
-        sender=str(source.get("sender") or "") if adopted else str(row.get("sender_full_name") or ""),
+        # 机器人收来的，发件人栏写的是给人看的名字，核身份照旧用读单结果里的平台编号。
+        sender=str(source.get("sender") or "") if adopted or source.get("shown") else str(row.get("sender_full_name") or ""),
         msg_type=str(data.get("msg_type") or ("text" if row.get("content") else "image")),
         # 原生邮件交读单的是去掉网页标签、截到 4000 字的正文（同直投说明上限）：整封长信原样留在 ERPNext，
         # 不让一封长信超出单次读单预算、每轮读单失败卡住后面的直投。
@@ -397,7 +398,8 @@ async def _list(filters: list, *, order_by: str = "creation asc, name asc", limi
 
 async def _count(filters: list) -> int:
     try:
-        erp = _ledger()
+        # 通用版的收件账号只放行收件，数不了条数；件数也是程序要读全的事，和“挂了哪些单”一样用读单账号。企业版同一把钥匙，照旧。
+        erp = _operations("ErpClient").for_reader_records()
         try:
             value = await erp.read_method("frappe.client.get_count", doctype=DOCTYPE, filters=filters)
         finally:
@@ -414,7 +416,8 @@ async def communication_links(names: list[str]) -> dict[str, list[tuple[str, str
         return found
     wanted = sorted(set(names))
     try:
-        erp = _ledger()
+        # 通用版的收件账号读不到挂接子表（账本门口只放行收件和附件），挂了哪些单用读单账号查；企业版同一把钥匙，照旧。
+        erp = _operations("ErpClient").for_reader_records()
         try:
             rows = await erp.list("Communication Link", parent=DOCTYPE,
                                   fields=["parent", "link_doctype", "link_name"],
@@ -429,9 +432,39 @@ async def communication_links(names: list[str]) -> dict[str, list[tuple[str, str
         found.setdefault(str(row["parent"]), []).append((str(row["link_doctype"]), str(row["link_name"])))
     for row in references:
         pair = (str(row["reference_doctype"]), str(row.get("reference_name") or ""))
-        if pair[1] and pair not in found.setdefault(str(row["name"]), []):
+        # 挂在公司名下只表示这件收件归哪家公司（通用收件都这样），不是记成了单。
+        if pair[1] and pair[0] != "Company" and pair not in found.setdefault(str(row["name"]), []):
             found[str(row["name"])].append(pair)
     return found
+
+
+async def same_original_messages(message_ids: Iterable[int]) -> list[int]:
+    """还有哪几条消息发过一模一样的原件（同一张截图隔几天又发一遍）：认账本给附件自带的内容摘要，不看图。"""
+    names = [message.name for message in (await get_messages(message_ids)).values()]
+    if not names:
+        return []
+    of_messages = ["attached_to_doctype", "=", DOCTYPE]
+    try:
+        erp = _operations("ErpClient").for_reader_records()
+        try:
+            own = await erp.list("File", fields=["content_hash"], live=True,
+                                 filters=[of_messages, ["attached_to_name", "in", names], ["content_hash", "is", "set"]])
+            hashes = sorted({row["content_hash"] for row in own})
+            twins = await erp.list("File", fields=["attached_to_name"], live=True, filters=[
+                of_messages, ["attached_to_name", "not in", names], ["content_hash", "in", hashes]]) if hashes else []
+            found = {str(row["attached_to_name"]) for row in twins}
+            # 文字和照片常分几条发，单上只登记打头那一条：和这张图记在同一张单上的几条都算，否则拿图去对就对不上。
+            links = await erp.list("Communication Link", parent=DOCTYPE, fields=["link_name"],
+                                   filters=[["parent", "in", sorted(found)]]) if found else []
+            found |= {str(row["parent"]) for row in await erp.list(
+                "Communication Link", parent=DOCTYPE, fields=["parent"],
+                filters=[["link_name", "in", sorted({row["link_name"] for row in links})]])} - set(names) if links else set()
+        finally:
+            await erp.close()
+    except _ledger_errors() as exc:
+        raise MessageStoreUnavailable(f"ERPNext 群消息附件读不到：{exc}") from exc
+    rows = await _list([["name", "in", sorted(found)]], fields=["bizhub_source_key"]) if found else []
+    return sorted(number for row in rows if (number := message_number(row["bizhub_source_key"])) is not None)
 
 
 async def _records(rows: list[dict[str, Any]], *, with_links: bool) -> list[SourceMessage]:
@@ -443,6 +476,13 @@ async def get_message(message_id: int, *, with_links: bool = False) -> SourceMes
     rows = await _list([["bizhub_source_key", "=", source_key(message_id)]])
     found = await _records(rows, with_links=with_links)
     return found[0] if found else None
+
+
+async def personal_message(erp, message_id: int) -> SourceMessage | None:
+    """用本人登录读一条收件：账本里他看不到的，就当没有。"""
+    rows = await erp.list_pages(DOCTYPE, fields=["name"], filters=[["bizhub_source_key", "=", source_key(message_id)]],
+                                order_by="name asc", limit=1)
+    return _record(await erp.get(DOCTYPE, rows[0]["name"], live=True)) if rows else None
 
 
 async def get_messages(message_ids: Iterable[int], *, with_links: bool = False) -> dict[int, SourceMessage]:
@@ -741,8 +781,8 @@ async def unresolved_open_messages(
         if queue_time is None or (batch is not None and batch.created_at is not None and batch.created_at >= queue_time):
             continue  # 已进了这次排队之后建的批次：按批次判
         group_name = str(row.get("subject") or "")
-        sender = str(row.get("sender_full_name") or "")
         record = _record(row)
+        sender = record.sender if record is not None else ""
         resolver = resolvers_by_group.get(group_name)
         business_date = str(resolver(record) or "") if resolver is not None and record is not None else ""
         if not business_date:
@@ -832,14 +872,14 @@ async def find_by_source_message_id(source_message_id: str) -> SourceMessage | N
 
 DIRECT_PREFIX = "bizhub:direct:"
 DIRECT_GROUP = "bizhub:submissions"
-# 通用收件渠道共用同一收件组、串行分号和读单岗位（三方合议 6.2）。直投和三家长连接各建一条往来记录；
+# 通用收件渠道共用同一收件组、串行分号和读单岗位（三方合议 6.2）。直投和各聊天平台各建一条往来记录；
 # 原生收信（imap）复用 ERPNext 收信时建好的那条往来记录，只补收件号和读单结果，不重插第二张。
-INTAKE_CHANNELS = frozenset({"direct", "wecom", "feishu", "dingtalk", "imap"})
-LONG_CONNECTION_CHANNELS = frozenset({"wecom", "feishu", "dingtalk"})
+LONG_CONNECTION_CHANNELS = frozenset({"wecom", "feishu", "dingtalk", "wecom_archive"})
+INTAKE_CHANNELS = LONG_CONNECTION_CHANNELS | {"direct", "imap"}
 _ADOPTED_FILTERS = [["communication_medium", "=", "Email"],
                     [RESULT_FIELD, "like", "%" + json.dumps({"group": DIRECT_GROUP})[1:-1] + "%"]]
 _ADOPT_PENDING = "adopt:"
-_ALLOWED_SUFFIXES = frozenset({".pdf", ".xml", ".ofd", ".xls", ".xlsx", ".csv", ".wav"})
+_ALLOWED_SUFFIXES = frozenset({".pdf", ".xml", ".ofd", ".xls", ".xlsx", ".csv", ".txt", ".wav"})
 
 
 def _channel_switch_enabled(channel: str, default: bool) -> bool:
@@ -851,6 +891,22 @@ def _channel_switch_enabled(channel: str, default: bool) -> bool:
         return default
     val = data.get(f"{channel}_intake") if isinstance(data, dict) else None
     return val if isinstance(val, bool) else default
+
+
+def mail_intake_configured() -> bool:
+    """收不收邮件：服务器点了邮箱名和起收时间就按点名的；通用版没点名时跟着账本“邮箱账户”页走，那一页打开了收信的就收。"""
+    from backend.config import settings
+
+    named = any(item.strip() for item in str(settings.imap_intake_accounts or "").split(","))
+    return bool(settings.imap_intake_since.strip()) if named else settings.generic_runtime
+
+
+def wecom_archive_configured() -> bool:
+    """通用版收不收微信群（会话存档）：编号、密钥、私钥都有才算。有自己定时收件的那家（非通用档案）不走这条渠道。"""
+    from backend.config import settings
+
+    return bool(settings.generic_runtime and settings.has_key("wecom_archive")
+                and (settings.ledger_key("wecom_archive") or settings.wecom_archive_private_key_path))
 
 
 def intake_sources() -> frozenset[str]:
@@ -866,8 +922,9 @@ def intake_sources() -> frozenset[str]:
         enabled.add("feishu")
     if _channel_switch_enabled("dingtalk", bool(settings.dingtalk_intake_enabled)):
         enabled.add("dingtalk")
-    has_imap = any(item.strip() for item in str(settings.imap_intake_accounts or "").split(",")) and bool(settings.imap_intake_since.strip())
-    if has_imap and _channel_switch_enabled("imap", True):
+    if wecom_archive_configured() and _channel_switch_enabled("wecom_archive", True):
+        enabled.add("wecom_archive")
+    if mail_intake_configured() and _channel_switch_enabled("imap", True):
         enabled.add("imap")
     return frozenset(enabled)
 
@@ -1012,7 +1069,7 @@ async def _insert_message(message: SourceMessage, *, number: int | None = None) 
         message.id = int(number) if fixed else await next_message_number()
         doc = {
             "communication_type": "Communication", "communication_medium": "Chat", "sent_or_received": "Received",
-            "subject": message.group_name[:140] or source_key(message.id), "sender_full_name": message.sender or None,
+            "subject": message.group_name[:140] or source_key(message.id), "sender_full_name": message.source.get("shown") or message.sender or None,
             "content": _html(message.content), "communication_date": _wall(message.wechat_timestamp),
             "message_id": message.source_message_id, "bizhub_source_key": source_key(message.id),
             STATE_FIELD: message.parse_status, RESULT_FIELD: read_result_text(message),
@@ -1103,7 +1160,7 @@ async def restate_messages(numbers: Iterable[int], *, wanted: dict[int, set[tupl
     for row in rows:
         # 单一挂接（自带 reference 那一对）算挂着，但不抄进挂接子表。
         reference = {(str(row["reference_doctype"]), str(row["reference_name"]))} \
-            if row.get("reference_doctype") and row.get("reference_name") else set()
+            if row.get("reference_doctype") not in (None, "", "Company") and row.get("reference_name") else set()
         old = set(have.get(str(row["name"]), ())) - reference
         number = message_number(row["bizhub_source_key"]) or 0
         links = old | (wanted.get(number, set()) - reference)
@@ -1203,8 +1260,25 @@ async def queue_parse_states(
 
 
 async def apply_actions(actions: list[dict[str, Any]], *, files: dict[str, Any] | None = None) -> dict[str, Any]:
-    """经统一写账口办（评论、挂附件、改栏），和值班台同一个口子。"""
+    """经统一写账口办（评论、挂附件、改栏），和值班台同一个口子。
+
+    通用版收件账号不进写账口：改读单状态用它自己对收件的权限，评论用读单账号。"""
+    from backend.config import settings
+
     try:
+        if settings.generic_runtime and not files and all(action["op"] in ("set", "comment") for action in actions):
+            erp = _ledger()
+            try:
+                for action in actions:
+                    if action["op"] == "set":
+                        await erp.update(action["doctype"], action["name"], action["values"])
+            finally:
+                await erp.close()
+            erp, actions = _operations("ErpClient").for_reader_records(), [a for a in actions if a["op"] == "comment"]
+            try:
+                return await erp.apply(actions) if actions else {"status": "applied", "created": {}}
+            finally:
+                await erp.close()
         erp = _ledger()
         try:
             return await erp.apply(actions, files=files) if files else await erp.apply(actions)
@@ -1221,6 +1295,13 @@ async def comment_on_message(message: SourceMessage, text: str) -> None:
 
 
 async def read_original(erp, parent: str, name: str, entry: dict) -> bytes:
+    """取一份原件并核归属和摘要。``erp`` 给 None 就用收件身份取。"""
+    if erp is None:
+        erp = _ledger()
+        try:
+            return await read_original(erp, parent, name, entry)
+        finally:
+            await erp.close()
     file = await erp.get("File", entry["file"], live=True)
     if (file.get("attached_to_doctype") != parent or file.get("attached_to_name") != name
             or file.get("is_private") != 1 or not str(file.get("file_url")).startswith("/private/files/")):
@@ -1247,6 +1328,8 @@ async def _private_attachment(erp, parent, name, filename, digest, verified=()):
     for row in rows:
         if row.get("content_hash") == digest:
             return row["name"]
+    if verified is None:  # 往记成的单上挂：单上别的附件不是这一份，不拿来核
+        return None
     # 账本重编码时也可能为重名文件加后缀。若还有未核的附件，先回读它，不能盲目再传。
     checked = {item["file"] for item in verified}
     remaining = [row for row in rows if row["name"] not in checked]
@@ -1272,6 +1355,29 @@ async def attach_verified(erp, parent: str, name: str, entry: dict, raw: bytes, 
     saved = {**entry, "file": ref}
     await read_original(erp, parent, name, saved)
     return saved
+
+
+async def attach_receipt(erp, message, target: str, name: str, user: str = "", originals=None) -> str:
+    """把收件原件挂到刚记成的单上。账已成立，挂不上只留一条待办，不退账；重做一遍仍按原业务键找到该单。
+
+    补证待办不走统一入口（12-18 第二期核过）：这里用记账的人本人会话，统一入口的同步只认接口写账账号。"""
+    todo_key = f"fulfillment:{target}:{name}:{message.id}"
+    try:
+        if originals is None:
+            originals = [(entry, await read_original(None, DOCTYPE, message.name, entry)) for entry in message.source["media"]]
+        for entry, raw in originals:
+            await attach_verified(erp, target, name, entry, raw, verified=None)
+    except (*_ledger_errors(), MessageStoreUnavailable, PermissionError, ValueError):
+        try:
+            if not await erp.read_method("frappe.client.get_list", doctype="ToDo",
+                                         filters={"bizhub_todo_key": todo_key}, fields=["name"], limit_page_length=1):
+                user = user or await erp.read_method_get("frappe.auth.get_logged_user")
+                await erp.insert("ToDo", dict(allocated_to=user, reference_type=target, reference_name=name,
+                    bizhub_todo_key=todo_key, description=f"已提交，请补挂收件 {message.id} 的原件"))
+            return "pending_evidence"
+        except _ledger_errors():
+            return "pending_evidence_and_todo"
+    return "attached"
 
 
 def _receipt(message):
@@ -1331,9 +1437,7 @@ async def submit_originals(*, sender: str, request_id: str, files: list[tuple[st
             if _is_recalled_message(message):
                 return _receipt(message)
             if recall:
-                message.source["media_status"] = "recalled"
-                message.parse_status = "recalled" if message.parse_status in {"pending", "agent_pending"} else "recalled_review"
-                await save_message(message)
+                await _mark_recalled(message)
                 return _receipt(await get_message(message.id))
             if (message.source.get("note") != note or
                     [{k: v for k, v in item.items() if k != "file"} for item in message.source["media"]] != media):
@@ -1377,6 +1481,25 @@ async def submit_originals(*, sender: str, request_id: str, files: list[tuple[st
         return _receipt(saved)
 
 
+async def _mark_recalled(message: SourceMessage) -> None:
+    """撤回：还没读的不再读；读过的标成“撤回待核”，记出的单不自动作废。"""
+    message.source["media_status"] = "recalled"
+    message.parse_status = "recalled" if message.parse_status in {"pending", "agent_pending"} else "recalled_review"
+    await save_message(message)
+
+
+async def recall_channel_message(channel: str, external_id: str) -> None:
+    """平台说某条消息撤回了：撤回通知里只有原消息号，群可能是空的，所以按渠道和消息号找。没收过的不管。"""
+    async with ingress_lock():
+        found = await _records(await _list(_filters(groups=[DIRECT_GROUP]) + [
+            [RESULT_FIELD, "like", "%" + json.dumps({"external_id": external_id}, ensure_ascii=False)[1:-1] + "%"]], limit=5),
+            with_links=False)
+        for message in found:
+            if (message.source.get("channel") == channel and message.source.get("external_id") == external_id
+                    and not _is_recalled_message(message)):
+                await _mark_recalled(message)
+
+
 def _channel_identity(*, channel: str, org: str, app: str, conversation: str, sender: str, external_id: str) -> dict:
     from backend.config import settings
 
@@ -1392,10 +1515,12 @@ def channel_external_id(identity: dict[str, Any]) -> str:
 
 async def admit_channel_message(*, channel: str, org: str, app: str, conversation: str, sender: str,
                                 external_id: str, refs: list[dict[str, Any]], note: str = "",
-                                evidence: dict[str, Any] | None = None) -> tuple[SourceMessage, bool]:
-    """长连接渠道先留最小收件（只记平台给的资源键，不取媒体），再按平台协议应答，之后才取原件。
+                                evidence: dict[str, Any] | None = None,
+                                sent_at: datetime | None = None, shown: str = "") -> tuple[SourceMessage, bool]:
+    """聊天渠道先留最小收件（只记平台给的资源键，不取媒体），再按平台协议应答，之后才取原件。
 
-    返回 (收件, 是否本次新建)。同一幂等键已收过就原样返回，不重记。发送者只作证据，不当记账授权。"""
+    返回 (收件, 是否本次新建)。同一幂等键已收过就原样返回，不重记。发送者只作证据，不当记账授权。
+    ``sent_at``：隔一阵才拉一次的渠道给平台记的发送时刻，停机后补拉的消息不算成今天的。"""
     from backend.config import settings
 
     sender = f"{channel}:{sender}" if sender else ""
@@ -1417,10 +1542,10 @@ async def admit_channel_message(*, channel: str, org: str, app: str, conversatio
             return message, False
         now = utc_now()
         source = dict(identity, received_at=now.replace(tzinfo=timezone.utc).isoformat(), note=note, refs=refs,
-                      evidence=evidence or {}, media=[], media_status="pending")
+                      evidence=evidence or {}, media=[], media_status="pending", shown=shown[:140])
         message = await _insert_serial(SourceMessage(
             id=0, source_message_id=external, group_name=DIRECT_GROUP, sender=sender, msg_type="submission",
-            content=note or "原件投递", wechat_timestamp=business_time(now), collected_at=now, source=source,
+            content=note or "原件投递", wechat_timestamp=business_time(sent_at or now), collected_at=now, source=source,
             parse_status="pending"), path)
         return message, True
 
@@ -1591,8 +1716,11 @@ async def adopt_native_mail(row: dict[str, Any], *, account: str,
     # 正文里的外部链接按出现顺序进摘要（链接不同或对调就是不同的信）；指向本站附件或内嵌图的不算，ERPNext 重抓会改写。
     links = [link for link in re.findall(r"""href\s*=\s*["']([^"']+)["']""", html, re.IGNORECASE)
              if not link.startswith(("/private/files/", "/files/", "cid:"))]
-    digest = hashlib.sha256(json.dumps([sender, str(row.get("subject") or ""), text, links,
+    subject = str(row.get("subject") or "")
+    digest = hashlib.sha256(json.dumps([sender, subject, text, links,
                                         sorted(entry["sha256"] for entry in media)]).encode()).hexdigest()
+    # 单号常只写在标题里，和正文一起交读单。
+    note = "\n".join(part for part in (subject.strip() and "邮件标题：" + subject.strip(), text) if part)
     async with ingress_lock() as path:
         erp = _ledger()
         try:
@@ -1614,7 +1742,7 @@ async def adopt_native_mail(row: dict[str, Any], *, account: str,
                 parse_status="agent_pending", source=dict(
                     channel="imap", group=DIRECT_GROUP, tenant=settings.erpnext_company,
                     connection=settings.erpnext_site, account=account, message_id=mail_id,
-                    uid=row.get("uid"), digest=digest, sender=sender, trust="evidence_only", note=text[:4000],
+                    uid=row.get("uid"), digest=digest, sender=sender, trust="evidence_only", note=note[:4000],
                     received_at=now.replace(tzinfo=timezone.utc).isoformat(), media=entries, media_status="ready"))
             state = json.loads(path.read_text()) if path.exists() else {"high": await _highest_number()}
             high = int(state["high"])

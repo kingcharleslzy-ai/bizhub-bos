@@ -67,13 +67,28 @@ def boot_data() -> dict:
 @frappe.whitelist(methods=["GET"])
 def desktop_boot() -> dict:
 	"""给已登录的后台用户及指定只读角色返回桌面启动数据，写账能力仍按角色判断。"""
+	_require_staff()
+	return boot_data()
+
+
+@frappe.whitelist(methods=["GET"])
+def agent_instructions() -> str:
+	"""系统设置里“给 AI 的说明”那一段文字，和官方发给外部 AI 的是同一段。
+
+	为什么单开一个口：总管、读单这些后台助手用的是只读账号，没有系统设置的读权，直接读被拒，
+	公司写的规矩就送不到；给只读岗位开整张系统设置又放得太宽。
+	"""
+	_require_staff()
+	return frappe.db.get_single_value("System Settings", "agent_instructions") or ""
+
+
+def _require_staff() -> None:
 	user = frappe.session.user
-	if not user or user == "Guest":
+	if not user or user == "Guest" or not (
+		frappe.get_cached_value("User", user, "user_type") == "System User"
+		or set(frappe.get_roles()) & {"BizHub 只读查看", "BizHub 库存结存报表只读"}
+	):
 		raise frappe.PermissionError
-	user_type = frappe.get_cached_value("User", user, "user_type")
-	if user_type == "System User" or set(frappe.get_roles()) & {"BizHub 只读查看", "BizHub 库存结存报表只读"}:
-		return boot_data()
-	raise frappe.PermissionError
 
 
 # 扫码登录：已登录的手机出一张一次性登录码，平板（浏览器或 App）扫了就以同一个账号登录（所有者 12-09，议题 #3990）。

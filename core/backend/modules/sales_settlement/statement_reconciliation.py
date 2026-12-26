@@ -97,11 +97,12 @@ def read_statement_sheet(sheet, values, *, layouts, year, datemode=0):
                     observed_date = carried_date
                 if observed_date:
                     carried_date = observed_date
-                if observed_date and int(observed_date[:4]) != year:
+                if observed_date and int(observed_date[:4]) != year and not layout.get("any_year"):
                     historical += 1
                     missing_amounts += 1
                     continue
                 fact = {"sheet": sheet, "row": offset, "customer": customer, "date": observed_date,
+                        **{key: _text(cell(key)) for key in ("number", "item") if key in columns},
                         "spec": _text(cell("spec")), "payment_date": _date(cell("payment_date"), year=year, datemode=datemode)}
                 for key in ("quantity", "weight", "unit_price", "amount", "received", "balance"):
                     number = _statement_value(key, cell(key))
@@ -217,7 +218,7 @@ async def _statement_shipments(db, statements, name_ids, *, policy, year):
 
 async def read_customer_statement_context(db, *, payload, source_files=None):
     """The reference Owner reads original rows and the existing settlement projection."""
-    from backend.modules.platform.evidence.public import read_source_file
+    from backend.modules.platform.evidence.public import load_workbook_sheets, read_source_file
     from .erpnext_ledger import Ledger
     from .policy import settlement_policy
 
@@ -230,7 +231,7 @@ async def read_customer_statement_context(db, *, payload, source_files=None):
         if Path(item["filename"]).suffix.lower() not in {".xls", ".xlsx", ".xlsm"}:
             unsupported.append(item["filename"])
             continue
-        text, metadata = read_source_file(Path(item["path"]), filename=item["filename"])
+        _, metadata = read_source_file(Path(item["path"]), filename=item["filename"])
         if metadata["sha256"] != item["sha256"]:
             raise ValueError("statement_source_file_hash_changed")
         totals = await policy.statement_totals_sheet(db, Path(item["path"])) if policy.statement_totals_sheet else None
@@ -239,20 +240,9 @@ async def read_customer_statement_context(db, *, payload, source_files=None):
             totals_sheets.append({**totals, "filename": item["filename"]})
             files.append({key: metadata[key] for key in ("source_file_ref", "sha256", "filename", "size_bytes")})
             continue
-        sheets = defaultdict(list)
-        for line in text.splitlines():
-            row = json.loads(line)
-            if "row" in row:
-                values = row.get("values")
-                if values is None:
-                    from openpyxl.utils.cell import column_index_from_string
-                    cells = row.get("cells", [])
-                    values = [None] * max((column_index_from_string(c["column"]) for c in cells), default=0)
-                    for cell in cells:
-                        values[column_index_from_string(cell["column"]) - 1] = cell.get("value")
-                sheets[row["sheet"]].append(values)
+        sheets, datemode = load_workbook_sheets(Path(item["path"]), data_only=True)
         for name, rows in sheets.items():
-            parsed = read_statement_sheet(name, rows, layouts=policy.statement_layouts, year=year)
+            parsed = read_statement_sheet(name, rows, layouts=policy.statement_layouts, year=year, datemode=datemode)
             if parsed is None:
                 unsupported.append(f"{item['filename']} / {name}")
             else:
@@ -299,13 +289,11 @@ async def read_customer_statement_context(db, *, payload, source_files=None):
         details.append(f"{result['customer']}：已核对 {len(result['rows'])} 行；"
                        f"数量待核 {counts['quantity']} 行{weight_detail}、单价待核 {counts['unit_price']} 行、"
                        f"金额对不上 {counts['amount']} 行；合计待核 {result['summary_difference_count']} 处")
-    if not results and not totals_sheets:
-        details.append("缺少可核对的原件/版式")
     if unsupported:
         details.append(f"未覆盖：{'、'.join(unsupported)}")
     risks = []
-    if (unsupported or (not results and not totals_sheets)
-            or any(r["difference_count"] or r["summary_difference_count"] for r in results)):
+    # 没有原表只有截图不算差异：读单照图核过，说不清的差额由它自己提问；原来一律停下，核平的也进待审。
+    if unsupported or any(r["difference_count"] or r["summary_difference_count"] for r in results):
         risks.append({"code": "owner_lifecycle_conflict", "field": "notes", "severity": "review",
             "detail": "客户对账单核对：" + "；".join(details) + "。请核实原表与正式单据差异；不自动改钱账。",
             # 逐行明细已在 owner_context.customers；这里只放每家的计数，不再整份复制一遍。
@@ -401,26 +389,3 @@ async def _totals_statement_context(sheets, payload, policy):
                     {key: item[key] for key in ("product", "statement_billable", "our_unbilled", "difference")}
                     for item in differing]}]}})
     return results, risks
-
-
-def compare_reference_statement_sheet(group, sheet, values, indexes, *, layouts, year, datemode, context,
-                                      spec_key=normalize_identity, date_tolerance_days=0):
-    from backend.modules.trade_core.public import StageRows
-
-    statement = read_statement_sheet(sheet, values, layouts=layouts, year=year, datemode=datemode)
-    if statement is None:
-        return None
-    result = compare_statement_sheet(statement, indexes={**indexes,
-        "party_catalog_complete": "business_parties" in indexes.get("reference_modules", {})},
-        spec_key=spec_key, date_tolerance_days=date_tolerance_days)
-    rows = StageRows("finished_sales", "sales", "reference_sales_order", "reference_sales_missing")
-    for fact in result["rows"]:
-        target = fact["formal_order_id"] or next(iter(fact["candidate_order_ids"]), None)
-        if target is None:
-            rows.add_missing(sheet, fact["row"], fact)
-        else:
-            rows.add(target, sheet=sheet, row_number=fact["row"], matched=fact, differences=fact["differences"])
-    for summary in result["summaries"]:
-        if summary["status"] == "needs_review":
-            rows.add_missing(sheet, summary["row"], {"type": "source_summary_mismatch", **summary})
-    return rows.links(str(group["group_id"]), {**context, "stage": rows.stage}), result

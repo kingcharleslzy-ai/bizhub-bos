@@ -12,11 +12,12 @@ import ReadBlock from './ReadBlock.vue'
 import { useDocumentSourceOrigin } from './sourceOrigin'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
 import AmendSalesPriceForm from './write/AmendSalesPriceForm.vue'
+import LedgerDraftButton from './write/LedgerDraftButton.vue'
 import ReceiptForm from './write/ReceiptForm.vue'
 import SalesCustomerWrite from '@/components/sales/SalesCustomerWrite.vue'
 import { callRows, useSalesBatches, useDocumentsByChild, useDocumentsByName, type SalesDocType, type SalesDocument } from './sales'
 import { humanRemarks, sayStatus, useScopedRead } from './documents'
-import { batchLabel } from './inventory'
+import { batchLabel, useErpTranslations } from './inventory'
 import { vatNumber } from './procurement'
 import './sales-ledger.css'
 import { formatDecimalMoney as money, fmtNumber, sayUom } from '@/utils/salesDisplay'
@@ -41,6 +42,9 @@ const customer = computed(() => doc.doc?.customer || doc.doc?.party || '')
 const write = ref<'receipt' | 'relink' | 'unlink' | 'amend' | 'vat' | 'service'>()
 const relatedPayment = ref('')
 const unlinkSale = ref('')
+// 共用说法里没有的英文状态，照账本自带的中文翻译说。
+const statusWord = computed(() => sayStatus(doc.doc?.status))
+const ledgerWord = useErpTranslations(() => statusWord.value === doc.doc?.status ? [statusWord.value] : [], `${props.doctype}:${props.name}`)
 const canWrite = computed(() => Boolean(writeReady.value && doc.doc && Number(doc.doc.docstatus) === 1))
 
 const shipments = computed(() => [...new Set((doc.doc?.items || []).flatMap((item) => item.delivery_note ? [item.delivery_note] : []))])
@@ -149,7 +153,7 @@ const show = (value?: string) => value ? vatNumber(value) : value
             <template v-if="doc.doc.lr_date"><dt>寄件日</dt><dd>{{ doc.doc.lr_date }}</dd></template>
             <template v-if="doc.doc.transporter_name"><dt>承运方</dt><dd>{{ doc.doc.transporter_name }}</dd></template>
             <template v-if="doc.doc.due_date"><dt>到期日</dt><dd>{{ doc.doc.due_date }}</dd></template>
-            <template v-if="doc.doc.status"><dt>单据状态</dt><dd>{{ sayStatus(doc.doc.status) }}</dd></template>
+            <template v-if="doc.doc.status"><dt>单据状态</dt><dd>{{ ledgerWord(statusWord) }}</dd></template>
             <template v-if="humanRemarks(doc.doc.remarks)"><dt>备注</dt><dd>{{ humanRemarks(doc.doc.remarks) }}</dd></template>
           </dl>
           <section v-if="doc.doc.items?.length">
@@ -198,6 +202,9 @@ const show = (value?: string) => value ? vatNumber(value) : value
             <UiButton v-if="invoice && customer && !doc.doc.is_return" @click="write = 'service'">补销售单（不出货）</UiButton>
             <span v-if="vat && !customer && vatDetail?.classified.value?.matchState !== 'exempt' && vatDetail?.classified.value?.matchState !== 'offset'" class="desktop-sales-note">这张票未关联正式客户，请核对开票资料。</span>
             <UiButton v-if="payment" @click="relatedPayment = name; write = 'relink'">换挂收款</UiButton>
+            <!-- 开过销售单的，提交退货单时 ERPNext 自带“同时开贷项单”一并冲应收；没开过的自己跳过。 -->
+            <LedgerDraftButton v-if="delivery && !doc.doc.is_return && doc.doc.status !== 'Return Issued'" label="退货" :from="{ doctype, name }" :target="doctype"
+              :draft="{ return_against: name }" :values="{ issue_credit_note: 1 }" />
             <NativeDocEditPanel :doctype="doctype" :name="name" @saved="updated => { vatDetail?.reloadAux(); saved(); if (updated !== name) emit('open', doctype, updated) }" />
           </div>
         </template>

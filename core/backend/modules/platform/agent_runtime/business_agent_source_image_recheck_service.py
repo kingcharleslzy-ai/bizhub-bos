@@ -14,7 +14,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
-from .original_source_read import SourceMessage, list_source_messages, load_source_message
+from .original_source_read import SourceMessage, carries_files, list_source_messages, load_source_message
 from .business_agent_manual_review import (
     BusinessAgentManualReviewError,
     manual_wechat_agent_name,
@@ -338,10 +338,7 @@ async def recheck_source_image_fact(
                 agent_name=agent_name,
                 observation=observation,
                 source_catalog=source_catalog,
-                model_config=routed_visual_model_config(semantic_visual_model_config(
-                    semantic_group_model_config(adapter),
-                    route="primary",
-                )),
+                model_config=routed_visual_model_config(semantic_visual_model_config(semantic_group_model_config(adapter))),
                 request_id=f"source-image-recheck-{message_id}",
                 source_role=adapter.role,
                 visual_view_dir=view_dir / "targeted",
@@ -472,6 +469,19 @@ def _model_view_jpeg(path: Path) -> bytes:
         return output.getvalue()
 
 
+async def _attachment_text(path: Path, filename: str) -> str:
+    """收件带的表格、PDF 不是图，读成文字给，用读单同一个读法。"""
+    import asyncio
+
+    from backend.modules.platform.evidence.public import read_source_file
+
+    try:
+        text, _metadata = await asyncio.to_thread(read_source_file, path, filename=filename)
+    except Exception:  # noqa: BLE001 - 读不了就照旧说读不了
+        return ""
+    return str(text or "")[:20000]
+
+
 SOURCE_IMAGE_BATCH_NEIGHBOR_WINDOW = timedelta(days=30)
 
 
@@ -532,13 +542,16 @@ async def read_source_image_batch(
     budget = SOURCE_IMAGE_BATCH_MAX_IMAGES
     images_by_message: dict[int, list[dict[str, Any]]] = {}
     notes_by_message: dict[int, str] = {}
+    files: list[dict[str, str]] = []
     messages: dict[int, SourceMessage] = {}
     for current_id in priority:
         message = anchor if current_id == anchor.id else await load_source_message(db, current_id)
         if message is None:
             continue
         messages[current_id] = message
-        if str(message.msg_type or "").strip().casefold() not in {"image", "mixed"}:
+        # 网页、邮箱、飞书收来的都标成“投递”：点名要看的这条，带没带原件看附件，不看消息类型（#4823）。
+        asked = current_id == anchor.id and carries_files(message)
+        if str(message.msg_type or "").strip().casefold() not in {"image", "mixed"} and not asked:
             continue
         media = await _resolved_media(snapshot_semantic_source_message(message))
         rows: list[dict[str, Any]] = []
@@ -555,6 +568,9 @@ async def read_source_image_batch(
             try:
                 jpeg = await asyncio.to_thread(_model_view_jpeg, Path(item["path"]))
             except Exception:  # noqa: BLE001 - one unreadable image must not hide the others.
+                if asked and item.get("filename") and (text := await _attachment_text(Path(item["path"]), item["filename"])):
+                    files.append({"filename": item["filename"], "text": text})
+                    continue
                 notes_by_message[current_id] = "original image unreadable"
                 if file_issues is not None:
                     file_issues.append({"path": item["path"], "reason": "来源文件无法读取或解码"})
@@ -576,6 +592,7 @@ async def read_source_image_batch(
             "msg_type": message.msg_type,
             "text": (message.content or "")[:500] or None,
             "images": images_by_message.get(message.id, []),
+            **({"files": files} if files and message.id == anchor.id else {}),
             **({"note": notes_by_message[message.id]} if message.id in notes_by_message else {}),
         })
     return {
@@ -592,7 +609,7 @@ async def read_source_message_originals(
     """这一条群消息里的原图文件，字节原样（不缩、不转方向、不去拍摄信息），给单据挂原件用。
 
     和 ``read_source_image_batch`` 同一个媒体定位入口（只认原图、不认派生视图），只是不转成给模型看的 JPEG。
-    返回 ``{"time": 消息时间, "files": [{"suffix": 原扩展名, "content": 原字节}]}``；读不到的记进 ``file_issues``。"""
+    返回 ``{"time": 消息时间, "group": 哪个群或收件组, "files": [{"suffix": 原扩展名, "content": 原字节}]}``；读不到的记进 ``file_issues``。"""
 
     import asyncio
 
@@ -603,9 +620,9 @@ async def read_source_message_originals(
         raise BusinessAgentSourceImageRecheckError("source_image_batch_message_not_found")
     timestamp = message.occurred_at
     result: dict[str, Any] = {
-        "time": timestamp.isoformat(sep=" ", timespec="seconds") if timestamp else None, "files": [],
+        "time": timestamp.isoformat(sep=" ", timespec="seconds") if timestamp else None, "group": message.group_name, "files": [],
     }
-    if str(message.msg_type or "").strip().casefold() not in {"image", "mixed"}:
+    if str(message.msg_type or "").strip().casefold() not in {"image", "mixed"} and not carries_files(message):
         return result
     media = await _resolved_media(snapshot_semantic_source_message(message))
     for item in media:

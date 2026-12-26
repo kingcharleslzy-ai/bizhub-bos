@@ -10,13 +10,29 @@ rejects conflicting providers and requires a slot only when its entrypoint runs.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, fields
 from typing import Any, Awaitable, Callable
+
+_PERSON_ACTING: ContextVar[bool] = ContextVar("intake_person_acting", default=False)
+
+
+@contextmanager
+def intake_as_person():
+    """人在待办上点处理时，取原件、改收件状态用他本人的账号，看不看得到、改不改得了由账本按本人权限判。
+
+    为什么：通用版网页自己那把收件钥匙只看得到网页投的单，群里来的消息一条也看不到，点“入账”会报找不到来源消息。"""
+    token = _PERSON_ACTING.set(True)
+    try:
+        yield
+    finally:
+        _PERSON_ACTING.reset(token)
 
 
 def ingress_client(client):
     from backend.config import settings
-    if settings.generic_runtime:
+    if settings.generic_runtime and not _PERSON_ACTING.get():
         token = settings.erpnext_ingress_api_token.strip()
         if (not token or not settings.erpnext_ingress_user or settings.erpnext_ingress_user in {"Administrator", "Guest"}
                 or token.split(":")[0] in {t.strip().split(":")[0] for t in (
@@ -31,21 +47,14 @@ def ingress_client(client):
 class IngressPolicy:
     """Optional capabilities; require a provider only at the consuming entrypoint."""
 
-    # 销售批次正式落账
-    apply_sales_batch_payload: Callable[..., Awaitable[Any]] | None = None
     # 看板日报
     build_supervisor_daily_report: Callable[..., Awaitable[Any]] | None = None
-    # 人工审过计划订单后建正式单
-    apply_customer_order_payload: Callable[..., Awaitable[Any]] | None = None
     # 人工改过生长日报后留纠错样本
     record_growth_correction_sample: Callable[..., Awaitable[Any]] | None = None
     # 审后要收尾关联来源的单据类型（调用时取）、群名单与收尾函数
     linked_context_draft_types: Callable[[], Any] | None = None
     linked_context_groups: Any = None
     finalize_review_linked_context: Callable[..., Awaitable[Any]] | None = None
-    # decrypt 群路由与 bridge UI 群名短名覆盖槽位
-    decrypt_group_map: Any = None
-    bridge_ui_chat_name_overrides: Any = None
 
     def require(self, slot: str) -> Any:
         value = getattr(self, slot)

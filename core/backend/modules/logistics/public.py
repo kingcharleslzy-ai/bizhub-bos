@@ -106,15 +106,6 @@ __read_api__: tuple[str, ...] = (
 __all__.append("OWNER_THRESHOLD_DEFAULTS")
 
 
-def preview_module_action(**kwargs):
-    from .action_preview import preview_module_action as preview
-
-    return preview(**kwargs)
-
-
-__all__.append("preview_module_action")
-
-
 async def read_waybill_owner_matches(db, *, waybill_no, limit):
     from .logistics_service import read_waybill_owner_matches as read
 
@@ -123,6 +114,16 @@ async def read_waybill_owner_matches(db, *, waybill_no, limit):
 
 __all__.append("read_waybill_owner_matches")
 __read_api__ += ("read_waybill_owner_matches",)
+
+
+async def fill_missing_waybill(*, tracking_no, record_type, documents, logistics_requirement=None):
+    from .erpnext_shipments import fill_missing_waybill as fill
+
+    return await fill(tracking_no=tracking_no, record_type=record_type, documents=documents,
+                      logistics_requirement=logistics_requirement)
+
+
+__all__.append("fill_missing_waybill")
 
 
 async def shipment_references(db, *, waybills=None, recipient=None):
@@ -143,6 +144,16 @@ async def shipment_rows(db, *, waybills):
 
 __all__.append("shipment_rows")
 __read_api__ += ("shipment_rows",)
+
+
+async def formal_waybill_documents(erp, waybills):
+    from .erpnext_shipments import formal_waybill_documents as read
+
+    return await read(erp, waybills)
+
+
+__all__.append("formal_waybill_documents")
+__read_api__ += ("formal_waybill_documents",)
 
 
 def agent_contracts(*, identifier_grammar):

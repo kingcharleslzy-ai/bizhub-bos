@@ -19,33 +19,6 @@ from backend.kernel.runtime.public import (
 from .document_owners import MODULE_ID, PROCUREMENT_BATCH, ProcurementBatchOwner, procurement_batch_match_rule
 from .erpnext_ledger import Ledger, identity_of
 from .ledger_documents import read_migrated_purchase_version
-from .procurement_receipt_service import ProcurementReceiptAllocationOwner
-
-PARTY_LINK_FIELDS = (
-    ("procurements", "supplier_party_id", PROCUREMENT_BATCH, frozenset({"master_data_status"})),
-)
-MATERIAL_LINK_FIELDS = (
-    ("procurements", "material_item_id", PROCUREMENT_BATCH, frozenset({"master_data_status"})),
-)
-UNIT_LINK_FIELDS = (
-    ("procurements", "quantity_unit_id", PROCUREMENT_BATCH, frozenset({"master_data_status"})),
-)
-MASTER_DATA_LINK_FIELDS = {"material_item_id", "quantity_unit_id", "master_data_status"}
-
-
-def _party_submit_fields(doc_type: str) -> frozenset[str]:
-    """``allow_on_submit`` 从链接声明派生：引用列与伴随列可提交后改；按行声明再加 row_ref。"""
-
-    fields = {
-        field
-        for _model, party_attr, declared_type, companions in PARTY_LINK_FIELDS
-        if declared_type == doc_type
-        for field in (party_attr, *companions)
-    }
-    for _model, column, declared_type, companions in (*MATERIAL_LINK_FIELDS, *UNIT_LINK_FIELDS):
-        if declared_type == doc_type:
-            fields |= {column, *companions, "row_ref"}
-    return frozenset(fields)
 
 
 async def _purchase_dates(db, source):
@@ -117,7 +90,6 @@ def document_catalog_contribution(registry: Any = None) -> DocumentCatalogContri
                 item_kinds=item_kinds,
                 match=procurement_batch_match_rule,
                 native_source_reader=read_native_purchase_source,
-                allow_on_submit=_party_submit_fields("procurement_batch") | frozenset({"invoice_expectation", "invoice_expectation_note"}),
                 cutover="kernel",
                 owner=ProcurementBatchOwner(),
                 label_zh="采购单",
@@ -222,8 +194,6 @@ def document_catalog_contribution(registry: Any = None) -> DocumentCatalogContri
                 owner_module="procurement_settlement",
                 header_model=None,
                 source_kinds=frozenset({"alloc"}),
-                cutover="kernel",
-                owner=ProcurementReceiptAllocationOwner(),
                 label_zh="采购收货认领",
             ),
         ),

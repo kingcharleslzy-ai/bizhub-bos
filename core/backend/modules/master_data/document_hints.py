@@ -14,10 +14,8 @@ CORRECTION_WORDS = ("更正", "修正", "改正", "纠正", "订正", "发错")
 def document_catalog_contribution():
     from backend.kernel.runtime.public import DocumentCatalogContribution
 
-    from .manifest import MODULE_ID
-
     return DocumentCatalogContribution(
-        module_id=MODULE_ID,
+        module_id="master_data",
         supplement_words=SUPPLEMENT_WORDS,
         correction_words=CORRECTION_WORDS,
     )

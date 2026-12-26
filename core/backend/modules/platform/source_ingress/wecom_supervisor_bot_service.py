@@ -8,6 +8,7 @@ from typing import Any
 
 from backend.config import settings
 from backend.database import async_session
+from . import intake_groups
 from .ingress_policy import ingress_policy
 
 logger = logging.getLogger(__name__)
@@ -174,6 +175,9 @@ async def _connect_and_wait_authenticated(client: Any, *, timeout_seconds: float
 async def _answer_text_message(client: Any, frame: dict[str, Any]) -> None:
     _WSClient, generate_req_id = _load_sdk()
     content = _extract_text_content(frame)
+    body = frame.get("body") if isinstance(frame.get("body"), dict) else {}
+    if body.get("chattype") == "group":  # 文字照旧走问答，只登记一笔，设置页才列得出这个群
+        intake_groups.seen("wecom", _extract_chatid(frame), sender=str((body.get("from") or {}).get("userid") or ""))
     stream_id = generate_req_id("bizhub_supervisor")
     receipt = "收到消息。请登录工作台查看业务资料。"
     try:
@@ -245,6 +249,19 @@ async def run_wecom_supervisor_bot(*, intake: bool = False) -> None:
 
     ``intake`` 由通用收件工种打开：同一身份一条连接，文字照旧走问答，图片、文件、图文混排和语音转写进收件。"""
 
+    lost_why = "企微连接已断开且未自动重连"
+
+    def rejected(error: Any) -> None:
+        # 编号或密钥不对时平台只回一句拒绝就断线，客户端不另报断线：在这里记下来，页面才说得清是哪儿错了。
+        nonlocal lost_why
+        if "Authentication failed" in (text := _redact_text(str(error))):
+            lost_why = ("企业微信不认这组机器人编号和密钥，请核对后重填（平台原话："
+                        f"{text.partition('Authentication failed: ')[2].partition(', hint')[0]}）")
+            _intake_status("error", lost_why)
+        elif isinstance(error, OSError):
+            lost_why = "连不上企业微信，先看服务器的外网"
+            _intake_status("error", lost_why)
+
     client = _build_client(intake=intake)
     client.on("connected", lambda: logger.info("wecom supervisor bot websocket connected"))
     client.on("authenticated", lambda: logger.info("wecom supervisor bot authenticated"))
@@ -257,10 +274,12 @@ async def run_wecom_supervisor_bot(*, intake: bool = False) -> None:
         client.on("event.enter_chat", lambda frame: _answer_enter_chat(client, frame))
     if intake or settings.wecom_supervisor_bot_enabled:
         if intake:
+            client.on("error", rejected)
             client.on("authenticated", lambda: _intake_status("ready"))
             client.on("disconnected", lambda reason: _intake_status("error", f"连接断开：{reason}"))
         # 媒体入口内按 wecom_intake 热开关即时决定是否收件，关闭收件绝不中断同一连接上的总管问答。
-        for kind in ("image", "file", "mixed", "voice"):
+        # 没开问答时文字也交给它：不收，但在没打开的群里 @ 它要回怎么打开。
+        for kind in ("image", "file", "mixed", "voice", *(() if settings.wecom_supervisor_bot_enabled else ("text",))):
             client.on(f"message.{kind}", lambda frame: _receive_media(client, frame))
     taken_over = asyncio.Event()
     # 同一机器人在别处建了新连接时，平台通知旧端让出；客户端随即停止重连。这时不能再去抢回来，否则两端来回顶。
@@ -280,7 +299,7 @@ async def run_wecom_supervisor_bot(*, intake: bool = False) -> None:
             try:
                 await client.disconnect()
             finally:
-                raise ConnectionError("企微连接已断开且未自动重连")
+                raise ConnectionError(lost_why)
 
 
 def _daily_brief_push_enabled() -> bool:

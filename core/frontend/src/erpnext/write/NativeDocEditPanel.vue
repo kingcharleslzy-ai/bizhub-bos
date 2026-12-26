@@ -1,18 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { toast } from 'frappe-ui'
 import { NATIVE_DOC_RULES } from '@bizhub-desktop-profile/pageConfig'
 import UiLinkPicker from '@/components/ui/UiLinkPicker.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import ErpnextDocumentContents from './ErpnextDocumentContents.vue'
 import { DOCUMENT_LABELS } from '../attention'
+import { askDutyToFix, dutyReceiver, loadReceivers } from '../handover'
 import AmendSalesPriceForm from './AmendSalesPriceForm.vue'
 import AmendPurchasePriceForm from './AmendPurchasePriceForm.vue'
 import { erpnextBoot } from '../session'
+import { fmtMoney } from '@/utils/salesDisplay'
 import { writeReady } from './gate'
 import FieldError from '@/components/ui/FieldError.vue'
 import { focusFirst, useFormGuard, vClamp } from '@/utils/formGuard'
-import { canEditType, clearableNumber, customerDraft, editableStatus, errorText, execute, fieldId, fields, moneyForm, needsAmendment, numeric, readDoc, readLayoutFor, type Layout, safeText, valueOf,
+import { blockedByFollowing, bookedAsPair, bookedTogether, canEditType, clearableNumber, customerDraft, editableStatus, errorText, execute, fieldId, fields, followingDocs, moneyForm, needsAmendment, numeric, readDoc, readLayoutFor, type Layout, safeText, valueOf,
   type Change, type Field, type Mode, type NativeDoc, type Progress } from './nativeDocOps'
 
 const props = defineProps<{ doctype: string; name?: string; label?: string; view?: boolean; readonly?: boolean }>()
@@ -42,7 +45,7 @@ const changes = computed<Change[]>(() => form.value.flatMap(f => {
   if (numeric(f) && before !== '' && after !== '' && Number(before) === Number(after)) return []
   return before !== after ? [{ ...f, before, after }] : []
 }))
-const verbs: Record<Mode,string> = { edit: '保存', cancel: '作废', close: '关闭订单', reopen: '重开订单', note: '登记备注' }
+const verbs: Record<Mode,string> = { edit: '保存', cancel: '作废', close: '关闭订单', reopen: '重开订单', note: '登记备注', duty: '交给值班台' }
 const summary = computed(() => props.label || '更正或作废')
 const needsReason = computed(() => mode.value !== 'edit' || revision.value)
 const inputErrors = ref(new Map<string, string>())
@@ -64,7 +67,7 @@ const guard = useFormGuard(() => {
       else if (f.min != null && n < f.min) errors[fieldId(f)] = `${f.label}不能小于 ${f.min}。`
     }
   }
-  if (needsReason.value && !reason.value.trim()) errors.reason = mode.value === 'cancel' ? '请写作废原因。' : mode.value === 'note' ? '请写订单备注。' : '请写办理依据。'
+  if (needsReason.value && !reason.value.trim()) errors.reason = mode.value === 'cancel' ? '请写作废原因。' : mode.value === 'note' ? '请写订单备注。' : mode.value === 'duty' ? '请写哪里不对。' : '请写办理依据。'
   return errors
 })
 // 说不到某一栏上的整单问题（企业规则、没改动），点了以后红字写在按钮上方。
@@ -75,9 +78,23 @@ const problem = computed(() => {
 const valid = computed(() => !guard.invalid && !problem.value)
 const root = ref<HTMLElement>()
 const problemLine = ref<HTMLElement>()
-function attempt() {
-  if (!guard.check(root.value)) return
+const together = ref<NativeDoc[]>([])
+const say = (rows: NativeDoc[]) => [...new Set(rows.map(row => `${Number(row.is_return) ? '退货的' : ''}${DOCUMENT_LABELS[row.doctype] || '单据'}${
+  row.grand_total == null ? '' : ` ${fmtMoney(Math.abs(Number(row.grand_total)))}`}`))].join('、')
+async function attempt() {
+  if (busy.value || !guard.check(root.value)) return
   if (problem.value) { void nextTick(() => focusFirst(root.value, [], problemLine.value)); return }
+  error.value = ''
+  together.value = []
+  if (mode.value === 'cancel') {
+    const id = generation
+    busy.value = true
+    try {
+      const rows = await bookedTogether(doc.value!)
+      if (generation !== id) return
+      together.value = rows
+    } catch (e) { if (generation === id) error.value = errorText(e); return } finally { if (generation === id) busy.value = false }
+  }
   preview.value = true
 }
 function updateNumber(f: Field, event: Event) {
@@ -112,6 +129,7 @@ async function show() {
   mode.value = 'edit'
   inputErrors.value.clear()
   guard.reset()
+  void loadReceivers()
   try {
     const fresh = props.name ? await readDoc(props.doctype, props.name) : await customerDraft()
     if (generation !== id) return
@@ -137,15 +155,26 @@ async function confirm() {
   busy.value = true
   error.value = ''
   try {
+    if (mode.value === 'duty') {
+      await askDutyToFix(doc.value.doctype, doc.value.name, reason.value.trim())
+      open.value = false
+      toast.success('已交给值班台，改好了在“要你处理”里告诉你')
+      return
+    }
     if (!progress.value.written && JSON.stringify(await readLayoutFor(doc.value)) !== JSON.stringify(layout.value))
       throw Error('单据定义或权限已变，请重新打开后预览。')
-    const saved = await execute(doc.value, mode.value, changes.value, reason.value.trim(), progress.value)
+    const saved = await execute(doc.value, mode.value, changes.value, reason.value.trim(), progress.value, mode.value === 'cancel' ? together.value : [])
     progress.value = {}
     open.value = false
     emit('saved', saved.name)
   } catch (e) {
     const written = progress.value.written
-    error.value = (written ? '已执行，请继续核对回读及办理记录。' : '') + errorText(e, revision.value && !written)
+    // 账本不让动，是因为后面还有单：说清是哪几张、怎么办，不只说“没通过”。
+    const after = !written && blockedByFollowing(e) ? await followingDocs(doc.value).catch(() => []) : []
+    const own = after.length ? await bookedTogether(doc.value).catch(() => []) : []
+    const rest = after.filter(row => !own.some(other => other.name === row.name))
+    error.value = rest.length ? `后面已经有${say(rest)}，先作废后面的，再来办这张。`
+      : (written ? '已执行，请继续核对回读及办理记录。' : '') + errorText(e, revision.value && !written)
   } finally { busy.value = false }
 }
 function finished() { open.value = false; emit('saved', props.name || '') }
@@ -169,6 +198,7 @@ function finished() { open.value = false; emit('saved', props.name || '') }
             <option v-else value="close">关闭订单</option>
           </template>
           <option value="cancel">作废单据</option>
+          <option v-if="dutyReceiver" value="duty">交给值班台改</option>
         </select></label>
       </fieldset>
       <UiButton v-if="moneyForm(doctype) && canCancel && mode === 'edit' && !preview && form.some(f => !f.readonly)"
@@ -199,12 +229,14 @@ function finished() { open.value = false; emit('saved', props.name || '') }
             </label>
           </template>
           <p v-if="problem && guard.attempted" ref="problemLine" class="write-panel__error" role="alert">{{ problem }}</p>
-          <label>{{ mode === 'cancel' ? '作废原因（必填）' : mode === 'note' ? '订单备注' : needsReason ? '办理依据（必填）' : '办理依据（可选）' }}<textarea v-model="reason" rows="2" v-bind="guard.bind('reason')" />
+          <label>{{ mode === 'cancel' ? '作废原因（必填）' : mode === 'duty' ? '哪里不对（必填），例如：数量是 5 不是 7' : mode === 'note' ? '订单备注' : needsReason ? '办理依据（必填）' : '办理依据（可选）' }}<textarea v-model="reason" rows="2" v-bind="guard.bind('reason')" />
             <FieldError :guard="guard" name="reason" /></label>
         </fieldset>
         <template v-else>
-          <p v-if="mode === 'cancel'">确认后原单作废，相应库存或往来账由系统冲回。</p>
-          <p v-else-if="revision">确认后将在同一笔操作内作废原单并提交修订版。若库存或关联校验未通过，原单保持不变。</p>
+          <p v-if="mode === 'cancel'">确认后原单作废，相应库存或往来账由系统冲回。<template v-if="together.length">一起记的{{ say(together) }}也一起作废，已经收付的款留作预收预付。</template></p>
+          <p v-else-if="mode === 'duty'">确认后交给值班台：它对着原图查清、改好，再告诉你一声。</p>
+          <p v-else-if="revision">确认后将在同一笔操作内作废原单并提交修订版。若库存或关联校验未通过，原单保持不变。<template
+            v-if="bookedAsPair(doc) && !Number(doc.is_return) && ['Delivery Note', 'Purchase Receipt'].includes(doctype)">一起记的应收应付会跟着改，已经收付的款挂回来。</template></p>
           <p v-else-if="mode !== 'edit'">{{ verbs[mode] }}</p>
           <ul v-if="mode === 'edit'"><li v-for="c in changes" :key="fieldId(c)">{{ c.label }}：{{ display(c,c.before) }} → {{ display(c,c.after) }}</li></ul>
           <p v-if="reason">办理依据：{{ safeText(reason) }}</p>

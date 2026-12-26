@@ -1,13 +1,12 @@
 <script setup lang="ts">
 // “投一张”的面板（电脑右侧抽屉、手机底部抽屉共用）：选文件或拖进来 → 交给读单 → 回执（收件编号、几件、下一步）→ 看详情或撤回。
-// 回执只写“已收到，等待读单”，不写入库、记账；读单给出收发退建议后，在详情里逐行改数量、预演、确认。
+// 回执只写“已收到，等待读单”，不写入库、记账；读完直接记，记不了的停在待办里，不在这里确认。
 import FileDrop from './FileDrop.vue'
 import { computed } from 'vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiTag from '@/components/ui/UiTag.vue'
-import MovementConfirm from './MovementConfirm.vue'
 import {
-  INTAKE_ACCEPT, INTAKE_MAX_FILES, SUBMISSION_STATUS_LABELS, receiptHeadline, useDirectIntake, useSubmissionDetail,
+  INTAKE_ACCEPT, INTAKE_MAX_FILES, SUBMISSION_STATUS_LABELS, queueWord, receiptHeadline, useDirectIntake, useSubmissionDetail,
 } from '@/erpnext/directIntake'
 
 const props = withDefaults(defineProps<{ mobile?: boolean }>(), { mobile: false })
@@ -18,11 +17,9 @@ const receipt = computed(() => intake.receipt.value)
 const headline = computed(() => receiptHeadline(receipt.value))
 const showDetail = computed(() => Boolean(detail.detail.value && receipt.value && detail.detail.value.receipt === receipt.value.receipt))
 async function openDetail() { if (receipt.value) await detail.load(receipt.value.receipt) }
-// 撤回后这批原件不再办收发退：收起逐行确认，已打开的详情按后端重读一次。
-const recalled = computed(() => receipt.value?.media_status === 'recalled' || Boolean(detail.detail.value?.status?.startsWith('recalled')))
 async function recall() {
   await intake.recall()
-  if (showDetail.value && recalled.value) await openDetail()
+  if (showDetail.value) await openDetail()
 }
 function again() {
   detail.detail.value = null
@@ -79,18 +76,12 @@ function again() {
 
       <p v-if="detail.error.value" class="intake__error" role="alert">{{ detail.error.value }}</p>
       <section v-if="showDetail && detail.detail.value" class="intake__detail" aria-label="收件详情">
-        <p class="intake__status">读单进度：{{ SUBMISSION_STATUS_LABELS[detail.detail.value.status] || '处理中' }}</p>
+        <p class="intake__status">读单进度：{{ [SUBMISSION_STATUS_LABELS[detail.detail.value.status] || '处理中', queueWord(detail.detail.value.ahead)].filter(Boolean).join('，') }}</p>
         <ul class="intake__files">
           <li v-for="media in detail.detail.value.source?.media || []" :key="media.index">
             <span>{{ media.index }}. {{ media.filename }}</span><small>{{ size(media.bytes) }}</small>
           </li>
         </ul>
-        <p v-for="(line, index) in detail.detail.value.result.unresolved || []" :key="index" class="intake__unresolved">{{ line }}</p>
-        <template v-if="!recalled">
-          <MovementConfirm v-for="(suggestion, index) in detail.detail.value.result.suggestions || []"
-            :key="`${suggestion.movement.record_type}:${suggestion.movement.original}:${suggestion.movement.voucher}:${index}`"
-            :receipt="detail.detail.value.receipt" :movement="suggestion.movement" :suggestion="suggestion.preview" />
-        </template>
       </section>
     </section>
   </div>
@@ -115,7 +106,6 @@ function again() {
 .intake__facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .intake__detail { display: grid; gap: var(--ds-space-2); padding-top: var(--ds-space-3); border-top: 1px solid var(--ds-line); }
 .intake__status { margin: 0; color: var(--ds-secondary); font-size: var(--ds-fs-caption); }
-.intake__unresolved { margin: 0; padding: 8px 12px; border-radius: var(--ds-radius); background: var(--ds-warn-bg); color: var(--ds-warn); font-size: var(--ds-fs-caption); }
-/* 手机抽屉里所有按钮（选文件、移除、回执操作、逐行预演和确认）点按高度都够 44。 */
+/* 手机抽屉里所有按钮（选文件、移除、回执操作）点按高度都够 44。 */
 .intake--mobile :deep(.ui-button) { min-height: 44px; }
 </style>

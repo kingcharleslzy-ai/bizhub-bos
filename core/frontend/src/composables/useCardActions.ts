@@ -3,9 +3,10 @@ import { ref } from 'vue'
 export type CardActionField = {
   key: string
   label: string
-  type?: 'text' | 'date' | 'textarea'
+  type?: 'text' | 'date' | 'textarea' | 'password'
   inputmode?: 'decimal'
   required?: boolean
+  readonly?: boolean
   value?: string
   placeholder?: string
 }

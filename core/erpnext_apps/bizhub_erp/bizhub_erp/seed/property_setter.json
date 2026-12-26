@@ -526,5 +526,38 @@
   "value": "1",
   "is_system_generated": 0,
   "module": "BizHub ERP"
- }
+ },
+ {
+  "doctype": "Property Setter",
+  "name": "Custom Sidebar-main-track_changes",
+  "doc_type": "Custom Sidebar",
+  "field_name": null,
+  "doctype_or_field": "DocType",
+  "property": "track_changes",
+  "property_type": "Check",
+  "value": "1",
+  "is_system_generated": 0,
+  "module": "BizHub ERP"
+ },
+ {
+  "doctype": "Property Setter",
+  "name": "Comment-main-track_changes",
+  "doc_type": "Comment",
+  "field_name": null,
+  "doctype_or_field": "DocType",
+  "property": "track_changes",
+  "property_type": "Check",
+  "value": "0",
+  "is_system_generated": 0,
+  "module": "BizHub ERP"
+ },
+ {"doctype": "Property Setter", "name": "Payment Entry-remarks-print_hide", "doc_type": "Payment Entry", "field_name": "remarks", "doctype_or_field": "DocField", "property": "print_hide", "property_type": "Check", "value": "1", "is_system_generated": 0, "module": "BizHub ERP"},
+ {"doctype": "Property Setter", "name": "Payment Entry-custom_remarks-print_hide", "doc_type": "Payment Entry", "field_name": "custom_remarks", "doctype_or_field": "DocField", "property": "print_hide", "property_type": "Check", "value": "1", "is_system_generated": 0, "module": "BizHub ERP"},
+ {"doctype": "Property Setter", "name": "Delivery Note-instructions-print_hide", "doc_type": "Delivery Note", "field_name": "instructions", "doctype_or_field": "DocField", "property": "print_hide", "property_type": "Check", "value": "1", "is_system_generated": 0, "module": "BizHub ERP"},
+ {"doctype": "Property Setter", "name": "Purchase Receipt-instructions-print_hide", "doc_type": "Purchase Receipt", "field_name": "instructions", "doctype_or_field": "DocField", "property": "print_hide", "property_type": "Check", "value": "1", "is_system_generated": 0, "module": "BizHub ERP"},
+ {"doctype": "Property Setter", "name": "Purchase Receipt-language-print_hide", "doc_type": "Purchase Receipt", "field_name": "language", "doctype_or_field": "DocField", "property": "print_hide", "property_type": "Check", "value": "1", "is_system_generated": 0, "module": "BizHub ERP"},
+ {"doctype": "Property Setter", "name": "Subcontracting Receipt-instructions-print_hide", "doc_type": "Subcontracting Receipt", "field_name": "instructions", "doctype_or_field": "DocField", "property": "print_hide", "property_type": "Check", "value": "1", "is_system_generated": 0, "module": "BizHub ERP"},
+ {"doctype": "Property Setter", "name": "Subcontracting Receipt-language-print_hide", "doc_type": "Subcontracting Receipt", "field_name": "language", "doctype_or_field": "DocField", "property": "print_hide", "property_type": "Check", "value": "1", "is_system_generated": 0, "module": "BizHub ERP"},
+ {"doctype": "Property Setter", "name": "Purchase Invoice-hold_comment-print_hide", "doc_type": "Purchase Invoice", "field_name": "hold_comment", "doctype_or_field": "DocField", "property": "print_hide", "property_type": "Check", "value": "1", "is_system_generated": 0, "module": "BizHub ERP"},
+ {"doctype": "Property Setter", "name": "Job Card Time Log-employee-ignore_user_permissions", "doc_type": "Job Card Time Log", "field_name": "employee", "doctype_or_field": "DocField", "property": "ignore_user_permissions", "property_type": "Check", "value": "1", "is_system_generated": 0, "module": "BizHub ERP"}
 ]

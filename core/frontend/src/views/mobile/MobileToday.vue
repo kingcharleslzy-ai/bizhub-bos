@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useList } from 'frappe-ui'
-import { erpnextBoot } from '@/erpnext/session'
+import { closedPages, erpnextBoot } from '@/erpnext/session'
 import { CircleAlert, ChevronRight } from '@lucide/vue'
 import { PRODUCTION_PAGE_CONFIG } from '@bizhub-desktop-profile/pageConfig'
 import { computed, reactive, ref } from 'vue'
@@ -274,7 +274,7 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
 <template>
   <MobilePage>
     <MobilePageHead title="今天" :read-at="hasProductionProfile() || stats.length || showBossFigures ? readAt : undefined" :read-failed="readFailed" mark @refresh="readAll">
-      <button v-if="asks.length" class="m-urgent" type="button" @click="selectedKey = asks[0]!.key">
+      <button v-if="asks.length" class="m-urgent" type="button" @click="$router.push('/mobile/todo')">
         <CircleAlert :size="21" /><b>{{ asks.length }} 件{{ ATTENTION_LABELS.todo }}</b>
         <span v-if="late">{{ late }} 件已超回复期</span><ChevronRight :size="18" />
       </button>
@@ -301,7 +301,7 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
         :sub="openingHint.next && '待核对 · ' + openingHint.next" wrap />
       <UiButton v-if="showOpenCard" variant="primary" class="m-open__main" @click="intakeOpen = true">投一张单据试试</UiButton>
       <MobileRow v-if="showEntry" title="记一笔" clickable @select="$router.push('/mobile/entry')" />
-      <MobileRow v-if="showScan" title="扫一扫" sub="查批次在哪、移库、报工、质检" clickable @select="$router.push('/mobile/scan')" />
+      <MobileRow v-if="showScan" title="扫一扫" :sub="closedPages.has('entry.shopfloor') ? '查批次在哪、移库' : '查批次在哪、移库、报工、质检'" clickable @select="$router.push('/mobile/scan')" />
       <MobileRow v-for="item in openGuides" :key="item.key" :title="item.label || item.subject" :sub="item.reason" clickable @select="selectedKey = item.key" />
     </section>
 

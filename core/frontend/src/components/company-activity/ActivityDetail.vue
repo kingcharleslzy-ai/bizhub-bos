@@ -12,11 +12,12 @@ import type { EventCardModel } from '@/erpnext/eventCard'
 import { useDocumentSourceOrigin } from '@/erpnext/sourceOrigin'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { humanRemarks } from '@/erpnext/documents'
-import { SAYINGS, money, type GoodsLine, type Saying } from '@/erpnext/sayings'
+import { SAYINGS, money, sayRejected, type GoodsLine, type Saying } from '@/erpnext/sayings'
 import {
-  docPage, eventPlainText, sayOriginal, useAmendedOriginal, useDocComments, useDocVersions, versionChanges, type ActivityEvent,
+  eventPlainText, sayOriginal, useAmendedOriginal, useDocComments, useDocVersions, versionChanges, type ActivityEvent,
 } from '@/erpnext/companyActivity'
 import { usePeople } from '@/erpnext/documents'
+import { openErpDocument } from '@/erpnext/documentCard'
 import { sayUom } from '@/utils/salesDisplay'
 import { maskMoneyText } from '@/privacyMask'
 import { batchSuffixLabel } from '@bizhub-shared/presentationText'
@@ -27,8 +28,6 @@ const activitySource = useDocumentSourceOrigin(() => ({
   doctype: props.event.doctype,
   sourceKeys: props.event.sourceKeys,
 }))
-// 打开这张单：去对应模块页对准它（不写单号）。
-const page = computed(() => docPage(props.event))
 // 更正出的新版本：读原单，说清改的是哪一张（日期和要点）。
 const original = props.event.doc.amended_from ? useAmendedOriginal(props.event.doctype, String(props.event.doc.amended_from)) : null
 const originalText = computed(() => (original?.doc ? sayOriginal(props.event, original.doc) : ''))
@@ -54,14 +53,18 @@ interface ActivityGoods extends GoodsLine {
   rate?: number | null
   amount?: number | null
   weight_g?: number
+  received_qty?: number
+  rejected_qty?: number
+  warehouse?: string
+  rejected_warehouse?: string
 }
 const goods = computed<ActivityGoods[]>(() => props.event.doc.items || [])
 const priced = computed(() => goods.value.some((line) => line.rate != null))
 const quantity = (line: ActivityGoods) => {
   if (line.qty == null) return '—'
-  const qty = Math.abs(Number(line.qty)).toLocaleString('zh-CN', { maximumFractionDigits: 6 })
+  const qty = Math.abs(Number(line.received_qty ?? line.qty)).toLocaleString('zh-CN', { maximumFractionDigits: 6 })
   const weight = line.weight_g == null ? '' : ` · ${line.weight_g.toLocaleString('zh-CN')} 克`
-  return `${qty} ${sayUom(line.uom)}${weight}`.trim()
+  return `${line.rejected_qty ? '实收 ' : ''}${qty} ${sayUom(line.uom)}${weight}`.trim()
 }
 const numbers = computed(() => saying.value.outsideNumbers(props.event.doc))
 const remarks = computed(() => humanRemarks(props.event.doc.remarks as string | undefined))
@@ -111,23 +114,26 @@ const notes = computed(() => (comments?.data || []).map((row) => ({
         <caption>{{ fact.title }}</caption>
         <thead><tr><th v-for="column in fact.columns" :key="column" scope="col">{{ column }}</th></tr></thead>
         <tbody>
-          <tr v-for="(row, index) in fact.rows" :key="index"><td v-for="(cell, i) in row" :key="i">{{ cell }}</td></tr>
+          <tr v-for="(row, index) in fact.rows" :key="index"><td v-for="(cell, i) in row" :key="i" :class="{ 'activity-detail__num': /金额|单价|数量/.test(fact.columns[i] || '') }">{{ cell }}</td></tr>
         </tbody>
       </table>
-      <table v-if="goods.length" class="activity-detail__table">
+      <table v-if="goods.length" class="activity-detail__table activity-detail__goods">
         <caption>货品明细</caption>
         <thead><tr>
           <th scope="col">{{ OBJECT_PROFILE_LABELS.shortId }} / 批次</th><th scope="col">品名 / 规格</th><th scope="col">数量 / 重量</th>
           <th v-if="priced" scope="col">单价</th><th v-if="priced" scope="col">金额</th>
         </tr></thead>
         <tbody>
-          <tr v-for="(line, index) in goods" :key="index">
-            <td>{{ batchSuffixLabel(line.batch, '') || '—' }}</td>
-            <td>{{ [line.item_name, line.spec].filter(Boolean).join(' · ') }}</td>
-            <td class="activity-detail__num">{{ quantity(line) }}</td>
-            <td v-if="priced" class="activity-detail__num">{{ line.rate == null ? '—' : maskMoneyText(line.rate.toLocaleString('zh-CN', { maximumFractionDigits: 6 })) }}</td>
-            <td v-if="priced" class="activity-detail__num">{{ line.amount == null ? '—' : money(line.amount) }}</td>
-          </tr>
+          <template v-for="(line, index) in goods" :key="index">
+            <tr :class="{ 'activity-detail__split': sayRejected(line) }">
+              <td>{{ batchSuffixLabel(line.batch, '') || '—' }}</td>
+              <td>{{ [line.item_name, line.spec].filter(Boolean).join(' · ') }}</td>
+              <td class="activity-detail__num">{{ quantity(line) }}</td>
+              <td v-if="priced" class="activity-detail__num">{{ line.rate == null ? '—' : maskMoneyText(line.rate.toLocaleString('zh-CN', { maximumFractionDigits: 6 })) }}</td>
+              <td v-if="priced" class="activity-detail__num">{{ line.amount == null ? '—' : money(line.amount) }}</td>
+            </tr>
+            <tr v-if="sayRejected(line)" class="activity-detail__rejected"><td :colspan="priced ? 5 : 3">{{ sayRejected(line) }}</td></tr>
+          </template>
         </tbody>
       </table>
     </template>
@@ -168,22 +174,27 @@ const notes = computed(() => (comments?.data || []).map((row) => ({
       </ReadBlock>
     </section>
 
-    <p v-if="page" class="activity-detail__open"><UiButton :to="page">打开这张单</UiButton></p>
+    <!-- 走全站同一张单据卡：以前收款、销售、发货只跳到当天的销售列表，客户看不到这一张，也找不到作废。 -->
+    <p v-if="event.name" class="activity-detail__open"><UiButton @click="openErpDocument(event.doctype, event.name)">打开这张单</UiButton></p>
   </EventCard>
 </template>
 
 <style scoped>
 .activity-detail { width: 100%; max-width: 880px; }
-.activity-detail__num { font-variant-numeric: tabular-nums; }
+/* 金额、单价、数量一律不换行：断成两行会看错数（190 断成 19 和 0）；列不够宽让品名那一列换行。 */
+.activity-detail__num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .activity-detail__num.red { color: var(--ds-danger); }
 .activity-detail__section { display: grid; gap: var(--ds-space-2); }
 .activity-detail__section h3 { margin: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); font-weight: var(--ds-weight-medium); }
 .activity-detail__section p { margin: 0; }
 .activity-detail__log { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.activity-detail__table { width: 100%; border-collapse: collapse; text-align: left; overflow-wrap: anywhere; }
+/* 全站手机表格至少 500 宽要横着拖；这里的明细栏少，按屏幕宽排（#4863）。 */
+.activity-detail__table { width: 100%; min-width: 0; border-collapse: collapse; text-align: left; overflow-wrap: anywhere; }
 .activity-detail__table caption { text-align: left; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .activity-detail__table :is(th, td) { padding: 6px; border-bottom: 1px solid var(--ds-line); }
 .activity-detail__table th { font-weight: var(--ds-weight-medium); }
+.activity-detail__goods .activity-detail__split td { border-bottom: 0; }
+.activity-detail__goods .activity-detail__rejected td { padding-top: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .activity-detail__log li { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); gap: var(--ds-space-2); }
 .activity-detail__log time { color: var(--ds-muted); font-variant-numeric: tabular-nums; }
 .activity-detail__mute { margin: 0; color: var(--ds-muted); }

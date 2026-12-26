@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import ast
 import asyncio
+from contextlib import suppress
 from datetime import datetime
 import json
 import logging
 from pathlib import Path
 import re
 import time
+import tomllib
 import types
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -22,14 +24,17 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from backend.config import settings
+from backend.kernel.runtime.saved_keys import KEY_PROVIDERS
 from backend.modules.platform.agent_runtime.public import agent_model_routing as routing
 from backend.modules.platform.operations import volc_asr_client
+from backend.modules.platform.operations.customize_catalog import customize_catalog
 
 logger = logging.getLogger(__name__)
 
 CHANNEL_CACHE_SECONDS = 300
 MEMORY_CACHE_SECONDS = 300
 PROBE_TIMEOUT_SECONDS = 8.0
+USER_AGENT = "BizHub-Business-Agent/1.0"  # 试钥匙也报自己的名字，和读单一样；Kimi 不许冒充别的软件
 RECENT_SECONDS = 120
 
 # 后台流水线岗位（自动读单 / 复核 / 归档 / 简报）：读单助手由企业配置 ``agent_team_readers`` 提供。
@@ -38,14 +43,17 @@ _BACKGROUND_PROFILES: tuple[dict[str, Any], ...] = (
      "duty": "大屏控制室的总监简报，按当前关注事项先查正式账再写一段摘要和逐条建议。",
      "trigger": (f"大屏打开时自动刷新，有变动约 {max(1, settings.dashboard_director_brief_refresh_interval_seconds // 60)} 分钟、"
                  f"平时约 {max(1, settings.dashboard_director_brief_interval_seconds // 60)} 分钟一次"),
-     "room": "简报室", "figure": "director"},
-    *({**reader, "tier": "background_pipeline"} for reader in settings.agent_team_readers),
+     "figure": "director"},
+    *({**reader, "tier": "background_pipeline"} for reader in settings.agent_team_readers or (
+        {"agent_id": routing.GENERIC_READER, "kind": "reader", "source_kind": "wechat", "figure": "postman",
+         "duty": "读群里、邮件里、手机拍来的单子，按“规则”里选的办法记账。", "trigger": "有新单子进来"},)),
+    *(({"agent_id": "duty-desk", "tier": "background_pipeline", "kind": "duty", "figure": "hardhat",
+        "duty": "读不准、记不进去的单子，先由它查清、补上，拿不准的才来问您。", "trigger": "有没办完的单子时"},)
+      if settings.cloud_duty_desk_enabled else ()),
     {"agent_id": "visual-verifier", "tier": "background_pipeline", "kind": "visual",
-     "duty": "值班台核对有疑问的字段时，只看原图逐字再独立读一遍，不看主读结果。", "trigger": "值班台复核原图",
-     "room": "复核室", "figure": "lens"},
+     "duty": "有疑问的单子，只看原图再独立读一遍。", "trigger": "值班台复核原图", "figure": "lens"},
     {"agent_id": "office-archive", "tier": "background_pipeline", "kind": "office",
-     "duty": "把员工电脑同步来的办公文件分成对账单、凭证附件、批次照片或一般参考，挂到对应单据上。",
-     "trigger": "每天 11:30、17:00 办公文件同步", "room": "档案室", "figure": "folder"},
+     "duty": "把办公文件分好类，挂到对应的单据上。", "trigger": "每天 11:30、17:00 办公文件同步", "figure": "folder"},
 )
 
 # 助手卡上给人看的工具说法。工具自带的说明是写给模型看的（带 part_ref、result_ref 这类栏名），
@@ -79,7 +87,10 @@ _TOOLS_ZH = {
     "show_erp_attachments": "在对话里显示原图、原件",
     "preview_work_item_action_card": "出确认卡，请你确认怎么处理待办",
     "preview_threshold_impact": "调阈值前看看历史上会影响哪些单",
+    "preview_customize_card": "出确认卡，请你确认改定制",
+    "show_setup_card": "弹出流程卡，一步步教你接上飞书、邮箱这些",
     "read_team_board": "看读单员和值班台状态",
+    "search_archived_documents": "在已归档的办公文件和附件里搜原文",
 }
 
 
@@ -101,9 +112,9 @@ def _foreground_profiles() -> list[dict[str, Any]]:
         "tier": "foreground_team",
         "kind": "supervisor",
         "name": spec.name_zh,
-        "duty": spec.description_zh,
-        "trigger": "电脑端边栏、手机端问页、企微群问答",
-        "room": "总管室",
+        "duty": "您问什么，它查什么；要改账，先把改动给您看。",
+        "trigger": f"每天 {settings.clawbot_morning_brief_time.lstrip('0')} 把早报发到微信，{settings.clawbot_evening_brief_time} 把晚报发到微信"
+        if settings.clawbot_scheduled_briefs_enabled else "",
         "figure": "director",
         "role_in_team": spec.role_in_team,
         "_bot_spec": spec,
@@ -111,7 +122,10 @@ def _foreground_profiles() -> list[dict[str, Any]]:
 
 
 def _all_profiles() -> list[dict[str, Any]]:
-    return [*_foreground_profiles(), *_BACKGROUND_PROFILES]
+    from backend.modules.platform.message_operations.public import closed_by_plugins
+
+    closed = closed_by_plugins("agents")
+    return [one for one in (*_foreground_profiles(), *_BACKGROUND_PROFILES) if one["agent_id"] not in closed]
 
 
 def _resolve_agent_id(agent_id: str) -> str:
@@ -145,11 +159,13 @@ _memory_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 # ---------------------------------------------------------------- 模型渠道
 
 
-async def _probe(client: httpx.AsyncClient, base_url: str, api_key: str) -> dict[str, Any]:
+async def probe_channel(client: httpx.AsyncClient, base_url: str, api_key: str, *, any_vendor: bool = False) -> dict[str, Any]:
+    """``any_vendor``：别家不一定给看型号表，说“没有这一页”也算连得上；型号对不对，填的时候已经试过。"""
     started = time.monotonic()
     try:
         response = await client.get(f"{base_url.rstrip('/')}/models",
-                                    headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"})
+                                    headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json",
+                                             "User-Agent": USER_AGENT})
     except httpx.HTTPError as exc:
         return {"status": "down", "status_zh": "连不上", "latency_ms": None, "models": [],
                 "detail_zh": "连接超时" if isinstance(exc, httpx.TimeoutException) else "网络不通"}
@@ -157,14 +173,20 @@ async def _probe(client: httpx.AsyncClient, base_url: str, api_key: str) -> dict
     if response.status_code in {401, 403}:
         return {"status": "rejected", "status_zh": "钥匙被拒绝", "latency_ms": latency, "models": [],
                 "detail_zh": "服务商不认这把钥匙，需要在服务商控制台换新钥匙"}
-    if response.status_code >= 400:
+    if response.status_code >= 400 and not (any_vendor and response.status_code in {404, 405}):
         return {"status": "down", "status_zh": "接口报错", "latency_ms": latency, "models": [],
                 "detail_zh": f"服务商返回 {response.status_code}"}
     try:
-        models = sorted(str(item.get("id")) for item in response.json().get("data") or [] if isinstance(item, dict))
-    except ValueError:
-        models = []
-    return {"status": "ok", "status_zh": "已接通", "latency_ms": latency, "models": models, "detail_zh": ""}
+        listed = [item for item in response.json().get("data") or [] if isinstance(item, dict)]
+    except (ValueError, AttributeError):
+        listed = []
+    return {"status": "ok", "status_zh": "接通了", "latency_ms": latency, "detail_zh": "",
+            "models": sorted(str(item.get("id")) for item in listed), "listed": listed}
+
+
+def forget_channel_status() -> None:
+    """换了钥匙：记着的测速结果作废，下次打开重测。"""
+    _channel_cache.update(at=0.0, value=None)
 
 
 async def channel_status(*, force: bool = False) -> dict[str, Any]:
@@ -181,21 +203,22 @@ async def channel_status(*, force: bool = False) -> dict[str, Any]:
                     return
                 if not routing.channel_configured(channel.channel_id):
                     results[channel.channel_id] = {"status": "unconfigured", "status_zh": "未配置钥匙", "latency_ms": None,
-                                                   "models": [], "detail_zh": "正式机上还没有这家的钥匙"}
+                                                   "models": [], "detail_zh": "还没有这家的钥匙，管理员在 定制 → 连接器 "
+                                                   + ("填" if channel.channel_id in KEY_PROVIDERS else "的“其他模型”里填")}
                     return
                 if channel.channel_id == "us_gateway":
                     base, key = settings.supervisor_cliproxy_base_url, settings.supervisor_cliproxy_api_key
                 else:
                     base = getattr(settings, channel.base_url_field)
                     key = getattr(settings, channel.api_key_field)
-                results[channel.channel_id] = await _probe(client, str(base), str(key))
+                results[channel.channel_id] = await probe_channel(client, str(base), str(key), any_vendor=channel.channel_id == "other")
 
             await asyncio.gather(*(one(channel) for channel in routing.CHANNELS))
         gateway = results.get("us_gateway") or {}
         gemini_models = [model for model in gateway.get("models") or [] if routing.channel_of(model) == "gemini"]
         gpt_models = [model for model in gateway.get("models") or [] if routing.gateway_chat_channel(model) == "us_gateway"]
         if gateway.get("status") == "ok":
-            results["gemini"] = ({"status": "ok", "status_zh": "已接通", "latency_ms": gateway.get("latency_ms"),
+            results["gemini"] = ({"status": "ok", "status_zh": "接通了", "latency_ms": gateway.get("latency_ms"),
                                   "models": gemini_models, "detail_zh": ""} if gemini_models else
                                  {"status": "unconfigured", "status_zh": "网关里还没有 Gemini 授权",
                                   "latency_ms": gateway.get("latency_ms"), "models": [],
@@ -217,21 +240,21 @@ async def _voice_row() -> dict[str, Any]:
 
     started = time.monotonic()
     if not settings.director_voice_enabled:
-        result = {"status": "unconfigured", "status_zh": "语音没开", "latency_ms": None, "detail_zh": "正式机上语音开关是关的"}
+        result = {"status": "unconfigured", "status_zh": "语音没开", "latency_ms": None, "detail_zh": "服务器上语音开关是关的"}
     elif not str(settings.volcengine_asr_api_key or "").strip():
-        result = {"status": "unconfigured", "status_zh": "未配置钥匙", "latency_ms": None, "detail_zh": "正式机上还没有豆包语音的钥匙"}
+        result = {"status": "unconfigured", "status_zh": "未配置钥匙", "latency_ms": None, "detail_zh": "服务器上还没有豆包语音的钥匙，由管理员写进服务器配置、重启后生效"}
     else:
         try:
             await volc_asr_client.probe(api_key=settings.volcengine_asr_api_key, resource_id=settings.volcengine_asr_resource_id,
                                         url=settings.volcengine_asr_url, open_timeout=PROBE_TIMEOUT_SECONDS)
-            result = {"status": "ok", "status_zh": "已接通", "latency_ms": int((time.monotonic() - started) * 1000),
+            result = {"status": "ok", "status_zh": "接通了", "latency_ms": int((time.monotonic() - started) * 1000),
                       "detail_zh": "手机和电脑按住说话转文字用"}
         except volc_asr_client.VolcAsrError as exc:
             result = ({"status": "rejected", "status_zh": "钥匙被拒绝", "latency_ms": None,
                        "detail_zh": "服务商不认这把钥匙，需要在火山引擎豆包语音控制台换新钥匙"} if exc.code == "upstream_auth" else
                       {"status": "down", "status_zh": "连不上", "latency_ms": None, "detail_zh": exc.message})
     return {"channel_id": "doubao_voice", "label": "豆包语音", "vendor": "字节跳动火山引擎", "region": "国内",
-            "route_zh": "北京正式机直连官方流式识别", "configured": result["status"] != "unconfigured", **result,
+            "route_zh": "服务器直连官方流式识别", "configured": result["status"] != "unconfigured", **result,
             "listed_model_count": 0, "models": [], "capabilities": ["语音转文字"]}
 
 
@@ -240,12 +263,17 @@ def _channel_row(channel: Any, result: dict[str, Any]) -> dict[str, Any]:
     catalog = [model for model in routing.MODELS if model.channel_id == channel.channel_id]
     if channel.channel_id in routing.GATEWAY_CHANNELS:
         catalog.extend(routing.model_spec(model) for model in sorted(listed.difference(m.model_id for m in catalog)))
+    if channel.channel_id == "other" and settings.other_model_id:
+        catalog.append(routing.model_spec(settings.other_model_id))
     return {
         "channel_id": channel.channel_id, "label": channel.label, "vendor": channel.vendor, "region": channel.region,
         "route_zh": channel.route_zh, "configured": result.get("status") not in (None, "unconfigured"),
         "status": result.get("status") or "unconfigured", "status_zh": result.get("status_zh") or "未配置钥匙",
         "latency_ms": result.get("latency_ms"), "detail_zh": result.get("detail_zh") or "",
         "listed_model_count": len(listed),
+        # 这把钥匙能用的、看得了照片的型号（只有 Kimi 会说），连接器页拿来给管理员选。
+        "picture_models": [str(row.get("id")) for row in result.get("listed") or []
+                           if channel.channel_id == "kimi" and row.get("supports_image_in")],
         "models": [_model_row(model) for model in catalog],
         "capabilities": sorted({tag for model in catalog for tag in model.tags}),
     }
@@ -265,7 +293,7 @@ def _model_row(model: Any) -> dict[str, Any]:
 def _sum_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
     total = {key: sum(int(row.get(key) or 0) for row in rows)
              for key in ("runs", "requests", "failed", "fallback", "input_tokens", "output_tokens", "elapsed_ms")}
-    total["avg_ms"] = int(total["elapsed_ms"] / total["requests"]) if total["requests"] else None
+    total["avg_ms"] = int(total["elapsed_ms"] / total["runs"]) if total["runs"] else None  # 和旁边的“干了几次”同一个次
     total["last_at"] = max((str(row.get("last_at") or "") for row in rows), default="") or None
     return total
 
@@ -280,7 +308,9 @@ def usage_report(days: int = 7) -> dict[str, Any]:
                 spec = routing.model_spec(model_id)
                 rows.append({
                     "day": day, "agent_id": agent_id,
-                    "agent_name": routing.AGENT_ROUTE_BY_ID[agent_id].name_zh if agent_id in routing.AGENT_ROUTE_BY_ID else "其他后台调用",
+                    "agent_name": routing.AGENT_ROUTE_BY_ID[agent_id].name_zh if agent_id in routing.AGENT_ROUTE_BY_ID
+                    else agent_id.removeprefix(routing.ASSISTANT_ID) if agent_id.startswith(routing.ASSISTANT_ID)
+                    else "旧单回放" if agent_id == routing.REPLAY_USAGE_ID else "其他后台调用",
                     "model_id": model_id, "model_label": spec.label,
                     "channel_label": routing.CHANNEL_BY_ID[spec.channel_id].label,
                     **{key: int(values.get(key) or 0) for key in ("runs", "requests", "failed", "fallback",
@@ -376,14 +406,14 @@ def _office_prompts() -> list[dict[str, str]]:
 def _bot_tools(tool_surface: tuple[str, ...] | list[str], *, include_edit_preview: bool = True) -> list[dict[str, Any]]:
     tools = []
     for name in tool_surface:
-        if not include_edit_preview and name == "preview_business_edit_card":
+        is_confirm = name in {"preview_business_edit_card", "preview_customize_card"}
+        if not include_edit_preview and is_confirm:
             continue
-        is_confirm = name == "preview_business_edit_card"
         tools.append({
             "name": name,
             "label": _TOOLS_ZH.get(name, name),
             "access": "只出确认卡" if is_confirm else "只读",
-            "boundary": ("改账要你在确认卡上点确认，用你的登录身份执行" if is_confirm else "只读 ERPNext 账号，不写账"),
+            "boundary": ("要你在确认卡上点确认，用你的登录身份执行" if is_confirm else "只读 ERPNext 账号，不写账"),
         })
     return tools
 
@@ -485,6 +515,16 @@ def _route_view(agent_id: str, channels: dict[str, Any]) -> dict[str, Any]:
     route = routing.effective_route(agent_id)
     spec = routing.AGENT_ROUTE_BY_ID[agent_id]
     by_id = channels.get("by_id") or {}
+    if not spec.switchable:  # 外部命令行工具自己定模型：写它最近真跑的那个和它配置里的思考档，没跑过、读不到就空着
+        from backend.modules.platform.agent_runtime.public import read_cloud_duty_status
+
+        expired = read_cloud_duty_status().get("auth_expired")  # 它用自己的登录，不看渠道那把钥匙
+        by_id = dict.fromkeys(by_id, {"status": "rejected", "status_zh": "登录过期"} if expired else {"status": "ok", "status_zh": "登录正常"})
+        used = next((row["model"] for row in routing.usage_recent() if row.get("agent_id") == agent_id and row.get("ok")), None)
+        route = {**route, "primary_model": used, "fallback_model": None, "customized": False, "reasoning_effort": None, "default_reasoning_effort": None}
+        with suppress(OSError, ValueError):
+            config = Path(settings.cloud_duty_status_path).parent / "codex-home/config.toml"
+            route["reasoning_effort"] = tomllib.loads(config.read_text(encoding="utf-8")).get("model_reasoning_effort")
 
     def model_view(model_id: str | None) -> dict[str, Any] | None:
         if not model_id:
@@ -494,15 +534,18 @@ def _route_view(agent_id: str, channels: dict[str, Any]) -> dict[str, Any]:
         return {**_model_row(model), "channel_status": channel.get("status") or "unconfigured",
                 "channel_status_zh": channel.get("status_zh") or "未配置钥匙"}
 
+    def keyed(model_id: str | None) -> str | None:  # 没填钥匙的备用用不上，页面写“没有备用”
+        return model_id if model_id and routing.channel_configured(routing.model_spec(model_id).channel_id) else None
+
     options = []
     for model in routing.available_models(agent_id, _gateway_models_from(channels)):
         channel = by_id.get(model.channel_id) or {}
         options.append({**_model_row(model), "selectable": routing.channel_configured(model.channel_id),
                         "channel_status": channel.get("status") or "unconfigured",
                         "channel_status_zh": channel.get("status_zh") or "未配置钥匙"})
-    return {"digest": route["digest"], "primary": model_view(route["primary_model"]), "fallback": model_view(route["fallback_model"]),
+    return {"digest": route["digest"], "primary": model_view(route["primary_model"]), "fallback": model_view(keyed(route["fallback_model"])),
             "customized": route["customized"], "updated_at": route["updated_at"], "updated_by": route["updated_by"],
-            "default_primary_model": route["default_primary_model"], "default_fallback_model": route["default_fallback_model"],
+            "default_primary_model": route["default_primary_model"], "default_fallback_model": keyed(route["default_fallback_model"]),
             "reasoning_effort": route["reasoning_effort"], "default_reasoning_effort": route["default_reasoning_effort"],
             "effort_switchable": spec.switchable,
             "switchable": spec.switchable, "options": options,
@@ -523,10 +566,6 @@ def _agent_name(profile: dict[str, Any]) -> str:
         return str(profile["name"])
     agent_id = profile["agent_id"]
     return routing.AGENT_ROUTE_BY_ID[agent_id].name_zh if agent_id in routing.AGENT_ROUTE_BY_ID else agent_id
-
-
-def _place(profile: dict[str, Any]) -> dict[str, str]:
-    return {"room": str(profile.get("room") or _agent_name(profile)), "figure": str(profile.get("figure") or "plain")}
 
 
 def agent_activity() -> dict[str, Any]:
@@ -560,7 +599,8 @@ def agent_activity() -> dict[str, Any]:
         return recent.get(agent_id, idle)
 
     return {"at": now.isoformat(timespec="seconds"),
-            "agents": {profile["agent_id"]: _state_for(profile["agent_id"]) for profile in profiles}}
+            "agents": {**{agent_id: state for agent_id, state in running.items() if agent_id.startswith(routing.ASSISTANT_ID)},
+                       **{profile["agent_id"]: _state_for(profile["agent_id"]) for profile in profiles}}}
 
 
 async def agent_team_overview() -> dict[str, Any]:
@@ -594,7 +634,8 @@ async def agent_team_overview() -> dict[str, Any]:
             "name": _agent_name(profile),
             "duty": profile["duty"],
             "trigger": profile["trigger"],
-            **_place(profile),
+            "figure": str(profile.get("figure") or "plain"),
+            "plugin": str(profile.get("plugin") or ""),
             "activity": activity.get(agent_id),
             "route": _route_view(agent_id, channels),
             "tool_count": tool_count,
@@ -606,13 +647,16 @@ async def agent_team_overview() -> dict[str, Any]:
             row["role_in_team"] = spec.role_in_team
         agents.append(row)
     connected = [row for row in channels["channels"] if row["status"] == "ok"]
+    # 没接的不算进总数：只接一家的公司，门牌不能写成“五条不通”，叫人以为坏了。
+    configured = [row for row in channels["channels"] if row["configured"]]
     with_fallback = [agent for agent in agents if agent["route"]["fallback"]]
     return {"agents": agents, "channels": channels, "usage": report,
             "summary": {"agent_count": len(agents), "today_runs": report["today_total"]["runs"],
                         "today_requests": report["today_total"]["requests"],
                         "today_tokens": report["today_total"]["input_tokens"] + report["today_total"]["output_tokens"],
                         "fallback_ready": len(with_fallback), "today_fallback": report["today_total"]["fallback"],
-                        "channels_connected": len(connected), "channels_total": len(channels["channels"])},
+                        "channels_connected": len(connected), "channels_total": len(configured)},
+            "assistant_form": next(item for item in customize_catalog()["records"] if item["key"] == "assistant"),
             "can_edit_hint_zh": "电脑端所有者账号可改主备模型和思考等级；只读账号和手机端只能查看。"}
 
 
@@ -628,22 +672,6 @@ def _readiness(row: dict[str, Any]) -> dict[str, bool | None]:
             "authorized": primary.get("channel_status") == "ok" if primary else None,
             "received": (requests > 0) if isinstance(requests, int) else None,
             "completable": (requests - int(today.get("failed") or 0) > 0) if isinstance(requests, int) else None}
-
-
-def role_templates(claims: Any) -> dict[str, Any]:
-    """可复制的通用岗位模板：工具＝模板上限 ∩ 站点启用 ∩ 本人权限（服务端算），只开放模板已有的定时项。
-
-    复制出来的岗位存进本公司配置便笺（``company_settings`` 的 roles），经预演、本人采用才生效；不加画布、递归代理或脚本调度。"""
-    from .company_settings import tool_permitted
-
-    permitted = tool_permitted(claims if isinstance(claims, dict) else {})
-    rows = []
-    for spec in _load_bot_catalog().list_specs():
-        tools = [tool for tool in spec.tool_surface if permitted(tool)]
-        rows.append({"template": spec.id, "name": spec.name_zh, "duty": spec.description_zh,
-                     "tools": [{"name": tool, "label": _TOOLS_ZH.get(tool, tool)} for tool in tools],
-                     "schedules": []})
-    return {"templates": rows}
 
 
 async def agent_profile(agent_id: str) -> dict[str, Any]:
@@ -679,6 +707,9 @@ async def agent_profile(agent_id: str) -> dict[str, Any]:
             prompts = _visual_prompts()
             tools = [{"name": "request_source_regions", "label": "整页看不清某个字段时，请求放大原图的一块区域再读",
                       "access": "只读", "boundary": "只能看这一张原图，看不到主读值和账上数据"}]
+        elif kind == "duty":
+            from backend.modules.platform.agent_runtime.public import duty_handbook
+            prompts = [{"title": title, "text": text} for title, text in duty_handbook().items() if text]
         # 办公归档按显式种类匹配，避免新增助手种类时误落进归档档案。
         elif kind == "office":
             prompts = _office_prompts()
@@ -695,7 +726,6 @@ async def agent_profile(agent_id: str) -> dict[str, Any]:
         "name": _agent_name(profile),
         "duty": profile["duty"],
         "trigger": profile["trigger"],
-        **_place(profile),
         "route": _route_view(resolved_id, channels),
         "prompts": prompts,
         "tools": tools,
@@ -736,12 +766,13 @@ async def reset_agent_route(agent_id: str, *, expected_digest: str) -> dict[str,
 STALE_AFTER_SECONDS = 600
 _BLOCKED_ZH = {
     "budget": "额度未核实或已用完，没调用模型",
-    "task_permission": "任务权限待配置",
-    "task_unavailable": "任务服务连续失败，已停",
+    "task_permission": "值班台的账号没有权限，正在退避重试",
     "configuration": "通道或任务配置待核对",
     "no_progress": "同一件三次没推进，等人核实",
     "probe_failed": "任务服务暂时不通，正在退避重试",
     "control_unreadable": "值班开关读不到，先停领新件",
+    "no_model_key": "还没填大模型钥匙",
+    "model_unavailable": "大模型暂时用不了，请看钥匙和余额，过几分钟自动再试",
     "reader_failed": "上一轮读单没成功",
     "discovery_failed": "上一轮没跑通",
 }
@@ -781,11 +812,22 @@ def _requests_today(report: dict[str, Any], agent_id: str) -> int:
                if row["day"] == report["today"] and row["agent_id"] == agent_id)
 
 
+async def _duty_open_count() -> int:
+    """和工作台“值班台在办”那一栏同一个数：四栏只在报表 Attention Board 里分。原来数的是派给它的全部待办，等老板回话的也算在办。"""
+    from .erpnext_client import ErpClient
+
+    erp = ErpClient.for_reader_records()
+    try:
+        report = await erp.read_method_get("frappe.desk.query_report.run", report_name="Attention Board", filters="{}")
+        return sum(isinstance(row, dict) and row.get("tab") == "duty" for row in report["result"])
+    finally:
+        await erp.close()
+
+
 async def team_job_board(db: Any, claims: Any) -> dict[str, Any]:
     """读单员与值班台各一行：``{job, label, last_success_at, observed_at, stale, open_count, active_item,
     blocked_reason, usage_today, limit, as_of}``。"""
     from backend.modules.platform.agent_runtime.public import read_cloud_duty_status, read_duty_control, read_job_heartbeats
-    from backend.modules.platform.message_operations.public import duty_board_open_tasks
 
     now = datetime.now(ZoneInfo("UTC"))
     as_of = now.isoformat(timespec="seconds")
@@ -807,12 +849,16 @@ async def team_job_board(db: Any, claims: Any) -> dict[str, Any]:
             "last_success_at": _iso((beat or {}).get("last_success_at")), "observed_at": _iso((beat or {}).get("updated_at")),
             "stale": _stale((beat or {}).get("updated_at"), now), "open_count": pending, "active_item": None,
             "blocked_reason": (f"连续 {failure} 轮没成功" if failure else None) if beat else ("尚无回报" if "心跳" not in unreadable else None),
-            "usage_today": (_requests_today(report, "generic_reader") + _requests_today(report, "generic-reader")) if report else None, "limit": None, "as_of": as_of,
+            "usage_today": _requests_today(report, "generic-reader") if report else None, "limit": None, "as_of": as_of,
         })
     beat = beats.get("duty_desk_consumer")
     status = await _quiet("值班状态", read_cloud_duty_status, unreadable) or {}
-    open_tasks = await _quiet("值班在办", lambda: duty_board_open_tasks(db), unreadable)
-    reason = _BLOCKED_ZH.get(str(status.get("failure_category") or "")) if status.get("status") in {"blocked", "error"} else None
+    if settings.generic_runtime:
+        # 通用版值班台不往账本记心跳：几时来过看它自己的状态文件，不然它刚办完一件，页面还写“尚无回报”。
+        if seen := status.get("last_probe_at"):
+            beat = {"updated_at": datetime.fromisoformat(seen), "last_success_at": status.get("last_success_at")}
+    open_count = await _quiet("值班在办", _duty_open_count, unreadable)
+    reason = _BLOCKED_ZH.get(str(status.get("failure_category") or ""))
     control = None
     if settings.generic_runtime:
         control = await _quiet("值班开关", read_duty_control, unreadable)
@@ -827,7 +873,7 @@ async def team_job_board(db: Any, claims: Any) -> dict[str, Any]:
         "job": "duty_desk", "label": "值班台",
         "last_success_at": _iso((beat or {}).get("last_success_at")), "observed_at": _iso((beat or {}).get("updated_at")),
         "stale": _stale((beat or {}).get("updated_at"), now),
-        "open_count": len(open_tasks) if isinstance(open_tasks, list) else None,
+        "open_count": open_count,
         "active_item": {"task_id": str(assignment[0])} if isinstance(assignment, list) and assignment else None,
         "blocked_reason": reason,
         "usage_today": _requests_today(report, "duty-desk") if report else None, "limit": None, "as_of": as_of,

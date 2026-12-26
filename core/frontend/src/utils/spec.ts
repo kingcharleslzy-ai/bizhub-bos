@@ -1,16 +1,10 @@
 import { reactive } from 'vue'
 import { escapeRegExp } from './businessText'
-import { dataVersionSync, getSpecReportLabels } from '../api'
+import { getSpecReportLabels } from '../api'
 // 规格的报表口径只由服务端按已登记目录给（与后端报表同一函数）；页面不再自带归组规则。
 // 还没拿到的写法先按原文显示，拿到后响应式刷新。
 const reportLabels = reactive(new Map<string, string>())
 const pendingSpecs = new Set<string>()
-let generation = 0
-const stopVersionListener = dataVersionSync.onChange(() => {
-  generation++
-  reportLabels.clear()
-})
-if (import.meta.hot) import.meta.hot.dispose(stopVersionListener)
 let flushTimer: ReturnType<typeof setTimeout> | null = null
 
 function requestReportLabel(text: string) {
@@ -20,10 +14,9 @@ function requestReportLabel(text: string) {
     const specs = [...pendingSpecs].slice(0, 200)
     specs.forEach((spec) => pendingSpecs.delete(spec))
     flushTimer = null
-    const requestedGeneration = generation
     try {
       const { data } = await getSpecReportLabels(specs)
-      if (generation === requestedGeneration) Object.entries((data?.labels || {}) as Record<string, string>).forEach(([raw, label]) => reportLabels.set(raw, label))
+      Object.entries((data?.labels || {}) as Record<string, string>).forEach(([raw, label]) => reportLabels.set(raw, label))
     } catch {
       // Keep the fallback for this render. A later request can retry.
     }

@@ -5,7 +5,7 @@ export { isPwaStandalone, requestPwaInstall, setPwaUpdateHold, type PwaInstallRe
 export function setupPwaLifecycle() {
   setupSharedPwaLifecycle({
     baseUrl: import.meta.env.BASE_URL,
-    appLabel: 'BizHub 工作台',
+    appLabel: '必知',
     enableInstallPrompt: true,
     silentUpdates: true,
     // 电脑端本机留有上次内容（readCacheDiskStore），离线时还能看，只是不能提交。

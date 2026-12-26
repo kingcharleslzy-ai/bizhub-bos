@@ -14,11 +14,6 @@ from .settlement_document_owners import (
     ALLOCATION_SOURCE_KIND,
     SALES_INVOICE_ALLOCATION,
     SALES_PAYMENT_ALLOCATION,
-    NoSalesOwner,
-    PackingSlipEvidenceOwner,
-    SalesPlanOwner,
-    no_sales_match_rule,
-    sales_plan_match_rule,
 )
 
 MODULE_ID = "sales_settlement"
@@ -94,9 +89,6 @@ def document_catalog_contribution() -> DocumentCatalogContribution:
                 owner_module=MODULE_ID,
                 header_model=None,
                 source_kinds=frozenset({"msg"}),
-                match=no_sales_match_rule,
-                cutover="kernel",
-                owner=NoSalesOwner(),
                 label_zh="无销售日报",
                 activity_kind="evidence",
                 field_labels_zh={
@@ -110,9 +102,6 @@ def document_catalog_contribution() -> DocumentCatalogContribution:
                 owner_module=MODULE_ID,
                 header_model=None,
                 source_kinds=frozenset({"msg", "mail"}),
-                match=sales_plan_match_rule,
-                cutover="kernel",
-                owner=SalesPlanOwner(),
                 label_zh="销售计划",
                 activity_kind="plan",
                 field_labels_zh={
@@ -132,8 +121,6 @@ def document_catalog_contribution() -> DocumentCatalogContribution:
                 owner_module=MODULE_ID,
                 header_model="BusinessEvidenceDocument",
                 source_kinds=frozenset({"msg", "pack", "legacy"}),
-                cutover="kernel",
-                owner=PackingSlipEvidenceOwner(),
                 label_zh="装箱单证据",
                 activity_kind="evidence",
                 field_labels_zh={"document_key": "装箱单号", "document_kind": "文件类型", "content_sha256": "文件指纹",

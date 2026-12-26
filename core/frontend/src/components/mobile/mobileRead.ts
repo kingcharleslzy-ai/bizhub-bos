@@ -92,7 +92,7 @@ export function provideMobileBoard(scope: Ref<string>) {
   const resource = useScopedRead(() => allowed.value ? scope.value : '', () => allowed.value ? useAttentionBoard() : null)
   const board = computed(() => allowed.value ? resource.value : null)
   const { readAt, readAll, readFailed } = useMobileReads(() => ({ 'ToDo|Comment': [board.value] }), () => Boolean(board.value))
-  const ready = computed(() => Boolean(board.value?.complete.value && board.value.pending.value.length === board.value.askings.value.size))
+  const ready = computed(() => Boolean(board.value?.complete.value && board.value.pending.value.filter((item) => board.value!.askings.value.has(item.key)).length === board.value.askings.value.size))
   const asks = computed(() => ready.value ? board.value!.pending.value : [])
   const replies = ref(new Map<string, { todo: string; text: string; before: Set<string>; actor: string }>())
   watch(board, () => replies.value.clear(), { flush: 'sync' })

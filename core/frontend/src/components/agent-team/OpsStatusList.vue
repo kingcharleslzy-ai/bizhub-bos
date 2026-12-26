@@ -2,6 +2,7 @@
 // 运行状态行（原“运行预警 · 运行状态”的表）：一行一项，点一行就地展开说人话的详情，开发用语收在“更多依据”。
 // 总监室卡放微信那三项，设备间卡放收群消息、后台、外面拉来的数据和近 7 天出过的错。
 import UiButton from '../ui/UiButton.vue'
+import UiFold from '../ui/UiFold.vue'
 import UiTag from '../ui/UiTag.vue'
 import type { OpsBoard, StatusRow } from './opsBoard'
 
@@ -52,10 +53,9 @@ function tagMeaning(row: StatusRow) {
               <li v-for="batch in board.importBatches.value" :key="batch.id">{{ board.batchLine(batch) }}</li>
             </ul>
           </template>
-          <details v-if="row.evidence.length" class="ops-status__more">
-            <summary>更多依据</summary>
+          <UiFold v-if="row.evidence.length" class="ops-status__more" title="更多依据">
             <p v-for="(line, index) in row.evidence" :key="index">{{ line }}</p>
-          </details>
+          </UiFold>
         </div>
       </div>
     </section>
@@ -74,13 +74,12 @@ function tagMeaning(row: StatusRow) {
           <ul>
             <li v-for="(group, index) in board.errorGroups.value" :key="group.key">第 {{ index + 1 }} 种：最近 24 小时 {{ group.recent }} 次，近 7 天 {{ group.count }} 次，最近 {{ group.last }}</li>
           </ul>
-          <details class="ops-status__more">
-            <summary>更多依据</summary>
+          <UiFold class="ops-status__more" title="更多依据">
             <p v-for="(group, index) in board.errorGroups.value" :key="`t${group.key}`">第 {{ index + 1 }} 种原话：{{ group.title }}</p>
             <p class="ops-status__muted">最近那一种的出错全文：</p>
             <p v-if="board.errorDetail.value?.loading && !board.errorDetail.value?.doc" class="ops-status__muted">正在读取</p>
             <pre v-else>{{ board.errorDetail.value?.doc?.error || '没读到出错全文' }}</pre>
-          </details>
+          </UiFold>
         </div>
       </div>
     </section>
@@ -123,7 +122,6 @@ function tagMeaning(row: StatusRow) {
 .ops-status__detail ul { padding-left: 1.2em; }
 .ops-status__detail h5 { margin: var(--ds-space-1) 0 0; font-size: var(--ds-fs-caption); font-weight: var(--ds-weight-medium); }
 .ops-status__jump { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--ds-space-2); color: var(--ds-secondary); }
-.ops-status__more summary { color: var(--ds-muted); cursor: pointer; }
 .ops-status__more p { margin: var(--ds-space-1) 0 0; color: var(--ds-secondary); overflow-wrap: anywhere; }
 .ops-status__more pre { max-height: 240px; margin: var(--ds-space-1) 0 0; overflow: auto; font-size: var(--ds-fs-tag); white-space: pre-wrap; }
 .ops-status__muted { margin: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); }

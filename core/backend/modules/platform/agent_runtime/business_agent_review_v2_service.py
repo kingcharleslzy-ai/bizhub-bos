@@ -173,38 +173,42 @@ def enrich_review_risk_presentation(
     concrete_action: str | None = None
     rendered = render_module_rule_sentences(output, sentence_context)
     owner_rendered = rendered is not None
-    if rendered is None:
+    # 读单或写账程序已经把问题说清楚的，用它的原话；没有原话才按原因类别套标题。
+    # 为什么：原来原话只进系统说明，待审上只剩“库存方向前后说法不一致”这类套话，看的人不知道要答什么（12-23，#4791）。
+    # 写账程序给人看的整句（say）卡片上已经照放，消息记录也照放：不然号少一位会被说成“发票号原消息里没写”（#4795）。
+    said = observed_value.get("say") if isinstance(observed_value, dict) else None
+    note = said or clean_chinese_note(risk_audit_summary(output))
+    if rendered is None and not said and (not note or observed_value):
         rendered = render_generic_sentences(output, sentence_context)
     if rendered is not None:
         concrete_reason = rendered[0]
         concrete_action = rendered[1] or None
+    elif note:
+        concrete_reason = note
+        concrete_action = "请直接回答上面问的；要改哪一格就直接改。" if note.endswith("？") or note.startswith("请") else None
     if concrete_reason is None:
         concrete_reason = plain_title or clean_chinese_note(fallback_reason_zh)
-    action = (
-        concrete_action
-        or stored_concrete_action_zh(stored_action)
-        or plain_action
-    )
+    # 整句里已经说了该怎么办，不再接一句套话。
+    action = concrete_action or ("" if said and concrete_reason == said else stored_concrete_action_zh(stored_action) or plain_action)
     ask_class_label = ask_class_zh(code)
     reason = concrete_reason or plain_title
     if ask_class_label and reason and not reason.startswith("【"):
         # 审核页按三类（读不清 / 和已有记录对不上 / 系统里没有）标出原因。
         reason = f"【{ask_class_label}】{reason}"
-    summary_note = clean_chinese_note(risk_audit_summary(output))
     output.update(
         {
             "field_label_zh": field_label,
             "current_value_zh": _business_value_zh(
                 observed_value, record_type=record_type
             ),
-            "risk_title_zh": concrete_reason if owner_rendered else plain_title or None,
+            "risk_title_zh": concrete_reason if owner_rendered or concrete_reason == note else plain_title or None,
             "ask_class_zh": ask_class_label,
             "reason_zh": reason,
             "required_action_zh": action,
             "why_not_closed_zh": concrete_reason or plain_title,
             "minimum_human_action_zh": action,
             "audit_note_zh": (
-                f"系统说明：{summary_note}" if summary_note else None
+                f"系统说明：{note}" if note and not said else None
             ),
         }
     )

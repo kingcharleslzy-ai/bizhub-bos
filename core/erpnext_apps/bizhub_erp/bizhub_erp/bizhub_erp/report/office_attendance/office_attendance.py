@@ -82,7 +82,7 @@ def _native_rows(first, last):
             latest[day] = batch
     # 哪张考勤单算数不再按“是不是当天最新一份批次”另判：办公同步（office_records）业务栏一样只是来源新了就不动单、
     # 只补挂原件，所以有效单可能挂着早一份批次；改了的已作废重建，没结果的已作废。另判会把没变的有效单丢成“没数据”
-    # （12-08 于航 07:41 上班卡），人数也对不上（#3957）。
+    # （12-08 样板经办甲的上班卡），人数也对不上（#3957）。
     rows = {}
     for record in attendance:
         batch_key = record.bizhub_attendance_batch

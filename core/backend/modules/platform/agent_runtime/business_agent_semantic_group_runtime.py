@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import hashlib
 import json
@@ -16,14 +16,18 @@ from uuid import uuid4
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
-from .kimi_agent_client import KIMI_CODE_MODELS
 from .public import semantic_sdk_runtime
 from .original_source_read import (
     SourceMessage,
+    carries_files,
     list_source_messages,
     load_source_message,
+    message_conversation,
     save_parse_state,
+    source_message_store,
+    submitted_whole,
 )
+from .agent_model_routing import channel_of
 from .agent_bundle_path_service import (
     validate_agent_bundle_name,
 )
@@ -33,12 +37,9 @@ from .business_agent_semantic_compiler import (
 )
 from .business_agent_semantic_correction_service import (
     SemanticCorrectionCompileResult,
-    compile_semantic_source_corrections,
 )
 from .business_agent_deterministic_context import (
     close_deterministic_business_context,
-    with_model_master_data_candidates,
-    close_visual_deterministic_business_context,
     merge_deterministic_context_results,
 )
 from .business_agent_semantic_contract import SEMANTIC_RUNTIME_VERSION
@@ -54,11 +55,7 @@ from .business_agent_semantic_inference import (
     read_semantic_knowledge,
 )
 from .contributions import with_clarifications
-from .simple_reader import (SIMPLE_READER_VERSION, owner_preview_feedback, run_simple_reader, simple_reader_fingerprint,
-                            unperformed_visual_result)
-from .business_agent_semantic_visual import (
-    exclude_visual_failed_candidates,
-)
+from .simple_reader import owner_preview_feedback, run_simple_reader, simple_reader_fingerprint
 from .business_agent_typed_command_compiler import CompiledBatchV1
 from .business_agent_owner_execution import (
     _execution_partition_payload,
@@ -96,16 +93,12 @@ from .business_agent_source_cluster_service import (
 )
 from .business_agent_stage_reuse import (
     reused_inference_result,
-    visual_candidate_fingerprints,
-)
-from .business_agent_visual_verifier import (
-    BusinessAgentVisualVerificationError,
 )
 from .group_agent_runtime_service import (
     GroupAgentRuntimeSpec,
     is_trivial_acknowledgement_message,
 )
-from .compiler_policy import semantic_preparation, compiler_policy
+from .compiler_policy import semantic_preparation, compiler_policy, same_batch_dependencies
 from backend.modules.platform.evidence.public import resolve_live_media_path_async
 from .parse_failure_record import ParseAttempt, record_parse_failures
 from .business_agent_wechat_review_experience import load_wechat_source_terminal_evidence
@@ -128,6 +121,8 @@ ARTIFACT_ROOT = (settings.deploy_path("runtime", "business-agent-semantic-v1") i
 PRIOR_CONTEXT_LOOKBACK_HOURS = 36
 PRIOR_CONTEXT_MAX_SOURCES = 48
 PRIOR_CONTEXT_MAX_IMAGES = 5
+# 通用收件的原件在账本私有附件里：读之前取到这里，每轮读完由岗位入口清掉旧的。
+ORIGINALS_DIR = ARTIFACT_ROOT / "originals"
 logger = logging.getLogger(__name__)
 
 
@@ -170,6 +165,9 @@ class SemanticSourceMessage:
     image_paths_json: str | None
     parsed_data_json: str | None
     wechat_timestamp: datetime | None
+    # 通用收件：它那条往来记录号、来源（渠道、会话、原件清单）。普通群消息都空着。
+    name: str = ""
+    source: dict[str, Any] = field(default_factory=dict)
 
 
 def snapshot_semantic_source_message(
@@ -185,6 +183,8 @@ def snapshot_semantic_source_message(
         image_paths_json=message.image_paths_json,
         parsed_data_json=message.parsed_data_json,
         wechat_timestamp=message.wechat_timestamp,
+        name=str(message.name or ""),
+        source=dict(message.source or {}),
     )
 
 
@@ -220,9 +220,10 @@ def _cluster_recovery_execution_id(
             source_refs=tuple(f"wechat:{item.id}" for item in messages),
             retryable=False,
         )
-    # A newly assembled source has its own manifest/execution identity. Old
-    # per-source recovery audits need not all describe the same earlier batch.
-    return recovery_ids[0] if len(recovery_ids) == len(messages) and len(unique_ids) == 1 else None
+    if len(recovery_ids) != len(messages):
+        return None
+    # 分几次重排、又并回一批的：合成一个身份，照样重新读。原来这种当成没要求重读，会认回以前读坏的那一批。
+    return recovery_ids[0] if len(unique_ids) == 1 else hashlib.sha256("".join(sorted(unique_ids)).encode()).hexdigest()[:32]
 
 
 def _reprocess_audit(message: SemanticSourceMessage) -> dict[str, Any]:
@@ -280,7 +281,7 @@ def _is_trivial_acknowledgement_source(
 ) -> bool:
     """Recognize only a complete, text-only acknowledgement source."""
 
-    return is_trivial_acknowledgement_message(
+    return not carries_files(message) and is_trivial_acknowledgement_message(
         content=message.content, image_paths_json=message.image_paths_json
     )
 
@@ -344,19 +345,20 @@ def semantic_group_model_config(
 
     if settings.generic_runtime and adapter.role == "generic":
         from . import agent_model_routing as routing
-        route = routing.effective_route("generic_reader")
+        route = routing.effective_route(routing.GENERIC_READER)
         target = routing.route_target(
             route["primary_model"],
             gateway_base_url=settings.supervisor_cliproxy_base_url,
             gateway_api_key=settings.supervisor_cliproxy_api_key,
         )
-        visual_provider = "kimi" if target.channel_id == "kimi" else "cliproxy"
+        visual_provider = "cliproxy" if target.via_gateway else "kimi"  # “kimi”就是国内直连的那种发法，哪家都一样
         return SemanticModelConfig(
             base_url=target.base_url, api_key=target.api_key,
-            primary_model=target.model, visual_model=target.model if target.channel_id == "kimi" else settings.resolved_agent_visual_model,
+            primary_model=target.model, visual_model=settings.resolved_agent_visual_model if target.via_gateway else target.model,
             visual_provider=visual_provider, visual_base_url=target.base_url,
-            visual_api_key=target.api_key, visual_region_tools_enabled=False,
-            reasoning_effort=settings.business_agent_semantic_reasoning_effort, image_detail="high",
+            visual_api_key=target.api_key, visual_region_tools_enabled=target.via_gateway,
+            reasoning_effort=settings.business_agent_semantic_reasoning_effort if routing.model_spec(target.model).efforts else "",
+            image_detail="high",
             timeout_seconds=settings.business_agent_semantic_request_timeout_seconds,
             execution_timeout_seconds=settings.business_agent_semantic_request_timeout_seconds,
             transport_max_attempts=1,
@@ -400,7 +402,7 @@ def semantic_group_model_config(
         visual_model = str(
             settings.business_agent_wechat_visual_model or ""
         ).strip()
-        if visual_model not in KIMI_CODE_MODELS:
+        if channel_of(visual_model) != "kimi":
             raise SemanticGroupRuntimeError(
                 f"semantic_visual_kimi_model_invalid:{adapter.role}:"
                 f"{visual_model}",
@@ -490,6 +492,7 @@ async def _pending_messages(
         )
         if row.parsed_type == adapter.runtime_spec.queue_parsed_type
         and (not exact_ids or int(row.id) in exact_ids)
+        and (adapter.runtime_spec.readable is None or adapter.runtime_spec.readable(row))
     ]
     messages = [
         row
@@ -609,15 +612,18 @@ def cluster_semantic_messages(
     """
 
     clusters: list[list[SemanticSourceMessage]] = []
-    business_cluster: list[SemanticSourceMessage] = []
+    # 通用收件几个会话共用一个收件组，一个群里几个人也会穿插着发：按会话和发送人各归各的，不拆散、不串人，和静默期的计时键同一口径
+    # （#4795：两个人同时发，图和后补的那句话被拆成两件各读各的）。普通群消息只有一格，照旧按先后归。
+    latest_cluster: dict[str, list[SemanticSourceMessage]] = {}
     requeued_batches: dict[tuple[int, bool], list[SemanticSourceMessage]] = {}
     for message in messages:
         if _is_trivial_acknowledgement_source(message):
             clusters.append([message])
             continue
+        lane = f"{message_conversation(message)}|{message.sender}" if message.source.get("conversation") else ""
         if int(message.id) in isolated_message_ids:
             clusters.append([message])
-            business_cluster = []
+            latest_cluster.pop(lane, None)
             continue
         # 同一次重做排进来的来源是一批（带提示重做点名的同群来源可能隔得久），不按时间间隔拆开。
         audit = _reprocess_audit(message)
@@ -633,9 +639,11 @@ def cluster_semantic_messages(
             if isinstance(batch, int):
                 requeued_batches[batch_key] = cluster
             continue
+        business_cluster = latest_cluster.get(lane) or []
         previous = business_cluster[-1] if business_cluster else None
         starts_new = bool(
             previous is None
+            or submitted_whole(message)
             or previous.group_name != message.group_name
             or previous.sender != message.sender
             or _seconds_between(
@@ -645,7 +653,7 @@ def cluster_semantic_messages(
             > adapter.cluster_gap_seconds
         )
         if starts_new:
-            business_cluster = [message]
+            business_cluster = latest_cluster[lane] = [message]
             clusters.append(business_cluster)
         else:
             business_cluster.append(message)
@@ -702,9 +710,33 @@ def _media_alias_identity(raw_path: str) -> str:
     return f"path:{normalized}"
 
 
+async def _submitted_originals(message: SemanticSourceMessage, *, erp: Any, folder: Path) -> list[dict[str, Any]]:
+    """通用收件的原件：逐份从账本私有附件取回、核归属和摘要，落到本机给模型看。
+
+    后台用收件身份取（``erp`` 不给）：账本只让管邮箱的人看邮件附件，读单账号看不到，也不该为读单给它放开全部邮件。"""
+    store, rows = source_message_store(), []
+    for entry in message.source["media"]:
+        filename = str(entry["filename"])
+        path = folder / f"{entry['sha256']}{Path(filename).suffix.lower()}"
+        row = {"kind": "attachment", "role": "source_attachment", "path": str(path), "filename": filename}
+        if not path.is_file():
+            try:
+                raw = await store.read_original(erp, "Communication", message.name, entry)
+            except (PermissionError, store.OriginalMismatch):
+                raw, row["path"], row["status_hint"] = None, None, "source_attachment_unavailable"
+            if raw is not None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(raw)
+        rows.append(row)
+    return rows
+
+
 async def _resolved_media(
-    message: SemanticSourceMessage,
+    message: SemanticSourceMessage, *, erp: Any = None, originals_dir: Path = ORIGINALS_DIR,
 ) -> list[dict[str, Any]]:
+    if message.source.get("media"):
+        # 群里只有文字的消息，原件就是那段话：正文已经给了，不再另放一遍，免得同一句当成两份依据。
+        return await _submitted_originals(message, erp=erp, folder=originals_dir) if carries_files(message) else []
     raw_paths = _raw_media_paths(message)
     media_kind = "attachment" if message.msg_type == "file" else "image"
     rows: list[dict[str, Any]] = []
@@ -765,9 +797,8 @@ async def build_semantic_group_manifest(
     adapter: SemanticGroupAgentAdapter,
     business_date: str,
     historical: bool = False,
-    # 不再使用。回放量具装的是主线那一版回放脚本（deploy/replay/README.md 第 1 步），
-    # 还按名传这个参数；本改动合并、install_replay_facility.sh 换装量具后即删。
-    visual_view_dir: Path | None = None,
+    erp: Any = None,
+    originals_dir: Path = ORIGINALS_DIR,
 ) -> SourceManifestV1:
     events: list[dict[str, Any]] = []
     for message in messages:
@@ -783,9 +814,9 @@ async def build_semantic_group_manifest(
             if message.wechat_timestamp is not None
             else None
         )
-        media = await _resolved_media(message)
+        media = await _resolved_media(message, erp=erp, originals_dir=originals_dir)
         text_blocks = [{"role": "wechat_message_text", "text": message.content or ""}]
-        if message.msg_type == "file":
+        if message.msg_type == "file" or carries_files(message):
             from backend.modules.platform.evidence.public import read_source_file
             for part in media:
                 path = Path(part["path"]) if part.get("path") else None
@@ -795,7 +826,8 @@ async def build_semantic_group_manifest(
                         continue
                     raise SourceManifestError("source_attachment_unavailable")
                 try:
-                    attachment_text, file_metadata = await asyncio.to_thread(read_source_file, path, filename=message.content or path.name)
+                    filename = part.get("filename") or message.content or path.name
+                    attachment_text, file_metadata = await asyncio.to_thread(read_source_file, path, filename=filename)
                     part.update(file_metadata)
                     part["kind"] = file_metadata["media_kind"]
                 except Exception as exc:
@@ -803,6 +835,10 @@ async def build_semantic_group_manifest(
                         part["status_hint"] = "source_attachment_unreadable"
                         continue
                     raise SourceManifestError(f"source_attachment_unreadable:{exc}") from exc
+                if message.msg_type != "file":
+                    if part["kind"] == "image":
+                        part["role"] = "source_image"
+                    attachment_text = f"原件（{filename}）：{attachment_text or file_metadata.get('preview_error') or '见图'}"
                 text_blocks.append({"role": "attachment_preview:document", "text": attachment_text})
         events.append(
             {
@@ -843,7 +879,7 @@ async def build_semantic_group_prior_context(
     """Load a bounded same-group history pool; it is never a relation itself."""
 
     if not messages or all(
-        _is_trivial_acknowledgement_source(message) for message in messages
+        _is_trivial_acknowledgement_source(message) or submitted_whole(message) for message in messages
     ):
         return None
     timestamps = [
@@ -857,15 +893,18 @@ async def build_semantic_group_prior_context(
     group_names = tuple(
         dict.fromkeys(message.group_name for message in messages)
     )
+    # 通用收件几个会话共用一个收件组：前情只翻这一个会话的。
+    conversations = {message_conversation(message) for message in messages}
     # 最近的 PRIOR_CONTEXT_MAX_SOURCES * 2 条（按消息时间、消息号从早到晚）。
-    rows = (
-        await list_source_messages(
+    rows = [
+        row for row in await list_source_messages(
             db,
             groups=group_names,
             since=earliest - timedelta(hours=PRIOR_CONTEXT_LOOKBACK_HOURS),
             until=earliest,
         )
-    )[-PRIOR_CONTEXT_MAX_SOURCES * 2:]
+        if message_conversation(row) in conversations
+    ][-PRIOR_CONTEXT_MAX_SOURCES * 2:]
     snapshots = [
         snapshot_semantic_source_message(row)
         for row in rows
@@ -1073,13 +1112,6 @@ def _wrap_cluster_failure(
             source_refs=exc.source_refs or source_refs,
             retryable=exc.retryable,
         )
-    if isinstance(exc, BusinessAgentVisualVerificationError):
-        return SemanticGroupRuntimeError(
-            str(exc),
-            category=exc.category,
-            source_refs=source_refs,
-            retryable=exc.retryable,
-        )
     if isinstance(exc, SourceManifestError):
         return SemanticGroupRuntimeError(
             str(exc),
@@ -1147,9 +1179,9 @@ class _GroupPreparation:
         prepared = semantic_preparation().prepare_checkpoint_payload(
             semantic_payload, agent_name=self.adapter.agent_name, source_catalog=catalog)
         try:
-            context = with_model_master_data_candidates(await close_deterministic_business_context(
+            context = await close_deterministic_business_context(
                 self.db, agent_name=self.adapter.agent_name, semantic_payload=prepared, source_catalog=catalog,
-                source_scope=" / ".join(self.adapter.runtime_spec.group_names)), tool_bundle)
+                source_scope=" / ".join(self.adapter.runtime_spec.group_names))
         finally:
             await self.db.rollback()  # 不占着读事务等模型
         context_failed = {ref for failure in context.failures for ref in failure.candidate_refs}
@@ -1158,7 +1190,7 @@ class _GroupPreparation:
             if not isinstance(candidate, dict) or str(candidate.get("candidate_ref") or "") not in context_failed]}
         compiled = compile_semantic_candidate_payload(
             require_visual_identity_evidence=False, agent_name=self.adapter.agent_name, semantic_payload=for_compile,
-            withheld_candidates=_withheld_candidates(prepared, for_compile), source_catalog=catalog,
+            source_catalog=catalog,
             tool_bundle=context.tool_bundle)
         # 编译过了的再按负责方预览只预览一遍，读法类错因一并退回模型（#3992）。
         owner_failures = await owner_preview_feedback(self.db, compiled.compiled)
@@ -1196,9 +1228,9 @@ class _GroupPreparation:
             "inference_tool_trace": inference.tool_bundle, "semantic_candidates": semantic_candidates,
             "processed_part_refs": list(inference.processed_part_refs), "window_results": sanitized_window_results,
             "stage_results": list(inference.stage_results), "inference_failures": list(inference.technical_failures),
-            "historical_context_groups": list(inference.historical_context_groups), "historical_corrections": list(inference.historical_corrections),
+            "historical_context_groups": list(inference.historical_context_groups),
             "prior_context": self.prior_context.audit_payload() if self.prior_context is not None else getattr(self, "prior_context_audit", None)}, checkpoint.model_call_count)
-    async def compile(self, checkpoint, *, visual=None):
+    async def compile(self, checkpoint):
         db=self.db
         adapter=self.adapter
         manifest=self.manifest
@@ -1210,107 +1242,15 @@ class _GroupPreparation:
         semantic_candidates=self.semantic_candidates
         sanitized_window_results=self.sanitized_window_results
         prior_context=self.prior_context
-        if visual is None:
-            deterministic_context = with_model_master_data_candidates(await close_deterministic_business_context(
-                db,
-                agent_name=adapter.agent_name,
-                semantic_payload=semantic_candidates,
-                source_catalog=source_catalog,
-                source_scope=" / ".join(adapter.runtime_spec.group_names),
-            ), inference.tool_bundle)
-            await db.rollback()
-            context_failed_candidate_refs = {
-                candidate_ref
-                for failure in deterministic_context.failures
-                for candidate_ref in failure.candidate_refs
-            }
-            semantic_candidates_for_compile = {
-                **semantic_candidates,
-                "candidates": [
-                    candidate
-                    for candidate in semantic_candidates.get(
-                        "candidates"
-                    )
-                    or []
-                    if not isinstance(candidate, dict)
-                    or str(candidate.get("candidate_ref") or "")
-                    not in context_failed_candidate_refs
-                ],
-            }
-            deterministic_context_failures = tuple(
-                SemanticCandidateFailure(
-                    candidate_ref=candidate_ref,
-                    source_refs=failure.source_refs,
-                    category=failure.category,
-                    reason=failure.reason,
-                    retryable=failure.retryable,
-                )
-                for failure in deterministic_context.failures
-                for candidate_ref in failure.candidate_refs
-            )
-            initial_compile = compile_semantic_candidate_payload(
-                require_visual_identity_evidence=inference.runtime_version != SIMPLE_READER_VERSION,
-                agent_name=adapter.agent_name,
-                semantic_payload=semantic_candidates_for_compile,
-                withheld_candidates=_withheld_candidates(semantic_candidates, semantic_candidates_for_compile),
-                source_catalog=source_catalog,
-                tool_bundle=deterministic_context.tool_bundle,
-                correction_relations=inference.historical_corrections,
-            )
-            self.initial = SimpleNamespace(deterministic_context=deterministic_context,
-                deterministic_context_failures=deterministic_context_failures,
-                semantic_candidates_for_compile=semantic_candidates_for_compile)
-            if inference.runtime_version != SIMPLE_READER_VERSION and semantic_candidates.get("candidates"):
-                fingerprints = visual_candidate_fingerprints(
-                    initial_compile.compiled,
-                    source_hashes={ref: manifest.source_sha256(ref) for ref in manifest.source_refs},
-                    semantic_payload=semantic_candidates_for_compile,
-                )
-                return PreparedBatch(self.initial, fingerprints)
-        deterministic_context=self.initial.deterministic_context
-        deterministic_context_failures=self.initial.deterministic_context_failures
-        semantic_candidates_for_compile=self.initial.semantic_candidates_for_compile
-        if visual is None:
-            # 简单读法不盲看：模型自己看原图，整理按“没有盲看结果”走，负责方预览照旧。
-            visual_payload, visual = None, unperformed_visual_result()
-        else:
-            visual_payload, visual = visual
-        visual_context = (
-            await close_visual_deterministic_business_context(
-                db,
-                agent_name=adapter.agent_name,
-                semantic_payload=semantic_candidates_for_compile,
-                source_catalog=source_catalog,
-                source_scope=" / ".join(
-                    adapter.runtime_spec.group_names
-                ),
-                visual_verification=visual_payload,
-            )
+        deterministic_context = await close_deterministic_business_context(
+            db,
+            agent_name=adapter.agent_name,
+            semantic_payload=semantic_candidates,
+            source_catalog=source_catalog,
+            source_scope=" / ".join(adapter.runtime_spec.group_names),
         )
         await db.rollback()
-        merged_context = merge_deterministic_context_results(
-            deterministic_context,
-            visual_context,
-        )
-        visual_context_failed_candidate_refs = {
-            candidate_ref
-            for failure in visual_context.failures
-            for candidate_ref in failure.candidate_refs
-        }
-        semantic_candidates_for_final_compile = {
-            **semantic_candidates_for_compile,
-            "candidates": [
-                candidate
-                for candidate in semantic_candidates_for_compile.get(
-                    "candidates"
-                )
-                or []
-                if not isinstance(candidate, dict)
-                or str(candidate.get("candidate_ref") or "")
-                not in visual_context_failed_candidate_refs
-            ],
-        }
-        visual_context_failures = tuple(
+        context_failures = tuple(
             SemanticCandidateFailure(
                 candidate_ref=candidate_ref,
                 source_refs=failure.source_refs,
@@ -1318,49 +1258,31 @@ class _GroupPreparation:
                 reason=failure.reason,
                 retryable=failure.retryable,
             )
-            for failure in visual_context.failures
+            for failure in deterministic_context.failures
             for candidate_ref in failure.candidate_refs
         )
+        context_failed_candidate_refs = {failure.candidate_ref for failure in context_failures}
+        semantic_candidates_for_final_compile = {
+            **semantic_candidates,
+            "candidates": [
+                candidate
+                for candidate in semantic_candidates.get("candidates") or []
+                if not isinstance(candidate, dict)
+                or str(candidate.get("candidate_ref") or "") not in context_failed_candidate_refs
+            ],
+        }
+        merged_context = merge_deterministic_context_results(deterministic_context)
         final_compile = compile_semantic_candidate_payload(
-            require_visual_identity_evidence=inference.runtime_version != SIMPLE_READER_VERSION,
+            require_visual_identity_evidence=False,
             agent_name=adapter.agent_name,
             semantic_payload=semantic_candidates_for_final_compile,
-            withheld_candidates=_withheld_candidates(semantic_candidates, semantic_candidates_for_final_compile),
             source_catalog=source_catalog,
             tool_bundle=merged_context.tool_bundle,
-            visual_verification=visual_payload,
-            correction_relations=inference.historical_corrections,
         )
-        visual_failed_candidate_refs = set(
-            visual.failed_candidate_refs
-        )
-        compile_failures = tuple(
-            [
-                *deterministic_context_failures,
-                *visual_context_failures,
-                *[
-                    item
-                    for item in final_compile.failures
-                    if item.candidate_ref
-                    not in visual_failed_candidate_refs
-                ],
-            ]
-        )
-        runnable_compiled = exclude_visual_failed_candidates(
-            final_compile.compiled,
-            visual,
-            semantic_payload=semantic_candidates_for_final_compile,
-        )
-        correction_compile = await compile_semantic_source_corrections(
-            db,
-            agent_name=adapter.agent_name,
-            business_date=business_date,
-            corrections=inference.historical_corrections,
-            source_catalog=source_catalog,
-            current_candidates=runnable_compiled.candidates,
-        )
+        compile_failures = (*context_failures, *final_compile.failures)
+        runnable_compiled = final_compile.compiled
         semantic_policy = compiler_policy().semantic
-        detail_supplements = (
+        correction_compile = (
             await semantic_policy.compile_warehouse_event_detail_supplements(
                 db,
                 agent_name=adapter.agent_name,
@@ -1371,49 +1293,11 @@ class _GroupPreparation:
             if semantic_policy.provided("compile_warehouse_event_detail_supplements")
             else SemanticCorrectionCompileResult(candidates=(), failures=())
         )
-        correction_compile = SemanticCorrectionCompileResult(
-            candidates=(
-                *correction_compile.candidates,
-                *detail_supplements.candidates,
-            ),
-            failures=(
-                *correction_compile.failures,
-                *detail_supplements.failures,
-            ),
-            absorbed_candidate_refs=tuple(
-                sorted(
-                    {
-                        *correction_compile.absorbed_candidate_refs,
-                        *detail_supplements.absorbed_candidate_refs,
-                    }
-                )
-            ),
-        )
-        correction_current_refs = {
-            str(item.get("correction_source_ref") or "")
-            for item in inference.historical_corrections
-            if isinstance(item, dict)
-        }
-        compiled_correction_current_refs = {
-            source_ref
-            for candidate in correction_compile.candidates
-            for source_ref in candidate.source_refs
-            if source_ref in correction_current_refs
-        }
         if correction_compile.candidates:
             retained_candidates = tuple(
                 candidate
                 for candidate in runnable_compiled.candidates
-                if not (
-                    (
-                        candidate.record_type == "ignore"
-                        and compiled_correction_current_refs.intersection(
-                            candidate.source_refs
-                        )
-                    )
-                    or candidate.candidate_ref
-                    in correction_compile.absorbed_candidate_refs
-                )
+                if candidate.candidate_ref not in correction_compile.absorbed_candidate_refs
             )
             correction_covered_refs = {
                 source_ref
@@ -1431,37 +1315,14 @@ class _GroupPreparation:
                         | correction_covered_refs
                     )
                 ),
-                non_business_source_refs=tuple(
-                    sorted(
-                        set(runnable_compiled.non_business_source_refs)
-                        - compiled_correction_current_refs
-                    )
-                ),
+                non_business_source_refs=tuple(sorted(set(runnable_compiled.non_business_source_refs))),
                 source_retry_refs=runnable_compiled.source_retry_refs,
             )
         combined_usage = {
-            "input_tokens": int(inference.usage.get("input_tokens") or 0)
-            + int(visual.usage.get("input_tokens") or 0),
-            "output_tokens": int(inference.usage.get("output_tokens") or 0)
-            + int(visual.usage.get("output_tokens") or 0),
-            "cached_tokens": int(inference.usage.get("cached_tokens") or 0)
-            + int(visual.usage.get("cached_tokens") or 0),
-            "visual_input_tokens": int(
-                visual.usage.get("input_tokens") or 0
-            ),
-            "visual_output_tokens": int(
-                visual.usage.get("output_tokens") or 0
-            ),
-            "visual_call_count": visual.model_call_count,
+            key: int(inference.usage.get(key) or 0)
+            for key in ("input_tokens", "output_tokens", "cached_tokens")
         }
-        return PreparedBatch(SimpleNamespace(runnable_compiled=runnable_compiled, semantic_candidates_for_final_compile=semantic_candidates_for_final_compile, merged_context=merged_context, combined_usage=combined_usage, compile_failures=compile_failures, correction_compile=correction_compile, final_compile=final_compile, visual=visual, visual_payload=visual_payload, inference=inference, semantic_candidates=semantic_candidates, sanitized_window_results=sanitized_window_results, prior_context=prior_context))
-
-def _withheld_candidates(original: dict, compiled_payload: dict) -> tuple[dict, ...]:
-    """Semantic candidates removed before compile (context failures), for finalize."""
-    kept = {str(item.get("candidate_ref") or "") for item in compiled_payload.get("candidates") or [] if isinstance(item, dict)}
-    return tuple(item for item in original.get("candidates") or []
-                 if isinstance(item, dict) and str(item.get("candidate_ref") or "") not in kept)
-
+        return PreparedBatch(SimpleNamespace(runnable_compiled=runnable_compiled, semantic_candidates_for_final_compile=semantic_candidates_for_final_compile, merged_context=merged_context, combined_usage=combined_usage, compile_failures=compile_failures, correction_compile=correction_compile, final_compile=final_compile, inference=inference, semantic_candidates=semantic_candidates, sanitized_window_results=sanitized_window_results, prior_context=prior_context))
 
 async def _project_group_source_failure(db, source_ids, failure):
     if not failure.get("retryable"):
@@ -1503,8 +1364,6 @@ class _GroupConsumer:
         compile_failures=prepared.value.compile_failures
         correction_compile=prepared.value.correction_compile
         final_compile=prepared.value.final_compile
-        visual=prepared.value.visual
-        visual_payload=prepared.value.visual_payload
         inference=prepared.value.inference
         semantic_candidates=prepared.value.semantic_candidates
         sanitized_window_results=prepared.value.sanitized_window_results
@@ -1516,17 +1375,13 @@ class _GroupConsumer:
         model_config=self.preparation.model_config
         artifact_dir=self.preparation.artifact_dir
         business_date=manifest.business_date
-        dependencies = (
-            compiler_policy().semantic.same_batch_relation_dependencies(runnable_compiled)
-            if any(item.record_type == "sales_batch" for item in runnable_compiled.candidates)
-            else {}
-        )
+        dependencies = same_batch_dependencies(runnable_compiled)
         refreshed_context_calls = 0
         current_tool_bundle = merged_context.tool_bundle
 
         async def refresh_relation(candidate):
             nonlocal refreshed_context_calls, current_tool_bundle
-            # Do not rerun inference, visual reads or the preparation method
+            # Do not rerun inference or the preparation method
             # (which releases read transactions). These reads must see the
             # preceding verified Owner effects in this very transaction.
             from copy import deepcopy
@@ -1549,13 +1404,10 @@ class _GroupConsumer:
                                          and candidate.candidate_ref in (r.get("candidate_refs") or []))]
             bundle["results"].extend((fresh.tool_bundle or {}).get("results") or [])
             refreshed = compile_semantic_candidate_payload(
-                require_visual_identity_evidence=inference.runtime_version != SIMPLE_READER_VERSION,
+                require_visual_identity_evidence=False,
                 agent_name=adapter.agent_name,
                 semantic_payload=semantic_candidates_for_final_compile,
-                withheld_candidates=_withheld_candidates(semantic_candidates, semantic_candidates_for_final_compile),
                 source_catalog=source_catalog, tool_bundle=bundle,
-                visual_verification=visual_payload,
-                correction_relations=inference.historical_corrections,
             )
             matching = next((c for c in refreshed.compiled.candidates
                              if c.candidate_ref == candidate.candidate_ref), None)
@@ -1567,7 +1419,7 @@ class _GroupConsumer:
             return matching, fresh.context_call_count
 
         failed_preparation_refs = {
-            ref for failure in (*inference.technical_failures, *visual.technical_failures)
+            ref for failure in inference.technical_failures
             for ref in failure.get("source_refs") or ()
         } | {
             ref for failure in (*compile_failures, *correction_compile.failures)
@@ -1587,12 +1439,7 @@ class _GroupConsumer:
                 }
                 if self.preparation.scoped_sources is not None else None
             ),
-            semantic_payload={
-                **semantic_candidates_for_final_compile,
-                "historical_corrections": list(
-                    inference.historical_corrections
-                ),
-            },
+            semantic_payload=semantic_candidates_for_final_compile,
             tool_bundle=merged_context.tool_bundle,
             model=inference.model,
             usage=combined_usage,
@@ -1632,39 +1479,8 @@ class _GroupConsumer:
                     ),
                 }
             )
-        visual_failures = []
-        for raw_failure in visual.technical_failures:
-            source_refs = tuple(
-                str(item)
-                for item in raw_failure.get("source_refs") or []
-            )
-            category = str(
-                raw_failure.get("category")
-                or "blind_visual_verification"
-            )
-            reason = str(
-                raw_failure.get("reason")
-                or "blind_visual_verification_failed"
-            )
-            visual_failures.append(
-                {
-                    **dict(raw_failure),
-                    "category": category,
-                    "reason": reason,
-                    "source_refs": list(source_refs),
-                    "retryable": bool(
-                        raw_failure.get("retryable")
-                    ),
-                    "failure_fingerprint": _failure_fingerprint(
-                        category=category,
-                        reason=reason,
-                        source_refs=source_refs,
-                    ),
-                }
-            )
         failures = [
             *inference_failures,
-            *visual_failures,
             *[_compile_failure_payload(item) for item in compile_failures],
             *[
                 _compile_failure_payload(item)
@@ -1680,10 +1496,6 @@ class _GroupConsumer:
             source_ref
             for item in compile_failures
             for source_ref in item.source_refs
-        } | {
-            source_ref
-            for item in visual_failures
-            for source_ref in item["source_refs"]
         }
         for source_ref in sorted(
             set(final_compile.compiled.source_retry_refs)
@@ -1742,9 +1554,6 @@ class _GroupConsumer:
             "historical_context_groups": list(
                 inference.historical_context_groups
             ),
-            "historical_corrections": list(
-                inference.historical_corrections
-            ),
             "prior_context": prior_context_audit,
             "tool_bundle": current_tool_bundle,
             **(
@@ -1752,7 +1561,6 @@ class _GroupConsumer:
                 if inference.tool_bundle is not None
                 else {}
             ),
-            "visual_verification": visual_payload,
             "compiled": [
                 next((e.candidate for e in coordinated.executions
                       if e.candidate.candidate_ref == item.candidate_ref
@@ -1784,7 +1592,6 @@ class _GroupConsumer:
                 + merged_context.context_call_count
                 + refreshed_context_calls
             ),
-            "visual_call_count": visual.model_call_count,
             "processed_part_refs": list(inference.processed_part_refs),
             "window_results": sanitized_window_results,
         }

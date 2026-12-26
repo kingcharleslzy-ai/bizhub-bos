@@ -78,40 +78,11 @@ def report_read_status(payload: dict[str, Any]) -> str:
     return str(payload.get("status") or "unknown")
 
 
-def report_read_summary(payload: dict[str, Any]) -> dict[str, Any]:
-    value = payload.get("summary")
-    return value if isinstance(value, dict) else {}
-
-
 def fmt_report_int(value: Any) -> str:
     try:
         return f"{int(value or 0):,}"
     except (TypeError, ValueError):
         return "0"
-
-
-def fmt_report_specs(specs: Any, *, limit: int = 5, unit: str = "") -> str:
-    if isinstance(specs, dict):
-        items = [{"spec": key, "quantity": value} for key, value in specs.items()]
-    elif isinstance(specs, list):
-        items = [item for item in specs if isinstance(item, dict)]
-    else:
-        items = []
-    parts: list[str] = []
-    for item in items[:limit]:
-        spec = str(item.get("spec") or "未标规格")
-        quantity = item.get("quantity")
-        if quantity is None:
-            quantity = item.get("count")
-        parts.append(f"{spec} {fmt_report_int(quantity)}{unit}")
-    return "，".join(parts) if parts else "暂无规格明细"
-
-
-def fmt_report_counter(counter: Any, *, limit: int = 5) -> str:
-    if not isinstance(counter, dict):
-        return ""
-    parts = [f"{key} {value}" for key, value in list(counter.items())[:limit] if value]
-    return "，".join(parts)
 
 
 ANOMALY_LINE_LIMIT = 3
