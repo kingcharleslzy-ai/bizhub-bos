@@ -1758,6 +1758,7 @@ def test_effective_erp_image_unifies_all_six_checkpoints(tmp_path, monkeypatch):
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     monkeypatch.setattr(cli, "run", fake_docker_run)
+    monkeypatch.setattr(cli, "docker_pull", lambda ref: None)
     prepared = cli.prepare_images(plan)
     assert prepared["erp"] == derived_id
 
