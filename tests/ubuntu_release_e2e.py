@@ -1347,7 +1347,7 @@ async def exercise():
     assert claim["status"] == "claimed"
     result = await assigned_task("note", task_id=sys.argv[1], claim_token=claim["claim_token"],
                                  note="Synthetic comment from the duty process")
-    assert result["status"] == "recorded" and result["comment"]
+    assert result["status"] == "noted" and result["comment"]
 asyncio.run(exercise())
 """, assigned])
     print("API duty fail-closed before activation, assigned comment written and read back through a leased backend"
