@@ -1040,9 +1040,15 @@ try:
         for name in ("中文送货单", "中文采购单", "中文销售单", "中文盘点表", "中文对账单"):
             make_default(name)
         frappe.get_doc("Global Defaults").update({"disable_in_words": 1}).save()
-        # 手工建货时单位默认“个”：账本出厂是英文的 Nos，单子上写“个”就对不上、被拦。
-        if not frappe.db.exists("UOM", "个"):
-            frappe.get_doc({"doctype": "UOM", "uom_name": "个"}).insert()
+        # 单位用中文名：账本自带的底下是英文（页面上的“箱”其实叫 Box），按“箱”建货就认不出、被拦。
+        # 自带有的改名，斤两换算跟着走；没有的补上。只在新公司开张时做一次。Nos、Meter 账本程序里写死了，留着不改，另补“个”“米”。
+        for old, new in {"Box": "箱", "Set": "套", "Kg": "公斤", "Gram": "克", "Tonne": "吨", "Litre": "升",
+                         "Square Meter": "平方米", "Cubic Meter": "立方米"}.items():
+            if frappe.db.exists("UOM", old) and not frappe.db.exists("UOM", new):
+                frappe.rename_doc("UOM", old, new, force=1, show_alert=False)
+        for unit in "个 件 包 桶 袋 瓶 盒 卷 张 条 支 台 双 米 方".split():
+            if not frappe.db.exists("UOM", unit):
+                frappe.get_doc({"doctype": "UOM", "uom_name": unit}).insert()
         frappe.get_doc("Stock Settings").update({"stock_uom": "个"}).save()
         frappe.db.commit()
         if payload["account_names"]:
