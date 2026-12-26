@@ -1295,7 +1295,9 @@ def verify_generic_rule_map(body: Any) -> int:
 
     fields = {"id", "source", "title", "value", "tag", "say", "doctype", "name"}
     for rule in body["rules"]:
-        if (not isinstance(rule, dict) or set(rule) != fields or not all(isinstance(v, str) for v in rule.values())
+        # 页面上能直接改的那几项多带一份 edit（现值和改动时间），有权看账本设置的账号才读得到。
+        if (not isinstance(rule, dict) or set(rule) - {"edit"} != fields or not isinstance(rule.get("edit", {}), dict)
+                or not all(isinstance(rule[key], str) for key in fields)
                 or not rule["title"].strip() or not rule["tag"].strip()):
             raise RuntimeError("invalid generic rule-map rule")
         source, identifier, tag = rule["source"], rule["id"], rule["tag"]
