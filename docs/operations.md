@@ -269,7 +269,7 @@ sudo ./bizhubctl custom rollback
    i, c, r = s["instance"], s["company_profile"], s["instance"]["resource_limits"]
    a = {"access": i["access"], "bind-address": i["bind_address"], "port": i["port"], "hostname": i["hostname"],
         "profile-id": c["profile_id"], "legal-name": c["legal_name"], "display-name": c["display_name"], "brand-mark": c["brand_mark"],
-        "timezone": c["timezone"], "currency": c["currency"], "admin-username": s["administrator"]["username"],
+        "timezone": c["timezone"], "currency": c["currency"], "admin-username": s["operator"].removesuffix("@" + i["erpnext_site"]),
         "memory-mib": r["memory_mib"], "swap-mib": r["swap_mib"], "cpu-millicores": r["cpu_millicores"], "pids-limit": r["pids_limit"]}
    line = " ".join(f"--{k} {shlex.quote(str(v))}" for k, v in a.items() if v != "")
    if i["access"] == "private" and i["hostname"] and not i["cookie_secure"]:
