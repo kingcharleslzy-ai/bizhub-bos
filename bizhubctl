@@ -1753,7 +1753,7 @@ def pull_image(name, ref):
         if "由 BizHub 安装器写入" in head:  # 别人写的设置不动，只重新连
             sites.append(sites.pop(0))
             path.write_text("\n[host.".join([head, *sites]), encoding="utf-8")
-    tried = " 和 ".join(site.split('"')[1][8:] for site in sites) or path.parent.name
+    tried = " 和 ".join(re.findall(r"//([^\"'/]+)", "".join(sites))) or path.parent.name
     raise RuntimeError(
         f"{label}没下下来，{tried} 都试过了。先看这台机器能不能上网，过几分钟把同一条命令原样再运行一次，"
         f"下好的部分不会重下；还是不行，看说明书“国内下载慢或下不来”。最后一次的原因：{problem}")
