@@ -3357,7 +3357,7 @@ async def _invoke_preview_work_item_action_card(
             return {
                 "status": "rejected",
                 "reason": "work_item_not_resolved",
-                "hint": f"未能按「{clean_key}」唯一匹配到打开的待办，请从当前队列精确选择 item_key。",
+                "hint": f"「{clean_key}」没有对得上的挂着的事。问的是一张单，就自己查清、直接答；要办挂着的事，从当前队列选准 item_key。",
                 "candidates": candidates,
             }
         resolved_key = matched_key
@@ -3380,6 +3380,8 @@ async def _invoke_preview_work_item_action_card(
                     return {"status": "rejected", "reason": code, "hint": message}
             else:
                 message = str(getattr(exc, "message", "") or str(exc))
+                if code == "work_item_kind_unsupported" and not clean_key.startswith("control:"):
+                    message = f"「{clean_key}」没有挂着的事，交不出去。你自己查清、直接答，别让人先去建待办。"
                 ctx.tool_calls.append({"tool": PREVIEW_WORK_ITEM_TOOL, "status": "rejected", "sources": []})
                 return {"status": "rejected", "reason": code, "hint": message}
         else:
@@ -3605,7 +3607,9 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
 
         - advice：一句话写你建议批不批、为什么（120 字内，只显示在卡上给本人看，不影响执行）。
 
-        - 修改已有单据：传 create=false，row_key 写「单据类型:单号」，patch_json 写 {"fields": {...}, "rows": [...]}。
+        - 修改已有单据：传 create=false，row_key 写「单据类型:单号」，patch_json 写 {"fields": {栏名: 新值}, "rows": [{"row": "明细行号", 栏名: 新值}]}。
+          改明细每一行都要用 row 指明，填 erp_get_document 读到的那一行的 name，不是第几行。
+          收发货单和它的发票一起记的，改数量、货品、往来方只改收发货那张，发票自己跟着改，别写成两步。
         - 新建单据/价目表/三主档/收付款：传 create=true，row_key 可留空，dataset_key="erpnext.document"，patch_json 写 {"doctype": "...", "fields": {...}, "tables": {...}, "submit": true/false}。
         - 新建时只填业务栏位，切勿传入 name、docstatus、bizhub_source_key 等系统栏位，即使表定义标为必填，系统也会在提交时自动生成。
         - 一次新建或修改 2～6 张关联单据，先查清每张所需字段，再合为一卡预演。create=true，dataset_key="erpnext.document"，row_key=""，
@@ -3696,7 +3700,7 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         - 绝不在聊天里要钥匙、密码、授权码、编号。用户自己贴过来的，不复述、不使用，请他填进卡里；贴的是钥匙就提醒他换一把新的，那把已经留在聊天里了。"""
 
     async def read_team_board() -> str:
-        """只读：读单员和值班台现在怎样——上次成功、最后回报、积压几件、手上哪件、为什么停、今天用量和上限。
+        """只读：读单员和值班台（对人都叫记账员，两个账号记的都算它记的）现在怎样——上次成功、最后回报、积压几件、手上哪件、为什么停、今天用量和上限。
 
         过期的会标出来，没回报的写“尚无回报”，读不到的栏是空（不是零）。要暂停或恢复值班、交值班台查、
         带提示重读某件，用 preview_work_item_action_card 出确认卡（值班开关的 item_key 是 control:duty-desk）。"""

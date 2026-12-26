@@ -44,7 +44,7 @@ from .subcontract_fees import (
 )
 from .erpnext_ledger import (
     Ledger, LedgerError, LedgerUnavailable, legacy_line_identity, migrated_purchase_record,
-    payment_identity, require_distinct_supplier_payment, source_revised,
+    payment_identity, source_revised,
 )
 
 from .native_invoices import record_invoice, ticket_gaps

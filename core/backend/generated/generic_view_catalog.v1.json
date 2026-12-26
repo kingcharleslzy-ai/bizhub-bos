@@ -1,5 +1,5 @@
 {
-  "catalog_version": "12c38fd7ffe08ff9",
+  "catalog_version": "de8d39faddae7a50",
   "menu": {
     "name": "BizHub Menu",
     "rows": [
@@ -549,6 +549,44 @@
           ],
           "report_name": "Accounts Payable",
           "title": "还欠供方"
+        },
+        {
+          "filters": {
+            "company": "$company",
+            "posting_date": "$param.to"
+          },
+          "id": "received_unbilled",
+          "kind": "report",
+          "params": [
+            {
+              "default": "$today",
+              "label": "所选月末，本月取今天",
+              "name": "to",
+              "required": false,
+              "type": "date"
+            }
+          ],
+          "report_name": "Received Items To Be Billed",
+          "title": "货已收、还没记应付"
+        },
+        {
+          "filters": {
+            "company": "$company",
+            "posting_date": "$param.to"
+          },
+          "id": "delivered_unbilled",
+          "kind": "report",
+          "params": [
+            {
+              "default": "$today",
+              "label": "所选月末，本月取今天",
+              "name": "to",
+              "required": false,
+              "type": "date"
+            }
+          ],
+          "report_name": "Delivered Items To Be Billed",
+          "title": "货已发、还没开销售单"
         },
         {
           "filters": {

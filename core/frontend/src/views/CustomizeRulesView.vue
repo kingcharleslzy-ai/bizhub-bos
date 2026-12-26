@@ -108,7 +108,7 @@ const steps = computed<{ title: string; branches: Branch[] }[]>(() => {
       { nodes: [], tail: ledger.data.value ? '其余照账本自带的来' : ledger.failed.value ? '账本这几道关没读到' : '正在读取' }] },
     { title: '记账，还是问您', branches: [{ title: '怎么记', kind: 'yours', nodes: mode && !mode.direct
       ? [{ title: '每张先给您看，您点了才记', outcome: true }]
-      : [{ title: '认得清的，直接记进账', outcome: true }, { title: duty ? '拿不准的停下来，值班台先查，还不清楚才问您' : '拿不准的停下来问您', outcome: true }] }] },
+      : [{ title: '认得清的，直接记进账', outcome: true }, { title: duty ? '拿不准的停下来，记账员先查，还不清楚才问您' : '拿不准的停下来问您', outcome: true }] }] },
   ]
 })
 

@@ -130,7 +130,7 @@ export type RoomState = { state: 'work' | 'idle' | 'stuck'; text: string }
 export function roomState(agent: AgentSummary, activity: AgentActivity | null | undefined, today: string, now = Date.now()): RoomState {
   // 值班台暂停着、没在运行、没登录：和工作台交活前问的是同一句。
   const gap = agent.kind === 'duty' && dutyReceiver.value?.gap
-  if (gap) return { state: 'stuck', text: gap.replace(/^值班台/, '') }
+  if (gap) return { state: 'stuck', text: gap.replace(/^记账员/, '') }
   const health = agentState(agent)
   if (health.tone === 'error') return { state: 'stuck', text: `卡住了：${health.label}` }
   const last = agent.usage.week.last_at

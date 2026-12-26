@@ -807,7 +807,7 @@ def _build_duty_desk_handlers(
                 )
                 evidence_ids = None
                 if canonical_answer_id.startswith("source-evidence:"):
-                    evidence_ids = VerifiedMessageIds(int(mid) for mid in canonical_answer_id.partition(":")[2].split(","))
+                    evidence_ids = VerifiedMessageIds(int(mid) for mid in canonical_answer_id.partition(":")[2].split(",") if mid.isdigit())
                     if not reply:
                         raise _RelayRefused("invalid_arguments", "凭来源证据办要在 answer_text 写一句来源核对结论。")
                 if spec is not None:
@@ -842,7 +842,7 @@ def _build_duty_desk_handlers(
                 void=bool(void),
                 create=bool(create),
                 use_current_names=bool(use_current_names),
-                requested_by="值班台" if evidence_ids else "owner",
+                requested_by="owner" if evidence_ids is None else "值班台",
                 evidence_message_ids=evidence_ids,
             )
             if clean_mode == "apply" and result.get("readback_verified") and not settings.generic_runtime:

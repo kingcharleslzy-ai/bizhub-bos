@@ -151,8 +151,10 @@ const selected = computed<AttentionItem | null>(() => board.value?.items.value.f
 const setup = useOpeningProgress()
 const pendingSetup = computed(() => setup.mode.value && setup.mode.value !== 'undecided'
   ? setup.progress.value?.steps.filter(step => step.status !== 'done') || [] : [])
-const openingHint = computed(() => setup.mode.value === 'undecided' && setup.progress.value
-  ? { count: setup.progress.value.steps.filter(step => step.status === 'done').length, next: setup.next.value?.title } : null)
+// 开公司只能在电脑版办（手机版没有“开箱与财务”）；电脑上窗口太窄也会落到这一页，所以连“拉宽”一起说。
+// 网址写全：地址栏里这时是手机版的地址，拿到电脑上打开还是手机版（#5011）。
+const unopened = computed(() => setup.mode.value === 'undecided')
+const wideSite = location.origin + import.meta.env.BASE_URL
 const showOpenCard = computed(() => !hasProductionProfile() && canDirectIntake.value)
 // 记一笔（员工手动录入，事项 #220、#268）：仅在挂载了手机录入路由的档案且本人有录入权时出现。
 const router = useRouter()
@@ -291,14 +293,13 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
       </button>
     </section>
 
-    <section v-if="showOpenCard || openingHint || pendingSetup.length || showEntry || showScan" class="m-open" aria-label="开箱与投件">
+    <section v-if="showOpenCard || unopened || pendingSetup.length || showEntry || showScan" class="m-open" aria-label="开箱与投件">
       <details v-if="pendingSetup.length">
         <summary>还有 {{ pendingSetup.length }} 步设置待核对</summary>
         <MobileRow v-for="step in pendingSetup" :key="step.step" :title="step.title"
           :sub="[...step.missing, ...step.unknown].join('、')" wrap />
       </details>
-      <MobileRow v-if="openingHint" title="开箱进度" :right="openingHint.count + ' / 5 步已就绪'"
-        :sub="openingHint.next && '待核对 · ' + openingHint.next" wrap />
+      <MobileRow v-if="unopened" title="还没开公司，请用电脑打开下面的网址，点“开箱与财务”" :sub="wideSite + '（窗口要拉宽）'" wrap />
       <UiButton v-if="showOpenCard" variant="primary" class="m-open__main" @click="intakeOpen = true">投一张单据试试</UiButton>
       <MobileRow v-if="showEntry" title="记一笔" clickable @select="$router.push('/mobile/entry')" />
       <MobileRow v-if="showScan" title="扫一扫" :sub="closedPages.has('entry.shopfloor') ? '查批次在哪、移库' : '查批次在哪、移库、报工、质检'" clickable @select="$router.push('/mobile/scan')" />

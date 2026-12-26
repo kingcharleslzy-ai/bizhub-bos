@@ -1,5 +1,6 @@
 import { computed, type Ref } from 'vue'
 import { PRIVACY_MASK_TEXT, maskMetricText } from '@/privacyMask'
+import { sayDuty } from '@/utils/businessText'
 
 export interface NowPin { key: string; tone: 'red' | 'amber'; text: string; route: string; pinned?: boolean }
 export interface NowBeltItem { key: string; time: string; text: string; route: string }
@@ -28,7 +29,7 @@ export function useBigScreenNow(feed: Readonly<Ref<ControlRoomNow | null>>, extr
   const pinsAll = computed(() => [...extraRed.value, ...(feed.value?.pins || [])]
     .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned))
       || Number(b.tone === 'red') - Number(a.tone === 'red'))
-    .map((pin) => masked.value ? { ...pin, text: maskMetricText(pin.text) } : pin))
+    .map((pin) => ({ ...pin, text: sayDuty(masked.value ? maskMetricText(pin.text) : pin.text) })))
   const pins = computed(() => pinsAll.value.slice(0, PIN_LIMIT))
   const morePins = computed(() => Math.max(0, pinsAll.value.length - PIN_LIMIT))
   const pinsUnknown = computed(() => feed.value?.pins_unknown ?? true)

@@ -175,7 +175,7 @@ const officeRooms = computed<OfficeRoom[]>(() => [
     return { id: agent.agent_id, name: agent.name, role: '跟您说话', figure: agent.figure,
       ...(wechatDown ? { state: 'stuck', text: wechatDown } : busiest(front.value) || stateOf(agent)) }
   }),
-  { id: BOOKKEEPER, name: '记账员', role: '工作台里叫值班台', figure: 'postman', ...bookkeeping.value },
+  { id: BOOKKEEPER, name: '记账员', role: '在后台干活', figure: 'postman', ...bookkeeping.value },
   ...assistants.value.map((row): OfficeRoom => {
     const now = activity.value?.[OWN + row.name]
     return { id: OWN + row.name, name: row.name, figure: figureFor(row.name), state: now?.busy ? 'work' : 'idle',
@@ -326,7 +326,7 @@ const usageRows = computed(() => (overview.value?.usage.rows || []).filter((row)
       </ModelRoomCard></UiCard>
       <template v-else-if="openId === BOOKKEEPER">
         <UiCard>
-          <AssistantHead name="记账员" figure="postman" from="工作台里叫值班台" />
+          <AssistantHead name="记账员" figure="postman" from="在后台干活" />
           <CustomizeField label="管什么"><p>单子、消息、邮件、办公文件来了，它读、查、复核、记账、归档。拿不准的停下来问您，在工作台“要你处理”里。</p></CustomizeField>
           <CustomizeField label="今天"><p>{{ tally }} <UiButton variant="link" to="/messages/attention">去工作台看停着的</UiButton></p></CustomizeField>
         </UiCard>

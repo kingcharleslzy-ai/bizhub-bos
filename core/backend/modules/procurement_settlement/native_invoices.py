@@ -151,7 +151,7 @@ async def record_invoice(*, record_type: str, payload: dict[str, Any], message: 
     """一张发票：核票面和本公司 → 认同一张 → 挂应收应付 → 归档。每一处停下来都说清哪里不对、点哪个。"""
     from backend.architecture.profile_registry import get_runtime_registry
     from backend.config import settings
-    from backend.modules.platform.agent_runtime.public import confirmed_distinct_occurrence
+    from backend.modules.platform.agent_runtime.public import distinct_answers
     from backend.modules.platform.operations.public import LedgerError, call_ledger_method, invoice_type_option, printed_face_lines
     from backend.modules.sales_settlement.public import SalesSettlementError, resolve_own_company_identity
     from backend.modules.trade_core.public import AS_ASKED, NOT_BOOKED, NeedsAnswer, book, digest_json, filled, ledger_party, refused
@@ -165,7 +165,7 @@ async def record_invoice(*, record_type: str, payload: dict[str, Any], message: 
     erp, name, new, booked, recorded, recorded_party, correction, told = resolve("platform.operations.composition", "ErpClient").from_settings(), "", False, {}, None, None, False, ""
 
     async def confirmed(identity: dict[str, Any]) -> bool:
-        return await confirmed_distinct_occurrence(db, record_type=record_type, source_message_id=int(message.id), identity=identity)
+        return identity in await distinct_answers(record_type, int(message.id))
 
     async def archived(number: str) -> list[dict[str, Any]]:
         return await erp.list("VAT Invoice", live=True, fields=["name", "posting_date", "party", "net_total", "tax_amount", "grand_total"], filters=[

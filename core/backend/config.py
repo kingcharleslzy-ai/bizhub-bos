@@ -229,6 +229,7 @@ class Settings(BaseSettings):
     generic_reader_queue_quiet_seconds: int = 180
     generic_reader_private_quiet_seconds: int = 60  # 单独聊的（所有者 12-25：等三分钟太久；超过一分钟才补的算另一件事）
     generic_reader_cluster_gap_seconds: int = 20 * 60
+    generic_reader_max_lanes: int = 3  # 按会话分道同时读，最多几道；客户自己的模型有并发限制，嫌多就调小，1 就是排一条队
     group_agent_backoff_base_seconds: int = Field(default=60, validation_alias="BIZHUB_GROUP_AGENT_BACKOFF_BASE_SECONDS")
     group_agent_backoff_max_seconds: int = Field(default=900, validation_alias="BIZHUB_GROUP_AGENT_BACKOFF_MAX_SECONDS")
     group_agent_backoff_jitter_ratio: float = Field(

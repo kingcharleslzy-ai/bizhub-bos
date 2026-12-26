@@ -16,7 +16,7 @@ const ROLE_LABELS: Record<string, string> = {
   'Expense Approver': '报销审批人', 'Leave Approver': '请假审批人', 'Auditor': '审计员',
   'Report Manager': '报表管理员', 'Prepared Report User': '报表查看', 'Analytics': '数据分析',
   'Dashboard Manager': '看板管理员', 'Workspace Manager': '工作区管理员', 'Inbox User': '邮件用户',
-  'BizHub Ledger Writer': '读单、值班台记账',
+  'BizHub Ledger Writer': '读单、记账',
 }
 // 系统自己用的账号各干什么（#4795 第 11 条：老板看着像陌生人）。按账号挂的程序角色认，先对上哪个算哪个。
 const SYSTEM_ACCOUNT_USES: [role: string, use: string][] = [

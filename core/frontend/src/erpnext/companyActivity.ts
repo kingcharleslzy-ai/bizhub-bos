@@ -6,6 +6,7 @@ import { liveResourceKey } from '@/api'
 import { COLUMN_DICTIONARY } from '@bizhub-desktop-profile/generated/columnDictionary'
 import { fieldEntry, isHiddenField } from '@/dataView'
 import { DOCUMENT_DETAIL_FIELDS, DOCUMENT_FIELDS, dutyCommentMeta, plainText } from './attention'
+import { sayDuty } from '@/utils/businessText'
 import { humanRemarks, sayStatus, viewListCall, viewSourceCall, type ReportReply } from './documents'
 import { SAYINGS, kindOfDelivery, kindOfInvoice, kindOfVat, sayRelated, toEvent, type DocEvent, type EventKind } from './sayings'
 
@@ -255,10 +256,10 @@ export function useDutyRecords(limit: number) {
     const content = String(row.content || '')
     const meta = dutyCommentMeta(content) || {}
     const outcome = OUTCOMES[String(meta.outcome || '')] || { label: '值班结果', tone: 'info' as const }
-    const text = plainText(content).replace(/^值班台结果：/, '')
+    const text = sayDuty(plainText(content).replace(/^值班台结果：/, ''))
     return {
       name: row.name, todo: row.reference_name, at: String(meta.at || row.creation || ''), outcome,
-      summary: String(meta.summary || text.split('\n')[0] || ''), text,
+      summary: sayDuty(String(meta.summary || '')) || text.split('\n')[0] || '', text,
     }
   }))
   return { read, records }
@@ -287,5 +288,5 @@ function sayOldChange(text: string): string {
 
 /** 读单、值班台写的说明给人看：一行一行过共用去杂字（documents.ts 的 humanRemarks），内部单号、来源标记、程序代号不上页面。 */
 export function eventPlainText(html: string | null | undefined) {
-  return sayOldChange(plainText(String(html || ''))).split('\n').map((line) => humanRemarks(line)).filter(Boolean).join('\n')
+  return sayDuty(sayOldChange(plainText(String(html || '')))).split('\n').map((line) => humanRemarks(line)).filter(Boolean).join('\n')
 }

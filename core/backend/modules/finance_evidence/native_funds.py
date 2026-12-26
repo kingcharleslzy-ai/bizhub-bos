@@ -314,6 +314,21 @@ async def five_figures(erp, *, company: str, month: str, today: date,
                     # 官方流水只记当前核对状态、不留历史：未核是“期末前的流水里现在仍未核的”，回看旧月不是当时的数。
                     note="按总账本位币余额，不是银行实时余额；未核流水按其币种单列，是期末前流水中截至今天仍未核的", check=await reconciled("funds", value, accounts))
 
+    async def unbilled(figure: str) -> dict:
+        """货动了、应收应付还没开的（账本自带待开票报表）：不一起说，老板会以为真的不欠、没卖。净销售只说本月的货。"""
+        report, party_name = (("Received Items To Be Billed", "supplier_name") if figure == "payable"
+                              else ("Delivered Items To Be Billed", "customer_name"))
+
+        def by_document(rows: list[dict]) -> dict:
+            docs: dict[str, dict] = {}
+            for row in rows:
+                if figure != "net_sales" or str(row["date"]) >= start.isoformat():
+                    doc = docs.setdefault(row["name"], dict(name=row["name"], date=str(row["date"]), party=row[party_name], amount=Decimal(0)))
+                    doc["amount"] += money(row["pending_amount"])
+            return dict(amount=cents(sum((doc["amount"] for doc in docs.values()), Decimal(0))),
+                        documents=[dict(doc, amount=cents(doc["amount"])) for doc in docs.values()])
+        return await _optional_report(erp, report, dict(company=company, posting_date=end.isoformat()), by_document)
+
     async def party(figure: str) -> dict:
         report = PARTY_REPORTS[figure]
         rows = await _party_rows(erp, company, end, figure)
@@ -322,7 +337,7 @@ async def five_figures(erp, *, company: str, month: str, today: date,
         if not rows and not await _ledger_opened(erp, company, end):
             return _cell("uninitialized", report=report, reason="期末前没有已过账凭证")
         value = sum((money(row.get("outstanding")) for row in rows), Decimal(0))
-        cell = dict(status="ok", value=cents(value), report=report, vouchers=len(rows),
+        cell = dict(status="ok", value=cents(value), report=report, vouchers=len(rows), unbilled=await unbilled(figure),
                     parties=len({(row.get("party_type"), row.get("party")) for row in rows}))
         if figure == "payable":
             cell["movement"] = await _optional_report(
@@ -354,7 +369,7 @@ async def five_figures(erp, *, company: str, month: str, today: date,
         count, value = await _aggregate(erp, spec[0], spec[1], spec[3])
         if not count and not await _ledger_opened(erp, company, end):
             return _cell("uninitialized", reason="本月前没有已过账凭证")
-        return dict(status="ok", value=cents(value), currency=currency, invoices=count,
+        return dict(status="ok", value=cents(value), currency=currency, invoices=count, unbilled=await unbilled("net_sales"),
                     basis="公司本位币发票净额，已扣贷项，不含销项税、期初和作废单",
                     gross_profit=await _optional_report(
                         erp, "Gross Profit", dict(company=company, from_date=start.isoformat(),

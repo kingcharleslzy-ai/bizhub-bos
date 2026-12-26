@@ -215,7 +215,6 @@ async function handleLogin() {
 @keyframes login-rise { from { opacity: 0; transform: translateY(12px); } }
 
 .login-mark { width: 44px; height: auto; margin: 0 auto 4px; color: var(--ds-text); }
-.login-mark :deep(.bos-mark__dot) { fill: var(--ds-beam); }
 
 h1 { font-size: var(--ds-fs-title); font-weight: var(--ds-weight-strong); line-height: 1.2; }
 .login-company { margin-top: -8px; color: var(--ds-muted); font-size: var(--ds-fs-caption); }

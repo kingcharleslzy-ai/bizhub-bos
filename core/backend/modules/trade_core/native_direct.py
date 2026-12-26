@@ -233,32 +233,44 @@ async def open_orders(erp, request, party: str, codes: list[str]) -> list[str]:
         [f"{order} Item", "item_code", "in", codes]])}) if order and codes else []
 
 
-async def require_distinct_movement(db, erp, request, doc: dict[str, Any], *, target: str, order: dict[str, Any] | None,
-                                    message_id: int, messages: list[int], unpriced: list[str]) -> list[str]:
-    """像是记过的那张，或者这家有没办完的订单也是这些货：先停下来问。答过“是另一张”的（认同一组候选）才往下记。
+def goods_of(said: dict[str, Any], record_type: str) -> list[dict[str, Any]]:
+    """这一张上的货，照账本认单的样子：货品、合格数和拒收数；折让不看货品，只看一共少收多少。"""
+    lines = said.get("lines") or []
+    if record_type == "allowance":
+        return [{"amount": str(said.get("allowance_total") or sum((Decimal(str(line.get("qty") or 0)) * Decimal(str(line.get("allowance_rate") or 0)) for line in lines), Decimal(0)))}]
+    return [{"item_code": line.get("item_code") or line.get("item_name"), "qty": str(line.get("qty") or 0), "rejected_qty": str(line.get("rejected_qty") or 0)} for line in lines]
+
+
+async def seen_before(erp, request, message: Any, *, target: str, company: str, party: str, day: str, key: str) -> dict[str, Any]:
+    """账上记过没有、像不像，只问账本里那一处（扩展包 ``same_one``，#4985）。回它的话，加上有人答过不是哪几张（``denied``）、问的时候的货（``goods``）。"""
+    from backend.modules.platform.agent_runtime.public import read_together
+
+    role, goods = DIRECT.get(request.record_type, ("customer",))[0], goods_of(request.model_dump(), request.record_type)
+    known = await read_together(message, record_type=request.record_type, goods=digest_json(goods), own={"party": party, "goods": goods, "day": day, "number": request.voucher},
+        shape=lambda said: {"party": said.get(f"{role}_canonical_name") or said.get(f"{role}_code") or "", "goods": goods_of(said, request.record_type),
+                            "day": str(said.get("business_date") or "")[:10], "number": said.get("voucher")})
+    seen = await erp.read_method("bizhub_erp.same_one.look", payload=json.dumps({
+        "doctype": target, "where": {"company": company, **({} if target in ("Sales Order", "Purchase Order") else {"is_return": int(request.record_type in ("sales_return", "allowance"))})},
+        **known, "redo": known["redo"] or bool(erp.replica_identity), "days": 3, "source_key": key}, ensure_ascii=False))
+    return {**seen, "denied": known["distinct_from"], "goods": digest_json(goods)}
+
+
+def likely_recorded(seen: dict[str, Any], target: str) -> NeedsAnswer:
+    from backend.modules.platform.operations.public import recorded_question
+
+    asked = recorded_question(seen, doctype=target, goods=seen["goods"])
+    return NeedsAnswer(asked.pop("say"), code="formal_relation_ambiguous", identity=asked.pop("occurrence_identity"), **asked)
+
+
+async def require_distinct_movement(erp, request, doc: dict[str, Any], seen: dict[str, Any], *, target: str, order: dict[str, Any] | None,
+                                    unpriced: list[str]) -> list[str]:
+    """像是记过的那张（``seen``），或者这家有没办完的订单也是这些货：先停下来问。答过“是另一张”的才往下记。
     返回要换掉的应付：发票先来时按票面补记的，正是这批货的。
 
     为什么：同一张送货单换个说法、隔几天再发，或先发文字后补照片，没有凭证号就认不出是同一张，会多发一次货、多一笔应收。"""
-    from backend.modules.platform.agent_runtime.public import confirmed_distinct_occurrence
-    from backend.modules.platform.source_ingress.public import message_store
-
     field = DIRECT.get(request.record_type, ("customer",))[0]
     codes = sorted({row["item_code"] for row in doc["items"] if row.get("item_code")})
-    # 两边都写着自己的单号、又不一样，就是两张，不问：天天给同一家送同样的货，张张都会被拦（所有者 12-24“认得清的直接记，缺东西的停下来问”）。
-    # 同一张纸再拍一次，多半差在写法（带不带“No.”、横杠、大小写），所以去掉符号再比，一个包含另一个也当同一个号；没写号的也落在这里。
-    mine = "".join(filter(str.isalnum, request.voucher or "")).casefold()
-    similar = {row["name"]: (row["text"], "".join(filter(str.isalnum, row.get("number") or "")).casefold())
-               for row in await _entry("similar_documents")(erp, {**doc, "doctype": target, "name": ""}, field)}
-    alike = {name: text for name, (text, theirs) in similar.items() if theirs in mine or mine in theirs}
-    numbered = bool(mine) and all(similar[name][1] for name in alike)  # 有一边没写单号，“已经记过”就得老板说：靠看图认会漏记一批货
-    ordering = target in ("Sales Order", "Purchase Order")
-    resent = await message_store.get_messages({*messages, *await message_store.same_original_messages(messages)}, with_links=True)
-    booked = sorted({name for source in resent.values() for doctype, name in source.links if doctype == target})
-    for row in await erp.list(target, fields=["name"], live=True, filters=[
-            ["name", "in", booked], ["docstatus", "=", 1], [field, "=", doc[field]],
-            *([] if ordering else [["is_return", "=", int(any(row["qty"] < 0 for row in doc["items"]))]]),
-            *([[f"{target} Item", "item_code", "in", codes]] if codes else [])]) if booked else []:
-        alike.setdefault(row["name"], f"同一份原件已经记过 {row['name']}")
+    alike, ordering = seen["names"] if seen["status"] == "ask" else [], target in ("Sales Order", "Purchase Order")
     # 发票先来、按票面补记过应付的，后来又收到送货单：再记收货会多开一笔应付。
     worth = sum(Decimal(str(row["qty"])) * Decimal(str(row["rate"])) for row in doc["items"]) if target == "Purchase Receipt" else 0
     billed = [row for row in (await erp.list("Purchase Invoice", fields=["name", "bill_no", "grand_total"], live=True, order_by="posting_date asc, name asc", filters=[
@@ -266,30 +278,28 @@ async def require_distinct_movement(db, erp, request, doc: dict[str, Any], *, ta
         if worth and request.billed != "keep" else [])
               if abs(Decimal(str(row["grand_total"])) - worth) <= ROUNDING_TAIL][:1]
     orders = [] if order and pinned(erp, request, order) else [
-        name for name in await open_orders(erp, request, doc[field], codes) if name != request.original]
-    asked, replaced = [] if request.billed else billed, [row["name"] for row in billed]
+        name for name in await open_orders(erp, request, doc[field], codes) if name != request.original and name not in seen["denied"]]
+    replaced = [row["name"] for row in billed]
+    asked = [] if request.billed or set(replaced) & set(seen["denied"]) else billed
     if not alike and not orders and not asked:
         return replaced
-    identity = {"doctype": target if alike or not asked else "Purchase Invoice", "recorded": sorted(alike) or replaced, "orders": orders,
-                **({"defaults": {"/billed": "swap"}} if asked else {}), "why": "".join((
-        f"{'；'.join(alike[name] for name in sorted(alike))}，像是同一张。就是同一张，点“不入账”；"
-        f"{'要改那张，在下面选上它；' if ordering else ''}确实是另一张，点“按原样入账”。" if alike else "",
+    identity = {"doctype": target if alike or not asked else "Purchase Invoice", "recorded": alike or replaced, "orders": orders,
+                **({"goods": seen["goods"]} if alike else {}), **({"billed": replaced, "defaults": {"/billed": "swap"}} if asked else {}), "why": "".join((
+        f"{seen['fact']}{'要改那张，在下面选上它；' if ordering else ''}{seen['then']}" if alike else "",
         f"发票 {asked[0]['bill_no']} 来的时候按票面记过应付 {asked[0]['name']}，金额正好一样，像是这批货的票。是就点“按原样入账”：货进库存，应付只留一笔，票跟着挂过来。是另外一笔，"
         "在“先来的那张票”里选“两笔都留”再入账；不进库存的（比如办公用品），点“不入账”。" if asked else "",
         f"原件没写订单号，看着是 {request.original} 的，可是没办完的 {'、'.join(orders)} 上也有这些货。是 {request.original} 就点“按原样入账”，不是就在下面换一张。"
         if orders and request.original else
         f"这家还有没办完的订单 {'、'.join(orders)}，上面也有这些货。是这张订单的，在下面选上订单；不是，点“按原样入账”。" if orders else "",
         *(f"{text}。" for text in unpriced)))}  # 价一起摆上，点一次两样都算：分两张卡问，后一张会把前一张的答复冲掉，来回问
-    if not await confirmed_distinct_occurrence(db, record_type=request.record_type, source_message_id=message_id, identity=identity):
-        other = {"，".join(filter(None, (f"是另一张，不是已记的 {'、'.join(sorted(alike))}" if alike else "", orders and (
-            f"是订单 {request.original} 的" if request.original else "不是这几张订单的")))): AS_ASKED} if not asked else {}
-        skip = {"已经记过或不用记：不入账": NOT_BOOKED}
-        raise NeedsAnswer(identity["why"], code="formal_relation_ambiguous", identity=identity, answers={
-            **({f"是这批货的票：货进库存，先记的应付 {asked[0]['name']} 换成这张的，只留一笔": filled(billed="swap")} if asked else {}),
-            **{f"是订单 {name} 的": filled(original=name, **{f"lines/{index}/line": None for index in range(len(request.lines))}) for name in orders},
-            **({} if alike and not numbered else skip if alike or asked else other)},
-            owner_answers={**({"是另外一笔，两笔应付都留": filled(billed="keep")} if asked else other if alike else {}), **(skip if alike else {})})
-    return replaced
+    other = {"，".join(filter(None, (f"是另一张，不是已记的 {'、'.join(alike)}" if alike else "", orders and (
+        f"是订单 {request.original} 的" if request.original else "不是这几张订单的")))): AS_ASKED} if not asked else {}
+    skip = {"已经记过或不用记：不入账": NOT_BOOKED}
+    raise NeedsAnswer(identity["why"], code="formal_relation_ambiguous", identity=identity, answers={
+        **({f"是这批货的票：货进库存，先记的应付 {asked[0]['name']} 换成这张的，只留一笔": filled(billed="swap")} if asked else {}),
+        **{f"是订单 {name} 的": filled(original=name, **{f"lines/{index}/line": None for index in range(len(request.lines))}) for name in orders},
+        **({} if alike and not seen["numbered"] else skip if alike or asked else other)},
+        owner_answers={**({"是另外一笔，两笔应付都留": filled(billed="keep")} if asked else other if alike else {}), **(skip if alike else {})})
 
 
 async def void_billed(erp, names: list[str]) -> None:

@@ -233,7 +233,7 @@ function refresh() {
           >
             <span class="company-row__top">
               <span class="company-row__head">
-                <span class="company-row__title">{{ headline(row.summary) || '值班台交了结果' }}</span>
+                <span class="company-row__title">{{ headline(row.summary) || '记账员交了结果' }}</span>
               </span>
               <UiTag class="company-row__end-tag" :meaning="row.outcome.tone">{{ row.outcome.label }}</UiTag>
             </span>
@@ -254,15 +254,15 @@ function refresh() {
         <article v-if="selectedRecord" :key="selectedRecord.name" class="company-record">
           <header>
             <p class="company-record__kicker">{{ stamp(selectedRecord.at) }}</p>
-            <h2>{{ headline(selectedRecord.summary) || '值班台交了结果' }}</h2>
+            <h2>{{ headline(selectedRecord.summary) || '记账员交了结果' }}</h2>
             <p><UiTag :meaning="selectedRecord.outcome.tone">{{ selectedRecord.outcome.label }}</UiTag></p>
           </header>
           <dl>
             <template v-if="recordEvent"><dt>是哪件事</dt><dd>{{ recordEvent }}</dd></template>
-            <dt>值班台写的</dt><dd class="company-record__text">{{ selectedRecord.text }}</dd>
+            <dt>记账员写的</dt><dd class="company-record__text">{{ selectedRecord.text }}</dd>
           </dl>
         </article>
-        <p v-else class="company-placeholder">选一条，在这里看值班台怎么办的</p>
+        <p v-else class="company-placeholder">选一条，在这里看记账员怎么办的</p>
       </template>
     </UiSplit>
   </main>

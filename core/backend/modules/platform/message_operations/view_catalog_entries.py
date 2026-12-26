@@ -162,6 +162,8 @@ STANDALONE_ENTRIES = (
                         filters={"company": "$company", "is_cancelled": 0, "posting_date": ["<=", "$param.to"]}, params=(_END,)),
             report_source("receivable", "客户还欠", "Accounts Receivable", filters={**_AGING, "party_type": "Customer"}, params=(_END,)),
             report_source("payable", "还欠供方", "Accounts Payable", filters={**_AGING, "party_type": "Supplier"}, params=(_END,)),
+            report_source("received_unbilled", "货已收、还没记应付", "Received Items To Be Billed", filters={"company": "$company", "posting_date": "$param.to"}, params=(_END,)),
+            report_source("delivered_unbilled", "货已发、还没开销售单", "Delivered Items To Be Billed", filters={"company": "$company", "posting_date": "$param.to"}, params=(_END,)),
             report_source("stock", "库存占款", "Stock Balance", filters=_DATES, params=_PERIOD),
             list_source("net_sales", "本月未税净销售，含退货", "Sales Invoice",
                         fields=({"SUM": "base_net_total", "as": "net_sales"},),

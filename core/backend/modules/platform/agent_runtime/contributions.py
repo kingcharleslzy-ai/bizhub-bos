@@ -236,7 +236,6 @@ class AgentRole:
     relation_types: tuple[str, ...] = ()
     observation_role: bool = True
     source_corrections: bool = False
-    context_query_schema: dict[str, Any] = field(default_factory=dict)
     inference_relation_types: tuple[str, ...] | None = None
     # Lazy existing role client configuration; credentials never enter contracts.
     review_model_config: Any = None

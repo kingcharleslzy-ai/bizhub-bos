@@ -1144,16 +1144,6 @@ async def execute_answered_wechat_review(
             if same_answer and (terminal_fields_match or not requested_field_updates):
                 terminal_payload = _json_object(review.final_data_json,
                                                 code="answered_review_final_payload_invalid")
-                if str(review.final_type or "") == "sales_batch" and any(
-                    isinstance(entry, dict) and entry.get("pricing_input_unit_price") is not None
-                    for entry in terminal_payload.get("entries") or []
-                ):
-                    pricing_readback = await compiler_policy().owner.readback_sales_batch_pricing(
-                        db, payload=terminal_payload, message=message, owner_result={}, repreview_result={},
-                    )
-                    if not pricing_readback.get("verified"):
-                        raise AnsweredReviewExecutionError("answered_review_formal_readback_mismatch",
-                                                           json.dumps(pricing_readback, ensure_ascii=False))
                 customer_policy = await _answered_customer_policy(
                     db, resolution=resolution, payload=terminal_payload,
                     record_type=str(review.final_type or ""), event_key=event_key,
@@ -1773,26 +1763,12 @@ async def _finish_answered_owner(db, *, result, review, message, resolution, eve
 _CLICKED_DISTINCT: ContextVar[dict[str, Any] | None] = ContextVar("clicked_distinct_occurrence", default=None)
 
 
-async def confirmed_distinct_occurrence(db: AsyncSession, *, record_type: str, source_message_id: int,
-                                        identity: dict[str, Any]) -> bool:
-    """Read the exact human answer already bound to this source and collision identity."""
-    if identity == _CLICKED_DISTINCT.get():  # 本人正在待办卡上点的就是这一笔、这一组候选
-        return True
-    reviews = await list_reviews(
-        "wechat", source_ids=[source_message_id], types=[record_type], statuses=("pending", "modified"),
-    )
-    for review in reviews:
-        payload = _json_object(review.suggested_data_json, code="answered_review_payload_invalid")
-        confirmation = payload.get("confirmed_distinct_occurrence") or {}
-        if confirmation.get("identity") != identity:
-            continue
-        try:
-            await _verify_answer_authority(db, event_key=f"wechat-review:{review.id}",
-                answer_id=confirmation["answer_id"], answer_text=confirmation["answer_text"])
-        except (AnsweredReviewExecutionError, KeyError):
-            continue
-        return True
-    return False
+async def distinct_answers(record_type: str, source_message_id: int) -> list[dict[str, Any]]:
+    """这条消息的这种单，有人答过“是另一笔”的都算，收过口、换过卡的也算。
+    为什么：答复核过是谁说的才存下，不用再核；以前只看还开着的卡，点卡存下的答复再核又一定核不过，所以答过又问（#4985）。"""
+    reviews = await list_reviews("wechat", source_ids=[source_message_id], types=[record_type], exclude_statuses=("skipped", "rejected"))
+    stored = [(json.loads(review.suggested_data_json or "{}").get("confirmed_distinct_occurrence") or {}).get("identity") for review in reviews]
+    return [identity for identity in (_CLICKED_DISTINCT.get(), *stored) if isinstance(identity, dict)]
 
 
 async def run_answered_wechat_review_transaction(

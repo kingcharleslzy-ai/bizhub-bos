@@ -129,8 +129,6 @@ body {
   color: var(--ds-text);
 }
 
-.bos-mark .bos-mark__dot { fill: var(--ds-beam); }
-
 .brand-text { display: block; min-width: 0; }
 
 .brand-name {

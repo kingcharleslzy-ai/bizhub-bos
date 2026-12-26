@@ -49,12 +49,6 @@ class IngressPolicy:
 
     # 看板日报
     build_supervisor_daily_report: Callable[..., Awaitable[Any]] | None = None
-    # 人工改过生长日报后留纠错样本
-    record_growth_correction_sample: Callable[..., Awaitable[Any]] | None = None
-    # 审后要收尾关联来源的单据类型（调用时取）、群名单与收尾函数
-    linked_context_draft_types: Callable[[], Any] | None = None
-    linked_context_groups: Any = None
-    finalize_review_linked_context: Callable[..., Awaitable[Any]] | None = None
 
     def require(self, slot: str) -> Any:
         value = getattr(self, slot)

@@ -6,7 +6,7 @@ import { deskUrl } from '@bizhub-shared/deskUrl'
 import { documentFileOptions, type DocumentFile as BaseDocumentFile, type DocumentFileView as FileView } from '@bizhub-shared/mediaDelivery'
 import type { ProtectedMediaLoader } from '@bizhub-shared/composables/useProtectedMedia'
 import { siteDateFormatter } from '@bizhub-shared/presentationText'
-import { displayBusinessNoteItems } from '@/utils/businessText'
+import { displayBusinessNoteItems, sayDuty } from '@/utils/businessText'
 import { fmtMonthDay } from '@/utils/salesDisplay'
 import { erpnextBoot, erpnextSessionState, ensureErpnextSession } from './session'
 import { VIEW_CATALOG } from '@bizhub-desktop-profile/generated/viewCatalog'
@@ -409,7 +409,7 @@ export function usePeople(emails: () => string[]) {
     const value = String(email || '')
     if (!value) return '—'
     if (value === 'Administrator') return '系统'
-    return names.value.get(value) || value.split('@')[0] || value
+    return sayDuty(names.value.get(value) || value.split('@')[0] || value)
   }
   return { read, say }
 }

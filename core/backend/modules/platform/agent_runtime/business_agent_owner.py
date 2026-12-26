@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
@@ -832,13 +833,10 @@ def _result_is_duplicate(
         return True
     if str(result.get("decision") or "").strip() == "same_source":
         return True
-    if (
-        record_type == "material_inventory_event"
-        and result.get("created") is False
-        and (result.get("inventory_stock") or {}).get("unchanged", 0) > 0
-    ):
-        return True
-    return False
+    # 库存写口回“新记 0、没变 N、什么都没发”就是账上已有。为什么不分类型：退货入库不写 duplicate，记过的一直被当成“还能写”（21090）。
+    stock = result.get("inventory_stock") or {}
+    return bool(not result.get("created") and stock.get("unchanged", 0) > 0
+                and (record_type == "material_inventory_event" or not stock.get("requests")))
 
 
 def _result_has_effect(
@@ -916,60 +914,51 @@ def _result_blocking_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
 # 走贸易台账写入分派、写入入口接受 ``confirmed_correction`` 的类型（批次 2B 切内核）。
 
 
-def _message_has_reprocess_audit(message: Any) -> bool:
-    raw = getattr(message, "parsed_data_json", None)
-    if not raw or not isinstance(raw, str):
-        return False
+# 同一次读出来的几笔、正在办的那一笔、这一轮刚写成的单（{来源键: 单号}）。写入口只拿到自己那一笔，“账上记过没有”要几笔一起对（#4985）。
+READ_TOGETHER: ContextVar[tuple[CompiledCandidateV1, ...]] = ContextVar("read_together", default=())
+_BOOKING: ContextVar[tuple[Any, CompiledCandidateV1, dict[str, Any]] | None] = ContextVar("booking", default=None)
+_JUST_BOOKED: ContextVar[dict[str, Any]] = ContextVar("just_booked", default={})
+
+
+async def read_together(message: Any, *, record_type: str, own: dict[str, Any], shape: Any, **content: Any) -> dict[str, Any]:
+    """问账本“这笔记过没有”（扩展包 ``same_one``）时要带的：``rows`` 同一次读出来的同类几笔、``index`` 是哪一笔；``distinct_from`` 有人答过不是哪几张
+    （答的时候数不一样的不算，``content``）；``redo`` 有人叫它重记；``correct`` 人要更正的那张。``own`` 是这一笔，别的几笔用 ``shape`` 从读数里取。"""
+    from .answered_review_execution_service import distinct_answers
+    from .business_agent_decision_v2_service import decision_row_payload
+    from .source_cluster_store import source_history
+
+    denied = {str(name) for answer in await distinct_answers(record_type, int(message.id))
+              if all(answer.get(key) in (None, value) for key, value in content.items())
+              for key in ("candidate_ids", "recorded", "voided", "orders", "billed") for name in answer.get(key) or ()}
+    if (booking := _BOOKING.get()) is None:
+        return {"rows": [{**own, "messages": [str(message.id)]}], "index": 0, "distinct_from": sorted(denied), "redo": False, "correct": None}
+    db, candidate, command = booking
+    batch = [(candidate.source_key if item.candidate_ref == candidate.candidate_ref else item.source_key, item.command) for item in READ_TOGETHER.get()
+             if item.record_type == record_type and item.effect == "write" and {*item.source_refs} & {*candidate.source_refs}]
+    for _member, cluster in [] if candidate.source_key in dict(batch) else await source_history(
+            source_refs=[f"wechat:{message.id}"], blobs=("result_json",)):  # 人在卡上点的只有这一笔：同批的几笔从读完存下的那份里取
+        batch = [(item["source_key"], item["command"]) for item in json.loads(cluster.result_json or "{}").get("compiled") or ()
+                 if item["record_type"] == record_type and item["effect"] == "write"]
+        if candidate.source_key in dict(batch):
+            break
+    booked = {}
+    for row in await list_decisions(source_kind="wechat", source_id=int(message.id), record_type=record_type, state="consumed"):
+        written = (decision_row_payload(row).get("readback") or {}).get("owner_result") or {}
+        booked[row.source_key] = written.get("payment_ref") or written.get("erp_docname") or booked.get(row.source_key)
+    rows, mine = [], {*map(str, command["source_message_ids"])}
+    for key, said in batch if candidate.source_key in dict(batch) else [(candidate.source_key, command)]:
+        if mine & {*map(str, said["source_message_ids"])}:
+            if key == candidate.source_key:
+                index = len(rows)
+            rows.append({**(own if key == candidate.source_key else shape(said["payload"])), "doc": _JUST_BOOKED.get().get(key) or booked.get(key),
+                         "messages": [*map(str, said["source_message_ids"])]})
+    clicked = await _fresh_human_confirmation(db, candidate=candidate, command=command, confirmed=_overridden(command, "human_override", "source_correction"))
     try:
-        parsed = json.loads(raw)
-    except ValueError:
-        return False
-    return isinstance(parsed, dict) and isinstance(parsed.get("reprocess_audit"), dict)
-
-
-async def _attach_multi_payment_source_slot(
-    payload: dict[str, Any],
-    *,
-    candidate: CompiledCandidateV1,
-    command: dict[str, Any],
-    message: Any,
-) -> dict[str, Any]:
-    """同一条消息产出 >=2 笔无流水号收付款候选时，为非首笔候选补稳定来源槽位（#4126）。
-
-    - 单笔无流水号消息（含单笔消息上的值班台更正/重读）保持 ``msg:<id>``，确保历史重放幂等与单笔纠错作废重开；
-    - 多笔无流水号消息上的第二笔及以上（含对第二笔的人工更正）始终沿用按 ``candidate.source_key`` 生成的槽位
-      ``slot:<digest>``（``source_key`` 在人工改金额/改客户时保持不变），防止更正第二笔时误改第一笔。
-    """
-    slot = "slot:" + _hash({"source_key": candidate.source_key})[:12]
-    if "#" in candidate.source_key:  # 同一批里没号、身份一样的第二笔起（编译时编的号）：收付款、收发货都自己一个槽位
-        return {**payload, "source_slot": slot}
-    if candidate.record_type not in {"sales_payment", "procurement_payment_evidence"}:
-        return payload
-    if str(payload.get("reference_no") or "").strip() or str(payload.get("payment_source_slot") or "").strip():
-        return payload
-    message_id = getattr(message, "id", None)
-    if message_id is None:
-        return payload
-    active = await list_decisions(
-        source_kind="wechat",
-        source_id=int(message_id),
-        record_type=candidate.record_type,
-        states=("current", "review_pending", "applying", "consumed"),
-        blobs=(),
-    )
-    if not active:
-        return payload
-    ordered = sorted(active, key=lambda row: (str(row.created_at or ""), str(row.decision_id)))
-    if ordered[0].source_key == candidate.source_key:
-        return payload
-    evidence = command.get("evidence")
-    is_correction = isinstance(evidence, dict) and any(
-        isinstance(evidence.get(key), dict) for key in ("human_override", "source_correction", "agent_correction")
-    )
-    distinct_keys = {row.source_key for row in ordered if row.source_key}
-    if len(distinct_keys) <= 1 and (is_correction or _message_has_reprocess_audit(message)):
-        return payload
-    return {**payload, "payment_source_slot": slot}
+        hinted = (json.loads(message.parsed_data_json or "{}").get("reprocess_audit") or {}).get("owner_hint")
+    except (AttributeError, ValueError):
+        hinted = None
+    return {"rows": rows, "index": index, "distinct_from": sorted(denied), "redo": bool(clicked or hinted),
+            "correct": await _corrected_ledger_document(db, candidate=candidate, command=command) if clicked else None}
 
 
 async def _invoke_writer(
@@ -979,6 +968,7 @@ async def _invoke_writer(
     command: dict[str, Any],
 ) -> dict[str, Any]:
     policy = compiler_policy().owner
+    _BOOKING.set((db, candidate, command))
     record_type = candidate.record_type
     payload = deepcopy(command["payload"])
     if is_semantic_agent_of_kind(candidate.agent_name, "mail"):
@@ -1126,9 +1116,6 @@ async def _invoke_writer(
             **scope_options,
         )
     if record_type == "procurement_payment_evidence":
-        payload = await _attach_multi_payment_source_slot(
-            payload, candidate=candidate, command=command, message=message
-        )
         return await policy.apply_procurement_payment_evidence_payload(
             payload=payload,
             message=message,
@@ -1157,9 +1144,6 @@ async def _invoke_writer(
             and (human_override or source_correction)
         )
         else "business_agent_semantic_v1"
-    )
-    payload = await _attach_multi_payment_source_slot(
-        payload, candidate=candidate, command=command, message=message
     )
     return await apply_trade_ledger_result(
         record_type=record_type,
@@ -1195,6 +1179,7 @@ async def _simulate_writer(
     command: dict[str, Any],
 ) -> dict[str, Any]:
     policy = compiler_policy().owner
+    _BOOKING.set((db, candidate, command))
     if candidate.record_type == "growth_daily_log":
         return await policy.validate_growth_owner_command_readonly(
             db,
@@ -1333,13 +1318,9 @@ async def _simulate_writer(
             confirmed_correction=confirmed,
         )
     if candidate.record_type == "procurement_payment_evidence":
-        message = await _wechat_message(db, command)
-        preview_payload = await _attach_multi_payment_source_slot(
-            deepcopy(command["payload"]), candidate=candidate, command=command, message=message
-        )
         return await policy.preview_procurement_payment_evidence_payload(
-            payload=preview_payload,
-            message=message,
+            payload=deepcopy(command["payload"]),
+            message=await _wechat_message(db, command),
             db=db,
             human_confirmed=_human_confirmed(command),
             source_correction=_overridden(command, "source_correction"),
@@ -1379,14 +1360,10 @@ async def _simulate_writer(
         )
     # 其余类型：预览就是登记的写入口本身带“只预览”（写入口没声明只预览的照旧报技术错误）。
     try:
-        message = await _wechat_message(db, command)
-        preview_payload = await _attach_multi_payment_source_slot(
-            deepcopy(command["payload"]), candidate=candidate, command=command, message=message
-        )
         return await apply_trade_ledger_result(
             record_type=candidate.record_type,
-            payload=preview_payload,
-            message=message,
+            payload=deepcopy(command["payload"]),
+            message=await _wechat_message(db, command),
             db=db,
             source_kind="business_agent_semantic_v1",
             dry_run=True,
@@ -1466,7 +1443,8 @@ async def _corrected_ledger_document(
         if decision is None or decision.state != "consumed" or decision.record_type != candidate.record_type:
             continue
         readback = decision_row_payload(decision).get("readback") or {}
-        name = (readback.get("owner_result") or {}).get("ledger_document") if readback.get("verified") is True else None
+        written = (readback.get("owner_result") or {}) if readback.get("verified") is True else {}
+        name = written.get("ledger_document") or written.get("payment_ref")
         if name:
             return str(name)
     return None
@@ -2252,6 +2230,7 @@ async def apply_owner_command(
             candidate=candidate,
             command=current.normalized_command,
         )
+        _JUST_BOOKED.set({**_JUST_BOOKED.get(), candidate.source_key: result.get("payment_ref") or result.get("erp_docname")})
         await db.flush()
         error = _result_error(result)
         if error:
@@ -2479,6 +2458,11 @@ async def readback_owner_apply(
                 preview.expected_tables
             )
             formal_verified = bool(formal_probe.get("verified"))
+        elif apply_result.status == "applied" and (documents := await _submitted_documents(apply_result.owner_result)):
+            # 账本收下就回了单号，认单号，不再把整单重排一遍来比。为什么：重排答的是“现在还会不会这么写”，不是“写成了没有”，
+            # 单写对了也报“没读成”，值班台会照着再办一遍（21072 发货、20900 赠样、21090 退货）。
+            formal_probe = {"strategy": "ledger_receipt", "status": "duplicate", "command_hash": preview.command_hash,
+                            "documents": documents}
         else:
             post_apply_preview = await preview_owner_command(
                 db,
@@ -2508,53 +2492,27 @@ async def readback_owner_apply(
             if (
                 apply_result.status == "applied"
                 and post_apply_preview.status == "ready"
+                and candidate.record_type == "return_dispatch"
                 and not review_partition_scope(
                     candidate.record_type,
                     preview.normalized_command,
                     agent_name=candidate.agent_name,
                 )
             ):
-                if candidate.record_type == "return_dispatch":
-                    applied_case_id = (apply_result.owner_result or {}).get("return_case_id")
-                    repreview_case_id = (
-                        ((post_apply_preview.preview_result or {}).get("return_case_preview") or {})
-                        .get("preview")
-                        or {}
-                    ).get("target_case_id")
-                    if applied_case_id is not None and repreview_case_id == applied_case_id:
-                        formal_probe["return_case_id"] = applied_case_id
-                        required_statuses = (*required_statuses, "ready")
-                else:
-                    direct_erp_doc = await _verify_direct_erp_doc_submitted(apply_result.owner_result)
-                    if direct_erp_doc is not None:
-                        formal_probe["direct_erp_doc"] = direct_erp_doc
-                        required_statuses = (*required_statuses, "ready")
+                applied_case_id = (apply_result.owner_result or {}).get("return_case_id")
+                repreview_case_id = (
+                    ((post_apply_preview.preview_result or {}).get("return_case_preview") or {})
+                    .get("preview")
+                    or {}
+                ).get("target_case_id")
+                if applied_case_id is not None and repreview_case_id == applied_case_id:
+                    formal_probe["return_case_id"] = applied_case_id
+                    required_statuses = (*required_statuses, "ready")
             formal_mismatches = _repreview_readback_mismatches(
                 preview,
                 post_apply_preview,
                 required_statuses=required_statuses,
             )
-            # A blocked re-preview has no result to price; the failed readback
-            # already carries its block reason through repreview_status.
-            if not formal_mismatches and candidate.record_type == "sales_batch" and any(
-                isinstance(entry, dict)
-                and entry.get("pricing_input_unit_price") is not None
-                for entry in preview.normalized_command["payload"].get("entries") or []
-            ):
-                pricing_readback = await owner_policy.readback_sales_batch_pricing(
-                    db,
-                    payload=preview.normalized_command["payload"],
-                    message=message,
-                    owner_result=apply_result.owner_result,
-                    repreview_result=post_apply_preview.preview_result or {},
-                    command_hash=preview.command_hash,
-                    idempotency_key=candidate.idempotency_key,
-                )
-                formal_probe["sales_pricing"] = pricing_readback
-                formal_mismatches.extend(
-                    {"check": f"sales_pricing:{item['field']}", **item}
-                    for item in pricing_readback["field_mismatches"]
-                )
     if formal_verified is False:
         formal_mismatches.append(
             {
@@ -2594,35 +2552,22 @@ async def readback_owner_apply(
 
 
 # 写后回读严禁将未幂等落库的 "ready" / "context_reconcile_ready" 当成已验证通过（#4129）：
-# 仅认已落库幂等态（duplicate / context_only）；
-# 若写入结果显式返回了 erp_docname，另走注册组合能力直读 ERPNext 核实 docstatus == 1。
+# 仅认已落库幂等态（duplicate / context_only）。只有写入口没交回账本单号的（生长日报、报工这类）才走到重新预览。
 _REPREVIEW_VERIFIED_STATUSES = (
     "duplicate",
     "context_only",
 )
 
 
-async def _verify_direct_erp_doc_submitted(owner_result: dict[str, Any] | None) -> dict[str, Any] | None:
-    """当写后重预览返回 ready 但写入结果显式带回 erp_docname 时，经组合能力直读 ERPNext 核实单据已提交（docstatus=1）。"""
-    if not isinstance(owner_result, dict):
-        return None
-    docname = str(owner_result.get("erp_docname") or "").strip()
-    doctype = str(owner_result.get("erp_doctype") or "").strip()
-    if not docname or not doctype:
-        return None
-    from backend.architecture.profile_registry import get_runtime_registry
+async def _submitted_documents(owner_result: dict[str, Any]) -> list[str]:
+    """这次写成、账本上已提交的单号。库存写口交回的是写完按来源从账本重读、只留已提交的，不用再查；其余拿交回的单号现查一次。"""
+    if documents := (owner_result.get("inventory_stock") or {}).get("documents"):
+        return list(documents)
+    from .business_agent_owner_execution import _filter_submitted_source_reference_documents
 
-    erp_cls = get_runtime_registry().resolve_capability("platform.operations.composition", "ErpClient")
-    erp = erp_cls.from_settings()
-    try:
-        doc = await erp.get(doctype, docname, live=True)
-    except Exception:
-        return None
-    finally:
-        await erp.close()
-    if not isinstance(doc, dict) or int(doc.get("docstatus") or 0) != 1:
-        return None
-    return {"doctype": doctype, "name": docname, "docstatus": 1}
+    name = str(owner_result.get("erp_docname") or owner_result.get("payment_ref") or "").strip()
+    pairs = [(owner_result.get("erp_doctype") or "Payment Entry", name)] if name else []
+    return [name for _, name in await _filter_submitted_source_reference_documents(pairs)]
 
 
 def _apply_readback_mismatches(

@@ -8,6 +8,7 @@ from frappe.utils import flt, get_datetime, get_time, getdate, nowtime
 from bizhub_erp.ledger_apply import WRITER_ROLE, _active_by_key, _attach, _decoded_files, _fresh_key, _refs, write_gate
 from bizhub_erp.money_common import _company, _request
 from bizhub_erp.procurement_money import _number
+from bizhub_erp.same_one import same_one
 
 ORDER = "Subcontracting Order"
 RECEIPT = "Subcontracting Receipt"
@@ -458,11 +459,23 @@ def _receive(request, company, files):
     day = getdate(request["posting_date"])
     if min(amounts.values()) < 0 or not sum(amounts.values()):
         frappe.throw("回收须有正数量")
+    prior = _active(RECEIPT, key)
+    if not prior:
+        # 来源键照读数算，再读一遍数变了键就变；值班台手工记的也没有这个键。认它挂在哪条消息上（#4985，消息 21130）。
+        item = request["item_code"]
+        seen = same_one({"doctype": RECEIPT, "where": {"company": company}, "redo": request.get("redo"), "distinct_from": request.get("distinct_from"), "rows": [{
+            "party": selected and frappe.db.get_value(ORDER, selected, "supplier") or request["supplier"], "day": str(day), "messages": request.get("messages"),
+            "goods": [{"item_code": item, "qty": amounts["good"] + amounts["uncoated"], "rejected_qty": amounts["defective"] + amounts["scrap"]}]}]})
+        if seen["status"] == "recorded":
+            name = seen["names"][0]
+            return {"docs": {"subcontracting_order": frappe.db.get_value(f"{RECEIPT} Item", {"parent": name}, "subcontracting_order"), "subcontracting_receipt": name}, "created": 0}
+        # 一条消息送回几种规格，各是各的；同一种货、数不一样才停下来问。
+        if seen["status"] == "ask" and frappe.db.exists(f"{RECEIPT} Item", {"parent": ["in", seen["names"]], "item_code": item}):
+            return {"status": "needs_review", "created": 0, "risk_code": "formal_relation_ambiguous", "error": seen["fact"] + seen["then"], "asked": seen}
     if not selected:
-        if prior := _active(RECEIPT, key):
-            selected = prior.items[0].subcontracting_order
-        else:
+        if not prior:
             frappe.throw("coating_outbound_required：请选择委外订单")
+        selected = prior.items[0].subcontracting_order
     order = frappe.get_doc(ORDER, selected, for_update=True, check_permission="read")
     handover = request.get("handover")
     if (order.docstatus != 1 or order.company != company or getdate(order.transaction_date) > day
@@ -479,7 +492,7 @@ def _receive(request, company, files):
     sent = request.get("source_sent_quantity")
     if sent is not None and _number(sent) != flt(line.qty):
         frappe.throw("coating_sent_quantity_mismatch：原话已发数和委外订单对不上")
-    if prior := _active(RECEIPT, key):
+    if prior:
         final = _active(RECEIPT, key + HANDOVER) if handover else prior
         actual = _receipt_totals(final.items) if final else Counter()
         recorded, offset = flt(prior.get(RECORDED_QTY)), flt(prior.get(DIRECT_SHIP_OFFSET))

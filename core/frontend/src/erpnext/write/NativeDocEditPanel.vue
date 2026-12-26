@@ -45,7 +45,7 @@ const changes = computed<Change[]>(() => form.value.flatMap(f => {
   if (numeric(f) && before !== '' && after !== '' && Number(before) === Number(after)) return []
   return before !== after ? [{ ...f, before, after }] : []
 }))
-const verbs: Record<Mode,string> = { edit: '保存', cancel: '作废', close: '关闭订单', reopen: '重开订单', note: '登记备注', duty: '交给值班台' }
+const verbs: Record<Mode,string> = { edit: '保存', cancel: '作废', close: '关闭订单', reopen: '重开订单', note: '登记备注', duty: '交给记账员' }
 const summary = computed(() => props.label || '更正或作废')
 const needsReason = computed(() => mode.value !== 'edit' || revision.value)
 const inputErrors = ref(new Map<string, string>())
@@ -158,7 +158,7 @@ async function confirm() {
     if (mode.value === 'duty') {
       await askDutyToFix(doc.value.doctype, doc.value.name, reason.value.trim())
       open.value = false
-      toast.success('已交给值班台，改好了在“要你处理”里告诉你')
+      toast.success('已交给记账员，改好了在“要你处理”里告诉你')
       return
     }
     if (!progress.value.written && JSON.stringify(await readLayoutFor(doc.value)) !== JSON.stringify(layout.value))
@@ -198,7 +198,7 @@ function finished() { open.value = false; emit('saved', props.name || '') }
             <option v-else value="close">关闭订单</option>
           </template>
           <option value="cancel">作废单据</option>
-          <option v-if="dutyReceiver" value="duty">交给值班台改</option>
+          <option v-if="dutyReceiver" value="duty">交给记账员改</option>
         </select></label>
       </fieldset>
       <UiButton v-if="moneyForm(doctype) && canCancel && mode === 'edit' && !preview && form.some(f => !f.readonly)"
@@ -234,7 +234,7 @@ function finished() { open.value = false; emit('saved', props.name || '') }
         </fieldset>
         <template v-else>
           <p v-if="mode === 'cancel'">确认后原单作废，相应库存或往来账由系统冲回。<template v-if="together.length">一起记的{{ say(together) }}也一起作废，已经收付的款留作预收预付。</template></p>
-          <p v-else-if="mode === 'duty'">确认后交给值班台：它对着原图查清、改好，再告诉你一声。</p>
+          <p v-else-if="mode === 'duty'">确认后交给记账员：它对着原图查清、改好，再告诉你一声。</p>
           <p v-else-if="revision">确认后将在同一笔操作内作废原单并提交修订版。若库存或关联校验未通过，原单保持不变。<template
             v-if="bookedAsPair(doc) && !Number(doc.is_return) && ['Delivery Note', 'Purchase Receipt'].includes(doctype)">一起记的应收应付会跟着改，已经收付的款挂回来。</template></p>
           <p v-else-if="mode !== 'edit'">{{ verbs[mode] }}</p>

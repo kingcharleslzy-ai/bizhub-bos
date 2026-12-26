@@ -200,10 +200,10 @@ interface Row {
   work?: DutyWork
 }
 const dutyTags = {
-  working: { meaning: 'plan', text: '值班台在办' },
+  working: { meaning: 'plan', text: '记账员在办' },
   // 交开发的叫法看事项本身（读消息入账的才叫“入账受阻”），见 dutyTag
   dev: { meaning: 'error', text: '交开发处理' },
-  paused: { meaning: 'error', text: '值班台已暂停' },
+  paused: { meaning: 'error', text: '记账员已暂停' },
   technical: { meaning: 'error', text: '读单出错' },
 } satisfies Record<DutyWork['state'], Row['tag']>
 
@@ -247,7 +247,7 @@ const listSettled = computed(() => {
   const reads = historyMode.value ? [closed] : [open]
   return reads.every((read) => read.data != null || Boolean(read.error))
 })
-const emptyText = computed(() => ({ todo: '现在没有要你处理的事', duty: '值班台手上没有在办的事',
+const emptyText = computed(() => ({ todo: '现在没有要你处理的事', duty: '记账员手上没有在办的事',
   anomaly: board.failures.ready.value ? '现在没有异常' : '读单异常尚未核对', watch: '现在没有关注' })[tab.value])
 
 // 模块筛选带数：数的是当前标签里的条目（按 inModule 同一个认法，归入库存的子模块也参与计数）。
@@ -354,7 +354,7 @@ const composeCopy = computed(() => {
   if (composeMode.value === 'close') return { label: '为什么结案', placeholder: '写一句为什么结案', action: '确认结案' }
   return current.value?.asking
     ? { label: '你的回答', placeholder: '自己写一句回答', action: '回答' }
-    : { label: '交代怎么处理', placeholder: '例如：这单是自提，无需快递单号', action: '交给值班台' }
+    : { label: '交代怎么处理', placeholder: '例如：这单是自提，无需快递单号', action: '交给记账员' }
 })
 function submitCompose(item: AttentionItem, asking?: Asking) {
   if (composeMode.value === 'watch') void act(item, 'watch')
@@ -438,11 +438,11 @@ function entrySettled(key: string) {
 function sendInstruction(item: AttentionItem, asking?: Asking) {
   const text = reply.value.trim()
   if (!text) return
-  void say(item, text, '已提交，等待值班台接手。', asking)
+  void say(item, text, '已提交，等待记账员接手。', asking)
 }
 
 function askForManualReview(item: AttentionItem) {
-  void say(item, '这件事先放着，请转人工核对，等我确认以后再继续处理。', '已请值班台转人工核对。')
+  void say(item, '这件事先放着，请转人工核对，等我确认以后再继续处理。', '已请记账员转人工核对。')
 }
 
 // 转关注、结案都要写一句原因（就地展开的那一行里写）；关注的快捷结案带固定说法，那一行里写了就接在后面。
@@ -487,7 +487,7 @@ async function act(item: AttentionItem, kind: 'watch' | 'restore' | 'close' | 'n
     }
     return
   }
-  await say(item, text, '已交给值班台办，改好后这条会自己换到对应标签。')
+  await say(item, text, '已交给记账员办，改好后这条会自己换到对应标签。')
 }
 
 function refreshOpen() {
@@ -618,21 +618,21 @@ onBeforeUnmount(() => {
             </template>
 
             <template #lead>
-              <section v-if="current.work" class="attention-workbench__work" aria-label="值班台在办">
+              <section v-if="current.work" class="attention-workbench__work" aria-label="记账员在办">
                 <p class="attention-workbench__kicker">
                   <template v-if="current.work.state === 'working'">
-                    {{ current.work.until ? `值班台正在处理 · ${shortTime(current.work.at)} 接手` : `交给值班台 · ${shortTime(current.work.at)}` }}
+                    {{ current.work.until ? `记账员正在处理 · ${shortTime(current.work.at)} 接手` : `交给记账员 · ${shortTime(current.work.at)}` }}
                   </template>
                   <template v-else-if="current.work.state === 'dev'">程序在修 · {{ shortTime(current.work.at) }} 转交</template>
-                  <template v-else>值班台已暂停</template>
+                  <template v-else>记账员已暂停</template>
                 </p>
                 <p v-if="current.work.text" class="attention-workbench__question">{{ current.work.text }}</p>
-                <p v-else class="attention-workbench__mute">值班台还没记进度。</p>
+                <p v-else class="attention-workbench__mute">记账员还没记进度。</p>
                 <UiButton variant="link" @click="openCompose('reply')">自己写一句交代</UiButton>
               </section>
 
-              <section v-if="current.asking" class="attention-workbench__ask" aria-label="值班台问你">
-                <p class="attention-workbench__kicker">值班台问你 · {{ shortTime(current.asking.at) }}</p>
+              <section v-if="current.asking" class="attention-workbench__ask" aria-label="记账员问你">
+                <p class="attention-workbench__kicker">记账员问你 · {{ shortTime(current.asking.at) }}</p>
                 <p class="attention-workbench__question">{{ readable(current.asking.question) || '请核对这件事后回复。' }}</p>
                 <AskingAnswers :options="current.asking.suggestions" :disabled="busy" @pick="pickSuggestion" />
               </section>
@@ -663,7 +663,7 @@ onBeforeUnmount(() => {
                 <UiButton :disabled="busy" @click="settleReview(selected, reviewAction.skip)">跳过不用记</UiButton>
               </div>
               <p v-if="current.work?.state !== 'paused' && stall >= DUTY_STALL_LIMIT" class="attention-workbench__stall" role="status">
-                值班台已经连续 {{ stall }} 次接手这件事都没办下去。可以自己写一句交给值班台继续办。
+                记账员已经连续 {{ stall }} 次接手这件事都没办下去。可以自己写一句交给记账员继续办。
               </p>
               <div class="attention-workbench__reply">
                 <UiButton v-if="current.work" :disabled="busy" @click="askForManualReview(selected)">请转人工核对</UiButton>
@@ -676,7 +676,7 @@ onBeforeUnmount(() => {
                 <!-- 已经交给值班台的，由它办完再说；要改主意先收回来。 -->
                 <template v-else-if="!selected.waiting && !holderOf(selected)?.duty">
                   <UiButton :disabled="busy" @click="openCompose('watch')">转为关注</UiButton>
-                  <UiButton :disabled="busy" @click="openCompose('close')">让值班台结案</UiButton>
+                  <UiButton :disabled="busy" @click="openCompose('close')">让记账员结案</UiButton>
                 </template>
                 <UiButton variant="link" :disabled="busy" @click="openCompose('reply')">自己写一句</UiButton>
               </div>

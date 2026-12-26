@@ -239,10 +239,11 @@ class NativeAction:
                 raise ValueError(f"原单 {request.original} 上的 {source.get('item_name') or source.get('item_code') or '这一行'} 缺单价")
         return originals
 
-    async def preview(self, erp, request: Movement, company: str, *, drafts=False):
-        original, key = await self.original(erp, request, company)
-        key = await self.seat(erp, key)
-        existing = await self.existing(erp, key, drafts=drafts)
+    async def preview(self, erp, request: Movement, company: str, *, drafts=False, key=None):
+        original, fixed = await self.original(erp, request, company)
+        settled = key  # 读单先问过账本、键也定了；录入页按凭证号认自己那张
+        key = settled or await self.seat(erp, fixed)
+        existing = None if settled else await self.existing(erp, key, drafts=drafts)
         if existing and existing.get("docstatus") == 1:
             self.check_recorded(existing, key, request, company)
             return dict(status="recorded", document=existing["name"], doctype=self.target, key=key), None
@@ -502,32 +503,34 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
                 preview=dry_run, grant=grant, linked=sorted(linked))
             preview = {"status": "recorded" if recorded else "preview"}
         else:
-            party = None if original else await direct.ledger_party(db, payload, party_role)
-            request.occurrence = f"wechat:{message.id}:{payload.get('source_slot') or ''}" + digest_json(sorted(
+            party = original.get(party_role) if original else await direct.ledger_party(db, payload, party_role)
+            request.occurrence = f"wechat:{message.id}:" + digest_json(sorted(
                 [line.item_code or line.item_name or line.line, str(line.qty and line.qty.normalize())] for line in request.lines))
-            key = await action.seat(erp, action.key(company, party or original.get(party_role), request)
-                                    + (":ahead" if crediting and record_type == "sales_return" else ""))
+            key = action.key(company, party, request) + (":ahead" if crediting and record_type == "sales_return" else "")
             masters, money, doc, complete = [], None, None, False
             # 先认这次是不是记过，没记过才去找原单：刚好发完、退完以后再回头找，原单上已经没有余量，会认不出来。
-            recorded_doc = await action.existing(erp, key)
+            seen = await direct.seen_before(erp, request, message, target=action.target, company=company, party=party,
+                                            day=direct.business_day(payload, message, original), key=key)
+            changed = ordering and seen.get("kind") == "number"  # 同一个订单号、写的不一样：说清哪里不一样，下面选上那张就能改
+            if seen["status"] == "ask" and not changed and seen["kind"] not in ("paper", "alike"):
+                raise direct.likely_recorded(seen, action.target)
+            recorded_doc = await erp.get(action.target, seen["names"][0], live=True) if changed or seen["status"] == "recorded" else None
+            key = (recorded_doc or {}).get("bizhub_source_key") or seen.get("key") or key
             if not recorded_doc and action.target == "Purchase Receipt":
                 request = await direct.settle_rejects(erp, request, company)
             if not recorded_doc or crediting and record_type == "sales_return":
                 if record_type not in direct.DIRECT:
-                    request, original, told = await returns.settle(
-                        erp, request, original, source=action.source, company=company, party=party or original.get(party_role))
+                    request, original, told = await returns.settle(erp, request, original, source=action.source, company=company, party=party)
                 elif original:
                     request = direct.settle_rows(request, original, action.progress)
                 day = direct.business_day(payload, message, original)
             if recorded_doc:
                 name, recorded, preview = recorded_doc["name"], True, {"status": "recorded", "document": recorded_doc["name"]}
-                if crediting and not returns.same_credit(recorded_doc, request):
-                    raise direct.NeedsAnswer(f"凭证号 {request.voucher} 已经记在 {name}，这次的数不一样。是同一次就点“不入账”；是另一次，把凭证号改对再入账")
-                if ordering and (differs := orders.compare(request, recorded_doc, target=action.target)[2]):
+                if ordering and not seen.get("own") and (differs := orders.compare(request, recorded_doc, target=action.target)[2]):
                     raise direct.NeedsAnswer(f"订单号 {request.voucher} 已经记在 {name}，这次不一样：{'；'.join(differs)}。"
                                              "要照这次的改，在下面选上那张订单；是另一张，把订单号改对再入账")
-                if not (crediting or ordering):
-                    action.check_recorded(recorded_doc, key, request, company)
+                if changed:
+                    raise direct.likely_recorded(seen, action.target)
             elif crediting:
                 money, doc = await returns.credit_only(erp, request, original)
             elif ordering or not original:
@@ -537,15 +540,14 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
                 # 照订单发货时按订单价开应收，不再停。
                 guessed = direct.unpriced_text(request, doc["items"])
             elif grant:
-                preview, doc = await action.preview(erp, request, company)
+                preview, doc = await action.preview(erp, request, company, key=key)
             else:
                 preview = await action.suggest(erp, request, company)
                 doc = {"company": company, "customer": original.get("customer"), "supplier": original.get("supplier"), "items": preview["lines"]}
             if not recorded:
                 preview = {"status": "preview", "doctype": action.target, "lines": doc["items"], "affects_stock": not (ordering or crediting)}
-                replaced = await direct.require_distinct_movement(db, erp, request, {**doc, "posting_date": day, "transaction_date": day},
-                                                                  target=action.target, order=original if record_type in direct.DIRECT else None,
-                                                                  message_id=int(message.id), messages=numbers, unpriced=guessed)
+                replaced = await direct.require_distinct_movement(erp, request, doc, seen, target=action.target,
+                                                                  order=original if record_type in direct.DIRECT else None, unpriced=guessed)
                 if crediting:
                     told, doc = told + returns.credit_text(request, money), None
                 elif record_type == "sales_return":
@@ -568,7 +570,7 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
                         await direct.void_billed(erp, replaced)
                     booked = await book(preview=dry_run)
                     if not dry_run:
-                        await direct.hang_ticket(erp, booked, party or original.get(party_role))
+                        await direct.hang_ticket(erp, booked, party)
                 name = None if dry_run else booked.get(action.target) or (await action.existing(erp, key))["name"]
             if record_type == "sales_return" and not dry_run and (crediting or complete):
                 records = resolve(ledger, "ErpClient").for_reader_records()

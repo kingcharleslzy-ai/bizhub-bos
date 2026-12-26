@@ -3,11 +3,12 @@
 import { Marked } from 'marked'
 import cjkFriendly from 'marked-cjk-friendly'
 import DOMPurify from 'dompurify'
+import { sayDuty } from '@/utils/businessText'
 
 // 官方规则里 **…。** 后面紧跟汉字不算加粗，星号会露出来；用现成的中日韩扩展补上。
 const marked = new Marked(cjkFriendly())
 
 export function markdownHtml(text: string): string {
-  const html = marked.parse(text || '', { gfm: true, breaks: true, async: false }) as string
+  const html = marked.parse(sayDuty(text || ''), { gfm: true, breaks: true, async: false }) as string
   return DOMPurify.sanitize(html, { USE_PROFILES: { html: true } })
 }

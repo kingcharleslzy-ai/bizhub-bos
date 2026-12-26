@@ -198,14 +198,6 @@ async def credit_only(erp, request, original: dict[str, Any]) -> tuple[dict[str,
     return money, {"customer": original["customer"], "grand_total": -float(money["amount"]), "items": rows}
 
 
-def same_credit(doc: dict[str, Any], request) -> bool:
-    """同一个凭证号已经减过的那张，和这次是不是一回事。"""
-    if request.record_type == "allowance":
-        wanted = request.allowance_total or sum(((line.qty or 0) * (line.allowance_rate or 0) for line in request.lines), Decimal(0))
-        return abs(Decimal(str(doc["grand_total"]))) == wanted
-    return sorted((row["item_code"], -Decimal(str(row["qty"]))) for row in doc["items"]) == sorted((line.item_code, line.qty) for line in request.lines)
-
-
 def credit_text(request, money: dict[str, Any] | None) -> str:
     """应收怎么减，说给点的人听。"""
     if not money:

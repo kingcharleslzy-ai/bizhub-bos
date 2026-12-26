@@ -900,14 +900,18 @@ def waybill_updates(have, wanted):
 
 
 def _shape(doc, template):
-    """只比原生业务内容；ERPNext 自动补的编号、金额、说明和技术字段不参与。"""
+    """只比原生业务内容；ERPNext 自动补的编号、金额、说明和技术字段不参与。
+
+    折扣两栏不比，只比单价：只有白送行写它，账本再按价目自己改（有价目补出折扣额、没价目清成 0），
+    比了就把同一张发货当成改过，要作废重开（21072 补货、20900 赠样）。"""
     numeric = {'qty', 'valuation_rate', 'basic_rate', 'conversion_factor', 'allow_zero_valuation_rate',
                'process_loss_qty', 'bizhub_reported_loss_g',
                'set_basic_rate_manually', 'use_serial_batch_fields', 'set_posting_time', 'bizhub_no_vat_invoice'}
     result = {}
     for key, expected in template.items():
         if key in {'bizhub_source_key', 'bizhub_source', 'remarks', 'bizhub_correction_remarks', 'instructions',
-                   'amended_from', 'description', 'bizhub_no_vat_invoice_basis', *WAYBILL_FIELDS}:
+                   'amended_from', 'description', 'bizhub_no_vat_invoice_basis', 'discount_percentage', 'discount_amount',
+                   *WAYBILL_FIELDS}:
             continue
         value = doc.get(key)
         if key == 'items':

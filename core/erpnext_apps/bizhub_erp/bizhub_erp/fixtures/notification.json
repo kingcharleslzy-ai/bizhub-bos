@@ -29,13 +29,13 @@
     "document_type": "VAT Invoice",
     "event": "Submit",
     "condition_type": "Python",
-    "condition": "(doc.grand_total or 0) > 0 and doc.beyond_tolerance and not doc.party_held",
+    "condition": "doc.direction == '进项' and doc.invoice_status not in ('已作废', '已红冲-全额') and doc.beyond_tolerance and not doc.party_held",
     "subject": "BizHub 增值税发票按先后也分不下｜{{ doc.invoice_no | e }}",
     "message_type": "Plain Text",
     "message": "{{ doc.direction }}票 {{ doc.invoice_no | e }}，对方 {{ doc.party_name | e }}，按记账日期从早到晚分完，还有 {{ '%.2f' | format(doc.unallocated_amount) }} 没有{{ '销售单' if doc.direction == '销项' else '采购应付单' }}可分（票开多了、预开，或对方认错），请核对这家的总数。",
     "recipients": [
       {
-        "receiver_by_role": "Accounts User"
+        "receiver_by_role": "BizHub 值班台"
       }
     ]
   },

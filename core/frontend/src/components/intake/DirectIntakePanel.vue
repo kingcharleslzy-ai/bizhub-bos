@@ -6,7 +6,7 @@ import { computed } from 'vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiTag from '@/components/ui/UiTag.vue'
 import {
-  INTAKE_ACCEPT, INTAKE_MAX_FILES, SUBMISSION_STATUS_LABELS, queueWord, receiptHeadline, useDirectIntake, useSubmissionDetail,
+  INTAKE_ACCEPT, INTAKE_MAX_FILES, SUBMISSION_STATUS_LABELS, queueWord, receiptHeadline, useDirectIntake, useReaderGap, useSubmissionDetail,
 } from '@/erpnext/directIntake'
 
 const props = withDefaults(defineProps<{ mobile?: boolean }>(), { mobile: false })
@@ -16,7 +16,13 @@ const size = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).
 const receipt = computed(() => intake.receipt.value)
 const headline = computed(() => receiptHeadline(receipt.value))
 const showDetail = computed(() => Boolean(detail.detail.value && receipt.value && detail.detail.value.receipt === receipt.value.receipt))
-async function openDetail() { if (receipt.value) await detail.load(receipt.value.receipt) }
+const { gap, canConnect, refresh } = useReaderGap(() => Boolean(receipt.value), () => receipt.value?.next_action === '待启用读单')
+const waiting = computed(() => receipt.value?.next_action.endsWith('读单') && !(showDetail.value && detail.detail.value?.status !== 'agent_pending') ? gap.value : '')
+async function openDetail() {
+  if (!receipt.value) return
+  void refresh()
+  await detail.load(receipt.value.receipt)
+}
 async function recall() {
   await intake.recall()
   if (showDetail.value) await openDetail()
@@ -63,7 +69,7 @@ function again() {
       <dl class="intake__facts">
         <div><dt>收件编号</dt><dd>{{ receipt.receipt }}</dd></div>
         <div><dt>原件</dt><dd>{{ receipt.item_count }} 件</dd></div>
-        <div><dt>下一步</dt><dd>{{ receipt.next_action }}</dd></div>
+        <div><dt>下一步</dt><dd>{{ waiting || receipt.next_action.replace('待启用读单', '等待读单') }} <UiButton v-if="waiting && canConnect" to="/customize/connectors">去接大模型</UiButton></dd></div>
       </dl>
       <p v-if="intake.error.value" class="intake__error" role="alert">{{ intake.error.value }}</p>
       <div class="intake__actions">
@@ -76,7 +82,7 @@ function again() {
 
       <p v-if="detail.error.value" class="intake__error" role="alert">{{ detail.error.value }}</p>
       <section v-if="showDetail && detail.detail.value" class="intake__detail" aria-label="收件详情">
-        <p class="intake__status">读单进度：{{ [SUBMISSION_STATUS_LABELS[detail.detail.value.status] || '处理中', queueWord(detail.detail.value.ahead)].filter(Boolean).join('，') }}</p>
+        <p class="intake__status">读单进度：{{ [SUBMISSION_STATUS_LABELS[detail.detail.value.status] || '处理中', queueWord(detail.detail.value.ahead, waiting)].filter(Boolean).join('，') }}</p>
         <ul class="intake__files">
           <li v-for="media in detail.detail.value.source?.media || []" :key="media.index">
             <span>{{ media.index }}. {{ media.filename }}</span><small>{{ size(media.bytes) }}</small>
@@ -102,7 +108,7 @@ function again() {
 .intake__headline :deep(.ui-tag) { font-size: var(--ds-fs-body); }
 .intake__facts { display: grid; gap: 6px; margin: 0; }
 .intake__facts div { display: flex; justify-content: space-between; gap: var(--ds-space-3); }
-.intake__facts dt { color: var(--ds-muted); font-size: var(--ds-fs-caption); }
+.intake__facts dt { flex: none; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .intake__facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .intake__detail { display: grid; gap: var(--ds-space-2); padding-top: var(--ds-space-3); border-top: 1px solid var(--ds-line); }
 .intake__status { margin: 0; color: var(--ds-secondary); font-size: var(--ds-fs-caption); }

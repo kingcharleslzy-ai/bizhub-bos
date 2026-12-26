@@ -9,10 +9,11 @@ from frappe.utils import flt
 from bizhub_erp.api import active_role_recipients
 from bizhub_erp.bizhub_erp.doctype.vat_invoice.vat_invoice import cents
 from bizhub_erp.ledger_apply import PURCHASE_RECEIPT_LINKS, carry_receipt_row, receipt_batch, _active_by_key, _linked, _purchase_receipts
+from bizhub_erp.master_apply import full_history_site
 from bizhub_erp.money_common import (
-	_allocations, _bank_side, _by_date, _company, _digest, _distinct_slotted_source, _identity_of, _note,
+	_allocations, _bank_side, _by_date, _company, _identity_of, _note,
 	_put_vat_invoice, _request, _run, _set_payment_allocations, _set_vat_allocations, _set_vat_face_lines,
-	_source_key, held, source_message,
+	_source_key, held, payment_on_book, source_message,
 )
 from bizhub_erp.native_attention import settings_for
 
@@ -90,6 +91,19 @@ def _masters(supplier, entity, *, item="", item_name="", uom="", stock_uom="", p
 	return actions
 
 
+def _archive_masters(supplier, entity):
+	"""税局票包里第一次打交道的店：全称由税局给，不是认出来的，所以可以当场建；编号照主档规矩取，不然整张票存不进去。"""
+	actions = _masters(supplier, entity)
+	if full_history_site() and actions and actions[0]["doctype"] == "Supplier":
+		number = frappe.db.get_value("Customer", {"customer_name": supplier}, "bizhub_party_id")   # 同一家已是客户的沿用它的号
+		if not number:
+			number = int(frappe.db.get_value("Series", "bizhub_party_id", "current", order_by="name") or 0) + 1
+			actions.insert(0, {"op": "master_allocate", "series": "bizhub_party_id", "expect": number,
+				"holders": [{"doctype": "Customer"}, {"doctype": "Supplier"}]})
+		next(row for row in actions if row.get("doctype") == "Supplier")["doc"]["bizhub_party_id"] = number
+	return actions
+
+
 def _real_reference(value):
 	value = _text(value)
 	return "" if value.startswith(("bizhub:", "bos:")) else value
@@ -102,47 +116,6 @@ def _supplier_payment(name, *, cancelled=False):
 	if doc.payment_type != "Pay" or doc.party_type != "Supplier" or doc.docstatus not in ((1, 2) if cancelled else (1,)):
 		frappe.throw("这笔单不是有效的供应方付款 " + name)
 	return doc
-
-
-def _group_payment_names(request, filters, amount, reference, *, identity=""):
-	values = (request.get("source_message"), *(request.get("source_message_ids") or ()))
-	messages = {source_message(value) for value in values} - {""}
-	if not messages:
-		return set()
-	rows = frappe.get_all(PAYMENT, filters={**filters, "bizhub_source_message": ["in", sorted(messages)]},
-		fields=["name", "reference_no", "paid_amount", "bizhub_source_key"])
-	return {row.name for row in rows if cents(row.paid_amount) == cents(amount)
-		and not (reference and (other := _real_reference(row.reference_no)) and reference != other)
-		and not _distinct_slotted_source(identity, _identity_of(row.get("bizhub_source_key")))}
-
-
-def _same_payment(request, identity, supplier, amount, reference):
-	doc = _source_doc(PAYMENT, identity, payment_type="Pay", party_type="Supplier")
-	filters = {"docstatus": 1, "payment_type": "Pay", "party_type": "Supplier", "party": supplier}
-	if request.get("source_message_ids"):
-		names = _group_payment_names(request, filters, amount, reference, identity=identity)
-		if doc:
-			names.add(doc.name)
-		if len(names) > 1:
-			frappe.throw("这组消息对应多张有效付款单，请先核对原付款：" + "、".join(sorted(names)))
-		if names and not doc:
-			doc = _supplier_payment(names.pop())
-			return doc, bool(doc.get("bizhub_source_key"))
-	if doc:
-		return doc, True
-	if reference:
-		name = frappe.db.get_value(PAYMENT, {**filters, "reference_no": reference, "paid_amount": amount}, "name")
-		if name:
-			return _supplier_payment(name), False
-	message = source_message(request.get("source_message"))
-	if message:
-		for row in frappe.get_all(PAYMENT, filters={**filters, "bizhub_source_message": message},
-				fields=["name", "reference_no", "bizhub_source_key"]):
-			other = _real_reference(row.reference_no)
-			if (not (reference and other and reference != other)
-					and not _distinct_slotted_source(identity, _identity_of(row.get("bizhub_source_key")))):
-				return _supplier_payment(row.name), False
-	return None, False
 
 
 def _purchase_allocations(rows):
@@ -168,37 +141,23 @@ def pay_supplier(payload=None):
 	total = _purchase_allocations(request.get("allocations"))
 	content = {"supplier": supplier, "amount": amount, "posting_date": posting, "mode": mode,
 		"reference_no": reference, "entity": entity, "allocations": total}
-	key = _source_key(request, f"{PREFIX}:payment", content)
-	identity = _identity_of(key)
-	if target := _text(request.get("payment_entry")):
-		# 更正入口指明改哪一笔（如现金改转账）：原付款没有来源键也能按原生作废＋修订更正，挂接照旧跟过去。
-		# 为什么：旧付款多半没有来源键，按流水号认出来会当成“内容不同的另一笔”拦下，所有者答了“改成转账”也落不了账（12-07）。
-		old, same_source = _supplier_payment(target), True
-		if old.party != supplier or cents(old.paid_amount) != cents(amount):
-			frappe.throw("更正付款不改供应方和金额，请核对原付款")
-	else:
-		old, same_source = _same_payment(request, identity, supplier, amount, reference)
-	if not old and request.get("reissue") is not True:
-		cancelled = _source_doc(PAYMENT, identity, docstatus=2, payment_type="Pay", party_type="Supplier")
-		if cancelled or _group_payment_names(request,
-				{"docstatus": 2, "payment_type": "Pay", "party_type": "Supplier", "party": supplier},
-				amount, reference, identity=identity):
-			frappe.throw("这笔付款已作废，原消息重交不再记")
+	identity = _identity_of(_source_key(request, f"{PREFIX}:payment", content))
+	old, seen = payment_on_book(request, "Supplier", supplier, amount, posting, identity)
+	if seen.get("status") == "ask":
+		return seen
 	if old:
 		linked = {name: value for (kind, name), value in _linked(old).items() if kind == INVOICE and cents(value) > 0}
-		if request.get("allocations") is None:
-			total = linked
-		if not request.get("entity"):
-			entity = _entity(old.get("payer_entity"))
-		old_reference = _real_reference(old.reference_no)
-		old_mode = _text(old.mode_of_payment)
-		reference = reference or old_reference
-		mode = mode or old_mode
-		same_details = (old.party == supplier and cents(old.paid_amount) == cents(amount)
-			and _date(old.posting_date) == posting and (not old_mode or old_mode == mode)
-			and (not old_reference or reference == old_reference)
-			and (not request.get("entity") or _entity(old.get("payer_entity")) == entity))
-		if same_details:
+		if not seen:
+			# 更正入口指明改哪一笔（如现金改转账）：按原生作废＋修订更正，挂接照旧跟过去（12-07）。没说原消息、只点单号的，不改供应方和金额。
+			if not request.get("rows") and (old.party != supplier or cents(old.paid_amount) != cents(amount)):
+				frappe.throw("更正付款不改供应方和金额，请核对原付款")
+			if request.get("allocations") is None:
+				total = linked
+			elif request.get("merge_allocations"):
+				total = {**linked, **total}
+			entity, reference, mode = entity or _entity(old.get("payer_entity")), reference or _real_reference(old.reference_no), mode or _text(old.mode_of_payment)
+		if seen or (old.party == supplier and cents(old.paid_amount) == cents(amount) and _date(old.posting_date) == posting
+				and mode == _text(old.mode_of_payment) and reference == _real_reference(old.reference_no) and _entity(old.get("payer_entity")) == entity):
 			# 后面的采购可能已用了这笔预付。重送付款原话不能把后续挂接撤掉。
 			if request.get("merge_allocations"):
 				if any(name in linked and cents(linked[name]) != cents(value) for name, value in total.items()):
@@ -210,14 +169,9 @@ def pay_supplier(payload=None):
 					return _run(request, [{"op": "reconcile", "doctype": PAYMENT, "name": old.name,
 						"allocations": _references(missing)}], f"补上付款 {old.name} 的采购挂接") | {"name": old.name}
 			return _done("payment", old.name, f"这笔付款已经记过（{old.name}）")
-		if not same_source:
-			frappe.throw(f"付款 {old.name} 的流水号或来源消息已记过，内容不同，请核对原付款")
-	if old:
 		identity = _identity_of(old.bizhub_source_key) or identity
-		if request.get("merge_allocations"):
-			total = {**linked, **total}
 		content.update(entity=entity, allocations=total, reference_no=reference, mode=mode)
-		key = _source_key({"source_key": identity}, f"{PREFIX}:payment", content)
+	key = _source_key({"source_key": seen.get("key") or identity}, f"{PREFIX}:payment", content)
 	if cents(sum(total.values())) > cents(amount):
 		frappe.throw("挂接合计超过付款金额")
 	actions = _masters(supplier, entity)
@@ -956,7 +910,9 @@ def cancel(payload=None):
 
 @frappe.whitelist(methods=["POST"])
 def put_vat_invoice(payload=None):
-	return _put_vat_invoice(_request(payload), "进项", PREFIX, prepare_party=_masters)
+	request = _request(payload)
+	return _put_vat_invoice(request, "进项", PREFIX,
+		prepare_party=_archive_masters if request.get("archive_import") is True else _masters)
 
 
 @frappe.whitelist(methods=["POST"])

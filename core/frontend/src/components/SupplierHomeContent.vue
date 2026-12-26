@@ -28,7 +28,7 @@ import { erpnextBoot } from '../erpnext/session'
 import ReadBlock from '../erpnext/ReadBlock.vue'
 import { useSupplierHistory, useSupplierPayables } from '../erpnext/supplierHome'
 import { purchaseLabel, supplierLink, unbilledPart, useSuppliers, type Supplier, type LedgerDocType } from '../erpnext/procurement'
-import { formatDecimalMoney as money } from '@/utils/salesDisplay'
+import { displayLedgerName, formatDecimalMoney as money } from '@/utils/salesDisplay'
 
 const props = defineProps<{ supplier: string; year: number; currentYear: number }>()
 const emit = defineEmits<{ select: [supplier: string, year: number] }>()
@@ -213,7 +213,7 @@ function refreshed() {
       <ReadBlock :reads="profileRead" label="供应商资料">
         <dl v-if="profile.doc" class="supplier-facts">
           <dt>全称</dt><dd>{{ profile.doc.supplier_name }}</dd>
-          <dt>分组</dt><dd>{{ profile.doc.supplier_group || '—' }}</dd>
+          <dt>分组</dt><dd>{{ displayLedgerName(profile.doc.supplier_group || '—') }}</dd>
           <dt>国家</dt><dd>{{ profile.doc.country || '—' }}</dd>
           <dt>账期</dt><dd>{{ profile.doc.payment_terms || '—' }}</dd>
           <dt>税号</dt><dd>{{ profile.doc.tax_id || '—' }}</dd>

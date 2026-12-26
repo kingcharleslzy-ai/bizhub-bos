@@ -354,6 +354,11 @@ class WorktoolBridgeClient:
         }
 
 
+def say_duty(text: str) -> str:
+    """对人一律叫“记账员”，只在发出去时换；存的、认的还是“值班台”（网页同一条在 businessText.ts，#4956）。"""
+    return text.replace("值班台", "记账员")
+
+
 async def send_worktool_text_to_recipient(
     *,
     recipient_name: str,
@@ -368,7 +373,7 @@ async def send_worktool_text_to_recipient(
     client = WorktoolBridgeClient()
     return await client.send_text_and_wait(
         recipient=recipient,
-        content=content,
+        content=say_duty(content),
         meta=meta,
         idempotency_key=idempotency_key,
         allow_duplicate=allow_duplicate,

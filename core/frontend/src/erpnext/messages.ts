@@ -10,6 +10,7 @@ import { useCall, useDoc, useList } from 'frappe-ui'
 import { watch } from 'vue'
 import { DIRECT_INTAKE_DECLARED } from './directIntake'
 import { lineSummary, type DocLine } from './lineDetails'
+import { sayDuty } from '@/utils/businessText'
 import { humanRemarks, markedJson, shortDate, sayStatus, useViewList, viewListCall, type DocumentFile } from './documents'
 import { erpnextBoot } from './session'
 
@@ -401,7 +402,7 @@ function readPresentation(read: ReadComment) {
   })
 }
 // 程序给每条来源加的“#消息号 ”前缀不给人看。
-const plainLine = (value: unknown) => humanRemarks(readCommentText(unescapeMarkdown(String(value ?? '')))
+const plainLine = (value: unknown) => humanRemarks(sayDuty(readCommentText(unescapeMarkdown(String(value ?? ''))))
   .replace(/#\d+\s*/g, '').trim())
 export function readExplanation(read: ReadComment | undefined): ReadExplanation {
   return read ? readPresentation(read).explanation : explainPresentation(null)

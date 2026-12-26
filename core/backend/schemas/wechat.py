@@ -2,11 +2,7 @@
 
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
-
-from backend.modules.platform.agent_runtime.agent_bundle_path_service import (
-    validate_agent_bundle_name,
-)
+from pydantic import BaseModel, Field
 
 
 class BusinessSourceCorrectionPreviewAction(BaseModel):
@@ -43,26 +39,3 @@ class BusinessSourceCorrectionApplyOut(BaseModel):
     readback: dict[str, Any] | None = None
     review_projection: dict[str, Any] | None = None
     risks: list[dict[str, Any]] = Field(default_factory=list)
-
-
-class TradeLedgerAgentRunAction(BaseModel):
-    business_date: str
-    bundle_name: str | None = None
-
-    @field_validator("bundle_name")
-    @classmethod
-    def validate_bundle_name(cls, value: str | None) -> str | None:
-        return validate_agent_bundle_name(value) if value is not None else None
-
-
-class TradeLedgerAgentRunOut(BaseModel):
-    business_date: str
-    status: str
-    runtime_fingerprint: str | None = None
-    processed_message_ids: list[int] = Field(default_factory=list)
-    batch_count: int = 0
-    review_count: int = 0
-    write_count: int = 0
-    usage: dict[str, int] = Field(default_factory=dict)
-    first_round_token_budget: int | None = None
-    agent_claim: dict[str, Any] = Field(default_factory=dict)

@@ -31,7 +31,7 @@ const SEGS: { key: Seg; label: string; empty: string }[] = [
   { key: 'todo', label: ATTENTION_LABELS.todo, empty: '现在没有要你回答的事' },
   { key: 'anomaly', label: ATTENTION_LABELS.anomaly, empty: '现在没有异常' },
   { key: 'watch', label: ATTENTION_LABELS.watch, empty: '现在没有关注的事' },
-  { key: 'duty', label: ATTENTION_LABELS.duty, empty: '值班台现在没有在办的事' },
+  { key: 'duty', label: ATTENTION_LABELS.duty, empty: '记账员现在没有在办的事' },
 ]
 // 选的段记在地址上（?seg=），今天页“全部 N 件”直接进“要你处理”。
 // 原来的“待审”段并进了“在办”（12-09），旧链接 ?seg=review 落到在办。

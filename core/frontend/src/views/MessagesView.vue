@@ -24,7 +24,7 @@ import ChatBubble from '@/components/chat/ChatBubble.vue'
 import ChatGroupList from '@/components/chat/ChatGroupList.vue'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
 import DirectIntakePanel from '@/components/intake/DirectIntakePanel.vue'
-import { canDirectIntake, queueWord } from '@/erpnext/directIntake'
+import { canDirectIntake, queueWord, useReaderGap } from '@/erpnext/directIntake'
 import AttentionReference from '@/components/attention/AttentionReference.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import type { TagMeaning } from '@/components/ui/tagMeaning'
@@ -354,7 +354,8 @@ function stateWord(row: MessageRow): MessageState {
     row.name === selectedName.value ? currentRead.value || latestRead.value.get(row.name) : latestRead.value.get(row.name))
 }
 // 搜索、按分类看时手里只有一部分在排队的，数出来不准，就不说。
-const queueText = (row: MessageRow) => (search.value || tagFilter.value ? '' : queueWord(queueAhead(failureCandidates.value?.data || [], row.name)))
+const queueText = (row: MessageRow) => (search.value || tagFilter.value ? '' : queueWord(queueAhead(failureCandidates.value?.data || [], row.name), gap.value))
+const { gap, canConnect } = useReaderGap(() => (failureCandidates.value?.data || []).some(row => row.bizhub_read_state === 'agent_pending'))
 function stateTag(row: MessageRow) {
   const text = [stateWord(row), queueText(row)].filter(Boolean).join('，')
   const labels = [...new Set(reviewByMessage.value.get(row.name)?.map(item => item.label))]
@@ -753,7 +754,8 @@ async function runMailNow() {
                   <p>{{ headline }}</p>
                   <p v-if="advice" class="messages-muted">建议：{{ advice }}</p>
                 </template>
-                <p v-else class="messages-muted">{{ stateWord(doc) === '不用记' ? '这条没有要记的业务。' : stateWord(doc) === '已入账' ? '已经记成单据。' : queueText(doc) ? `在排队等读单，${queueText(doc)}。读单一次读一张。几分钟还没动，到“定制 → 连接器”看看大模型接上没有。` : '读单结果没有留在这条消息上。' }}</p>
+                <p v-else-if="gap && doc.bizhub_read_state === 'agent_pending'" class="messages-muted">{{ gap }} <UiButton v-if="canConnect" to="/customize/connectors">去接大模型</UiButton></p>
+                <p v-else class="messages-muted">{{ stateWord(doc) === '不用记' ? '这条没有要记的业务。' : stateWord(doc) === '已入账' ? '已经记成单据。' : queueText(doc) ? `在排队等读单，${queueText(doc)}。读单一次读一张。几分钟还没动，到“定制 → 连接器”看看大模型还通不通。` : '读单结果没有留在这条消息上。' }}</p>
                 <p v-if="skipped.length">跳过 {{ skipped.length }} 处：{{ skipped.map((line) => [line.text, line.reason].filter(Boolean).join('，')).join('；') }}</p>
               </ReadBlock>
             </section>

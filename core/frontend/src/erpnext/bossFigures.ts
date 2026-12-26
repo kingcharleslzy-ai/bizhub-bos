@@ -1,6 +1,6 @@
 // 老板首屏严格五个数（第 2 批，方案 6.4）：账上资金、客户还欠、还欠供方、库存占款、本月净销售。
 // 读通用档案后端 figures（各格各有状态，按本人权限当场算）。电脑首屏和手机“今天”共用这一份读法和说法：
-// 有数、确实为零、未开账、无权查看、排队或没读到分开写，绝不把后四种写成 0；缺工资折旧等费用时不说“净利”。
+// 有数、为零、未开账、无权查看、排队或没读到分开写，绝不把后四种写成 0；缺工资折旧等费用时不说“净利”。
 // 缓存按站点、本人、权限、公司、月份隔离（liveResourceKey 自带账号与权限范围），换账号、换权限、换公司不串旧数。
 import * as profilePage from '@bizhub-desktop-profile/pageConfig'
 import { computed, ref, toValue, type MaybeRefOrGetter } from 'vue'
@@ -9,8 +9,9 @@ import { formatDecimalMoney } from '@bizhub-shared/presentationText'
 import { getBossFigures, liveResourceKey } from '@/api'
 import { hasPermission } from '@/stores/auth'
 import { privacyLocked, setOwnerMasking } from '@/privacyMask'
-import { deskSiteUrl } from './documents'
+import { deskSiteUrl, sayDay } from './documents'
 import { erpnextBoot, onErpnextSessionReset } from './session'
+import { openErpDocument } from './documentCard'
 import { originWarehouseLabel, type BossFigureKey, type BossFigureTarget } from './numberOrigin'
 
 // 五数口子只在通用档案的后端开着（走微信群和邮件收件的企业档案回“未启用”）：页面配置写了才出，免得给一块必错的首屏。
@@ -45,6 +46,7 @@ export interface BossFigureCell {
   invoices?: number
   movement?: OptionalReport
   gross_profit?: OptionalReport
+  unbilled?: OptionalReport & { amount?: string; documents?: { name: string; date: string; party: string; amount: string }[] }
 }
 export interface BossFiguresPayload {
   company: string
@@ -78,11 +80,19 @@ const STATE_TEXT: Record<Exclude<BossFigureState, 'value' | 'zero'>, string> = {
   error: '没读到',
 }
 
+const ZERO_TEXT: Record<BossFigureKey, string> = {
+  funds: '账上没有余额', receivable: '客户没有欠款', payable: '没有欠款', stock: '没有库存', net_sales: '本月还没有销售',
+}
+// 货动了、单还没开的：首页说明、是哪种货单、怎么补。
+const SENT = ['货已发，还没开销售单', 'Delivery Note', '到电脑的销售页记销售单，选上这张发货单。']
+const UNBILLED: Partial<Record<BossFigureKey, string[]>> = { receivable: SENT, net_sales: SENT,
+  payable: ['货已收，还没记应付', 'Purchase Receipt', '在电脑上点开收货单，再点“开应付单”。'] }
+
 export function bossMonth(today: string) {
   return today.slice(0, 7)
 }
 
-function subText(key: BossFigureKey, cell: BossFigureCell) {
+function countText(key: BossFigureKey, cell: BossFigureCell) {
   if (key === 'funds') {
     const pending = (cell.accounts || []).reduce((sum, row) => sum + (row.unreconciled || []).reduce((n, item) => n + item.count, 0), 0)
     return `${cell.accounts?.length || 0} 个账户${pending ? ` · ${pending} 笔未核` : ''}`
@@ -102,14 +112,17 @@ function view(key: BossFigureKey, cell: BossFigureCell | undefined, failed: bool
   }
   const value = Number(cell.value)
   if (!Number.isFinite(value)) return { key, label, state: 'error', text: STATE_TEXT.error, sub: '', mismatch: false, value: null, cell }
+  const { status, documents, amount } = cell.unbilled || {}
+  const waiting = documents?.length ? `另有 ${money(amount)} ${UNBILLED[key]?.[0]}` : status && status !== 'ok' ? `待开票的${STATE_TEXT[status]}` : ''
+  // 一张单都没有才说“没有”，正负相抵成零的照写几张；遮住金额时不写说明，“0 张”“没有欠款”都能反推出余额是零。
+  const sub = value || cell.vouchers || cell.rows || cell.invoices ? [countText(key, cell), waiting].filter(Boolean).join(' · ') : waiting || ZERO_TEXT[key]
   return { key, label, state: value === 0 ? 'zero' : 'value', text: formatDecimalMoney(value),
-    // 遮住金额时零和非零长得一样（不写“确实为零”），免得从说明反推出余额。
-    sub: value === 0 && !privacyLocked.value ? '确实为零' : subText(key, cell), mismatch: cell.check ? !cell.check.matches : false, value, cell }
+    sub: privacyLocked.value ? '' : sub, mismatch: cell.check ? !cell.check.matches : false, value, cell }
 }
 
 const money = (value: unknown) => formatDecimalMoney(Number(value ?? 0))
 
-/** 只有读到了数（含确实为零）的格子能点开来源；无权、未开账、排队、没读到都不去取明细，免得绕过汇总那格的权限。 */
+/** 只有读到了数（含零）的格子能点开来源；无权、未开账、排队、没读到都不去取明细，免得绕过汇总那格的权限。 */
 export const bossFigureOpenable = (item: BossFigureView) => item.state === 'value' || item.state === 'zero'
 
 /** 点开一个数时卡上列的构成和提醒（来源卡的 breakdown / note）。 */
@@ -137,6 +150,13 @@ export function bossFigureTarget(item: BossFigureView, month: string, currency?:
           ['return_amount', '本期退货'], ['closing_balance', '期末']]
         for (const [field, label] of words) breakdown.push({ key: field, label, text: money(cell.movement[field]), money: true })
       } else notes.push(cell.movement.status === 'forbidden' ? '期初与增减：当前账号无权查看。' : '期初与增减这次没读到。')
+    }
+    const waiting = cell.unbilled?.documents, [text, doctype, fix] = UNBILLED[item.key] || []
+    if (waiting?.length && text && doctype && fix) {
+      breakdown.push({ key: 'unbilled', label: `${text} · ${waiting.length} 张`, text: money(cell.unbilled?.amount), money: true },
+        ...waiting.map((doc) => ({ key: doc.name, label: `${sayDay(doc.date)} · ${doc.party}`, text: money(doc.amount), money: true,
+          open: () => openErpDocument(doctype, doc.name), action: '看这张' })))
+      notes.push(fix)
     }
     if (item.key === 'stock') notes.push('按成本计，不按售价估。')
     if (item.key === 'net_sales') {

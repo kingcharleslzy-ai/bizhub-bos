@@ -1548,6 +1548,13 @@ async def claimed_owner_reply(
     if not task_id or not claim_token or not answer_id:
         raise PermissionError("需要当前领件及本人答复")
     cleaned_answer_id = str(answer_id or "").strip()
+    if for_correction and cleaned_answer_id == f"{_SOURCE_EVIDENCE_PREFIX}tax-invoice":
+        # 税票是从税局同步来的，没有群消息；票面就是原件，只凭本件挂着的那一张办。
+        task = await _claimed(db, task_id, claim_token)
+        documents, finding = await _event_documents(task.event), str(answer_text or "").strip()
+        if {kind for kind, _ in documents} != {"VAT Invoice"} or len(finding) > 4000:
+            raise PermissionError("这件不是进项票补记，或核对说明超过 4000 字")
+        return task.event, finding, cleaned_answer_id, documents
     if allow_source_evidence and cleaned_answer_id.startswith(_SOURCE_EVIDENCE_PREFIX):
         evidence_ids = _parse_source_evidence_ids(cleaned_answer_id)
         canonical_id = f"{_SOURCE_EVIDENCE_PREFIX}{','.join(str(mid) for mid in evidence_ids)}"

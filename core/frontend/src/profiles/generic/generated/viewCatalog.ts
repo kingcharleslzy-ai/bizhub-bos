@@ -2,7 +2,7 @@
 // Source entries: backend/modules/*/view_catalog_entries.py
 import type { FactoryMenu, ViewCatalogEntry } from '@/profileContract'
 
-export const VIEW_CATALOG_VERSION = "12c38fd7ffe08ff9"
+export const VIEW_CATALOG_VERSION = "de8d39faddae7a50"
 
 // The left menu this profile's ERPNext app ships (erpnext_apps/<app>/<app>/sidebar/).
 export const FACTORY_MENU: FactoryMenu = {
@@ -553,6 +553,44 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         ],
         "report_name": "Accounts Payable",
         "title": "还欠供方"
+      },
+      {
+        "filters": {
+          "company": "$company",
+          "posting_date": "$param.to"
+        },
+        "id": "received_unbilled",
+        "kind": "report",
+        "params": [
+          {
+            "default": "$today",
+            "label": "所选月末，本月取今天",
+            "name": "to",
+            "required": false,
+            "type": "date"
+          }
+        ],
+        "report_name": "Received Items To Be Billed",
+        "title": "货已收、还没记应付"
+      },
+      {
+        "filters": {
+          "company": "$company",
+          "posting_date": "$param.to"
+        },
+        "id": "delivered_unbilled",
+        "kind": "report",
+        "params": [
+          {
+            "default": "$today",
+            "label": "所选月末，本月取今天",
+            "name": "to",
+            "required": false,
+            "type": "date"
+          }
+        ],
+        "report_name": "Delivered Items To Be Billed",
+        "title": "货已发、还没开销售单"
       },
       {
         "filters": {
