@@ -35,7 +35,7 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
 核对仓库、发布标签、提交号和 `install/CHECKSUMS.sha256`（用户没指定版本的，用 `docs/install.md` 固定版本表里标“推荐”的那个，告诉他一声，不让他挑；绝不用移动分支 `main`）。
 
 - **有插件命令的助手**：回读确认当前会话只启用唯一一个装在已核验发布提交上的 `bizhub-core@bizhub-public`、唯一一个 `bizhub-bootstrap` 技能与唯一一个 `bizhub-mcp`。
-- **没有插件命令的助手（如 WorkBuddy）**：不装插件和 MCP，也不在用户电脑上装 git。先按下面第 2 步连上服务器，在服务器上取固定版本、跑 `python3 scripts/verify_checksums.py`（连不动 GitHub 时照 `docs/install.md` 的“源码克隆卡住”），再读那份代码里的本文件继续。下文提到 `bizhub_…` 工具的地方，改在服务器上用 `bizhubctl` 或读网页的 `/backup-status.json`。
+- **没有插件命令的助手（如 WorkBuddy）**：不装插件和 MCP，也不在用户电脑上装 git。先按下面第 2 步连上服务器，在服务器上取固定版本、跑 `python3 scripts/verify_checksums.py`（连不动 GitHub 时照 `docs/install.md` 的“源码克隆卡住”），再读那份代码里的本文件继续。用 WorkBuddy 的，另照 `docs/install.md` 的“用 WorkBuddy 装，助手多做这六件”做。下文提到 `bizhub_…` 工具的地方，改在服务器上用 `bizhubctl` 或读网页的 `/backup-status.json`。
 
 ### 2. 用大白话问清三件事（目标机器、访问方式、公司信息）
 
@@ -55,7 +55,7 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
 
 ### 3. 预检 → 生成计划 → 等用户确认校验码 → 用户亲手输密码安装
 
-1. 在目标机运行 `sudo ./bizhubctl preflight` 与 `sudo ./bizhubctl plan ...`，把来源提交、固定镜像摘要、网络绑定、资源上限与计划校验码完整展示给用户。
+1. 在目标机运行 `sudo ./bizhubctl preflight` 与 `sudo ./bizhubctl plan ...`，先用三句大白话说清装到哪台、怎么打开、装完会怎样，再附计划校验码；来源提交、固定镜像摘要、网络绑定和资源上限放在最后，注明“给懂技术的人核对用，您不用看”。
 2. 用户同意后，在交互终端执行 `sudo ./bizhubctl install --plan ... --approve <hash>`，由用户本人输入管理员密码（目标机 0 前端 Node/Vite 构建）。
    你自己的命令窗口输不了密码的，在服务器的代码目录里，用同一个登录用户把安装放进 `tmux`（没有就先 `sudo apt-get install -y tmux`）：
    `tmux new-session -d -s bizhub 'sudo ./bizhubctl install --plan ... --approve <hash>; exec bash'`
