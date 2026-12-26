@@ -7,7 +7,7 @@ const HISTORY_MODULES: Record<string, ModuleHistoryEntry> = {
   sales: { module: 'sales', label: '销售', path: '/sales/anomalies' },
   inventory: { module: 'inventory', label: '库存', path: '/inventory/anomalies' },
   wechat: { module: 'wechat', label: '公司动态', path: '/messages' },
-  system: { module: 'system', label: '系统运行', path: '/agents?agent=models' },
+  system: { module: 'system', label: '系统运行', path: '/customize/assistants?agent=models' },
   ...MODULE_HISTORY_CONFIG.modules,
 }
 

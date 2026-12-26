@@ -1,22 +1,4 @@
 {
-  "activation": {
-    "disabled_error_code": "office_daily_module_disabled",
-    "mode": "build-time",
-    "retains_existing_data_when_disabled": true
-  },
-  "capabilities": {
-    "provides": [
-      "office_daily.read",
-      "office_daily.owner-delegation",
-      "agent.contracts.office_daily",
-      "agent.compiler_policy.office_daily",
-      "ingress.workbench.office_daily",
-      "document.catalog.office_daily"
-    ],
-    "requires": [
-      "kernel.profile-registry"
-    ]
-  },
   "dependencies": [
     "kernel.profile_registry",
     "platform.agent_runtime",
@@ -24,18 +6,6 @@
     "platform.operations",
     "platform.evidence",
     "kernel.runtime"
-  ],
-  "implementation_dependencies": [
-    {
-      "formal_module_dependency": false,
-      "relationship": "delegated_existing_writer",
-      "source_ref": "backend/modules/platform/agent_runtime/trade_ledger_apply_service.py:apply_trade_ledger_result"
-    },
-    {
-      "formal_module_dependency": false,
-      "relationship": "delegated_existing_writer",
-      "source_ref": "backend/modules/office_daily/office_daily_report_service.py:apply_office_daily_report_payload"
-    }
   ],
   "metrics": [
     {
@@ -91,9 +61,24 @@
     }
   ],
   "module_id": "office_daily",
-  "module_version": "0.1.0-mcl5",
+  "package": {
+    "backend": "backend.modules.office_daily",
+    "public_api": "backend.modules.office_daily.public:module_is_enabled",
+    "source_paths": [
+      "backend/schemas/office.py"
+    ]
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "surfaces": {
+    "ui_routes": [
+      {
+        "navigation_key": null,
+        "path": "/office",
+        "surface_id": "management_web"
+      }
+    ]
+  },
   "ownership": {
-    "models": [],
     "record_types": [
       {
         "canonical_writer": "backend/modules/platform/agent_runtime/trade_ledger_apply_service.py:apply_trade_ledger_result",
@@ -114,68 +99,19 @@
           "order": 13
         }
       }
-    ],
-    "tables": [
-      {
-        "mode": "delegated_writer",
-        "owner_ref": "office_daily:existing-trade-owner",
-        "table": "office_daily_reports"
-      }
     ]
   },
-  "package": {
-    "backend": "backend.modules.office_daily",
-    "frontend_entry": null,
-    "public_api": "backend.modules.office_daily.public:module_is_enabled",
-    "source_paths": [
-      "backend/schemas/office.py"
-    ]
+  "activation": {
+    "disabled_error_code": "office_daily_module_disabled"
   },
-  "schema_version": "bizhub.runtime-module-manifest.v1",
-  "source": {
-    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
-    "kind": "generic"
-  },
-  "surfaces": {
-    "actions": [],
-    "execution_entrypoints": [
-      {
-        "access": "mutating",
-        "gate_required": false,
-        "kind": "cross_module_delegated_effect",
-        "ref": "backend/modules/platform/agent_runtime/trade_ledger_apply_service.py:apply_trade_ledger_result"
-      },
-      {
-        "access": "mutating",
-        "gate_required": true,
-        "kind": "canonical_service_writer",
-        "ref": "backend/modules/office_daily/office_daily_report_service.py:apply_office_daily_report_payload"
-      },
-      {
-        "access": "read_only",
-        "gate_required": false,
-        "kind": "read_only_projection",
-        "ref": "frontend/src/erpnext/officeDaily.ts:useOfficeDailyCalendar"
-      },
-      {
-        "access": "read_only",
-        "gate_required": false,
-        "kind": "read_only_projection",
-        "ref": "frontend/src/erpnext/officeDaily.ts:useOfficeDailyDay"
-      }
-    ],
-    "jobs": [],
-    "mcp_tools": [],
-    "migrations": [],
-    "routes": [],
-    "startup_hooks": [],
-    "ui_routes": [
-      {
-        "frontend_entry": "frontend/src/views/OfficeDailyReportsView.vue",
-        "navigation_key": null,
-        "path": "/office",
-        "surface_id": "management_web"
-      }
+  "capabilities": {
+    "provides": [
+      "office_daily.read",
+      "office_daily.owner-delegation",
+      "agent.contracts.office_daily",
+      "agent.compiler_policy.office_daily",
+      "ingress.workbench.office_daily",
+      "document.catalog.office_daily"
     ]
   }
 }

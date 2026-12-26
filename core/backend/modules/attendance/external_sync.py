@@ -46,7 +46,8 @@ async def _deli_attendance_status(db: AsyncSession, now: datetime) -> dict[str, 
     last_success_at = _parse_datetime(latest_success)
     if latest_day is not None and not isinstance(latest_day, date):
         latest_day = date.fromisoformat(str(latest_day))
-    return _source_status(
+    # 从没导过一批考勤的公司就是没接这家设备，连接器页不列它。
+    return {"never_used": not batches} | _source_status(
         now=now,
         source_key="deli_attendance",
         display_name="得力考勤",

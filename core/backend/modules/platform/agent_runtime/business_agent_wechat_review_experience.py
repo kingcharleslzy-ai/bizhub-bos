@@ -15,7 +15,6 @@ from .original_source_read import SourceMessage, load_source_message, save_parse
 from backend.timeutils import utc_now
 from .business_agent_decision_v2_service import decision_row_payload
 from .business_agent_registry import REVIEW_VERSION
-from .compiler_policy import compiler_policy
 from .business_agent_review_experience_event_service import (
     ReviewExperienceTruthGateError,
     invalidate_review_experience_event,
@@ -45,24 +44,13 @@ WECHAT_REVIEW_COVERAGE_STATUS = {
 REVIEW_COVERAGE_PRECEDENCE = ("approved", "modified", "rejected")
 
 
-def _agent_by_group() -> dict[str, str]:
-    """Group name → formal Agent routing, assembled from the policy slots."""
-
-    services = compiler_policy().services
-    return {
-        services.growth_wechat_group_name: "growth-image-agent",
-        services.processing_wechat_group_name: "processing-chain-agent",
-        **{
-            group_name: "trade-ledger-agent"
-            for group_name in services.trade_wechat_group_names
-        },
-    }
-
-
 def wechat_agent_name_for_group(group_name: str | None) -> str | None:
-    """Return the formal semantic Agent for one of the four WeChat groups."""
+    """哪个岗位读这个群：只看岗位登记的群，不另记一份群名表。"""
 
-    return _agent_by_group().get(str(group_name or "").strip())
+    from .agent_runtime_bindings import binding_for_group
+
+    binding = binding_for_group(str(group_name or "").strip())
+    return binding.agent_name if binding else None
 
 
 def wechat_review_invalidation_event_key(

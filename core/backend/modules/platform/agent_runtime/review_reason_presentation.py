@@ -53,7 +53,7 @@ GENERIC_FIELD_LABELS_ZH: dict[str, str] = {
     "furnace_no": "炉号",
     "furnace_nos": "炉号",
     "weight_g": "重量",
-    "quantity": "数量",
+    "quantity": "数量", "qty": "数量", "rate": "单价", "uom": "单位", "warehouse": "仓库",
     "unit": "单位",
     "customer_name": "客户",
     "supplier_name": "供应商",
@@ -116,6 +116,11 @@ GENERIC_FIELD_LABELS_ZH: dict[str, str] = {
     "payee_name": "收款方",
     "currency": "币种",
     "reference_no": "参考号",
+    "original": "原单号",
+    "voucher": "凭证号",
+    "due_date": "交期",
+    "goods_received": "货退回来了没有",
+    "allowance_total": "一共少收多少",
     "payment_date": "付款日期",
     "payment_method": "付款方式",
     "ship_date": "发货日期",
@@ -156,10 +161,18 @@ GENERIC_FIELD_LABELS_ZH: dict[str, str] = {
     "physical_return_required": "是否退实物",
     "original_weight_g": "原发重量",
     "invoice_number": "发票号",
+    "invoice_type": "票种",
     "invoice_date": "开票日期",
     "seller_name": "销售方",
     "buyer_name": "购买方",
     "tax_amount": "税额",
+    "own_name": "票上本公司的名称",
+    "net_total": "不含税金额",
+    "grand_total": "价税合计",
+    "original_invoice_number": "红字票冲的原发票号",
+    "payable": "这张票记到哪",
+    "billed": "先来的那张票",
+    "expense_account": "费用科目",
     "part_number": "料号",
     "line_no": "行号",
 }
@@ -201,7 +214,12 @@ FIELD_PATH_PATTERN = re.compile(
 )
 UNKNOWN_FIELD_LABEL_ZH = "字段"
 _CHINESE_NOTE_RE = re.compile(r"[一-鿿]")
-_ENGLISH_IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z_0-9]{2,}")
+# 程序内部代号：带下划线的命名、英文单词。大写的品名和运单号、37593.xlsx 这类文件名是业务里的叫法，照常给人看
+# （原来连着三个字母就整句丢掉，凡提到品名、运单的问题都只剩一句套话）。首字母大写的也放行：账本自带的仓名、
+# 科目名是英文（Stores），问“Stores 仓只有 34 个”整句被丢，人只看到“前后说法不一致”（#4795 走查）。
+_INTERNAL_CODE_RE = re.compile(r"[A-Za-z0-9]*_[A-Za-z0-9_]*|(?<![.A-Za-z])[a-z]{3,}")
+# 读单疑问后面跟着给值班台看的正式对象（simple_reader），不给人看。
+FORMAL_REFS_TAIL_ZH = "（核到 "
 # 内部枚举值（today_work、in_stock 这类蛇形命名，以及 received 这种单词枚举）
 # 没有登记中文时不显示原文。
 _INTERNAL_VALUE_RE = re.compile(r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$")
@@ -1402,15 +1420,12 @@ def render_generic_sentences(
 def clean_chinese_note(text: Any) -> str | None:
     """只放行干净中文的系统说明；代码、JSON、路径一律不进人话。"""
 
-    value = str(text or "").strip()
+    value = str(text or "").partition(FORMAL_REFS_TAIL_ZH)[0].strip()
     if not value or not _CHINESE_NOTE_RE.search(value):
         return None
     if "{" in value or "[" in value or "]" in value or "}" in value:
         return None
-    identifiers = _ENGLISH_IDENTIFIER_RE.findall(value)
-    if identifiers:
-        return None
-    return value
+    return None if _INTERNAL_CODE_RE.search(value) else value
 
 
 def stored_concrete_action_zh(text: Any) -> str | None:

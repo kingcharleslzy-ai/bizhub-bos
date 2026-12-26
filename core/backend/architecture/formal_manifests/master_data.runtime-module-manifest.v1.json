@@ -1,0 +1,26 @@
+{
+  "agent_context": {
+    "business_facts": [],
+    "custom_rules": [
+      "一个写法在同一类主档里只指向一个对象；认不准就在原单上问人，确认后直接记成叫法。",
+      "主档写入只走预览→执行→回读，不直接写库。"
+    ]
+  },
+  "dependencies": [
+    "kernel.profile_registry",
+    "kernel.runtime"
+  ],
+  "module_id": "master_data",
+  "package": {
+    "backend": "backend.modules.master_data",
+    "public_api": "backend.modules.master_data.public:run_standard_read"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "capabilities": {
+    "provides": [
+      "master-data.identity",
+      "master-data.location-catalog",
+      "document.catalog.master_data"
+    ]
+  }
+}

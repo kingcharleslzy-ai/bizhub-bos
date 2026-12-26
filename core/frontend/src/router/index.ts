@@ -2,6 +2,7 @@ import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { rememberFailedPath, scheduleAutomaticReload } from '../loadRecovery'
 import {
   canAccessPath,
+  deskRole,
   ensureSession,
   hasPermission,
   isAuthenticated,
@@ -10,6 +11,7 @@ import {
   roleLanding,
 } from '../stores/auth'
 import { desktopDeskRole } from '../components/settings/settingsSurface'
+import { openSettings } from '../composables/settingsWindow'
 import { deskSiteUrl } from '../erpnext/documents'
 import { deskLoginReturn, deskReturnPath, safeLoginReturnPath } from '../loginRedirect'
 import { getNativeBridge } from '../erpnext/session'
@@ -24,7 +26,7 @@ import {
   isBizHubDesktopShell,
 } from '../productSurface'
 import { deriveModuleNavGroups } from '../viewCatalogNavigation'
-import { VIEW_CATALOG } from '@bizhub-desktop-profile/generated/viewCatalog'
+import { FACTORY_MENU, VIEW_CATALOG } from '@bizhub-desktop-profile/generated/viewCatalog'
 import { DESKTOP_HOME_PATH, DESKTOP_LANDING_PATHS, desktopRoutes, resolveDesktopRoutes } from '@bizhub-desktop-profile/routes'
 
 // 只选当前构建实际登记的业务页，不能把兜底 404 或只需登录的工具页当成获准模块。
@@ -60,7 +62,7 @@ function landingPath(preferred = productPreference()): string | null {
   if (preferred) return preferred === '/mobile' && !available(preferred) ? null : preferred
   const home = [DESKTOP_HOME_PATH, ...DESKTOP_LANDING_PATHS].find(available)
   if (home) return home
-  const groups = deriveModuleNavGroups(VIEW_CATALOG, {
+  const groups = deriveModuleNavGroups(FACTORY_MENU.rows, VIEW_CATALOG, {
     canAccessPath: path => requiredPermissionsForPath(path).length > 0 && canAccessPath(path),
     canExposePath: available,
   })
@@ -77,7 +79,6 @@ function mobileProductTarget(path: string, query: Record<string, any> = {}) {
   if (path.startsWith('/inventory')) return { path: '/mobile/business', query: { ...keep, seg: 'stock' } }
   if (path.startsWith('/sales')) return { path: '/mobile/business', query: keep }
   if (path.startsWith('/ops/master-data') || path.startsWith('/attention') || path.startsWith('/workbench')) return { path: '/mobile/todo', query: keep }
-  if (path.startsWith('/agents')) return { path: '/mobile/agents', query: keep }
   if (path === '/messages' || path.startsWith('/messages/review') || path === '/legacy/messages') return { path: '/messages', query }
   return '/mobile'
 }
@@ -111,6 +112,11 @@ function appRoutes(): RouteRecordRaw[] {
     {
       path: '/',
       // 根地址先走登录入口核身份。守卫放行前不挂载登录页，也不预选业务页。
+      redirect: '/login',
+    },
+    // 录单页上的“问某某”点开就到这里：落到本人平常的首页，再打开和那位助手的对话（App.vue 认 ?assistant=）。
+    {
+      path: '/ask',
       redirect: '/login',
     },
     {
@@ -150,11 +156,10 @@ function appRoutes(): RouteRecordRaw[] {
       name: 'mobile-business',
       component: () => import('../views/mobile/MobileBusiness.vue'),
     },
-    // 智能助手的手机只读页（从“问”页进入，不占底部页签）。
+    // 原来手机单有一页智能助手，现在电脑、手机同一页。
     {
       path: '/mobile/agents',
-      name: 'mobile-agents',
-      component: () => import('../views/mobile/MobileAgents.vue'),
+      redirect: to => ({ path: '/customize/assistants', query: to.query }),
     },
     {
       path: '/mobile/review',
@@ -306,25 +311,61 @@ function appRoutes(): RouteRecordRaw[] {
       path: '/supervisor',
       alias: '/legacy/supervisor',
       name: 'supervisor',
-      redirect: (to) => ({ path: '/agents', query: { ...to.query, agent: to.query.history ? undefined : 'models' } }),
+      redirect: (to) => ({ path: '/customize/assistants', query: { ...to.query, agent: to.query.history ? undefined : 'models' } }),
     },
     {
       path: '/supervisor/wechat',
       name: 'supervisor-wechat',
-      redirect: (to) => ({ path: '/agents', query: { ...to.query, agent: 'director' } }),
+      redirect: (to) => ({ path: '/customize/assistants', query: { ...to.query, agent: 'director' } }),
     },
-    // 智能助手：在岗助手（办公楼，含原运行预警）、主备模型、模型渠道与每日用量；手机上打开转到只读页。
+    // “定制”（所有者 12-24）：助手、规则、连接器、插件四个页签共用一个外壳（withCustomizeFrame）。
+    // 落到本人能开的第一个页签；原来的 /agents、/rules 带着参数跳过来。
     {
-      path: '/agents',
+      path: '/customize',
+      name: 'customize',
+      redirect: (to) => ({ path: ['assistants', 'rules', 'connectors', 'plugins'].map(tab => `/customize/${tab}`).find(canAccessPath)
+        || '/customize/assistants', query: to.query }),
+    },
+    // 助手：在岗助手（办公楼，含原运行预警）、主备模型、模型渠道与每日用量。
+    {
+      path: '/customize/assistants',
       name: 'agent-team',
       component: () => import('../views/AgentTeamView.vue'),
+    },
+    {
+      path: '/customize/connectors',
+      name: 'customize-connectors',
+      component: () => import('../views/CustomizeConnectorsView.vue'),
+    },
+    {
+      path: '/customize/plugins',
+      name: 'customize-plugins',
+      component: () => import('../views/CustomizePluginsView.vue'),
+    },
+    // 官方改动记录只有管理员读得到，能替人改账本的也只有他：这两页别人进来就回“定制”。
+    {
+      path: '/customize/changes',
+      name: 'customize-changes',
+      component: () => import('../views/CustomizeChangesView.vue'),
+      beforeEnter: () => deskRole.value === 'System Manager' || '/customize',
+    },
+    {
+      path: '/customize/own-ai',
+      name: 'customize-own-ai',
+      component: () => import('../views/CustomizeOwnAiView.vue'),
+      beforeEnter: () => deskRole.value === 'System Manager' || '/customize',
+    },
+    {
+      path: '/agents',
+      name: 'agent-team-legacy',
+      redirect: (to) => ({ path: '/customize/assistants', query: to.query }),
     },
     // W54 起外部同步并进运行状态，12-06 起在智能助手的设备间；旧地址（含 legacy 别名）带参数路由转址。
     {
       path: '/ops/external-sync',
       alias: '/legacy/ops/external-sync',
       name: 'ops-external-sync',
-      redirect: to => ({ path: '/agents', query: { ...to.query, agent: 'models' } }),
+      redirect: to => ({ path: '/customize/assistants', query: { ...to.query, agent: 'models' } }),
     },
     {
       path: '/ops/electricity',
@@ -362,11 +403,16 @@ function appRoutes(): RouteRecordRaw[] {
       name: 'logistics-anomalies',
       component: () => import('../views/LogisticsAnomaliesView.vue'),
     },
-    // 规则地图（所有者 12-06）：全站一个规则页；各模块原来的“规则”地址（如 /sales/rules）带着模块跳过来。
+    // 规则（所有者 12-06）：全站一个规则页；各模块原来的“规则”地址（如 /sales/rules）带着模块跳过来。
+    {
+      path: '/customize/rules',
+      name: 'module-rules',
+      component: () => import('../views/CustomizeRulesView.vue'),
+    },
     {
       path: '/rules',
-      name: 'module-rules',
-      component: () => import('../views/RuleMapView.vue'),
+      name: 'module-rules-root',
+      redirect: (to) => ({ path: '/customize/rules', query: to.query }),
     },
     {
       path: '/:module/rules',
@@ -394,10 +440,20 @@ function withMobileFrame(routes: RouteRecordRaw[]): RouteRecordRaw[] {
   ]
 }
 
+// 视图目录按完整地址校验，校验通过后再把四个页签装进“定制”的外壳。
+function withCustomizeFrame(routes: RouteRecordRaw[]): RouteRecordRaw[] {
+  const inside = (route: RouteRecordRaw) => route.path.startsWith('/customize/')
+  return [
+    ...routes.filter(route => !inside(route)),
+    { path: '/customize', component: () => import('../components/customize/CustomizeFrame.vue'),
+      children: routes.filter(inside).map(route => ({ ...route, path: route.path.slice('/customize/'.length) })) },
+  ]
+}
+
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   scrollBehavior: () => ({ top: 0 }),
-  routes: withMobileFrame(resolveDesktopRoutes(appRoutes())),
+  routes: withCustomizeFrame(withMobileFrame(resolveDesktopRoutes(appRoutes()))),
 })
 
 router.onError((error, to) => {
@@ -412,7 +468,7 @@ router.onError((error, to) => {
   })
 })
 
-router.beforeEach(async (to) => {
+router.beforeEach(async (to, from) => {
   if (to.name === 'dashboard-marvis' && window.innerWidth > 900 && !isBizHubDesktopShell() && !getNativeBridge()
     && (navigator.maxTouchPoints > 0 || window.matchMedia('(pointer: coarse)').matches)) {
     selectControlRoomProduct()
@@ -420,7 +476,7 @@ router.beforeEach(async (to) => {
     selectControlRoomProduct(false)
   }
   if (to.name === 'app-error') return true
-  const home = to.name === 'login' && to.redirectedFrom && ['/', '/index.html'].includes(to.redirectedFrom.path)
+  const home = to.name === 'login' && to.redirectedFrom && ['/', '/index.html', '/ask'].includes(to.redirectedFrom.path)
     ? to.redirectedFrom : null
   const status = await ensureSession()
   if (status === 'site_staged') {
@@ -450,8 +506,17 @@ router.beforeEach(async (to) => {
   }
   if (home) return { path: landingPath(preferred) || '/access-denied', query: to.query, hash: to.hash }
   if (to.name === 'login') return safeLoginReturnPath(to.query.returnTo) || landingPath(preferred) || true
+  if (to.name === 'settings') {
+    // 连接器搬到“定制”了；在别的页里点设置只开小窗口、不离开那一页，直接打开地址才是整页。
+    if (to.query.tab === 'connectors' && canAccessPath('/customize/connectors')) return '/customize/connectors'
+    if (from.matched.length && from.name !== 'settings' && !from.meta.public && canAccessPath('/settings')) {
+      openSettings(String(to.query.tab || 'account'))
+      return false
+    }
+  }
   if (!canExposePathOnCurrentSurface(to.path)) return landingPath(preferred) || '/access-denied'
-  if (preferred === '/mobile' && !to.path.startsWith('/mobile') && to.name !== 'settings' && to.name !== 'dashboard-marvis' && to.name !== 'ai-patrol' && to.name !== 'messages-inbox') {
+  // “定制”四个页签手机上也能直接看，旧的智能助手地址也就照常跳过去。
+  if (preferred === '/mobile' && !to.path.startsWith('/mobile') && !to.path.startsWith('/customize/') && to.name !== 'settings' && to.name !== 'dashboard-marvis' && to.name !== 'ai-patrol' && to.name !== 'messages-inbox') {
     return mobileProductTarget(to.path, to.query)
   }
   return canAccessPath(to.path) || landingPath(preferred) || '/access-denied'

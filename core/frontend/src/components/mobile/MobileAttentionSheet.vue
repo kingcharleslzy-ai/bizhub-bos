@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 手机上点开一件事（待办、今天页“等你处理”）：和电脑工作台右边的详情同一套内容和办法。
-// 值班台在问你：现成答案点一下就选中，点“自己写一句”才展开一行；“回答”就是在这条待办下记一句话（erpnext/attention.ts 的 answerDuty）。
+// 值班台在问你：现成答案点一下就选中，点“自己写一句”才展开一行；“回答”就是在这条待办下记一句话（erpnext/handover.ts 的 tellDuty）。
 // 异常可以“转为关注”“让值班台结案”（点了才展开一行写原因）；值班台转成关注的可以“恢复为异常”。都是在待办下回一句话，页面不直接改待办。
 import { computed, nextTick, ref, watch } from 'vue'
 import { toast } from 'frappe-ui'
@@ -10,6 +10,10 @@ import UiSourceTag from '@/components/ui/UiSourceTag.vue'
 import UiTag from '@/components/ui/UiTag.vue'
 import AttentionMessageEvidence from '@/components/attention/AttentionMessageEvidence.vue'
 import AttentionReference from '@/components/attention/AttentionReference.vue'
+import AttentionReviewEntry from '@/components/attention/AttentionReviewEntry.vue'
+import HandOver from '@/components/attention/HandOver.vue'
+import { bookable, holderOf, tellDuty } from '@/erpnext/handover'
+import { DIRECT_INTAKE_DECLARED } from '@/erpnext/directIntake'
 import { useAttentionSourceOrigin } from '@/erpnext/sourceOrigin'
 import { useHoldToTalk } from '@/composables/useHoldToTalk'
 import { useMobileBoard } from './mobileRead'
@@ -21,7 +25,7 @@ import { nativeVoiceBridge, releaseVoiceCapture } from '@/voiceCapture'
 import MobileSheet from './MobileSheet.vue'
 import MobileFacts from './MobileFacts.vue'
 import MobileHoldToTalk from './MobileHoldToTalk.vue'
-import { ATTENTION_LABELS, linkedDocumentsOf, messageSourceOf, useDutyReview, answerDuty, isShelveOption, parseDutyComment, readTodoComments, recommendedOption, replyTodoOf, attentionModules, type AttentionItem, type Asking, type DutyWork } from '@/erpnext/attention'
+import { ATTENTION_LABELS, actionError, linkedDocumentsOf, messageSourceOf, reviewActionOf, useDutyReview, isShelveOption, parseDutyComment, readTodoComments, recommendedOption, replyTodoOf, moduleLabel, type AttentionItem, type Asking, type DutyWork } from '@/erpnext/attention'
 
 const props = defineProps<{
   item: AttentionItem | null
@@ -32,6 +36,7 @@ const props = defineProps<{
 const emit = defineEmits<{ (event: 'close'): void }>()
 const { board, ready, readAll, replies } = useMobileBoard()
 const tab = computed(() => props.item && board.value?.tabOf(props.item))
+const reviewKey = computed(() => props.item ? reviewActionOf(props.item)?.key : '')
 const dutyReview = useDutyReview(() => props.item)
 const attentionSource = useAttentionSourceOrigin(() => props.item, () => dutyReview.value?.communication)
 const messageSource = computed(() => props.item && (messageSourceOf(props.item)
@@ -57,7 +62,6 @@ const sale = computed(() => props.item?.referenceType === 'Sales Invoice' && pro
 
 const open = computed({ get: () => Boolean(props.item), set: (value) => { if (!value) emit('close') } })
 const shortTime = (value: string) => value ? value.slice(5, 16) : ''
-const moduleLabel = computed(() => attentionModules.value.find((module) => module.key === props.item?.module)?.label || '其他')
 const facts = computed<[string, string][]>(() => {
   const item = props.item
   if (!item) return []
@@ -96,7 +100,7 @@ function setFieldValue(target: 'reply' | 'note', value: string) {
 
 function voiceContext() {
   return {
-    pageTitle: moduleLabel.value ? `${moduleLabel.value}待办` : '待办详情',
+    pageTitle: `${moduleLabel(props.item?.module || '')}待办`,
   }
 }
 
@@ -217,11 +221,16 @@ async function send(todo: string, text: string, done: string) {
     }
     const before = new Set((await readTodoComments(todo)).map(row => row.name))
     replies.value.set(key, { todo, text, before, actor: props.owner })
-    try { await answerDuty(todo, text) } catch { /* 可能只丢了回执，先重读评论。 */ }
-    if (!await checkReply(key)) {
-      toast.error('回复还没核实，请重读待办')
-      return
+    try { await tellDuty(props.item!, props.owner, text, props.asking || undefined) } catch (error) {
+      const refused = actionError(error) // 明说没交成的（值班台暂停着）照说，还能再答；没说原因的可能只丢了回执，先重读评论
+      if (refused) replies.value.delete(key)
+      if (refused || !await checkReply(key)) {
+        toast.error(refused || '回复还没核实，请重读待办')
+        return
+      }
     }
+    replies.value.delete(key)
+    await readAll()
     toast.success(done)
     if (key === props.item?.key) emit('close')
   } finally {
@@ -244,7 +253,7 @@ function confirmLine() {
 </script>
 
 <template>
-  <MobileSheet v-model:open="open" :locked="busy" :title="item?.label" :subtitle="item ? `${moduleLabel} · ${shortTime(item.since)}` : ''">
+  <MobileSheet v-model:open="open" :locked="busy" :title="item?.label" :subtitle="item ? [moduleLabel(item.module), shortTime(item.since)].filter(Boolean).join(' · ') : ''">
     <template #tag>
       <UiTag v-if="tab" :meaning="tab === 'watch' ? 'watch' : tab === 'duty' ? 'plan' : 'notice'">{{ ATTENTION_LABELS[tab] }}</UiTag>
       <UiSourceTag v-if="attentionSource" :origin="attentionSource" />
@@ -261,14 +270,16 @@ function confirmLine() {
         </div>
       </section>
       <section v-else-if="work" class="m-ask">
-        <p class="m-ask__kicker">{{ work.state === 'dev' ? '程序在修' : '值班台在办' }} · {{ shortTime(work.at) }} 起</p>
+        <p class="m-ask__kicker">{{ work.state === 'dev' ? '程序在修' : work.state === 'working' && !work.until ? '交给值班台' : '值班台在办' }} · {{ shortTime(work.at) }} 起</p>
         <p class="m-ask__question">{{ work.text || '值班台还没记进度。' }}</p>
       </section>
       <p class="m-reason">{{ item.reason || '这条没有写说明，看下面挂的单据。' }}</p>
       <MobileFacts :facts="facts" />
       <UiButton v-if="sale" variant="link" @click="related.push({ doctype: 'Sales Invoice', name: item.referenceName! })">查看销售单</UiButton>
-      <AttentionMessageEvidence v-if="messageSource" :key="messageKey" :source="messageSource" @documents="messageDocs = $event" />
+      <AttentionMessageEvidence v-if="messageSource" :key="messageKey" :source="messageSource" :pick="DIRECT_INTAKE_DECLARED && item.review ? item.reason : ''" @documents="messageDocs = $event" />
       <AttentionReference v-for="linked in linkedDocs" :key="`${linked.doctype}:${linked.name}`" v-bind="linked" />
+      <AttentionReviewEntry v-if="bookable(item, asking) && reviewKey && hasPermission('messages.review')" :key="reviewKey" :item-key="reviewKey" @settled="void readAll(); emit('close')" />
+      <HandOver v-if="item.status === 'Open'" :item="item" @done="void readAll(); emit('close')" />
       <!-- 点了“自己写一句”或要写原因的按钮才展开的多行回复框（也能按住说话）。 -->
       <div v-if="writable && composing && item.status === 'Open'" class="m-note-box">
         <textarea
@@ -317,7 +328,7 @@ function confirmLine() {
       </template>
       <div v-else class="m-btn-row">
         <UiButton v-if="item.watchReason" class="m-btn" :disabled="busy" @click="act('restore')">恢复为异常</UiButton>
-        <template v-else>
+        <template v-else-if="!holderOf(item)?.duty">
           <UiButton v-if="!item.watched" class="m-btn" :disabled="busy" @click="openLine('watch')">转为关注</UiButton>
           <UiButton class="m-btn" :disabled="busy" @click="openLine('close')">让值班台结案</UiButton>
         </template>

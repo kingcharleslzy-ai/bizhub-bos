@@ -50,7 +50,7 @@ const previewText = computed(() => {
     <h3 v-if="title && !inDrawer">{{ title }}</h3>
     <fieldset class="write-panel__fields" :disabled="busy || completed">
       <slot />
-      <label>{{ basisLabel || (basisRequired ? '办理依据（为什么这么办）' : '办理依据（可不填）') }}<input v-model="basis" v-bind="guard.bind('basis')" />
+      <label>{{ basisLabel || (basisRequired && !action?.payload.basis ? '办理依据（为什么这么办，必填）' : '办理依据（可不填）') }}<input v-model="basis" v-bind="guard.bind('basis')" />
         <FieldError :guard="guard" name="basis" /></label>
     </fieldset>
     <p v-if="!completed && summary">{{ summary }}</p>

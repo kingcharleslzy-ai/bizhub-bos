@@ -179,7 +179,7 @@ VIEW_CATALOG_ENTRIES: tuple[dict[str, Any], ...] = (
     # 业务 · 销售
     # 业务 · 销售（W27 重排：销售流水 / 待发货 / 客户 / 发票 / 异常；桌面版重做后直读 ERPNext 原生销售单据）
     # 往年销售（原销售历史页）并入年份切换；旧 /sales/history 地址带着年份转到这里。
-    _view("sales.overview", "销售流水", ("销售", "销售首页", "销售概览", "sales overview", "本年销售记录",
+    _view("sales.overview", "销售流水", ("销售", "单价", "价格", "销售首页", "销售概览", "sales overview", "本年销售记录",
                                      "销售历史", "历史销售", "往年销售记录", "sales history"),
           "销售流水账：按年份与品类看销售单与退货，按月分组、当月展开，上面是近期动态；可搜客户、产品、规格。", "sales",
           params=(_param("year", "int"), _param("month", "month"),
@@ -191,7 +191,7 @@ VIEW_CATALOG_ENTRIES: tuple[dict[str, Any], ...] = (
           params=(_param("status", "enum", values=("due", "scheduled", "fulfilled", "all", "closed", "cancelled")),
                   _param("q", "string"), _param("source", "string"), _param("channel", "string"), _param("state", "string")),
           nav=_nav("sales", "待发货"), datasets=("sales.plans.orders",), sources=_PLAN_SOURCES),
-    _view("sales.customers", "客户", ("客户主页", "全部客户", "customers"),
+    _view("sales.customers", "客户", ("应收", "客户主页", "全部客户", "customers"),
           "本年全部客户的销售额、已回款、欠款、未开票与最近一笔，默认按欠款排序，点客户进客户详情。", "sales-customers",
           params=(_param("q", "string"), _param("sort", "string")),
           nav=_nav("sales", "客户"), sources=_CUSTOMER_SOURCES),

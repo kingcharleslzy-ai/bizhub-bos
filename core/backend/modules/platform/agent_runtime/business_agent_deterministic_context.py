@@ -42,7 +42,8 @@ from .business_agent_ledger_identity import (
     load_ledger_identity_candidates,
 )
 from .business_text_catalog import is_semantic_agent_of_kind
-from .semantic_fact_helpers import MODEL_FORMAL_REF_RE, SERVER_CONTEXT_BINDING_ORIGIN, master_data_candidate_results
+from .business_agent_semantic_contract import candidate_rows
+from .semantic_fact_helpers import SERVER_CONTEXT_BINDING_ORIGIN, row_texts
 
 from backend.kernel.runtime.public import canonical_decimal_text, finite_decimal
 
@@ -102,7 +103,6 @@ def _is_cny(text: str) -> bool:
 
     resolve = compiler_policy().services.name_wording
     return bool(text) and resolve is not None and resolve("currency", "deterministic_context", text) == "CNY"
-_PAYMENT_IDENTITY_TARGET_KIND = "verify_payment_identity"
 _MAIL_MATERIAL_CONTEXT_RE = re.compile(
     r"(?:\bPO\s*[-:#：]?\s*\d{5,}\b|\bNUM\s*[-:#：]?\s*\d+\b|"
     r"\d+(?:\.\d+)?\s*(?:g|kg|克|公斤|个|块|片)\b|"
@@ -146,19 +146,24 @@ class DeterministicContextResult:
     context_call_count: int
 
 
-def _fact_value(facts: list[dict[str, Any]], field: str) -> Any:
-    for fact in facts:
-        if not isinstance(fact, dict) or fact.get("field") != field:
-            continue
-        for key in (
-            "text_value",
-            "integer_value",
-            "number_value",
-            "boolean_value",
-        ):
-            if fact.get(key) not in (None, ""):
-                return fact[key]
-    return None
+def _fact_value(facts: dict[str, Any], field: str) -> Any:
+    value = facts.get(field)
+    return None if value == "" or isinstance(value, list) else value
+
+
+def _first_source_ref(candidate: dict[str, Any]) -> str | None:
+    return next((str(ref) for ref in candidate.get("source_refs") or [] if str(ref)), None)
+
+
+def _plan_query(
+    grouped: dict[tuple[str, str], list[tuple[str, str, dict[str, Any]]]], source_ref: str, record_type: str,
+    candidate_ref: str, query: dict[str, Any], *, item_ref: str | None = None, prefix: str = "detq_",
+) -> None:
+    """登记一次查账：编号由候选、行、来源和查询内容算出。"""
+    key = {"candidate_ref": candidate_ref, "source_ref": source_ref, "query": query,
+           **({"item_ref": item_ref} if item_ref is not None else {})}
+    query_ref = prefix + hashlib.sha256(stable_json(key).encode("utf-8")).hexdigest()[:20]
+    grouped.setdefault((source_ref, record_type), []).append((query_ref, candidate_ref, query))
 
 
 def _mail_rejected_weight_g(content: str) -> int | float | None:
@@ -245,16 +250,7 @@ def _explicit_procurement_payment_percentage(
     left to Review because they are not an exact numeric source anchor.
     """
 
-    texts = [
-        str(value).strip()
-        for fact in candidate.get("facts") or []
-        if isinstance(fact, dict)
-        for value in (
-            fact.get("text_value"),
-            *(fact.get("text_values") or []),
-        )
-        if str(value or "").strip()
-    ]
+    texts = row_texts(candidate.get("facts") or {})
     texts.extend(
         str(value).strip()
         for evidence in candidate.get("evidence") or []
@@ -284,28 +280,11 @@ def _explicit_procurement_payment_percentage(
     return float(next(iter(percentages)))
 
 
-def _explicit_cny_payment_amount(facts: list[dict[str, Any]]) -> float | None:
-    amount_fact = next(
-        (
-            fact
-            for fact in facts
-            if isinstance(fact, dict) and fact.get("field") == "amount"
-        ),
-        None,
-    )
-    if amount_fact is None:
+def _explicit_cny_payment_amount(facts: dict[str, Any]) -> float | None:
+    if not _is_cny(str(_fact_value(facts, "currency") or "").strip().upper()):
         return None
-    currency = str(_fact_value(facts, "currency") or "").strip().upper()
-    amount_unit = str(amount_fact.get("unit") or "").strip().upper()
-    if not _is_cny(currency) and not _is_cny(amount_unit):
-        return None
-    try:
-        amount = Decimal(str(_fact_value(facts, "amount")))
-    except (InvalidOperation, TypeError, ValueError):
-        return None
-    if not amount.is_finite() or amount <= 0:
-        return None
-    return float(amount)
+    amount = finite_decimal(_fact_value(facts, "amount"))
+    return float(amount) if amount is not None and amount > 0 else None
 
 
 def _evidence_source_ref(
@@ -323,14 +302,7 @@ def _evidence_source_ref(
             and str(evidence.get("source_ref") or "")
         ):
             return str(evidence["source_ref"])
-    return next(
-        (
-            str(source_ref)
-            for source_ref in candidate.get("source_refs") or []
-            if str(source_ref)
-        ),
-        None,
-    )
+    return _first_source_ref(candidate)
 
 
 def _processing_source_crystal_id(
@@ -393,26 +365,12 @@ def _processing_context_queries(
         candidate_ref = str(candidate.get("candidate_ref") or "")
         if not candidate_ref:
             continue
-        root_facts = [
-            fact
-            for fact in candidate.get("facts") or []
-            if isinstance(fact, dict)
-        ]
+        root_facts = candidate.get("facts") or {}
         business_date = _fact_value(root_facts, "business_date") or envelope_date
         operator = _fact_value(root_facts, "operator")
         recipient = _fact_value(root_facts, "recipient")
-        for item in candidate.get("items") or []:
-            if (
-                not isinstance(item, dict)
-                or item.get("collection") != "entries"
-            ):
-                continue
-            item_ref = str(item.get("item_ref") or "")
-            item_facts = [
-                fact
-                for fact in item.get("facts") or []
-                if isinstance(fact, dict)
-            ]
+        for _collection, item_facts in candidate_rows(root_facts, "entries"):
+            item_ref = item_facts["item_ref"]
             crystal_id = str(
                 _fact_value(item_facts, "crystal_id") or ""
             ).strip()
@@ -433,19 +391,7 @@ def _processing_context_queries(
                 operator=operator,
                 recipient=recipient,
             )
-            query_ref = "detq_" + hashlib.sha256(
-                stable_json(
-                    {
-                        "candidate_ref": candidate_ref,
-                        "item_ref": item_ref,
-                        "source_ref": source_ref,
-                        "query": query,
-                    }
-                ).encode("utf-8")
-            ).hexdigest()[:20]
-            grouped.setdefault(
-                (source_ref, "processing_slice_count"), []
-            ).append((query_ref, candidate_ref, query))
+            _plan_query(grouped, source_ref, "processing_slice_count", candidate_ref, query, item_ref=item_ref)
     return grouped
 
 
@@ -466,11 +412,7 @@ def _mail_material_context_queries(
         }:
             continue
         candidate_ref = str(candidate.get("candidate_ref") or "")
-        facts = [
-            fact
-            for fact in candidate.get("facts") or []
-            if isinstance(fact, dict)
-        ]
+        facts = candidate.get("facts") or {}
         for source_ref in candidate.get("source_refs") or []:
             source_ref = str(source_ref or "")
             source = source_catalog.get(source_ref) or {}
@@ -521,18 +463,7 @@ def _mail_material_context_queries(
                     weight_g=rejected_weight_g,
                     tracking_no=original_tracking_no,
                 )
-                query_ref = "detq_" + hashlib.sha256(
-                    stable_json(
-                        {
-                            "candidate_ref": candidate_ref,
-                            "source_ref": source_ref,
-                            "query": query,
-                        }
-                    ).encode("utf-8")
-                ).hexdigest()[:20]
-                grouped.setdefault((source_ref, record_type), []).append(
-                    (query_ref, candidate_ref, query)
-                )
+                _plan_query(grouped, source_ref, record_type, candidate_ref, query)
     return grouped
 
 
@@ -562,11 +493,7 @@ def _trade_sales_context_queries(
         candidate_ref = str(candidate.get("candidate_ref") or "")
         if not candidate_ref:
             continue
-        root_facts = [
-            fact
-            for fact in candidate.get("facts") or []
-            if isinstance(fact, dict)
-        ]
+        root_facts = candidate.get("facts") or {}
         customer_name = _fact_value(root_facts, "customer_name")
         recipient = (
             _fact_value(root_facts, "recipient_name")
@@ -577,17 +504,7 @@ def _trade_sales_context_queries(
         representative_spec = None
         representative_item_name = None
         exact_delivery_items: list[tuple[Any, Any, Any]] = []
-        for item in candidate.get("items") or []:
-            if (
-                not isinstance(item, dict)
-                or item.get("collection") != "entries"
-            ):
-                continue
-            item_facts = [
-                fact
-                for fact in item.get("facts") or []
-                if isinstance(fact, dict)
-            ]
+        for _collection, item_facts in candidate_rows(root_facts, "entries"):
             item_spec = _fact_value(item_facts, "spec")
             if representative_item_name in (None, ""):
                 representative_item_name = _fact_value(item_facts, "item_name")
@@ -627,14 +544,7 @@ def _trade_sales_context_queries(
             value not in (None, "")
             for value in (recipient, recipient_phone, recipient_address)
         )
-        source_ref = next(
-            (
-                str(item)
-                for item in candidate.get("source_refs") or []
-                if str(item)
-            ),
-            None,
-        )
+        source_ref = _first_source_ref(candidate)
         if source_ref is None:
             continue
         query = _query_payload(
@@ -663,18 +573,7 @@ def _trade_sales_context_queries(
                 else None
             ),
         )
-        query_ref = "detq_" + hashlib.sha256(
-            stable_json(
-                {
-                    "candidate_ref": candidate_ref,
-                    "source_ref": source_ref,
-                    "query": query,
-                }
-            ).encode("utf-8")
-        ).hexdigest()[:20]
-        grouped.setdefault((source_ref, record_type), []).append(
-            (query_ref, candidate_ref, query)
-        )
+        _plan_query(grouped, source_ref, record_type, candidate_ref, query)
     return grouped
 
 
@@ -702,23 +601,12 @@ def _trade_sales_return_context_queries(
         candidate_ref = str(candidate.get("candidate_ref") or "")
         if not candidate_ref:
             continue
-        root_facts = [
-            fact
-            for fact in candidate.get("facts") or []
-            if isinstance(fact, dict)
-        ]
+        root_facts = candidate.get("facts") or {}
         customer_name = _fact_value(root_facts, "customer_name")
         # 原发货一定在退回这天或更早：认原单按这件的业务日往前找（同别的补查，没写就用这批来源的日子）。
         return_date = (_fact_value(root_facts, "business_date")
                        or str(semantic_payload.get("business_date") or "") or None)
-        source_ref = next(
-            (
-                str(value)
-                for value in candidate.get("source_refs") or []
-                if str(value)
-            ),
-            None,
-        )
+        source_ref = _first_source_ref(candidate)
         if record_type in {
             "return_dispatch",
             "return_case_correction",
@@ -737,30 +625,9 @@ def _trade_sales_return_context_queries(
                     po_number=po_number,
                     tracking_no=reference_tracking_no,
                 )
-                query_ref = "detq_" + hashlib.sha256(
-                    stable_json(
-                        {
-                            "candidate_ref": candidate_ref,
-                            "source_ref": source_ref,
-                            "query": query,
-                        }
-                    ).encode("utf-8")
-                ).hexdigest()[:20]
-                grouped.setdefault((source_ref, record_type), []).append(
-                    (query_ref, candidate_ref, query)
-                )
-        for item in candidate.get("items") or []:
-            if (
-                not isinstance(item, dict)
-                or item.get("collection") != collection
-            ):
-                continue
-            item_ref = str(item.get("item_ref") or "")
-            item_facts = [
-                fact
-                for fact in item.get("facts") or []
-                if isinstance(fact, dict)
-            ]
+                _plan_query(grouped, source_ref, record_type, candidate_ref, query)
+        for _collection, item_facts in candidate_rows(root_facts, collection):
+            item_ref = item_facts["item_ref"]
             external_id = _fact_value(
                 item_facts, "external_crystal_id"
             )
@@ -780,14 +647,7 @@ def _trade_sales_return_context_queries(
                 evidence_fields=("external_crystal_id",),
             )
             if source_ref is None and record_type == "return_case_correction":
-                source_ref = next(
-                    (
-                        str(value)
-                        for value in candidate.get("source_refs") or []
-                        if str(value)
-                    ),
-                    None,
-                )
+                source_ref = _first_source_ref(candidate)
             if source_ref is None:
                 continue
             if record_type == "return_case_correction":
@@ -804,19 +664,7 @@ def _trade_sales_return_context_queries(
                     external_crystal_id=external_id,
                     latest_on_or_before_date=return_date,
                 )
-            query_ref = "detq_" + hashlib.sha256(
-                stable_json(
-                    {
-                        "candidate_ref": candidate_ref,
-                        "item_ref": item_ref,
-                        "source_ref": source_ref,
-                        "query": query,
-                    }
-                ).encode("utf-8")
-            ).hexdigest()[:20]
-            grouped.setdefault(
-                (source_ref, record_type), []
-            ).append((query_ref, candidate_ref, query))
+            _plan_query(grouped, source_ref, record_type, candidate_ref, query, item_ref=item_ref)
     return grouped
 
 
@@ -837,22 +685,11 @@ def _trade_slice_sales_return_context_queries(
         ):
             continue
         candidate_ref = str(candidate.get("candidate_ref") or "")
-        facts = [
-            fact
-            for fact in candidate.get("facts") or []
-            if isinstance(fact, dict)
-        ]
+        facts = candidate.get("facts") or {}
         original_reference = str(_fact_value(facts, "original_order_reference") or "").strip()
         shipment_date = _slice_return_reference_date(original_reference)
         target_spec = str(_fact_value(facts, "spec") or "").strip()
-        source_ref = next(
-            (
-                str(item)
-                for item in candidate.get("source_refs") or []
-                if str(item)
-            ),
-            None,
-        )
+        source_ref = _first_source_ref(candidate)
         if not candidate_ref or not target_spec or source_ref is None:
             continue
         candidates_by_source.setdefault(source_ref, []).append(
@@ -935,18 +772,7 @@ def _trade_slice_sales_return_context_queries(
                 returned_quantity=returned_quantity,
                 contact_name=item["contact_name"],
             )
-            query_ref = "detq_" + hashlib.sha256(
-                stable_json(
-                    {
-                        "candidate_ref": item["candidate_ref"],
-                        "source_ref": source_ref,
-                        "query": query,
-                    }
-                ).encode("utf-8")
-            ).hexdigest()[:20]
-            grouped.setdefault(
-                (source_ref, "slice_sales_return"), []
-            ).append((query_ref, item["candidate_ref"], query))
+            _plan_query(grouped, source_ref, "slice_sales_return", item["candidate_ref"], query)
     return grouped
 
 
@@ -970,11 +796,7 @@ def _trade_procurement_payment_context_queries(
         candidate_ref = str(candidate.get("candidate_ref") or "")
         if not candidate_ref:
             continue
-        facts = [
-            fact
-            for fact in candidate.get("facts") or []
-            if isinstance(fact, dict)
-        ]
+        facts = candidate.get("facts") or {}
         item_name = _fact_value(facts, "item_name")
         supplier_name = _fact_value(facts, "supplier_name")
         if _fact_value(facts, "business_classification") == "expense":
@@ -995,14 +817,7 @@ def _trade_procurement_payment_context_queries(
         )
         if item_name in (None, "") and not numeric_closure_ready:
             continue
-        source_ref = next(
-            (
-                str(item)
-                for item in candidate.get("source_refs") or []
-                if str(item)
-            ),
-            None,
-        )
+        source_ref = _first_source_ref(candidate)
         if source_ref is None:
             continue
         query = _query_payload(
@@ -1015,18 +830,7 @@ def _trade_procurement_payment_context_queries(
                 payment_percentage if numeric_closure_ready else None
             ),
         )
-        query_ref = "detq_" + hashlib.sha256(
-            stable_json(
-                {
-                    "candidate_ref": candidate_ref,
-                    "source_ref": source_ref,
-                    "query": query,
-                }
-            ).encode("utf-8")
-        ).hexdigest()[:20]
-        grouped.setdefault(
-            (source_ref, "procurement_payment_evidence"), []
-        ).append((query_ref, candidate_ref, query))
+        _plan_query(grouped, source_ref, "procurement_payment_evidence", candidate_ref, query)
     return grouped
 
 
@@ -1059,11 +863,7 @@ def _trade_coating_return_context_queries(
         candidate_ref = str(candidate.get("candidate_ref") or "")
         if not candidate_ref:
             continue
-        facts = [
-            fact
-            for fact in candidate.get("facts") or []
-            if isinstance(fact, dict)
-        ]
+        facts = candidate.get("facts") or {}
         if str(_fact_value(facts, "direction") or "") != "return_inbound":
             continue
         if str(_fact_value(facts, "vendor_name") or "").strip():
@@ -1074,15 +874,7 @@ def _trade_coating_return_context_queries(
         specs: set[str] = set()
         settled_quantity = 0
         quantities_readable = True
-        for item in candidate.get("items") or []:
-            if not isinstance(item, dict):
-                quantities_readable = False
-                break
-            item_facts = [
-                fact
-                for fact in item.get("facts") or []
-                if isinstance(fact, dict)
-            ]
+        for _collection, item_facts in candidate_rows(facts):
             spec = str(_fact_value(item_facts, "spec") or "").strip()
             quantity = _fact_value(item_facts, "quantity")
             if not spec or not isinstance(quantity, (int, float)):
@@ -1099,14 +891,7 @@ def _trade_coating_return_context_queries(
             or settled_quantity <= 0
         ):
             continue
-        source_ref = next(
-            (
-                str(item)
-                for item in candidate.get("source_refs") or []
-                if str(item)
-            ),
-            None,
-        )
+        source_ref = _first_source_ref(candidate)
         if source_ref is None:
             continue
         query = _query_payload(
@@ -1115,135 +900,7 @@ def _trade_coating_return_context_queries(
             target_spec=specs.pop(),
             returned_quantity=settled_quantity,
         )
-        query_ref = "detq_" + hashlib.sha256(
-            stable_json(
-                {
-                    "candidate_ref": candidate_ref,
-                    "source_ref": source_ref,
-                    "query": query,
-                }
-            ).encode("utf-8")
-        ).hexdigest()[:20]
-        grouped.setdefault(
-            (source_ref, "coating_outbound_processing"), []
-        ).append((query_ref, candidate_ref, query))
-    return grouped
-
-
-def _trade_visual_supplier_payment_context_queries(
-    semantic_payload: dict[str, Any],
-    visual_verification: dict[str, Any] | None,
-) -> dict[tuple[str, str], list[tuple[str, str, dict[str, Any]]]]:
-    """Plan a second payment lookup anchored only by one independent Sol read.
-
-    The blind read is not a writer and does not replace the semantic supplier
-    observation.  It may only become a server-owned lookup anchor when it is
-    bound to the same candidate and source, explicitly conflicts with the
-    source-visible Terra value, and the payment's CNY amount/percentage/date
-    arithmetic is already complete.  Conflicting blind reads or incomplete
-    arithmetic deliberately produce no query and remain Reviewable.
-    """
-
-    candidates = {
-        str(candidate.get("candidate_ref") or ""): candidate
-        for candidate in semantic_payload.get("candidates") or []
-        if isinstance(candidate, dict)
-        and candidate.get("record_type") == "procurement_payment_evidence"
-        and str(candidate.get("candidate_ref") or "")
-        and _fact_value(candidate.get("facts") or [], "business_classification")
-        != "expense"
-    }
-    sol_values: dict[tuple[str, str], dict[str, str]] = {}
-    for read in (visual_verification or {}).get("blind_reads") or []:
-        if (
-            not isinstance(read, dict)
-            or read.get("target_kind") != _PAYMENT_IDENTITY_TARGET_KIND
-            or read.get("readability") != "readable"
-            or read.get("values_match") is not False
-            or str(read.get("field") or "") != "supplier_name"
-        ):
-            continue
-        candidate_ref = str(read.get("candidate_ref") or "")
-        candidate = candidates.get(candidate_ref)
-        source_ref = str(read.get("source_ref") or "")
-        if candidate is None or source_ref not in {
-            str(value) for value in candidate.get("source_refs") or []
-        }:
-            continue
-        facts = [
-            fact
-            for fact in candidate.get("facts") or []
-            if isinstance(fact, dict)
-        ]
-        terra_supplier = str(
-            _fact_value(facts, "supplier_name") or ""
-        ).strip()
-        sol_supplier = str(read.get("read_value") or "").strip()
-        primary_raw = str(read.get("primary_raw_value") or "").strip()
-        terra_identity = _normalized_identity(terra_supplier)
-        sol_identity = _normalized_identity(sol_supplier)
-        primary_identity = _normalized_identity(primary_raw)
-        if (
-            not terra_identity
-            or not sol_identity
-            or terra_identity == sol_identity
-            or not primary_identity
-            or terra_identity not in primary_identity
-        ):
-            continue
-        sol_values.setdefault((candidate_ref, source_ref), {})[
-            sol_identity
-        ] = sol_supplier
-
-    envelope_date = str(semantic_payload.get("business_date") or "") or None
-    grouped: dict[
-        tuple[str, str],
-        list[tuple[str, str, dict[str, Any]]],
-    ] = {}
-    for (candidate_ref, source_ref), identities in sol_values.items():
-        if len(identities) != 1:
-            continue
-        candidate = candidates[candidate_ref]
-        facts = [
-            fact
-            for fact in candidate.get("facts") or []
-            if isinstance(fact, dict)
-        ]
-        business_date = _fact_value(facts, "business_date") or envelope_date
-        payment_amount = _explicit_cny_payment_amount(facts)
-        payment_percentage = _explicit_procurement_payment_percentage(
-            candidate
-        )
-        if any(
-            value in (None, "")
-            for value in (
-                business_date,
-                payment_amount,
-                payment_percentage,
-            )
-        ):
-            continue
-        supplier_name = next(iter(identities.values()))
-        query = _query_payload(
-            relation_type="procurement",
-            business_date=business_date,
-            supplier_name=supplier_name,
-            item_name=_fact_value(facts, "item_name"),
-            payment_amount=payment_amount,
-            payment_percentage=payment_percentage,
-        )
-        query_ref = "detq_visual_" + hashlib.sha256(
-            stable_json(
-                {
-                    "candidate_ref": candidate_ref,
-                    "source_ref": source_ref,
-                    "query": query,
-                }
-            ).encode("utf-8")
-        ).hexdigest()[:20]
-        grouped.setdefault(
-            (source_ref, "procurement_payment_evidence"), []
-        ).append((query_ref, candidate_ref, query))
+        _plan_query(grouped, source_ref, "coating_outbound_processing", candidate_ref, query)
     return grouped
 
 
@@ -1297,14 +954,7 @@ def _trade_relation_first_context_queries(
             continue
         record_type = str(candidate.get("record_type") or "")
         candidate_ref = str(candidate.get("candidate_ref") or "")
-        source_ref = next(
-            (
-                str(value)
-                for value in candidate.get("source_refs") or []
-                if str(value)
-            ),
-            None,
-        )
+        source_ref = _first_source_ref(candidate)
         if not candidate_ref or source_ref is None or not record_type:
             continue
         if not _supports_formal_relation_context_query(agent_name, record_type):
@@ -1354,18 +1004,7 @@ def _trade_relation_first_context_queries(
                 if dedup_key in existing_queries:
                     continue
                 existing_queries[dedup_key] = None
-                query_ref = "detq_rf_" + hashlib.sha256(
-                    stable_json(
-                        {
-                            "candidate_ref": candidate_ref,
-                            "source_ref": source_ref,
-                            "query": query,
-                        }
-                    ).encode("utf-8")
-                ).hexdigest()[:20]
-                grouped.setdefault((source_ref, record_type), []).append(
-                    (query_ref, candidate_ref, query)
-                )
+                _plan_query(grouped, source_ref, record_type, candidate_ref, query, prefix="detq_rf_")
     return grouped
 
 
@@ -1499,41 +1138,21 @@ async def _execute_deterministic_context_queries(
 async def _model_formal_ref_candidates(
     db: AsyncSession, *, agent_name: str, semantic_payload: dict[str, Any], source_scope: str,
 ) -> list[dict[str, Any]]:
-    """按正式查询口核对模型选的主数据或当前库存批次。
+    """模型选的晶体批次、提炉炉次，按晶体号查正式关联候选；编译只认落在这些候选里的。"""
 
-    编译只认落在这些候选里的编号；选哪一个仍是模型的判断。
-    """
+    from .business_agent_context_data_service import BusinessAgentContextToolError, _owner_match_preview
 
-    from .business_agent_context_data_service import BusinessAgentContextToolError, _master_data_candidates, _owner_match_preview
-
-    queries: dict[tuple[str, str], None] = {}
     batches: dict[tuple[str, str], set[str]] = {}
     for candidate in semantic_payload.get("candidates") or []:
-        if not isinstance(candidate, dict):
-            continue
         record_type = str(candidate.get("record_type") or "")
         spec = get_runtime_record_spec(record_type, agent_name=agent_name)
-        for fact in [*(candidate.get("facts") or []), *(fact for item in candidate.get("items") or []
-                                                         if isinstance(item, dict) for fact in item.get("facts") or [])]:
-            ref = str((fact or {}).get("formal_ref") or "").strip()
-            match = MODEL_FORMAL_REF_RE.fullmatch(ref)
-            text = str((fact or {}).get("text_value") or "").strip()
-            # 晶体批次、提炉炉次都按晶体号查同一个关联候选口（#3787 补炉次）。
-            if (ref.startswith(("batch_no:", "production_run:")) and fact.get("field") == "crystal_id" and text and spec is not None
-                    and "find_owner_linkage_candidates" in spec.context_capabilities):
-                batches.setdefault((record_type, text), set()).update(candidate.get("source_refs") or ())
-            elif match is not None and text:
-                queries[(match["domain"], text)] = None
-    results: list[dict[str, Any]] = []
-    for domain, text in queries:
-        try:
-            found = await _master_data_candidates(
-                db, agent_name=agent_name, arguments={"domain": domain, "raw_text": text}, source_scope=source_scope,
-            )
-        except BusinessAgentContextToolError:
+        if spec is None or "find_owner_linkage_candidates" not in spec.context_capabilities:
             continue
-        results.append({"capability": "resolve_master_data_candidates", "binding_origin": SERVER_CONTEXT_BINDING_ORIGIN,
-                        "query_summary": {"domain": domain, "raw_text": text}, "rows": found["candidates"]})
+        for _collection, row in candidate_rows(candidate.get("facts") or {}):
+            crystal_id = str(row.get("crystal_id") or "").strip()
+            if crystal_id and "crystal_id" in (row.get("formal_refs") or {}):
+                batches.setdefault((record_type, crystal_id), set()).update(candidate.get("source_refs") or ())
+    results: list[dict[str, Any]] = []
     for (record_type, crystal_id), source_refs in batches.items():
         try:
             found = await _owner_match_preview(
@@ -1545,21 +1164,6 @@ async def _model_formal_ref_candidates(
                         "record_type": record_type, "source_ref": source_ref, "rows": [found]}
                        for source_ref in sorted(source_refs))
     return results
-
-
-def with_model_master_data_candidates(result: DeterministicContextResult, trace: Any) -> DeterministicContextResult:
-    """把这次识别里服务端给模型看过的主数据候选并进编译用的上下文，核对模型选的编号用。"""
-
-    shown = master_data_candidate_results(trace)
-    if not shown:
-        return result
-    bundle = dict(result.tool_bundle or {
-        "contract_version": CONTEXT_TOOLS_VERSION, "request_version": CONTEXT_TOOL_REQUEST_VERSION,
-        "formal_context_only": True, "binding_origin": SERVER_CONTEXT_BINDING_ORIGIN, "results": [],
-    })
-    bundle["results"] = [*(bundle.get("results") or []), *shown]
-    return DeterministicContextResult(tool_bundle=bundle, failures=result.failures,
-                                      context_call_count=result.context_call_count)
 
 
 async def close_deterministic_business_context(
@@ -1684,92 +1288,6 @@ async def close_deterministic_business_context(
     return result
 
 
-async def close_visual_deterministic_business_context(
-    db: AsyncSession,
-    *,
-    agent_name: str,
-    semantic_payload: dict[str, Any],
-    source_catalog: dict[str, dict[str, Any]],
-    source_scope: str,
-    visual_verification: dict[str, Any] | None,
-) -> DeterministicContextResult:
-    """Use registered blind evidence for one second server lookup.
-
-    This phase performs no model call and grants the blind reader no write
-    authority.  Crystal/furnace identity conflicts are decided once by the
-    compiler against the ledger candidates already bound in the first phase;
-    only trade payment relations need a second lookup here.
-    """
-
-    if agent_name != "trade-ledger-agent":
-        return DeterministicContextResult(None, (), 0)
-    grouped = _trade_visual_supplier_payment_context_queries(
-        semantic_payload,
-        visual_verification,
-    )
-    result = await _execute_deterministic_context_queries(
-        db,
-        agent_name=agent_name,
-        grouped=grouped,
-        source_catalog=source_catalog,
-        source_scope=source_scope,
-    )
-    if result.tool_bundle is None:
-        return result
-
-    queries_by_ref = {
-        query_ref: query
-        for planned in grouped.values()
-        for query_ref, _candidate_ref, query in planned
-    }
-    validated_results: list[dict[str, Any]] = []
-    for raw_result in result.tool_bundle.get("results") or []:
-        if not isinstance(raw_result, dict):
-            continue
-        query = queries_by_ref.get(str(raw_result.get("query_ref") or ""))
-        rows = [
-            row
-            for row in raw_result.get("rows") or []
-            if isinstance(row, dict)
-        ]
-        row = rows[0] if len(rows) == 1 else None
-        numeric_closure = (
-            row.get("payment_numeric_closure")
-            if isinstance(row, dict)
-            else None
-        )
-        uniquely_closed = bool(
-            query is not None
-            and row is not None
-            and bool(row.get("line_ref"))
-            and str(row.get("supplier_party_id") or "").isdigit()
-            and _normalized_identity(row.get("supplier"))
-            == _normalized_identity(query.get("supplier_name"))
-            and isinstance(numeric_closure, dict)
-            and numeric_closure.get("basis")
-            == "supplier_date_payment_percentage_amount"
-        )
-        validated_results.append(
-            raw_result
-            if uniquely_closed
-            else {
-                **raw_result,
-                "rows": [],
-                "empty_reason": (
-                    "visual_supplier_numeric_closure_not_unique"
-                ),
-            }
-        )
-    return DeterministicContextResult(
-        tool_bundle={
-            **result.tool_bundle,
-            "results": validated_results,
-        },
-        failures=result.failures,
-        context_call_count=result.context_call_count,
-    )
-
-
 def merge_deterministic_context_results(
     *results: DeterministicContextResult,
 ) -> DeterministicContextResult:
@@ -1831,3 +1349,4 @@ def merge_deterministic_context_results(
 context_fact_value = _fact_value
 context_query_payload = _query_payload
 context_evidence_source_ref = _evidence_source_ref
+context_plan_query = _plan_query

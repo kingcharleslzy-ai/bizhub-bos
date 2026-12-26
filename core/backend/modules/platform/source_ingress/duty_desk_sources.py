@@ -35,7 +35,7 @@ def duty_desk_source(registry: Any, *, include_recent_closed: bool, cutoff: str,
         events = []
         for review in reviews:
             message = messages.get(review.wechat_message_id) if review.wechat_message_id is not None else None
-            if message is None or _message_day(message) < cutoff:
+            if message is None or _message_day(message) < cutoff or review_todo_store.awaits_click(review):
                 continue
             events.append({
                 "event_kind": "wechat_review", "event_key": f"wechat-review:{review.id}", "object_id": review.id,

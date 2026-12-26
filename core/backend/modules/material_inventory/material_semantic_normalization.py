@@ -9,8 +9,7 @@ from typing import Any
 from backend.modules.platform.agent_runtime.public import (
     compiler_policy,
     append_semantic_root_note as _append_semantic_root_note,
-    find_semantic_fact as _find_semantic_fact,
-    set_semantic_text_fact as _set_semantic_text_fact,
+    fact_text,
 )
 
 
@@ -33,22 +32,11 @@ def _quantity_unit_code(token: str) -> str | None:
 def _normalize_material_inventory_semantics(candidate: dict[str, Any]) -> None:
     if str(candidate.get("record_type") or "") != "material_inventory_event":
         return
-    facts = [
-        fact
-        for fact in candidate.get("facts") or []
-        if isinstance(fact, dict)
-    ]
-    event_fact = _find_semantic_fact(facts, "event_type")
-    original_event = str((event_fact or {}).get("text_value") or "").strip()
+    facts = candidate.setdefault("facts", {})
+    original_event = fact_text(facts, "event_type")
     normalized_event = _event_wording("material_semantic", original_event)
     if normalized_event is not None:
-        _set_semantic_text_fact(
-            facts,
-            field="event_type",
-            value=normalized_event,
-            semantic_note=f"canonical inventory event label: {original_event}",
-        )
-    candidate["facts"] = facts
+        facts["event_type"] = normalized_event
     if _event_wording("material_return_outbound", original_event) is not None:
         _append_semantic_root_note(
             candidate,
@@ -77,7 +65,7 @@ def _normalize_material_inventory_semantics(candidate: dict[str, Any]) -> None:
             candidate.setdefault("uncertainties", []).append(
                 outbound_direction_risk
             )
-    if _find_semantic_fact(facts, "unit") is None:
+    if "unit" not in facts:
         units: set[str] = set()
         for evidence in candidate.get("evidence") or []:
             if not isinstance(evidence, dict) or evidence.get("field") != "quantity":
@@ -91,13 +79,7 @@ def _normalize_material_inventory_semantics(candidate: dict[str, Any]) -> None:
                 if code is not None:
                     units.add(code)
         if len(units) == 1:
-            _set_semantic_text_fact(
-                facts,
-                field="unit",
-                value=next(iter(units)),
-                semantic_note="single explicit quantity unit in semantic evidence",
-            )
-    candidate["facts"] = facts
+            facts["unit"] = next(iter(units))
     if normalized_event != "usage":
         return
     retained: list[dict[str, Any]] = []

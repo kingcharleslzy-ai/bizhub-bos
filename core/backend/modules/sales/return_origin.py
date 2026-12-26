@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Mapping
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
@@ -10,95 +10,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from sqlalchemy.ext.asyncio import AsyncSession
-
-# 出库直接挂销售明细时的来源名（库存流水各自的写法）。
-_LINE_SOURCES = frozenset({"sales_order", "sales_orders"})
-_DOCUMENT_SOURCE = "business_document"
-# 销售单据的单头（``sales_batches`` 标准表）。
-_SALES_HEADER = "SalesBatch"
-
-
-@dataclass(frozen=True)
-class Outbound:
-    """一次销售出库：``key`` 是调用方的流水身份，``source_*`` 是它挂在哪（销售明细或整张销售单据）。"""
-
-    key: Any
-    source_model: str
-    source_id: int | None
-    item: str
-    party_id: int | None = None
-
-
-# 一张销售单头下装了这件物品的明细：{单头编号: [出库]} → {出库 key: 明细编号集合}。
-LinesForItem = Callable[["AsyncSession", Mapping[int, Sequence[Outbound]]], Awaitable[Mapping[Any, Collection[int]]]]
-
-
-async def outbound_order_lines(
-    db: AsyncSession, outbounds: Iterable[Outbound], lines_for_item: LinesForItem
-) -> dict[Any, int]:
-    """多次出库各自的原销售明细（出库 key → 明细编号；认不出、不唯一的不在结果里），一次查完。"""
-
-    result: dict[Any, int] = {}
-    by_document: dict[int, list[Outbound]] = {}
-    for outbound in outbounds:
-        if outbound.source_id is None:
-            continue
-        if outbound.source_model in _LINE_SOURCES:
-            result[outbound.key] = int(outbound.source_id)
-        elif outbound.source_model == _DOCUMENT_SOURCE:
-            by_document.setdefault(int(outbound.source_id), []).append(outbound)
-    if not by_document:
-        return result
-
-    from backend.modules.platform.operations.public import full_history_reader
-
-    async with full_history_reader(strict=True) as erp:
-        if erp is not None:
-            result.update(await _migrated_outbound_order_lines(erp, by_document))
-            return result
-    _ = (db, lines_for_item)
-    return result
-
-
-async def _migrated_outbound_order_lines(erp, by_document):
-    from backend.modules.inventory.public.erpnext import InventoryLedger, batch_label
-    from backend.modules.platform.operations.public import legacy_row_of
-
-    ledger = InventoryLedger(erp=erp)
-    result = {}
-    for document_id, outbounds in by_document.items():
-        targets = await erp.lookup_legacy_reference(table="business_documents", legacy_id=document_id)
-        by_crystal = defaultdict(set)
-        for row in await ledger.shipment_reference_lines(targets):
-            source = legacy_row_of(row["bizhub_source_key"] or "")
-            if not source or source[0] != "sales_orders":
-                continue
-            batch = await ledger.origin_batch_number(row)
-            if batch:
-                by_crystal[batch_label(batch, row["item_code"]).partition("@")[0]].add(source[1])
-        for outbound in outbounds:
-            orders = by_crystal[outbound.item]
-            if len(orders) == 1:
-                result[outbound.key] = next(iter(orders))
-    return result
-
-
-async def original_order_line(
-    db: AsyncSession,
-    *,
-    stored: int | None,
-    reversed_outbound: Callable[[], Awaitable[Outbound | None]],
-    lines_for_item: LinesForItem,
-) -> int | None:
-    """一条退货的原销售明细：自带的优先，没带按退回的那次出库找；认不出返回空。"""
-
-    if stored is not None:
-        return int(stored)
-    outbound = await reversed_outbound()
-    if outbound is None:
-        return None
-    return (await outbound_order_lines(db, [outbound], lines_for_item)).get(outbound.key)
+    pass
 
 
 def native_reference(row: Mapping[str, Any]) -> dict[str, str]:
@@ -424,96 +336,6 @@ def case_claim_conflict(candidates, *, switching_to_physical):
     return None
 
 
-def historical_returned_quantity(order_id: Any, *, unit: str, exclude_case_ids: Collection[int] = ()) -> Any:
-    """旧 SQLite 退货单明细表已封存停用，返回常量 0。"""
-    from sqlalchemy import literal
-
-    _ = (order_id, unit, exclude_case_ids)
-    return literal(0)
-
-
-async def read_returned_quantity_for_order(db: AsyncSession, order_id: int, *, unit: str) -> Decimal:
-    """按原发货明细汇总已退数量（ERPNext 原生读法）。"""
-    from backend.modules.platform.operations.public import full_history_reader
-
-    _ = db
-    async with full_history_reader(strict=True) as erp:
-        if erp is not None:
-            return await _native_returned_quantity(erp, order_id, unit=unit)
-    return Decimal(0)
-
-
-async def _native_returned_quantity(erp, order_id, *, unit):
-    from backend.modules.inventory.public.erpnext import InventoryLedger, LINE_FIELD
-    from backend.modules.platform.operations.public import LedgerError
-
-    ledger = InventoryLedger(erp=erp)
-    targets = defaultdict(list)
-    for target in await erp.lookup_legacy_reference(table="sales_orders", legacy_id=order_id):
-        if target["docstatus"] == 1 and target["doctype"] in {"Delivery Note", "Sales Invoice"}:
-            targets[target["doctype"], target["name"]].append(target.get("line"))
-    deliveries = {name for doctype, name in targets if doctype == "Delivery Note"}
-    originals = []
-    by_delivery = defaultdict(list)
-    if deliveries:
-        for row in await ledger.shipment_lines(end=None, names=deliveries, origin_fields=True):
-            by_delivery[row["name"]].append(row)
-    for (doctype, name), lines in targets.items():
-        if doctype == "Delivery Note":
-            rows = by_delivery[name]
-            originals.extend(_select_legacy_order_lines(rows, lines, order_id, child_count=len(rows)))
-            continue
-        invoice = await erp.get(doctype, name)
-        if not invoice.get("update_stock") or invoice.get("is_return") or invoice["company"] != ledger.config.company:
-            continue
-        keys = {row["name"]: row.get(LINE_FIELD) for row in invoice["items"]}
-        rows = [{**row, LINE_FIELD: keys.get(row["detail_name"])} for row in await ledger.return_invoice_lines(
-            customer=invoice["customer"], item_codes=(), names=[name], stock_only=True,
-        )]
-        originals.extend(_select_legacy_order_lines(rows, lines, order_id, child_count=len(keys)))
-
-    total = Decimal(0)
-    found = {reference_key(native_reference(row)): row for row in originals if row["stock_uom"] == unit}
-    # Unlinked historical returns can only be attributed by the original document/item rules.
-    shipment_names = {row["name"] for row in found.values() if row["doctype"] == "Delivery Note"}
-    unlinked = {row["return_against"] for row in await erp.list("Delivery Note", fields=["return_against"], filters=[
-        ["docstatus", "=", 1], ["is_return", "=", 1], ["return_against", "in", sorted(shipment_names)],
-        ["Delivery Note Item", "dn_detail", "is", "not set"],
-    ])} if shipment_names else set()
-    for row in found.values():
-        if row["doctype"] == "Delivery Note" and row["name"] not in unlinked and row.get("returned_qty") is not None:
-            # ERPNext writes this field in stock UOM, which was matched to unit above.
-            total += Decimal(str(row["returned_qty"]))
-            continue
-        candidates = await read_origins(ledger, customer=row["customer"], item_codes={row["item_code"]}, stock_unit=unit,
-                                        before=row["posting_date"], reference=native_reference(row), physical=False)
-        if len(candidates) != 1:
-            raise LedgerError("退货数量对不上唯一的原发货明细，请核对原单")
-        total += candidates[0]["returned_quantity_before"]
-    return total
-
-
-def _select_legacy_order_lines(rows, lines, order_id, *, child_count):
-    from backend.modules.inventory.public.erpnext import LINE_FIELD
-    from backend.modules.platform.operations.public import LedgerError
-
-    exact = {line["name"] for line in lines if line}
-    wanted = str(order_id)
-    keyed = {}
-    for row in rows:
-        table, _, remainder = str(row.get(LINE_FIELD) or "").partition(":")
-        if table in {"sales_orders", "sales_orders_warehouse", "sales_orders_delivery_line"}:
-            keyed[row["detail_name"]] = remainder.partition(":")[0]
-    if any(keyed[line] != wanted for line in exact & keyed.keys()):
-        raise LedgerError("原发货明细指向别的销售行，请核对原发货行")
-    matched = [row for row in rows if row["detail_name"] in exact or keyed.get(row["detail_name"]) == wanted]
-    if matched or None not in lines or not rows:
-        return matched
-    if child_count == 1 and not keyed:
-        return rows
-    raise LedgerError("这张原单含多条明细或指向别的销售行，请核对原发货行")
-
-
 @dataclass(frozen=True)
 class ReceivedReturn:
     """一张已收到的退货单：单头、原销售明细、退回日（“已签收待检验”事件的日子）、明细、来源、检验结论。"""
@@ -526,27 +348,4 @@ class ReceivedReturn:
     outcomes: tuple[Any, ...]
 
 
-def document_returns(doc_type: str) -> Any:
-    """旧 SQLite 单据头表已封存停用，返回空子查询。"""
-    from sqlalchemy import false, literal, select
-
-    _ = doc_type
-    return select(literal(0)).where(false())
-
-
-async def received_returns(
-    db: AsyncSession,
-    *,
-    case_ids: Any = None,
-    order_ids: Iterable[int] | None = None,
-    start: date | None = None,
-    end: date | None = None,
-) -> list[ReceivedReturn]:
-    """旧 SQLite 退货单表已封存停用，返回空列表。"""
-    _ = (db, case_ids, order_ids, start, end)
-    return []
-
-
-__all__ = ["LinesForItem", "Outbound", "ReceivedReturn", "document_returns", "original_order_line", "outbound_order_lines",
-           "received_returns", "returned_quantity", "historical_returned_quantity", "read_returned_quantity_for_order",
-           "read_origins"]
+__all__ = ["ReceivedReturn", "read_origins", "returned_quantity"]

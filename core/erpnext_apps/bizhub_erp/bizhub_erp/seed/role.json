@@ -22,5 +22,41 @@
   "name": "BizHub 盘点员",
   "role_name": "BizHub 盘点员",
   "desk_access": 1
+ },
+ {
+  "doctype": "Role",
+  "name": "BizHub 读单服务",
+  "role_name": "BizHub 读单服务",
+  "desk_access": 1
+ },
+ {
+  "doctype": "Role",
+  "name": "BizHub 收件服务",
+  "role_name": "BizHub 收件服务",
+  "desk_access": 1
+ },
+ {
+  "doctype": "Role",
+  "name": "BizHub 财务",
+  "role_name": "BizHub 财务",
+  "desk_access": 1
+ },
+ {
+  "doctype": "Role",
+  "name": "BizHub 销售录单",
+  "role_name": "BizHub 销售录单",
+  "desk_access": 1
+ },
+ {
+  "doctype": "Role",
+  "name": "BizHub 采购录单",
+  "role_name": "BizHub 采购录单",
+  "desk_access": 1
+ },
+ {
+  "doctype": "Role",
+  "name": "BizHub 仓管录单",
+  "role_name": "BizHub 仓管录单",
+  "desk_access": 1
  }
 ]

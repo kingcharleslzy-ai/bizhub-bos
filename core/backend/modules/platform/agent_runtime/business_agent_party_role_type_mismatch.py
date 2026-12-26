@@ -133,8 +133,6 @@ def _read(
     candidate: Any,
     source_catalog: dict[str, dict[str, Any]],
 ) -> DocumentRoutingReading | None:
-    if not isinstance(candidate, dict):
-        return None
     reading = compiler_policy().semantic.read_document_routing(
         candidate, source_catalog
     )
@@ -223,35 +221,29 @@ def _routing_ask_uncertainty(
 
 def apply_document_routing(
     *,
-    raw_candidates: list[tuple[int, Any]],
+    raw_candidates: list[dict[str, Any]],
     tool_bundle: dict[str, Any] | None,
     source_catalog: dict[str, dict[str, Any]],
-) -> tuple[list[tuple[int, Any]], list[str], list[str]]:
-    """The one compile-time document-type decision for shipment-shaped candidates.
-
-    Returns ``(candidates, changed_refs, technical_notes)``.
-    """
+) -> list[dict[str, Any]]:
+    """The one compile-time document-type decision for shipment-shaped candidates."""
 
     parties = (tool_bundle or {}).get(COUNTERPARTY_BUNDLE_KEY) or {}
     if not isinstance(parties, dict) or not parties:
-        return raw_candidates, [], []
+        return raw_candidates
     from .business_agent_registry import get_runtime_record_spec
 
     policy = compiler_policy().semantic
     rules = tuple(policy.DOCUMENT_ROUTING_TABLE)
     projectors = dict(policy.DOCUMENT_ROUTING_PROJECTORS)
     party_fields = dict(policy.DOCUMENT_ROUTING_COUNTERPARTY_FIELDS)
-    output: list[tuple[int, Any]] = []
-    changed: list[str] = []
-    notes: list[str] = []
-    for index, candidate in raw_candidates:
+    output: list[dict[str, Any]] = []
+    for candidate in raw_candidates:
         reading = _read(candidate, source_catalog)
         party = parties.get(reading.counterparty) if reading is not None else None
         if reading is None or not isinstance(party, dict):
-            output.append((index, candidate))
+            output.append(candidate)
             continue
         record_type = str(candidate.get("record_type") or "")
-        ref = str(candidate.get("candidate_ref") or f"candidate:{index}")
         decision = route_by_counterparty(
             party_roles=party.get("roles") or (),
             direction=reading.direction,
@@ -269,7 +261,7 @@ def apply_document_routing(
             or decision.record_type == record_type
             or record_type in decision.candidate_record_types
         ):
-            output.append((index, candidate))
+            output.append(candidate)
             continue
         projected = None
         projector_slot = (
@@ -292,12 +284,7 @@ def apply_document_routing(
                 + f"；服务端按收货方判型：{party.get('label')}"
                 f"（{'、'.join(decision.identities)}）→ {decision.record_type}"
             ).strip("；")
-            output.append((index, projected))
-            changed.append(ref)
-            notes.append(
-                "server_routed_by_counterparty:"
-                f"{ref}:{record_type}->{decision.record_type}"
-            )
+            output.append(projected)
             continue
         spec = get_runtime_record_spec(record_type)
         if (
@@ -306,7 +293,7 @@ def apply_document_routing(
             or ROUTING_RISK_CODE not in spec.review_risks
         ):
             # 候选本身不是判型对象（如被忽略的物流截图）：没有投影就保持原样。
-            output.append((index, candidate))
+            output.append(candidate)
             continue
         routed = deepcopy(candidate)
         routed.setdefault("uncertainties", []).append(
@@ -319,6 +306,5 @@ def apply_document_routing(
                 field=str(party_fields[record_type]),
             )
         )
-        output.append((index, routed))
-        changed.append(ref)
-    return output, changed, notes
+        output.append(routed)
+    return output

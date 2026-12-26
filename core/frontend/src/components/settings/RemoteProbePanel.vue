@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 遥控器与麦克风检测（电视实测用）：按遥控器的每个键，看网页收到的键名、按下和松开；
 // 开麦后列出这台设备的麦克风，说话时看音量条动不动。只在本页内看，什么也不上传、不保存。
-// 收在“界面与本机设备”底部的折叠区里（事项 #241）；点“开始按键测试”才接管按键，停止或离开即还给全站快捷键。
+// 收在设置“这台电脑”底部的折叠区里（事项 #241）；点“开始按键测试”才接管按键，停止或离开即还给全站快捷键。
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { SettingsRow } from 'frappe-ui'
 import UiButton from '../ui/UiButton.vue'

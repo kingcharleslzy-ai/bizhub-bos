@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 手机扫码办事（第四期 4.1，所有者 12-18 拍板题 3A）：查状态、移库、报工、质检，全屏大按钮一步一步走。
 // 企业开了扫码直提、本人在账本有这类单的提交权，大字核对后直提；否则存草稿，可交仓管或主管（不推所有者）。
-// 没开生产模块的企业不出报工、质检。取码四条路见 useBarcodeScanner；企业码（绑定站点用）和业务码分开，企业码不拿去查账。
+// 报工、质检默认不出，老板在“定制 → 插件 → 车间报工、质检”打开才有（做买卖的公司用不着）。取码四条路见 useBarcodeScanner；企业码（绑定站点用）和业务码分开，企业码不拿去查账。
 // 页面的数：查状态读视图目录 entry.workbench 登记的“可用批次”报表（后端转一手），写单全走 /api/entry/scan/* 的预览→执行→回读。
 import { computed, nextTick, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -17,7 +17,7 @@ import {
   type ScanBoot, type ScanLookup, type ScanResult, type ScanSceneKey,
 } from '@/api'
 import { isEnterpriseCode, useBarcodeScanner } from '@/composables/useBarcodeScanner'
-import { hasProductionProfile } from '@/erpnext/production'
+import { closedPages } from '@/erpnext/session'
 import { isEntryOnlyAccount } from '@/stores/auth'
 
 type Action = 'status' | ScanSceneKey
@@ -36,7 +36,7 @@ const result = shallowRef<ScanResult | null>(null)
 const requestId = ref('')
 const assignTo = ref('')
 
-const production = computed(() => hasProductionProfile())
+const production = computed(() => !closedPages.value.has('entry.shopfloor'))
 const sceneOf = (key: ScanSceneKey) => boot.value?.scenes.find(scene => scene.key === key)
 const actions = computed(() => [
   { key: 'status' as const, label: '查状态', icon: PackageSearch, show: true },
@@ -290,7 +290,7 @@ onMounted(loadBoot)
             {{ card.operation }} · {{ num(card.total_completed_qty) }}/{{ num(card.for_quantity) }}
           </button>
         </div>
-        <div class="m-scan__field">人员<UiLinkPicker v-model="job.employee" doctype="Employee" :label="job.employee_name" aria-label="人员" placeholder="搜员工" @picked="job.employee_name = $event.label || ''" /></div>
+        <div class="m-scan__field">人员<UiLinkPicker v-model="job.employee" doctype="Employee" :label="job.employee_name" aria-label="人员" :placeholder="boot?.employee ? '搜员工' : '没有您？请老板在员工档案填您的账号'" @picked="job.employee_name = $event.label || ''" /></div>
         <label class="m-scan__field">开始<input v-model="job.from_time" type="datetime-local" /></label>
         <label class="m-scan__field">结束<input v-model="job.to_time" type="datetime-local" /></label>
         <div class="m-scan__pair">

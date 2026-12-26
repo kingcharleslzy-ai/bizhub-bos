@@ -3,7 +3,9 @@ import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ExternalLink, FileText } from '@lucide/vue'
 import DirectorConfirmCard from '@/components/DirectorConfirmCard.vue'
+import { CARD_CHIPS } from '@/directorSession'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
+import SetupCard from '@/components/supervisor/SetupCard.vue'
 import SupervisorResultCard from '@/components/supervisor/SupervisorResultCard.vue'
 import { openErpDocument } from '@/erpnext/documentCard'
 import { markdownHtml } from '@/markdown'
@@ -11,7 +13,7 @@ import { canAccessPath } from '@/stores/auth'
 import { buildExtHref, isExtViewPath } from '@/viewCatalogNavigation'
 import { privacyLocked } from '@/privacyMask'
 import {
-  traceRunningLine, traceSummaryLine, useSupervisorStore, type SupervisorMessage, type SupervisorUiAction,
+  readCardStates, traceRunningLine, traceSummaryLine, useSupervisorStore, type ConfirmStub, type SupervisorMessage, type SupervisorUiAction,
 } from '@/composables/useSupervisorStore'
 
 const route = useRoute()
@@ -45,6 +47,13 @@ function toggleTrace(message: SupervisorMessage) {
   else next.add(message.key)
   openTraces.value = next
 }
+// 同一家说了几次就有几张流程卡，只有最后那张是活的。
+const liveSetup = computed(() => new Map(messages.value.flatMap((message) => (message.uiActions || [])
+  .filter((action) => action.kind === 'setup_card').map((action) => [action.name, message.key] as const))))
+function stubLine({ title, action_id }: ConfirmStub) {
+  const state = readCardStates()[action_id]
+  return `${title}：${!state ? '这台设备上没有点它的记录，没点过的请再说一遍' : state === 'pending' ? '没点确认，什么都没改，要办请再说一遍' : CARD_CHIPS[state].text}`
+}
 const isLast = (message: SupervisorMessage) => messages.value[messages.value.length - 1]?.key === message.key
 </script>
 
@@ -70,6 +79,7 @@ const isLast = (message: SupervisorMessage) => messages.value[messages.value.len
         :confirm="message.confirm"
         @confirm="(acknowledged) => store.confirmCard(message.confirm!, acknowledged)"
         @dismiss="store.dismissCard(message.confirm!)"
+        @undo="store.undoCard(message.confirm!)"
       />
       <div v-else class="sv-msg sv-msg--assistant">
         <div v-if="displayMode === 'minimal' ? message.streaming && message.trace?.length : (chineseReasoning && message.reasoning) || message.trace?.length" class="sv-trace">
@@ -121,9 +131,15 @@ const isLast = (message: SupervisorMessage) => messages.value[messages.value.len
             <SupervisorResultCard v-if="action.kind === 'result_table' || action.kind === 'result_metric' || action.kind === 'card_digest'"
               :card="action" @open-view="(view) => openActionView({ kind: 'navigate', ...view })" />
           </template>
-          <!-- 刷新、换设备后读回的历史：当时没点的确认卡只留这一行，不恢复成能点的（所有者 12-13，防重复提交）。 -->
+          <!-- 刷新、换设备后读回的历史：出过的确认卡只留这一行，说出改没改成，不恢复成能点的（所有者 12-13，防重复提交）。 -->
           <template v-for="(action, idx) in message.uiActions" :key="`stub-${idx}`">
-            <p v-if="action.kind === 'confirm_stub'" class="sv-feed__muted sv-stub" role="note">当时有一张待确认的卡，已失效；要办请让总管重新出卡</p>
+            <p v-if="action.kind === 'confirm_stub'" class="sv-feed__muted sv-stub" role="note">{{ stubLine(action) }}</p>
+          </template>
+          <template v-for="(action, idx) in message.uiActions" :key="`setup-${idx}`">
+            <template v-if="action.kind === 'setup_card'">
+              <SetupCard v-if="liveSetup.get(action.name) === message.key" :name="action.name" :label="action.label" />
+              <p v-else class="sv-feed__muted">{{ action.label }}的卡在下面，接着那张办</p>
+            </template>
           </template>
           <template v-for="(action, idx) in message.uiActions" :key="`ev-${idx}`">
             <div v-if="action.kind === 'show_evidence'" class="sv-evidence-card">
@@ -201,7 +217,7 @@ const isLast = (message: SupervisorMessage) => messages.value[messages.value.len
 .sv-md :deep(table) { display: block; width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 4px 0 6px; border-collapse: collapse; font-size: var(--ds-fs-caption); font-variant-numeric: tabular-nums; }
 .sv-md :deep(th), .sv-md :deep(td) { padding: 4px 8px; border: 1px solid var(--ds-line); text-align: left; }
 .sv-md :deep(th) { background: var(--ds-card-soft); font-weight: var(--ds-weight-strong); white-space: nowrap; }
-.sv-md :deep(td) { max-width: 180px; white-space: normal; overflow-wrap: anywhere; }
+.sv-md :deep(td) { min-width: 6em; max-width: 180px; white-space: normal; overflow-wrap: break-word; }
 .sv-md :deep(pre) { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 4px 0 6px; }
 .sv-md :deep(code) { padding: 0 3px; border-radius: 4px; background: var(--ds-card-soft); font-size: .92em; }
 .sv-md :deep(a) { color: var(--ds-link); }

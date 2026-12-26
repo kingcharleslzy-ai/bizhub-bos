@@ -8,24 +8,9 @@ from pydantic import BaseModel, Field, model_validator
 
 
 class MessagePlatformSummaryOut(BaseModel):
-    mail_availability: dict[str, Any] = Field(default_factory=dict)
-    pending_total: int = 0
-    action_total: int = 0
-    failed_total: int = 0
-    notice_total: int = 0
-    needs_review_total: int = 0
-    reply_required_total: int = 0
-    pending_by_channel: dict[str, int] = Field(default_factory=dict)
-    action_by_channel: dict[str, int] = Field(default_factory=dict)
-    failed_by_channel: dict[str, int] = Field(default_factory=dict)
-    notice_by_channel: dict[str, int] = Field(default_factory=dict)
-    needs_review_by_channel: dict[str, int] = Field(default_factory=dict)
-    reply_required_by_channel: dict[str, int] = Field(default_factory=dict)
-    pending_breakdown: dict[str, Any] = Field(default_factory=dict)
     wechat_groups: list[dict[str, Any]] = Field(default_factory=list)
     wechat_latest_message_at: datetime | None = None
     mail_sync: dict[str, Any] = Field(default_factory=dict)
-    canonical_projection: dict[str, Any] = Field(default_factory=dict)
     # 读的是后台算好的快照时标注生成时间；超过阈值还没等来后台刷新时
     # 标 stale。同步现算路径保持默认值。
     summary_generated_at: str | None = None
@@ -125,7 +110,6 @@ class NotificationSwitchSetIn(BaseModel):
 
 
 class NotificationSwitchesOut(BaseModel):
-    wechat_followup: bool = False
     runtime_alert: bool = True
     daily_brief: bool = True
     switches: dict[str, bool] = Field(default_factory=dict)
@@ -140,14 +124,9 @@ class WorkItemActionIn(BaseModel):
     item_key: str = Field(min_length=1, max_length=300)
     action_id: str = Field(min_length=1, max_length=40)
     note: str | None = Field(default=None, max_length=1000)
+    # “改几个数再入账”改了哪几栏：{栏位路径: 新值}，栏位以预览给的 entry.fields 为准。
+    edits: dict[str, str | float | None] | None = Field(default=None, max_length=50)
     expected_preview_hash: str | None = Field(default=None, max_length=64)
-
-
-class SubmissionActionIn(BaseModel):
-    model_config = {"extra": "forbid"}
-    receipt: int = Field(gt=0)
-    movement: dict
-    expected_preview_hash: str | None = Field(default=None, min_length=64, max_length=64)
 
 
 class FeeEntryIn(BaseModel):
@@ -190,7 +169,6 @@ class ExpenseClaimIn(BaseModel):
     paid_from: str = Field(default="", max_length=140)
     payment_reference: str = Field(default="", max_length=140)
     posting_date: date | None = None
-    approver: str = Field(default="", max_length=140)
     purpose: Literal["expense", "supplier_prepayment"] = "expense"
     cost_center: str = Field(default="", max_length=140)
     expected_preview_hash: str | None = Field(default=None, min_length=64, max_length=64)

@@ -59,6 +59,7 @@ export interface ProcessingDocLine {
   from?: string | null
   to?: string | null
   rejected?: number
+  rejectedTo?: string | null
   loss?: number
 }
 
@@ -204,8 +205,9 @@ interface ProgressDocument {
     stock_uom: string
     s_warehouse?: string | null
     t_warehouse?: string | null
-    /** 委外收货单行：合格品进哪个仓。 */
+    /** 委外收货单行：良品、次品各进哪个仓。 */
     warehouse?: string | null
+    rejected_warehouse?: string | null
   }[]
 }
 
@@ -228,7 +230,7 @@ export function useSubcontractingOrderDocuments(order: string) {
         lines: doc.items.map((line) => ({
           key: line.name, item_code: line.item_code, item_name: line.item_name, batch_no: line.batch_no,
           qty: Number(line.transfer_qty ?? line.qty ?? 0), uom: line.stock_uom, from: line.s_warehouse, to: line.t_warehouse ?? line.warehouse,
-          rejected: Number(line.rejected_qty || 0), loss: Number(line.process_loss_qty || 0),
+          rejected: Number(line.rejected_qty || 0), rejectedTo: line.rejected_warehouse, loss: Number(line.process_loss_qty || 0),
         })),
       })) : null,
       loading: report.loading,

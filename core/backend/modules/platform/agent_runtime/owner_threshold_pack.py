@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from hashlib import sha256
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +20,8 @@ from .owner_threshold_service import (
     load_owner_thresholds,
     owner_threshold,
     threshold_note,
+    threshold_note_change,
+    threshold_note_row,
 )
 
 
@@ -246,21 +248,25 @@ class _ThresholdRows:
         return {**row, "content_digest": _threshold_digest(state)} if row else None
 
 
-async def _edit_threshold(db, row_id, patch, *, reason, actor, expected_digest=""):
+def _threshold_editor(row_id, patch, *, reason, actor, expected_digest=None):
+    """改一个阈值的动作：给它笔记内容，它改好并回 (改前, 改后)。值班更正和总管确认卡共用。"""
     from backend.modules.platform.evidence.public import BusinessEditError
 
     if set(patch) != {"value"}:
         raise BusinessEditError("阈值配置只能改数值")
-    value = Decimal(str(patch["value"]))
-    if not value.is_finite():
-        raise BusinessEditError("阈值必须是有限数")
+    try:
+        value = Decimal(str(patch["value"]).strip())
+    except InvalidOperation:
+        raise BusinessEditError("阈值不是有效数字") from None
+    if not value.is_finite() or value < 0:
+        raise BusinessEditError("阈值必须是不小于 0 的有限数")
     registry = _registered()
     original = None
 
     def edit(state):
         nonlocal original
         # 原生保存发生冲突后每次重读仍比较本人预览时看到的摘要。
-        if not is_preview_only() and expected_digest != _threshold_digest(state):
+        if expected_digest is not None and expected_digest != _threshold_digest(state):
             raise BusinessEditError("阈值已变化，请重新预览", code="stale_config")
         rows = _rows(state, registry)
         ref = _resolve(rows, row_id)
@@ -278,7 +284,7 @@ async def _edit_threshold(db, row_id, patch, *, reason, actor, expected_digest="
             except ValueError:
                 raise BusinessEditError("日期要写成 8 位年月日，如 20260626") from None
         if row["value"] == value:
-            return
+            return row["value"], value
         overrides = state.setdefault("overrides", {})
         if value == registry[ref].value:
             overrides.pop(ref, None)
@@ -286,10 +292,46 @@ async def _edit_threshold(db, row_id, patch, *, reason, actor, expected_digest="
             overrides[ref] = str(value)
         state.setdefault("last_edits", {})[ref] = {"before": str(row["value"]), "after": str(value),
             "actor": actor, "reason": reason, "at": utc_now().isoformat()}
+        return row["value"], value
 
+    return edit
+
+
+async def _edit_threshold(db, row_id, patch, *, reason, actor, expected_digest=""):
+    await threshold_note(_threshold_editor(row_id, patch, reason=reason, actor=actor,
+                                           expected_digest=None if is_preview_only() else expected_digest))
+    if not is_preview_only():
+        await load_owner_thresholds(None)
+
+
+async def edit_thresholds(values: Mapping[str, Any], *, reason: str, actor: str) -> None:
+    """一次改几个，同一次保存。"""
+    editors = [_threshold_editor(ref, {"value": value}, reason=reason, actor=actor) for ref, value in values.items()]
+
+    def edit(state):
+        for editor in editors:
+            editor(state)
+
+    await threshold_note_row(create=True)
     await threshold_note(edit)
     if not is_preview_only():
         await load_owner_thresholds(None)
+
+
+async def plan_threshold_card(row_id, patch, *, reason, actor):
+    """总管确认卡改阈值：站内要办的动作和 (改前, 改后)。阈值笔记由本人在站内写，这里只算内容。"""
+    from backend.modules.platform.evidence.public import BusinessEditError
+
+    if _resolve(_rows({}, _registered()), row_id) is None:
+        raise BusinessEditError("阈值配置不存在")
+    note, content, (before, after) = await threshold_note_change(
+        _threshold_editor(row_id, patch, reason=reason, actor=actor))
+    target = {"doctype": "Note", "name": note["name"]}
+    return [] if before == after else [
+        {"op": "edit", **target, "expected_modified": note["modified"], "values": {"content": content}},
+        {"op": "verify", **target, "fields": {"content": content}},
+        {"op": "comment", **target, "note": f"【通用更正】{actor}（{reason}）：阈值 {row_id} {before}→{after}"},
+    ], before, after
 
 
 def owner_threshold_edit_dataset():
@@ -309,7 +351,7 @@ def owner_threshold_edit_dataset():
         field_labels_zh={"value": "数值", "key": "名称", "unit": "单位", "note": "说明"},
         owner_edit=_edit_threshold,
         requires_content_digest=True,
-        agent_hint="单位是 yyyymmdd 的是日期，写 8 位年月日",
+        agent_hint="单位是 yyyymmdd 的是日期，写 8 位年月日；单位是比例的写小数，0.4% 写 0.004",
         write_permissions=("operations.write",),
     )
 
@@ -324,6 +366,7 @@ __all__ = [
     "derive_owner_threshold_pack",
     "load_owner_thresholds",
     "owner_threshold_edit_dataset",
+    "plan_threshold_card",
     "preview_owner_threshold_pack",
     "readback_owner_thresholds",
 ]

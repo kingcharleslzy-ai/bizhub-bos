@@ -46,14 +46,14 @@ ExtraSearch = Callable[[sqlite3.Connection, "MasterDataPolicy", str, str, str], 
 @dataclass(frozen=True)
 class MasterDataPolicy:
     name_types: Mapping[str, NameType] = field(default_factory=lambda: dict(NAME_TYPES))
-    # catalog="provider" 类型的只读目录：类型 → (连接) → [{id, canonical_name, status}]。
-    name_catalogs: Mapping[str, Callable[[sqlite3.Connection], list[dict[str, Any]]]] = field(default_factory=dict)
     # 名称比较键（往来方为“核心名”，产品可折叠易混字）。
     normalize_name: Callable[[str, object], str] = default_normalize_name
     # 别名存库的键；默认与名称身份归一相同。
     normalize_alias: Callable[[str, object], str] = lambda _entity_type, value: normalize_identity(value)
     # 本公司的名称：返回本公司正式名表示“这是我方”，任何往来方都不能用它。
     own_company_label: Callable[[str], str | None] = lambda _text: None
+    # 往来方角色的中文叫法（疑问里告诉人和读单“这家现在是什么角色”）。
+    role_labels_zh: Mapping[str, str] = field(default_factory=lambda: {"customer": "客户", "supplier": "供应商"})
     normalize_phone: Callable[[object], str] = default_normalize_phone
     normalize_identifier: Callable[[object], str] = normalize_business_identifier
     # ERPNext DocType → group name → additional party role.
@@ -98,31 +98,6 @@ class MasterDataPolicy:
     # 只读展示合组：类型 → 组用途。该用途的在用组，成员标准名或组叫法命中即显示组名；
     # 不改变正式身份或写入解析。
     projection_group_purposes: Mapping[str, str] = field(default_factory=dict)
-    # 组变更后在同一事务里维护的只读派生投影（如旧字段）：
-    # (连接, 组键, 改前, 改后) → None；改前/改后为 {status, member_type, purpose, members:[(类型, 键)]} 或 None。
-    on_group_members_changed: Callable[..., None] | None = None
-    # 改往来方资料时补登号码要附的正式证据（如对上发票的税号）：(连接, 全称, 号码列表, 角色) → 证据列表。
-    identifier_evidence: Callable[[sqlite3.Connection, str, list[dict[str, str]], str], list[dict[str, Any]]] = (
-        lambda _connection, _legal_name, _identifiers, _role: []
-    )
-    # 主数据处理前后必须不变的业务数字（如各往来方的单据合计）；None 表示不检查。
-    protected_projection: Callable[[sqlite3.Connection], Any] | None = None
-    # 往来方合并时，各业务模块把自己单据上的往来方改指到合并后的那家：
-    # (连接, source_party_id=, target_party_id=, reason=, actor=, dry_run=) → {单据表: 条数}。
-    # 演练（dry_run）只数条数并检查会不会撞号，撞号就报错拒收。
-    merge_reference_movers: tuple[Callable[..., dict[str, int]], ...] = ()
-    # AI 写入请求“新建供应商”：号码要有正式证据才准建（如收到的发票上的税号）。
-    # (连接, 全称, 号码列表) → 证据编号列表；require 为 True 时没有证据又没有合同证据就拒收。
-    supplier_identifier_evidence: Callable[[sqlite3.Connection, str, list[dict[str, str]]], list[int]] = (
-        lambda _connection, _legal_name, _identifiers: []
-    )
-    require_supplier_identifier_evidence: bool = False
-    # 写入请求前后数一数的目录（客户可加上自己的主数据种类）。
-    extra_catalog_counts: Callable[[sqlite3.Connection], dict[str, int]] = lambda _connection: {}
-    # 客户自有的写入请求动作（如新建物料）：动作名 → (预览, 执行)。
-    extra_intent_actions: Mapping[str, tuple[Callable[..., dict[str, Any]], Callable[..., dict[str, Any]]]] = field(
-        default_factory=dict
-    )
 
 
 DEFAULT_POLICY = MasterDataPolicy()

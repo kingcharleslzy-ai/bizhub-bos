@@ -11,10 +11,10 @@ import { siteToday } from '@/erpnext/documents'
 import { erpnextBoot } from '@/erpnext/session'
 import { useReview, scope } from './review'
 
-const stages = { submitted: '申请待批', approved: '已批准 · 员工垫款记往来', paid: '有付款凭据 · 清偿往来' }
+const stages = { approved: '已批准 · 员工垫款记往来', paid: '有付款凭据 · 清偿往来' }
 const form = reactive({
   stage: 'approved' as keyof typeof stages, claim_ref: '', employee: '', posting_date: siteToday(), amount: '',
-  approver: '', expense_account: '', payable_account: '', paid_from: '', payment_reference: '', cost_center: '',
+  expense_account: '', payable_account: '', paid_from: '', payment_reference: '', cost_center: '',
 })
 const company = erpnextBoot.value!.default_company!
 // 只列当前公司有效资料，不从登录名推定职工，不替本人猜科目。
@@ -39,17 +39,15 @@ interface Expense {
   status: string; reason?: string; amount: string; employee: string; posting_date: string; accrual?: string
   entries: { kind: 'accrual' | 'payment'; cheque_no?: string; lines: { account: string; debit: string; credit: string; cost_center?: string }[] }[]
 }
-const { preview, result, error, busy, submit } = useReview<Expense, { status: string; documents: string[]; todo?: string }>(
+const { preview, result, error, busy, submit } = useReview<Expense, { status: string; documents: string[] }>(
   () => form, () => ({ action: 'expense', data: {
     claim_ref: form.claim_ref, employee: form.employee, posting_date: form.posting_date, amount: form.amount, stage: form.stage,
-    ...(form.stage === 'submitted' ? { approver: form.approver }
-      : { expense_account: form.expense_account, payable_account: form.payable_account, cost_center: form.cost_center }),
+    expense_account: form.expense_account, payable_account: form.payable_account, cost_center: form.cost_center,
     ...(form.stage === 'paid' ? { paid_from: form.paid_from, payment_reference: form.payment_reference } : {}),
   } }),
 )
 const ready = computed(() => form.claim_ref.length >= 6 && form.employee && form.posting_date && form.amount
-  && (form.stage === 'submitted' ? form.approver : form.payable_account && (form.stage === 'paid'
-    ? form.paid_from && form.payment_reference : form.expense_account)))
+  && form.payable_account && (form.stage === 'paid' ? form.paid_from && form.payment_reference : form.expense_account))
 const paying = computed(() => preview.value?.entries.some(entry => entry.kind === 'payment'))
 </script>
 
@@ -69,17 +67,14 @@ const paying = computed(() => preview.value?.entries.some(entry => entry.kind ==
         <UiButton v-if="staff.hasNextPage" @click="staff.next()">更多职工</UiButton>
         <label>报销金额<input v-model.trim="form.amount" inputmode="decimal"></label>
         <label>入账日期<UiDateField v-model="form.posting_date" /></label>
-        <label v-if="form.stage === 'submitted'">审批人账号<input v-model.trim="form.approver" maxlength="140"></label>
-        <template v-else>
-          <label v-for="choice in choices.slice(0, form.stage === 'paid' ? 3 : 2)" :key="choice.key">{{ choice.label }}
-            <select v-model="form[choice.key]"><option value="">选择科目</option>
-              <option v-for="row in choice.rows" :key="row.name" :value="row.name">{{ displayLedgerName(row.name) }}</option>
-            </select>
-          </label>
-          <UiButton v-if="accounts.hasNextPage" @click="accounts.next()">更多科目</UiButton>
-          <label>成本中心<input v-model.trim="form.cost_center" placeholder="选填" maxlength="140"></label>
-          <label v-if="form.stage === 'paid'">{{ cash ? '现金凭证号或备注' : '银行流水或回单号' }}<input v-model.trim="form.payment_reference" maxlength="140"></label>
-        </template>
+        <label v-for="choice in choices.slice(0, form.stage === 'paid' ? 3 : 2)" :key="choice.key">{{ choice.label }}
+          <select v-model="form[choice.key]"><option value="">选择科目</option>
+            <option v-for="row in choice.rows" :key="row.name" :value="row.name">{{ displayLedgerName(row.name) }}</option>
+          </select>
+        </label>
+        <UiButton v-if="accounts.hasNextPage" @click="accounts.next()">更多科目</UiButton>
+        <label>成本中心<input v-model.trim="form.cost_center" placeholder="选填" maxlength="140"></label>
+        <label v-if="form.stage === 'paid'">{{ cash ? '现金凭证号或备注' : '银行流水或回单号' }}<input v-model.trim="form.payment_reference" maxlength="140"></label>
       </fieldset>
       <p v-if="staff.error || accounts.error" role="alert">职工或科目没读全，请核对访问权限。</p>
       <UiButton :disabled="busy || !ready" :variant="preview ? 'secondary' : 'primary'" @click="submit()">预览报销</UiButton>
@@ -96,11 +91,10 @@ const paying = computed(() => preview.value?.entries.some(entry => entry.kind ==
           <tbody><tr v-for="line in entry.lines" :key="line.account"><td>{{ displayLedgerName(line.account) }}</td><td>{{ line.debit }}</td><td>{{ line.credit }}</td><td>{{ line.cost_center }}</td></tr></tbody>
         </table></div>
       </div>
-      <UiButton v-if="!result && (preview.status === 'pending_approval' || preview.status === 'ready')" variant="primary"
-        :disabled="busy" @click="submit(true)">{{ preview.status === 'pending_approval' ? '确认提交审批' : paying ? '确认按付款凭据记账' : '确认记员工往来，未付款' }}</UiButton>
+      <UiButton v-if="!result && preview.status === 'ready'" variant="primary"
+        :disabled="busy" @click="submit(true)">{{ paying ? '确认按付款凭据记账' : '确认记员工往来，未付款' }}</UiButton>
       <div v-if="result" role="status">
-        <span v-if="result.status === 'pending_approval'">待审批，未记账。</span>
-        <span v-else-if="result.status === 'recorded' && result.documents?.length">{{ paying ? '已记付款清偿往来' : '已记员工往来，尚未付款' }}</span>
+        <span v-if="result.status === 'recorded' && result.documents?.length">{{ paying ? '已记付款清偿往来' : '已记员工往来，尚未付款' }}</span>
         <NativeDocEditPanel v-for="name in result.documents" :key="name" view readonly doctype="Journal Entry" :name="name" label="看分录" />
       </div>
     </div>

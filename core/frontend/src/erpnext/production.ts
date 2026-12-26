@@ -2,33 +2,27 @@
 // 一轮生长是一张生产轮次（Production Run，阶段是它的明细），工作站状态、异常、预计完工由扩展包报表 Growth Anomalies 的工作站模式给。
 // 这里只读、只摆：哪个工作站在什么状态、晚没晚、下一批叫什么都是报表定的，页面不推算。
 import { PRODUCTION_PAGE_CONFIG } from '@bizhub-desktop-profile/pageConfig'
-import { DESKTOP_PATH_PERMISSIONS } from '@bizhub-desktop-profile/routes'
 import { computed, type Ref } from 'vue'
 import { useCall, useList } from 'frappe-ui'
 import { canAccessPath, hasPermission } from '@/stores/auth'
 import { erpnextBoot } from './session'
-import { humanRemarks, shortDate, useViewSource } from './documents'
+import { hasViewSource, humanRemarks, shortDate, useViewSource } from './documents'
 import type { OriginForecastStatement } from './numberOrigin'
 
-const BUILD_HAS_PRODUCTION = DESKTOP_PATH_PERMISSIONS.some(
-  ([prefix]) => prefix === '/mobile/production' || prefix === '/growth' || prefix === '/processing',
-)
+// 生长、加工两块读的是企业定制版登记的页面来源；没登记的公司这两块不出也不读（#4795）。扫码报工、质检另由插件页开关。
+const hasGrowthPages = () => hasViewSource('growth.overview', 'board')
+const hasProcessingPages = () => hasViewSource('processing.overview', 'queue')
 
-/** 站点是否配置了生产模块：已加载启动读口时直接读已有的 bizhub_profile_pack.production 键；未连接启动读口时回落构建期路由配置。 */
 export function hasProductionProfile(): boolean {
-  if (erpnextBoot.value !== null) {
-    const pack = erpnextBoot.value.bizhub_profile_pack as Record<string, unknown> | null
-    return Boolean(pack?.production)
-  }
-  return BUILD_HAS_PRODUCTION
+  return hasGrowthPages() || hasProcessingPages()
 }
 
 export function isGrowthModuleEnabled(): boolean {
-  return hasProductionProfile() && canAccessPath('/mobile/production') && hasPermission('growth.read')
+  return hasGrowthPages() && canAccessPath('/mobile/production') && hasPermission('growth.read')
 }
 
 export function isProcessingModuleEnabled(): boolean {
-  return hasProductionProfile() && canAccessPath('/mobile/production') && hasPermission('processing.read')
+  return hasProcessingPages() && canAccessPath('/mobile/production') && hasPermission('processing.read')
 }
 
 export function isProductionModuleEnabled(): boolean {

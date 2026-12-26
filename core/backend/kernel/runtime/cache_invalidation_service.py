@@ -16,30 +16,11 @@ from .runtime_path_service import repository_root
 
 
 _logger = logging.getLogger(__name__)
-_BUSINESS_READ_CACHE_CLEARERS: dict[str, Callable[[], None]] = {}
 _PUBLISHED_SNAPSHOT_REFRESHERS: dict[str, Callable[[Any], Awaitable[None]]] = {}
 _PUBLISHED_EXTERNAL_REVISIONS: dict[str, Callable[[], Any]] = {}
 _EXTERNAL_SNAPSHOT_VERSIONS: dict[tuple[str, str], Any] = {}
-_PUBLISHED_SNAPSHOT_VERSIONS: dict[str, tuple[Any, ...]] = {}
 _MEMORY_POOL_SCOPES: WeakKeyDictionary[Any, str] = WeakKeyDictionary()
 _MEMORY_POOL_SCOPES_LOCK = Lock()
-
-
-def register_business_read_cache(name: str, clearer: Callable[[], None]) -> None:
-    """Register a process-local read cache without reversing into its owner."""
-
-    normalized_name = str(name or "").strip()
-    if not normalized_name:
-        raise ValueError("business read cache name is required")
-    if not callable(clearer):
-        raise TypeError("business read cache clearer must be callable")
-    _BUSINESS_READ_CACHE_CLEARERS[normalized_name] = clearer
-
-
-def registered_business_read_cache_names() -> tuple[str, ...]:
-    """Return the deterministic registry surface for guardrails and diagnostics."""
-
-    return tuple(sorted(_BUSINESS_READ_CACHE_CLEARERS))
 
 
 def business_data_cache_scope(db: Any | None = None) -> str:
@@ -105,13 +86,6 @@ def business_data_cache_version(db: Any | None = None) -> tuple[int, int, int, i
         return (int(stat.st_mtime_ns), int(stat.st_size))
 
     return (*stat_marker(path), *stat_marker(Path(f"{path}-wal"), ignore_empty=True))
-
-
-def invalidate_business_read_caches() -> None:
-    """Clear process-local read caches after a committed business write."""
-
-    for name in registered_business_read_cache_names():
-        _BUSINESS_READ_CACHE_CLEARERS[name]()
 
 
 class PublishedSnapshotRefreshError(RuntimeError):
@@ -200,10 +174,3 @@ async def _refresh_native_snapshots(scope: str, names: tuple[str, ...]) -> None:
 
 class CommittedRevisionSession(Session):
     """Sync session class behind business ``AsyncSession`` factories."""
-
-
-def live_connection_info(conn: Any) -> dict[str, Any] | None:
-    # 读取已失效连接的 info 会触发重连，回滚途中会报错。
-    if getattr(conn, "invalidated", False) or getattr(conn, "closed", False):
-        return None
-    return conn.info

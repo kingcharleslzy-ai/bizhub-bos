@@ -22,9 +22,12 @@ from backend.modules.platform.evidence.public import resolve_live_media_path_asy
 from backend.modules.platform.agent_runtime.local_image_normalize_service import pick_best_agent_image_source_async
 from .original_source_read import (
     SourceMessage,
+    carries_files,
     list_messages_on_dates,
     list_source_messages,
+    message_conversation,
     save_parse_state,
+    submitted_whole,
 )
 from .parse_failure_record import ParseAttempt
 from .source_cluster_store import inventory_waiting_clusters, list_clusters
@@ -63,6 +66,9 @@ class GroupAgentRuntimeSpec:
     consumer_interval_seconds: int
     consumer_lock: asyncio.Lock
     queue_quiet_seconds: int = 0
+    private_quiet_seconds: int = 0  # 跟机器人单独聊的等多久；群里按上一行
+    # 排着的消息这一轮能不能读（通用收件要核原件齐了没有、来自本公司启用的渠道）；不给就都能读。
+    readable: Callable[[SourceMessage], bool] | None = None
 
 
 @dataclass
@@ -241,25 +247,41 @@ def _duty_ledger(symbol: str) -> Any:
 
 
 async def _duty_heartbeat_call(work):
-    """值班台心跳一律用值班台那把钥匙读写（同值班台待办）。"""
+    """值班台心跳一律用值班台那把钥匙读写（同值班台待办）。
+
+    通用站网页上有人在点时用他本人的登录：网页服务没有值班台的钥匙（安装器故意不给，#4823），只认值班台自己和老板；
+    别人看不到那条待办，会被当成“从没暂停过”。"""
     from backend.kernel.runtime.public import acting_agent
+    from backend.routers.auth import current_person_erpnext_headers
 
     errors = (_duty_ledger("LedgerError"), _duty_ledger("LedgerUnavailable"))
     try:
-        if settings.generic_runtime:
+        if settings.generic_runtime and current_person_erpnext_headers():
+            with acting_agent(None):
+                erp = _duty_ledger("ErpClient").from_settings()
+        elif settings.generic_runtime:
             from backend.architecture.profile_registry import get_runtime_registry
             erp = get_runtime_registry().resolve_capability("platform.message_operations.composition", "task_client")()
         else:
             with acting_agent("duty_desk"):
                 erp = _duty_ledger("ErpClient").from_settings()
         try:
-            if settings.generic_runtime and await erp.read_method_get("frappe.auth.get_logged_user") != settings.erpnext_duty_task_user:
-                raise PermissionError("任务身份不符")
+            if settings.generic_runtime:
+                user = await erp.read_method_get("frappe.auth.get_logged_user")
+                if user != settings.erpnext_duty_task_user and user not in await _duty_owners(erp):
+                    raise PermissionError("只有老板能看、能动值班台")
             return await work(erp)
         finally:
             await erp.close()
     except errors as exc:
         raise DutyDeskHeartbeatUnavailable(f"ERPNext 值班台心跳读写不通：{exc}") from exc
+
+
+async def _duty_owners(erp: Any) -> dict[str, str]:
+    """老板：账本里有所有者角色的账号 → 全名，和待办清单、交给值班台认的是同一批人。停用的也算：人走了，他按下的暂停还得作数。"""
+    rows = await erp.read_method("frappe.client.get_list", doctype="User", fields=["name", "full_name"],
+                                 filters=[["Has Role", "role", "=", settings.erpnext_owner_role]], limit_page_length=0)
+    return {str(row["name"]): str(row.get("full_name") or row["name"]) for row in rows or []}
 
 
 def _heartbeat_instant(value: Any) -> datetime | None:
@@ -446,12 +468,11 @@ async def record_duty_desk_consumer_heartbeat(
     return await _duty_heartbeat_call(write)
 
 
-# 暂停或恢复值班（三方合议 6.3“总管怎样查看和调度”）：目标状态和真实签发人记在值班心跳那条待办下的一条控制评论里，
-# 和心跳一样只留一条、原地改写，最近几次改动留在评论里。只有后台用值班钥匙写（签发人是服务端核过的登录人），
+# 暂停或恢复值班（三方合议 6.3“总管怎样查看和调度”）：目标状态记在值班心跳那条待办下，每按一次添一条控制评论，以最新一条为准。
+# 由老板本人的登录写，签发人认评论真正的建立账号（写的时候填不了别人），不认正文里的署名；早先值班台账号代写的旧记录照认。
 # 通用值班调度每次领新件前读它；读不到就按暂停处理（fail-closed），不删任务、不杀进程、在途的照常收尾。
 DUTY_CONTROL_TAG = "duty_control"
 DUTY_CONTROL_STATES = ("running", "paused")
-_DUTY_CONTROL_HISTORY = 10
 
 
 def _control_version(meta: Mapping[str, Any]) -> str:
@@ -465,24 +486,23 @@ async def _latest_control(erp: Any) -> tuple[dict[str, Any] | None, dict[str, An
     todo = await _heartbeat_todo_name(erp)
     if todo is None:
         return None, {}
+    owners = await _duty_owners(erp)
     rows = await erp.read_method("frappe.client.get_list", doctype="Comment", fields=["name", "content", "owner"],
                                  filters={"reference_doctype": "ToDo", "reference_name": todo, "comment_type": "Comment",
-                                          # 作者在查询里就限定成值班钥匙：别人仿写的再多也挤不掉真正那条。
-                                          "owner": settings.erpnext_duty_task_user,
+                                          # 作者在查询里就限定成老板和值班台：别人仿写的再多也挤不掉真正那条。
+                                          "owner": ["in", [settings.erpnext_duty_task_user, *sorted(owners)]],
                                           "content": ["like", f'%data-bizhub-duty-tag="{DUTY_CONTROL_TAG}"%']},
-                                 order_by="creation desc", limit_page_length=5)
+                                 order_by="creation desc, name desc", limit_page_length=1)
     for row in rows:
         match = _DUTY_MARK.search(str(row.get("content") or ""))
         try:
             meta = decode_comment_payload(match.group(1)) if match else None
         except ValueError:
             continue
-        # 只认后台用值班钥匙写的那条：别人在待办下仿写的标记不算数。
-        if (isinstance(meta, dict) and meta.get("t") == DUTY_CONTROL_TAG
-                and row.get("owner") == settings.erpnext_duty_task_user and meta.get("state") in DUTY_CONTROL_STATES):
-            return row, meta
+        if isinstance(meta, dict) and meta.get("t") == DUTY_CONTROL_TAG and meta.get("state") in DUTY_CONTROL_STATES:
+            return row, {**meta, "signer": owners.get(str(row.get("owner")), meta.get("signer"))}
     if rows:
-        # 有值班钥匙写的开关记录却一条都认不出：照读不到处理（调用方停领新件），不当成“照常”。
+        # 最新一条开关记录认不出：照读不到处理（调用方停领新件），不拿更早的一条顶上，也不当成“照常”。
         raise DutyDeskHeartbeatUnavailable("值班开关记录认不出")
     return None, {}
 
@@ -511,42 +531,39 @@ async def read_duty_control() -> dict[str, Any]:
     return await _duty_heartbeat_call(read)
 
 
-async def write_duty_control(*, state: str, signer: str, reason: str, expected_version: str) -> dict[str, Any]:
-    """记一次暂停或恢复：先核记录没被别人改过（``expected_version``），写完回读。签发人由调用方取服务端核过的登录人。"""
+async def write_duty_control(*, state: str, reason: str, expected_version: str) -> dict[str, Any]:
+    """记一次暂停或恢复：先核记录没被别人改过（``expected_version``），写完回读。谁按的就用谁的登录写，不是老板写不了。"""
 
     if state not in DUTY_CONTROL_STATES:
         raise ValueError("只能暂停或恢复")
-    clean_signer = str(signer or "").strip()[:140]
-    if not clean_signer:
-        raise PermissionError("没有核过的签发人")
     if not settings.generic_runtime:
         raise DutyDeskHeartbeatUnavailable("本档案的值班不经这里暂停")
 
     async def write(erp: Any) -> dict[str, Any]:
         from html import escape
 
-        row, meta = await _latest_control(erp)
+        user = await erp.read_method_get("frappe.auth.get_logged_user")
+        signer = (await _duty_owners(erp)).get(user)
+        if not signer:
+            raise PermissionError("只有老板能暂停或恢复值班台")
+        _, meta = await _latest_control(erp)
         if _control_version(meta) != expected_version:
             raise ValueError("值班开关刚被改过，请刷新后再确认")
         at = utc_now().isoformat()
-        history = [{key: meta.get(key) for key in ("state", "signer", "at", "reason")}, *(meta.get("history") or [])] if meta else []
-        payload = {"t": DUTY_CONTROL_TAG, "state": state, "signer": clean_signer, "at": at,
-                   "reason": str(reason or "").strip()[:500], "history": history[:_DUTY_CONTROL_HISTORY]}
-        text = f"值班{'暂停领新件' if state == 'paused' else '恢复领件'}（{clean_signer}）"
+        payload = {"t": DUTY_CONTROL_TAG, "state": state, "signer": signer, "at": at,
+                   "reason": str(reason or "").strip()[:500]}
+        text = f"值班{'暂停领新件' if state == 'paused' else '恢复领件'}（{signer}）"
         content = (f'<p data-bizhub-duty-tag="{DUTY_CONTROL_TAG}" '
                    f'data-bizhub-duty="{escape(json.dumps(payload, ensure_ascii=False), quote=True)}">{escape(text)}</p>')
-        if row is not None:
-            await erp.update("Comment", str(row["name"]), {"content": content})
-        else:
-            todo = await _heartbeat_todo(erp)
-            if todo is None:
-                raise DutyDeskHeartbeatUnavailable("值班控制没有待办可挂")
-            await erp.insert("Comment", dict(reference_doctype="ToDo", reference_name=todo,
-                                              comment_type="Comment", content=content))
+        todo = await _heartbeat_todo(erp)
+        if todo is None:
+            raise DutyDeskHeartbeatUnavailable("值班控制没有待办可挂")
+        await erp.call("frappe.desk.form.utils.add_comment", reference_doctype="ToDo", reference_name=todo,
+                       content=content, comment_email=user, comment_by=user)
         _, saved = await _latest_control(erp)
         if saved.get("state") != state or saved.get("at") != at:
             raise DutyDeskHeartbeatUnavailable("值班开关未回读")
-        return {"state": state, "signer": clean_signer, "at": at, "version": _control_version(saved)}
+        return {"state": state, "signer": signer, "at": at, "version": _control_version(saved)}
 
     async with _DUTY_CONTROL_LOCK:  # 本进程里两人同时确认：先核版本再写，第二个必然看到版本变了
         return await _duty_heartbeat_call(write)
@@ -770,8 +787,11 @@ _TARGETED_REPROCESS_QUEUE_REASONS = frozenset({
 def _is_targeted_reprocess_message(message: SourceMessage) -> bool:
     """已锁定批次范围的重排消息不必陪新消息静默合并窗口（#4161 / #4210）：
     含带有效 reprocess_audit（duty-board、owner_via_agent:*、company-agent-orchestrator、runtime 等）
-    的持久化批次/指定来源重排，以及撤回后同批重排（source_recall_cluster_reprocess）。"""
+    的持久化批次/指定来源重排，以及撤回后同批重排（source_recall_cluster_reprocess）。
+    网页直投、邮件一次交齐，同样不等。"""
 
+    if submitted_whole(message):
+        return True
     payload = parse_group_agent_json_blob(message.parsed_data_json)
     queue_reason = str(payload.get("queue_reason") or "").strip()
     if queue_reason == "source_recall_cluster_reprocess":
@@ -787,7 +807,7 @@ def _quiet_stream_key(message: SourceMessage, business_date: str) -> tuple[str, 
     不同群或不同发送人的消息绝不拼进同一簇，因此各自独立计算静默期，互不饿死。"""
     return (
         business_date,
-        str(message.group_name or ""),
+        message_conversation(message),
         str(message.sender or ""),
     )
 
@@ -842,6 +862,7 @@ async def _pending_queue_messages(db: AsyncSession, spec: GroupAgentRuntimeSpec)
             db, groups=spec.group_names, states=(spec.pending_parse_status,),
         )
         if message.parsed_type == spec.queue_parsed_type and message.wechat_timestamp is not None
+        and (spec.readable is None or spec.readable(message))
     ]
 
 
@@ -856,15 +877,6 @@ async def _pending_group_agent_dispatch_plan(
     spec: GroupAgentRuntimeSpec,
     business_date_resolver: BusinessDateResolver,
 ) -> list[tuple[str, list[int] | None]]:
-    from .agent_runtime_bindings import GENERIC_READER
-    if settings.generic_runtime and spec.name == GENERIC_READER:
-        # 通用岗按收件逐件交给只读模型。不能把同天不同人的原件拼成一个上下文。
-        from .original_source_read import source_message_store
-        store = source_message_store()
-        pending = await store.list_messages(groups=spec.group_names, states=[spec.pending_parse_status],
-                                             parsed_type=spec.queue_parsed_type, limit=50)
-        return [(day, [row.id]) for row in pending if store.ready_for_reader(row)
-                and (day := business_date_resolver(row))]
     promotion_dates: list[str] = []
     reactivation_dates: list[str] = []
     if spec.owner == SEMANTIC_GROUP_AGENT_OWNER:
@@ -953,7 +965,7 @@ async def _pending_group_agent_dispatch_plan(
         else:
             now = now.astimezone(timezone.utc)
         pending_dates: set[str] = set()
-        pending_streams: set[tuple[str, str, str]] = set()
+        pending_streams: dict[tuple[str, str, str], int] = {}  # 各自要等多久
         newest_activity_time_by_stream: dict[tuple[str, str, str], datetime] = {}
         for row in rows:
             business_date = business_date_resolver(row)
@@ -964,7 +976,8 @@ async def _pending_group_agent_dispatch_plan(
             if _is_targeted_reprocess_message(row):
                 continue
             stream_key = _quiet_stream_key(row, business_date)
-            pending_streams.add(stream_key)
+            single = ((row.source or {}).get("evidence") or {}).get("single")
+            pending_streams[stream_key] = spec.private_quiet_seconds if single else spec.queue_quiet_seconds
             if queue_time.tzinfo is None:
                 queue_time = queue_time.replace(tzinfo=timezone.utc)
             else:
@@ -998,7 +1011,7 @@ async def _pending_group_agent_dispatch_plan(
         ready_streams = {
             stream_key
             for stream_key, newest_activity_time in newest_activity_time_by_stream.items()
-            if (now - newest_activity_time).total_seconds() >= spec.queue_quiet_seconds
+            if (now - newest_activity_time).total_seconds() >= pending_streams[stream_key]
         }
         # 同一发送人流待处理的全是纯确认语时不必陪静默窗口（确定性 ignore、不调模型）；
         # 部分发送人流已满静默期或存在锁定重排批次、而当日其他发送人仍在静默期时，
@@ -1018,7 +1031,7 @@ async def _pending_group_agent_dispatch_plan(
             if all(
                 is_trivial_acknowledgement_message(
                     content=row.content, image_paths_json=row.image_paths_json
-                )
+                ) and not carries_files(row)
                 for row in stream_rows
             ):
                 ready_streams.add(stream_key)
@@ -1186,10 +1199,15 @@ async def group_agent_consumer_loop(
     await asyncio.sleep(initial_delay_seconds)
     if logger is not None:
         logger.info("%s consumer loop started, interval=%ss", label, interval_seconds)
+    from backend.modules.platform.message_operations.public import closed_by_plugins
+
     from .review_case_explanation import schedule_review_explanation_backfill
     explanation_task = None
     try:
         while True:
+            if review_agent_name in closed_by_plugins("agents"):  # 带它来的插件关着：不读，单子留着，打开了接着读
+                await asyncio.sleep(interval_seconds)
+                continue
             if review_agent_name:
                 explanation_task = schedule_review_explanation_backfill(explanation_task, agent_name=review_agent_name)
             try:

@@ -5,17 +5,13 @@ import hashlib
 import re
 import logging
 from copy import deepcopy
-from collections import defaultdict
-from collections.abc import Sequence
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Sequence
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
-
-from backend.kernel.runtime.public import (
-    invalidate_business_read_caches,
-)
 
 from backend.timeutils import utc_now
 from backend.modules.platform.agent_runtime.public import (
@@ -30,30 +26,21 @@ from .wechat_context_relation_registry import (
     WECHAT_CONFIRMED_CONTEXT_OVERRIDES,
 )
 from .workbench_policy import (
-    DraftKindContext,
     HeadlineSource,
-    ReviewEditorContext,
     WorkbenchRecordFetchContext,
-    WorkbenchSectionHelpers,
     WorkbenchSliceContext,
     presentation_category_for_group,
     presentation_category_labels,
-    structured_row_schemas,
-    supported_final_types,
     wechat_final_type_labels,
-    workbench_groups,
     workbench_policy,
 )
 from backend.modules.platform.agent_runtime.public import (
     ACTIVE_DECISION_STATES,
     decisions_for_source_objects,
-    historical_visual_verification_conflict_section,
     historical_wechat_payload_summary,
     historical_wechat_review_ai_summary,
     historical_wechat_review_issue_projection,
     latest_owner_payload,
-    project_historical_wechat_review_record,
-    project_current_wechat_review_record,
     v3_review_issue_projection,
 )
 from .business_message_presentations import (
@@ -64,7 +51,6 @@ from .business_message_presentations import (
 from backend.modules.platform.agent_runtime.public import REVIEW_VERSION
 from .business_message_presentations import (
     MessagePresentation,
-    load_presentation_marks,
     save_business_message_presentations,
 )
 from backend.modules.platform.agent_runtime.public import review_todo_store
@@ -99,17 +85,16 @@ WECHAT_PRESENTATION_TERMINAL_CLUSTER_STATUSES = {
 WORKBENCH_OWNER_APPLY_PARSE_STATUSES = {"agent_ready"}
 WORKBENCH_TECHNICAL_FAILURE_PARSE_STATUSES = {"failed", "semantic_quarantined"}
 _PRESENTATION_RESOLVED_PARSE_STATUSES = {"parsed", "reviewed", "skipped", "ignored", "recalled"}
-RETRO_REVIEW_FORCE_VISIBLE_MARKER = '"_retro_review_force_visible"'
 _MESSAGE_ID_CHUNK = 200
 
 
-async def _messages_by_ids(message_ids: Sequence[int] | set[int]) -> list[SourceMessage]:
+async def _messages_by_ids(message_ids: Sequence[int] | set[int], *, with_links: bool = False) -> list[SourceMessage]:
     """按号取群消息（经消息口），按号从小到大排，和原来按主键取回的顺序一样；号多时分几次取。"""
 
     ids = sorted({int(value) for value in message_ids if int(value) > 0})
     found: dict[int, SourceMessage] = {}
     for start in range(0, len(ids), _MESSAGE_ID_CHUNK):
-        found.update(await message_store.get_messages(ids[start:start + _MESSAGE_ID_CHUNK]))
+        found.update(await message_store.get_messages(ids[start:start + _MESSAGE_ID_CHUNK], with_links=with_links))
     return [found[key] for key in sorted(found)]
 
 
@@ -155,223 +140,8 @@ def _is_review_context_payload(payload: dict[str, Any], *, parsed_type: str = ""
     )
 
 
-def _coerce_message_id_list(raw: Any) -> list[int]:
-    if raw is None:
-        return []
-    values = raw if isinstance(raw, list) else [raw]
-    result: list[int] = []
-    for value in values:
-        if isinstance(value, bool):
-            continue
-        if isinstance(value, int):
-            result.append(value)
-            continue
-        text = str(value or "").strip()
-        if text.isdecimal():
-            result.append(int(text))
-    return result
-
-
-def _evidence_message_refs(payload: dict[str, Any], primary_message_id: int) -> tuple[list[int], set[int], set[int]]:
-    source_ids: set[int] = set()
-    linked_ids: set[int] = set()
-    ordered_ids: list[int] = []
-
-    def append_ids(raw: Any, *, target: set[int] | None = None) -> None:
-        for message_id in _coerce_message_id_list(raw):
-            if message_id <= 0:
-                continue
-            if target is not None:
-                target.add(message_id)
-            if message_id not in ordered_ids:
-                ordered_ids.append(message_id)
-
-    append_ids(primary_message_id)
-    append_ids(payload.get("primary_message_id"), target=source_ids)
-    for key in ("source_message_ids", "source_review_message_ids", "evidence_message_ids"):
-        append_ids(payload.get(key), target=source_ids)
-    for key in ("linked_context_message_ids", "context_message_ids", "related_message_ids"):
-        append_ids(payload.get(key), target=linked_ids)
-
-    return ordered_ids, source_ids, linked_ids
-
-
-async def _workbench_evidence_messages(
-    db: AsyncSession,
-    *,
-    primary_message_id: int,
-    payload: dict[str, Any],
-) -> list[dict[str, Any]]:
-    message_ids, source_ids, linked_ids = _evidence_message_refs(payload, primary_message_id)
-    if not message_ids:
-        return []
-
-    rows_by_id = {item.id: item for item in await _messages_by_ids(message_ids)}
-
-    result: list[dict[str, Any]] = []
-    for message_id in message_ids:
-        message = rows_by_id.get(message_id)
-        if message is None:
-            continue
-        role = "primary"
-        if message_id != primary_message_id:
-            role = "source" if message_id in source_ids else "context"
-        if message_id in linked_ids and message_id != primary_message_id:
-            role = "linked_context"
-        result.append(
-            {
-                "id": message.id,
-                "source_message_id": message.source_message_id,
-                "group_name": message.group_name,
-                "sender": message.sender,
-                "msg_type": message.msg_type,
-                "content": message.content,
-                "image_paths_json": message.image_paths_json,
-                "wechat_timestamp": message.wechat_timestamp,
-                "collected_at": message.collected_at,
-                "parsed_type": message.parsed_type,
-                "parse_status": message.parse_status,
-                "role": role,
-                "has_image": str(message.msg_type or "").strip() == "image",
-            }
-        )
-    return result
-
-
 def _review_payload(review: WechatReview) -> dict[str, Any]:
     return _json_loads(review.final_data_json or review.suggested_data_json)
-
-
-async def workbench_evidence_messages_for_review(
-    db: AsyncSession,
-    *,
-    review: WechatReview,
-) -> list[dict[str, Any]]:
-    """Public thin wrapper: evidence messages for one review, same projection."""
-
-    payload = _json_loads(review.suggested_data_json or review.final_data_json)
-    return await _workbench_evidence_messages(
-        db,
-        primary_message_id=int(review.wechat_message_id or 0),
-        payload=payload if isinstance(payload, dict) else {},
-    )
-
-
-def _review_canonical_record(review: WechatReview) -> dict[str, Any]:
-    payload = _review_payload(review)
-    if payload.get("schema_version") == REVIEW_VERSION:
-        return project_current_wechat_review_record(
-            payload=payload,
-            review_status=review.review_status,
-            review_id=int(review.id),
-            wechat_message_id=int(review.wechat_message_id),
-        )
-    record_type = str(review.final_type or review.suggested_type or payload.get("record_type") or payload.get("event_type") or "").strip()
-    canonical_record = project_historical_wechat_review_record(
-        record_type=record_type,
-        payload=payload,
-        review_status=review.review_status,
-        review_id=int(review.id),
-        wechat_message_id=int(review.wechat_message_id),
-    )
-    return canonical_record
-
-
-def _canonical_review_data_json(review: WechatReview) -> str:
-    canonical_record = _review_canonical_record(review)
-    payload = dict(canonical_record.get("record_payload") or {})
-    payload["_canonical_record"] = canonical_record.get("_canonical_record")
-    if canonical_record.get("_canonical_record", {}).get(
-        "source_schema"
-    ) == REVIEW_VERSION:
-        payload["_business_agent_review_v2"] = {
-            "server_decision": canonical_record.get(
-                "server_decision"
-            ),
-            "review_pending": canonical_record.get(
-                "review_pending"
-            ),
-            "risks": canonical_record.get("risks") or [],
-            "minimum_edit_fields": canonical_record.get(
-                "minimum_edit_fields"
-            )
-            or [],
-        }
-    return json.dumps(payload, ensure_ascii=False, sort_keys=True)
-
-
-def _resolve_review_editor_type(review: WechatReview) -> str:
-    """Pick the editor for a review through the Owner-contributed rule chain."""
-
-    payload = _review_payload(review)
-    review_type = str(review.final_type or review.suggested_type or "").strip()
-    image_type = str(payload.get("image_type") or "").strip()
-
-    if review_type in supported_final_types():
-        return review_type
-    context = ReviewEditorContext(
-        review_type=review_type,
-        image_type=image_type,
-        payload=payload,
-    )
-    for rule in workbench_policy().review_editor_rules:
-        resolved = rule.resolve(context)
-        if resolved:
-            return resolved
-    return "json"
-
-
-def _resolve_suggested_final_type(review: WechatReview) -> str | None:
-    editor_type = _resolve_review_editor_type(review)
-    if editor_type in supported_final_types():
-        return editor_type
-    return None
-
-
-def _review_ai_summary(payload: dict[str, Any]) -> str | None:
-    if payload.get("schema_version") == REVIEW_VERSION:
-        return None
-    return historical_wechat_review_ai_summary(payload)
-
-
-def _review_issue_breakdown(review: WechatReview) -> tuple[list[str], list[str], list[str], str | None]:
-    payload = _review_payload(review)
-    if payload.get("schema_version") == REVIEW_VERSION:
-        return v3_review_issue_projection(payload)
-    return historical_wechat_review_issue_projection(
-        payload=payload,
-        review_status=review.review_status,
-        final_type=review.final_type,
-        suggested_type=review.suggested_type,
-    )
-
-
-def serialize_workbench_review(review: WechatReview) -> dict[str, Any]:
-    payload = _review_payload(review)
-    canonical_record = _review_canonical_record(review)
-    editable_errors, system_errors, item_issues, problem_summary = _review_issue_breakdown(review)
-    return {
-        "id": review.id,
-        "wechat_message_id": review.wechat_message_id,
-        "suggested_type": review.suggested_type,
-        "suggested_data_json": review.suggested_data_json,
-        **({"case_explanation": payload["case_explanation"]} if "case_explanation" in payload else {}),
-        "review_status": review.review_status,
-        "reviewer": review.reviewer,
-        "final_type": review.final_type,
-        "final_data_json": review.final_data_json,
-        "reviewed_at": review.reviewed_at,
-        "created_at": review.created_at,
-        "editor_type": _resolve_review_editor_type(review),
-        "suggested_final_type": _resolve_suggested_final_type(review),
-        "problem_summary": problem_summary or str(payload.get("_review_reason") or "").strip() or None,
-        "item_issues": item_issues,
-        "editable_errors": editable_errors,
-        "system_errors": system_errors,
-        "ai_summary": _review_ai_summary(payload),
-        "canonical_record": canonical_record,
-        "canonical_data_json": _canonical_review_data_json(review),
-    }
 
 
 def _compact_display_text(value: Any, *, limit: int = 180) -> str:
@@ -379,11 +149,6 @@ def _compact_display_text(value: Any, *, limit: int = 180) -> str:
     if len(text) <= limit:
         return text
     return f"{text[:limit - 1]}..."
-
-
-def _display_card(label: str, value: Any) -> dict[str, str]:
-    text = _compact_display_text(value, limit=96)
-    return {"label": label, "value": text} if text and text != "-" else {}
 
 
 def _message_payload(message: SourceMessage) -> dict[str, Any]:
@@ -441,19 +206,35 @@ def _is_acknowledgement_text(message: SourceMessage, payload: dict[str, Any]) ->
     return len(text) <= 8 and (text.startswith("收到") or text in {"ok", "好的", "好"})
 
 
-def _contains_any(text: str, terms: set[str]) -> bool:
-    return any(term in text for term in terms)
+def _review_problem(review: WechatReview) -> tuple[str, str]:
+    """这条待审给人看的问题：一句话概括，和逐条里的第一条。"""
+
+    payload = _review_payload(review)
+    if payload.get("schema_version") == REVIEW_VERSION:
+        issues = v3_review_issue_projection(payload)
+    else:
+        issues = historical_wechat_review_issue_projection(
+            payload=payload,
+            review_status=review.review_status,
+            final_type=review.final_type,
+            suggested_type=review.suggested_type,
+        )
+    editable_errors, _system_errors, item_issues, problem_summary = issues
+    return (
+        problem_summary or str(payload.get("_review_reason") or "").strip(),
+        str((editable_errors or item_issues or [""])[0] or ""),
+    )
 
 
 def _review_display_text(reviews: list[WechatReview]) -> str:
     for review in reviews:
-        serialized = serialize_workbench_review(review)
-        text = (
-            serialized.get("problem_summary")
-            or serialized.get("ai_summary")
-            or (serialized.get("editable_errors") or [None])[0]
-            or (serialized.get("item_issues") or [None])[0]
+        payload = _review_payload(review)
+        problem, first_issue = _review_problem(review)
+        ai_summary = (
+            None if payload.get("schema_version") == REVIEW_VERSION
+            else historical_wechat_review_ai_summary(payload)
         )
+        text = problem or ai_summary or first_issue
         if text:
             return _compact_display_text(text, limit=220)
     return ""
@@ -474,56 +255,6 @@ def _payload_summary_text(payload: dict[str, Any]) -> str:
     if direct:
         return direct
     return historical_wechat_payload_summary(payload)
-
-
-def _payload_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return generic display rows without interpreting Agent actions."""
-
-    for key in (
-        "entries",
-        "items",
-        "tasks",
-        "finished",
-        "mounts",
-        "discards",
-    ):
-        value = payload.get(key)
-        if isinstance(value, list):
-            return [
-                item for item in value if isinstance(item, dict)
-            ]
-    return []
-
-
-WECHAT_STRUCTURED_CARD_SCHEMAS: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
-    "material_inventory_event": (
-        ("事件", ("event_type",)),
-        ("物料", ("item_name",)),
-        ("数量", ("quantity",)),
-        ("单位", ("unit",)),
-        ("调出位置", ("from_location_key",)),
-        ("调入位置", ("to_location_key",)),
-        ("备注", ("notes",)),
-    ),
-    "customer_order": (
-        ("客户", ("customer_name",)),
-        ("产品", ("product_name", "item_name")),
-        ("规格", ("spec", "spec_hint")),
-        ("数量", ("quantity", "quantity_num")),
-        ("收件人", ("recipient_name", "recipient")),
-        ("地址", ("address", "shipping_address")),
-        ("履约状态", ("fulfillment_status",)),
-    ),
-    "no_sales": (
-        ("原因", ("reason", "summary")),
-        ("原文日期", ("reported_date_text",)),
-        ("备注", ("notes",)),
-    ),
-    "correction_note": (
-        ("修正内容", ("summary", "description", "reason")),
-        ("备注", ("notes",)),
-    ),
-}
 
 
 def _structured_display_value(value: Any, *, field: str = "") -> str:
@@ -553,183 +284,37 @@ def _structured_display_value(value: Any, *, field: str = "") -> str:
     return text
 
 
-def _structured_first_value(payload: dict[str, Any], keys: tuple[str, ...]) -> str:
-    for key in keys:
-        value = _structured_display_value(payload.get(key), field=key)
-        if value:
-            return value
-    return ""
-
-
-def _structured_source_rows(payload: dict[str, Any], source_keys: tuple[str, ...]) -> list[dict[str, Any]]:
-    for key in source_keys:
-        value = payload.get(key)
-        if isinstance(value, list):
-            return [item for item in value if isinstance(item, dict)]
-    return []
-
-
-def _structured_rows_and_columns(
-    payload: dict[str, Any],
-    schema: dict[str, Any],
-) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
-    source_rows = _structured_source_rows(payload, tuple(schema.get("sources") or ()))
-    column_specs = tuple(schema.get("columns") or ())
-    # carry：随行带上、不单独成列的结构化字段（如单位、销售类别），供物品口径判别与显示。
-    carried = tuple((field, "", source_fields) for field, source_fields in schema.get("carry") or ())
-    normalized_rows: list[dict[str, str]] = []
-    for source_row in source_rows:
-        normalized: dict[str, str] = {}
-        for output_field, _label, source_fields in (*column_specs, *carried):
-            for source_field in source_fields:
-                value = _structured_display_value(source_row.get(source_field), field=output_field)
-                if value:
-                    normalized[output_field] = value
-                    break
-        if normalized:
-            normalized_rows.append(normalized)
-    visible_columns = [
-        {"field": output_field, "label": label}
-        for output_field, label, _source_fields in column_specs
-        if any(row.get(output_field) for row in normalized_rows)
-    ]
-    return normalized_rows, visible_columns
-
-
-def _wechat_structured_result_sections(record_type: str, payload: dict[str, Any]) -> list[dict[str, Any]]:
-    policy = workbench_policy()
-    if record_type in policy.structured_result_suppressed_record_types:
-        return []
-    sections: list[dict[str, Any]] = []
-    schema = structured_row_schemas().get(record_type)
-    cards = [
-        _display_card(label, _structured_first_value(payload, keys))
-        for label, keys in WECHAT_STRUCTURED_CARD_SCHEMAS.get(record_type, ())
-    ]
-    cards = [card for card in cards if card]
-    rows: list[dict[str, str]] = []
-    columns: list[dict[str, str]] = []
-    if schema:
-        rows, columns = _structured_rows_and_columns(payload, schema)
-    if cards or rows:
-        sections.append(
-            {
-                "type": "wechat_structured_result",
-                "record_type": record_type,
-                "doc_type": record_type,
-                "title": str((schema or {}).get("title") or "结构化业务明细"),
-                "status_label": f"{len(rows)} 条" if rows else "已结构化",
-                "summary": _payload_text(payload, "summary", "business_summary_zh"),
-                "cards": cards,
-                "columns": columns,
-                "rows": rows,
-                **({"carry_fields": carried} if (carried := [
-                    field for field, _sources in (schema or {}).get("carry") or ()
-                    if any(row.get(field) for row in rows)
-                ]) else {}),
-                "default_collapsed": False,
-            }
-        )
-    for renderer in policy.structured_result_sections:
-        if renderer.record_type_or_kind != record_type:
-            continue
-        sections.extend(renderer.render(payload, _SECTION_HELPERS) or [])
-    return sections
-
-
-def _written_flat_section(
-    *,
-    record_type: str,
+def _written_section(
     title: str,
     rows: list[dict[str, Any]],
-    columns: tuple[tuple[str, str], ...],
+    fields: Sequence[str],
     value_labels: dict[str, dict[str, str]] | None = None,
-) -> dict[str, Any] | None:
-    """Render one formal table as a flat workbench section.
-
-    The column-value vocabulary belongs to the Owner module that renders the
-    table, so it arrives through ``value_labels`` instead of living here.
-    """
-
-    value_labels = value_labels or {}
-
-    def display_value(row: dict[str, Any], field: str) -> str:
-        raw_value = row.get(field)
-        mapped_value = value_labels.get(field, {}).get(str(raw_value or "").strip(), raw_value)
-        return _structured_display_value(mapped_value, field=field)
-
-    normalized_rows: list[dict[str, str]] = []
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        normalized_row: dict[str, str] = {}
-        for field, _label in columns:
-            value = display_value(row, field)
-            if value:
-                normalized_row[field] = value
-        if normalized_row:
-            normalized_rows.append(normalized_row)
-    if not normalized_rows:
-        return None
-    visible_columns = [
-        {"field": field, "label": label}
-        for field, label in columns
-        if any(row.get(field) for row in normalized_rows)
-    ]
-    return {
-        "type": "wechat_structured_written_result",
-        "record_type": record_type,
-        "title": title,
-        "status_label": f"已写入 · {len(normalized_rows)} 条",
-        "summary": "来自正式业务表回读，不是原始识别草稿。",
-        "cards": [],
-        "columns": visible_columns,
-        "rows": normalized_rows,
-        "default_collapsed": False,
-    }
-
-
-# The generic builders the platform shell lends to the Owner modules' section
-# renderers, so no module has to import this service back.
-_SECTION_HELPERS = WorkbenchSectionHelpers(
-    written_flat_section=_written_flat_section,
-    structured_result_sections=_wechat_structured_result_sections,
-    structured_first_value=_structured_first_value,
-    structured_source_rows=_structured_source_rows,
-)
-
-
-def _wechat_written_sections(
-    business_records: dict[str, Any] | None,
 ) -> list[dict[str, Any]]:
-    """Render completed business facts from formal tables instead of agent payloads."""
+    """正式表回读的几行摆成一段（标题＋有值的栏）。栏里的英文值怎么说由写这张表的模块给。"""
 
-    records = business_records if isinstance(business_records, dict) else {}
-    sections: list[dict[str, Any]] = []
-    document_section = _written_flat_section(
-        record_type="erpnext_document", title="已写入的单据", rows=_document_rows(records),
-        columns=(("doc_label", "单据"), ("business_date", "日期"), ("party_name", "往来方"),
-                 ("goods", "货品"), ("amount", "金额")),
-    )
-    if document_section:
-        sections.append({**document_section, "summary": "来自 ERPNext 已提交单据回读，不是原始识别草稿。"})
-    for renderer in workbench_policy().written_sections:
-        rows = records.get(renderer.record_type_or_kind)
-        if not isinstance(rows, list) or not rows:
-            continue
-        sections.extend(renderer.render(rows, _SECTION_HELPERS) or [])
+    normalized: list[dict[str, str]] = []
+    for row in rows:
+        values = {
+            field: _presentation_business_text(_structured_display_value(
+                (value_labels or {}).get(field, {}).get(str(row.get(field) or "").strip(), row.get(field)),
+                field=field,
+            ), limit=500)
+            for field in fields
+        }
+        if values := {field: value for field, value in values.items() if value}:
+            normalized.append(values)
+    return [{"title": title, "rows": normalized}] if normalized else []
+
+
+def _wechat_formal_sections(business_records: dict[str, Any]) -> list[dict[str, Any]]:
+    """已写成的业务事实，只从正式表回读，不用读单草稿。"""
+
+    sections = _written_section("已写入的单据", _document_rows(business_records),
+                                ("doc_label", "business_date", "party_name", "goods", "amount"))
+    for section in workbench_policy().written_sections:
+        sections += _written_section(section.title, business_records.get(section.record_key) or [],
+                                     section.fields, section.value_labels)
     return sections
-
-
-def _image_count(message: SourceMessage) -> int:
-    value = _json_loads(message.image_paths_json)
-    if value:
-        return 0
-    try:
-        raw = json.loads(message.image_paths_json or "[]")
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return 0
-    return len(raw) if isinstance(raw, list) else 0
 
 
 def _business_record_summary(business_records: dict[str, Any] | None) -> str:
@@ -802,45 +387,6 @@ async def _workbench_review_target(db: AsyncSession, message: SourceMessage) -> 
     return primary
 
 
-def _draft_payload(message: SourceMessage, reviews: list[WechatReview]) -> tuple[str | None, str | None, str | None, str | None]:
-    latest_review = reviews[0] if reviews else None
-    draft_source_type = (
-        str(message.parsed_type or "").strip()
-        or str((latest_review.suggested_type if latest_review else "") or "").strip()
-        or str((latest_review.final_type if latest_review else "") or "").strip()
-        or None
-    )
-    draft_data_json = (
-        message.parsed_data_json
-        or (latest_review.suggested_data_json if latest_review else None)
-        or (latest_review.final_data_json if latest_review else None)
-    )
-    editor_type = None
-    final_type = None
-    if latest_review is not None:
-        editor_type = _resolve_review_editor_type(latest_review)
-        final_type = _resolve_suggested_final_type(latest_review)
-    else:
-        payload = _json_loads(draft_data_json)
-        context = DraftKindContext(
-            draft_source_type=draft_source_type or "",
-            image_type=str(payload.get("image_type") or "").strip(),
-            record_type=str(payload.get("record_type") or "").strip(),
-            batch_kind=str(payload.get("batch_kind") or "").strip(),
-            is_linked_context=_is_linked_context_payload(
-                payload, parsed_type=draft_source_type or ""
-            ),
-            payload=payload,
-        )
-        editor_type = "json"
-        for rule in workbench_policy().draft_kind_rules:
-            resolved = rule.resolve(context)
-            if resolved is not None:
-                editor_type, final_type = resolved
-                break
-    return draft_source_type, editor_type, final_type, draft_data_json
-
-
 def _business_value(value: Any) -> Any:
     if isinstance(value, datetime):
         return value.isoformat(sep=" ", timespec="seconds")
@@ -858,14 +404,15 @@ _DOCUMENT_REFERENCE_FIELDS = ("stock_entry", "stock_entries")
 
 
 async def _read_message_documents(message_ids: Sequence[int]) -> list[dict[str, Any]]:
-    """全量历史站上按来源消息栏读回单据；没接 ERPNext 的部署没有单据。"""
-    from backend.architecture.profile_registry import get_runtime_registry
-
-    registry = get_runtime_registry()
-    site_reader = registry.resolve_capability("platform.operations.read", "full_history_reader")
-    read_documents = registry.resolve_capability("platform.operations.read", "read_source_message_documents")
-    async with site_reader() as erp:
-        return [] if erp is None else await read_documents(erp, message_ids)
+    """按来源消息栏读回单据；没接 ERPNext 的部署没有单据。这条消息记成了什么是程序要读全的事实，通用版用读单账号读。"""
+    try:
+        erp = message_store._operations("ErpClient").for_reader_records()
+    except message_store._operations("LedgerUnavailable"):
+        return []
+    try:
+        return await message_store._operations("read_source_message_documents")(erp, message_ids)
+    finally:
+        await erp.close()
 
 
 def _document_goods(lines: list[dict[str, Any]]) -> str:
@@ -1005,6 +552,17 @@ async def _workbench_business_records(
     return records
 
 
+def _linked_document_summary(messages: Iterable[SourceMessage]) -> str:
+    """客户订单、增值税发票没有“来源消息”栏，按栏读不到，但单已经挂在消息上：照挂的单说一句（“增值税发票 1 张”）。
+
+    为什么：不然已经入账的发票，消息上写的是“没认出要记的业务，看看是不是漏记了”（#4795）。"""
+
+    document_label = message_store._operations("document_label")
+    kinds = Counter(doctype for doctype, _name in dict.fromkeys(link for message in messages for link in message.links)
+                    if doctype not in {"Contact", "Customer", "Supplier", "Communication", "File", "ToDo"})
+    return "、".join(f"{document_label(doctype)} {count} 张" for doctype, count in sorted(kinds.items()))
+
+
 def _wechat_presentation_category(group_name: str) -> str:
     return presentation_category_for_group(group_name)
 
@@ -1040,81 +598,6 @@ def _formal_business_summary(
         _business_record_summary(business_records),
         limit=500,
     )
-
-
-def _sanitize_presentation_sections(
-    sections: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    result: list[dict[str, Any]] = []
-    for raw_section in sections:
-        if not isinstance(raw_section, dict):
-            continue
-        columns = [
-            {
-                "field": str(column.get("field") or ""),
-                "label": _presentation_business_text(column.get("label"), limit=80),
-            }
-            for column in raw_section.get("columns") or []
-            if isinstance(column, dict) and str(column.get("field") or "").strip()
-        ]
-        # 随行字段（单位、销售类别、单价）是 Owner 写的结构化枚举/数值，不单独成列，
-        # 但读时重算标题和明细要按物品口径判别，所以和显示列一起保留。
-        carry_fields = [
-            str(field) for field in raw_section.get("carry_fields") or ()
-            if str(field or "").strip() and str(field) not in {column["field"] for column in columns}
-        ]
-        rows: list[dict[str, str]] = []
-        for raw_row in raw_section.get("rows") or []:
-            if not isinstance(raw_row, dict):
-                continue
-            row: dict[str, str] = {}
-            for column in columns:
-                value = _presentation_business_text(
-                    raw_row.get(column["field"]),
-                    limit=500,
-                )
-                if value:
-                    row[column["field"]] = value
-            if row:
-                for field in carry_fields:
-                    value = _presentation_business_text(raw_row.get(field), limit=80)
-                    if value:
-                        row[field] = value
-                rows.append(row)
-        fields = [
-            {
-                "label": _presentation_business_text(card.get("label"), limit=80),
-                "value": _presentation_business_text(card.get("value"), limit=500),
-            }
-            for card in raw_section.get("cards") or []
-            if isinstance(card, dict)
-            and _presentation_business_text(card.get("label"), limit=80)
-            and _presentation_business_text(card.get("value"), limit=500)
-        ]
-        title = _presentation_business_text(
-            raw_section.get("title") or "结构化业务明细",
-            limit=120,
-        )
-        result.append(
-            {
-                "title": title,
-                "summary": _presentation_business_text(
-                    raw_section.get("summary"),
-                    limit=500,
-                ),
-                "status_label": _presentation_business_text(
-                    raw_section.get("status_label"),
-                    limit=80,
-                ),
-                "fields": fields,
-                "columns": columns,
-                "rows": rows,
-                **({"carry_fields": kept_carry} if (kept_carry := [
-                    field for field in carry_fields if any(row.get(field) for row in rows)
-                ]) else {}),
-            }
-        )
-    return result
 
 
 def _decision_wechat_source_ids(row: Any) -> list[int]:
@@ -1316,7 +799,6 @@ def _wechat_cluster_relation_groups(
                 {
                     "source_ids": list(relation_key),
                     "basis": "agent_context_group",
-                    "logic_summary": str(context_group.get("logic_summary") or ""),
                     "context_steps": steps,
                 }
             )
@@ -1369,9 +851,6 @@ def _wechat_cluster_relation_groups(
             {
                 "source_ids": same_day,
                 "basis": "agent_historical_context_group",
-                "logic_summary": str(
-                    context_group.get("logic_summary") or ""
-                ),
                 "context_steps": [
                     step
                     for step in steps
@@ -1398,7 +877,6 @@ def _wechat_cluster_relation_groups(
                 {
                     "source_ids": list(relation_key),
                     "basis": "business_owner_confirmed",
-                    "logic_summary": str(confirmed_override.get("logic_summary") or ""),
                     "context_steps": steps,
                 }
             )
@@ -1419,7 +897,6 @@ def _wechat_cluster_relation_groups(
             {
                 "source_ids": list(relation_key),
                 "basis": "semantic_candidate",
-                "logic_summary": str(candidate.get("business_purpose") or ""),
                 "context_steps": [],
             }
         )
@@ -1744,7 +1221,6 @@ async def _wechat_event_packages(
                 {
                     "source_ids": relation_ids,
                     "basis": "explicit_payload_relation",
-                    "logic_summary": "",
                     "context_steps": [],
                     "cluster_row_id": None,
                 }
@@ -1760,7 +1236,6 @@ async def _wechat_event_packages(
             {
                 "source_ids": list(relation_key),
                 "basis": "owner_decision_relation",
-                "logic_summary": "",
                 "context_steps": [],
                 "cluster_row_id": None,
             }
@@ -1814,10 +1289,7 @@ async def _wechat_event_packages(
 
         context_steps: list[dict[str, Any]] = []
         seen_context_source_ids: set[int] = set()
-        context_logic_summary = ""
         for group in component_groups:
-            if not context_logic_summary and group.get("logic_summary"):
-                context_logic_summary = str(group.get("logic_summary") or "")
             for step in group.get("context_steps") or []:
                 if not isinstance(step, dict):
                     continue
@@ -1944,7 +1416,6 @@ async def _wechat_event_packages(
             "canonical_source_id": canonical_source_id,
             "relation_basis": relation_basis,
             "context_steps": context_steps,
-            "context_logic_summary": context_logic_summary,
             "coverage": [
                 {"source_id": value, "status": coverage_by_source[value]}
                 for value in component_source_ids
@@ -1954,130 +1425,65 @@ async def _wechat_event_packages(
     return result
 
 
-def _wechat_source_evidence(
+_CONTEXT_ROLE_LABELS = {
+    "primary_fact": "主事实",
+    "supporting_evidence": "补充证据",
+    "related_fact": "关联事实",
+    "follow_up_confirmation": "后续确认",
+    "correction": "纠错说明",
+    "superseded_source": "已撤回前文",
+}
+
+
+def _wechat_source_roles(
     *,
     primary_id: int,
     package: dict[str, Any],
     messages_by_id: dict[int, SourceMessage],
 ) -> list[dict[str, Any]]:
-    result: list[dict[str, Any]] = []
+    """事件包里每条消息的角色（主事实、补充证据等），按归并时认定的先后排。"""
+
     source_ids = [int(value) for value in package.get("source_ids") or [primary_id]]
-    context_steps = [
-        dict(step)
+    explicit_roles = {
+        source_id: str(step.get("role") or "")
         for step in package.get("context_steps") or []
-        if isinstance(step, dict)
-    ]
-    context_step_by_id = {
-        source_id: step
-        for step in context_steps
         for source_id in _wechat_ids_from_source_refs([step.get("source_ref")])
     }
-    explicit_order = _wechat_ids_from_source_refs(
-        [step.get("source_ref") for step in context_steps]
-    )
-    if explicit_order:
-        source_ids = [
-            source_id for source_id in explicit_order if source_id in source_ids
-        ] + [source_id for source_id in source_ids if source_id not in explicit_order]
-    package_messages = [
-        messages_by_id[source_id]
-        for source_id in source_ids
-        if source_id in messages_by_id
-    ]
-    text_messages = [
-        message
-        for message in package_messages
-        if str(message.msg_type or "").strip() != "image"
-    ]
-    if explicit_order:
-        logical_primary_id = next(
-            (
-                source_id
-                for source_id in source_ids
-                if str(context_step_by_id.get(source_id, {}).get("role") or "")
-                == "primary_fact"
-            ),
-            source_ids[0] if source_ids else primary_id,
-        )
-    elif len(package_messages) > 1 and len(text_messages) == 1:
-        logical_primary_id = int(text_messages[0].id)
-        source_ids = [
-            logical_primary_id,
-            *(value for value in source_ids if value != logical_primary_id),
-        ]
+    package_messages = [messages_by_id[value] for value in source_ids if value in messages_by_id]
+    text_ids = [int(item.id) for item in package_messages if str(item.msg_type or "").strip() != "image"]
+    if explicit_roles:
+        source_ids.sort(key=lambda value: list(explicit_roles).index(value) if value in explicit_roles else len(explicit_roles))
+        primary_fact_id = next((value for value in source_ids if explicit_roles.get(value) == "primary_fact"), source_ids[0])
+    elif len(package_messages) > 1 and len(text_ids) == 1:
+        primary_fact_id = text_ids[0]
+        source_ids.sort(key=lambda value: value != primary_fact_id)
     else:
-        logical_primary_id = source_ids[0] if source_ids else primary_id
+        primary_fact_id = source_ids[0]
 
-    for step_index, source_id in enumerate(source_ids, start=1):
-        message = messages_by_id.get(int(source_id))
+    roles: list[dict[str, Any]] = []
+    for source_id in source_ids:
+        message = messages_by_id.get(source_id)
         if message is None:
             continue
         parsed_type = str(message.parsed_type or "").strip()
-        explicit_step = context_step_by_id.get(int(message.id), {})
-        explicit_role = str(explicit_step.get("role") or "")
-        role_labels = {
-            "primary_fact": "主事实",
-            "supporting_evidence": "补充证据",
-            "related_fact": "关联事实",
-            "follow_up_confirmation": "后续确认",
-            "correction": "纠错说明",
-            "superseded_source": "已撤回前文",
-        }
-        if explicit_role in role_labels:
-            context_role = explicit_role
-            role_label = role_labels[explicit_role]
-            relation_summary = _presentation_business_text(
-                explicit_step.get("reason"),
-                limit=300,
-            ) or "系统已核实这条消息与本次业务的关联。"
-        elif int(message.id) == logical_primary_id:
-            context_role = "primary_fact"
-            role_label = "主事实"
-            relation_summary = "这条消息说明本次业务事项。"
+        if explicit_roles.get(source_id) in _CONTEXT_ROLE_LABELS:
+            role = explicit_roles[source_id]
+        elif source_id == primary_fact_id:
+            role = "primary_fact"
         elif parsed_type == "correction_note":
-            context_role = "correction"
-            role_label = "纠错说明"
-            relation_summary = "这条消息修正前序业务事实。"
-        elif parsed_type in {
-            "confirmation_reply",
-            "source_recall",
-        }:
-            context_role = "follow_up_confirmation"
-            role_label = "后续确认"
-            relation_summary = "这条消息确认或补充前序事项。"
+            role = "correction"
+        elif parsed_type in {"confirmation_reply", "source_recall"}:
+            role = "follow_up_confirmation"
         elif (
             str(message.msg_type or "").strip() == "image"
             or parsed_type.endswith("_linked_context")
             or parsed_type == "business_agent_review_context"
         ):
-            context_role = "supporting_evidence"
-            role_label = "补充证据"
-            relation_summary = "这条消息为主事实提供原图或字段证据。"
+            role = "supporting_evidence"
         else:
-            context_role = "related_fact"
-            role_label = "关联事实"
-            relation_summary = "这条消息是同一业务包中的并列事实。"
-        result.append(
-            {
-                "id": int(message.id),
-                "step": step_index,
-                "context_role": context_role,
-                "role": role_label,
-                "relation_summary": relation_summary,
-                "sender": _presentation_business_text(message.sender, limit=120)
-                or "发送人未识别",
-                "sent_at": (
-                    message.occurred_at
-                ).isoformat()
-                if message.occurred_at
-                else None,
-                "message_type": "图片" if str(message.msg_type or "") == "image" else "文字",
-                "content": str(message.content or "").strip(),
-                "has_image": str(message.msg_type or "").strip() == "image",
-                "image_count": _image_count(message),
-            }
-        )
-    return result
+            role = "related_fact"
+        roles.append({"id": source_id, "context_role": role})
+    return roles
 
 
 def _wechat_agent_observations(
@@ -2086,9 +1492,8 @@ def _wechat_agent_observations(
     messages_by_id: dict[int, SourceMessage],
     reviews_by_message: dict[int, list[WechatReview]],
     include_review_reasons: bool,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> list[dict[str, Any]]:
     observations: list[dict[str, Any]] = []
-    structured_sections: list[dict[str, Any]] = []
     for raw_source_id in package.get("source_ids") or []:
         source_id = int(raw_source_id)
         message = messages_by_id.get(source_id)
@@ -2151,99 +1556,7 @@ def _wechat_agent_observations(
                     "summary": _presentation_business_text(summary, limit=500),
                 }
             )
-            if record_type:
-                structured_sections.extend(
-                    _sanitize_presentation_sections(
-                        _wechat_structured_result_sections(record_type, payload)
-                    )
-                )
-            conflict_section = (
-                None
-                if record_type == "office_daily_report"
-                else historical_visual_verification_conflict_section(payload)
-            )
-            if conflict_section:
-                structured_sections.extend(
-                    _sanitize_presentation_sections([conflict_section])
-                )
-    section_order = {
-        "加工任务明细": 10,
-        "切割计数明细": 20,
-        "上盘明细": 30,
-        "未上盘次品明细": 40,
-        "成品阶段明细": 50,
-        "成品入库明细": 50,
-        "视觉复核冲突": 90,
-    }
-    structured_sections.sort(
-        key=lambda section: section_order.get(str(section.get("title") or ""), 60)
-    )
-    return observations, structured_sections
-
-
-def _wechat_formal_sections(
-    business_records: dict[str, Any],
-) -> list[dict[str, Any]]:
-    return _sanitize_presentation_sections(
-        _wechat_written_sections(business_records)
-    )
-
-
-def _decision_trace_summary(
-    decisions: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    state_labels = {
-        "current": "已裁决",
-        "applying": "正式写入中",
-        "consumed": "已正式处理",
-        "review_pending": "待人工确认",
-        "human_overridden": "已人工纠正",
-        "invalidated": "已失效",
-        "superseded": "已被新决定替代",
-    }
-    outcome_labels = {
-        "write": "正式写库",
-        "context": "关联上下文",
-        "review": "人工确认",
-        "ignore": "无需写库",
-    }
-    result: list[dict[str, Any]] = []
-    for decision in decisions:
-        owner_command = decision.get("owner_command")
-        evidence = (
-            owner_command.get("evidence")
-            if isinstance(owner_command, dict)
-            else None
-        )
-        correction_trace = (
-            evidence.get("correction_trace")
-            if isinstance(evidence, dict)
-            else None
-        )
-        result.append(
-            {
-                "decision_id": str(decision.get("decision_id") or ""),
-                "state_label": state_labels.get(
-                    str(decision.get("state") or ""),
-                    "已留痕",
-                ),
-                "outcome_label": outcome_labels.get(
-                    str(decision.get("action") or ""),
-                    "已处理",
-                ),
-                "business_type": wechat_final_type_labels().get(
-                    str(decision.get("record_type") or ""),
-                    _presentation_business_text(decision.get("record_type"), limit=80),
-                ),
-                "created_at": decision.get("created_at"),
-                "correction_trace": (
-                    deepcopy(correction_trace)
-                    if isinstance(correction_trace, dict)
-                    else None
-                ),
-            }
-        )
-    return result
+    return observations
 
 
 def _wechat_review_items(
@@ -2269,7 +1582,6 @@ def _wechat_review_items(
                 {},
             )
             if review.review_status in {"pending", "review_failed"}:
-                serialized = serialize_workbench_review(review)
                 pending.append(
                     {
                         "review_id": int(review.id),
@@ -2279,9 +1591,7 @@ def _wechat_review_items(
                             "业务待确认",
                         ),
                         "reason": _presentation_business_text(
-                            serialized.get("problem_summary")
-                            or (serialized.get("editable_errors") or [""])[0]
-                            or (serialized.get("item_issues") or [""])[0]
+                            next(filter(None, _review_problem(review)), "")
                             or "请核对原文、原图和正式关系。",
                             limit=500,
                         ),
@@ -2303,14 +1613,6 @@ def _wechat_review_items(
                             ),
                             "正式业务",
                         ),
-                        "correction_trace": deepcopy(
-                            correction_audit.get("correction_trace")
-                        )
-                        if isinstance(
-                            correction_audit.get("correction_trace"),
-                            dict,
-                        )
-                        else None,
                     }
                 )
     return pending, corrections
@@ -2423,6 +1725,67 @@ def _presentation_headline_label(
     )
 
 
+_SKIP_REASONS = {
+    "processing_pickup_required": "没认出对应的领料单",
+    "processing_pickup_mismatch": "领料单和这块对不上",
+    "manual_correction_conflict": "账上已记过这道，内容不一样",
+    "formal_processing_relation_not_closed": "当天账上这块不在加工中",
+    "duplicate_processing_task_after_resolution": "和同条消息里另一行重复",
+    "processing_task_source_id_malformed": "晶体号认不出",
+}
+
+
+def _skipped_lines(decisions: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """已办完的读单决定里按规则跳过、没写进账的明细行，说成人话给消息详情看。
+
+    为什么（所有者 12-23）：工序对不上可以跳过，但详情要写明跳过了哪几道、为什么，不能只写“不用记”或“已入账”。"""
+    lines: list[dict[str, str]] = []
+    for decision in decisions:
+        if decision.get("state") != "consumed":
+            continue
+        result = (decision.get("readback") or {}).get("owner_result") or (
+            decision.get("owner_preview") or {}).get("preview_result") or {}
+        entries = ((decision.get("owner_command") or {}).get("payload") or {}).get("entries") or []
+        for row in result.get("skipped_details") or []:
+            crystal, operation = row.get("crystal_id") or row.get("observed_crystal_id"), row.get("operation")
+            reported = next((entry.get("quantity") for entry in entries
+                             if (entry.get("crystal_id"), entry.get("operation")) == (crystal, operation)), None)
+            # 写入程序的说明带“领料单号 / 晶体号：”开头，单号不给人看。
+            detail = re.sub(r"^\S+ / \S+：", "", str(row.get("detail") or ""))
+            reason = _SKIP_REASONS.get(str(row.get("reason"))) or (
+                detail if re.search(r"[\u4e00-\u9fff]", detail) else "和账上对不上")
+            line = {
+                "text": " ".join(str(value) for value in (crystal, operation or row.get("spec")) if value),
+                "reason": f"原报 {reported} 片，{reason}" if reported else reason,
+            }
+            if line["text"] and line not in lines:
+                lines.append(line)
+    return lines
+
+
+async def _unrecorded_lines(source_ids: list[int]) -> dict[int, list[dict[str, str]]]:
+    """读单交单时写下的“原文提到、没记成单据”的句子和理由，取最近真记了账的那次；重读只当参考的那次没有这份交代。
+
+    为什么：读单自己先跳过的到不了写账那一步，决定里没有跳过明细，消息页就一个字没有（21256 的 K5-253，#4791）。"""
+    lines: dict[int, list[dict[str, str]]] = {}
+    recorded: set[int] = set()
+    for member, batch in await source_cluster_store.source_history(
+            source_refs=[f"wechat:{source_id}" for source_id in source_ids], blobs=("result_json",)):
+        ref = str(member.source_ref)
+        source_id = int(ref.removeprefix("wechat:"))
+        read = ((json.loads(batch.result_json or "{}") or {}).get("inference_tool_trace") or {}).get("simple_reader")
+        if not read or source_id in recorded:
+            continue
+        found = [{"text": str(item["text"]).strip(), "reason": str(item["reason_zh"]).strip()}
+                 for item in read.get("not_recorded") or [] if item.get("source_ref") == ref]
+        if any(ref in record["source_refs"] and record["action"] in ("write", "review") for record in read.get("records") or []):
+            recorded.add(source_id)
+            lines[source_id] = found
+        else:
+            lines.setdefault(source_id, found)
+    return lines
+
+
 def _wechat_presentation_payload(
     *,
     primary: SourceMessage,
@@ -2433,6 +1796,7 @@ def _wechat_presentation_payload(
     business_records: dict[str, Any],
     technical_failures: dict[str, dict[str, Any]],
     persisted: MessagePresentation | None,
+    unrecorded: list[dict[str, str]],
 ) -> dict[str, Any]:
     category = _wechat_presentation_category(primary.group_name)
     source_ids = [int(value) for value in package.get("source_ids") or [primary.id]]
@@ -2440,27 +1804,15 @@ def _wechat_presentation_payload(
         message=primary,
         package=package,
     )
-    evidence = _wechat_source_evidence(
+    source_roles = _wechat_source_roles(
         primary_id=int(primary.id),
         package=package,
         messages_by_id=messages_by_id,
     )
     formal_sections = _wechat_formal_sections(business_records)
-    # 类目 Owner 先从正式回读 sections 派生人话标题与关键字段小表格；
-    # 读时即时出新句式，旧持久化 presentation 不必等下一次业务提交。
-    summary_records = business_records.get("summary")
-    facts_hook = workbench_policy().category_presentation_facts.get(category)
-    category_facts = (
-        facts_hook(
-            {
-                "sections": formal_sections,
-                "summary": summary_records if isinstance(summary_records, dict) else {},
-            }
-        )
-        if facts_hook is not None
-        else {}
-    )
-    formal_summary = str(category_facts.get("headline") or "").strip()
+    # 类目 Owner 先从正式回读的几段说一句人话；说不出再用各模块的计数。
+    headline_hook = workbench_policy().category_section_headlines.get(category)
+    formal_summary = headline_hook(formal_sections).strip() if headline_hook is not None else ""
     if not formal_summary and len(formal_sections) == 1 and formal_sections[0].get("title") == "已写入的单据":
         voucher_rows = formal_sections[0].get("rows") or []
         if len(voucher_rows) == 1 and voucher_rows[0].get("doc_label") and voucher_rows[0].get("goods"):
@@ -2474,11 +1826,6 @@ def _wechat_presentation_payload(
         reviews_by_message=reviews_by_message,
         package_source_ids=source_ids,
     )
-    all_decisions = [
-        decision
-        for source_id in source_ids
-        for decision in decisions_by_message.get(str(source_id), [])
-    ]
     has_formal = bool(formal_summary or formal_sections)
     source_failures = []
     for source_id in source_ids:
@@ -2493,6 +1840,9 @@ def _wechat_presentation_payload(
         ):
             continue
         source_failures.append(failure)
+    if not has_formal and not source_failures and not pending_reviews:
+        formal_summary = _linked_document_summary(messages_by_id[item] for item in source_ids if item in messages_by_id)
+        has_formal = bool(formal_summary)
     persisted_payload = persisted_presentation_payload(persisted)
     if (
         source_failures and not has_formal
@@ -2506,38 +1856,23 @@ def _wechat_presentation_payload(
                 source_failures[0].get("reason") or "本次自动读单失败，继续展示上一次入账结果。",
                 limit=500,
             ),
-            "last_good_preserved": True,
-            "decisions": _decision_trace_summary(all_decisions),
         }
         preserved["last_good_preserved"] = True
-        preserved["content_hash"] = hashlib.sha256(
-            json.dumps(
-                {key: value for key, value in preserved.items() if key != "content_hash"},
-                ensure_ascii=False,
-                sort_keys=True,
-                default=str,
-            ).encode("utf-8")
-        ).hexdigest()
         return preserved
 
     requires_action = bool(pending_reviews or source_failures)
     if source_failures:
         formal_status = "technical_failure"
-        formal_status_label = "技术异常，未冒充完成"
     elif pending_reviews and has_formal:
         formal_status = "partial_review"
-        formal_status_label = "部分已写入，仍有待确认"
     elif pending_reviews:
         formal_status = "review_pending"
-        formal_status_label = "待人工确认"
     elif has_formal:
         formal_status = "recorded"
-        formal_status_label = "已正式写入"
     else:
         formal_status = "no_formal_fact"
-        formal_status_label = "未形成正式写库"
 
-    observations, agent_sections = _wechat_agent_observations(
+    observations = _wechat_agent_observations(
         package=package,
         messages_by_id=messages_by_id,
         reviews_by_message=reviews_by_message,
@@ -2582,29 +1917,31 @@ def _wechat_presentation_payload(
         "single_source": "单条独立消息",
     }
     relation_basis = str(package.get("relation_basis") or "single_source")
-    if len(evidence) > 1:
+    if len(source_roles) > 1:
         source_summary = (
-            f"已按{relation_basis_labels.get(relation_basis, '明确业务关系')}聚合 {len(evidence)} 条消息："
+            f"已按{relation_basis_labels.get(relation_basis, '明确业务关系')}聚合 {len(source_roles)} 条消息："
             + " → ".join(
-                f"{item['role']} #{item['id']}"
-                for item in evidence
+                f"{_CONTEXT_ROLE_LABELS[item['context_role']]} #{item['id']}"
+                for item in source_roles
             )
         )
     else:
         source_summary = (
-            f"独立消息 #{evidence[0]['id']} · {evidence[0]['sender']}"
-            if evidence
+            f"独立消息 #{source_roles[0]['id']} · "
+            + (_presentation_business_text(messages_by_id[source_roles[0]["id"]].sender, limit=120) or "发送人未识别")
+            if source_roles
             else "原始消息待核对"
         )
     if source_failures:
-        ai_advice = "先查看技术异常和原始证据；失败结果没有覆盖已有业务事实。"
+        ai_advice = "这次没读成，账上原来记的没有动；请对着原文或原图看要不要重读。"
     elif pending_reviews:
-        ai_advice = f"还有 {len(pending_reviews)} 项需要人工核对；已写入的正确兄弟事实保持不变。"
+        ai_advice = f"还有 {len(pending_reviews)} 项等人核对；同一份原件里已经记好的不用动。"
     elif has_formal:
         ai_advice = ""
     else:
-        ai_advice = "查看原文或原图确认是否确有业务影响；没有闭合关系时不自动写库。"
-    payload: dict[str, Any] = {
+        ai_advice = "没认出要记的业务；请看一眼原文或原图，确认是不是漏记了。"
+    skipped_lines = [*_skipped_lines(decisions_by_message.get(str(primary.id)) or []), *unrecorded]
+    return {
         "schema_version": PRESENTATION_SCHEMA_VERSION,
         "source": {
             "channel": "wechat",
@@ -2618,9 +1955,9 @@ def _wechat_presentation_payload(
             else None,
         },
         "event_package": {
-            **package,
+            **{key: value for key, value in package.items() if key not in {"context_steps", "coverage"}},
             "business_date": business_date,
-            "message_count": len(evidence),
+            "message_count": len(source_roles),
             "relation_basis_label": relation_basis_labels.get(
                 relation_basis,
                 "明确业务关系",
@@ -2632,7 +1969,7 @@ def _wechat_presentation_payload(
         "headline": _presentation_business_text(headline, limit=600),
         "ai_advice": ai_advice,
         "source_summary": _presentation_business_text(source_summary, limit=1200),
-        "source_evidence": evidence,
+        "source_evidence": source_roles,
         "agent_understanding": {
             "summary": "；".join(
                 f"#{item['source_id']} {item['business_type']}：{item['summary']}"
@@ -2640,20 +1977,18 @@ def _wechat_presentation_payload(
             )
             or "暂未形成可展示的业务摘要。",
             "observations": observations,
-            "sections": agent_sections,
         },
         "formal_result": {
             "status": formal_status,
-            "status_label": formal_status_label,
             "summary": formal_summary or "当前没有可回读的正式业务记录。",
             "sections": formal_sections,
         },
-        "facts_tables": category_facts.get("facts_tables") or [],
         "differences": corrections,
+        # 没有跳过的就不带这一栏，没变的老消息不重记摘要。
+        **({"skipped_lines": skipped_lines} if skipped_lines else {}),
         "review": {
             "requires_action": requires_action,
             "items": pending_reviews,
-            "next_action": ai_advice,
         },
         "technical": {
             "status": "failed" if source_failures else "ok",
@@ -2662,8 +1997,6 @@ def _wechat_presentation_payload(
                 source_failures[0].get("reason") if source_failures else "",
                 limit=500,
             ),
-            "last_good_preserved": False,
-            "decisions": _decision_trace_summary(all_decisions),
         },
         "content_status": (
             "formal_or_reviewed"
@@ -2673,16 +2006,10 @@ def _wechat_presentation_payload(
             else "source_fallback"
         ),
         "fallback_level": "formal" if has_formal else "agent" if observations else "source",
-        "last_good_preserved": False,
         "business_date": business_date,
         "formal_status": formal_status,
-        "formal_status_label": formal_status_label,
         "requires_action": requires_action,
     }
-    payload["content_hash"] = hashlib.sha256(
-        json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
-    ).hexdigest()
-    return payload
 
 
 async def build_wechat_presentations(
@@ -2703,7 +2030,7 @@ async def build_wechat_presentations(
         | set(target_ids)
     )
     # 主消息都在展开后的号里，一次取回（原来先取主消息、再取展开的全部，两次）。
-    messages_by_id = {int(message.id): message for message in await _messages_by_ids(expanded_ids)}
+    messages_by_id = {int(message.id): message for message in await _messages_by_ids(expanded_ids, with_links=True)}
     target_by_id = {source_id: messages_by_id[source_id] for source_id in target_ids if source_id in messages_by_id}
     reviews = await _reviews_for_messages(expanded_ids, by_message=True)
     reviews_by_message: dict[int, list[WechatReview]] = defaultdict(list)
@@ -2718,6 +2045,7 @@ async def build_wechat_presentations(
         db,
         source_refs=(f"wechat:{source_id}" for source_id in expanded_ids),
     )
+    unrecorded = await _unrecorded_lines(target_ids)
     existing = await load_business_message_presentations(
         db,
         source_channel="wechat",
@@ -2766,6 +2094,7 @@ async def build_wechat_presentations(
             business_records=effective_records,
             technical_failures=technical_failures,
             persisted=existing.get(source_id),
+            unrecorded=unrecorded.get(source_id) or [],
         )
     return result
 
@@ -2881,123 +2210,6 @@ async def refresh_wechat_presentations_for_sources_safely(
         )
         refreshed = False
     return refreshed
-
-
-# 大屏只读这三种：要人看的（待审、读单出错、审核出错）、待审、读单出错。
-WORKBENCH_STATUSES = frozenset({"pending", "review_pending", "machine_failed"})
-
-
-async def _workbench_presentation_marks(
-    db: AsyncSession,
-    message_ids: Sequence[int],
-) -> dict[int, tuple[str | None, Any]]:
-    """每条消息的展示摘要里两样标记：事件包认的主消息（是自己就是自己的号、是别的消息就是 ``other``）、
-    工作台可见状态（标了隐藏就是 ``hidden``）。没有摘要的不在结果里。只读【读单】评论上的小标记，不读整份。"""
-
-    return await load_presentation_marks("wechat", message_ids)
-
-
-def _workbench_row_visible(message: SourceMessage, marks: dict[int, tuple[str | None, Any]]) -> bool:
-    """工作台可见行：事件包只在主消息上显示一次、摘要没标隐藏、不是老的“收到”类确认。"""
-
-    mark = marks.get(int(message.id))
-    if mark is not None:
-        canonical_projection_id, presentation_visibility_state = mark
-        if canonical_projection_id is not None and canonical_projection_id != str(int(message.id)):
-            return False
-        if presentation_visibility_state is not None and presentation_visibility_state == "hidden":
-            return False
-    try:
-        parsed = json.loads(message.parsed_data_json) if message.parsed_data_json is not None else None
-    except (TypeError, ValueError):
-        parsed = None
-    legacy_acknowledgement_reason = parsed.get("reason") if isinstance(parsed, dict) else None
-    return legacy_acknowledgement_reason is None or legacy_acknowledgement_reason != "acknowledgement_text"
-
-
-async def _workbench_review_marks(db: AsyncSession) -> tuple[set[int], set[int], set[int]]:
-    """待审单这边的三组消息号：有待审的、有审核出错的、待审单上标了“补审强制显示”的。"""
-
-    rows = [
-        (review.wechat_message_id, review.review_status,
-         RETRO_REVIEW_FORCE_VISIBLE_MARKER in str(review.suggested_data_json or ""))
-        for review in await review_todo_store.list_reviews("wechat", statuses=("pending", "review_failed"))
-    ]
-    pending_ids = {int(message_id) for message_id, status, _forced in rows if status == "pending"}
-    failed_ids = {int(message_id) for message_id, status, _forced in rows if status == "review_failed"}
-    retro_ids = {int(message_id) for message_id, status, forced in rows if status == "pending" and forced}
-    return pending_ids, failed_ids, retro_ids
-
-
-async def _workbench_status_messages(
-    db: AsyncSession,
-    *,
-    group_names: Sequence[str],
-    status: str,
-) -> list[SourceMessage]:
-    """某几个群里落在工作台某个状态、且工作台可见的消息（大屏计数读它）。
-
-    开着的几种只按待审单和读单状态缩小再判；读完没有不在这里判（那是往来记录自带状态，见消息口唯一判定）。
-    """
-
-    if status not in WORKBENCH_STATUSES:
-        raise ValueError(f"unsupported workbench status: {status}")
-    groups = list(dict.fromkeys(group_names))
-    if not groups:
-        return []
-    pending_review_ids, failed_review_ids, retro_ids = await _workbench_review_marks(db)
-    cutoff = workbench_policy().pending_cutoff
-    review_ids = (pending_review_ids if status != "machine_failed" else set()) | (
-        failed_review_ids if status != "review_pending" else set())
-    open_states = (WORKBENCH_TECHNICAL_FAILURE_PARSE_STATUSES if status != "review_pending" else set()) | (
-        WORKBENCH_OWNER_APPLY_PARSE_STATUSES if status == "pending" else set())
-    by_id = {int(message.id): message for message in await _messages_by_ids(review_ids) if message.group_name in groups}
-    if open_states:
-        by_id.update((int(message.id), message)
-                     for message in await message_store.list_messages(groups=groups, states=open_states))
-
-    def matches(message: SourceMessage) -> bool:
-        message_id = int(message.id)
-        stamp = message.occurred_at
-        # 企业登记的待办起算日之后的消息；没登记就不限日期（时间戳都为空的消息照旧不算）。补审强制显示的不限。
-        active_queue = (stamp is not None and (cutoff is None or stamp.date() >= cutoff)) or message_id in retro_ids
-        review_pending = message_id in pending_review_ids
-        review_failed = message_id in failed_review_ids
-        parse_failed = message.parse_status in WORKBENCH_TECHNICAL_FAILURE_PARSE_STATUSES
-        if status == "review_pending":
-            return active_queue and review_pending
-        if status == "machine_failed":
-            return (active_queue and parse_failed) or review_failed
-        owner_apply = message.parse_status in WORKBENCH_OWNER_APPLY_PARSE_STATUSES
-        return (active_queue and (review_pending or parse_failed or owner_apply)) or review_failed
-
-    candidates = [message for message in by_id.values() if message.group_name in groups and matches(message)]
-    marks = await _workbench_presentation_marks(db, [message.id for message in candidates])
-    return [message for message in candidates if _workbench_row_visible(message, marks)]
-
-
-async def count_workbench_messages_by_group(
-    db: AsyncSession,
-    *,
-    status: str = "pending",
-    group_names: Sequence[str] | None = None,
-) -> dict[str, int]:
-    """Return the per-group workbench totals for ``status`` in one read."""
-
-    supported_groups = workbench_groups()
-    requested = [
-        group_name
-        for group_name in (supported_groups if group_names is None else group_names)
-        if group_name in supported_groups
-    ]
-    counts = {group_name: 0 for group_name in requested}
-    if not requested:
-        return counts
-
-    for message in await _workbench_status_messages(db, group_names=requested, status=status):
-        if str(message.group_name) in counts:
-            counts[str(message.group_name)] += 1
-    return counts
 
 
 async def ensure_workbench_review(
@@ -3182,7 +2394,6 @@ async def relay_owner_workbench_entry(
         message.id, message.parse_status, parsed_type=message.parsed_type,
         parsed_data_json=message.parsed_data_json, parse_confidence=message.parse_confidence,
     )
-    invalidate_business_read_caches()
     await refresh_wechat_presentations_for_sources_safely(db, source_ids=[int(message.id)])
     review = await review_todo_store.get_wechat_review(review.id) or review
     return {

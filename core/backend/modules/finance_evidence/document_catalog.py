@@ -1,13 +1,13 @@
 """财务证据模块的单据目录片段（``document.catalog.finance_evidence``）。
 
-T5 税票归档：一张税票一张单据，来源是税票导入的来源引用（``taxinv:<source_ref>``），见 ``document_owner``。
+T5 税票归档：一张税票一张单据，来源是税票导入的来源引用（``taxinv:<source_ref>``）；只留名称和栏名，写税票由销售、采购结算办。
 """
 
 from __future__ import annotations
 
 from backend.kernel.runtime.public import DocumentCatalogContribution, DocumentTypeSpec
 
-from .document_owner import MODULE_ID, TaxInvoiceArchiveOwner, tax_invoice_match_rule
+MODULE_ID = "finance_evidence"
 
 
 def document_catalog_contribution() -> DocumentCatalogContribution:
@@ -29,9 +29,6 @@ def document_catalog_contribution() -> DocumentCatalogContribution:
                 owner_module=MODULE_ID,
                 header_model="TaxInvoice",
                 source_kinds=frozenset({"taxinv", "legacy"}),
-                match=tax_invoice_match_rule,
-                cutover="kernel",
-                owner=TaxInvoiceArchiveOwner(),
                 label_zh="税票",
                 field_labels_zh={"own_company_tax_id": "本公司税号", "direction": "进项/销项", "normalized_invoice_number": "发票号（规整后）", "positive_flag": "红蓝字",
                     "currency": "币种",

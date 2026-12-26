@@ -39,6 +39,28 @@ def by_message_time(messages: Iterable[SourceMessage]) -> list[SourceMessage]:
     return sorted(messages, key=lambda message: (message.wechat_timestamp or datetime.min, int(message.id)))
 
 
+# 一次交齐的收件：网页直投一次交一组原件，邮件一封就是一件，后面不会再补一句。
+_WHOLE_SUBMISSION_CHANNELS = frozenset({"direct", "imap"})
+
+
+def submitted_whole(message: SourceMessage) -> bool:
+    """这条收件是不是一次交齐的（不陪静默、自己成一批）。群消息不是。"""
+    return (message.source or {}).get("channel") in _WHOLE_SUBMISSION_CHANNELS
+
+
+def message_conversation(message: SourceMessage) -> str:
+    """这条消息在哪个会话里：通用收件几个渠道共用一个收件组，真正的群（会话）记在来源里；普通群消息就是群名。"""
+    source = message.source or {}
+    conversation = str(source.get("conversation") or "")
+    return f"{message.group_name}|{source.get('channel')}|{conversation}" if conversation else str(message.group_name or "")
+
+
+def carries_files(message: SourceMessage) -> bool:
+    """收件带的是图片或文件（群里只有文字的消息，原件就是那段话，不算）。"""
+    source = message.source or {}
+    return bool(source.get("media")) and not any(ref.get("kind") == "text" for ref in source.get("refs") or [])
+
+
 async def list_messages_on_dates(
     db: AsyncSession, *, groups: Iterable[str], business_dates: Iterable[str],
 ) -> list[SourceMessage]:
@@ -602,18 +624,20 @@ async def _read_todo_attachment(
         return _tool_payload(tool="original_source_read", params=params, status="error", message="file_index 必须是非负整数。")
     erp = get_runtime_registry().resolve_capability("platform.operations.composition", "ErpClient").from_settings()
     try:
-        filters = [["bizhub_todo_key", "=", raw_id]] if ":" in raw_id else [["name", "=", raw_id]]
-        todos = await erp.list("ToDo", fields=["name", "bizhub_todo_key"], filters=filters, live=True)
+        # “单据类型:编号”（如 Batch:<批号>）看这张单、这块货名下的原件；待办编号的范围名都是小写开头，不会混。
+        doctype, _, document = raw_id.partition(":") if raw_id[0].isupper() and ":" in raw_id else ("ToDo", "", raw_id)
+        filters = [["bizhub_todo_key" if doctype == "ToDo" and ":" in raw_id else "name", "=", document]]
+        todos = await erp.list(doctype, fields=["name", *(["bizhub_todo_key"] if doctype == "ToDo" else [])], filters=filters, live=True)
         if not todos:
-            return _tool_payload(tool="original_source_read", params=params, status="empty", message=f"待办 {raw_id} 不存在。")
+            return _tool_payload(tool="original_source_read", params=params, status="empty", message=f"{raw_id} 不存在。")
         todo_name, todo_key = str(todos[0]["name"]), str(todos[0].get("bizhub_todo_key") or "")
         exposed = json.dumps(tool_results, ensure_ascii=False, default=str)
         if todo_name not in exposed and (not todo_key or todo_key not in exposed):
             return _tool_payload(tool="original_source_read", params=params, status="error", message="该待办尚未在本轮取证中暴露。")
-        files = await document_original_files(erp, "ToDo", todo_name)
+        files = await document_original_files(erp, doctype, todo_name)
         if not files:
             return _tool_payload(tool="original_source_read", params=params, status="empty", sources=["ERPNext File"],
-                                 summary={"todo_name": todo_name, "todo_key": todo_key, "file_count": 0}, message=f"待办 {todo_name} 无附件。")
+                                 summary={"todo_name": todo_name, "todo_key": todo_key, "file_count": 0}, message=f"{todo_name} 无附件。")
         if file_index >= len(files):
             return _tool_payload(tool="original_source_read", params=params, status="error",
                                  summary={"todo_name": todo_name, "file_count": len(files)}, message=f"附件序号 {file_index} 超出范围。")
@@ -641,7 +665,7 @@ async def _read_todo_attachment(
         await emit_original_image(sink, data=data, mime_type=mime, source_ref=source_ref, hash_fields=hash_fields, source_suffix=suffix)
         base_summary["observation_required"] = True
         return _tool_payload(tool="original_source_read", params=params, summary=base_summary, sources=["ERPNext File"], status="ok",
-                             rows=[{k: v for k, v in base_summary.items() if k != "hash_note"}], message=f"已交出待办 {todo_name} 图片附件。")
+                             rows=[{k: v for k, v in base_summary.items() if k != "hash_note"}], message=f"已交出 {todo_name} 图片附件。")
     doc_kind = "pdf" if suffix == ".pdf" else ("excel" if suffix in {".xls", ".xlsx", ".xlsm"} else "document")
     return await read_document_window(data, params=params, summary=base_summary, source_ref=source_ref, kind=doc_kind, sources=["ERPNext File"])
 

@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
-from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any, Iterable, Mapping
@@ -374,41 +373,8 @@ async def load_sales_plan_lines(
     return output
 
 
-async def sales_plan_documents_by_source(db: AsyncSession, sources: Iterable[SourceKey]) -> dict[SourceKey, str]:
-    """来源 → 记着这条计划的有效原生订单号（只读）。"""
-
-    wanted = list(dict.fromkeys(sources))
-    if not wanted:
-        return {}
-    found: dict[SourceKey, str] = {}
-    for line in await load_sales_plan_lines(db, source_kinds={source.kind for source in wanted}):
-        for source in wanted:
-            if line["source_kind"] == source.kind and (
-                    line["source_ref"] == source.ref or str(line["source_ref"]).startswith(f"{source.ref}:")):
-                found.setdefault(source, line["document_id"])
-    return found
-
-
-async def sales_plan_order_batch_taken(
-    db: AsyncSession, *, order_no: str, batch_no: str, order_line: str = "", exclude_source: str | None = None,
-) -> str | None:
-    """订单号 + 订单行 + 批次号已被另一条来源的计划占着时返回那张订单号（这三项唯一）。"""
-
-    wanted = (str(order_no).strip(), *_identity_key(order_line, batch_no))
-    if not wanted[0]:
-        return None
-    for line in await load_sales_plan_lines(db):
-        if exclude_source is not None and f"{line['source_kind']}:{line['source_ref']}" == exclude_source:
-            continue
-        if (str(line.get("order_no") or "").strip(), *_identity_key(line.get("order_line"), line.get("batch_no"))) == wanted:
-            return str(line["document_id"])
-    return None
-
-
 __all__ = [
     "LINE_FIELD",
     "apply_sales_plan",
     "load_sales_plan_lines",
-    "sales_plan_documents_by_source",
-    "sales_plan_order_batch_taken",
 ]

@@ -223,7 +223,7 @@ async def read_return_case_candidates(
 
     extension = extension or _NONE
     native = await native_cases()
-    if native is None:
+    if not native:
         return {"relation_type": "sales_return_case", "relation_subtype": "mail_thread_source", "candidates": []}
     exact_ids = {row.id for row in native if any(
         source.source_channel == source_channel and source.source_id == source_id for source in row.sources

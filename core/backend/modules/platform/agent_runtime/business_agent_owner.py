@@ -12,7 +12,8 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from backend.kernel.runtime.public import DocumentKernelError
+from backend.config import settings
+from backend.kernel.runtime.public import MASTER_DATA_AUTO_ALIASES_KEY, DocumentKernelError, TradeMasterDataError
 from .original_source_read import SourceMessage, load_source_message
 from .public import compiler_policy
 from .compiler_policy import warehouse_event_record_types
@@ -43,6 +44,7 @@ from .business_agent_existing_document_match import (
     ZERO_WRITE_OUTCOMES,
     match_existing_document,
 )
+from .owner_threshold_defaults import NO_WRITE_RIGHT, confirms_first
 from .read_decision_store import DecisionRecord, get_decision, list_decisions
 
 
@@ -278,11 +280,10 @@ def _owner_error_risk(
 
     没声明原因的拒绝不按错误文字猜，交给调用方（内核转人工规则或技术隔离）。
     """
-    policy = compiler_policy().owner
     detail_text = str(detail or "")
     typed_code = risk_code or (
         detail.risk_code
-        if isinstance(detail, policy.TradeMasterDataError)
+        if isinstance(detail, TradeMasterDataError)
         else None
     )
     shape_error = installed_agent_host().contracts.owner_shape_errors.get(error_code)
@@ -390,6 +391,10 @@ def _owner_answerable_risks(
             agent_name=candidate.agent_name,
         )
 
+    # 上面几个栏名都没有的种类，挂到它自己登记的头一栏，新加种类不用再回来补名单。为什么：“不是单据”这一类只有
+    # 理由栏，看不清、认不出的照片模型照说明转人工，却因挂不上栏整条成了“读坏了”，人看不到问话（#4795、#3787）。
+    spec = get_runtime_record_spec(candidate.record_type, agent_name=candidate.agent_name)
+    own_fields = list((spec.facts_schema.get("properties") or {}) if spec is not None else {})
     output: list[dict[str, Any]] = []
     for risk in risks:
         # A proposal missing its own required source facts is the model's
@@ -400,12 +405,12 @@ def _owner_answerable_risks(
         fallback = next(
             (
                 key
-                for key in ("entries", "items", "notes")
-                if (key == "notes" or isinstance((payload or {}).get(key), list))
+                for key in ("entries", "items", "notes", "lines", "tracking_no")
+                if (key in ("notes", "tracking_no") or isinstance((payload or {}).get(key), list))
                 and answerable(key)
             ),
             None,
-        )
+        ) or next(filter(answerable, own_fields), None)
         if fallback is None:
             output.append(risk)
             continue
@@ -425,9 +430,8 @@ def _owner_error_risks(
     source_refs: list[str],
     allowed_codes: tuple[str, ...] | None = None,
 ) -> list[dict[str, Any]]:
-    policy = compiler_policy().owner
     if (
-        isinstance(detail, policy.TradeMasterDataError)
+        isinstance(detail, TradeMasterDataError)
         and detail.typed_risks
     ):
         output: list[dict[str, Any]] = []
@@ -462,14 +466,32 @@ def _owner_error_risks(
     return [mapped] if mapped is not None else []
 
 
-def _human_confirmed(command: dict[str, Any]) -> bool:
-    """命令带人工确认（复核回答覆盖或来源更正）。"""
-
+def _overridden(command: dict[str, Any], *kinds: str) -> bool:
     evidence = command.get("evidence")
-    return isinstance(evidence, dict) and any(
-        isinstance(evidence.get(key), dict)
-        for key in ("human_override", "source_correction")
-    )
+    return isinstance(evidence, dict) and any(isinstance(evidence.get(kind), dict) for kind in kinds)
+
+
+def _by_duty_desk(command: dict[str, Any], basis: str = "") -> bool:
+    """通用版值班台续办的；``basis`` 是凭什么：source-evidence: 它自己核的，owner-words: 老板的原话。"""
+    actor = str(((command.get("evidence") or {}).get("human_override") or {}).get("actor") or "")
+    return settings.generic_runtime and actor.startswith(f"ai-duty-desk:{basis}")
+
+
+def _human_confirmed(command: dict[str, Any]) -> bool:
+    """命令带人工确认（复核回答覆盖或来源更正）。通用版值班台自己核的不算，凭老板原话办的算：要人看过、要人答的几道（没写单价、先给我看、
+    以前已付、个人代付），它补完别的照样停给老板。为什么：客户认不出的单它补上客户，没写的价没人看过就记了（#4945）。"""
+
+    return not _by_duty_desk(command, "source-evidence:") and _overridden(command, "human_override", "source_correction")
+
+
+async def _saw_price(candidate: CompiledCandidateV1, command: dict[str, Any], unpriced: list[str]) -> bool:
+    """老板答的那张卡上，有没有摆过账上现在这个价；工作台自己录的没有卡，照旧。值班台凭老板的话办到这里还空着价，就是老板没说价，照样停。
+    为什么：12-23 起只看“有没有人答过”，老板只答了是哪家客户，没写的价没给他看就记了（#4795）。"""
+    from .business_agent_decision_v2_service import decision_row_payload
+    answered = (command["evidence"].get("human_override") or {}).get("original_command_hash")
+    cards = await list_decisions(source_key=candidate.source_key, observed_facts_hash=answered, newest_first=True, limit=1) if answered else []
+    shown = stable_json([decision_row_payload(card).get("business_risks") for card in cards])
+    return not _by_duty_desk(command) and (not answered or all(stable_json(text)[1:-1] in shown for text in unpriced))
 
 
 def _warehouse_event_types(_owner_policy: Any) -> frozenset[str]:
@@ -563,12 +585,6 @@ async def _mail_message(
     return message
 
 
-# Payload key on which the master-data Owner hands near-name resolutions to
-# this Owner; they move into command evidence and are remembered after the
-# apply readback verified (see readback_owner_apply).
-MASTER_DATA_AUTO_ALIASES_KEY = "master_data_auto_aliases"
-
-
 async def _normalize_owner_command(
     db: AsyncSession,
     *,
@@ -658,7 +674,7 @@ async def _normalize_owner_command(
             command=command,
         )
     if (
-        candidate.agent_name == "trade-ledger-agent"
+        (spec.owner_master_data is not None or candidate.agent_name == "trade-ledger-agent")
         and spec.owner_record_type is not None
         and (not candidate.business_risks or (
             candidate.record_type == "sales_batch"
@@ -675,29 +691,25 @@ async def _normalize_owner_command(
     ):
         message = await _wechat_message(db, command)
         source_scope = str(message.group_name or "")
-        human_confirmed_payment = bool(
-            candidate.record_type == "procurement_payment_evidence"
-            and isinstance(command.get("evidence"), dict)
-            and any(
-                isinstance(command["evidence"].get(key), dict)
-                for key in ("human_override", "source_correction")
-            )
-        )
-        if not human_confirmed_payment:
+        if candidate.record_type != "procurement_payment_evidence" or not _human_confirmed(command):
             try:
                 draft_payload = deepcopy(payload)
                 if candidate.record_type == "sales_batch":
                     # Independent product facts survive an unresolved customer;
                     # the same Owner still blocks every business write.
                     command["payload"] = draft_payload
-                command["payload"] = await policy.structure_trade_record_payload(
-                    db,
-                    record_type=candidate.record_type,
-                    payload=draft_payload,
-                    source_scope=source_scope,
-                    semantic_observations=True,
+                command["payload"] = await (
+                    spec.owner_master_data(db, payload=draft_payload, source_scope=source_scope)
+                    if spec.owner_master_data is not None
+                    else policy.structure_trade_record_payload(
+                        db,
+                        record_type=candidate.record_type,
+                        payload=draft_payload,
+                        source_scope=source_scope,
+                        semantic_observations=True,
+                    )
                 )
-            except policy.TradeMasterDataError as exc:
+            except TradeMasterDataError as exc:
                 risks = _owner_error_risks(
                     exc,
                     source_refs=list(candidate.source_refs),
@@ -742,7 +754,8 @@ async def _normalize_owner_command(
     if (
         spec.effect == "context"
         and spec.owner_case_context_reader is not None
-        and not (_human_confirmed(command) and isinstance(payload.get("owner_context"), dict))
+        and not (_human_confirmed(command) and isinstance(payload.get("owner_context"), dict)
+                 and not payload["owner_context"].get("recheck"))  # 没核成的（如没认出是哪一家），答了再核一遍
     ):
         source_files =[item for source in command.get("evidence", {}).get("source_catalog", {}).values()
                         for item in source.get("source_files", [])]
@@ -927,6 +940,9 @@ async def _attach_multi_payment_source_slot(
     - 多笔无流水号消息上的第二笔及以上（含对第二笔的人工更正）始终沿用按 ``candidate.source_key`` 生成的槽位
       ``slot:<digest>``（``source_key`` 在人工改金额/改客户时保持不变），防止更正第二笔时误改第一笔。
     """
+    slot = "slot:" + _hash({"source_key": candidate.source_key})[:12]
+    if "#" in candidate.source_key:  # 同一批里没号、身份一样的第二笔起（编译时编的号）：收付款、收发货都自己一个槽位
+        return {**payload, "source_slot": slot}
     if candidate.record_type not in {"sales_payment", "procurement_payment_evidence"}:
         return payload
     if str(payload.get("reference_no") or "").strip() or str(payload.get("payment_source_slot") or "").strip():
@@ -953,7 +969,6 @@ async def _attach_multi_payment_source_slot(
     distinct_keys = {row.source_key for row in ordered if row.source_key}
     if len(distinct_keys) <= 1 and (is_correction or _message_has_reprocess_audit(message)):
         return payload
-    slot = "slot:" + _hash({"source_key": candidate.source_key})[:12]
     return {**payload, "payment_source_slot": slot}
 
 
@@ -1013,14 +1028,7 @@ async def _invoke_writer(
             ),
         )
     message = await _wechat_message(db, command)
-    human_override = bool(
-        isinstance(command.get("evidence"), dict)
-        and isinstance(command["evidence"].get("human_override"), dict)
-    )
-    source_correction = bool(
-        isinstance(command.get("evidence"), dict)
-        and isinstance(command["evidence"].get("source_correction"), dict)
-    )
+    human_override, source_correction = _overridden(command, "human_override"), _overridden(command, "source_correction")
     fresh_confirmation = await _fresh_human_confirmation(
         db, candidate=candidate, command=command, confirmed=human_override or source_correction
     )
@@ -1077,9 +1085,6 @@ async def _invoke_writer(
                 message=message,
                 db=db,
                 source_prefix="growth_image_agent",
-                confirmed_prediction_drift_events=(
-                    policy.confirmed_growth_prediction_drift_events(command)
-                ),
                 allow_review_timeline_violations=(
                     human_override or source_correction
                 ),
@@ -1094,9 +1099,6 @@ async def _invoke_writer(
             msg=message,
             parsed=payload,
             db=db,
-            confirmed_terminal_identity_ids=(
-                policy.confirmed_growth_prep_terminal_identity_ids(command)
-            ),
             confirmed_correction=fresh_confirmation,
         )
     if candidate.owner_record_type in _processing_chain_record_types(policy):
@@ -1131,14 +1133,8 @@ async def _invoke_writer(
             payload=payload,
             message=message,
             db=db,
-            source_kind=(
-                "review_approved"
-                if human_override or source_correction
-                else "trade_ledger_agent"
-            ),
-            management_confirmed_purchase=(
-                human_override or source_correction
-            ),
+            source_kind="review_approved" if human_override or source_correction else "trade_ledger_agent",
+            human_confirmed=human_override or source_correction,
             source_correction=source_correction,
             confirmed_correction=fresh_confirmation,
         )
@@ -1213,9 +1209,6 @@ async def _simulate_writer(
             msg=await _wechat_message(db, command),
             parsed=deepcopy(command["payload"]),
             db=db,
-            confirmed_terminal_identity_ids=(
-                policy.confirmed_growth_prep_terminal_identity_ids(command)
-            ),
             confirmed_correction=await _fresh_human_confirmation(
                 db, candidate=candidate, command=command, confirmed=_human_confirmed(command)
             ),
@@ -1340,19 +1333,6 @@ async def _simulate_writer(
             confirmed_correction=confirmed,
         )
     if candidate.record_type == "procurement_payment_evidence":
-        human_override = bool(
-            isinstance(command.get("evidence"), dict)
-            and any(
-                isinstance(command["evidence"].get(key), dict)
-                for key in ("human_override", "source_correction")
-            )
-        )
-        source_correction = bool(
-            isinstance(command.get("evidence"), dict)
-            and isinstance(
-                command["evidence"].get("source_correction"), dict
-            )
-        )
         message = await _wechat_message(db, command)
         preview_payload = await _attach_multi_payment_source_slot(
             deepcopy(command["payload"]), candidate=candidate, command=command, message=message
@@ -1361,8 +1341,8 @@ async def _simulate_writer(
             payload=preview_payload,
             message=message,
             db=db,
-            management_confirmed_purchase=human_override,
-            source_correction=source_correction,
+            human_confirmed=_human_confirmed(command),
+            source_correction=_overridden(command, "source_correction"),
         )
     if candidate.record_type in _warehouse_event_types(policy):
         return await policy.preview_warehouse_event_payload(
@@ -1382,20 +1362,12 @@ async def _simulate_writer(
             db=db,
         )
     if candidate.record_type == "coating_outbound_processing":
-        human_override = bool(
-            isinstance(command.get("evidence"), dict)
-            and isinstance(
-                command["evidence"].get("human_override"), dict
-            )
-        )
         return await policy.apply_coating_outbound_payload(
             semantic_observations=True,
             payload=deepcopy(command["payload"]),
             message=await _wechat_message(db, command),
             db=db,
-            source_kind=(
-                "review" if human_override else "business_agent_semantic_v1"
-            ),
+            source_kind="review" if _overridden(command, "human_override") else "business_agent_semantic_v1",
             dry_run=True,
             confirmed_correction=await _fresh_human_confirmation(
                 db, candidate=candidate, command=command, confirmed=_human_confirmed(command)
@@ -1639,29 +1611,6 @@ def _normalized_owner_risks(
     )
     # “不用记”带着要人确认的疑点也照样进待审，不按字段筛掉（曾按字段筛掉外发加工疑点，导致模型提出
     # 物料扣减疑问被吞掉并按“无新业务”静默结案；所有者批撤掉）。
-    customer_identity_risks = compiler_policy().semantic.for_record(
-        "sales_customer_identity_risks", candidate.record_type,
-    )
-    if customer_identity_risks is not None:
-        evidence = command.get("evidence") or {}
-        source_payload = candidate.command["payload"]
-        source_entries = source_payload.get("entries") or []
-        entries = command["payload"].get("entries") or []
-        # Only a newly closed identity from the formal customer resolver may
-        # dismiss this hypothesis; a model-supplied name/ID is not proof.
-        owner_resolved_customer = bool(entries and len(entries) == len(source_entries)
-            and not any(source_payload.get(key) for key in ("customer_name", "commercial_customer_name", "customer_party_id"))
-            and all(not any(source.get(key) for key in ("customer_name", "commercial_customer_name", "customer_party_id", "customer_resolution_authority"))
-                    and entry.get("customer_party_id")
-                    and entry.get("customer_resolution_authority") == "confirmed_ship_to_customer_alias"
-                    for source, entry in zip(source_entries, entries)))
-        risks = tuple(customer_identity_risks(
-            record_type=candidate.record_type, payload=command["payload"],
-            formal_context=command["payload"].get("formal_context") or [],
-            field_evidence=evidence.get("field_evidence") or [],
-            source_refs=candidate.source_refs, risks=list(risks),
-            owner_resolved_customer=owner_resolved_customer,
-        ))
     return risks
 
 
@@ -1870,35 +1819,34 @@ async def preview_owner_command(
         if growth_risk is not None:
             risks = (growth_risk,)
             status = "blocked"
+        elif settings.generic_runtime and preview_result.get("no_write_right") and not _human_confirmed(command):
+            # 读单账号在账本里没有记账权限：不是没读成，停下来等人点，点的人用本人账号把防重、挂单整套核一遍再记。
+            # 这种单本来就先给人点的，照平常的卡出；该直接记却记不了的，卡上写明是账号缺权限、到哪里补。
+            said = [] if error else [(preview_result.get("observed_value") or {}).get("say")]
+            if not confirms_first(candidate.record_type):
+                said.insert(0, NO_WRITE_RIGHT + "这张先由你看过，对就点“按原样入账”。")
+            said = " ".join(filter(None, said))
+            risks = (_risk(code="confirm_before_write", field="notes", detail="", source_refs=list(candidate.source_refs),
+                           observed_value={"say": said} if said else None),)
+            status = "blocked"
+        elif unposted := [row for row in _owner_row_outcomes(preview_result)
+                          if isinstance(row, dict) and row.get("unposted_quantity")]:
+            # 为什么：写入程序说有数量没写进去，就不能算办完；只带说明、没带数量的跳过行照旧放行，
+            # 在消息详情里写明。规矩只在这一处判，各写入程序只管把没写进去的行交出来。
+            risks = tuple(
+                _risk(
+                    code=str(row["risk_code"]),
+                    field=row["field"],
+                    detail=str(row["detail"]),
+                    source_refs=list(candidate.source_refs),
+                    observed_value={"reported": f"原报 {row['unposted_quantity']}"},
+                )
+                for row in unposted
+            )
+            status = "blocked"
         elif error:
             _raise_migrated_permission_denial(preview_result, error)
-            mapped_risks = policy.growth_crystal_prep_identity_conflict_risks(
-                candidate=candidate,
-                command=command,
-                error=error,
-                allowed_codes=spec.review_risks,
-            )
-            if not mapped_risks:
-                mapped_risks = policy.growth_crystal_prep_sequence_conflict_risks(
-                    candidate=candidate,
-                    command=command,
-                    error=error,
-                    allowed_codes=spec.review_risks,
-                )
-            if not mapped_risks:
-                mapped_risks = policy.growth_crystal_prep_batch_gap_risks(
-                    candidate=candidate,
-                    command=command,
-                    error=error,
-                    allowed_codes=spec.review_risks,
-                )
-            if not mapped_risks:
-                mapped_risks = policy.growth_crystal_prep_duplicate_identity_conflict_risks(
-                    candidate=candidate,
-                    command=command,
-                    result=preview_result,
-                    allowed_codes=spec.review_risks,
-                )
+            mapped_risks: list[dict[str, Any]] = []
             if not mapped_risks:
                 coating_risk = policy.coating_return_relation_risk(
                     candidate=candidate,
@@ -1981,6 +1929,11 @@ async def preview_owner_command(
                 )
                 if kernel_risk is not None:
                     mapped_risks = [kernel_risk]
+            if not mapped_risks and settings.generic_runtime and preview_result.get("refused"):
+                # 账本看过这笔、说了原因不收（如没设收款账户，417）：单是读对了的，停下来把那句话给人看，弄好再点；
+                # 以前算“没读成”，隔离重试，老板看不到原因（#4795 走查）。
+                mapped_risks = [_risk(code="confirm_before_write", field="notes", detail="", source_refs=list(candidate.source_refs),
+                                      observed_value={"say": f"这张读好了，还没记：{error.rstrip('。')}。弄好以后回来再点一次。"})]
             if not mapped_risks:
                 raise BusinessAgentOwnerTechnicalError(
                     f"owner_preview_unclassified_error:{error}"
@@ -2027,6 +1980,14 @@ async def preview_owner_command(
                 )
             risks = (mapped,)
             status = "blocked"
+    if status == "ready" and ((unpriced := preview_result.get("look_first")) or confirms_first(candidate.record_type)) and (
+            not _human_confirmed(command) or unpriced and not await _saw_price(candidate, command, unpriced)):
+        # 单读好了、账也记得进，只是这种单拨成了先给人点一下，或者写入程序说有一处是账上补的、要人看过（look_first，如没写单价）：
+        # 停成待审，人点了（带人工确认）再走到这里就直接记。
+        # 写入程序有话要给点的人看（合计多少、哪个价是账上取的），一起带到卡上。
+        risks = (_risk(code="confirm_before_write", field="notes", detail="", source_refs=list(candidate.source_refs),
+                       observed_value=preview_result.get("observed_value")),)
+        status = "blocked"
     risks = _owner_answerable_risks(candidate=candidate, command=command, risks=risks)
     state_version = _formal_state_version(
         command=command,
@@ -2254,12 +2215,6 @@ async def apply_owner_command(
     candidate: CompiledCandidateV1,
     preview: OwnerPreviewV1,
 ) -> OwnerApplyResultV1:
-    from backend.config import settings
-    if settings.generic_runtime:
-        # 第零批只开放核对与预览。执行权由经办人确认口持有，模型不能升级为经办人。
-        from backend.routers.auth import has_verified_edit
-        if not has_verified_edit():
-            raise PermissionError("当前岗位仅可预览，须由有权限的经办人在站内确认")
     current = await preview_owner_command(db, candidate=candidate)
     if (
         current.preview_token != preview.preview_token

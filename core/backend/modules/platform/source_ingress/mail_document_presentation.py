@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 from typing import Any
 
 from backend.kernel.runtime.public import find_customer_po_numbers, find_waybills
@@ -19,12 +17,9 @@ from backend.modules.platform.source_ingress.public import (
     _first_text,
     _first_value,
     _is_display_value,
-    _json_list,
     _number_text,
-    _other_template,
     _pending_business_review_reason_zh,
     _presentation_sources,
-    mail_links_for,
     _sanitize_persisted_display,
     _split_display_fields,
     _technical_payload,
@@ -457,42 +452,6 @@ def _po_template(sources: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _invoice_template(sources: list[dict[str, Any]]) -> dict[str, Any]:
-    return {
-        "title": "我方发票及明细",
-        "fields": [
-            _field("发票号码", _first_value(sources, "invoice_number", "invoice_numbers")),
-            _field("开票日期", _first_value(sources, "invoice_date")),
-            _field("购方", _first_value(sources, "buyer_name")),
-            _field("销方", _first_value(sources, "seller_name")),
-            _field("价税合计", _first_value(sources, "total_amount")),
-        ],
-        "items": _first_items(sources),
-        "columns": [
-            {"field": "item_name", "label": "项目"},
-            {"field": "spec", "label": "规格"},
-            {"field": "quantity", "label": "数量"},
-            {"field": "unit_price", "label": "单价"},
-            {"field": "line_amount", "label": "金额"},
-        ],
-    }
-
-
-def _statement_template(sources: list[dict[str, Any]]) -> dict[str, Any]:
-    return {
-        "title": "对账单",
-        "fields": [
-            _field("对账结论", _first_value(sources, "summary", "customer_statement_summary")),
-            _field("邮件日期", _first_value(sources, "message_date")),
-            _field("发件人", _first_value(sources, "sender")),
-            _field("需要回复", _first_value(sources, "requires_reply")),
-        ],
-        "items": [],
-        "columns": [],
-        "write_policy": "display_only",
-    }
-
-
 def _return_fact_summary(
     classification: str,
     template: dict[str, Any],
@@ -679,54 +638,24 @@ def build_mail_presentation(
 
     saved = read_persisted_presentation_payload(persisted)
     if saved and str(message.agent_status or "") in FAILURE_AGENT_STATUSES:
-        saved = dict(saved)
-        saved.pop("content_hash", None)
-        resolved_related_entities = (
-            related_entities
-            if isinstance(related_entities, dict)
-            else saved.get("related_entities")
-            if isinstance(saved.get("related_entities"), dict)
-            else {}
-        )
-        if resolved_related_entities:
-            saved["related_entities"] = resolved_related_entities
-        formal_return_cases = resolved_related_entities.get("return_cases")
-        if isinstance(formal_return_cases, list) and formal_return_cases:
+        saved = _sanitize_persisted_display(saved)
+        if isinstance(related_entities, dict) and related_entities.get("return_cases"):
             saved["category"] = "return"
             saved["category_label"] = CATEGORY_LABELS["return"]
-            saved["classification"] = (
-                saved.get("classification")
-                if saved.get("classification") in {"quality_reject", "return_dispatch"}
-                else "quality_reject"
-            )
-            saved["template"] = _return_template(
-                str(saved["classification"]),
-                [dict(item) for item in formal_return_cases if isinstance(item, dict)],
-            )
+            if saved.get("classification") not in {"quality_reject", "return_dispatch"}:
+                saved["classification"] = "quality_reject"
             saved["content_status"] = "formal_owner_readback"
             saved["fallback_level"] = "formal"
-        saved = _sanitize_persisted_display(saved)
         saved["technical"] = _technical_payload(message)
         saved["last_good_preserved"] = True
-        saved["content_hash"] = hashlib.sha256(
-            json.dumps(saved, ensure_ascii=False, sort_keys=True, default=str).encode(
-                "utf-8"
-            )
-        ).hexdigest()
         return saved
 
     classification, sources, content_status = _presentation_sources(
         message,
         canonical_payload=canonical_payload,
     )
-    resolved_related_entities = (
-        related_entities
-        if isinstance(related_entities, dict)
-        else saved.get("related_entities")
-        if isinstance(saved.get("related_entities"), dict)
-        else {}
-    )
-    formal_return_cases = resolved_related_entities.get("return_cases")
+    related_entities = related_entities if isinstance(related_entities, dict) else {}
+    formal_return_cases = related_entities.get("return_cases")
     if isinstance(formal_return_cases, list) and formal_return_cases:
         sources = [
             dict(item) for item in formal_return_cases if isinstance(item, dict)
@@ -736,7 +665,7 @@ def build_mail_presentation(
         content_status = "formal_owner_readback"
     category = CLASSIFICATION_CATEGORIES.get(classification, "other")
     sales_plans = [
-        dict(item) for item in resolved_related_entities.get("sales_plans") or [] if isinstance(item, dict)
+        dict(item) for item in related_entities.get("sales_plans") or [] if isinstance(item, dict)
     ]
     if category == "po_order" and sales_plans:
         # 订单邮件已由销售计划负责方记成计划单：展示读这封邮件的计划单。
@@ -797,18 +726,10 @@ def build_mail_presentation(
         ),
         {},
     )
+    generated_summary = ""
+    generated_advice = ""
     if category == "return":
-        template = _return_template(classification, sources)
-    elif category == "po_order":
-        template = _po_template(sources)
-    elif category == "invoice":
-        template = _invoice_template(sources)
-    elif category == "customer_statement":
-        template = _statement_template(sources)
-    else:
-        template = _other_template(sources)
-    template = _compact_template(template)
-    if category == "return":
+        template = _compact_template(_return_template(classification, sources))
         if content_status == "formal_owner_readback":
             generated_summary = _formal_return_fact_summary(template)
             generated_advice = _formal_return_fact_advice(template)
@@ -816,11 +737,9 @@ def build_mail_presentation(
             generated_summary = _return_fact_summary(classification, template)
             generated_advice = _return_fact_advice(classification, template)
     elif category == "po_order":
+        template = _compact_template(_po_template(sources))
         generated_summary = _po_fact_summary(template)
         generated_advice = _po_fact_advice(template)
-    else:
-        generated_summary = ""
-        generated_advice = ""
     formal_summary_priority = (
         generated_summary
         if content_status
@@ -883,19 +802,7 @@ def build_mail_presentation(
     if pending_review_reason:
         ai_advice = pending_review_reason
 
-    formal_links = [
-        {
-            "id": link.id,
-            "business_type": link.business_type,
-            "business_key": link.business_key,
-            "status": link.status,
-        }
-        for link in sorted(
-            mail_links_for(message),
-            key=lambda row: row.id,
-        )
-    ]
-    payload: dict[str, Any] = {
+    return {
         "schema_version": PRESENTATION_SCHEMA_VERSION,
         "source": {
             "channel": "mail",
@@ -910,13 +817,6 @@ def build_mail_presentation(
         "headline": headline or "邮件内容待核对",
         "ai_advice": ai_advice,
         "source_summary": source_summary or "邮件正文未能提炼，请查看原文或附件。",
-        "source_excerpt": {
-            "summary": source_summary or "邮件正文未能提炼，请查看原文或附件。",
-            "original_available": bool(message.body_text or message.body_html),
-            "original_text": current_reply,
-        },
-        "template": template,
-        "formal_links": formal_links,
         "technical": _technical_payload(message),
         "content_status": content_status,
         "fallback_level": (
@@ -928,9 +828,3 @@ def build_mail_presentation(
         ),
         "last_good_preserved": False,
     }
-    if resolved_related_entities:
-        payload["related_entities"] = resolved_related_entities
-    payload["content_hash"] = hashlib.sha256(
-        json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
-    ).hexdigest()
-    return payload

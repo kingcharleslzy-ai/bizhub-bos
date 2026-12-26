@@ -14,8 +14,10 @@ from bizhub_erp.money_common import (
 	_put_vat_invoice, _request, _run, _set_payment_allocations, _set_vat_allocations, _set_vat_face_lines,
 	_source_key, held, source_message,
 )
+from bizhub_erp.native_attention import settings_for
 
 PREFIX = "bizhub:procurement_money"
+AUTO_BILL = "bizhub:subcontract_bill"   # 委外收货时自动开的应付
 INVOICE, ORDER, RECEIPT, PAYMENT, VAT = (
 	"Purchase Invoice", "Purchase Order", "Purchase Receipt", "Payment Entry", "VAT Invoice",
 )
@@ -543,6 +545,16 @@ def _receipt_superseded(identity, received):
 	return False
 
 
+def _booked_fees(doc, row):
+	"""收货时按好片记过的加工费（#4914），后到的对账单拿来比。认出委外单的，碰到这行的应付整张算，人补记的也算；
+	没认出的只比自动记的，不然会记两遍。"""
+	mine = {"items.po_detail": row["po_detail"]} if row.get("po_detail") else {}
+	if not mine or not settings_for("procurement").get("billOnReceipt", True):
+		mine["bizhub_source_key"] = ["like", f"{AUTO_BILL}:%"]
+	bills = frappe.get_all(INVOICE, {"docstatus": 1, "company": doc["company"], "supplier": doc["supplier"], **mine}, pluck="name")
+	return frappe.get_all("Purchase Invoice Item", {"parent": ["in", bills], "item_code": row["item_code"]}, ["parent as name", "qty", "rate"])
+
+
 def _line_actions(line, request, ref, candidates, claimed, review):
 	"""一行采购的动作。最后一项为真＝这行是原样再交的旧话（见 ``_superseded``），零写入，以后来的决定为准。"""
 	received = line.get("received")
@@ -633,6 +645,13 @@ def _line_actions(line, request, ref, candidates, claimed, review):
 		actions[-1]["attachments"] = request.get("attachments")
 	elif old and _same_line(old, doc, row):
 		target = old.name
+	elif not old and doctype == INVOICE and (booked := _booked_fees(doc, row)):
+		# 单价一样、片数等于其中任意几趟加起来的就认作已记；对不上交人核对，都不再开一张
+		sums, target = {0.0}, max(booked, key=lambda item: flt(item.qty) == flt(row["qty"])).name
+		for item in booked:
+			sums |= {flt(some + item.qty, 9) for some in sums if flt(item.rate, 9) == flt(row["rate"], 9)}
+		if flt(row["qty"], 9) not in sums:
+			review[ref] = ("numeric_closure_failed", f"这家的加工费收货时已经记过 {sum(item.qty for item in booked):g} 片，和这次的 {row['qty']:g} 片或单价对不上，请核对")
 	elif row.get("po_detail") and not old:
 		actions.extend(masters)
 		actions.append({"ref": ref, "op": "invoice_from", "lines": [{
@@ -840,8 +859,14 @@ def amend_purchase(payload=None):
 
 @frappe.whitelist(methods=["POST"])
 def price_order(payload=None):
+	"""给采购订单定价开应付单；``purchase_receipt`` 是从收货单开：货先到、账后记，挂着收货行开就不会把同一批货记两遍。"""
 	request = _request(payload)
-	order = _purchase_doc({"purchase_order": request.get("purchase_order")})
+	if name := _text(request.get("purchase_receipt")):
+		order, field, words = frappe.get_doc(RECEIPT, name, for_update=True, check_permission="read"), "pr_detail", "收货单"
+		if order.docstatus != 1 or order.is_return:
+			frappe.throw("这张收货单还没提交、已经作废或是退货，不能开应付单")
+	else:
+		order, field, words = _purchase_doc({"purchase_order": request.get("purchase_order")}), "po_detail", "订单"
 	posting = _date(request.get("posting_date"))
 	have = {row.name: row for row in order.items}
 	lines = []
@@ -849,13 +874,16 @@ def price_order(payload=None):
 		row = have.get(item.get("row"))
 		price = item.get("rate") if item.get("rate") is not None else item.get("amount")
 		if not row or price is None or _number(price) < 0:
-			frappe.throw("定价要写原订单行号和有效的单价或金额")
-		rate = flt(_number(price), 9) if item.get("rate") is not None else _rate(_number(price), row.qty)
-		lines.append({"po_detail": row.name, "rate": rate})
-	if not posting or not lines or len({row["po_detail"] for row in lines}) != len(lines):
-		frappe.throw("定价要写日期和不重复的订单行")
+			frappe.throw(f"开应付单要写原{words}行号和有效的单价或金额")
+		qty = row.qty if field == "pr_detail" else item.get("qty")   # 订单不写数量就把没开的全开
+		rate = flt(_number(price), 9) if item.get("rate") is not None else _rate(_number(price), qty or row.qty)
+		lines.append({field: row.name, "rate": rate, **({"qty": qty} if qty is not None else {})})
+	if not posting or not lines or len({row[field] for row in lines}) != len(lines):
+		frappe.throw(f"开应付单要写日期和不重复的{words}行")
 	action = _pricing_action(order, lines, posting, _date(request.get("bill_date")), _text(request.get("basis")), "invoice")
-	return _run(request, [action], f"给订单 {order.name} 定价开应付单", "invoice")
+	if field == "pr_detail":
+		action["doc"].update(supplier=order.supplier, company=order.company)
+	return _run(request, [action], f"从收货单 {order.name} 开应付单" if field == "pr_detail" else f"给订单 {order.name} 定价开应付单", "invoice")
 
 
 def _received_actions(doc, received, receipts):

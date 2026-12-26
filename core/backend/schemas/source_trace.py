@@ -1,9 +1,8 @@
 """Shared row source trace and business edit schemas."""
 
 from datetime import datetime
-from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class SourceTraceOut(BaseModel):
@@ -21,47 +20,7 @@ class SourceTraceOut(BaseModel):
     note: str | None = None
 
 
-class BusinessEditMetaOut(BaseModel):
-    dataset_key: str | None = None
-    row_key: str | None = None
-    has_override: bool = False
-    editor: str | None = None
-    reason: str | None = None
-    updated_at: datetime | None = None
-    impacts: list[dict[str, Any]] = Field(default_factory=list)
-
-
 class BusinessEditImpactOut(BaseModel):
     level: str
     code: str
     message: str
-
-
-class BusinessEditPreviewRequest(BaseModel):
-    dataset_key: str
-    row_key: str
-    patch: dict[str, Any]
-    reason: str | None = None
-    editor: str | None = None
-
-
-class BusinessEditPreviewOut(BaseModel):
-    dataset_key: str
-    row_key: str
-    can_apply: bool
-    impacts: list[BusinessEditImpactOut] = Field(default_factory=list)
-    normalized_patch: dict[str, Any] = Field(default_factory=dict)
-    original_row: dict[str, Any] = Field(default_factory=dict)
-
-
-class BusinessEditApplyRequest(BusinessEditPreviewRequest):
-    acknowledge_warnings: bool = False
-
-
-class BusinessEditApplyOut(BaseModel):
-    dataset_key: str
-    row_key: str
-    saved: bool
-    live_saved_at: datetime
-    preview: BusinessEditPreviewOut
-    edit_meta: BusinessEditMetaOut

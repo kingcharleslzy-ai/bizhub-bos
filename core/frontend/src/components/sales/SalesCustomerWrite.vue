@@ -95,6 +95,10 @@ function itemOption(line: SalesItem): Line {
 const choices = computed<Line[]>(() => mode.value === 'delivery'
   ? (mapped.value?.data?.items || []).filter(line => line.dn_detail && line.qty > 0).map(itemOption)
   : (services.value?.data || []).map(item => ({ key: item.name, item: item.name, label: item.item_name || item.name, unit: item.stock_uom, qty: 1, rate: '' })))
+// 选了发货单，没记完的货品和数量全部带出来，人只改数、删行；几张发货单合开一张时接着往下加。
+watch(() => mapped.value?.data, (doc) => {
+  if (doc) rows.value.push(...choices.value.filter((line) => !rows.value.some((row) => row.key === line.key)).map((line) => ({ ...line })))
+})
 function add(event: Event) {
   const select = event.target as HTMLSelectElement
   const line = choices.value.find(choice => choice.key === select.value)

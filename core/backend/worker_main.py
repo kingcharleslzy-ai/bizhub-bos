@@ -25,6 +25,8 @@ logger = logging.getLogger(__name__)
 
 WorkerLoopFactory = Callable[[], Awaitable[None]]
 WORKER_RESTART_DELAY_SECONDS = 5
+# 换钥匙、换收件开关后自己退出、由 Docker 或 systemd 重新拉起；用非零码，systemd 的 on-failure 才会拉（75 = 稍后再试）。
+RELOAD_EXIT_CODE = 75
 _runtime_registry = declare_runtime_from_settings(install_host=False)
 WORKER_ROLES = tuple(binding["job_id"] for binding in _runtime_registry.job_bindings("worker"))
 
@@ -50,6 +52,19 @@ async def drain_source_executions() -> None:
     request_source_drain()
     while active_source_executions():
         await asyncio.sleep(1)
+
+
+async def wait_for_reload(*, intake: bool) -> None:
+    """网页上换了钥匙（半分钟问一次账本）、开关了收件渠道：等到有变化才返回。"""
+    from .modules.platform.agent_runtime.source_lifecycle import worker_restart_requested
+
+    while True:
+        for _ in range(10):
+            if worker_restart_requested():
+                return
+            await asyncio.sleep(3)
+        if await asyncio.to_thread(settings.refresh_ledger_keys, intake=intake):
+            return
 
 
 def build_worker_loop_factories(
@@ -136,8 +151,14 @@ def select_worker_loop_factories(
     return {item: available[item] for item in selected_roles}
 
 
+def _reads_intake_keys(role: str | None) -> bool:
+    """只有收件工人去取收件钥匙，读单、值班这些进程里不放。"""
+    return "channel_intake" in {item.strip() for item in str(role or "").lower().split(",")}
+
+
 async def run_worker(*, role: str | None = None) -> None:
     declare_runtime_from_settings(install_host=False)
+    await asyncio.to_thread(settings.refresh_ledger_keys, intake=_reads_intake_keys(role))
 
     await ensure_live_database_ready()
     initialize_runtime()
@@ -181,6 +202,7 @@ async def _run_selected_workers(role: str | None, loop_factories: dict[str, Work
 
     workers_finished = asyncio.gather(*tasks.values())
     shutdown_waiter = asyncio.create_task(shutdown_requested.wait())
+    reload_waiter = asyncio.create_task(wait_for_reload(intake=_reads_intake_keys(role)))
     logger.info(
         "Live background worker started role=%s supervised_loops=%s",
         role or "all",
@@ -188,16 +210,20 @@ async def _run_selected_workers(role: str | None, loop_factories: dict[str, Work
     )
     try:
         done, _ = await asyncio.wait(
-            {workers_finished, shutdown_waiter},
+            {workers_finished, shutdown_waiter, reload_waiter},
             return_when=asyncio.FIRST_COMPLETED,
         )
         if workers_finished in done:
             await workers_finished
         else:
-            logger.info("Live background worker shutdown requested; draining agent claims")
+            logger.info("Live background worker %s; draining agent claims",
+                        "reloading saved keys or intake switches" if reload_waiter in done else "shutdown requested")
             await drain_source_executions()
+            if reload_waiter in done and shutdown_waiter not in done:
+                raise SystemExit(RELOAD_EXIT_CODE)
     finally:
         shutdown_waiter.cancel()
+        reload_waiter.cancel()
         await stop_live_background_tasks({**tasks, **startup_tasks})
         if not workers_finished.done():
             workers_finished.cancel()

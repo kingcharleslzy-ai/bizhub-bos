@@ -97,7 +97,7 @@ export function call<T = unknown>(method: string, params?: Record<string, unknow
 
 // 办完事右下角浮出一句话：外壳装一次 ToastProvider，页面调 toast.success / toast.error（frappe-ui src/components/Toast）。
 type ToastMessage = string
-type ToastFn = (message: ToastMessage, options?: { description?: string; duration?: number }) => string | number
+type ToastFn = (message: ToastMessage, options?: { description?: string; duration?: number; action?: { label: string; onClick: () => void } }) => string | number
 export const toast: ToastFn & { success: ToastFn; error: ToastFn; warning: ToastFn; info: ToastFn }
 export const ToastProvider: DefineComponent
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from importlib import import_module
+
 from backend.modules.platform.agent_runtime.public import runtime_module_is_enabled as _module_is_enabled
 
 MODULE_ID = "entry"
@@ -12,4 +14,11 @@ def module_is_enabled(*, registry=None) -> bool:
     return _module_is_enabled(MODULE_ID, registry=registry)
 
 
-__all__ = ["MODULE_ID", "module_is_enabled"]
+def __getattr__(name):
+    # 读单记发货、收货时用录入页同一套：官方取价、三天内有没有同样的单、认货品；员工报销那条待办卡上问什么、批准怎么记（用到才载）。
+    if home := {"item_details": "service", "similar_documents": "service", "match_master": "prefill", "claim_card": "expense", "settle_claim": "expense"}.get(name):
+        return getattr(import_module(f".{home}", __package__), name)
+    raise AttributeError(name)
+
+
+__all__ = ["MODULE_ID", "claim_card", "item_details", "match_master", "module_is_enabled", "settle_claim", "similar_documents"]

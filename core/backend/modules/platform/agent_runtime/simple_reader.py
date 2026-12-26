@@ -21,27 +21,25 @@ from typing import Any
 from jsonschema import Draft202012Validator
 
 from .business_agent_registry import (
-    VISUAL_VERIFICATION_VERSION,
     agent_contracts,
     list_runtime_record_specs,
     is_owner_answerable_review_field,
     get_runtime_record_spec,
     owner_payload_schema_for_record,
-    runtime_fingerprint,
 )
 from .business_agent_semantic_contract import (
     SEMANTIC_CANDIDATE_VERSION,
     SERVER_ONLY_RECORD_TYPES,
-    semantic_candidate_schema_for_agent,
+    EFFECT_COVERAGE_AGENT_NAMES,
 )
 from .business_agent_semantic_inference import SemanticClusterInferenceResult, SemanticInferenceError
-from .business_agent_visual_verifier import VisualVerificationResultV1
-from .cliproxy_agent_client import _image_data_url
+from .model_client import image_data_url
 from .erpnext_read_tools import READ_TOOLS, erpnext_mcp_server, result_data
 from .execution import current_execution_budget
 from .agent_model_routing import routed_sdk_model_binding
 from .local_image_normalize_service import prepare_agent_image_local_path, prepare_agent_semantic_overview_local_path
 from .sdk_runner import AgentsToolLoopError, FunctionTool, run_agents_tool_loop, sdk_usage_payload
+from .review_reason_presentation import FORMAL_REFS_TAIL_ZH
 from .semantic_fact_helpers import tax_rate_format_issues
 
 SIMPLE_READER_VERSION = "simple_reader.v1"
@@ -82,8 +80,8 @@ STEPS_ZH = """## 怎么做
 SUBMIT_DESCRIPTION = (
     "交本批要做的命令去预览（只预览不执行）。每条：source_refs、record_type、action(write/review/ignore/context)、"
     "facts（按该单据类型的字段）、formal_refs（字段路径→\"ERPNext单据类型:名称\"，如 {\"customer_name\":\"Customer:某公司\","
-    "\"items[0].crystal_id\":\"Batch:...\"}）、reason_zh（大白话中文理由：选了哪个、为什么、还有哪几种可能、什么没证实；"
-    "不写消息号、内部单号、英文）、review_question_zh（转人工时问所有者的一句话）、"
+    "\"items[0].crystal_id\":\"Batch:...\"}）、reason_zh（大白话中文理由，会写进单据备注，最多两句：按什么记的，拿不准的再写还有哪种可能；"
+    "转人工的理由进待办，才写证据和推理；不写消息号、内部单号、英文）、review_question_zh（转人工时问所有者的一句话）、"
     "review_kind（转人工时选一种：relation_ambiguous 对不上唯一的已有对象（不填按这个）；source_conflict 已核到对象，"
     "但来源和账上或前后说法不一致；unreadable 看不清；missing_source 原件没写）。"
     "另给 not_recorded：原文里提到但没记成单据的句子，每条 source_ref、text（照原文一字不差抄）、reason_zh。"
@@ -93,8 +91,9 @@ SUBMIT_SCHEMA = {"type": "object", "properties": {"records": {"type": "array", "
                                                   "not_recorded": {"type": "array", "items": {"type": "object"}},
                                                   "confirm_unchanged": {"type": "boolean"}},
                  "required": ["records"], "additionalProperties": False}
-VIEW_SOURCE_DESCRIPTION = "看本批某个来源部件：图片返回原图（高清），文字或附件返回全文。part_ref 见输入里的来源清单。"
-VIEW_SOURCE_SCHEMA = {"type": "object", "properties": {"part_ref": {"type": "string"}},
+VIEW_SOURCE_DESCRIPTION = "看本批某个来源部件：图片返回原图（高清），文字或附件返回全文；折叠的超长工作簿可加传 sheet、row_start、row_end（单次最多 200 行）按行翻看。part_ref 见输入里的来源清单。"
+VIEW_SOURCE_SCHEMA = {"type": "object", "properties": {"part_ref": {"type": "string"}, "sheet": {"type": "string"},
+                      "row_start": {"type": "integer"}, "row_end": {"type": "integer"}},
                       "required": ["part_ref"], "additionalProperties": False}
 SELF_CHECK_ASK_ZH = (
     "这是你交的清单。请对照原图、原文逐栏、逐行核一遍：每一栏的编号、每一个批次或对象、每一行数量金额有没有漏记或多记，"
@@ -175,16 +174,6 @@ def drop_repeated_viewed_images(history: list[Any]) -> list[Any]:
             continue
         items[index] = {**item, "output": VIEWED_IMAGE_PLACEHOLDER_ZH}
     return items
-
-
-def unperformed_visual_result() -> VisualVerificationResultV1:
-    """简单读法不做盲看：没有读数、风险和调用，整理按没有盲看结果走。"""
-
-    return VisualVerificationResultV1(
-        schema_version=VISUAL_VERIFICATION_VERSION, performed=False, blind_reads=(), risks=(),
-        usage={"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0}, model_call_count=0,
-        runtime_fingerprint=runtime_fingerprint(),
-    )
 
 
 def simple_reader_rules(agent_name: str) -> str:
@@ -394,17 +383,11 @@ class _Batch:
         return {"is_error": False, "data": mail}
 
     async def exists(self, doctype: str, name: str) -> bool:
-        result = await self.erp_session.call_tool("count_documents", {"doctype": doctype, "filters": {"name": name}})
-        text = "".join(getattr(item, "text", "") for item in result.content or [])
-        try:
-            data = json.loads(text)
-        except ValueError:
-            return False
-        # Frappe 自带 MCP 的 count_documents 回 {"result": n}。
-        count = data.get("result") if isinstance(data, dict) else data
-        return not result.isError and isinstance(count, int) and count > 0
+        # 打开那一张来核，不去数：账本不许直接数明细行，订单行明明在也会被说成不存在，逼模型白交一次（#4795）。
+        result = await self.erp_session.call_tool("get_document", {"doctype": doctype, "name": name})
+        return not result.isError
 
-    def view_source(self, part_ref: str) -> Any:
+    def view_source(self, part_ref: str, *, sheet: str | None = None, row_start: int | None = None, row_end: int | None = None) -> Any:
         part = self.parts.get(part_ref)
         if part is None:
             return {"error": "只能看本批来源的部件"}
@@ -414,7 +397,25 @@ class _Batch:
             # 压后 8 遍对 4 遍）；所有者也说以前压过图，晶体标签和生长日报容易读错。
             path = prepare_agent_image_local_path(part.local_path, output_dir=self.view_dir / "original",
                                                   output_stem=_stem(part.part_ref))
-            return ("image", _image_data_url(Path(path))) if path else {"error": "这张原图读不出来"}
+            return ("image", image_data_url(Path(path))) if path else {"error": "这张原图读不出来"}
+        windowed = sheet is not None or row_start is not None or row_end is not None
+        if windowed or (part.kind == "attachment" and part.local_path and not part.prompt_text):
+            is_wb = lambda p: bool(p.local_path and Path(str(p.metadata.get("filename") or p.local_path)).suffix.casefold() in {".xls", ".xlsx", ".xlsm"})
+            cands = [p for p in self.manifest.parts if p.source_ref == part.source_ref and is_wb(p)]
+            att = part if (part.local_path and (not windowed or is_wb(part))) else next((p for p in cands if p.role == str(part.role or "").removeprefix("attachment_preview:")), cands[0] if len(cands) == 1 else None)
+            if att is None or not Path(att.local_path).is_file():
+                return {"error": "该来源没有可按行翻看的工作簿原件"}
+            from backend.modules.platform.evidence.public import SourceFileReadError, read_source_file
+            r_start = int(row_start or 1) if windowed else None
+            r_end = (int(row_end) if row_end is not None else (r_start + 199)) if windowed else None
+            if windowed and (r_start < 1 or r_end < r_start or r_end - r_start + 1 > 200):
+                return {"error": "行窗口需满足 1<=row_start<=row_end 且单次最多 200 行"}
+            try:
+                text, meta = read_source_file(Path(att.local_path), filename=Path(str(att.metadata.get("filename") or att.local_path)).name, sheet=sheet or None, row_start=r_start, row_end=r_end)
+                return ({"part_ref": att.part_ref, "sheet": meta.get("selected_sheet"), "row_window": meta.get("row_window"), "rows_beyond_window": meta.get("rows_beyond_window"), "text": text}
+                        if windowed else {"part_ref": part_ref, "text": text[:20000]})
+            except (SourceFileReadError, ValueError) as exc:
+                return {"error": str(exc)}
         return {"part_ref": part_ref, "text": (part.prompt_text or "")[:20000]}
 
     async def submit(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -532,17 +533,16 @@ class _Batch:
 async def owner_preview_feedback(db: Any, compiled: Any) -> list[Any]:
     """交单时按负责方预览同一套代码只预览、不写，返回被拦下且属 OWNER_FEEDBACK_RISK_CODES 的错因（#3992）。
 
-    外部账本靠“只预览”标记只算不存，本地靠回滚撤掉。同批里要等前一张写完才认得出的（销售发货挂同批新订单）不预览：
+    外部账本靠“只预览”标记只算不存，本地靠回滚撤掉。同批里要等前一张写完才认得出的（见 same_batch_dependencies）不预览：
     单独预览会误报对不上。单条预览出错就跳过，正式预览照旧是最后一关。"""
 
     from backend.kernel.runtime.public import preview_only
     from .business_agent_owner import preview_owner_command
     from .business_agent_semantic_compiler import SemanticCandidateFailure
-    from .compiler_policy import compiler_policy
+    from .compiler_policy import same_batch_dependencies
 
     candidates = list(getattr(compiled, "candidates", ()) or ())
-    waiting = (compiler_policy().semantic.same_batch_relation_dependencies(compiled)
-               if any(candidate.record_type == "sales_batch" for candidate in candidates) else {})
+    waiting = same_batch_dependencies(compiled)
     failures = []
     for candidate in candidates:
         if candidate.effect != "write" or candidate.candidate_ref in waiting:
@@ -558,10 +558,18 @@ async def owner_preview_feedback(db: Any, compiled: Any) -> list[Any]:
             continue
         for risk in preview.risks:
             code = str(risk.get("code") or "")
-            if code not in OWNER_FEEDBACK_RISK_CODES:
-                continue
+            if code not in OWNER_FEEDBACK_RISK_CODES or (risk.get("observed_value") or {}).get("occurrence_identity"):
+                continue  # “像是记过的那张”只有人答得了：回给读单，它会自己当成重复、悄悄写成不用记（#4795 走查）
             where = f"（{risk['field']}）" if risk.get("field") else ""
             detail = str(risk.get("formal_context_summary") or "").strip()
+            mismatches = (risk.get("observed_value") or {}).get("formal_mismatches")
+            if detail.startswith("{") and isinstance(mismatches, list) and mismatches:
+                rendered = [
+                    f"{m.get('subject') or ''}：{m.get('why_zh') or ''}（已记：{m.get('formal_value') or ''}）"
+                    for m in mismatches if isinstance(m, dict) and (m.get("why_zh") or m.get("formal_value"))
+                ]
+                if rendered:
+                    detail = "；".join(rendered)
             failures.append(SemanticCandidateFailure(
                 candidate_ref=candidate.candidate_ref, source_refs=tuple(candidate.source_refs),
                 category=OWNER_FEEDBACK_CATEGORY, reason=code, retryable=False,
@@ -598,32 +606,17 @@ def _split_same_source_issues(records: list[dict[str, Any]]) -> list[str]:
             for (record_type, _refs, _header), indexes in groups.items() if len(indexes) > 1]
 
 
-def _fact(field_name: str, value: Any) -> dict[str, Any] | None:
-    fact: dict[str, Any] = {"field": field_name, "value_kind": "null", "text_value": None, "number_value": None,
-                            "integer_value": None, "boolean_value": None, "text_values": [], "number_values": [],
-                            "integer_values": [], "unit": None, "semantic_note": None}
-    if value is None:
-        return fact
-    if isinstance(value, bool):
-        return {**fact, "value_kind": "boolean", "boolean_value": value}
-    if isinstance(value, int):
-        return {**fact, "value_kind": "integer", "integer_value": value}
-    if isinstance(value, float):
-        return {**fact, "value_kind": "number", "number_value": value}
+def _plain_value(value: Any) -> Any:
+    """空、真假、数、纯数字列表原样；其余一律成文字。"""
     if isinstance(value, list):
-        if value and all(isinstance(item, bool) for item in value):
-            return None
-        if all(isinstance(item, int) and not isinstance(item, bool) for item in value):
-            return {**fact, "value_kind": "integer_list", "integer_values": value}
-        if all(isinstance(item, (int, float)) and not isinstance(item, bool) for item in value):
-            return {**fact, "value_kind": "number_list", "number_values": value}
-        return {**fact, "value_kind": "text_list", "text_values": [str(item) for item in value]}
-    return {**fact, "value_kind": "text", "text_value": str(value)}
+        numbers = all(isinstance(item, (int, float)) and not isinstance(item, bool) for item in value)
+        return value if numbers else [str(item) for item in value]
+    return value if value is None or isinstance(value, (bool, int, float)) else str(value)
 
 
 def records_to_semantic_payload(*, agent_name: str, manifest: Any, records: list[dict[str, Any]],
                                 not_recorded: list[dict[str, Any]] = ()) -> dict[str, Any]:
-    """交上来的命令 → 现有候选格式（之后的整理、负责方预览照旧）。
+    """交上来的命令 → 候选：``facts`` 就是模型交的那些栏，明细行另带行号 ``item_ref`` 和核到的 ``formal_refs``。
 
     已登记批次选择的明细把 ERPNext 批次引用交给现有正式对象核对。其余选择留在过程记录，
     负责方照旧认对象。没记成单据的原文句子进“影响覆盖”，标非业务。"""
@@ -645,10 +638,14 @@ def records_to_semantic_payload(*, agent_name: str, manifest: Any, records: list
         if action == "ignore":
             ignored.update((ref, reason) for ref in refs)
             continue
-        if action == "context" and source_references:
+        documents = sorted(set((record.get("formal_refs") or {}).values()))
+        if source_references and (action == "context" or (
+                action == "write" and documents and values.get("item_effect") == "existing_item_context")):
+            # 说明是给已有单据补资料的，和“只作参考”走同一条：挂到核到的单据上，原单缺运单号、没记自提就补上（#4791、#4861）。
             record_type = "source_reference"
-            values = {"observed_type": spec.record_type, "reason": reason,
-                      "documents": sorted(set((record.get("formal_refs") or {}).values()))}
+            values = {"observed_type": spec.record_type, "reason": reason, "documents": documents,
+                      "tracking_no": values.get("tracking_no"),
+                      "logistics_requirement": values.get("logistics_requirement")}
         elif action == "review":
             # 要问人的单子留在原单据类型上问，只是不写账（待核疑问挡住写入）。12-03 曾改成“不用记”类型，
             # 可疑问还挂在原单据的字段上，审核那一关不认，整批被隔离成“读坏了”（#3787，12-04、12-07 共 9 批）。
@@ -669,41 +666,41 @@ def records_to_semantic_payload(*, agent_name: str, manifest: Any, records: list
         selected_refs = record.get("formal_refs") or {}
         owner_properties = (owner_payload_schema_for_record(record_type)["properties"]
                             if selected_refs and "find_owner_linkage_candidates" in spec.context_capabilities else {})
-        facts, items = [], []
+        facts: dict[str, Any] = {}
         for field_name, value in values.items():
             schema = properties.get(field_name)
             if schema is None:
                 continue
             row_schema = schema.get("items") if isinstance(schema.get("items"), dict) else {}
-            if row_schema.get("properties"):
-                owner_rows = owner_properties.get(field_name, {}).get("items") or {}
-                # 行上登记了正式关联的栏（晶体批次、提炉炉次）：模型核到的对象按“关联栏:名称”交给编译核对。
-                anchor_of = {field: prop.get("x-bizhub-formal-ref")
-                             for field, prop in (owner_rows.get("properties") or {}).items() if isinstance(prop, dict)}
-                for position, row in enumerate(value or []):
-                    row_facts = []
-                    for key, cell in (row or {}).items():
-                        if key not in row_schema["properties"] or (isinstance(cell, list) and cell and isinstance(cell[0], dict)):
-                            continue
-                        fact = _fact(key, cell)
-                        if fact is not None:
-                            fact["formal_ref"] = None
-                            if isinstance(cell, str) and cell.strip():
-                                kind, _, name = str(selected_refs.get(f"{field_name}[{position}].{key}") or "").partition(":")
-                                relation = _RELATION_FIELD_OF_DOCTYPE.get(kind)
-                                if relation and name and anchor_of.get(relation) == key:
-                                    fact["formal_ref"] = f"{relation}:{name}"
-                            row_facts.append(fact)
-                    items.append({"item_ref": f"{field_name}:{position}", "collection": field_name, "facts": row_facts})
+            if not row_schema.get("properties"):
+                facts[field_name] = _plain_value(value)
                 continue
-            fact = _fact(field_name, value)
-            if fact is not None:
-                fact["formal_ref"] = None
-                facts.append(fact)
+            owner_rows = owner_properties.get(field_name, {}).get("items") or {}
+            # 行上登记了正式关联的栏（晶体批次、提炉炉次）：模型核到的对象按“关联栏:名称”交给编译核对。
+            anchor_of = {field: prop.get("x-bizhub-formal-ref")
+                         for field, prop in (owner_rows.get("properties") or {}).items() if isinstance(prop, dict)}
+            rows = []
+            for position, row in enumerate(value or []):
+                cells = {key: _plain_value(cell) for key, cell in (row or {}).items() if key in row_schema["properties"]
+                         and not (isinstance(cell, list) and cell and isinstance(cell[0], dict))}
+                formal_refs = {}
+                for key, cell in cells.items():
+                    kind, _, name = str(selected_refs.get(f"{field_name}[{position}].{key}") or "").partition(":")
+                    relation = _RELATION_FIELD_OF_DOCTYPE.get(kind)
+                    if relation and name and isinstance(cell, str) and cell.strip() and anchor_of.get(relation) == key:
+                        formal_refs[key] = f"{relation}:{name}"
+                rows.append({"item_ref": f"{field_name}:{position}",
+                             **({"formal_refs": formal_refs} if formal_refs else {}), **cells})
+            if rows:
+                facts[field_name] = rows
         candidate_ref = f"simple:{index}"
+        # 疑问要挂在这种单答得了的栏上：没指明哪一栏又没有备注栏的（收货单缺单价）挂到明细或它自己的头一栏，
+        # 不然问话到不了人，整张被当成读坏了（#4795）。
+        review_at = review_field or next((name for name in ("notes", "lines", *properties) if is_owner_answerable_review_field(
+            record_type=record_type, owner_payload=facts, field_path=name, agent_name=agent_name)), "notes")
         candidates.append({
             "candidate_ref": candidate_ref, "record_type": record_type, "business_purpose": reason,
-            "source_refs": refs, "facts": facts, "items": items,
+            "source_refs": refs, "facts": facts,
             # 判断理由在 business_purpose 留存，不能冒充每张原图上读出的文字。
             "evidence": [] if source_references else [{"source_ref": ref, "field": "business_purpose", "item_ref": None, "raw_text": reason,
                           "visible_text": reason, "value_role": None, "observed_numbers": [], "scope": None,
@@ -712,9 +709,9 @@ def records_to_semantic_payload(*, agent_name: str, manifest: Any, records: list
                          for ref in refs],
             # 模型核到的正式对象（如要改的原付款单）随疑问一起带给值班台：疑问说明（风险的正式上下文摘要）只给值班台看，
             # 不进给所有者看的理由。为什么：原来只有行上的批次、炉次带过去，8484 值班台拿不到原付款单号（12-07，#3825）。
-            "uncertainties": ([{"field": review_field or "notes", "item_ref": None, "kind": uncertainty_kind,
+            "uncertainties": ([{"field": review_at, "item_ref": None, "kind": uncertainty_kind,
                                 "detail": str(record.get("review_question_zh") or "") + "".join(
-                                    f"（核到 {field}：{ref}）" for field, ref in sorted(selected_refs.items())),
+                                    f"{FORMAL_REFS_TAIL_ZH}{field}：{ref}）" for field, ref in sorted(selected_refs.items())),
                                 "subtype": None,
                                 "observed_numbers": [], "source_refs": refs}]
                               if record.get("action") == "review" else []),
@@ -726,11 +723,10 @@ def records_to_semantic_payload(*, agent_name: str, manifest: Any, records: list
                              "observed_record_types": [], "source_title": None,
                              "status": "observed" if ref in covered else "not_business",
                              "reason": None if ref in covered else ignored.get(ref, "没有业务")} for ref in manifest.source_refs],
-        "candidates": candidates, "context_groups": [], "technical_notes": [],
+        "candidates": candidates, "context_groups": [],
     }
-    # 现有候选格式要影响覆盖表就给（看格式本身，不按助手另判）；逐行交代已由交命令时的覆盖自查做过。
-    required = semantic_candidate_schema_for_agent(agent_name).get("properties") or {}
-    if "effect_coverage" in required:
+    # 逐行交代已由交命令时的覆盖自查做过；加工、贸易把没记的原文句子随单存着，写账前核对要用。
+    if agent_name in EFFECT_COVERAGE_AGENT_NAMES:
         payload["effect_coverage"] = [
             {"effect_ref": f"simple:not_recorded:{index}", "source_ref": str(item["source_ref"]),
              "description": str(item.get("reason_zh") or ""), "identifier_refs": [str(item["text"])],
@@ -770,7 +766,7 @@ def _input(*, manifest: Any, prior_context: Any, knowledge: Any, view_dir: Path)
             raise SemanticInferenceError(f"simple_reader_image_unreadable:{part.part_ref}", category="source_manifest",
                                          retryable=False, source_refs=(part.source_ref,))
         content.append({"type": "input_text", "text": f"{part.part_ref} 整页图"})
-        content.append({"type": "input_image", "image_url": _image_data_url(Path(path)), "detail": "high"})
+        content.append({"type": "input_image", "image_url": image_data_url(Path(path)), "detail": "high"})
     return [{"role": "user", "content": content}]
 
 
@@ -797,6 +793,13 @@ async def run_simple_reader(*, db: Any, manifest: Any, windows: Any, model_confi
 
     agent_name = manifest.agent_name
     await db.rollback()  # 等模型时不占着数据库读事务
+    from .erpnext_read_tools import company_rules
+
+    try:
+        rules = await company_rules(agent_name)
+    except Exception as exc:
+        raise SemanticInferenceError("simple_reader_company_rules_unreadable", category="external_ledger_unavailable",
+                                     retryable=True, source_refs=manifest.source_refs) from exc
     deadline_seconds = float(getattr(sdk_settings, "deadline_seconds", None) or DEADLINE_SECONDS)
     owner = f"{agent_name}:simple:{request_id}"
     started = time.monotonic()
@@ -830,9 +833,10 @@ async def run_simple_reader(*, db: Any, manifest: Any, windows: Any, model_confi
                                 params_json_schema=tool.inputSchema, on_invoke_tool=invoke)
 
         async def view_source(_ctx: _Batch, raw: str) -> Any:
-            part_ref = str(json.loads(raw or "{}").get("part_ref") or "")
-            result = batch.view_source(part_ref)
-            batch.trace.append({"tool": "view_source", "part_ref": part_ref})
+            args = json.loads(raw or "{}")
+            part_ref = str(args.get("part_ref") or "")
+            result = batch.view_source(part_ref, sheet=args.get("sheet"), row_start=args.get("row_start"), row_end=args.get("row_end"))
+            batch.trace.append({"tool": "view_source", "part_ref": part_ref, **{k: args[k] for k in ("sheet", "row_start", "row_end") if args.get(k) is not None}})
             if isinstance(result, tuple):
                 return [{"type": "input_image", "image_url": result[1], "detail": "high"}]
             return json.dumps(result, ensure_ascii=False)
@@ -858,7 +862,7 @@ async def run_simple_reader(*, db: Any, manifest: Any, windows: Any, model_confi
         ]
         try:
             execution = await run_agents_tool_loop(
-                name="Simple source reader", instructions=simple_reader_instructions(agent_name),
+                name="Simple source reader", instructions=simple_reader_instructions(agent_name) + rules,
                 input=_input(manifest=manifest, prior_context=prior_context, knowledge=knowledge, view_dir=view_dir),
                 tools=tools, context=batch, tool_use_behavior=stop_when_accepted,
                 call_model_input_filter=drop_repeated_viewed_images,

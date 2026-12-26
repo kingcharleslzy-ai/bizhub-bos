@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from .source_trace import BusinessEditMetaOut, SourceTraceOut
+from .source_trace import SourceTraceOut
 
 
 class ProcurementEntryCreate(BaseModel):
@@ -53,7 +53,6 @@ class ProcurementEntryOut(ProcurementEntryCreate):
     received_quantity: Decimal | None = None
     receipt_allocation_count: int = 0
     source_trace: SourceTraceOut | None = None
-    edit_meta: BusinessEditMetaOut | None = None
     # 采购 Owner 的显示口径（procurement_workspace_service.procurement_display_fields）：页面与卡片共用。
     display_unit: str = ""
     category: str = "other"
@@ -195,20 +194,6 @@ class ProcurementTaxInvoiceAllocationCreate(BaseModel):
 class ProcurementInvoiceAllocationAmend(BaseModel):
     allocated_amount: Decimal
     invoice_date: date | None = None
-    notes: str = ""
-
-
-class ProcurementPaymentCreate(BaseModel):
-    supplier_party_id: int
-    business_date: date | None = None
-    amount: Decimal
-    payment_method: Literal[
-        "bank_transfer", "bank_acceptance", "cash", "other", "unknown"
-    ] = "unknown"
-    reference_no: str = ""
-    payer_legal_name: str = ""
-    payer_tax_id: str = ""
-    source_ref: str = ""
     notes: str = ""
 
 

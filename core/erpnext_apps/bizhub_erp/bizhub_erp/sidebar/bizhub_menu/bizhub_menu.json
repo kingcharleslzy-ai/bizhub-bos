@@ -1,0 +1,132 @@
+{
+ "allowed_item_types": [
+  {
+   "item_type": "URL"
+  }
+ ],
+ "app": "bizhub_erp",
+ "creation": "2026-12-24 00:00:00.000000",
+ "docstatus": 0,
+ "doctype": "Sidebar",
+ "editor_roles": [
+  {
+   "role": "System Manager"
+  }
+ ],
+ "idx": 0,
+ "items": [
+  {
+   "idx": 1,
+   "item_type": "Section",
+   "key": "daily",
+   "label": "日常"
+  },
+  {
+   "icon": "activity",
+   "idx": 2,
+   "item_type": "URL",
+   "key": "home",
+   "label": "经营概况",
+   "url": "/app/home"
+  },
+  {
+   "icon": "inbox",
+   "idx": 3,
+   "item_type": "URL",
+   "key": "workbench",
+   "label": "工作台",
+   "url": "/app/messages/attention"
+  },
+  {
+   "icon": "waypoints",
+   "idx": 4,
+   "item_type": "URL",
+   "key": "opening",
+   "label": "开箱与财务",
+   "url": "/app/opening"
+  },
+  {
+   "icon": "notebook-pen",
+   "idx": 5,
+   "item_type": "URL",
+   "key": "entry",
+   "label": "录入",
+   "url": "/app/entry"
+  },
+  {
+   "idx": 6,
+   "item_type": "Section",
+   "key": "business",
+   "label": "业务"
+  },
+  {
+   "icon": "trending-up",
+   "idx": 7,
+   "item_type": "URL",
+   "key": "sales",
+   "label": "销售",
+   "url": "/app/sales"
+  },
+  {
+   "icon": "shopping-cart",
+   "idx": 8,
+   "item_type": "URL",
+   "key": "procurement",
+   "label": "采购",
+   "url": "/app/procurement"
+  },
+  {
+   "icon": "package",
+   "idx": 9,
+   "item_type": "URL",
+   "key": "inventory",
+   "label": "库存",
+   "url": "/app/inventory/balance"
+  },
+  {
+   "icon": "truck",
+   "idx": 10,
+   "item_type": "URL",
+   "key": "logistics",
+   "label": "物流",
+   "url": "/app/logistics"
+  },
+  {
+   "icon": "briefcase-business",
+   "idx": 11,
+   "item_type": "URL",
+   "key": "office",
+   "label": "办公室",
+   "url": "/app/attendance"
+  },
+  {
+   "icon": "briefcase-business",
+   "idx": 12,
+   "item_type": "URL",
+   "key": "hr",
+   "label": "人事",
+   "url": "/app/hr"
+  },
+  {
+   "idx": 13,
+   "item_type": "Section",
+   "key": "system",
+   "label": "系统"
+  },
+  {
+   "icon": "sliders-horizontal",
+   "idx": 14,
+   "item_type": "URL",
+   "key": "customize",
+   "label": "定制",
+   "url": "/app/customize/assistants"
+  }
+ ],
+ "modified": "2026-12-24 00:00:00.000000",
+ "modified_by": "Administrator",
+ "name": "BizHub Menu",
+ "not_a_desk_shell": 1,
+ "owner": "Administrator",
+ "standard": 1,
+ "title": "BizHub Menu"
+}

@@ -1,10 +1,13 @@
 """Numbered ERPNext ToDos as a duty-desk source."""
 
 import hashlib
+import re
 
 
 from .attention_policy import attention_rules
 from .native_todo_reader import NativeAttentionUnavailable, read_native_attention
+
+_OFFICE_DIGEST_RE = re.compile(r'data-bizhub-office-digest="([0-9a-f]{12,64})"')
 
 
 def native_duty_event_key(item):
@@ -42,6 +45,8 @@ async def _events():
         fingerprint = todo["opened_at"]
         if todo["state_fingerprint"]:
             fingerprint += "+" + todo["state_fingerprint"]
+        if office_digest := _OFFICE_DIGEST_RE.search(str(todo["rows"][0].get("description") or "")):
+            fingerprint += "+" + office_digest.group(1)[:16]
         if len(members) > 1:
             # 同一件里多出或少了一项，算这件又出了一回（交过结果的重新领）。
             joined = "|".join(f"{item['key']}@{item['opened_at']}" for item in members)

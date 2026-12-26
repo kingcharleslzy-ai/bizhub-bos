@@ -37,17 +37,6 @@ REVIEW_EDIT_PROJECTION_VERSION = (
 )
 
 
-def _legacy_review_reason_label(key: str) -> str:
-    """Render a retired reason label, filling the one policy-owned slot."""
-
-    label = compiler_policy().services.legacy_review_reason_labels[key]
-    if key == "growth_crystal_prep_invalid_furnace":
-        return label.format(
-            furnace_workshop_total=compiler_policy().services.furnace_workshop_total,
-        )
-    return label
-
-
 _LEGACY_REVIEW_REASON_TOKEN_LABELS = {
     "same": "同一",
     "furnace": "炉号",
@@ -238,8 +227,6 @@ def normalize_historical_review_reason(
                     message,
                     payload,
                 )
-    if text in compiler_policy().services.legacy_review_reason_labels:
-        return _legacy_review_reason_label(text)
     lowered = text.casefold()
     if lowered.startswith(_LEGACY_CRITICAL_READ_VALIDATION_PREFIX):
         raw_details = text[

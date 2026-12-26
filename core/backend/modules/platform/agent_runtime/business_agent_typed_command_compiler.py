@@ -1163,7 +1163,7 @@ def _enrich_facts_from_formal_context(
     ).strip():
         # #4131（规则 4/6 及 sales_extensions/agent_contracts.py）：中介或代收人指定的收件人每次可能不同，
         # 模型未填客户名时严禁按收件人历史自动替模型填死 customer_name/customer_party_id，
-        # 避免跳过 sales_customer_identity_risks 提问而静默记错客户；仅针对真实历史发货行（排除未发在办订单）留非约束性提示备注。
+        # 避免静默记错客户；仅针对真实历史发货行（排除未发在办订单）留非约束性提示备注。
         recipient_name = str(facts.get("recipient_name") or "").strip()
         recipient_address = str(facts.get("recipient_address") or "").strip()
         if recipient_name or recipient_address:
@@ -1780,6 +1780,7 @@ def _server_normalized_observation(
             # but without explicit furnace identifiers it must never create
             # per-furnace events.  The typed row mode owns this boundary.
             item["furnace_nos"] = []
+            item["stage"] = None
     normalized_worksheet_kind = policy.normalize_growth_worksheet_kind(
         crystal_type=facts.get("crystal_type"),
         worksheet_kind=facts.get("worksheet_kind"),
@@ -1788,6 +1789,15 @@ def _server_normalized_observation(
         facts["worksheet_kind"] = normalized_worksheet_kind
     if facts.get("worksheet_kind") != "tomorrow_plan":
         return raw
+    if not facts.get("date"):
+        from .source_time_policy import source_time_for
+        st = source_time_for(
+            compiler_policy().semantic.source_time_rules,
+            raw.get("source_refs") or [],
+            source_catalog,
+        )
+        if st and st.day:
+            facts["date"] = st.day
     actionable_entries = [
         item
         for item in facts.get("entries") or []

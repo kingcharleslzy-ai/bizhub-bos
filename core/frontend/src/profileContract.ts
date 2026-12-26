@@ -14,10 +14,13 @@ export type ViewParam = {
 }
 
 export type ViewNav = {
-  group: '日常' | '业务' | '系统'
-  module_order: number
-  module_label: string
-  icon: string
+  /** 归左菜单哪一项（出厂菜单那一行的 key）；客户自己的 /ext/ 页没有。 */
+  module?: string
+  /** 客户自己的 /ext/ 页没进官方菜单单时，左边叫什么、摆哪一组。 */
+  group?: '日常' | '业务' | '系统'
+  module_order?: number
+  module_label?: string
+  icon?: string
   active_prefixes: string[]
   section_catalog: string | null
   label: string
@@ -26,6 +29,20 @@ export type ViewNav = {
   badge_key: string | null
   landing: { rank: number; badge_key: string | null } | null
 }
+
+/** 左菜单的一行，和账本官方“读一层菜单”接口回的一样：网址行，或一条分隔。 */
+export type MenuRow = {
+  key?: string
+  type: string
+  label: string
+  icon?: string | null
+  url?: string | null
+  link_type?: string | null
+  hidden?: number
+  /** 这一层自己加的页 */
+  added?: number
+}
+export type FactoryMenu = { name: string; rows: MenuRow[] }
 
 /** 页面取数合同（#4271）：这页的数从哪来。页面和总管读同一份登记；写法见 scripts/architecture/view_catalog.py。 */
 export type ViewSourceParam = {
@@ -83,7 +100,6 @@ export type ViewCatalogEntry = {
   /** 页面取数合同第 6 步（#4271）：没登记来源的页面写明为什么没有账本数字（设置、助手运行状态、规则这类）。 */
   no_sources_reason?: string
   permissions: string[]
-  hints: { example_questions: string[]; metrics: string[]; dimensions: string[] }
   parent_view_id?: string
   datasets?: string[]
   sources?: ViewSource[]

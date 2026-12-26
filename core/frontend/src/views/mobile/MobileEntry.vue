@@ -13,6 +13,7 @@ import MobileSheet from '@/components/mobile/MobileSheet.vue'
 import MobileRow from '@/components/mobile/MobileRow.vue'
 import MobileHoldToTalk from '@/components/mobile/MobileHoldToTalk.vue'
 import { useEntryPrefill } from '@/composables/useEntryPrefill'
+import { useSupervisorStore } from '@/composables/useSupervisorStore'
 import UiTabs from '@/components/ui/UiTabs.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiLinkPicker from '@/components/ui/UiLinkPicker.vue'
@@ -20,12 +21,13 @@ import UiDateField from '@/components/ui/UiDateField.vue'
 import FieldError from '@/components/ui/FieldError.vue'
 import { useFormGuard, vClamp } from '@/utils/formGuard'
 import { siteToday } from '@/erpnext/documents'
+import { closedPages } from '@/erpnext/session'
 import {
   assignEntryDraft, entryError, getEntryBoot, previewEntryFulfillment, saveEntryFulfillmentDraft, saveEntryOrderDraft,
   type EntryScene, type EntrySceneKey,
 } from '@/api'
 import {
-  attachOriginal, dateField, dateLabel, downscaleImage, frequentItems, isOrderScene, itemDefaults, mergePrefillLines, newLine, useOpenOrders,
+  attachOriginal, autoVoucher, dateField, dateLabel, downscaleImage, frequentItems, isOrderScene, itemDefaults, mergePrefillLines, newLine, useOpenOrders,
   orderLines, partyDefaults, partyLabel, PREFILL_ACCEPT, searchLink, submitEntryExpense,
   type EntryBootFull, type EntryLine, type LinkOption, type OpenOrder, type OrderLine, type PrefillResult,
 } from '@/erpnext/entry'
@@ -44,6 +46,8 @@ const sceneTabs = computed(() => [
   ...(boot.value?.expense ? [{ key: 'expense', label: '报销' }] : []),
 ])
 const entryOnly = computed(() => isEntryOnlyAccount())
+// 只有录入权的员工没有侧栏和底部页签，老板勾了他能找的助手时从这页进。
+const { canAsk, who } = useSupervisorStore()
 // 扫一扫（第四期 4.1）：录单员落地就在这页，挂了手机扫码路由的档案在这里给入口（权限同录入）。
 const showScan = computed(() => router.hasRoute('mobile-scan') && canAccessPath('/mobile/scan'))
 
@@ -52,6 +56,7 @@ const lines = ref<EntryLine[]>([])
 const order = shallowRef<OpenOrder | null>(null)
 const orderRows = ref<OrderLine[]>([])
 const voucher = ref('')
+const autoNo = ref(autoVoucher())
 const photos = ref<{ blob: Blob; name: string; sent: boolean }[]>([])
 const status = ref('')
 const problem = ref('')
@@ -72,7 +77,7 @@ const total = computed(() => lines.value.reduce((sum, line) => sum + (Number(lin
 const ready = computed(() => !expenseMode.value && scene.value && (isOrderScene(scene.value)
   // 交期（采购是要货日期）ERPNext 必填：没填就不自动存，免得存一次被拒。
   ? Boolean(form.party && form.date && lines.value.some(line => line.item_code && Number(line.qty) > 0))
-  : Boolean(order.value && voucher.value.trim() && orderRows.value.some(row => Number(row.qty) > 0))))
+  : Boolean(order.value && orderRows.value.some(row => Number(row.qty) > 0))))
 // 点“存草稿 / 交主管 / 交报销”时逐栏核：错的栏就地标红写原因，滚到第一个错处聚焦（所有者 12-14）。
 // 边填边自动存仍只在 ready 时存，不弹红字；只有人点了按钮才把没填好的地方标出来。
 const guard = useFormGuard(() => {
@@ -98,7 +103,6 @@ const guard = useFormGuard(() => {
   if (!order.value) return { order: '先选一张订单。' }
   for (const row of orderRows.value) if (Number(row.qty) > row.left + 1e-9) errors[`qty:${row.line}`] = `超过还剩的 ${fmtNumber(row.left, 2)}。`
   if (!orderRows.value.some(row => Number(row.qty) > 0) && orderRows.value[0]) errors[`qty:${orderRows.value[0].line}`] = '至少填一行本次数量。'
-  if (!voucher.value.trim()) errors.voucher = '填凭证号。'
   return errors
 })
 function saveClick() { if (guard.check()) void save() }
@@ -225,6 +229,7 @@ async function pickOrder(value: OpenOrder) {
   if (!scene.value) return
   ordersOpen.value = false
   order.value = value
+  autoNo.value = autoVoucher()
   try { orderRows.value = await orderLines(scene.value, value.name) } catch (error) { problem.value = entryError(error).message }
 }
 function stepRow(row: OrderLine, delta: number) {
@@ -354,7 +359,7 @@ async function save() {
       Object.assign(form, { name: saved.name, modified: saved.modified })
     } else {
       const movement = {
-        record_type: scene.value.key as 'delivery' | 'purchase_receipt', original: order.value!.name, voucher: voucher.value.trim(),
+        record_type: scene.value.key as 'delivery' | 'purchase_receipt', original: order.value!.name, voucher: voucher.value.trim() || autoNo.value,
         lines: orderRows.value.filter(row => Number(row.qty) > 0).map(row => ({ line: row.line, qty: String(row.qty),
           ...(row.warehouse ? { warehouse: row.warehouse } : {}) })),
       }
@@ -380,7 +385,10 @@ function schedule() {
   pending.value = true
   saveTimer = window.setTimeout(() => { void save() }, 1200)
 }
-watch([lines, orderRows, () => form.party, () => form.date, voucher], () => { if (ready.value) schedule() }, { deep: true })
+watch([lines, orderRows, () => form.party, () => form.date, voucher], () => {
+  // 选了订单数量就带出来了：没填单号先不自动存，免得点开看看也留一张草稿；人点“存草稿”照存。
+  if (ready.value && (voucher.value.trim() || isOrderScene(scene.value!))) schedule()
+}, { deep: true })
 
 async function handOver() {
   if (!scene.value) return
@@ -409,7 +417,8 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
 <template>
   <MobilePage class="m-entry">
     <MobilePageHead title="记一笔" :back="!entryOnly" @back="router.push('/mobile')" />
-    <UiButton v-if="showScan" variant="secondary" class="m-entry__wide" @click="router.push('/mobile/scan')">扫一扫：查批次、移库、报工、质检</UiButton>
+    <UiButton v-if="entryOnly && canAsk" variant="secondary" class="m-entry__wide" @click="router.push({ path: '/ask', query: { assistant: who } })">问{{ who }}</UiButton>
+    <UiButton v-if="showScan" variant="secondary" class="m-entry__wide" @click="router.push('/mobile/scan')">扫一扫：查批次、移库{{ closedPages.has('entry.shopfloor') ? '' : '、报工、质检' }}</UiButton>
     <p v-if="bootError" class="m-entry__error" role="alert">{{ bootError }} <UiButton variant="link" @click="loadBoot">再读一次</UiButton></p>
     <p v-else-if="boot && !sceneTabs.length" class="m-entry__mute">这个账号还没开录单权限</p>
     <template v-else-if="boot && (scene || expenseMode)">
@@ -462,7 +471,7 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
         </MobileSection>
         <MobileSection :aside="lines.length ? `合计 ${money(total)}` : ''" label="货品">
           <div v-for="(line, index) in lines" :key="line.key" class="m-entry__line" :class="line.ai ? `m-entry__line--${line.ai}` : ''"
-            @input="line.touched = true; line.ai = undefined">
+            @input="line.touched = true; line.ai = undefined; line.doubt = undefined">
             <div class="m-entry__line-top" v-bind="guard.bind(`item:${line.key}`)">
               <span class="m-entry__line-no">{{ index + 1 }}</span>
               <b v-if="line.item_code">{{ line.item_name || line.item_code }}</b>
@@ -485,6 +494,7 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
                 <input v-model.number="line.rate" v-clamp="{ min: 0, decimals: 6 }" class="m-entry__rate" type="number" inputmode="decimal" min="0" step="any" :aria-label="`${line.item_name} 单价`" />
               </label>
             </div>
+            <p v-if="line.doubt" class="m-entry__doubt" role="alert">{{ line.doubt }}</p>
             <div class="m-entry__line-foot">
               <span class="m-entry__mute"><template v-if="line.sellable_qty != null">可卖 {{ fmtNumber(line.sellable_qty, 2) }} {{ line.uom }}</template></span>
               <span class="m-entry__sub">小计 ¥{{ money((Number(line.qty) || 0) * (Number(line.rate) || 0)) }}</span>
@@ -511,8 +521,7 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
             </div>
             <FieldError :guard="guard" :name="`qty:${row.line}`" />
           </div>
-          <label class="m-entry__field">凭证号<input v-model="voucher" :placeholder="scene.key === 'delivery' ? '送货单号或运单号' : '送货单号'" v-bind="guard.bind('voucher')" />
-            <FieldError :guard="guard" name="voucher" /></label>
+          <label class="m-entry__field">{{ scene.key === 'delivery' ? '送货单号或运单号' : '供应商送货单号' }}<input v-model="voucher" :placeholder="`不填就用 ${autoNo}`" /></label>
         </MobileSection>
       </template>
 
@@ -542,7 +551,7 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
       </template>
     </MobileSheet>
 
-    <MobileSheet v-model:open="ordersOpen" title="选未发完订单">
+    <MobileSheet v-model:open="ordersOpen" title="选没办完的订单">
       <label class="m-entry__field m-entry__search">找{{ scene ? partyLabel(scene) : '' }}<input v-model="orderSearch" type="search" enterkeyhint="search" /></label>
       <MobileRow v-for="item in orders" :key="item.name" :title="item.party_name" :sub="item.name" :right="`${fmtNumber(item.percent, 0)}%`"
         :right-sub="item.date?.slice(5)" clickable @select="pickOrder(item)" />
@@ -617,6 +626,7 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
 .m-entry__pick { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 56px; border-bottom: 1px solid var(--ds-line); font-size: var(--ds-fs-body); }
 .m-entry__search { padding: 0 0 8px; }
 .m-entry__wide { width: 100%; min-height: 50px; }
+.m-entry__doubt { margin: 0; color: var(--ds-warn); font-size: var(--ds-fs-caption); }
 .m-entry__mute { margin: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .m-entry__error { margin: 0; color: var(--ds-danger); font-size: var(--ds-fs-caption); }
 .m-entry__dock { display: flex; align-items: center; gap: 8px; padding: 8px max(16px, env(safe-area-inset-right)) var(--m-clear) max(16px, env(safe-area-inset-left)); }

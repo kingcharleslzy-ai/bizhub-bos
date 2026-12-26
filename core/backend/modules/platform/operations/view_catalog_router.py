@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.architecture.profile_registry import get_runtime_registry
 from backend.config import settings
 from backend.modules.platform.agent_attention.public import get_business_history_session
+from backend.modules.platform.message_operations.public import closed_by_plugins
 from backend.routers.auth import (
     ERPNEXT_CSRF_HEADER,
     KNOWN_PERMISSIONS,
@@ -64,16 +65,13 @@ def load_view_catalog() -> dict[str, Any]:
     registry = get_runtime_registry()
     profile_id = str(registry.payload["profile_id"])
     path = registry.repo_root / f"backend/generated/{profile_id}_view_catalog.v1.json"
-    # 登记了管理端的配置必须能读到自己的目录；没登记的（通用档）随底座包带目录就照读，
+    # 企业配置必须能读到自己的目录；通用档随底座包带目录就照读，
     # 只交付公开演示小后端、没带目录时才是空目录（页面取数合同 #4271：通用版总管也要认得页面）。
-    if (
-        "management_web" not in registry.payload["assembly"]["frontend_build_entries"]
-        and not path.is_file()
-    ):
+    if profile_id == "generic" and not path.is_file():
         return {
             "schema_version": "bizhub.view-catalog.v1", "profile_id": profile_id,
             "catalog_version": hashlib.sha256(b"[]").hexdigest()[:16],
-            "views": [], "pinyin_initials": {}, "voice_hotwords": [],
+            "views": [], "voice_hotwords": [],
         }
     try:
         return _load_cached_json(path)
@@ -246,12 +244,11 @@ async def get_supervisor_views(claims: dict[str, object] = Depends(require_auth)
 
     return {
         "catalog_version": catalog["catalog_version"],
-        # 新版右侧总管边栏与 ⌘K 搜索始终可用；保留字段名兼容旧前端探测。
+        # 新版右侧总管边栏始终可用；保留字段名兼容旧前端探测。
         "director_dock_enabled": bool(settings.director_dock_enabled),
         # ...and its push-to-talk microphone only when this is on.
         "director_voice_enabled": voice_enabled(),
         "profile_pack_loaded": pack_ok,
-        "column_dictionary": load_column_dictionary(),
         "views": [
             view
             for view in catalog.get("views") or []
@@ -315,7 +312,6 @@ def _normalize_custom_view(raw: Any, index: int) -> dict[str, Any] | None:
                 "badge_key": None,
             },
         }
-    raw_hints = raw.get("hints") if isinstance(raw.get("hints"), Mapping) else {}
     raw_surface = raw.get("surface") if isinstance(raw.get("surface"), Mapping) else {}
     sources = deepcopy(raw_sources)
     entry: dict[str, Any] = {
@@ -333,10 +329,6 @@ def _normalize_custom_view(raw: Any, index: int) -> dict[str, Any] | None:
         "nav": nav,
         "surface": {"web": True, "desktop": bool(raw_surface.get("desktop", True))},
         "permissions": list(dict.fromkeys(p.strip() for p in raw_perms)),
-        "hints": {
-            k: [x.strip() for x in raw_hints.get(k, ()) if isinstance(x, str) and x.strip()] if isinstance(raw_hints.get(k), list) else []
-            for k in ("example_questions", "metrics", "dimensions")
-        },
         "sources": sources,
     }
     if not sources:
@@ -417,14 +409,15 @@ def extract_custom_glossary(profile_pack: Mapping[str, Any] | None, *, site: str
 def project_view_catalog(
     base_catalog: Mapping[str, Any], profile_pack: Mapping[str, Any] | None, *, site: str = "",
 ) -> dict[str, Any]:
-    """合并校验合格的 customViews、按 enabledBlocks 筛掉没开的业务块，返回全新视图目录副本，绝不原地修改 _JSON_FILE_CACHE。"""
+    """合并校验合格的 customViews、按 enabledBlocks 筛掉没开的业务块、收起关掉的插件的页，返回全新视图目录副本，绝不原地修改 _JSON_FILE_CACHE。"""
     all_views = [v for v in (base_catalog.get("views") or ()) if isinstance(v, Mapping)]
     blocks = enabled_blocks(profile_pack)
-    base_views = [dict(v) for v in all_views if block_visible(v, blocks)]
+    closed = closed_by_plugins("pages")  # 插件关掉的那几块也一起收
+    base_views = [dict(v) for v in all_views if block_visible(v, blocks) and view_block(v) not in closed]
     # 目录版本跟着筛法走：前端按版本缓存目录，筛法变了版本不变就会一直用旧导航。
     version = str(base_catalog.get("catalog_version", ""))
     if len(base_views) != len(all_views):
-        version = hashlib.sha256(f"{version}:blocks:{','.join(sorted(blocks or ()))}".encode("utf-8")).hexdigest()[:16]
+        version = hashlib.sha256(f"{version}:blocks:{','.join(sorted(blocks or ()))}:closed:{','.join(sorted(closed))}".encode("utf-8")).hexdigest()[:16]
     pack_hash, custom_views, _ = _parse_profile_pack_projection(profile_pack, site=site)
     reserved_ids = {str(v.get("view_id") or "") for v in all_views}
     reserved_paths = {str(v.get("route_path") or "") for v in all_views}

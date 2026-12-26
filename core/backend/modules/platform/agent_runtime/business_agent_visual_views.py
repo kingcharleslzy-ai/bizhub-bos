@@ -98,12 +98,7 @@ def create_model_requested_region_view(
     ):
         raise ValueError("model_requested_region_box_invalid")
     left, top, right, bottom = [float(value) for value in crop_box_normalized]
-    if not (
-        0 <= left < right <= 1
-        and 0 <= top < bottom <= 1
-        and right - left >= 0.03
-        and bottom - top >= 0.03
-    ):
+    if not (0 <= left < right <= 1 and 0 <= top < bottom <= 1):
         raise ValueError("model_requested_region_box_out_of_bounds")
     padding = max(0.01, min(float(padding_fraction), 0.08))
     expanded = [

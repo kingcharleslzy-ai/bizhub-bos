@@ -813,7 +813,7 @@ def delivery_hint(hints, *, party_id, line_key, item_key, spec_key=str, no_vat_i
     同一票同客户同规格几行合不成一条出货（单价不同如三档价、一行 30 元一行待定价，或出货仓不同）时，单据负责方每行各留
     一条并带上来源单据里的行号（``sale_line``，从 1 起），这里直接取那一行的提示（提示的 ``line``），不靠数量碰。
     没带行号、几条提示都对上而价或挂的订单行不一样的，报错交人核对，不能当“没给价”交价目表——那样会把来源写明的
-    价吞掉记成 0 元（事项 #230：福州物美 1,802 片×30 元被吞成 0）。几条都没给价的照旧交价目表。
+    价吞掉记成 0 元（事项 #230：样板门店甲 100 片×10 元被吞成 0）。几条都没给价的照旧交价目表。
     出货写发货单（``delivery_price``）和切换后对销售单改价共用这一份认法。"""
     mine = [hint for hint in hints or () if str(hint.get('party_id')) == str(party_id)
             and bool(hint.get('no_vat_invoice')) == no_vat_invoice]
@@ -932,7 +932,7 @@ class InventoryLedger:
 
     def __init__(self, config=None, erp=None, settings=None):
         self.config = config or ledger_config()
-        self.erp = erp or ErpClient(self.config)
+        self.erp = erp or ErpClient.for_books(self.config)
         self.settings = settings or {}
         self._uom_factors = {}
 
@@ -1172,28 +1172,6 @@ class InventoryLedger:
                 if wanted is None or number in wanted:
                     found.append({**row, 'lr_no': number, 'source': source, 'party_id': party_id})
         return found
-
-    async def delivery_waybill_actions(self, label, party_id, carrier, number, day):
-        """后到的运单要补到哪几张发货单上（这张单据出给这个客户的）：返回（发货单名, 要交的动作）。
-        原单直接改运单栏，不作废重开；已是这个号的零动作；别的运单已占着就拦住不覆盖；
-        还没有发货单回两个空表（销售还没办完，物流那边先挂着等）。
-        ``number`` 可以是同一客户这一票的几个包裹号（逗号隔开），一次写进同一栏，和入账当场的多包裹同一写法。"""
-        prefix = f'{NAMESPACE}:move:{source_identity(label)}:'
-        wanted = waybill_numbers(number)
-        values, ensure = waybill_fields(self.settings, carrier, ', '.join(wanted), day)
-        names, actions = [], []
-        for doctype, row in await self.current(prefix):
-            source = delivery_source(row.get('bizhub_source_key'))
-            if doctype != 'Delivery Note' or row.get('docstatus') != 1 or not source or str(source[1]) != str(party_id):
-                continue
-            doc = await self.erp.get('Delivery Note', row['name'])
-            have = waybill_numbers(doc.get('lr_no'))
-            if have and not set(wanted) <= set(have):
-                raise LedgerError(f"发货单 {row['name']} 已记运单 {doc.get('lr_no')}，和后到的 {number} 不同，交人核对")
-            names.append(row['name'])
-            if not have:
-                actions.append({'op': 'set', 'doctype': 'Delivery Note', 'name': row['name'], 'values': values})
-        return names, ([*ensure, *actions] if actions else [])
 
     async def replace_source(self, label, moves, *, preview=None, before_apply=None,
                              prepare=None, claimed_sources=(), follow=None, master_updates=(), review_actions=None,
@@ -2289,11 +2267,6 @@ class InventoryLedger:
         starts = set(batches) - {None, ''}
         edges = await self._repack_batch_edges(starts, through=through, direction='Outward')
         return repack_paths(starts, edges)
-
-    async def repack_batch_ancestors(self, batches, *, through):
-        """Find candidate original batches for the requested batches only."""
-        starts = set(batches) - {None, ''}
-        return set(await self._repack_batch_edges(starts, through=through, direction='Inward'))
 
     async def _repack_batch_edges(self, starts, *, through, direction):
         frontier, visited = starts, set()

@@ -85,22 +85,22 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     stage, sha = args.stage, os.environ["GITHUB_SHA"]
     runtime = stage / "runtime"
-    registry = runtime / "backend/generated/generic_runtime_registry.v1.json"
-    profile = runtime / "backend/profiles/generic.lock.json"
-    reg = json.loads(registry.read_bytes())
-    checked(reg["profile_id"] == json.loads(profile.read_bytes())["profile_id"] == "generic")
-    workers = sorted(job["job_id"] for job in reg["assembly"]["jobs"] if job["surface"] == "worker")
+    profile = runtime / "backend/profiles/generic.profile.json"
+    sys.path.insert(0, str(runtime))
+    from backend.kernel.profile_registry import RuntimeRegistry
+
+    workers = sorted(job["job_id"] for job in RuntimeRegistry.load("generic").job_bindings("worker"))
     checked({"generic_reader", "cloud_duty_desk"}.issubset(workers))
     apps = json.loads((stage / "versions/apps.json").read_bytes())
     init = ast.parse(Path("erpnext_apps/bizhub_erp/bizhub_erp/__init__.py").read_bytes())
     apps["bizhub_erp"], = (ast.literal_eval(n.value) for n in init.body if isinstance(n, ast.Assign)
                            and any(getattr(t, "id", "") == "__version__" for t in n.targets))
-    locks = [profile, runtime / args.runtime_lock, stage / "edge/frontend/package-lock.json"]
-    result = dict(source_sha=sha, platform=os.environ["PLATFORM"], profile_id=reg["profile_id"],
+    locks = [runtime / args.runtime_lock, stage / "edge/frontend/package-lock.json"]
+    result = dict(source_sha=sha, platform=os.environ["PLATFORM"], profile_id="generic",
                   github_run_id=int(os.environ["GITHUB_RUN_ID"]),
                   github_run_attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
                   workflow_ref=os.environ["GITHUB_WORKFLOW_REF"],
-                  registry_digest="sha256:" + file_sha(registry), workers=workers, reader_roles=["generic-reader"],
+                  registry_digest="sha256:" + file_sha(profile), workers=workers, reader_roles=["generic-reader"],
                   base_digests={k: os.environ[k] for k in ("ERP_BASE", "PYTHON_IMAGE", "NODE_IMAGE", "EDGE_IMAGE")},
                   lock_digests={p.name: "sha256:" + file_sha(p) for p in locks}, app_versions=apps,
                   installer_min=os.environ["INSTALLER_MIN"],

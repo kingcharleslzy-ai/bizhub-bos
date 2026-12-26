@@ -25,7 +25,7 @@ async def put_order(ledger: Ledger, identity: str, customer: str, lines: list[Ma
     found = await ledger.current("Sales Order", identity)
     old = await ledger.erp.get("Sales Order", found["name"]) if found else None
     items: list[dict[str, Any]] = []
-    actions = await ledger._ensure_actions(customer=customer)
+    actions = await ledger.customer_actions(customer)
     company = await ledger.erp.get("Company", ledger.config.company)
     for line in lines:
         if existing := line.get("_existing"):
@@ -81,7 +81,7 @@ async def put_order(ledger: Ledger, identity: str, customer: str, lines: list[Ma
     if old:
         actions.append({"op": "cancel", "doctype": "Sales Order", "name": old["name"]})
     key = await ledger._fresh_key("Sales Order", f"{identity}:{digest({'customer': customer, 'items': items})}")
-    ref = ledger._new_ref("order")
+    ref = "order"
     # 计划行上的说明（如交期是补的）写进订单说明，注明是哪一行；原生订单行没有另外的说明栏，品名描述又是认行用的。
     notes = [f"订单行 {line.get('order_line') or '-'} 批次 {line.get('batch_no') or '-'}：{line['delivery_date_note']}"
              for line in lines if line.get("delivery_date_note")]
@@ -117,60 +117,6 @@ async def close_order_if_open(ledger: Ledger, identity: str) -> None:
 
 # ------------------------------------------------------------------ 期初未开票（T2：切换前已发、还没开票的货）
 
-def _opening_doc(ledger: Ledger, customer: str, line: Mapping[str, Any], warehouse: Any) -> dict[str, Any]:
-    day = str(line["posting_date"])
-    rate = float(Decimal(str(line["rate"])))
-    # 销售收入含税整笔记、不拆增值税（A1 第 2 条）：单价就是含税价，不带税表。
-    return {
-        "customer": customer, "company": ledger.config.company, "transaction_date": day, "delivery_date": day,
-        # 货早已发走：原生“不出发货单”，订单只待开票、不动库存；开票进度由 ERPNext 按订单行记。
-        "skip_delivery_note": 1, "po_no": str(line.get("po_no") or "期初未开票"), "terms": str(line.get("note") or ""),
-        "ignore_pricing_rule": 1, "taxes_and_charges": "", "taxes": [],
-        "items": [{"item_code": line["item_code"], "description": str(line.get("description") or line["item_name"]),
-                   "uom": line["uom"], "conversion_factor": 1, "qty": float(Decimal(str(line["quantity"]))),
-                   "rate": rate, "price_list_rate": rate, "delivery_date": day, "warehouse": warehouse}],
-    }
-
-
-def _same_opening(doc: Mapping[str, Any], want: Mapping[str, Any]) -> bool:
-    have, line = (doc.get("items") or [{}]), want["items"][0]
-    return (len(have) == 1 and all(str(have[0].get(key)) == str(line[key]) for key in ("item_code", "uom"))
-            and Decimal(str(have[0]["qty"])) == Decimal(str(line["qty"])) and Decimal(str(have[0]["rate"])) == Decimal(str(line["rate"]))
-            and str(doc.get("transaction_date")) == want["transaction_date"] and str(doc.get("terms") or "") == want["terms"]
-            and not doc.get("taxes"))
-
-
-async def opening_order_state(ledger: Ledger, identity: str, customer: str, line: Mapping[str, Any]) -> dict[str, Any]:
-    """只读：这一行期初未开票该怎样（建 / 不动 / 重开），以及账本上现在那张。"""
-    found = await ledger.current("Sales Order", identity)
-    doc = await ledger.erp.get("Sales Order", found["name"]) if found else None
-    company = await ledger.erp.get("Company", ledger.config.company)
-    want = _opening_doc(ledger, customer, line, company.get("default_warehouse"))
-    action = "create" if doc is None else "none" if _same_opening(doc, want) else "reissue"
-    if action == "reissue" and Decimal(str(doc.get("per_billed") or 0)) > 0:
-        raise LedgerError(f"期初未开票订单 {doc['name']} 已经开过票，不能整张重开，须交人核对")
-    return {"action": action, "order": (doc or {}).get("name"), "want": want, "doc": doc}
-
-
-async def put_opening_order(ledger: Ledger, identity: str, customer: str, line: Mapping[str, Any]) -> LedgerRef:
-    """记一张期初未开票订单（一个品种一张、一行）；内容没变零写入，变了且还没开过票就作废重开。"""
-    state = await opening_order_state(ledger, identity, customer, line)
-    doc = state["doc"]
-    if state["action"] == "none":
-        return LedgerRef("Sales Order", doc["name"], doc["bizhub_source_key"], identity)
-    actions = await ledger._ensure_actions(customer=customer)
-    if doc is not None:
-        actions.append({"op": "cancel", "doctype": "Sales Order", "name": doc["name"]})
-    want = dict(state["want"])
-    want["bizhub_source_key"] = await ledger._fresh_key("Sales Order", f"{identity}:{digest(want)}")
-    if doc is not None:
-        want["amended_from"] = doc["name"]
-    ref = ledger._new_ref("opening")
-    actions.append({"op": "submit", "doctype": "Sales Order", "ref": ref, "doc": want})
-    created = await ledger._run(actions)
-    return LedgerRef("Sales Order", created.get(ref, f"${ref}"), want["bizhub_source_key"], identity)
-
-
 # ------------------------------------------------------------------ 发货单（T2：出货记原生发货单，发票从发货单开）
 
 
@@ -187,29 +133,3 @@ async def delivery_rows(ledger: Ledger, label: str, customer: str) -> list[dict[
         ["company", "=", ledger.config.company], ["docstatus", "=", 1], ["is_return", "=", 0], ["customer", "=", customer],
         ["bizhub_source_key", "like", f"{NAMESPACE}:move:{source_identity(label)}:%"]])
     return [row for row in rows if row.get("dn_detail")]
-
-
-def delivery_item_key(line_key: str | None) -> str | None:
-    """合并出货的行键以库存货品键开头，逐块出货的行键只有块号。"""
-    item_key, separator, _ = str(line_key or "").partition(":")
-    return item_key if separator else None
-
-
-def delivered_line_items(rows: list[Mapping[str, Any]], amount: Decimal) -> tuple[Decimal, str, tuple[dict[str, Any], ...]]:
-    """这条销售行认到的发货单行 → 发票行（连回 ``delivery_note``、``dn_detail``）；金额按数量摊到统一单价。
-    返回（总数量, 单位, 发票行）。单位不一致说明认错了行，拦住不猜。"""
-
-    units = {str(row["uom"]) for row in rows}
-    if len(units) != 1:
-        raise LedgerError("发货单行单位不一，认不出这条销售按什么开票")
-    total = sum((Decimal(str(row["qty"])) for row in rows), Decimal(0))
-    if total <= 0:
-        raise LedgerError("发货单行数量为零，不能开票")
-    rate = (amount / total).quantize(Decimal("0.000001"))
-    items = tuple({"item_code": row["item_code"], "description": str(row.get("item_name") or row["item_code"]),
-                   "item_name": str(row.get("item_name") or row["item_code"]),
-                   "qty": float(Decimal(str(row["qty"]))), "uom": row["uom"],
-                   "conversion_factor": float(Decimal(str(row.get("conversion_factor") or 1))),
-                   "rate": float(rate), "price_list_rate": float(rate), "batch_no": row.get("batch_no") or "",
-                   "delivery_note": row["name"], "dn_detail": row["dn_detail"]} for row in rows)
-    return total, units.pop(), items

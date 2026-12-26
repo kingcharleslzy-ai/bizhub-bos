@@ -1,6 +1,6 @@
 """一个企业交给平台邮件渠道的参数：谁是对方、谁是我方、报告目录、文件名、分类名和几处挂接。
 
-收信导入、正文清洗、方向判断、工作台列表详情计数、展示读模型的读写都是平台的通用能力；
+收信导入、正文清洗、方向判断、展示读模型的读写都是平台的通用能力；
 企业只交这一份参数（经 ``ingress.workbench.<module_id>`` 的 ``mail_channel_profile``）。
 没有企业交参数时，本企业没有邮件功能。
 """
@@ -54,7 +54,6 @@ class MailChannelProfile:
     sync_source: str
     raw_candidate_review_reason: str
     agent_action_hint: str
-    status_projection_consumer: str
     source_scope_prefix: str
     model_config: Callable[[], Any]
     sync_applied_invoices: Callable[..., Any]
@@ -69,8 +68,6 @@ class MailChannelProfile:
     reply_tracking: Any
     # 这些分类的会话再按“日期 + 主题”拆组。
     thread_split_classifications: tuple[str, ...]
-    class_labels: Any
-    reply_required_label: str
     sync_frequency_label: str
     # 报告目录同步情况（企业自己的文件清单）：report_sync_summary(*, latest_raw_synced_at) -> dict。
     report_sync_summary: Callable[..., dict[str, Any]]

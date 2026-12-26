@@ -1,13 +1,11 @@
 """采购发票、付款、分摊的客户规则挂钩。
 
 通用流程只认这里声明的口子。客户在自己的模块里交一份策略进来，经运行登记表的
-``procurement_settlement.policy.<模块号>`` 能力取到；必须恰好一家提供，否则拒绝运行。
+``procurement_settlement.policy.<模块号>`` 能力取到；最多一家提供，没人提供时用下面的通用默认
+（主数据按通用规则认、只收人民币、没有委外加工费、按库存收货和采购发票的读单规则没有就不接）。
 
-口子分两类：
-- 客户规则：主数据怎么认（往来方、物料、单位、写法词表）、缺供应方时怎么登记、
-  发票除普通采购和费用外还能转给哪些客户模块。
-- 还放在客户模块里的通用小工具（写入日期、税票是否有效）。它们挪进通用层后，
-  就从这里删掉对应口子，改为直接引用。
+口子是客户规则：主数据怎么认（物料、单位、写法词表）、委外加工费怎么挂、库存收货怎么记。
+写入日期和付款凭证各企业同一套，不在这里。
 """
 
 from __future__ import annotations
@@ -15,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, fields
 from datetime import date
 from types import SimpleNamespace
-from typing import Any, Callable, Mapping
+from typing import Any, Callable
 
 _EXTERNAL_PURCHASE_SOURCE = "external_purchase"
 _DEFAULT_INVENTORY_EFFECTS = frozenset({"none", "material_inventory_inbound"})
@@ -75,60 +73,46 @@ def _default_purchase_batch_moves(_doc: Any) -> list[Any]:
     return []
 
 
+async def _default_resolve_master_data(db: Any, domain: str, text: Any, **options: Any) -> Any:
+    from backend.modules.master_data.public import resolve
+
+    return await resolve(db, domain, text, **options)
+
+
+async def _no_fee_outbounds(_db: Any, **_options: Any) -> list[Any]:
+    return []
+
+
+def _purchase_rules_missing(*_args: Any, **_kwargs: Any) -> Any:
+    raise ValueError("procurement_settlement_purchase_rules_missing")
+
+
 CAPABILITY_PREFIX = "procurement_settlement.policy."
 CONTRIBUTION_SYMBOL = "procurement_settlement_policy_contribution"
 
 
 @dataclass(frozen=True)
 class ProcurementSettlementPolicy:
-    # 客户规则
-    resolve_master_data: Callable[..., Any]
-    search_master_data: Callable[..., Any]
-    project_master_data_names: Callable[..., Any]
-    unit_code: Callable[..., Any]
-    # 按原话认往来方角色（供应方/加工方等）。
-    party_roles_for_wording: Callable[..., Any]
-    preview_master_data_write_intent: Callable[..., Any]
-    apply_master_data_write_intent: Callable[..., Any]
+    resolve_master_data: Callable[..., Any] = _default_resolve_master_data
+    unit_code: Callable[..., Any] = lambda _token: None
     # 车间写法里的内包装、外包装单位词表：() → (内包装词, 外包装词)。
-    unit_word_lists: Callable[[], tuple[tuple[str, ...], tuple[str, ...]]]
-    # 一张发票必须走哪条路（普通采购、费用或转给客户模块）。
-    invoice_required_route: Callable[..., Any]
-    # 发票可转交的客户模块：路由名 → 接手模块名（如 {"processing": "processing"}）。
-    invoice_route_targets: Mapping[str, str]
+    unit_word_lists: Callable[[], tuple[tuple[str, ...], tuple[str, ...]]] = lambda: ((), ())
     # 委外加工费挂委外单：每类委外单据一份（``subcontract_fees.SubcontractFeePolicy``），没有就给空元组。
-    subcontract_fees: tuple[Any, ...]
-    # 单据未结清提醒开关（``trade_core.OutstandingReminderSwitch``）：企业自己的配置，状态始终显示，只管报不报值班台。
-    outstanding_reminder: Any
-
-    # 还放在客户模块里的通用小工具
-    resolve_write_time: Callable[..., Any]
-    document_write_date: Callable[..., Any]
-    owner_write_date: Callable[..., Any]
-    tax_invoice_is_effective: Callable[..., bool]
-    # 判税票作废/异常的状态词、风险词：() → (状态词, 风险词)。
-    ineffective_tax_invoice_tokens: Callable[[], tuple[Any, Any]]
+    subcontract_fees: tuple[Any, ...] = ()
 
     # 读单企业规则。通用写口仍负责原生单据、挂接和同源重送。
-    message_write_date: Callable[..., Any]
-    structure_invoice: Callable[..., Any]
-    structure_payment_evidence: Callable[..., Any]
-    payment_evidence_requirements: Callable[..., tuple[str, bool]]
-    payment_currencies: tuple[str, ...]
-    cash_payment_note: str
-    subcontract_fee_link_start_date: date
-    fee_outbounds: Callable[..., Any]
-    fee_agreement: Callable[..., Any]
-    purchase_stock_weights: Callable[..., Any]
-    prepare_purchase_stock: Callable[..., Any]
-    purchase_stock_result: Callable[..., dict[str, Any]]
-    receipt_item_mismatch_message: str
-    receipt_match_description: str
+    structure_invoice: Callable[..., Any] = _purchase_rules_missing
+    payment_currencies: tuple[str, ...] = ("CNY",)
+    cash_payment_note: str = "现金已付"
+    subcontract_fee_link_start_date: date = date.min
+    fee_outbounds: Callable[..., Any] = _no_fee_outbounds
+    fee_agreement: Callable[..., Any] = _purchase_rules_missing
+    purchase_stock_weights: Callable[..., Any] = _purchase_rules_missing
+    prepare_purchase_stock: Callable[..., Any] = _purchase_rules_missing
+    purchase_stock_result: Callable[..., dict[str, Any]] = _purchase_rules_missing
+    receipt_item_mismatch_message: str = "所选收货行和这行的货品、数量或单位对不上，请核对"
+    receipt_match_description: str = "供应方、货品和数量"
 
-    # 付款要挂到采购行的起算日（ISO 日期）：之前的付款只在供应方层面冲减欠款、标“期初前”；空串表示不分期初。
-    payment_line_link_start_date: str = ""
-    # 采购货品挂哪个原生分组的企业参数（格式见共用 ERPNext 客户端 ``item_group_for``）；空表示照 ERPNext 默认组。
-    item_groups: Callable[[], Mapping[str, Any]] = dict
     # 采购单据 Owner 的企业库存/主数据扩展挂钩：默认保持纯通用行为，企业按需注入专属库存口径。
     resolve_material_name: Callable[..., Any] = _default_resolve_material_name
     normalize_purchase_batch_entries: Callable[..., Any] = _default_normalize_purchase_batch_entries
@@ -136,6 +120,9 @@ class ProcurementSettlementPolicy:
     validate_purchase_stock_doc: Callable[..., Any] = _default_validate_purchase_stock_doc
     purchase_batch_moves: Callable[..., Any] = _default_purchase_batch_moves
     purchase_batch_item_kinds: frozenset[str] = frozenset()
+
+
+DEFAULT_POLICY = ProcurementSettlementPolicy()
 
 
 def assemble_procurement_settlement_policy(registry: Any) -> ProcurementSettlementPolicy:
@@ -148,7 +135,9 @@ def assemble_procurement_settlement_policy(registry: Any) -> ProcurementSettleme
         if not isinstance(contribution, ProcurementSettlementPolicy):
             raise ValueError(f"procurement_settlement_policy_provider_mismatch:{module['module_id']}")
         found.append(contribution)
-    if len(found) != 1:
+    if not found:
+        return DEFAULT_POLICY
+    if len(found) > 1:
         raise ValueError(f"procurement_settlement_policy_provider_count:{len(found)}")
     missing = [item.name for item in fields(ProcurementSettlementPolicy) if getattr(found[0], item.name) is None]
     if missing:
@@ -172,6 +161,7 @@ def procurement_settlement_policy() -> ProcurementSettlementPolicy:
 
 
 __all__ = [
+    "DEFAULT_POLICY",
     "ProcurementSettlementPolicy",
     "assemble_procurement_settlement_policy",
     "procurement_settlement_policy",

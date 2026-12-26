@@ -9,6 +9,7 @@ COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY frontend/ ./
 COPY shared-frontend/ /build/shared-frontend/
+ARG GITHUB_SHA
 RUN --network=none BIZHUB_DESKTOP_PROFILE=generic npm run build-only
 FROM ${EDGE_IMAGE}
 # 安装器按站点挂载 access.conf，镜像不内置任何站点、权限或外发目标。

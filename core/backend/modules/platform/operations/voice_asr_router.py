@@ -193,7 +193,7 @@ async def voice_asr(websocket: WebSocket) -> None:
         await _send_error(websocket, "not_configured", "语音识别未配置")
         return
 
-    await _recognize_hold(websocket, api_key, entry_only=claims.get("role") == "entry")
+    await _recognize_hold(websocket, api_key, entry_only=claims.get("role") in ("entry", "finance"))
 
 
 async def _recognize_hold(websocket: WebSocket, api_key: str, *, entry_only: bool = False) -> None:

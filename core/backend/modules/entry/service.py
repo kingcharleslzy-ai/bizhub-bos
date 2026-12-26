@@ -10,7 +10,7 @@
   凭证号天然是同一张；员工存草稿、主管逐行比对后原地提交这张草稿（核对 3.3）。
 - 订单幂等键 ``page:entry:<请求号>:<12 位内容摘要>``：首段 ``page`` 让公司动态记成“人工”（核对 4.2）；身份按“去掉
   最后一段”算，所以末尾必须是摘要，否则同一个人的单会被当成同一件；不把账号写进键（建单人在 owner 栏）。
-- 取价经这里转一手只回页面要用的栏，不回进价、估价、毛利（拍板三）。员工本人会话仍能直调官方方法，这只是页面卫生。
+- 取价经这里转一手只回页面要用的栏，不回进价、估价、毛利（拍板三）；员工直接叫官方方法由账本拦（扩展包 cost_access）。
 - 丢弃草稿不物理删除：打“已弃用”标签并在时间线留一句（所有者 12-10 草稿严禁物理删除）。
 """
 
@@ -39,7 +39,7 @@ _ORDER_CHILD = {"Sales Order": "Sales Order Item", "Purchase Order": "Purchase O
 FULFILLMENT_TARGET = {"delivery": "Delivery Note", "purchase_receipt": "Purchase Receipt"}
 DISCARD_TAG = "已弃用"
 _KEY_PREFIX = "page:entry:"
-# 取价回给页面的栏（白名单）。不回 valuation_rate、incoming_rate、毛利类；进价 last_purchase_rate 只在采购订单回。
+# 取价回给页面的栏（白名单）。不回估价、进价、毛利类。
 _ITEM_FIELDS = (
     "item_code", "item_name", "description", "uom", "stock_uom", "conversion_factor", "price_list_rate",
     "rate", "discount_percentage", "discount_amount", "pricing_rules", "warehouse", "actual_qty", "projected_qty",
@@ -168,7 +168,7 @@ async def item_details(erp, *, company: str, doctype: str, item_code: str, party
         ctx["uom"] = uom
     if warehouse:
         ctx["warehouse"] = warehouse
-    if not price_list and doctype == "Sales Order":
+    if not price_list and selling:
         price_list = await _default_selling_price_list(erp)
     if price_list:
         ctx["selling_price_list" if selling else "buying_price_list"] = price_list
@@ -179,9 +179,16 @@ async def item_details(erp, *, company: str, doctype: str, item_code: str, party
     raw = await erp.read_method("erpnext.stock.get_item_details.get_item_details", ctx=ctx)
     if not isinstance(raw, dict):
         raise EntryRefused("取不到这件货品的价格和单位")
+    if selling and not warehouse and raw.get("warehouse") and not Decimal(str(raw.get("actual_qty") or 0)):
+        # 没指定仓库时账本给的是默认仓；默认仓没货、货只在另一个仓，就带那个仓，不然新公司一开单就看到“可卖 0”。不良品仓里的不算能卖的。
+        bins = await erp.read_method_get("frappe.client.get_list", doctype="Bin", fields=json.dumps(["warehouse"]),
+                                         filters=json.dumps([["item_code", "=", item_code], ["actual_qty", ">", 0],
+                                                             ["warehouse.is_rejected_warehouse", "=", 0]]),
+                                         limit_page_length=2)
+        if isinstance(bins, list) and len(bins) == 1:
+            raw = await erp.read_method("erpnext.stock.get_item_details.get_item_details",
+                                        ctx={**ctx, "warehouse": bins[0]["warehouse"]})
     out = {field: raw.get(field) for field in _ITEM_FIELDS if field in raw}
-    if doctype == "Purchase Order":
-        out["last_purchase_rate"] = raw.get("last_purchase_rate")
     # 可卖余量 = 这一行仓库的实存 − 已被订单预留（get_item_details 自带的库存数，不另读库存表）。
     if raw.get("warehouse") and raw.get("actual_qty") is not None:
         out["sellable_qty"] = float(Decimal(str(raw.get("actual_qty") or 0)) - Decimal(str(raw.get("reserved_qty") or 0)))
@@ -313,9 +320,36 @@ async def discard_draft(erp, *, doctype: str, name: str, actor: str) -> dict:
 
 async def _items_master(erp, codes: list[str]) -> dict[str, dict]:
     rows = await erp.read_method_get("frappe.client.get_list", doctype="Item",
-                                     fields=json.dumps(["name", "item_name", "disabled", "is_stock_item", "stock_uom"]),
+                                     fields=json.dumps(["name", "item_name", "disabled", "is_stock_item", "stock_uom",
+                                                        "allow_negative_stock"]),
                                      filters=json.dumps([["name", "in", codes]]), limit_page_length=len(codes) + 1)
     return {row["name"]: row for row in rows or []} if isinstance(rows, list) else {}
+
+
+async def stock_shortages(erp, rows: list[Mapping[str, Any]]) -> list[str]:
+    """发货核对时先说库存够不够。账本提交时自己会拦，但那时才说，客户前面已经看到“可以入账”。
+    只看记库存、不许负库存的货；同一仓同一件货分几行的合起来算。"""
+    if int(await erp.read_method_get("frappe.client.get_single_value", doctype="Stock Settings",
+                                     field="allow_negative_stock") or 0):
+        return []
+    masters = await _items_master(erp, sorted({str(row.get("item_code") or "") for row in rows} - {""}))
+    wanted: dict[tuple[str, str], Decimal] = {}
+    for row in rows:
+        item = masters.get(row.get("item_code")) or {}
+        if int(item.get("is_stock_item") or 0) and not int(item.get("allow_negative_stock") or 0) and row.get("warehouse"):
+            key = (str(row["item_code"]), str(row["warehouse"]))
+            wanted[key] = wanted.get(key, Decimal(0)) + Decimal(str(row.get("stock_qty") or row.get("qty") or 0))
+    if not wanted:
+        return []
+    bins = await erp.read_method_get(
+        "frappe.client.get_list", doctype="Bin", fields=json.dumps(["item_code", "warehouse", "actual_qty"]),
+        filters=json.dumps([["item_code", "in", sorted({item for item, _ in wanted})],
+                            ["warehouse", "in", sorted({warehouse for _, warehouse in wanted})]]), limit_page_length=500)
+    held = {(row["item_code"], row["warehouse"]): Decimal(str(row.get("actual_qty") or 0))
+            for row in bins if isinstance(row, dict)} if isinstance(bins, list) else {}
+    return [f"「{masters[item].get('item_name') or item}」所选仓库只有 {held.get((item, warehouse), Decimal(0)).normalize():f}，"
+            f"要发 {qty.normalize():f}；改数量、换仓库，或先补记入库"
+            for (item, warehouse), qty in wanted.items() if held.get((item, warehouse), Decimal(0)) < qty]
 
 
 async def order_preview(erp, *, company: str, doctype: str, name: str) -> dict:
@@ -368,7 +402,7 @@ async def order_preview(erp, *, company: str, doctype: str, name: str) -> dict:
     for field in meta.get("fields") or []:
         if field.get("fieldname") == "payer_entity" and int(field.get("reqd") or 0) and not doc.get("payer_entity"):
             blockers.append("没选付款主体")
-    warnings = await _duplicates(erp, doc, party_field)
+    warnings = [row["text"] for row in await similar_documents(erp, doc, party_field)]
     lines = [{"item_code": row.get("item_code"), "item_name": row.get("item_name"), "qty": row.get("qty"),
               "uom": row.get("uom"), "rate": row.get("rate"), "amount": row.get("amount"),
               "warehouse": row.get("warehouse")} for row in items]
@@ -379,40 +413,44 @@ async def order_preview(erp, *, company: str, doctype: str, name: str) -> dict:
             "blockers": blockers, "warnings": warnings}
 
 
-async def _duplicates(erp, doc: Mapping[str, Any], party_field: str) -> list[str]:
-    """同往来方近 3 天同金额或同货品数量、或同客户订单号的有效单：只提示（主管有全公司读权，员工端不查）。"""
+async def similar_documents(erp, doc: Mapping[str, Any], party_field: str) -> list[dict[str, str]]:
+    """同往来方近 3 天同金额或同货品数量、或同客户订单号的有效单（``name`` 单号、``text`` 说给人听的话、``number`` 那张原件自己的单号）。
+    录入页只提示（主管有全公司读权，员工端不查）；读单记发货、收货用同一份，查到就停下来问。"""
     doctype = doc["doctype"]
+    day_field = "transaction_date" if doctype in ORDER_PARTY else "posting_date"
     try:
-        day = date.fromisoformat(str(doc.get("transaction_date") or date.today().isoformat()))
+        day = date.fromisoformat(str(doc.get(day_field) or date.today().isoformat()))
     except ValueError:
         day = date.today()
     rows = await erp.read_method_get(
         "frappe.client.get_list", doctype=doctype,
-        fields=json.dumps(["name", "grand_total", "transaction_date", "docstatus", *(["po_no"] if doctype == "Sales Order" else [])]),
+        fields=json.dumps(["name", "grand_total", day_field, "docstatus", *{
+            "Sales Order": ["po_no"], "Purchase Receipt": ["supplier_delivery_note"], "Delivery Note": ["instructions"]}.get(doctype, [])]),
         filters=json.dumps([[party_field, "=", doc.get(party_field)], ["docstatus", "<", 2], ["name", "!=", doc["name"]],
-                            ["transaction_date", "between", [(day - timedelta(days=_DUPLICATE_DAYS)).isoformat(),
+                            [day_field, "between", [(day - timedelta(days=_DUPLICATE_DAYS)).isoformat(),
                                                              (day + timedelta(days=_DUPLICATE_DAYS)).isoformat()]]]),
         limit_page_length=50)
     warnings = []
     mine = sorted((row.get("item_code"), str(Decimal(str(row.get("qty") or 0)).normalize())) for row in doc.get("items") or [])
     for row in rows if isinstance(rows, list) else []:
         state = "已入账" if row.get("docstatus") == 1 else "草稿"
+        number = row.get("po_no") or row.get("supplier_delivery_note") or str(row.get("instructions") or "").partition("凭证 ")[2]
         if doc.get("grand_total") and Decimal(str(row.get("grand_total") or 0)) == Decimal(str(doc["grand_total"])):
-            warnings.append(f"{row['transaction_date']} 已有同往来方同金额的{state} {row['name']}")
+            warnings.append({"name": row["name"], "number": number, "text": f"{row[day_field]} 已有同往来方同金额的{state} {row['name']}"})
             continue
         other = await erp.get(doctype, row["name"], live=True)
         theirs = sorted((r.get("item_code"), str(Decimal(str(r.get("qty") or 0)).normalize())) for r in other.get("items") or [])
         if theirs == mine:
-            warnings.append(f"{row['transaction_date']} 已有同往来方同货品同数量的{state} {row['name']}")
+            warnings.append({"name": row["name"], "number": number, "text": f"{row[day_field]} 已有同往来方同货品同数量的{state} {row['name']}"})
     if doctype == "Sales Order" and doc.get("po_no"):
         same = await erp.read_method_get(
             "frappe.client.get_list", doctype=doctype, fields=json.dumps(["name"]),
             filters=json.dumps([["customer", "=", doc.get("customer")], ["po_no", "=", doc["po_no"]],
                                 ["docstatus", "<", 2], ["name", "!=", doc["name"]]]), limit_page_length=5)
         for row in same if isinstance(same, list) else []:
-            text = f"客户订单号 {doc['po_no']} 已记在 {row['name']}"
-            if text not in warnings:
-                warnings.insert(0, text)
+            found = {"name": row["name"], "text": f"客户订单号 {doc['po_no']} 已记在 {row['name']}"}
+            if found not in warnings:
+                warnings.insert(0, found)
     return warnings
 
 
@@ -514,8 +552,20 @@ async def _list(erp, doctype: str, fields: tuple[str, ...], filters: list, *, li
     return rows if isinstance(rows, list) else []
 
 
+async def _list_if_allowed(*args, **kwargs) -> list:
+    """本人没这类单的读权就当没有，不整页拦住：录单员工看不了工单（里面有成本），没登记员工档案的看不了档案。"""
+    from backend.modules.platform.operations.public import LedgerError
+
+    try:
+        return await _list(*args, **kwargs)
+    except LedgerError as exc:
+        if exc.status_code == 403:
+            return []
+        raise
+
+
 async def my_employee(erp, user: str) -> dict | None:
-    rows = await _list(erp, "Employee", ("name", "employee_name"), [["user_id", "=", user], ["status", "=", "Active"]], limit=2)
+    rows = await _list_if_allowed(erp, "Employee", ("name", "employee_name"), [["user_id", "=", user], ["status", "=", "Active"]], limit=2)
     return rows[0] if len(rows) == 1 else None
 
 
@@ -557,6 +607,8 @@ async def scan_lookup(erp, *, company: str, code: str) -> dict:
         raise EntryRefused("没扫到内容")
     hit = await erp.read_method_get("erpnext.stock.utils.scan_barcode", search_value=code)
     hit = dict(hit) if isinstance(hit, Mapping) else {}
+    if not hit and await _list_if_allowed(erp, "Item", ("name",), [["name", "=", code], ["disabled", "=", 0]], limit=1):
+        hit = {"item_code": code}  # 官方只认条码，手输单子上印的货品编号查不出
     if hit.get("item_code"):
         item = await _scan_item(erp, str(hit["item_code"]))
         batch = str(hit.get("batch_no") or "")
@@ -571,7 +623,7 @@ async def scan_lookup(erp, *, company: str, code: str) -> dict:
                                "status", "docstatus", "company"),
                   "Work Order": ("name", "production_item", "item_name", "qty", "produced_qty", "status", "docstatus", "company")
                   }.get(doctype, ("name", "docstatus", "company"))
-        rows = await _list(erp, doctype, fields, [["name", "=", code]], limit=1)
+        rows = await _list_if_allowed(erp, doctype, fields, [["name", "=", code]], limit=1)
         if rows and rows[0].get("company") == company:
             found = {"kind": "document", "code": code, "doctype": doctype, **rows[0]}
             if doctype == "Work Order":
@@ -579,7 +631,7 @@ async def scan_lookup(erp, *, company: str, code: str) -> dict:
                     erp, "Job Card", ("name", "operation", "for_quantity", "total_completed_qty", "status"),
                     [["work_order", "=", code], ["docstatus", "=", 0]], limit=50, order_by="sequence_id asc, name asc")
             return found
-    raise EntryRefused(f"认不出「{code[:40]}」：不是货品条码、序列号、批次、仓库，也不是工单、工序卡或收发货单号")
+    raise EntryRefused(f"认不出「{code[:40]}」：不是货品编号、条码、序列号、批次、仓库，也不是您能看的工单、工序卡或收发货单号")
 
 
 def _scan_doc_summary(doc: Mapping[str, Any]) -> dict:

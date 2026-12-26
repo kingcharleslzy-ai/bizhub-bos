@@ -1,0 +1,13 @@
+{
+  "module_id": "kernel.numeric",
+  "package": {
+    "backend": "backend.kernel.runtime.quantity_parser",
+    "public_api": "backend.kernel.runtime.quantity_parser:parse_measure"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "capabilities": {
+    "provides": [
+      "kernel.numeric"
+    ]
+  }
+}

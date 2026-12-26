@@ -1,180 +1,7 @@
 {
-  "activation": {
-    "mode": "build-time",
-    "retains_existing_data_when_disabled": true
-  },
   "agent_context": {
-    "anomalies": [
-      {
-        "anomaly_id": "attendance_import_stale",
-        "business_impact": "May affect module-level attention, dashboard warning, or manual follow-up until formal readback closes it.",
-        "close_rule": "最新 import batch 回读闭合",
-        "current_lookup": {
-          "live_fetch_required": false,
-          "mode": "reuse_existing_source",
-          "read_api": "/api/ops/external-sync/status",
-          "source": "external_sync.deli_attendance"
-        },
-        "evidence_refs": [
-          "attendance:import_batch",
-          "attendance:business_record",
-          "attendance:health_snapshot"
-        ],
-        "handling_entrypoint": "/api/ops/external-sync/status",
-        "label": "考勤导入滞后",
-        "read_api": "/api/ops/external-sync/status",
-        "severity": "warning",
-        "source": "external_sync.deli_attendance"
-      }
-    ],
-    "anomaly_sources": [
-      {
-        "anomaly_id": "attendance_import_stale",
-        "attention_sources": [
-          "attendance_overview",
-          "ERPNext ToDo"
-        ],
-        "business_impact": "May affect module-level attention, dashboard warning, or manual follow-up until formal readback closes it.",
-        "evidence_refs": [
-          "attendance:import_batch",
-          "attendance:business_record",
-          "attendance:health_snapshot"
-        ],
-        "handling_entrypoint": "/api/ops/external-sync/status",
-        "read_api": "/api/ops/external-sync/status",
-        "rule_origin": "existing_module_source",
-        "severity": "warning",
-        "source": "external_sync.deli_attendance"
-      }
-    ],
-    "attention_sources": [
-      "attendance_overview",
-      "ERPNext ToDo"
-    ],
-    "brainmaps": [],
-    "category": "operations",
-    "contracts": [
-      "docs/current-contracts/attendance.md",
-      "docs/current-contracts/external-sync-center.md"
-    ],
     "custom_rules": [
       "有效员工和迟到宽限按考勤合同；原始 Excel 保留为审计证据。"
-    ],
-    "data_sources": [
-      "deli_attendance_excel",
-      "attendance_import_batches",
-      "attendance_daily_records"
-    ],
-    "display_name": "考勤 / 得力",
-    "entities": [
-      "attendance_import_batch",
-      "attendance_daily_record",
-      "attendance_policy"
-    ],
-    "evidence_refs": [
-      {
-        "access_method": "formal read API or ERPNext readonly read tools (erpnext MCP)",
-        "description": "得力导入批次。",
-        "evidence_type": "business_record",
-        "fields": [
-          "id",
-          "business_date",
-          "status",
-          "source_message_id"
-        ],
-        "legacy_type": "import_batch",
-        "locator": {
-          "kind": "api",
-          "value": "/api/v2/document/Note (bizhub_attendance_date is set)"
-        },
-        "not_found": {
-          "next_steps": [
-            "Confirm the module_id and evidence ref/type.",
-            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
-            "Check the module contract before treating missing evidence as a business fact."
-          ],
-          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
-        },
-        "owner": "module owner / existing backend read API",
-        "read_api": "module read_api",
-        "ref": "attendance:import_batch",
-        "schema_version": "module_evidence_ref.v1",
-        "source": "/api/v2/document/Note (bizhub_attendance_date is set)",
-        "tables": [],
-        "type": "business_record"
-      },
-      {
-        "access_method": "formal read API or ERPNext readonly read tools (erpnext MCP)",
-        "description": "考勤 / 得力 formal read API record pointer.",
-        "evidence_type": "business_record",
-        "fields": [
-          "id",
-          "business_date",
-          "status",
-          "source_message_id"
-        ],
-        "legacy_type": null,
-        "locator": {
-          "kind": "api",
-          "value": "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance"
-        },
-        "not_found": {
-          "next_steps": [
-            "Confirm the module_id and evidence ref/type.",
-            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
-            "Check the module contract before treating missing evidence as a business fact."
-          ],
-          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
-        },
-        "owner": "module owner / existing backend read API",
-        "read_api": "module read_api",
-        "ref": "attendance:business_record",
-        "schema_version": "module_evidence_ref.v1",
-        "source": "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance",
-        "tables": [],
-        "type": "business_record"
-      },
-      {
-        "access_method": "read-only health API/script output",
-        "description": "考勤 / 得力 health / attention source pointer.",
-        "evidence_type": "health_snapshot",
-        "fields": [
-          "overall_status",
-          "alerts_json",
-          "checks_json",
-          "module_digest_json",
-          "generated_at"
-        ],
-        "legacy_type": null,
-        "locator": {
-          "kind": "table_or_artifact",
-          "value": "external_sync.deli_attendance"
-        },
-        "not_found": {
-          "next_steps": [
-            "Confirm the module_id and evidence ref/type.",
-            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
-            "Check the module contract before treating missing evidence as a business fact."
-          ],
-          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
-        },
-        "owner": "backend/modules/platform/operations/ops_health_contract.py",
-        "read_api": "/api/ops/external-sync/status or scripts/check_tencent_live_runtime_health.py --json",
-        "ref": "attendance:health_snapshot",
-        "schema_version": "module_evidence_ref.v1",
-        "source": "external_sync.deli_attendance",
-        "tables": [],
-        "type": "health_snapshot"
-      }
-    ],
-    "evidence_types": [
-      "attendance_excel",
-      "business_record",
-      "health_snapshot"
-    ],
-    "health_sources": [
-      "external_sync.deli_attendance",
-      "attendance_import_batches"
     ],
     "metrics": [
       {
@@ -387,13 +214,9 @@
           "/api/dashboard/work-queue",
           "/api/dashboard/retained-anomalies",
           "/api/supervisor/nav-badges",
-          "/api/attention/stream",
-          "/api/attention/version",
-          "/api/data-versions",
           "/api/supervisor/wechat",
           "/api/supervisor/alerts",
-          "/api/message-platform/summary",
-          "/api/dashboard/resident-ai/feedback"
+          "/api/message-platform/summary"
         ],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_attendance/office_attendance.py:execute",
         "source_refs": {
@@ -405,14 +228,10 @@
           "/api/dashboard/work-queue",
           "/api/dashboard/retained-anomalies",
           "/api/supervisor/nav-badges",
-          "/api/attention/stream",
-          "/api/attention/version",
-          "/api/data-versions",
           "/api/supervisor/wechat",
           "/api/supervisor/alerts",
           "/api/message-platform/summary",
-          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance",
-          "/api/dashboard/resident-ai/feedback"
+          "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance"
         ],
         "tables": [
           "attendance_import_batches",
@@ -420,67 +239,41 @@
         ],
         "unit": "人"
       }
-    ],
-    "productization": {
-      "bizhub_specific_rules": [
-        "得力页面和本地导出链"
-      ],
-      "foundation_capabilities": [
-        "考勤导入",
-        "迟到规则",
-        "日报摘要"
-      ],
-      "plugin_shape": "考勤模块"
-    },
-    "read_api_effects": [
-      {
-        "api": "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance",
-        "method": "GET",
-        "effect": "pure_read",
-        "reason": "Audited 2026-10-31 against the route code: the GET path reaches no commit, report import or snapshot rebuild.",
-        "strict_live_readonly_allowed": true,
-        "writes": []
-      },
-      {
-        "api": "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Attendance",
-        "method": "GET",
-        "effect": "pure_read",
-        "reason": "Audited 2026-10-31 against the route code: the GET path reaches no commit, report import or snapshot rebuild.",
-        "strict_live_readonly_allowed": true,
-        "writes": []
-      },
-      {
-        "api": "/api/v2/document/Note (bizhub_attendance_date is set)",
-        "method": "GET",
-        "effect": "pure_read",
-        "reason": "Audited 2026-10-31 against the route code: the GET path reaches no commit, report import or snapshot rebuild.",
-        "strict_live_readonly_allowed": true,
-        "writes": []
-      }
-    ],
-    "schema_version": "bizhub.agent-module-context.v1",
-    "summary": "得力导出、考勤记录、日报摘要和迟到口径。"
-  },
-  "capabilities": {
-    "provides": [
-      "attendance.import",
-      "operations.supervisor_policy.attendance",
-      "operations.external_sync.attendance"
-    ],
-    "requires": [
-      "kernel.profile-registry"
     ]
   },
   "dependencies": [
     "kernel.profile_registry",
-    "kernel.rule_governance",
     "kernel.runtime",
     "platform.agent_runtime",
     "platform.evidence",
     "platform.operations"
   ],
   "module_id": "attendance",
-  "module_version": "0.1.0-cp2",
+  "package": {
+    "backend": "backend.modules.attendance",
+    "public_api": "backend.modules.attendance.public:import_paths"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "surfaces": {
+    "jobs": [],
+    "ui_routes": [
+      {
+        "navigation_key": "考勤",
+        "path": "/attendance",
+        "surface_id": "management_web"
+      },
+      {
+        "navigation_key": null,
+        "path": "/attendance/records",
+        "surface_id": "management_web"
+      },
+      {
+        "navigation_key": null,
+        "path": "/hr",
+        "surface_id": "management_web"
+      }
+    ]
+  },
   "ownership": {
     "record_types": [
       {
@@ -502,83 +295,16 @@
           "order": 32
         }
       }
-    ],
-    "tables": [
-      {
-        "mode": "formal_writer",
-        "owner_ref": "attendance:owner",
-        "table": "attendance_import_batches"
-      },
-      {
-        "mode": "formal_writer",
-        "owner_ref": "attendance:owner",
-        "table": "attendance_daily_records"
-      }
     ]
   },
-  "package": {
-    "backend": "backend.modules.attendance",
-    "frontend_entry": "frontend/src/views/AttendanceView.vue",
-    "public_api": "backend.modules.attendance.public:import_paths"
+  "activation": {
+    "disabled_error_code": "attendance_module_disabled"
   },
-  "schema_version": "bizhub.runtime-module-manifest.v1",
-  "source": {
-    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
-    "kind": "generic"
-  },
-  "surfaces": {
-    "actions": [
-      {
-        "action_id": "attendance.import",
-        "owner_ref": "attendance:owner",
-        "record_types": [
-          "attendance_import"
-        ]
-      }
-    ],
-    "jobs": [
-      {
-        "entrypoint": "backend.modules.attendance.morning_followup_job:ensure_morning_attendance_followup",
-        "job_id": "attendance.morning-followup",
-        "runtime_ref": "create_task|backend/modules/platform/operations/clawbot_supervisor_service.py|_ensure_morning_attendance_followup(recipient=recipient, account=account, due_at=due_at)"
-      }
-    ],
-    "mcp_tools": [],
-    "migrations": [],
-    "routes": [],
-    "execution_entrypoints": [
-      {
-        "access": "mutating",
-        "gate_required": true,
-        "kind": "external_scheduler_script",
-        "ref": "scripts/import_deli_attendance.py:main"
-      },
-      {
-        "access": "read_only",
-        "gate_required": false,
-        "kind": "read_only_projection",
-        "ref": "frontend/src/erpnext/office.ts:useAttendance"
-      }
-    ],
-    "ui_routes": [
-      {
-        "frontend_entry": "frontend/src/views/AttendanceView.vue",
-        "navigation_key": "考勤",
-        "path": "/attendance",
-        "surface_id": "management_web"
-      },
-      {
-        "frontend_entry": "frontend/src/views/AttendanceView.vue",
-        "navigation_key": null,
-        "path": "/attendance/records",
-        "surface_id": "management_web"
-      },
-      {
-        "frontend_entry": "frontend/src/views/HrView.vue",
-        "navigation_key": null,
-        "path": "/hr",
-        "surface_id": "management_web"
-      }
+  "capabilities": {
+    "provides": [
+      "attendance.import",
+      "operations.supervisor_policy.attendance",
+      "operations.external_sync.attendance"
     ]
   }
 }

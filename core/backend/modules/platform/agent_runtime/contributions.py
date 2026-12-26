@@ -7,7 +7,7 @@ It deliberately has no default customer/Profile and imports no private package.
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import asdict, dataclass, replace, field
+from dataclasses import asdict, dataclass, field, fields as dataclass_fields, replace
 from datetime import date, datetime, timezone
 from hashlib import sha256
 import json
@@ -248,10 +248,39 @@ class AgentRole:
 
 
 @dataclass(frozen=True)
+class AgentRecordExtension:
+    """企业往通用单据加的东西：加栏位、换栏位说明、换钩子。
+
+    单据归谁、写哪个入口、模型用什么标识都不变，仍只在通用模块登记一次。"""
+
+    record_type: str
+    # 新栏位名 → 栏位格式，排在原有栏位后面。
+    fields: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # 已有栏位名 → 这家企业的整句说明。
+    field_notes_zh: dict[str, str] = field(default_factory=dict)
+    # 钩子名 → 这家企业的实现，只认 ``RuntimeRecordSpec`` 上可以不填的钩子。
+    hooks: dict[str, Any] = field(default_factory=dict)
+
+    def apply(self, spec: RuntimeRecordSpec) -> RuntimeRecordSpec:
+        schema = deepcopy(spec.facts_schema)
+        properties = schema["properties"]
+        optional = {item.name for item in dataclass_fields(RuntimeRecordSpec) if item.default is None}
+        if (self.fields.keys() & properties.keys() or self.field_notes_zh.keys() - properties.keys()
+                or self.hooks.keys() - (optional - {"canonical_owner"})):
+            raise ValueError(f"agent_record_extension_invalid:{self.record_type}")
+        properties.update(deepcopy(self.fields))
+        schema["required"] = [*schema["required"], *self.fields]
+        for name, note in self.field_notes_zh.items():
+            properties[name]["description"] = note
+        return replace(spec, facts_schema=schema, **self.hooks)
+
+
+@dataclass(frozen=True)
 class AgentContribution:
     module_id: str
     roles: tuple[AgentRole, ...] = ()
     records: tuple[RuntimeRecordSpec, ...] = ()
+    record_extensions: tuple[AgentRecordExtension, ...] = ()
     query_policies: tuple[AgentQueryPolicy, ...] = ()
     deterministic_source_hashes: tuple[tuple[str, str], ...] = ()
     visual_source_hashes: tuple[tuple[str, str], ...] = ()
@@ -300,9 +329,8 @@ class AgentContracts:
 def agent_provider_modules(registry: Any):
     """收件岗位、消费绑定及编译必须由同一个档案选择，不能与企业处理器重复装配。"""
     reader_enabled = any(
-        job.get("surface") == "worker" and job.get("job_id") == "generic_reader"
-        and job.get("module_id") == "platform.agent_runtime"
-        for job in registry.payload.get("assembly", {}).get("jobs", ())
+        job["job_id"] == "generic_reader" and job["module_id"] == "platform.agent_runtime"
+        for job in registry.job_bindings("worker")
     )
     for module in registry.payload.get("modules", []):
         if module["module_id"] != "platform.agent_runtime" or reader_enabled:
@@ -321,6 +349,7 @@ def assemble_agent_contracts(
     rule_entries: list[AgentRuleEntry] = []
     rules_as_of = rules_as_of if rules_as_of is not None else datetime.now(timezone.utc).date()
     records: dict[str, RuntimeRecordSpec] = {}
+    record_extensions: list[AgentRecordExtension] = []
     query_policies: dict[str, AgentQueryPolicy] = {}
     deterministic_source_hashes: dict[str, dict[str, str]] = {}
     visual_source_hashes: dict[str, dict[str, str]] = {}
@@ -416,6 +445,7 @@ def assemble_agent_contracts(
             if spec.effect == "write" and not canonical_owner:
                 raise ValueError(f"agent_record_owner_missing:{module_id}:{spec.record_type}")
             records[spec.record_type] = replace(deepcopy(spec), canonical_owner=canonical_owner)
+        record_extensions.extend(contribution.record_extensions)
         write_types = {spec.record_type for spec in contribution.records if spec.effect == "write"}
         for code, risk, field_name, preview_record_types in contribution.owner_shape_errors:
             if not all(isinstance(value, str) and value.strip() for value in (code, risk, field_name)):
@@ -426,6 +456,10 @@ def assemble_agent_contracts(
                 raise ValueError(f"agent_owner_shape_error_foreign_record:{module_id}:{code}")
             owner_shape_errors[code] = (risk, field_name, tuple(preview_record_types))
 
+    for extension in record_extensions:
+        if extension.record_type not in records:
+            raise ValueError(f"agent_record_extension_unknown:{extension.record_type}")
+        records[extension.record_type] = extension.apply(records[extension.record_type])
     active_roles = {name for name, role in roles.items() if role.observation_role}
     selected = []
     for spec in records.values():

@@ -1,6 +1,6 @@
 import { isPwaStandalone } from './pwaUpdate'
 import { VIEW_CATALOG } from '@bizhub-desktop-profile/generated/viewCatalog'
-import { erpnextBoot } from './erpnext/session'
+import { closedPages, erpnextBoot } from './erpnext/session'
 import { enabledBlocksOf, viewBlockVisible } from './viewCatalogNavigation'
 
 const CONTROL_ROOM_PREFERENCE_KEY = 'bizhub.product-surface.control-room'
@@ -44,12 +44,12 @@ export function isBizHubDesktopShell() {
   return typeof window !== 'undefined' && typeof window.bizhubDesktop?.getInfo === 'function'
 }
 
-// 企业配置没开的业务块：这条路径上登记的页全被筛掉才藏（同一路径挂几页时有一页开着就留）。
+// 企业配置没开的业务块、关掉的插件带来的页：这条路径上登记的页全被筛掉才藏（同一路径挂几页时有一页开着就留）。
 function hiddenByBlocks(path: string) {
   const views = VIEW_CATALOG.filter((view) => view.route_path === path)
   if (!views.length) return false
   const blocks = enabledBlocksOf(erpnextBoot.value?.bizhub_profile_pack)
-  return !views.some((view) => viewBlockVisible(view, blocks))
+  return !views.some((view) => viewBlockVisible(view, blocks) && !closedPages.value.has(view.block || view.module))
 }
 
 export function canExposePathOnCurrentSurface(path: string) {

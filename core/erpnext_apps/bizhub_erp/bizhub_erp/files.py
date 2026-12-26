@@ -301,8 +301,23 @@ def cache_archive_image(request, response):
         response.vary.update(("Cookie", "Authorization"))
 
 
+def _can_thumbnail(file):
+    source = _source_path(file)
+    if source is None or not source.is_file():
+        return False
+    try:
+        with Image.open(source) as image:
+            return image.width * image.height <= 48_000_000
+    except (OSError, Image.DecompressionBombError):
+        return False
+
+
 def queue_thumbnail(file, method=None):
-    if _is_local_image(file):
+    if _is_local_image(file) and _can_thumbnail(file):
+        url = f"{THUMBNAIL_METHOD}?file={quote(file.name, safe='')}"
+        if file.thumbnail_url != url:
+            file.db_set("thumbnail_url", url, update_modified=False)
+            file.thumbnail_url = url
         frappe.enqueue("bizhub_erp.files.generate_thumbnail", file=file.name, enqueue_after_commit=True)
 
 
@@ -316,5 +331,9 @@ def generate_thumbnail(file):
     if frappe.db.exists("File", file):
         doc = frappe.get_doc("File", file)
         if _is_local_image(doc):
-            return _ensure_thumbnail(doc) is not None
+            if _ensure_thumbnail(doc) is not None:
+                return True
+            if doc.thumbnail_url:
+                doc.db_set("thumbnail_url", None, update_modified=False)
+                frappe.local.flags.commit = True
     return False

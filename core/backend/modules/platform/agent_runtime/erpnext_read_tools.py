@@ -12,7 +12,6 @@ import asyncio
 from collections.abc import AsyncGenerator, Mapping
 import json
 import re
-import time
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -32,6 +31,7 @@ READ_METHODS = frozenset({
     "frappe.client.get_value",
     "frappe.desk.query_report.run",
     "frappe.desk.query_report.get_script",
+    "bizhub_erp.bank_proof_attention.threshold_impact",  # 调阈值前的只读预演，按调用人自己的单据权限算
     LINKED_DOCS_METHOD,
 })
 # 哪个助手用哪把钥匙：读单、总监各用自己的账号，没配就停，不退回用别的钥匙。
@@ -44,6 +44,11 @@ ERP_CALL_TIMEOUT_SECONDS = 30.0
 ERP_LIST_MAX_ROWS = 100
 ERP_REPORT_SEARCH_MAX_ROWS = 50
 _MAX_QUERY_CHARS = 4000
+# 单号、状态、修订链、建单人和时间、来源键：系统自己维护，新建和改单都不填（同扩展包 document_change）。
+_SYSTEM_FIELDS = frozenset({
+    "name", "owner", "creation", "modified", "modified_by", "docstatus", "idx", "amended_from", "parent",
+    "parentfield", "parenttype", "doctype", "naming_series", "bizhub_source_key",
+})
 _LAYOUT_FIELDS = frozenset({"Section Break", "Column Break", "Tab Break", "HTML", "Button", "Fold"})
 _REPORT_LIST_FIELDS = ("name", "report_name", "ref_doctype", "report_type", "module", "is_standard", "prepared_report")
 _QUERY_PLACEHOLDER_RE = re.compile(r"%\(([A-Za-z0-9_]+)\)s")
@@ -683,15 +688,12 @@ async def _execute_direct(erp: Any, name: str, args: dict[str, Any]) -> Any:
                 erp_exc_type="DoesNotExistError",
                 recovery_hint="请先调用 erp_search_doctypes 核对准确的单据类型名称。",
             )
-        from backend.architecture.profile_registry import get_runtime_registry
-
-        system_fields = get_runtime_registry().resolve_capability("platform.operations.composition", "DOCUMENT_SYSTEM_FIELDS")
         fields = [
             {
                 **{key: field[key] for key in ("fieldname", "label", "fieldtype", "options") if field.get(key)},
                 "reqd": bool(field.get("reqd")),
                 **({"read_only": True} if field.get("read_only") else {}),
-                **({"system_managed": True} if field.get("fieldname") in system_fields else {}),
+                **({"system_managed": True} if field.get("fieldname") in _SYSTEM_FIELDS else {}),
             }
             for field in (meta.get("fields") or [])
             if isinstance(field, dict) and field.get("fieldtype") not in _LAYOUT_FIELDS
@@ -926,7 +928,7 @@ async def _execute_direct(erp: Any, name: str, args: dict[str, Any]) -> Any:
     raise _ErpReadCallError(f"未知 ERPNext 查账工具：{name}", error_code="unknown_tool")
 
 
-class _DirectErpReadSession:
+class DirectErpReadSession:
     """兼容 ``simple_reader`` 既有 ``async with server:`` 协议的直连会话（复用共享 HTTP 连接池，0 MCP 握手）。"""
 
     def __init__(self, *, role: str, erp: Any, allowed_tools: tuple[str, ...]) -> None:
@@ -935,7 +937,7 @@ class _DirectErpReadSession:
         self._allowed_tools = tuple(allowed_tools)
         self.server_initialize_result = SimpleNamespace(instructions="")
 
-    async def __aenter__(self) -> _DirectErpReadSession:
+    async def __aenter__(self) -> DirectErpReadSession:
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
@@ -974,13 +976,12 @@ def erpnext_mcp_server(role: str, *, allowed_tools: tuple[str, ...] = READ_TOOLS
     conn_spec = _role_connection_spec(role)
     if conn_spec is None:
         return None
-    return _DirectErpReadSession(role=role, erp=conn_spec, allowed_tools=allowed_tools)
+    return DirectErpReadSession(role=role, erp=conn_spec, allowed_tools=allowed_tools)
 
 
-# “给 AI 的说明”很少变：按账号记 10 分钟，免得每题多连一次；连不上时沿用上次读到的，从没读到过就是空串。
+# “给 AI 的说明”每题现读（共享连接，几十毫秒）：老板刚写的规矩，下一句就要照着答。连不上时沿用上次读到的，从没读到过就是空串。
 _INSTRUCTIONS_MAX_CHARS = 32_768
-_INSTRUCTIONS_TTL_SECONDS = 600.0
-_instructions: dict[str, tuple[float, str]] = {}
+_instructions: dict[str, str] = {}
 
 
 def clear_site_instructions_cache() -> None:
@@ -994,29 +995,37 @@ def clear_site_instructions_cache() -> None:
         pass
 
 
+async def _read_instructions(role: str, method: str = "bizhub_erp.api.agent_instructions") -> Any:
+    """读账本“给 AI 的说明”。走扩展包那个只读口：只读账号没有系统设置的读权，直接读会被拒，公司写的规矩就送不到。"""
+    if not (conn_spec := _role_connection_spec(role)):
+        return ""
+    payload = await _erp_request_json(conn_spec, "GET", f"/api/method/{method}", tool_name=CALL_METHOD, tool_args={"method": method})
+    return (payload.get("message") if isinstance(payload, dict) else payload) or ""
+
+
 async def site_instructions(role: str) -> str:
-    """直读本站 System Settings.agent_instructions（与官方查账口同源，经共享连接池单次请求，10 分钟缓存）。"""
-    cached = _instructions.get(role)
-    if cached and time.monotonic() - cached[0] < _INSTRUCTIONS_TTL_SECONDS:
-        return cached[1]
-    conn_spec = _role_connection_spec(role)
-    if conn_spec is None:
-        return cached[1] if cached else ""
+    """本站“给 AI 的说明”整段（与官方查账口同源）。"""
     try:
-        payload = await _erp_request_json(
-            conn_spec,
-            "POST",
-            "/api/method/frappe.client.get_single_value",
-            tool_name=CALL_METHOD,
-            tool_args={"method": "frappe.client.get_single_value", "args": {"doctype": "System Settings", "field": "agent_instructions"}},
-            json_body={"doctype": "System Settings", "field": "agent_instructions"},
-        )
-        raw = payload.get("message") if isinstance(payload, dict) else payload
-        text = str(raw or "").strip()[:_INSTRUCTIONS_MAX_CHARS]
-    except Exception:  # 连不上：沿用上次的，不让答题因为少了说明而失败
-        return cached[1] if cached else ""
-    _instructions[role] = (time.monotonic(), text)
-    return text
+        _instructions[role] = (await _read_instructions(role)).strip()[:_INSTRUCTIONS_MAX_CHARS]
+    except Exception:  # noqa: BLE001 连不上：沿用上次的，不让答题因为少了说明而失败
+        pass
+    return _instructions.get(role, "")
+
+
+async def company_rules(agent_id: str, *, only_named: bool = False) -> str:
+    """“定制”里写给助手的规矩，挑出这位该看的，接在它自己的说明后面；一条都没有就是空串，说明一字不变。
+
+    每件活现读一次：老板刚改的规矩，下一件就要照着做。读不到就抛错，由那件活按技术故障重来——读单员自己记账，
+    少看一条规矩记错一张，比晚几分钟记更糟（#4835）。
+    """
+    from backend.architecture.profile_registry import get_runtime_registry
+
+    from .agent_model_routing import AGENT_ROUTE_BY_ID
+
+    operations = lambda symbol: get_runtime_registry().resolve_capability("platform.operations.composition", symbol)  # noqa: E731
+    found = await _read_instructions("reader", "bizhub_erp.customize.read_rules")  # 哪几行算规矩由账本那边认，和“规则”页同一个读法
+    rules = operations("manual_rules_for")(AGENT_ROUTE_BY_ID[agent_id].name_zh, "\n".join(found and found["rules"]), only_named=only_named).strip()
+    return f"\n\n## 公司的规矩（老板写的，照着做；上面要的格式和步骤不变）\n{rules}" if rules else ""
 
 
 def method_refusal(tool: str, args: dict[str, Any]) -> str | None:
@@ -1114,6 +1123,22 @@ def _shape(tool: str, params: dict[str, Any], name: str, args: dict[str, Any], d
                 for col in inner.get("columns") or []
                 if isinstance(col, dict)
             ]
+            # 合计行从明细里拿出来另放：预览只给前 50 行，总管看不见末行合计，拿明细一加就加了两遍，毛利答成两倍（#4795，12-26）。
+            # 只认官方标记：add_total_row 的末行是数组；合成行的科目、往来方带单引号；小计行标 bold；毛利表没标记，照它官方页面认首栏 Total。
+            keys = [str(col.get("fieldname")) for col in result["columns"]]
+            marked = [bool(row.get("bold") or (keys and row.get(keys[0]) == "Total")
+                           or any(str(row.get(key) or "").startswith("'") for key in ("account", "party"))) for row in rows]
+            totals = [row for row, hit in zip(rows, marked) if hit]
+            rows = [row for row, hit in zip(rows, marked) if not hit]
+            if inner.get("add_total_row") and inner["result"] and isinstance(inner["result"][-1], list):
+                totals.append(dict(zip(keys, inner["result"][-1])))
+            if totals:
+                result["合计（账本算的）"] = {"rows": totals[-20:], "用法": "要总数直接用这里，rows 只剩明细；indent 大于 0 的明细已算在上一层里，别重复加"}
+            # 账龄表能从开票日算、也能从到期日算，栏名只写 121-Above；总管把开票满 121 天说成“逾期”，265 万对 139 万；
+            # 按到期日算时又把今天才到期的说成逾期（12-24 样板公司）。口径跟着数一起给，不靠手册叮嘱（#4795，12-26）。
+            if "'Accounts " in str(args):
+                result["账龄口径"] = ("range 各栏和 total_due 从到期日算；今天才到期的也算在里面，那部分不是逾期" if "Due Date" in str(args)
+                                      else "range 各栏和 total_due 从开票日算，不是逾期；要逾期按 Due Date 重取")
             # 报表自己给的汇总数和提示语原样带出（Frappe 官方回包的 report_summary、message）：
             # 页面顶上的汇总卡读的就是它，不带出来总管只能自己对明细行再加一遍，容易和页面对不上（#4271）。
             if inner.get("report_summary"):

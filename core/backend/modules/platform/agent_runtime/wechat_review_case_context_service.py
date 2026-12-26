@@ -339,21 +339,7 @@ async def build_wechat_review_case_context(
     formal_links = await _formal_record_links(
         db, review_id=resolved_id, wechat_message_id=wechat_message_id, message_links=message.links if message else ()
     )
-    from .compiler_policy import compiler_policy
-
-    history = []
     spec = get_runtime_record_spec(review_payload["record_type"])
-    if (review_payload["record_type"] == "procurement_batch"
-            and spec is not None and message is not None):
-        reader = compiler_policy().services.read_source_interpretation_history
-        record_payload = review_payload["record_payload"]
-        refs = review_payload.get("source_refs") or record_payload.get("source_refs") or [f"wechat:{message.id}"]
-        catalog = {ref: {} for ref in refs}
-        history = await reader(db, agent_name=spec.agents[0],
-            records=[{"candidate_ref": f"review:{review.id}", "record_type": review_payload["record_type"],
-                      "source_refs": refs, "payload": record_payload}],
-            source_catalog=catalog, source_scope=message.group_name or "")
-
     owner_context = None
     if spec is not None and spec.owner_case_context_reader is not None:
         owner_context = await spec.owner_case_context_reader(
@@ -380,7 +366,6 @@ async def build_wechat_review_case_context(
         "decisions": decisions,
         "formal_record_links": formal_links,
         "formal_record_link_coverage": _formal_record_link_coverage(),
-        "historical_interpretation_context": history,
         "owner_case_context": owner_context,
     }
     # The latest formal timestamp this context actually observed. It is the

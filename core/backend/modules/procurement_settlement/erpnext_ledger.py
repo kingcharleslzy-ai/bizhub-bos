@@ -21,13 +21,7 @@ from backend.modules.platform.operations.public import (
 )
 
 
-LEGACY_LINE_PREFIX = "bizhub:procurements:"
-LEGACY_PAYMENT_PREFIX = "bizhub:procurement_payments:"
 UNSPECIFIED_ENTITY = "未指明主体"
-# 照抄期（11-14 切换）写的占位单位：货品基本单位、应付单行单位一律 Nos、数量 1，真实数量单位在三个文字栏里。
-PLACEHOLDER_UOM = "Nos"
-
-
 # ------------------------------------------------------------------ 配置和连接
 
 
@@ -107,7 +101,7 @@ async def read_procurement_archive_original(erp, file, key, *, parents):
     return matches[0]
 
 
-async def migrated_purchase_record(erp, row_id, *, doctype=None, names=None, with_messages=False):
+async def migrated_purchase_record(erp, row_id, *, doctype=None, names=None):
     """Read the frozen purchase line from its native document, retaining only links to that line."""
 
     key = f"procurements:{row_id}"
@@ -130,17 +124,6 @@ async def migrated_purchase_record(erp, row_id, *, doctype=None, names=None, wit
     row = originals[0]
     if any(other != row for other in originals[1:]):
         raise LedgerError("同一历史采购行的原档不一致")
-    if with_messages:
-        messages = [row["source_wechat_message_id"]] if row.get("source_wechat_message_id") else []
-        links = await erp.list("File", fields=fields, filters=[
-            *parent_filters, ["bizhub_source_key", "like", "opening:procurement_evidence_links:%"]])
-        for file in links:
-            if (file["attached_to_doctype"], file["attached_to_name"]) in parents:
-                link = await read_procurement_archive_original(
-                    erp, file, file["bizhub_source_key"].removeprefix("opening:"), parents=parents)
-                if link.get("procurement_id") == row_id and link.get("wechat_message_id"):
-                    messages.append(link["wechat_message_id"])
-        row["message_ids"] = list(dict.fromkeys(messages))
     return row
 
 
@@ -186,27 +169,13 @@ class Ledger:
     @classmethod
     def open(cls) -> "Ledger":
         config = ledger_config()
-        return cls(ErpClient(config), config)
+        return cls(ErpClient.for_books(config), config)
 
     async def close(self) -> None:
         await self.erp.close()
 
     async def _have(self, doctype: str, name: str) -> bool:
         return bool(await self.erp.list(doctype, fields=["name"], filters=[["name", "=", name]]))
-
-    async def merge_supplier(self, source: str, target: str) -> None:
-        """主体合并：供应方在账本里用它自带的改名——目标已有就改名并合并，目标没有就直接改名（一次请求，不先建目标）。
-        它那边没有源供应方就不用动。"""
-
-        from backend.kernel.runtime.public import is_preview_only
-
-        if source == target or not await self._have("Supplier", source):
-            return
-        merge = await self._have("Supplier", target)
-        if is_preview_only():
-            return                          # 只预览：核对到这里为止，不真改名
-        await self.erp.call("frappe.client.rename_doc", doctype="Supplier", old_name=source, new_name=target,
-                            merge=1 if merge else 0)
 
     # ---------------------------------------------------------- 认单
 
@@ -237,22 +206,6 @@ class Ledger:
                 return doctype, row
         return None
 
-    async def supplier_payable(self, as_of: date) -> dict[str, Decimal]:
-        """ERPNext 应付汇总。预付款在报表中按负数计。"""
-        result = await self.erp.call("frappe.desk.query_report.run", report_name="Accounts Payable Summary", filters={
-            "company": self.config.company, "report_date": as_of.isoformat(), "ageing_based_on": "Posting Date",
-            "range": "30, 60, 90, 120",
-        }, ignore_prepared_report=True)
-        if not isinstance(result, dict) or not isinstance(result.get("result"), list):
-            raise LedgerUnavailable("账本返回不完整：应付汇总")
-        totals: dict[str, Decimal] = {}
-        for row in result["result"]:
-            if isinstance(row, dict) and row.get("party"):
-                name = str(row["party"])
-                totals[name] = totals.get(name, Decimal(0)) + Decimal(str(row.get("outstanding") or 0))
-        return totals
-
-
 async def source_revised(ledger: "Ledger", identities: Any) -> bool:
     """这些采购行在账本里被后来的决定改过或撤过：原生修订链上有作废的旧版（更正、重搬、值班台修订、作废都会留下）。
     只记过、没改过的不算；一张都没记过的更不算（切换前只在本地的来源照常补记）。"""
@@ -268,16 +221,16 @@ async def source_revised(ledger: "Ledger", identities: Any) -> bool:
 
 
 async def require_distinct_supplier_payment(db, *, supplier: str, party_id: int, amount: Decimal, day: date,
-                                            source_message_ids: Any, source_message_id: int) -> None:
+                                            source_message_ids: Any, source_message_id: int, own_source_key: str = "") -> list[str]:
     """没流水号的付供应方：走收付款共用查重，同供应方同一天同金额已有付款（这次引用的来源消息记下的除外）就先停下交值班台。"""
 
     from backend.modules.platform.operations.public import require_distinct_payment
 
     ledger = Ledger.open()
     try:
-        await require_distinct_payment(db, ledger.erp, payment_type="Pay", party_type="Supplier", party=supplier,
+        return await require_distinct_payment(db, ledger.erp, payment_type="Pay", party_type="Supplier", party=supplier,
                                        party_id=party_id, amount=amount, day=day, window_days=0,
-                                       own_source_messages={int(value) for value in source_message_ids},
+                                       own_source_messages={int(value) for value in source_message_ids}, own_source_key=own_source_key,
                                        record_type="procurement_payment_evidence", source_message_id=source_message_id)
     finally:
         await ledger.close()

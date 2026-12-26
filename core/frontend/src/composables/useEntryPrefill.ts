@@ -35,7 +35,7 @@ export function useEntryPrefill(options: {
         return
       }
       options.apply(result)
-      const doubtful = (result.lines || []).filter(line => line.state !== 'green').length
+      const doubtful = (result.lines || []).filter(line => line.state !== 'green' || line.doubt).length
         + (result.party && (result.party.state === 'yellow' || result.party.state === 'red') ? 1 : 0)
       note.value = doubtful ? `已预填，${doubtful} 处要核对` : '已预填'
     } catch (error) {
@@ -48,6 +48,7 @@ export function useEntryPrefill(options: {
   /** 选了文件或拍了照：票据、表格总是预填；照片只在有模型时识别（没模型就只当原件挂单）。 */
   function fromFile(blob: Blob, name: string) {
     if (isZeroModelFile(name) || (blob.type.startsWith('image/') && canModel.value)) return run({ file: blob, name })
+    if (blob.type.startsWith('image/') && options.scene()) note.value = '照片已留作原件。还没接上能看图的大模型，内容请手填'
     return Promise.resolve()
   }
   function fromText(text: string) {

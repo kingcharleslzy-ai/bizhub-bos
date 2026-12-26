@@ -573,60 +573,6 @@ async def recover_abandoned_decision_applies(db: AsyncSession, *, agent_name: st
     return requeued
 
 
-async def requeue_business_agent_semantic_sources(
-    *,
-    db: AsyncSession,
-    message_ids: list[int],
-    adapter: SemanticGroupAgentAdapter,
-    actor: str,
-    reason: str,
-) -> dict[str, Any]:
-    """Requeue an explicit compatible source set.
-
-    This legacy-compatible helper validates existence and business scope, but
-    caller-supplied IDs are not proof that a persisted SourceCluster is
-    complete.  Operational recovery must use
-    :func:`requeue_business_agent_semantic_cluster` instead.
-    """
-
-    source_ids = list(
-        dict.fromkeys(
-            value
-            for item in message_ids
-            if (value := int(item)) > 0
-        )
-    )
-    if not source_ids:
-        raise ValueError("source message set is empty")
-    if len(source_ids) > 100:
-        raise ValueError("source message set exceeds bounded limit")
-    messages = by_message_time((await load_source_messages(db, source_ids)).values())
-    if {message.id for message in messages} != set(source_ids):
-        raise ValueError("source message set is incomplete")
-    if not _same_business_scope(messages, adapter=adapter):
-        raise ValueError("source message set crosses agent business scope")
-    active_messages = [message for message in messages if not _is_recalled_message(message)]
-    requeued = await _requeue_messages(
-        db,
-        messages=active_messages,
-        adapter=adapter,
-        queue_reason="business_agent_semantic_source_set_reprocess",
-        audit={
-            "actor": str(actor or "operator"),
-            "reason": str(reason or "explicit_source_set_reprocess"),
-            "source_message_ids": [int(message.id) for message in active_messages],
-        },
-    )
-    return {
-        "agent_name": adapter.agent_name,
-        "business_date": adapter.business_date_resolver(messages[0]),
-        "requeued_message_ids": requeued,
-        "source_count": len(requeued),
-        "queue_reason": "business_agent_semantic_source_set_reprocess",
-        "persistent_cluster_completeness_proven": False,
-    }
-
-
 class _NoTechnicalFailure(ValueError):
     """技术补救重排时，这批来源最近一次读都已不是技术失败。"""
 
@@ -1101,9 +1047,11 @@ async def restore_source_cluster_projection(
         cluster_result = json.loads(str(cluster.result_json or "") or "{}")
     except json.JSONDecodeError:
         cluster_result = {}
-    quarantined_source_ids = set(
-        _source_ids_from_refs((cluster_result or {}).get("source_quarantined_refs") or [])
-    )
+    # 整批读坏时批次不列隔离名单；照“读完”投回去，这条消息就悄悄没了。最近一次读仍是技术失败的一样留着。
+    quarantined_source_ids = set(_source_ids_from_refs([
+        *((cluster_result or {}).get("source_quarantined_refs") or []),
+        *await latest_source_technical_failures(db, source_refs=[str(member.source_ref) for member in members]),
+    ]))
     pending_reviews = {
         int(review.wechat_message_id): review
         for review in await list_wechat_reviews(source_ids=source_message_ids, statuses=("pending",))

@@ -11,11 +11,11 @@ import {
   Bell,
   Bot,
   BriefcaseBusiness,
+  FileText,
   Flame,
   Inbox,
   LogOut,
   Mail,
-  ChevronsUpDown,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightOpen,
@@ -23,8 +23,8 @@ import {
   Package,
   RefreshCw,
   Scissors,
-  Search,
   Settings,
+  SlidersHorizontal,
   ShoppingCart,
   Sparkles,
   TrendingUp,
@@ -38,6 +38,7 @@ import { getSupervisorAlerts, getSupervisorViews } from './api'
 import type { ViewCatalogEntry } from './profileContract'
 import { sectionBadgeKey, toPositiveCount, useNavBadges, type NavBadge } from './composables/useNavBadges'
 import { useDesktopAttention } from './composables/useDesktopAttention'
+import { loadAssistants } from './composables/useAssistants'
 import { useWindowChrome } from './composables/useWindowChrome'
 import UiDetailPanel from './components/ui/UiDetailPanel.vue'
 import CrystalProfileLookup from './components/CrystalProfileLookup.vue'
@@ -50,7 +51,9 @@ import { isPwaStandalone } from './pwaUpdate'
 import { authEpoch, canAccessPath, currentSiteStage, ENTRY_PERMISSION, getCurrentAccountName, hasPermission, isAuthenticated, isEntryOnlyAccount, isGenericSite, logout, siteBackupWarning } from './stores/auth'
 import { desktopNotificationBridge, pausePwaNotifications, type PwaNotificationState } from '@bizhub-shared/pwaNotifications'
 import CardActionDialog from './components/CardActionDialog.vue'
-import DirectorLauncher from './components/DirectorLauncher.vue'
+import { closeSettings, openSettings, settingsWindowTab } from './composables/settingsWindow'
+import { menuRows } from './composables/leftMenu'
+import TvRemote from './components/TvRemote.vue'
 import SupervisorSidebar from './components/supervisor/SupervisorSidebar.vue'
 import { useSupervisorStore } from './composables/useSupervisorStore'
 import PrivacyEyeToggle from './components/ui/PrivacyEyeToggle.vue'
@@ -77,6 +80,9 @@ import {
 
 // 全站单据卡（#4009）：点开单据才加载。
 const ErpnextDocumentCard = defineAsyncComponent(() => import('./components/ErpnextDocumentCard.vue'))
+const MenuEditor = defineAsyncComponent(() => import('./components/customize/MenuEditor.vue'))
+// 设置小窗口：点开才加载。
+const SettingsWindow = defineAsyncComponent(() => import('./components/settings/SettingsWindow.vue'))
 const route = useRoute()
 const { t } = useI18n()
 const router = useRouter()
@@ -144,7 +150,7 @@ const { leadingInset: chromeLeadingInset, trailingInset: chromeTrailingInset } =
 // macOS 窗口态三个按钮比收起后的窄栏还宽：展开按钮只能挪到右边顶栏、紧跟在按钮后面；其他情况它留在窄栏正中，和下面一列图标对齐。
 const chromeLeadOverflow = computed(() => chromeLeadingInset.value > SIDEBAR_COLLAPSED_WIDTH)
 const layoutStyle = computed(() => ({
-  '--sidebar-width': `${effectiveSidebarCollapsed.value ? SIDEBAR_COLLAPSED_WIDTH : sidebarWidth.value}px`,
+  '--sidebar-width': `${effectiveSidebarCollapsed.value ? SIDEBAR_COLLAPSED_WIDTH : Math.max(sidebarWidth.value, menuEditing.value ? MENU_EDITOR_WIDTH : 0)}px`,
   // 总管边栏展开时贴着窗口右边：Windows 窗口态整栏再加宽“- □ ×”那 138 像素让给它们，总管顶栏里能用的宽度和其他平台一样。
   '--supervisor-dock-width': showSupervisorDock.value ? `${supervisorWidth.value + chromeTrailingInset.value}px` : '0px',
   '--shell-chrome-left': `${chromeLeadingInset.value}px`,
@@ -244,24 +250,27 @@ provide(aiBadgeKey, computed(() => ({
   failed: supervisorAlertState.value === 'error',
 })))
 
-// 左侧导航的图标：名字由各模块的导航登记给（backend/kernel/ui_shell/view_navigation.py 等），这里只认这几个。
+// 左侧导航的图标：名字写在菜单单里（官方那套小写短横线名），这里只认这几个，别的用通用图标。
 const NAV_ICONS: Record<string, Component> = {
-  Activity,
-  BriefcaseBusiness,
-  Flame,
-  Inbox,
-  Mail,
-  Monitor,
-  NotebookPen,
-  Package,
-  Scissors,
-  ShoppingCart,
-  Sparkles,
-  TrendingUp,
-  TriangleAlert,
-  Truck,
-  Waypoints,
+  activity: Activity,
+  'briefcase-business': BriefcaseBusiness,
+  'file-text': FileText,
+  flame: Flame,
+  inbox: Inbox,
+  mail: Mail,
+  monitor: Monitor,
+  'notebook-pen': NotebookPen,
+  package: Package,
+  scissors: Scissors,
+  'shopping-cart': ShoppingCart,
+  'sliders-horizontal': SlidersHorizontal,
+  sparkles: Sparkles,
+  'trending-up': TrendingUp,
+  'triangle-alert': TriangleAlert,
+  truck: Truck,
 }
+// 客户自己的 /ext/ 页登记的是 ShoppingCart 这种写法，换成同一种再找。
+const navIcon = (name: string): Component => NAV_ICONS[name.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase()] ?? Waypoints
 
 const supervisorExtViews = shallowRef<ViewCatalogEntry[] | null>(null)
 let extViewsLoadedFor: string | null = null
@@ -297,8 +306,8 @@ function normalizeCurrentPath(path: string) {
   return withoutLegacy === '/' ? DESKTOP_HOME_PATH : withoutLegacy
 }
 
-// Sidebar is derived from the generated view catalog (nav fields) plus validated
-// runtime /ext/* customViews projected for the current login; badges stay on the badge pipeline below.
+// 左边一级菜单按账本官方那张菜单单摆（composables/leftMenu.ts），能不能看照视图目录和本人权限；
+// 二级页签照视图目录。角标走下面那条。
 const sectionNavItems = computed<SectionNavItem[]>(() => deriveSectionNavItems(effectiveViewCatalog.value, activePath.value, navAccess))
 
 function isSectionActive(prefix: string) {
@@ -306,7 +315,7 @@ function isSectionActive(prefix: string) {
 }
 
 function isAiActive() {
-  return isSectionActive('/agents')
+  return isSectionActive('/customize/assistants')
 }
 
 type ModuleNavGroup = {
@@ -321,17 +330,14 @@ function longestActivePrefix(groups: ReturnType<typeof deriveModuleNavGroups>) {
     .reduce((longest, prefix) => (prefix.length > longest.length ? prefix : longest), '')
 }
 
-const moduleNavGroups = computed<ModuleNavGroup[]>(() => deriveModuleNavGroups(effectiveViewCatalog.value, navAccess)
+const moduleNavGroups = computed<ModuleNavGroup[]>(() => deriveModuleNavGroups(menuRows.value, effectiveViewCatalog.value, navAccess)
   .map((group, _index, groups) => ({
     label: group.label,
-    items: group.items.map((item) => {
-      const icon = Object.prototype.hasOwnProperty.call(NAV_ICONS, item.icon) ? NAV_ICONS[item.icon]! : Waypoints
-      return {
-        ...item,
-        icon,
-        active: () => item.activePrefixes.includes(longestActivePrefix(groups)),
-      }
-    }),
+    items: group.items.map((item) => ({
+      ...item,
+      icon: navIcon(item.icon),
+      active: () => item.activePrefixes.includes(longestActivePrefix(groups)),
+    })),
   })))
 
 function isSectionNavItemActive(item: SectionNavItem) {
@@ -421,10 +427,11 @@ provide(settingsShellKey, {
   logout: handleLogout,
   notificationState,
   openNotificationSettings: () => notificationSettings.value?.open(),
+  editMenu: computed(() => (canEditMenu.value ? editMenu : undefined)),
 })
 const accountInitial = computed(() => (accountName.value || '').trim().slice(0, 1) || '我')
 const accountMenu = computed(() => [
-  { label: '设置', icon: Settings, onClick: () => { closeSidebar(); void router.push('/settings') } },
+  { label: '设置', icon: Settings, onClick: () => { closeSidebar(); openSettings() } },
   ...(notificationsAvailable ? [{ label: notificationButtonText(), icon: Bell, onClick: () => notificationSettings.value?.open() }] : []),
   ...(!isDesktopShell ? [{ label: '检查更新', icon: RefreshCw, onClick: () => { checkWebUpdate() } }] : []),
   { label: '退出账号', icon: LogOut, onClick: () => { void handleLogout() } },
@@ -442,7 +449,6 @@ function closeSidebar() {
   sidebarOpen.value = false
 }
 
-const directorLauncher = ref<InstanceType<typeof DirectorLauncher> | null>(null)
 // 电视这类按角色落脚的账号：小眼睛、闲置回大屏、返回键回大屏、左栏“回大屏”。
 const { landing: screenLanding } = useScreenAccount()
 
@@ -461,7 +467,8 @@ onBeforeUnmount(() => {
   supervisor.setUiActionNavigator(null)
 })
 const supervisorDockAvailable = computed(() => route.name !== 'login'
-  && !isStandaloneRoute.value
+  // 只有录入权的员工没有侧栏，勾了他能找的助手时录入页也摆得下这一栏。
+  && (!isStandaloneRoute.value || route.name === 'entry-workbench')
   && !isImmersiveRoute.value
   && !isMobileProductRoute.value
   && wideViewport.value
@@ -471,7 +478,6 @@ const showSupervisorDock = computed(() => supervisorDockAvailable.value && super
 watch([showSupervisorDock, compactDesktopViewport], ([dockOpen, compact]) => {
   if (!dockOpen || !compact) userExpandedInCompact.value = false
 })
-watch(supervisorDockAvailable, (value) => { supervisor.dockAvailable.value = value }, { immediate: true })
 // 官方流式轻展示动作：桌面端与电视大屏受控跳页；手机端“问”页绝不自动跳走，仅在回复下方留轻按钮。
 supervisor.setUiActionNavigator((action) => {
   if (isMobileProductRoute.value) return
@@ -486,10 +492,33 @@ function toggleSupervisorDock() {
   supervisor.setSidebarOpen(!supervisorOpen.value)
 }
 
-function openDirectorLauncher() {
-  closeSidebar()
-  void directorLauncher.value?.openLauncher()
+// 打开和某位助手的对话：录单页上的“问某某”走 /ask?assistant=… 到这里。摆得下边栏就开边栏，否则去手机“问”页。
+async function openAssistant(name: string) {
+  await loadAssistants()
+  if (!supervisor.askable.value.includes(name)) return void toast.info(`「${name}」停用了，或者改了名`)
+  if (!supervisor.talkTo(name)) return void toast.info('先把手上这句等完、这张卡办完，再换一位')
+  if (supervisorDockAvailable.value) supervisor.setSidebarOpen(true)
+  else void router.push('/mobile/ask')
+  void supervisor.loadSession(true)
 }
+watch(() => route.query.assistant, (name) => {
+  if (!name) return
+  void router.replace({ query: { ...route.query, assistant: undefined } })
+  void openAssistant(String(name))
+}, { immediate: true })
+
+// 调整菜单（从设置的“外观”进）：就在左边原地改。电视这类账号和在线试用不给；收起着就先展开，改的时候放宽一点好放下几个按钮。
+const menuEditing = ref(false)
+const canEditMenu = computed(() => !screenLanding.value && !isOnlineTrial() && !isMobileProductRoute.value && !isStandaloneRoute.value && !isImmersiveRoute.value)
+const MENU_EDITOR_WIDTH = 236
+function editMenu() {
+  closeSettings()
+  if (effectiveSidebarCollapsed.value) toggleSidebarCollapsed()
+  sidebarOpen.value = true
+  menuEditing.value = true
+}
+watch([effectiveSidebarCollapsed, canEditMenu], ([collapsed, allowed]) => { if (collapsed || !allowed) menuEditing.value = false })
+watch(() => erpnextBoot.value?.user, () => { menuEditing.value = false })
 
 function handleAppKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && sidebarOpen.value) closeSidebar()
@@ -614,8 +643,9 @@ onBeforeUnmount(() => {
   <div v-if="route.name === 'login'" class="login-layout">
     <RouterView />
   </div>
-  <div v-else-if="isStandaloneRoute" class="standalone-layout">
+  <div v-else-if="isStandaloneRoute" class="standalone-layout" :class="{ 'standalone-layout--dock': showSupervisorDock }" :style="layoutStyle">
     <RouterView />
+    <SupervisorSidebar v-if="showSupervisorDock" @resizing="supervisorResizing = $event" />
   </div>
   <div v-else-if="isImmersiveRoute" class="immersive-layout">
     <RouterView />
@@ -656,6 +686,8 @@ onBeforeUnmount(() => {
           <span v-if="t('app.shell.companyName')" class="brand-sub">{{ t('app.shell.companyName') }}</span>
         </span>
       </div>
+      <MenuEditor v-if="menuEditing" :views="effectiveViewCatalog" :access="navAccess" :icon-of="navIcon" @done="menuEditing = false" />
+      <template v-else>
       <nav class="module-nav" aria-label="模块">
         <div v-for="group in moduleNavGroups" :key="group.label" class="nav-group">
           <div class="nav-group__label" aria-hidden="true">{{ group.label }}</div>
@@ -719,27 +751,21 @@ onBeforeUnmount(() => {
         </div>
       </nav>
       <div class="sidebar-footer">
-        <RouterLink v-if="screenLanding" class="sidebar-update-btn sidebar-search-btn" :to="screenLanding.path">
-          <span class="sidebar-btn-text">回{{ screenLanding.label }}</span>
+        <RouterLink v-if="screenLanding" class="sidebar-back" :to="screenLanding.path">
+          回{{ screenLanding.label }}
         </RouterLink>
-        <Tooltip text="搜页面、跳单据（⌘K / Ctrl+K）" side="right" :hover-delay="300">
-          <button class="sidebar-update-btn sidebar-search-btn" type="button" aria-label="搜页面" @click="openDirectorLauncher">
-            <Search :size="15" :stroke-width="1.8" aria-hidden="true" />
-            <span class="sidebar-btn-text">搜页面</span>
-          </button>
-        </Tooltip>
         <!-- 账户名：点开是设置、系统通知、（网页版）检查更新、退出账号 -->
         <Dropdown :options="accountMenu" side="top" align="start" :offset="6">
           <template #trigger>
             <button class="account-trigger" type="button" :aria-label="`${accountName}：设置、通知、退出账号`" :title="effectiveSidebarCollapsed ? accountName : undefined">
               <span class="account-avatar" aria-hidden="true">{{ accountInitial }}</span>
               <span class="account-name">{{ accountName }}</span>
-              <ChevronsUpDown class="account-chevron" :size="14" :stroke-width="1.8" aria-hidden="true" />
             </button>
           </template>
         </Dropdown>
         <PwaNotificationSettings v-if="notificationsAvailable" ref="notificationSettings" :state="notificationState" />
       </div>
+      </template>
       <div
         v-if="!effectiveSidebarCollapsed"
         class="sidebar-resizer"
@@ -807,17 +833,17 @@ onBeforeUnmount(() => {
         </template>
       </section>
         <PrivacyEyeToggle v-if="screenLanding" class="main-topbar__privacy" />
-        <Tooltip v-if="supervisorDockAvailable" :text="supervisorOpen ? '收起总管（⌘J）' : '展开总管（⌘J）'" :hover-delay="300">
+        <Tooltip v-if="supervisorDockAvailable" :text="`${supervisorOpen ? '收起' : '展开'}${supervisor.who.value}（⌘J）`" :hover-delay="300">
           <button
             type="button"
             class="main-topbar__supervisor"
             :class="{ active: supervisorOpen }"
             :aria-pressed="supervisorOpen"
-            aria-label="总管"
+            :aria-label="supervisor.who.value"
             @click="toggleSupervisorDock"
           >
             <PanelRightOpen :size="15" :stroke-width="1.8" aria-hidden="true" />
-            <span>总管</span>
+            <span>{{ supervisor.who.value }}</span>
           </button>
         </Tooltip>
       </header>
@@ -845,9 +871,9 @@ onBeforeUnmount(() => {
     </ReadBlock>
   </UiDetailPanel>
   <ErpnextDocumentCard v-if="!isMobileProductRoute && activeErpDocument && route.name !== 'login'" />
+  <SettingsWindow v-if="settingsWindowTab !== null && route.name !== 'login'" />
   <CardActionDialog />
-  <!-- 录单专用账号只开录入页，不装“搜页面”（它会读总管视图目录，那里不归录单账号）。 -->
-  <DirectorLauncher v-if="!isEntryOnlyAccount() && !hasPermission('desk.open')" ref="directorLauncher" />
+  <TvRemote v-if="!isEntryOnlyAccount() && !hasPermission('desk.open')" :views="effectiveViewCatalog" :access="navAccess" />
   <!-- 办完事右下角浮出一句话：整个客户端只装这一次（frappe-ui 自带），放在最外层，不占页面排版。 -->
   <ToastProvider />
 </template>

@@ -1,7 +1,7 @@
 """Optional external CLI slot backed by official PyPI ``agent-client-protocol`` (Apache-2.0).
 
 默认禁用（极轻无感模式），仅在显式配置 ``enabled=True`` 时经官方 ``acp.spawn_agent_process`` 启动外部 CLI
-（``opencode`` / ``codex`` / ``gemini`` / ``claude``），并通过声明式只读权限回调拦截非只读工具与命令执行。
+（``opencode`` / ``codex`` / ``gemini``），并通过声明式只读权限回调拦截非只读工具与命令执行。
 """
 
 from __future__ import annotations
@@ -71,7 +71,6 @@ PRESET_ACP_PROFILES: Mapping[str, AcpCliProfile] = {
     "opencode": AcpCliProfile(name="opencode", command="opencode", args=("acp",)),
     "codex": AcpCliProfile(name="codex", command="codex-acp"),
     "gemini": AcpCliProfile(name="gemini", command="gemini", args=("--experimental-acp",)),
-    "claude": AcpCliProfile(name="claude", command="claude-agent-acp"),
 }
 
 
@@ -175,6 +174,10 @@ class AcpRunResult:
     updates: list[dict[str, Any]] = field(default_factory=list)
     permission_decisions: list[dict[str, Any]] = field(default_factory=list)
     initialize_result: dict[str, Any] = field(default_factory=dict)
+    model: str = ""
+    requests: int = 1
+    input_tokens: int = 0
+    output_tokens: int = 0
 
 
 UpdateCallback = Callable[[dict[str, Any]], Awaitable[None] | None]
@@ -189,6 +192,22 @@ def _extract_update_text(update: Any) -> str:
     if isinstance(content, list):
         return "".join(str(getattr(part, "text", "") or "") for part in content if getattr(part, "type", None) == "text")
     return ""
+
+
+def _usage_fields(session: Any, response: Any, updates: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """这一轮用的模型和字数，取协议自带的标准字段：会话的模型选项、提问回执里的用量；每问一次模型工具报一条用量更新。
+    协议的输入字数不含命中缓存的，这里加上，和直接问模型那条路记的口径一样。"""
+
+    model = next((str(option.current_value) for option in getattr(session, "config_options", None) or ()
+                  if getattr(option, "category", None) == "model" and getattr(option, "current_value", None)), "")
+    usage = getattr(response, "usage", None)
+    return {
+        "model": model,
+        "requests": max(1, sum(item.get("sessionUpdate") == "usage_update" for item in updates)),
+        "input_tokens": sum(int(getattr(usage, key, None) or 0)
+                            for key in ("input_tokens", "cached_read_tokens", "cached_write_tokens")),
+        "output_tokens": int(getattr(usage, "output_tokens", None) or 0),
+    }
 
 
 class AcpCliSlot:
@@ -296,6 +315,7 @@ class AcpCliSlot:
                     updates=updates,
                     permission_decisions=permission_decisions,
                     initialize_result=init_resp.model_dump(by_alias=True, exclude_none=True) if hasattr(init_resp, "model_dump") else {},
+                    **_usage_fields(sess, prompt_resp, updates),
                 )
 
         try:

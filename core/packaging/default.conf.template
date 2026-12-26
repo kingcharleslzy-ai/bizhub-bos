@@ -16,8 +16,20 @@ map $uri $desk_eval {
     ~^/desk(/|$) "'unsafe-eval'";
 }
 
+# 表单只准交给本站；只有“允许外面的 AI 登录”那一页，点完要跳回本人电脑（只准跳回本机，#4834）。
+map $uri $form_action {
+    default "'self'";
+    ~^/api/method/frappe\.integrations\.oauth2\.authorize$ "'self' http://localhost:* http://127.0.0.1:*";
+}
+
+# 平时打开 /login 去我们的登录页；外面的 AI 带人来登录授权时，用账本官方的登录页，登完接着回到“允许”那一页。
+map "$uri $args" $own_login_page {
+    default 0;
+    "~^/login (?!.*oauth2\.authorize)" 1;
+}
+
 server {
-    set $page_csp "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; form-action 'self'; script-src 'self' 'unsafe-inline' $desk_eval; style-src 'self' 'unsafe-inline' data:; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://$http_host wss://$http_host; frame-src 'self' blob: data:; worker-src 'self' blob:; media-src 'self' blob: data:";
+    set $page_csp "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'self'; form-action $form_action; script-src 'self' 'unsafe-inline' $desk_eval; style-src 'self' 'unsafe-inline' data:; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://$http_host wss://$http_host; frame-src 'self' blob: data:; worker-src 'self' blob:; media-src 'self' blob: data:";
     listen 127.0.0.1:8080;
     absolute_redirect off;
     server_name _;
@@ -113,7 +125,19 @@ server {
         proxy_read_timeout 3600s;
     }
 
-    location = /login { return 302 /app/login; }
+    # 外面的 AI 用本人账号登录（账本官方的登录授权）：官方照请求里的网址拼登录地址，这几处要带客户自己的域名，
+    # 换成内部站名外面打不开（#4834）。是哪个站由账本容器自己的头指定。
+    location ~ ^/(?:login$|website_script\.js$|api/v2/mcp$|\.well-known/(?:oauth-|openid-)|api/method/frappe\.integrations\.oauth2\.) {
+        if ($own_login_page) { return 302 /app/login; }
+        proxy_pass http://${ERPNEXT_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+    }
 
     location = /_desk_access {
         internal;
@@ -124,18 +148,14 @@ server {
         proxy_pass http://${RUNTIME_UPSTREAM}/api/auth/desk-access;
     }
 
-    location = /_cost_rpc_access {
-        internal;
-        proxy_method GET;
-        proxy_pass_request_body off;
-        proxy_set_header Content-Length "";
-        proxy_set_header Host $host;
-        proxy_pass http://${RUNTIME_UPSTREAM}/api/auth/cost-rpc-access;
-    }
-
     location @desk_login_redirect {
         # 外层只允许无查询串的客户端页面，片段留在浏览器，后台仍走租约核验。
         return 302 "/app/login#redirect=$desk_return";
+    }
+
+    # 没有后台权限的员工（设完新密码，官方固定送去后台）：回我们的首页，不给一页 403。
+    location @no_desk {
+        return 302 /app/;
     }
 
     location ^~ /ext/ {
@@ -150,7 +170,9 @@ server {
     }
 
     # /hrms：官方人事应用的员工手机自助页（请假、报销、考勤），企业配置开了 hr 业务块时公开安装器才装人事应用（第四期 4.2 c）。
-    location ~ ^/(?:desk(?:/|$)|hrms(?:/|$)|api/(?:method|resource|v2)/|printview(?:/|$)|assets/|files/|private/files/) {
+    # /backups：账本后台“下载备份”页给出的下载地址，只有系统管理员下得到，由官方自己核；不放行时备份做好了却下不来。
+    # /update-password：重设密码、新成员设密码的信里那个链接，官方自带的一页，凭信里的一次性口令才改得动；不放行时点开是 404。
+    location ~ ^/(?:desk(?:/|$)|hrms(?:/|$)|update-password$|api/(?:method|resource|v2)/|print(?:view|preview)(?:/|$)|assets/|files/|private/files/|backups/) {
         proxy_pass http://${ERPNEXT_UPSTREAM};
         proxy_http_version 1.1;
         proxy_set_header Host ${ERPNEXT_SITE};
@@ -163,11 +185,7 @@ server {
         location ~ ^/desk(?:/|$) {
             auth_request /_desk_access;
             error_page 401 = @desk_login_redirect;
-            proxy_pass http://${ERPNEXT_UPSTREAM};
-        }
-
-        location ~ ^/api/(?:v[12]/)?method/(?:erpnext\.stock\.get_item_details(?:\.|/|$)|frappe\.desk\.reportview\.export_query(?:/|$)) {
-            auth_request /_cost_rpc_access;
+            error_page 403 = @no_desk;
             proxy_pass http://${ERPNEXT_UPSTREAM};
         }
     }

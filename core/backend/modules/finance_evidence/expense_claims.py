@@ -1,7 +1,7 @@
 """不装人事模块的通用费用报销（三方合议 6.1“费用报销和办公材料”、6.4“第 4 批的可选员工报销”）。
 
 为什么这样记：员工垫款报销是两件事，审批时费用已经发生、公司欠员工；付款时只是还员工的钱。所以
-- 申请（待审批）只开原生待办给审批人，不记账；
+- 申请（待审批）由员工在录入页交，只开原生待办给审批人，不记账（``entry.expense``，批准也从那条待办点进来）；
 - 批准后记一张原生日记账凭证：借费用科目、贷员工往来（往来方类型 Employee，用站内已有职工，不凭登录名编造）；
 - 银行付款再记一张银行凭证：借员工往来（挂批准那张凭证）、贷资金科目，只清往来，不再记一次费用；
 - 每步按报销键查已记的凭证（来源键），同一单重投不再记、不再付；未付不记成已付，供应商预付款不算已发生费用，
@@ -18,9 +18,9 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from .native_funds import FundsRefused, _ensure_todo, _close_todos, _get_list, _need, money
+from .native_funds import FundsRefused, _get_list, _need, money
 
-STAGES = ("submitted", "approved", "paid")
+STAGES = ("approved", "paid")
 _CENT = Decimal("0.01")
 
 
@@ -29,13 +29,12 @@ class ClaimRequest:
     claim_ref: str                 # 来源的稳定编号（原件摘要或消息号），同单重投同一个
     employee: str
     amount: Decimal | None         # None：无金额的普通办公资料
-    stage: str                     # submitted / approved / paid
+    stage: str                     # approved / paid
     expense_account: str = ""
     payable_account: str = ""      # 员工往来科目（应付类）
     paid_from: str = ""            # 付款的资金科目
     payment_reference: str = ""    # 银行流水号或回单号：没有就不算已付
     posting_date: str = ""
-    approver: str = ""
     purpose: str = ""              # expense / supplier_prepayment
     cost_center: str = ""
 
@@ -45,9 +44,9 @@ def claim_key(company: str, claim_ref: str) -> str:
     return f"bizhub:expense_claim:{digest}"
 
 
-async def _hrms_installed(erp) -> bool:
-    installed = await erp.get("Installed Applications", "Installed Applications")
-    return any(row.get("app_name") == "hrms" for row in installed.get("installed_applications") or [])
+async def hrms_installed(erp) -> bool:
+    """用“关于”窗口那份版本清单查：谁登录都能读。原来读的“已装应用”只有系统管理员看得到，财务和值班台批准就被拒。"""
+    return "hrms" in await erp.read_method_get("frappe.utils.change_log.get_versions")
 
 
 async def _journal(erp, key: str) -> dict | None:
@@ -99,7 +98,7 @@ async def expense_preview(erp, *, company: str, request: ClaimRequest, today: da
             "employee": request.employee}
     if len(request.claim_ref) < 6:
         raise FundsRefused("报销要有稳定的来源编号（原件摘要或消息号），重投才认得出是同一单")
-    if await _hrms_installed(erp):
+    if await hrms_installed(erp):
         raise FundsRefused("本站已装人事模块，请走官方报销单（Expense Claim），不在这里另记分录")
     if request.purpose == "supplier_prepayment":
         raise FundsRefused("付给供应商的预付款不是已发生费用，请走付款单预付，到货或收票后再核")
@@ -107,26 +106,19 @@ async def expense_preview(erp, *, company: str, request: ClaimRequest, today: da
         return {**base, "status": "record_only", "entries": [],
                 "reason": "无金额的办公资料只留授权记录，不产生分录"}
     if request.stage not in STAGES:
-        raise FundsRefused("报销阶段只认 submitted、approved、paid")
+        raise FundsRefused("报销阶段只认 approved、paid")
     amount = request.amount.quantize(_CENT)
     if amount <= 0:
         raise FundsRefused("报销金额须大于 0")
-    employees = await _get_list(erp, "Employee", fields=["name", "company", "status"],
-                                filters=[["name", "=", request.employee]], limit=1)
-    if not employees or employees[0].get("company") != company or employees[0].get("status") != "Active":
+    # 只按条件筛、不读栏位：财务和值班台对职工档案只有“能选”的权，栏位读回来是空的。
+    if not await _get_list(erp, "Employee", fields=["name"], limit=1, filters=[
+            ["name", "=", request.employee], ["company", "=", company], ["status", "=", "Active"]]):
         raise FundsRefused("报销人须是本公司在职职工档案，请先在职工档案里建好，不凭登录名编造")
     accrual_key, payment_key = f"{key}:approved", f"{key}:paid"
     accrual, payment = await _journal(erp, accrual_key), await _journal(erp, payment_key)
     when = request.posting_date or today.isoformat()
     base.update(amount=str(amount), posting_date=when, accrual=accrual and accrual["name"],
                 payment=payment and payment["name"])
-    if request.stage == "submitted":
-        if accrual:
-            return {**base, "status": "already_approved", "entries": [], "reason": "这张报销已批准记账，不再退回待审批"}
-        if not request.approver:
-            raise FundsRefused("待审批的报销要指定审批人")
-        return {**base, "status": "pending_approval", "entries": [], "approver": request.approver,
-                "reason": "待审批，现金和账都不动"}
     await _leaf(erp, request.payable_account, company, root="Liability", types={"Payable"})
     entries = []
     if not accrual:
@@ -161,11 +153,6 @@ async def expense_preview(erp, *, company: str, request: ClaimRequest, today: da
 async def expense_apply(erp, preview: dict, *, user: str) -> dict:
     """按预览逐张提交；每张提交前按来源键再查一次，已有就不再记（重投不重付）。"""
     key = preview["claim_key"]
-    if preview["status"] == "pending_approval":
-        todo = await _ensure_todo(erp, key=f"expense-claim:{key}", user=preview["approver"], doctype="Employee",
-                                  name=preview["employee"],
-                                  description=f"费用报销待审批：{preview['amount']} 元（{preview['posting_date']}）")
-        return {"status": "pending_approval", "todo": todo, "documents": []}
     if preview["status"] != "ready":
         return {"status": preview["status"], "documents": []}
     await _need(erp, "Journal Entry", "create", "submit")
@@ -196,7 +183,6 @@ async def expense_apply(erp, preview: dict, *, user: str) -> dict:
         documents.append(doc["name"])
         if entry["kind"] == "accrual":
             accrual_name = doc["name"]
-    await _close_todos(erp, f"expense-claim:{key}")
     return {"status": "recorded", "documents": documents}
 
 
@@ -207,5 +193,5 @@ def request_from_payload(payload: Any) -> ClaimRequest:
         amount=None if amount in (None, "") else money(amount), stage=str(payload.get("stage") or ""),
         expense_account=str(payload.get("expense_account") or ""), payable_account=str(payload.get("payable_account") or ""),
         paid_from=str(payload.get("paid_from") or ""), payment_reference=str(payload.get("payment_reference") or "").strip(),
-        posting_date=str(payload.get("posting_date") or "")[:10], approver=str(payload.get("approver") or ""),
+        posting_date=str(payload.get("posting_date") or "")[:10],
         purpose=str(payload.get("purpose") or "expense"), cost_center=str(payload.get("cost_center") or ""))

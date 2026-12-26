@@ -3,29 +3,18 @@
 通用流程只认这里声明的口子。企业在自己的模块里交一份参数，经运行登记表的
 ``master_data_entry.policy.<模块号>`` 能力取到；最多一家提供，没人提供时用下面的通用默认。
 
-口子分两类：
-- 企业参数：往来方合并前必须启用的业务模块（合并本身是 ERPNext 原生合并，单据链接随之迁）。
-- 企业自己的主数据种类（通用只认往来方、产品、单位）怎么新建：``stage_entity``。
-- 还放在企业模块里的页面处理（往来方资料、写入请求）。它们挪进通用层后，
-  就从这里删掉对应口子，改为直接引用。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 
 @dataclass(frozen=True)
 class MasterDataEntryPolicy:
-    # 企业参数：往来方合并前必须启用的业务模块。
+    # 往来方合并前必须启用的业务模块（合并本身是 ERPNext 原生合并，单据链接随之迁）。
     required_business_modules: tuple[str, ...] = ()
-    # 还放在企业模块里的页面处理；None 表示本企业没有这项。
-    preview_write_intent: Callable[..., Awaitable[Any]] | None = None
-    apply_write_intent: Callable[..., Awaitable[Any]] | None = None
-    # 企业自己的主数据种类的新建：(db, domain=, canonical_name=, attributes=) → (对象, 正式名)，
-    # 在调用方事务里写、不提交。None 表示本企业只有通用的往来方、产品、单位。
-    stage_entity: Callable[..., Awaitable[Any]] | None = None
 
 
 CAPABILITY_PREFIX = "master_data_entry.policy."

@@ -24,6 +24,13 @@ _WECHAT_REVIEW_ACTIONS = (
     {"action_id": "handoff", "label": "交给值班台", "kind": "owner", "writes": False, "needs_note": True},
 )
 _WECHAT_REVIEW_EDIT = {"action_id": "edit", "label": "改几个数再入账", "kind": "client", "writes": True}
+# 通用版没有值班台代办，点的人就在卡上改数、建档，点了直接走执行器。账上没有这家时才出“建档并记”。
+_WECHAT_REVIEW_CREATE_PARTY = {"action_id": "create_party", "label": "建档并记这张单", "kind": "owner", "writes": True}
+# 没读成的那条：通用版没有值班台替人重读，点的人自己重读，或者照原件自己记完再了结它。
+_READ_FAILED_ACTIONS = (
+    {"action_id": "reread", "label": "重读", "kind": "owner", "writes": False, "primary": True},
+    {"action_id": "ignore_source", "label": "不入账", "kind": "owner", "writes": False},
+)
 _MAIL_REVIEW_ACTIONS = (
     {"action_id": "acknowledge", "label": "已读，不用写库", "kind": "owner", "writes": False, "primary": True},
     {"action_id": "handoff", "label": "交给值班台", "kind": "owner", "writes": False, "needs_note": True},
@@ -41,9 +48,10 @@ _FOLLOWUP_ACTIONS = (
 )
 _FOLLOWUP_HANDOFF = {"action_id": "handoff", "label": "交给值班台", "kind": "owner", "writes": False,
                      "needs_note": True}
-_ATTENTION_ACTIONS = (
-    {"action_id": "acknowledge", "label": "知道了，不用处理", "kind": "owner", "writes": False, "primary": True},
-    {"action_id": "handoff", "label": "交给值班台", "kind": "owner", "writes": False, "needs_note": True},
+# 员工报销：只有这两个答案，没有“结案”——结了等于没批也没说不批，账上没有，员工还以为办完了（#4795）。
+_EXPENSE_ACTIONS = (
+    {"action_id": "edit", "label": "批准", "kind": "owner", "writes": True, "primary": True},
+    {"action_id": "ignore_source", "label": "不同意", "kind": "owner", "writes": False},
 )
 # 每一行都有的同一个结案：写原因，这一轮算处理完；不改业务数据，有新情况会重新出现。
 _CLOSE = {"action_id": "close", "label": "结案", "kind": "owner", "writes": False, "needs_note": True,
@@ -115,9 +123,13 @@ def work_item_actions(item: Mapping[str, Any]) -> list[dict[str, Any]]:
         spec = _RESUME_DUTY if item.get("control_state") == "paused" else _PAUSE_DUTY
         return [{**spec, "target": target, "version": WORK_ITEM_ACTIONS_VERSION}]
     if target == "duty_task":
-        return [{**_ANOMALY_ACTIONS[1], "target": target, "version": WORK_ITEM_ACTIONS_VERSION}]
+        failed = settings.generic_runtime and str(item.get("item_key") or "").startswith("duty:incident:wechat:")
+        return [{**spec, "target": target, "version": WORK_ITEM_ACTIONS_VERSION}
+                for spec in (_READ_FAILED_ACTIONS if failed else _ANOMALY_ACTIONS[1:])]
     if target == "native_todo":
         handoff = _ANOMALY_ACTIONS[1]
+        if str(item["source_identity"]["todo_key"]).startswith("expense-claim:entry:"):
+            return [{**spec, "target": target, "version": WORK_ITEM_ACTIONS_VERSION} for spec in (*_EXPENSE_ACTIONS, handoff)]
         if not owner_resolution:
             return [{**handoff, "target": target, "version": WORK_ITEM_ACTIONS_VERSION}]
         specs = [handoff]
@@ -129,7 +141,9 @@ def work_item_actions(item: Mapping[str, Any]) -> list[dict[str, Any]]:
             specs.insert(0, {"action_id": "restore", "label": "转为异常", "kind": "owner", "writes": True})
         return [{**spec, "target": target, "version": WORK_ITEM_ACTIONS_VERSION} for spec in [*specs, _CLOSE]]
     if target == "wechat_review":
-        specs = [*_WECHAT_REVIEW_ACTIONS, _WECHAT_REVIEW_EDIT, *_generic_only(_RERUN_HINT)]
+        entry = item.get("entry") or {}
+        specs = [*_WECHAT_REVIEW_ACTIONS, {**_WECHAT_REVIEW_EDIT, **({"kind": "owner"} if entry.get("fields") else {})},
+                 *([_WECHAT_REVIEW_CREATE_PARTY] if entry.get("unknown") else []), *_generic_only(_RERUN_HINT)]
     elif target == "mail_review":
         specs = [*_MAIL_REVIEW_ACTIONS, *_generic_only(_RERUN_HINT)]
         if (item.get("source_identity") or {}).get("review_round"):

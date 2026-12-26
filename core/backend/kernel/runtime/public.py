@@ -94,17 +94,12 @@ def __getattr__(name: str):
         from . import acting_agent as _acting_agent
 
         return getattr(_acting_agent, name)
-    if name in {"check_finished_product"}:
-        from . import validation as _validation
-
-        return getattr(_validation, name)
     if name in {"ProcessRoute", "RepeatableSteps", "RepeatOutcome"}:
         from . import process_route as _process_route
 
         return getattr(_process_route, name)
     if name in {
         "BUSINESS_WRITE_OWNERSHIP_SCHEMA_VERSION",
-        "REVIEW_ONLY_ENTRYPOINT",
         "BusinessWriteOwner",
         "BusinessWriteOwnership",
         "BusinessWriteOwnershipRegistryError",
@@ -112,26 +107,21 @@ def __getattr__(name: str):
         "get_business_write_owner",
         "list_business_write_owners",
         "summarize_business_write_ownership",
-        "validate_business_write_ownership",
     }:
         from . import business_write_ownership_service as _business_write_ownership
 
         return getattr(_business_write_ownership, name)
-    if name in {"AsyncReadModelCache", "LIVE_CHECK", "REALTIME", "SUMMARY", "forget_summaries", "note_computed_at",
-                "once_per_read", "read_memo", "read_summary", "register_read_model", "registered_read_models"}:
-        from . import read_model_cache as _read_model_cache
+    if name in {"SharedCompute", "forget_snapshots", "note_computed_at", "once_per_read", "read_memo", "read_snapshot"}:
+        from . import request_reads as _request_reads
 
-        return getattr(_read_model_cache, name)
+        return getattr(_request_reads, name)
     if name in {
         "CommittedRevisionSession",
         "business_data_cache_scope",
         "business_data_cache_version",
-        "invalidate_business_read_caches",
         "mark_published_snapshots_stale",
         "refresh_published_snapshots",
-        "register_business_read_cache",
         "register_published_snapshot_refresher",
-        "registered_business_read_cache_names",
     }:
         from . import cache_invalidation_service as _cache_invalidation
 
@@ -152,14 +142,11 @@ def __getattr__(name: str):
         "business_time",
         "business_zone",
         "utc_time",
-        "collapse_top_items",
-        "date_column_year_filter",
         "get_business_year_scope",
         "iso_date",
         "month_bucket",
         "month_start",
         "parse_quantity_num",
-        "rolling_dates",
         "year_bounds",
     }:
         from . import business_year as _business_year
@@ -169,11 +156,9 @@ def __getattr__(name: str):
         if name == "parse_quantity_num":
             return _quantity_parser.parse_quantity_num
         if name in {
-            "collapse_top_items",
             "iso_date",
             "month_bucket",
             "month_start",
-            "rolling_dates",
         }:
             return getattr(_time_series, name)
         return getattr(_business_year, name)
@@ -189,10 +174,6 @@ def __getattr__(name: str):
         from . import stocktake as _stocktake
 
         return getattr(_stocktake, name)
-    if name in ITEM_OBSERVATION_EXPORTS:
-        from . import item_observations as _item_observations
-
-        return getattr(_item_observations, name)
     if name in IDENTIFIER_GRAMMAR_EXPORTS:
         return getattr(_identifier_grammar, name)
     if name in DOCUMENT_KERNEL_EXPORTS:
@@ -268,21 +249,6 @@ STOCKTAKE_EXPORTS = frozenset({
 })
 
 # 通用带编号物品观测（测量历史 + 放置快照），同样按需加载。
-ITEM_OBSERVATION_EXPORTS = frozenset({
-    "ITEM_OBSERVATION_TABLES",
-    "ItemKind",
-    "ItemObservations",
-    "ItemRegistry",
-    "LocationEligibility",
-    "OCCUPANCY_CODED",
-    "OCCUPANCY_EMPTY",
-    "OCCUPANCY_LABELS",
-    "OCCUPANCY_UNCODED",
-    "ObservationBatch",
-    "ObservationRow",
-})
-
-
 IDENTIFIER_GRAMMAR_EXPORTS = frozenset(
     name
     for name, value in vars(_identifier_grammar).items()
@@ -299,17 +265,12 @@ def registered_tool_ids() -> tuple[str, ...]:
 
 
 __all__ = [
-    "AsyncReadModelCache",
-    "LIVE_CHECK",
-    "REALTIME",
-    "SUMMARY",
-    "forget_summaries",
+    "SharedCompute",
+    "forget_snapshots",
     "note_computed_at",
     "once_per_read",
     "read_memo",
-    "read_summary",
-    "register_read_model",
-    "registered_read_models",
+    "read_snapshot",
     "release_free_heap",
     "BackgroundPacer",
     "Base",
@@ -320,23 +281,17 @@ __all__ = [
     "BusinessWriteOwnershipRegistryError",
     "assemble_business_write_ownership",
     "MODULE_ID",
-    "REVIEW_ONLY_ENTRYPOINT",
     "CommittedRevisionSession",
     "defer_external_batch",
     "defer_external_write",
     "run_decision_pack",
     "business_data_cache_scope",
     "business_data_cache_version",
-    "check_finished_product",
-    "collapse_top_items",
     "get_business_write_owner",
-    "invalidate_business_read_caches",
     "mark_published_snapshots_stale",
     "refresh_published_snapshots",
     "list_business_write_owners",
     "summarize_business_write_ownership",
-    "validate_business_write_ownership",
-    "date_column_year_filter",
     "decode_comment_payload",
     "iso_date",
     "month_bucket",
@@ -355,14 +310,11 @@ __all__ = [
     "ProcessRoute",
     "RepeatableSteps",
     "RepeatOutcome",
-    "register_business_read_cache",
     "register_published_snapshot_refresher",
-    "registered_business_read_cache_names",
     "get_site_config",
     "is_production_ledger_site",
     "repository_root",
     "resolve_runtime_path",
-    "rolling_dates",
     "site_config_value",
     "router",
     "session_database_identity",
@@ -375,7 +327,6 @@ __all__ = [
     *sorted(ERP_RULE_EXPORTS),
     *sorted(DOCUMENT_KERNEL_EXPORTS),
     *sorted(STOCKTAKE_EXPORTS),
-    *sorted(ITEM_OBSERVATION_EXPORTS),
 ]
 
 

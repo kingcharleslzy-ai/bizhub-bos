@@ -68,6 +68,8 @@ async def apply_trade_ledger_result(
     )
     if owner_confirmation is not None and "owner_confirmation" in inspect.signature(handler).parameters:
         extra["owner_confirmation"] = owner_confirmation
+    if "record_type" in inspect.signature(handler).parameters:
+        extra["record_type"] = key  # 一个写入口办几种单的，告诉它这次是哪一种
     if "semantic_observations" in inspect.signature(handler).parameters:
         extra["semantic_observations"] = semantic_observations
     if owner_semantic_version is not None and "owner_semantic_version" in inspect.signature(handler).parameters:

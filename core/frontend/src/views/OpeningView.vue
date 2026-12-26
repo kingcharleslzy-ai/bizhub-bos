@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import BosMark from '@/components/BosMark.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
@@ -9,14 +9,14 @@ import UiTag from '@/components/ui/UiTag.vue'
 import UiCard from '@/components/ui/UiCard.vue'
 import UiEmpty from '@/components/ui/UiEmpty.vue'
 import UiButton from '@/components/ui/UiButton.vue'
-import OpeningImport from '@/components/opening/OpeningImport.vue'
+import { desktopDeskRole } from '@/components/settings/settingsSurface'
 import TaxIntake from '@/components/opening/TaxIntake.vue'
 import StatementImport from '@/components/opening/StatementImport.vue'
 import ExpenseClaim from '@/components/opening/ExpenseClaim.vue'
 import { financeWrite, useReview } from '@/components/opening/review'
-import type { OpeningKind } from '@/api'
 import { taxReadable, useOpeningProgress } from '@/erpnext/opening'
 import { canSeeBossFigures } from '@/erpnext/bossFigures'
+import { deskSiteUrl } from '@/erpnext/documents'
 import { erpnextBoot } from '@/erpnext/session'
 import { writeReady } from '@/erpnext/write/gate'
 import {
@@ -29,14 +29,20 @@ import {
 import { ownerMaskingOn, privacyLocked, setOwnerMasking } from '@/privacyMask'
 
 const ONLINE_DEMO_URL = 'https://qilinshuzhi.com/bizhub/try'
-// 三张表按依赖先后排：先有货品、单位、仓库才能记期初库存；先有客户、供应商才能记期初应收应付；资金余额最后用余额试算表补平。
-const OPENING_TABLES: { title: string; kinds: OpeningKind[]; counted: { id: string; label: string }[] }[] = [
-  { title: '第一张表：货品与期初库存', kinds: ['uom', 'warehouse', 'item', 'item_price', 'stock'],
-    counted: [{ id: 'opening_stock', label: '期初库存单' }] },
-  { title: '第二张表：往来方与期初应收应付', kinds: ['customer', 'supplier', 'sales_invoices', 'purchase_invoices'],
-    counted: [{ id: 'opening_sales', label: '期初应收' }, { id: 'opening_purchase', label: '期初应付' }] },
-  { title: '第三张表：期初资金余额', kinds: ['balance'], counted: [{ id: 'opening_entries', label: '期初分录' }] },
+// 老账期初直达 ERPNext 自带页面，按依赖先后排：库存、往来欠款、其余科目。
+const OPENING_PAGES: [label: string, path: string][] = [
+  ['期初库存', 'stock-reconciliation/new?purpose=Opening+Stock'],
+  ['期初应收应付', 'opening-invoice-creation-tool'],
+  ['期初余额分录', 'journal-entry/new?voucher_type=Opening+Entry&is_opening=Yes'],
 ]
+// 基础档案直达 ERPNext 自带的“数据导入”（模板、列对应、预览、逐行报错和重试都在那页）；按依赖先后排，价目最后。
+const MASTER_IMPORTS: [label: string, doctype: string][] = [
+  ['计量单位', 'UOM'], ['仓库', 'Warehouse'], ['货品', 'Item'], ['客户', 'Customer'], ['供应商', 'Supplier'], ['价目', 'Item Price'],
+]
+const importUrl = (doctype: string) =>
+  deskSiteUrl(`/desk/data-import/new?${new URLSearchParams({ reference_doctype: doctype, import_type: 'Insert New Records' })}`)
+const canImportOpening = computed(() => financeWrite.value && !!desktopDeskRole())
+const canImportMasters = computed(() => financeWrite.value && desktopDeskRole() === 'System Manager')
 const router = useRouter()
 const { progress, mode, read } = useOpeningProgress()
 const company = computed(() => erpnextBoot.value?.default_company)
@@ -109,16 +115,14 @@ const workflowConflicts = computed(() =>
 )
 
 const tabs = computed(() => [
-  { key: 'setup', label: '开箱建账', visible: canSeeBossFigures.value },
+  // 开箱是老板的事，财务看得到经营数字也不给这一页。
+  { key: 'setup', label: '开箱建账', visible: canSeeBossFigures.value && hasPermission('operations.read') },
   { key: 'tax', label: '数电票', visible: taxReadable.value },
   { key: 'funds', label: '导入资金流水', visible: financeWrite.value || hasPermission('sales.read') },
   { key: 'expense', label: '费用报销', visible: writeReady.value && hasPermission('procurement.write') },
 ].filter(tab => tab.visible))
 const selected = ref('')
 const tab = computed(() => tabs.value.find(item => item.key === selected.value)?.key || tabs.value[0]?.key)
-// 提交首批期初后后台会刷新为“已开账”。保留本次正在办理的回执和续办，离开即回到只读。
-const importing = ref(false)
-watch([authEpoch, company, tab, financeWrite, privacyLocked], () => { importing.value = false })
 </script>
 
 <template>
@@ -176,7 +180,7 @@ watch([authEpoch, company, tab, financeWrite, privacyLocked], () => { importing.
           </UiCard>
           <UiCard title="免智能助手，极简保底手工开账">
             <div class="flow">
-              <small>管理员批准开用并登录后，直接零期初开工或下载标准中文空白表格批量导入。</small>
+              <small>管理员批准开用并登录后，直接零期初开工，或在账本自带页面批量导入老账期初。</small>
             </div>
           </UiCard>
         </div>
@@ -288,15 +292,16 @@ watch([authEpoch, company, tab, financeWrite, privacyLocked], () => { importing.
           </UiCard>
         </div>
 
-        <!-- 一页三表（第四期 4.2 a）：货品与库存、往来与欠款、资金余额各一张，每张自带模板下载、上传、预览和进度。 -->
-        <template v-if="financeWrite && (importing || mode === 'undecided')">
-          <OpeningImport v-for="table in OPENING_TABLES" :key="table.title" :title="table.title" :kinds="table.kinds"
-            :counted="table.counted" @submitting="importing = true" />
-        </template>
-        <template v-else-if="mode === 'opened' || mode === 'new_books'">
-          <p>已开账，期初只读。</p>
-          <OpeningImport v-if="financeWrite" title="主档维护" :kinds="['item', 'customer', 'supplier', 'warehouse', 'uom', 'item_price']" />
-        </template>
+        <UiCard v-if="canImportMasters && mode" title="基础档案导入">
+          <div class="actions">
+            <UiButton v-for="[label, doctype] in MASTER_IMPORTS" :key="doctype" variant="secondary" :href="importUrl(doctype)" target="_blank" rel="noopener">{{ label }}</UiButton>
+          </div>
+        </UiCard>
+        <UiCard v-if="canImportOpening && mode && mode !== 'new_books'" title="老账期初">
+          <div class="actions">
+            <UiButton v-for="[label, path] in OPENING_PAGES" :key="path" variant="secondary" :href="deskSiteUrl(`/desk/${path}`)" target="_blank" rel="noopener">{{ label }}</UiButton>
+          </div>
+        </UiCard>
       </template>
       <TaxIntake v-else-if="tab === 'tax'" />
       <StatementImport v-else-if="tab === 'funds'" />

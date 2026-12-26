@@ -123,28 +123,12 @@ async def read_evidence_file(erp, file):
 
 
 async def document_original_files(erp, doctype, name):
-    """Match the desktop originals list, excluding the migration's JSON envelopes."""
+    """Match the desktop originals list, excluding the migration's JSON envelopes; newest first (a ToDo keeps every synced version)."""
     return await erp.list("File", fields=["name", "file_name", "file_url", "content_hash", "is_private"],
                           filters=[["attached_to_doctype", "=", doctype], ["attached_to_name", "=", name],
                                    ["is_private", "=", 1], ["is_folder", "=", 0],
                                    ["file_name", "not like", "legacy-%.json"],
-                                   ["file_url", "not like", "%-source-file.json"]], live=True)
-
-
-def match_message_original(message, files):
-    """Resolve a legacy single-picture link in the order recorded on its Communication."""
-    for path in message.image_paths:
-        name = PurePosixPath(path.replace("\\", "/")).name
-        matches = {row["file_url"]: row for row in files if row["file_name"] == name}
-        if not matches:
-            continue
-        if len(matches) != 1:
-            raise BusinessEvidenceMediaError("同一消息内有多个同名原件")
-        hashes = {row["sha256"] for row in message.media if row.get("path") == path and row.get("sha256")}
-        if len(hashes) > 1:
-            raise BusinessEvidenceMediaError("来源消息登记了互相冲突的原件指纹")
-        return {**next(iter(matches.values())), "source_sha256": next(iter(hashes), None)}
-    return None
+                                   ["file_url", "not like", "%-source-file.json"]], order_by="creation desc", live=True)
 
 
 async def attached_originals(erp, table, parents):
@@ -270,16 +254,13 @@ class MediaDeliveryPolicy:
         return headers
 
 
-def media_delivery_policy(filename: str, source_media_type: str | None = None, *, upstream_mode: str | None = None) -> MediaDeliveryPolicy:
+def media_delivery_policy(filename: str, source_media_type: str | None = None) -> MediaDeliveryPolicy:
     """Untrusted names and MIME are hints; only coherent supported types preview.
 
     Generic transport MIME is an absent hint. Unknown/no-extension names and
     every unsupported or conflicting specific MIME fail closed to download.
     Office bytes retain their type for the existing controlled renderers.
     """
-    # A restricted upstream decision must survive its octet-stream transport.
-    if upstream_mode == "download":
-        return MediaDeliveryPolicy("download", "application/octet-stream")
     candidate = mimetypes.guess_type(filename)[0]
     source = str(source_media_type or "").split(";", 1)[0].strip().lower()
     if source in {"", "application/octet-stream", "binary/octet-stream"}:

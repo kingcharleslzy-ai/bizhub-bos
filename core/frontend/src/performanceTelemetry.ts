@@ -1,6 +1,6 @@
 import type { Router, RouteLocationNormalizedLoaded } from 'vue-router'
 import { resolveApiBase } from './api/base'
-import { authHeaders, isAuthenticated, isEntryOnlyAccount } from './stores/auth'
+import { authHeaders, hasPermission, isAuthenticated } from './stores/auth'
 
 const DEFAULT_SAMPLE_RATE = 0.15
 const REPORT_DELAY_MS = 6500
@@ -124,8 +124,8 @@ function buildPayload(route: RouteLocationNormalizedLoaded) {
 
 function sendPayload(route: RouteLocationNormalizedLoaded) {
   // 后端要求 ERPNext 会话发的上报都带防伪令牌；还没拿到令牌（启动读口没回来）就不报。上报只记日志，只读账号（大屏电视）也收。
-  // 录单专用账号只开录入接口，其余一律 403，不报。
-  if (!isAuthenticated() || isEntryOnlyAccount() || !window.csrf_token) return
+  // 录单、财务账号没有这个接口的权限，报了也是 403，不报。
+  if (!isAuthenticated() || !hasPermission('operations.read') || !window.csrf_token) return
   void fetch(`${resolveApiBase()}/api/ops/client-performance`, {
     method: 'POST',
     credentials: 'include',

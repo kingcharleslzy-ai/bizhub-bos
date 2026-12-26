@@ -59,7 +59,6 @@ RUNTIME_HEALTH_TYPES = {
     "system_critical",
 }
 
-_SEVERITY_RANK = {"ok": 0, "info": 1, "warning": 2, "critical": 3}
 _IDENTITY_KEYS = (
     "review_id",
     "source_message_id",
@@ -81,8 +80,6 @@ _IDENTITY_KEYS = (
     "plan_key",
     "scope",
 )
-# Public name for the formal identity vocabulary of ``subject_ref`` parts.
-ATTENTION_IDENTITY_KEYS = _IDENTITY_KEYS
 
 
 def attention_type(item: dict[str, Any]) -> str:
@@ -155,19 +152,6 @@ def _identity_parts(item: dict[str, Any]) -> list[str]:
     ).strip()
     date_text = _date_text(item)
     return [f"subject:{subject or 'aggregate'}", f"date:{date_text or 'current'}"]
-
-
-def is_aggregate_subject_ref(subject_ref: str) -> bool:
-    """True when an occurrence has no formal identity (a queue/summary row).
-
-    Such rows are keyed only by their display subject and date fallback in
-    :func:`_identity_parts`; any resolution in their queue may change them.
-    """
-
-    parts = [part for part in str(subject_ref or "").split("|") if part]
-    return bool(parts) and all(
-        part.startswith("subject:") or part.startswith("date:") for part in parts
-    )
 
 
 # Business parts of a formal subject_ref a person recognises, most specific first.
@@ -281,42 +265,3 @@ def normalize_attention_occurrence(
         ),
         "lifecycle_status": str(item.get("lifecycle_status") or "open"),
     }
-
-
-def deduplicate_attention_occurrences(items: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Merge presentation duplicates while preserving the strongest current row."""
-
-    merged: dict[str, dict[str, Any]] = {}
-    order: list[str] = []
-    for item in items:
-        key = str(item.get("occurrence_key") or "").strip()
-        if not key:
-            raise ValueError("attention occurrence is missing occurrence_key")
-        current = merged.get(key)
-        if current is None:
-            merged[key] = dict(item)
-            order.append(key)
-            continue
-
-        current_modules = set(current.get("presentation_modules") or [])
-        current_modules.update(item.get("presentation_modules") or [])
-        current["presentation_modules"] = sorted(str(value) for value in current_modules if str(value))
-        try:
-            current_count = max(1, int(current.get("count") or 1))
-        except (TypeError, ValueError):
-            current_count = 1
-        try:
-            incoming_count = max(1, int(item.get("count") or 1))
-        except (TypeError, ValueError):
-            incoming_count = 1
-        current["count"] = max(current_count, incoming_count)
-        current_severity = str(current.get("severity") or "warning").lower()
-        incoming_severity = str(item.get("severity") or "warning").lower()
-        if _SEVERITY_RANK.get(incoming_severity, 0) > _SEVERITY_RANK.get(current_severity, 0):
-            preserved_modules = current["presentation_modules"]
-            preserved_count = current["count"]
-            current.clear()
-            current.update(item)
-            current["presentation_modules"] = preserved_modules
-            current["count"] = preserved_count
-    return [merged[key] for key in order]

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 import json
 from types import SimpleNamespace
@@ -238,54 +237,6 @@ def as_dict(row: Any, *, source_fields) -> dict[str, Any]:
             for item in row.outcomes
         ],
     }
-
-
-def order_projection(rows, *, return_kind, serialize):
-    grouped: dict[int, list[Any]] = defaultdict(list)
-    for row in rows:
-        if row.sales_order_id is not None:
-            grouped[int(row.sales_order_id)].append(row)
-    result: dict[int, dict[str, Any]] = {}
-    for order_id, return_rows in grouped.items():
-        confirmed_adjustment = sum(
-            (
-                Decimal(str(row.receivable_adjustment or 0))
-                for row in return_rows
-                if row.receivable_adjustment_status == "confirmed"
-            ),
-            Decimal("0"),
-        )
-        events = []
-        for row in return_rows:
-            event = serialize(row)
-            event.update(
-                {
-                    "return_kind": return_kind,
-                    "business_date": row.return_date,
-                    "quantity": int(row.returned_quantity),
-                    "weight_g": None,
-                    "receivable_adjustment": (
-                        row.receivable_adjustment
-                        if row.receivable_adjustment_status == "confirmed"
-                        else None
-                    ),
-                    "receivable_adjustment_pending": (
-                        row.receivable_adjustment_status == "pending"
-                    ),
-                }
-            )
-            events.append(event)
-        result[order_id] = {
-            "return_count": len(return_rows),
-            "return_quantity": sum(int(row.returned_quantity) for row in return_rows),
-            "return_weight_g": None,
-            "receivable_return_adjustment": confirmed_adjustment,
-            "receivable_adjustment_pending_count": sum(
-                row.receivable_adjustment_status == "pending" for row in return_rows
-            ),
-            "return_events": events,
-        }
-    return result
 
 
 def stock_line(origin, *, batch_no, returned, outcomes, order_view):

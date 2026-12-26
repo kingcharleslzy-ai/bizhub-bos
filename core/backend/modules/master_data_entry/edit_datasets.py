@@ -1,5 +1,5 @@
-"""通用主数据入口登记的更正数据集：物料（新建）、计量单位（改、停用、新增）、待确认名称（确认、驳回、撤回），
-往来方的写法（改指、作废）、联系人、号码（改、停用）。
+"""通用主数据入口登记的更正数据集：物料（新建）、计量单位（改、停用、新增），
+往来方（改名、合并、加写法），写法（改指、作废）、联系人、号码（改、停用）。
 
 写法、联系人、号码这一行按负责方同一个取数口读（ERPNext 原生档，编号是那边的），
 写也交同一个负责方，读写两头是同一份。
@@ -19,9 +19,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.kernel.runtime.public import is_preview_only
 from backend.modules.master_data.public import (
     MasterDataError,
-    alias_candidate_review,
-    confirm_alias_candidate,
-    reject_alias_candidate,
     remember_previewed_row,
     commands,
     installed_master_data_policy,
@@ -32,10 +29,11 @@ from backend.modules.master_data.public import (
     run_standard_read,
     run_standard_write,
     stage_entity,
-    withdraw_alias_candidate,
     writes,
 )
-from backend.modules.platform.evidence.public import BusinessEditError, DatasetSpec, EditDatasetContribution
+from backend.modules.platform.evidence.public import BusinessEditError, DatasetSpec, EditDatasetContribution, _impact
+
+from .governance import apply_business_party_merge, preview_business_party_merge
 
 _FIELDS = frozenset({"display_name", "dimension", "factor_to_base"})
 _MERGE_FIELD = "merge_into"
@@ -70,16 +68,14 @@ async def _edit_unit(db: AsyncSession, row_id: int, patch: dict[str, Any], *, re
         if values:
             change = commands.MasterDataChange("update_entity", {"domain": "unit", "entity_id": int(row_id), **values},
                                                actor, reason)
-            commands.apply_change_in_transaction(
-                connection, commands.preview_change_in_transaction(connection, change, policy=policy), policy=policy)
+            commands.apply_change(connection, change, policy=policy)
         if status is not None and status != row["status"]:
             if status == "active":
                 raise BusinessEditError("停用的单位不能在这里恢复")
             writes.deprecate_entity(connection, domain="unit", entity_id=int(row_id))
             writes.record_governance_action(
                 connection, domain="unit", entity_id=int(row_id), label=str(row.get("display_name") or ""),
-                raw_text=str(row.get("display_name") or ""), source_kind="business_edit", source_field="status",
-                before={"status": row["status"]}, after={"status": status}, reviewer=actor, review_note=reason,
+                source_kind="business_edit", source_field="status", reviewer=actor, review_note=reason,
             )
 
     try:
@@ -110,48 +106,181 @@ async def _create_unit(db: AsyncSession, values: dict[str, Any], *, reason: str,
 _MATERIAL_FIELDS = ("canonical_name", "default_unit", "category")
 
 
-# 物料的已确认写法（按登记先后用“、”连起来）：只能在后面加新写法，停用写法改那条写法的状态（master_data_aliases）。
-# 为什么（12-09，#3668）：读单把买来的贵金属新料写成库存货品显示名“贵金属原料（按类）”，采购物料目录只有大类名，
-# 认名只认名称或已确认写法一字不差，拦成主数据不唯一；往来方、产品早有加写法，物料没有，只能去 ERPNext 页面手加。
-# 写口和往来方、产品同一个：主数据 record_alias（撞了别家的写法照样拒收）。
-_ALIAS_FIELD = "alias_names"
-_ALIAS_SEP = "、"
+async def _owner_run(db: AsyncSession, work, *, what: str) -> Any:
+    try:
+        return await run_standard_write(db, work)
+    except MasterDataError as exc:
+        raise BusinessEditError(f"{what}更正被主数据拒收：{exc.message}", code=exc.code) from exc
 
 
-def _material_alias_names(connection, entity_id: int) -> list[str]:
-    return [row["alias_name"] for row in master_source(connection).entity_aliases("material", int(entity_id))
+# 往来方、物料、产品的已确认写法（用“、”连起来）：只能加新写法，停用写法改那条写法的状态（master_data_aliases）。
+# 三种共用这一份，企业层的产品也用它（#4875：原来往来方那份只在企业层，通用版加不了）。
+# 为什么要能加（12-07 #3717、12-09 #3668）：读单照原件写叫法，认名只认名称或已确认写法一字不差，没登记就拦成主数据不唯一。
+ALIAS_FIELD = "alias_names"
+ALIAS_SEP = "、"
+
+
+def _alias_names(connection, domain: str, entity_id: int) -> list[str]:
+    return [row["alias_name"] for row in master_source(connection).entity_aliases(domain, int(entity_id))
             if row["alias_status"] == "confirmed"]
 
 
-async def _material_alias_values(db: AsyncSession, row: dict[str, Any]) -> dict[str, Any]:
-    names = await run_standard_read(db, lambda connection: _material_alias_names(connection, int(row["id"])))
-    return {_ALIAS_FIELD: _ALIAS_SEP.join(names)}
+def alias_values(domain: str):
+    async def read(db: AsyncSession, row: dict[str, Any]) -> dict[str, Any]:
+        names = await run_standard_read(db, lambda connection: _alias_names(connection, domain, int(row["id"])))
+        return {ALIAS_FIELD: ALIAS_SEP.join(names)}
+
+    return read
+
+
+def _record_aliases(connection, domain: str, entity_id: int, wanted: list[str], *, actor: str, reason: str,
+                    apply: bool = True) -> None:
+    """``apply=False`` 只让主数据先算一遍（撞了别家的写法照样拒收），不写。"""
+    current, policy = _alias_names(connection, domain, entity_id), installed_master_data_policy()
+    for name in dict.fromkeys(wanted):
+        if name not in current:
+            change = commands.MasterDataChange(
+                "record_alias", {"domain": domain, "entity_id": int(entity_id), "alias_name": name}, actor, reason)
+            (commands.apply_change if apply else commands.plan_change)(connection, change, policy=policy)
+
+
+async def edit_aliases(db: AsyncSession, domain: str, row_id: int, patch: dict[str, Any], *, reason: str, actor: str,
+                       apply: bool = True) -> None:
+    if set(patch) != {ALIAS_FIELD}:
+        raise BusinessEditError("加写法时不能同时改别的资料，分两次做")
+
+    def work(connection) -> None:
+        current = _alias_names(connection, domain, int(row_id))
+        existing, text = ALIAS_SEP.join(current), str(patch[ALIAS_FIELD] or "").strip()
+        kept = current if text == existing or existing and text.startswith(existing + ALIAS_SEP) else []
+        added = [name.strip() for name in text[len(existing) if kept else 0:].split(ALIAS_SEP) if name.strip()]
+        if set(current) - {*kept, *added}:
+            raise BusinessEditError("这里只能加写法：照读到的现有写法原样写在前面，后接“、新写法”；停用写法改那条写法的状态")
+        _record_aliases(connection, domain, int(row_id), added, actor=actor, reason=reason, apply=apply)
+
+    if apply:
+        await _owner_run(db, work, what="写法")
+    else:
+        await run_standard_read(db, work)
+
+
+async def check_aliases(domain: str, db: AsyncSession, row_id: Any, patch: dict[str, Any]) -> list[Any]:
+    """加写法先让主数据算一遍：撞了别家的写法、删了已有写法预览就拦。"""
+
+    try:
+        await edit_aliases(db, domain, row_id, patch, actor="preview", reason="preview", apply=False)
+    except BusinessEditError as exc:
+        return [_impact("block", "party_alias_invalid", str(exc))]
+    except MasterDataError as exc:
+        return [_impact("block", exc.code, f"写法被主数据拒收：{exc.message}")]
+    return [_impact("warn", "party_alias_added", "以后消息里这些写法都认成这一" + ("家" if domain == "party" else "个"))]
+
+
+async def add_party_alias(db: AsyncSession, *, doctype: str, name: str, wording: str, reason: str, actor: str) -> None:
+    """按账本里的客户、供应商档名给那一家登记一种叫法（值班台核清办公文件是哪一家后用）。"""
+
+    def work(connection) -> None:
+        party_id = master_source(connection).party_id_of(doctype, name)
+        if party_id is None:
+            raise BusinessEditError(f"账上没有这一家：{name}")
+        _record_aliases(connection, "party", party_id, [wording], actor=actor, reason=reason)
+
+    await _owner_run(db, work, what="写法")
 
 
 async def _edit_material(db: AsyncSession, row_id: int, patch: dict[str, Any], *, reason: str, actor: str) -> None:
-    if set(patch) != {_ALIAS_FIELD}:
-        raise BusinessEditError(f"物料这里只能加写法：patch={{\"{_ALIAS_FIELD}\": 现有写法后接“{_ALIAS_SEP}新写法”}}")
-    policy = installed_master_data_policy()
+    await edit_aliases(db, "material", row_id, patch, reason=reason, actor=actor)
+
+
+# 合并往来方：把这一家并到“接替方”那一家（单据改指、写法联系人搬过去、这一家停用，旧名记成写法）。
+MERGE_FIELD = "successor_party_id"
+_MERGE_ERRORS = {
+    "source and target parties must differ": "不能并到自己",
+    "party canonical reference is missing or inactive": "要合并的两家必须都存在且在用",
+    "source canonical name is already owned by a third party alias": "这一家的名字已经是第三家的写法，先处理那条写法再合并",
+    "party references changed after preview; refresh before applying": "预览后单据有变化，请重新预览",
+}
+
+
+def _merge_refs(row_id: int, patch: dict[str, Any]) -> tuple[str, str]:
+    try:
+        target = int(patch[MERGE_FIELD])
+    except (TypeError, ValueError) as exc:
+        raise BusinessEditError("合并到哪一家要填往来方编号") from exc
+    return f"party:{int(row_id)}", f"party:{target}"
+
+
+async def _merge_party(db: AsyncSession, row_id: int, patch: dict[str, Any], *, reason: str, actor: str) -> None:
+    if set(patch) != {MERGE_FIELD}:
+        raise BusinessEditError("合并往来方时不能同时改别的资料，分两次做")
+    source, target = _merge_refs(row_id, patch)
+    try:
+        preview = await preview_business_party_merge(db, source_canonical_ref=source, target_canonical_ref=target)
+        await apply_business_party_merge(
+            db, source_canonical_ref=source, target_canonical_ref=target, preview_token=preview["previewToken"],
+            reviewer=actor, review_note=reason, commit=False,
+        )
+    except (ValueError, RuntimeError) as exc:
+        raise BusinessEditError(f"合并被拒收：{_MERGE_ERRORS.get(str(exc), str(exc))}") from exc
+
+
+async def _edit_party(db: AsyncSession, row_id: int, patch: dict[str, Any], *, reason: str, actor: str) -> None:
+    if MERGE_FIELD in patch:
+        await _merge_party(db, row_id, patch, reason=reason, actor=actor)
+        return
+    if ALIAS_FIELD in patch:
+        await edit_aliases(db, "party", row_id, patch, reason=reason, actor=actor)
+        return
+    unknown = set(patch) - {"canonical_name", "legal_name"}
+    if unknown:
+        raise BusinessEditError(f"往来方只能改简称和全称：{sorted(unknown)}")
 
     def work(connection) -> None:
-        current = _material_alias_names(connection, int(row_id))
-        existing = _ALIAS_SEP.join(current)
-        text = str(patch[_ALIAS_FIELD] or "").strip()
-        if existing and text.startswith(existing + _ALIAS_SEP):
-            text = text[len(existing) + len(_ALIAS_SEP):]
-        elif existing and text == existing:
-            return
-        elif existing:
-            raise BusinessEditError("这里只能加写法：照读到的现有写法原样写在前面，后接“、新写法”；停用写法改那条写法的状态")
-        for name in dict.fromkeys(item.strip() for item in text.split(_ALIAS_SEP) if item.strip()):
-            if name in current:
-                continue
-            change = commands.MasterDataChange(
-                "record_alias", {"domain": "material", "entity_id": int(row_id), "alias_name": name}, actor, reason)
-            commands.apply_change_in_transaction(
-                connection, commands.preview_change_in_transaction(connection, change, policy=policy), policy=policy)
+        party = writes.entity_row(connection, "party", row_id)
+        if party is None:
+            raise BusinessEditError("往来方不存在")
+        change = commands.MasterDataChange("party_profile", {
+            "party_id": int(row_id),
+            "canonical_name": patch.get("canonical_name", party["canonical_name"]),
+            "legal_name": patch.get("legal_name", party["legal_name"]),
+        }, actor, reason)
+        commands.apply_change(connection, change, policy=installed_master_data_policy())
 
-    await _owner_run(db, work, what="物料写法")
+    await _owner_run(db, work, what="往来方")
+
+
+_COUNT_LABELS = {"salesOrders": "销售单", "salesPayments": "收款", "procurements": "采购", "coatingOrders": "镀膜单"}
+
+
+async def _check_party(db: AsyncSession, row_id: Any, _original: Any, patch: dict[str, Any]) -> list[Any]:
+    """合并往来方的预览：先用合并负责方算一遍，把要改指的单据和要搬的资料说清楚；算不过就拦下。"""
+
+    if ALIAS_FIELD in patch:
+        return await check_aliases("party", db, row_id, patch)
+    if MERGE_FIELD not in patch:
+        return []
+    if set(patch) != {MERGE_FIELD}:
+        return [_impact("block", "party_merge_mixed", "合并往来方时不能同时改别的资料，分两次做")]
+    try:
+        source, target = _merge_refs(row_id, patch)
+        preview = await preview_business_party_merge(db, source_canonical_ref=source,
+                                                     target_canonical_ref=target)
+    except BusinessEditError as exc:
+        return [_impact("block", "party_merge_invalid", str(exc))]
+    except ValueError as exc:
+        return [_impact("block", "party_merge_refused", _MERGE_ERRORS.get(str(exc), str(exc)))]
+    counts = "、".join(f"{_COUNT_LABELS.get(key, key)} {value} 条"
+                      for key, value in preview["referenceCounts"].items() if value) or "没有单据"
+    moves = f"写法 {preview['aliasCount']} 条、联系人 {len(preview['contactMoves'])} 个"
+    roles = "、".join(preview["rolesAdded"])
+    return [
+        _impact("warn", "party_merge_documents",
+                f"“{preview['sourceCanonicalLabel']}”名下的{counts}改指到“{preview['targetCanonicalLabel']}”，金额和数量不变"),
+        _impact("warn", "party_merge_master_data",
+                f"{moves}搬到“{preview['targetCanonicalLabel']}”" + (f"，补上角色：{roles}" if roles else "")
+                + f"；“{preview['sourceCanonicalLabel']}”停用，旧名记成“{preview['targetCanonicalLabel']}”的写法"),
+        _impact("warn", "party_merge_irreversible", "合并做完不能在页面上撤回；税号电话留在旧的那家，需要再逐个改归属"),
+    ]
 
 
 async def _create_material(db: AsyncSession, values: dict[str, Any], *, reason: str, actor: str) -> int:
@@ -167,67 +296,6 @@ async def _create_material(db: AsyncSession, values: dict[str, Any], *, reason: 
     except (MasterDataError, ValueError) as exc:
         raise BusinessEditError(f"新建物料被拒收：{exc}", code="material_create_rejected") from exc
     return int(entity_id)
-
-
-_DECISIONS = ("确认", "驳回", "撤回")
-_CANDIDATE_HINT = ("行号填待确认名称编号、搬迁前的老编号或它的待办单号都行。确认：patch={\"decision\": \"确认\"}，挂建议主档；"
-                   "建议主档是空的或不对时，同时给 target=\"种类:编号\"（如 party:21）挂到按证据认定的那一家。"
-                   "驳回：patch={\"decision\": \"驳回\"}，以后同一写法不再提。"
-                   "撤回：写法本来就是某个主档的正式名称、不用记叫法时，patch={\"decision\": \"撤回\", \"target\": \"种类:编号\"}"
-                   "（那个主档），不算驳回、以后照样能再提。理由写清证据和为什么这么选。")
-
-
-class _CandidateRows:
-    """待确认名称一条一行（原生待办）：办理结果和叫法现在挂在哪，按主数据负责方读出的为准。"""
-
-    table = "master_data_alias_candidates"
-    header_model = None
-
-    async def __call__(self, db: AsyncSession, ref: Any, *, fresh: bool = False) -> dict[str, Any] | None:
-        return await alias_candidate_review(db, str(ref))
-
-
-async def _review_candidate(db: AsyncSession, ref: Any, patch: dict[str, Any], *, reason: str, actor: str) -> None:
-    decision = str(patch.get("decision") or "").strip()
-    if decision not in _DECISIONS or set(patch) - {"decision", "target"}:
-        raise BusinessEditError("待确认名称只能填 decision（确认／驳回／撤回），确认、撤回时给 target（种类:编号）")
-    if decision == "驳回" and patch.get("target"):
-        raise BusinessEditError("驳回不用给 target")
-    if decision == "撤回" and not patch.get("target"):
-        raise BusinessEditError("撤回要给 target：写法就是哪个主档的正式名称（种类:编号）")
-    state = await alias_candidate_review(db, str(ref))
-    if state is None:
-        raise BusinessEditError("这条待确认名称不存在")
-    if state["decision"] == decision and (not patch.get("target") or state["target"] == patch["target"]):
-        return  # 同一份办理重交：已经是这个结果，零写入
-    if state["decision"]:
-        raise BusinessEditError(f"这条已经办过（{state['decision']}），要改请先重新打开那张待办")
-    # 预演按“只预览”交 ERPNext 试一遍。
-    try:
-        if decision == "确认":
-            await confirm_alias_candidate(db, candidate_id=int(state["candidate_id"]), reviewer=actor, review_note=reason,
-                                          entity_ref=str(patch.get("target") or "") or None)
-        elif decision == "撤回":
-            await withdraw_alias_candidate(db, candidate_id=int(state["candidate_id"]), reviewer=actor, review_note=reason,
-                                           entity_ref=str(patch["target"]))
-        else:
-            await reject_alias_candidate(db, candidate_id=int(state["candidate_id"]), reviewer=actor, review_note=reason)
-    except (LookupError, ValueError, MasterDataError) as exc:
-        raise BusinessEditError(f"待确认名称办理被主数据拒收：{exc}") from exc
-
-
-async def _candidate_replayed(db: AsyncSession, ref: Any, patch: dict[str, Any], *, reason: str, actor: str) -> bool:
-    """同一份办理重交：已经是这个结果（确认的还挂在同一家）就算办过。"""
-    state = await alias_candidate_review(db, str(ref))
-    return bool(state and state["decision"] == patch.get("decision")
-                and (not patch.get("target") or state["target"] == patch["target"]))
-
-
-async def _owner_run(db: AsyncSession, work, *, what: str) -> Any:
-    try:
-        return await run_standard_write(db, work)
-    except MasterDataError as exc:
-        raise BusinessEditError(f"{what}更正被主数据拒收：{exc.message}", code=exc.code) from exc
 
 
 # 这次请求里改指过的写法：旧行号 → 现在的行号。写法的行号由“种类＋挂在哪一家＋归一写法”算出，改指另一家后跟着变；
@@ -248,8 +316,7 @@ async def _edit_alias(db: AsyncSession, row_id: int, patch: dict[str, Any], *, r
     def work(connection) -> dict[str, Any] | None:
         row = master_source(connection).alias(int(row_id))
         change = commands.MasterDataChange("correct_alias", {"alias_id": int(row_id), **patch}, actor, reason)
-        commands.apply_change_in_transaction(
-            connection, commands.preview_change_in_transaction(connection, change, policy=policy), policy=policy)
+        commands.apply_change(connection, change, policy=policy)
         return row
 
     row = await _owner_run(db, work, what="写法")
@@ -279,13 +346,9 @@ async def _edit_contact(db: AsyncSession, row_id: int, patch: dict[str, Any], *,
 
     def work(connection) -> None:
         before = writes.update_contact(connection, int(row_id), **patch)
-        after = {**before, **patch}
-        keys = ("contact_name", "contact_role", "status")
         writes.record_governance_action(
-            connection, domain="party", entity_id=int(before["party_id"]), label=after["contact_name"],
-            raw_text=before["contact_name"], source_kind="business_edit", source_field="business_contacts",
-            before={key: before[key] for key in keys}, after={key: after[key] for key in keys}, reviewer=actor,
-            review_note=reason, affected_row_ids=[int(row_id)],
+            connection, domain="party", entity_id=int(before["party_id"]), label={**before, **patch}["contact_name"],
+            source_kind="business_edit", source_field="business_contacts", reviewer=actor, review_note=reason,
         )
 
     await _owner_run(db, work, what="联系人")
@@ -301,10 +364,7 @@ async def _edit_identifier(db: AsyncSession, row_id: int, patch: dict[str, Any],
         after = {**before, **patch}
         writes.record_governance_action(
             connection, domain="party", entity_id=int(after["party_id"]), label=after["display_value"],
-            raw_text=after["display_value"], source_kind="business_edit", source_field="business_party_identifiers",
-            before={"party_id": before["party_id"], "status": before["status"]},
-            after={"party_id": after["party_id"], "status": after["status"]}, reviewer=actor, review_note=reason,
-            affected_row_ids=[int(row_id)],
+            source_kind="business_edit", source_field="business_party_identifiers", reviewer=actor, review_note=reason,
         )
 
     await _owner_run(db, work, what="号码")
@@ -329,11 +389,10 @@ async def _create_contact(db: AsyncSession, values: dict[str, Any], *, reason: s
             raise BusinessEditError("往来方不存在")
         if find(connection) is not None:
             return
-        writes.upsert_contact(connection, party_id=party_id, contact_name=name, contact_role=role, source=f"business_edit:{actor}")
+        writes.upsert_contact(connection, party_id=party_id, contact_name=name, contact_role=role)
         writes.record_governance_action(
-            connection, domain="party", entity_id=party_id, label=name, raw_text=name, source_kind="business_edit",
-            source_field="business_contacts", before={}, after={"contact_name": name, "contact_role": role},
-            reviewer=actor, review_note=reason,
+            connection, domain="party", entity_id=party_id, label=name, source_kind="business_edit",
+            source_field="business_contacts", reviewer=actor, review_note=reason,
         )
 
     await _owner_run(db, work, what="联系人")
@@ -359,29 +418,47 @@ def edit_datasets() -> EditDatasetContribution:
         module_id="master_data_entry",
         specs=(
             DatasetSpec(
+                key="business_parties",
+                rows=SourceRowReader(
+                    table_name="business_parties", header_name="BusinessParty", read_values=alias_values("party"),
+                    field_kinds={"id": "int", "canonical_name": "text", "legal_name": "text", "status": "text",
+                                 MERGE_FIELD: "int", "created_at": "datetime", "updated_at": "datetime"},
+                ),
+                row_prefix="party",
+                allowed_fields=frozenset({"canonical_name", "legal_name", MERGE_FIELD, ALIAS_FIELD}),
+                field_kinds={"canonical_name": "text", "legal_name": "text", MERGE_FIELD: "int", ALIAS_FIELD: "names"},
+                risk_label="改往来方的名称，单据和报表上显示的名字跟着变；旧名记成它的写法。合并时这一家停用。",
+                label_zh="往来方",
+                field_labels_zh={"canonical_name": "简称", "legal_name": "全称", MERGE_FIELD: "合并到（往来方编号）",
+                                 ALIAS_FIELD: "写法"},
+                owner_edit=_edit_party, check=_check_party,
+                agent_hint=f"合并到另一家 patch {{{MERGE_FIELD}: 那一家的编号}}；加写法 patch {{\"{ALIAS_FIELD}\": 现有写法后接“{ALIAS_SEP}新写法”}}",
+                write_permissions=("operations.write",),
+            ),
+            DatasetSpec(
                 key="material_items",
                 rows=SourceRowReader(
                     table_name="material_items",
                     header_name="MaterialItem",
-                    read_values=_material_alias_values,
+                    read_values=alias_values("material"),
                     field_kinds={
                         "id": "int", "canonical_name": "text", "default_unit": "text", "category": "text",
                         "status": "text", "created_at": "datetime", "updated_at": "datetime",
                     },
                 ),
                 row_prefix="material",
-                allowed_fields=frozenset({*_MATERIAL_FIELDS, _ALIAS_FIELD}),
+                allowed_fields=frozenset({*_MATERIAL_FIELDS, ALIAS_FIELD}),
                 create_fields=frozenset(_MATERIAL_FIELDS),
                 required_fields=frozenset({"canonical_name"}),
-                field_kinds={"canonical_name": "text", "default_unit": "text", "category": "text", _ALIAS_FIELD: "text"},
+                field_kinds={"canonical_name": "text", "default_unit": "text", "category": "text", ALIAS_FIELD: "names"},
                 risk_label="新建一个物料品目，之后采购、领用里写这个名字就认得它；加写法后消息里这个写法也认成它。",
                 label_zh="物料",
                 field_labels_zh={"canonical_name": "名称", "default_unit": "默认单位", "category": "分类",
-                                 _ALIAS_FIELD: "写法"},
+                                 ALIAS_FIELD: "写法"},
                 owner_create=_create_material,
                 owner_edit=_edit_material,
                 agent_hint="新建只在所有者明说要新建这个品目时用；名称照所有者说的写，默认单位写这种东西平常怎么数（如 支、千克）。"
-                           f"加写法 patch {{\"{_ALIAS_FIELD}\": 现有写法后接“{_ALIAS_SEP}新写法”}}（没有写法就直接写新写法）",
+                           f"加写法 patch {{\"{ALIAS_FIELD}\": 现有写法后接“{ALIAS_SEP}新写法”}}（没有写法就直接写新写法）",
                 write_permissions=("operations.write",),
             ),
             DatasetSpec(
@@ -403,27 +480,10 @@ def edit_datasets() -> EditDatasetContribution:
                 field_labels_zh=_LABELS,
                 owner_edit=_edit_unit,
                 owner_create=_create_unit,
-                allow_manual_create=True,
                 create_fields=frozenset({"display_name", "canonical_code", "dimension", "factor_to_base"}),
                 create_required_fields=frozenset({"display_name", "canonical_code", "dimension"}),
                 agent_hint="停用就是把 status 改成 deprecated；新增要填名称、代码、量纲（count 个数、weight 重量、length 长度、package 包装）；"
                            "单位合并或挪身份：patch={\"merge_into\": 并进的原生单位名}（单独交，编号和叫法跟过去）",
-                write_permissions=("operations.write",),
-            ),
-            DatasetSpec(
-                key="master_data_alias_candidates",
-                rows=_CandidateRows(),
-                row_prefix="master_data_alias_candidates",
-                ref_rows=True,
-                allowed_fields=frozenset({"decision", "target"}),
-                field_kinds={"decision": "text", "target": "text"},
-                risk_label="确认后以后消息里这个写法都认成那一家；驳回后同一写法不再提；撤回只关这条待办（写法已是正式名称）。",
-                label_zh="待确认名称",
-                field_labels_zh={"decision": "办理", "target": "挂到（种类:编号）", "raw_text": "写法",
-                                 "suggested": "建议主档", "suggested_name": "建议主档名"},
-                owner_edit=_review_candidate,
-                owner_replay=_candidate_replayed,
-                agent_hint=_CANDIDATE_HINT,
                 write_permissions=("operations.write",),
             ),
             DatasetSpec(
@@ -468,7 +528,6 @@ def edit_datasets() -> EditDatasetContribution:
                 field_labels_zh={"contact_name": "姓名", "contact_role": "职务", "party_id": "往来方编号", **_STATUS_LABELS},
                 owner_edit=_edit_contact,
                 owner_create=_create_contact,
-                allow_manual_create=True,
                 create_fields=frozenset({"party_id", "contact_name", "contact_role"}),
                 create_required_fields=frozenset({"party_id", "contact_name"}),
                 agent_hint=_DEPRECATE_HINT + "；加联系人：create=true，patch={\"party_id\": 往来方编号, \"contact_name\": 姓名, \"contact_role\": 职务（可空）}",
@@ -499,4 +558,4 @@ def edit_datasets() -> EditDatasetContribution:
     )
 
 
-__all__ = ["edit_datasets"]
+__all__ = ["ALIAS_FIELD", "ALIAS_SEP", "add_party_alias", "alias_values", "check_aliases", "edit_aliases", "edit_datasets"]

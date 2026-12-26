@@ -4,7 +4,7 @@
 - 岗位由 ``SKILL.md``（AAIF 开放标准）与 ``bot.yaml``（``role_in_team: leader``）声明；
 - 强安全防线：实时聊天面 ``allow_write_apply`` 恒为 ``False``，工具白名单仅允许只读查账与安全壳预演；
 - 零客户私有词：客户专属规则仅以只读片段动态拼入，绝不写死进通用目录；
-- 同源导出 WorkBuddy 插件包（``plugin.json`` + 双 Streamable HTTP ``.mcp.json`` + ``skills/<bot>/SKILL.md``）。
+- 同源导出 WorkBuddy 插件包（``plugin.json`` + 只连官方 MCP 的 ``.mcp.json`` + ``skills/<bot>/SKILL.md``）。
 """
 
 from __future__ import annotations
@@ -55,8 +55,13 @@ SHOW_RESULT_CARDS_TOOL = "show_result_cards"
 PREVIEW_EDIT_TOOL = "preview_business_edit_card"
 PREVIEW_WORK_ITEM_TOOL = "preview_work_item_action_card"
 PREVIEW_THRESHOLD_TOOL = "preview_threshold_impact"
+# 改“定制”里的东西（账本开关、助手……）：只出改前改后的卡，本人点确认后由他自己的登录走账本官方保存（议题 #4834）。
+PREVIEW_CUSTOMIZE_TOOL = "preview_customize_card"
+# “帮我连接一下飞书”：只说弹哪张流程卡，步骤和钥匙都在卡里办，不经过模型（议题 #4950）。
+SHOW_SETUP_CARD_TOOL = "show_setup_card"
 # 总管任务板（三方合议 6.3）：同进程只读，读单员、值班台各报上次成功、积压、阻塞和用量，不起新协议。
 READ_TEAM_BOARD_TOOL = "read_team_board"
+ARCHIVE_SEARCH_TOOL = "search_archived_documents"
 ALLOWED_REALTIME_BOT_TOOLS = frozenset((
     *READONLY_ERP_TOOLS,
     ERP_READONLY_SQL_TOOL,
@@ -69,7 +74,10 @@ ALLOWED_REALTIME_BOT_TOOLS = frozenset((
     PREVIEW_EDIT_TOOL,
     PREVIEW_WORK_ITEM_TOOL,
     PREVIEW_THRESHOLD_TOOL,
+    PREVIEW_CUSTOMIZE_TOOL,
+    SHOW_SETUP_CARD_TOOL,
     READ_TEAM_BOARD_TOOL,
+    ARCHIVE_SEARCH_TOOL,
 ))
 
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?(.*)\Z", re.DOTALL)
@@ -80,8 +88,8 @@ GENERIC_PAGE_CALIBER_RULES_ZH = (
     "### 通用页面与看板核数口径\n"
     "- 「关注」＝ `ToDo`（`status = \"Open\"` 且带关注分类/标签，严禁用描述 `like \"%关注%\"`）；"
     "「异常」＝ 阻断或核对不平类未关闭 `ToDo`（`status = \"Open\"`）。\n"
-    "- 销售/采购流水与金额以已提交销售单/采购单（`Sales Invoice` / `Purchase Invoice`，`docstatus = 1`）为准；"
-    "应收应付以官方账龄汇总报表或未结清单据（`outstanding_amount != 0`）为准；"
+    "- 销售/采购流水与金额以已提交销售单/采购单（`Sales Invoice` / `Purchase Invoice`，`docstatus = 1`、`is_opening = \"No\"`，期初不算当期买卖）为准；"
+    "应收应付以官方账龄汇总报表或未结清单据（`outstanding_amount != 0`）为准，"
     "当前库存以 `Bin`（`actual_qty != 0`）及有效 `Batch`（`batch_qty > 0`）为准。\n"
     "- 核页面数字时按同等筛选条件（`status = \"Open\"` / `docstatus = 1`）并写明口径与截至日；"
     "查概览优先用官方标准报表（`Stock Balance`、`Accounts Receivable Summary`、`Accounts Payable Summary`、`Stock Ledger`）。"
@@ -90,7 +98,8 @@ GENERIC_PAGE_CALIBER_RULES_ZH = (
 _SUPERVISOR_CONFIG_POINTER_ZH = (
     "【官方配置按需查证】问系统设置或官方配置项（如 Selling Settings、Buying Settings、Stock Settings、"
     "Accounts Settings、System Settings、Company）时，先用 erp_get_document 查对应设置表拿本站现值，不背默认值，"
-    "无读权照实说未查现值；账号、角色、权限与系统设置均不得由总管或普通确认卡直接修改。"
+    "无读权照实说未查现值；要改账本开关、左边菜单、写给助手的规矩这类“定制”里的东西，用 preview_customize_card 出卡给本人确认，"
+    "账号、角色、权限不得由总管或普通确认卡修改。"
 )
 _OFFICIAL_CONFIG_BLOCK_RE = re.compile(
     r"【官方配置只读查证】[\s\S]*?(?=\n<!-- 自动生成段结束 -->|\n<!-- 以下由企业负责人|\n【|\Z)"
@@ -99,7 +108,8 @@ _OFFICIAL_CONFIG_BLOCK_RE = re.compile(
 
 def slim_site_context_for_supervisor(site_context: str) -> str:
     """日常对话总管每轮默认背景剥离 26 项官方配置表噪音（账本原文完整保留供外部 MCP 与值班台使用）。"""
-    raw = str(site_context or "").strip()
+    # 开头那行“外面连进来的 AI 去读手册”不给总管：它自己有出卡工具，照手册直接存就绕过了本人点确认。
+    raw = re.sub(r"^【外面连进来的 AI】.*\n", "", str(site_context or ""), flags=re.M).strip()
     if "【官方配置只读查证】" not in raw:
         return raw
     return _OFFICIAL_CONFIG_BLOCK_RE.sub(_SUPERVISOR_CONFIG_POINTER_ZH, raw, count=1).strip()
@@ -304,7 +314,7 @@ def compose_bot_instructions(
     sections = [f"# 岗位角色：{spec.name_zh}（{spec.id}）", spec.skill_body.strip()]
     cleaned_site = (
         slim_site_context_for_supervisor(site_context)
-        if spec.id == "supervisor"
+        if spec.skill_name == "supervisor"
         else str(site_context or "").strip()
     )
     if cleaned_site:
@@ -358,7 +368,6 @@ def _discover_enterprise_query_rules() -> list[str]:
 async def load_site_readonly_context(
     *,
     role: str = "director",
-    enterprise_rule_paths: Sequence[str | Path] = (),
 ) -> tuple[str, tuple[str, ...]]:
     """Load ERPNext System Settings.agent_instructions, dynamic enterprise rules, and generic page caliber."""
     try:
@@ -371,11 +380,6 @@ async def load_site_readonly_context(
     rules: list[str] = []
     # 第一槽：企业私有契约自动发现（通用空站下自动为空）。
     rules.extend(_discover_enterprise_query_rules())
-    # 显式传入的可选 Markdown 厂规文件。
-    for raw_path in enterprise_rule_paths:
-        path = Path(raw_path)
-        if path.is_file() and (text := path.read_text(encoding="utf-8").strip()):
-            rules.append(text)
     # 第二槽：通用页面与看板口径摘要（100% 通用底座，零客户词）。
     rules.append(GENERIC_PAGE_CALIBER_RULES_ZH)
     deduped = tuple(dict.fromkeys(item for item in rules if item))
@@ -432,15 +436,6 @@ def export_workbuddy_plugin_bundle(
                     "Accept": "application/json, text/event-stream",
                 },
                 "description": "BizHub BOS ERPNext 只读查账 MCP 入口（仅使用只读账号令牌）",
-            },
-            "bizhub-bots": {
-                "type": "streamable-http",
-                "url": f"{base_url}/api/bots/mcp",
-                "headers": {
-                    "Authorization": "token ${BIZHUB_READONLY_MCP_TOKEN}",
-                    "Accept": "application/json, text/event-stream",
-                },
-                "description": "BizHub BOS 单据串查、预演确认卡与本公司配置诊断入口（查单查报表用 bizhub-readonly）",
             },
         }
     }

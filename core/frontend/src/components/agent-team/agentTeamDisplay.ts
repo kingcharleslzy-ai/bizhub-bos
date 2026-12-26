@@ -1,23 +1,8 @@
-// 智能助手页（电脑、手机共用）的读数说法：数字、时间、状态各一处写法。
+// “定制 → 助手”页的读数说法：数字、时间、状态各一处写法。
 import type { ComputedRef, InjectionKey } from 'vue'
-import type { AgentActivity, AgentChannel, AgentEffort, AgentModelOption, AgentSummary, AgentTier, AgentUsageTotal } from '@/api'
+import type { AgentActivity, AgentChannel, AgentEffort, AgentModelOption, AgentSummary, AgentUsageTotal } from '@/api'
 import type { NavBadge } from '@/composables/useNavBadges'
-import type { OfficeRoom } from './AgentOffice.vue'
-
-export const ROLE_GROUPS: Record<string, string> = {
-  supervisor: '统筹', director: '问答', brief: '简报', reader: '读单', visual: '复核', office: '归档',
-}
-
-export function tierOf(agent: Pick<AgentSummary, 'tier' | 'kind'>): AgentTier {
-  if (agent.tier === 'foreground_team' || agent.tier === 'background_pipeline') return agent.tier
-  return agent.kind === 'supervisor' || agent.kind === 'director'
-    ? 'foreground_team'
-    : 'background_pipeline'
-}
-
-export function tierLabel(tier: AgentTier | undefined): string {
-  return tier === 'foreground_team' ? '前台问答' : '后台流水线岗位'
-}
+import { dutyReceiver } from '@/erpnext/handover'
 
 export function countText(value: number | null | undefined): string {
   if (value == null) return '—'
@@ -52,6 +37,17 @@ export function whenText(value: string | null | undefined, today: string): strin
 export function modelName(model: AgentModelOption | null | undefined): string {
   return model ? model.label : '不设备用'
 }
+
+/** 现在用哪家、备用是哪家、想多久：房间里一行、点进去那一页同一句。 */
+export function routeText({ primary, fallback, switchable, reasoning_effort, default_reasoning_effort }: AgentSummary['route']): string {
+  const effort = reasoning_effort || default_reasoning_effort
+  return [primary?.label || (switchable ? '没选' : '还没干过活'), fallback ? `备用 ${fallback.label}` : switchable && '没有备用', effort && `思考“${effortName(effort)}”`].filter(Boolean).join('，')
+}
+
+// 楼里只有两位（所有者 12-25）：总管跟人说话，简报是它写的；其余都是记账员的工序，一类一道，读单底下一种单子一本手册。
+const STEP_NAMES: Record<string, string> = { brief: '简报', reader: '读单', duty: '值班台', visual: '复核', office: '给文件归档' }
+export const stepName = (agent: AgentSummary) => STEP_NAMES[agent.kind] || agent.name
+export const bookName = (agent: AgentSummary) => agent.name.replace(/(识单|读单)?助手$/, '') || '所有单子'
 
 export function channelTone(status: string | undefined): 'done' | 'error' | 'notice' | 'info' {
   if (status === 'ok') return 'done'
@@ -132,6 +128,9 @@ export function nearestEffort(
 const RECENT_MS = 2 * 60 * 1000
 export type RoomState = { state: 'work' | 'idle' | 'stuck'; text: string }
 export function roomState(agent: AgentSummary, activity: AgentActivity | null | undefined, today: string, now = Date.now()): RoomState {
+  // 值班台暂停着、没在运行、没登录：和工作台交活前问的是同一句。
+  const gap = agent.kind === 'duty' && dutyReceiver.value?.gap
+  if (gap) return { state: 'stuck', text: gap.replace(/^值班台/, '') }
   const health = agentState(agent)
   if (health.tone === 'error') return { state: 'stuck', text: `卡住了：${health.label}` }
   const last = agent.usage.week.last_at
@@ -145,32 +144,9 @@ export function roomState(agent: AgentSummary, activity: AgentActivity | null | 
   return { state: 'idle', text: `待命 · ${time}` }
 }
 
-// 总管和简报是两个独立岗位，但共用总管室（所有者 12-08、12-12：不单开简报室把设备间挤到下一层）。
-// 房里状态取最要紧的那位：卡住 > 要留意 > 在干活 > 待命；点进去先开排在前面的那位，同屋的在卡片里切换。
-const STATE_RANK: Record<OfficeRoom['state'], number> = { stuck: 3, watch: 2, work: 1, idle: 0 }
-export function shareRooms(rooms: OfficeRoom[]): OfficeRoom[] {
-  const groups = new Map<string, OfficeRoom[]>()
-  const supervisor = rooms.find((room) => room.id === 'supervisor')
-  for (const room of rooms) {
-    const name = room.id === 'director-brief' && supervisor ? supervisor.room : room.room
-    groups.set(name, [...(groups.get(name) || []), room])
-  }
-  return [...groups.values()].map(([first, ...rest]): OfficeRoom => {
-    if (!rest.length) return { ...first!, members: [first!.id] }
-    const group = [first!, ...rest]
-    const lead = group.reduce((best, room) => (STATE_RANK[room.state] > STATE_RANK[best.state] ? room : best))
-    return { ...first!, state: lead.state, text: lead.text, members: group.map((room) => room.id),
-      label: [first!.room, ...group.map((room) => room.label.split('，').slice(1).join('，'))].join('；') }
-  })
-}
-// 选中的助手落在哪间房（同屋的那几位都点亮同一间）。
-export function roomOf(rooms: OfficeRoom[], id: string | null | undefined): string | null {
-  if (!id) return null
-  return rooms.find((room) => room.id === id || room.members?.includes(id))?.id || id
-}
-
-// 设备间房牌：模型通道通不通（“5 条通道，5 条通”读着像没写完，改成都通 / 几条不通）。
+// 设备间房牌：接过的模型通道通不通（“5 条通道，5 条通”读着像没写完，改成都通 / 几条不通）。
 export function channelText(summary: { channels_total: number; channels_connected: number }): string {
+  if (!summary.channels_total) return '还没接模型'
   const down = summary.channels_total - summary.channels_connected
   return down > 0 ? `${summary.channels_total} 条通道，${down} 条不通` : `${summary.channels_total} 条通道都通`
 }

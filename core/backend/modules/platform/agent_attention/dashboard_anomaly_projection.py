@@ -8,7 +8,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.schemas.dashboard import ControlRoomResidentObservation
+from backend.schemas.dashboard import ControlRoomAttentionBrief
 
 from .attention_rule_catalog import (
     SEVERITY_RANK,
@@ -18,12 +18,6 @@ from .attention_rule_catalog import (
     module_route,
 )
 
-NOTIFICATION_CLASS_RANK = {
-    "dashboard_only": 0,
-    "review_required": 1,
-    "urgent_attention": 2,
-    "system_critical": 3,
-}
 ANOMALY_SAMPLE_LIMIT = 3
 
 
@@ -36,19 +30,6 @@ def _highest_severity(items: list[dict[str, Any]], *, default: str = "warning") 
     if not items:
         return "ok"
     return max((_severity(item.get("severity"), default=default) for item in items), key=lambda item: SEVERITY_RANK[item])
-
-
-def _to_int(value: Any) -> int:
-    try:
-        return int(float(value or 0))
-    except (TypeError, ValueError):
-        return 0
-
-
-def anomaly_sample_reason_signature(row: Mapping[str, Any]) -> str:
-    value = " ".join(str(row.get("subject") or "异常项").split())
-    subject = value if len(value) <= 28 else f"{value[:27]}…"
-    return f"{subject}：" if subject else ""
 
 
 async def build_dashboard_anomaly_summary(*, db: AsyncSession, attention_rules: frozenset[str] = frozenset()) -> dict[str, Any]:
@@ -106,57 +87,18 @@ async def build_dashboard_anomaly_summary(*, db: AsyncSession, attention_rules: 
     }
 
 
-_FOLD_SUM_KEYS = (
-    "total",
-    "formal_subject_count",
-    "current_anomaly_count",
-    "retained_anomaly_count",
-    "lifecycle_total",
-)
-_FOLD_COUNTER_KEYS = ("severity_counts", "type_counts", "anomaly_type_counts", "attention_type_counts")
-_FOLD_LIST_KEYS = (
-    "subject_refs",
-    "retained_subject_refs",
-    "lifecycle_subject_refs",
-    "sample_items",
-    "lifecycle_sample_items",
-)
-
-
 def _merge_anomaly_rows(base: Mapping[str, Any], extra: Mapping[str, Any]) -> dict[str, Any]:
-    merged: dict[str, Any] = dict(base)
-    for key in _FOLD_SUM_KEYS:
-        merged[key] = _to_int(base.get(key)) + _to_int(extra.get(key))
-    for key in _FOLD_COUNTER_KEYS:
-        counter: dict[str, int] = {}
-        for source in (base.get(key), extra.get(key)):
-            if isinstance(source, Mapping):
-                for name, count in source.items():
-                    counter[str(name)] = counter.get(str(name), 0) + _to_int(count)
-        merged[key] = counter
-    for key in _FOLD_LIST_KEYS:
-        rows: list[Any] = []
-        for source in (base.get(key), extra.get(key)):
-            if isinstance(source, list):
-                rows.extend(item for item in source if item not in rows)
-        merged[key] = rows
-    severities = [
-        str(value or "ok")
-        for value in (base.get("highest_severity"), extra.get("highest_severity"))
-    ]
-    merged["highest_severity"] = max(severities, key=lambda item: SEVERITY_RANK.get(item, 0))
-    classes = [
-        str(value or "dashboard_only")
-        for value in (base.get("notification_class"), extra.get("notification_class"))
-    ]
-    merged["notification_class"] = max(classes, key=lambda item: NOTIFICATION_CLASS_RANK.get(item, 0))
-    watched: dict[str, str] = {}
-    for source in (base.get("watched_reason_by_ref"), extra.get("watched_reason_by_ref")):
-        if isinstance(source, Mapping):
-            watched.update({str(key): str(value) for key, value in source.items()})
-    if watched:
-        merged["watched_reason_by_ref"] = watched
-    return merged
+    rows = (base, extra)
+    return {
+        **base,
+        "total": sum(row.get("total") or 0 for row in rows),
+        **{key: dict(sum((Counter(row.get(key) or {}) for row in rows), Counter()))
+           for key in ("type_counts", "anomaly_type_counts", "attention_type_counts")},
+        **{key: list(row_item for row in rows for row_item in row.get(key) or [])
+           for key in ("subject_refs", "sample_items")},
+        "highest_severity": max((str(row.get("highest_severity") or "ok") for row in rows),
+                                key=lambda item: SEVERITY_RANK.get(item, 0)),
+    }
 
 
 def fold_anomaly_modules(anomaly_by_key: Mapping[str, Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
@@ -183,7 +125,7 @@ def fold_anomaly_modules(anomaly_by_key: Mapping[str, Mapping[str, Any]]) -> dic
 # --- 模块异常历史（唯一读点）：观察表里已结束的关注 + 发生记录台账里已关闭的异常 ---
 
 
-class ModuleAnomalyHistoryItem(ControlRoomResidentObservation):
+class ModuleAnomalyHistoryItem(ControlRoomAttentionBrief):
     anomaly_reason: str
     resolution_reason: str
     first_seen_at: str | None

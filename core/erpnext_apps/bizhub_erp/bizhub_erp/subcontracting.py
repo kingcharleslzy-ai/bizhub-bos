@@ -15,6 +15,13 @@ PURCHASE = "Purchase Order"
 STOCK = "Stock Entry"
 RECORDED_QTY = "bizhub_recorded_received_qty"
 DIRECT_SHIP_OFFSET = "bizhub_direct_ship_offset_qty"
+# 甲做完直接转给乙接着做：乙的委外单据挂在这次回货的来源键下，加这个尾巴。
+HANDOVER = ":handover"
+
+
+def is_handover_order(source_key):
+    """这张委外订单是不是上一家做完直接转来、收货时一并开出的。"""
+    return str(source_key or "").split("~", 1)[0].endswith(f"{HANDOVER}:order")
 
 
 def _submit(doc, key, *, draft=False):
@@ -85,18 +92,12 @@ def _dispatch_documents(group, company, *, order_key=None):
     return {field: doc.name for field, doc in docs.items()}
 
 
-def _dispatch(group, company, request, files, *, order_key=None, new_doc=_draft):
+def _submit_order(group, company, *, order_key=None, new_doc=_draft):
+    """委外采购单和委外订单：我们发出去的、上一家直接转来的，都从这里开。"""
     from erpnext.buying.doctype.purchase_order.purchase_order import make_subcontracting_order
-    from erpnext.controllers.subcontracting_controller import make_rm_stock_entry
 
-    if docs := _dispatch_documents(group, company, order_key=order_key):
-        return docs, 0
     key, source, outside = group["source_key"], group["source_warehouse"], group["supplier_warehouse"]
-    label = group["bizhub_source"]
     day = group["transaction_date"]
-    posting = {"posting_date": group.get("posting_date") or day, "set_posting_time": 1}
-    if group.get("posting_time"):
-        posting["posting_time"] = group["posting_time"]
     rows = sorted(group["items"], key=lambda row: (row["item_code"], row["warehouse"]))
     fee_item = frappe.get_doc("Item", group["fee_item"], check_permission="read")
     if fee_item.is_stock_item or not rows or len({row["item_code"] for row in rows}) != len(rows):
@@ -133,20 +134,31 @@ def _dispatch(group, company, request, files, *, order_key=None, new_doc=_draft)
     if len(drafts) > 1:
         frappe.throw("委外采购单生成了多张草稿，须核对原单")
     order = frappe.get_doc(ORDER, drafts[0]) if drafts else make_subcontracting_order(po.name)
-    order.update({"transaction_date": day, "supplier_warehouse": outside, "bizhub_source": label,
+    order.update({"transaction_date": day, "supplier_warehouse": outside, "bizhub_source": group["bizhub_source"],
                   "set_reserve_warehouse": source, "reserve_stock": 0})
     for row in order.items:
         row.bom = bom_by_item[row.item_code]
-    _submit(order, order_key or key + ":order", draft=bool(drafts))
+    return po, _submit(order, order_key or key + ":order", draft=bool(drafts))
 
+
+def _dispatch(group, company, request, files, *, order_key=None, new_doc=_draft):
+    from erpnext.controllers.subcontracting_controller import make_rm_stock_entry
+
+    if docs := _dispatch_documents(group, company, order_key=order_key):
+        return docs, 0
+    key, day = group["source_key"], group["transaction_date"]
+    posting = {"posting_date": group.get("posting_date") or day, "set_posting_time": 1}
+    if group.get("posting_time"):
+        posting["posting_time"] = group["posting_time"]
+    po, order = _submit_order(group, company, order_key=order_key, new_doc=new_doc)
     docs = {"purchase_order": po.name, "subcontracting_order": order.name}
     stock = make_rm_stock_entry(order.name, target_doc=frappe.new_doc(STOCK))
     stock.update({
         **posting, "supplier": group["supplier"], "bizhub_stock_waybill": group.get("waybill_no"),
-        "remarks": request.get("remarks"), "bizhub_source": label,
+        "remarks": request.get("remarks"), "bizhub_source": group["bizhub_source"],
     })
     for row in stock.items:
-        row.s_warehouse = source
+        row.s_warehouse = group["source_warehouse"]
         row.allow_zero_valuation_rate = 1
     docs["stock_entry"] = _submit(stock, key + ":send").name
     if not request.get("preview"):
@@ -220,18 +232,20 @@ def coating_transit(company, warehouse, *, item_codes=(), as_of=None, posting_ti
     offsets_available = frappe.get_meta(RECEIPT).has_field(DIRECT_SHIP_OFFSET)
     receipts = frappe.get_list(
         RECEIPT,
-        filters=[["company", "=", company], ["docstatus", "=", 1], ["supplier_warehouse", "=", warehouse],
-                 *([["posting_date", "<=", as_of]] if as_of else [])],
+        filters=[["company", "=", company], ["docstatus", "=", 1], ["supplier_warehouse", "=", warehouse]],
         fields=["name", "posting_date", "posting_time", "creation", *([DIRECT_SHIP_OFFSET] if offsets_available else []),
                 f"{receipt_items}.subcontracting_order_item as order_item", f"{receipt_items}.received_qty as received_qty"],
         limit_page_length=0,
     )
-    by_receipt = defaultdict(list)
+    by_receipt, last_receipt = defaultdict(list), {}
     for row in receipts:
         by_receipt[row.name].append(row)
+        last_receipt[row.order_item] = max(last_receipt.get(row.order_item, ()), _posting_key(row))
 
     balance, supplied, received, offsets = Counter(), Counter(), Counter(), Counter()
     shipments = defaultdict(Counter)
+    # 原件写明的直发，收货时已抵、发货单还没记的片数。后到的发货单先冲这里，不当成又直发了一次。
+    prepaid, stale = Counter(), {}
     ambiguous = set()
     events = [(row, None) for row in movements]
     events.extend((rows[0], rows) for rows in by_receipt.values())
@@ -253,16 +267,17 @@ def coating_transit(company, warehouse, *, item_codes=(), as_of=None, posting_ti
                     offset -= taken
                     if not offset:
                         break
+                prepaid[line] += offset
             elif offset:
                 ambiguous.update(lines)
+            stale.update({line: sum(shipments[line].values()) for line in lines})
             continue
         code, qty, voucher = row.item_code, flt(row.actual_qty), row.voucher_no
         # 期初盘点的流水增量可以是零，结存以 ERPNext 当时的记账值为准。
         balance[code] = flt(row.qty_after_transaction)
         if row.voucher_type == STOCK and voucher in dispatches:
             supplied[dispatches[voucher], code] += qty
-        if (row.voucher_type != "Delivery Note" or direct_ship_from is None
-                or getdate(row.posting_date) < direct_ship_from):
+        if row.voucher_type != "Delivery Note" or (direct_ship_from and getdate(row.posting_date) < direct_ship_from):
             continue
         if qty > 0 and (original := return_against.get(voucher)):
             remaining = qty
@@ -271,14 +286,24 @@ def coating_transit(company, warehouse, *, item_codes=(), as_of=None, posting_ti
                 restored = min(remaining, direct[original])
                 direct[original] -= restored
                 remaining -= restored
+        for line in by_item[code] if qty < 0 else ():
+            taken = min(prepaid[line.line], -qty)
+            prepaid[line.line] -= taken
+            qty += taken
         if qty >= 0:
             continue
-        eligible = []
+        eligible, active = [], []
         for line in by_item[code]:
             available = (min(flt(line.qty), supplied[line.name, code]) - received[line.line]
                          - offsets[line.line] - sum(shipments[line.line].values()))
             if available > 0:
                 eligible.append((line.line, available))
+                if line.status != "Closed" or _posting_key(row) < last_receipt.get(line.line, ()):
+                    active.append((line.line, available))   # 开着的，和后来还收过货才关的
+        # 直发以后仓里比这些单该在外的少，少的就是它们的货，没收满就关掉的旧单不算候选（#4914）。
+        # 一张这样的单都没有，算给最近发出去的那张：余下全直发、手工关掉的单，已记的加工费不会变成多记。
+        if not active or balance[code] < sum(available for _, available in active):
+            eligible = active or eligible[:1]
         if len(eligible) == 1 and eligible[0][1] >= -qty:
             shipments[eligible[0][0]][voucher] += -qty
         else:
@@ -291,7 +316,7 @@ def coating_transit(company, warehouse, *, item_codes=(), as_of=None, posting_ti
         if line.status in ("Closed", "Completed"):
             pending = 0
         available = min(pending, max(0, balance[line.item_code]))
-        balance[line.item_code] -= available
+        balance[line.item_code] -= available + prepaid[line.line]
         direct = dict(+shipments[line.line])
         receivable = min(available, max(0, pending - sum(direct.values())))
         offset_evidenced = pending - receivable == sum(direct.values()) and line.line not in ambiguous
@@ -301,6 +326,7 @@ def coating_transit(company, warehouse, *, item_codes=(), as_of=None, posting_ti
             "reported_quantity_limit": pending if offset_evidenced else receivable,
             "offset_evidenced": offset_evidenced,
             "direct_ship_offset": offsets[line.line], "direct_shipments": direct,
+            "direct_since_receipt": max(0, sum(direct.values()) - stale.get(line.line, 0)),  # 上次收货前发走的不算进下一趟（#4914）
             "ambiguous_direct_shipments": line.line in ambiguous,
         }
     return result
@@ -342,11 +368,17 @@ def _plan_coating_receipt(request, order, line, amounts, day):
                 "error": f"coating_return_exceeds_outbound：委外订单 {order.name} 在外 {available:g} 片，"
                          f"本次报回及损耗 {initial:g} 片，缺口无法由同一外发单未抵扣的直发核清",
                 "subcontracting_order": order.name, "remaining_quantity": available}
-    if initial >= available and gap and (uncredited or transit["ambiguous_direct_shipments"]) and not enough_evidence:
+    # 转给下一家做完送回的，直发客户的那几片也做了下一道，这次就抵掉，加工费只算一次，不等整批收完。
+    settling = initial >= available or bool(request.get("handover"))
+    if settling and gap and (uncredited or transit["ambiguous_direct_shipments"]) and not (
+            enough_evidence or request.get("order_confirmed")):   # 人已经指定是哪张委外单的放行
         return {"status": "needs_review", "created": 0, "risk_code": "reference_ambiguous",
                 "error": f"委外订单 {order.name} 的在途直发与缺口无法唯一核对，请确认原外发及发货单",
                 "subcontracting_order": order.name, "remaining_quantity": available}
-    offset = gap if enough_evidence and initial >= available else 0
+    covered = gap if enough_evidence and settling else 0
+    # 原件写明直发客户几片的照抵：发货单可能比回库晚记，不抵的话剩下的再送回时，那几片会再算一次加工费。
+    offset = max(min(covered, transit["direct_since_receipt"]), shortage, _number((request.get("handover") or {}).get("direct_quantity") or 0))
+    covered = max(covered, offset)
     recorded = initial - amounts["loss"]
     if shortage:
         _deduct_reported_direct_shipments(amounts, shortage)
@@ -356,20 +388,23 @@ def _plan_coating_receipt(request, order, line, amounts, day):
                 "subcontracting_order": order.name, "remaining_quantity": available}
     remarks = request.get("remarks")
     if offset:
-        sales = "、".join(f"{name}（{qty:g} 片）" for name, qty in shipments.items())
+        sales = "、".join([*(f"{name}（{qty:g} 片）" for name, qty in shipments.items()),
+                          *([f"原件写明共 {offset:g} 片"] if offset > uncredited else [])])
         note = f"加工方原报收回 {recorded:g} 片。同批在途直发 {sales}，本次实记收回 {recorded - shortage:g} 片，抵扣直发 {offset:g} 片。"
         if shortage:
             note += "按原数过账时同批在途不足，推定原报已含其中的在途直发，实际回货片数待核原单。"
         remarks = "\n".join(filter(None, (remarks, note)))
     settled = sum(amounts.values())
+    if settled + covered > pending:
+        frappe.throw(f"coating_return_exceeds_outbound：送回的加上直接发给客户的 {offset:g} 片，比 {order.name} 还在外的多，请核对原单")
     close_order = (
-        any(projection[row.name]["direct_ship_offset"] for row in order.items) or bool(offset)
+        any(projection[row.name]["direct_ship_offset"] for row in order.items) or bool(covered)
     ) and all(
         flt(row.received_qty) + projection[row.name]["direct_ship_offset"]
-        + (settled + offset if row.name == line.name else 0) >= flt(row.qty) for row in order.items
+        + (settled + covered if row.name == line.name else 0) >= flt(row.qty) for row in order.items
     )
     return {"amounts": amounts, "recorded_received_qty": recorded, "direct_ship_offset_qty": offset,
-            "remaining_quantity": pending - settled - offset, "remarks": remarks,
+            "remaining_quantity": pending - settled - covered, "remarks": remarks,
             "close_order": close_order, "posting_time": posting_time}
 
 
@@ -377,6 +412,30 @@ def _deduct_reported_direct_shipments(amounts, quantity):
     good = min(quantity, amounts["good"])
     amounts["good"] -= good
     amounts["uncoated"] -= quantity - good
+
+
+def _handover_problem(request, order, line, amounts, day):
+    """乙送回甲的货，能不能自动认成“甲做完直接转给乙”。只核账本上写着的，说不准就停下来问。"""
+    handover = request["handover"]
+    maker, sender = order.supplier, request["supplier"]
+    review = {"status": "needs_review", "created": 0, "subcontracting_order": order.name}
+    # 人已经指定是哪一批的，照他说的办，不再拦（不然答完还是过不去）。
+    if not request.get("order_confirmed"):
+        projection = coating_transit(order.company, order.supplier_warehouse, item_codes=[line.item_code],
+                                     as_of=day, posting_time=request.get("posting_time"))
+        # 别的批次装得下这次的片数才算分不清；以前剩的几片零头装不下，不拿来拦。
+        others = [name for name, row in projection.items()
+                  if name != line.name and row["receivable_quantity"] >= sum(amounts.values())]
+        if others:
+            batches = frappe.get_list(ORDER, filters=[[f"{ORDER} Item", "name", "in", others]],
+                                      fields=["name", "supplier", "transaction_date"], limit_page_length=0)
+            listed = "、".join(f"{row.transaction_date} 发{row.supplier}" for row in batches)
+            return {**review, "risk_code": "reference_ambiguous",
+                    "error": f"{sender}送回的货可能是{maker} {order.transaction_date} 那批，也可能是另外还没收回的：{listed}。请确认是哪一批"}
+    if not flt(handover.get("rate")):
+        return {**review, "risk_code": "source_required_field_missing",
+                "error": f"{maker}做完转给{sender}接着做，账上查不到{sender}做这个规格的加工费单价。请问每片多少钱？补进价目表后再办，就照这个价记"}
+    return None
 
 
 def _receipt_allocations(line, destinations, amounts):
@@ -389,10 +448,7 @@ def _receipt_allocations(line, destinations, amounts):
 
 
 def _receive(request, company, files):
-    from erpnext.subcontracting.doctype.subcontracting_order.subcontracting_order import (
-        make_subcontracting_receipt,
-        set_subcontracting_order_status,
-    )
+    from erpnext.subcontracting.doctype.subcontracting_order.subcontracting_order import set_subcontracting_order_status
 
     key = request["source_key"]
     selected = request.get("subcontracting_order")
@@ -408,18 +464,24 @@ def _receive(request, company, files):
         else:
             frappe.throw("coating_outbound_required：请选择委外订单")
     order = frappe.get_doc(ORDER, selected, for_update=True, check_permission="read")
-    if (order.docstatus != 1 or order.company != company or order.supplier != request["supplier"]
-            or getdate(order.transaction_date) > day):
+    handover = request.get("handover")
+    if (order.docstatus != 1 or order.company != company or getdate(order.transaction_date) > day
+            or bool(handover) != (order.supplier != request["supplier"])):
         frappe.throw("coating_outbound_mismatch：委外订单、加工方或日期对不上")
     matches = [row for row in order.items if row.item_code == request["item_code"]]
     if len(matches) != 1:
         frappe.throw("coating_outbound_mismatch：委外订单的规格对不上或有多行")
     line, = matches
+    if handover and (line.warehouse == destinations["uncoated"] or handover["fee_item"] == frappe.db.get_value(
+            "Purchase Order Item", line.purchase_order_item, "item_code")):
+        # 甲那张单本来就只做到半成品，或两家做的是同一道：不是接着做下一道，别套这条。
+        frappe.throw("coating_outbound_mismatch：这张委外订单没有要转给别家接着做的工序")
     sent = request.get("source_sent_quantity")
     if sent is not None and _number(sent) != flt(line.qty):
         frappe.throw("coating_sent_quantity_mismatch：原话已发数和委外订单对不上")
     if prior := _active(RECEIPT, key):
-        actual = _receipt_totals(prior.items)
+        final = _active(RECEIPT, key + HANDOVER) if handover else prior
+        actual = _receipt_totals(final.items) if final else Counter()
         recorded, offset = flt(prior.get(RECORDED_QTY)), flt(prior.get(DIRECT_SHIP_OFFSET))
         if offset:
             reduction = recorded - (sum(actual.values()) - actual["loss"])
@@ -429,11 +491,14 @@ def _receive(request, company, files):
                 frappe.throw("coating_source_conflict：该来源已有内容不同的委外收货")
             _deduct_reported_direct_shipments(amounts, reduction)
         allocations = _receipt_allocations(line, destinations, amounts)
-        if (prior.company != company or prior.supplier != order.supplier or getdate(prior.posting_date) != day
+        if (not final or final.supplier != request["supplier"] or prior.company != company
+                or prior.supplier != order.supplier or getdate(prior.posting_date) != day
                 or {row.subcontracting_order_item for row in prior.items} != {line.name}
                 or actual != allocations + Counter({"loss": loss})):
             frappe.throw("coating_source_conflict：该来源已有内容不同的委外收货")
         return {"docs": {"subcontracting_order": order.name, "subcontracting_receipt": prior.name}, "created": 0}
+    if handover and (problem := _handover_problem(request, order, line, amounts, day)):
+        return problem
     left = request.get("remaining_quantity")
     plan = _plan_coating_receipt(request, order, line, amounts, day)
     if plan.get("status") == "needs_review":
@@ -441,27 +506,45 @@ def _receive(request, company, files):
     if left is not None and _number(left) != plan["remaining_quantity"]:
         frappe.throw("coating_remaining_quantity_mismatch：原话剩余数和委外订单对不上")
     allocations = _receipt_allocations(line, destinations, plan["amounts"])
-    settled = sum(allocations.values()) + loss
     if not allocations:
         frappe.throw("coating_loss_only_requires_review：原生委外收货须有实际回片，整批损耗请复核")
+    if handover:
+        result = _receive_handover(request, company, order, line, allocations, plan)
+    else:
+        receipt = _submit_receipt(request, order, line, key, allocations, loss, plan["posting_time"], plan["remarks"], plan)
+        result = {"docs": {"subcontracting_order": order.name, "subcontracting_receipt": receipt.name}, "created": 1}
+    if plan["close_order"]:
+        # 提交收货已经更新了委外单的实收数，原生关单须读取更新后的状态。
+        set_subcontracting_order_status(order.name, "Closed")
+    if not request.get("preview"):
+        for field in ("subcontracting_receipt", "next_subcontracting_receipt"):
+            if name := result["docs"].get(field):
+                _attach(RECEIPT, name, _refs(request, files), files)
+    return {**result, "receipt_plan": plan}
+
+
+def _submit_receipt(request, order, line, key, allocations, loss, posting_time, remarks, plan=None):
+    from erpnext.subcontracting.doctype.subcontracting_order.subcontracting_order import make_subcontracting_receipt
+
+    rejected = {request["destinations"]["defective"], request["destinations"]["scrap"]}
     previous = frappe.flags.args
     try:
-        frappe.flags.args = {"items": [{"name": line.name, "qty": settled}]}
+        frappe.flags.args = {"items": [{"name": line.name, "qty": sum(allocations.values()) + loss}]}
         receipt = make_subcontracting_receipt(order.name)
     finally:
         frappe.flags.args = previous
     original, = receipt.items
     values = original.as_dict(no_default_fields=True, no_child_table_fields=True, no_private_properties=True)
     receipt.set("items", [])
-    receipt.update({"posting_date": day, "set_posting_time": 1, "remarks": plan["remarks"],
+    receipt.update({"posting_date": getdate(request["posting_date"]), "set_posting_time": 1, "remarks": remarks,
                     "bizhub_source": request["bizhub_source"],
                     "set_warehouse": None, "rejected_warehouse": None})
-    receipt.posting_time = plan["posting_time"]
-    if plan["direct_ship_offset_qty"]:
+    receipt.posting_time = posting_time
+    if plan and plan["direct_ship_offset_qty"]:
         receipt.set(RECORDED_QTY, plan["recorded_received_qty"])
         receipt.set(DIRECT_SHIP_OFFSET, plan["direct_ship_offset_qty"])
     for index, (target, amount) in enumerate(allocations.items()):
-        is_rejected = target in {destinations["defective"], destinations["scrap"]}
+        is_rejected = target in rejected
         process_loss = loss if index == 0 else 0
         receipt.append("items", {
             **values, "warehouse": line.warehouse if is_rejected else target,
@@ -469,14 +552,46 @@ def _receive(request, company, files):
             "rejected_warehouse": target if is_rejected else None, "process_loss_qty": process_loss,
             "received_qty": amount + process_loss,
         })
-    _submit(receipt, key)
-    if plan["close_order"]:
-        # 提交收货已经更新了委外单的实收数，原生关单须读取更新后的状态。
-        set_subcontracting_order_status(order.name, "Closed")
-    if not request.get("preview"):
-        _attach(RECEIPT, receipt.name, _refs(request, files), files)
-    return {"docs": {"subcontracting_order": order.name, "subcontracting_receipt": receipt.name}, "created": 1,
-            "receipt_plan": plan}
+    return _submit(receipt, key)
+
+
+def _receive_handover(request, company, order, line, allocations, plan):
+    """甲做完直接转给乙，乙送回：两道各记各的，加工费分别计。
+
+    照 ERPNext 自带单据串：甲的委外收货收进外协仓（货没回我们这里），乙另开委外采购单和委外订单，
+    再从外协仓收回到成品、次品仓。乙的委外单不发料，货就在外协仓里。
+    为什么：以前送货方必须是委外单上那一家，乙送回来的一律拦下，乙那道加工费一直没记（#4791）。
+    """
+    handover, key = request["handover"], request["source_key"] + HANDOVER
+    outside, day, loss = order.supplier_warehouse, str(getdate(request["posting_date"])), plan["amounts"]["loss"]
+    total = sum(allocations.values()) + loss
+    unprocessed, shipped = _number(handover.get("unprocessed_quantity") or 0), plan["direct_ship_offset_qty"]
+    # 原件写明直发客户几片就按几片，没写的看账上已记的发货单。
+    direct = shipped if handover.get("direct_quantity") is None else _number(handover["direct_quantity"])
+    # 做了才计费：原样退回的不算；直接发给客户的、做完才成次品的都算。
+    billed = total - unprocessed + direct
+    if billed <= 0:
+        frappe.throw("coating_outbound_mismatch：送回的都写着没加工，不能记成下一道的加工费")
+    purchase, following = _submit_order({
+        "source_key": key, "bizhub_source": request["bizhub_source"], "supplier": request["supplier"],
+        "transaction_date": day, "fee_item": handover["fee_item"], "rate": handover["rate"], "billed_qty": billed,
+        "source_warehouse": order.supplied_items[0].reserve_warehouse, "supplier_warehouse": outside,
+        "items": [{"item_code": line.item_code, "warehouse": line.warehouse, "qty": total}],
+    }, company)
+    passed = _submit_receipt(
+        request, order, line, request["source_key"], {outside: total}, 0, plan["posting_time"],
+        "\n".join(filter(None, (f"{order.supplier}做完没有送回，直接转给{request['supplier']}接着做，见 {following.name}。",
+                                plan["remarks"]))), plan)
+    pieces = "，".join(filter(None, (
+        f"送回和损耗 {total:g} 片", f"没加工退回 {unprocessed:g} 片不计" if unprocessed else "",
+        f"直接发给客户 {direct:g} 片计入" if direct else "")))
+    returned = _submit_receipt(
+        request, following, following.items[0], key, allocations, loss, plan["posting_time"],
+        "\n".join(filter(None, (f"货由{order.supplier}直接转来，见 {order.name}。加工费按 {billed:g} 片计：{pieces}。"
+                                f"单价依据：{handover.get('rate_basis') or '委外价目表'}。", request.get("remarks")))))
+    return {"docs": {"subcontracting_order": order.name, "subcontracting_receipt": passed.name,
+                     "next_purchase_order": purchase.name, "next_subcontracting_order": following.name,
+                     "next_subcontracting_receipt": returned.name}, "created": 1}
 
 
 @frappe.whitelist(methods=["POST"])

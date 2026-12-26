@@ -1,449 +1,101 @@
 {
-  "catalog_version": "c20c096a749af062",
-  "pinyin_initials": {
-    "一": "y",
-    "上": "s",
-    "下": "x",
-    "不": "b",
-    "与": "y",
-    "专": "z",
-    "业": "y",
-    "两": "l",
-    "严": "y",
-    "个": "g",
-    "中": "z",
-    "丰": "f",
-    "为": "w",
-    "主": "z",
-    "么": "m",
-    "义": "y",
-    "也": "y",
-    "了": "l",
-    "事": "s",
-    "于": "y",
-    "五": "w",
-    "交": "j",
-    "产": "c",
-    "人": "r",
-    "什": "s",
-    "今": "j",
-    "仓": "c",
-    "付": "f",
-    "件": "j",
-    "价": "j",
-    "任": "r",
-    "份": "f",
-    "企": "q",
-    "会": "h",
-    "位": "w",
-    "体": "t",
-    "余": "y",
-    "作": "z",
-    "你": "n",
-    "供": "g",
-    "保": "b",
-    "信": "x",
-    "倒": "d",
-    "借": "j",
-    "值": "z",
-    "假": "j",
-    "健": "j",
-    "先": "x",
-    "入": "r",
-    "全": "q",
-    "公": "g",
-    "关": "g",
-    "具": "j",
-    "典": "d",
-    "内": "n",
-    "册": "c",
-    "写": "x",
-    "决": "j",
-    "况": "k",
-    "净": "j",
-    "减": "j",
-    "几": "j",
-    "凭": "p",
-    "出": "c",
-    "分": "f",
-    "切": "q",
-    "划": "h",
-    "列": "l",
-    "则": "z",
-    "初": "c",
-    "判": "p",
-    "别": "b",
-    "到": "d",
-    "制": "z",
-    "前": "q",
-    "办": "b",
-    "加": "j",
-    "务": "w",
-    "动": "d",
-    "助": "z",
-    "勤": "q",
-    "包": "b",
-    "单": "ds",
-    "占": "z",
-    "卡": "k",
-    "厂": "c",
-    "历": "l",
-    "原": "y",
-    "去": "q",
-    "及": "j",
-    "发": "f",
-    "取": "q",
-    "受": "s",
-    "叠": "d",
-    "句": "j",
-    "另": "l",
-    "只": "z",
-    "可": "k",
-    "台": "t",
-    "史": "s",
-    "右": "y",
-    "号": "h",
-    "司": "s",
-    "各": "g",
-    "合": "h",
-    "同": "t",
-    "名": "m",
-    "后": "h",
-    "含": "h",
-    "启": "q",
-    "告": "g",
-    "员": "y",
-    "周": "z",
-    "和": "h",
-    "品": "p",
-    "哪": "n",
-    "售": "s",
-    "商": "s",
-    "器": "q",
-    "四": "s",
-    "回": "h",
-    "团": "t",
-    "图": "t",
-    "在": "z",
-    "地": "d",
-    "块": "k",
-    "型": "x",
-    "填": "t",
-    "处": "c",
-    "备": "b",
-    "复": "f",
-    "外": "w",
-    "多": "d",
-    "夜": "y",
-    "够": "g",
-    "大": "d",
-    "天": "t",
-    "头": "t",
-    "始": "s",
-    "子": "z",
-    "字": "z",
-    "存": "c",
-    "完": "w",
-    "官": "g",
-    "定": "d",
-    "实": "s",
-    "审": "s",
-    "客": "k",
-    "室": "s",
-    "家": "j",
-    "寄": "j",
-    "对": "d",
-    "导": "d",
-    "少": "s",
-    "展": "z",
-    "履": "l",
-    "岗": "g",
-    "巡": "x",
-    "工": "g",
-    "左": "z",
-    "差": "cs",
-    "已": "y",
-    "币": "b",
-    "带": "d",
-    "常": "c",
-    "干": "g",
-    "年": "n",
-    "并": "b",
-    "序": "x",
-    "库": "k",
-    "应": "y",
-    "废": "f",
-    "度": "d",
-    "康": "k",
-    "建": "j",
-    "开": "k",
-    "异": "y",
-    "式": "s",
-    "张": "z",
-    "当": "d",
-    "录": "l",
-    "往": "w",
-    "待": "d",
-    "得": "d",
-    "微": "w",
-    "心": "x",
-    "快": "k",
-    "态": "t",
-    "思": "s",
-    "总": "z",
-    "息": "x",
-    "情": "q",
-    "成": "c",
-    "我": "w",
-    "或": "h",
-    "户": "h",
-    "房": "f",
-    "所": "s",
-    "手": "s",
-    "打": "d",
-    "执": "z",
-    "扫": "s",
-    "批": "p",
-    "技": "j",
-    "折": "z",
-    "报": "b",
-    "拉": "l",
-    "拦": "l",
-    "拨": "b",
-    "持": "c",
-    "挂": "g",
-    "按": "a",
-    "换": "h",
-    "据": "j",
-    "掉": "d",
-    "排": "p",
-    "接": "j",
-    "控": "k",
-    "推": "t",
-    "提": "t",
-    "搜": "s",
-    "摘": "z",
-    "收": "s",
-    "改": "g",
-    "效": "x",
-    "数": "s",
-    "整": "z",
-    "文": "w",
-    "料": "l",
-    "断": "d",
-    "新": "x",
-    "方": "f",
-    "日": "r",
-    "旧": "j",
-    "早": "z",
-    "时": "s",
-    "明": "m",
-    "是": "s",
-    "晚": "w",
-    "智": "z",
-    "曲": "q",
-    "最": "z",
-    "月": "y",
-    "有": "y",
-    "期": "q",
-    "未": "w",
-    "本": "b",
-    "机": "j",
-    "杂": "z",
-    "权": "q",
-    "材": "c",
-    "束": "s",
-    "来": "l",
-    "板": "b",
-    "果": "g",
-    "某": "m",
-    "查": "c",
-    "标": "b",
-    "栋": "d",
-    "栏": "l",
-    "核": "h",
-    "格": "g",
-    "案": "a",
-    "档": "d",
-    "检": "j",
-    "楼": "l",
-    "概": "g",
-    "槛": "j",
-    "模": "m",
-    "欠": "q",
-    "次": "c",
-    "款": "k",
-    "止": "z",
-    "正": "z",
-    "步": "b",
-    "段": "d",
-    "每": "m",
-    "水": "s",
-    "汇": "h",
-    "没": "m",
-    "注": "z",
-    "流": "l",
-    "消": "x",
-    "清": "q",
-    "渠": "q",
-    "源": "y",
-    "点": "d",
-    "物": "w",
-    "状": "z",
-    "环": "h",
-    "现": "x",
-    "班": "b",
-    "理": "l",
-    "生": "s",
-    "用": "y",
-    "由": "y",
-    "申": "s",
-    "电": "d",
-    "界": "j",
-    "留": "l",
-    "登": "d",
-    "的": "d",
-    "监": "j",
-    "盖": "g",
-    "盘": "p",
-    "目": "m",
-    "直": "z",
-    "看": "k",
-    "真": "z",
-    "知": "z",
-    "矩": "j",
-    "码": "m",
-    "确": "q",
-    "示": "s",
-    "票": "p",
-    "私": "s",
-    "科": "k",
-    "移": "y",
-    "税": "s",
-    "稿": "g",
-    "笔": "b",
-    "等": "d",
-    "答": "d",
-    "筛": "s",
-    "签": "q",
-    "算": "s",
-    "管": "g",
-    "箱": "x",
-    "类": "l",
-    "系": "x",
-    "索": "s",
-    "纠": "j",
-    "红": "h",
-    "级": "j",
-    "线": "x",
-    "组": "z",
-    "细": "x",
-    "经": "j",
-    "结": "j",
-    "给": "g",
-    "统": "t",
-    "续": "x",
-    "置": "z",
-    "群": "q",
-    "老": "l",
-    "考": "k",
-    "耗": "h",
-    "联": "l",
-    "能": "n",
-    "自": "z",
-    "色": "s",
-    "节": "j",
-    "草": "c",
-    "营": "y",
-    "行": "hx",
-    "补": "b",
-    "表": "b",
-    "要": "y",
-    "覆": "f",
-    "规": "g",
-    "览": "l",
-    "解": "j",
-    "警": "j",
-    "计": "j",
-    "订": "d",
-    "认": "r",
-    "记": "j",
-    "设": "s",
-    "证": "z",
-    "词": "c",
-    "详": "x",
-    "说": "s",
-    "请": "q",
-    "读": "d",
-    "谁": "s",
-    "调": "dt",
-    "财": "c",
-    "账": "z",
-    "货": "h",
-    "质": "z",
-    "购": "g",
-    "贷": "d",
-    "费": "f",
-    "资": "z",
-    "起": "q",
-    "路": "l",
-    "车": "c",
-    "转": "z",
-    "边": "b",
-    "过": "g",
-    "运": "y",
-    "近": "j",
-    "还": "h",
-    "这": "z",
-    "进": "j",
-    "连": "l",
-    "迟": "c",
-    "退": "t",
-    "送": "s",
-    "选": "x",
-    "逐": "z",
-    "递": "d",
-    "通": "t",
-    "道": "d",
-    "邮": "y",
-    "部": "b",
-    "配": "p",
-    "醒": "x",
-    "采": "c",
-    "里": "l",
-    "重": "cz",
-    "量": "l",
-    "金": "j",
-    "钉": "d",
-    "银": "y",
-    "链": "l",
-    "销": "x",
-    "错": "c",
-    "键": "j",
-    "长": "cz",
-    "门": "m",
-    "问": "w",
-    "间": "j",
-    "队": "d",
-    "防": "f",
-    "阻": "z",
-    "限": "x",
-    "集": "j",
-    "零": "l",
-    "需": "x",
-    "面": "m",
-    "页": "y",
-    "顶": "d",
-    "项": "x",
-    "顺": "s",
-    "预": "y",
-    "领": "l",
-    "题": "t",
-    "额": "e",
-    "首": "s",
-    "验": "y",
-    "黄": "h",
-    "默": "m"
+  "catalog_version": "12c38fd7ffe08ff9",
+  "menu": {
+    "name": "BizHub Menu",
+    "rows": [
+      {
+        "key": "daily",
+        "label": "日常",
+        "type": "Section Break"
+      },
+      {
+        "icon": "activity",
+        "key": "home",
+        "label": "经营概况",
+        "type": "Link",
+        "url": "/app/home"
+      },
+      {
+        "icon": "inbox",
+        "key": "workbench",
+        "label": "工作台",
+        "type": "Link",
+        "url": "/app/messages/attention"
+      },
+      {
+        "icon": "waypoints",
+        "key": "opening",
+        "label": "开箱与财务",
+        "type": "Link",
+        "url": "/app/opening"
+      },
+      {
+        "icon": "notebook-pen",
+        "key": "entry",
+        "label": "录入",
+        "type": "Link",
+        "url": "/app/entry"
+      },
+      {
+        "key": "business",
+        "label": "业务",
+        "type": "Section Break"
+      },
+      {
+        "icon": "trending-up",
+        "key": "sales",
+        "label": "销售",
+        "type": "Link",
+        "url": "/app/sales"
+      },
+      {
+        "icon": "shopping-cart",
+        "key": "procurement",
+        "label": "采购",
+        "type": "Link",
+        "url": "/app/procurement"
+      },
+      {
+        "icon": "package",
+        "key": "inventory",
+        "label": "库存",
+        "type": "Link",
+        "url": "/app/inventory/balance"
+      },
+      {
+        "icon": "truck",
+        "key": "logistics",
+        "label": "物流",
+        "type": "Link",
+        "url": "/app/logistics"
+      },
+      {
+        "icon": "briefcase-business",
+        "key": "office",
+        "label": "办公室",
+        "type": "Link",
+        "url": "/app/attendance"
+      },
+      {
+        "icon": "briefcase-business",
+        "key": "hr",
+        "label": "人事",
+        "type": "Link",
+        "url": "/app/hr"
+      },
+      {
+        "key": "system",
+        "label": "系统",
+        "type": "Section Break"
+      },
+      {
+        "icon": "sliders-horizontal",
+        "key": "customize",
+        "label": "定制",
+        "type": "Link",
+        "url": "/app/customize/assistants"
+      }
+    ]
   },
   "profile_id": "generic",
   "schema_version": "bizhub.view-catalog.v1",
@@ -468,11 +120,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "attendance",
       "nav": {
@@ -480,16 +127,13 @@
           "/hr"
         ],
         "badge_key": null,
-        "group": "业务",
-        "icon": "BriefcaseBusiness",
         "label": "人事",
         "landing": {
           "badge_key": null,
           "rank": 0
         },
         "match": "exact",
-        "module_label": "人事",
-        "module_order": 90,
+        "module": "hr",
         "order": 0,
         "section_catalog": null
       },
@@ -710,11 +354,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "platform.message_operations",
       "nav": {
@@ -722,16 +361,13 @@
           "/home"
         ],
         "badge_key": null,
-        "group": "日常",
-        "icon": "Activity",
         "label": "经营概况",
         "landing": {
           "badge_key": null,
           "rank": 0
         },
         "match": "exact",
-        "module_label": "经营概况",
-        "module_order": 0,
+        "module": "home",
         "order": 0,
         "section_catalog": null
       },
@@ -1056,11 +692,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "platform.message_operations",
       "nav": {
@@ -1068,16 +699,13 @@
           "/opening"
         ],
         "badge_key": null,
-        "group": "日常",
-        "icon": "Waypoints",
         "label": "开箱与财务",
         "landing": {
           "badge_key": null,
           "rank": 0
         },
         "match": "exact",
-        "module_label": "开箱与财务",
-        "module_order": 2,
+        "module": "opening",
         "order": 0,
         "section_catalog": null
       },
@@ -1241,11 +869,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "attendance",
       "nav": {
@@ -1255,16 +878,13 @@
           "/ops/electricity"
         ],
         "badge_key": null,
-        "group": "业务",
-        "icon": "BriefcaseBusiness",
         "label": "考勤",
         "landing": {
           "badge_key": null,
           "rank": 0
         },
         "match": "exact",
-        "module_label": "办公室",
-        "module_order": 7,
+        "module": "office",
         "order": 1,
         "section_catalog": "section.office"
       },
@@ -1409,11 +1029,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "electricity",
       "nav": null,
@@ -1483,18 +1098,13 @@
         "我的草稿",
         "待入账"
       ],
-      "description": "员工手动录入：接客户订单、采购下单、发货出库、到货入库四类，员工只存草稿，有入账权的人预览后入账。左栏我的草稿、待入账，一行一张；不含收款、付款、销售单。手机扫码办事（查批次在哪几个仓、移库、报工、质检）的数也登记在这页。",
+      "description": "员工手动录入：接客户订单、采购下单、发货出库、到货入库四类，员工只存草稿，有入账权的人预览后入账。左栏我的草稿、待入账，一行一张；不含收款、付款、销售单。手机扫码办事不在这页办，在手机“今天 → 扫一扫”（有这一行的公司），只是数登记在这里：查批次、移库一直有，报工、质检要先打开插件“车间报工、质检”，工单和工序卡在账本后台开。",
       "discover": {
         "default_for": [],
         "searchable": true,
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "entry",
       "nav": {
@@ -1502,16 +1112,13 @@
           "/entry"
         ],
         "badge_key": null,
-        "group": "日常",
-        "icon": "NotebookPen",
         "label": "录入",
         "landing": {
           "badge_key": null,
           "rank": 0
         },
         "match": "exact",
-        "module_label": "录入",
-        "module_order": 3,
+        "module": "entry",
         "order": 0,
         "section_catalog": null
       },
@@ -1883,7 +1490,7 @@
           "limit": 100,
           "order_by": "modified desc",
           "params": [],
-          "title": "还没完工的工序卡（报工时选）"
+          "title": "还没完工的工序卡（看做到几件；报工在手机“扫一扫”，插件打开才有）"
         }
       ],
       "surface": {
@@ -1910,11 +1517,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "inventory_stocktake",
       "nav": {
@@ -1922,16 +1524,13 @@
           "/inventory"
         ],
         "badge_key": null,
-        "group": "业务",
-        "icon": "Package",
         "label": "库存",
         "landing": {
           "badge_key": "/inventory",
           "rank": 0
         },
         "match": "exact",
-        "module_label": "库存",
-        "module_order": 5,
+        "module": "inventory",
         "order": 1,
         "section_catalog": "section.inventory"
       },
@@ -2239,11 +1838,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "inventory_stocktake",
       "nav": {
@@ -2251,13 +1845,10 @@
           "/inventory"
         ],
         "badge_key": null,
-        "group": "业务",
-        "icon": "Package",
         "label": "盘点",
         "landing": null,
         "match": "prefix",
-        "module_label": "库存",
-        "module_order": 5,
+        "module": "inventory",
         "order": 2,
         "section_catalog": "section.inventory"
       },
@@ -2406,27 +1997,26 @@
     },
     {
       "aliases": [
+        "系统设置",
+        "我的账号",
         "个人账号",
         "界面设置",
+        "外观",
         "团队成员",
-        "连接器中心"
+        "成员和权限",
+        "备份和版本"
       ],
-      "description": "管理账号、界面、提醒、连接器中心和系统连接。",
+      "description": "设置小窗口：我的账号、外观、这台电脑、成员和权限、备份和版本。",
       "discover": {
         "default_for": [],
         "searchable": true,
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "kernel.ui_shell",
       "nav": null,
-      "no_sources_reason": "账号、界面、提醒、连接器和系统连接的设置，没有账本里的业务数字。",
+      "no_sources_reason": "账号、外观、本机、成员和备份版本的设置，没有账本里的业务数字。",
       "params": [
         {
           "applied_by_page": true,
@@ -2437,8 +2027,7 @@
           "values": [
             "account",
             "appearance",
-            "notifications",
-            "connectors",
+            "device",
             "team",
             "system",
             "remote"
@@ -2454,7 +2043,7 @@
         "desktop": true,
         "web": true
       },
-      "title": "系统设置",
+      "title": "设置",
       "view_id": "shell.settings"
     },
     {
@@ -2476,11 +2065,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "logistics",
       "nav": {
@@ -2488,16 +2072,13 @@
           "/logistics"
         ],
         "badge_key": null,
-        "group": "业务",
-        "icon": "Truck",
         "label": "运单",
         "landing": {
           "badge_key": "/logistics",
           "rank": 0
         },
         "match": "exact",
-        "module_label": "物流",
-        "module_order": 6,
+        "module": "logistics",
         "order": 1,
         "section_catalog": "section.logistics"
       },
@@ -2622,11 +2203,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "logistics",
       "nav": {
@@ -2634,13 +2210,10 @@
           "/logistics"
         ],
         "badge_key": "/logistics/anomalies",
-        "group": "业务",
-        "icon": "Truck",
         "label": "异常",
         "landing": null,
         "match": "prefix",
-        "module_label": "物流",
-        "module_order": 6,
+        "module": "logistics",
         "order": 2,
         "section_catalog": "section.logistics"
       },
@@ -2686,11 +2259,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "material_inventory",
       "nav": null,
@@ -3028,11 +2596,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "material_inventory",
       "nav": {
@@ -3040,13 +2603,10 @@
           "/inventory"
         ],
         "badge_key": null,
-        "group": "业务",
-        "icon": "Package",
         "label": "耗材",
         "landing": null,
         "match": "prefix",
-        "module_label": "库存",
-        "module_order": 5,
+        "module": "inventory",
         "order": 3,
         "section_catalog": "section.inventory"
       },
@@ -3227,11 +2787,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "material_inventory",
       "nav": {
@@ -3239,16 +2794,13 @@
           "/inventory"
         ],
         "badge_key": "/inventory/anomalies",
-        "group": "业务",
-        "icon": "Package",
         "label": "异常",
         "landing": {
           "badge_key": "/inventory/anomalies",
           "rank": 1
         },
         "match": "exact",
-        "module_label": "库存",
-        "module_order": 5,
+        "module": "inventory",
         "order": 4,
         "section_catalog": "section.inventory"
       },
@@ -3293,11 +2845,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "office_daily",
       "nav": {
@@ -3307,13 +2854,10 @@
           "/ops/electricity"
         ],
         "badge_key": null,
-        "group": "业务",
-        "icon": "BriefcaseBusiness",
         "label": "日报",
         "landing": null,
         "match": "prefix",
-        "module_label": "办公室",
-        "module_order": 7,
+        "module": "office",
         "order": 2,
         "section_catalog": "section.office"
       },
@@ -3394,6 +2938,7 @@
       "aliases": [
         "异常和关注",
         "异常与关注",
+        "待审",
         "全部异常",
         "所有异常",
         "attention workbench"
@@ -3405,11 +2950,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "platform.agent_attention",
       "nav": {
@@ -3417,16 +2957,13 @@
           "/messages"
         ],
         "badge_key": null,
-        "group": "日常",
-        "icon": "Inbox",
         "label": "要你办",
         "landing": {
           "badge_key": "/messages",
           "rank": 0
         },
         "match": "exact",
-        "module_label": "工作台",
-        "module_order": 1,
+        "module": "workbench",
         "order": 1,
         "section_catalog": "section.workbench"
       },
@@ -3503,11 +3040,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "platform.message_operations",
       "nav": {
@@ -3515,13 +3047,10 @@
           "/messages"
         ],
         "badge_key": null,
-        "group": "日常",
-        "icon": "Inbox",
         "label": "公司动态",
         "landing": null,
         "match": "exact",
-        "module_label": "工作台",
-        "module_order": 1,
+        "module": "workbench",
         "order": 2,
         "section_catalog": "section.workbench"
       },
@@ -3627,11 +3156,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "subview",
       "module": "platform.message_operations",
       "nav": null,
@@ -3693,11 +3217,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "subview",
       "module": "platform.message_operations",
       "nav": null,
@@ -3755,11 +3274,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "subview",
       "module": "platform.message_operations",
       "nav": null,
@@ -3818,11 +3332,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "subview",
       "module": "platform.message_operations",
       "nav": null,
@@ -3892,11 +3401,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "platform.message_operations",
       "nav": {
@@ -3904,13 +3408,10 @@
           "/messages"
         ],
         "badge_key": null,
-        "group": "日常",
-        "icon": "Inbox",
         "label": "消息",
         "landing": null,
         "match": "prefix",
-        "module_label": "工作台",
-        "module_order": 1,
+        "module": "workbench",
         "order": 3,
         "section_catalog": "section.workbench"
       },
@@ -4777,38 +4278,30 @@
         "模型用量",
         "每日用量",
         "思考等级",
+        "加助手",
         "agent team"
       ],
-      "description": "系统里在岗的 AI 助手（一栋办公楼，每位助手一间房）：谁正在干什么，各自用哪个主模型、备用模型和思考等级、线上提示词、纠错经验和工具；出问题的运行状态钉在页顶。",
+      "description": "系统里在岗的 AI 助手（一栋办公楼，每位助手一间房）：谁正在干什么，各自用哪个主模型、备用模型和思考等级、线上提示词、纠错经验和工具；老板在这里加一位助手、定它管什么、谁能找它；出问题的运行状态钉在页顶。",
       "discover": {
         "default_for": [],
         "searchable": true,
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "platform.operations",
       "nav": {
         "active_prefixes": [
-          "/agents",
-          "/supervisor"
+          "/customize"
         ],
         "badge_key": "ai",
-        "group": "系统",
-        "icon": "Sparkles",
-        "label": "智能助手",
+        "label": "助手",
         "landing": {
           "badge_key": "ai",
           "rank": 0
         },
         "match": "exact",
-        "module_label": "智能助手",
-        "module_order": 1,
+        "module": "customize",
         "order": 0,
         "section_catalog": null
       },
@@ -4829,6 +4322,13 @@
           ]
         },
         {
+          "applied_by_page": true,
+          "in": "query",
+          "name": "open",
+          "required": false,
+          "type": "string"
+        },
+        {
           "aliases": {
             "历史异常": "system"
           },
@@ -4843,12 +4343,13 @@
         }
       ],
       "permissions": [
-        "alerts.read"
+        "alerts.read",
+        "operations.read"
       ],
       "route": {
         "name": "agent-team"
       },
-      "route_path": "/agents",
+      "route_path": "/customize/assistants",
       "surface": {
         "desktop": true,
         "web": true
@@ -4876,11 +4377,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "subview",
       "module": "platform.operations",
       "nav": null,
@@ -4896,7 +4392,8 @@
       ],
       "parent_view_id": "operations.agents",
       "permissions": [
-        "alerts.read"
+        "alerts.read",
+        "operations.read"
       ],
       "route": {
         "name": "agent-team",
@@ -4904,7 +4401,7 @@
           "agent": "models"
         }
       },
-      "route_path": "/agents",
+      "route_path": "/customize/assistants",
       "surface": {
         "desktop": true,
         "web": true
@@ -4921,18 +4418,13 @@
         "总监室",
         "wechat pushes"
       ],
-      "description": "智能助手页的总监室：微信里问系统、备用问答、主动发微信通不通；系统发到微信的早晚报、早上考勤、问你确认和告警，一件事一行（主、备微信合并），按天折叠，可按类型看。",
+      "description": "智能助手页的总监室：微信里问系统、主动发微信通不通；系统发到微信的早晚报、早上考勤、问你确认和告警，一件事一行（主、备微信合并），按天折叠，可按类型看。",
       "discover": {
         "default_for": [],
         "searchable": true,
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "subview",
       "module": "platform.operations",
       "nav": null,
@@ -4963,7 +4455,8 @@
       ],
       "parent_view_id": "operations.agents",
       "permissions": [
-        "alerts.read"
+        "alerts.read",
+        "operations.read"
       ],
       "route": {
         "name": "agent-team",
@@ -4971,7 +4464,7 @@
           "agent": "director"
         }
       },
-      "route_path": "/agents",
+      "route_path": "/customize/assistants",
       "surface": {
         "desktop": true,
         "web": true
@@ -4981,10 +4474,10 @@
     },
     {
       "aliases": [
-        "规则",
         "规则页",
         "规矩",
         "规则地图",
+        "写给助手的规矩",
         "生长规则",
         "加工规则",
         "销售规则",
@@ -4993,35 +4486,27 @@
         "物流规则",
         "rule map"
       ],
-      "description": "直读四类真源看现在生效的规矩：账本自带设置（库存、财务、销售、采购设置的现值，表单定制，定价规则）、账本事务防线（保存、提交、作废时会拦下的检查）、AI 技能与关注门槛（岗位和技能手册、各模块关注门槛的现值）、企业厂规与词典（自定义厂规、受控词表）；可按类看、按关键词搜，设置类带账本里的去处。",
+      "description": "一张单从头到尾一条链：消息从哪来、哪位助手看、照哪些规矩认、写成哪张单、账本把哪几道关、直接记还是先给人看。who 换助手，type 换单子（每种单都看用 every）；值班台、总管这些不读单的也看得到它们照哪些规矩。每条分得出是老板加的、我们做的还是 ERPNext 自带的，点开看原话和怎么改。带 all=1、src、q 时是二级“看全部”：账本自带设置（库存、财务、销售、采购设置的现值，表单定制，定价规则）、账本事务防线（保存、提交、作废时会拦下的检查）、AI 技能与关注门槛，可按类看、按关键词搜。",
       "discover": {
         "default_for": [],
         "searchable": true,
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "platform.operations",
       "nav": {
         "active_prefixes": [
-          "/rules"
+          "/customize"
         ],
         "badge_key": null,
-        "group": "系统",
-        "icon": "Waypoints",
-        "label": "规则地图",
+        "label": "规则",
         "landing": {
           "badge_key": null,
-          "rank": 0
+          "rank": 1
         },
         "match": "exact",
-        "module_label": "规则地图",
-        "module_order": 2,
+        "module": "customize",
         "order": 0,
         "section_catalog": null
       },
@@ -5030,14 +4515,10 @@
         {
           "aliases": {
             "事务防线": "guard",
-            "企业厂规与词典": "enterprise",
-            "厂规": "enterprise",
-            "厂规词典": "enterprise",
             "官方自带": "official",
             "岗位手册": "skill",
             "技能": "skill",
             "技能手册": "skill",
-            "词典": "enterprise",
             "账本事务防线": "guard",
             "账本自带": "official",
             "账本自带设置": "official",
@@ -5051,8 +4532,7 @@
           "values": [
             "official",
             "guard",
-            "skill",
-            "enterprise"
+            "skill"
           ]
         },
         {
@@ -5061,19 +4541,299 @@
           "name": "q",
           "required": false,
           "type": "string"
+        },
+        {
+          "applied_by_page": true,
+          "in": "query",
+          "name": "who",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "applied_by_page": true,
+          "in": "query",
+          "name": "type",
+          "required": false,
+          "type": "string"
+        },
+        {
+          "aliases": {
+            "全部": "1",
+            "看全部": "1"
+          },
+          "applied_by_page": true,
+          "in": "query",
+          "name": "all",
+          "required": false,
+          "type": "enum",
+          "values": [
+            "1"
+          ]
         }
       ],
-      "permissions": [],
+      "permissions": [
+        "alerts.read",
+        "operations.read"
+      ],
       "route": {
         "name": "module-rules"
       },
-      "route_path": "/rules",
+      "route_path": "/customize/rules",
       "surface": {
         "desktop": true,
         "web": true
       },
-      "title": "规则地图",
+      "title": "规则",
       "view_id": "operations.rules"
+    },
+    {
+      "aliases": [
+        "定制记录",
+        "改动记录",
+        "谁改的设置",
+        "撤回设置",
+        "change log"
+      ],
+      "description": "定制里改过的，新的在前：开关、助手、写给助手的规矩、左边菜单、哪种单先看再记。写着谁、什么时候、从什么改成什么；管理员能撤回。",
+      "discover": {
+        "default_for": [],
+        "searchable": true,
+        "voice": true
+      },
+      "entity": null,
+      "kind": "page",
+      "module": "platform.operations",
+      "nav": null,
+      "params": [],
+      "permissions": [
+        "alerts.read",
+        "operations.read"
+      ],
+      "route": {
+        "name": "customize-changes"
+      },
+      "route_path": "/customize/changes",
+      "sources": [
+        {
+          "doctype": "Version",
+          "fields": [
+            "name",
+            "ref_doctype",
+            "docname",
+            "owner",
+            "creation",
+            "data"
+          ],
+          "filters": {
+            "ref_doctype": [
+              "in",
+              [
+                "Accounts Settings",
+                "Buying Settings",
+                "Selling Settings",
+                "Stock Settings",
+                "System Settings",
+                "Custom Sidebar",
+                "Flow Agent"
+              ]
+            ]
+          },
+          "id": "changes",
+          "kind": "list",
+          "limit": 60,
+          "order_by": "creation desc",
+          "owner_only": true,
+          "params": [],
+          "title": "官方改动记录：哪张单、谁、什么时候、每一栏改前改后，最新的在前"
+        }
+      ],
+      "surface": {
+        "desktop": true,
+        "web": true
+      },
+      "title": "改过什么",
+      "view_id": "operations.changes"
+    },
+    {
+      "aliases": [
+        "接自己的AI",
+        "外面的AI",
+        "WorkBuddy",
+        "插件包",
+        "own ai"
+      ],
+      "description": "让 WorkBuddy、Codex 这类自己的 AI 连上账本照手册来改：要给它的地址和一句话、它能改什么、改完在“改过什么”里都看得到。",
+      "discover": {
+        "default_for": [],
+        "searchable": true,
+        "voice": true
+      },
+      "entity": null,
+      "kind": "page",
+      "module": "platform.operations",
+      "nav": null,
+      "no_sources_reason": "怎么接的步骤，没有账本里的业务数字。",
+      "params": [],
+      "permissions": [
+        "alerts.read",
+        "operations.read"
+      ],
+      "route": {
+        "name": "customize-own-ai"
+      },
+      "route_path": "/customize/own-ai",
+      "surface": {
+        "desktop": true,
+        "web": true
+      },
+      "title": "让我的 AI 来改",
+      "view_id": "operations.own_ai"
+    },
+    {
+      "aliases": [
+        "连接器中心",
+        "接大模型",
+        "填钥匙",
+        "接微信",
+        "接飞书",
+        "接钉钉",
+        "接邮箱",
+        "推送开关",
+        "connectors"
+      ],
+      "description": "定制里的连接器页：大模型、从哪收单、往哪提醒、跟着插件来的，各自通不通；点进去每个一页，写着一步步怎么接、断了怎么办。",
+      "discover": {
+        "default_for": [],
+        "searchable": true,
+        "voice": true
+      },
+      "entity": null,
+      "kind": "page",
+      "module": "platform.operations",
+      "nav": {
+        "active_prefixes": [
+          "/customize"
+        ],
+        "badge_key": null,
+        "label": "连接器",
+        "landing": {
+          "badge_key": null,
+          "rank": 2
+        },
+        "match": "exact",
+        "module": "customize",
+        "order": 0,
+        "section_catalog": null
+      },
+      "no_sources_reason": "连接通不通、开没开，读系统运行状态，没有账本里的业务数字。",
+      "params": [
+        {
+          "aliases": {
+            "企业微信机器人": "wecom",
+            "会话存档": "wecom_archive",
+            "其他模型": "other",
+            "大模型": "kimi",
+            "微信群": "wecom_archive",
+            "拍照上传": "direct",
+            "智谱": "other",
+            "电脑弹窗": "popup",
+            "豆包": "other",
+            "通义": "other",
+            "邮箱": "mail",
+            "钉钉": "dingtalk",
+            "飞书": "feishu"
+          },
+          "applied_by_page": true,
+          "in": "query",
+          "name": "open",
+          "required": false,
+          "type": "enum",
+          "values": [
+            "kimi",
+            "deepseek",
+            "other",
+            "direct",
+            "wecom",
+            "feishu",
+            "dingtalk",
+            "wecom_archive",
+            "mail",
+            "popup"
+          ]
+        }
+      ],
+      "permissions": [
+        "alerts.read",
+        "operations.read"
+      ],
+      "route": {
+        "name": "customize-connectors"
+      },
+      "route_path": "/customize/connectors",
+      "surface": {
+        "desktop": true,
+        "web": true
+      },
+      "title": "连接器",
+      "view_id": "operations.connectors"
+    },
+    {
+      "aliases": [
+        "插件页",
+        "插件市场",
+        "装了什么插件",
+        "还能装什么",
+        "外部数据插件",
+        "plugins"
+      ],
+      "description": "定制里的插件市场：装着的、能装的、可以照公司现做的，各能干什么、谁做的、带来哪些页面和助手；点进去写着停了会怎样、怎么装。",
+      "discover": {
+        "default_for": [],
+        "searchable": true,
+        "voice": true
+      },
+      "entity": null,
+      "kind": "page",
+      "module": "platform.operations",
+      "nav": {
+        "active_prefixes": [
+          "/customize"
+        ],
+        "badge_key": null,
+        "label": "插件",
+        "landing": {
+          "badge_key": null,
+          "rank": 3
+        },
+        "match": "exact",
+        "module": "customize",
+        "order": 0,
+        "section_catalog": null
+      },
+      "no_sources_reason": "装着哪些插件、开没开，读系统运行状态，没有账本里的业务数字。",
+      "params": [
+        {
+          "applied_by_page": true,
+          "in": "query",
+          "name": "open",
+          "required": false,
+          "type": "string"
+        }
+      ],
+      "permissions": [
+        "alerts.read",
+        "operations.read"
+      ],
+      "route": {
+        "name": "customize-plugins"
+      },
+      "route_path": "/customize/plugins",
+      "surface": {
+        "desktop": true,
+        "web": true
+      },
+      "title": "插件",
+      "view_id": "operations.plugins"
     },
     {
       "aliases": [
@@ -5095,11 +4855,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "procurement_settlement",
       "nav": {
@@ -5107,16 +4862,13 @@
           "/procurement"
         ],
         "badge_key": "/procurement",
-        "group": "业务",
-        "icon": "ShoppingCart",
         "label": "采购流水",
         "landing": {
           "badge_key": "/procurement",
           "rank": 0
         },
         "match": "exact",
-        "module_label": "采购",
-        "module_order": 4,
+        "module": "procurement",
         "order": 1,
         "section_catalog": "section.procurement"
       },
@@ -5239,6 +4991,7 @@
           "filters": {
             "company": "$company",
             "docstatus": 1,
+            "is_opening": "No",
             "posting_date": [
               "between",
               [
@@ -5545,6 +5298,7 @@
           "filters": {
             "company": "$company",
             "docstatus": 1,
+            "is_opening": "No",
             "posting_date": [
               "between",
               [
@@ -5684,6 +5438,7 @@
           "filters": {
             "company": "$company",
             "docstatus": 1,
+            "is_opening": "No",
             "posting_date": [
               "between",
               [
@@ -5878,11 +5633,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "procurement_settlement",
       "nav": null,
@@ -5934,6 +5684,7 @@
           "filters": {
             "company": "$company",
             "docstatus": 1,
+            "is_opening": "No",
             "posting_date": [
               "between",
               [
@@ -6169,6 +5920,7 @@
           "filters": {
             "company": "$company",
             "docstatus": 1,
+            "is_opening": "No",
             "posting_date": [
               "between",
               [
@@ -6595,11 +6347,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "procurement_settlement",
       "nav": {
@@ -6607,13 +6354,10 @@
           "/procurement"
         ],
         "badge_key": null,
-        "group": "业务",
-        "icon": "ShoppingCart",
         "label": "发票",
         "landing": null,
         "match": "prefix",
-        "module_label": "采购",
-        "module_order": 4,
+        "module": "procurement",
         "order": 2,
         "section_catalog": "section.procurement"
       },
@@ -6788,11 +6532,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "procurement_settlement",
       "nav": {
@@ -6800,16 +6539,13 @@
           "/procurement"
         ],
         "badge_key": "/procurement/anomalies",
-        "group": "业务",
-        "icon": "ShoppingCart",
         "label": "异常",
         "landing": {
           "badge_key": "/procurement/anomalies",
           "rank": 1
         },
         "match": "exact",
-        "module_label": "采购",
-        "module_order": 4,
+        "module": "procurement",
         "order": 3,
         "section_catalog": "section.procurement"
       },
@@ -6844,6 +6580,8 @@
     {
       "aliases": [
         "销售",
+        "单价",
+        "价格",
         "销售首页",
         "销售概览",
         "sales overview",
@@ -6860,11 +6598,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "sales_settlement",
       "nav": {
@@ -6872,16 +6605,13 @@
           "/sales"
         ],
         "badge_key": null,
-        "group": "业务",
-        "icon": "TrendingUp",
         "label": "销售流水",
         "landing": {
           "badge_key": "/trade",
           "rank": 0
         },
         "match": "exact",
-        "module_label": "销售",
-        "module_order": 3,
+        "module": "sales",
         "order": 1,
         "section_catalog": "section.sales"
       },
@@ -7538,11 +7268,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "sales_settlement",
       "nav": {
@@ -7550,13 +7275,10 @@
           "/sales"
         ],
         "badge_key": null,
-        "group": "业务",
-        "icon": "TrendingUp",
         "label": "待发货",
         "landing": null,
         "match": "prefix",
-        "module_label": "销售",
-        "module_order": 3,
+        "module": "sales",
         "order": 2,
         "section_catalog": "section.sales"
       },
@@ -7746,6 +7468,7 @@
     },
     {
       "aliases": [
+        "应收",
         "客户主页",
         "全部客户",
         "customers"
@@ -7757,11 +7480,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "sales_settlement",
       "nav": {
@@ -7769,13 +7487,10 @@
           "/sales"
         ],
         "badge_key": null,
-        "group": "业务",
-        "icon": "TrendingUp",
         "label": "客户",
         "landing": null,
         "match": "prefix",
-        "module_label": "销售",
-        "module_order": 3,
+        "module": "sales",
         "order": 3,
         "section_catalog": "section.sales"
       },
@@ -8085,11 +7800,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "sales_settlement",
       "nav": {
@@ -8097,13 +7807,10 @@
           "/sales"
         ],
         "badge_key": null,
-        "group": "业务",
-        "icon": "TrendingUp",
         "label": "发票",
         "landing": null,
         "match": "prefix",
-        "module_label": "销售",
-        "module_order": 3,
+        "module": "sales",
         "order": 4,
         "section_catalog": "section.sales"
       },
@@ -8263,11 +7970,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "sales_settlement",
       "nav": null,
@@ -8363,11 +8065,6 @@
         "voice": true
       },
       "entity": null,
-      "hints": {
-        "dimensions": [],
-        "example_questions": [],
-        "metrics": []
-      },
       "kind": "page",
       "module": "sales_settlement",
       "nav": {
@@ -8375,13 +8072,10 @@
           "/sales"
         ],
         "badge_key": "/sales/anomalies",
-        "group": "业务",
-        "icon": "TrendingUp",
         "label": "异常",
         "landing": null,
         "match": "prefix",
-        "module_label": "销售",
-        "module_order": 3,
+        "module": "sales",
         "order": 5,
         "section_catalog": "section.sales"
       },

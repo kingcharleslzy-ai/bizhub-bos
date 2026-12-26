@@ -36,6 +36,12 @@ const accounts = useList<{ name: string }>({
   filters: { company: erpnextBoot.value!.default_company!, is_company_account: 1, disabled: 0, account: ['is', 'set'] },
   cacheKey: ['statement-accounts', ...scope()],
 })
+// 默认本公司的币种，外币账户自己改；不默认的话上传框一直不出来，也看不出缺什么。
+const company = useList<{ default_currency: string }>({
+  doctype: 'Company', fields: ['default_currency'], filters: { name: erpnextBoot.value!.default_company! }, limit: 1,
+  cacheKey: ['statement-currency', ...scope()],
+})
+watch(() => company.data?.[0]?.default_currency, value => { if (value && !currency.value) currency.value = value }, { immediate: true })
 const selected = computed(() => Boolean(bank.value && /^[A-Z]{3}$/.test(currency.value)))
 watch([bank, currency], () => { files.value = [] })
 const { preview, result, error, busy, submit } = useReview<Statement, Result>(

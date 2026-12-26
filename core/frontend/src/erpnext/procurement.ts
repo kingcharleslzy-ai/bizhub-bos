@@ -13,11 +13,19 @@ export interface PurchaseItem {
   item_name: string
   item_group?: string
   qty: number
+  // 收货单行分实收、良品（qty）、次品，次品另进一个仓。
+  received_qty?: number
+  rejected_qty?: number
+  warehouse?: string
+  rejected_warehouse?: string
   uom: string
+  stock_uom?: string
   rate: number
   amount: number
   purchase_order?: string
   purchase_receipt?: string
+  /** 收货单行已开应付的金额。 */
+  billed_amt?: number
   // 车间：采购应付单明细的原生成本中心（第 47 轮起照老采购的车间写）。
   cost_center?: string | null
   description?: string
@@ -107,7 +115,7 @@ export interface Supplier {
   payment_terms?: string
   tax_id?: string
 }
-interface ReceiptRow { name: string; posting_date: string; remarks?: string }
+interface ReceiptRow { name: string; posting_date: string; remarks?: string; items?: PurchaseItem[] }
 interface ItemGroup { name: string; parent_item_group?: string }
 
 export const allocationFields = ['reference_doctype', 'reference_name', 'allocated_amount']
@@ -416,15 +424,20 @@ export function useSuppliers(scope: 'ledger' | 'home' | 'fresh' = 'ledger', sele
   })
 }
 
-export function usePurchaseReceipts(field: 'purchase_order' | 'purchase_invoice', names: string[]) {
-  return useDesktopList<ReceiptRow>({
-    doctype: 'Purchase Receipt',
-    fields: ['name', 'posting_date', 'remarks'],
-    filters: { docstatus: 1, is_return: 0, [`items.${field}`]: ['in', names] },
+/** 一张采购单、应付单连着的收货单；``name`` 是应付单从收货单开出来的，明细上直接写着收货单号，
+ *  等应付单读到了才知道，用的地方放在 useScopedRead 里，建好就读。委外采购单收回来的货记在委外回库单上，
+ *  官方回库行自己带着采购单号，也从这里读（#4863）。 */
+export function usePurchaseReceipts(field: 'purchase_order' | 'purchase_invoice' | 'name', names: string[], doctype: 'Purchase Receipt' | 'Subcontracting Receipt' = 'Purchase Receipt') {
+  const subcontract = doctype === 'Subcontracting Receipt'
+  return (field === 'name' || subcontract ? useList : useDesktopList)<ReceiptRow>({
+    doctype,
+    fields: ['name', 'posting_date', 'remarks',
+      { items: ['name', 'item_name', 'qty', subcontract ? 'stock_uom' : 'uom', 'received_qty', 'rejected_qty', 'warehouse', 'rejected_warehouse'] }],
+    filters: { docstatus: 1, is_return: 0, [field === 'name' ? field : `items.${field}`]: ['in', names] },
     groupBy: 'name',
     orderBy: 'posting_date desc',
     limit: 100,
-    cacheKey: ['desktop-purchase-receipts', field, ...names],
+    cacheKey: ['desktop-purchase-receipts', doctype, field, ...names],
   })
 }
 
@@ -488,7 +501,7 @@ export function rankPurchaseCandidates<T extends { key: string; text: string; cu
       .some((value) => Math.abs(Math.abs(Number(value) || 0) - amount) < 0.005))
     const gap = purchase ? Math.round(Math.abs(day(purchase.posting_date) - day(target.date))) : NaN
     const hints = [same ? '金额相同' : '', Number.isFinite(gap) && gap <= 45 ? `隔 ${gap} 天` : ''].filter(Boolean)
-    return { row: hints.length ? { ...row, text: `${row.text} · ${hints.join(' · ')}` } : row,
+    return { row: hints.length ? { ...row, plain: row.text, text: `${row.text} · ${hints.join(' · ')}` } : row,
       order: [row.current ? 0 : 1, same ? 0 : 1, Number.isFinite(gap) ? gap : 1e9, index] }
   })
   return marked.sort((a, b) => {

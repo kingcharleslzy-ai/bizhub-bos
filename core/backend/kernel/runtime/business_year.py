@@ -1,9 +1,7 @@
 """Shared business-year helpers for current live views."""
 
 from datetime import date
-from typing import Any
 
-from sqlalchemy import and_
 
 from backend.config import settings
 
@@ -17,11 +15,6 @@ def get_business_year_scope() -> int:
 def year_bounds(year: int | None = None) -> tuple[date, date]:
     scoped_year = int(year or get_business_year_scope())
     return date(scoped_year, 1, 1), date(scoped_year + 1, 1, 1)
-
-
-def date_column_year_filter(column: Any, year: int | None = None):
-    start, end = year_bounds(year)
-    return and_(column >= start, column < end)
 
 
 # 全站时间口径：北京时间（UTC+8，``settings.business_timezone``）。所有者 12-08 定：“客户端页面、后端的时间都要按照

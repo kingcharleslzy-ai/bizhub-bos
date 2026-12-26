@@ -9,6 +9,7 @@ import { formatDecimalMoney } from '@bizhub-shared/presentationText'
 import { getBossFigures, liveResourceKey } from '@/api'
 import { hasPermission } from '@/stores/auth'
 import { privacyLocked, setOwnerMasking } from '@/privacyMask'
+import { deskSiteUrl } from './documents'
 import { erpnextBoot, onErpnextSessionReset } from './session'
 import { originWarehouseLabel, type BossFigureKey, type BossFigureTarget } from './numberOrigin'
 
@@ -122,7 +123,9 @@ export function bossFigureTarget(item: BossFigureView, month: string, currency?:
         breakdown.push({ key: row.account, label: [row.account_type === 'Cash' ? '现金' : '银行', row.bank || originWarehouseLabel(row.account)].filter((part, i, all) => all.indexOf(part) === i).join(' · '), text: money(row.balance), money: true })
         for (const pending of row.unreconciled || []) {
           if (pending.count) breakdown.push({ key: `${row.bank_account}:${pending.currency}`, label: `其中未核流水（${pending.currency}）`,
-            text: `${pending.count} 笔 · ${money(pending.amount)}`, money: true })
+            text: `${pending.count} 笔 · ${money(pending.amount)}`, money: true,
+            // 核流水用 ERPNext 自带的银行对账工具，带上这个账户直接打开。
+            href: deskSiteUrl(`/desk/bank-reconciliation-tool?${new URLSearchParams({ bank_account: row.bank_account })}`), action: '去核对' })
         }
       }
       notes.push('按总账余额，不是银行实时余额。')

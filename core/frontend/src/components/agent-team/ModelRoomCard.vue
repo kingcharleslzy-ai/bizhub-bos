@@ -3,11 +3,12 @@
 import { computed, ref } from 'vue'
 import DataView from '../DataView.vue'
 import UiButton from '../ui/UiButton.vue'
+import UiFold from '../ui/UiFold.vue'
 import UiTabs from '../ui/UiTabs.vue'
 import UiTag from '../ui/UiTag.vue'
 import type { AgentTeamOverview } from '@/api'
 import type { PresentRow, PresentSpec } from '../../dataView'
-import { channelTone, countText, msText, tokenText } from './agentTeamDisplay'
+import { channelText, channelTone, countText, msText, tokenText } from './agentTeamDisplay'
 
 const props = defineProps<{ overview: AgentTeamOverview; canEdit: boolean; probing: boolean }>()
 const emit = defineEmits<{ (event: 'probe'): void }>()
@@ -54,8 +55,7 @@ const spec: PresentSpec = {
     <!-- 设备间另放的（收群消息、后台、外面拉来的数据），由页面塞进来。 -->
     <slot />
 
-    <section class="model-room__section" aria-label="模型通道">
-      <h3>模型通道</h3>
+    <UiFold title="模型通道" :note="channelText(overview.summary)">
       <ul class="model-room__channels">
         <li v-for="channel in channels" :key="channel.channel_id">
           <UiTag :meaning="channelTone(channel.status)" quiet>{{ channel.status_zh }}</UiTag>
@@ -72,11 +72,9 @@ const spec: PresentSpec = {
         <UiButton v-if="canEdit" :disabled="probing" @click="emit('probe')">{{ probing ? '正在测速…' : '重新测速' }}</UiButton>
         <span class="model-room__hint">{{ checkedTime ? `${checkedTime} 测过` : '还没测过' }}</span>
       </div>
-    </section>
-
-    <section class="model-room__section" aria-label="用量">
+    </UiFold>
+    <UiFold title="用量" :note="`今天 ${countText(overview.summary.today_runs)} 次`">
       <div class="model-room__head">
-        <h3>用量</h3>
         <UiTabs v-model="range" :tabs="rangeTabs" aria-label="用量期间" />
         <select v-model="agentFilter" aria-label="按助手看">
           <option v-for="item in agentOptions" :key="item.key" :value="item.key">{{ item.label }}</option>
@@ -94,14 +92,15 @@ const spec: PresentSpec = {
         <template #cell-failed="{ row }"><span class="model-room__num" :class="{ 'is-error': (row.failed as number) > 0 }">{{ countText(row.failed as number) }}</span></template>
         <template #cell-avg_ms="{ row }"><span class="model-room__num">{{ msText(row.avg_ms as number | null) }}</span></template>
       </DataView>
-    </section>
+    </UiFold>
   </div>
 </template>
 
 <style scoped>
-.model-room { display: grid; gap: var(--ds-space-6); min-width: 0; }
-.model-room__section { display: grid; gap: var(--ds-space-2); min-width: 0; }
-.model-room__section h3 { margin: 0; font-size: var(--ds-fs-card); font-weight: var(--ds-weight-medium); }
+.model-room { min-width: 0; font-size: var(--ds-fs-caption); }
+.model-room > .ui-fold:first-of-type { margin-top: var(--ds-space-3); }
+.model-room > .ui-fold { border-top: 1px solid var(--ds-line); }
+.model-room > .ui-fold :deep(.ui-fold__body) { display: grid; gap: var(--ds-space-2); min-width: 0; }
 .model-room__channels { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .model-room__channels li { display: flex; align-items: flex-start; gap: var(--ds-space-2); padding: 8px 10px; border: 1px solid var(--ds-line); border-radius: var(--ds-radius); }
 .model-room__channels li > div { display: grid; gap: 2px; min-width: 0; }
@@ -114,6 +113,5 @@ const spec: PresentSpec = {
 .model-room__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-3); }
 .model-room__hint { margin: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); line-height: 1.6; }
 .model-room__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-3); }
-.model-room__head h3 { margin-right: auto; }
 .model-room__head select { min-height: 32px; padding: 0 var(--ds-space-2); border: 1px solid var(--ds-line); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; }
 </style>

@@ -196,19 +196,7 @@ def get_business_write_owner(record_type: str) -> BusinessWriteOwner | None:
     )
 
 
-def list_business_write_owners() -> list[dict[str, Any]]:
-    from backend.kernel.runtime.public import list_business_write_owners as query
-
-    return query(catalog=installed_agent_host().business_write_ownership)
-
-
 def summarize_business_write_ownership() -> dict[str, Any]:
     from backend.kernel.runtime.public import summarize_business_write_ownership as query
-
-    return query(catalog=installed_agent_host().business_write_ownership)
-
-
-def validate_business_write_ownership() -> list[str]:
-    from backend.kernel.runtime.public import validate_business_write_ownership as query
 
     return query(catalog=installed_agent_host().business_write_ownership)

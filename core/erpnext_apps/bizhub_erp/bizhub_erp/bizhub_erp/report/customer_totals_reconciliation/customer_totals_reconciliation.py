@@ -125,9 +125,11 @@ def balances(company, customer=None, as_of_date=None):
         group by v.party
     """, params):
         totals[party] += Decimal(str(amount))
+    # 票面没有明细，或有一行没认到货品（按个、箱开的票只存印的品名），就逐样减不准：只报总额，不列货。
+    # 为什么：漏减那一行，开过票的货会照样列成没开票，和上面按总额算的对不上（12-25 样板公司：未开 0.00，还列着两样）。
     missing = set(frappe.db.sql(f"""
-        select distinct v.party from `tabVAT Invoice` v where {vat_scope}
-          and not exists (select 1 from `tabVAT Invoice Face Line` f where f.parent=v.name)
+        select distinct v.party from `tabVAT Invoice` v left join `tabVAT Invoice Face Line` f on f.parent=v.name
+        where {vat_scope} and coalesce(f.item_code, '') = ''
     """, params, pluck=True))
     items = {}
     # 不动库存、挂原发货行的红字单逐行留原发货行，好按退货案认实物退回还是商业扣重。
@@ -207,7 +209,7 @@ def balances(company, customer=None, as_of_date=None):
                                        **d, "remaining_qty": remaining, "remaining_amount": amount, "indent": 1})
     rows = []
     for party in sorted(set(ar) | set(totals) | set(by_customer)):
-        note = "缺票面货品明细，仅按总额核对" if party in missing else ""
+        note = "有发票没逐样对到货品，这里只算总额" if party in missing and round(totals[party], 2) else ""
         if party in pending:
             note = "；".join(filter(None, (note, "退库与红字无法唯一配对，暂列扣减待核")))
         rows.append({"customer": party, "receivable": ar.get(party, 0), "remaining_amount": round(totals[party], 2),

@@ -1,6 +1,5 @@
-"""平台的邮件渠道：按企业交来的邮件渠道参数，给消息平台列表、计数、待处理投影、同步情况和有界读取。
+"""平台的邮件渠道：按企业交来的邮件渠道参数，给消息平台同步情况和有界读取。
 
-合并两个来源、状态口径和计数是通用消息平台（platform.message_operations）的事；
 客户键、邮件分类名、report 目录与同步文件清单由企业的邮件渠道参数给。
 """
 
@@ -19,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.timeutils import utc_now
 from backend.kernel.runtime.public import business_iso
 
-from .mail_channel_profile import MailChannelProfile, require_mail_channel_profile
+from .mail_channel_profile import require_mail_channel_profile
 from .workbench_policy import MailMessageRead, MailReviewRead, MessageMailChannel
 from . import mail_store
 
@@ -29,7 +28,6 @@ def latest_datetime(values: list[Any]) -> Any:
     if not candidates:
         return None
     return max(candidates)
-
 
 
 def _mail_sync_time_from_batch(sync_batch_id: str | None) -> datetime | None:
@@ -250,14 +248,6 @@ async def _customer_reviews(rows: list[Any], wanted: int, keep=None) -> list[Any
     return kept[:wanted]
 
 
-async def mail_pending_count(db, *, customer_key):
-    from .mail_workbench_service import workbench_status_mails
-
-    if customer_key != require_mail_channel_profile().customer_key:
-        raise ValueError("mail_customer_not_registered")
-    return len(await workbench_status_mails("pending", customer_key=customer_key, db=db))
-
-
 async def mail_thread_message_ids(db, *, message_id) -> set[int]:
     """同一封邮件所在会话（同来源、同客户、同会话号）的全部邮件编号；没有这封或没有会话号时为空。"""
 
@@ -268,24 +258,12 @@ async def mail_thread_message_ids(db, *, message_id) -> set[int]:
             if mail.source == message.source and mail.conversation_id == message.conversation_id}
 
 
-def message_mail_channel(profile: MailChannelProfile) -> MessageMailChannel:
-    from .mail_workbench_service import (
-        count_mail_workbench_conversations,
-        list_mail_workbench_messages,
-        summarize_mail_workbench_pending,
-    )
-
+def message_mail_channel() -> MessageMailChannel:
     return MessageMailChannel(
-        list_messages=partial(list_mail_workbench_messages, customer_key=profile.customer_key),
-        count_conversations=partial(count_mail_workbench_conversations, customer_key=profile.customer_key),
-        pending_summary=partial(summarize_mail_workbench_pending, customer_key=profile.customer_key),
         sync_summary=mail_sync_summary,
         read_messages=read_mail_messages,
         read_reviews=read_mail_reviews,
-        pending_count=mail_pending_count,
         thread_message_ids=mail_thread_message_ids,
-        class_labels=profile.class_labels,
-        reply_required_label=profile.reply_required_label,
     )
 
 
@@ -380,10 +358,10 @@ async def mail_rereading(db, *, message_id: int) -> bool:
 
 
 async def open_communication_followups(db) -> list[dict[str, Any]]:
-    """待回复跟踪的通用规则用在邮件 Owner 的待处理投影里；名单与消息页“待回复”计数同一份。"""
+    """还等我方回复的客户邮件，整理成“要你处理”卡要的来源行。"""
 
     from backend.modules.platform.agent_attention.public import mail_communication_followups
 
-    from .mail_workbench_service import summarize_mail_workbench_pending
+    from .mail_workbench_service import reply_required_mail_ids
 
-    return await mail_communication_followups(db, (await summarize_mail_workbench_pending(db))["reply_required_ids"])
+    return await mail_communication_followups(db, await reply_required_mail_ids(db))

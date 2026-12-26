@@ -85,7 +85,7 @@ async def _failure_comments(names: Iterable[str] | None = None) -> dict[str, lis
     if wanted:
         filters.append(["reference_name", "in", wanted])
     try:
-        erp = _operations("ErpClient").from_settings()
+        erp = _operations("ErpClient").for_reader_records()
         try:
             rows = await erp.list("Comment", fields=_COMMENT_FIELDS, live=True,
                                   filters=filters, order_by="creation asc, name asc")
@@ -142,7 +142,15 @@ async def open_wechat_read_failures(source_ids: Iterable[int] | None = None) -> 
         if not keys:
             return {}
         filters.append(["bizhub_source_key", "in", keys])
-    rows = await store._list(filters)
+    try:
+        # 通用版网页那把收件钥匙只看得到自己直投的，群里、邮件里读坏的看不见，所以用读单账号读；企业版同一把钥匙，照旧。
+        erp = _operations("ErpClient").for_reader_records()
+        try:
+            rows = await erp.list_pages(store.DOCTYPE, fields=store._FIELDS, filters=filters, order_by="creation asc, name asc")
+        finally:
+            await erp.close()
+    except (_operations("LedgerError"), _operations("LedgerUnavailable")) as exc:
+        raise _store_unavailable()(f"ERPNext 群消息读不到：{exc}") from exc
     comments = await _failure_comments(row["name"] for row in rows)
     messages = {message.id: message for row in rows if (message := store._record(row)) is not None}
     failures: dict[int, dict[str, Any]] = {}
@@ -175,7 +183,6 @@ async def open_wechat_read_failures(source_ids: Iterable[int] | None = None) -> 
                         covered.add(int(number))
     failed_ids = sorted(failures.keys() - covered)
     for start in range(0, len(failed_ids), 200):
-        for message in (await store.get_messages(failed_ids[start:start + 200], with_links=True)).values():
-            if message.links:
-                covered.add(message.id)
+        names = {messages[number].name: number for number in failed_ids[start:start + 200]}
+        covered.update(names[name] for name, links in (await store.communication_links(list(names))).items() if links)
     return {number: failures[number] for number in failed_ids if number not in covered}

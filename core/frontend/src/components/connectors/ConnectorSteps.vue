@@ -1,0 +1,46 @@
+<script setup lang="ts">
+// 一步步来：去哪、点什么、抄什么；要扫、要填、要取的那一步把格子放在原地，不用来回翻。
+// 连接器页一次列全，聊天里的流程卡一次给一步，同一份。
+import UiButton from '../ui/UiButton.vue'
+import ConnectorForm from './ConnectorForm.vue'
+import CopyText from './CopyText.vue'
+import ScanCode from './ScanCode.vue'
+import type { Step } from './connectors'
+import type { ConnectorSetup } from './connectorSetup'
+
+const props = defineProps<{ steps: Step[]; setup?: ConnectorSetup }>()
+const emit = defineEmits<{ saved: [message: string] }>()
+const { about, canFill, cannotFill, way, server, fields, fill, busy, said, register, prepare, byHand } = props.setup ?? ({} as ConnectorSetup)
+</script>
+
+<template>
+  <ol class="steps">
+    <li v-for="step in steps" :key="step.t">
+      <div>
+        <b>{{ step.t }}</b>
+        <p v-if="step.d">{{ step.d }}</p>
+        <UiButton v-if="step.link" :href="step.link[1]" target="_blank" rel="noopener">{{ step.link[0] }}</UiButton>
+        <UiButton v-if="step.go" :to="step.go[1]">{{ step.go[0] }}</UiButton>
+        <CopyText v-if="step.copy" :text="step.copy" />
+        <template v-if="step.register && register">
+          <CopyText label="服务器地址" :text="register.address" />
+          <CopyText label="公钥" :text="register.public_key" />
+        </template>
+        <UiButton v-else-if="step.register && canFill" :disabled="Boolean(busy)" @click="prepare">{{ busy === 'register' ? '正在取…' : '取出这两样' }}</UiButton>
+        <p v-if="(step.form || step.scan) && !canFill">{{ cannotFill }}</p>
+        <ConnectorForm v-else-if="step.form" :key="`${about.key}-${way}`" :target="about.key" :fields="fields" :also="server ? { server } : undefined" :fill="fill" @start="said = null" @saved="emit('saved', $event)" />
+        <ScanCode v-else-if="step.scan" :key="about.key" :target="about.key" @start="said = null" @saved="emit('saved', $event)" @unsupported="byHand" />
+      </div>
+    </li>
+  </ol>
+</template>
+
+<style scoped>
+.steps { display: grid; gap: var(--ds-space-4); margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.steps li { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: var(--ds-space-3); }
+.steps li::before { counter-increment: step; content: counter(step); display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--ds-neutral-bg); color: var(--ds-secondary); font-size: var(--ds-fs-tag); }
+.steps div { display: grid; justify-items: start; gap: var(--ds-space-1); min-width: 0; }
+.steps b { font-size: var(--ds-fs-body); font-weight: var(--ds-weight-regular); }
+.steps p { margin: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); line-height: 1.6; }
+.steps .copy, .steps :deep(.fill) { width: 100%; }
+</style>

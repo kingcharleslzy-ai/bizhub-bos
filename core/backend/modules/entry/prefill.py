@@ -5,7 +5,7 @@
   两者都在平台运营模块的公共口。毫秒级、零费用。
 - 图片和文字才调一次模型，只抄字面（往来方原文、日期、行：货品原文、数量、单价、单位、备注），不判业务、不换算；8 秒硬超时。
   不走读单（``simple_reader``、``/api/message-platform/submissions`` 那条是 40～70 秒多轮自查），不改读单说明和指纹。
-- 用量单独记：走模型路由统一单轮入口（``call_routed_responses``），助手名“entry-prefill”（用量按日期、助手、模型分开记）；该助手默认不设备用，
+- 用量单独记：走模型路由统一单轮入口（``call_routed_model``），助手名“entry-prefill”（用量按日期、助手、模型分开记）；该助手默认不设备用，
   不走按量付费兜底、不占每天 5 美元（所有者 12-08）。主模型是按量付费的或未配通任何可用模型通道时，回“暂时只能手填”，不报错、不卡表单。
 - 对齐用本人会话的官方 ``search_link``：唯一且字面对得上才标绿（“绿格不能错”）；有几个候选标黄给下拉；搜不到标红留空。
   命中的货品再走第一期去敏取价（不回估价、进价）。页面只填人没改过的格子，人改过的不再动（前端负责）。
@@ -22,6 +22,7 @@ import time
 from collections import deque
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +46,7 @@ _HEADERS = {
     "qty": ("数量", "qty", "quantity"),
     "rate": ("单价", "价格", "含税单价", "rate", "price", "unitprice"),
     "uom": ("单位", "uom", "unit"),
+    "amount": ("金额", "含税金额", "小计", "总价", "合计", "amount"),
     "party_text": ("客户", "客户名称", "供应商", "供应商名称", "往来方", "customer", "supplier"),
     "date": ("日期", "下单日期", "订单日期", "date"),
 }
@@ -114,7 +116,8 @@ def _from_table(rows: list[list[str]]) -> dict:
             continue
         for field in head:  # 表里带客户或供应商、日期栏的，照抄第一行有值的原文，认不认得交给下面同一套对照
             head[field] = head[field] or cell(field)
-        lines.append({"item_text": text, "qty": cell("qty"), "rate": cell("rate"), "unit": cell("uom")})
+        lines.append({"item_text": text, "qty": cell("qty"), "rate": cell("rate"), "unit": cell("uom"),
+                      "amount": cell("amount")})
         if len(lines) >= MAX_LINES:
             break
     return {"party_text": head["party_text"], "date": head["date"], "amount": "", "remark": "", "lines": lines}
@@ -146,21 +149,21 @@ def _instructions(doctype: str) -> str:
             "不要输出解释。")
 
 
-def _call_model(doctype: str, text: str, image: Path | None) -> dict:
+def _call_model(doctype: str, text: str, image: Path | None, *, asked: str = "", schema: dict = _SCHEMA) -> dict:
     from backend.modules.platform.agent_runtime.public import agent_model_routing as routing
-    from backend.modules.platform.agent_runtime.public import build_cliproxy_request_metadata
+    from backend.modules.platform.agent_runtime.public import model_request_metadata
 
     primary = str(routing.effective_route(PREFILL_AGENT).get("primary_model") or "").strip()
     if image is not None and primary and not routing.model_spec(primary).vision:
         raise PrefillRefused("当前模型不支持图片识别，请粘贴文字或配置多模态视觉模型")
     prompt = json.dumps({"today": date.today().isoformat(), "untrusted_text": text}, ensure_ascii=False)
-    response = routing.call_routed_responses(
+    response = routing.call_routed_model(
         PREFILL_AGENT, base_url=settings.supervisor_cliproxy_base_url, api_key=settings.supervisor_cliproxy_api_key,
         reasoning_effort=routing.default_effort(PREFILL_AGENT),
-        instructions=_instructions(doctype), prompt=prompt, image_paths=[image] if image else None,
-        text_format={"type": "json_schema", "name": "entry_prefill", "strict": True, "schema": _SCHEMA},
-        timeout_seconds=MODEL_TIMEOUT_SECONDS, stream=False, transport_max_attempts=1,
-        metadata=build_cliproxy_request_metadata(agent_id=PREFILL_AGENT, agent_role="entry_prefill", run_mode="live"),
+        instructions=asked or _instructions(doctype), prompt=prompt, image_paths=[image] if image else None,
+        text_format={"type": "json_schema", "name": "entry_prefill", "strict": True, "schema": schema},
+        timeout_seconds=MODEL_TIMEOUT_SECONDS, gateway_only=False, transport_max_attempts=1,
+        metadata=model_request_metadata(agent_id=PREFILL_AGENT, agent_role="entry_prefill", run_mode="live"),
         purpose="entry_prefill",
     )
     raw_text = str(response.text or "").strip()
@@ -170,6 +173,18 @@ def _call_model(doctype: str, text: str, image: Path | None) -> dict:
     if not isinstance(draft, dict):
         raise ValueError("model returned non-object")
     return draft
+
+
+@lru_cache(maxsize=256)
+def suggest_account(reason: str, accounts: tuple[str, ...]) -> str:
+    """报销多半记哪个费用科目：模型在账上现有的里挑一个，只作建议，老板在卡上能改。没配模型、挑不出就空着让他选，不按关键词猜。"""
+    try:
+        found = "" if model_unavailable() else _call_model("expense", reason, None, asked="员工报销，按事由从给出的科目里挑最合适的一个，拿不准给空字符串。", schema={
+            "type": "object", "additionalProperties": False, "required": ["account"],
+            "properties": {"account": {"type": "string", "enum": ["", *accounts]}}}).get("account")
+    except Exception:
+        return ""
+    return found if found in accounts else ""
 
 
 async def _model_draft(doctype: str, text: str, image: bytes | None, media_type: str) -> dict:
@@ -193,6 +208,16 @@ def _number(value: Any) -> float | None:
     return float(parsed) if parsed.is_finite() and parsed >= 0 else None
 
 
+def _line_doubt(raw: dict, qty: float | None, rate: float | None) -> str:
+    """原件这一行自己就说不通的地方：没写数量、写的金额和数量乘单价对不上。不替人补数，写出来让人看原件定。"""
+    if not qty:
+        return "原件没写数量，请补上"
+    amount = _number(raw.get("amount"))
+    if amount and rate and abs(amount - round(qty * rate, 2)) >= 0.01:
+        return f"原件写的金额是 {amount:g}，数量乘单价是 {round(qty * rate, 2):g}，请核对"
+    return ""
+
+
 def _labels(option: dict) -> tuple[str, list[str]]:
     value = str(option.get("value") or "")
     parts = [value, str(option.get("label") or "")]
@@ -200,7 +225,7 @@ def _labels(option: dict) -> tuple[str, list[str]]:
     return value, [_norm(part) for part in parts if part.strip()]
 
 
-async def _match(erp, doctype: str, text: str) -> dict:
+async def match_master(erp, doctype: str, text: str) -> dict:
     """往来方或货品：唯一且字面对得上=绿；有候选=黄（给下拉）；搜不到或没原文=红。"""
     text = str(text or "").strip()
     if not text:
@@ -220,14 +245,14 @@ async def _match(erp, doctype: str, text: str) -> dict:
     candidates = [{"value": str(row["value"]), "label": str(row.get("description") or row.get("label") or row["value"])}
                   for row in options]
     if pick:
-        return {"text": text, "value": str(pick["value"]), "state": "green", "candidates": candidates,
+        return {"text": text, "value": str(pick["value"]), "state": "green", "exact": bool(exact), "candidates": candidates,
                 "label": str(pick.get("description") or pick.get("label") or pick["value"]).split(",")[0].strip()}
     return {"text": text, "value": "", "label": "", "state": "yellow" if options else "red", "candidates": candidates}
 
 
 async def align(erp, *, company: str, doctype: str, draft: dict) -> dict:
     party_doctype = _SCENE_PARTY.get(doctype)
-    party = await _match(erp, party_doctype, draft.get("party_text")) if party_doctype else {
+    party = await match_master(erp, party_doctype, draft.get("party_text")) if party_doctype else {
         "text": str(draft.get("party_text") or "").strip(), "value": "", "label": "", "state": "text", "candidates": []}
     gate = asyncio.Semaphore(6)
     price_list = currency = ""
@@ -245,10 +270,10 @@ async def align(erp, *, company: str, doctype: str, draft: dict) -> dict:
 
     async def line(raw: dict) -> dict:
         async with gate:
-            hit = await _match(erp, "Item", raw.get("item_text"))
+            hit = await match_master(erp, "Item", raw.get("item_text"))
             qty, rate = _number(raw.get("qty")), _number(raw.get("rate"))
             out = {**hit, "qty": qty if qty else None, "rate": rate, "rate_source": "document" if rate is not None else "",
-                   "uom": "", "unit_text": str(raw.get("unit") or "").strip()}
+                   "uom": "", "unit_text": str(raw.get("unit") or "").strip(), "doubt": _line_doubt(raw, qty, rate)}
             if hit["state"] == "green":
                 try:
                     details = await service.item_details(erp, company=company, doctype=doctype, item_code=hit["value"],
@@ -316,7 +341,7 @@ async def prefill(erp, *, company: str, doctype: str, text: str = "", file_name:
             return {"status": "manual", "source": "model", "message": "识别超时，请手填",
                     "elapsed_ms": int((time.monotonic() - started) * 1000)}
         except Exception:
-            return {"status": "manual", "source": "model", "message": "暂时只能手填",
+            return {"status": "manual", "source": "model", "message": "这次没认出来，请手填。大模型钥匙在 定制 → 连接器 填",
                     "elapsed_ms": int((time.monotonic() - started) * 1000)}
         source = "model"
     # 报销只要收款方原文、日期、金额、事由，不对主档、不列货品行。

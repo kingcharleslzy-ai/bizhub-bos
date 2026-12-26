@@ -1,6 +1,5 @@
 """Public evidence router providers."""
 
-from importlib import import_module
 
 from backend.architecture.platform_module_public import module_is_enabled as _enabled
 
@@ -16,105 +15,54 @@ def module_is_enabled() -> bool:
     return _enabled(MODULE_ID)
 
 
+def OWNER_THRESHOLD_DEFAULTS() -> dict[str, dict]:
+    # 2 天：10-20～12-25 提炉的 245 块，243 块当天到第 2 天入库，最长 5 天；再长，漏发的入库就发现得晚（#4791）。
+    return {"booking_wait_days": {
+        "value": 2, "unit": "天", "note": "办公表格、照片里有、账上还没入库的批次，先等几天再报", "source": "platform/evidence/public.py"}}
+
+
 def job_factory() -> None:
     return None
-
-
-def registered_tool_ids() -> tuple[str, ...]:
-    return ()
-
-
-
-
-_EDIT_LINKAGE_EXPORTS = frozenset({
-    "BusinessEditLinkageContext",
-    "BusinessEditLinkageAdapter",
-    "EditLinkageContribution",
-    "assemble_edit_linkage_adapters",
-    "edit_linkage_adapters",
-    "_impact",
-    "_jsonable",
-    "_loads_json",
-    "_dump_json",
-    "_values_equal",
-    "_to_int_or_none",
-})
 
 
 _EDIT_SERVICE_EXPORTS = frozenset({
     "BusinessEditError",
     "OWNER_AGENT_EDITOR_PREFIX",
     "DatasetSpec",
-    "DerivedAmount",
     "EditDatasetContribution",
-    "NativeDocument",
-    "RecentEditSource",
-    "RecentEditSourceContribution",
-    "apply_business_edit",
     "assemble_edit_datasets",
-    "assemble_recent_edit_sources",
     "create_only_dataset",
     "edit_dataset_specs",
     "edit_field_validators",
     "owner_relay_identity",
-    "preview_business_edit",
-    "recent_business_edit_records",
     "relay_attribution",
-    "relay_owner_business_create",
-    "relay_owner_business_edit",
-    "relay_owner_business_replace",
     "run_owner_correction_relay", "VerifiedMessageIds", "resolve_edit_dataset_key",
     "row_key_for",
-})
-
-_KNOWLEDGE_AUTHORITY_EXPORTS = frozenset({
-    "canonical_contract_paths",
-    "historical_evidence_paths",
+    "_impact",
 })
 
 
 def __getattr__(name: str):
-    if name in {"DEFAULT_STIGNORE_TEMPLATE", "FolderInboxTransport", "OfficeArchiveProfile", "OfficeArchiveSourceSpec",
-                "SourceOffline", "is_ignored_sync_temp_file", "run_office_archive_sync", "verify_external_volume_uuid"}:
+    if name in {"FolderInboxTransport", "OfficeArchiveProfile", "OfficeArchiveSourceSpec",
+                "SourceOffline", "is_ignored_sync_temp_file", "match_excluded_office_path", "run_office_archive_sync",
+                "verify_external_volume_uuid"}:
         from . import office_archive_sync
 
         return getattr(office_archive_sync, name)
-    if name in {"OFFICE_SYNC_ATTENTION_ROWS", "OFFICE_SYNC_SCOPE", "office_party", "office_sync_attention_behavior", "office_sync_duty_resolved"}:
+    if name in {"OFFICE_SYNC_ATTENTION_ROWS", "OFFICE_SYNC_SCOPE", "UNREAD_PARTY", "name_office_party", "statement_wording", "office_sync_attention_behavior", "office_sync_duty_resolved"}:
         from . import office_archive_classification
 
         return getattr(office_archive_classification, name)
-    if name in {"MediaInspectionError", "inspect_existing_media_bytes"}:
-        from . import live_media_resolver
-
-        return getattr(live_media_resolver, name)
-    if name in _KNOWLEDGE_AUTHORITY_EXPORTS:
-        # knowledge_authority_service is an on-demand (no-restart) source: keep
-        # it out of the static import graph, like the lazy submodule exports
-        # elsewhere, so resident roots never pull it in via this public surface.
-        module = import_module(f"{__name__.rsplit('.', 1)[0]}.knowledge_authority_service")
-        return getattr(module, name)
-    if name in _EDIT_LINKAGE_EXPORTS:
-        from . import business_edit_linkage_adapters as _business_edit_linkage
-
-        return getattr(_business_edit_linkage, name)
     if name in _EDIT_SERVICE_EXPORTS:
         from . import business_edit_service as _business_edit_service
 
         return getattr(_business_edit_service, name)
     if name in {"normalize_managed_sales_storage_key", "resolve_managed_sales_storage_key", "media_delivery_policy",
                 "BusinessEvidenceMediaError", "resolve_managed_business_evidence_asset",
-                "read_evidence_file", "attached_originals", "archived_originals", "read_archived_source", "match_message_original", "document_original_files", "evidence_file_reader"}:
+                "read_evidence_file", "attached_originals", "archived_originals", "read_archived_source", "document_original_files", "evidence_file_reader"}:
         from . import business_evidence_media_service as _business_evidence_media
 
         return getattr(_business_evidence_media, name)
-    if name in {"business_edit_write_permissions", "preview_business_edit_create"}:
-        from backend.routers import business_edit as _business_edit_router
-
-        return getattr(_business_edit_router, name)
-    if name == "SourceTraceResolver":
-        from .source_trace_service import SourceTraceResolver as _SourceTraceResolver
-
-        return _SourceTraceResolver
     if name in {"read_source_file", "read_mail_body", "SourceFileReadError", "IMAGE_EXTENSIONS", "DOCUMENT_EXTENSIONS", "SUPPORTED_EXTENSIONS"}:
         from . import source_file_service
         return getattr(source_file_service, name)
@@ -144,10 +92,18 @@ def __getattr__(name: str):
         from . import image_preview_cache_service as _image_preview_cache
 
         return getattr(_image_preview_cache, name)
+    if name == "render_scanned_pdf_pages":
+        from . import office_archive_classification
+
+        return office_archive_classification._render_scanned_pdf_pages
     if name in {"build_workbook_preview", "load_workbook_sheets"}:
         from . import workbook_preview_service as _workbook_preview
 
         return getattr(_workbook_preview, name)
+    if name in {"refresh_archive_search_index", "search_archived_documents"}:
+        from . import archive_search_service as _archive_search
+
+        return getattr(_archive_search, name)
     raise AttributeError(name)
 
 
@@ -155,40 +111,19 @@ __getattr__.__doc__ = "Lazy media-storage-key surface for customer modules."
 
 __all__ = [
     "office_classification_prompt_source",
-    "MediaInspectionError",
-    "inspect_existing_media_bytes",
+    "OWNER_THRESHOLD_DEFAULTS",
     "BusinessEditError",
     "OWNER_AGENT_EDITOR_PREFIX",
     "DatasetSpec",
-    "DerivedAmount",
     "EditDatasetContribution",
-    "NativeDocument",
-    "RecentEditSource",
-    "RecentEditSourceContribution",
-    "apply_business_edit",
-    "business_edit_write_permissions",
-    "preview_business_edit_create",
     "assemble_edit_datasets",
-    "assemble_recent_edit_sources",
     "create_only_dataset",
     "edit_dataset_specs",
     "edit_field_validators",
     "owner_relay_identity",
-    "preview_business_edit",
     "relay_attribution",
-    "recent_business_edit_records",
-    "relay_owner_business_create",
-    "relay_owner_business_edit",
-    "relay_owner_business_replace",
     "run_owner_correction_relay", "VerifiedMessageIds", "resolve_edit_dataset_key",
     "row_key_for",
-    "BusinessEditLinkageAdapter",
-    "BusinessEditLinkageContext",
-    "EditLinkageContribution",
-    "assemble_edit_linkage_adapters",
-    "edit_linkage_adapters",
-    "canonical_contract_paths",
-    "historical_evidence_paths",
     "build_workbook_preview",
     "read_source_file",
     "read_mail_body",
@@ -201,7 +136,6 @@ __all__ = [
     "browser_image_media_type",
     "prepare_browser_preview",
     "MODULE_ID",
-    "SourceTraceResolver",
     "load_cached_preview",
     "module_is_enabled",
     "media_delivery_policy",
@@ -214,7 +148,6 @@ __all__ = [
     "verify_mail_attachment_content",
     "resolve_managed_sales_storage_key",
     "resolve_managed_business_evidence_asset",
-    "match_message_original",
     "archived_originals",
     "attached_originals",
     "read_archived_source",
@@ -225,14 +158,18 @@ __all__ = [
     "store_cached_preview",
     "OFFICE_SYNC_ATTENTION_ROWS",
     "OFFICE_SYNC_SCOPE",
-    "office_party",
+    "UNREAD_PARTY",
+    "name_office_party",
+    "statement_wording",
     "office_sync_attention_behavior",
     "office_sync_duty_resolved",
-    "DEFAULT_STIGNORE_TEMPLATE",
     "FolderInboxTransport",
     "is_ignored_sync_temp_file",
+    "match_excluded_office_path",
+    "refresh_archive_search_index",
+    "search_archived_documents",
 ]
 
 
 # Read-only symbols resolvable through "platform.evidence.read"; append on demand, writer functions never enter.
-__read_api__: tuple[str, ...] = ()
+__read_api__: tuple[str, ...] = ("OWNER_THRESHOLD_DEFAULTS",)

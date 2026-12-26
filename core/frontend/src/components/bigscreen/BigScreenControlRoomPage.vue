@@ -4,7 +4,6 @@ import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { BEIJING_TIME_ZONE } from '@bizhub-shared/snapshotFreshness'
 import {
   ATTENTION_CHANGED_EVENT,
-  ATTENTION_LIST_CHANGED_EVENT,
   getDashboardControlRoom,
   getMessagePlatformSummary,
   getSupervisorAlerts,
@@ -150,8 +149,6 @@ const error = computed(() => {
 const staleWarning = computed(() => (controlRoom.error.value && controlRoom.data.value
   ? `正式数据刷新失败，当前展示 ${formatCachedTime(controlRoom.updatedAt.value)} 的缓存数据`
   : ''))
-const companyActivity = computed(() => data.value?.company_activity || null)
-const companyActivityError = computed(() => Boolean(error.value || staleWarning.value))
 const attendanceOverview = computed<any>(() => {
   const rows = attendanceReport.data?.result
   if (!Array.isArray(rows) || !rows.length) return null
@@ -345,7 +342,7 @@ function syncViewportMode() {
   startRealtimeTimer()
 }
 
-// 事项变化（本端处置、推送的异常清单变化）不推进业务版本，控制室单独重读；
+// 本端刚处置完事项，控制室立即重读；别处改的由上面的官方实时通知带到；
 // 读取在途时到达的多次事件只在读完后补一次。
 function refreshAttentionProjection() {
   if (!boardEnabled.value) return
@@ -367,7 +364,6 @@ onMounted(() => {
   syncViewportMode()
   narrowViewportQuery.addEventListener('change', syncViewportMode)
   window.addEventListener(ATTENTION_CHANGED_EVENT, refreshAttentionProjection)
-  window.addEventListener(ATTENTION_LIST_CHANGED_EVENT, refreshAttentionProjection)
   window.addEventListener('pointerdown', onInteraction, { passive: true })
   document.addEventListener('visibilitychange', refreshWhenVisible)
 })
@@ -376,7 +372,6 @@ onUnmounted(() => {
   disposed = true
   narrowViewportQuery.removeEventListener('change', syncViewportMode)
   window.removeEventListener(ATTENTION_CHANGED_EVENT, refreshAttentionProjection)
-  window.removeEventListener(ATTENTION_LIST_CHANGED_EVENT, refreshAttentionProjection)
   window.removeEventListener('pointerdown', onInteraction)
   document.removeEventListener('visibilitychange', refreshWhenVisible)
   stopRealtimeTimer()
@@ -399,11 +394,8 @@ onUnmounted(() => {
     </div>
     <div v-if="!isNarrowViewport" class="bigscreen-page__body">
       <ControlRoomDashboard
-        mode="touch"
         :enter-system-path="desktopHomePath"
         :payload="data"
-        :company-activity="companyActivity"
-        :company-activity-error="companyActivityError"
         :supervisor-alert="supervisorAlert"
         :supervisor-wechat-events="supervisorWechatEvents"
         :health-coverage="healthCoverage"

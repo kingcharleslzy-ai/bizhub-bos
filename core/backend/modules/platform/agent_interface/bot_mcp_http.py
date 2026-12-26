@@ -1,29 +1,17 @@
-"""Stateless Streamable HTTP MCP adapters (public ``/api/bots/mcp`` + loopback-only duty MCP).
+"""云端值班台的工具面：API 模型进程内直调，本机 CLI 模型经只绑回环的 MCP 取同一批工具。
 
-三端工具合一与物理分口隔离边界（#4223）：
-1. 公网认证接口 ``POST /api/bots/mcp``（经 ``bot_cluster_router`` 挂载、复用正式 ``require_auth``）：
-   - 复用已装 ``mcp.server.fastmcp.FastMCP(stateless_http=True, json_response=True)``；
-   - 按每次请求的已认证 ``claims`` 动态装配工具面（零跨请求上下文串号）：
-     - 普通查单、找报表、看报表结构不在这里：和官方 ``/api/v2/mcp`` 重复，外部 AI 直接走官方口（#4587）；
-     - 全员可读（需有效登录＋``alerts.read``）：``trace_document_chain``（按单据逐张核本人权限）；
-     - 仅管理员：``readonly_compute``。计算器为什么只给管理员：跑的是调用方直接给的代码，
-       自写的语法白名单加资源上限不是系统级隔离，不该当唯一防线直接面对只读号、电视号（#4268 第 3 条）；
-       别的账号的外部 AI 自己会算。
-     - 写权限账号预演起草（严格拒绝只读/大屏号，仅生成待确认预演载荷，绝不执行静默 ``apply``）：``preview_business_edit_card``、``preview_work_item_action_card``、``preview_threshold_impact``；
-   - 物理不注册任何静默落账、改配置或删单工具。
-2. 云端值班台内部回环专用 MCP（``LoopbackDutyMcpServer``）：
-   - 与公网 ``/api/bots/mcp`` 彻底物理分口，绝不挂进公网 FastAPI/nginx；
-   - 仅绑定 ``127.0.0.1`` 随机空闲端口，启用 DNS rebinding 保护、强校验客户端为回环地址且无代理转发头、
-     强校验单次运行随机 256-bit Bearer 令牌；
-   - 通用任务只领件、留建议、请求核实，不转交账务写入。
+外部助手查单、查报表走官方 ``/api/v2/mcp``，权限就是登录账号自己的；这里不对公网开口。
+``LoopbackDutyMcpServer`` 只绑 ``127.0.0.1`` 随机端口，验回环来源、无代理转发头和单次运行的随机令牌；
+通用任务只领件、留建议、请求核实，不转交账务写入。
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections import deque
+import base64
 from collections.abc import Awaitable, Callable, Mapping
 import contextlib
+from functools import wraps
 import hmac
 import json
 import logging
@@ -32,69 +20,25 @@ import socket
 import time
 from typing import Any
 
-from fastapi import Request
-from fastapi.responses import Response
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 
 from backend.config import settings
 
 from .bot_cluster_catalog import (
-    ERP_READONLY_SQL_TOOL,
-    PREVIEW_EDIT_TOOL,
-    PREVIEW_THRESHOLD_TOOL,
-    PREVIEW_WORK_ITEM_TOOL,
     READONLY_COMPUTE_TOOL,
     TRACE_DOCUMENT_CHAIN_TOOL,
 )
 from .bot_cluster_team import (
     BotTurnContext,
-    _can_use_readonly_sql,
     _extract_upstream_refs,
-    can_preview_target,
-    can_preview_tool,
-    _invoke_erp_readonly_sql,
-    _invoke_preview_business_edit_card,
-    _invoke_preview_work_item_action_card,
     _invoke_readonly_compute,
     _invoke_trace_document_chain,
     _parse_json_arg,
-    _reader_for_turn,
 )
 
 logger = logging.getLogger(__name__)
 
-PUBLIC_MCP_READONLY_TOOLS: tuple[str, ...] = (
-    TRACE_DOCUMENT_CHAIN_TOOL,
-    READONLY_COMPUTE_TOOL,
-)
-PUBLIC_MCP_ADMIN_SQL_TOOL: str = ERP_READONLY_SQL_TOOL
-PUBLIC_MCP_PREVIEW_TOOLS: tuple[str, ...] = (
-    PREVIEW_EDIT_TOOL,
-    PREVIEW_WORK_ITEM_TOOL,
-    PREVIEW_THRESHOLD_TOOL,
-)
-PUBLIC_MCP_ALL_TOOLS: frozenset[str] = frozenset((
-    *PUBLIC_MCP_READONLY_TOOLS,
-    PUBLIC_MCP_ADMIN_SQL_TOOL,
-    *PUBLIC_MCP_PREVIEW_TOOLS,
-))
-
-INTERNAL_DUTY_MCP_READ_TOOLS: tuple[str, ...] = (
-    "duty_board",
-    "platform_query_fact",
-    "agent_view_source_images",
-    "original_source_read",
-    "agent_list_correction_datasets",
-    TRACE_DOCUMENT_CHAIN_TOOL,
-    READONLY_COMPUTE_TOOL,
-)
-INTERNAL_DUTY_MCP_LEVEL1_OWNER_TOOLS: tuple[str, ...] = (
-    "agent_continue_answered_review",
-    "agent_relay_owner_correction",
-    "agent_relay_owner_workbench_entry",
-)
-INTERNAL_DUTY_MCP_TOOLS = frozenset(INTERNAL_DUTY_MCP_READ_TOOLS + INTERNAL_DUTY_MCP_LEVEL1_OWNER_TOOLS)
 
 _LOOPBACK_CLIENT_HOSTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 _FORBIDDEN_PROXY_HEADERS = frozenset({b"x-forwarded-for", b"x-real-ip", b"forwarded"})
@@ -111,48 +55,6 @@ _NON_ADMIN_TRACE_DENIED_DOCTYPES = frozenset({
     "Access Log",
     "Activity Log",
 })
-_COMPUTE_RATE_WINDOW_SECONDS = 60.0
-_COMPUTE_RATE_MAX_CALLS = 20
-_COMPUTE_RATE_HISTORY: dict[str, deque[float]] = {}
-
-
-def _check_compute_rate_limit(claims: Mapping[str, Any]) -> bool:
-    """按登录账号限流公网 ``readonly_compute``（每分钟最多 20 次），防只读/大屏号高频起子进程。"""
-    actor = str(claims.get("erpnext_user") or claims.get("jti") or "anonymous").strip() or "anonymous"
-    now = time.monotonic()
-    cutoff = now - _COMPUTE_RATE_WINDOW_SECONDS
-    bucket = _COMPUTE_RATE_HISTORY.setdefault(actor, deque())
-    while bucket and bucket[0] < cutoff:
-        bucket.popleft()
-    if len(bucket) >= _COMPUTE_RATE_MAX_CALLS:
-        return False
-    bucket.append(now)
-    if len(_COMPUTE_RATE_HISTORY) > 512:
-        for key in list(_COMPUTE_RATE_HISTORY):
-            if not _COMPUTE_RATE_HISTORY[key] or _COMPUTE_RATE_HISTORY[key][-1] < cutoff:
-                _COMPUTE_RATE_HISTORY.pop(key, None)
-    return True
-
-
-def _is_admin_writer(claims: Mapping[str, Any]) -> bool:
-    return str(claims.get("role") or "").strip().lower() == "admin" and claims.get("read_only") is False
-
-
-def can_use_write_preview(claims: Mapping[str, Any]) -> bool:
-    """严格判定当前已认证账号能否在 ``/api/bots/mcp`` 使用预演起草卡工具（绝不放行只读/大屏号）。"""
-    if not isinstance(claims, Mapping):
-        return False
-    if claims.get("read_only") is not False:
-        return False
-    if claims.get("dashboard_only") is True:
-        return False
-    granted = claims.get("permissions")
-    if not isinstance(granted, (list, tuple, set, frozenset)):
-        return False
-    granted_set = {str(item).strip() for item in granted if str(item).strip()}
-    if "*" in granted_set:
-        return True
-    return any(perm.endswith(".write") or perm == "messages.review" for perm in granted_set)
 
 
 def _denied_json(tool: str, message: str) -> str:
@@ -167,278 +69,6 @@ def _denied_json(tool: str, message: str) -> str:
     )
 
 
-def build_public_bot_mcp_server(
-    *,
-    claims: Mapping[str, Any],
-    db: Any,
-) -> FastMCP:
-    """为单次已认证请求构建角色隔离的无状态 ``FastMCP`` 实例（零跨请求状态共享、零静默写账）。"""
-    isolated_claims = dict(claims)
-    turn_ctx = BotTurnContext(
-        db=db,
-        claims=isolated_claims,
-    )
-
-    # 公网入口位于 nginx 之后且已由 FastAPI ``require_auth`` 强制鉴权，关闭仅适用于未鉴权本机口的 DNS rebinding 限制。
-    mcp = FastMCP(
-        name="bizhub-bots",
-        instructions="BizHub BOS 通用深查与预演确认卡 MCP（只读查账＋安全壳预演，绝不静默写账）。",
-        stateless_http=True,
-        json_response=True,
-        streamable_http_path="/",
-        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
-    )
-
-    @mcp.tool(name=TRACE_DOCUMENT_CHAIN_TOOL)
-    async def trace_document_chain(doctype: str, name: str, max_depth: int = 2) -> str:
-        """只读：追踪任意 ERPNext 单据的上下游单据链、附件与时间线摘要（max_depth 限 1~2）。"""
-        clean_dt = str(doctype or "").strip()
-        if clean_dt in _NON_ADMIN_TRACE_DENIED_DOCTYPES and not _is_admin_writer(isolated_claims):
-            return _denied_json(TRACE_DOCUMENT_CHAIN_TOOL, "单据串查仅限本人授权的业务单据。")
-        from backend.routers.auth import permits_target
-        if not await permits_target(isolated_claims, clean_dt, name, "read"):
-            return _denied_json(TRACE_DOCUMENT_CHAIN_TOOL, f"当前账号无权穿链读取单据：{clean_dt}")
-        return await _invoke_trace_document_chain(
-            turn_ctx,
-            doctype=clean_dt,
-            name=name,
-            max_depth=max_depth,
-        )
-
-    if _is_admin_writer(isolated_claims):
-        @mcp.tool(name=READONLY_COMPUTE_TOOL)
-        async def readonly_compute(code: str, data_json: str = "") -> str:
-            """隔离只读精确计算器：对传入 JSON 数据做求和、差额、均值、占比或分组汇总（无状态单次调用）。"""
-            if not _check_compute_rate_limit(isolated_claims):
-                return json.dumps(
-                    {
-                        "status": "error",
-                        "error_code": "rate_limited",
-                        "tool": READONLY_COMPUTE_TOOL,
-                        "message": "计算器调用过于频繁，请稍后重试。",
-                    },
-                    ensure_ascii=False,
-                )
-            return await _invoke_readonly_compute(
-                turn_ctx,
-                code=code,
-                input_result_indexes_json="[]",
-                data_json=data_json,
-            )
-
-    if _can_use_readonly_sql(turn_ctx):
-        @mcp.tool(name=PUBLIC_MCP_ADMIN_SQL_TOOL)
-        async def erp_readonly_sql(sql: str) -> str:
-            """只读（仅老板/管理员本人）：对站点业务主表与明细子表执行受控单条 SELECT 查询（5 秒超时、最多 200 行）。"""
-            return await _invoke_erp_readonly_sql(turn_ctx, sql)
-
-    if can_preview_tool(isolated_claims, PREVIEW_EDIT_TOOL):
-        @mcp.tool(name=PREVIEW_EDIT_TOOL)
-        async def preview_business_edit_card(
-            dataset_key: str,
-            row_key: str,
-            patch_json: str,
-            create: bool = False,
-            advice: str = "",
-        ) -> str:
-            """受控改账与新建预演：走安全壳保存点真预演并生成待确认卡片（绝不静默落账）。
-            advice：一句话写你建议批不批、为什么（120 字内，只显示在卡上给本人看，不影响执行）。"""
-            if not can_use_write_preview(isolated_claims):
-                return _denied_json(PREVIEW_EDIT_TOOL, "只读或无写权限账号禁止调用改账预演工具。")
-            try:
-                patch = _parse_json_arg(patch_json, expected_type=dict, field_name="patch_json")
-            except (ValueError, json.JSONDecodeError) as exc:
-                return json.dumps(
-                    {"status": "rejected", "reason": "invalid_patch_json", "hint": str(exc)},
-                    ensure_ascii=False,
-                )
-            payload = await _invoke_preview_business_edit_card(
-                turn_ctx,
-                dataset_key=dataset_key,
-                row_key=row_key,
-                patch=patch,
-                owner_quote="",
-                create=create,
-                advice=advice,
-            )
-            return json.dumps(payload, ensure_ascii=False, default=str)
-
-    if can_preview_tool(isolated_claims, PREVIEW_WORK_ITEM_TOOL):
-        @mcp.tool(name=PREVIEW_WORK_ITEM_TOOL)
-        async def preview_work_item_action_card(
-            item_key: str,
-            action_id: str,
-            note: str = "",
-            advice: str = "",
-        ) -> str:
-            """待办/关注处理预演：生成待确认处理卡片，绝不静默提交。
-            advice：一句话写你建议批不批、为什么（120 字内，只显示在卡上给本人看，不影响执行）。"""
-            if not can_use_write_preview(isolated_claims):
-                return _denied_json(PREVIEW_WORK_ITEM_TOOL, "只读或无写权限账号禁止调用待办预演工具。")
-            payload = await _invoke_preview_work_item_action_card(
-                turn_ctx,
-                item_key=item_key,
-                action_id=action_id,
-                owner_quote="",
-                note=note,
-                advice=advice,
-            )
-            return json.dumps(payload, ensure_ascii=False, default=str)
-
-    if can_preview_tool(isolated_claims, PREVIEW_THRESHOLD_TOOL):
-        @mcp.tool(name=PREVIEW_THRESHOLD_TOOL)
-        async def preview_threshold_impact(
-            threshold_key: str,
-            new_value: float,
-            module_id: str = "",
-        ) -> str:
-            """只读：调业务阈值前的有界历史影响预演（绝不写库）。"""
-            if not await can_preview_target(turn_ctx, PREVIEW_THRESHOLD_TOOL, "System Settings", "System Settings", "write"):
-                return _denied_json(PREVIEW_THRESHOLD_TOOL, "只读或无写权限账号禁止调用阈值预演工具。")
-            fn = turn_ctx.preview_threshold_impact_fn
-            if fn is None:
-                from backend.modules.platform.operations.public import (
-                    preview_threshold_impact as _preview_threshold_impact,
-                )
-
-                fn = _preview_threshold_impact
-            payload = await fn(
-                threshold_key,
-                new_value,
-                module_id=module_id,
-                erp_read_fn=_reader_for_turn(turn_ctx),
-            )
-            return json.dumps(payload, ensure_ascii=False, default=str)
-
-    _register_workbuddy_tools(mcp, isolated_claims)
-    return mcp
-
-
-# WorkBuddy 等外部助手的配置三件（三方合议 4.4）：只读诊断连接、看本人有权的生效摘要、起草结构化配置差异并给站内试读链接。
-# 插件不能确认、改规则、换钥匙、触发无预算重读或提交账务：这里没有任何写口，采用只能管理员本人在站内点。
-WORKBUDDY_TOOLS: tuple[str, ...] = ("workbuddy_diagnose", "company_settings_summary", "draft_company_settings_change")
-
-
-def _is_owner_session(claims: Mapping[str, Any]) -> bool:
-    return claims.get("role") == "admin" and claims.get("read_only") is False and not claims.get("dashboard_only")
-
-
-def _register_workbuddy_tools(mcp: FastMCP, claims: Mapping[str, Any]) -> None:
-    granted = {str(item) for item in claims.get("permissions") or ()}
-
-    @mcp.tool(name="workbuddy_diagnose")
-    async def workbuddy_diagnose() -> str:
-        """只读：连接诊断——连上了哪个站、以谁的身份、能读能写哪些面、能用哪几个工具（不含任何钥匙）。"""
-        return json.dumps({
-            "status": "ok", "site": settings.public_site_url or None, "company": settings.erpnext_company or None,
-            "user": claims.get("erpnext_user"), "role": claims.get("role"),
-            "read_only": claims.get("read_only") is not False, "permissions": sorted(granted),
-            "can_draft_settings": _is_owner_session(claims),
-            "note": "插件只能读和起草；确认、改规则、换钥匙、付费重读、提交账务都要本人在站内办。",
-        }, ensure_ascii=False)
-
-    @mcp.tool(name="company_settings_summary")
-    async def company_settings_summary() -> str:
-        """只读：本公司生效配置摘要（启用功能、岗位名称和工具数、渠道绑定数、默认值），不含工作说明正文。"""
-        if not granted & {"*", "alerts.read", "operations.read"}:
-            return _denied_json("company_settings_summary", "当前账号无权查看本公司配置。")
-        from backend.modules.platform.operations.public import read_company_settings, company_settings_summary_of
-
-        current = await read_company_settings()
-        return json.dumps({"status": "ok", "digest": current["digest"], "summary": company_settings_summary_of(current["config"])},
-                          ensure_ascii=False, default=str)
-
-    @mcp.tool(name="draft_company_settings_change")
-    async def draft_company_settings_change(changes_json: str, expected_digest: str) -> str:
-        """起草：把要改的几栏（JSON，顶层栏整栏替换）合进当前配置，校验后返回逐栏差异和站内试读链接；不保存、不确认。
-
-        管理员打开链接看差异、跑同类旧单试读，再本人点采用。"""
-        if not _is_owner_session(claims):
-            return _denied_json("draft_company_settings_change", "只有管理员本人登录能起草本公司配置。")
-        try:
-            changes = _parse_json_arg(changes_json, expected_type=dict, field_name="changes_json")
-        except (ValueError, json.JSONDecodeError) as exc:
-            return json.dumps({"status": "rejected", "reason": "invalid_changes_json", "hint": str(exc)}, ensure_ascii=False)
-        from backend.modules.platform.operations.public import draft_company_settings
-
-        payload = await draft_company_settings(changes, expected_digest=str(expected_digest or ""), claims=claims)
-        return json.dumps(payload, ensure_ascii=False, default=str)
-
-
-async def _dispatch_fastmcp_stateless_http(mcp: FastMCP, request: Request) -> Response:
-    """将单次 FastAPI HTTP 请求桥接到无状态 ``FastMCP.session_manager`` 并返回完整 HTTP 响应。"""
-    body = await request.body()
-    # 兼容仅带 application/json 或 */* 的轻量客户端（json_response=True 模式仅需 application/json）。
-    raw_headers = list(request.scope.get("headers") or ())
-    has_accept = any(name.lower() == b"accept" for name, _val in raw_headers)
-    if not has_accept:
-        raw_headers.append((b"accept", b"application/json, text/event-stream"))
-    else:
-        normalized_headers: list[tuple[bytes, bytes]] = []
-        for name, val in raw_headers:
-            if name.lower() == b"accept" and b"application/json" not in val.lower() and b"*/*" in val:
-                normalized_headers.append((name, b"application/json, text/event-stream"))
-            else:
-                normalized_headers.append((name, val))
-        raw_headers = normalized_headers
-
-    inner_scope = {
-        **request.scope,
-        "path": "/",
-        "raw_path": b"/",
-        "root_path": "",
-        "headers": raw_headers,
-    }
-    sent_body = False
-
-    async def receive() -> dict[str, Any]:
-        nonlocal sent_body
-        if not sent_body:
-            sent_body = True
-            return {"type": "http.request", "body": body, "more_body": False}
-        return {"type": "http.disconnect"}
-
-    status_code = 500
-    response_headers: list[tuple[bytes, bytes]] = []
-    chunks: list[bytes] = []
-
-    async def send(message: dict[str, Any]) -> None:
-        nonlocal status_code, response_headers
-        msg_type = message.get("type")
-        if msg_type == "http.response.start":
-            status_code = int(message.get("status", 200))
-            response_headers = list(message.get("headers") or ())
-        elif msg_type == "http.response.body":
-            chunk = message.get("body") or b""
-            if chunk:
-                chunks.append(bytes(chunk))
-
-    # 触发 lazy session_manager 创建
-    mcp.streamable_http_app()
-    async with mcp.session_manager.run():
-        await mcp.session_manager.handle_request(inner_scope, receive, send)
-
-    resp = Response(content=b"".join(chunks), status_code=status_code)
-    for k, v in response_headers:
-        key = k.decode("latin-1")
-        if key.lower() == "content-length":
-            continue
-        resp.headers.append(key, v.decode("latin-1"))
-    resp.headers["Cache-Control"] = "no-store"
-    return resp
-
-
-async def handle_public_bot_mcp_request(
-    request: Request,
-    *,
-    claims: Mapping[str, Any],
-    db: Any,
-) -> Response:
-    """处理公网认证 ``POST /api/bots/mcp`` 请求（无状态 JSON-RPC Streamable HTTP）。"""
-    mcp = build_public_bot_mcp_server(claims=claims, db=db)
-    return await _dispatch_fastmcp_stateless_http(mcp, request)
-
-
 # ---------------------------------------------------------------------------
 # 云端值班台一级受控工具（Agno API 轨进程内直调 & ACP CLI 轨回环专用 MCP 100% 同源）
 # ---------------------------------------------------------------------------
@@ -450,46 +80,55 @@ def _default_session_factory() -> Any:
 
 
 def _format_correction_dataset_row(spec: Any) -> dict[str, Any]:
-    """从 DatasetSpec 真实属性输出值班台可见的更正数据集定义（与 bizhub_mcp_service 同源口径）。"""
-    allowed_fields = frozenset(getattr(spec, "allowed_fields", ()) or ())
-    raw_create_fields = frozenset(getattr(spec, "create_fields", ()) or ())
-    owner_create = getattr(spec, "owner_create", None)
-    create_fields = (raw_create_fields or allowed_fields) if owner_create is not None else frozenset()
-    required_fields = frozenset(getattr(spec, "required_fields", ()) or ())
-    create_required_fields = frozenset(getattr(spec, "create_required_fields", ()) or ())
-    field_labels = getattr(spec, "field_labels_zh", None) or {}
-    field_kinds = getattr(spec, "field_kinds", None) or {}
-    field_exceptions = getattr(spec, "field_exceptions", None) or {}
-    key = str(getattr(spec, "key", "") or "")
-    row_prefix = str(getattr(spec, "row_prefix", "") or "")
+    native = spec.change_documents is not None  # 通用更正：改、作废、新建都在站内一处办
+    create_fields = (spec.create_fields or spec.allowed_fields) if native or spec.owner_create else frozenset()
+    required_create = spec.required_fields | spec.create_required_fields
     return {
-        "dataset_key": key,
-        "label_zh": str(getattr(spec, "label_zh", "") or key),
-        "row_key": f"{row_prefix}:<row id>" if row_prefix else "<row id>",
-        "editable_fields": sorted(allowed_fields),
+        "dataset_key": spec.key,
+        "label_zh": spec.label_zh or spec.key,
+        "row_key": f"{spec.row_prefix}:<row id>",
+        "editable_fields": sorted(spec.allowed_fields),
         "create_fields": sorted(create_fields),
         "fields": [
             {
                 "field": name,
-                "label_zh": field_labels.get(name, ""),
-                "kind": field_kinds.get(name, "text"),
-                "required": name in required_fields,
+                "label_zh": spec.field_labels_zh.get(name, ""),
+                "kind": spec.field_kinds.get(name, "text"),
+                "required": name in spec.required_fields,
                 "for_create": name in create_fields,
-                "required_for_create": name in create_fields and (
-                    name in required_fields or name in create_required_fields
-                ),
-                **({"cannot_change": field_exceptions[name]} if name in field_exceptions else {}),
+                "required_for_create": name in create_fields & required_create,
             }
-            for name in sorted(allowed_fields | raw_create_fields | set(field_exceptions))
+            for name in sorted(spec.allowed_fields | spec.create_fields)
         ],
-        "supports_edit": getattr(spec, "owner_edit", None) is not None,
+        "supports_edit": native or spec.owner_edit is not None,
         "supports_create": bool(create_fields),
-        "supports_void": getattr(spec, "owner_void", None) is not None,
-        "supports_replace": getattr(spec, "owner_replace", None) is not None,
-        "replace_fields": dict(getattr(spec, "replace_fields", None) or {}),
-        "effect": str(getattr(spec, "risk_label", "") or ""),
-        "hint": str(getattr(spec, "agent_hint", "") or ""),
+        "supports_void": native or spec.owner_void is not None,
+        "effect": spec.risk_label,
+        "hint": spec.agent_hint,
     }
+
+
+def correction_dataset_rows(dataset_key: str = "") -> list[dict[str, Any]]:
+    """全部或点名那一个更正数据集的定义；点名的没登记就是空清单。"""
+    from backend.modules.platform.evidence.public import edit_dataset_specs, resolve_edit_dataset_key
+
+    specs = edit_dataset_specs()
+    wanted = str(dataset_key or "").strip()
+    keys = [resolve_edit_dataset_key(wanted)] if wanted else sorted(specs)
+    return [_format_correction_dataset_row(specs[key]) for key in keys if key in specs]
+
+
+def separate_source_images(batch: dict[str, Any]) -> list[dict[str, Any]]:
+    """原图与文字分离，两种传输共用消息内的编号和图注。"""
+    images: list[dict[str, Any]] = []
+    for message in batch["messages"]:
+        refs = []
+        for position, image in enumerate(message.pop("images")):
+            label = f"图{len(images) + 1}：消息 {message['message_id']} 第{position + 1}张 {message['time'] or ''}"
+            images.append({"label": label, "mime_type": image["mime_type"], "data": image["data"]})
+            refs.append(f"图{len(images)}")
+        message["image_refs"] = refs
+    return images
 
 
 def _referenced_documents(patch: Mapping[str, Any]) -> list[str]:
@@ -572,11 +211,9 @@ async def _link_correction_to_sources(
     numbers = [number for number in evidence_ids if message_store.source_key(number) in sources]
     if not numbers:
         return {}
-    ref = str((result.get("row_key") if create else row_key) or "")
+    ref = str(result.get("row_key") or row_key or "")  # 作废＋修订过的，结果里是现单
     ref = ref.removeprefix("erpnext.document:")
     try:
-        if not create:
-            ref, _values = await spec.resolve_refs(None, ref, {})  # 作废＋修订过的认到现单
         doctype, _sep, name = ref.partition(":")
         if not doctype or not name or name.startswith("$"):
             return {}
@@ -643,12 +280,23 @@ async def _require_correction_target_in_scope(
     from backend.modules.platform.evidence.public import edit_field_validators
     from backend.modules.platform.operations.public import ErpClient
 
+    if settings.generic_runtime and create and event.get("event_kind") == "wechat":
+        # 为什么挡：企业站开完单会按已入账结掉那条待审，通用站没有这一步。单开了卡还在，老板再点一次就记两遍（#4823）。
+        raise _RelayRefused("review_still_open", (
+            "这份原件还在待审，不能另开新单：卡还开着，老板再点一次就记两遍。读对了用 agent_continue_answered_review 续办这一张；"
+            "读错了或老板补了话，用 duty_board(action='rerun') 带提示重读；定不了用 ask 请老板在这张卡上点。"))
     validators = edit_field_validators()
     targets, parties, files = set(), set(), []
+    own_kinds: dict[tuple[str, str], tuple[str, ...]] = {}
+    unstated: set[str] = set()
 
-    office = task_key.startswith("office-sync:reconcile:")
-    if office and (not owner_answer or len(documents) != 1 or next(iter(documents))[0] not in {"Customer", "Supplier"}):
+    # 办公文件待办没有来源消息，只凭本人答复改账。对账单锁在它的往来方；领料、盘点、车间记录这类厂内件
+    # 本来就没有往来方，逐张核目标单属本公司（原来一律要唯一往来方，厂内件答复几次都改不了）。
+    office = str(event.get("todo_key") or task_key).startswith(("office-sync:reconcile:", "office-sync:voucher-review:"))
+    if office and not owner_answer:
         raise _RelayRefused("target_out_of_scope", _TARGET_OUT_OF_SCOPE)
+    office = office and all(kind in {"Customer", "Supplier"} for kind, _ in documents)  # 挂着正式单据的照普通待办核
+    in_house = office and not documents
 
     def party_links(row):
         return {(dt, row[col]) for dt, col in (
@@ -671,13 +319,12 @@ async def _require_correction_target_in_scope(
         return bound
 
     if spec.key == "erpnext.document":
-        if create and "steps" in patch:
-            steps = validators["steps"](patch["steps"])
-        else:
-            change = {k: validators[k](v) if k in validators else v for k, v in patch.items()}
-            steps = [{"row_key": "" if create else row_key, "patch": change}]
-        for step in steps:
-            change = step.get("patch") or {}
+        steps = patch["steps"] if create and "steps" in patch else [{"row_key": "" if create else row_key, "patch": patch}]
+        shapes = {"fields": Mapping, "tables": Mapping, "rows": list, "files": list}
+        for step in steps if isinstance(steps, list) else [None]:
+            change = (step.get("patch") or {}) if isinstance(step, Mapping) else None
+            if not isinstance(change, Mapping) or any(not isinstance(change[key], shapes[key]) for key in shapes.keys() & change.keys()):
+                raise _RelayRefused("invalid_arguments", "steps 写成 [{row_key, patch}]，fields、tables 写成 {}，rows、files 写成 []。")
             kind = str(change.get("doctype") or "").strip()
             if kind in _NON_ADMIN_TRACE_DENIED_DOCTYPES:
                 raise _RelayRefused("target_out_of_scope", _SYSTEM_DOCTYPE_DENIED)
@@ -686,7 +333,9 @@ async def _require_correction_target_in_scope(
                 refs.append(key)
             if office or (not key and kind):
                 bound = new_links(change.get("fields") or {}, change.get("tables") or {}, kind)
-                if not key and kind and not bound and not change.get("from") and not (event.get("scope") == spec.key and event.get("reference_type") == kind):
+                if in_house and not key and kind and not change.get("from") and not (change.get("fields") or {}).get("company"):
+                    unstated.add(kind)
+                if not in_house and not key and kind and not bound and not change.get("from") and not (event.get("scope") == spec.key and event.get("reference_type") == kind):
                     raise _RelayRefused("target_out_of_scope", _TARGET_OUT_OF_SCOPE)
             for ref in refs:
                 dt, _, name = str(ref).strip().removeprefix("erpnext.document:").partition(":")
@@ -708,13 +357,16 @@ async def _require_correction_target_in_scope(
                   if field in validators}
         if office or (create and not parent):
             bound = new_links(patch, tables if office else {}, kind)
-            if create and not parent and not bound and event.get("scope") != spec.key:
+            if not in_house and create and not parent and not bound and event.get("scope") != spec.key:
                 raise _RelayRefused("target_out_of_scope", _TARGET_OUT_OF_SCOPE)
         if not create or parent:
             if not (spec.key == event.get("scope") and key and key == str(event.get("object_id") or "")):
                 refs = {(dt, key.partition("/")[0] if parent else key.removeprefix(f"{dt}:")) for dt in types}
                 if office or not refs.intersection(documents):
-                    targets.add((types[0], key.removeprefix(f"{types[0]}:") if not parent else key.partition("/")[0]))
+                    name = key.partition("/")[0] if parent else next((key.removeprefix(f"{dt}:") for dt in types if key.startswith(f"{dt}:")), key)
+                    target = (types[0], name)
+                    targets.add(target)
+                    own_kinds[target] = types  # 库存凭证和盘点单共用一个入口，单号是哪类查了才知道
         if not office:
             for rows in tables.values():
                 for row in rows:
@@ -724,19 +376,31 @@ async def _require_correction_target_in_scope(
     if any(kind in _NON_ADMIN_TRACE_DENIED_DOCTYPES for kind, _ in targets):
         raise _RelayRefused("target_out_of_scope", _SYSTEM_DOCTYPE_DENIED)
     # 从已有单据生成、对冲、拆批、合并和多步里的每张旧单，分别核正式链接，不通过同名往来方传递授权。
-    if office and (not settings.erpnext_company or not parties <= documents or targets & documents):
+    if office and (not settings.erpnext_company or (documents and (not parties <= documents or targets & documents))):
         raise _RelayRefused("target_out_of_scope", _TARGET_OUT_OF_SCOPE)
     missing = (targets | parties) - documents
-    if missing:
+    if missing or unstated:
         erp = ErpClient.from_settings()
         try:
             # 办公对账只凭本件已核验的本人答复逐张查原单，不沿客户的关联图扩散。
             if office:
-                for kind, name in targets:
-                    doc = await erp.get(kind, name, live=True)
-                    if (doc.get("company") == settings.erpnext_company and doc.get("docstatus") == 1
-                            and party_links(doc) == documents):
-                        missing.discard((kind, name))
+                for target in tuple(missing):
+                    for kind in own_kinds.get(target, target[:1]):
+                        if not kind or not await erp.list(kind, fields=["name"], filters=[["name", "=", target[1]]], live=True):
+                            continue
+                        doc = await erp.get(kind, target[1], live=True)
+                        if in_house:  # 批次、货品这类主档没有公司栏，查得到即可
+                            ok = doc.get("company", settings.erpnext_company) == settings.erpnext_company and doc.get("docstatus") != 2
+                        else:
+                            ok = (doc.get("company") == settings.erpnext_company and doc.get("docstatus") == 1
+                                  and party_links(doc) == documents)
+                        if ok:
+                            missing.discard(target)
+                        break
+                for kind in unstated:
+                    meta, *_children = await erp.doctype_meta_bundle(kind)
+                    if any(field.get("fieldname") == "company" for field in meta.get("fields") or ()):
+                        raise _RelayRefused("invalid_arguments", "办公文件待办里新建单据，要在 fields 写明 company（本公司）。")
             for kind, name in documents:
                 if kind in {"Customer", "Supplier"}:
                     continue  # 往来方本身不能授权改它的全部历史单。
@@ -793,8 +457,9 @@ def _build_duty_desk_handlers(
         hint: str = "",
         review_id: int | None = None,
         source_message_ids_json: str = "[]",
+        party: str = "",
     ) -> str:
-        """值班任务板：领一件待办（next）、记进度/释放（note）、问所有者（ask）、让员工带提示重做（rerun）或结单/交开发（finish）。"""
+        """值班任务板：领一件待办（next）、记进度/释放（note；对账表核清是哪一家时带 party='Customer:账上的客户名' 登记叫法并挂上）、问所有者（ask）、让员工带提示重做（rerun）或结单/交开发（finish）。"""
         fn = duty_board_fn
         if fn is None:
             from backend.modules.platform.message_operations.public import call_duty_board
@@ -815,6 +480,8 @@ def _build_duty_desk_handlers(
         if clean_action == "note":
             kwargs["note"] = str(note or "")
             kwargs["release"] = bool(release)
+            if str(party or "").strip():
+                kwargs["party"] = str(party).strip()
         elif clean_action == "ask":
             kwargs["question"] = str(question or "")
             try:
@@ -903,8 +570,6 @@ def _build_duty_desk_handlers(
             if native_images:
                 from mcp.types import CallToolResult, ImageContent, TextContent
 
-                from .bizhub_mcp_service import separate_source_images
-
                 images = separate_source_images(batch)
                 summary = json.dumps({"status": "ok", "read_only": True, **batch}, ensure_ascii=False, default=str)
                 content = [TextContent(type="text", text=summary)]
@@ -912,7 +577,9 @@ def _build_duty_desk_handlers(
                     content.append(TextContent(type="text", text=image["label"]))
                     content.append(ImageContent(type="image", mimeType=image["mime_type"], data=image["data"]))
                 return CallToolResult(content=content)
-            return json.dumps({"status": "ok", "read_only": True, **batch}, ensure_ascii=False, default=str)
+            unseen = len(separate_source_images(batch))
+            return json.dumps({"status": "ok", "read_only": True, **batch, **({
+                "note": f"有 {unseen} 张原图，现在用的型号看不了图片：别猜图上写了什么，要对原图就请老板看。"} if unseen else {})}, ensure_ascii=False, default=str)
         except Exception as exc:  # noqa: BLE001
             return json.dumps({"status": "error", "error_code": "source_images_read_failed", "message": str(exc)}, ensure_ascii=False)
 
@@ -921,7 +588,7 @@ def _build_duty_desk_handlers(
         page: int | None = None, page_start: int | None = None, page_end: int | None = None,
         sheet: str = "", start_row: int | None = None, row_start: int | None = None, row_end: int | None = None,
     ) -> Any:
-        """只读：按页/按表行窗口精读待办挂载的私有原件（todo_attachment 支持 .xls/.xlsx/.doc/.docx/.pdf/.ofd/图片）。"""
+        """只读：按页/按表行窗口精读待办挂载的私有原件（todo_attachment 支持 .xls/.xlsx/.doc/.docx/.pdf/.ofd/图片）；source_id 写“单据类型:编号”（如 Batch:<完整批号>）就看那张单、那块货名下的附件和照片，file_index 从最新一份 0 数起。"""
         from backend.modules.platform.agent_runtime.public import read_original_source
 
         images: list[dict[str, Any]] = []
@@ -955,19 +622,10 @@ def _build_duty_desk_handlers(
 
     async def agent_list_correction_datasets(dataset_key: str = "") -> str:
         """只读：列出已登记的受控更正数据集及其可改/可新建字段。"""
-        from backend.modules.platform.evidence.public import edit_dataset_specs
-
-        specs = edit_dataset_specs()
         wanted = str(dataset_key or "").strip()
-        if wanted:
-            from backend.modules.platform.evidence.public import resolve_edit_dataset_key
-            spec = specs.get(resolve_edit_dataset_key(wanted))
-            if spec is None:
-                return json.dumps({"status": "error", "error_code": "dataset_not_found", "dataset_key": wanted}, ensure_ascii=False)
-            items = [spec]
-        else:
-            items = [specs[key] for key in sorted(specs)]
-        rows = [_format_correction_dataset_row(s) for s in items]
+        rows = correction_dataset_rows(wanted)
+        if wanted and not rows:
+            return json.dumps({"status": "error", "error_code": "dataset_not_found", "dataset_key": wanted}, ensure_ascii=False)
         return json.dumps({"status": "ok", "count": len(rows), "datasets": rows}, ensure_ascii=False, default=str)
 
     def _event_allowed_review_keys(event: Mapping[str, Any]) -> set[str]:
@@ -1008,10 +666,11 @@ def _build_duty_desk_handlers(
         """按当前租约内本人实际答复（owner-words:<id>）或值班台重读核实的本任务/同群原消息证据（source-evidence:<id>[,<id>...]）续办待审单。"""
         from backend.modules.platform.agent_runtime.public import (
             AnsweredReviewExecutionError,
-            run_answered_wechat_review_transaction,
+            create_new_resolution,
+            run_answered_wechat_review_transaction, run_owner_work_item_action_relay,
         )
         from backend.modules.platform.source_ingress.public import refresh_wechat_presentations_for_sources_safely
-        from .mcp_capabilities import mcp_interface_slots
+        from .mcp_capabilities import answered_review_inventory
 
         _ = allow_business_write
         clean_mode = str(mode or "preview").strip()
@@ -1029,6 +688,15 @@ def _build_duty_desk_handlers(
                 event, reply, canonical_answer_id = await _claimed_basis(
                     session, task_id, claim_token, answer_id, answer_text=answer_text, allow_source_evidence=True,
                 )
+            if str(event.get("todo_key")).startswith("expense-claim:entry:"):  # 员工报销：老板的话和他点“批准”“不同意”走同一处
+                if not canonical_answer_id.startswith("owner-words:"):
+                    raise _RelayRefused("answer_basis_invalid", "报销只有老板能批：他没说批不批就 ask。")
+                claim = {"item_key": f"review:erpnext:{event['todo_key']}", "edits": resolution.get("field_updates"), "owner_quote": reply,
+                         "action_id": "ignore_source" if resolution.get("disposition") == "ignore_source" else "edit", "relay_agent": "cloud-duty-desk", "requested_by": "owner"}
+                result = await run_owner_work_item_action_relay(sf, **claim)
+                if clean_mode == "apply":
+                    result = await run_owner_work_item_action_relay(sf, **claim, mode="apply", expected_preview_hash=result["preview_hash"])
+                return json.dumps(result, ensure_ascii=False, default=str)
             if clean_event_key not in _event_allowed_review_keys(event) or clean_event_key != f"wechat-review:{clean_review_id}":
                 raise _RelayRefused(
                     "target_out_of_scope",
@@ -1038,6 +706,24 @@ def _build_duty_desk_handlers(
                 allowed_sources = _event_allowed_wechat_source_ids(event)
                 if allowed_sources and str(clean_source_message_id) not in allowed_sources:
                     raise _RelayRefused("target_out_of_scope", "source_message_id 不是本件的来源消息（event.batch 和各待审的 source_id）。")
+            if (answers := event.get("answers")) is not None:  # 问的是“是不是同一笔、是哪张的”：只认这一问自带的几句
+                if list(resolution) != ["answer"] or resolution["answer"] not in answers:
+                    raise _RelayRefused("invalid_arguments", f"这一问只能照抄一句，写成 {{\"answer\": \"那一句\"}}：{'；'.join(answers) or '没有你能替老板答的'}。都不对就 rerun 或 ask。")
+                resolution = answers[resolution["answer"]]
+            elif settings.generic_runtime and resolution.get("disposition") == "ignore_source" and canonical_answer_id.startswith("source-evidence:"):
+                # 为什么：委外送回的货“这里记不了，请到账本办”，它看完图写一段理由就替老板关了，账上没有、也没人知道（#4795，12-26 收件 175）。
+                raise _RelayRefused("review_still_open", "这张还没入账，老板没说过不用记，你不能替他关：ask 一句；像是记过的，照原样交上去，卡上问到了再照抄一句。")
+            elif settings.generic_runtime and (resolution.get("create_new") or resolution.get("master_data")
+                                               or any(str(path).endswith("/new_item") for path in resolution.get("field_updates") or {})):
+                # 建档只认老板的话，照他自己点“建档并记这张单”办。为什么：以前它办不了，只会叫老板去找按钮，来回两趟（#4795，12-26）。
+                if not canonical_answer_id.startswith("owner-words:"):
+                    raise _RelayRefused("review_still_open", "建档要老板说了是新的才行。ask 一句：是新客户（新供应商、新货品）吗，建档并记这张单？还缺别的一起问。")
+                async with sf() as session:
+                    resolution = await create_new_resolution(session, clean_review_id, resolution.get("field_updates") or {})
+                if clean_mode == "preview" and resolution.get("master_data"):  # 那家还没建，单子没法先试算；老板自己点也是直接办
+                    return json.dumps({"status": "preview", "resolution": resolution, "message": "核对没错就直接 mode='apply'：先建档再记这张；单没记上会写明还缺什么。"}, ensure_ascii=False)
+            elif settings.generic_runtime and {"/billed", "/payable"} & set(resolution.get("field_updates") or {}):
+                raise _RelayRefused("invalid_arguments", "先来的票、票挂到哪，卡上还没问到，别先答：把别的补好交上去，问到了再照抄一句。")
         except _RelayRefused as exc:
             return _refused_json("agent_continue_answered_review", exc)
         except Exception as exc:  # noqa: BLE001
@@ -1048,7 +734,6 @@ def _build_duty_desk_handlers(
             )
 
         try:
-            slots = mcp_interface_slots()
             result = await run_answered_wechat_review_transaction(
                 sf,
                 event_key=clean_event_key,
@@ -1058,7 +743,7 @@ def _build_duty_desk_handlers(
                 answer_text=reply,
                 resolution=resolution or None,
                 mode=clean_mode,
-                inventory_provider=slots.answered_review_inventory,
+                inventory_provider=answered_review_inventory(),
                 refresh_presentations=refresh_wechat_presentations_for_sources_safely,
             )
             return json.dumps(result, ensure_ascii=False, default=str)
@@ -1084,15 +769,14 @@ def _build_duty_desk_handlers(
         expected_original_json: str = "{}",
         mode: str = "preview",
         expected_preview_hash: str = "",
-        acknowledge_warnings: bool = False,
         allow_business_write: bool = False,
         void: bool = False,
         create: bool = False,
-        replace: bool = False,
         use_current_names: bool = False,
         answer_text: str = "",
     ) -> str:
         """按已领任务的本人答复或来源证据更正、补记。source-evidence:消息号用 answer_text 写核对结论。执行须传预览指纹和 allow_business_write=true。
+        answer_text 和单据备注（remarks）老板都看得到：各写一两句大白话，说来了多少、好的坏的各多少、还差什么；推理、消息号、图号用 duty_board 的 note 记在待办下。
         待审续办被校验卡住、事实已查清的，也用这里把账写进原生单（凭本件来源消息写成的单自动挂回该消息），再按已入账结掉待审。"""
         from backend.modules.platform.evidence.public import (
             BusinessEditError,
@@ -1108,10 +792,10 @@ def _build_duty_desk_handlers(
         try:
             if clean_mode not in {"preview", "apply"}:
                 raise _RelayRefused("invalid_arguments", "mode 只能是 preview 或 apply。")
-            if sum((create, void, replace)) > 1:
-                raise _RelayRefused("invalid_arguments", "create、void、replace 一次只能选一个。")
+            if create and void:
+                raise _RelayRefused("invalid_arguments", "create 和 void 一次只能选一个。")
             if not create and not clean_row_key:
-                raise _RelayRefused("invalid_arguments", "改、作废、换单要填 row_key；新建才留空并传 create=true。")
+                raise _RelayRefused("invalid_arguments", "改、作废要填 row_key；新建才留空并传 create=true。")
             patch = _relay_json_arg(patch_json, "patch_json")
             expected_original = _relay_json_arg(expected_original_json, "expected_original_json")
             clean_dataset_key = resolve_edit_dataset_key(clean_dataset_key)
@@ -1155,10 +839,8 @@ def _build_duty_desk_handlers(
                 relay_session_ref=f"{str(task_id or '').strip()}:{canonical_answer_id}",
                 mode=clean_mode,
                 expected_preview_hash=str(expected_preview_hash or "").strip() or None,
-                acknowledge_warnings=bool(acknowledge_warnings),
                 void=bool(void),
                 create=bool(create),
-                replace=bool(replace),
                 use_current_names=bool(use_current_names),
                 requested_by="值班台" if evidence_ids else "owner",
                 evidence_message_ids=evidence_ids,
@@ -1282,8 +964,28 @@ def _build_duty_desk_handlers(
     }
 
 
+def _with_agno_images(handler: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+    """按图片交的结果换成 Agno 自带的带图结果，它会接成一条带图消息给模型。原来连图带字当一串文字交，模型看不见图（#4823）。"""
+    from agno.media import Image
+    from agno.tools.function import ToolResult
+    from mcp.types import CallToolResult
+
+    @wraps(handler)
+    async def call(*args: Any, **kwargs: Any) -> Any:
+        result = await handler(*args, **kwargs)
+        if not isinstance(result, CallToolResult):
+            return result
+        return ToolResult(
+            content="\n".join(part.text for part in result.content if part.type == "text"),
+            images=[Image(content=base64.b64decode(part.data), mime_type=part.mimeType) for part in result.content if part.type == "image"],
+        )
+
+    return call
+
+
 def build_duty_desk_inprocess_tools(
     *,
+    see_images: bool = False,
     session_factory: Any | None = None,
     erp_read_fn: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
     readonly_sql_fn: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
@@ -1301,13 +1003,15 @@ def build_duty_desk_inprocess_tools(
     )
     erp_tools = build_agno_tools(READONLY_ERP_TOOLS, turn_ctx)
     handlers = _build_duty_desk_handlers(
+        native_images=see_images,
         session_factory=session_factory,
         erp_read_fn=erp_read_fn,
         readonly_sql_fn=readonly_sql_fn,
         duty_board_fn=duty_board_fn,
         fact_query_fn=fact_query_fn,
     )
-    return [*erp_tools, *handlers.values()]
+    tools = [_with_agno_images(handler) for handler in handlers.values()] if see_images else handlers.values()
+    return [*erp_tools, *tools]
 
 
 def build_internal_duty_mcp_server(
@@ -1488,13 +1192,8 @@ __all__ = [
     "INTERNAL_DUTY_MCP_READ_TOOLS",
     "INTERNAL_DUTY_MCP_TOOLS",
     "LoopbackDutyMcpServer",
-    "PUBLIC_MCP_ADMIN_SQL_TOOL",
-    "PUBLIC_MCP_ALL_TOOLS",
-    "PUBLIC_MCP_PREVIEW_TOOLS",
-    "PUBLIC_MCP_READONLY_TOOLS",
     "build_duty_desk_inprocess_tools",
     "build_internal_duty_mcp_server",
-    "build_public_bot_mcp_server",
-    "can_use_write_preview",
-    "handle_public_bot_mcp_request",
+    "correction_dataset_rows",
+    "separate_source_images",
 ]

@@ -115,7 +115,8 @@ watch(() => props.statement, () => { order.value = 'latest' })
       </ul>
 
       <ul v-if="report?.breakdown?.length" class="origin-sum__pieces" aria-label="构成">
-        <li v-for="row in report.breakdown" :key="row.key"><span>{{ row.label }}</span><strong>{{ row.money && maskMoney ? PRIVACY_MASK_TEXT : row.text }}</strong></li>
+        <li v-for="row in report.breakdown" :key="row.key"><span>{{ row.label }}</span><strong>{{ row.money && maskMoney ? PRIVACY_MASK_TEXT : row.text }}</strong>
+          <UiButton v-if="row.href" :href="row.href" target="_blank" rel="noopener">{{ row.action }}</UiButton></li>
       </ul>
 
       <p v-if="note" class="origin-note" role="status">{{ note }}</p>

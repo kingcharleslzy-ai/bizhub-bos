@@ -11,7 +11,7 @@ from decimal import Decimal
 from typing import Any, Callable, Mapping, Sequence
 
 from .return_schema import LIFECYCLE_STATES
-from .return_todos import bound_waybills, open_physical_waybill_cases, unique_waybill_case
+from .return_todos import bound_waybills, open_physical_waybill_cases
 from .return_todos import ReturnTodoBatch, case_write_scope, collect_case_actions, current_batch, native_cases
 
 
@@ -337,7 +337,6 @@ __all__ = [
     "resolve_whole_piece_return_weight",
     "return_weight_tolerance_g",
     "run_case_write",
-    "unique_waybill_case",
     "update_items",
     "upsert_review",
     "write_received_return",

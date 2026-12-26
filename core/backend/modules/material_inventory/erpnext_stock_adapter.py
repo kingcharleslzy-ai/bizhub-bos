@@ -12,7 +12,7 @@ from copy import deepcopy
 from datetime import date, datetime
 from decimal import Decimal
 
-from backend.kernel.runtime.public import DocumentKernelError, PostedMove
+from backend.kernel.runtime.public import DocumentKernelError, PostedMove, business_aware
 from backend.modules.platform.operations.public import (
     LedgerCancellationPermissionDenied, LedgerError, LedgerUnavailable, MIGRATION_KEY_PREFIX, base_key, fingerprint, identity_of,
     remap_prior_names, resolve_prior_reference,
@@ -131,13 +131,13 @@ def measured_piece_loss_row(row, location, amount):
 
 
 def _business_clock(moment):
-    """单据提交时刻（库里存世界时）→ 业务时区的时钟，和过账日、切换点同一口径（原来直接取世界时，早 8 小时）。"""
-    if moment is None:
-        return '00:00:00'
-    from datetime import UTC
-    from zoneinfo import ZoneInfo
-    from backend.config import settings
-    return moment.replace(tzinfo=UTC).astimezone(ZoneInfo(settings.business_timezone)).strftime('%H:%M:%S')
+    """业务时刻（群消息时间，不带时区＝站点时间）→ 过账时刻；没有时刻的排在当天最早。
+
+    调用处直接传消息时间，换算只经 ``business_year``。为什么：这里原来按老库的世界时一律加 8 小时，11-18 起改传
+    消息时间后又加了一次，早上的单过到傍晚、下午四点后的绕回当天凌晨（#4792）。
+    """
+    local = business_aware(moment)
+    return local.strftime('%H:%M:%S') if local else '00:00:00'
 
 
 def is_zero_weight_scrap_closure(settings, kind, line):
@@ -1191,7 +1191,7 @@ class ErpStockAdapter:
         label = f'{command.doc_type}:{command.source.kind}:{command.source.ref}'
         # 人工答复确认的一单，先在 ERPNext 上核同来源的历史库存单（同来源已有单、撤销或草稿单、搬迁凭证），
         # 核过没有就是首次入账照记。为什么：老库 12-05 停用后历史来源只在 ERPNext 上，原来“没开核对就一律拦”
-        # 把答复后的首次入账（小晶体入库、冯建发货，12-07）都当成历史更正拦下；防线是核对本身，不是一律拦。
+        # 把答复后的首次入账（小晶体入库、样板门店甲发货，12-07）都当成历史更正拦下；防线是核对本身，不是一律拦。
         if command.confirmed_correction and preview.decision in {'new', 'amend'} and not match_only:
             verify_native_source = True
         if preview.decision == 'supplement':
@@ -1213,7 +1213,6 @@ class ErpStockAdapter:
         lines = preview.planned_moves
         if not lines and (preview.decision == 'new' or match_only):
             return None if match_only else {'created': 0, 'cancelled': 0, 'unchanged': 0, 'requests': 0}
-        head = None
         ledger = await self.ledger(db)
         try:
             active = await ledger.source_documents(label)
@@ -1249,8 +1248,8 @@ class ErpStockAdapter:
                     return migrated if match_only else stock_replay_result(migrated)
             if match_only and not active:
                 return None
-            when = posting_time or _business_clock(head.submitted_at if head else submitted_at)
-            if posting_time is None and active and not head:
+            when = posting_time or _business_clock(submitted_at)
+            if posting_time is None and active:
                 when = min((str(doc['posting_time']) for _, doc in active if doc.get('posting_time')), default=when)
             # 本条自己的来源图（如出库照片＋称重小图）都挂上，不只主件；同批别的记录的单子编译时已降为旁证、不在这里。
             body = command.payload.get('payload')
@@ -1292,7 +1291,7 @@ class ErpStockAdapter:
                                                           risk_code='master_data_ambiguous')
             with self.intake_context(command):
                 result = await self.replace_stock_source(db, label, lines, ledger=ledger, when=when, rows=replay_rows,
-                    document=preview.document, basis=basis, document_id=head.id if head else None, direct=True,
+                    document=preview.document, basis=basis, direct=True,
                     evidence_sources=evidence, timeline_note=command.reason if active else '', preview=dry_run,
                     master_updates=master_updates, before_apply=before_apply, match_only=match_only, todo_actions=todo_actions,
                     validate_plan=validate_plan)

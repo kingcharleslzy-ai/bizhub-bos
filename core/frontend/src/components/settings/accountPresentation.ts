@@ -18,6 +18,21 @@ const ROLE_LABELS: Record<string, string> = {
   'Dashboard Manager': '看板管理员', 'Workspace Manager': '工作区管理员', 'Inbox User': '邮件用户',
   'BizHub Ledger Writer': '读单、值班台记账',
 }
+// 系统自己用的账号各干什么（#4795 第 11 条：老板看着像陌生人）。按账号挂的程序角色认，先对上哪个算哪个。
+const SYSTEM_ACCOUNT_USES: [role: string, use: string][] = [
+  ['BizHub 值班台', '盯异常和待办，拿不准的来问您'],
+  ['BizHub Ledger Writer', '读单子、记进账本'],
+  ['BizHub 读单服务', '读单子、记进账本'],
+  ['BizHub 任务服务', '把要您处理的事记成待办'],
+  ['BizHub 收件服务', '收微信、邮箱来的单子'],
+  ['BizHub 直投收件', '收直接发给系统的单子'],
+  ['BizHub 身份核验', '登录时核对是谁'],
+]
+export function systemAccountUse({ name, roles }: { name: string; roles: string[] }) {
+  return SYSTEM_ACCOUNT_USES.find(([role]) => roles.includes(role))?.[1]
+    ?? (roles.some(role => role.startsWith('BizHub 只读')) ? '只能查账，给 AI 和别的程序用'
+      : name.startsWith('bizhub-') ? '给程序用的账号' : '')
+}
 // 系统自动带给每个账号的角色（人人都有，看了也没用），不显示。
 const HIDDEN_ROLES = new Set(['All', 'Guest', 'Desk User'])
 

@@ -1,0 +1,76 @@
+"""客户回款的读单约定：读单交哪些栏位、负责方认哪些栏位。
+
+各企业共用。要加栏位或把说明写成自己公司的叫法，用 ``AgentRecordExtension`` 加在上面，不另登记一份。
+"""
+
+from __future__ import annotations
+
+from hashlib import sha256
+from pathlib import Path
+
+from backend.modules.platform.agent_runtime.public import (
+    MASTER_DATA_ROOT_FIELDS,
+    AgentContribution,
+    extend_object_schema, payment_method_field,
+    record_spec,
+    strict_object_schema,
+)
+
+from .native_statement import account_statement_spec
+from .sales_payment_service import structure_sales_payment_payload
+
+_TEXT = {"type": ["string", "null"]}
+
+# 读单交正式编号（#4070，所有者 12-10 同意）：读单自己查 ERPNext 选定客户，负责方只核选定的这一家（在不在、停没停用）。
+CUSTOMER_CODE_FIELD = {**_TEXT, "description": (
+    "商业客户在 ERPNext 的客户档名（Customer 的 name），用 list_documents 查 Customer 选定后照抄"
+    "（也可按收货电话查 Contact 的 mobile_no，再看它 links 挂的客户）；收货人、中介不是客户。认不出就写 null")}
+
+
+def _enrich_owner_schema(_spec, schema):
+    extend_object_schema(schema, MASTER_DATA_ROOT_FIELDS)
+    # 模型按严格格式给 payee_name、paid_earlier，负责方也接收缺少这两栏的旧命令、待审和页面命令。
+    schema["required"] = [name for name in schema.get("required") or () if name not in ("payee_name", "paid_earlier")]
+    return schema
+
+
+def agent_contracts(*, identifier_grammar) -> AgentContribution:
+    return AgentContribution(
+        module_id="sales_settlement",
+        owner_shape_errors=(
+            ("sales_payment_existing_relation_requires_confirmation", "formal_relation_ambiguous", "amount", ()),
+        ),
+        deterministic_source_hashes=tuple(
+            (name, sha256(Path(__file__).with_name(name).read_bytes()).hexdigest())
+            for name in ("trade_ledger_apply.py", "sales_payment_service.py")
+        ),
+        records=(account_statement_spec(), record_spec(
+            "sales_payment",
+            agents=("trade-ledger-agent", "generic-reader"),
+            facts=strict_object_schema({
+                "business_date": _TEXT,
+                "customer_name": _TEXT,
+                "customer_code": CUSTOMER_CODE_FIELD,
+                "payer_name": _TEXT,
+                "payee_name": {**_TEXT, "description": "我方收款主体全称，照回单上的收款人写；未写明留 null"},
+                "amount": {"type": ["number", "null"]},
+                "currency": _TEXT,
+                "payment_method": payment_method_field({**_TEXT, "enum": ["bank_transfer", "bank_acceptance", "cash", "other", "unknown", None]}),
+                "reference_no": _TEXT,
+                "payment_date": _TEXT,
+                "paid_earlier": {"type": ["boolean", "null"], "description": (
+                    "原件把这笔钱写成以前就付过的（“已预付”“此前已付”），又没写哪天到账，填 true，照常 write，不用自己停下问："
+                    "账本会拿这家的预收、收款、退货去核，对不上由它转人核，不会多记。"
+                    "这次新付的、写明到账日的、内部对账表上的已收款、群里说的已收款，都填 null")},
+                "notes": _TEXT,
+            }),
+            identity=("customer_name", "amount", "reference_no"),
+            owner_schema_enricher=_enrich_owner_schema,
+            owner_master_data=structure_sales_payment_payload,
+            compiler="sales_payment",
+            owner="sales_payment",
+            effect="write",
+            description="客户回款。",
+            required=("customer_name", "amount"),
+        ),),
+    )

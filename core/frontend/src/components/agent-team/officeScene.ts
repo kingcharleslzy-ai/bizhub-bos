@@ -5,25 +5,23 @@
 // 3. 只重画有变化的房间；4. 每秒最多算 30 次；
 // 5. 页面切到后台、滚出屏幕、组件卸载时完全停下；6. 系统开了“减少动态效果”不跑动画，只在状态变化时换画面。
 // 小人只表演：有活走到桌前打字，干完把单子送到出件架；没活在屋里转悠。房间牌子上的字才是实话。
-// 形象和房间按通用的形象键登记，企业只在配置里说“哪位助手住哪间房、用哪个形象”。
+// 形象按通用的形象键登记，企业只在配置里说“哪位助手用哪个形象”。
 
-export type FigureKey = 'director' | 'crystal' | 'hardhat' | 'ledger' | 'postman' | 'lens' | 'folder' | 'plain'
+export type FigureKey = 'director' | 'hardhat' | 'ledger' | 'postman' | 'folder' | 'plain'
 
 type Figure = {
   colors: [string, string, string] // 主色、暗色、亮色
   bw: number
   bh: number
-  eye: 'dots' | 'goggles' | 'lens' | 'glasses'
+  eye: 'dots' | 'goggles' | 'glasses'
 }
 
 // 画布里的像素画用自己的色板（和页面文字、卡片的设计变量分开）；房间描边取主色。
 export const FIGURES: Record<FigureKey, Figure> = {
   director: { colors: ['#6d5ae6', '#4a3bb5', '#aba0f8'], bw: 14, bh: 15, eye: 'dots' },
-  crystal: { colors: ['#1fa97a', '#14785a', '#74dcb6'], bw: 13, bh: 16, eye: 'dots' },
   hardhat: { colors: ['#d99a10', '#a06f05', '#f5cb62'], bw: 15, bh: 14, eye: 'goggles' },
   ledger: { colors: ['#2f7de1', '#1f58a8', '#7db3f4'], bw: 14, bh: 15, eye: 'dots' },
   postman: { colors: ['#df4f79', '#a83557', '#f593af'], bw: 13, bh: 14, eye: 'dots' },
-  lens: { colors: ['#46566f', '#2c3849', '#7387a6'], bw: 14, bh: 14, eye: 'lens' },
   folder: { colors: ['#8a9645', '#626c2c', '#bcc878'], bw: 16, bh: 13, eye: 'glasses' },
   plain: { colors: ['#7a8394', '#555d6c', '#aab2c0'], bw: 14, bh: 15, eye: 'dots' },
 }
@@ -35,12 +33,10 @@ export function figureOf(key: string | null | undefined): FigureKey {
 
 // 场景尺寸（逻辑像素）
 export const RW = 96
-export const RH = 88
-// 撑满时房间可以往上加高（多出来的是墙面，家具都贴地画），最高到这么多。
-const RH_MAX = 136
+export const RH = 72
 export const GAP = 4
-export const ROOF = 14
-export const BASE = 8
+const ROOF = 14
+const BASE = 8
 // 地面高 12；家具、小人都以地面线 F 为准往上画。
 const FLOOR = 12
 const CW = 32
@@ -51,33 +47,13 @@ const X_TRAY = 17
 const X_DESK = 25
 const X_PROP = 62
 
-function gridSize(cols: number, count: number, rh = RH) {
+// 一位一间，从左往右排：手机两间一排，宽了就多排几间，一排能放下就不分层。
+const ROOM_WIDTH = 168
+export function layout(width: number, count: number) {
+  const cols = width < 560 ? 2 : Math.max(2, Math.min(count, Math.floor(width / ROOM_WIDTH)))
   const rows = Math.max(1, Math.ceil(count / cols))
-  return { rows, W: GAP + cols * (RW + GAP), H: ROOF + rows * (rh + GAP) - GAP + BASE }
-}
-
-// 排几列：在给的宽、高里（设备像素）按整数倍放大后哪种摆法楼最大就用哪种；窄屏两列。
-export function layout(width: number, count: number, height = Infinity, dpr = 1) {
-  let cols = width < 560 ? 2 : 4
-  if (width >= 560) {
-    let best = -1
-    for (const option of [2, 4, Math.ceil(count / 2), count]) {
-      const size = gridSize(option, count)
-      const k = Math.max(1, Math.floor(Math.min((width * dpr) / size.W, (height * dpr) / size.H)))
-      const area = k * k * size.W * size.H
-      if (area > best) { best = area; cols = option }
-    }
-  }
-  // 给了高度时把房间加高到楼的宽高比贴合可用区域，楼就能上下也撑满。
-  let rh = RH
-  if (Number.isFinite(height) && width > 0) {
-    const base = gridSize(cols, count)
-    const wanted = (height / width) * base.W
-    rh = Math.min(RH_MAX, Math.max(RH, Math.floor((wanted - ROOF - BASE + GAP) / base.rows - GAP)))
-  }
-  const { rows, W, H } = gridSize(cols, count, rh)
-  const rooms = Array.from({ length: count }, (_, i) => ({ x: GAP + (i % cols) * (RW + GAP), y: ROOF + Math.floor(i / cols) * (rh + GAP) }))
-  return { cols, rows, W, H, rh, rooms }
+  const rooms = Array.from({ length: count }, (_, i) => ({ x: GAP + (i % cols) * (RW + GAP), y: ROOF + Math.floor(i / cols) * (RH + GAP) }))
+  return { W: GAP + cols * (RW + GAP), H: ROOF + rows * (RH + GAP) - GAP + BASE, rooms }
 }
 
 type Ctx = CanvasRenderingContext2D
@@ -125,10 +101,7 @@ function drawSprite(g: Ctx, key: FigureKey, pose: number, ox: number, oy: number
   const vx = x0 + 3, vy = y0 + 3, vw = bw - 4
   R(vx, vy, vw, 5, '#161a26')
   const ec = '#eaf7ff', e1 = vx + vw - 6, e2 = vx + vw - 3
-  if (fig.eye === 'lens') {
-    R(e1, vy, 5, 5, '#63ecff')
-    if (blink) { R(e1, vy, 5, 2, '#161a26'); R(e1, vy + 3, 5, 2, '#161a26') } else { R(e1 + 1, vy + 1, 3, 3, '#0b3442'); R(e1 + 2, vy + 2, 1, 1, '#ffffff') }
-  } else if (fig.eye === 'goggles') {
+  if (fig.eye === 'goggles') {
     R(vx, vy + 1, vw, blink ? 1 : 3, '#ffe7a0'); R(e1 + 2, vy + 1, 1, 3, '#161a26')
   } else if (fig.eye === 'glasses') {
     R(e1 - 1, vy + 1, 3, blink ? 1 : 3, ec); R(e2, vy + 1, 3, blink ? 1 : 3, ec); R(e1, vy + 2, 1, 1, '#161a26'); R(e2 + 1, vy + 2, 1, 1, '#161a26')
@@ -137,14 +110,12 @@ function drawSprite(g: Ctx, key: FigureKey, pose: number, ox: number, oy: number
   }
   // 各自的特点
   if (key === 'director') { R(x0 + 4, y0 - 4, 1, 4, dk); R(x0 + 3, y0 - 6, 3, 2, '#ffd45c'); R(x0 + bw - 5, y0 + 9, 2, 4, '#ffd45c'); R(x0 + bw - 5, y0 + 9, 2, 1, '#f0f2f8') }
-  if (key === 'crystal') { R(x0 + 5, y0 - 2, 4, 2, '#b8f5e0'); R(x0 + 6, y0 - 4, 2, 2, '#dffcf2'); R(x0 + 6, y0 - 5, 1, 1, '#ffffff'); R(x0 + 8, y0 - 1, 1, 1, '#74dcb6') }
   if (key === 'hardhat') { R(x0, y0 - 3, bw, 3, '#f3f0e6'); R(x0 + bw - 1, y0 - 1, 3, 1, '#f3f0e6'); R(x0 + 2, y0 - 4, bw - 4, 1, '#f3f0e6'); R(x0, y0 - 1, bw, 1, '#d84b3c') }
   if (key === 'ledger') { R(x0 + 1, y0 - 2, bw - 2, 2, dk); R(x0 + bw - 2, y0 - 1, 4, 1, dk); R(x0 + 2, y0 + 9, 5, 4, '#ffffff'); R(x0 + 3, y0 + 10, 3, 1, main); R(x0 + 3, y0 + 12, 2, 1, main) }
   if (key === 'postman') {
     R(x0 + 1, y0 - 3, bw - 2, 3, dk); R(x0 + bw - 2, y0 - 1, 3, 1, dk); R(x0 + 4, y0 - 2, 2, 1, '#ffd45c'); R(x0 + 2, y0 + 9, 6, 4, '#ffffff')
     for (const [px, py] of [[2, 9], [3, 10], [4, 11], [5, 11], [6, 10], [7, 9]] as const) R(x0 + px, y0 + py, 1, 1, lt)
   }
-  if (key === 'lens') { R(x0 + 2, y0 - 2, 1, 2, lt); R(x0 + 1, y0 - 3, 3, 1, '#63ecff'); C(x0 + 1, y0); C(x0 + bw - 2, y0); C(x0, y0 + 1); C(x0 + bw - 1, y0 + 1) }
   if (key === 'folder') { R(x0 + 1, y0 - 2, 6, 2, lt); R(x0 + 3, y0 + 9, 8, 1, '#f0f2e2'); R(x0 + 3, y0 + 11, 6, 1, '#f0f2e2') }
   const ay = y0 + 9
   if (carry) { R(x0 + bw - 3, ay, 5, 2, dk); R(x0 + bw + 1, y0 + 4, 6, 7, '#ffffff'); R(x0 + bw + 2, y0 + 6, 4, 1, '#aeb6c4'); R(x0 + bw + 2, y0 + 8, 3, 1, '#aeb6c4') }
@@ -206,7 +177,6 @@ export class OfficeScene {
   private dark = false
   private P: Palette = palette(false)
   private AF = 0
-  private RH = RH
   private F = RH - FLOOR
   private raf = 0
   private lastT = 0
@@ -271,23 +241,19 @@ export class OfficeScene {
     if (this.W) this.redrawAll()
   }
 
-  // 按容器宽度排版，返回逻辑尺寸给外面摆房间按钮。
-  // 按给的宽、高（CSS 像素）放到最大，整数倍放大保持像素清晰。
-  fit(width: number, height = Infinity) {
-    const dpr = window.devicePixelRatio || 1
-    const plan = layout(width, this.actors.length + 1, height, dpr)
+  // 按容器宽度排版（vacant：最后留一间空房，只画墙框），返回逻辑尺寸给外面摆房间按钮。画布按整数倍画，再由样式拉到可用宽度。
+  fit(width: number, vacant: boolean) {
+    const plan = layout(width, this.actors.length + 1 + Number(vacant))
     this.W = plan.W
     this.H = plan.H
-    this.RH = plan.rh
-    this.F = plan.rh - FLOOR
-    this.K = Math.max(1, Math.floor(Math.min((width * dpr) / this.W, (height * dpr) / this.H)))
+    this.K = Math.max(1, Math.ceil((width * (window.devicePixelRatio || 1)) / this.W))
     for (const canvas of [this.bg, this.fg]) { canvas.width = this.W * this.K; canvas.height = this.H * this.K }
-    this.rooms = plan.rooms.map((room) => ({ ...room, dirty: true }))
+    this.rooms = plan.rooms.slice(0, this.actors.length + 1).map((room) => ({ ...room, dirty: true }))
     this.gf.setTransform(this.K, 0, 0, this.K, 0, 0)
     this.gf.imageSmoothingEnabled = false
     this.redrawAll()
     this.run()
-    return { ...plan, cssWidth: (this.W * this.K) / dpr, cssHeight: (this.H * this.K) / dpr }
+    return plan
   }
 
   private redrawAll() {
@@ -335,7 +301,7 @@ export class OfficeScene {
       const a = this.actors[i]
       if (a) {
         if (this.update(a, dt, still)) changed = true
-        if (amb && (a.act === 'type' || a.busy || a.stuck || a.key === 'crystal' || (a.key === 'director' && this.AF % 4 === 0) || (a.act === 'wait' && a.x === X_PROP))) changed = true
+        if (amb && (a.act === 'type' || a.busy || a.stuck || (a.key === 'director' && this.AF % 4 === 0) || (a.act === 'wait' && a.x === X_PROP))) changed = true
       } else if (amb && this.AF % 2 === 0) changed = true
       if (changed) this.drawRoom(i)
     }
@@ -385,7 +351,7 @@ export class OfficeScene {
 
   // ───────── 背景 ─────────
   private drawBg() {
-    const g = this.gb, P = this.P, K = this.K, W = this.W, H = this.H, F = this.F, RH = this.RH
+    const g = this.gb, P = this.P, K = this.K, W = this.W, H = this.H, F = this.F
     const R = (x: number, y: number, w: number, h: number, c: string) => { g.fillStyle = c; g.fillRect(x, y, w, h) }
     g.setTransform(K, 0, 0, K, 0, 0)
     g.imageSmoothingEnabled = false
@@ -419,7 +385,6 @@ export class OfficeScene {
       L(27, F - 13, 24, 2, P.desk); L(28, F - 11, 2, 11, P.deskD); L(48, F - 11, 2, 11, P.deskD); L(37, F - 25, 13, 10, P.mon); L(42, F - 15, 3, 2, P.mon); L(31, F - 14, 6, 1, P.mon)
       const [, c2, c3] = FIGURES[key].colors
       if (key === 'director') { L(58, F - 50, 16, 14, P.mon); L(86, F - 7, 6, 7, P.deskD); L(87, F - 13, 4, 6, '#3fae6a'); L(85, F - 11, 2, 3, '#3fae6a'); L(91, F - 10, 2, 3, '#3fae6a'); L(56, F - 12, 22, 2, P.desk); L(58, F - 10, 2, 10, P.deskD); L(74, F - 10, 2, 10, P.deskD); L(62, F - 16, 8, 4, P.paper) }
-      if (key === 'crystal') { L(66, F - 32, 24, 32, P.metal); L(66, F - 32, 24, 2, P.metalD); L(66, F - 4, 24, 4, P.metalD); L(71, F - 24, 13, 10, P.metalD); L(76, F - 44, 4, 12, P.metalD); L(68, F - 11, 2, 2, '#e2574c'); L(72, F - 11, 2, 2, '#3fae6a'); L(86, F - 20, 2, 8, P.metalD) }
       if (key === 'hardhat') { L(60, F - 12, 32, 2, P.desk); L(62, F - 10, 2, 10, P.deskD); L(88, F - 10, 2, 10, P.deskD); L(79, F - 18, 2, 6, P.metalD); L(62, F - 16, 5, 4, '#a8dcf5'); L(68, F - 15, 4, 3, '#c9ecfb'); L(63, F - 19, 3, 3, '#c9ecfb') }
       if (key === 'ledger') {
         L(64, F - 42, 1, 42, P.deskD); L(92, F - 42, 1, 42, P.deskD)
@@ -433,7 +398,6 @@ export class OfficeScene {
         for (let r = 0; r < 3; r++) for (let q = 0; q < 4; q++) { L(64 + q * 7, F - 44 + r * 8, 6, 7, P.mon); if (hash(r * 7 + q) % 3) L(65 + q * 7, F - 41 + r * 8, 4, 3, P.paper) }
         L(68, F - 12, 14, 12, '#b9895a'); L(70, F - 14, 10, 2, '#a57a45'); L(72, F - 9, 6, 4, P.paper); L(86, F - 6, 5, 6, P.paper); L(86, F - 6, 5, 1, c3)
       }
-      if (key === 'lens') { L(60, F - 12, 32, 2, P.desk); L(62, F - 10, 2, 10, P.deskD); L(88, F - 10, 2, 10, P.deskD); L(90, F - 34, 1, 22, P.metalD); L(80, F - 34, 10, 1, P.metalD); L(77, F - 34, 5, 3, P.metalD); L(60, F - 52, 13, 11, P.metalD); L(61, F - 51, 11, 9, P.paper); L(63, F - 48, 5, 1, P.metal); L(63, F - 46, 7, 1, P.metal) }
       if (key === 'folder') {
         for (const cx of [63, 78]) { L(cx, F - 36, 14, 36, P.metal); L(cx, F - 36, 14, 1, P.metalD); for (let d = 0; d < 3; d++) { L(cx + 1, F - 34 + d * 11, 12, 10, P.metalD); L(cx + 5, F - 31 + d * 11, 4, 1, P.paper); L(cx + 5, F - 28 + d * 11, 4, 1, P.mon) } }
         L(65, F - 41, 9, 5, c3); L(64, F - 42, 4, 1, c2); L(80, F - 39, 8, 3, P.paper)
@@ -446,7 +410,7 @@ export class OfficeScene {
   private drawRoom(i: number) {
     const room = this.rooms[i]
     if (!room) return
-    const a = this.actors[i], g = this.gf, P = this.P, AF = this.AF, x = room.x, y = room.y, F = this.F, RH = this.RH
+    const a = this.actors[i], g = this.gf, P = this.P, AF = this.AF, x = room.x, y = room.y, F = this.F
     const L = (lx: number, ly: number, w: number, h: number, c: string) => { g.fillStyle = c; g.fillRect(x + lx, y + ly, w, h) }
     g.clearRect(x, y, RW, RH)
     if (!a) {
@@ -462,7 +426,6 @@ export class OfficeScene {
     if (typing) for (let r = 0; r < 3; r++) L(39, F - 23 + r * 2, 3 + (hash(AF + r * 5 + i) % 7), 1, light)
     else L(39, F - 23, 4, 1, this.dark ? '#2b313d' : '#4a5263')
     if (a.key === 'director') for (let b = 0; b < 4; b++) { const h = 3 + (hash((AF >> 2) + b * 11) % 8); L((60 + b * 3.5) | 0, F - 38 - h, 2, h, b === 3 ? '#ffd45c' : light) }
-    if (a.key === 'crystal') { const f = hash(AF) % 3; L(72, F - 23, 11, 8, ['#ff8a3c', '#ffa24a', '#ff7a2c'][f] ?? '#ff8a3c'); L(74 + f, F - 20, 4, 4, '#ffd98a'); L(76, F - 19, 2, 2, '#fff4d0') }
     if (a.key === 'hardhat') {
       L(75, F - 26, 10, 10, P.metal)
       for (const [cx, cy] of [[75, F - 26], [84, F - 26], [75, F - 17], [84, F - 17]] as const) g.clearRect(x + cx, y + cy, 1, 1)
@@ -471,7 +434,6 @@ export class OfficeScene {
       L([79, 83, 79, 76][s] ?? 79, [F - 25, F - 22, F - 18, F - 22][s] ?? F - 25, 2, 2, P.metalD)
       if (atProp && AF % 2) { L(73, F - 15, 1, 1, '#ffd45c'); L(71, F - 17, 1, 1, '#ffb84d') }
     }
-    if (a.key === 'lens') { L(63, F - 13, 24, 1, atProp ? '#fff3b0' : this.dark ? '#5a5f4a' : '#e9e4c4'); if (atProp) { L(76, F - 31, 7, 1, '#fff3b0'); L(70, F - 16, 6, 3, P.paper) } }
     if (this.atlas) {
       const pose = a.act === 'walk' ? (a.carry ? 6 : 2) + a.fr : typing ? 4 + a.fr : a.carry ? 6 : a.blink ? 1 : 0
       const left = a.dir < 0

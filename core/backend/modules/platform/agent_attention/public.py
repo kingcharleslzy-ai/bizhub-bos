@@ -1,6 +1,5 @@
 """Public Agent-attention module surface."""
 
-from .status_projection import project_agent_status
 
 MODULE_ID = "platform.agent_attention"
 
@@ -11,17 +10,6 @@ def module_is_enabled() -> bool:
     return _enabled(MODULE_ID)
 
 
-def job_factory() -> None:
-    return None
-
-
-def registered_tool_ids() -> tuple[str, ...]:
-    """This module's MCP tool ids, read from its own manifest in the Runtime Registry."""
-    from backend.architecture.profile_registry import get_runtime_registry
-
-    return get_runtime_registry().module_mcp_tool_ids(MODULE_ID)
-
-
 from .business_fact_readers import (
     FACT_DISPLAY_MAX_ROWS,
     FACT_MAX_ROWS,
@@ -29,18 +17,6 @@ from .business_fact_readers import (
     read_company_work_items,
     read_current_attention,
 )
-
-
-async def sync_external_soft_attention_todos(db=None, **kwargs):
-    from .external_soft_attention import sync_external_soft_attention_todos as _sync
-
-    return await _sync(db, **kwargs)
-
-
-def read_external_soft_attention_patrol_state():
-    from .external_soft_attention import read_external_soft_attention_patrol_state as _read
-
-    return _read()
 
 
 async def read_native_attention(**kwargs):
@@ -61,29 +37,15 @@ async def read_work_queue(db, **kwargs):
     return await _read(db, **kwargs)
 
 
-async def read_module_anomaly_rows(db, module):
-    queue = await read_work_queue(db, allowed_modules=frozenset({module}), include_operational=False,
-                                  category="business_anomaly")
-    if queue["total"] is None:
-        from .native_todo_reader import NativeAttentionUnavailable
-
-        raise NativeAttentionUnavailable("ERPNext 待办读取失败")
-    return queue["items"]
-
-
 _ATTENTION_POLICY_EXPORTS = frozenset({
-    "AnomalyHistoryPolicy",
     "AttentionModule",
     "AttentionRule",
     "rule_catalog",
-    "resident_attention_rule",
     "AttentionPolicy",
     "AttentionPolicyContribution",
     "NativeTodoProjection",
     "ModuleVocabulary",
     "NavBadgePolicy",
-    "SubjectProgressReader",
-    "WriteSignalRoutes",
     "require_mail_channel",
     "assemble_attention_policy",
     "assemble_native_todo_kinds",
@@ -91,7 +53,6 @@ _ATTENTION_POLICY_EXPORTS = frozenset({
     "check_attention_registry_install",
     "install_attention_registry",
     "attention_runtime_registry",
-    "subject_progress_reader",
     "sync_attention_todos",
 })
 
@@ -103,15 +64,8 @@ _READ_SCOPE_EXPORTS = frozenset({
 
 
 _NOTIFICATION_POLICY_EXPORTS = frozenset({
-    "NotificationPolicyContribution",
     "assemble_urgent_business_anomaly_types",
     "urgent_business_anomaly_types",
-})
-
-
-_CURRENT_ANOMALY_PROJECTION_EXPORTS = frozenset({
-    "current_anomaly_identity_count",
-    "current_anomaly_subject_refs",
 })
 
 
@@ -125,23 +79,9 @@ _WORK_QUEUE_PROJECTION_EXPORTS = frozenset({
 })
 
 
-_RESIDENT_AI_EXPORTS = frozenset({
-    "_normalize_subject_refs",
-    "structured_subject_parts",
-    "resident_attention_execution_contract",
-    "serialize_observation",
-})
-
-
 _ATTENTION_OCCURRENCE_STATE_EXPORTS = frozenset({
     "attention_membership_modules",
     "build_attention_nav_counts",
-})
-
-_ATTENTION_STREAM_EXPORTS = frozenset({
-    "attention_stream_events",
-    "attention_stream_version",
-    "read_business_data_version",
 })
 
 
@@ -174,7 +114,6 @@ _ATTENTION_OCCURRENCE_EXPORTS = frozenset({
     "LAYER_BUSINESS_ANOMALY",
     "attention_layer",
     "attention_type",
-    "deduplicate_attention_occurrences",
     "normalize_attention_occurrence",
 })
 
@@ -186,14 +125,12 @@ _RULE_CATALOG_EXPORTS = frozenset({
     "module_hosted_by",
     "module_label",
     "module_route",
-    "registered_rule_texts",
     "rule_labels_by_type",
 })
 
 
 _DASHBOARD_ANOMALY_PROJECTION_EXPORTS = frozenset({
     "ModuleAnomalyHistoryItem",
-    "anomaly_sample_reason_signature",
     "build_dashboard_anomaly_summary",
     "fold_anomaly_modules",
     "get_module_anomaly_history",
@@ -221,18 +158,10 @@ def __getattr__(name: str):
         from . import notification_policy_service as _notification_policy_service
 
         return getattr(_notification_policy_service, name)
-    if name in _CURRENT_ANOMALY_PROJECTION_EXPORTS:
-        from . import current_anomaly_projection_service as _current_anomaly_projection_service
-
-        return getattr(_current_anomaly_projection_service, name)
     if name == "NativeAttentionUnavailable":
         from .native_todo_reader import NativeAttentionUnavailable
 
         return NativeAttentionUnavailable
-    if name in _RESIDENT_AI_EXPORTS:
-        from . import resident_ai_service as _resident_ai_service
-
-        return getattr(_resident_ai_service, "_structured_subject_parts" if name == "structured_subject_parts" else name)
     if name in _WORK_QUEUE_PROJECTION_EXPORTS:
         from . import work_queue_projection as _work_queue_projection
 
@@ -245,10 +174,6 @@ def __getattr__(name: str):
         from . import attention_occurrence_state_service as _attention_occurrence_state_service
 
         return getattr(_attention_occurrence_state_service, name)
-    if name in _ATTENTION_STREAM_EXPORTS:
-        from . import attention_stream_service as _attention_stream_service
-
-        return getattr(_attention_stream_service, name)
     if name in _WORK_ITEM_ACTION_EXPORTS:
         from . import work_item_actions as _work_item_actions
 
@@ -271,8 +196,6 @@ __all__ = [
     "MODULE_ID",
     "ModuleVocabulary",
     "NavBadgePolicy",
-    "SubjectProgressReader",
-    "WriteSignalRoutes",
     "assemble_attention_policy",
     "assemble_native_todo_kinds",
     "attention_policy",
@@ -281,29 +204,20 @@ __all__ = [
     "read_native_attention",
     "resolve_native_todo",
     "read_work_queue",
-    "read_module_anomaly_rows",
     "module_is_enabled",
-    "project_agent_status",
-    "registered_tool_ids",
     "check_attention_registry_install",
     "install_attention_registry",
     "attention_runtime_registry",
-    "subject_progress_reader",
     "sync_attention_todos",
-    "NotificationPolicyContribution",
     "assemble_urgent_business_anomaly_types",
     "urgent_business_anomaly_types",
-    "current_anomaly_subject_refs",
     "LAYER_BUSINESS_ANOMALY",
     "attention_layer",
     "attention_type",
-    "deduplicate_attention_occurrences",
     "normalize_attention_occurrence"
 ]
 __all__.extend(sorted(_READ_SCOPE_EXPORTS))
-__all__.extend(sorted(_RESIDENT_AI_EXPORTS))
 __all__.extend(sorted(_ATTENTION_OCCURRENCE_STATE_EXPORTS))
-__all__.extend(sorted(_ATTENTION_STREAM_EXPORTS))
 __all__.extend(sorted(_DASHBOARD_SNAPSHOT_STORE_EXPORTS))
 __all__.extend(sorted(_COMMUNICATION_FOLLOWUP_EXPORTS))
 __all__.extend(sorted(_WORK_ITEM_ACTION_EXPORTS))

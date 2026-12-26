@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from typing import Any
-import unicodedata
 
 from .business_agent_registry import evidence_field_path
 
@@ -65,65 +64,3 @@ def customer_order_context_closed_fields(
     if payload.get("fulfillment_status") != "pending_fulfillment":
         closed.discard("fulfillment_status")
     return closed
-
-
-def _normalized_party(value: Any) -> str:
-    return re.sub(
-        r"[\s\-—_·•,，.。()（）]+",
-        "",
-        unicodedata.normalize("NFKC", str(value or "")).casefold(),
-    )
-
-
-def is_same_unique_formal_customer_representation_conflict(
-    *,
-    formal_context: list[dict[str, Any]],
-    formal_name: str,
-    formal_party_id: int | None,
-    risk: dict[str, Any],
-) -> bool:
-    """Recognize canonical/full legal labels for one exact formal party."""
-
-    if (
-        str(risk.get("code") or "") != "visual_value_conflict"
-        or str(risk.get("field") or "") != "customer_name"
-    ):
-        return False
-    representations = {
-        _normalized_party(value)
-        for result in formal_context
-        if isinstance(result, dict)
-        for master in [result.get("master_context")]
-        if isinstance(master, dict)
-        for customer in [master.get("customer")]
-        if isinstance(customer, dict)
-        for identity in customer.get("candidates") or []
-        if isinstance(identity, dict)
-        and identity.get("status") == "active"
-        and str(identity.get("canonicalLabel") or "").strip() == formal_name
-        and (
-            formal_party_id is None
-            or (
-                str(identity.get("entityId") or "").isdigit()
-                and int(identity["entityId"]) == int(formal_party_id)
-            )
-        )
-        for value in (
-            customer.get("rawText"),
-            customer.get("normalizedText"),
-            identity.get("canonicalLabel"),
-        )
-        if _normalized_party(value)
-    }
-    observed = risk.get("observed_value")
-    if not isinstance(observed, dict):
-        return False
-    observed_representations = {
-        _normalized_party(observed.get(key))
-        for key in ("primary", "blind")
-        if _normalized_party(observed.get(key))
-    }
-    return (
-        len(observed_representations) == 2
-        and observed_representations.issubset(representations)
-    )

@@ -1,9 +1,7 @@
 """流程账本：记在 ERPNext 扩展包的单据“BizHub Workflow Run”（流程任务）上（消息块读单线第二轮）。
 
-一次执行一张单；步骤、产物是它的两张子表；流程定义不再单独一张表，开单时原样记进单上的“流程定义”JSON 栏。
-对外函数名、参数、返回形状照旧（返回对象的属性名和老模型一样），``db`` 参数留着不用。
-- 执行号 ``id``＝单号（自增数字）；步骤、产物的 ``id``＝它在本单子表里的行序号（从 1 起）。
-- 业务挂接（老 ``workflow_business_links``）记成产物子表里种类为 ``business_link`` 的一行，不算进产物数。
+一次执行一张单；流程定义不单独存表，开单时原样记进单上的“流程定义”JSON 栏。现在只有审核说明补写在用。
+- 执行号 ``id``＝单号（自增数字）；``db`` 参数留着不用。
 - 时刻：对外仍是世界时、不带时区；单上存站点时间（北京时间）。
 - 改单一律先读整张单、在这份上改、再原样保存（``frappe.client.save``）：ERPNext 拿单上的修改时间和库里比，
   对不上就拒，等于原来的“比对原状态再写”。
@@ -27,10 +25,6 @@ from zoneinfo import ZoneInfo
 from backend.config import settings
 from backend.timeutils import utc_now
 
-WORKFLOW_RUN_STATUSES = {"queued", "running", "success", "warning", "failed", "blocked", "skipped", "dry_run", "abandoned"}
-TERMINAL_WORKFLOW_STATUSES = {"success", "warning", "failed", "blocked", "skipped", "dry_run", "abandoned"}
-DATA_CHANGE_KINDS = {"read_only", "candidate_output", "live_write", "ops_mutation"}
-
 # Stale-run sweep: a running record whose executor vanished is closed as
 # "abandoned" only after a grace window, so a slow-but-alive executor and a
 # normally queued run are never touched.
@@ -42,13 +36,9 @@ STALE_RUN_SWEEP_BATCH_LIMIT = 200
 STALE_QUEUED_IDLE_SECONDS = 24 * 3600.0
 
 DOCTYPE = "BizHub Workflow Run"
-STEP_DOCTYPE = "BizHub Workflow Step"
-ARTIFACT_DOCTYPE = "BizHub Workflow Artifact"
-BUSINESS_LINK_ARTIFACT_TYPE = "business_link"
 _LIST_FIELDS = ["name", "workflow_id", "status", "environment", "actor_kind", "actor_ref", "trigger_ref", "dedupe_key",
                 "commit_short", "input_summary_json", "output_summary_json", "error_category", "error_detail",
                 "backup_refs_json", "started_at", "finished_at", "creation", "modified"]
-_MUTATE_ATTEMPTS = 3
 
 
 class WorkflowLedgerUnavailable(RuntimeError):
@@ -72,72 +62,12 @@ class WorkflowDefinitionRecord:
     module: str = ""
     title: str = ""
     owner: str = ""
-    trigger_kind: str = "manual"
     runner_kind: str = "manual"
-    runner_ref: str = ""
-    script_registry_name: str | None = None
     data_change_kind: str = "read_only"
-    policy_snapshot: str = "read_only"
     can_write_live: bool = False
-    requires_clean_worktree: bool = False
-    requires_live_db_backup: bool = False
-    requires_operator_approval: bool = False
-    official_sources_json: str = "[]"
-    forbidden_sources_json: str = "[]"
-    docs_refs_json: str = "[]"
-    notes: str = ""
-    is_active: bool = True
-    created_at: datetime | None = None
-    updated_at: datetime | None = None
 
     def to_json(self) -> str:
-        payload = {key: value for key, value in self.__dict__.items() if key not in {"created_at", "updated_at"}}
-        return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
-@dataclass(eq=False)
-class WorkflowStepRecord:
-    id: int
-    run_id: int
-    step_key: str = ""
-    title: str = ""
-    status: str = "running"
-    runner_ref: str = ""
-    input_ref: str = ""
-    output_ref: str = ""
-    error_detail: str | None = None
-    started_at: datetime | None = None
-    finished_at: datetime | None = None
-    name: str = ""
-
-
-@dataclass(eq=False)
-class WorkflowArtifactRecord:
-    id: int
-    run_id: int
-    step_id: int | None = None
-    artifact_type: str = "other"
-    storage_kind: str = "path"
-    artifact_ref: str = ""
-    checksum: str | None = None
-    redaction_level: str = "summary_only"
-    summary_json: str = "{}"
-    created_at: datetime | None = None
-    name: str = ""
-
-
-@dataclass(eq=False)
-class WorkflowBusinessLinkRecord:
-    id: int
-    run_id: int
-    entity_type: str = ""
-    entity_id: str = ""
-    table_name: str = ""
-    row_id: str = ""
-    source_message_id: str | None = None
-    relationship: str = "evidence"
-    summary_json: str = "{}"
-    created_at: datetime | None = None
+        return json.dumps(self.__dict__, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 @dataclass(eq=False)
@@ -157,14 +87,10 @@ class WorkflowRunRecord:
     error_detail: str | None = None
     backup_refs_json: str = "[]"
     definition_json: str = ""
-    artifact_count: int = 0
     started_at: datetime | None = None
     finished_at: datetime | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
-    steps: list[WorkflowStepRecord] = field(default_factory=list)
-    artifacts: list[WorkflowArtifactRecord] = field(default_factory=list)
-    business_links: list[WorkflowBusinessLinkRecord] = field(default_factory=list)
     modified: str = ""
     # 整张单（读的是整张单时才有）：改单时在这份上改、带着它的修改时间保存。
     doc: dict[str, Any] | None = field(default=None, repr=False)
@@ -219,20 +145,6 @@ def _utc(value: Any) -> datetime | None:
     if instant.tzinfo is None:
         instant = instant.replace(tzinfo=_site_zone())
     return instant.astimezone(timezone.utc).replace(tzinfo=None)
-
-
-def _validate_status(status: str) -> str:
-    normalized = str(status or "").strip()
-    if normalized not in WORKFLOW_RUN_STATUSES:
-        raise ValueError(f"unknown workflow status: {status}")
-    return normalized
-
-
-def _validate_data_change_kind(kind: str) -> str:
-    normalized = str(kind or "read_only").strip()
-    if normalized not in DATA_CHANGE_KINDS:
-        raise ValueError(f"unknown workflow data_change_kind: {kind}")
-    return normalized
 
 
 # ----------------------------------------------------------------- 连 ERPNext
@@ -316,20 +228,6 @@ async def _save(doc: Mapping[str, Any]) -> dict[str, Any]:
     return saved
 
 
-async def _mutate(run_id: int, change) -> dict[str, Any]:
-    """不带比对的改法（收尾、记步骤、挂产物）：读整张、改、存；被别人抢先改了就在新的那份上重来。"""
-    for _attempt in range(_MUTATE_ATTEMPTS):
-        doc = await _get_doc(run_id)
-        if doc is None:
-            raise ValueError(f"unknown workflow run: {run_id}")
-        change(doc)
-        try:
-            return await _save(doc)
-        except _SaveConflict:
-            continue
-    raise WorkflowLedgerUnavailable(f"ERPNext 流程任务 {run_id} 连着 {_MUTATE_ATTEMPTS} 次被别人抢先改，没存上")
-
-
 async def _list(filters: list, *, fields: list[str] | None = None, order_by: str = "name desc",
                 limit: int | None = None) -> list[dict[str, Any]]:
     async with _erp() as erp:
@@ -345,53 +243,11 @@ async def _list(filters: list, *, fields: list[str] | None = None, order_by: str
             raise WorkflowLedgerUnavailable(f"ERPNext 流程任务读不到：{exc}") from exc
 
 
-async def _count(filters: list) -> int:
-    async with _erp() as erp:
-        try:
-            return int(await erp.read_method("frappe.client.get_count", doctype=DOCTYPE, filters=filters) or 0)
-        except _ledger_errors() as exc:
-            raise WorkflowLedgerUnavailable(f"ERPNext 流程任务数不出：{exc}") from exc
-
-
 # ----------------------------------------------------------------- 单 ↔ 返回对象
 
 
 def _text(value: Any, default: str = "") -> str:
     return default if value is None else str(value)
-
-
-def _step(run_id: int, row: Mapping[str, Any]) -> WorkflowStepRecord:
-    return WorkflowStepRecord(
-        id=int(row.get("idx") or 0), run_id=run_id, step_key=_text(row.get("step_key")), title=_text(row.get("title")),
-        status=_text(row.get("status"), "running"), runner_ref=_text(row.get("runner_ref")),
-        input_ref=_text(row.get("input_ref")), output_ref=_text(row.get("output_ref")),
-        error_detail=row.get("error_detail") or None, started_at=_utc(row.get("started_at")),
-        finished_at=_utc(row.get("finished_at")), name=_text(row.get("name")),
-    )
-
-
-def _artifact(run_id: int, row: Mapping[str, Any], step_ids: Mapping[str, int]) -> WorkflowArtifactRecord:
-    step_key = _text(row.get("step_key"))
-    return WorkflowArtifactRecord(
-        id=int(row.get("idx") or 0), run_id=run_id, step_id=step_ids.get(step_key) if step_key else None,
-        artifact_type=_text(row.get("artifact_type"), "other"), storage_kind=_text(row.get("storage_kind"), "path"),
-        artifact_ref=_text(row.get("artifact_ref")), checksum=row.get("checksum") or None,
-        redaction_level=_text(row.get("redaction_level"), "summary_only"),
-        summary_json=_text(row.get("summary_json"), "{}") or "{}", created_at=_utc(row.get("creation")),
-        name=_text(row.get("name")),
-    )
-
-
-def _business_link(run_id: int, row: Mapping[str, Any]) -> WorkflowBusinessLinkRecord:
-    data = _json_loads(row.get("summary_json"), empty={})
-    data = data if isinstance(data, dict) else {}
-    return WorkflowBusinessLinkRecord(
-        id=int(row.get("idx") or 0), run_id=run_id, entity_type=_text(data.get("entity_type")),
-        entity_id=_text(data.get("entity_id")), table_name=_text(data.get("table_name")),
-        row_id=_text(data.get("row_id")), source_message_id=data.get("source_message_id"),
-        relationship=_text(data.get("relationship"), "evidence") or "evidence",
-        summary_json=_json_dumps(data.get("summary") or {}, empty={}), created_at=_utc(row.get("creation")),
-    )
 
 
 def _run(doc: Mapping[str, Any], *, full: bool = False) -> WorkflowRunRecord:
@@ -413,18 +269,7 @@ def _run(doc: Mapping[str, Any], *, full: bool = False) -> WorkflowRunRecord:
     if "definition_json" in doc:
         values["definition_json"] = _text(doc.get("definition_json"))
     if full:
-        steps = [_step(run_id, row) for row in doc.get("steps") or []]
-        step_ids = {step.step_key: step.id for step in steps if step.step_key}
-        rows = list(doc.get("artifacts") or [])
-        values.update(
-            steps=steps,
-            artifacts=[_artifact(run_id, row, step_ids) for row in rows
-                       if row.get("artifact_type") != BUSINESS_LINK_ARTIFACT_TYPE],
-            business_links=[_business_link(run_id, row) for row in rows
-                            if row.get("artifact_type") == BUSINESS_LINK_ARTIFACT_TYPE],
-            doc=dict(doc),
-        )
-        values["artifact_count"] = len(values["artifacts"])
+        values["doc"] = dict(doc)
     run = _LIVE_RUNS.get(run_id)
     if run is None:
         run = WorkflowRunRecord(id=run_id, **values)
@@ -449,10 +294,6 @@ async def save_workflow_run_doc(doc: Mapping[str, Any]) -> WorkflowRunRecord:
         raise WorkflowRunConflict(str(exc)) from exc
 
 
-def _escape_like(text: str) -> str:
-    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
 async def list_workflow_runs(
     db: Any = None,
     *,
@@ -461,13 +302,11 @@ async def list_workflow_runs(
     environment: str | None = None,
     statuses: Iterable[str] | None = None,
     trigger_refs: Iterable[str] | None = None,
-    trigger_prefix: str | None = None,
     dedupe_key: str | None = None,
-    updated_since: datetime | None = None,
     order_by: str = "name desc",
     limit: int | None = None,
 ) -> list[WorkflowRunRecord]:
-    """按流程、发起方、环境、状态、触发（一组原值或前缀）、防重键、改动时刻查流程任务（不带步骤、产物）。
+    """按流程、发起方、环境、状态、触发（一组原值）、防重键查流程任务（不带步骤、产物）。
     ``order_by`` 用单上的栏名（执行号＝``name``、改动时刻＝``modified``）。"""
     filters: list = []
     if workflow_id is not None:
@@ -487,80 +326,24 @@ async def list_workflow_runs(
         if not refs:
             return []
         filters.append(["trigger_ref", "in", sorted(refs)])
-    if trigger_prefix is not None:
-        filters.append(["trigger_ref", "like", _escape_like(trigger_prefix) + "%"])
     if dedupe_key is not None:
         filters.append(["dedupe_key", "=", dedupe_key])
-    if updated_since is not None:
-        filters.append(["modified", ">=", _site(updated_since)])
     rows = await _list(filters, order_by=order_by, limit=limit)
     runs = [_run(row) for row in rows]
     # 文字匹配里大小写、全半角可能放宽：按原值再精确核一遍。
     if refs is not None:
         runs = [run for run in runs if run.trigger_ref in refs]
-    if trigger_prefix is not None:
-        runs = [run for run in runs if run.trigger_ref.startswith(trigger_prefix)]
     return runs
 
 
-# ----------------------------------------------------------------- 对外写口（名字、参数、返回照旧）
+# ----------------------------------------------------------------- 登记和开单
 
 
-async def ensure_workflow_definition(
-    db: Any,
-    *,
-    workflow_id: str,
-    module: str,
-    title: str,
-    owner: str = "ops",
-    trigger_kind: str = "manual",
-    runner_kind: str = "manual",
-    runner_ref: str = "",
-    script_registry_name: str | None = None,
-    data_change_kind: str = "read_only",
-    policy_snapshot: str = "read_only",
-    can_write_live: bool = False,
-    requires_clean_worktree: bool = False,
-    requires_live_db_backup: bool = False,
-    requires_operator_approval: bool = False,
-    official_sources: Sequence[str] | None = None,
-    forbidden_sources: Sequence[str] | None = None,
-    docs_refs: Sequence[str] | None = None,
-    notes: str = "",
-    is_active: bool = True,
-) -> WorkflowDefinitionRecord:
+async def ensure_workflow_definition(db: Any, **definition: Any) -> WorkflowDefinitionRecord:
     """登记流程定义（本进程里），开单时原样记进那张单的“流程定义”栏；不再单独存表。"""
-    normalized_id = str(workflow_id or "").strip()
-    if not normalized_id:
-        raise ValueError("workflow_id is required")
-    data_change_kind = _validate_data_change_kind(data_change_kind)
-    now = utc_now()
-    previous = _DEFINITIONS.get(normalized_id)
-    definition = WorkflowDefinitionRecord(
-        workflow_id=normalized_id,
-        module=str(module or ""),
-        title=str(title or ""),
-        owner=str(owner or ""),
-        trigger_kind=str(trigger_kind or "manual"),
-        runner_kind=str(runner_kind or "manual"),
-        runner_ref=str(runner_ref or ""),
-        script_registry_name=script_registry_name,
-        data_change_kind=data_change_kind,
-        policy_snapshot=str(policy_snapshot or data_change_kind),
-        can_write_live=bool(can_write_live),
-        requires_clean_worktree=bool(requires_clean_worktree),
-        requires_live_db_backup=bool(requires_live_db_backup),
-        requires_operator_approval=bool(requires_operator_approval),
-        official_sources_json=_json_dumps(list(official_sources or []), empty=[]),
-        forbidden_sources_json=_json_dumps(list(forbidden_sources or []), empty=[]),
-        docs_refs_json=_json_dumps(list(docs_refs or []), empty=[]),
-        notes=str(notes or ""),
-        is_active=bool(is_active),
-        created_at=previous.created_at if previous is not None else now,
-        updated_at=now,
-    )
-    _DEFINITIONS[normalized_id] = definition
-    return definition
+    record = WorkflowDefinitionRecord(**definition)
+    _DEFINITIONS[record.workflow_id] = record
+    return record
 
 
 def workflow_definition(workflow_id: str) -> WorkflowDefinitionRecord | None:
@@ -602,52 +385,6 @@ def _run_doc(
 
 async def insert_workflow_run(doc: Mapping[str, Any]) -> WorkflowRunRecord:
     return _run(await _insert_doc(doc), full=True)
-
-
-async def start_workflow_run(
-    db: Any,
-    *,
-    workflow_id: str,
-    environment: str = "local",
-    actor_kind: str = "manual",
-    actor_ref: str = "",
-    trigger_ref: str = "",
-    commit_short: str | None = None,
-    input_summary: Mapping[str, Any] | None = None,
-    backup_refs: Sequence[str] | None = None,
-    status: str = "running",
-    started_at: datetime | None = None,
-) -> WorkflowRunRecord:
-    status = _validate_status(status)
-    doc = _run_doc(workflow_id=workflow_id, environment=environment, actor_kind=actor_kind, actor_ref=actor_ref,
-                   trigger_ref=trigger_ref, commit_short=commit_short, input_summary=input_summary,
-                   backup_refs=backup_refs, status=status, started_at=started_at)
-    return await insert_workflow_run(doc)
-
-
-async def finish_workflow_run(
-    db: Any,
-    *,
-    run_id: int,
-    status: str,
-    output_summary: Mapping[str, Any] | None = None,
-    error_category: str | None = None,
-    error_detail: str | None = None,
-    artifact_count: int | None = None,
-    finished_at: datetime | None = None,
-) -> WorkflowRunRecord:
-    """收尾。产物数按单上挂的产物行算（``artifact_count`` 只为兼容老调用，不另存）。"""
-    status = _validate_status(status)
-
-    def change(doc: dict[str, Any]) -> None:
-        doc["status"] = status
-        doc["output_summary_json"] = _json_dumps(dict(output_summary or {}), empty={})
-        doc["error_category"] = error_category
-        doc["error_detail"] = error_detail
-        if status in TERMINAL_WORKFLOW_STATUSES and not doc.get("finished_at"):
-            doc["finished_at"] = _site(finished_at or utc_now())
-
-    return _run(await _mutate(int(run_id), change), full=True)
 
 
 def _task_lease_state(run: WorkflowRunRecord) -> dict[str, Any] | None:
@@ -723,19 +460,18 @@ async def abandon_stale_workflow_runs(
     db: Any,
     *,
     now: datetime | None = None,
-    batch_limit: int = STALE_RUN_SWEEP_BATCH_LIMIT,
 ) -> int:
     """Close running records nobody will ever finish; never delete or rewrite them.
 
     Only status/finished_at/error fields move to the terminal "abandoned"
     state. Input, output and checkpoint bytes stay untouched, so a later claim
     of the same request key still sees its readback fence. At most
-    ``batch_limit`` (capped at 200) running records are examined per call.
+    ``STALE_RUN_SWEEP_BATCH_LIMIT`` running records are examined per call.
     """
     effective_now = now or utc_now()
-    limit = max(1, min(int(batch_limit or STALE_RUN_SWEEP_BATCH_LIMIT), STALE_RUN_SWEEP_BATCH_LIMIT))
     candidates = await list_workflow_runs(statuses=("running", "queued"),
-                                          order_by="started_at asc, name asc", limit=limit)
+                                          order_by="started_at asc, name asc",
+                                          limit=STALE_RUN_SWEEP_BATCH_LIMIT)
     abandoned = 0
     for listed in candidates:
         listed_status, listed_output = listed.status, listed.output_summary_json
@@ -755,180 +491,3 @@ async def abandon_stale_workflow_runs(
             continue
         abandoned += 1
     return abandoned
-
-
-async def record_workflow_step(
-    db: Any,
-    *,
-    run_id: int,
-    step_key: str,
-    title: str = "",
-    status: str = "success",
-    runner_ref: str = "",
-    input_ref: str = "",
-    output_ref: str = "",
-    error_detail: str | None = None,
-    started_at: datetime | None = None,
-    finished_at: datetime | None = None,
-) -> WorkflowStepRecord:
-    status = _validate_status(status)
-    row = {
-        "doctype": STEP_DOCTYPE,
-        "step_key": str(step_key or ""),
-        "title": str(title or ""),
-        "status": status,
-        "runner_ref": str(runner_ref or ""),
-        "input_ref": str(input_ref or ""),
-        "output_ref": str(output_ref or ""),
-        "error_detail": error_detail,
-        "started_at": _site(started_at or utc_now()),
-        "finished_at": _site(finished_at or (utc_now() if status in TERMINAL_WORKFLOW_STATUSES else None)),
-    }
-    count: dict[str, int] = {}
-
-    def change(doc: dict[str, Any]) -> None:
-        doc["steps"] = [*(doc.get("steps") or []), dict(row)]
-        count["index"] = len(doc["steps"])
-
-    run = _run(await _mutate(int(run_id), change), full=True)
-    return run.steps[count["index"] - 1]
-
-
-async def attach_workflow_artifact(
-    db: Any,
-    *,
-    run_id: int,
-    artifact_type: str,
-    artifact_ref: str,
-    step_id: int | None = None,
-    storage_kind: str = "path",
-    checksum: str | None = None,
-    redaction_level: str = "summary_only",
-    summary: Mapping[str, Any] | None = None,
-) -> WorkflowArtifactRecord:
-    index: dict[str, int] = {}
-
-    def change(doc: dict[str, Any]) -> None:
-        steps = doc.get("steps") or []
-        step_key = ""
-        if step_id is not None:
-            step = next((row for row in steps if int(row.get("idx") or 0) == int(step_id)), None)
-            if step is None:
-                raise ValueError(f"unknown workflow step: {step_id}")
-            step_key = str(step.get("step_key") or "")
-        doc["artifacts"] = [*(doc.get("artifacts") or []), {
-            "doctype": ARTIFACT_DOCTYPE,
-            "step_key": step_key,
-            "artifact_type": str(artifact_type or "other"),
-            "storage_kind": str(storage_kind or "path"),
-            "artifact_ref": str(artifact_ref or ""),
-            "checksum": checksum,
-            "redaction_level": str(redaction_level or "summary_only"),
-            "summary_json": _json_dumps(dict(summary or {}), empty={}),
-        }]
-        index["at"] = len(doc["artifacts"])
-
-    run = _run(await _mutate(int(run_id), change), full=True)
-    row = (run.doc or {}).get("artifacts")[index["at"] - 1]
-    artifact = next(item for item in run.artifacts if item.name == str(row.get("name") or ""))
-    if step_id is not None:
-        artifact.step_id = int(step_id)
-    return artifact
-
-
-async def link_workflow_business_entity(
-    db: Any,
-    *,
-    run_id: int,
-    entity_type: str,
-    entity_id: str,
-    table_name: str = "",
-    row_id: str = "",
-    source_message_id: str | None = None,
-    relationship: str = "evidence",
-    summary: Mapping[str, Any] | None = None,
-) -> WorkflowBusinessLinkRecord:
-    """业务挂接记成产物子表里种类为 ``business_link`` 的一行（栏位整份记在摘要里）。"""
-    link = {
-        "entity_type": str(entity_type or ""),
-        "entity_id": str(entity_id or ""),
-        "table_name": str(table_name or ""),
-        "row_id": str(row_id or ""),
-        "source_message_id": source_message_id,
-        "relationship": str(relationship or "evidence"),
-        "summary": dict(summary or {}),
-    }
-    index: dict[str, int] = {}
-
-    def change(doc: dict[str, Any]) -> None:
-        doc["artifacts"] = [*(doc.get("artifacts") or []), {
-            "doctype": ARTIFACT_DOCTYPE,
-            "artifact_type": BUSINESS_LINK_ARTIFACT_TYPE,
-            "storage_kind": BUSINESS_LINK_ARTIFACT_TYPE,
-            "artifact_ref": f"{link['table_name'] or link['entity_type']}#{link['row_id'] or link['entity_id']}",
-            "redaction_level": "summary_only",
-            "summary_json": _json_dumps(link, empty={}),
-        }]
-        index["at"] = len(doc["artifacts"])
-
-    run = _run(await _mutate(int(run_id), change), full=True)
-    row = (run.doc or {}).get("artifacts")[index["at"] - 1]
-    return _business_link(run.id, row)
-
-
-async def summarize_workflow_runs(db: Any) -> dict[str, Any]:
-    """只读：流程账本的执行次数（按状态）和挂载的证据条数；只表示流程执行，不是业务数量。"""
-
-    status_counts = {}
-    for status in sorted(WORKFLOW_RUN_STATUSES):
-        count = await _count([["status", "=", status]])
-        if count:
-            status_counts[status] = count
-    async with _erp() as erp:
-        try:
-            rows = await erp.list(ARTIFACT_DOCTYPE, parent=DOCTYPE, fields=["artifact_type"])
-        except _ledger_errors() as exc:
-            raise WorkflowLedgerUnavailable(f"ERPNext 流程产物数不出：{exc}") from exc
-    artifact_count = sum(1 for row in rows if row.get("artifact_type") != BUSINESS_LINK_ARTIFACT_TYPE)
-    return {
-        "run_count": sum(status_counts.values()),
-        # 只算 success；warning（带警告完成）单列在 status_counts 里，不计成功。
-        "success_count": status_counts.get("success", 0),
-        "status_counts": status_counts,
-        "artifact_count": artifact_count,
-    }
-
-
-async def latest_workflow_run_output(db: Any, *, workflow_id: str, status: str = "success") -> dict[str, Any] | None:
-    """某个流程最近一次给定状态执行的 output_summary（没有则 None）。"""
-
-    runs = await list_workflow_runs(workflow_id=workflow_id, statuses=(status,), order_by="name desc", limit=1)
-    if not runs:
-        return None
-    run = runs[0]
-    return {
-        "run_id": run.id,
-        "finished_at": run.finished_at.isoformat() if run.finished_at else None,
-        "output_summary": _json_loads(run.output_summary_json, empty={}),
-    }
-
-
-def workflow_run_to_dict(run: WorkflowRunRecord) -> dict[str, Any]:
-    return {
-        "id": run.id,
-        "workflow_id": run.workflow_id,
-        "status": run.status,
-        "environment": run.environment,
-        "actor_kind": run.actor_kind,
-        "actor_ref": run.actor_ref,
-        "trigger_ref": run.trigger_ref,
-        "commit_short": run.commit_short,
-        "input_summary": _json_loads(run.input_summary_json, empty={}),
-        "output_summary": _json_loads(run.output_summary_json, empty={}),
-        "error_category": run.error_category,
-        "error_detail": run.error_detail,
-        "backup_refs": _json_loads(run.backup_refs_json, empty=[]),
-        "artifact_count": run.artifact_count,
-        "started_at": run.started_at.isoformat() if run.started_at else None,
-        "finished_at": run.finished_at.isoformat() if run.finished_at else None,
-    }

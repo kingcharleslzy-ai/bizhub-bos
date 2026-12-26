@@ -1,0 +1,130 @@
+{
+  "api_jobs": [],
+  "modules": [
+    "kernel.profile_registry",
+    "kernel.numeric",
+    "kernel.identity",
+    "kernel.runtime",
+    "kernel.ui_shell",
+    "platform.agent_attention",
+    "platform.agent_interface",
+    "platform.agent_runtime",
+    "platform.evidence",
+    "platform.message_operations",
+    "platform.operations",
+    "platform.source_ingress",
+    "platform.workflow",
+    "trade_core",
+    "master_data",
+    "inventory",
+    "procurement",
+    "sales",
+    "sales_settlement",
+    "procurement_settlement",
+    "attendance",
+    "electricity",
+    "inventory_stocktake",
+    "master_data_entry",
+    "entry"
+  ],
+  "profile_id": "generic",
+  "router_bindings": [
+    {
+      "dependency": "none",
+      "module": "backend.kernel.runtime.public",
+      "module_id": "kernel.runtime",
+      "symbol": "router"
+    },
+    {
+      "dependency": "none",
+      "module": "backend.kernel.identity.public",
+      "module_id": "kernel.identity",
+      "symbol": "auth_router"
+    },
+    {
+      "dependency": "none",
+      "module": "backend.modules.platform.source_ingress.public",
+      "module_id": "platform.source_ingress",
+      "symbol": "wecom_archive_router"
+    },
+    {
+      "dependency": "management:entry",
+      "module": "backend.modules.entry.router",
+      "module_id": "entry",
+      "symbol": "router"
+    },
+    {
+      "dependency": "management:messages",
+      "module": "backend.modules.platform.source_ingress.public",
+      "module_id": "platform.source_ingress",
+      "symbol": "mail_workbench_router"
+    },
+    {
+      "dependency": "none",
+      "module": "backend.modules.platform.source_ingress.public",
+      "module_id": "platform.source_ingress",
+      "symbol": "mail_workbench_image_router"
+    },
+    {
+      "dependency": "management:messages",
+      "module": "backend.modules.platform.message_operations.public",
+      "module_id": "platform.message_operations",
+      "symbol": "message_platform_router"
+    },
+    {
+      "dependency": "management:operations",
+      "module": "backend.modules.platform.operations.public",
+      "module_id": "platform.operations",
+      "symbol": "ops_router"
+    },
+    {
+      "dependency": "management:messages",
+      "module": "backend.modules.platform.source_ingress.public",
+      "module_id": "platform.source_ingress",
+      "symbol": "wechat_router"
+    },
+    {
+      "dependency": "none",
+      "module": "backend.modules.platform.source_ingress.public",
+      "module_id": "platform.source_ingress",
+      "symbol": "wechat_image_router"
+    },
+    {
+      "dependency": "none",
+      "module": "backend.modules.platform.operations.public",
+      "module_id": "platform.operations",
+      "symbol": "company_operations_router"
+    },
+    {
+      "dependency": "management:supervisor",
+      "module": "backend.modules.platform.operations.public",
+      "module_id": "platform.operations",
+      "symbol": "supervisor_router"
+    },
+    {
+      "dependency": "management:supervisor",
+      "module": "backend.modules.platform.agent_interface.public",
+      "module_id": "platform.agent_interface",
+      "symbol": "bot_cluster_router"
+    },
+    {
+      "dependency": "none",
+      "module": "backend.modules.platform.operations.public",
+      "module_id": "platform.operations",
+      "symbol": "view_catalog_router"
+    },
+    {
+      "dependency": "none",
+      "module": "backend.modules.platform.operations.public",
+      "module_id": "platform.operations",
+      "symbol": "attention_view_router"
+    },
+    {
+      "dependency": "none",
+      "module": "backend.modules.platform.operations.public",
+      "module_id": "platform.operations",
+      "symbol": "voice_asr_router"
+    }
+  ],
+  "startup_hooks": []
+}

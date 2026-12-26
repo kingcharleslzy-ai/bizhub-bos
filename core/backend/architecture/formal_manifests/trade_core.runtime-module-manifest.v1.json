@@ -1,0 +1,18 @@
+{
+  "dependencies": [
+    "kernel.profile_registry",
+    "kernel.numeric",
+    "master_data"
+  ],
+  "module_id": "trade_core",
+  "package": {
+    "backend": "backend.modules.trade_core",
+    "public_api": "backend.modules.trade_core.public:project_order_progress"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "capabilities": {
+    "provides": [
+      "trade.order-lifecycle"
+    ]
+  }
+}

@@ -479,7 +479,7 @@ def direct_datasets() -> tuple[DatasetSpec, ...]:
             allowed_fields=frozenset(), create_fields=frozenset(PendingReturnReader.fields),
             create_required_fields=frozenset(PendingReturnReader.fields), field_kinds=PendingReturnReader.fields,
             field_labels_zh={"sales_invoice": "红字销售单", "crystal_id": "晶体编号", "weight_g": "退货克重"},
-            owner_create=_await_return, allow_manual_create=True, write_permissions=write,
+            owner_create=_await_return, write_permissions=write,
             label_zh="待收退货实物", risk_label="只挂退货关注，不改库存和应收。",
             agent_hint="已冲红且实物未回仓，按红字销售单号、内部晶体编号和克重逐块新建，实收入库后自动关闭。"),
         DatasetSpec(
@@ -493,7 +493,7 @@ def direct_datasets() -> tuple[DatasetSpec, ...]:
                              "reference_no": "对方流水号", "payment_allocations": "冲哪几张销售单、各多少"},
             owner_create=_create_payment, owner_edit=_edit_payment,
             resolve_refs=with_amendments(_edit_refs("Payment Entry", allocations="payment_allocations"), ("Payment Entry",)),
-            owner_void=lambda db, ref, *, reason, actor: _void("Payment Entry", ref, reason), allow_manual_create=True,
+            owner_void=lambda db, ref, *, reason, actor: _void("Payment Entry", ref, reason),
             label_zh="收款（ERPNext 直写）", write_permissions=write,
             risk_label="直接改 ERPNext 收款单：补收款、整份改挂撤挂、作废；挂超、客户不符由 ERPNext 拦。",
             agent_hint="行号写 ERPNext 收款单号；改挂交这笔收款改后的整份挂接，没列的撤下留作预收。"),
@@ -511,7 +511,7 @@ def direct_datasets() -> tuple[DatasetSpec, ...]:
                                          {"invoice_items": ("sales_invoice_item", ("bizhub_line_key", "dn_detail", "so_detail"))}),
             # 修订单的行先后会变：回读、原值核对按行号一行对一行比，不按先后。
             patch_row_fields={"invoice_items": "sales_invoice_item"},
-            owner_void=lambda db, ref, *, reason, actor: _void("Sales Invoice", ref, reason), allow_manual_create=True,
+            owner_void=lambda db, ref, *, reason, actor: _void("Sales Invoice", ref, reason),
             label_zh="销售单（ERPNext 直写）", write_permissions=write,
             risk_label="直接改 ERPNext 销售单：改价改量（作废＋修订，收款和发票分配跟着改指新单）、改开不开票（原单和它挂的发货单行上"
                        "直接改，不作废）、补收费项、作废。销售单和挂着的发货单单价不一样时预览里两边的价都列出来，"

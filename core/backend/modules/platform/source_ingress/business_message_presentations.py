@@ -4,8 +4,12 @@
 - 第一行 ``【读单】<标题>``（给人看的标题），往下是来源摘要、``建议：`` 开头的建议，最后一行写展示版本；
 - 机器用的整份展示（老展示表的各栏，含整份 payload）照值班台评论的隐藏标记写法藏在同一条评论里
   （``data-bizhub-presentation="<转义的 JSON>"``）；
-- 另带一个小标记 ``data-bizhub-presentation-index``：工作台列表要的两样（事件包主消息是不是自己、
+
+
+- 另带一个小标记 ``data-bizhub-presentation-index``：页面列表要的两样（事件包主消息是不是自己、
   是不是标了隐藏），列表按它筛，不用整份读回；
+
+
 - 分类用往来记录自带的标签：标签只用固定的 11 个词，取分类说法里出现的那几个，一个都没有就是“其他”。
 
 展示内容没变就不再记一条；变了另记一条，读的时候取每条往来记录最新那条。
@@ -115,23 +119,20 @@ async def _communications(source_channel: str, source_ids: Iterable[int]) -> dic
         raise PresentationStoreUnavailable(f"ERPNext 消息往来记录找不到：{exc}") from exc
 
 
-async def _comments(names: Iterable[str], *, fields: list[str], token: str | None = None,
-                    only: Iterable[str] | None = None) -> list[dict[str, Any]]:
+async def _comments(names: Iterable[str], *, fields: list[str], only: Iterable[str] | None = None) -> list[dict[str, Any]]:
     wanted = sorted({str(name) for name in names if name})
     if not wanted:
         return []
     filters: list = [["reference_doctype", "=", "Communication"], ["comment_type", "=", "Comment"],
                      ["reference_name", "in", wanted], ["content", "like", f"%{PREFIX}%"],
                      ["content", "like", f'%{_MARK_ATTR}="%']]
-    if token:
-        filters.append(["content", "like", f"%{token}%"])
     if only is not None:
         chosen = sorted({str(name) for name in only if name})
         if not chosen:
             return []
         filters.append(["name", "in", chosen])
     try:
-        erp = _operations("ErpClient").from_settings()
+        erp = _operations("ErpClient").for_reader_records()
         try:
             return await erp.list("Comment", fields=fields, filters=filters,
                                   order_by="creation asc, name asc", live=True)
@@ -203,34 +204,6 @@ async def latest_communication_presentations(
     return found
 
 
-async def load_presentation_marks(
-    source_channel: str,
-    source_ids: Iterable[int],
-) -> dict[int, tuple[str | None, str | None]]:
-    """工作台列表要的两样（只读小标记，不读整份）：事件包主消息（是自己就是自己的号，是别的消息就是 ``other``，
-    没认就是空）、可见状态（标了隐藏就是 ``hidden``，否则空）。没有展示摘要的不在结果里。"""
-    communications = await _communications(source_channel, source_ids)
-    if not communications:
-        return {}
-    latest = await _latest_names(communications.values())
-    if not latest:
-        return {}
-    hidden = {str(row["name"]) for row in await _comments(latest, fields=["name"], token=_HIDDEN,
-                                                           only=latest.values())}
-    selves = {str(row["name"]) for row in await _comments(latest, fields=["name"], token=_CANONICAL_SELF,
-                                                           only=latest.values())}
-    others = {str(row["name"]) for row in await _comments(latest, fields=["name"], token=_CANONICAL_OTHER,
-                                                           only=latest.values())}
-    marks: dict[int, tuple[str | None, str | None]] = {}
-    for number, name in communications.items():
-        comment = latest.get(name)
-        if comment is None:
-            continue
-        canonical = str(number) if comment in selves else "other" if comment in others else None
-        marks[number] = (canonical, "hidden" if comment in hidden else None)
-    return marks
-
-
 def _payload(record: MessagePresentation) -> dict[str, Any]:
     try:
         payload = json.loads(record.payload_json or "{}")
@@ -291,8 +264,13 @@ async def save_business_message_presentations(
     """把这几条展示摘要记成【读单】评论（内容和上一条一样的不再记），并按分类改往来记录的标签。
     评论一次办完（要么全记上、要么全没记）；返回新记了几条。"""
     records = list(records)
+    from .workbench_policy import presentation_category_labels
+
+    # 没登记消息分类的版本（通用版）每条都只会是“其他”，页面也不按它筛：不打标签。读单、收件两个账号也都没有打标签的权限，
+    # 硬打会失败，把后面“这条消息标成办完”一起带掉。
+    categorized = len(presentation_category_labels()) > 1
     for record in records:
-        record.tags = presentation_tags(record.category_label)
+        record.tags = presentation_tags(record.category_label) if categorized else ()
     changed = [record for record in records if not _unchanged(previous.get(int(record.source_id)), record)]
     if not changed:
         return 0
@@ -308,7 +286,7 @@ async def save_business_message_presentations(
     if missing:
         raise PresentationStoreUnavailable(f"这几条消息还没有往来记录，展示摘要记不上：{'、'.join(missing[:20])}")
     try:
-        erp = _operations("ErpClient").from_settings()
+        erp = _operations("ErpClient").for_reader_records()
         try:
             await erp.apply([{"op": "comment", "doctype": "Communication",
                               "name": names[(record.source_channel, int(record.source_id))],
@@ -342,37 +320,3 @@ def persisted_presentation_payload(
     if not isinstance(payload, dict) or payload.get("schema_version") != PRESENTATION_SCHEMA_VERSION:
         return {}
     return payload
-
-
-def presentation_summary(
-    payload: dict[str, Any],
-    *,
-    default_headline: str,
-    default_ai_advice: str,
-    default_source_summary: str,
-) -> dict[str, Any]:
-    return {
-        "schema_version": payload.get("schema_version") or PRESENTATION_SCHEMA_VERSION,
-        "category": payload.get("category") or "other",
-        "category_label": payload.get("category_label") or "其他",
-        "headline": payload.get("headline") or default_headline,
-        "ai_advice": payload.get("ai_advice") or default_ai_advice,
-        "source_summary": payload.get("source_summary") or default_source_summary,
-        "technical": payload.get("technical") or {},
-        "fallback_level": payload.get("fallback_level") or "source",
-        "content_status": payload.get("content_status") or "source_fallback",
-        "business_state": payload.get("business_state") or "",
-        "business_status_label": payload.get("business_status_label") or "",
-        "business_date": payload.get("business_date") or "",
-        "formal_status": payload.get("formal_status") or "",
-        "formal_status_label": payload.get("formal_status_label") or "",
-        "requires_action": bool(payload.get("requires_action")),
-        "event_message_count": int(
-            (payload.get("event_package") or {}).get("message_count") or 1
-        ),
-        # 列表一句话标题与详情共用同一读时重算：压缩摘要必须带上正式回读
-        # sections，否则旧持久化行在列表里只能退回旧 headline 文案。
-        "formal_result": {
-            "sections": (payload.get("formal_result") or {}).get("sections") or [],
-        },
-    }

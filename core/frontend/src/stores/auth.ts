@@ -1,7 +1,7 @@
 import { computed, readonly, ref } from 'vue'
 import { resolveApiBase } from '../api/base'
 import { clearUserScopedBrowserState } from '../clientState'
-import { ensureErpnextSession, resetErpnextSession, withSessionTimeout } from '../erpnext/session'
+import { closedPages, ensureErpnextSession, resetErpnextSession, withSessionTimeout } from '../erpnext/session'
 import { DESKTOP_PATH_PERMISSIONS, DESKTOP_ROLE_LANDINGS, PUBLIC_SITE_HOSTNAME } from '@bizhub-desktop-profile/routes'
 import type { RoleLanding } from '@/profileContract'
 
@@ -48,7 +48,6 @@ const PATH_PERMISSIONS: Array<[prefix: string, permissions: AppPermission[]]> = 
   ['/mobile/production', ['growth.read', 'processing.read']],
   ['/mobile/business', ['sales.read', 'procurement.read', 'inventory.read']],
   ['/mobile/todo', ['alerts.read', 'messages.review']],
-  ['/mobile/agents', ['alerts.read']],
   ['/mobile/ask', ['alerts.read']],
   ['/mobile', [
     'sales.read',
@@ -61,7 +60,6 @@ const PATH_PERMISSIONS: Array<[prefix: string, permissions: AppPermission[]]> = 
   ]],
   ['/logistics', ['operations.read']],
   ['/supervisor', ['alerts.read']],
-  ['/agents', ['alerts.read']],
   ['/messages', ['dashboard.read', 'messages.review']],
   ['/procurement', ['procurement.read']],
   ['/sales', ['sales.read']],
@@ -69,6 +67,15 @@ const PATH_PERMISSIONS: Array<[prefix: string, permissions: AppPermission[]]> = 
   ['/ops', ['operations.read']],
   ['/attendance', ['operations.read']],
   ['/office', ['operations.read']],
+  // “定制”四个页签各按原来那一页的权限：助手＝原智能助手；规则讲的是账本设置和厂规，财务账号读不全，不给这一页（#4795）。
+  ['/customize', ['alerts.read', 'operations.read']],
+  ['/customize/assistants', ['alerts.read']],
+  ['/customize/rules', ['operations.read']],
+  ['/customize/connectors', ['operations.read']],
+  ['/customize/plugins', ['operations.read']],
+  // “改过什么”“让我的 AI 来改”是老板的：只读账号不列（进门再按管理员角色核一次）。
+  ['/customize/changes', ['operations.write']],
+  ['/customize/own-ai', ['operations.write']],
 ]
 
 const ROUTE_PERMISSIONS = [...DESKTOP_PATH_PERMISSIONS, ...PATH_PERMISSIONS]
@@ -211,7 +218,17 @@ export function isEntryOnlyAccount(): boolean {
   return permissions.length > 0 && permissions.every(permission => permission === ENTRY_PERMISSION)
 }
 
+// 账本另外放开的页：员工没有总管的查看权，但有助手能找时进得来“问”（composables/useAssistants.ts）。
+const openedPaths = ref(new Set<string>())
+export function openPath(path: string, open: boolean) {
+  const next = new Set(openedPaths.value)
+  if (open) next.add(path)
+  else next.delete(path)
+  openedPaths.value = next
+}
+
 export function canAccessPath(path: string): boolean {
+  if (openedPaths.value.has(path)) return true
   const permissions = requiredPermissionsForPath(path)
   if (hasPermission('desk.open')) return path === '/settings'
   if (isEntryOnlyAccount()) return permissions.includes(ENTRY_PERMISSION) || (path === '/settings' && !!deskRole.value)
@@ -230,7 +247,7 @@ export function roleLanding(): RoleLanding | null {
 const authApiBase = resolveApiBase()
 
 type AccountReadResult =
-  | { status: 'ok'; account: { desk_role?: string; erpnext_site?: string; self_password_change_allowed?: boolean; generic_runtime?: boolean } }
+  | { status: 'ok'; account: { desk_role?: string; erpnext_site?: string; self_password_change_allowed?: boolean; generic_runtime?: boolean; closed_pages?: string[] } }
   | { status: 'unauthorized' }
   | { status: 'forbidden' }
   | { status: 'transient_error' }
@@ -318,6 +335,7 @@ async function resolveSession(): Promise<SessionStatus> {
   }
   realtimeSite.value = result.account.erpnext_site || window.location.hostname
   currentDeskRole.value = result.account.desk_role || ''
+  closedPages.value = new Set(result.account.closed_pages || [])
   selfPasswordChange.value = result.account.self_password_change_allowed === true
   if (typeof result.account.generic_runtime === 'boolean') {
     genericRuntime.value = result.account.generic_runtime || siteStage.value !== null

@@ -14,6 +14,7 @@ from typing import Any, Iterable
 from backend.modules.platform.agent_runtime.local_image_normalize_service import (
     prepare_agent_semantic_overview_local_path,
 )
+from backend.config import settings
 from backend.kernel.runtime.public import repository_root
 from .source_contract import (
     BUSINESS_BURST_WINDOW_TEXT_CHARS,
@@ -57,9 +58,8 @@ from .source_contract import (
 # 16903-16909 replay showed that doing so can carry a K26 batch identity into
 # the following K8 labels even when physical coverage remains complete.
 SEMANTIC_OVERVIEW_CACHE_DIR = (
-    repository_root()
-    / "scratch"
-    / "business-agent-semantic-overviews"
+    settings.deploy_path("runtime", "business-agent-semantic-overviews") if settings.generic_runtime
+    else repository_root() / "scratch" / "business-agent-semantic-overviews"
 )
 
 
@@ -226,6 +226,23 @@ def _media_part(
     )
 
 
+def _with_scanned_pages(raw: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """扫描件 PDF 抽不出字：页面图跟在原件后面一起给模型看，微信、邮件、直投都经过这里；取不出图的页如实写明，不让它当成没事。"""
+    from backend.modules.platform.evidence.public import render_scanned_pdf_pages
+
+    media, blocks = [], [dict(item) for item in raw.get("text_blocks") or [] if isinstance(item, dict)]
+    for item in raw.get("media") or []:
+        if not isinstance(item, dict):
+            continue
+        media.append(item)
+        if scanned := item.get("scanned_pages"):
+            pages = render_scanned_pdf_pages(Path(item["path"]), SEMANTIC_OVERVIEW_CACHE_DIR / "pdf" / item["sha256"], max_pages=10)
+            media += [{"kind": "image", "role": "source_image", "path": str(page)} for page in pages]
+            if missing := [n for n in scanned if f"page_{n}" not in {page.stem for page in pages}]:
+                blocks.append({"role": "attachment_preview:unread", "text": f"{item['filename']} 第 {missing} 页是图，没能取出来，内容没读到。"})
+    return media, blocks
+
+
 def build_source_manifest(
     *,
     agent_name: str,
@@ -246,20 +263,15 @@ def build_source_manifest(
                 f"source_manifest_source_ref_invalid:{source_ref}"
             )
         seen_sources.add(source_ref)
+        media_rows, text_blocks = _with_scanned_pages(raw)
         source_parts = _text_parts(
             source_ref=source_ref,
-            text_blocks=[
-                dict(item)
-                for item in raw.get("text_blocks") or []
-                if isinstance(item, dict)
-            ],
+            text_blocks=text_blocks,
             start_ordinal=0,
             max_chars=text_part_chars,
         )
         next_ordinal = len(source_parts)
-        for media in raw.get("media") or []:
-            if not isinstance(media, dict):
-                continue
+        for media in media_rows:
             source_parts.append(
                 _media_part(
                     source_ref=source_ref,

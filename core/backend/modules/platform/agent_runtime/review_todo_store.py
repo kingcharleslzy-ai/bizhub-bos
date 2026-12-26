@@ -35,9 +35,11 @@ from typing import Any, Callable, ClassVar, Iterable, Mapping
 from time import time
 from uuid import uuid4
 
+from backend.config import settings
 from backend.timeutils import utc_now
 from backend.kernel.runtime.public import decode_comment_payload
 
+from .owner_threshold_defaults import confirms_first
 from .source_cluster_store import site_text, utc_value
 
 DOCTYPE = "ToDo"
@@ -334,7 +336,7 @@ def _source_ingress(symbol: str) -> Any:
 
 
 def _ledger():
-    return _operations("ErpClient").from_settings()
+    return _operations("ErpClient").for_reader_records()
 
 
 def _ledger_errors() -> tuple[type[BaseException], ...]:
@@ -654,6 +656,22 @@ def _duplicate(exc: BaseException) -> bool:
     return "Duplicate entry" in text or "DuplicateEntryError" in text or "UniqueValidationError" in text
 
 
+def awaits_click(review: Review) -> bool:
+    """这张只等人点一下（老板选了“每张都先给我看”，或账上有一处要人看过）：派给老板，值班台不领。
+
+    为什么：值班台领了会替他点“按原样入账”，老板选的“您点了才记账”就成了摆设（所有者 12-24 点头的样图，#4834）。
+    这种单因为别的疑点停下来的也算：疑点补上就该他点了，值班台补完替他记掉，等于没选。
+    委外、退给供应商的（not_receipt）也只等他去账本办：值班台领了会答应“新建委外订单”，读单员照着记成一张没人下过的采购订单（#4795）。"""
+    if confirms_first(review.record_type or ""):
+        return True
+    try:
+        payload = json.loads(review.payload_json or "{}")
+    except ValueError:
+        return False
+    return isinstance(payload, dict) and (bool(((payload.get("editable_owner_command") or {}).get("payload") or {}).get("not_receipt")) or any(
+        isinstance(risk, dict) and risk.get("code") == "confirm_before_write" for risk in payload.get("risks") or ()))
+
+
 async def insert_review(review: Review) -> Review:
     """写一张新待审：审核号没给（0）就取下一个号，撞了重取；给了号（补搬）撞了报重复。返回读回的那张。"""
     if review.created_at is None:
@@ -669,7 +687,12 @@ async def insert_review(review: Review) -> Review:
             review.id = await next_review_number(review.kind)
 
         async def work(erp):
-            doc = await erp.insert(DOCTYPE, _new_doc(review))
+            new = _new_doc(review)
+            if (settings.generic_runtime or awaits_click(review)) and new["status"] == "Open":
+                # 通用版的待审先落在老板名下：值班台不一定装了、开着，落在它名下就可能没人点；它在的话自己会来先查一遍
+                # （duty_todo_store.assigned_task），查不清才问他。财务要点的，老板在待办上改派给他。
+                new["allocated_to"] = await erp._todo_recipient(roles=[settings.erpnext_owner_role])
+            doc = await erp.insert(DOCTYPE, new)
             # 只预览时没真写，读不回：按要写的那张算出来交回。
             return await _todo_doc(erp, review.kind, review.id) or (doc if isinstance(erp, _PreviewLedger) else None)
 
@@ -725,6 +748,9 @@ async def save_review(review: Review) -> Review:
             raise ReviewStoreConflict(f"待审 {todo_key(review.kind, review.id)} 已被改过")
         sent_modified = doc.get("modified")
         _apply_to_doc(doc, review)
+        if awaits_click(review) and doc["status"] == "Open" and not (current and awaits_click(current)):
+            # 重读以后才变成等人点的：原来派给值班台，这时改派给老板；他自己再改派给别人的不动。
+            doc["allocated_to"] = await erp._todo_recipient(roles=[settings.erpnext_owner_role])
         try:
             await erp.save(doc)
         except _operations("LedgerError"):

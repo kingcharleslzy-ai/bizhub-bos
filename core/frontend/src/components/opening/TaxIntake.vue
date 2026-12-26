@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
-import { canAccessPath } from '@/stores/auth'
+import { canAccessPath, hasPermission } from '@/stores/auth'
 import { parseInvoices, type TaxDirection } from '@/api'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiCard from '@/components/ui/UiCard.vue'
 import UiFilterBar from '@/components/ui/UiFilterBar.vue'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
+import VatDocumentForm from '@/erpnext/write/VatDocumentForm.vue'
+import { writeReady } from '@/erpnext/write/gate'
 import TaxMatch from './TaxMatch.vue'
 import BatchFiles from './BatchFiles.vue'
 import { failure, financeWrite, upload, useReview } from './review'
@@ -23,7 +25,11 @@ const batch = shallowRef<Intake>()
 const direction = ref<TaxDirection>('issued')
 const parsing = ref(false)
 const problem = ref('')
-watch(files, () => { batch.value = undefined; problem.value = '' }, { flush: 'sync' })
+// 账上还没有的票就在这里登记，记完重新解析，原件照已有的补挂那一步挂上。
+const registering = ref('')
+const canRegister = (ticket: Ticket) => writeReady.value && ticket.status === 'to_record'
+  && hasPermission(ticket.direction === 'issued' ? 'sales.write' : 'procurement.write')
+watch(files, () => { batch.value = undefined; problem.value = ''; registering.value = '' }, { flush: 'sync' })
 const recorded = computed(() => {
   const data = batch.value
   if (!data || data.tickets.length !== 1 || data.needs_supplement.length || data.duplicate_files.length) return
@@ -38,6 +44,7 @@ async function parse() {
   parsing.value = true
   problem.value = ''
   batch.value = undefined
+  registering.value = ''
   reset()
   try {
     const data: Intake = (await parseInvoices(upload(files.value))).data
@@ -73,6 +80,9 @@ const sameBatch = computed(() => preview.value && recorded.value && preview.valu
         </div>
         <p v-if="ticket.face.is_red">红票对应原票 · {{ ticket.face.original_number || '待补原票号' }}</p>
         <p>{{ ticket.carriers.map(c => c.file_name).join('、') }}</p>
+        <VatDocumentForm v-if="registering === ticket.number" :direction="ticket.direction === 'issued' ? '销项' : '进项'"
+          :face="{ ...ticket.face, number: ticket.number }" @close="registering = ''" @saved="parse" />
+        <UiButton v-else-if="canRegister(ticket)" variant="primary" :disabled="parsing || busy" @click="registering = ticket.number">登记这张票</UiButton>
         <NativeDocEditPanel v-if="ticket.vat_invoice" view readonly doctype="VAT Invoice" :name="ticket.vat_invoice" label="看账上税票" />
         <template v-if="ticket.allocation">
           <p>{{ ticket.allocation.reason }}</p>

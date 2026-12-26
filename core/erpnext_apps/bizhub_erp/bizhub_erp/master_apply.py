@@ -61,10 +61,10 @@ def full_history_site() -> bool:
 @frappe.whitelist(methods=["GET", "POST"])
 def counters() -> dict:
 	"""各主档编号计数器的当前值（后台建快照时按它排新号）。"""
-	from bizhub_erp.ledger_apply import WRITER_ROLE
+	from bizhub_erp.ledger_apply import PAGE_WRITER_ROLE, WRITER_ROLE
 
-	if WRITER_ROLE not in frappe.get_roles():
-		frappe.throw("这个口子只给值班台／读单的接口账号用", frappe.PermissionError)
+	if not {WRITER_ROLE, PAGE_WRITER_ROLE} & set(frappe.get_roles()):  # 人在待办上点“建档并记这张单”也要排号
+		frappe.throw("这个账号不能写账", frappe.PermissionError)
 	return {name: int(frappe.db.get_value("Series", name, "current", order_by="name") or 0) for name in SERIES}
 
 

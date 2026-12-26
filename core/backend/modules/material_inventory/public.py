@@ -11,7 +11,6 @@ from .batch_lifecycle import (
     batch_event_order,
     batch_outbound_conflicts,
     batch_positions,
-    batch_receipt_dates,
     batch_status,
     return_conflict,
     unique_batches_by_identity,

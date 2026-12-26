@@ -13,10 +13,6 @@ def job_factory() -> None:
     return None
 
 
-def registered_tool_ids() -> tuple[str, ...]:
-    return ()
-
-
 # Declared provider of ``attention.ai_patrol.platform.message_operations``: the
 # owner-words inbox, resolved through the Profile Registry instead of importing this shell.
 _AI_PATROL_EXPORTS = frozenset({
@@ -51,11 +47,9 @@ def __getattr__(name: str):
         "call_duty_board",
         "duty_board_open_tasks",
         "duty_board_finished_tasks",
-        "duty_board_asked_question",
-        "acquire_interactive_chat_lease",
-        "release_interactive_chat_lease",
+        "settle_read_failure",
     }:
-        # 值班任务板：MCP 值班台面的 duty_board 工具、待办清单的等回答问题、以及待办实时对话 10 分钟交互租约读这里。
+        # 值班任务板：MCP 值班台面的 duty_board 工具、待办清单的等回答问题读这里。
         from . import duty_board as _duty_board
 
         return {
@@ -64,9 +58,7 @@ def __getattr__(name: str):
             "call_duty_board": _duty_board.call_duty_board,
             "duty_board_open_tasks": _duty_board.open_tasks,
             "duty_board_finished_tasks": _duty_board.finished_tasks,
-            "duty_board_asked_question": _duty_board.asked_question,
-            "acquire_interactive_chat_lease": _duty_board.acquire_interactive_chat_lease,
-            "release_interactive_chat_lease": _duty_board.release_interactive_chat_lease,
+            "settle_read_failure": _duty_board.settle_read_failure,
         }[name]
     if name in _AI_PATROL_EXPORTS:
         from . import ai_patrol_service as _ai_patrol_service
@@ -77,7 +69,7 @@ def __getattr__(name: str):
 
         return getattr(_message_platform_service, name)
     if name in {"INBOUND_SWITCH_KEYS", "OUTBOUND_SWITCH_KEYS", "SWITCH_KEYS", "connector_switch_enabled",
-                "load_ai_patrol_push_state", "notification_switch_enabled", "set_connector_switch", "set_notification_switch"}:
+                "closed_by_plugins", "load_ai_patrol_push_state", "plugins", "set_connector_switch"}:
         from . import ai_patrol_push_switch as _switch
 
         return getattr(_switch, name)
@@ -95,9 +87,7 @@ def edit_datasets():
     registry = get_runtime_registry()
     generic, validators = registry.resolve_capability(
         "platform.operations.composition", "erpnext_document_dataset")()
-    agent_manual = registry.resolve_capability(
-        "platform.operations.composition", "enterprise_agent_manual_dataset")()
-    return EditDatasetContribution(module_id=MODULE_ID, specs=(attention_reopen_dataset(), generic, agent_manual),
+    return EditDatasetContribution(module_id=MODULE_ID, specs=(attention_reopen_dataset(), generic),
                                    field_validators=validators)
 
 
@@ -108,9 +98,7 @@ __all__.extend([
     "add_note",
     "claimed_owner_reply",
     "duty_board_finished_tasks",
-    "duty_board_asked_question",
-    "acquire_interactive_chat_lease",
-    "release_interactive_chat_lease",
+    "settle_read_failure",
 ])
 __all__.extend(sorted(_AI_PATROL_EXPORTS))
 __all__.extend(sorted(_MESSAGE_PLATFORM_EXPORTS))

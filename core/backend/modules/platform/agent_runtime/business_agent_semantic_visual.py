@@ -1,4 +1,4 @@
-"""Manual image reader configuration and historical visual result handling."""
+"""Manual image reader configuration."""
 
 from __future__ import annotations
 
@@ -6,9 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .compiler_policy import compiler_policy
-from .business_agent_typed_command_compiler import CompiledBatchV1
 from .business_agent_semantic_inference import SemanticModelConfig
-from .business_agent_visual_verifier import VisualVerificationResultV1
 
 
 @dataclass(frozen=True)
@@ -28,31 +26,9 @@ class SemanticVisualModelConfig:
     fallback_model: str | None = None
 
 
-def semantic_visual_model_config(
-    model_config: SemanticModelConfig,
-    *,
-    route: str = "visual",
-) -> SemanticVisualModelConfig:
+def semantic_visual_model_config(model_config: SemanticModelConfig) -> SemanticVisualModelConfig:
     """Translate the semantic runtime config into the visual verifier contract."""
 
-    if route == "primary":
-        return SemanticVisualModelConfig(
-            base_url=model_config.base_url,
-            api_key=model_config.api_key,
-            model=model_config.primary_model,
-            provider="cliproxy",
-            region_tools_enabled=True,
-            fallback_provider=None,
-            fallback_base_url=None,
-            fallback_api_key=None,
-            fallback_model=None,
-            reasoning_effort=model_config.reasoning_effort,
-            image_detail=model_config.image_detail,
-            timeout_seconds=model_config.timeout_seconds,
-            transport_max_attempts=model_config.transport_max_attempts,
-        )
-    if route != "visual":
-        raise ValueError(f"semantic_visual_route_invalid:{route}")
     return SemanticVisualModelConfig(
         base_url=(model_config.visual_base_url or model_config.base_url),
         api_key=(model_config.visual_api_key or model_config.api_key),
@@ -93,57 +69,3 @@ async def party_alias_canonical_map_for_visual(
         # session (mocked session in tests, transient failure) keeps every
         # caller's own string behavior instead of failing the stage.
         return None
-
-
-def _compiled_candidate_ref(
-    *,
-    candidate: Any,
-    candidate_index: int,
-    semantic_payload: dict[str, Any] | None,
-) -> str:
-    compiled_ref = str(getattr(candidate, "candidate_ref", "") or "").strip()
-    if compiled_ref:
-        return compiled_ref
-    evidence = candidate.command.get("evidence") or {}
-    explicit = str(evidence.get("candidate_ref") or "").strip()
-    if explicit:
-        return explicit
-    source_refs = {str(item) for item in candidate.source_refs}
-    matches = [
-        str(item.get("candidate_ref") or "").strip()
-        for item in (semantic_payload or {}).get("candidates") or []
-        if isinstance(item, dict)
-        and str(item.get("record_type") or "") == candidate.record_type
-        and {str(source_ref) for source_ref in item.get("source_refs") or []}
-        == source_refs
-        and str(item.get("candidate_ref") or "").strip()
-    ]
-    if len(set(matches)) == 1:
-        return matches[0]
-    return f"candidate:{candidate_index + 1}"
-
-
-def exclude_visual_failed_candidates(
-    compiled: CompiledBatchV1,
-    visual: VisualVerificationResultV1,
-    *,
-    semantic_payload: dict[str, Any] | None = None,
-) -> CompiledBatchV1:
-    failed = set(visual.failed_candidate_refs)
-    if not failed:
-        return compiled
-    return CompiledBatchV1(
-        candidates=tuple(
-            candidate
-            for candidate_index, candidate in enumerate(compiled.candidates)
-            if _compiled_candidate_ref(
-                candidate=candidate,
-                candidate_index=candidate_index,
-                semantic_payload=semantic_payload,
-            )
-            not in failed
-        ),
-        covered_source_refs=compiled.covered_source_refs,
-        non_business_source_refs=compiled.non_business_source_refs,
-        source_retry_refs=compiled.source_retry_refs,
-    )

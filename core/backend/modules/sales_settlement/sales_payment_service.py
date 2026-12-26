@@ -2,9 +2,6 @@
 
 from __future__ import annotations
 
-from .policy import settlement_policy as _policy
-
-
 import json
 from datetime import date
 from decimal import Decimal
@@ -12,24 +9,15 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from backend.kernel.runtime.public import ROW_REFS_KEY, SOURCE_ROW_KEY, SourceKey, canonical_bank_reference, document_body, ref_source
+
+from backend.config import settings
+from backend.kernel.runtime.public import SourceKey, canonical_bank_reference, ref_source
+from backend.modules.master_data.public import chosen_party, resolve_reference
+from backend.modules.platform.operations.public import document_write_date, resolve_write_time
 
 from .sales_allocation_amendment_service import (
     parse_sales_money,
 )
-
-
-PAYMENT_SOURCE_KINDS = {
-    "management_confirmed",
-    "review_approved",
-    "trade_ledger_agent",
-    "bank_statement",
-}
-EXTERNAL_PAYMENT_SOURCE_KINDS = {
-    "review_approved",
-    "trade_ledger_agent",
-    "bank_statement",
-}
 
 
 class SalesPaymentError(ValueError):
@@ -44,6 +32,69 @@ def normalize_sales_payment_reference(value: Any) -> str:
     """
 
     return canonical_bank_reference(value)
+
+
+def _text(value: Any) -> str:
+    return " ".join(str(value or "").split())
+
+
+async def structure_sales_payment_payload(
+    db: AsyncSession,
+    *,
+    payload: dict[str, Any],
+    source_scope: str,
+) -> dict[str, Any]:
+    """Close a customer receipt to one active formal customer.
+
+    The receipt owner deliberately does not infer allocations here.  A
+    confirmed payment may remain unallocated until every sales receivable is
+    priced and separately linked.
+    """
+
+    customer = await resolve_reference(
+        db,
+        payload=payload,
+        domain="party",
+        raw_text=_text(payload.get("customer_name") or payload.get("payer_name")),
+        explicit_id=payload.get("customer_party_id") or None,
+        selected=None if payload.get("customer_party_id") else await chosen_party(db, payload.get("customer_code")),
+        role="customer",
+        source_scope=source_scope,
+        risk_field="customer_name",
+    )
+    payload["customer_party_id"] = customer.entity_id
+    payload["customer_canonical_name"] = customer.label
+    raw_method = _text(payload.get("payment_method")).casefold()
+    if not settings.generic_runtime and raw_method not in {"bank_transfer", "bank_acceptance", "cash", "other", "unknown"}:
+        if any(token in raw_method for token in ("承兑", "汇票", "draft", "acceptance")):
+            payload["payment_method"] = "bank_acceptance"
+        elif any(token in raw_method for token in ("转账", "回单", "bank transfer", "wire")):
+            payload["payment_method"] = "bank_transfer"
+        elif any(token in raw_method for token in ("现金", "cash")):
+            payload["payment_method"] = "cash"
+        else:
+            payload["payment_method"] = "other"
+    method = _text(payload.get("payment_method")).casefold()
+    if not _text(payload.get("reference_no")):
+        reference_keys = (
+            ("bill_no", "draft_no", "instrument_no")
+            if method == "bank_acceptance"
+            else (
+                "transaction_no",
+                "bank_transaction_no",
+                "bank_reference_no",
+                "bank_serial_no",
+            )
+            if method == "bank_transfer"
+            else ()
+        )
+        for key in reference_keys:
+            reference = _text(payload.get(key))
+            if reference:
+                payload["reference_no"] = reference
+                break
+    payload["master_data_status"] = "resolved"
+    return payload
 
 
 def _money(value: Any, *, field: str, allow_zero: bool = False) -> Decimal:
@@ -87,42 +138,6 @@ def _payment_document_source(
         str(source_ref or "").strip()
         or f"management-payment:{int(customer_party_id)}:{business_date.isoformat()}:{uuid4().hex}",
     )
-
-
-async def _payment_row_of_document(db: AsyncSession, document_id: int | None):
-    from .ledger_documents import payment_document_view
-    return await payment_document_view(db,document_id) if document_id is not None else None
-
-
-async def _payment_identity_state(db: AsyncSession, document: Any, *, pending=None):
-    """Resolve only the current formal snapshot, never a supplement/evidence alias.
-
-    ``pending``：这次要写的单据。账本已经是它的样子（上次账本办成、本地没存下）时认回，不当冲突。"""
-    body = await document_body(db, int(document.id))
-    refs = body.get("rows", {}).get(ROW_REFS_KEY) or []
-    snapshot_lines = body.get("document", {}).get("lines") or []
-    from .ledger_documents import payment_match_lines
-    lines = await payment_match_lines(db, int(document.id), body, incoming=pending)
-    row = await _payment_row_of_document(db, document.id)
-    if not body.get("rows", {}).get("ledger"):
-        if len(refs) != 1 or refs[0][0] != "sales_payments" or len(lines) != 1:
-            raise SalesPaymentError("payment_reference_conflict")
-        if lines[0].get(SOURCE_ROW_KEY, [lines[0].get("table"), lines[0].get("id")]) != refs[0]:
-            raise SalesPaymentError("payment_reference_conflict")
-    reference = normalize_sales_payment_reference(lines[0].get("reference_no")) if len(lines)==1 else ""
-    identifiers = {normalize_sales_payment_reference(value) for value in json.loads(document.external_ids_json)} - {""}
-    if (row is None or row.status != "confirmed" or len(lines)!=1
-            or identifiers != ({reference} if reference else set())
-            or (document.business_date != row.business_date and (pending is None or pending.business_date != row.business_date))
-            or document.party_id != snapshot_lines[0].get("customer_party_id")):
-        raise SalesPaymentError("payment_reference_conflict")
-    return row, lines[0], reference
-
-
-async def _historical_payment_document(db, *, source: SourceKey, reference: str):
-    """旧 SQLite 收款单据版本表已封存停用，返回 None。"""
-    _ = (db, source, reference)
-    return None
 
 
 async def _archived_payment_day(erp, db, source, *, reference, customer_party_id, amount, method):
@@ -207,7 +222,7 @@ async def sales_payment_write_date(db, value, *, customer_party_id, amount, meth
     """Recover the original posting date for an exact payment source."""
 
     if value not in (None, ""):
-        return _policy().resolve_write_time(value)[0]
+        return resolve_write_time(value)[0]
     if source is None:
         source = _payment_document_source(source_wechat_message_id=source_message_id,
             source_ref="", customer_party_id=customer_party_id, business_date=None, reference=reference)
@@ -233,5 +248,5 @@ async def sales_payment_write_date(db, value, *, customer_party_id, amount, meth
                 return day
         finally:
             await ledger.close()
-    return await _policy().document_write_date(db, None, doc_type="sales_payment", source=source,
-                                               operation_at=operation_at)
+    return await document_write_date(db, None, doc_type="sales_payment", source=source,
+                                     operation_at=operation_at)

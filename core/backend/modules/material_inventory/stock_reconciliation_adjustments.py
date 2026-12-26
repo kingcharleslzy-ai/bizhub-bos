@@ -552,7 +552,6 @@ def stock_reconciliation_dataset() -> DatasetSpec:
         resolve_refs=_resolve_reconciliation_refs,
         owner_create=_create_reconciliation,
         owner_void=_void_reconciliation,
-        allow_manual_create=True,
         label_zh="库存盘点更正单（ERPNext 盘点单）",
         write_permissions=("inventory.write",),
         risk_label="新建一张 ERPNext 盘点单（purpose=Stock Reconciliation）：单价保持当时结存估价不改，只过数量差额，原因同事务写进单据评论；只能作废本入口建的盘点单。",

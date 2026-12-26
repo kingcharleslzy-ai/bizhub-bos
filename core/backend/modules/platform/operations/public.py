@@ -22,28 +22,12 @@ def job_factory() -> None:
     return None
 
 
-def registered_tool_ids() -> tuple[str, ...]:
-    """This module's MCP tool ids, read from its own manifest in the Runtime Registry."""
-    from backend.architecture.profile_registry import get_runtime_registry
-
-    return get_runtime_registry().module_mcp_tool_ids(MODULE_ID)
-
-
-_AGENT_CONVERGENCE_EXPORTS = frozenset({
-    "AgentConvergenceRegistryError",
-    "find_agent_convergence_capability",
-    "load_agent_convergence_registry",
-    "summarize_agent_convergence_registry",
-})
-
-
 _EXTERNAL_SYNC_PROVIDER_EXPORTS = frozenset({
     "ExternalSyncContext",
     "ExternalSyncContribution",
     "ExternalSyncSource",
     "assemble_external_sync_sources",
     "external_sync_sources",
-    "reset_external_sync_sources_cache",
 })
 
 
@@ -66,18 +50,10 @@ _EXTERNAL_SYNC_SHELL_EXPORTS = frozenset({
 
 
 _SUPERVISOR_POLICY_EXPORTS = frozenset({
-    "SupervisorBotPolicy",
-    "SupervisorChatPolicy",
     "SupervisorPolicy",
     "SupervisorPolicyContribution",
     "assemble_supervisor_policy",
-    "reset_supervisor_policy_cache",
     "supervisor_policy",
-})
-
-
-_CLAWBOT_SUPERVISOR_EXPORTS = frozenset({
-    "_ensure_morning_attendance_followup",
 })
 
 
@@ -98,7 +74,6 @@ _SUPERVISOR_CHAT_EXPORTS = frozenset({
 # Supervisor shell helpers the dashboard briefs and health checks reuse unchanged.
 _SUPERVISOR_SERVICE_EXPORTS = frozenset({
     "get_supervisor_alerts_payload",
-    "refresh_supervisor_health_snapshot",
 })
 
 _PUBLIC_SCRUB_EXPORTS = frozenset({
@@ -106,13 +81,6 @@ _PUBLIC_SCRUB_EXPORTS = frozenset({
     "private_terms",
     "redact_text",
     "scrub_support_bundle",
-})
-
-# 每家公司一份私有配置便笺（三方合议 4.4）：WorkBuddy 只读摘要和起草差异读这里。
-_COMPANY_SETTINGS_EXPORTS = frozenset({
-    "company_settings_summary_of",
-    "draft_company_settings",
-    "read_company_settings",
 })
 
 # 上传表格读成文字行（资金明细、期初资料共用）；期初开箱进度与六类期初官方工具预览续办（合议 6.4）。
@@ -129,59 +97,40 @@ _AGENT_TEAM_EXPORTS = frozenset({
 })
 
 
-_LIVE_DATA_CORRECTION_WORKFLOW_EXPORTS = frozenset({
-    "record_live_data_correction_workflow",
-})
-
-
 # The shared company activity projection and the Profile registration types.
 _CONTROL_ROOM_EXPORTS = frozenset({
     "CONTROL_ROOM_ACTIVITY_SNAPSHOT_KEY",
     "ControlRoomPolicy",
     "anomaly_display_summary",
-    "anomaly_payload",
     "build_director_brief_context",
     "compute_control_room_activity",
-    "control_room_insight",
     "control_room_metric",
     "control_room_module",
-    "dict_value",
     "erpnext_change_marker",
     "fmt_money",
     "fmt_number",
     "get_control_room",
     "get_control_room_module_origin",
-    "latest_event",
-    "anomaly_sample_items",
-    "sample_reason_text",
     "spec_facts",
     "spec_summary",
     "to_int",
     "to_number",
-    "todo_count",
-    "top_anomaly_type",
-    "anomaly_type_counts",
-    "type_rollup_text",
 })
 _DIRECTOR_BRIEF_EXPORTS = frozenset({
     "DirectorBriefPolicy",
     "build_company_operations_context",
-    "build_director_prompt",
     "director_brief_refresh_loop",
     "director_context_hash",
     "get_cached_director_summary",
     "normalize_director_agent_payload",
     "refresh_director_brief_once",
-    "refresh_resident_attention_once",
 })
 _MORNING_BRIEF_EXPORTS = frozenset({
     "IndustryNewsProfile",
-    "MORNING_NEWS_FALLBACK",
     "MorningBriefPolicy",
     "WeatherSnapshot",
     "build_generic_morning_brief",
     "build_morning_brief",
-    "default_generic_morning_brief_policy",
     "format_morning_brief",
     "format_owner_decisions",
     "owner_facing_text",
@@ -193,12 +142,9 @@ _DAILY_REPORT_EXPORTS = frozenset({
     "DailyReportSections",
     "SupervisorDailyReport",
     "build_daily_report",
-    "fmt_report_counter",
     "fmt_report_int",
-    "fmt_report_specs",
     "format_daily_report",
     "report_read_status",
-    "report_read_summary",
     "safe_report_read",
 })
 _COMPANY_ACTIVITY_EXPORTS = frozenset({
@@ -216,44 +162,41 @@ _ERPNEXT_SHADOW_EXPORTS = frozenset({"fresh_key", "fingerprint", "source_key"})
 _ERPNEXT_CLIENT_EXPORTS = frozenset({
     "read_numbered_todos", "apply_numbered_todo_resolution",
     "erpnext_token", "AgentLedgerKeyMissing",
-    "ErpClient", "call_ledger_method", "LedgerUnavailable", "LedgerError", "LedgerBusinessRuleRejected",
+    "ErpClient", "document_label", "call_ledger_method", "refusal_text", "LedgerUnavailable", "LedgerError", "LedgerBusinessRuleRejected",
     "LedgerCancellationPermissionDenied",
     "LedgerFutureNegative", "LedgerStockShortage", "_server_message", "_TRANSIENT_STATUS",
     "digest", "base_key", "identity_of", "legacy_row_of", "source_key_patterns", "MIGRATION_KEY_PREFIX", "clock_text", "native_history_from", "full_history_reader", "full_history_writer",
     "entity_dimension", "entity_of", "UNSPECIFIED_ENTITY",
-    "PAYMENT_MODE_NAMES", "PAYMENT_METHOD_CODES", "payment_mode_name", "payment_mode_code", "require_enabled_payment_mode",
+    "payment_mode_name", "enabled_payment_modes", "chosen_payment_mode",
     "DistinctPaymentRequired", "require_distinct_payment",
     "item_group_for", "item_group_tree_actions", "expire_item_price_action", "free_line_fields",
-    "native_copy", "native_amend_actions", "native_revision_actions",
+    "native_revision_actions",
     "current_amendment", "current_amendment_lines", "with_amendments", "prior_name_target", "prior_line_target", "resolve_prior_name", "resolve_prior_reference", "remap_prior_names",
 })
 
-# 账本单据挂来源原图（A2）：记账客户端带图、老单补挂决定包。
+# 写入日期：各企业、各单据共用。
+_WRITE_TIME_EXPORTS = frozenset({
+    "business_write_now", "document_write_date", "materialize_write_date", "message_write_date",
+    "owner_write_date", "resolve_write_time", "restore_owner_command_write_date", "write_date_input",
+})
+
+# 账本单据挂来源原图（A2）：记账客户端带图。
 _ERPNEXT_ATTACHMENT_EXPORTS = frozenset({
     "MAX_FILE_BYTES", "MAX_REQUEST_BYTES",
     "CLASSIFICATION_FIELDS", "CLASSIFICATION_FILTERS", "apply_attachment_classifications",
     "attachment_classification", "classify_existing_attachments",
     "link_mail_communication", "with_source_attachments", "without_declared_sources", "finish_source_attachments", "source_refs",
-    "ATTACHMENT_PACK_VERSION", "derive_attachment_pack", "preview_attachment_pack", "apply_attachment_pack",
-    "readback_attachments", "SourceRefs", "load_files", "with_source_messages", "source_attachment_payload",
+    "SourceRefs", "load_files", "with_source_messages", "source_attachment_payload",
     "SOURCE_MESSAGE_DOCTYPES", "SOURCE_MESSAGE_FIELD", "read_source_message_documents", "document_message_ids",
-    "PRODUCTION_ATTACHMENT_PACK_VERSION", "derive_production_attachment_pack", "preview_production_attachment_pack",
-    "apply_production_attachment_pack", "readback_production_attachments",
-})
-
-# 老账按先后挂（所有者 11-19）：没挂完的收付款、没分完的税票按读单同一条按先后挂的入口补一遍的决定包。
-_ALLOCATION_BACKLOG_EXPORTS = frozenset({
-    "ALLOCATION_BACKLOG_PACK_VERSION", "derive_allocation_backlog_pack", "preview_allocation_backlog_pack",
-    "apply_allocation_backlog_pack", "readback_allocation_backlog", "split_allocation_backlog_pack",
 })
 
 # 已提交单据补搬栏位：相关一次性搬迁回填模块已封存清退。
 
 # 增值税发票（扩展包单据）的账本口径：销售、采购结算负责方写，税票负责方和读口共用。
 _ERPNEXT_VAT_EXPORTS = frozenset({
-    "DOCTYPE", "DIRECTION", "REFERENCE_DOCTYPE", "PARTY_TYPE", "InvoiceFacts", "invoice_key", "vat_invoice_identity",
+    "DOCTYPE", "DIRECTION", "REFERENCE_DOCTYPE", "PARTY_TYPE", "invoice_key", "vat_invoice_identity",
     "signed_amount", "vat_invoice_doc", "current_vat_invoice", "vat_invoice_actions", "allocation_index", "printed_face_lines",
-    "with_tax_fields", "invoice_type_text", "invoice_type_option",
+    "with_tax_fields", "invoice_type_text", "invoice_type_option", "INVOICE_TYPES",
     "invoice_status_option",
     "invoice_status_text",
 })
@@ -263,7 +206,6 @@ _ERPNEXT_TABLE_DISPLAY_EXPORTS = frozenset({
     "FRAPPE_SKELETON_FIELDS",
     "SOURCE_KEY",
     "apply_table_display",
-    "cached_display",
     "erp_source",
     "field_labels",
     "table_display",
@@ -271,42 +213,35 @@ _ERPNEXT_TABLE_DISPLAY_EXPORTS = frozenset({
 
 
 def __getattr__(name: str):
-    if name == "native_document_datasets":
-        from .native_document_datasets import native_document_datasets
+    if name in {"erpnext_document_dataset", "page_apply"}:
+        from . import erpnext_document_dataset as _document_dataset
 
-        return native_document_datasets
-    if name == "DOCUMENT_SYSTEM_FIELDS":
-        from .erpnext_document_dataset import _SYSTEM_FIELDS
-
-        return _SYSTEM_FIELDS
-    if name == "erpnext_document_dataset":
-        from .erpnext_document_dataset import erpnext_document_dataset
-
-        return erpnext_document_dataset
+        return getattr(_document_dataset, name)
     if name in {
         "COMMON_DOCTYPES",
-        "AGENT_MANUAL_DATASET_KEY",
-        "enterprise_agent_manual_dataset",
-        "extract_manual_instructions",
-        "merge_manual_instructions",
+        "manual_rules_for",
         "preview_threshold_impact",
     }:
         from . import erpnext_agent_map as _erpnext_agent_map
 
         return getattr(_erpnext_agent_map, name)
 
+    if name in {"CustomizeRefused", "catalog_hint", "plan_customize_card"}:
+        from . import customize_catalog as _customize_catalog
+
+        return getattr(_customize_catalog, name)
     if name in _ERPNEXT_CLIENT_EXPORTS:
         from . import erpnext_client
 
         return getattr(erpnext_client, name)
+    if name in _WRITE_TIME_EXPORTS:
+        from . import business_write_time
+
+        return getattr(business_write_time, name)
     if name in _ERPNEXT_ATTACHMENT_EXPORTS:
         from . import erpnext_attachments
 
-        return getattr(erpnext_attachments, "PACK_VERSION" if name == "ATTACHMENT_PACK_VERSION" else name)
-    if name in _ALLOCATION_BACKLOG_EXPORTS:
-        from . import allocation_backlog
-
-        return getattr(allocation_backlog, "PACK_VERSION" if name == "ALLOCATION_BACKLOG_PACK_VERSION" else name)
+        return getattr(erpnext_attachments, name)
     if name in _ERPNEXT_VAT_EXPORTS:
         from . import erpnext_vat_invoice
 
@@ -319,10 +254,6 @@ def __getattr__(name: str):
         from . import supervisor_service
 
         return getattr(supervisor_service, {"supervisor_lookup_iso": "_iso", "trim_supervisor_text": "_trim_text"}[name])
-    if name in _LIVE_DATA_CORRECTION_WORKFLOW_EXPORTS:
-        from . import live_data_correction_workflow_service as _live_data_correction_workflow_service
-
-        return getattr(_live_data_correction_workflow_service, name)
     if name in _WORKTOOL_SEND_EXPORTS:
         from . import supervisor_worktool_send_service as _supervisor_worktool_send_service
 
@@ -347,18 +278,10 @@ def __getattr__(name: str):
         from . import opening_setup as _opening_setup
 
         return _opening_setup
-    if name in _COMPANY_SETTINGS_EXPORTS:
-        from . import company_settings as _company_settings
-
-        return getattr(_company_settings, name)
     if name in _AGENT_TEAM_EXPORTS:
         from . import agent_team_service as _agent_team_service
 
         return getattr(_agent_team_service, name)
-    if name in _CLAWBOT_SUPERVISOR_EXPORTS:
-        from . import clawbot_supervisor_service as _clawbot_supervisor_service
-
-        return getattr(_clawbot_supervisor_service, name)
     # Routers stay lazy so importing the public surface does not load the
     # whole ops/supervisor router graph (and its optional dependencies).
     if name == "ops_router":
@@ -405,10 +328,6 @@ def __getattr__(name: str):
         from .voice_asr_router import router as voice_asr_router
 
         return voice_asr_router
-    if name in _AGENT_CONVERGENCE_EXPORTS:
-        from . import agent_convergence_service as _agent_convergence_service
-
-        return getattr(_agent_convergence_service, name)
     if name in _EXTERNAL_SYNC_PROVIDER_EXPORTS:
         from . import external_sync_providers as _external_sync_providers
 
@@ -444,32 +363,25 @@ def __getattr__(name: str):
 
 __all__ = [
     "BUSINESS_TZ",
-    "native_document_datasets",
     "erpnext_document_dataset",
-    "DOCUMENT_SYSTEM_FIELDS",
     "COMMON_DOCTYPES",
-    "AGENT_MANUAL_DATASET_KEY",
-    "enterprise_agent_manual_dataset",
-    "extract_manual_instructions",
-    "merge_manual_instructions",
+    "manual_rules_for",
     "preview_threshold_impact",
-    "AgentConvergenceRegistryError",
+    "CustomizeRefused",
+    "catalog_hint",
+    "plan_customize_card",
     "attention_view_router",
     "company_operations_router",
     "ExternalSyncContext",
     "ExternalSyncContribution",
     "ExternalSyncSource",
     "MODULE_ID",
-    "SupervisorBotPolicy",
-    "SupervisorChatPolicy",
     "SupervisorPolicy",
     "SupervisorPolicyContribution",
     "SyncSchedule",
     "assemble_external_sync_sources",
     "assemble_supervisor_policy",
     "external_sync_sources",
-    "find_agent_convergence_capability",
-    "load_agent_convergence_registry",
     "active_erpnext_headers",
     "extract_custom_glossary",
     "load_column_dictionary",
@@ -481,9 +393,6 @@ __all__ = [
     "view_visible",
     "module_is_enabled",
     "ops_router",
-    "reset_external_sync_sources_cache",
-    "reset_supervisor_policy_cache",
-    "summarize_agent_convergence_registry",
     "supervisor_health_job",
     "supervisor_policy",
     "supervisor_router",
@@ -492,17 +401,14 @@ __all__ = [
     "voice_asr_router",
 ]
 __all__.extend(sorted(_EXTERNAL_SYNC_SHELL_EXPORTS))
-__all__.extend(sorted(_CLAWBOT_SUPERVISOR_EXPORTS))
 __all__.extend(sorted(_WORKTOOL_SEND_EXPORTS))
 __all__.extend(sorted(_SUPERVISOR_CHAT_EXPORTS))
 __all__.extend(sorted(_SUPERVISOR_SERVICE_EXPORTS))
 __all__.extend(sorted(_PUBLIC_SCRUB_EXPORTS))
 __all__.extend(sorted(_AGENT_TEAM_EXPORTS))
-__all__.extend(sorted(_COMPANY_SETTINGS_EXPORTS))
 __all__.extend(sorted(_TABULAR_EXPORTS))
 __all__.extend(sorted(_EINVOICE_EXPORTS))
 __all__.extend(sorted(_OPENING_SETUP_EXPORTS))
-__all__.extend(sorted(_LIVE_DATA_CORRECTION_WORKFLOW_EXPORTS))
 __all__.extend(sorted(_COMPANY_ACTIVITY_EXPORTS))
 __all__.extend(sorted(_MORNING_BRIEF_EXPORTS))
 __all__.extend(sorted(_DIRECTOR_BRIEF_EXPORTS))
@@ -518,9 +424,9 @@ __all__.extend(["supervisor_lookup_iso", "trim_supervisor_text"])
 __all__.extend(sorted(_ERPNEXT_SHADOW_EXPORTS))
 
 __all__.extend(sorted(_ERPNEXT_CLIENT_EXPORTS))
+__all__.extend(sorted(_WRITE_TIME_EXPORTS))
 __all__.extend(sorted(_ERPNEXT_TABLE_DISPLAY_EXPORTS))
 __all__.extend(sorted(_ERPNEXT_ATTACHMENT_EXPORTS))
-__all__.extend(sorted(_ALLOCATION_BACKLOG_EXPORTS))
 
 
 def attention_policy_contribution():

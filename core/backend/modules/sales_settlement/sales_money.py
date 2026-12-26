@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from collections import defaultdict
@@ -106,7 +105,7 @@ async def put_vat_invoice(
     from .sales_settlement_service import normalize_invoice_number, resolve_own_company_identity
 
     number = normalize_invoice_number(invoice_number)
-    entity, _ = resolve_own_company_identity(issuer_name, issuer_tax_id)
+    entity, _ = await resolve_own_company_identity(issuer_name, issuer_tax_id)
     payload = {
         "invoice_no": number, "payer_entity": entity, "posting_date": str(invoice_date)[:10],
         "party_name": buyer_name, "party_tax_id": buyer_tax_id,
@@ -144,25 +143,6 @@ async def recorded_vat_invoices(invoice_number: Any) -> list[dict[str, Any]]:
                                      filters=[["invoice_no", "=", number], ["docstatus", "=", 1]])
     finally:
         await ledger.close()
-
-
-async def recorded_vat_invoice(*, invoice_number: str, issuer_name: str, issuer_tax_id: str, grand_total: Any) -> str | None:
-    """同开票主体、同票号、同价税合计的销项票已经入账就返回它的单号（同一张票就是这三样一样）。"""
-    from decimal import Decimal
-
-    from .erpnext_ledger import Ledger
-    from .sales_settlement_service import normalize_invoice_number, resolve_own_company_identity
-
-    number = normalize_invoice_number(invoice_number)
-    entity, _ = resolve_own_company_identity(issuer_name, issuer_tax_id)
-    ledger = Ledger.open()
-    try:
-        rows = await ledger.erp.list("VAT Invoice", fields=["name", "grand_total"], filters=[
-            ["invoice_no", "=", number], ["payer_entity", "=", entity], ["direction", "=", "销项"], ["docstatus", "=", 1]])
-    finally:
-        await ledger.close()
-    same = [row["name"] for row in rows if Decimal(str(row["grand_total"])) == Decimal(str(grand_total))]
-    return same[0] if len(same) == 1 else None
 
 
 async def read_crystal_return_origins(
@@ -571,41 +551,5 @@ def delivery_follow(*, basis: str = "", cash: Mapping[str, Mapping[str, Any]] | 
 
 # ---------------------------------------------------------------- 切换后读钱：发货单行开出的销售单
 
-async def invoiced_for_rows(ledger: Any, dn_details) -> dict[str, Any]:
-    """几行发货单行（``dn_detail``）开出的有效销售单和净额：销售单上连着这几行的金额，加上指回这几行的原生退货
-    （退货发货单行 → 它开出的退货销售单，金额为负）。切换后读现定价、读应收按这一个认法（发货单同一请求开的销售单
-    没有老身份）。返回 ``{"invoices": [单号…], "amount": Decimal | None}``，没有行时 amount 是 None。"""
-
-    from decimal import Decimal
-
-    names = sorted({str(name) for name in dn_details if name})
-    if not names:
-        return {"invoices": [], "amount": None, "gross": None}
-    item = "`tabSales Invoice Item`"
-    fields = ["name", f"{item}.name as detail_name", f"{item}.amount as amount"]
-    sold = await ledger.erp.list("Sales Invoice", fields=fields, filters=[
-        ["Sales Invoice Item", "dn_detail", "in", names], ["docstatus", "=", 1], ["is_return", "=", 0]])
-    if not sold:
-        return {"invoices": [], "amount": Decimal(0), "gross": Decimal(0), "invoice_lines": set()}
-    back = await ledger.erp.list("Delivery Note", fields=["`tabDelivery Note Item`.name as row"], filters=[
-        ["Delivery Note Item", "dn_detail", "in", names], ["docstatus", "=", 1], ["is_return", "=", 1]])
-    rows = sorted({str(row["row"]) for row in back if row.get("row")})
-    invoice_names = sorted({row["name"] for row in sold})
-    invoice_lines = {row["detail_name"] for row in sold}
-    credit_filters = [["docstatus", "=", 1], ["is_return", "=", 1], ["return_against", "in", invoice_names]]
-    returned = await ledger.erp.list("Sales Invoice", fields=fields, filters=[
-        *credit_filters, ["Sales Invoice Item", "dn_detail", "in", rows]]) if rows else []
-    direct = await ledger.erp.list("Sales Invoice", fields=fields, filters=[
-        *credit_filters, ["Sales Invoice Item", "sales_invoice_item", "in", sorted(invoice_lines)]])
-    credits = {row["detail_name"]: row for row in [*returned, *direct]}
-    gross = sum((Decimal(str(row.get("amount") or 0)) for row in sold), Decimal(0))
-    amount = gross + sum((Decimal(str(row.get("amount") or 0)) for row in credits.values()), Decimal(0))
-    return {"invoices": invoice_names, "amount": amount, "gross": gross, "invoice_lines": invoice_lines}
-
 
 # ---------------------------------------------------------------- 读单改价、补价：只改销售单（总管 11-18）
-
-async def reprice_shipment(db: Any, document_id: int, *, basis: str = "") -> list[dict[str, Any]]:
-    """旧 SQLite 单据改价联动已封存停用，返回空列表（改价请直接走 ERPNext 销售单修订入口）。"""
-    _ = (db, document_id, basis)
-    return []

@@ -1,12 +1,11 @@
 // “投一张”直投（Wave 1，接 #4279 的正式收件口）：本人登录把原件（图片、PDF、XML、OFD、表格、录音）交给读单，
 // 回执只说“已收到，等待读单”和收件编号，绝不说成已入库、已记账。
 // 同一次投递认同一个请求号：网断了、没拿到回执点“重试”时复用原请求号，后端按“本人＋请求号”认出是同一批，不会重投；
-// 换了文件才换新请求号。读单给出的逐行收发退建议，先预演（看原单已收、剩余可收或可退），本人改好数量再带预演指纹确认。
+// 换了文件才换新请求号。
 import * as profilePage from '@bizhub-desktop-profile/pageConfig'
 import { computed, ref, shallowRef } from 'vue'
 import {
-  applyFulfillment, getSubmission, previewFulfillment, recallSubmission, submitOriginals,
-  type FulfillmentMovement, type SubmissionDetail, type SubmissionReceipt,
+  getSubmission, recallSubmission, submitOriginals, type SubmissionDetail, type SubmissionReceipt,
 } from '@/api'
 import { isAuthenticated } from '@/stores/auth'
 import { erpnextBoot, onErpnextSessionReset } from './session'
@@ -16,7 +15,7 @@ import { erpnextBoot, onErpnextSessionReset } from './session'
 const declared = Reflect.get(profilePage, 'DIRECT_INTAKE_CONFIG') as { enabled?: boolean } | undefined
 export const DIRECT_INTAKE_DECLARED = declared?.enabled === true
 // 投原件要用本人账号在账本里存附件：没有页面写账资格的只读账号不出入口（否则选完文件才被后端拒）。
-// 投原件不是记账，手机上也能投；读单建议的逐行收发退确认才是记账，归页面写账门禁管（手机只看不改）。
+// 投原件不是记账，手机上也能投。
 export const canDirectIntake = computed(() => DIRECT_INTAKE_DECLARED && isAuthenticated()
   && Boolean(erpnextBoot.value?.default_company) && Boolean(erpnextBoot.value?.bizhub_page_write))
 
@@ -145,13 +144,19 @@ export function receiptHeadline(receipt: SubmissionReceipt | null): string {
   return '已收到，等待读单'
 }
 
-// ---- 收件详情和逐行收发退 ----
+// ---- 收件详情 ----
 export const MOVEMENT_LABELS: Record<string, string> = {
-  purchase_receipt: '采购收货', delivery: '销售发货', sales_return: '销售退货', allowance: '销售折让',
+  purchase_receipt: '采购收货', delivery: '销售发货', sales_return: '销售退货', allowance: '销售折让', waybill: '补快递单号',
+  sales_order: '客户订单', purchase_order: '采购订单', sales_payment: '客户收款', procurement_payment_evidence: '对外付款',
+  issued_invoice: '开出的发票', received_invoice: '收到的发票', account_statement: '对账单',
 }
 export const SUBMISSION_STATUS_LABELS: Record<string, string> = {
-  pending: '没读完', agent_pending: '等待读单', pending_review: '等你确认', recalled: '已撤回', recalled_review: '已撤回',
+  pending: '没读完', agent_pending: '等待读单', pending_review: '等你确认，在待办里点', imported: '已入账', parsed: '已读完', reviewed: '已办完',
+  skipped: '不用记', recalled: '已撤回', recalled_review: '已撤回',
 }
+
+/** 读单一次一张：在排队的说清前面还有几张，免得以为坏了又投一次。没在排队的回空。 */
+export const queueWord = (ahead?: number | null) => (ahead == null ? '' : ahead ? `前面还有 ${ahead} 张` : '轮到这一张了')
 
 export function useSubmissionDetail() {
   const detail = shallowRef<SubmissionDetail | null>(null)
@@ -169,75 +174,4 @@ export function useSubmissionDetail() {
     }
   }
   return { detail, loading, error, load }
-}
-
-export interface MovementPreviewLine {
-  line: string
-  item_code: string
-  uom: string
-  ordered?: string
-  available?: string
-  remaining?: string
-  qty: string
-  rejected_qty?: string
-  warehouse?: string | null
-  rate?: string
-  amount?: string
-}
-export interface MovementPreview {
-  status: 'preview' | 'recorded'
-  doctype?: string
-  original?: string
-  document?: string
-  party?: string
-  currency?: string
-  lines?: MovementPreviewLine[]
-  taxes?: string
-  total?: string
-  preview_hash?: string
-  movement?: FulfillmentMovement
-}
-export interface MovementResult { status: 'recorded'; document: string; doctype: string; evidence: string; already_recorded: boolean }
-
-/** 一份建议的预演和确认：改数量后必须重新预演，确认时带回预演指纹，原单或余量变了后端会退回重核。 */
-export function useMovementConfirm() {
-  const preview = shallowRef<MovementPreview | null>(null)
-  const result = shallowRef<MovementResult | null>(null)
-  const busy = ref<'' | 'preview' | 'apply'>('')
-  const error = ref('')
-  // 每次改数量或重新预演都换一代：晚回来的旧预演不再点亮确认（否则会显示新数量配旧指纹）。
-  let generation = 0
-  async function runPreview(receipt: number, movement: FulfillmentMovement) {
-    const mine = ++generation
-    busy.value = 'preview'
-    error.value = ''
-    result.value = null
-    preview.value = null
-    try {
-      const data = (await previewFulfillment({ receipt, movement })).data as MovementPreview
-      if (mine === generation) preview.value = data
-    } catch (failure) {
-      if (mine === generation) error.value = failureText(failure, '预演没办成')
-    } finally {
-      if (mine === generation) busy.value = ''
-    }
-  }
-  async function apply(receipt: number, movement: FulfillmentMovement) {
-    const hash = preview.value?.preview_hash
-    if (!hash || preview.value?.status !== 'preview') return
-    busy.value = 'apply'
-    error.value = ''
-    try {
-      result.value = (await applyFulfillment({ receipt, movement, expected_preview_hash: hash })).data as MovementResult
-    } catch (failure: any) {
-      // 没确认成就作废这次预演指纹（原单或余量变了、网络断了都一样），必须重新预演才能再确认。
-      const current = failure?.response?.data?.detail?.current
-      preview.value = current ? { ...current, preview_hash: undefined } : preview.value && { ...preview.value, preview_hash: undefined }
-      error.value = failureText(failure, '这次没确认成')
-    } finally {
-      busy.value = ''
-    }
-  }
-  function clear() { generation += 1; busy.value = busy.value === 'preview' ? '' : busy.value; preview.value = null; result.value = null; error.value = '' }
-  return { preview, result, busy, error, runPreview, apply, clear }
 }

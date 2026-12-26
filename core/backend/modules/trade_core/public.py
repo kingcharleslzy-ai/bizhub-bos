@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sqlite3
-from zoneinfo import ZoneInfo
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_HALF_EVEN
@@ -36,12 +34,6 @@ def bind_command_fields(
     return {**fields, **server_fields}
 
 
-def check_decimal_range(value: Decimal, code: str) -> Decimal:
-    if value.adjusted() >= 18 or value.as_tuple().exponent < -4:
-        raise TradeRuleError(code)
-    return value
-
-
 from backend.kernel.runtime.quantity_parser import decimal_context, decimal_sum
 
 from backend.kernel.runtime.quantity_parser import DecimalSpec, quantize_decimal
@@ -62,19 +54,6 @@ _NUMERIC_SCALE_2_EVEN = DecimalSpec("scale_2", 2, rounding=ROUND_HALF_EVEN, sign
 _NUMERIC_SCALE_2_UP = DecimalSpec("scale_2", 2, rounding=ROUND_HALF_UP, signed_zero=True)
 
 
-def strict_money(value: object, *, allow_zero: bool = False,
-                 invalid_code: str, range_code: str, precision_code: str) -> Decimal:
-    try:
-        amount = quantity_decimal(value, allow_zero=allow_zero)
-    except TradeRuleError as exc:
-        raise TradeRuleError(invalid_code) from exc
-    check_decimal_range(amount, range_code)
-    rounded = quantize_decimal(amount, _NUMERIC_SCALE_2_EVEN)
-    if rounded != amount:
-        raise TradeRuleError(precision_code)
-    return rounded
-
-
 def money(value: object) -> Decimal:
     """Two decimal places, ROUND_HALF_UP, as every money column stores it."""
 
@@ -85,51 +64,6 @@ def money(value: object) -> Decimal:
     if not parsed.is_finite():
         raise TradeRuleError("trade_amount_invalid", risk_code="numeric_closure_failed")
     return quantize_decimal(parsed, _NUMERIC_SCALE_2_UP)
-
-
-def _allocation_decimal(value: object, *, code: str) -> Decimal:
-    if isinstance(value, Decimal):
-        parsed = value
-    else:
-        try:
-            parsed = Decimal(str(value))
-        except (InvalidOperation, TypeError, ValueError) as exc:
-            raise TradeRuleError(code) from exc
-    if not parsed.is_finite() or parsed < 0:
-        raise TradeRuleError(code)
-    return parsed
-
-
-def allocation_headroom(total: object, allocated: object, *, tolerance: object = 0) -> Decimal:
-    """How much more one target still accepts: ``max(0, total + tolerance - allocated)``.
-
-    The hard-stop reading of allocation (money may never be over-allocated):
-    ``tolerance`` widens the target itself, it never lets the sum of
-    allocations pass ``total + tolerance``.
-    """
-
-    total_d = _allocation_decimal(total, code="trade_total_invalid")
-    allocated_d = _allocation_decimal(allocated, code="trade_allocated_invalid")
-    tolerance_d = _allocation_decimal(tolerance, code="trade_tolerance_invalid")
-    return max(Decimal("0"), total_d + tolerance_d - allocated_d)
-
-
-def allocation_exceeded(
-    total: object,
-    allocated: object,
-    requested: object,
-    *,
-    tolerance: object = 0,
-) -> bool:
-    """Whether ``requested`` moves more than the target still accepts.
-
-    Same rule as :func:`allocation_headroom`: ``tolerance`` widens the
-    target itself, it never lets the sum of allocations pass
-    ``total + tolerance``.
-    """
-
-    requested_d = _allocation_decimal(requested, code="trade_requested_invalid")
-    return requested_d > allocation_headroom(total, allocated, tolerance=tolerance)
 
 
 def canonical_json(payload: object) -> bytes:
@@ -155,61 +89,6 @@ def quantity_decimal(value: object, *, allow_zero: bool = False) -> Decimal:
             else "trade_quantity_must_be_positive"
         )
     return parsed
-
-
-def normalized_evidence_refs(values: Iterable[object]) -> tuple[str, ...]:
-    refs = tuple(str(value).strip() for value in values)
-    if not refs or any(not value for value in refs):
-        raise TradeRuleError("trade_evidence_ref_required")
-    if len(set(refs)) != len(refs):
-        raise TradeRuleError("trade_evidence_ref_duplicate")
-    return refs
-
-
-def project_order_progress(
-    *,
-    ordered_quantity: object,
-    completed_quantity: object,
-    returned_quantity: object = 0,
-    cancelled: bool = False,
-) -> str:
-    """Project a neutral order-line state without customer-specific policy."""
-
-    ordered = quantity_decimal(ordered_quantity)
-    completed = quantity_decimal(completed_quantity, allow_zero=True)
-    returned = quantity_decimal(returned_quantity, allow_zero=True)
-    if returned > completed:
-        raise TradeRuleError("trade_return_exceeds_completed")
-    if completed > ordered:
-        raise TradeRuleError("trade_completion_exceeds_ordered")
-    if cancelled:
-        return "cancelled"
-    if returned == completed and completed > 0:
-        return "returned"
-    if returned > 0:
-        return "partially_returned"
-    if completed == ordered:
-        return "completed"
-    if completed > 0:
-        return "partial"
-    return "open"
-
-
-def aggregate_order_progress(states: Iterable[str]) -> str:
-    values = tuple(states)
-    if not values:
-        raise TradeRuleError("trade_order_lines_required")
-    if all(value == "cancelled" for value in values):
-        return "cancelled"
-    if all(value == "completed" for value in values):
-        return "completed"
-    if all(value == "returned" for value in values):
-        return "returned"
-    if any(value in {"partially_returned", "returned"} for value in values):
-        return "partially_returned"
-    if any(value in {"partial", "completed"} for value in values):
-        return "partial"
-    return "open"
 
 
 @dataclass(frozen=True)
@@ -313,12 +192,6 @@ def predecessor_tally(rule: PredecessorRule, sent: object, settled: Iterable[obj
 
     planned = Decimal(str(sent or 0))
     return tally_flow(planned, settled, shortfall_tolerance=rule.shortfall_tolerance * planned)
-
-
-def processing_defect_quantity(rule: PredecessorRule, sent: object, settled: Iterable[object]) -> Decimal:
-    """容差内闭合的缺口只作读侧损耗展示，不产生写账事实。"""
-    tally = predecessor_tally(rule, sent, settled)
-    return max(Decimal(0), tally.planned - tally.settled) if tally.settled > 0 and tally.remaining == 0 else Decimal(0)
 
 
 def eligible_predecessor(
@@ -482,84 +355,18 @@ def unique_match(
     return MatchResult(status="ambiguous", candidates=tuple(survivors))
 
 
-OUTSTANDING_REMINDER_MODES = {
-    "off": "全部不提醒",
-    "all": "全部提醒",
-    "parties": "只提醒指定的客户或供应商",
-    "documents": "只提醒指定的单据",
-}
-
-
-@dataclass(frozen=True)
-class OutstandingReminderSwitch:
-    """单据未结清提醒的开关（销售没收款、采购没付款、外发加工没对账共用）。
-
-    结清状态始终显示在单据上；这里只决定要不要报到值班台。由各企业在自己的配置里给，默认全部不提醒。
-    ``parties`` 是往来方正式名，``documents`` 是单据行号（如 ``coating_orders:44``）。
-    """
-
-    mode: str = "off"
-    parties: tuple[str, ...] = ()
-    documents: tuple[str, ...] = ()
-
-    def __post_init__(self) -> None:
-        if self.mode not in OUTSTANDING_REMINDER_MODES:
-            raise TradeRuleError(f"outstanding_reminder_mode_invalid:{self.mode}")
-
-    @property
-    def label(self) -> str:
-        names = self.parties if self.mode == "parties" else self.documents if self.mode == "documents" else ()
-        return OUTSTANDING_REMINDER_MODES[self.mode] + (f"（{'、'.join(names)}）" if names else "")
-
-    def applies(self, *, party: str | None, document: str) -> bool:
-        return (self.mode == "all" or (self.mode == "parties" and str(party or "") in self.parties)
-                or (self.mode == "documents" and document in self.documents))
-
-
-def reconciliation_reversal_blockers(
-    *, invoice_ids: Iterable[Any] = (), payment_allocation_ids: Iterable[Any] = ()
-) -> list[dict[str, Any]]:
-    """Any retained reconciliation requires human handling before a reversal.
-
-    Owners supply their formal current and historical references; revoking a
-    match never authorizes automatic deletion of the original receipt/shipment.
-    """
-    blockers = [
-        {"code": "invoice_reconciled", "invoice_id": identity,
-         "message": "已关联核对发票，须人工处理，不能直接作废"}
-        for identity in invoice_ids
-    ] + [
-        {"code": "payment_reconciled", "allocation_id": identity,
-         "message": "已核对付款/收款，须人工处理，不自动撤销核对"}
-        for identity in payment_allocation_ids
-    ]
-    return sorted({digest_json(row): row for row in blockers}.values(), key=digest_json)
-
-
 __all__ = [
     "FlowTally",
     "MatchResult",
-    "OUTSTANDING_REMINDER_MODES",
-    "OutstandingReminderSwitch",
     "TradeRuleError",
-    "aggregate_order_progress",
-    "allocation_exceeded",
-    "allocation_headroom",
     "bind_command_fields",
-    "business_datetime",
-    "movement_references",
     "canonical_json",
-    "check_decimal_range",
     "decimal_context",
     "decimal_sum",
-    "strict_money",
     "derive_due_at",
     "digest_json",
     "money",
-    "normalized_evidence_refs",
-    "project_order_progress",
     "quantity_decimal",
-    "reconciliation_reversal_blockers",
     "tally_flow",
     "unique_match",
     "PredecessorCandidate",
@@ -567,93 +374,22 @@ __all__ = [
     "PredecessorRule",
     "pick_predecessor",
     "predecessor_tally",
-    "processing_defect_quantity",
 ]
 
 
-def business_datetime(value: object) -> datetime:
-    """Parse an ISO date or aware ISO timestamp in the shared business timezone."""
-    if not isinstance(value, str):
-        raise TradeRuleError("trade_time_invalid")
-    text = value.strip()
-    if text != value:
-        raise TradeRuleError("trade_time_invalid")
-    try:
-        if len(text) == 10 and date.fromisoformat(text).isoformat() == text:
-            parsed = _local_datetime(text, tz=ZoneInfo(BUSINESS_TIMEZONE), cutoff=time.min)
-        else:
-            # fromisoformat also accepts arbitrary Unicode separators. Keep
-            # the standard ISO separator and the existing SQL-space form.
-            if text[10:11] not in {"T", "t", " "}:
-                raise ValueError("ISO date/time separator required")
-            stamp = datetime.fromisoformat(text)
-            if stamp.tzinfo is None or stamp.utcoffset() is None:
-                raise ValueError("timezone required")
-            parsed = _local_datetime(stamp, tz=ZoneInfo(BUSINESS_TIMEZONE), cutoff=time.min)
-        if parsed is None:
-            raise ValueError("ISO date required")
-        return parsed
-    except (ValueError, OverflowError) as exc:
-        raise TradeRuleError("trade_time_invalid") from exc
-
-
-def movement_references(connection: sqlite3.Connection, movement_id: str) -> list[dict[str, object]]:
-    """Read all persisted document references using the schema's foreign keys.
-
-    No dependency on a trade module is needed, including optional future modules.
-    Inventory's own reversal relation is handled by its Owner.
-    """
-    references = []
-    def quote(name: str) -> str:
-        return '"' + name.replace('"', '""') + '"'
-    for (table,) in connection.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"):
-        if table == "material_inventory_events":
-            continue
-        columns = list(connection.execute(f"PRAGMA table_info({quote(table)})"))
-        if table.endswith('_audit_events') and 'payload_json' in {row[1] for row in columns}:
-            for (encoded,) in connection.execute(
-                    f"SELECT payload_json FROM {quote(table)} WHERE json_valid(payload_json) AND json_extract(payload_json, '$.inventory_movement_id')=?",
-                    (movement_id,)):
-                proof = json.loads(encoded)
-                if proof.get('inventory_reference_type') and proof.get('inventory_reference_id'):
-                    references.append({'document_type': proof['inventory_reference_type'],
-                        'document_id': proof['inventory_reference_id'],
-                        **{key: proof[key] for key in ('order_id', 'fulfillment_kind') if key in proof}})
-        primary = [row[1] for row in columns if row[5]]
-        for fk in connection.execute(f"PRAGMA foreign_key_list({quote(table)})"):
-            if fk[2] != "material_inventory_events" or fk[4] != "movement_id":
-                continue
-            for row in connection.execute(f"SELECT * FROM {quote(table)} WHERE {quote(fk[3])}=?", (movement_id,)):
-                record = dict(row)
-                identity = {key: record[key] for key in primary}
-                references.append({"document_type": table,
-                                   "document_id": next(iter(identity.values())) if len(identity) == 1 else identity,
-                                   **{key: record[key] for key in ("order_id", "document_id", "fulfillment_kind") if key in record}})
-    return references
-
-
 __all__ += ["PROCESSING_OPERATIONS", "processing_output_state"]
-from .tax_invoice_effectiveness import (
-    tax_invoice_receivable_amount,
-    INEFFECTIVE_TAX_INVOICE_RISK_TOKENS,
-    INEFFECTIVE_TAX_INVOICE_STATUS_TOKENS,
-    tax_invoice_is_effective,
-)
-__all__ += ["tax_invoice_receivable_amount", "INEFFECTIVE_TAX_INVOICE_RISK_TOKENS", "INEFFECTIVE_TAX_INVOICE_STATUS_TOKENS", "tax_invoice_is_effective"]
-from .reference_comparison import (
-    StageRows, MAX_ROWS_PER_LINK, MAX_DIFFERENCE_ROWS,
-    _link as reference_link, _coverage_link as reference_coverage_link,
-)
-__all__ += ["StageRows", "MAX_ROWS_PER_LINK", "MAX_DIFFERENCE_ROWS", "reference_link", "reference_coverage_link"]
-
+from .tax_invoice_effectiveness import tax_invoice_is_effective
 from .statement_reconciliation import compare_statement_sheet, parse_statement_number
 
 
 def __getattr__(name):
-    if name in {"Movement", "NativeAction"}:
+    if name in {"Movement", "NativeAction", "record_movement"}:
         from . import native_fulfillment
         return getattr(native_fulfillment, name)
+    if name in {"AS_ASKED", "NOT_BOOKED", "NeedsAnswer", "ROUNDING_TAIL", "book", "filled", "ledger_party", "record_waybill", "refused", "structure_movement_party"}:
+        from . import native_direct
+        return getattr(native_direct, name)
     raise AttributeError(name)
 
 
-__all__ += ["Movement", "NativeAction"]
+__all__ += ["AS_ASKED", "Movement", "NOT_BOOKED", "NativeAction", "NeedsAnswer", "ROUNDING_TAIL", "book", "filled", "ledger_party", "refused", "record_movement", "record_waybill", "structure_movement_party", "tax_invoice_is_effective"]

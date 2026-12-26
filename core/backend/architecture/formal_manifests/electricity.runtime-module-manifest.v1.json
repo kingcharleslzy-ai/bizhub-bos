@@ -1,224 +1,8 @@
 {
-  "activation": {
-    "disabled_error_code": "electricity_module_disabled",
-    "mode": "build-time",
-    "retains_existing_data_when_disabled": true
-  },
   "agent_context": {
-    "anomalies": [
-      {
-        "anomaly_id": "sgcc_daily_sync_stale",
-        "business_impact": "May affect module-level attention, dashboard warning, or manual follow-up until formal readback closes it.",
-        "close_rule": "当天成功快照和正式电力表回读闭合",
-        "current_lookup": {
-          "live_fetch_required": false,
-          "mode": "reuse_existing_source",
-          "read_api": "/api/ops/external-sync/status",
-          "source": "external_sync.sgcc_electricity"
-        },
-        "evidence_refs": [
-          "electricity:sync_snapshot",
-          "electricity:business_record",
-          "electricity:health_snapshot"
-        ],
-        "handling_entrypoint": "/api/ops/external-sync/status",
-        "label": "国网日采集滞后",
-        "read_api": "/api/ops/external-sync/status",
-        "severity": "warning",
-        "source": "external_sync.sgcc_electricity"
-      }
-    ],
-    "anomaly_sources": [
-      {
-        "anomaly_id": "sgcc_daily_sync_stale",
-        "attention_sources": [
-          "external_sync_status",
-          "ERPNext ToDo"
-        ],
-        "business_impact": "May affect module-level attention, dashboard warning, or manual follow-up until formal readback closes it.",
-        "evidence_refs": [
-          "electricity:sync_snapshot",
-          "electricity:business_record",
-          "electricity:health_snapshot"
-        ],
-        "handling_entrypoint": "/api/ops/external-sync/status",
-        "read_api": "/api/ops/external-sync/status",
-        "rule_origin": "existing_module_source",
-        "severity": "warning",
-        "source": "external_sync.sgcc_electricity"
-      }
-    ],
-    "attention_sources": [
-      "external_sync_status",
-      "ERPNext ToDo"
-    ],
-    "brainmaps": [
-      "公司数据库脑图/maps/80-ops.md"
-    ],
-    "category": "operations",
-    "contracts": [
-      "docs/current-contracts/external-sync-center.md",
-      "docs/current-contracts/ops-health-contract.md"
-    ],
     "custom_rules": [
       "余额 / 应交金额必须从国网 /userAcc 账户余额页读取。",
       "08:05 后宽限 90 分钟仍无当天成功快照时显示 daily_sync_stale。"
-    ],
-    "data_sources": [
-      "sgcc_electricity_sync.json",
-      "electricity_accounts",
-      "electricity_daily_usages",
-      "electricity_sync_batches"
-    ],
-    "display_name": "电力 / 国网",
-    "entities": [
-      "electricity_account",
-      "daily_usage",
-      "monthly_summary",
-      "balance_snapshot",
-      "sync_batch"
-    ],
-    "evidence_refs": [
-      {
-        "access_method": "read-only health API/script output",
-        "description": "脱敏国网采集状态快照。",
-        "evidence_type": "health_snapshot",
-        "fields": [
-          "overall_status",
-          "alerts_json",
-          "checks_json",
-          "module_digest_json",
-          "generated_at"
-        ],
-        "legacy_type": "sgcc_snapshot",
-        "locator": {
-          "kind": "table_or_artifact",
-          "value": "sgcc_electricity_sync.json"
-        },
-        "not_found": {
-          "next_steps": [
-            "Confirm the module_id and evidence ref/type.",
-            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
-            "Check the module contract before treating missing evidence as a business fact."
-          ],
-          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
-        },
-        "owner": "backend/modules/platform/operations/ops_health_contract.py",
-        "read_api": "/api/ops/external-sync/status or scripts/check_tencent_live_runtime_health.py --json",
-        "ref": "electricity:sync_snapshot",
-        "schema_version": "module_evidence_ref.v1",
-        "source": "sgcc_electricity_sync.json",
-        "tables": [],
-        "type": "health_snapshot"
-      },
-      {
-        "access_method": "formal read API or ERPNext readonly read tools (erpnext MCP)",
-        "description": "电力 / 国网 formal read API record pointer.",
-        "evidence_type": "business_record",
-        "fields": [
-          "id",
-          "business_date",
-          "status",
-          "source_message_id"
-        ],
-        "legacy_type": null,
-        "locator": {
-          "kind": "api",
-          "value": "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity"
-        },
-        "not_found": {
-          "next_steps": [
-            "Confirm the module_id and evidence ref/type.",
-            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
-            "Check the module contract before treating missing evidence as a business fact."
-          ],
-          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
-        },
-        "owner": "module owner / existing backend read API",
-        "read_api": "module read_api",
-        "ref": "electricity:business_record",
-        "schema_version": "module_evidence_ref.v1",
-        "source": "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity",
-        "tables": [],
-        "type": "business_record"
-      },
-      {
-        "access_method": "read-only health API/script output",
-        "description": "电力 / 国网 health / attention source pointer.",
-        "evidence_type": "health_snapshot",
-        "fields": [
-          "overall_status",
-          "alerts_json",
-          "checks_json",
-          "module_digest_json",
-          "generated_at"
-        ],
-        "legacy_type": null,
-        "locator": {
-          "kind": "table_or_artifact",
-          "value": "external_sync.sgcc_electricity"
-        },
-        "not_found": {
-          "next_steps": [
-            "Confirm the module_id and evidence ref/type.",
-            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
-            "Check the module contract before treating missing evidence as a business fact."
-          ],
-          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
-        },
-        "owner": "backend/modules/platform/operations/ops_health_contract.py",
-        "read_api": "/api/ops/external-sync/status or scripts/check_tencent_live_runtime_health.py --json",
-        "ref": "electricity:health_snapshot",
-        "schema_version": "module_evidence_ref.v1",
-        "source": "external_sync.sgcc_electricity",
-        "tables": [],
-        "type": "health_snapshot"
-      },
-      {
-        "access_method": "read-only artifact pointer; do not execute runner",
-        "description": "电力 / 国网 existing runner or script output artifact pointer.",
-        "evidence_type": "runner_artifact",
-        "fields": [
-          "artifact_ref",
-          "summary_json",
-          "status",
-          "error",
-          "created_at"
-        ],
-        "legacy_type": null,
-        "locator": {
-          "kind": "table_or_artifact",
-          "value": "backend/modules/electricity/electricity_service.py + scripts/run_sgcc_electricity_sync.py"
-        },
-        "not_found": {
-          "next_steps": [
-            "Confirm the module_id and evidence ref/type.",
-            "Use the listed formal API with auth, or the erpnext MCP read tools (list_documents/get_document) for the current ERPNext record.",
-            "Check the module contract before treating missing evidence as a business fact."
-          ],
-          "reason": "No live evidence was fetched by this tool; use the listed owner/API/table to read current evidence."
-        },
-        "owner": "existing agent/script runner owner",
-        "read_api": "runner output summary or registered artifact path",
-        "ref": "electricity:runner_artifact",
-        "schema_version": "module_evidence_ref.v1",
-        "source": "backend/modules/electricity/electricity_service.py + scripts/run_sgcc_electricity_sync.py",
-        "tables": [
-          "workflow_artifacts",
-          "mail_agent_runs",
-          "resident_ai_action_logs"
-        ],
-        "type": "runner_artifact"
-      }
-    ],
-    "evidence_types": [
-      "business_record",
-      "health_snapshot",
-      "runner_artifact"
-    ],
-    "health_sources": [
-      "external_sync.sgcc_electricity",
-      "sgcc_electricity_sync.json"
     ],
     "metrics": [
       {
@@ -520,215 +304,50 @@
         ],
         "unit": "天"
       }
-    ],
-    "productization": {
-      "bizhub_specific_rules": [
-        "企业用电账户、国网页面风控"
-      ],
-      "foundation_capabilities": [
-        "能源采集",
-        "日用电",
-        "账单",
-        "余额"
-      ],
-      "plugin_shape": "能源管理模块"
-    },
-    "read_api_effects": [
-      {
-        "api": "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity",
-        "method": "GET",
-        "effect": "pure_read",
-        "reason": "Audited 2026-10-31 against the route code: the GET path reaches no commit, report import or snapshot rebuild.",
-        "strict_live_readonly_allowed": true,
-        "writes": []
-      },
-      {
-        "api": "/api/v2/method/frappe.desk.query_report.run?report_name=Office%20Electricity",
-        "method": "GET",
-        "effect": "pure_read",
-        "reason": "Audited 2026-10-31 against the route code: the GET path reaches no commit, report import or snapshot rebuild.",
-        "strict_live_readonly_allowed": true,
-        "writes": []
-      }
-    ],
-    "schema_version": "bizhub.agent-module-context.v1",
-    "summary": "国网日用电、账单、余额、能效和采集健康。"
-  },
-  "capabilities": {
-    "provides": [
-      "electricity.read",
-      "electricity.owner-delegation",
-      "operations.external_sync.electricity"
-    ],
-    "requires": [
-      "kernel.profile-registry"
     ]
   },
   "dependencies": [
     "kernel.profile_registry",
-    "kernel.rule_governance",
     "master_data",
     "platform.agent_runtime",
     "platform.operations"
   ],
-  "implementation_dependencies": [
-    {
-      "formal_module_dependency": false,
-      "relationship": "delegated_existing_writer",
-      "source_ref": "scripts/import_sgcc_electricity_snapshot.py:main"
-    },
-    {
-      "formal_module_dependency": false,
-      "relationship": "delegated_existing_writer",
-      "source_ref": "scripts/run_sgcc_electricity_sync.py:main"
-    },
-    {
-      "formal_module_dependency": false,
-      "relationship": "delegated_existing_writer",
-      "source_ref": "scripts/sgcc_bizhub_dry_run.py:main"
-    }
-  ],
   "module_id": "electricity",
-  "module_version": "0.1.0-mcl3",
-  "ownership": {
-    "models": [],
-    "record_types": [
-      {
-        "canonical_writer": "scripts/import_sgcc_electricity_snapshot.py:import_plan",
-        "owner_ref": "electricity:snapshot-import-owner",
-        "record_type": "electricity_snapshot_import"
-      }
-    ],
-    "tables": [
-      {
-        "mode": "delegated_writer",
-        "owner_ref": "electricity:snapshot-import-owner",
-        "table": "electricity_accounts"
-      },
-      {
-        "mode": "delegated_writer",
-        "owner_ref": "electricity:snapshot-import-owner",
-        "table": "electricity_daily_usages"
-      },
-      {
-        "mode": "delegated_writer",
-        "owner_ref": "electricity:snapshot-import-owner",
-        "table": "electricity_monthly_summaries"
-      },
-      {
-        "mode": "delegated_writer",
-        "owner_ref": "electricity:snapshot-import-owner",
-        "table": "electricity_bill_details"
-      },
-      {
-        "mode": "delegated_writer",
-        "owner_ref": "electricity:snapshot-import-owner",
-        "table": "electricity_balance_snapshots"
-      },
-      {
-        "mode": "delegated_writer",
-        "owner_ref": "electricity:snapshot-import-owner",
-        "table": "electricity_sync_batches"
-      }
-    ]
-  },
   "package": {
     "backend": "backend.modules.electricity",
-    "frontend_entry": null,
     "public_api": "backend.modules.electricity.public:module_is_enabled",
     "source_paths": [
       "backend/schemas/electricity.py"
     ]
   },
   "schema_version": "bizhub.runtime-module-manifest.v1",
-  "source": {
-    "commit": "d4588ce03b88f689dcf3d7f3027613616230414d",
-    "kind": "generic"
-  },
   "surfaces": {
-    "actions": [
-      {
-        "action_id": "electricity:read_context",
-        "business_fact_write_enabled": false,
-        "execution_enabled": false,
-        "owner_ref": "electricity:action-provider",
-        "record_types": []
-      },
-      {
-        "action_id": "electricity:collect_evidence",
-        "business_fact_write_enabled": false,
-        "execution_enabled": false,
-        "owner_ref": "electricity:action-provider",
-        "record_types": []
-      },
-      {
-        "action_id": "electricity:preview_business_apply",
-        "business_fact_write_enabled": false,
-        "execution_enabled": false,
-        "owner_ref": "electricity:action-provider",
-        "record_types": [
-          "electricity_snapshot_import"
-        ]
-      },
-      {
-        "action_id": "electricity:record_attention",
-        "business_fact_write_enabled": false,
-        "execution_enabled": false,
-        "owner_ref": "electricity:action-provider",
-        "record_types": []
-      }
-    ],
-    "execution_entrypoints": [
-      {
-        "access": "mutating",
-        "gate_required": true,
-        "kind": "external_scheduler_script",
-        "ref": "scripts/run_sgcc_electricity_sync.py:main"
-      },
-      {
-        "access": "mutating",
-        "gate_required": true,
-        "kind": "external_scheduler_script",
-        "ref": "scripts/import_sgcc_electricity_snapshot.py:main"
-      },
-      {
-        "access": "mutating",
-        "gate_required": true,
-        "kind": "canonical_service_writer",
-        "ref": "scripts/import_sgcc_electricity_snapshot.py:import_plan"
-      },
-      {
-        "access": "read_only",
-        "gate_required": true,
-        "kind": "external_scheduler_script",
-        "ref": "scripts/sgcc_bizhub_dry_run.py:main"
-      },
-      {
-        "access": "read_only",
-        "gate_required": false,
-        "kind": "read_only_projection",
-        "ref": "frontend/src/erpnext/electricity.ts:useElectricityPage"
-      },
-      {
-        "access": "read_only",
-        "gate_required": false,
-        "kind": "read_only_projection",
-        "ref": "frontend/src/erpnext/electricity.ts:useElectricityMonthDetail"
-      }
-    ],
-    "jobs": [],
-    "mcp_tools": [],
-    "migrations": [],
-    "routes": [],
-    "startup_hooks": [],
     "ui_routes": [
       {
-        "frontend_entry": "frontend/src/views/OpsElectricityView.vue",
         "navigation_catalog_id": "section.office",
         "navigation_key": "用电",
         "path": "/ops/electricity",
         "surface_id": "management_web"
       }
+    ]
+  },
+  "ownership": {
+    "record_types": [
+      {
+        "canonical_writer": "scripts/import_sgcc_electricity_snapshot.py:import_plan",
+        "owner_ref": "electricity:snapshot-import-owner",
+        "record_type": "electricity_snapshot_import"
+      }
+    ]
+  },
+  "activation": {
+    "disabled_error_code": "electricity_module_disabled"
+  },
+  "capabilities": {
+    "provides": [
+      "electricity.read",
+      "electricity.owner-delegation",
+      "operations.external_sync.electricity"
     ]
   }
 }

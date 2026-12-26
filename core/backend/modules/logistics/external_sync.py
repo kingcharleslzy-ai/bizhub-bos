@@ -20,7 +20,6 @@ from backend.modules.platform.operations.public import (
     ExternalSyncContribution,
     ExternalSyncSource,
     SyncSchedule,
-    _browser_tab_detail,
     _confirmed_failure,
     _first_existing,
     _iso,
@@ -31,11 +30,10 @@ from backend.modules.platform.operations.public import (
 )
 
 SF_LAAS_ROUTE_SYNC_PATH_ENV = "BIZHUB_SF_LAAS_ROUTE_SYNC_PATH"
-SF_LAAS_LOGIN_HEALTH_PATH_ENV = "BIZHUB_SF_LAAS_LOGIN_HEALTH_PATH"
 DEFAULT_MAC_SF_STATE_DIR = MAC_STATE_ROOT / "sf-laas-sync"
-# 上班时段 08:00–18:30 每 10 分钟；连续错过 6 次（约 1 小时）要人处理。
+# 正式机 bizhub-sf-laas-route-sync.timer：上班时段 08:00–18:30 每 10 分钟；连续错过 6 次（约 1 小时）要人处理。
 SF_ROUTE_SCHEDULE = SyncSchedule(
-    label="工作时段每 10 分钟；CDP 每 180 秒",
+    label="工作时段每 10 分钟",
     every_minutes=10,
     window=(time(8, 0), time(18, 30)),
     grace_minutes=20,
@@ -46,59 +44,7 @@ SF_ROUTE_HARD_FAILURE_MIN_CONSECUTIVE = 2
 SF_ROUTE_FIRST_FAILURE_GRACE_MINUTES = 15
 
 
-def _sf_laas_supervisor_detail(*, local_health_dir: Path) -> dict[str, Any]:
-    configured_path = os.environ.get(SF_LAAS_LOGIN_HEALTH_PATH_ENV)
-    candidates = [Path(configured_path).expanduser()] if configured_path else [
-        local_health_dir / "sf_laas_login_health.json",
-        DEFAULT_MAC_SF_STATE_DIR / "sf_laas_login_health.json",
-    ]
-    source_path, payload = _first_existing(candidates)
-    if not payload:
-        return {
-            "status": "missing",
-            "ok": False,
-            "source_path": None,
-            "expected_paths": [str(item) for item in candidates],
-            "cutover_mode": "unknown",
-            "cutover_status": "supervisor_health_missing",
-            "cutover_message_zh": "supervisor 健康快照缺失，不能判断顺丰迁移状态",
-        }
-
-    checked_at = _parse_datetime(payload.get("checked_at"))
-    shadow = payload.get("sf_route_shadow") if isinstance(payload.get("sf_route_shadow"), dict) else {}
-    sync = payload.get("sf_route_sync") if isinstance(payload.get("sf_route_sync"), dict) else {}
-    shadow_enabled = bool(shadow.get("enabled"))
-    sync_enabled = bool(sync.get("enabled"))
-    if sync_enabled:
-        cutover_mode = "supervisor_active"
-        cutover_status = "cutover_applied"
-        message = "顺丰正式采集已由 external-sync supervisor 执行"
-    elif shadow_enabled:
-        cutover_mode = "shadow_observation"
-        cutover_status = "waiting_shadow_audit"
-        message = "顺丰迁移处于 shadow 观察中，旧顺丰后台仍负责正式采集"
-    else:
-        cutover_mode = "legacy_only"
-        cutover_status = "shadow_disabled"
-        message = "顺丰正式采集仍由旧 LaunchAgent 执行，supervisor shadow 未开启"
-
-    return {
-        "status": payload.get("status"),
-        "ok": bool(payload.get("ok")),
-        "source_path": str(source_path) if source_path else None,
-        "checked_at": _iso(checked_at),
-        "cutover_mode": cutover_mode,
-        "cutover_status": cutover_status,
-        "cutover_message_zh": message,
-        "shadow_enabled": shadow_enabled,
-        "shadow_status": shadow.get("status"),
-        "shadow_next_due_after": shadow.get("next_due_after"),
-        "sync_enabled": sync_enabled,
-        "sync_status": sync.get("status"),
-    }
-
-
-def _sf_laas_status(now: datetime, *, local_health_dir: Path, browser_tabs: dict[str, Any] | None = None) -> dict[str, Any]:
+def _sf_laas_status(now: datetime, *, local_health_dir: Path) -> dict[str, Any]:
     configured_path = os.environ.get(SF_LAAS_ROUTE_SYNC_PATH_ENV)
     candidates = [Path(configured_path).expanduser()] if configured_path else [
         local_health_dir / "sf_laas_route_sync.json",
@@ -108,9 +54,8 @@ def _sf_laas_status(now: datetime, *, local_health_dir: Path, browser_tabs: dict
     links = {
         "business_page": "/logistics",
         "contract": "docs/current-contracts/logistics.md",
-        "runbook": "docs/current-contracts/logistics.md#cdp-存活探测",
+        "runbook": "docs/current-contracts/logistics.md#顺丰采集",
     }
-    supervisor_detail = _sf_laas_supervisor_detail(local_health_dir=local_health_dir)
     if not payload:
         return _source_status(
             now=now,
@@ -129,8 +74,6 @@ def _sf_laas_status(now: datetime, *, local_health_dir: Path, browser_tabs: dict
             human_action_zh=logistics_policy().sync_health_hint,
             detail={
                 "expected_paths": [str(item) for item in candidates],
-                "supervisor": supervisor_detail,
-                "browser": _browser_tab_detail(browser_tabs or {}, "sf_laas"),
             },
         )
 
@@ -172,7 +115,7 @@ def _sf_laas_status(now: datetime, *, local_health_dir: Path, browser_tabs: dict
         else:
             error_message = "顺丰页面需要手动完成安全验证" if hard_failure else "顺丰首次采集疑似安全验证，等待下一轮确认"
         needs_human = hard_failure
-        human_action = "打开顺丰专用 Chrome profile 检查登录或安全验证"
+        human_action = "打开正式机内网浏览器检查顺丰登录或安全验证"
     elif payload.get("ok") is False and error_code is None:
         status = "warning"
         severity = "warning"
@@ -213,18 +156,12 @@ def _sf_laas_status(now: datetime, *, local_health_dir: Path, browser_tabs: dict
             "skipped_import_reason": payload.get("skipped_import_reason"),
             "login_recovery_attempted": login_recovery_attempted,
             "awaiting_retry_confirmation": awaiting_retry_confirmation,
-            "supervisor": supervisor_detail,
-            "browser": _browser_tab_detail(browser_tabs or {}, "sf_laas"),
         },
     )
 
 
 async def _sf_laas_source_status(context: ExternalSyncContext) -> dict[str, Any]:
-    return _sf_laas_status(
-        context.now,
-        local_health_dir=context.local_health_dir,
-        browser_tabs=context.browser_tabs,
-    )
+    return _sf_laas_status(context.now, local_health_dir=context.local_health_dir)
 
 
 def external_sync_contribution() -> ExternalSyncContribution:

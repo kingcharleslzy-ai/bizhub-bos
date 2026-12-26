@@ -1,4 +1,4 @@
-"""设置页“团队成员与岗位”：老板给普通员工建号、停用/启用、改登录名、重置密码、换普通岗位（事项 #241）。
+"""设置“成员和权限”：老板给普通员工建号、停用/启用、改登录名、重置密码、换普通岗位（事项 #241）。
 
 只做转一手，账号还是 ERPNext 自带的 User 单据（FINAL-PLAN 3.5）：
 - 一律用当前登录管理员本人的账本会话（``verified_session_client``），绝不借后端程序钥匙；本人要原生持有
@@ -27,6 +27,7 @@ from backend.config import settings
 from backend.routers.auth import (
     ENTRY_ROLES,
     ERPNEXT_VIEWER_ROLE,
+    FINANCE_ROLE,
     MACHINE_ACCOUNT_PATTERN,
     MACHINE_ROLES,
     RESERVED_ERPNEXT_USERS,
@@ -39,18 +40,22 @@ router = APIRouter(prefix="/team-accounts", tags=["team-accounts"])
 ADMIN_ROLE = "System Manager"
 PAGE_WRITE_ROLE = "BizHub 页面写账"
 QUERY_VIEWER_ROLE = "BizHub 只读查询"
-# ERPNext 自动给的角色，不算岗位（读角色行时可能带上）。
-_AUTOMATIC_ROLES = frozenset({"All", "Guest", "Desk User"})
-# 普通岗位（FINAL-PLAN 3.5 表）：键 → (岗位名, 精确角色集合)。录单三岗可以兼任；只读、电视号只能单独一个角色。
+# ERPNext 自动给的角色，不算岗位（读角色行时可能带上）。“Employee”是员工档案里填了登录账号时它给的。
+_AUTOMATIC_ROLES = frozenset({"All", "Guest", "Desk User", "Employee"})
+# 普通岗位（FINAL-PLAN 3.5 表）：键 → (岗位名, 精确角色集合)。录单三岗和财务可以兼任（小公司常一人兼两样）；只读、电视号只能单独一个角色。
+# 财务（#4795）：网页门口认“BizHub 财务”，能记哪些账用 ERPNext 自带的“会计”，点得动入账按钮靠“页面写账”。
+# 不用“会计经理”：它能进账本后台、改公司和账务设置，那是老板的事。
 # 电视号必须单角色“BizHub 只读查看”：后端只在角色恰好等于它时才当大屏账号（auth.py dashboard_only）。
 POSTS: dict[str, tuple[str, frozenset[str]]] = {
     "sales_entry": ("销售录单员", frozenset({"BizHub 销售录单"})),
     "warehouse_entry": ("仓管收发货员", frozenset({"BizHub 仓管录单"})),
     "purchase_entry": ("采购录单员", frozenset({"BizHub 采购录单"})),
+    "finance": ("财务", frozenset({FINANCE_ROLE, "Accounts User", PAGE_WRITE_ROLE})),
     "viewer": ("只读查看员", frozenset({QUERY_VIEWER_ROLE})),
     "screen_viewer": ("电视大屏只读号", frozenset({ERPNEXT_VIEWER_ROLE})),
 }
 _ENTRY_POSTS = ("sales_entry", "warehouse_entry", "purchase_entry")
+_COMBINABLE_POSTS = (*_ENTRY_POSTS, "finance")
 # 电视号几台电视共用一个账号同时在线（上游默认只许 2 个会话）。
 SCREEN_SESSIONS = 5
 USERNAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{1,30}$")
@@ -77,15 +82,15 @@ def _privileged_roles() -> frozenset[str]:
 
 
 def post_for_roles(roles: frozenset[str]) -> list[str] | None:
-    """角色集合正好是某个普通岗位（或录单岗兼任）时回岗位键，否则 None（自定义权限，只读展示）。"""
+    """角色集合正好是某个普通岗位（或能兼任的几个岗）时回岗位键，否则 None（自定义权限，只读展示）。"""
     if not roles:
         return None
     for key, (_label, wanted) in POSTS.items():
-        if key not in _ENTRY_POSTS and roles == wanted:
+        if key not in _COMBINABLE_POSTS and roles == wanted:
             return [key]
-    entry = [key for key in _ENTRY_POSTS if POSTS[key][1] <= roles]
-    if entry and roles == frozenset().union(*(POSTS[key][1] for key in entry)):
-        return entry
+    held = [key for key in _COMBINABLE_POSTS if POSTS[key][1] <= roles]
+    if held and roles == frozenset().union(*(POSTS[key][1] for key in held)):
+        return held
     return None
 
 
@@ -93,7 +98,7 @@ def roles_for_posts(posts: list[str]) -> frozenset[str]:
     keys = list(dict.fromkeys(posts))
     if not keys or any(key not in POSTS for key in keys):
         raise TeamRefused("请选择一个普通岗位", 422)
-    if len(keys) > 1 and any(key not in _ENTRY_POSTS for key in keys):
+    if len(keys) > 1 and any(key not in _COMBINABLE_POSTS for key in keys):
         raise TeamRefused("只读查看员、电视大屏号不能和别的岗位兼任", 422)
     return frozenset().union(*(POSTS[key][1] for key in keys))
 
@@ -105,14 +110,15 @@ def lock_reason(doc: Mapping[str, Any], me: str) -> str | None:
     if name in RESERVED_ERPNEXT_USERS:
         return "系统内置账号"
     if "api_key" not in doc:
-        return "无法核实是否由后台密钥托管"
+        return "没核到是不是程序在用，先不能改"
     if doc.get("api_key"):
-        return "后台密钥托管"
+        return "程序在用，改了会断开"
     if MACHINE_ACCOUNT_PATTERN.match(name) or roles & MACHINE_ROLES:
-        return "系统服务账号"
+        return "系统自己用"
     if name == me:
-        return "当前登录的本人账号"
-    if roles & _privileged_roles():
+        return "您自己，在“我的账号”里改"
+    # 财务岗自带“页面写账”，不因此算管理员，否则老板停用不了他、重置不了密码；没挂财务岗却有页面写账的照旧锁。
+    if (roles - POSTS["finance"][1] if FINANCE_ROLE in roles else roles) & _privileged_roles():
         return "管理员账号，请在账本后台维护"
     return None
 
@@ -182,9 +188,9 @@ async def _admin_session(claims, request: Request, *, write: bool):
 
 
 def _ledger_text(message: str) -> str:
-    # 账本报错带“POST /api/resource/User → 417：”这类前缀，页面只要后半句原因。
-    text = message.split("：", 1)[-1] if "→" in message else message
-    return re.sub(r"<[^>]+>", " ", text).strip()[:300] or "账本没有接受这次修改"
+    from .public import refusal_text
+
+    return refusal_text(message)[:300] or "账本没有接受这次修改"
 
 
 async def _get_list(erp, doctype: str, fields: list[str], filters: list, **extra) -> list[dict]:
@@ -221,6 +227,11 @@ async def _live_user(erp, name: str) -> dict:
     doc = await erp.get("User", name, live=True)
     if doc.get("name") != name:
         raise TeamRefused("没有读到这个账号，请刷新后再试", 404)
+    if "api_key" not in doc:
+        # 单据接口不输出空值栏：没挂钥匙的账号读回来就是缺这一栏，和“没权限看”分不开。列表接口有权看就会带出空值，用它分清。
+        rows = await _get_list(erp, "User", ["name", "api_key"], [["name", "=", name]])
+        if len(rows) == 1 and "api_key" in rows[0]:
+            doc = {**doc, "api_key": rows[0]["api_key"]}
     return doc
 
 
@@ -262,6 +273,22 @@ async def _entry_roles_status(erp) -> dict:
             "cost_pending": bool(preview["cost_setters"] or any(op.get("permlevel") == 1 for op in preview["operations"]))}
 
 
+async def _open_posts(erp, roles: frozenset[str]) -> None:
+    """要给人的岗位角色都得在、权限都得开通。财务角色缺了就用老板本人的登录当场开通：
+    为什么不并进“开通录单角色”：并进去后，老客户升级完录单三岗会先变成“没开通”，得再点一次才能接着用。"""
+    from .public import opening_setup
+
+    if FINANCE_ROLE in roles:
+        result = await opening_setup.finance_role_apply(erp)
+        if result["problems"]:
+            raise TeamRefused("财务岗位的权限没有开通成：" + "；".join(result["problems"]))
+    for role in roles:
+        if not await _role_exists(erp, role):
+            raise TeamRefused(f"本站还没有「{role}」这个岗位角色，请先点“准备录单岗位”，或在账本后台建好")
+    if roles & set(ENTRY_ROLES) and (await _entry_roles_status(erp))["status"] != "already_done":
+        raise TeamRefused("录单角色权限还没开通完，请先点“准备录单岗位”")
+
+
 async def _role_exists(erp, role: str) -> bool:
     return bool(await _get_list(erp, "Role", ["name"], [["name", "=", role], ["disabled", "=", 0]]))
 
@@ -288,6 +315,7 @@ async def team_context(request: Request, claims=Depends(require_auth)):
         "editable_on_this_surface": _surface_is_desktop(request),
         "posts": [{"key": key, "label": label, "roles": sorted(roles),
                    "available": (entry_roles["status"] == "already_done" if key in _ENTRY_POSTS
+                                 else True if key == "finance"  # 选了就当场开通，见 _open_posts
                                  else screen_role if key == "screen_viewer" else viewer_role)}
                   for key, (label, roles) in POSTS.items()],
         "members": members,
@@ -337,7 +365,7 @@ class CreateMemberIn(BaseModel):
     full_name: str = Field(min_length=1, max_length=60)
     username: str = Field(min_length=2, max_length=31)
     email: str = Field(default="", max_length=140)
-    posts: list[str] = Field(min_length=1, max_length=3)
+    posts: list[str] = Field(min_length=1, max_length=4)
     password: str = Field(min_length=1, max_length=128, repr=False)
 
 
@@ -359,15 +387,11 @@ async def team_create_member(payload: CreateMemberIn, request: Request, claims=D
         name = email or (f"{username}@{site}" if site else "")
         if not name:
             raise TeamRefused("本站没配站点地址，请填写员工邮箱", 422)
-        for role in roles:
-            if not await _role_exists(erp, role):
-                raise TeamRefused(f"本站还没有「{role}」这个岗位角色，请先开通录单角色或在账本后台建好")
-        if roles & set(ENTRY_ROLES) and (await _entry_roles_status(erp))["status"] != "already_done":
-            raise TeamRefused("录单角色权限还没开通完，请先点“开通录单角色”")
+        await _open_posts(erp, roles)
         if await _username_taken(erp, username) or await _username_taken(erp, name):
             raise TeamRefused("这个登录用户名或邮箱已经有人用了，请换一个")
         doc: dict[str, Any] = {
-            "email": name, "first_name": payload.full_name, "username": username, "enabled": 0,
+            "email": name, "first_name": payload.full_name, "username": username, "enabled": 0, "language": "zh",
             "send_welcome_email": 0, "new_password": payload.password,
             "roles": [{"role": role} for role in sorted(roles)], "role_profiles": [],
         }
@@ -403,7 +427,7 @@ class UpdateMemberIn(BaseModel):
     name: str = Field(min_length=1, max_length=140)
     modified: str = Field(min_length=1, max_length=40)
     username: str | None = Field(default=None, max_length=31)
-    posts: list[str] | None = Field(default=None, max_length=3)
+    posts: list[str] | None = Field(default=None, max_length=4)
 
 
 @router.post("/update")
@@ -429,13 +453,10 @@ async def team_update_member(payload: UpdateMemberIn, request: Request, claims=D
             if doc.get("role_profiles") or doc.get("role_profile_name") or post_for_roles(_roles_of(doc)) is None:
                 raise TeamRefused("这个账号是自定义权限，请在账本后台维护岗位", 403)
             roles = roles_for_posts(payload.posts)
-            for role in roles:
-                if not await _role_exists(erp, role):
-                    raise TeamRefused(f"本站还没有「{role}」这个岗位角色")
-            if roles & set(ENTRY_ROLES) and (await _entry_roles_status(erp))["status"] != "already_done":
-                raise TeamRefused("录单角色权限还没开通完，请先点“开通录单角色”")
+            await _open_posts(erp, roles)
             if roles != _roles_of(doc):
-                values["roles"] = [{"role": role} for role in sorted(roles)]
+                kept = {row.get("role") for row in doc.get("roles") or []} & {"Employee"}  # 换岗不丢员工档案给的角色
+                values["roles"] = [{"role": role} for role in sorted(roles | kept)]
                 if ERPNEXT_VIEWER_ROLE in roles | _roles_of(doc):
                     # 换成电视号要放开 5 台同时在线；从电视号换走回到上游默认 2。
                     values["simultaneous_sessions"] = SCREEN_SESSIONS if ERPNEXT_VIEWER_ROLE in roles else 2

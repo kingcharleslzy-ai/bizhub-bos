@@ -1,11 +1,11 @@
 ---
 name: work-item-triage-and-drafting
-description: 异常待办根因排查与合规起草确认卡：答复值班台、关关注、改账新建单据/价目/收付款、调阈值预演及改厂规。
+description: 异常待办根因排查与合规起草确认卡：答复值班台、关关注、改账新建单据/价目/收付款、及调阈值预演。
 ---
 
 # 异常待办排查与合规起草确认卡 SOP
 
-遇到待办/关注异常排查，或用户提出答复待办、关关注、修改/新建单据、调价目表、新建主档、记收付款、调业务阈值、改企业厂规时，严格按以下规则执行：
+遇到待办/关注异常排查，或用户提出答复待办、关关注、修改/新建单据、调价目表、新建主档、记收付款、调业务阈值时，严格按以下规则执行：
 
 ## 一、待办与异常根因排查
 1. 先查待办（`ToDo`）及其关联单据与上下文，调 `trace_document_chain` 补齐上下游单据与原始附件。
@@ -17,7 +17,7 @@ description: 异常待办根因排查与合规起草确认卡：答复值班台�
    - 先核实待办编号（`item_key` 或 `ToDo` 编号），调用 `preview_work_item_action_card`（`action_id` 如 `answer_duty` / `close` / `as_is` / `restore`，附用户原话与原因）。
 2. **修改已有单据或核销行**：
    - 先只读查清原单字段与当前值，调用 `preview_business_edit_card(dataset_key="erpnext.document", row_key="单据类型:单号", patch_json='{"fields": {...}, "rows": [...]}', owner_quote=..., create=False)`。
-   - 草稿单（`docstatus=0`）严禁物理删除，一律按安全壳口径标记弃用并保留改前快照。
+   - 草稿单（`docstatus=0`）严禁物理删除，一律标记弃用并保留改前快照。
 3. **新建单据、价目表（`Item Price`）、三主档（`Customer`/`Supplier`/`Item`）或收付款（`Payment Entry`）**：
    - 新建只填业务栏位，查表标有 `system_managed` 的系统栏即使必填也不要传。
    - 预演明确指出字段或步骤怎么改时，按提示修正参数后再预演一次。
@@ -26,10 +26,13 @@ description: 异常待办根因排查与合规起草确认卡：答复值班台�
    - 一次新建或修改 2～6 张关联单据，先查清各单所需字段，再用一张卡预演，传 `create=true, dataset_key="erpnext.document", row_key="", patch_json='{"steps":[...]}'`。
      每步新建写 `{"patch":{"doctype":"...","fields":{...}}}`，修改写 `{"row_key":"单据类型:单号","patch":{"fields":{...}}}`，不含作废。
 4. **调整巡检天数或业务阈值**：
-   - 必须先调用 `preview_threshold_impact(threshold_key, new_value)` 跑 8 秒有界历史预演（近 120 天受影响单数与前 5 条真单样例）；
+   - 必须先调用 `preview_threshold_impact(threshold_key, new_value)` 跑 8 秒有界历史预演（受影响单数与前 5 条真单样例）；
    - 再调用 `preview_business_edit_card(dataset_key="owner_thresholds", row_key="<模块>/<阈值键>", patch_json='{"value": 新值}', owner_quote=...)`。
-5. **新增或修改企业自定义厂规**：
-   - 严禁改写自动生成段或程序代码，先读清当前人工段原文，再调用 `preview_business_edit_card(dataset_key="enterprise.agent_manual", row_key="default", patch_json='{"manual_rules": "完整中文厂规"}', owner_quote=...)`。
+5. **以后都照这样办的规矩**（“送货单没写单价先问我”）：
+   - 用 `preview_customize_card`，写法 `[{"item": "rules", "action": "add", "text": "…"}]`，照用户的说法写，一件事一条；停用、删掉照抄现有那条。
+6. **别名**（“老王就是王氏五金”）：
+   - 先查清是哪个客户、供方或货品；查不到或不止一个就问一句。已经有这个叫法的就直说。
+   - 再调用 `preview_business_edit_card(dataset_key="erpnext.document", row_key="Customer:名字", patch_json='{"rows": [{"row": "+bizhub_aliases", "alias": "老王"}]}')`；供方是 `Supplier`，货品是 `Item`。
 
 ## 三、起草后铁律
 - 只读账号不得起草写操作确认卡，直接说明权限边界。

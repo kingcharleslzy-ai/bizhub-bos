@@ -29,7 +29,7 @@ onMounted(() => void load())
 </script>
 
 <template>
-  <SettingsHeader class="settings-heading" title="个人账号与安全" />
+  <SettingsHeader class="settings-heading" title="我的账号" />
   <SettingsBody class="settings-body">
     <div class="personal-account">
       <p v-if="loading" class="account-note" role="status">正在读取个人账号…</p>

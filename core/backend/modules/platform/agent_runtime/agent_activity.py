@@ -3,6 +3,7 @@
 网页、后台读单是不同进程，正在跑的状态各在各的内存里，所以开工、换步、收工各记一笔到
 ``data/agent-team/activity.json``（和主备调度同一把文件锁、原子替换）。一件活一次开工、两三次换步、
 一次收工，量很小。进程崩了没来得及收工的，最后一次更新 15 分钟后自动不算。
+沙盒里的值班台写不了那个目录，记在它自己的状态目录，读的时候一起看；旧单回放不是真助手在干活，不记。
 记不进去只写一行日志，不影响助手干活。
 """
 
@@ -31,8 +32,10 @@ def _now_text() -> str:
 
 
 def _change(token: str, update: dict[str, Any] | None) -> None:
+    if settings.agent_usage_replay:
+        return
     try:
-        with routing._locked() as directory:
+        with routing._locked(routing.usage_dir()) as directory:
             data = routing._read_json(directory / ACTIVITY_FILE, {})
             runs = data.get("runs") if isinstance(data.get("runs"), dict) else {}
             cutoff = time.time() - STALE_SECONDS
@@ -66,23 +69,26 @@ async def working(agent_id: str, text: str, steps: tuple[str, ...] | list[str]) 
 
     import asyncio
 
+    import anyio
+
     token = uuid.uuid4().hex
     await asyncio.to_thread(_change, token, {"agent_id": agent_id, "text": text, "steps": list(steps), "step": 0,
                                              "started_at": _now_text()})
     try:
         yield Activity(token)
     finally:
-        await asyncio.to_thread(_change, token, None)
+        # 答到一半关掉页面，网页框架会把收尾里的等待也一并取消；不挡住，楼里就一直写着“正在处理”。
+        with anyio.CancelScope(shield=True):
+            await asyncio.to_thread(_change, token, None)
 
 
 def current() -> dict[str, dict[str, Any]]:
     """每位助手最新开工的那一件；没在干的不列。"""
 
-    data = routing._read_json(routing.store_dir() / ACTIVITY_FILE, {})
-    runs = data.get("runs") if isinstance(data.get("runs"), dict) else {}
+    stored = [routing._read_json(directory / ACTIVITY_FILE, {}).get("runs") for directory in routing.usage_dirs()]
     cutoff = time.time() - STALE_SECONDS
     latest: dict[str, dict[str, Any]] = {}
-    for value in runs.values():
+    for value in (value for runs in stored if isinstance(runs, dict) for value in runs.values()):
         if not isinstance(value, dict) or float(value.get("touched") or 0) < cutoff:
             continue
         agent_id = str(value.get("agent_id") or "")

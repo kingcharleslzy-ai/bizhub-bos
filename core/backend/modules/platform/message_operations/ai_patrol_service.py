@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.config import settings
 from backend.modules.platform.agent_attention.public import read_legacy_resident_feedback
 from . import duty_todo_store as store
 
@@ -40,6 +41,7 @@ async def record_owner_words(
     commit: bool = True,
     decision_id: str | None = None,
     request: str | None = None,
+    todo: str | None = None,
 ) -> dict[str, Any]:
     """按调用方已核对的完整事项键记话：记在这件事的待办下，值班台领任务时同一处读回。
 
@@ -55,6 +57,9 @@ async def record_owner_words(
         raise ValueError("请补一句话")
     if len(text) > AI_PATROL_MAX_ANSWER_LENGTH:
         raise ValueError("补充的话太长了")
+    if settings.generic_runtime:
+        async with _event_lock(key):  # 通用站的待办就是账本上那一条（``todo``），话和改派都用点的人本人的登录写
+            return {**await store.hand_over(todo, text), "event_key": key}
     async with _event_lock(key):
         todo_key, event = await task_key_for_event(db, key)
         rows = await store.read_todos([todo_key])
@@ -166,6 +171,8 @@ async def lookup_owner_words(db: AsyncSession, answer_id: Any) -> dict[str, Any]
     raw = str(answer_id or "").strip()
     if not raw:
         return None
+    if settings.generic_runtime:
+        return await store.assigned_words(raw)
     if not raw.isdigit():
         words = await _comment_words(db, raw)
         if words is not None:

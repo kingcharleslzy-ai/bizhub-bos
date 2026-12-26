@@ -666,11 +666,3 @@ async def open_physical_waybill_cases(db):
         return []
     return [row for row in native if row.waybill_no and row.lifecycle_status in open_states
             and row.physical_return_mode != "not_required"]
-
-
-async def unique_waybill_case(db, waybill):
-    native = await native_cases()
-    if native is None:
-        return None
-    cases = [case for case in native if case.waybill_no == waybill]
-    return cases[0] if len(cases) == 1 else None

@@ -6,7 +6,7 @@ from decimal import Decimal
 import frappe
 from frappe.utils import getdate, today
 
-from bizhub_erp.subcontracting import coating_transit
+from bizhub_erp.subcontracting import coating_transit, is_handover_order
 
 ORDER = "Subcontracting Order"
 ENTRY = "Stock Entry"
@@ -94,8 +94,8 @@ def execute(filters=None):
     if filters.order:
         order_filters.append(["name", "=", filters.order])
     order_items = _by_parent(_read_rows(
-        ORDER, "Subcontracting Order Item", ["supplier_name", "transaction_date", "status"],
-        ["name", "item_code", "item_name", "qty"], order_filters,
+        ORDER, "Subcontracting Order Item", ["supplier_name", "transaction_date", "status", "bizhub_source_key"],
+        ["name", "item_code", "item_name", "qty", "stock_uom"], order_filters,
     ))
     borrowed = [] if filters.order else _borrow_settlements(filters.company, through, start, filters.item)
     if not order_items:
@@ -198,7 +198,9 @@ def execute(filters=None):
             "services": list(dict.fromkeys(line.line_item_name for line in service_items[name] if line.line_item_name)),
             "fee_amount": float(sum(_number(line.line_amount) for line in service_items[name])),
             "per_billed": billed.get(service_items[name][0].purchase_order) if service_items[name] else None,
-            "supplied": _qty_by_unit(sent, "line_transfer_qty"),
+            # 上一家直接转来的没有我们的发料单，转来多少照委外订单上的数。
+            "supplied": (_qty_by_unit([line for line in items if not filters.item or line.line_item_code == filters.item], "line_qty")
+                         if is_handover_order(head.bizhub_source_key) else _qty_by_unit(sent, "line_transfer_qty")),
             "accepted": _qty_by_unit(received, "line_qty"),
             "rejected": _qty_by_unit(received, "line_rejected_qty"),
             "loss": _qty_by_unit(received, "line_process_loss_qty"),

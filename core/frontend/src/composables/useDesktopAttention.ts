@@ -3,7 +3,7 @@
 // 紧急异常＝business_anomaly 里 notification_class 为 urgent_attention 的行（与网页推送同一分类）。
 // 弹不弹、弹哪类沿用“通知设置”的开关和类别（pwaNotifications 的客户端模式）。
 // 同一件事（正式身份 subject_keys / item_key）只弹一次；窗口在前台并且正停在那件事上时不弹。
-// 前台靠应用壳那条推送连接的事项变化事件；窗口在后台时推送连接会断开，改为每分钟补读一次。
+// 前台靠应用壳的待办实时通知；窗口在后台时应用壳不重读，改为每分钟补读一次。
 import type { Router } from 'vue-router'
 import {
   desktopNotificationBridge,
@@ -12,7 +12,7 @@ import {
 } from '@bizhub-shared/pwaNotifications'
 import { ATTENTION_CHANGED_EVENT, ATTENTION_LIST_CHANGED_EVENT, authScopeKey, getDashboardWorkQueue } from '../api'
 import { isAuthenticated } from '../stores/auth'
-import { isAttentionStreamHealthy } from './useNavBadges'
+import { isAttentionRealtimeOnline } from './useNavBadges'
 
 const SEEN_STORAGE_PREFIX = 'bizhub.desktop.attention.seen:'
 const MAX_SEEN_KEYS = 1000
@@ -185,7 +185,7 @@ export function useDesktopAttention(router: Router) {
   }
 
   function pollInBackground() {
-    if (document.hidden || !isAttentionStreamHealthy()) void check()
+    if (document.hidden || !isAttentionRealtimeOnline()) void check()
   }
 
   function start() {

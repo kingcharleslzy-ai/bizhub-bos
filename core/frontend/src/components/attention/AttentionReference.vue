@@ -11,18 +11,20 @@ import { SAYINGS } from '@/erpnext/sayings'
 import { activityKind, pinpointPage } from '@/erpnext/companyActivity'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import { humanRemarks, shortDate, sayStatus } from '@/erpnext/documents'
-import { batchLabel } from '@/erpnext/inventory'
+import { batchLabel, useErpTranslations } from '@/erpnext/inventory'
 
 const props = defineProps<{ doctype: string; name: string; compact?: boolean }>()
 const BATCH_FIELDS = new Set(['batch', 'batch_no', 'crystal_batch'])
 const doc = useReferenceDoc(props.doctype, props.name)
+const unsaid = computed(() => { const raw = doc.doc?.status; return typeof raw === 'string' && sayStatus(raw) === raw ? raw : '' })
+const ledgerWord = useErpTranslations(() => [unsaid.value], `${props.doctype}:${props.name}`)
 const fields = computed(() => (DOCUMENT_FIELDS[props.doctype] || [])
-  // 自带的英文说法（状态、库存凭证类型）说成中文，不露英文。
+  // 自带的英文说法（状态、库存凭证类型）说成中文，不露英文；共用说法里没有的状态照账本自带的翻译说。
   .map(([field, label]) => {
     const raw = doc.doc?.[field]
     // 批次栏（链到批次的）只写业务编号，不露迁移时加的内部前缀和尾号。
     if (typeof raw === 'string' && BATCH_FIELDS.has(field)) return { label, value: batchLabel({ name: raw }) }
-    return { label, value: typeof raw === 'string' ? sayStatus(raw) : raw }
+    return { label, value: raw && raw === unsaid.value ? ledgerWord(raw) : typeof raw === 'string' ? sayStatus(raw) : raw }
   })
   .filter((row) => row.value !== null && row.value !== undefined && row.value !== ''))
 const label = computed(() => DOCUMENT_LABELS[props.doctype] || props.doctype)

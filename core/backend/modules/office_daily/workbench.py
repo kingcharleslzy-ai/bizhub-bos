@@ -11,8 +11,7 @@ from backend.modules.platform.source_ingress.public import (
     WorkbenchContribution,
     WorkbenchRecordFetchContext,
     WorkbenchRecordSource,
-    WorkbenchSectionHelpers,
-    WorkbenchSectionRenderer,
+    WorkbenchSection,
     WorkbenchSliceContext,
 )
 
@@ -58,26 +57,6 @@ def _office_daily_summary_rows(summary: dict[str, Any]) -> tuple[tuple[str, Any]
     return (("办公室日报归档", summary.get("office_daily_report_count")),)
 
 
-def _render_office_daily_written_section(
-    rows: list[dict[str, Any]], helpers: WorkbenchSectionHelpers
-) -> list[dict[str, Any]]:
-    office_section = helpers.written_flat_section(
-        record_type=OFFICE_DAILY_RECORD_TYPE,
-        title="办公室日报归档",
-        rows=rows,
-        columns=(
-            ("business_date", "日期"),
-            ("title", "标题"),
-        ),
-    )
-    if not office_section:
-        return []
-    office_section["summary"] = (
-        "仅归档日期、标题和原图；未读取或写入日报正文。"
-    )
-    return [office_section]
-
-
 async def _review_links(db, *, review_id, wechat_message_id, limit):
     from types import SimpleNamespace
 
@@ -93,8 +72,6 @@ async def _review_links(db, *, review_id, wechat_message_id, limit):
 def workbench_contribution() -> WorkbenchContribution:
     return WorkbenchContribution(
         module_id=MODULE_ID,
-        final_types=(OFFICE_DAILY_RECORD_TYPE,),
-        agent_draft_parsed_types=(OFFICE_DAILY_RECORD_TYPE,),
         final_type_labels=((20, OFFICE_DAILY_RECORD_TYPE, "办公室日报原图"),),
         record_sources=(
             WorkbenchRecordSource(
@@ -109,15 +86,11 @@ def workbench_contribution() -> WorkbenchContribution:
                 summary_rows=_office_daily_summary_rows,
             ),
         ),
-        # The office daily archive keeps the original image only; it has no
-        # structured agent result section of its own.
-        structured_result_suppressed_record_types=(OFFICE_DAILY_RECORD_TYPE,),
+        # 只归档日期、标题和原图，不读正文。
         written_sections=(
-            WorkbenchSectionRenderer(
-                record_type_or_kind=OFFICE_DAILY_RECORD_KEY,
-                order=OFFICE_DAILY_SECTION_ORDER,
-                module_id=MODULE_ID,
-                render=_render_office_daily_written_section,
+            WorkbenchSection(
+                record_key=OFFICE_DAILY_RECORD_KEY, order=OFFICE_DAILY_SECTION_ORDER, module_id=MODULE_ID,
+                title="办公室日报归档", fields=("business_date", "title"),
             ),
         ),
     )

@@ -173,7 +173,6 @@ def _source_status(
     detail: dict[str, Any] | None = None,
     hard_failure: bool = False,
     alert_eligible: bool | None = None,
-    alert_reason_zh: str | None = None,
 ) -> dict[str, Any]:
     """The one place that judges lateness and whether a person is needed.
 
@@ -236,7 +235,7 @@ def _source_status(
         "links": links,
         "detail": detail or {},
     }
-    item["alert_reason_zh"] = alert_reason_zh or (external_sync_source_alert_reason(item) if item["alert_eligible"] else None)
+    item["alert_reason_zh"] = external_sync_source_alert_reason(item) if item["alert_eligible"] else None
     return item
 
 
@@ -366,112 +365,124 @@ def _wecom_archive_ingest_path() -> Path:
     return settings.deploy_path("state", "wecom_archive_ingest_status.json")
 
 
-def allowed_external_connector_keys() -> list[str]:
-    from backend.architecture.platform_module_public import module_is_enabled
-
-    keys = [source.key for source in external_sync_sources()]
-    if module_is_enabled("finance_evidence") and "tax_bundle" not in keys:
-        keys.append("tax_bundle")
-    if _wecom_archive_ingest_path().is_file() and "wecom_archive" not in keys:
-        keys.append("wecom_archive")
-    return keys
+# 连接器页、插件页和总管任务板同一套说法。
+_STATE_ZH = {"ok": "接通了", "waiting": "正在连", "notice": "要留意", "error": "断了", "off": "停用了", "empty": "还没接", "closed": "这一路没开"}
 
 
-def _clean_note(text: Any) -> str:
-    raw = str(text or "").strip()
-    return "" if not raw or raw == "—" else raw.replace("status=", "状态：").replace("CDP ", "浏览器探活")
+def _hub_row(key: str, label: str, state: str, note: str = "", *, last_success_at: str | None = None, **extra: Any) -> dict[str, Any]:
+    return {"key": key, "label": label, "state": state, "status_zh": _STATE_ZH[state], "note": str(note or "").strip(),
+            "last_success_at": last_success_at, **extra}
 
 
-def _hub_row(key: str, label: str, enabled: bool, status_zh: str, meaning: str, note_zh: str = "",
-             *, last_success_at: str | None = None, always_on: bool = False, **extra: Any) -> dict[str, Any]:
-    return {"key": key, "label": label, "always_on": always_on, "enabled": enabled, "status_zh": status_zh,
-            "meaning": meaning, "last_success_at": last_success_at, "note_zh": note_zh, **extra}
+async def _server_archive_groups() -> list[dict[str, Any]]:
+    """服务器上定时收件的那几个群（设置页只显示、不给改），带最近一条是谁、几点发的。"""
+    from backend.modules.platform.source_ingress.public import MessageStoreUnavailable, message_store, wecom_archive_receiver
+
+    if not _wecom_archive_ingest_path().is_file():
+        return []
+    rows = []
+    for name in wecom_archive_receiver.server_group_names():
+        try:
+            last = await message_store.list_messages(groups=[name], newest_first=True, limit=1, with_content=False)
+        except MessageStoreUnavailable:
+            last = []
+        at = last[0].wechat_timestamp if last else None
+        rows.append({"id": name, "name": name, "sender": last[0].sender if last else "", "on_server": True, "enabled": True,
+                     "at": at.replace(tzinfo=wecom_archive_receiver.BEIJING_TZ).isoformat() if at else None})
+    return rows
 
 
-def build_connector_hub_payload(*, sources: list[dict[str, Any]], local_health_dir: Path | None = None) -> dict[str, Any]:
-    """统一连接器中心汇总（网页设置页与总管任务板同源读取，零客户私有词）。"""
-    from backend.architecture.platform_module_public import module_is_enabled
-    from backend.modules.platform.evidence.public import DEFAULT_STIGNORE_TEMPLATE
-    from backend.modules.platform.message_operations.public import connector_switch_enabled, load_ai_patrol_push_state
-    from backend.modules.platform.source_ingress.public import intake_channel_status
+def _intake_rows(switches: dict[str, Any]) -> list[dict[str, Any]]:
+    """邮箱、企业微信、飞书、钉钉、微信群：收件工人写下的状态，换成页面的几种说法。"""
+    from backend.modules.platform.message_operations.public import connector_switch_enabled
+    from backend.modules.platform.source_ingress.public import intake_channel_status, intake_groups, message_store
+
+    rows = []
+    for ch in intake_channel_status():
+        channel, state, reason = str(ch["channel"]), str(ch["state"]), str(ch.get("reason") or "")
+        switch = f"{channel}_intake"
+        extra = {"last_success_at": _iso(_parse_datetime(ch.get("last_success_at"))),
+                 "last_message_at": _iso(_parse_datetime(ch.get("last_message_at")))}
+        if not settings.erpnext_ingress_user or channel == "imap" and not message_store.mail_intake_configured():
+            shown, note, extra = "closed", "这套系统没装收件服务，要先让装系统的人打开，才接得了", {}
+        elif reason == "未装官方客户端":
+            shown, note = "closed", "收件服务里少装了这一家的官方客户端，请装系统的人补上"
+        elif state == "disabled" and reason != "已手动关闭":
+            shown, note = "empty", ""
+        elif not connector_switch_enabled(switch, switches):
+            shown, note = "off", "停用以后发来的没有收"
+        elif state in ("ready", "connecting"):
+            shown, note = {"ready": "ok", "connecting": "waiting"}[state], ""
+        else:
+            shown, note = "error", reason.removeprefix("异常：")
+        if shown not in ("empty", "closed"):
+            extra["switch"] = switch
+            if channel in message_store.LONG_CONNECTION_CHANNELS:
+                extra["groups"] = intake_groups.listing(channel)
+        rows.append(_hub_row({"imap": "mail"}.get(channel, channel), str(ch["label"]).removesuffix("收件"), shown, note, **extra))
+    return rows
+
+
+def build_connector_hub_payload(*, sources: list[dict[str, Any]], local_health_dir: Path | None = None,
+                                archive_groups: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """每个连接现在怎么样（连接器页、插件页和总管任务板同源）。教程和名字在扩展包的登记里（``bizhub_erp.connectors``），
+    按 ``key`` 对上；这里只报这套系统真有的，没有的不列。"""
+    from backend.modules.platform.message_operations.public import connector_switch_enabled, load_ai_patrol_push_state, plugins
+
+    from .web_keys import model_use
 
     health_dir = local_health_dir or _local_health_dir()
     sw = load_ai_patrol_push_state()
-    inbound = [_hub_row("direct", "网页与手机直投", True, "常开就绪", "done",
-                        "电脑网页与手机端随时拍照、上传文件直投记账", always_on=True)]
-    for ch in intake_channel_status():
-        key = f"{ch.get('channel')}_intake"
-        on, st, reason = connector_switch_enabled(key, sw), str(ch.get("state") or "disabled"), _clean_note(ch.get("reason"))
-        unconfigured = reason in {"未配置已禁用", "未装官方客户端"}
-        if unconfigured:
-            sz, mn, note = "未配置", "info", ("尚未安装通道客户端" if "客户端" in reason else "填妥平台应用凭据后即可启用")
-        elif not on:
-            sz, mn, note = "已关闭", "info", "已在连接器中心暂停收件"
-        elif st == "ready":
-            sz, mn, note = "运行正常", "done", "已接通自动收件"
-        elif st == "connecting":
-            sz, mn, note = "连接中", "plan", "后台正在建立连接"
-        else:
-            sz, mn, note = "连接异常", "error", "连接中断，请核对应用授权与网络"
-        raw_label = str(ch.get("label") or "消息收件")
-        label = raw_label if raw_label.endswith("收件") else f"{raw_label}收件"
-        inbound.append(_hub_row(key, label, False if unconfigured else on, sz, mn, note,
-                                last_success_at=_iso(_parse_datetime(ch.get("last_success_at"))), unconfigured=unconfigured))
+    rows = _intake_rows(sw)
 
-    off_on = connector_switch_enabled("office_folder_sync", sw)
     office = settings.deploy_path("data", "office-sync")
-    activity = _latest_file_time([health_dir / "office_folder_sync.json", office / "index/office_sync_v2_state.sqlite",
-                                  office / "index/office_folder_inbox.sqlite"])
     status, meaning, finished = _office_sync_result(office / "logs")
-    inbound.append(_hub_row("office_folder_sync", "办公文件夹同步", off_on,
-                            status if off_on else "已关闭", meaning if off_on else "info",
-                            "支持只读同步镜像目录与下方一次性文件批量投递" if off_on else "已暂停自动扫描与网页投递",
-                            last_success_at=_iso(finished) if meaning == "done" else None,
-                            last_run_at=_iso(finished), last_activity_at=_iso(activity)))
-    outbound = [
-        _hub_row(key, label, bool(sw.get(key)), "已开启" if sw.get(key) else "已关闭",
-                 "done" if sw.get(key) else "info", on_note if sw.get(key) else off_note,
-                 confirm_reopen=confirm, on_note_zh=on_note, off_note_zh=off_note)
-        for key, label, confirm, on_note, off_note in (
-            ("wechat_push_enabled", "微信追问", True, "AI 读单有疑问时发到群里追问；重新打开须所有者本人确认", "关闭后 AI 新的追问不再发微信，重新打开也不会补发"),
-            ("runtime_alert_enabled", "运行严重告警", False, "后台连续故障或外部通道中断时发送运行告警", "关闭后运行告警暂停外发，问题持续时重开会恢复提醒"),
-            ("daily_brief_push_enabled", "早晚报推送", False, "按排班定时推送经营早晚报摘要", "关闭后早晚报暂停定时外发"),
-        )
-    ]
-
-    packs = []
+    if finished or meaning != "info":  # 从来没同步过的不摆出来
+        on = connector_switch_enabled("office_folder_sync", sw)
+        activity = _latest_file_time([health_dir / "office_folder_sync.json", office / "index/office_sync_v2_state.sqlite",
+                                      office / "index/office_folder_inbox.sqlite"])
+        rows.append(_hub_row("office_folder", "办公文件夹", {"done": "ok"}.get(meaning, meaning) if on else "off",
+                             "" if meaning == "done" else status, last_success_at=_iso(finished) if meaning == "done" else None,
+                             last_message_at=_iso(activity), switch="office_folder_sync"))
+    packs = {one["key"]: one for one in plugins()}
     for src in sources:
-        key, on, sev = f"ext:{src.get('source_key')}", connector_switch_enabled(f"ext:{src.get('source_key')}", sw), str(src.get("severity") or "")
-        sched, err = _clean_note(src.get("schedule_label")), _clean_note(src.get("error_message_zh") or src.get("human_action_zh"))
-        if not on:
-            sz, mn, note = "已关闭", "info", "已暂停该项外部采集"
-        elif sev == "ok":
-            sz, mn, note = "运行正常", "done", f"排班：{sched}" if sched else "按排班正常同步"
-        elif sev == "warning":
-            sz, mn, note = "待留意", "notice", err or "最近一轮尚未更新"
-        elif sev in _FAILED_SEVERITIES:
-            sz, mn, note = "需要处理", "error", err or "采集遇到异常，请检查登录或网络"
-        else:
-            sz, mn, note = "待核对", "info", err or "尚无同步记录"
-        packs.append(_hub_row(key, str(src.get("display_name") or "外部采集"), on, sz, mn, note,
-                              last_success_at=src.get("last_success_at")))
-    if module_is_enabled("finance_evidence"):
-        tax_on = connector_switch_enabled("ext:tax_bundle", sw)
-        packs.append(_hub_row("ext:tax_bundle", "电子税票批量导入", tax_on, "按需导入" if tax_on else "已关闭",
-                              "done" if tax_on else "info",
-                              "上传税务发票压缩包或版式原件自动验真归档" if tax_on else "已暂停电子税票批量导入"))
+        severity = str(src.get("severity") or "")
+        state = {"ok": "ok", "warning": "notice"}.get(severity, "error" if severity in _FAILED_SEVERITIES else "waiting")
+        rows.append(_hub_row(str(src.get("source_key")), str(src.get("display_name") or "外部采集"), state,
+                             "" if state == "ok" else src.get("error_message_zh") or src.get("human_action_zh") or "",
+                             last_success_at=src.get("last_success_at"), schedule=src.get("schedule_label"),
+                             **({"switch": f"ext:{src['source_key']}"} if src.get("source_key") in packs else {})))
+    # 只有页面和助手的插件没有“通不通”，只有开着、关着；关掉的采集不再去看，也从这里补一行，好再打开。
+    for key, one in packs.items():
+        on = connector_switch_enabled(f"ext:{key}", sw)
+        if one["block"] == "pack" or not on:
+            rows.append(_hub_row(key, one["name"], "ok" if on else "off", "" if on else "停用以后不再干活，记过的都在",
+                                 status_zh="开着" if on else "关着", switch=f"ext:{key}"))
     if _wecom_archive_ingest_path().is_file():
         ing = _read_json_file(_wecom_archive_ingest_path())
-        arc_on, arc_ok = connector_switch_enabled("ext:wecom_archive", sw), bool(ing.get("ok"))
-        packs.append(_hub_row(
-            "ext:wecom_archive", "企业微信会话存档", arc_on,
-            ("运行正常" if arc_ok else "需要处理") if arc_on else "已关闭",
-            ("done" if arc_ok else "error") if arc_on else "info",
-            ("企业微信工作群与单聊会话存档增量拉取" if arc_ok else "最近一轮会话存档拉取异常") if arc_on else "已暂停会话存档拉取",
-            last_success_at=_iso(_parse_datetime(ing.get("finished_at") or ing.get("recorded_at"))),
-        ))
-    return {"inbound": inbound, "outbound": outbound, "external_packs": packs,
-            "stignore_template": DEFAULT_STIGNORE_TEMPLATE, "updated_at": sw.get("updated_at"), "updated_by": sw.get("updated_by")}
+        rows.append(_hub_row("wecom_archive", "微信群", "ok" if ing.get("ok") else "error",
+                             "" if ing.get("ok") else "最近一轮没收成，下一轮会接着收",
+                             last_success_at=_iso(_parse_datetime(ing.get("finished_at") or ing.get("recorded_at"))), groups=archive_groups))
+    return {"connectors": rows, "model_use": model_use(), "updated_at": sw.get("updated_at"), "updated_by": sw.get("updated_by")}
+
+
+async def _boss_wechat_row() -> dict[str, Any] | None:
+    """老板微信：装了主动发微信的才有。通不通问发送那头，最近发过看发送记录。"""
+    from backend.modules.platform.message_operations.public import connector_switch_enabled
+
+    if not settings.worktool_supervisor_send_enabled or not connector_switch_enabled("ext:boss_wechat"):
+        return None
+
+    from .supervisor_health_coverage_service import _worktool_send_coverage
+    from .supervisor_wechat_event_service import find_wechat_events
+
+    status = (await _worktool_send_coverage())["status"]
+    sent = next((row for row in await find_wechat_events(direction="outbound", limit=20) if row["status"] == "sent"), None)
+    return _hub_row("boss_wechat", "老板微信", {"ok": "ok", "warning": "notice"}.get(status, "error"),
+                    "" if status == "ok" else "发微信的那台平板没有回话", last_message_at=_iso(_parse_datetime((sent or {}).get("updated_at"))),
+                    switch="ext:boss_wechat",
+                    toggles=[{"key": key, "label": label, "enabled": connector_switch_enabled(key)} for key, label in (
+                        ("daily_brief_push_enabled", "每天发早报、晚报和考勤条"), ("runtime_alert_enabled", "系统出大毛病时马上发一条"))])
 
 
 async def build_external_sync_status_payload(
@@ -480,22 +491,29 @@ async def build_external_sync_status_payload(
     now: datetime | None = None,
     local_health_dir: Path | None = None,
 ) -> dict[str, Any]:
+    from backend.modules.platform.message_operations.public import connector_switch_enabled, load_ai_patrol_push_state
+
     current = now or _now()
     health_dir = local_health_dir or _local_health_dir()
     browser_tabs_path, browser_tabs = _browser_tabs_payload(local_health_dir=health_dir)
+    switches = load_ai_patrol_push_state()
     context = ExternalSyncContext(
         db=db,
         now=current,
         local_health_dir=health_dir,
         browser_tabs=browser_tabs,
     )
-    sources = [await _status_or_unreadable(source, context) for source in external_sync_sources()]
+    sources = [row for source in external_sync_sources()  # 关掉的插件不去看，也就不会报“断了”
+               if connector_switch_enabled(f"ext:{source.key}", switches) and not (row := await _status_or_unreadable(source, context)).get("never_used")]
+    hub = build_connector_hub_payload(sources=sources, local_health_dir=health_dir, archive_groups=await _server_archive_groups())
+    if boss := await _boss_wechat_row():
+        hub["connectors"].append(boss)
     return _strip_local_paths({
         "checked_at": _iso(current),
         "status": _overall_status(sources),
         "summary": _summary(sources),
         "sources": sources,
-        "connector_hub": build_connector_hub_payload(sources=sources, local_health_dir=health_dir),
+        "connector_hub": hub,
         "contract": {
             "path": "docs/current-contracts/external-sync-center.md",
             "phase": "phase-1-to-3-control-plane",

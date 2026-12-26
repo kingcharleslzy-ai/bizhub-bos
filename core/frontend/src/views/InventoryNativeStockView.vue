@@ -13,7 +13,8 @@ import UiTabs from '@/components/ui/UiTabs.vue'
 import DirectIntakePanel from '@/components/intake/DirectIntakePanel.vue'
 import { useInventoryRoute } from '@/erpnext/inventoryRoute'
 import { inventoryPages } from '@/erpnext/inventoryProfile'
-import { siteToday } from '@/erpnext/documents'
+import { deskDocument, deskInSite, deskSiteUrl, siteToday } from '@/erpnext/documents'
+import { writeReady } from '@/erpnext/write/gate'
 import { openErpDocument } from '@/erpnext/documentCard'
 import { canDirectIntake } from '@/erpnext/directIntake'
 import { nativeStockStateText, useNativeStock } from '@/erpnext/nativeStock'
@@ -60,6 +61,12 @@ const balanceRows = computed(() => stock.balanceRows.value.filter((row) => Numbe
 const ledgerRows = computed(() => [...stock.ledgerRows.value].reverse())
 const warehouseLabel = (name?: string) => displayLedgerName(String(name || '').replace(/ - [^-]+$/, ''))
 const intakeOpen = ref(false)
+// 盘点、调拨接到 ERPNext 自带的页面办，带上选好的仓库和货品，不另写表单。
+const canStock = computed(() => writeReady.value && deskInSite)
+const stocktakeUrl = computed(() => `${deskDocument('Stock Reconciliation')}?${new URLSearchParams({
+  company: company.value, purpose: 'Stock Reconciliation', ...(warehouse.value && { set_warehouse: warehouse.value }) })}`)
+const transferUrl = (row: { item_code: string; warehouse: string }) =>
+  deskSiteUrl(`/desk/stock-balance?${new URLSearchParams({ item_code: row.item_code, warehouse: row.warehouse })}`)
 </script>
 
 <template>
@@ -80,6 +87,7 @@ const intakeOpen = ref(false)
       </datalist>
     </template>
     <template #filters-end>
+      <UiButton v-if="canStock" variant="secondary" :href="stocktakeUrl" target="_blank" rel="noopener">盘点</UiButton>
       <label class="native-stock__date">从 <UiDateField :model-value="from" :max="to" @change="update({ from: ($event.target as HTMLInputElement).value || undefined })" compact /></label>
       <label class="native-stock__date">到 <UiDateField :model-value="to" :min="from" :max="today" @change="update({ to: ($event.target as HTMLInputElement).value || undefined })" compact /></label>
     </template>
@@ -92,13 +100,14 @@ const intakeOpen = ref(false)
     </div>
     <div v-else-if="tab === 'balance'" class="inventory-table-scroll">
       <table class="inventory-table" aria-label="库存结存">
-        <thead><tr><th>货品</th><th>仓库</th><th class="inv-num">结存</th><th class="inv-num">金额</th></tr></thead>
+        <thead><tr><th>货品</th><th>仓库</th><th class="inv-num">结存</th><th class="inv-num">金额</th><th v-if="canStock"></th></tr></thead>
         <tbody>
           <tr v-for="row in balanceRows" :key="`${row.item_code}|${row.warehouse}`">
             <td><button type="button" class="native-stock__link" @click="openErpDocument('Item', row.item_code)">{{ row.item_name || row.item_code }}</button></td>
             <td>{{ warehouseLabel(row.warehouse) }}</td>
             <td class="inv-num">{{ fmtNumber(Number(row.bal_qty), 6) }} {{ sayUom(row.stock_uom) }}</td>
             <td class="inv-num">{{ money(Number(row.bal_val)) }}</td>
+            <td v-if="canStock"><UiButton :href="transferUrl(row)" target="_blank" rel="noopener">调拨</UiButton></td>
           </tr>
         </tbody>
       </table>

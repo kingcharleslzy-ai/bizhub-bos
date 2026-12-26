@@ -82,9 +82,8 @@ function reconciliationCommentText(content: string): string {
   const doc = new DOMParser().parseFromString(content, 'text/html')
   const draft = doc.querySelector<HTMLElement>('[data-stocktake-draft]')
   if (draft) return humanRemarks(draft.querySelector('[data-stocktake-remarks]')?.textContent || '')
-  const unescaped = content.replace(/\\([\\`*_])/g, '$1')
-  const stripped = unescaped.replace(/（统一更正入口，[^）]*）\s*(?=<\/p>|<\/div>|$)/g, '')
-  const text = eventPlainText(stripped.trim() ? stripped : unescaped)
+  const stripped = content.replace(/（统一更正入口，[^）]*）\s*(?=<\/p>|<\/div>|$)/g, '')
+  const text = eventPlainText(stripped.trim() ? stripped : content)
   // 关异常时写回原单的“异常结案：规则。理由：…”是结案记录，不是这张盘点的原因：跳过，取更早那条盘点备注。
   return text.startsWith('异常结案：') ? '' : text
 }

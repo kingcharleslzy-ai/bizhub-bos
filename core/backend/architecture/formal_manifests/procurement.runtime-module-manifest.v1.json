@@ -1,0 +1,69 @@
+{
+  "dependencies": [
+    "kernel.profile_registry",
+    "kernel.numeric",
+    "platform.agent_attention",
+    "trade_core",
+    "master_data",
+    "inventory",
+    "platform.agent_runtime"
+  ],
+  "module_id": "procurement",
+  "package": {
+    "backend": "backend.modules.procurement",
+    "public_api": "backend.modules.procurement.public:native_actions"
+  },
+  "schema_version": "bizhub.runtime-module-manifest.v1",
+  "capabilities": {
+    "provides": [
+      "procurement.receiving",
+      "attention.policy.procurement",
+      "agent.contracts.procurement"
+    ]
+  },
+  "activation": {
+    "disabled_error_code": "procurement_module_disabled"
+  },
+  "ownership": {
+    "record_types": [
+      {
+        "canonical_writer": "backend/modules/trade_core/native_fulfillment.py:record_movement",
+        "owner_ref": "native-fulfillment:purchase_receipt",
+        "record_type": "purchase_receipt",
+        "apply_entrypoint": "backend/modules/trade_core/native_fulfillment.py:record_movement",
+        "business_write": {
+          "domain": "trade",
+          "auto_write_enabled": true,
+          "allowed_auto_entrypoints": [
+            "backend/modules/platform/agent_runtime/business_agent_semantic_coordinator.py:execute_semantic_business_agent_batch"
+          ],
+          "allowed_review_entrypoint": "backend/modules/platform/agent_runtime/business_agent_manual_review.py:apply_business_agent_review_edit",
+          "business_fact_tables": [
+            "Purchase Receipt"
+          ],
+          "notes": "有订单对订单，没有订单照送货单，收货和应付由账本原生一次办成；同一凭证号只记一张。",
+          "order": 1
+        }
+      },
+      {
+        "canonical_writer": "backend/modules/trade_core/native_fulfillment.py:record_movement",
+        "owner_ref": "native-fulfillment:purchase_order",
+        "record_type": "purchase_order",
+        "apply_entrypoint": "backend/modules/trade_core/native_fulfillment.py:record_movement",
+        "business_write": {
+          "domain": "trade",
+          "auto_write_enabled": true,
+          "allowed_auto_entrypoints": [
+            "backend/modules/platform/agent_runtime/business_agent_semantic_coordinator.py:execute_semantic_business_agent_batch"
+          ],
+          "allowed_review_entrypoint": "backend/modules/platform/agent_runtime/business_agent_manual_review.py:apply_business_agent_review_edit",
+          "business_fact_tables": [
+            "Purchase Order"
+          ],
+          "notes": "只记订单，不出应付；后来的话改原来那张（账本自带更新明细、关闭订单），不多出一张。",
+          "order": 2
+        }
+      }
+    ]
+  }
+}

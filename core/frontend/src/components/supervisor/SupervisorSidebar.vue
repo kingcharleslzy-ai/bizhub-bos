@@ -9,11 +9,14 @@ import { VIEW_CATALOG } from '@bizhub-desktop-profile/generated/viewCatalog'
 import { getSupervisorViews } from '@/api'
 import { useHoldToTalk } from '@/composables/useHoldToTalk'
 import { isOnlineTrial } from '@/productSurface'
+import { useSharedAttentionBoard } from '@/erpnext/attention'
 import { setPwaUpdateHold } from '@/pwaUpdate'
 import { authEpoch, getCurrentAccountName } from '@/stores/auth'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiIconButton from '@/components/ui/UiIconButton.vue'
 import UiTabs from '@/components/ui/UiTabs.vue'
+import AssistantPicker from './AssistantPicker.vue'
+import SupervisorAsks from './SupervisorAsks.vue'
 import SupervisorFeed from './SupervisorFeed.vue'
 import SupervisorModelPicker from './SupervisorModelPicker.vue'
 import SupervisorRuns from './SupervisorRuns.vue'
@@ -23,7 +26,8 @@ import {
 
 const emit = defineEmits<{ (event: 'resizing', value: boolean): void }>()
 const store = useSupervisorStore()
-const { busy, tab, activeRunCount, chineseReasoning, displayMode, sidebarWidth, focusSignal, canAsk } = store
+const board = useSharedAttentionBoard()
+const { busy, tab, activeRunCount, chineseReasoning, displayMode, sidebarWidth, focusSignal, canAsk, assistant, who } = store
 
 const draft = ref('')
 const tabs = computed(() => [
@@ -32,6 +36,7 @@ const tabs = computed(() => [
 ])
 const input = ref<HTMLTextAreaElement | null>(null)
 const body = ref<HTMLElement | null>(null)
+const feed = ref<HTMLElement | null>(null)
 const confirmingReset = ref(false)
 let resetTimer: number | undefined
 
@@ -175,7 +180,7 @@ function onWindowKeydown(event: KeyboardEvent) {
 }
 watch([() => authEpoch.value, canAsk], () => { void refreshVoiceEnabled() })
 
-const scrollToEnd = useSupervisorScroll(() => body.value)
+const scrollToEnd = useSupervisorScroll(() => body.value, () => feed.value)
 watch(focusSignal, () => void nextTick(() => input.value?.focus()))
 
 onMounted(() => {
@@ -212,17 +217,18 @@ onBeforeUnmount(() => {
       @keydown.right.prevent="store.setSidebarWidth(sidebarWidth - 8)"
     ></div>
     <header class="sv-dock__head">
-      <strong class="sv-dock__title">总管</strong>
-      <UiTabs class="sv-dock__tabs" :tabs="tabs" :model-value="tab" aria-label="对话或在办" @update:model-value="store.selectTab($event === 'runs' ? 'runs' : 'chat')" />
-      <UiButton class="sv-dock__reset" variant="link" :disabled="!canAsk" @click="askReset">
+      <AssistantPicker class="sv-dock__title" />
+      <UiTabs v-if="!assistant" class="sv-dock__tabs" :tabs="tabs" :model-value="tab" aria-label="对话或在办" @update:model-value="store.selectTab($event === 'runs' ? 'runs' : 'chat')" />
+      <UiButton class="sv-dock__reset" variant="link" :disabled="!canAsk || store.unresolved.value" @click="askReset">
         {{ confirmingReset ? '确认清空' : '新会话' }}
       </UiButton>
       <UiIconButton class="sv-dock__close" label="收起（⌘J）" side="bottom" @click="store.setSidebarOpen(false)">
         <PanelRightClose :size="16" :stroke-width="1.8" aria-hidden="true" />
       </UiIconButton>
     </header>
+    <SupervisorAsks v-if="tab === 'chat'" :board="board" workbench="/messages/attention" />
     <div ref="body" class="sv-dock__body" data-scroll-owner="supervisor">
-      <SupervisorFeed v-if="tab === 'chat'" />
+      <div v-if="tab === 'chat'" ref="feed"><SupervisorFeed /></div>
       <SupervisorRuns v-else />
     </div>
     <footer class="sv-dock__compose">
@@ -237,8 +243,8 @@ onBeforeUnmount(() => {
           v-model="draft"
           class="sv-dock__input"
           rows="1"
-          placeholder="问总管…"
-          aria-label="问总管"
+          :placeholder="`问${who}…`"
+          :aria-label="`问${who}`"
           :disabled="!canAsk"
           @input="fitInput"
           @keydown="onKeydown"
@@ -274,7 +280,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .sv-display { display: flex; align-items: center; gap: var(--ds-space-2); color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .sv-dock {
-  position: relative; display: grid; grid-template-rows: var(--shell-topbar-h, 44px) minmax(0, 1fr) auto;
+  position: relative; display: grid; grid-template-rows: var(--shell-topbar-h, 44px) auto minmax(0, 1fr) auto;
   min-width: 0; height: 100dvh; overflow: hidden; border-left: 1px solid var(--ds-line); background: var(--ds-card);
 }
 .sv-dock__resizer { position: absolute; top: 0; bottom: 0; left: -3px; z-index: 3; width: 6px; cursor: col-resize; touch-action: none; }
@@ -297,8 +303,8 @@ onBeforeUnmount(() => {
 .sv-dock__tabs { flex: none; align-self: center; margin-left: var(--ds-space-2); }
 .sv-dock__reset { flex: none; margin-left: auto; font-size: var(--ds-fs-caption); }
 .sv-dock__close { flex: none; }
-.sv-dock__body { min-width: 0; min-height: 0; padding: var(--ds-space-4); overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain; }
-.sv-dock__compose { position: relative; display: grid; gap: var(--ds-space-2); padding: var(--ds-space-2) var(--ds-space-3) var(--ds-space-3); border-top: 1px solid var(--ds-line); }
+.sv-dock__body { grid-row: 3; min-width: 0; min-height: 0; padding: var(--ds-space-4); overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain; }
+.sv-dock__compose { grid-row: 4; position: relative; display: grid; gap: var(--ds-space-2); padding: var(--ds-space-2) var(--ds-space-3) var(--ds-space-3); border-top: 1px solid var(--ds-line); }
 .sv-dock__note { margin: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .sv-dock__field {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--ds-space-2); padding: 6px 6px 6px 12px;

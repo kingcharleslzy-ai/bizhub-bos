@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 团队成员与岗位（事项 #241）：读数和每一步修改都交后端 /api/ops/team-accounts/*（管理员本人会话、护栏、防并发、回读）。
+// 成员和权限（事项 #241）：读数和每一步修改都交后端 /api/ops/team-accounts/*（管理员本人会话、护栏、防并发、回读）。
 // 页面只显示、收输入、弹确认；哪个账号能动、能不能换岗由后端回的 lock_reason / posts 定，这里不另判。
 import { Avatar, Password, SettingsBody, SettingsHeader, TextInput, Tooltip } from 'frappe-ui'
 import { computed, onMounted, reactive, ref } from 'vue'
@@ -11,7 +11,7 @@ import UiButton from '../ui/UiButton.vue'
 import UiCard from '../ui/UiCard.vue'
 import UiDetailPanel from '../ui/UiDetailPanel.vue'
 import UiTag from '../ui/UiTag.vue'
-import { accountDate, accountRoleLabel, shownRoles } from './accountPresentation'
+import { accountDate, accountRoleLabel, shownRoles, systemAccountUse } from './accountPresentation'
 import { settingsSurface } from './settingsSurface'
 
 const props = defineProps<{ readOnly?: boolean }>()
@@ -21,14 +21,16 @@ const context = ref<TeamContext>()
 const loading = ref(true)
 const loadError = ref('')
 const editable = computed(() => !props.readOnly && Boolean(context.value?.editable_on_this_surface))
-const groups = computed(() => [
-  { title: '团队成员', rows: context.value?.members.filter((row) => !row.program_account) ?? [] },
-  { title: '系统与服务账号', rows: context.value?.members.filter((row) => row.program_account) ?? [] },
-])
+// 系统自己用的账号默认收成一行，点开每个写一句是干什么的（#4795 第 11 条）。真人账号给 AI 开过钥匙的仍算成员，不混进去。
+const isSystem = (row: TeamMember) => row.program_account && Boolean(systemAccountUse(row))
+const people = computed(() => context.value?.members.filter((row) => !isSystem(row)) ?? [])
+const systemAccounts = computed(() => context.value?.members.filter(isSystem) ?? [])
 // 电视大屏号只在本企业配了大屏落脚页的站点给选。
 const hasScreen = Boolean(DESKTOP_ROLE_LANDINGS.screen_viewer)
-const postOptions = computed(() => (context.value?.posts ?? []).filter((post) => post.key !== 'screen_viewer' || hasScreen))
-const entryPostKeys = ['sales_entry', 'warehouse_entry', 'purchase_entry']
+// 只读查看员连进价都看得到，选的时候就要知道，给外人看账前好想清楚。
+const postOptions = computed(() => (context.value?.posts ?? []).filter((post) => post.key !== 'screen_viewer' || hasScreen)
+  .map((post) => (post.key === 'viewer' ? { ...post, label: `${post.label}（看得到进价）` } : post)))
+const combinablePostKeys = ['sales_entry', 'warehouse_entry', 'purchase_entry', 'finance']
 const entryRolesReady = computed(() => context.value?.entry_roles.status === 'already_done')
 
 function errorText(error: any, fallback: string) {
@@ -64,10 +66,10 @@ function replaceMember(member: TeamMember) {
     : [...context.value.members, member]
 }
 
-// —— 岗位多选：录单三岗能兼任；只读查看员、电视号只能单选 ——
+// —— 岗位多选：录单三岗和财务能兼任；只读查看员、电视号只能单选 ——
 function togglePost(target: string[], key: string) {
-  const next = entryPostKeys.includes(key)
-    ? (target.includes(key) ? target.filter((item) => item !== key) : [...target.filter((item) => entryPostKeys.includes(item)), key])
+  const next = combinablePostKeys.includes(key)
+    ? (target.includes(key) ? target.filter((item) => item !== key) : [...target.filter((item) => combinablePostKeys.includes(item)), key])
     : (target.includes(key) ? [] : [key])
   target.splice(0, target.length, ...next)
 }
@@ -77,7 +79,7 @@ function postDisabled(key: string) {
   return !option?.available
 }
 
-// —— 开通录单角色（开箱同一步） ——
+// —— 准备录单岗位（开箱同一步） ——
 const rolesBusy = ref(false)
 const rolesMessage = ref('')
 async function openEntryRoles(costOnly = false) {
@@ -94,27 +96,26 @@ async function openEntryRoles(costOnly = false) {
       return
     }
     if (preview.status === 'blocked') {
-      rolesMessage.value = (preview.blockers || []).join('；') || '暂时开通不了，请在账本后台核对权限。'
+      rolesMessage.value = (preview.blockers || []).join('；') || '暂时办不了，请在账本后台核对权限。'
       return
     }
-    const changes = (preview.operations || []).length
     await requestCardAction({
-      title: costOnly ? '收紧成本与毛利权限' : '开通录单角色',
+      title: costOnly ? '成本、毛利只给管理员和经理看' : '准备录单岗位',
       description: costOnly
-        ? `调整 ${preview.cost_setters.length} 个成本与毛利字段和 ${changes} 项字段权限。保留原有单据范围，不开通录单岗位。`
-        : `为销售录单员、仓管收发货员、采购录单员三种岗位建好角色，调整 ${changes} 项权限和 ${preview.cost_setters?.length || 0} 个成本与毛利字段。录单员只能存草稿，不能入账、删除。主管沿用原有单据范围。`,
+        ? '点了以后，单据上的成本和毛利只有管理员和会计、仓库、货品、销售、采购的经理看得到，其他人看不到。谁能开哪些单不变。'
+        : '点了以后，新建成员时能选销售录单员、仓管收发货员、采购录单员，他们只能存草稿，不能入账、不能删。单据上的成本和毛利以后只有管理员和各部门经理看得到。',
       fields: [],
-      confirmLabel: costOnly ? '确认收紧' : '确认开通',
+      confirmLabel: costOnly ? '确认' : '确认准备',
       run: async () => {
         const result = await teamAccountsAction<Record<string, any>>(surface, 'entry-roles/apply', { ...scope, expected_preview_hash: preview.preview_hash })
         rolesMessage.value = result.status === 'needs_review'
           ? `有几处要核对：${(result.problems || []).join('；')}`
-          : costOnly ? '成本与毛利权限已收紧。' : '录单角色已开通。'
+          : costOnly ? '成本、毛利现在只有管理员和经理看得到。' : '录单岗位准备好了，可以新建录单员。'
       },
     })
     await load()
   } catch (error) {
-    rolesMessage.value = errorText(error, '开通没能完成，请再试一次。')
+    rolesMessage.value = errorText(error, '没能办完，请再试一次。')
   } finally {
     rolesBusy.value = false
   }
@@ -205,7 +206,7 @@ function resetPassword() {
     return
   }
   const password = change.next
-  void runChange('重置密码', `「${row.full_name}」会在所有设备上退出，之后用新密码登录。请提醒员工登录后在「个人账号与安全」改成自己的密码。`,
+  void runChange('重置密码', `「${row.full_name}」会在所有设备上退出，之后用新密码登录。请提醒员工登录后在“我的账号”改成自己的密码。`,
     '确认重置', async () => {
       const result = await teamAccountsAction<{ member: TeamMember }>(surface, 'reset-password', { name: row.name, modified: row.modified, new_password: password })
       change.next = change.again = ''
@@ -284,7 +285,7 @@ async function copyCreated() {
   const info = created.value
   if (!info) return
   try {
-    await navigator.clipboard.writeText(`登录网址：${info.url}\n登录用户名：${info.login}\n初始密码：${info.password}\n登录后请在“个人账号与安全”里改成自己的密码。`)
+    await navigator.clipboard.writeText(`登录网址：${info.url}\n登录用户名：${info.login}\n初始密码：${info.password}\n登录后请在“我的账号”里改成自己的密码。`)
     copied.value = true
   } catch {
     draft.error = '没能复制，请直接选中文字复制。'
@@ -295,7 +296,7 @@ onMounted(() => void load())
 </script>
 
 <template>
-  <SettingsHeader class="settings-heading" title="团队成员与岗位">
+  <SettingsHeader class="settings-heading" title="成员和权限">
     <template v-if="editable && context?.can_create" #actions>
       <UiButton variant="primary" @click="openCreate">新建成员</UiButton>
     </template>
@@ -308,25 +309,27 @@ onMounted(() => void load())
         <UiButton @click="load">再读一次</UiButton>
       </div>
       <template v-else-if="context">
-        <UiCard aria-label="员工手动录入">
+        <UiCard aria-label="员工录单">
           <div class="entry-status">
-            <p>员工手动录入：<strong>{{ context.manual_entry_enabled ? '已开启' : '未开启' }}</strong>
-              <span class="account-note">（{{ context.manual_entry_source }}）</span></p>
+            <p>员工自己录单：<strong>{{ context.manual_entry_enabled ? '开着' : '没开' }}</strong></p>
             <template v-if="context.manual_entry_enabled && !entryRolesReady">
-              <p class="account-note">录单岗位权限还没开通，开通后才能新建录单员。</p>
-              <UiButton v-if="editable" :disabled="rolesBusy" @click="openEntryRoles()">开通录单角色</UiButton>
+              <p class="account-note">要给员工开录单账号，先点一次“准备录单岗位”：系统刚装好时没有这几种岗位。录单的人只能存草稿，不能入账。</p>
+              <UiButton v-if="editable" :disabled="rolesBusy" @click="openEntryRoles()">准备录单岗位</UiButton>
             </template>
-            <UiButton v-if="editable && context.entry_roles.cost_pending" :disabled="rolesBusy" @click="openEntryRoles(true)">只收紧成本与毛利权限</UiButton>
+            <!-- “准备录单岗位”会连成本、毛利一起收好，两个按钮不同时摆；那一步卡住时才单独给这个。 -->
+            <template v-if="context.entry_roles.cost_pending && (!context.manual_entry_enabled || ['already_done', 'blocked'].includes(context.entry_roles.status))">
+              <p class="account-note">成本和毛利还没单独收起来，能看单据的人可能都看得到。</p>
+              <UiButton v-if="editable" :disabled="rolesBusy" @click="openEntryRoles(true)">只给管理员和经理看</UiButton>
+            </template>
             <p v-if="rolesBusy" class="account-note" role="status">正在核对…</p>
             <p v-if="rolesMessage" class="account-note" role="status">{{ rolesMessage }}</p>
             <p v-if="readOnly" class="account-note">手机上只能查看，请到电脑上办理。</p>
           </div>
         </UiCard>
-        <section v-for="group in groups" :key="group.title" :aria-label="group.title">
-          <h3>{{ group.title }}</h3>
-          <p v-if="!group.rows.length" class="account-note">暂无{{ group.title }}</p>
+        <section aria-label="成员">
+          <p v-if="!people.length" class="account-note">还没有成员</p>
           <ul v-else class="account-list">
-            <li v-for="row in group.rows" :key="row.name" class="member-row">
+            <li v-for="row in people" :key="row.name" class="member-row">
               <Avatar :label="row.full_name" size="lg" shape="square" />
               <div class="member-info">
                 <div class="member-name">{{ row.full_name }}<UiTag v-if="row.is_me">当前账号</UiTag></div>
@@ -351,6 +354,19 @@ onMounted(() => void load())
             </li>
           </ul>
         </section>
+        <details v-if="systemAccounts.length" class="system-accounts">
+          <summary>系统自己用的账号 {{ systemAccounts.length }} 个</summary>
+          <ul class="account-list">
+            <li v-for="row in systemAccounts" :key="row.name" class="member-row">
+              <Avatar :label="row.full_name" size="lg" shape="square" />
+              <div class="member-info">
+                <div class="member-name">{{ systemAccountUse(row) }}<UiTag v-if="!row.enabled" meaning="info" quiet>已停用</UiTag></div>
+                <p class="account-note">{{ row.full_name }} · {{ row.name }}</p>
+              </div>
+              <span class="account-note member-action">{{ row.lock_reason || '程序在用' }}</span>
+            </li>
+          </ul>
+        </details>
         <p class="account-note">新增系统管理员、特殊权限请到底层账本管理后台办理。</p>
       </template>
     </div>
@@ -408,7 +424,7 @@ onMounted(() => void load())
         <dt>登录用户名</dt><dd>{{ created.login }}</dd>
         <dt>初始密码</dt><dd>{{ created.password }}</dd>
       </dl>
-      <p class="account-note">关掉这里后不再显示初始密码。请员工登录后在「个人账号与安全」改成自己的密码。</p>
+      <p class="account-note">关掉这里后不再显示初始密码。请员工登录后在“我的账号”改成自己的密码。</p>
       <div class="account-actions">
         <UiButton variant="primary" @click="copyCreated">{{ copied ? '已复制' : '复制登录信息' }}</UiButton>
         <UiButton @click="closeCreate">完成</UiButton>
@@ -427,7 +443,7 @@ onMounted(() => void load())
             {{ post.label }}
           </label>
         </div>
-        <p v-if="context?.manual_entry_enabled && !entryRolesReady" class="account-note">录单岗位要先开通录单角色。</p>
+        <p v-if="context?.manual_entry_enabled && !entryRolesReady" class="account-note">录单的三种岗位要先点“准备录单岗位”。</p>
       </fieldset>
       <div class="password-row">
         <Password v-model="draft.password" label="初始密码" autocomplete="new-password" size="md" :disabled="draft.busy" />
@@ -447,6 +463,7 @@ onMounted(() => void load())
 h3 { margin: 0; font-size: var(--ds-fs-card); font-weight: var(--ds-weight-medium); }
 .entry-status { display: grid; gap: var(--ds-space-2); justify-items: start; }
 .entry-status p { margin: 0; }
+.system-accounts > summary { color: var(--ds-secondary); font-size: var(--ds-fs-caption); cursor: pointer; }
 .account-list { margin: var(--ds-space-2) 0 0; padding: 0; list-style: none; }
 .member-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: var(--ds-space-3); padding-block: var(--ds-space-4); border-bottom: 1px solid var(--ds-line); }
 .member-info { display: grid; gap: var(--ds-space-1); min-width: 0; overflow-wrap: anywhere; }

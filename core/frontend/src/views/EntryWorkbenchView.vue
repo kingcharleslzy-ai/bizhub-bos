@@ -4,7 +4,7 @@
 // 第二期（事项 #225）：拍照、按住说、贴文字、数电票、表格快速预填（只填人没改过的格子）；原件存草稿后挂上；报销页签只交待办不记账。
 // 事项 #238（所有者 12-13 嫌界面粗糙）：去掉左右分栏，单据居中当主角；草稿与待入账收进右侧抽屉；往来方、货品用 frappe-ui 搜索下拉替掉原生 datalist。
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
-import { call, Tooltip } from 'frappe-ui'
+import { call, Tooltip, useCall } from 'frappe-ui'
 import {
   AlertTriangle, ChevronRight, Copy, FilePlus2, Inbox, OctagonX, Plus, ScanBarcode, Search, Trash2,
 } from '@lucide/vue'
@@ -21,14 +21,15 @@ import EntryPrefillCard, { type EntryPhoto } from '@/components/entry/EntryPrefi
 import FieldError from '@/components/ui/FieldError.vue'
 import { useFormGuard, vClamp } from '@/utils/formGuard'
 import { useEntryPrefill } from '@/composables/useEntryPrefill'
+import { useSupervisorStore } from '@/composables/useSupervisorStore'
 import {
   applyEntryFulfillment, applyEntryOrder, assignEntryDraft, discardEntryDraft, entryError, getEntryBoot, previewEntryFulfillment,
   previewEntryOrder, reviewEntryFulfillment, saveEntryFulfillmentDraft, saveEntryOrderDraft,
   type EntryMovement, type EntryScene, type EntrySceneKey,
 } from '@/api'
-import { siteToday, useScopedRead, useViewList } from '@/erpnext/documents'
+import { siteToday, useScopedRead, viewListCall } from '@/erpnext/documents'
 import {
-  accumulateScan, attachOriginal, composing, copyLastOrder, dateField, dateLabel, downscaleImage, frequentItems, isOrderScene,
+  accumulateScan, attachOriginal, autoVoucher, composing, copyLastOrder, dateField, dateLabel, downscaleImage, frequentItems, isOrderScene,
   itemDefaults, mergePrefillLines, newLine, useOpenOrders, orderLines, partyDefaults, partyLabel, pasteRows,
   scanBarcode, submitEntryExpense,
   type EntryBootFull, type EntryLine, type LinkOption, type OpenOrder, type OrderLine, type PrefillResult,
@@ -53,6 +54,8 @@ const sceneTabs = computed(() => [
 ])
 const supervisor = computed(() => Boolean(scene.value?.can_submit))
 const entryOnly = computed(() => isEntryOnlyAccount())
+// 只有录入权的员工没有侧栏和底部页签，老板勾了他能找的助手时从这页进。
+const { canAsk, who } = useSupervisorStore()
 
 async function loadBoot() {
   bootError.value = ''
@@ -69,8 +72,13 @@ async function loadBoot() {
 function draftList(tab: 'mine' | 'pending') {
   return useScopedRead(() => (scene.value && boot.value && (tab === 'mine' || supervisor.value) ? `${scene.value.key}:${tab}:${boot.value.user}` : ''), () => {
     if (!scene.value || !boot.value) return null
-    return useViewList<DraftRow>('entry.workbench', `${tab}_${scene.value.key}`, () => ({}),
-      { cacheKey: ['entry-workbench', tab, scene.value.key, boot.value.user] })
+    // 用官方 get_list：没打过标签的草稿这一栏是空值，新版列表口（useList）按“不含已弃用”筛会把它们全漏掉。总管读的也是这个口。
+    const { doctype, fields, filters, orderBy, limit } = viewListCall('entry.workbench', `${tab}_${scene.value.key}`)
+    return useCall<DraftRow[], Record<string, unknown>>({
+      url: '/api/v2/method/frappe.client.get_list', method: 'GET',
+      params: { doctype, fields, filters, order_by: orderBy, limit_page_length: limit },
+      cacheKey: ['entry-workbench', tab, scene.value.key, boot.value.user],
+    })
   })
 }
 const mineList = draftList('mine')
@@ -129,6 +137,7 @@ const { orders, orderSearch, orderLoading, orderError, hasMore, loadOrders } = u
 const order = shallowRef<OpenOrder | null>(null)
 const orderRows = ref<OrderLine[]>([])
 const voucher = ref('')
+const autoNo = ref(autoVoucher())
 const review = shallowRef<Record<string, any> | null>(null)
 
 const localTotal = computed(() => lines.value.reduce((sum, line) => sum + (Number(line.qty) || 0) * (Number(line.rate) || 0), 0))
@@ -332,7 +341,6 @@ const guard = useFormGuard(() => {
     if (Number(row.qty) > row.left + 1e-9) errors[`qty:${row.line}`] = `超过还剩的 ${fmtNumber(row.left, 2)}。`
   }
   if (!orderRows.value.some(row => Number(row.qty) > 0) && orderRows.value[0]) errors[`qty:${orderRows.value[0].line}`] = '至少填一行本次数量。'
-  if (!voucher.value.trim()) errors.voucher = scene.value.key === 'delivery' ? '填送货单号或运单号。' : '填供应商送货单号。'
   return errors
 })
 // 换场景、新录一张时收起红字，等下次点了再核。
@@ -358,7 +366,7 @@ function movement(): EntryMovement | null {
   const picked = orderRows.value.filter(row => Number(row.qty) > 0)
   if (!picked.length) return null
   return {
-    record_type: scene.value.key as EntryMovement['record_type'], original: order.value.name, voucher: voucher.value.trim(),
+    record_type: scene.value.key as EntryMovement['record_type'], original: order.value.name, voucher: voucher.value.trim() || autoNo.value,
     lines: picked.map(row => ({ line: row.line, qty: String(row.qty), ...(row.warehouse ? { warehouse: row.warehouse } : {}),
       ...(row.batch_no ? { batch_no: row.batch_no } : {}) })),
   }
@@ -366,12 +374,12 @@ function movement(): EntryMovement | null {
 async function saveMovement(): Promise<boolean> {
   const request = movement()
   if (!request) { problem.value = '先选订单、填本次数量'; return false }
-  if (!request.voucher) { problem.value = '填凭证号（送货单号或运单号）'; return false }
   const checked = await previewEntryFulfillment(request)
   if (checked.status === 'recorded') { message.value = `这个凭证号已办过：${checked.document}`; return false }
   const saved = await saveEntryFulfillmentDraft(request, checked.preview_hash)
   if (saved.status === 'recorded') { message.value = `这个凭证号已办过：${saved.name}`; return false }
   Object.assign(form, { name: saved.name, modified: saved.modified, owner: saved.owner || '' })
+  savedDoc.value = JSON.stringify(movement())
   await sendPhotos(scene.value!.doctype, form.name)
   return true
 }
@@ -445,6 +453,7 @@ function touchParty() {
 function touchLine(line: EntryLine) {
   line.touched = true
   line.ai = undefined
+  line.doubt = undefined
 }
 
 // —— 报销：只交给审批人的待办，不记账；原件挂在这条待办上 ——
@@ -498,7 +507,8 @@ const previewPost = () => run(async () => {
     if ((!form.name || savedDoc.value !== JSON.stringify(orderDoc())) && !(await saveOrder())) return
     preview.value = await previewEntryOrder({ doctype: scene.value.doctype, name: form.name })
   } else {
-    if (!form.name && !(await saveMovement())) return
+    // 和订单一样：存过草稿又改了数量、单号，先重存再核对，不然核对和入账用的还是旧数。
+    if ((!form.name || savedDoc.value !== JSON.stringify(movement())) && !(await saveMovement())) return
     review.value = await reviewEntryFulfillment({ record_type: scene.value.key, name: form.name })
   }
 })
@@ -564,20 +574,26 @@ async function openRow(row: DraftRow) {
       savedDoc.value = JSON.stringify(orderDoc())
     } else {
       Object.assign(form, { name: row.name, modified: row.modified, owner: row.owner })
-      review.value = await reviewEntryFulfillment({ record_type: scene.value!.key, name: row.name })
+      const checked = await reviewEntryFulfillment({ record_type: scene.value!.key, name: row.name })
+      // 把原单、凭证号和各行数量填回表单，点“返回修改”才有东西可改。
+      const kept = new Map<string, Record<string, any>>((checked.movement?.lines || []).map((line: Record<string, any>) => [line.line, line]))
+      orderRows.value = (await orderLines(scene.value!, checked.movement.original)).map(line => ({ ...line,
+        qty: Number(kept.get(line.line)?.qty) || 0, warehouse: kept.get(line.line)?.warehouse || line.warehouse, batch_no: kept.get(line.line)?.batch_no || '' }))
+      voucher.value = checked.movement.voucher || ''
+      order.value = { name: checked.movement.original, party: rowTitle(row), party_name: rowTitle(row), date: String(row.posting_date || ''),
+        percent: 100 * orderRows.value.reduce((sum, line) => sum + line.done, 0) / (orderRows.value.reduce((sum, line) => sum + line.ordered, 0) || 1) }
+      savedDoc.value = JSON.stringify(movement())
+      review.value = checked
     }
   })
 }
 
 // —— 选未发完订单 ——
 
-// 一键按每行还剩的数量填满本次数量（整单一次发完、收完）。
-function fillAll() {
-  for (const row of orderRows.value) row.qty = row.left
-}
 async function pickOrder(value: OpenOrder) {
   if (!scene.value) return
   order.value = value
+  autoNo.value = autoVoucher()
   await run(async () => { orderRows.value = await orderLines(scene.value!, value.name) })
 }
 
@@ -647,6 +663,7 @@ async function signOut() {
     <div class="entry-page__inner">
       <UiPageHeader title="录入" :reading="listLoading" :read-at="readAt" :refresh="Boolean(mineList)" @refresh="reloadList">
         <template #actions>
+          <UiButton v-if="entryOnly && canAsk" variant="link" :to="{ path: '/ask', query: { assistant: who } }">问{{ who }}</UiButton>
           <UiButton v-if="entryOnly" variant="link" @click="signOut">退出</UiButton>
         </template>
       </UiPageHeader>
@@ -796,6 +813,7 @@ async function signOut() {
                           <template v-if="line.sellable_qty != null && form.priceList && line.rate"> · </template>
                           <template v-if="form.priceList && line.rate">{{ form.priceList }}</template>
                         </small>
+                        <small v-if="line.doubt" class="entry-line__meta entry-line__doubt" role="alert">{{ line.doubt }}</small>
                         <UiLinkPicker v-if="line.item_code && more" doctype="Warehouse" :company="boot.company"
                           :model-value="line.warehouse" :placeholder="form.warehouse || '默认按货品'" :aria-label="`第 ${index + 1} 行仓库`"
                           @update:model-value="setLineWarehouse(line, $event, true)" />
@@ -888,7 +906,6 @@ async function signOut() {
                     <span>{{ order.date?.slice(5) }} · {{ scene.key === 'delivery' ? '已发' : '已收' }} {{ fmtNumber(order.percent, 0) }}%</span>
                   </div>
                   <UiButton variant="link" @click="order = null; orderRows = []">换一张订单</UiButton>
-                  <UiButton :disabled="!orderRows.length" @click="fillAll">全部按剩余数量填满</UiButton>
                 </div>
                 <div class="entry-table-wrap">
                   <table class="entry-lines">
@@ -910,8 +927,7 @@ async function signOut() {
                 <div class="entry-fields entry-fields--two">
                   <label class="entry-field">
                     <span class="entry-field__label">{{ scene.key === 'delivery' ? '送货单号或顺丰运单号' : '供应商送货单号' }}</span>
-                    <input v-model="voucher" class="entry-input" data-entry-field :placeholder="scene.key === 'delivery' ? '如 SF1234567890' : '对方送货单上的单号'" v-bind="guard.bind('voucher')" />
-                    <FieldError :guard="guard" name="voucher" />
+                    <input v-model="voucher" class="entry-input" data-entry-field :placeholder="`不填就用 ${autoNo}`" />
                   </label>
                   <div class="entry-field entry-field--end">
                     <button type="button" class="entry-more" :aria-expanded="more" @click="more = !more">
@@ -1021,7 +1037,7 @@ async function signOut() {
 .entry-page { box-sizing: border-box; height: 100%; min-height: 0; overflow-y: auto; }
 .entry-page__inner { display: flex; flex-direction: column; gap: var(--ds-space-4); max-width: 1020px; margin: 0 auto; padding-bottom: var(--ds-space-8); }
 /* 录单账号不带侧栏（独立版面），页面自己留边。 */
-:global(.standalone-layout) .entry-page { height: 100dvh; padding: 24px 28px; }
+.standalone-layout .entry-page { height: 100dvh; padding: 24px 28px; }
 
 .entry-toolbar { display: flex; align-items: center; gap: var(--ds-space-3); min-width: 0; }
 .entry-toolbar__spacer, .entry-sheet__spacer { flex: 1 1 auto; }
@@ -1194,6 +1210,7 @@ async function signOut() {
 .entry-no { color: var(--ds-muted); text-align: center !important; font-size: var(--ds-fs-tag); }
 .entry-amount { font-weight: var(--ds-weight-medium); }
 .entry-line__meta { display: block; margin-top: 4px; overflow: hidden; color: var(--ds-muted); font-size: var(--ds-fs-tag); text-overflow: ellipsis; white-space: nowrap; }
+.entry-line__doubt { color: var(--ds-warn); white-space: normal; }
 .entry-del { width: 30px; height: 30px; }
 .entry-del:hover { background: var(--ds-danger-bg); color: var(--ds-danger); }
 .entry-dim { color: var(--ds-muted); }

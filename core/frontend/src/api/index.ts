@@ -1,13 +1,10 @@
-import { shallowRef } from 'vue'
 import { MESSAGE_SOURCE_CONFIG } from '@bizhub-desktop-profile/pageConfig'
 import axios, { type AxiosResponse, type InternalAxiosRequestConfig } from 'axios'
-import { createDataVersionSync, type DataVersionFetchResult } from '@bizhub-shared/dataVersionSync'
-import { parseDataVersion, sharedReadCache } from '@bizhub-shared/readResourceCache'
-import { authHeaders, clearSession, getCurrentAccessProfile, getCurrentAccountName, isAuthenticated, isEntryOnlyAccount } from '../stores/auth'
+import { sharedReadCache } from '@bizhub-shared/readResourceCache'
+import { authHeaders, clearSession, getCurrentAccessProfile, getCurrentAccountName } from '../stores/auth'
 import { USER_STATE_CLEARED_EVENT } from '../clientState'
 import { loginUrlForCurrentPage } from '../loginRedirect'
 import { resolveApiBase } from './base'
-import type { ColumnDictionary } from '../profileContract'
 
 const apiBase = resolveApiBase()
 
@@ -17,11 +14,6 @@ const api = axios.create({
   // 带上 ERPNext 的登录小饼干（同网址）；认人见 stores/auth.ts 的 authHeaders。
   withCredentials: true,
 })
-
-const runtimeColumnDictionary = shallowRef<ColumnDictionary | null>(null)
-if (typeof window !== 'undefined') {
-  window.addEventListener(USER_STATE_CLEARED_EVENT, () => { runtimeColumnDictionary.value = null })
-}
 
 export function resolveMediaRequestUrl(url: string): string {
   if (/^(blob:|data:|https?:\/\/)/i.test(url)) return url
@@ -64,9 +56,7 @@ const liveApiGet = async (path: string, config?: Parameters<typeof api.get>[1]) 
 }
 
 // 页面资源（useReadResource）共用一份缓存（shared-frontend/src/readResourceCache.ts）：
-// 有业务版本时版本不变就复用，没有版本时按 30 秒 TTL；key 带登录身份与权限范围。
-// 接口函数本身每次直读，不再各自缓存。
-const readCache = sharedReadCache
+// 默认 30 秒内复用；key 带登录身份与权限范围。接口函数本身每次直读，不再各自缓存。
 
 function stableCacheValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stableCacheValue)
@@ -98,45 +88,19 @@ export function liveResourceKey(name: string, params?: Record<string, unknown>):
   return `${authScopeKey()}resource:${name}:${JSON.stringify(stableCacheValue(params || {}))}`
 }
 
-// 业务版本：GET /api/data-versions 与 attention 推送里的 data_version。旧后端没有该接口时退回 TTL。
-export const getDataVersions = async (): Promise<DataVersionFetchResult> => {
-  try {
-    const response = await api.get('/api/data-versions')
-    return parseDataVersion(response.data) || 'unsupported'
-  } catch (error: any) {
-    if (error?.response?.status === 404 || error?.response?.status === 405) return 'unsupported'
-    throw error
-  }
-}
-
-export const dataVersionSync = createDataVersionSync({
-  cache: readCache,
-  fetchVersion: getDataVersions,
-  isVisible: () => typeof document === 'undefined' || document.visibilityState === 'visible',
-  // 录单专用账号只走录入接口（其余 403），录入页列表直读账本，不跟业务版本。
-  isActive: () => isAuthenticated() && !isEntryOnlyAccount(),
-})
-
-// 本端写操作成功后统一调用：先标旧并立即复核版本（第一批：全局）。
+// 本端写操作成功后统一调用：页面缓存标旧，正在显示的立即重读。
 export function invalidateResources(prefix?: string) {
-  return dataVersionSync.invalidate(prefix === undefined ? undefined : `${authScopeKey()}${prefix}`)
+  sharedReadCache.invalidate(prefix === undefined ? undefined : `${authScopeKey()}${prefix}`)
 }
 
-// 写操作 .then(invalidatedAfterWrite, recheckAfterFailedWrite)：成功后失效并复核版本；
-// 失败（结果不明）只复核版本，不宣告业务已变。
 function invalidatedAfterWrite<T>(response: T): T {
-  void invalidateResources()
+  invalidateResources()
   return response
-}
-function recheckAfterFailedWrite(error: unknown): never {
-  void dataVersionSync.check({ force: true })
-  throw error
 }
 
 export const ATTENTION_CHANGED_EVENT = 'bizhub:attention-changed'
-// The server-side unified list moved (stream/version); pages showing it re-read
-// their module view.  Kept apart from ATTENTION_CHANGED_EVENT so a busy
-// database does not re-run every heavy listener of local resolution actions.
+// 别处改了 ERPNext 待办（应用壳跟官方实时通知，见 useNavBadges）：正在显示待办的页面重读自己那份。
+// 和 ATTENTION_CHANGED_EVENT（本端刚处置完）分开，免得待办一忙就把处置后的整套重读都跑一遍。
 export const ATTENTION_LIST_CHANGED_EVENT = 'bizhub:attention-list-changed'
 const ATTENTION_CHANGED_STORAGE_KEY = 'bizhub.attention.changed'
 
@@ -156,12 +120,21 @@ function publishAttentionChangedAfter<T>(response: T): T {
   return response
 }
 
+// 站内直写成功后：页面缓存标旧，待办角标重读。
+export function publishPageWrite() {
+  invalidateResources()
+  publishAttentionChanged()
+}
+
+// 确认卡改了阈值、厂规：叫后台按新值重读（规则地图这个读口本来就现读现值）。
+export const reloadBusinessRules = () => api.get('/api/attention/rule-map')
+
 if (typeof window !== 'undefined') {
   // 退出登录：清空全部缓存，在途请求读回也不回填。
-  window.addEventListener(USER_STATE_CLEARED_EVENT, () => readCache.purge())
+  window.addEventListener(USER_STATE_CLEARED_EVENT, () => sharedReadCache.purge())
   window.addEventListener('storage', (event) => {
     if (event.key === ATTENTION_CHANGED_STORAGE_KEY) {
-      void invalidateResources()
+      invalidateResources()
       window.dispatchEvent(new CustomEvent(ATTENTION_CHANGED_EVENT))
     }
   })
@@ -235,7 +208,7 @@ function gatewayRetryDelay(err: any): number | null {
 api.interceptors.response.use(
   (res) => res,
   async (err) => {
-    if (err.response?.status === 403) readCache.purge(authScopeKey())
+    if (err.response?.status === 403) sharedReadCache.purge(authScopeKey())
     if (err.response?.status === 401) {
       clearSession()
       window.location.href = loginUrlForCurrentPage()
@@ -311,40 +284,6 @@ function withoutSettledWorkItems(response: any, params: any) {
 export const getDashboardWorkQueue = (config?: Parameters<typeof api.get>[1]) =>
   liveApiGet('/api/dashboard/work-queue', config).then((response) => withoutSettledWorkItems(response, config?.params))
 
-export const getAttentionVersion = () => liveApiGet('/api/attention/version')
-export type AttentionStream = { done: Promise<void>; cancel: () => void }
-export class AttentionStreamUnavailable extends Error {
-  constructor(readonly status: number) {
-    super(`attention stream unavailable: ${status}`)
-  }
-}
-// The stream resolves when the server closes it and rejects on network/HTTP
-// failure; `onChunk` lets the caller run an idle watchdog over heartbeats.
-// Every event is handed over as-is: `attention_changed` carries the attention
-// list version, and any payload may carry `data_version` (business revision).
-export const openAttentionStream = (handlers: {
-  onEvent: (event: string, data: any) => void
-  onChunk?: () => void
-}): AttentionStream => {
-  const controller = new AbortController()
-  const done = (async () => {
-    const res = await fetch(`${apiBase}/api/attention/stream`, {
-      credentials: 'include',
-      signal: controller.signal,
-      headers: {
-        Accept: 'text/event-stream',
-        ...authHeaders(),
-      },
-    })
-    if (!res.ok || !res.body) throw new AttentionStreamUnavailable(res.status)
-    await readServerSentEvents(res.body, ({ event, data }) => handlers.onEvent(event, data), handlers.onChunk)
-  })().catch((error: any) => {
-    if (error?.name === 'AbortError' && controller.signal.aborted) return
-    throw error
-  })
-  return { done, cancel: () => controller.abort() }
-}
-
 // Processing
 export const getSpecReportLabels = (specs: string[]) => {
   const params = new URLSearchParams()
@@ -356,14 +295,14 @@ export const getSpecReportLabels = (specs: string[]) => {
 // 只给本来就要实时的大屏用：钱的资源按短期重验。
 // 不设旧值保留期：大屏每 30 秒换新，保留期一到而新数还在路上时会整页撤成“加载中”（所有者 11-27 看到的闪屏）；
 // 换新期间照旧显示上一版，换新失败由大屏顶上的提示写明是几点的数。
-export const salesLedgerReadOptions = { versioned: false, ttlMs: 30_000 } as const
+export const salesLedgerReadOptions = { ttlMs: 30_000 } as const
 export const markLogisticsShipmentNonBusiness = (shipmentId: number | string, data?: {
   scope?: 'personal' | 'non_business'
   reason?: string | null
   reviewer?: string
 }) =>
   api.post(`/api/logistics/shipments/${shipmentId}/mark-non-business`, data || { scope: 'personal' })
-    .then(invalidatedAfterWrite, recheckAfterFailedWrite)
+    .then(invalidatedAfterWrite)
 // 人工确认已收到（W62 物流 Owner）：收到日期留空 = 当天；撤销后回到顺丰原状态。
 export const confirmLogisticsShipmentDelivered = (shipmentId: number | string, data: {
   delivered_date?: string | null
@@ -371,64 +310,25 @@ export const confirmLogisticsShipmentDelivered = (shipmentId: number | string, d
   confirmed_by?: string
 }) =>
   api.post(`/api/logistics/shipments/${shipmentId}/confirm-delivered`, data)
-    .then(invalidatedAfterWrite, recheckAfterFailedWrite)
+    .then(invalidatedAfterWrite)
 export const revokeLogisticsShipmentDelivered = (shipmentId: number | string, data?: { revoked_by?: string; reason?: string | null }) =>
   api.post(`/api/logistics/shipments/${shipmentId}/confirm-delivered/revoke`, data || {})
-    .then(invalidatedAfterWrite, recheckAfterFailedWrite)
+    .then(invalidatedAfterWrite)
 export const getExternalSyncStatus = () => liveApiGet('/api/ops/external-sync/status')
-// 每类可更正数据要有的写权限（后端取自数据集登记，只取一次）。
-let businessEditPermissions: Promise<Record<string, string[]>> | null = null
-export const getBusinessEditPermissions = () => {
-  businessEditPermissions ||= api.get('/api/business-edits/permissions').then(
-    (response) => (response.data || {}) as Record<string, string[]>,
-    (reason) => {
-      businessEditPermissions = null
-      throw reason
-    },
-  )
-  return businessEditPermissions
-}
-
-export const previewBusinessEdit = (data: {
-  dataset_key: string
-  row_key: string
-  patch: Record<string, unknown>
-  void?: boolean
-  create?: boolean
-  reason?: string | null
-  editor?: string | null
-}) => api.post('/api/business-edits/preview', data)
-
-export const applyBusinessEdit = (data: {
-  dataset_key: string
-  row_key: string
-  patch: Record<string, unknown>
-  void?: boolean
-  create?: boolean
-  reason?: string | null
-  editor?: string | null
-  acknowledge_warnings?: boolean
-  // 预览返回的原值（original_row）随保存回传；原值变了后端拒收。
-  expected_original: Record<string, unknown>
-}) => api.post('/api/business-edits/apply', data).then(invalidatedAfterWrite, recheckAfterFailedWrite).then(publishAttentionChangedAfter)
-
 // WeChat
 export const getMessagePlatformSummary = () =>
   liveApiGet('/api/message-platform/summary')
-export type NotificationSwitchKey = 'wechat_followup' | 'runtime_alert'
-export const setNotificationSwitch = (data: { key: NotificationSwitchKey; enabled: boolean }) =>
-  api.post('/api/message-platform/notification-switches', data).then(invalidatedAfterWrite, recheckAfterFailedWrite)
 export type ConnectorSwitchKey = string
 export const setConnectorSwitch = (data: { key: ConnectorSwitchKey; enabled: boolean }) =>
-  api.post('/api/message-platform/notification-switches', data).then(invalidatedAfterWrite, recheckAfterFailedWrite)
+  api.post('/api/message-platform/notification-switches', data).then(invalidatedAfterWrite)
 export const uploadOfficeDropFiles = (files: File[]) => {
   const form = new FormData()
   for (const file of files) form.append('files', file, (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name)
   return api.post<{ ok: boolean; received: number; processed: number; failed: number }>(
     '/api/ops/office-drop', form, { timeout: WORKBENCH_REVIEW_TIMEOUT_MS },
-  ).then(invalidatedAfterWrite, recheckAfterFailedWrite).then(response => response.data)
+  ).then(invalidatedAfterWrite).then(response => response.data)
 }
-// 设置页“团队成员与岗位”（事项 #241）：后端用管理员本人会话办，先核护栏、带修改时间防并发、写后回读。
+// 设置“成员和权限”（事项 #241）：后端用管理员本人会话办，先核护栏、带修改时间防并发、写后回读。
 // 请求头说明是电脑还是手机：手机打开设置页只读，后端也拒手机来的写。
 export type TeamSurface = 'desktop' | 'phone'
 export interface TeamMember {
@@ -463,38 +363,33 @@ export interface WorkItemAction {
   consequence?: string
   target: string
 }
-export const previewWorkItemAction = (data: { item_key: string; action_id: string; note?: string | null }) =>
+type WorkItemActionInput = { item_key: string; action_id: string; note?: string | null; edits?: Record<string, string | number | null> }
+export const previewWorkItemAction = (data: WorkItemActionInput) =>
   api.post('/api/message-platform/work-items/actions/preview', data)
-export const applyWorkItemAction = (data: { item_key: string; action_id: string; note?: string | null; expected_preview_hash: string }) =>
+export const applyWorkItemAction = (data: WorkItemActionInput & { expected_preview_hash: string }) =>
   api.post('/api/message-platform/work-items/actions/apply', data, { timeout: WORKBENCH_REVIEW_TIMEOUT_MS })
-    .then(invalidatedAfterWrite, recheckAfterFailedWrite)
+    .then(invalidatedAfterWrite)
     .then((response) => rememberSettledWorkItem(data.item_key, response))
     .then(publishAttentionChangedAfter)
 // 通用直投（Wave 1，#4279 的正式口）：本人登录投原件，后端按“本人＋请求号”认同一次投递，断网重发复用原请求号不重投。
-// 回执只说收到了几件、下一步，不代表入库或记账；逐行收发退要先预演再带预演指纹确认。
+// 回执只说收到了几件、下一步，不代表入库或记账。
 export interface SubmissionReceipt { receipt: number; communication: string; item_count: number; media_status: string; next_action: string }
-export interface FulfillmentLine { line: string; qty: string; warehouse?: string | null; rejected_qty?: string; rejected_warehouse?: string | null; batch_no?: string | null; serial_nos?: string[]; allowance_rate?: string | null }
-export interface FulfillmentMovement { record_type: string; original: string; voucher: string; lines: FulfillmentLine[]; media_indices: number[] }
 export interface SubmissionDetail {
   receipt: number
   communication: string
   status: string
+  /** 还在排队的：前面还有几张没读。 */
+  ahead?: number | null
   source: { media?: { index: number; filename: string; bytes: number }[]; media_status?: string; note?: string; received_at?: string } | null
-  result: { suggestions?: { movement: FulfillmentMovement; preview: Record<string, any> }[]; unresolved?: string[] }
 }
 const SUBMISSION_TIMEOUT_MS = 120000
 export const submitOriginals = (form: FormData) =>
   api.post<SubmissionReceipt>('/api/message-platform/submissions', form, { timeout: SUBMISSION_TIMEOUT_MS })
-    .then(invalidatedAfterWrite, recheckAfterFailedWrite)
+    .then(invalidatedAfterWrite)
 export const recallSubmission = (requestId: string) =>
   api.post<SubmissionReceipt>(`/api/message-platform/submissions/${encodeURIComponent(requestId)}/recall`)
-    .then(invalidatedAfterWrite, recheckAfterFailedWrite)
+    .then(invalidatedAfterWrite)
 export const getSubmission = (receipt: number) => api.get<SubmissionDetail>(`/api/message-platform/submissions/${receipt}`)
-export const previewFulfillment = (data: { receipt: number; movement: FulfillmentMovement }) =>
-  api.post('/api/message-platform/fulfillment/preview', data, { timeout: SUBMISSION_TIMEOUT_MS })
-export const applyFulfillment = (data: { receipt: number; movement: FulfillmentMovement; expected_preview_hash: string }) =>
-  api.post('/api/message-platform/fulfillment/apply', data, { timeout: SUBMISSION_TIMEOUT_MS })
-    .then(invalidatedAfterWrite, recheckAfterFailedWrite)
 // 原生库存余额 / 流水（ERPNext 自带 Stock Balance、Stock Ledger，按本人权限）：后端分清未开账、无权、读取失败和真有账。
 export type NativeStockReport = 'balance' | 'ledger'
 export const getNativeStock = (report: NativeStockReport, params: { from_date: string; to_date: string; warehouse?: string; item_code?: string }) =>
@@ -508,100 +403,41 @@ export type FundsAction = 'fee' | 'transfer'
 export const previewFunds = (action: FundsAction, body: Record<string, unknown>) =>
   api.post(`/api/message-platform/funds/${action}/preview`, body)
 export const applyFunds = (action: FundsAction, body: Record<string, unknown>) =>
-  api.post(`/api/message-platform/funds/${action}/apply`, body).then(invalidatedAfterWrite, recheckAfterFailedWrite)
+  api.post(`/api/message-platform/funds/${action}/apply`, body).then(invalidatedAfterWrite)
 // 开箱与财务。解析原件和回单核对都是只读，回单接口另有显式留待办选项。
-export type OpeningKind = 'customer' | 'supplier' | 'uom' | 'item' | 'warehouse' | 'item_price'
-  | 'stock' | 'sales_invoices' | 'purchase_invoices' | 'balance'
-export type FinanceReview = 'opening/zero' | `opening/${OpeningKind}` | 'einvoice/attach' | 'funds/statement' | 'expense'
+export type FinanceReview = 'opening/zero' | 'einvoice/attach' | 'funds/statement' | 'expense'
 export type TaxDirection = 'issued' | 'received'
+// 老板能把一件事交给谁（财务、值班台）；一个都没有就是空的，页面不出按钮。
+export interface Receiver { user: string; label: string; gap: string; duty?: boolean }
+export const getReceivers = () => api.get<{ me: string; people: Receiver[] }>('/api/message-platform/handover')
 export const getOpeningProgress = () => api.get('/api/message-platform/opening/progress')
-export const downloadOpeningTemplateCsv = (kind: OpeningKind) =>
-  api.get<Blob>(`/api/message-platform/opening/${kind}/template`, { responseType: 'blob' })
 export const getTaxMatch = (direction: TaxDirection) => api.get('/api/message-platform/einvoice/match', { params: { direction } })
 export const parseInvoices = (form: FormData) =>
   api.post('/api/message-platform/einvoice/preview', form, { timeout: SUBMISSION_TIMEOUT_MS })
 export const checkReceipt = (claim: { bank_account: string; currency: string; reference: string; direction: 'in' | 'out'; amount: string }, todo = false) => {
   const result = api.post('/api/message-platform/funds/receipt-claim', { ...claim, record_todo: todo })
-  return todo ? result.then(invalidatedAfterWrite, recheckAfterFailedWrite) : result
+  return todo ? result.then(invalidatedAfterWrite) : result
 }
 export function reviewFinance(action: FinanceReview, data: FormData | Record<string, unknown>, hash?: string) {
   if (hash && data instanceof FormData) data.set('expected_preview_hash', hash)
   const payload = hash && !(data instanceof FormData) ? { ...data, expected_preview_hash: hash } : data
   const response = api.post(`/api/message-platform/${action}/${hash ? 'apply' : 'preview'}`, payload, { timeout: SUBMISSION_TIMEOUT_MS })
-  return hash ? response.then(invalidatedAfterWrite, recheckAfterFailedWrite) : response
+  return hash ? response.then(invalidatedAfterWrite) : response
 }
 export function runMailAgent(data?: { limit?: number }) {
   const path = MESSAGE_SOURCE_CONFIG.runMailPath
   if (!path) throw new Error('没有配置邮件读单入口')
-  return api.post(path, data || { limit: 20 }, { timeout: WORKBENCH_REVIEW_TIMEOUT_MS }).then(invalidatedAfterWrite, recheckAfterFailedWrite)
+  return api.post(path, data || { limit: 20 }, { timeout: WORKBENCH_REVIEW_TIMEOUT_MS }).then(invalidatedAfterWrite)
 }
-// One SSE body reader for authenticated fetch streams (EventSource cannot
-// carry the Authorization header).  `onChunk` sees every read, heartbeats included.
-async function readServerSentEvents(
-  body: ReadableStream<Uint8Array>,
-  onEvent: (event: { event: string; data: any }) => void,
-  onChunk?: () => void,
-) {
-  const reader = body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    onChunk?.()
-    buffer += decoder.decode(value, { stream: true })
-    buffer = buffer.replace(/\r\n/g, '\n')
-    let boundary = buffer.indexOf('\n\n')
-    while (boundary >= 0) {
-      const block = buffer.slice(0, boundary)
-      buffer = buffer.slice(boundary + 2)
-      boundary = buffer.indexOf('\n\n')
-      const trimmed = block.trim()
-      if (!trimmed || trimmed.startsWith(':')) continue
-      let eventName = 'message'
-      const dataLines: string[] = []
-      for (const line of trimmed.split('\n')) {
-        if (line.startsWith('event:')) {
-          eventName = line.slice(6).trim()
-        } else if (line.startsWith('data:')) {
-          dataLines.push(line.slice(5).trim())
-        }
-      }
-      if (!dataLines.length) continue
-      let payload: any = null
-      try {
-        payload = JSON.parse(dataLines.join('\n'))
-      } catch {
-        payload = { raw: dataLines.join('\n') }
-      }
-      onEvent({ event: eventName, data: payload })
-    }
-  }
-}
-
 // 本账号看得见的视图（服务端已按权限过滤），这里只声明页面用到的字段。
-export type SupervisorViewSummary = { view_id: string; hints?: { example_questions?: string[] } }
-export const getSupervisorViews = async () => {
-  const payload = await supervisorRequest<{
-    catalog_version: string
-    director_dock_enabled?: boolean
-    director_voice_enabled?: boolean
-    profile_pack_loaded?: boolean
-    column_dictionary?: ColumnDictionary | null
-    views?: SupervisorViewSummary[]
-  }>('/api/supervisor/views')
-  const dict = payload?.column_dictionary
-  if (
-    dict
-    && typeof dict === 'object'
-    && dict.fields
-    && typeof dict.fields === 'object'
-    && Array.isArray(dict.internal_id_patterns)
-  ) {
-    runtimeColumnDictionary.value = dict
-  }
-  return payload
-}
+export type SupervisorViewSummary = { view_id: string }
+export const getSupervisorViews = () => supervisorRequest<{
+  catalog_version: string
+  director_dock_enabled?: boolean
+  director_voice_enabled?: boolean
+  profile_pack_loaded?: boolean
+  views?: SupervisorViewSummary[]
+}>('/api/supervisor/views')
 export const getSupervisorAlerts = () =>
   supervisorRequest('/api/supervisor/alerts')
 
@@ -683,6 +519,8 @@ export type AgentChannel = {
   latency_ms: number | null
   detail_zh: string
   listed_model_count: number
+  // 能看图的型号，连接器页给管理员挑。
+  picture_models?: string[]
   capabilities: string[]
   models: AgentModelOption[]
 }
@@ -694,17 +532,15 @@ export type AgentActivity = {
   steps: string[]
   started_at: string | null
 }
-export type AgentTier = 'foreground_team' | 'background_pipeline'
 export type AgentSummary = {
-  tier?: AgentTier
   kind: string
   agent_id: string
   name: string
   duty: string
   trigger: string
-  room?: string
   figure?: string
-  role_in_team?: string
+  // 跟着哪个插件来的；空着就是自带的
+  plugin?: string
   activity?: AgentActivity | null
   route: AgentRouteView
   tool_count: number | null
@@ -728,6 +564,12 @@ export type AgentTeamOverview = {
     channels_total: number
   }
   can_edit_hint_zh: string
+  // 加一位助手要填的几栏、现成的几位：照定制目录（skills/customize/catalog.json），和确认卡、外面的 AI 同一份。
+  assistant_form?: AssistantForm
+}
+export type AssistantForm = {
+  fields: { roles: { options: Record<string, string> } }
+  templates: { title: string; figure: string; instructions: string; roles: string[] }[]
 }
 export type AgentMemoryItem = {
   event_id: string
@@ -739,9 +581,7 @@ export type AgentMemoryItem = {
 }
 export type AgentProfile = {
   agent_id: string
-  tier?: AgentTier
   kind?: string
-  role_in_team?: string
   name: string
   duty: string
   trigger: string
@@ -767,11 +607,42 @@ export const saveAgentRoute = (agentId: string, data: { expected_digest: string;
 export const resetAgentRoute = (agentId: string, expected_digest: string) =>
   supervisorRequest<{ agent_id: string; route: AgentRouteView }>(
     `/api/supervisor/agent-team/agents/${encodeURIComponent(agentId)}/route/reset`, { method: 'POST', body: JSON.stringify({ expected_digest }) })
+export const getAgentChannels = () =>
+  supervisorRequest<AgentTeamOverview['channels']>('/api/supervisor/agent-team/channels', undefined, AGENT_TEAM_TIMEOUT_MS)
 export const probeAgentChannels = () =>
   supervisorRequest<AgentTeamOverview['channels']>('/api/supervisor/agent-team/channels/probe', { method: 'POST' }, AGENT_TEAM_TIMEOUT_MS)
-// 读单员、值班台各一行的进度（运行时心跳，不是 ERPNext 单据；打开总管室时读一次）。
+// 设置页填钥匙：只认管理员；回包只有“谁在什么时候填的”，从不带钥匙。
+export type WebKey = {
+  key: string; label: string; group: 'model' | 'intake'; fields: { key: string; label: string }[]
+  state: 'server' | 'saved' | 'empty'; saved_by: string | null; saved_at: string | null; model: string | null; base_url: string | null; note: string | null
+}
+export const getWebKeys = () => supervisorRequest<{ keys: WebKey[] }>('/api/supervisor/keys')
+export const saveWebKey = (key: string, values: Record<string, string>) =>
+  supervisorRequest<{ message: string }>(`/api/supervisor/keys/${key}`, { method: 'POST', body: JSON.stringify(values) }, AGENT_TEAM_TIMEOUT_MS)
+// 扫码建机器人：先要一张码，再隔几秒问一次扫完没有；没扫完是空的，扫完了后台已经验过存好。
+export const startKeyScan = (key: string) => supervisorRequest<{ url: string }>(`/api/supervisor/keys/${key}/scan`, { method: 'POST' }, AGENT_TEAM_TIMEOUT_MS)
+export const finishKeyScan = (key: string) =>
+  supervisorRequest<{ message: string | null }>(`/api/supervisor/keys/${key}/scan/done`, { method: 'POST' }, AGENT_TEAM_TIMEOUT_MS)
+// 试一下：拿存着的那把重新问一遍平台；邮箱要说是哪一个。
+export const testWebKey = (key: string, name = '') =>
+  supervisorRequest<{ message: string }>(`/api/supervisor/keys/${key}/test?name=${encodeURIComponent(name)}`, { method: 'POST' }, AGENT_TEAM_TIMEOUT_MS)
+export const chooseKeyModel = (key: string, model: string) =>
+  supervisorRequest<{ message: string }>(`/api/supervisor/keys/${key}/model`, { method: 'POST', body: JSON.stringify({ model }) }, AGENT_TEAM_TIMEOUT_MS)
+export const removeWebKey = (key: string) =>
+  supervisorRequest<{ message: string }>(`/api/supervisor/keys/${key}/remove`, { method: 'POST' })
+// 接会话存档要先登记到企业微信后台的两样；私钥存在账本里，这里只有公钥。
+export const prepareWecomArchive = () =>
+  supervisorRequest<{ address: string; public_key: string }>('/api/supervisor/keys/wecom_archive/prepare', { method: 'POST' }, AGENT_TEAM_TIMEOUT_MS)
+export const setIntakeGroup = (body: { channel: string; group: string; enabled: boolean; name: string }) =>
+  supervisorRequest<{ ok: boolean }>('/api/supervisor/intake-groups', { method: 'POST', body: JSON.stringify(body) })
+// 单子认出来以后怎么记：每种单直接记，还是先给人点一下；blocked 是读单账号记不进账时的原因，note 是存开关的那张笔记。
+export type ReaderWriteModes = { modes: Array<{ record_type: string; label: string; direct: boolean }>; blocked: string; note: string }
+export const getReaderWriteModes = () => supervisorRequest<ReaderWriteModes>('/api/supervisor/reader-write-modes')
+export const setReaderWriteModes = (modes: Record<string, boolean>) =>
+  supervisorRequest<{ ok: boolean }>('/api/supervisor/reader-write-modes', { method: 'POST', body: JSON.stringify({ modes }) })
+// 读单员、值班台、收件渠道各一行的进度（运行时心跳，不是 ERPNext 单据；打开对应房间时读一次）。
 export type TeamJob = {
-  job: 'reader' | 'duty_desk'
+  job: 'reader' | 'duty_desk' | `channel_${string}`
   label: string
   last_success_at: string | null
   observed_at: string | null
@@ -787,37 +658,10 @@ export type TeamJob = {
 export type TeamBoard = { as_of: string; jobs: TeamJob[]; hidden?: boolean; company_requests_today?: number | null; unreadable?: string[] }
 export const getAgentTeamBoard = () =>
   supervisorRequest<TeamBoard>('/api/supervisor/agent-team/board')
-export type RoleTemplate = { template: string; name: string; duty: string; tools: Array<{ name: string; label: string }>; schedules: string[] }
-export const getAgentTeamTemplates = () =>
-  supervisorRequest<{ templates: RoleTemplate[] }>('/api/supervisor/agent-team/templates')
-export type CompanySettingsRole = { template: string; label: string; instructions?: string; knowledge_refs?: string[]; allowed_actions?: string[]; schedule_ref?: string | null }
-export type CompanySettingsConfig = Record<string, unknown> & { company?: string; roles?: CompanySettingsRole[] }
-export type CompanySettingsSummary = {
-  company: string | null
-  industry: string | null
-  enabled_features: string[]
-  roles: Array<{ label: string; template: string; tools: number; schedule_ref: string | null }>
-  channel_bindings: number
-  defaults: Record<string, unknown>
-}
-export const getCompanySettings = () =>
-  supervisorRequest<{ digest: string; exists: boolean; summary: CompanySettingsSummary; config?: CompanySettingsConfig }>('/api/supervisor/company-settings')
-export type CompanySettingsPreview = {
-  diff: Array<{ field: string; before: unknown; after: unknown }>
-  config: CompanySettingsConfig
-  base_digest: string
-  new_digest: string
-  preview_hash: string
-}
-export const previewCompanySettings = (data: { config: CompanySettingsConfig; expected_digest: string }) =>
-  supervisorRequest<CompanySettingsPreview>('/api/supervisor/company-settings/preview', { method: 'POST', body: JSON.stringify(data) })
-export const adoptCompanySettings = (data: { config: CompanySettingsConfig; expected_digest: string; preview_hash: string; reason: string }) =>
-  supervisorRequest<{ status: 'adopted' | 'adopted_unclosed'; digest: string; summary: CompanySettingsSummary; message?: string }>(
-    '/api/supervisor/company-settings/adopt', { method: 'POST', body: JSON.stringify(data) }, AGENT_TEAM_TIMEOUT_MS)
 export type TrialRunResult = {
   status: string
   mode?: string
-  estimate?: { requests: number; used_today: number | null; limit: number | null }
+  estimate?: { requests: number }
   results?: Array<{ message: number; group?: string; same: boolean; changes: Array<{ kind: string; object?: unknown[]; items?: string[] }> }>
   skipped?: Array<{ message: number; reason: string }>
   messages?: number[]
@@ -876,7 +720,7 @@ const entryPost = <T>(path: string, data: unknown = {}) =>
   api.post<T>(`/api/entry/${path}`, data, { timeout: ENTRY_TIMEOUT_MS }).then(response => response.data)
 const entryWrite = <T>(path: string, data: unknown = {}) =>
   api.post<T>(`/api/entry/${path}`, data, { timeout: ENTRY_TIMEOUT_MS })
-    .then(invalidatedAfterWrite, recheckAfterFailedWrite).then(response => response.data)
+    .then(invalidatedAfterWrite).then(response => response.data)
 export const getEntryBoot = () => api.get<EntryBoot>('/api/entry/boot', { timeout: ENTRY_TIMEOUT_MS }).then(response => response.data)
 export const getEntryItemDetails = (data: { doctype: string; item_code: string; party?: string; qty?: number; uom?: string; warehouse?: string; price_list?: string; currency?: string }) =>
   entryPost<Record<string, any>>('item-details', data)

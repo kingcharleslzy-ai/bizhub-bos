@@ -1,9 +1,9 @@
-"""规则地图：一页直读四类真源，现在真在生效的规矩是什么、在哪改（所有者 12-12 拍板）。
+"""规则地图：一页直读三类真源，现在真在生效的规矩是什么、在哪改（所有者 12-12 拍板）。
 
 为什么改成这样（12-12）：原来的地图先爬代码（读单说明逐行、保存时检查连同助手一路带全），再请模型逐条写人话、
 另一次模型核对，最后按坐标公式标“待下沉”。结果是两头都不准：核对随机判掉、待核条数来回跳，健康巡检为措辞
 一轮轮开待办；“待下沉”把本来就该写在程序里的账本防线和 AI 技能标成假问题。所有者 12-12 定（e1567，
-item 163 P2-6）：删掉爬码、模型互校和待下沉公式，只直读已有的四处正本，不另造脚本、缓存或门禁：
+item 163 P2-6）：删掉爬码、模型互校和待下沉公式，只直读已有的三处正本，不另造脚本、缓存或门禁：
 
 1. 账本自带设置：ERPNext 库存、财务、销售、采购设置的真实生效值，表单定制（Property Setter）里改过
    必填、只读、提交后可改的栏，启用中的定价规则。经现有只读客户端现读，每条带 ERPNext 里的去处。
@@ -11,10 +11,10 @@ item 163 P2-6）：删掉爬码、模型互校和待下沉公式，只直读已�
    说明取检查函数自己写的第一段中文说明。只认登记了的钩子，不顺着助手往下爬。
 3. AI 技能与阈值：前台团队岗位手册和按需技能手册（SKILL.md）的名字和一句说明，各模块登记的关注阈值和
    本站覆盖后的当前值。
-4. 企业厂规与词典：“给 AI 的说明”里企业负责人维护的人工段（自定义厂规），BizHub 受控词表按用途分组。
-   新客户空站这一类为空，页面说“尚未录入”，不报错。
 
-全部通用：企业私有层只提供数据（它自己的钩子登记、阈值登记、厂规文字和词表），这里不写任何企业名词。
+写给助手的规矩 12-24 起在规则页单独一块逐条列，这里不再列一遍；词表是账本和读单用的代码，老板用不着，12-25 起不列。
+
+全部通用：企业私有层只提供数据（它自己的钩子登记、阈值登记），这里不写任何企业名词。
 """
 
 from __future__ import annotations
@@ -24,7 +24,9 @@ import asyncio
 import logging
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
+
+from .erpnext_table_display import _translate, field_labels
 
 logger = logging.getLogger(__name__)
 
@@ -34,32 +36,10 @@ SOURCES: tuple[dict[str, str], ...] = (
     {"key": "official", "name_zh": "账本自带设置"},
     {"key": "guard", "name_zh": "账本事务防线"},
     {"key": "skill", "name_zh": "AI 技能与阈值"},
-    {"key": "enterprise", "name_zh": "企业厂规与词典"},
 )
 
-# 账本自带设置里管“能不能这样记”的开关和比例（ERPNext 官方栏位，只读现值，不改）。
-# 只列会拦单或改变记账结果的那几项：计价方法、负库存、超发超收、冻结、前后单必须挂上、同价、超额开票。
-_SETTINGS: tuple[tuple[str, str, str, str], ...] = (
-    # (设置单, 栏位, 中文名, 值的写法)
-    ("Stock Settings", "valuation_method", "库存计价方法", "select"),
-    ("Stock Settings", "allow_negative_stock", "允许负库存", "check"),
-    ("Stock Settings", "allow_negative_stock_for_batch", "批次允许负库存", "check"),
-    ("Stock Settings", "over_delivery_receipt_allowance", "超发、超收允许比例", "percent"),
-    ("Stock Settings", "stock_frozen_upto", "库存冻结到", "text"),
-    ("Stock Settings", "stock_auth_role", "冻结期内可改库存的角色", "text"),
-    ("Stock Settings", "action_if_quality_inspection_is_rejected", "质检不合格时", "select"),
-    ("Selling Settings", "so_required", "发货单、销售单必须先有销售订单", "yesno"),
-    ("Selling Settings", "dn_required", "销售单必须先有发货单", "yesno"),
-    ("Selling Settings", "maintain_same_sales_rate", "整条销售流程保持同一单价", "check"),
-    ("Selling Settings", "validate_selling_price", "售价不得低于进价", "check"),
-    ("Buying Settings", "po_required", "采购收货单、应付单必须先有采购订单", "yesno"),
-    ("Buying Settings", "pr_required", "采购应付单必须先有收货单", "yesno"),
-    ("Buying Settings", "maintain_same_rate", "整条采购流程保持同一单价", "check"),
-    ("Accounts Settings", "over_billing_allowance", "超额开票允许比例", "percent"),
-    ("Accounts Settings", "check_supplier_invoice_uniqueness", "供应商发票号不得重复", "check"),
-    ("Accounts Settings", "unlink_payment_on_cancellation_of_invoice", "作废单据时自动解除收付款核销", "check"),
-)
-_SELECT_ZH = {"FIFO": "先进先出", "Moving Average": "移动加权平均", "LIFO": "后进先出", "Stop": "拦下", "Warn": "只提醒"}
+# 账本自带设置里管“能不能这样记”的开关和比例：只列会拦单或改变记账结果的那几项，名单、叫法和说明在定制目录里
+# （``customize_catalog``，页面、总管和“怎么定制”手册同一份）。
 _SETTING_NAME_ZH = {"Stock Settings": "库存设置", "Selling Settings": "销售设置", "Buying Settings": "采购设置",
                     "Accounts Settings": "财务设置"}
 
@@ -78,24 +58,11 @@ _BLOCKING_EVENTS = {"before_validate": "保存时拦", "validate": "保存时拦
                     "on_trash": "删除时拦"}
 
 
-def _setting_value(kind: str, raw: Any) -> str:
-    if raw in (None, ""):
-        return "未设"
-    if kind == "check":
-        return "开" if int(raw or 0) else "关"
-    if kind == "yesno":
-        return "是" if str(raw) == "Yes" else "否"
-    if kind == "percent":
-        return f"{Decimal(str(raw)).normalize():f}%"
-    if kind == "select":
-        return _SELECT_ZH.get(str(raw), str(raw))
-    return str(raw)
-
-
 async def _official_rules(erp: Any) -> list[dict[str, Any]]:
-    from .erpnext_client import document_label
+    from .customize_catalog import setting_items, value_text
 
-    doctypes = list(dict.fromkeys(doctype for doctype, *_ in _SETTINGS))
+    items = setting_items()
+    doctypes = list(dict.fromkeys(item["doctype"] for item in items))
     # 三处各读各的：一处读不到（比如没权限读表单定制）不连累另两处；三处全读不到才算这一类读不到。
     singles, setters, pricing = await asyncio.gather(
         asyncio.gather(*(erp.get(doctype, doctype) for doctype in doctypes)),
@@ -114,18 +81,25 @@ async def _official_rules(erp: Any) -> list[dict[str, Any]]:
     setters = [] if isinstance(setters, BaseException) else setters
     pricing = [] if isinstance(pricing, BaseException) else pricing
     values = dict(zip(doctypes, singles))
+    # 能改的那几项带上现存的值和单据改动时间：页面直接点的改动走账本官方保存，靠它防互相覆盖。
     rules = [{
-        "id": f"official:{doctype}:{field}", "source": "official", "title": label,
-        "value": _setting_value(kind, values[doctype].get(field)), "tag": _SETTING_NAME_ZH.get(doctype, doctype),
+        "id": f"official:{doctype}:{field}", "source": "official", "title": item["label"],
+        "value": value_text(item, values[doctype].get(field)), "tag": _SETTING_NAME_ZH.get(doctype, doctype),
         "say": "", "doctype": doctype, "name": "",
-    } for doctype, field, label, kind in _SETTINGS if field in values.get(doctype, {})]
+        **({"edit": {**{name: item.get(name) for name in ("key", "note", "field", "type", "options", "impact")},
+                     "featured": bool(item.get("featured")), "raw": values[doctype].get(field),
+                     "modified": str(values[doctype].get("modified") or "")}} if item.get("impact") else {}),
+    } for item in items for doctype, field in [(item["doctype"], item["field"])] if field in values.get(doctype, {})]
+    fields = {row["doc_type"]: [one["field_name"] for one in setters if one["doc_type"] == row["doc_type"]] for row in setters}
+    forms = await _form_names(erp, fields)
+    labels = dict(zip(fields, await asyncio.gather(*(field_labels(form, names) for form, names in fields.items()))))
     for row in setters:
         meaning = _PROPERTY_ZH.get(str(row.get("property") or ""), {}).get(str(row.get("value") or ""))
-        if not meaning:
+        label = labels[row["doc_type"]].get(row["field_name"], "")
+        if not meaning or label.isascii():  # 栏位没有中文名的不列：看不出说的是哪一栏
             continue
         rules.append({
-            "id": f"official:ps:{row['name']}", "source": "official",
-            "title": f"{document_label(str(row.get('doc_type') or ''))} · {row.get('field_name') or ''}",
+            "id": f"official:ps:{row['name']}", "source": "official", "title": f"{forms[row['doc_type']]} · {label}",
             "value": meaning, "tag": "表单定制", "say": "", "doctype": "Property Setter", "name": str(row["name"]),
         })
     for row in pricing:
@@ -141,7 +115,18 @@ def _first_paragraph(text: str | None) -> str:
     return " ".join(line.strip() for line in str(text or "").strip().split("\n\n", 1)[0].splitlines()).strip()
 
 
-def _guard_rules(configured: frozenset[str] | None) -> list[dict[str, Any]]:
+async def _form_names(erp: Any, doctypes: Iterable[str]) -> dict[str, str]:
+    """单据的中文名：有平时叫法的照平时叫，没有的用账本自带译名；译名读不到照原名。"""
+    from .erpnext_client import document_label
+    names = {doctype: document_label(doctype) for doctype in doctypes}
+    try:
+        return names | await _translate(erp, [doctype for doctype, name in names.items() if name == doctype], None)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("form names untranslated for rule map: %s", exc)
+        return names
+
+
+async def _guard_rules(erp: Any) -> list[dict[str, Any]]:
     """扩展包在官方钩子 ``doc_events`` 里登记的拦截检查，说明取检查函数自己的第一段中文说明。
 
     ``configured`` 是本站企业规则包（站点配置 ``bizhub_profile_pack.nativeAttention``）里配了的规则类；
@@ -149,9 +134,7 @@ def _guard_rules(configured: frozenset[str] | None) -> list[dict[str, Any]]:
     （12-12 审查：通用空站不能说“会拦”）。只认这一种写明的开关，不从代码形状猜别的。
     读不到本站规则包时为 None，只列不判。
     """
-
-    from .erpnext_client import document_label
-
+    configured = await _configured_scopes(erp)
     rules: list[dict[str, Any]] = []
     for hooks in sorted((_REPO_ROOT / "erpnext_apps").glob("*/*/hooks.py")):
         app = hooks.parent.name
@@ -161,6 +144,7 @@ def _guard_rules(configured: frozenset[str] | None) -> list[dict[str, Any]]:
                           and any(isinstance(target, ast.Name) and target.id == "doc_events" for target in node.targets))
         except (OSError, SyntaxError, ValueError, StopIteration):
             continue
+        forms = await _form_names(erp, events)
         for doctype, handlers in sorted(events.items()):
             if doctype == "*" or not isinstance(handlers, dict):
                 continue
@@ -177,7 +161,7 @@ def _guard_rules(configured: frozenset[str] | None) -> list[dict[str, Any]]:
                     off = configured is not None and bool(scopes) and not scopes & configured
                     rules.append({
                         "id": f"guard:{doctype}:{event}:{dotted}", "source": "guard",
-                        "title": f"{document_label(doctype)}{_BLOCKING_EVENTS[event]}", "say": say,
+                        "title": f"{forms[doctype]}{_BLOCKING_EVENTS[event]}", "say": say,
                         "value": "本站未启用" if off else "", "tag": "通用扩展包" if app == "bizhub_erp" else "企业扩展包",
                         "doctype": "", "name": "",
                     })
@@ -248,6 +232,7 @@ async def _skill_rules(can_read: Callable[[str], bool]) -> list[dict[str, Any]]:
     from backend.architecture.profile_registry import get_runtime_registry
     from backend.modules.platform.agent_attention.public import attention_policy, module_label
     from backend.modules.platform.agent_runtime.public import (
+        clear_erpnext_site_instructions_cache,
         get_owner_threshold,
         list_owner_threshold_defaults,
         load_owner_thresholds,
@@ -262,6 +247,7 @@ async def _skill_rules(can_read: Callable[[str], bool]) -> list[dict[str, Any]]:
         title, say = (row["name_zh"], row["description"]) if row["name_zh"] else (head, rest) if rest else (row["name"], head)
         rules.append({"id": f"skill:{row['name']}", "source": "skill", "title": title, "say": say, "value": "",
                       "tag": "岗位手册" if row["kind"] == "bot" else "技能手册", "doctype": "", "name": ""})
+    clear_erpnext_site_instructions_cache()  # 厂规由本人在站内改；看规则地图、确认卡写成后都从这里重读
     try:
         await load_owner_thresholds(None)
         overrides_read = True
@@ -276,6 +262,8 @@ async def _skill_rules(can_read: Callable[[str], bool]) -> list[dict[str, Any]]:
         if permission and not can_read(permission):
             continue
         for key, spec in specs.items():
+            if key.startswith("confirm_first:"):
+                continue  # 每种单怎么记在规则页最上面那块拨，不在清单里再列一遍
             default = spec.get("value")
             current = get_owner_threshold(module_id, key, default) if overrides_read else default
             unit = str(spec.get("unit") or "")
@@ -304,32 +292,11 @@ def _threshold_text(value: Any, unit: str) -> str:
     if unit == "yyyymmdd" and len(str(value)) == 8:
         text = str(value)
         return f"{text[:4]}-{text[4:6]}-{text[6:]}"
+    if unit == "比例":
+        return f"{(Decimal(str(value)) * 100).normalize():f}%"
     if isinstance(value, Decimal):
         value = f"{value.normalize():f}"
     return f"{value} {unit}".strip()
-
-
-async def _enterprise_rules(erp: Any) -> list[dict[str, Any]]:
-    from .erpnext_agent_map import extract_manual_instructions
-
-    # 整段原文直读（不走给模型的说明读口：那里有长度上限，截断后会把生成段当成厂规）。
-    full = await erp.read_method("frappe.client.get_single_value", doctype="System Settings", field="agent_instructions")
-    lines = [line.strip().lstrip("-•·*").strip() for line in extract_manual_instructions(str(full or "")).splitlines()]
-    rules = [{
-        "id": f"manual:{index}", "source": "enterprise", "title": line, "say": "", "value": "", "tag": "自定义厂规",
-        "doctype": "System Settings", "name": "",
-    } for index, line in enumerate(line for line in lines if line)]
-    words = await erp.list("BizHub Vocabulary", fields=["purpose", "display_name"], filters=[["disabled", "=", 0]],
-                           order_by="purpose asc", live=True)
-    by_purpose: dict[str, list[str]] = {}
-    for row in words:
-        by_purpose.setdefault(str(row.get("purpose") or ""), []).append(str(row.get("display_name") or ""))
-    for purpose, names in by_purpose.items():
-        rules.append({
-            "id": f"vocabulary:{purpose}", "source": "enterprise", "title": purpose, "say": "、".join(names),
-            "value": f"{len(names)} 个", "tag": "词表", "doctype": "BizHub Vocabulary", "name": "",
-        })
-    return rules
 
 
 async def _read(label: str, reader: Any) -> list[dict[str, Any]] | None:
@@ -343,28 +310,23 @@ async def _read(label: str, reader: Any) -> list[dict[str, Any]] | None:
 
 
 async def build_rule_map(*, can_read: Callable[[str], bool]) -> dict[str, Any]:
-    """四类真源各读一次，合成一张规矩清单。不缓存、不核对、不打分：读到什么就是什么。"""
+    """三类真源各读一次，合成一张规矩清单。不缓存、不核对、不打分：读到什么就是什么。"""
 
     from .erpnext_client import ErpClient
 
-    async def guards() -> list[dict[str, Any]]:
-        return _guard_rules(await _configured_scopes(erp))
-
     erp = ErpClient.from_settings()
     try:
-        official, guard, skill, enterprise = await asyncio.gather(
+        official, guard, skill = await asyncio.gather(
             _read("official", _official_rules(erp)),
-            _read("guard", guards()),
+            _read("guard", _guard_rules(erp)),
             _read("skill", _skill_rules(can_read)),
-            _read("enterprise", _enterprise_rules(erp)),
         )
     finally:
         await erp.close()
-    read = {"official": official, "guard": guard, "skill": skill, "enterprise": enterprise}
+    read = {"official": official, "guard": guard, "skill": skill}
     return {
-        "contract": "rule_map.four_sources.v1",
-        "sources": [{**source, "count": len(read[source["key"]] or ()), "unreadable": read[source["key"]] is None}
-                    for source in SOURCES],
+        "contract": "rule_map.three_sources.v1",
+        "sources": [{**source, "unreadable": read[source["key"]] is None} for source in SOURCES],
         "rules": [rule for source in SOURCES for rule in read[source["key"]] or ()],
     }
 

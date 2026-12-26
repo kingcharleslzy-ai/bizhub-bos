@@ -55,17 +55,16 @@ def start_live_background_tasks() -> dict[str, asyncio.Task]:
     for binding in registry.job_bindings("api"):
         tasks[binding["job_id"]] = asyncio.create_task(registry.resolve_symbol(binding["factory"])())
         logger.info(
-            "Background job %s started, module=%s, target=%s",
+            "Background job %s started, module=%s",
             binding["job_id"],
-            binding.get("module_id"),
-            binding.get("runtime_target"),
+            binding["module_id"],
         )
     return tasks
 
 
-def register_profile_routers(app: FastAPI, *, mode: str) -> None:
+def register_profile_routers(app: FastAPI) -> None:
     registry = get_runtime_registry()
-    for binding in registry.router_bindings(mode):
+    for binding in registry.router_bindings():
         router = registry.resolve_symbol(f"{binding['module']}:{binding['symbol']}")
         dependency = binding["dependency"]
         if dependency == "none":
@@ -93,6 +92,7 @@ async def lifespan(app: FastAPI):
         finally:
             # Synchronous hooks schedule warmups on this running loop.
             startup_hook_tasks = asyncio.all_tasks() - tasks_before_hooks - set(background_tasks.values())
+        background_tasks["ledger_keys"] = asyncio.create_task(settings.follow_ledger_keys())
         if settings.run_background_loops:
             background_tasks.update(start_live_background_tasks())
         else:
@@ -118,31 +118,13 @@ async def lifespan(app: FastAPI):
                 await dispose_live_database()
 
 
-_ROUTE_EFFECTS: list[tuple[str, object, int, str]] | None = None
-
-
 def _registered_read_request(scope: dict) -> bool:
-    """这次请求打到的接口在接口登记里是不是只读；登记里没有的接口，查看类方法（GET/HEAD）算只读。"""
+    """这次请求是不是只读：查看类方法（GET/HEAD）算只读，另加模块清单里写明 ``effect: read`` 的接口。"""
 
-    global _ROUTE_EFFECTS
-    method, path = str(scope.get("method") or ""), str(scope.get("path") or "")
-    if _ROUTE_EFFECTS is None:
-        from starlette.routing import compile_path
-
-        try:
-            rows = [row for row in get_runtime_registry().route_catalog() if row.get("surface_id") == "management_api"]
-        except RuntimeRegistryError:
-            rows = []
-        # 写死的路径排在带参数的前面（/api/crystals/manifest 先于 /api/crystals/{crystal_ref}）
-        _ROUTE_EFFECTS = sorted(
-            ((str(row["method"]), compile_path(str(row["path"]))[0], str(row["path"]).count("{"), str(row.get("effect") or ""))
-             for row in rows),
-            key=lambda item: item[2],
-        )
-    for route_method, pattern, _params, effect in _ROUTE_EFFECTS:
-        if route_method == method and pattern.match(path):
-            return effect == "read"
-    return method in {"GET", "HEAD"}
+    request = (str(scope.get("method") or ""), str(scope.get("path") or ""))
+    return request[0] in {"GET", "HEAD"} or request in {
+        (route["method"], route["path"]) for route in get_runtime_registry().routes() if route.get("effect") == "read"
+    }
 
 
 def create_app() -> FastAPI:
@@ -209,7 +191,7 @@ def create_app() -> FastAPI:
             )
         return await call_next(request)
 
-    register_profile_routers(app, mode="live")
+    register_profile_routers(app)
 
     return app
 

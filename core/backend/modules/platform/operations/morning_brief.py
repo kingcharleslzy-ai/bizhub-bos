@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -17,12 +18,12 @@ import httpx
 from lxml import html
 
 from backend.config import settings
+from backend.kernel.runtime.public import acting_agent
 from backend.schemas.supervisor import SupervisorTodayBriefOut
+from .erpnext_client import ErpClient
 
 LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 MORNING_BRIEF_TIMEOUT_SECONDS = 20
-MORNING_NEWS_NONE_TEXT = "今日无近期行业新闻"
-MORNING_NEWS_FALLBACK = f"业内：{MORNING_NEWS_NONE_TEXT}"
 NEWS_RECENT_DEDUPE_DAYS = 14
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 logger = logging.getLogger(__name__)
@@ -323,6 +324,17 @@ async def _select_news(profile, day, used):
         published_date=row["published_date"], sub=f"{row['source_label']} · {row['published_date']:%m-%d}"), True
 
 
+@contextlib.asynccontextmanager
+async def _note_client():
+    # 各进程用同一个私有笔记主人，早报当天只选一次。
+    with acting_agent(None):
+        erp = ErpClient.from_settings()
+    try:
+        yield erp
+    finally:
+        await erp.close()
+
+
 _DAILY_LOCK = asyncio.Lock()
 _daily_cache = None
 
@@ -330,13 +342,12 @@ _daily_cache = None
 async def _cached_daily_brief(policy, day):
     """微信和手机共享同一个私有 Note。每个栏目只接受当天首次成功的结果。"""
     global _daily_cache
-    from .supervisor_service import _state_client
 
     key = day.isoformat()
     async with _DAILY_LOCK:
         if _daily_cache and _daily_cache[:2] == (id(policy), day) and monotonic() < _daily_cache[2]:
             return _daily_cache[3]
-        async with _state_client() as erp:
+        async with _note_client() as erp:
             async def note(change=None):
                 return await erp.private_note_state("bizhub:morning-brief:daily", "早报每日选用", change)
 
@@ -390,8 +401,6 @@ async def _daily_brief(policy, day):
 
 async def _generic_yesterday_counts(yesterday: date) -> tuple[int, int, int] | None:
     """通用空站昨日单据概览：按过账日精确计数（只查昨日已提交单据，严禁全表扫）。"""
-    from .erpnext_client import ErpClient
-
     day_str = yesterday.isoformat()
     erp = ErpClient.from_settings()
     try:
@@ -411,11 +420,6 @@ async def _generic_yesterday_counts(yesterday: date) -> tuple[int, int, int] | N
         return sales, purch, pay
     finally:
         await erp.close()
-
-
-def default_generic_morning_brief_policy() -> MorningBriefPolicy:
-    """未注册企业私有早报策略时的通用默认策略（0 客户私有词、不推关注/未收款提醒）。"""
-    return MorningBriefPolicy(place_label="今日概览")
 
 
 async def build_generic_morning_brief(*, today: date | None = None) -> str:
@@ -458,7 +462,7 @@ async def today_brief(requested: date | None = None):
     from .supervisor_policy import supervisor_policy
 
     day = datetime.now(LOCAL_TZ).date()
-    policy = supervisor_policy().bot.morning_brief_policy
+    policy = supervisor_policy().morning_brief_policy
     if policy:
         daily = await _daily_brief(policy, day)
         return daily.get("news") or daily.get("market") or SupervisorTodayBriefOut(business_date=day)
@@ -534,8 +538,6 @@ def _qty_text(value: Any) -> str:
 
 async def read_due_deliveries(day: date) -> list[str]:
     """今天到交期、还没发完的销售订单行（ERPNext 销售订单，和桌面版待发货页同一份单据）。"""
-    from .erpnext_client import ErpClient
-
     child = "`tabSales Order Item`"
     erp = ErpClient.from_settings()
     try:

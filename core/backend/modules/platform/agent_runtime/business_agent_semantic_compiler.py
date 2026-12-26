@@ -14,6 +14,7 @@ from datetime import timezone
 from backend.timeutils import utc_now
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
+from functools import partial
 import re
 from typing import Any
 
@@ -30,7 +31,7 @@ from backend.kernel.runtime.public import (
     is_crystal_id,
     text_names_crystal_type,
 )
-from .compiler_policy import compiler_policy, semantic_preparation
+from .compiler_policy import compiler_policy, same_batch_fees, semantic_preparation
 
 from .business_agent_typed_command_compiler import (
     BusinessAgentCompileError,
@@ -54,9 +55,6 @@ from .business_agent_owner_command_v1 import OwnerCommandV1
 from .business_agent_deterministic_context import (
     SERVER_CONTEXT_BINDING_ORIGIN,
 )
-from .trade_semantic_policy_buyer_order import (
-    is_same_unique_formal_customer_representation_conflict,
-)
 from .business_agent_registry import (
     COMPILED_CANDIDATE_VERSION,
     OWNER_COMMAND_VERSION,
@@ -77,22 +75,18 @@ from .semantic_fact_helpers import (
     normalized_source_identifier as _normalized_source_identifier,
 )
 from .business_agent_semantic_contract import (
-    EFFECT_COVERAGE_AGENT_NAMES,
     SEMANTIC_RUNTIME_VERSION,
     MaterializedSemanticCandidate,
     SemanticCandidateContractError,
-    materialize_semantic_batch,
-    validate_semantic_candidate_payload,
+    check_source_coverage,
+    materialize_semantic_candidate,
 )
 from .business_agent_ledger_identity import (
-    INDEPENDENT_TEXT_LEDGER_BASIS,
-    LEDGER_RESOLUTION_BASES,
     crystal_id_readings,
     ledger_candidate_trace,
     ledger_from_tool_bundle,
 )
 from .source_time_policy import apply_message_time, is_message_time_field, source_time_for
-from .review_ask_policy import settle_review_risks
 
 
 @dataclass(frozen=True)
@@ -153,15 +147,15 @@ UNCERTAINTY_RISK_CODES = {
 
 
 def _identity_keys(
-    *, agent_name: str, record_type: str, identity: dict[str, Any], source_refs: tuple[str, ...],
+    *, agent_name: str, record_type: str, identity: dict[str, Any], source_refs: tuple[str, ...], repeat: str = "",
 ) -> tuple[str, str]:
-    """``(observation_key, source_key)`` of one compiled identity."""
+    """``(observation_key, source_key)`` of one compiled identity. ``repeat``: 同一批里身份一样的第几笔（``#2``）。"""
 
     observation_key = f"{record_type}:" + _digest({"identity": identity, "source_refs": source_refs})[:32]
     source_key = f"{agent_name}:" + _digest(
         {"record_type": record_type, "identity": identity, "source_refs": source_refs}
     )[:32]
-    return observation_key, source_key
+    return observation_key + repeat, source_key + repeat
 
 
 def _semantic_idempotency_key(observation_key: str, evidence_hash: str) -> str:
@@ -190,13 +184,7 @@ def _identity_slots(
             # partly hidden. Growth semantic inference owns the whole-page
             # material classification; server contracts still require it.
             continue
-        header_identity = policy.for_record("is_visual_identity_header_field", spec.record_type)
-        customer_header_identity = header_identity is not None and header_identity(
-            spec.record_type, field
-        )
-        if not customer_header_identity and not any(
-            token in field.casefold() for token in VISUAL_IDENTITY_TOKENS
-        ):
+        if not any(token in field.casefold() for token in VISUAL_IDENTITY_TOKENS):
             continue
         if "[]" not in field:
             found, value = read_materialized_field_value(facts, field)
@@ -273,33 +261,11 @@ def _with_targeted_identity_blind_evidence(
         for item in evidence
         if isinstance(item, dict)
     }
-    aggregate_fields = policy.for_record("_aggregate_sales_piece_count_fields", spec.record_type)
-    aggregate_piece_count_fields = aggregate_fields(
-        spec=spec,
-        candidate=candidate,
-        evidence=evidence,
-        existing=existing,
-    ) if aggregate_fields is not None else set()
-    structural_single_crystal = policy.for_record(
-        "_is_structural_single_crystal_sales_quantity", spec.record_type
-    )
     for field, item_index, value in _identity_slots(
         spec=spec,
         facts=candidate.facts,
     ):
-        # A source row can visibly state one aggregate value for every
-        # materialized item (for example, "2 pieces" above two label rows).
-        # The aggregate evidence is the authoritative visual target; do not
-        # manufacture one additional blind read per child item.
-        if (field, item_index) in existing or field in aggregate_piece_count_fields:
-            continue
-        if structural_single_crystal is not None and structural_single_crystal(
-            spec=spec,
-            candidate=candidate,
-            field=field,
-            item_index=item_index,
-            value=value,
-        ):
+        if (field, item_index) in existing:
             continue
         source_ref = _identity_blind_source(
             candidate=candidate,
@@ -322,42 +288,6 @@ def _with_targeted_identity_blind_evidence(
         )
         existing.add((field, item_index))
     return replace(candidate, field_evidence=tuple(evidence))
-
-
-def _require_targeted_identity_blind_results(
-    *,
-    candidate: MaterializedSemanticCandidate,
-    visual_verification: dict[str, Any] | None,
-) -> None:
-    if visual_verification is None:
-        return
-    if candidate.candidate_ref in {
-        str(item)
-        for item in visual_verification.get("skipped_candidate_refs") or []
-    }:
-        return
-    reads = {
-        (
-            str(item.get("source_ref") or ""),
-            str(item.get("field") or ""),
-        )
-        for item in visual_verification.get("blind_reads") or []
-        if isinstance(item, dict)
-    }
-    for evidence in candidate.field_evidence:
-        if (
-            not isinstance(evidence, dict)
-            or evidence.get("region") != TARGETED_IDENTITY_BLIND_REGION
-        ):
-            continue
-        source_ref = str(evidence.get("source_ref") or "")
-        field = evidence_field_path(evidence)
-        if (source_ref, field) not in reads:
-            raise BusinessAgentCompileError(
-                f"targeted_identity_blind_read_missing:{field}",
-                source_refs=(source_ref,),
-                retryable=False,
-            )
 
 
 def _noncanonical_crystal_identifier_risks(
@@ -1218,129 +1148,6 @@ def _uncertainty_risks(
     return risks
 
 
-def _visual_risks_for_candidate(
-    *,
-    candidate: MaterializedSemanticCandidate,
-    visual_verification: dict[str, Any] | None,
-    allowed_risks: tuple[str, ...],
-    source_catalog: dict[str, dict[str, Any]],
-) -> list[dict[str, Any]]:
-    output: list[dict[str, Any]] = []
-    for raw in (visual_verification or {}).get("risks") or []:
-        risk = deepcopy(raw)
-        # A persisted photograph-only count assertion is inapplicable to a
-        # newly source-attested independent typed image. Other unreadable
-        # fields stay blocking; zero labels alone never classifies an image.
-        observed = risk.get("observed_value")
-        if (risk.get("code") == "visual_value_conflict"
-                and str(risk.get("field") or "").endswith(".item_code")
-                and isinstance(observed, dict)):
-            from .business_agent_visual_verifier import _values_equal
-            readings = [observed.get("primary"), observed.get("blind")]
-            if observed.get("reread") not in (None, ""):
-                readings.append(observed["reread"])
-            if all(value not in (None, "") for value in readings) and all(
-                _values_equal(readings[0], value, field="item_code") for value in readings[1:]
-            ):
-                continue
-        label_sources = risk.get("source_refs") or []
-        if (risk.get("field") == "entries[]" and risk.get("code") == "visual_value_unreadable"
-                and isinstance(observed, dict) and {"visible_label_count", "returned_label_count", "complete"}.issubset(observed)
-                and label_sources and all((source_catalog.get(ref) or {}).get("source_form") == "typed_image" for ref in label_sources)):
-            continue
-        if (
-            isinstance(risk.get("deterministic_resolution"), dict)
-            and risk["deterministic_resolution"].get("basis")
-            in LEDGER_RESOLUTION_BASES
-        ):
-            continue
-        risk_candidate_ref = str(risk.get("candidate_ref") or "")
-        if (
-            risk_candidate_ref
-            and risk_candidate_ref != candidate.candidate_ref
-        ):
-            continue
-        risk_sources = {
-            str(item) for item in risk.get("source_refs") or [] if str(item)
-        }
-        if not risk_sources.intersection(candidate.source_refs):
-            continue
-        code = str(risk.get("code") or "")
-        if code not in allowed_risks:
-            raise BusinessAgentCompileError(
-                "semantic_visual_risk_not_allowed:"
-                f"{candidate.record_type}:{code}",
-                source_refs=candidate.source_refs,
-                retryable=False,
-            )
-        output.append(risk)
-    return output
-
-
-def _visual_risks_after_unique_formal_customer(
-    *,
-    party_alias_canonical_map: dict[str, int] | None = None,
-    candidate: MaterializedSemanticCandidate,
-    payload: dict[str, Any],
-    formal_context: list[dict[str, Any]],
-    risks: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Close only an unreadable customer field proven by formal context.
-
-    A shipment can show our own logo while naming the customer only as the
-    recipient.  Sol correctly reports that no labelled customer field exists;
-    one unique formal recipient relation can close that absence.  A readable
-    conflicting customer remains Review and is never suppressed here.
-    """
-
-    if candidate.record_type not in {"sales_batch", "customer_order"}:
-        return risks
-    policy = compiler_policy().semantic
-    matched = policy.matched_unique_formal_customer(
-        payload=payload,
-        formal_context=formal_context,
-        require_name_match=True,
-        party_alias_canonical_map=party_alias_canonical_map,
-    )
-    if matched is None:
-        return risks
-    formal_name, formal_party_id = matched
-    closed_visual_fields = policy.unique_formal_relation_closed_fields(
-        record_type=str(candidate.record_type or ""),
-        payload=payload,
-        formal_context=formal_context,
-        require_name_match=True,
-    )
-    if closed_visual_fields is None:
-        return risks
-    # 客户已由正式主数据唯一闭合时，收件人只是物流信息，读值分歧不挡入库。
-    closed_visual_fields = closed_visual_fields | {"recipient_name"}
-    output: list[dict[str, Any]] = []
-    for risk in risks:
-        code = str(risk.get("code") or "")
-        field = str(risk.get("field") or "")
-        same_formal_customer_representation = (
-            is_same_unique_formal_customer_representation_conflict(
-                formal_context=formal_context,
-                formal_name=formal_name,
-                formal_party_id=formal_party_id,
-                risk=risk,
-            )
-        )
-        if (
-            code in {"visual_value_unreadable", "visual_value_conflict"}
-            and field in closed_visual_fields
-            and (
-                field != "customer_name"
-                or code == "visual_value_unreadable"
-                or same_formal_customer_representation
-            )
-        ):
-            continue
-        output.append(risk)
-    return output
-
-
 def _deduplicate_risks(
     risks: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], ...]:
@@ -1367,13 +1174,13 @@ def _compile_one_candidate(
     source_catalog: dict[str, dict[str, Any]],
     source_coverage: dict[str, dict[str, Any]],
     tool_bundle: dict[str, Any] | None,
-    visual_verification: dict[str, Any] | None,
     effect_coverage: tuple[dict[str, Any], ...] = (),
     context_source_refs: frozenset[str] = frozenset(),
     shared_source_refs: frozenset[str] = frozenset(),
     cross_listed_refs: frozenset[str] = frozenset(),
     operation_at=None,
     require_visual_identity_evidence: bool = True,
+    repeat: str = "",
 ) -> CompiledCandidateV1:
     policy = compiler_policy().semantic
     party_alias_canonical_map = _party_alias_map_from_bundle(tool_bundle)
@@ -1397,10 +1204,6 @@ def _compile_one_candidate(
             spec=spec,
             candidate=candidate,
             source_catalog=source_catalog,
-        )
-        _require_targeted_identity_blind_results(
-            candidate=candidate,
-            visual_verification=visual_verification,
         )
     source_bound_evidence = [deepcopy(item) for item in candidate.field_evidence]
     for item in source_bound_evidence:
@@ -1463,8 +1266,7 @@ def _compile_one_candidate(
     )
     formal_context = [trace_index[item] for item in tool_trace_refs]
     # 低风险工序只按员工纯文字纠号；图片/OCR 工序号不接受台账改写。
-    spec_only = compiler_policy().spec_only
-    if not spec_only and spec.compiler_key in policy.PROCESSING_COMPILER_KEYS and not (
+    if spec.compiler_key in policy.PROCESSING_COMPILER_KEYS and not (
         spec.compiler_key == "processing_tasks"
         and any(
             _has_image_source(source_catalog.get(ref) or {})
@@ -1481,9 +1283,8 @@ def _compile_one_candidate(
         if ledger_trace is not None:
             formal_context.append(ledger_trace)
     facts = deepcopy(raw["facts"])
-    # 模型从主数据候选里选定的正式对象先落到同一行的编号字段：后面按上下文补默认值、编草稿都不再覆盖它，
-    # 负责方按编号核对，不再按名称另认。
-    formal_bound, formal_ref_uncertainties = bind_model_formal_refs(
+    # 模型选定的批次、炉次先落到同一行的关联栏：后面补默认值、编草稿都不再覆盖它。
+    formal_ref_uncertainties = bind_model_formal_refs(
         facts, candidate.formal_refs, tool_bundle=tool_bundle,
         owner_schema=owner_payload_schema_for_record(spec.record_type), source_refs=source_refs,
         formal_context=formal_context,
@@ -1506,7 +1307,7 @@ def _compile_one_candidate(
     primary_ref = None
     if spec.effect == "write" and fact_refs and fact_refs != source_refs:
         primary_ref = min(fact_refs, key=lambda ref: str(source_catalog[ref].get("occurred_at") or "9999"))
-    source_time = None if spec_only else source_time_for(policy.source_time_rules, (primary_ref,) if primary_ref else source_refs, source_catalog)
+    source_time = source_time_for(policy.source_time_rules, (primary_ref,) if primary_ref else source_refs, source_catalog)
     message_time_references = apply_message_time(facts, source_time) if source_time else []
     if source_time is not None:
         operation_at = source_time.message_at
@@ -1517,18 +1318,10 @@ def _compile_one_candidate(
         party_alias_canonical_map=party_alias_canonical_map,
     )
     from backend.kernel.runtime.public import document_catalog
-    from .business_agent_existing_document_match import PROCESSOR_INPUT_CONTEXT_KEY, resolve_processor_input_roles
+    from .business_agent_existing_document_match import PROCESSOR_INPUT_CONTEXT_KEY
     rule = document_catalog().existing_document_catalog().rule_for(spec.record_type)
-    resolved_input_fields = ()
     if rule is not None and rule.processor_carryover is not None:
-        resolved_input_fields = resolve_processor_input_roles(rule=rule, payload=facts,
-            context=((tool_bundle or {}).get(PROCESSOR_INPUT_CONTEXT_KEY) or {}).get(candidate.candidate_ref))
-        candidate = replace(candidate, facts=deepcopy(facts), uncertainties=tuple(row for row in candidate.uncertainties
-            if row.get("field") not in resolved_input_fields or row.get("kind") != "relation_ambiguous"))
-    if (project_relation := policy.for_record("project_sales_evidence_relation", candidate.record_type)) is not None:
-        candidate = project_relation(
-            candidate=candidate, facts=facts, formal_context=formal_context,
-        )
+        candidate = replace(candidate, facts=deepcopy(facts))
     record_type = spec.record_type
     identity = _identity_payload(
         spec,
@@ -1537,12 +1330,12 @@ def _compile_one_candidate(
         canonical_numbers=True,
     )
     observation_key, source_key = _identity_keys(
-        agent_name=agent_name, record_type=record_type, identity=identity, source_refs=source_refs,
+        agent_name=agent_name, record_type=record_type, identity=identity, source_refs=source_refs, repeat=repeat,
     )
     spelled_identity = _identity_payload(spec, facts=facts, source_refs=source_refs)
     legacy_keys = (
         _identity_keys(
-            agent_name=agent_name, record_type=record_type, identity=spelled_identity, source_refs=source_refs,
+            agent_name=agent_name, record_type=record_type, identity=spelled_identity, source_refs=source_refs, repeat=repeat,
         )
         # ``35 == 35.0`` in Python, so compare the serialized identities.
         if _digest(spelled_identity) != _digest(identity)
@@ -1575,14 +1368,8 @@ def _compile_one_candidate(
             "candidate_ref": candidate.candidate_ref,
             "business_purpose": candidate.business_purpose,
             "field_evidence": field_evidence,
-            "visual_verification": {
-                "schema_version": (visual_verification or {}).get("schema_version"),
-                "blind_reads": [
-                    deepcopy(item)
-                    for item in (visual_verification or {}).get("blind_reads") or []
-                    if str(item.get("source_ref") or "") in source_refs
-                ],
-            },
+            # 这两栏恒空，但参与证据摘要；摘要进防重编号，形状不能动。
+            "visual_verification": {"schema_version": None, "blind_reads": []},
             "deterministic_normalizations": deterministic_normalizations,
             "source_refs": list(source_refs),
             "source_catalog": {
@@ -1612,18 +1399,6 @@ def _compile_one_candidate(
             },
         }
 
-    if spec_only:
-        # 保留共用来源、字段、证据与命令校验。企业加工、厂内工序与邮件规则由对应装配独占。
-        if candidate.uncertainties:
-            raise BusinessAgentCompileError("unresolved_source", source_refs=source_refs, retryable=False)
-        return _compiled_command(
-            spec=spec, candidate=candidate, agent_name=agent_name, business_date=business_date,
-            source_refs=source_refs, observation_key=observation_key, source_key=source_key,
-            legacy_keys=legacy_keys, formal_context=formal_context, evidence_payload=build_evidence([]),
-            command_payload=payload, effect=spec.effect, tool_trace_refs=tool_trace_refs,
-            risks=[], visual_facts=deepcopy(payload),
-        )
-
     if primary_ref:
         primary_id = _source_message_id(source_catalog[primary_ref])
         ids = payload["source_message_ids"]
@@ -1632,27 +1407,10 @@ def _compile_one_candidate(
             ids.insert(0, primary_id)
         side_ids = {_source_message_id(source_catalog[ref]) for ref in side_refs}
         ids[:] = [value for value in ids if value not in side_ids]
-    if (retype := policy.for_record(
-        "visual_verification_after_sales_rough_weight_column_retype", candidate.record_type,
-    )) is not None:
-        visual_verification = retype(
-            candidate_ref=candidate.candidate_ref,
-            payload=payload,
-            visual_verification=visual_verification,
-        )
-    payload, growth_visual_normalizations = policy.normalize_growth_visual_payload(
-        candidate,
-        payload,
-        visual_verification,
-    )
-    deterministic_normalizations = [*growth_visual_normalizations, *message_time_references]
+    deterministic_normalizations = list(message_time_references)
     if rule is not None and rule.processor_ledger_loader is not None:
         deterministic_normalizations.append({"kind": "processor_material_ledger", "formal_context": deepcopy(
             ((tool_bundle or {}).get(PROCESSOR_INPUT_CONTEXT_KEY) or {}).get(candidate.candidate_ref))})
-    if resolved_input_fields:
-        deterministic_normalizations.append({"kind": "processor_input_roles", "basis": "formal_outbound_and_processor_carryover",
-            "fields": list(resolved_input_fields), "formal_context": deepcopy(
-                ((tool_bundle or {}).get(PROCESSOR_INPUT_CONTEXT_KEY) or {}).get(candidate.candidate_ref))})
     visual_facts = deepcopy(payload)
     source_identifier_risks = policy.processing_source_identifier_risks(
         spec=spec,
@@ -1664,25 +1422,6 @@ def _compile_one_candidate(
         formal_context=formal_context,
         processing_compiler_keys=policy.PROCESSING_COMPILER_KEYS,
     )
-    # Preparation recomputes this proof from the complete independent source
-    # table and the frozen ledger; retaining the original photo evidence must
-    # not recreate the very field conflict that this proof closed.
-    if record_type == "processing_pickup":
-        for visual_risk in (visual_verification or {}).get("risks") or []:
-            audit = visual_risk.get("deterministic_resolution") or {}
-            field = str(visual_risk.get("field") or "")
-            if (visual_risk.get("candidate_ref") != candidate.candidate_ref
-                    or audit.get("basis") != INDEPENDENT_TEXT_LEDGER_BASIS
-                    or not audit.get("independent_sources")):
-                continue
-            selected = str(audit.get("selected") or "")
-            readings = {str(value) for value in audit.get("readings") or [] if value is not None}
-            matching = [risk for risk in source_identifier_risks
-                if risk.get("code") == "source_text_conflict" and risk.get("field") == field
-                and str((risk.get("observed_value") or {}).get("current_candidate") or "") == selected
-                and str((risk.get("observed_value") or {}).get("source_original") or "") in readings]
-            source_identifier_risks = [risk for risk in source_identifier_risks if risk not in matching]
-            deterministic_normalizations.append({"kind": "independent_text_visual_correction", "field": field, **deepcopy(audit)})
     source_identifier_risks.extend(
         _noncanonical_crystal_identifier_risks(
             record_type=record_type,
@@ -1716,8 +1455,6 @@ def _compile_one_candidate(
             candidate=candidate,
             payload=payload,
             formal_context=formal_context,
-            field_evidence=field_evidence,
-            source_catalog=source_catalog,
         ),
     )
     candidate = replace(
@@ -1729,23 +1466,6 @@ def _compile_one_candidate(
             party_alias_canonical_map=party_alias_canonical_map,
         ),
     )
-    sales_uncertainties, omitted_delivery_detail = candidate.uncertainties, None
-    if (optional_address := policy.for_record(
-        "_sales_optional_unreadable_address_after_verified_fulfillment", candidate.record_type,
-    )) is not None:
-        sales_uncertainties, omitted_delivery_detail = optional_address(
-            candidate=candidate,
-            payload=payload,
-            formal_context=formal_context,
-            visual_verification=visual_verification,
-            party_alias_canonical_map=party_alias_canonical_map,
-        )
-    candidate = replace(candidate, uncertainties=sales_uncertainties)
-    if omitted_delivery_detail is not None:
-        deterministic_normalizations.append(omitted_delivery_detail)
-        evidence_payload["deterministic_normalizations"] = (
-            deterministic_normalizations
-        )
     candidate = replace(
         candidate,
         uncertainties=policy._customer_order_uncertainties_after_context_closure(
@@ -1815,15 +1535,6 @@ def _compile_one_candidate(
             formal_context=formal_context,
         )
     )
-    risks.extend(
-        policy._mail_material_context_risks(
-            agent_name=agent_name,
-            record_type=record_type,
-            source_refs=source_refs,
-            source_catalog=source_catalog,
-            formal_context=formal_context,
-        )
-    )
     risks.extend(source_identifier_risks)
     from .business_agent_existing_document_match import processor_ledger_risks
     risks.extend(processor_ledger_risks(rule=rule, payload=payload, source_refs=source_refs,
@@ -1836,52 +1547,13 @@ def _compile_one_candidate(
         )
     )
     risks.extend(policy.invoice_direction_risks(record_type, payload, source_refs))
-    risks.extend(
-        policy._visual_risks_after_warehouse_event_weight_column_closure(
-            candidate=candidate,
-            payload=payload,
-            formal_context=formal_context,
-            risks=policy._visual_risks_after_warehouse_event_group_quantity_closure(
-                candidate=candidate,
-                payload=payload,
-                risks=_visual_risks_after_unique_formal_customer(
-                    party_alias_canonical_map=party_alias_canonical_map,
-                    candidate=candidate,
-                    payload=payload,
-                    formal_context=formal_context,
-                    risks=_visual_risks_for_candidate(
-                        candidate=candidate,
-                        visual_verification=visual_verification,
-                        allowed_risks=spec.review_risks,
-                        source_catalog=source_catalog,
-                    ),
-                ),
-            ),
-        )
-    )
-    if (customer_identity_risks := policy.for_record("sales_customer_identity_risks", record_type)) is not None:
-        risks = customer_identity_risks(
-            record_type=record_type, payload=payload, formal_context=formal_context,
-            field_evidence=field_evidence, source_refs=source_refs, risks=risks,
-        )
-    # 名称已由模型选定正式对象：两次读法不一样只是它判断的证据，不再按文字出题。
-    risks = [risk for risk in risks if not (
-        risk.get("code") == "visual_value_conflict" and str(risk.get("field") or "") in formal_bound)]
-    risks, confirmed_visual_closures = settle_review_risks(
-        candidate_ref=candidate.candidate_ref,
-        candidate_source_refs=list(candidate.source_refs),
-        visual_verification=visual_verification,
-        risks=risks,
-    )
     dated = [risk for risk in risks if is_message_time_field(risk.get("field"), source_time)]
     if dated:
-        # 日期已按来源规则取消息时间：识别、盲读、原文比对在日期上的分歧都不推人。
+        # 日期已按来源规则取消息时间：识别、原文比对在日期上的分歧都不推人。
         risks = [risk for risk in risks if risk not in dated]
-        confirmed_visual_closures = [*confirmed_visual_closures, *(
+        deterministic_normalizations.extend(
             {"field": str(risk.get("field") or ""), "source_refs": sorted(str(ref) for ref in risk.get("source_refs") or []),
-             "basis": "message_time_is_business_date"} for risk in dated)]
-    if confirmed_visual_closures:
-        deterministic_normalizations.extend(confirmed_visual_closures)
+             "basis": "message_time_is_business_date"} for risk in dated)
         evidence_payload["deterministic_normalizations"] = (
             deterministic_normalizations
         )
@@ -1925,6 +1597,9 @@ def _compile_one_candidate(
         )
 
     effect = _server_effect_for_payload(spec=spec, payload=owner_payload)
+    if record_type == "procurement_invoice" and effect == "context":
+        # 记不记由这里定，读单员不知道，它写的“按票面记”会让人以为账上有了（240 元维修费，12-26，#4791）。
+        evidence_payload["business_purpose"] = policy.procurement_invoice_context_reason_zh
     command_payload = owner_payload
     if record_type == "growth_daily_log" and effect == "write":
         # Visual verification and source-risk rules keep the original row
@@ -2019,30 +1694,10 @@ def compile_semantic_candidate_payload(
     semantic_payload: dict[str, Any],
     source_catalog: dict[str, dict[str, Any]],
     tool_bundle: dict[str, Any] | None,
-    visual_verification: dict[str, Any] | None = None,
-    correction_relations: tuple[dict[str, Any], ...] = (),
-    withheld_candidates: tuple[dict[str, Any], ...] = (),
     require_visual_identity_evidence: bool = True,
 ) -> SemanticCompileResult:
-    """Compile candidates independently; a deterministic bad candidate is isolated.
-
-    ``withheld_candidates`` are semantic candidates the runtime removed before
-    compile (context lookup failures); a finalize stage still sees them.
-    """
+    """Compile candidates independently; a deterministic bad candidate is isolated."""
     from .business_agent_visual_verifier import verified_source_form
-    proof_index = {}
-    conflicting_proof_refs = set()
-    for proof in (visual_verification or {}).get("source_forms") or []:
-        ref = str(proof.get("source_ref") or "")
-        if ref in proof_index:
-            existing = proof_index[ref]
-            if {key: value for key, value in existing.items() if key != "field_reads"} != {key: value for key, value in proof.items() if key != "field_reads"}:
-                conflicting_proof_refs.add(ref)
-            else:
-                existing["field_reads"] = [*existing.get("field_reads", []),
-                    *[read for read in proof.get("field_reads") or [] if read not in existing.get("field_reads", [])]]
-            continue
-        proof_index[ref] = deepcopy(proof)
     for coverage_item in semantic_payload.get("source_coverage") or []:
         if not isinstance(coverage_item, dict):
             continue
@@ -2050,8 +1705,6 @@ def compile_semantic_candidate_payload(
         if source is not None:
             ref = str(coverage_item.get("source_ref") or "")
             source["source_form_hint"] = coverage_item.get("source_form", "unknown")
-            if ref in proof_index:
-                source["source_form_verification"] = None if ref in conflicting_proof_refs else deepcopy(proof_index[ref])
             source["source_form"] = verified_source_form(ref, source)
     operation_at = utc_now().replace(tzinfo=timezone.utc)
     policy = compiler_policy().semantic
@@ -2060,56 +1713,33 @@ def compile_semantic_candidate_payload(
     semantic_payload, tool_bundle = preparation.prepare_payload(
         agent_name=agent_name, semantic_payload=semantic_payload,
         source_catalog=source_catalog, tool_bundle=tool_bundle,
-        visual_verification=visual_verification,
     )
-    # Validate the cluster envelope without validating every candidate as one
-    # indivisible array. Candidate objects are validated one by one below so a
-    # malformed sibling cannot quarantine the whole SourceCluster.
-    envelope_payload = {
-        **deepcopy(semantic_payload),
-        "candidates": [],
-    }
-    if agent_name in EFFECT_COVERAGE_AGENT_NAMES:
-        envelope_payload["effect_coverage"] = []
-    validate_semantic_candidate_payload(
-        envelope_payload,
-        agent_name=agent_name,
-        allowed_source_refs=tuple(source_catalog),
-    )
+    check_source_coverage(semantic_payload, allowed_source_refs=tuple(source_catalog))
     business_date = str(semantic_payload.get("business_date") or "")
     coverage = {
         str(item["source_ref"]): item
         for item in semantic_payload.get("source_coverage") or []
     }
     candidates: list[CompiledCandidateV1] = []
-    failures: list[SemanticCandidateFailure] = []
     covered_sources: set[str] = set()
-    compiled_candidate_refs: set[str] = set()
-    raw_effect_coverage = [
-        deepcopy(item)
-        for item in semantic_payload.get("effect_coverage") or []
-        if isinstance(item, dict)
-    ]
-
-    raw_candidates, raw_effect_coverage = preparation.prepare_candidates(
+    effect_coverage = tuple(semantic_payload.get("effect_coverage") or ())
+    raw_candidates, preparation_failures = preparation.prepare_candidates(
         agent_name=agent_name, semantic_payload=semantic_payload,
         source_catalog=source_catalog, tool_bundle=tool_bundle,
         business_date=business_date, coverage=coverage,
-        raw_effect_coverage=raw_effect_coverage,
     )
-    normalized_candidate_objects = tuple(
-        raw_value
-        for _, raw_value in raw_candidates
-        if isinstance(raw_value, dict)
-    )
+    failures: list[SemanticCandidateFailure] = list(preparation_failures)
     context_source_refs = frozenset(
-        ref for item in normalized_candidate_objects if item.get("record_type") == "source_reference"
+        ref for item in raw_candidates if item.get("record_type") == "source_reference"
         for ref in item.get("source_refs") or () if isinstance(ref, str) and ref.startswith("wechat:")
     )
     # 只列了共用来源的写账记录才是这些来源的本主；同批别的记录也列了它们，就只是引用（读单把上一张单当出处也列上）。
+    # 同批外发带的加工费不算本主：它只列了装箱单，会把外发单挤到快递截图名下，两张单来源不同就挂不上（#4791）。
+    attached_fees = same_batch_fees(raw_candidates)
     write_ref_sets = [
         frozenset(ref for ref in item.get("source_refs") or () if isinstance(ref, str) and ref.startswith("wechat:"))
-        for item in normalized_candidate_objects if item.get("record_type") != "source_reference"
+        for item in raw_candidates
+        if item.get("record_type") != "source_reference" and item.get("candidate_ref") not in attached_fees
     ]
     ref_uses = defaultdict(int)
     for refs in write_ref_sets:
@@ -2122,79 +1752,15 @@ def compile_semantic_candidate_payload(
 
     # Materialize one candidate at a time so a bad model field cannot block
     # unrelated siblings in the same cluster.
-    for candidate_index, raw_value in raw_candidates:
-        if isinstance(raw_value, SemanticCandidateFailure):
-            failures.append(raw_value)
-            continue
-        if not isinstance(raw_value, dict):
-            failures.append(
-                SemanticCandidateFailure(
-                    candidate_ref=f"candidate:{candidate_index}",
-                    source_refs=(),
-                    category="candidate_contract_or_compile",
-                    reason="semantic_candidate_not_object",
-                    retryable=False,
-                )
-            )
-            continue
-        raw = raw_value
+    for raw in raw_candidates:
         candidate_ref = str(raw.get("candidate_ref") or "")
         source_refs = tuple(
             sorted(set(str(item) for item in raw.get("source_refs") or []))
         )
-        one_payload = {
-            **deepcopy(semantic_payload),
-            "source_coverage": [
-                deepcopy(coverage[source_ref]) for source_ref in source_catalog
-            ],
-            "candidates": [deepcopy(raw)],
-        }
-        candidate_effect_coverage: tuple[dict[str, Any], ...] = ()
-        if agent_name in EFFECT_COVERAGE_AGENT_NAMES:
-            candidate_effects = [
-                deepcopy(item)
-                for item in raw_effect_coverage
-                if str(item.get("candidate_ref") or "")
-                == candidate_ref
-            ]
-            if not candidate_effects:
-                candidate_effects = [
-                    {
-                        "effect_ref": (
-                            f"server:{candidate_ref}:{source_ref}"
-                        ),
-                        "source_ref": source_ref,
-                        "description": str(
-                            raw.get("business_purpose")
-                            or raw.get("record_type")
-                            or "业务候选"
-                        ),
-                        "disposition": "candidate",
-                        "candidate_ref": candidate_ref,
-                        "field": None,
-                        "reason": "server candidate expansion coverage",
-                    }
-                    for source_ref in source_refs
-                ]
-            one_payload["effect_coverage"] = candidate_effects
-            candidate_effect_coverage = tuple(candidate_effects)
         try:
-            if not compiler_policy().spec_only:
-                policy._assert_processing_task_source_identifier_coverage(
-                    raw,
-                    source_catalog=source_catalog,
-                    all_candidates=normalized_candidate_objects,
-                    correction_relations=correction_relations,
-                    effect_coverage=tuple(raw_effect_coverage),
-                )
-            batch = materialize_semantic_batch(
-                one_payload,
-                agent_name=agent_name,
-                allowed_source_refs=tuple(source_catalog),
-            )
-            candidate = batch.candidates[0]
-            if not compiler_policy().spec_only:
-                candidate = policy.normalize_materialized_mail_context_uncertainties(candidate)
+            candidate = materialize_semantic_candidate(
+                raw, agent_name=agent_name, allowed_source_refs=tuple(source_catalog))
+            candidate = policy.normalize_materialized_mail_context_uncertainties(candidate)
             candidate = replace(
                 candidate,
                 context_trace_refs=_server_bound_context_trace_refs(
@@ -2202,21 +1768,29 @@ def compile_semantic_candidate_payload(
                     tool_bundle=tool_bundle,
                 ),
             )
-            compiled = _compile_one_candidate(
+            compile_one = partial(
+                _compile_one_candidate,
                 agent_name=agent_name,
                 business_date=business_date,
                 candidate=candidate,
                 source_catalog=source_catalog,
                 source_coverage=coverage,
                 tool_bundle=tool_bundle,
-                visual_verification=visual_verification,
-                effect_coverage=candidate_effect_coverage,
+                effect_coverage=effect_coverage,
                 context_source_refs=context_source_refs,
                 shared_source_refs=shared_source_refs,
                 cross_listed_refs=cross_listed_refs,
                 operation_at=operation_at,
                 require_visual_identity_evidence=require_visual_identity_evidence,
             )
+            compiled = compile_one()
+            # 一次投的几张、一张图上的几笔，没写单号又同一家同金额（同样的货）：身份编出来一模一样，第二笔起另编一个号。
+            # 为什么：不另编就当成前一笔又读了一遍，没入账、没待办、一声不吭（12-26 样板机漏了一笔付款、一批货，#4795）。
+            # 是不是同一笔由负责方照“像是记过的”去问人，跟分两次投一个样；写了号的照旧，同号就是同一张。
+            number = {"voucher", "reference_no"} & set(get_runtime_record_spec(compiled.record_type, agent_name=agent_name).identity_fields)
+            if number and not any(compiled.command["payload"].get(name) for name in number) and (
+                    same := sum(item.source_key.partition("#")[0] == compiled.source_key for item in candidates)):
+                compiled = compile_one(repeat=f"#{same + 1}")
         except (SemanticCandidateContractError, BusinessAgentCompileError) as exc:
             failures.append(
                 SemanticCandidateFailure(
@@ -2235,51 +1809,7 @@ def compile_semantic_candidate_payload(
             )
             continue
         candidates.append(compiled)
-        compiled_candidate_refs.add(candidate_ref)
         covered_sources.update(compiled.source_refs)
-
-    if agent_name in EFFECT_COVERAGE_AGENT_NAMES and raw_effect_coverage:
-        failure_by_ref = {
-            failure.candidate_ref: failure for failure in failures
-        }
-        for effect in raw_effect_coverage:
-            disposition = str(effect.get("disposition") or "")
-            candidate_ref = str(effect.get("candidate_ref") or "")
-            candidate_closed = candidate_ref in compiled_candidate_refs or any(
-                item.startswith(f"{candidate_ref}:")
-                for item in compiled_candidate_refs
-            )
-            if disposition == "candidate" and candidate_closed:
-                continue
-            if disposition not in {"candidate", "review"}:
-                continue
-            source_ref = str(effect.get("source_ref") or "")
-            if source_ref not in source_catalog:
-                continue
-            effect_ref = str(effect.get("effect_ref") or "effect")
-            failure = failure_by_ref.get(candidate_ref)
-            reason = str(effect.get("reason") or "").strip()
-            if failure is not None:
-                reason = (
-                    f"业务效果已有语义候选，但候选未通过编译：{failure.reason}"
-                )
-            elif disposition == "candidate":
-                reason = "业务效果引用的候选没有形成正式 Owner 候选。"
-            # Effect coverage is an audit declaration, not authority for the
-            # model to create a business Review.  Keep correct siblings
-            # runnable and surface the uncovered effect as a deterministic
-            # SourceCluster failure.  A Review must originate from a concrete
-            # typed candidate field/relation or Owner conflict.
-            failures.append(
-                SemanticCandidateFailure(
-                    candidate_ref=f"effect-unclosed:{effect_ref}",
-                    source_refs=(source_ref,),
-                    category="semantic_effect_unclosed",
-                    reason=reason
-                    or "业务效果没有形成可验收的 typed candidate。",
-                    retryable=False,
-                )
-            )
 
     # A source classified not-business still gets a durable ignore Decision.
     for source_ref, item in coverage.items():
@@ -2307,7 +1837,6 @@ def compile_semantic_candidate_payload(
                 source_catalog=source_catalog,
                 source_coverage=coverage,
                 tool_bundle=tool_bundle,
-                visual_verification=visual_verification,
             )
         except BusinessAgentCompileError as exc:
             failures.append(
@@ -2323,13 +1852,6 @@ def compile_semantic_candidate_payload(
         candidates.append(compiled)
         covered_sources.add(source_ref)
 
-    # Customer finalize stage (e.g. one confirmed same-event fact split across
-    # source windows), which may only merge through the pending-fact entry.
-    if preparation.finalize_candidates is not None:
-        candidates = preparation.finalize_candidates(
-            candidates=candidates, semantic_payload=semantic_payload,
-            visual_verification=visual_verification, withheld_candidates=withheld_candidates,
-        )
     retry_sources = tuple(
         sorted(
             source_ref

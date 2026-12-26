@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -131,7 +132,11 @@ def _rows_digest(rows: list[tuple[str, str, str]]) -> str:
 def _threshold_client():
     from backend.architecture.profile_registry import get_runtime_registry
 
+    from backend.config import settings
+
     client = get_runtime_registry().resolve_capability("platform.operations.composition", "ErpClient")
+    if settings.generic_runtime:
+        return client.for_reader_records()  # 网页改、读单工人读，私有笔记得是同一个账号的
     with acting_agent(None):
         return client.from_settings()
 
@@ -155,6 +160,29 @@ async def threshold_note(change=None):
         await erp.close()
 
 
+async def threshold_note_row(*, create=False):
+    """存阈值的那张笔记；没有时回 None。``create``：没改过阈值的站先由接口账号建一张空的，第一次改才有改前改后可记。"""
+    erp = _threshold_client()
+    try:
+        async def read():
+            return await erp.list("Note", fields=["name", "modified", "content"], live=True,
+                                  filters=[["bizhub_source_key", "=", _NOTE[0]]])
+        if not (rows := await read()) and create:
+            await erp.private_note_state(*_NOTE, lambda state: state.setdefault("overrides", {}))
+            rows = await read()
+        return rows[0] if rows else None
+    finally:
+        await erp.close()
+
+
+async def threshold_note_change(change):
+    """改好的笔记内容，不写：(笔记, 新内容, ``change`` 的结果)。"""
+    row = await threshold_note_row(create=True)
+    state = json.loads(base64.b64decode(row["content"]))
+    result = change(state)
+    return row, base64.b64encode(json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).decode(), result
+
+
 async def load_owner_thresholds(db: AsyncSession | None = None) -> OwnerThresholds:
     """一次读取覆盖值，按内容复用快照。请求热路径只读内存。"""
     global _PUBLISHED
@@ -175,6 +203,8 @@ async def load_owner_thresholds(db: AsyncSession | None = None) -> OwnerThreshol
         rows[module, key] = str(value)
     digest = _rows_digest([(m, k, value) for (m, k), value in rows.items()]) if rows else "empty"
     if _PUBLISHED is None or (_PUBLISHED.database_identity, _PUBLISHED.digest) != (identity, digest):
+        if _PUBLISHED is not None and _PUBLISHED.database_identity == identity:
+            write_shared_cache(_REVISION_KEY, None)  # 本人在站内改过：叫别的进程也重读
         _PUBLISHED = OwnerThresholds(digest=digest, rows=rows, database_identity=identity)
     return _PUBLISHED
 

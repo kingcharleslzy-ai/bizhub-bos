@@ -61,7 +61,7 @@ const POLL_MS = 2000
 const GIVE_UP_MS = 26 * 60 * 1000
 
 /** 站点时区的“年-月-日 时:分:秒”离现在多少秒。 */
-function siteAgeSeconds(stamp: string) {
+export function siteAgeSeconds(stamp: string) {
   let now: string
   try {
     now = new Intl.DateTimeFormat('sv-SE', {
@@ -168,6 +168,8 @@ export function useReport<R = ReportReply<Record<string, unknown>>>(
       report_name: report,
       filters: reportFilters(),
       ...(liveOnly.value ? { ignore_prepared_report: 1 } : {}),
+      // ERPNext 自带这张报表拿筛选值和翻译后的词比，账号语言是中文就认不出“Incoming”而报错；只这一次请求按英文算。
+      ...(report === 'Payment Period Based On Invoice Date' ? { _lang: 'en' } : {}),
     }),
     ...rest,
     transform: (data) => {
@@ -232,6 +234,9 @@ export function deskSiteUrl(path = '/desk') {
   return new URL(path, origin).href
 }
 
+/** 自带后台和页面同一网址（不用再登录一次）。退货、盘点、调拨这类接过去办的入口只在这时给。 */
+export const deskInSite = new URL(deskSiteUrl()).origin === window.location.origin
+
 /** 按 ERPNext 站点时区取日期。 */
 export function siteToday() {
   return siteDateFormatter(erpnextBoot.value?.time_zone || 'Asia/Shanghai').format(new Date())
@@ -251,13 +256,36 @@ export function shortDate(value?: string | null) {
 // 去掉的东西：①读单和搬迁写进备注的机器标记“英文名=值”（source_image_id=…、lift_date=…）；
 // ②“BizHub 来源：…”出处；③ERPNext 内部单号（ACC-SINV-YYYY-NNNNN、MAT-DN-…、PUR-ORD-…、PROD-RUN-… 这类）；
 // ④内部表名、消息号、计划号（wechat:123、来源消息 123、计划-12…）。
-// 人话里的外部号（顺丰单号 SF…、税票号、客户订单号）留着。老记法里的代码先经 businessText 的说法表翻成中文。
+// 人话里的外部号（顺丰单号 SF…、税票号、客户订单号）留着；“凭证 SH-1224-73”是原件上印的单号，也留着，不然只剩“凭证”两个字（#4795）。老记法里的代码先经 businessText 的说法表翻成中文。
 const MACHINE_MARK = /\b[a-z][a-z0-9_]*\s*=\s*[^\s，,；;]*/gi
-const INTERNAL_DOC_NO = /\b[A-Z]{2,6}(?:-[A-Z]{2,6}){0,2}-(?:\d{4}-)?\d{2,}(?:-\d+)?\b/g
+const INTERNAL_DOC_NO = /(?<!凭证 )\b[A-Z]{2,6}(?:-[A-Z]{2,6}){0,2}-(?:\d{4}-)?\d{2,}(?:-\d+)?\b/g
+/** ERPNext 自带命名规则的单号前缀 → 单据类型（说明里写着的单号认得出是哪种单）。 */
+export const NAMING_SERIES: [prefix: string, doctype: string][] = [
+  ['MAT-DN-', 'Delivery Note'], ['SAL-ORD-', 'Sales Order'], ['ACC-SINV-', 'Sales Invoice'],
+  ['MAT-PRE-', 'Purchase Receipt'], ['ACC-PINV-', 'Purchase Invoice'], ['PUR-ORD-', 'Purchase Order'],
+  ['MAT-STE-', 'Stock Entry'], ['MAT-RECO-', 'Stock Reconciliation'], ['ACC-PAY-', 'Payment Entry'],
+  ['MAT-SCR-', 'Subcontracting Receipt'], ['SC-ORD-', 'Subcontracting Order'],
+]
+/** 内部单号不给人看：单独写着的（“销售单 ACC-SINV-…”“C708 MAT-STE-…”）去掉；说到半句里的（“已由MAT-DN-…扣库”）换成“那张发货单”，
+ *  不然句子剩个窟窿，成了“已由扣库”（#4863）。 */
+export function sayDocNos(text: string, pattern: RegExp): string {
+  return text.replace(pattern, (no: string, offset: number) => {
+    const word = sayStatus(NAMING_SERIES.find(([prefix]) => no.startsWith(prefix))?.[1])
+    return word && /[\u4e00-\u9fff]\s*$/.test(text.slice(0, offset)) && !/[单票号款证]\s*$/.test(text.slice(0, offset))
+      ? `那张${word}${/[单证]$/.test(word) ? '' : '单'}` : ''
+  }).replace(/(?<=[\u4e00-\u9fff]) +(?=那张)|(?<=那张[\u4e00-\u9fff]{2,6}) +(?=[\u4e00-\u9fff])/g, '')
+}
 const INTERNAL_REFS: [RegExp, string][] = [
   [/(?:旧入库事件|流水)（号[^）]*）\[[^\]]*\][，。]?/g, ''],
   [/(?:来源消息|微信消息|消息编号|消息号|入库凭证|记录|单号)\s*[:：]?\s*\d+\b(?![-./]\d)/g, ''],
+  // 光写“消息21218、21219”“图20844”的：句首的去掉，句中的说成“原消息”“原图”。日期、件数（“图 2026-…”“消息 3 条”）不算。
+  [/(^|[，。（(]\s*)消息\s?\d+(?:\s?[、,，]\s?\d{4,}(?!\s*[\d年./-]))*(?!\s*[\d年./条天次个份-])[，,：:]?\s*/g, '$1'],
+  [/消息\s?\d+(?:\s?[、,，]\s?\d{4,}(?!\s*[\d年./-]))*(?!\s*[\d年./条天次个份-])/g, '原消息'],
+  [/(?<![原截])图片?\s?\d{4,6}(?:\s?[、,，和]\s?\d{4,6}(?!\s*[\d年./-]))*(?!\s*[\d年./-])/g, '原图'],
+  [/(图片?|群报)\s?\d{4,6}(?:\s?[、,，和]\s?\d{4,6}(?!\s*[\d年./-]))*(?!\s*[\d年./-])/g, '$1'],
   [/计划-\d+(?:-[^\s、，；。]+)?/g, ''],
+  // 括号里写的来源键（以前记账留言末尾带的，如“（bos:fulfillment:…）”）。
+  [/[（(]\s*(?:bos|bizhub):[^）)]*[）)]/g, ''],
   // 括号里写的系统出处散列，比如“（来源 6eac12…）”。
   [/[（(]\s*来源\s*[:：]?\s*[0-9a-f]{6,}[^）)]*[）)]/gi, ''],
   [/\b(?:BOS-INV-[a-f0-9]+(?::\S+)?|(?:wechat|msg|review|event_id|growth_runs_v2|growth_stage_events_v2):\d+)\b/gi, ''],
@@ -266,7 +294,7 @@ const INTERNAL_REFS: [RegExp, string][] = [
 ]
 
 function cleanPart(part: string) {
-  let text = part.replace(MACHINE_MARK, '').replace(INTERNAL_DOC_NO, '')
+  let text = sayDocNos(part.replace(MACHINE_MARK, ''), INTERNAL_DOC_NO)
   for (const pattern of SALES_DISPLAY_CONFIG.internalRefPatterns) text = text.replace(pattern, '')
   for (const [pattern, to] of INTERNAL_REFS) text = text.replace(pattern, to)
   return text

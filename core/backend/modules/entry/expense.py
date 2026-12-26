@@ -2,12 +2,10 @@
 
 为什么这样做：
 - 报销的负责方是 ``finance_evidence.expense_claims``（交 → 批 → 付三段）。它“交”这一段本来就只开待办、不动现金和账；
-  批准、付款两段要建日记账，必须由有权的人走现有报销流程（``/api/message-platform/expense``）办。员工在录入页只做“交”
+  批准、付款两段要建日记账，由审批人在这条待办上点“批准”（下面的 ``settle_claim``），照负责方现成的“批、付”记。员工在录入页只做“交”
   （所有者拍板四：员工报销只生成待办，不直接记账）。
-- 这里不调负责方：财务凭证模块按规划暂不进通用版（``generate_cp1c_generic_kernel.py``：结算模块和依赖它的财务凭证
-  “等自己的发布”），通用的录入模块不能依赖它；它的预览还要读职工档案和已装应用，录单角色没有这两样读权。
-  所以录入页只做负责方“交”那段同样的事：开一条待审批待办，待办编号放在报销同一类（``expense-claim:``）下，
-  值班和待办分类按报销认；审批人记账时照待办里的报销编号走现有报销流程，办完关掉这条待办。
+- “交”不调负责方：它的预览要读职工档案，录单角色读不到。
+  所以录入页只做负责方“交”那段同样的事：开一条待审批待办，待办编号放在报销同一类（``expense-claim:``）下，编号后半段就是报销编号。
 - 待办用本人会话建（ERPNext 自带 ToDo 的权限是“所有人能建”，自己建的自己看得到），指给本人可选的审批人
   （和“交主管”同一份名单）；同一个请求号重发认回同一条，不会建两条。原件照片由页面经官方上传挂在这条待办上（私有附件）。
 - 已装人事模块（HRMS）的站，报销走官方报销单（Expense Claim），这里拒办，免得两条路都付（负责方同一口径）。
@@ -15,28 +13,27 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 import uuid
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
+from backend.config import settings
+from backend.modules.finance_evidence.public import expense_claims as owner
+from backend.modules.platform.operations.public import LedgerError
+
+from .prefill import suggest_account
 from .service import EntryRefused, _decimal
 
 _CENT = Decimal("0.01")
 
 
-async def hrms_installed(erp) -> bool:
-    """站里有没有官方报销单（Expense Claim）。读单据定义不要求读权限；读不到就当没有。"""
-    try:
-        await erp.doctype_meta("Expense Claim")
-    except Exception:
-        return False
-    return True
-
-
 async def _employee(erp, user: str) -> str:
-    """本人对应的职工档案；录单角色多半读不到职工表，读不到就留空，由审批人记账时选（不凭登录名编造）。"""
+    """报销人的职工档案（用审批人的账号查）；没有就留空，批准时补建。"""
     try:
         rows = await erp.read_method_get("frappe.client.get_list", doctype="Employee", fields=json.dumps(["name"]),
                                          filters=json.dumps([["user_id", "=", user], ["status", "=", "Active"]]),
@@ -72,7 +69,7 @@ async def submit(erp, *, company: str, user: str, account_name: str, request_id:
         day = date.fromisoformat(day).isoformat()
     except ValueError as exc:
         raise EntryRefused("日期不对") from exc
-    if await hrms_installed(erp):
+    if await owner.hrms_installed(erp):
         raise EntryRefused("本站装了人事模块，报销请在 ERPNext 报销单里交")
     claim_ref = f"entry:{request}"
     todo_key = f"expense-claim:{claim_ref}"
@@ -80,16 +77,12 @@ async def submit(erp, *, company: str, user: str, account_name: str, request_id:
     if existing:
         return {"status": "already_submitted", "todo": existing["name"], "claim_ref": claim_ref,
                 "approver": existing.get("allocated_to")}
-    employee = await _employee(erp, user)
     who = account_name or user
-    description = (f"费用报销待审批：{money} 元（{day}），{who}：{reason}"
-                   + (f"；收款方 {payee.strip()[:60]}" if payee and payee.strip() else "")
-                   + f"。报销编号 {claim_ref}")
+    description = (f"原因：{who}报销 {money.normalize():f} 元：{reason}<br>日期：{day}"
+                   + (f"<br>收款方：{payee.strip()[:60]}" if payee and payee.strip() else ""))
     doc = {"doctype": "ToDo", "allocated_to": approver, "description": description, "bizhub_todo_key": todo_key,
            "bizhub_source_key": f"manual_entry:expense:{request}",
            "date": day, "priority": "Medium", "status": "Open"}
-    if employee:
-        doc.update(reference_type="Employee", reference_name=employee)
     # 不走统一入口同步待办（12-18 第二期核过）：这里用员工本人会话，统一入口的同步只认接口写账账号。
     try:
         await erp.call("frappe.client.insert", doc=doc)
@@ -100,4 +93,45 @@ async def submit(erp, *, company: str, user: str, account_name: str, request_id:
     if not saved:
         raise EntryRefused("报销结果待核，请刷新后再看")
     return {"status": "pending_approval", "todo": saved["name"], "claim_ref": claim_ref, "approver": approver,
-            "amount": str(money), "employee": employee}
+            "amount": str(money)}
+
+
+async def claim_card(erp, *, company: str, todo: dict) -> dict:
+    """批准前要老板定的几样：记哪个费用科目（先给建议，能改）、钱给了没有；头一回报销、还没有职工档案的，多一栏入职日期。"""
+    async def accounts(field: str, *wanted: str) -> list[str]:
+        return [row["name"] for row in await erp.list("Account", fields=["name"], live=True, filters=[
+            [field, "in", list(wanted)], ["company", "=", company], ["is_group", "=", 0], ["disabled", "=", 0]])]
+
+    amount, reason = re.search(  # 老板看见多少，记的就是多少；带“（日期），名字”的是 0.9.5 以前开的
+        r"([\d.]+) 元(?:（[^）]*），[^：]*)?：(.*?)(?:；收款方|。报销编号|<br>|$)", todo["description"]).groups()
+    guess = await asyncio.to_thread(suggest_account, reason, tuple(await accounts("root_type", "Expense")))
+    fields = [{"path": "/expense_account", "code_path": "/expense_account", "label": "费用科目", "type": "Account", "company": company, "suggested": guess},
+              {"path": "/paid_from", "label": "钱已经给他了，从哪付的（没给就空着）", "type": "select",
+               "options": [{"value": name, "label": name.rpartition(" - ")[0]} for name in await accounts("account_type", "Bank", "Cash")]},
+              {"path": "/payment_reference", "label": "付款流水号（给现金就写现金）", "type": "text"}]
+    employee = await _employee(erp, todo["owner"])
+    person = {} if employee else (await erp.list("User", fields=["full_name", "creation"], live=True, filters=[["name", "=", todo["owner"]]]))[0]
+    fields += [] if employee else [{"path": "/date_of_joining", "label": "他是哪天入职的", "type": "date", "value": str(person["creation"])[:10]}]
+    return {"confirm": "批准", "todo": todo["name"], "amount": amount, "employee": employee, "full_name": person.get("full_name"),
+            "unknown": [], "reasons": [], "fields": [{"value": "", **row} for row in fields]}
+
+
+async def settle_claim(erp, *, company: str, todo: dict, card: dict, edits: dict) -> str:
+    """批准：照负责方现成的“批”记一张凭证，钱已经给了的接着“付”；按报销编号认，再点一次认回同一张。回记在哪几张上。"""
+    chosen = {**{row["path"]: row["value"] for row in card["fields"]}, **edits}
+    if not chosen["/expense_account"]:
+        raise EntryRefused("先选好这笔记到哪个费用科目")
+    # 没有职工档案记不了“欠谁的钱”，批准时补建：名字用开账号时的，入职日期是卡上老板看过的，生日这类没人说过的不填。
+    try:
+        employee = card["employee"] or (await erp.insert("Employee", {
+            "first_name": card["full_name"], "user_id": todo["owner"], "company": company, "status": "Active",
+            "date_of_joining": chosen["/date_of_joining"], "create_user_permission": 0}))["name"]
+    except LedgerError as exc:
+        raise EntryRefused("他还没有职工档案，只有老板的账号能建，请老板来点批准" if exc.status_code == 403 else str(exc)) from exc
+    plan = await owner.expense_preview(erp, company=company, today=datetime.now(ZoneInfo(settings.business_timezone)).date(), request=owner.ClaimRequest(
+        claim_ref=todo["bizhub_todo_key"].partition(":")[2], employee=employee, amount=Decimal(card["amount"]),
+        stage="paid" if chosen["/paid_from"] else "approved", expense_account=chosen["/expense_account"],
+        payable_account=await erp.read_method("erpnext.accounts.party.get_party_account", party_type="Employee", party=employee, company=company),
+        paid_from=chosen["/paid_from"] or "", payment_reference=chosen["/payment_reference"] or ""))
+    done = await owner.expense_apply(erp, plan, user=todo["owner"])
+    return "、".join(dict.fromkeys(filter(None, (plan["accrual"], plan["payment"], *done["documents"]))))

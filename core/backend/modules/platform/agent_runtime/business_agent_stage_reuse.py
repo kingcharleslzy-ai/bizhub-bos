@@ -2,18 +2,13 @@
 
 from __future__ import annotations
 
-import hashlib
+from types import SimpleNamespace
 from typing import Any
 
-from .business_agent_registry import runtime_fingerprint, stable_json
-from .business_agent_semantic_contract import (
-    SEMANTIC_RUNTIME_VERSION,
-    strip_retired_replay_fact_fields,
-)
+from .business_agent_semantic_contract import SEMANTIC_RUNTIME_VERSION
 from .business_agent_semantic_inference import SemanticClusterInferenceResult
 from .business_agent_source_cluster_service import SourceClusterClaim
-from .business_agent_typed_command_compiler import CompiledBatchV1
-from .business_agent_visual_verifier import VisualVerificationResultV1
+from .simple_reader import records_to_semantic_payload
 
 
 def reused_inference_result(
@@ -49,10 +44,23 @@ def inference_from_checkpoint(
         stored_tools = {}
     simple_trace = trace.get("simple_reader") or stored_tools.get("simple_reader")
     simple_trace = simple_trace if isinstance(simple_trace, dict) else {}
+    runtime_version = str(payload.get("inference_runtime_version") or simple_trace.get("version") or SEMANTIC_RUNTIME_VERSION)
+    records = simple_trace.get("records")
+    if isinstance(records, list):
+        # 断点只认模型的原始交单，候选每次从它重算：存下的候选是当时版本整理的，格式一改就接不上（#4721）。
+        coverage = semantic_candidates["source_coverage"]
+        semantic_candidates = records_to_semantic_payload(
+            agent_name=semantic_candidates["agent_name"], records=records,
+            not_recorded=simple_trace.get("not_recorded") or [],
+            manifest=SimpleNamespace(
+                business_date=semantic_candidates["business_date"],
+                source_refs=[item["source_ref"] for item in coverage],
+                parts=[SimpleNamespace(source_ref=item["source_ref"], is_image=item.get("source_form") == "physical_photo")
+                       for item in coverage]))
+    elif semantic_candidates.get("candidates"):
+        return None  # 没存原始交单的旧读数：重读，不硬整。
     return SemanticClusterInferenceResult(
-        # Persisted stages predate contract-field retirements; strip the
-        # retired keys so a reused observation replays its original decision.
-        semantic_candidates=strip_retired_replay_fact_fields(semantic_candidates),
+        semantic_candidates=semantic_candidates,
         tool_bundle=trace if trace.get("simple_reader") else stored_tools or None,
         model=str(payload.get("inference_model") or model),
         usage={"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0},
@@ -66,70 +74,11 @@ def inference_from_checkpoint(
         ),
         technical_failures=tuple(dict(item) for item in payload.get("inference_failures") or () if isinstance(item, dict)),
         stage_results=tuple(dict(item) for item in payload.get("stage_results") or () if isinstance(item, dict)),
-        runtime_version=str(payload.get("inference_runtime_version") or simple_trace.get("version") or SEMANTIC_RUNTIME_VERSION),
+        runtime_version=runtime_version,
         processed_part_refs=processed_part_refs,
         historical_context_groups=tuple(
             dict(item)
             for item in payload.get("historical_context_groups") or ()
             if isinstance(item, dict)
         ),
-        historical_corrections=tuple(
-            dict(item)
-            for item in payload.get("historical_corrections") or ()
-            if isinstance(item, dict)
-        ),
-    )
-
-
-def visual_candidate_fingerprints(
-    compiled: CompiledBatchV1, *, source_hashes: dict[str, str],
-    semantic_payload: dict[str, Any],
-) -> dict[str, str]:
-    """Bind cached verification to the exact candidate and original sources.
-
-    Include the source-aligned visual facts and semantic extraction targets,
-    since the Owner command alone can merge rows or omit missing fields.
-    """
-    semantic = {item.get("candidate_ref"): item for item in semantic_payload.get("candidates", ())
-                if isinstance(item, dict)}
-    return {
-        candidate.candidate_ref: hashlib.sha256(stable_json({
-            "record_type": candidate.record_type,
-            "command": candidate.command,
-            "visual_facts": candidate.visual_facts,
-            "semantic_candidate": semantic.get(candidate.candidate_ref),
-            "source_hashes": {ref: source_hashes[ref] for ref in candidate.source_refs},
-        }).encode()).hexdigest()
-        for candidate in compiled.candidates
-    }
-
-
-def visual_result_from_checkpoint(visual: dict[str, Any]) -> VisualVerificationResultV1:
-    """Hydrate the original source forms, field reads, risks and failures with zero calls."""
-    return VisualVerificationResultV1(
-        schema_version=str(visual.get("schema_version") or ""),
-        performed=bool(visual.get("performed")),
-        blind_reads=tuple(
-            dict(item)
-            for item in visual.get("blind_reads") or ()
-            if isinstance(item, dict)
-        ),
-        risks=tuple(
-            dict(item)
-            for item in visual.get("risks") or ()
-            if isinstance(item, dict)
-        ),
-        usage={"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0},
-        model_call_count=0,
-        runtime_fingerprint=str(visual.get("runtime_fingerprint") or runtime_fingerprint()),
-        technical_failures=tuple(dict(item) for item in visual.get("technical_failures") or () if isinstance(item, dict)),
-        failed_candidate_refs=tuple(
-            str(item) for item in visual.get("failed_candidate_refs") or ()
-        ),
-        skipped_candidate_refs=tuple(
-            str(item) for item in visual.get("skipped_candidate_refs") or ()
-        ),
-        model_routes=tuple(dict(item) for item in visual.get("model_routes") or () if isinstance(item, dict)),
-        source_forms=tuple(dict(item) for item in visual.get("source_forms") or () if isinstance(item, dict)),
-        observation_fingerprints=dict(visual.get("observation_fingerprints") or {}),
     )

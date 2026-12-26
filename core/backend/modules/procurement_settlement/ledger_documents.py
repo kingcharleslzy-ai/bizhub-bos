@@ -8,7 +8,6 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Mapping
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.modules.master_data.public import entity_record
@@ -28,6 +27,7 @@ from .erpnext_ledger import (
 
 LEDGER_KEY = "ledger"
 PURCHASE_DOCTYPES = ("Purchase Invoice", "Purchase Order")
+MATERIAL_INVENTORY_INBOUND_EFFECT = "material_inventory_inbound"
 
 
 async def active_ledger_doc(erp, doctype, name, *, follow=False):
@@ -65,15 +65,6 @@ async def active_purchase_doc(erp, name):
         if doc is not None and not int(doc.get("is_return") or 0):
             return doctype, doc
     return None, None
-
-
-def ledger_purchase_lines(doc):
-    return [
-        {**item, **line_quantity({
-            **doc, "item_qty": item.get("qty"), "item_uom": item.get("uom"), "item_rate": item.get("rate"),
-        })}
-        for item in doc.get("items") or ()
-    ]
 
 
 async def ledger_purchase_names(erp, doctype, doc):
@@ -357,7 +348,6 @@ async def purchase_source_rows(db, command, owner, *, snapshot=None):
 async def plan_direct_purchase(db, command, lines, prior_rows, legacy_keys, *, basis, expense_only=()):
     """Translate normalized lines and recover the effective identities for this source."""
     from backend.kernel.runtime.public import source_document_ref
-    from .procurement_receipt_service import MATERIAL_INVENTORY_INBOUND_EFFECT
 
     prefix = source_document_ref(command.doc_type, command.source.kind, command.source.ref) + ":"
     prior = ledger_identities(prior_rows)
@@ -631,63 +621,3 @@ async def read_ledger_line_candidates(db: AsyncSession, *, filters: Mapping[str,
 
 def _created_at(value: Any) -> datetime | None:
     return datetime.fromisoformat(str(value)) if value else None
-
-
-async def load_supplier_card_projection(db: AsyncSession, *, party_id: int, year: int) -> dict[str, Any]:
-    """跨业务往来方卡的采购金额与应付，直接读 ERPNext。"""
-    supplier = await party_name(db, party_id)
-    ledger = Ledger.open()
-    try:
-        totals = await ledger.supplier_payable(date.today())
-        purchases = await ledger.erp.list("Purchase Invoice", fields=["grand_total"], filters=[
-            ["docstatus", "=", 1], ["company", "=", ledger.config.company], ["supplier", "=", supplier],
-            ["bill_date", ">=", date(year, 1, 1).isoformat()], ["bill_date", "<", date(year + 1, 1, 1).isoformat()],
-        ])
-    finally:
-        await ledger.close()
-    return {
-        "payable_amount": totals.get(supplier, Decimal(0)),
-        "purchase_amount": sum((Decimal(str(row["grand_total"] or 0)) for row in purchases), Decimal(0)),
-    }
-
-
-async def read_historical_allocation_documents(db: AsyncSession, kind: str) -> list[dict[str, Any]]:
-    """旧 SQLite 单据挂接表已封存停用，返回空列表。"""
-    _ = (db, kind)
-    return []
-
-
-async def received_vat_allocations(invoices) -> dict[int, list[dict[str, Any]]]:
-    """按主体和票号读有效进项票挂接，归档的行号只用来标明来源。"""
-    from backend.modules.platform.operations.public import invoice_key
-
-    keys = {invoice_key(invoice): int(invoice.id) for invoice in invoices}
-    if not keys:
-        return {}
-    ledger = Ledger.open()
-    try:
-        rows = await ledger.erp.list(
-            "VAT Invoice",
-            fields=["name", "invoice_no", "payer_entity",
-                    "`tabVAT Invoice Allocation`.reference_doctype as reference_doctype",
-                    "`tabVAT Invoice Allocation`.reference_name as reference_name",
-                    "`tabVAT Invoice Allocation`.allocated_amount as allocated_amount"],
-            filters=[["docstatus", "=", 1], ["direction", "=", "进项"],
-                     ["company", "=", ledger.config.company],
-                     ["invoice_no", "in", sorted({number for number, _ in keys})]],
-            order_by="name asc",
-        )
-    finally:
-        await ledger.close()
-    allocations: dict[int, list[dict[str, Any]]] = {}
-    for row in rows:
-        invoice_id = keys.get((str(row["invoice_no"]), str(row["payer_entity"])))
-        if invoice_id is not None and row.get("reference_doctype") == "Purchase Invoice":
-            allocations.setdefault(invoice_id, []).append({
-                "vat_invoice": row["name"],
-                "purchase_invoice": row["reference_name"],
-                "allocated_amount": Decimal(str(row["allocated_amount"] or 0)),
-            })
-    for items in allocations.values():
-        items.sort(key=lambda row: (row["vat_invoice"], row["purchase_invoice"]))
-    return allocations

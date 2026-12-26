@@ -938,152 +938,6 @@ async def _registered_on_any_document(
     )
 
 
-async def _match_recorded_source(db, *, candidate, command, risks):
-    """先认当前正式版本及来源子单据，再考虑新的前序关系。"""
-    from backend.modules.trade_core.public import processing_output_state
-    from .business_agent_source_correction_service import exact_source_human_review_commands
-    from .business_agent_registry import owner_command_contract_schema_for_record
-
-    payload = command.get("payload") or {}
-    rule = document_catalog().existing_document_catalog().rule_for(candidate.record_type)
-    evidence = command.get("evidence") or {}
-    evidence.pop("reused_owner_confirmation", None)
-    if rule is None or rule.line_key is None or any(
-            isinstance(evidence.get(key), dict) for key in CORRECTION_EVIDENCE_KEYS):
-        return None
-    own_ids = frozenset(int(value) for value in command.get("source_message_ids") or []
-        if str(value).isdigit())
-    direction = str(payload.get("direction") or "")
-    types = tuple(kind for event, kind in rule.source_document_types if event == direction)
-    if rule.source_document_types and not types:
-        return None
-    def source_rows(value):
-        return next((value[key] for key in (rule.line_collection, "entries", "items", "lines")
-            if isinstance(value.get(key), list) and value[key]), [])
-    # Native source readers have already handled their types in match_existing_document.
-    # A missing legacy binding must never become evidence that a document is new.
-    # 本类声明了正式单据加载器的，加载器就是它在 ERPNext 上的原生查法（贵金属按重类读库存凭证及其来源消息号，同来源的不看时间窗全列）：
-    # 查过就算数，交回下面的本类查重（同来源认回、同单号、相近日期数量这些防线照旧），查空就是新单。
-    # 为什么：贵金属外发、回库没声明原生来源读法，原来走到这里一律回“缺少原生查法”，每一张新的外发/回库单都被当成重复身份转人工，
-    # 正式站和旧单回测都一样（20783，12-09 #3668 评论 7535356628）。没声明加载器的类型照旧拦。
-    if own_ids:
-        if rule.document_loader is not None:
-            return None
-        return ExistingDocumentMatch("amend", "formal_source_unavailable", detail_zh=
-            "这类单据的历史来源缺少原生查法，无法确认是否已经登记，请核对原单。")
-
-    ids: list[tuple[int, str]] = []
-    documents: list[FormalDocument] = []
-    cancelled: list[FormalDocument] = []
-    owner_matches: list[int] = []
-    if ids and not documents:
-        return ExistingDocumentMatch("amend", "cancelled_source", cancelled[0],
-            "本来源的正式单据已撤销，不能因重新识别另建身份或恢复旧单。")
-    if documents and not rule.source_document_types and not rule.fact_fields:
-        return ExistingDocumentMatch("recorded", "formal_source_owner", documents[0],
-            "本来源已有正式单据，须由原负责人认回原明细；不能重复登记或改写。",
-            related_documents=tuple(documents))
-    if len(owner_matches) == 1:
-        matched = next(document for document in documents if document.document_id == owner_matches[0])
-        return ExistingDocumentMatch("same_source", "formal_source_owner", matched,
-            "原负责人已核对本来源当前单据内容一致；保留原明细及关联，不重复写入。")
-    rows = [row for row in source_rows(payload) if isinstance(row, dict)]
-    def totals(items, fields, *, additive=False):
-        values = {}
-        for row in items:
-            key = rule.line_key(row)
-            numbers = [finite_decimal(row.get(field)) for field in fields if row.get(field) is not None]
-            if not key or (fields and (not numbers or any(value is None for value in numbers))):
-                return None
-            value = sum(numbers, Decimal(0)) if additive else (numbers[0] if numbers else Decimal(0))
-            values[key] = values.get(key, Decimal(0)) + value
-        return values
-    observed = totals(rows, rule.line_measure_fields)
-    formal_rows = [row for document in documents for row in document.rows]
-    for row in rows:
-        prior = [other for other in formal_rows if rule.line_key(row) == rule.line_key(other)]
-        original = next((item for item in source_rows(candidate.command.get("payload") or {})
-            if rule.line_key(item) == rule.line_key(row)), {})
-        if len(prior) == 1 and "output_treatment_state" in row and not original.get("output_treatment_state"):
-            row["output_treatment_state"] = processing_output_state(row.get("processing_operation"),
-                confirmed=row.get("confirmed_output_treatment_state"),
-                default=prior[0].get("output_treatment_state", row["output_treatment_state"]))
-    recorded = totals(formal_rows, rule.source_measure_fields or rule.formal_measures(),
-        additive=bool(rule.source_measure_fields))
-    matched = tuple(document for document in documents
-        if any(rule.line_key(row) in (observed or {}) for row in document.rows))
-    # 同一条消息按规格拆成几张单据时逐行认：只记了别的规格，不是这几行的原单，照新的一笔走。
-    if observed and documents and not matched and not any(
-            rule.line_key(row) in observed for document in cancelled for row in document.rows):
-        return None
-    prior_answers = []
-    for source_id in sorted(own_ids):
-        prior_answers.extend(await exact_source_human_review_commands(db, message_id=source_id,
-            record_type=candidate.record_type, business_date=candidate.business_date,
-            source_key=command["source_key"], source_refs=tuple(command.get("source_refs") or ()),
-            source_catalog=evidence.get("source_catalog") or {}))
-    answer = next((answer for answer in prior_answers
-        if (answer.get("payload") or {}).get("direction", "") == direction and observed
-        and totals(source_rows(answer.get("payload") or {}), rule.line_measure_fields) == observed), None)
-    confirmed = answer is not None
-    if confirmed:
-        properties = owner_command_contract_schema_for_record(candidate.record_type)["properties"]["payload"]["properties"]
-        restored = {}
-        for key, value in answer["payload"].items():
-            if key not in properties or key in {"formal_context", "source_message_ids", "source_refs"}:
-                continue
-            item_fields = properties[key].get("items", {}).get("properties")
-            if isinstance(value, list) and item_fields is not None:
-                value = [{**next((row for row in payload.get(key) or [] if rule.line_key(row) == rule.line_key(old)), {}),
-                    **{field: value for field, value in old.items() if field in item_fields}} for old in value]
-            restored[key] = deepcopy(value)
-        payload.update(restored)
-        command["evidence"]["reused_owner_confirmation"] = {
-            **answer["evidence"]["correction_original_authority"], "fields": sorted(restored)}
-        rows = [row for row in source_rows(payload) if isinstance(row, dict)]
-    if not ids:
-        wanted = frozenset(normalized_identifier(payload.get(field)) for field in rule.identifier_fields) - {""}
-        if confirmed and wanted and rule.formal_identifiers is not None:
-            linked = await rule.formal_identifiers(db, wanted)
-            if len(linked) == 1:
-                return None
-        return (ExistingDocumentMatch("amend", "confirmed_source_unlinked", detail_zh=
-            "已复用本来源所有者确认，但尚未认回唯一正式单据及原关联；请确认关联，不重复询问已答的事实，也不新增单据。")
-            if confirmed else None)
-    fact_fields = [(field, field) for field in rule.fact_fields]
-    if not confirmed:
-        fact_fields.extend((field, formal) for event, field, formal in rule.source_fact_fields if event == direction)
-    def fact_value(value):
-        # 和内核同一口径：没写、空、合同里的 "unknown"（来源没说）都不拿来比。
-        if value is None or str(value).strip() in {"", "unknown"}:
-            return None
-        number = finite_decimal(value)
-        return number if number is not None else str(value).strip()
-    conflict = any(stated != kept
-        for row in rows for other in formal_rows if rule.line_key(row) == rule.line_key(other)
-        for field, formal in fact_fields
-        for stated, kept in ((fact_value(row.get(field)), fact_value(other.get(formal))),)
-        if stated is not None and kept is not None)
-    if not confirmed and direction == "return_inbound":
-        for quality in dict(rule.source_quality_fields):
-            incoming = totals([row for row in rows if (row.get("quality") or "good") == quality], rule.line_measure_fields)
-            prior = totals(formal_rows, tuple(field for kind, field in rule.source_quality_fields if kind == quality), additive=True)
-            conflict = conflict or incoming is None or prior is None or any(
-                (incoming or {}).get(key, 0) != (prior or {}).get(key, 0) for key in observed or {})
-    if (observed and recorded and matched and not conflict
-            and all(key in recorded and abs(value - recorded[key]) <= rule.measure_tolerance
-                for key, value in observed.items())):
-        return ExistingDocumentMatch("same_source", "formal_source_snapshot", matched[0],
-            "已认回本来源当前正式单据及原关联，保留已确认的拆分、质量和产出状态；不重复写入。",
-            related_documents=matched)
-    if documents and not rule.source_document_types and (not observed or not recorded):
-        return ExistingDocumentMatch("recorded", "formal_source_owner", documents[0],
-            "本来源已有正式单据，须由原负责人认回原明细；不能重复登记或改写。",
-            related_documents=tuple(documents))
-    return ExistingDocumentMatch("amend", "formal_source_conflict", (matched or tuple(documents) or tuple(cancelled))[0],
-        "本来源已有正式或已撤销单据，本次规格、数量或状态与原记录对不上；保留原关联，请核实。")
-
-
 async def match_existing_document(
     db: AsyncSession,
     *,
@@ -1133,12 +987,9 @@ async def match_existing_document(
                 refs = tuple(FormalDocument(spec.doc_type, row["doctype"], row["name"],
                                             _as_date(row.get("posting_date"))) for row in candidates)
                 return ExistingDocumentMatch("amend", "erpnext_identifier", refs[0],
-                    "ERPNext 上已有这个号码，请核对要关联的原凭证。", related_documents=refs)
+                    "ERPNext 上已有这个号码或同样内容的单据，请核对要关联的原凭证。", related_documents=refs)
         return None
 
-    recorded = await _match_recorded_source(db, candidate=candidate, command=command, risks=risks)
-    if recorded is not None:
-        return recorded
     own = await _match_own_type(db, candidate=candidate, command=command, risks=risks)
     if own is not None and own.outcome != "new":
         return own
@@ -1165,9 +1016,15 @@ async def _match_own_type(
     catalog = document_catalog().existing_document_catalog()
     rule = catalog.rule_for(str(candidate.record_type or ""))
     payload = command.get("payload")
+    if rule is not None and rule.line_key is not None and rule.document_loader is None:
+        # 登记了逐行查重却没说账上怎么查旧单（按来源读在上面已处理）：是程序登记缺失，不能当新单，也不是业务疑问。
+        # 为什么：原来这里回“重复但内容不同”转人工，先后三类单据各漏登记一次，最后一类两周多没有一条自动入账，
+        # 也没人看出是程序的错（#4761）。
+        from .business_agent_owner import BusinessAgentOwnerTechnicalError
+
+        raise BusinessAgentOwnerTechnicalError(f"existing_document_lookup_missing:{rule.record_type}")
     if (
         rule is None
-        # 未声明加载器的类型不参与预览查重（判定/加载都在域声明的目录里）。
         or rule.document_loader is None
         or not isinstance(payload, dict)
         or _key_values_uncertain(rule, risks)
@@ -1358,12 +1215,8 @@ MODEL_NEW_RECORD = "new"
 def model_linked_record(candidate: Mapping[str, Any]) -> str | None:
     """候选根上模型写的关联（“类型:编号”或 new）；没有或不是这两种返回 ``None``。"""
 
-    for fact in candidate.get("facts") or []:
-        if isinstance(fact, dict) and fact.get("field") == "linked_formal_record":
-            value = str(fact.get("text_value") or fact.get("value") or "").strip()
-            if value == MODEL_NEW_RECORD or MODEL_LINKED_RECORD_PATTERN.match(value):
-                return value
-    return None
+    value = str((candidate.get("facts") or {}).get("linked_formal_record") or "").strip()
+    return value if value == MODEL_NEW_RECORD or MODEL_LINKED_RECORD_PATTERN.match(value) else None
 
 
 def formal_candidate_refs(rows_by_type: Mapping[str, list[dict[str, Any]]], *,
@@ -1450,25 +1303,17 @@ PROCESSOR_INPUT_CONTEXT_KEY = "processor_input_context"
 
 
 async def collect_processor_input_context(db, *, semantic_payload, agent_name, source_catalog):
-    """按已登记的料账读外发与前次余额；模型声明只用于定位，不提供正式值。"""
-    from .business_agent_semantic_contract import materialize_semantic_batch
+    """按已登记的料账读当日委外账；模型声明只用于定位，不提供正式值。"""
+    from .business_agent_semantic_contract import materialize_semantic_candidate
 
     catalog = document_catalog().existing_document_catalog()
     output = {}
     for raw in semantic_payload.get("candidates") or []:
         rule = catalog.rule_for(str(raw.get("record_type") or "")) if isinstance(raw, dict) else None
-        if rule is None or (rule.processor_ledger_loader is None and
-                (rule.processor_carryover is None or not rule.processor_outbound_types)):
-            continue
-        if rule.processor_ledger_loader is None and not any(isinstance(row, dict) and row.get("collection") == "input_components"
-                for sibling in semantic_payload.get("candidates") or [] if isinstance(sibling, dict)
-                and sibling.get("record_type") == raw.get("record_type") for row in sibling.get("items") or []):
+        if rule is None or rule.processor_ledger_loader is None:
             continue
         try:
-            candidate = materialize_semantic_batch({**semantic_payload, "candidates": [raw],
-                **({"effect_coverage": [row for row in semantic_payload["effect_coverage"]
-                    if row.get("candidate_ref") == raw.get("candidate_ref")]} if "effect_coverage" in semantic_payload else {})},
-                agent_name=agent_name, allowed_source_refs=tuple(source_catalog)).candidates[0]
+            candidate = materialize_semantic_candidate(raw, agent_name=agent_name, allowed_source_refs=tuple(source_catalog))
         except ValueError:
             continue  # 候选形状由原编译入口独立隔离。
         # 和编译同一个时间口径：来源规则说“消息时间为准”时先换成消息日期再查料账，
@@ -1478,35 +1323,10 @@ async def collect_processor_input_context(db, *, semantic_payload, agent_name, s
         if source_time is not None:
             apply_message_time(payload, source_time)
         day = _as_date(payload.get("business_date") or semantic_payload.get("business_date"))
-        if day is not None and rule.processor_ledger_loader is not None:
+        if day is not None:
             output[candidate.candidate_ref] = {"unit": rule.processor_quantity_unit,
                 "balance_scope": rule.processor_balance_scope,
                 "material_ledger": await rule.processor_ledger_loader(db, payload=payload, business_date=day)}
-            continue
-        # 加工方是哪一家由模型从候选里选（formal_ref）；没选的不按名称另认。
-        chosen = dict(candidate.formal_refs).get("processor_name") or ""
-        if day is None or not chosen.startswith("party:"):
-            continue
-        party_id = int(chosen.split(":", 1)[1])
-        payload = {**payload, "processor_party_id": party_id}
-        source_ids = frozenset(int(ref.split(":", 1)[1]) for ref in candidate.source_refs
-            if ref.startswith("wechat:") and ref.split(":", 1)[1].isdigit())
-        documents = await rule.document_loader(db, business_date=day, window_days=rule.window_days,
-            identifiers=frozenset(), own_source_ids=source_ids)
-        outbound = [document for document in documents
-            if document.document_type in rule.processor_outbound_types and document.party_id == party_id
-            and not document.same_source and document.business_date is not None and document.business_date <= day
-            and document.rows and all(finite_decimal(row.get(rule.formal_measure_field)) is not None for row in document.rows)]
-        carry = await rule.processor_carryover(db, payloads=[payload], business_date=day)
-        output[candidate.candidate_ref] = {
-            "party_id": party_id,
-            "outbounds": [{"document_id": document.document_id,
-                "shipment_weight_g": str(sum((finite_decimal(row.get(rule.formal_measure_field)) or Decimal(0)
-                    for row in document.rows), Decimal(0))),
-                "carryover_weight_g": str(carry) if carry is not None else None}
-                for document in outbound],
-            "carryover_weight_g": str(carry) if carry is not None else None,
-        }
     return output
 
 
@@ -1563,50 +1383,17 @@ def processor_ledger_risks(*, rule, payload, context, source_refs):
     return risks
 
 
-def resolve_processor_input_roles(*, rule, payload, context):
-    """逐项唯一闭合外发与加工方前次余额，返回被正式记录消除的不确定字段。"""
-    components = payload.get("input_components") or []
-    if not components or not context:
-        return ()
-    options = context.get("outbounds") or []
-    if set(rule.document_types) & set(rule.processor_outbound_types):
-        weights = [next((value for field in (*rule.line_measure_fields, "weight_g")
-            if (value := finite_decimal(row.get(field))) is not None), None)
-            for row in payload.get(rule.line_collection) or []]
-        options = ([{"shipment_weight_g": str(sum(weights, Decimal(0))),
-            "carryover_weight_g": context.get("carryover_weight_g")}]
-            if weights and all(value is not None for value in weights) else [])
-    matches = []
-    for option in options:
-        shipment, carry = (finite_decimal(option.get(key)) for key in ("shipment_weight_g", "carryover_weight_g"))
-        if shipment is None or carry is None or shipment <= 0 or carry <= 0 or len(components) != 2:
-            continue
-        for roles in (("shipment", "processor_carryover"), ("processor_carryover", "shipment")):
-            if all(row.get("role") in {"unknown", role} and finite_decimal(row.get("weight_g")) == expected
-                   for row, role, expected in zip(components, roles,
-                       (shipment, carry) if roles[0] == "shipment" else (carry, shipment))):
-                matches.append((option, roles))
-    if len(matches) != 1:
-        return ()
-    option, roles = matches[0]
-    resolved = tuple(f"input_components[{index}].role" for index, row in enumerate(components) if row.get("role") == "unknown")
-    for row, role in zip(components, roles):
-        row["role"] = role
-    payload["processor_party_id"] = context["party_id"]
-    return resolved
-
-
 def semantic_processor_input_observation(candidate, *, shipment_weight_g=None):
     """折叠来源前只校验每页原始投入，声明与正式编译使用同一可问字段登记。"""
     from .business_agent_registry import declared_answerable_uncertainty_fields
+    from .business_agent_semantic_contract import candidate_rows
     from .semantic_fact_helpers import semantic_collection_values
     from backend.kernel.runtime.public import normalize_processor_input_observation
 
-    values = {row["field"]: row.get({"text": "text_value", "number": "number_value", "integer": "integer_value"}.get(row.get("value_kind")))
-        for row in candidate.get("facts") or []}
+    facts = candidate.get("facts") or {}
+    values = {field: None if isinstance(value, (bool, list)) else value for field, value in facts.items()}
     values["input_components"] = semantic_collection_values(candidate, "input_components")
-    indices = {row.get("item_ref"): index for index, row in enumerate(
-        row for row in candidate.get("items") or [] if row.get("collection") == "input_components")}
+    indices = {row["item_ref"]: index for index, (_, row) in enumerate(candidate_rows(facts, "input_components"))}
     def path(row):
         return f"input_components[{indices[row['item_ref']]}].{row['field']}" if row.get("item_ref") in indices else row.get("field")
     unconfirmed = declared_answerable_uncertainty_fields(record_type=candidate["record_type"], owner_payload=values,

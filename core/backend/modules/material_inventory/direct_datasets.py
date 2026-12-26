@@ -1,9 +1,14 @@
 """统一更正入口按 ERPNext 原生凭证号改库存凭证、盘点单、退货发货单（委外订单、收货单提示到原生页修订）。"""
 
+import json
 from decimal import Decimal, InvalidOperation
 
+from backend.kernel.runtime.public import is_preview_only
 from backend.modules.inventory.public.erpnext import InventoryLedger, NAMESPACE
-from backend.modules.platform.evidence.public import BusinessEditError, NativeDocument
+from backend.modules.platform.evidence.public import BusinessEditError, DatasetSpec
+from backend.modules.platform.operations.public import (
+    ErpClient, LedgerError, prior_line_target, prior_name_target, with_amendments,
+)
 
 _SUBCONTRACTING_TYPES = ("Subcontracting Order", "Subcontracting Receipt")
 _AMENDABLE_TYPES = ("Stock Entry", "Stock Reconciliation", "Delivery Note")
@@ -179,25 +184,97 @@ async def _stock_plan(erp, doc, db, patch, *, reason, actor):
                                                for row, old in zip(after["items"], doc["items"], strict=True)]}
 
 
-async def _apply_actions(erp, actions, *, preview):
+class StockRows:
+    table = "erp_inventory_stock"
+
+    async def __call__(self, db, ref, *, fresh=False):
+        erp = ErpClient.from_settings()
+        try:
+            doc = await _stock_document(erp, _own_name(ref))
+        finally:
+            await erp.close()
+        return _values(doc) if doc else None
+
+
+def _own_name(ref):
+    return str(ref or "").strip().removeprefix("Stock Entry:").strip()
+
+
+def normalize_stock_rows(value):
+    """只列要改的行，每行写原单行号 ``row`` 和要改的栏；可以是清单或它的 JSON 文本。"""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            value = None
+    if not isinstance(value, list) or not value or not all(
+            isinstance(row, dict) and isinstance(row.get("row"), str) and row["row"].strip() for row in value):
+        raise BusinessEditError("明细要写成清单：每行原单行号 row 和要改的栏")
+    return [{**row, "row": row["row"].strip()} for row in value]
+
+
+async def _edit(db, ref, patch=None, *, reason, actor, plan_only=False):
+    """改（或不带补丁＝作废）一张库存凭证；``plan_only`` 只看还有没有要办的，用来认重送。"""
     from .policy import material_policy
 
-    ledger = InventoryLedger(erp=erp, settings=material_policy().shadow_settings())
-    await ledger.apply_stock_correction(actions, preview=preview)
+    erp = ErpClient.from_settings()
+    try:
+        doc = await _stock_document(erp, _own_name(ref))
+        if doc is None:
+            raise BusinessEditError("找不到这张有效的库存凭证（ERPNext）")
+        actions, _after = await _stock_plan(erp, doc, db, patch, reason=reason, actor=actor)
+        if plan_only:
+            return not actions
+        if actions:
+            await InventoryLedger(erp=erp, settings=material_policy().shadow_settings()).apply_stock_correction(
+                actions, preview=is_preview_only())
+    except LedgerError as exc:
+        raise BusinessEditError(str(exc)) from exc
+    finally:
+        await erp.close()
 
 
-def stock_document():
-    return NativeDocument(
-        name="inventory_stock.entry", dataset_key="inventory_stock.entry", row_prefix="erp_inventory_stock",
-        doctype="Stock Entry", label_zh="库存凭证（ERPNext）", write_permissions=("inventory.write",),
-        fields={"posting_date": "date", "remarks": "text"},
-        tables={"stock_items": {key: "number" if key == "qty" else "text" for key in sorted(_EDITABLE)}},
-        labels={"posting_date": "过账日期", "stock_items": "明细（数量、批号、仓库）", "remarks": "更正说明"},
-        load_document=_stock_document, project_values=_values, plan_actions=_stock_plan, apply_actions=_apply_actions,
-        allow_void=True, prior_name_types=("Stock Entry", "Stock Reconciliation", "Delivery Note"), amendment_types=_AMENDABLE_TYPES,
+async def _replayed(db, ref, patch, *, reason, actor):
+    try:
+        return await _edit(db, ref, patch, reason=reason, actor=actor, plan_only=True)
+    except BusinessEditError:
+        return False
+
+
+async def _resolve(db, ref, values):
+    """换站前的原单号、原明细行号认到现在的单和行。"""
+    name = _own_name(ref)
+    if not name:
+        return name, values
+    erp = ErpClient.from_settings()
+    try:
+        target = await prior_name_target(erp, _AMENDABLE_TYPES, name)
+        name = target[1] if target else name
+        if "stock_items" in values and (doc := await _stock_document(erp, name, doctype=target[0] if target else None)):
+            rows = [{**row, "row": await prior_line_target(erp, doc["doctype"], doc["name"], row["row"], doc=doc) or row["row"]}
+                    for row in normalize_stock_rows(values["stock_items"])]
+            values = {**values, "stock_items": rows}
+        return name, values
+    except LedgerError as exc:
+        raise ValueError(str(exc)) from exc
+    finally:
+        await erp.close()
+
+
+def stock_dataset():
+    return DatasetSpec(
+        key="inventory_stock.entry", rows=StockRows(), row_prefix="erp_inventory_stock", ref_rows=True,
+        label_zh="库存凭证（ERPNext）", write_permissions=("inventory.write",),
+        allowed_fields=frozenset({"posting_date", "remarks", "stock_items"}),
+        field_kinds={"posting_date": "date", "remarks": "text", "stock_items": "text"},
+        row_field_kinds={"stock_items": {key: "number" if key == "qty" else "text" for key in sorted(_EDITABLE)}},
+        patch_row_fields={"stock_items": "row"},
+        field_labels_zh={"posting_date": "过账日期", "stock_items": "明细（数量、批号、仓库）", "remarks": "更正说明"},
+        owner_edit=_edit, owner_void=_edit, owner_replay=_replayed,
+        resolve_refs=with_amendments(_resolve, _AMENDABLE_TYPES, {"stock_items": ("row", ("bizhub_line_key",))}),
         risk_label="只改说明在原库存凭证保存、在原盘点单补自带评论；数量等过账字段更正仍需核对并修订原凭证。",
         agent_hint="填写 ERPNext 库存凭证号或盘点单号。库存凭证和盘点单都可单独改说明（盘点单写自带评论，不作废原单）。明细按原单行号 row 填数量、批号和仓库。委外请在原生订单或收货单上修订。"
                    "改产出数量时，按业务来源和货品核对有效的 Stock Entry。读整单 items，核实有 t_warehouse 且无 s_warehouse 的产出行 name。"
                    '用 dataset_key="inventory_stock.entry"、row_key="erp_inventory_stock:<Stock Entry 单号>"、'
-                   'patch={"stock_items":[{"row":"<产出行 name>","qty":<改后片数>}]} 调 request_owner_confirmation。',
+                   'patch={"stock_items":[{"row":"<产出行 name>","qty":<改后片数>}]}。',
     )

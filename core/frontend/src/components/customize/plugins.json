@@ -1,0 +1,38 @@
+{
+  "say": "插件市场的清单：账本里的官方应用（装没装读账本自己的应用清单）和照您公司现做的。公司专用的那几个登记在各自应用的连接器目录里，不写在这。",
+  "install": [
+    { "t": "先备份，在副本上装一遍试试", "d": "账本、附件一起备。副本上单子、库存、应收应付都对得上，再动正式的。" },
+    { "t": "把{name}放进账本的程序包", "d": "照官方“自己打镜像”的办法，在应用名单里加上 {repo}，分支 {branch}。{more}", "link": ["看官方怎么写", "https://frappe.github.io/frappe_docker/02-setup/02-build-setup.html"] },
+    { "t": "在账本里装上", "copy": "bench --site 您的站点名 install-app {app}" },
+    { "t": "让 {path} 这个地址打得开", "d": "在前面那层网页服务里放行，装完从账本后台进得去。" }
+  ],
+  "apps": [
+    { "app": "erpnext", "name": "ERPNext 账本", "icon": "book", "by": "official", "desk": "/desk", "line": "进货、出货、库存、总账都记在这里",
+      "gain": "您看到的每个数都从它来。单据、库存、应收应付、总账、谁能看什么，都是它自带的。", "off": "停不了，全靠它记账。" },
+    { "app": "bizhub_erp", "name": "BizHub BOS", "icon": "sparkles", "by": "ours", "line": "平时看的页面，和替您读单、记账的助手",
+      "gain": "把聊天里的图片、文件读成单子，拿不准的来问您；把账本里的数排成您每天看的页面。", "off": "停不了。停了就只剩账本后台。" },
+    { "app": "hrms", "name": "人事", "icon": "users", "by": "official", "desk": "/desk/leave-application", "views": ["office.hr"], "line": "员工档案、请假、排班、报销、工资",
+      "gain": "员工在手机上请假、交报销，您点一下就批；工资按出勤算。个税、社保的比例要自己填。",
+      "off": "页面上不给停。要拿掉得卸，会把员工、请假、工资的记录一起删，先找装系统的人。",
+      "steps": [{ "t": "请装系统的人打开“人事”", "d": "程序里已经带着，不用另外下载。在“要显示的业务块”里加上 hr，会顺手装好。", "link": ["给装系统的人看的说明", "https://github.com/kingcharleslzy-ai/bizhub-bos/blob/main/docs/operations.md"] }] },
+    { "app": "crm", "name": "客户跟进", "icon": "handshake", "by": "official", "path": "/crm", "repo": "github.com/frappe/crm", "branch": "version-16", "line": "谁在谈、谈到哪一步，谈成了直接出报价单",
+      "gain": "一个客户一页，电话、邮件、要办的事都在上面；像看板一样拖着看谈到哪一步。谈成了，在账本里建好客户、开好报价单。", "zh": "中文翻了六成，有些字还是英文。" },
+    { "app": "helpdesk", "name": "售后工单", "icon": "headset", "by": "official", "path": "/helpdesk", "repo": "github.com/frappe/helpdesk", "branch": "version-16", "more": "它还要用到 github.com/frappe/telephony，一起加上。", "line": "客户报的毛病一件件记着，谁在跟、几天内要回",
+      "gain": "客户自己上来报，也能发邮件报；按急不急派给人，超了该回的时限会标出来。常问的写成一篇，客户自己先看。", "zh": "中文翻了一半，有些字还是英文。" },
+    { "app": "insights", "name": "自己拉报表", "icon": "chart", "by": "official", "path": "/insights", "repo": "github.com/frappe/insights", "branch": "version-3", "line": "不用写代码，挑几栏就能拼出图表和看板",
+      "gain": "账本里有的都能拉：挑哪张单、哪几栏、按什么分，拼成图表，几张图放一页当看板。", "zh": "中文翻了一半，有些字还是英文。" }
+  ],
+  "custom": [
+    { "app": "own-pages", "name": "您这一行的页面", "icon": "layout", "by": "yours", "line": "每件活到哪一步、谁在做，照您厂里的叫法摆",
+      "gain": "生产进度、排产、外协、质检，账本里有记录的都能排成您平时看的样子；要识单的，再配一位专看这类单子的助手。", "made": "生产炉台、加工工序、员工考勤、每天用电" },
+    { "app": "own-links", "name": "接您在用的东西", "icon": "plug", "by": "yours", "line": "考勤机、快递、电表、大客户的邮箱，记录自己进来",
+      "gain": "网页上看得到、取得出来的数，都能定时取进账本，不用人抄。", "made": "快递走到哪、考勤机打卡、每天的电费、大客户的订单邮件" },
+    { "app": "own-papers", "name": "您的单据样子", "icon": "printer", "by": "yours", "line": "送货单、对账单，照您现在用的那张纸打",
+      "gain": "抬头、栏目、签字盖章的地方，照您手上那张排。用的是 ERPNext 自带的打印模板。", "made": "送货单、对账单" }
+  ],
+  "start": [
+    { "t": "跟总管说清三样", "d": "要看什么，现在记在哪，平时谁来用。有现成的表格或照片，一起发给它。" },
+    { "t": "先在副本上做一份给您看", "d": "做的人照您说的做，您点头了才换上。" },
+    { "t": "换上以后不合适，退得回去", "d": "已经记的单子不受影响。" }
+  ]
+}

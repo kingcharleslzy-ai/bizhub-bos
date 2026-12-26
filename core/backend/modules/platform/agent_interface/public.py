@@ -13,23 +13,6 @@ def job_factory() -> None:
     return None
 
 
-def registered_tool_ids() -> tuple[str, ...]:
-    """This module's MCP tool ids, read from its own manifest in the Runtime Registry."""
-    from backend.architecture.profile_registry import get_runtime_registry
-
-    return get_runtime_registry().module_mcp_tool_ids(MODULE_ID)
-
-
-_MCP_CAPABILITY_EXPORTS = frozenset({
-    "McpAnsweredReviewInventory",
-    "McpCompanyTools",
-    "McpInterfaceContribution",
-    "McpInterfaceSlots",
-    "assemble_mcp_interface_slots",
-    "mcp_interface_slots",
-})
-
-
 _FACT_QUERY_EXPORTS = frozenset({
     "BusinessFactQueryError",
     "list_queryable_facts",
@@ -72,7 +55,6 @@ _BOT_CLUSTER_TEAM_EXPORTS = frozenset({
     "resolve_user_id",
     "run_readonly_agno_agent",
     "run_supervisor_team_reply",
-    "start_background_team_run",
     "stream_supervisor_agui",
 })
 
@@ -92,19 +74,9 @@ _ACP_SLOT_EXPORTS = frozenset({
 
 
 _BOT_MCP_HTTP_EXPORTS = frozenset({
-    "INTERNAL_DUTY_MCP_LEVEL1_OWNER_TOOLS",
-    "INTERNAL_DUTY_MCP_READ_TOOLS",
-    "INTERNAL_DUTY_MCP_TOOLS",
     "LoopbackDutyMcpServer",
-    "PUBLIC_MCP_ADMIN_SQL_TOOL",
-    "PUBLIC_MCP_ALL_TOOLS",
-    "PUBLIC_MCP_PREVIEW_TOOLS",
-    "PUBLIC_MCP_READONLY_TOOLS",
     "build_duty_desk_inprocess_tools",
     "build_internal_duty_mcp_server",
-    "build_public_bot_mcp_server",
-    "can_use_write_preview",
-    "handle_public_bot_mcp_request",
 })
 
 
@@ -129,10 +101,10 @@ def __getattr__(name: str):
         from . import bot_mcp_http as _bot_mcp_http
 
         return getattr(_bot_mcp_http, name)
-    if name in _MCP_CAPABILITY_EXPORTS:
-        from . import mcp_capabilities as _mcp_capabilities
+    if name == "McpAnsweredReviewInventory":
+        from .mcp_capabilities import McpAnsweredReviewInventory
 
-        return getattr(_mcp_capabilities, name)
+        return McpAnsweredReviewInventory
     if name in _FACT_QUERY_EXPORTS:
         from . import business_fact_query_service as _business_fact_query_service
 
@@ -145,14 +117,8 @@ __all__ = [
     "list_queryable_facts",
     "run_fact_query",
     "McpAnsweredReviewInventory",
-    "McpCompanyTools",
-    "McpInterfaceContribution",
-    "McpInterfaceSlots",
     "MODULE_ID",
-    "assemble_mcp_interface_slots",
-    "mcp_interface_slots",
     "module_is_enabled",
-    "registered_tool_ids",
     "bot_cluster_router",
     *sorted(_BOT_CLUSTER_CATALOG_EXPORTS),
     *sorted(_BOT_CLUSTER_TEAM_EXPORTS),

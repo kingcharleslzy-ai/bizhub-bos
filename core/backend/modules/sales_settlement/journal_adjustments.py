@@ -183,7 +183,7 @@ def journal_dataset() -> DatasetSpec:
         create_required_fields=frozenset({"posting_date", "journal_lines"}),
         field_kinds=JOURNAL_FIELDS, row_field_kinds={"journal_lines": {"debit": "number", "credit": "number"}},
         field_labels_zh={"posting_date": "记账日期", "opening": "期初凭证", "journal_lines": "借贷行（科目、借、贷、往来方、冲哪张单）"},
-        owner_create=_create_journal, owner_void=_void_journal, allow_manual_create=True,
+        owner_create=_create_journal, owner_void=_void_journal,
         label_zh="往来与期初调整凭证（ERPNext 日记账）", write_permissions=("sales.write",),
         risk_label="新建一张 ERPNext 日记账并提交（借贷相等，科目、往来、冲单由 ERPNext 核）；只能作废本入口建的凭证，不改内容。",
         agent_hint="新建：posting_date、opening（期初凭证填 true）、journal_lines=[{account, debit 或 credit, party_type, party, "

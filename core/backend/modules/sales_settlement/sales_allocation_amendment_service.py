@@ -6,14 +6,13 @@ from .policy import settlement_policy as _policy
 
 from backend.kernel.runtime.public import NumericRangeError, quantize_decimal
 
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 
 
 
 
-MONEY_QUANT = Decimal("0.01")
 def _numeric_invalid(exc: ValueError) -> ValueError:
     exc.risk_code = "numeric_closure_failed"  # 写入程序自报的审核原因：金额写错
     return exc

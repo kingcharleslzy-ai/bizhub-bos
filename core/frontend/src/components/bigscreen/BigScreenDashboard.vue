@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { cleanRowText, siteDateFormatter } from '@bizhub-shared/presentationText'
+import { siteDateFormatter } from '@bizhub-shared/presentationText'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { hasPermission, roleLanding } from '@/stores/auth'
@@ -8,16 +8,14 @@ import NumberOriginDrawer from '@/components/ui/NumberOriginDrawer.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import { useControlRoomNumberOrigin } from '@/erpnext/numberOrigin'
 import { selectDesktopProductForSession } from '@/productSurface'
-import { deskUrl } from '@bizhub-shared/deskUrl'
 import TouchSentinel from './BigScreenSentinel.vue'
 import TouchPrimaryCards, { type TouchPrimaryCard } from './BigScreenCards.vue'
 import PrivacyEyeToggle from '@/components/ui/PrivacyEyeToggle.vue'
-import { PRIVACY_MASK_TEXT, maskMetricText, maskMoneyText, pageMaskingEnabled, privacyLocked } from '@/privacyMask'
+import { PRIVACY_MASK_TEXT, maskMetricText, pageMaskingEnabled, privacyLocked } from '@/privacyMask'
 import BigScreenNowBand from './BigScreenNowBand.vue'
 import { withBigScreenDefaults, type BigScreenConfig } from './bigScreenConfig'
 import { useBigScreenNow, type ControlRoomNow, type NowPin } from '@/erpnext/bigScreenNow'
-import { BEIJING_TIME_ZONE, parseServerTime, snapshotClock, snapshotDateTime, staleSnapshotText } from '@bizhub-shared/snapshotFreshness'
-import { REVIEW_TYPE_LABELS } from '@/components/wechat-workbench/workbenchUtils'
+import { BEIJING_TIME_ZONE, parseServerTime, snapshotClock, staleSnapshotText } from '@bizhub-shared/snapshotFreshness'
 
 type ControlRoomMetric = {
   label: string
@@ -30,85 +28,19 @@ type ControlRoomMetric = {
 type ControlRoomModule = {
   key: string
   title: string
-  group: string
   route: string
   primary_label: string
   primary_value: string
   primary_unit?: string
   status?: string
   current_anomaly_count?: number
-  formal_anomaly_refs?: string[]
   retained_attention_count?: number
-  retained_attention_refs?: string[]
   severity?: string
   summary?: string
-  why_watch?: string
-  freshness?: string
-  trend_label?: string
-  scene_asset?: string | null
   metrics?: ControlRoomMetric[]
   facts?: Record<string, unknown>
   // 点开看逐条要的读权限；空＝这一栏点开也只有同样的数，不让点。
   origin_permission?: string
-}
-
-type ControlRoomChainStep = {
-  key: string
-  title: string
-  value: string
-  unit?: string
-  status?: string
-  route: string
-}
-
-type ControlRoomEvent = {
-  id: string
-  title: string
-  summary: string
-  time_text?: string
-  source?: string
-  tone?: string
-  route?: string
-}
-
-type ControlRoomTodo = {
-  key: string
-  title: string
-  count: number
-  severity?: string
-  route: string
-  subject_refs?: string[]
-  sample_items?: { doctype?: string; name?: string; reason?: string; subject?: string }[]
-}
-
-type ControlRoomInsight = {
-  key: string
-  title: string
-  status?: string
-  headline: string
-  detail?: string
-  action?: string
-  display_summary?: string
-  route: string
-}
-
-type ControlRoomSource = {
-  key: string
-  label: string
-  status?: string
-  detail?: string
-}
-
-type ControlRoomDirectorSummary = {
-  text?: string
-  status?: string
-  source?: string
-  generated_at?: string | null
-  expires_at?: string | null
-  stale?: boolean
-  model?: string | null
-  prompt_version?: string
-  primary_observation_key?: string | null
 }
 
 type SupervisorAlert = {
@@ -138,14 +70,6 @@ type HealthCoverage = {
 }
 
 type MessagePlatformSummary = {
-  pending_total?: number
-  failed_total?: number
-  notice_total?: number
-  needs_review_total?: number
-  pending_by_channel?: Record<string, number>
-  failed_by_channel?: Record<string, number>
-  notice_by_channel?: Record<string, number>
-  needs_review_by_channel?: Record<string, number>
   wechat_latest_message_at?: string | null
   wechat_groups?: Array<Record<string, unknown>>
   mail_sync?: Record<string, unknown>
@@ -203,32 +127,21 @@ type ControlRoomPayload = {
   // 指标来自后台总览快照：真实生成时间与是否过时（generated_at 只是这次请求的时间）。
   overview_generated_at?: string | null
   overview_stale?: boolean
-  business_date?: string
   title?: string
   status?: string
   modules?: ControlRoomModule[]
-  chain?: ControlRoomChainStep[]
-  insights?: ControlRoomInsight[]
-  events?: ControlRoomEvent[]
-  todos?: ControlRoomTodo[]
   now?: ControlRoomNow | null
-  sources?: ControlRoomSource[]
-  director_summary?: ControlRoomDirectorSummary
   // 大屏“Marvis 今日工作量”（见后端 _build_ai_work）
   ai_work?: Record<string, any>
 }
 
 const props = defineProps<{
-  mode: 'home' | 'touch'
   payload: ControlRoomPayload | null
-  companyActivity?: any
-  companyActivityError?: boolean
   supervisorAlert?: SupervisorAlertSummary | null
   supervisorWechatEvents?: SupervisorWechatEvent[]
   healthCoverage?: HealthCoverage[]
   healthMissing?: boolean
   messagePlatformSummary?: MessagePlatformSummary | null
-  mailNoticeTasks?: MessagePlatformTask[]
   mailRecentTasks?: MessagePlatformTask[]
   attendanceOverview?: AttendanceOverview | null
   electricityOverview?: ElectricityOverview | null
@@ -274,38 +187,10 @@ function blockLockedClick(event: MouseEvent) {
 
 const primaryOrder = ['growth', 'processing', 'inventory', 'sales'] as const
 const primaryKeys = new Set<string>(primaryOrder)
-const baseUrl = import.meta.env.BASE_URL.endsWith('/')
-  ? import.meta.env.BASE_URL
-  : `${import.meta.env.BASE_URL}/`
-
 const modules = computed(() => props.payload?.modules || [])
-const chain = computed(() => props.payload?.chain || [])
-const insights = computed(() => props.payload?.insights || [])
-const activityUnknown = computed(() => props.companyActivityError || !props.companyActivity || props.companyActivity.total == null || !Object.keys(props.companyActivity.completeness || {}).length || Object.values(props.companyActivity.completeness || {}).some((source: any) => source.status !== 'ok'))
-// 动态标题兜底拼单据类型时用中文名（与消息工作台同一张对照表），不露内部代码。
-function activityTitle(item: any) {
-  const label = (value: unknown) => REVIEW_TYPE_LABELS[String(value || '')] || value
-  const title = item.title || item.business_summary || item.summary
-  if (title) return String(label(title))
-  return [item.module, label(item.document_type), item.action].filter(Boolean).join(' · ')
-}
-const events = computed<ControlRoomEvent[]>(() => (props.companyActivity?.items || []).map((item: any) => ({
-  id: item.activity_ref, title: activityTitle(item),
-  summary: `${item.business_summary ? item.business_summary + ' · ' : ''}业务 ${item.business_date || '未知'}${item.is_late_entry ? ' · 补录' : ''}`,
-  time_text: formatDateTime(item.recorded_at), source: item.source_ref,
-  route: `/messages?activity_ref=${encodeURIComponent(item.activity_ref)}`,
-})))
-const todos = computed(() => props.payload?.todos || [])
-const sources = computed(() => props.payload?.sources || [])
-const directorSummary = computed(() => props.payload?.director_summary || null)
-const queueSource = computed(() => sources.value.find(row => row.key === 'business_anomalies'))
-const queueUnknown = computed(() => !queueSource.value || queueSource.value.status === 'unknown')
-const nativeTodoCount = computed(() => todos.value.reduce((count, todo) => count + todo.count, 0))
-
 const healthCoverage = computed(() => props.healthCoverage || [])
 const supervisorWechatEvents = computed(() => props.supervisorWechatEvents || [])
 const messagePlatformSummary = computed(() => props.messagePlatformSummary || {})
-const mailNoticeTasks = computed(() => props.mailNoticeTasks || [])
 const mailRecentTasks = computed(() => props.mailRecentTasks || [])
 const attendanceOverview = computed(() => props.attendanceOverview || null)
 const electricityOverview = computed(() => props.electricityOverview || null)
@@ -358,7 +243,7 @@ const touchPrimaryCards = computed<TouchPrimaryCard[]>(() =>
 const touchAiWorkModules = computed(() => (props.payload?.ai_work?.modules as Record<string, { ai?: number; manual?: number; unit?: string }> | undefined) || {})
 const touchTitle = computed(() => String(props.payload?.title || '').replace(/控制室看板$/, '').trim() || cfg.value.subtitle.lead)
 const selectedModule = computed(() => modules.value.find((item) => item.key === selectedKey.value) || null)
-const primaryMailTask = computed(() => mailNoticeTasks.value[0] || mailRecentTasks.value[0] || null)
+const primaryMailTask = computed(() => mailRecentTasks.value[0] || null)
 const mailSync = computed(() => messagePlatformSummary.value.mail_sync || {})
 const rawMailSync = computed(() => (mailSync.value.raw_mail_sync as Record<string, unknown>) || {})
 const factReportSync = computed(() => (mailSync.value.fact_report_sync as Record<string, unknown>) || {})
@@ -376,7 +261,7 @@ const touchFresh = ref(false)
 let touchFreshTimer: number | null = null
 let crystalGlow = 0
 watch(() => props.payload?.generated_at, (value, previous) => {
-  if (!value || !previous || value === previous || props.mode !== 'touch') return
+  if (!value || !previous || value === previous) return
   touchRefreshTick.value += 1
   crystalGlow = 1
   touchFresh.value = true
@@ -397,9 +282,6 @@ function touchCollectedText(raw?: unknown) {
   if (dayDiff === 1) return `昨 ${snapshotClock(parsed)}`
   return parsed.toLocaleDateString('zh-CN', { timeZone: BEIJING_TIME_ZONE, month: 'numeric', day: 'numeric' })
 }
-
-const statusText = computed(() => statusLabel(props.payload?.status || 'ok'))
-
 
 // ---------- 大屏画布：按 1920×1080 设计，整页等比缩放到电视/显示器 ----------
 const TOUCH_STAGE_WIDTH = 1920
@@ -504,10 +386,10 @@ function startCrystal() {
 }
 
 watch(
-  () => [props.mode, props.loading, props.error] as const,
-  async ([mode, loading, error]) => {
+  () => [props.loading, props.error] as const,
+  async ([loading, error]) => {
     if (crystalFrame != null) { window.cancelAnimationFrame(crystalFrame); crystalFrame = null }
-    if (mode !== 'touch' || loading || error) return
+    if (loading || error) return
     await nextTick()
     fitTouchStage()
     startCrystal()
@@ -516,7 +398,6 @@ watch(
 )
 
 onMounted(() => {
-  if (props.mode !== 'touch') return
   touchClockTimer = window.setInterval(() => { touchNow.value = new Date() }, 1000)
   if (typeof ResizeObserver !== 'undefined' && touchRoot.value) {
     touchResizeObserver = new ResizeObserver(() => fitTouchStage())
@@ -596,10 +477,6 @@ function includesAny(text: string, terms: string[]) {
   return terms.some((term) => normalized.includes(term.toLowerCase()))
 }
 
-function matchingCoverage(terms: string[]) {
-  return healthCoverage.value.find((item) => includesAny(`${item.name} ${item.detail || ''}`, terms))
-}
-
 function matchingCoverageItems(terms: string[]) {
   return healthCoverage.value.filter((item) => includesAny(`${item.name} ${item.detail || ''}`, terms))
 }
@@ -676,16 +553,6 @@ function latestTimestamp(...values: unknown[]) {
   return latestText
 }
 
-function moneyYuanText(value: unknown) {
-  if (value === null || value === undefined || value === '') return ''
-  const number = Number(value)
-  if (!Number.isFinite(number)) return ''
-  return maskMoneyText(`${number.toLocaleString('zh-CN', {
-    minimumFractionDigits: number >= 100 ? 0 : 2,
-    maximumFractionDigits: 2,
-  })}元`)
-}
-
 function shortCompanyName(company: ElectricityCompany) {
   const account = company.account || {}
   const name = String(account.display_name || account.company_key || '').trim()
@@ -705,17 +572,6 @@ function electricityCompactValue() {
     .filter(Boolean)
   return items.length ? items.slice(0, 2).join(' / ') : '暂无余额'
 }
-function electricityValue() {
-  const companies = electricityOverview.value?.companies || []
-  const items = companies
-    .map((company) => {
-      const amount = moneyYuanText(company.latest_balance?.display_amount_yuan)
-      return amount ? `${shortCompanyName(company)} ${amount}` : ''
-    })
-    .filter(Boolean)
-  return items.length ? items.slice(0, 2).join(' · ') : '暂无余额'
-}
-
 function electricityDetail(fallback?: string) {
   const companies = electricityOverview.value?.companies || []
   const dates = companies
@@ -760,7 +616,7 @@ function serverDetail(status: string, tencentDetail?: string, proxyDetail?: stri
 }
 
 function shouldMaskTouchData() {
-  return props.mode === 'touch' && privacyLocked.value
+  return privacyLocked.value
 }
 
 function displayModulePrimaryValue(module: ControlRoomModule | null | undefined) {
@@ -961,7 +817,7 @@ const touchHealthItems = computed<TouchHealthItem[]>(() => {
       category: '基础设施',
       value: normalizeHealthStatus(serverStatus) === 'ok' ? '正常' : '需关注',
       detail: serverDetail(serverStatus, tencentCoverage?.detail, proxyCoverage?.detail, serverAlert?.message || proxyAlert?.message),
-      route: '/agents?agent=models',
+      route: '/customize/assistants?agent=models',
       status: serverStatus,
       collectedAt: touchCollectedText(tencentCoverage?.checked_at || proxyCoverage?.checked_at || props.supervisorAlert?.generated_at),
     },
@@ -1002,24 +858,6 @@ const healthPins = computed<NowPin[]>(() => touchHealthItems.value
 const now = useBigScreenNow(computed(() => props.payload?.now || null), healthPins, computed(shouldMaskTouchData))
 const canOpenWorkBench = computed(() => !roleLanding())
 
-function moduleClass(module: ControlRoomModule) {
-  return [
-    `status-${normalizeStatus(module.status)}`,
-    `tone-${module.key}`,
-    { 'is-primary': primaryKeys.has(module.key) },
-  ]
-}
-
-function assetUrl(asset?: string | null) {
-  if (!asset) return ''
-  return `${baseUrl}${asset.replace(/^\/+/, '')}`
-}
-
-function moduleSceneStyle(module: ControlRoomModule) {
-  const url = assetUrl(module.scene_asset)
-  return url ? { backgroundImage: `url("${url}")` } : {}
-}
-
 // 点一栏：打开全站那一种来源卡，列这个大数背后的逐条（哪台炉、哪块晶体、哪张单），每条能点进炉次卡、晶体档案或原单。
 // 所有者 12-09：原来的弹窗只把栏上的数再摆一遍，没意义；没有逐条可看的栏不让点。
 const moduleOrigin = useControlRoomNumberOrigin(getControlRoomModuleOrigin)
@@ -1033,18 +871,11 @@ function plainPrimaryNumber(value: string) {
   return /^-?[\d,]+(\.\d+)?$/.test(value.trim()) ? Number(value.replace(/,/g, '')) : null
 }
 
-function openModule(module: ControlRoomModule) {
-  if (!canOpenModule(module)) {
-    navigate(module.route)
-    return
-  }
-  selectedKey.value = module.key
-  void moduleOrigin.open({ key: module.key, label: `${module.title} · ${module.primary_label}`, expected: plainPrimaryNumber(module.primary_value) })
-}
-
 function openTouchCard(card: TouchPrimaryCard) {
   const module = moduleByKey.value.get(card.key)
-  if (module && canOpenModule(module)) openModule(module)
+  if (!module || !canOpenModule(module)) return
+  selectedKey.value = module.key
+  void moduleOrigin.open({ key: module.key, label: `${module.title} · ${module.primary_label}`, expected: plainPrimaryNumber(module.primary_value) })
 }
 
 function closeModule() {
@@ -1068,7 +899,7 @@ function navigate(route?: string) {
   if (!route) return
   closeModule()
   closeMailModal()
-  if (props.mode === 'touch' && !route.startsWith('/mobile')) {
+  if (!route.startsWith('/mobile')) {
     selectDesktopProductForSession()
   }
   // 老待办的后台地址在客户端对应值班台。
@@ -1078,7 +909,7 @@ function navigate(route?: string) {
 </script>
 
 <template>
-  <section class="control-room" :class="[`control-room--${mode}`, `status-${normalizeStatus(payload?.status)}`]">
+  <section class="control-room control-room--touch" :class="`status-${normalizeStatus(payload?.status)}`">
     <div v-if="loading" class="control-room__viewport">
       <div class="control-room-empty">看板数据加载中...</div>
     </div>
@@ -1086,7 +917,7 @@ function navigate(route?: string) {
       <div class="control-room-empty control-room-empty--error">{{ error }}</div>
     </div>
 
-    <div v-else-if="mode === 'touch'" ref="touchRoot" class="control-room-touch">
+    <div v-else ref="touchRoot" class="control-room-touch">
       <div class="touch-stage" :style="{ transform: `translate(-50%, -50%) scale(${touchScale})` }">
         <div class="touch-stage__content" :inert="screenLocked || undefined" @click.capture="blockLockedClick">
           <header class="touch-header">
@@ -1159,150 +990,6 @@ function navigate(route?: string) {
       </div>
     </div>
 
-    <div v-else class="control-room__viewport">
-      <header class="control-room-header">
-        <div>
-          <p class="control-room-header__eyebrow">BizHub Control Room</p>
-          <h1>{{ payload?.title || cfg.fallbackTitle }}</h1>
-        </div>
-        <div class="control-room-header__meta" aria-label="看板状态">
-          <span class="control-room-status" :class="`status-${normalizeStatus(payload?.status)}`">
-            {{ statusText }}
-          </span>
-          <span>{{ payload?.business_date || '今日' }}</span>
-          <strong v-if="generatedAtText">{{ generatedAtText }}</strong>
-          <span v-if="overviewStaleText">{{ overviewStaleText }}</span>
-        </div>
-      </header>
-
-      <nav class="control-room-chain" aria-label="生产主链">
-        <button
-          v-for="step in chain"
-          :key="step.key"
-          type="button"
-          class="control-room-chain-step"
-          :class="`status-${normalizeStatus(step.status)}`"
-          @click="navigate(step.route)"
-        >
-          <span class="control-room-chain-step__title">{{ step.title }}</span>
-          <strong>{{ step.value }}</strong>
-          <span>{{ step.unit }}</span>
-        </button>
-      </nav>
-
-      <div class="control-room-layout">
-        <main class="control-room-modules" aria-label="控制室模块">
-          <button
-            v-for="module in modules"
-            :key="module.key"
-            type="button"
-            class="control-room-module"
-            :class="moduleClass(module)"
-            @click="openModule(module)"
-          >
-            <span
-              v-if="module.scene_asset && primaryKeys.has(module.key)"
-              class="control-room-module__scene"
-              :style="moduleSceneStyle(module)"
-              aria-hidden="true"
-            ></span>
-            <span class="control-room-module__head">
-              <span>
-                <small>{{ module.group }}</small>
-                <h2>{{ module.title }}</h2>
-              </span>
-              <em :class="`status-${normalizeStatus(module.status)}`">
-                {{ statusLabel(module.status) }}
-              </em>
-            </span>
-            <span class="control-room-module__primary">
-              <small>{{ module.primary_label }}</small>
-              <strong>{{ module.primary_value }}</strong>
-              <span v-if="module.primary_unit">{{ module.primary_unit }}</span>
-            </span>
-            <span class="control-room-module__summary">{{ module.summary }}</span>
-            <span class="control-room-module__metrics">
-              <span
-                v-for="metric in (module.metrics || []).slice(0, primaryKeys.has(module.key) ? 3 : 2)"
-                :key="metric.label"
-                class="control-room-metric"
-              >
-                <small>{{ metric.label }}</small>
-                <strong>{{ metric.value }}<span v-if="metric.unit">{{ metric.unit }}</span></strong>
-                <small v-if="metric.note">{{ metric.note }}</small>
-              </span>
-            </span>
-            <span v-if="moduleVisibleAnomalyCount(module)" class="control-room-module__alert">
-              {{ moduleAnomalyLabel(module) }}
-            </span>
-          </button>
-        </main>
-
-        <aside class="control-room-side" aria-label="控制室侧栏">
-          <section class="control-room-panel control-room-panel--todos">
-            <div class="control-room-panel__head">
-              <h2>待办队列</h2>
-              <span>{{ queueUnknown ? '未知' : nativeTodoCount }}项</span>
-            </div>
-            <div v-if="todos.length" class="control-room-todos">
-              <div v-for="todo in todos" :key="todo.key" class="control-room-todo-row">
-                <button
-                  type="button"
-                  class="control-room-todo"
-                  :class="`status-${normalizeStatus(todo.severity)}`"
-                  @click="navigate(todo.route)"
-                >
-                  <span>{{ todo.title }}</span>
-                  <strong>{{ todo.count }}</strong>
-                </button>
-              </div>
-            </div>
-            <p v-else class="control-room-panel__empty">{{ queueUnknown ? '当前事项状态未知' : '暂无待处理异常' }}</p>
-          </section>
-
-          <section class="control-room-panel control-room-panel--events">
-            <div class="control-room-panel__head">
-              <h2>近期事件</h2>
-              <span>{{ events.length }}条</span>
-            </div>
-            <div v-if="events.length" class="control-room-events">
-              <button
-                v-for="event in events"
-                :key="event.id"
-                type="button"
-                class="control-room-event"
-                :class="`tone-${event.tone || 'neutral'}`"
-                @click="navigate(event.route || '/messages/review')"
-              >
-                <span class="control-room-event__time">{{ event.time_text }}</span>
-                <strong>{{ event.title }}</strong>
-                <span>{{ event.summary }}</span>
-                <small>{{ event.source }}</small>
-              </button>
-            </div>
-            <p v-else class="control-room-panel__empty">{{ activityUnknown ? '动态状态未知' : '暂无业务动态' }}</p>
-          </section>
-
-          <section class="control-room-panel control-room-panel--sources">
-            <div class="control-room-panel__head">
-              <h2>数据源</h2>
-            </div>
-            <div class="control-room-sources">
-              <span
-                v-for="source in sources"
-                :key="source.key"
-                class="control-room-source"
-                :class="`status-${normalizeStatus(source.status)}`"
-              >
-                <strong>{{ source.label }}</strong>
-                <small>{{ source.detail }}</small>
-              </span>
-            </div>
-          </section>
-        </aside>
-      </div>
-    </div>
-
     <NumberOriginDrawer :origin="moduleOrigin" @close="closeModule">
       <div v-if="selectedModule" class="control-room-origin__go">
         <UiButton variant="secondary" @click="navigate(selectedModule.route)">打开{{ selectedModule.title }}</UiButton>
@@ -1348,20 +1035,11 @@ function navigate(route?: string) {
   --cr-muted: #647084;
   --cr-border: rgba(109, 124, 145, 0.2);
   --cr-shadow: 0 12px 32px rgba(32, 43, 56, 0.08);
-  --cr-blue: #50698c;
-  --cr-teal: #a85f0b;
-  --cr-amber: #b45309;
   --cr-red: #b91c1c;
-  --cr-green: #3a7d5c;
   width: 100%;
   min-width: 0;
   color: var(--cr-text);
   background: var(--cr-bg);
-}
-
-.control-room--home {
-  min-height: calc(100vh - 44px);
-  border-radius: 0;
 }
 
 .control-room--touch {
@@ -1398,71 +1076,6 @@ function navigate(route?: string) {
   color: #ff5c4f;
 }
 
-.control-room-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-width: 0;
-}
-
-.control-room-header__eyebrow {
-  margin: 0 0 2px;
-  color: var(--wb-muted);
-  font-size: 12px;
-  font-weight: 800;
-  line-height: 1.2;
-}
-
-.control-room-header h1 {
-  margin: 0;
-  color: var(--cr-text);
-  font-size: 28px;
-  font-weight: 860;
-  line-height: 1.15;
-}
-
-.control-room--touch .control-room-header h1 {
-  font-size: 32px;
-}
-
-.control-room-header__meta {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
-  min-width: 0;
-  color: var(--cr-muted);
-  font-size: 13px;
-}
-
-.control-room-header__meta > span,
-.control-room-header__meta > strong {
-  display: inline-flex;
-  align-items: center;
-  min-height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--cr-border);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.74);
-  font-weight: 760;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-.control-room-status.status-ok {
-  color: var(--cr-green);
-}
-
-.control-room-status.status-warning {
-  color: var(--cr-amber);
-}
-
-.control-room-status.status-critical {
-  color: var(--cr-red);
-}
-
 .control-room-empty {
   display: grid;
   place-items: center;
@@ -1478,602 +1091,6 @@ function navigate(route?: string) {
 .control-room-empty--error {
   color: var(--cr-red);
   background: var(--wb-red-soft);
-}
-
-.control-room-chain {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 10px;
-  min-width: 0;
-}
-
-.control-room-chain-step {
-  position: relative;
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-  min-height: 72px;
-  padding: 10px 12px;
-  border: 1px solid var(--cr-border);
-  border-radius: 8px;
-  background: var(--cr-panel);
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  box-shadow: 0 1px 2px rgba(20, 31, 44, 0.04);
-}
-
-.control-room-chain-step::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 12px;
-  bottom: 12px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--cr-green);
-}
-
-.control-room-chain-step.status-warning::before,
-.control-room-chain-step.status-info::before {
-  background: var(--cr-amber);
-}
-
-.control-room-chain-step.status-critical::before {
-  background: var(--cr-red);
-}
-
-.control-room-chain-step__title {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--cr-muted);
-  font-size: 12px;
-  font-weight: 760;
-  line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.control-room-chain-step strong {
-  overflow: hidden;
-  color: var(--cr-text);
-  font-size: 22px;
-  font-weight: 900;
-  line-height: 1.05;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.control-room-chain-step > span:last-child {
-  color: var(--cr-muted);
-  font-size: 12px;
-  line-height: 1.2;
-}
-
-.control-room-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
-  gap: 14px;
-  min-width: 0;
-  min-height: 0;
-}
-
-.control-room-modules {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  grid-auto-rows: minmax(156px, 1fr);
-  gap: 12px;
-  min-width: 0;
-  min-height: 0;
-}
-
-.control-room-module {
-  --module-tone: var(--cr-blue);
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-  min-height: 156px;
-  overflow: hidden;
-  padding: 14px;
-  border: 1px solid var(--cr-border);
-  border-radius: 8px;
-  background: var(--cr-panel);
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  box-shadow: 0 1px 2px rgba(20, 31, 44, 0.04);
-  transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
-}
-
-.control-room-module:hover,
-.control-room-chain-step:hover,
-.control-room-event:hover,
-.control-room-todo:hover {
-  transform: translateY(-1px);
-  border-color: rgba(80, 105, 140, 0.35);
-  box-shadow: 0 10px 24px rgba(32, 43, 56, 0.1);
-}
-
-.control-room-module.is-primary {
-  min-height: 220px;
-  padding: 16px;
-}
-
-.control-room-module__scene {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  background-position: center;
-  background-size: cover;
-  filter: saturate(0.58) contrast(0.92);
-  opacity: 0.16;
-  transform: scale(1.02);
-}
-
-.control-room-module::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  border-top: 3px solid var(--module-tone);
-  pointer-events: none;
-}
-
-.control-room-module > *:not(.control-room-module__scene) {
-  position: relative;
-  z-index: 2;
-}
-
-.control-room-module__head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-  min-width: 0;
-}
-
-.control-room-module__head small,
-.control-room-module__primary small,
-.control-room-metric small {
-  display: block;
-  color: var(--cr-muted);
-  font-size: 11px;
-  font-weight: 760;
-  line-height: 1.2;
-}
-
-.control-room-module__head h2 {
-  margin: 4px 0 0;
-  color: var(--cr-text);
-  font-size: 19px;
-  font-weight: 860;
-  line-height: 1.2;
-}
-
-.control-room-module.is-primary .control-room-module__head h2 {
-  font-size: 22px;
-}
-
-.control-room-module__head em {
-  flex: 0 0 auto;
-  min-height: 26px;
-  padding: 5px 8px;
-  border-radius: 8px;
-  background: var(--wb-green-soft);
-  color: var(--cr-green);
-  font-size: 12px;
-  font-style: normal;
-  font-weight: 820;
-  line-height: 1.2;
-}
-
-.control-room-module__head em.status-warning,
-.control-room-module__head em.status-info {
-  background: var(--wb-amber-soft);
-  color: var(--cr-amber);
-}
-
-.control-room-module__head em.status-critical {
-  background: var(--wb-red-soft);
-  color: var(--cr-red);
-}
-
-.control-room-module__primary {
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-  min-width: 0;
-  color: var(--module-tone);
-}
-
-.control-room-module__primary small {
-  flex-basis: 100%;
-}
-
-.control-room-module__primary strong {
-  max-width: 100%;
-  overflow: hidden;
-  font-size: 30px;
-  font-weight: 920;
-  line-height: 1;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.control-room-module.is-primary .control-room-module__primary strong {
-  font-size: 42px;
-}
-
-.control-room-module__primary span {
-  color: var(--cr-muted);
-  font-size: 13px;
-  font-weight: 760;
-  line-height: 1.2;
-}
-
-.control-room-module__summary {
-  display: -webkit-box;
-  min-height: 38px;
-  overflow: hidden;
-  color: var(--wb-muted);
-  font-size: 13px;
-  font-weight: 640;
-  line-height: 1.45;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.control-room-module.is-primary .control-room-module__summary {
-  font-size: 14px;
-}
-
-.control-room-module__metrics {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: auto;
-  min-width: 0;
-}
-
-.control-room-module:not(.is-primary) .control-room-module__metrics {
-  grid-template-columns: 1fr;
-}
-
-.control-room-metric {
-  display: grid;
-  align-content: start;
-  gap: 5px;
-  min-width: 0;
-  min-height: 58px;
-  padding: 8px;
-  border: 1px solid rgba(109, 124, 145, 0.15);
-  border-radius: 8px;
-  background: rgba(248, 250, 252, 0.78);
-}
-
-.control-room-metric strong {
-  min-width: 0;
-  overflow: hidden;
-  color: var(--cr-text);
-  font-size: 14px;
-  font-weight: 840;
-  line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.control-room-metric strong span {
-  margin-left: 1px;
-  color: var(--cr-muted);
-  font-size: 11px;
-  font-weight: 720;
-}
-
-.control-room-module__alert {
-  position: absolute;
-  right: 12px;
-  bottom: 12px;
-  z-index: 3;
-  padding: 5px 8px;
-  border-radius: 8px;
-  background: var(--wb-amber-soft);
-  color: var(--cr-amber);
-  font-size: 12px;
-  font-weight: 820;
-  line-height: 1.15;
-}
-
-.control-room-module.status-critical .control-room-module__alert {
-  background: var(--wb-red-soft);
-  color: var(--cr-red);
-}
-
-.tone-growth {
-  --module-tone: var(--cr-blue);
-}
-
-.tone-processing {
-  --module-tone: #7c3aed;
-}
-
-.tone-inventory {
-  --module-tone: var(--cr-teal);
-}
-
-.tone-sales {
-  --module-tone: var(--cr-amber);
-}
-
-.tone-procurement {
-  --module-tone: #57534e;
-}
-
-.tone-wechat {
-  --module-tone: #0e7490;
-}
-
-.tone-attendance {
-  --module-tone: #3a7d5c;
-}
-
-.tone-logistics {
-  --module-tone: #0369a1;
-}
-
-.control-room-side {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  gap: 12px;
-  min-width: 0;
-  min-height: 0;
-}
-
-.control-room-panel {
-  min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--cr-border);
-  border-radius: 8px;
-  background: var(--cr-panel);
-  box-shadow: 0 1px 2px rgba(20, 31, 44, 0.04);
-}
-
-.control-room-panel__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-height: 48px;
-  padding: 12px 14px;
-  border-bottom: 1px solid rgba(109, 124, 145, 0.14);
-}
-
-.control-room-panel__head h2 {
-  margin: 0;
-  color: var(--cr-text);
-  font-size: 16px;
-  font-weight: 840;
-  line-height: 1.2;
-}
-
-.control-room-panel__head span {
-  color: var(--cr-muted);
-  font-size: 12px;
-  font-weight: 760;
-}
-
-.control-room-panel__empty {
-  margin: 0;
-  padding: 18px 14px;
-  color: var(--cr-muted);
-  font-size: 13px;
-}
-
-.control-room-todos,
-.control-room-events,
-.control-room-sources {
-  display: grid;
-  gap: 8px;
-  padding: 10px;
-}
-
-.control-room-events {
-  max-height: 100%;
-  overflow-y: auto;
-}
-
-.control-room-todo,
-.control-room-event {
-  width: 100%;
-  min-width: 0;
-  border: 1px solid rgba(109, 124, 145, 0.16);
-  border-radius: 8px;
-  background: var(--wb-panel-soft);
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: transform 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
-}
-
-.control-room-todo {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-height: 48px;
-  padding: 10px 12px;
-}
-
-.control-room-todo span {
-  overflow: hidden;
-  color: var(--cr-text);
-  font-size: 13px;
-  font-weight: 760;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.control-room-todo strong {
-  color: var(--cr-amber);
-  font-size: 20px;
-  font-weight: 900;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-
-.control-room-todo-row {
-  display: flex;
-  align-items: stretch;
-  gap: 6px;
-  min-width: 0;
-}
-
-.control-room-todo-row .control-room-todo {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.control-room-todo-row .control-room-todo__watch {
-  flex: none;
-  align-self: center;
-  padding: 6px 10px;
-  border: 1px solid rgba(194, 127, 35, 0.5);
-  border-radius: 7px;
-  background: rgba(194, 127, 35, 0.12);
-  color: var(--wb-amber);
-  font-size: 12px;
-  font-weight: 800;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.control-room-todo-row .control-room-todo__watch:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.control-room-todo__status {
-  color: var(--cr-muted);
-  font-size: 12px;
-}
-
-.control-room-todo.status-critical strong {
-  color: var(--cr-red);
-}
-
-.control-room-todo--resident {
-  align-items: flex-start;
-  border-color: rgba(194, 127, 35, 0.34);
-  background: var(--wb-amber-soft);
-}
-
-.control-room-todo--resident span {
-  display: -webkit-box;
-  line-height: 1.4;
-  white-space: normal;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-}
-
-.control-room-todo--resident strong {
-  padding: 4px 6px;
-  border-radius: 999px;
-  background: rgba(194, 127, 35, 0.12);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.control-room-event {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 5px 10px;
-  min-height: 86px;
-  padding: 11px 12px;
-}
-
-.control-room-event__time {
-  grid-column: 2;
-  grid-row: 1;
-  color: var(--cr-muted);
-  font-size: 11px;
-  font-weight: 720;
-  line-height: 1.2;
-  white-space: nowrap;
-}
-
-.control-room-event strong {
-  grid-column: 1;
-  grid-row: 1;
-  overflow: hidden;
-  color: var(--cr-text);
-  font-size: 13px;
-  font-weight: 820;
-  line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.control-room-event > span:not(.control-room-event__time) {
-  grid-column: 1 / -1;
-  display: -webkit-box;
-  overflow: hidden;
-  color: var(--wb-muted);
-  font-size: 13px;
-  line-height: 1.38;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-}
-
-.control-room-event small {
-  grid-column: 1 / -1;
-  overflow: hidden;
-  color: var(--cr-muted);
-  font-size: 11px;
-  line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.control-room-source {
-  display: grid;
-  gap: 4px;
-  min-height: 48px;
-  padding: 9px 10px;
-  border-left: 3px solid var(--cr-green);
-  border-radius: 8px;
-  background: var(--wb-panel-soft);
-}
-
-.control-room-source.status-warning,
-.control-room-source.status-info {
-  border-left-color: var(--cr-amber);
-  background: var(--wb-amber-soft);
-}
-
-.control-room-source.status-critical {
-  border-left-color: var(--cr-red);
-  background: var(--wb-red-soft);
-}
-
-.control-room-source strong {
-  color: var(--cr-text);
-  font-size: 13px;
-  font-weight: 820;
-  line-height: 1.2;
-}
-
-.control-room-source small {
-  overflow: hidden;
-  color: var(--cr-muted);
-  font-size: 12px;
-  line-height: 1.25;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* 大数字字体：随项目打包的 Barlow Condensed（OFL 许可，见 assets/fonts/OFL-barlow.txt），不再依赖电视系统字体 */
@@ -2117,8 +1134,6 @@ function navigate(route?: string) {
   --touch-text: var(--tv-ink);
   --touch-muted: var(--tv-muted);
   --touch-amber: var(--tv-amber);
-  --touch-border: var(--tv-rule);
-  --touch-panel-strong: #151917;
   height: 100vh;
   height: 100dvh;
   overflow: hidden;

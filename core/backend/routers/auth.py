@@ -68,6 +68,19 @@ ENTRY_ROLES = ("BizHub 销售录单", "BizHub 仓管录单", "BizHub 采购录�
 # 规则地图还用服务器钥匙读全公司厂规和定价规则；录单账号一律挡在外面，只开录入要用的口子。
 _ENTRY_ALLOWED_EXACT = frozenset({("GET", "/api/auth/me"), ("POST", "/api/auth/logout")})
 _ENTRY_ALLOWED_PREFIX = "/api/entry/"
+# 会计、录单员找老板给他勾了的那位助手（#4835）。这三口不按权限名放行，由接口自己判：问总管仍要总管的查看权，
+# 问助手由账本照单子上勾的岗位判；查账都用他本人的账号。
+ASSISTANT_PATHS = frozenset({"/api/bots/agui", "/api/bots/session", "/api/bots/session/reset"})
+# 财务岗位（#4795）：收付款由老板和财务入账是所有者定的。门口只认这个专用角色，不认 ERPNext 自带的“会计”：
+# 读单、值班台这些程序账号身上可能也挂着会计角色，按它放行等于给程序开门。能不能记由账本按本人权限判。
+FINANCE_ROLE = "BizHub 财务"
+FINANCE_PERMISSIONS = ("sales.read", "sales.write", "procurement.read", "procurement.write", "dashboard.read", "messages.review")
+# 财务的写请求也默认全拒、只放办账要用的口子。为什么不只靠权限名：“消息审核”读写同名，
+# 全公司通知开关、改来源、零期初确认都挂在它下面，那几处是老板的事。录入口子另由录入权把关（兼录单岗才有）。
+_FINANCE_WRITE_PREFIXES = (
+    _ENTRY_ALLOWED_PREFIX, "/api/message-platform/work-items/", "/api/message-platform/funds/",
+    "/api/message-platform/einvoice/", "/api/message-platform/expense/", "/api/message-platform/submissions",
+)
 
 # ERPNext 认人（同网址下浏览器自带 ERPNext 的 sid；程序和合成检查用 ERPNext 自带格式的钥匙）。
 ERPNEXT_SESSION_COOKIE_NAME = "sid"
@@ -181,27 +194,32 @@ _ERPNEXT_IDENTITIES: dict[str, tuple[dict[str, object] | None, float]] = {}
 _ERPNEXT_WS_CSRF_CACHE: dict[str, tuple[str, str, float]] = {}
 _ERPNEXT_IDENTITIES_LOCK = Lock()
 
-# ERPNext 角色 → 我们的权限（一张小表，不另建登记）：所有者角色给全部权限、能写；只读查看角色给全部查看权限、
+# ERPNext 角色 → 我们的权限（一张小表，不另建登记）：所有者角色给全部权限、能写；财务角色给办账那几项；只读查看角色给全部查看权限、
 # 只放行查看类请求；其它账号（读单、值班台、程序账号等）一律 403。
 # 录单角色（开了员工手动录入才认）给 entry：只有录入一项权限，能写但只走录入口子（见 entry_request_allowed）。
-# 先认所有者、再认录单、最后认只读：所有者本人兼录单角色仍是所有者；录单员不会被当成只读账号。
+# 先认所有者、再认财务、录单，最后认只读：所有者本人兼录单角色仍是所有者；财务兼录单多一项录入权；录单员不会被当成只读账号。
 _ENTRY_SUBJECT = "entry-clerk"
+_FINANCE_SUBJECT = "finance-clerk"
 _ERPNEXT_ROLE_GRANTS = (
     ("owner", _SUBJECT, "admin", MANAGEMENT_PERMISSIONS, False),
+    ("finance", _FINANCE_SUBJECT, "finance", FINANCE_PERMISSIONS, False),
     ("entry", _ENTRY_SUBJECT, "entry", (ENTRY_PERMISSION,), False),
     ("viewer", _VIEWER_SUBJECT, "viewer", READ_ONLY_PERMISSIONS, True),
 )
-_ERPNEXT_SUBJECT_ROLES = {"admin": _SUBJECT, "entry": _ENTRY_SUBJECT, "viewer": _VIEWER_SUBJECT}
+_ERPNEXT_SUBJECT_ROLES = {"admin": _SUBJECT, "finance": _FINANCE_SUBJECT, "entry": _ENTRY_SUBJECT, "viewer": _VIEWER_SUBJECT}
 
 
-def _erpnext_grant_for_roles(roles: set[str]) -> tuple[str, str, tuple[str, ...], bool] | None:
+def erpnext_grant_for_roles(roles: set[str]) -> tuple[str, str, tuple[str, ...], bool] | None:
     owner_roles = {"System Manager", str(settings.erpnext_owner_role or "").strip()} - {""}
     entry_on = settings.manual_entry_enabled
+    is_entry = entry_on and bool(roles & set(ENTRY_ROLES))
     for kind, subject, role, permissions, read_only in _ERPNEXT_ROLE_GRANTS:
         if kind == "owner" and roles & owner_roles:
             # 开了录入，所有者也能看录入页、预览入账（入账权仍由 ERPNext 判）；没开（企业档案默认）权限一项不多。
             return subject, role, (*permissions, ENTRY_PERMISSION) if entry_on else permissions, read_only
-        if (kind == "entry" and entry_on and roles & set(ENTRY_ROLES)) or (kind == "viewer" and roles & ERPNEXT_VIEWER_ROLES):
+        if kind == "finance" and FINANCE_ROLE in roles:
+            return subject, role, (*permissions, ENTRY_PERMISSION) if is_entry else permissions, read_only
+        if (kind == "entry" and is_entry) or (kind == "viewer" and roles & ERPNEXT_VIEWER_ROLES):
             return subject, role, permissions, read_only
     return None
 
@@ -209,7 +227,13 @@ def _erpnext_grant_for_roles(roles: set[str]) -> tuple[str, str, tuple[str, ...]
 def entry_request_allowed(method: str, path: str) -> bool:
     """录单账号能进的口子：本人资料、退出、录入接口（方案 1.3 默认全拒白名单）。"""
 
-    return (method.upper(), path) in _ENTRY_ALLOWED_EXACT or path.startswith(_ENTRY_ALLOWED_PREFIX)
+    return (method.upper(), path) in _ENTRY_ALLOWED_EXACT or path.startswith(_ENTRY_ALLOWED_PREFIX) or path in ASSISTANT_PATHS
+
+
+def finance_request_allowed(method: str, path: str) -> bool:
+    """财务账号：查看按权限名判，写请求只放办账的口子。"""
+
+    return method.upper() in _SAFE_MANAGEMENT_METHODS or path.startswith(_FINANCE_WRITE_PREFIXES) or path in ASSISTANT_PATHS
 
 
 def _erpnext_http(credential_headers: dict[str, str]) -> httpx.AsyncClient:
@@ -345,23 +369,6 @@ async def desk_access(request: Request):
     return {"ok": True}
 
 
-@router.get("/cost-rpc-access")
-async def cost_rpc_access(request: Request):
-    # 未带凭证交账本原生鉴权。混用钥匙和登录态时不能用另一身份替当前会话放行。
-    credential = _gateway_credential(request)
-    if request.headers.get("authorization") and not credential:
-        raise HTTPException(403)
-    if credential:
-        if request.headers.get("authorization") and _erpnext_credential({}, request.cookies):
-            raise HTTPException(403)
-        user, doc, roles = await _live_account(credential)
-        if not user or not doc or int(doc.get("enabled") or 0) != 1:
-            raise HTTPException(403)
-        if not roles.intersection(COST_ROLES) and any(map(cost_restricted_role, roles)):
-            raise HTTPException(403)
-    return {"ok": True}
-
-
 async def _resolve_erpnext_identity(credential: _ErpnextCredential) -> dict[str, object] | None:
     user, doc, roles = await _live_account(credential)
     if not user or not doc or not int(doc.get("enabled") or 0):
@@ -387,7 +394,7 @@ async def _resolve_erpnext_identity(credential: _ErpnextCredential) -> dict[str,
         "sid": credential.ref,
         "self_password_change_allowed": self_password_change_allowed(credential.kind, user, roles, key_evidence),
     }
-    grant = _erpnext_grant_for_roles(roles)
+    grant = erpnext_grant_for_roles(roles)
     if grant is None:
         # 认得是谁，但不是所有者也不是只读查看：没有管理权限，调用方回 403。
         return {**claims, "sub": "", "role": "", "roles": [], "permissions": [], "read_only": True}
@@ -516,17 +523,6 @@ def _erpnext_claims_revoked(claims: dict[str, object]) -> bool:
                     or current.get("sub") != claims.get("sub"))
 
 
-_VERIFIED_EDIT: ContextVar[str | None] = ContextVar("verified_business_edit", default=None)
-
-
-def has_verified_edit() -> bool:
-    claims = _AUTHENTICATED_CLAIMS.get()
-    request = _ACTIVE_REQUEST.get()
-    return bool(claims and request and request.method == "POST"
-                and _VERIFIED_EDIT.get() and claims.get("jti") == _VERIFIED_EDIT.get()
-                and not _erpnext_claims_revoked(claims))
-
-
 _ACTIVE_REQUEST: ContextVar[Request | None] = ContextVar("management_request", default=None)
 
 
@@ -586,126 +582,47 @@ def document_step_denial(create: bool) -> str:
     return f"当前账号无该单据{'新建' if create else '修改'}权限或不属于本公司"
 
 
-async def verified_document_steps(claims, patch, *, chat=None, errors: list[str] | None = None):
-    """出卡、预演、确认都逐单按本人权限核验。返回核过的规范步骤，任一步不合格就整批拒绝。"""
+async def verified_document_steps(chat, patch) -> tuple[list[dict], str]:
+    """总管出卡前按本人权限逐单核一遍，返回（规范步骤, 拒绝原因）；任一步不合格整批不出卡。
+
+    栏位、版本、作废重提权限由站内试办时按本人会话核；这里只核站内不管的：本公司、总管对话不办的单和动作。"""
     from backend.modules.platform.agent_interface.bot_cluster_team import (
-        BotTurnContext, PREVIEW_EDIT_TOOL, _CHAT_CREATE_DENIED_DOCTYPES, _precheck_payment_entry_create, can_preview_target,
+        PREVIEW_EDIT_TOOL, _CHAT_CREATE_DENIED_DOCTYPES, _precheck_payment_entry_create, can_preview_target,
     )
-    from backend.modules.platform.evidence.public import BusinessEditError
-    from backend.modules.platform.operations.erpnext_document_dataset import _split, normalize_steps, step_versions
 
-    def reject(message: str, number: int = 0) -> None:
-        if errors is not None:
-            errors.append(f"第 {number} 步：{message}" if number else message)
-
-    if set(patch) != {"steps"} or not isinstance(patch["steps"], list):
-        return reject("合办只传 steps 清单，其余参数写进各步")
-    try:
-        steps = normalize_steps(patch["steps"])
-    except BusinessEditError as exc:
-        return reject(str(exc))
-    except Exception:
-        return reject("请核对 steps 清单格式")
-
-    try:
-        outputs, versions = {}, {}
-        for number, step in enumerate(steps, 1):
-            changes = step.get("patch", {})
-            create, void = "row_key" not in step, step.get("void", False)
-            denied = document_step_denial(create)
-            try:
-                dt, name = (changes.get("doctype"), "") if create else _split(step["row_key"])
-            except BusinessEditError as exc:
-                return reject(str(exc), number)
-            fields = changes.get("fields", {})
-            if fields.get("company", settings.erpnext_company) != settings.erpnext_company:
-                return reject(denied, number)
-            if not dt:
-                return reject("新建请在 patch 中填写 doctype（单据类型）", number)
-            if "files" in changes:
-                return reject("合办不支持附件，请移除 files 后单独办理附件", number)
-            if chat and void:
-                return reject("总管合办不支持作废，请移除作废步骤", number)
-            if create and dt in _CHAT_CREATE_DENIED_DOCTYPES:
-                return reject(f"{dt} 暂不支持在总管对话中直接起草新建", number)
-            if changes.get("merge_into") and not await permits_target(claims, dt, changes["merge_into"], "write"):
-                return reject(denied, number)
-            if source := changes.get("from"):
-                ref = source["name"]
-                if ref.startswith("$"):
-                    if outputs.get(ref) != source["doctype"]:
-                        return reject("from.name 的 $序号须指向前面已办出单据的步骤，from.doctype 须与该步单据类型一致", number)
-                elif not await permits_target(claims, source["doctype"], ref, "read"):
-                    return reject(denied, number)
-            if chat and not await can_preview_target(chat, PREVIEW_EDIT_TOOL, dt, name, "create" if create else "write"):
-                return reject(denied, number)
-            reasons = []
-            if not await verified_document_change(claims, dt, name, changes, create=create, void=void,
-                                                  versions=versions, errors=reasons):
-                return reject(reasons[0] if reasons else denied, number)
-            if create and dt == "Payment Entry":
-                hint = await _precheck_payment_entry_create(chat or BotTurnContext(claims=claims), fields, denied=denied)
-                if hint:
-                    return reject(hint, number)
-            if not void:
-                outputs[f"${number}"] = dt
-        step_versions.set(versions)
-        return steps
-    except Exception:
-        return reject(denied, number)
-
-
-async def verified_document_change(claims, doctype, name, patch, *, create=False, void=False, versions=None,
-                                   errors: list[str] | None = None):
-    """预演和确认共用同一次原生判权，修订已提交单还要有新建、撤销及重提权。"""
-    if not doctype or (not create and not name):
-        return False
-    try:
-        erp = await verified_session_client(claims)
-        try:
-            if not await permits_target(claims, doctype, name, "create" if create else "write"):
-                return False
-            actions = set()
-            if versions is not None:
-                from backend.modules.platform.operations.erpnext_document_dataset import _allowed, _check_doc_allowed
-                from backend.modules.platform.evidence.public import BusinessEditError
-                meta = await erp.doctype_meta(doctype)
-                # 只传出类型限制。单据实例、公司或权限检查失败时不透露原单信息。
-                try:
-                    _allowed(meta, creating=create)
-                except BusinessEditError as exc:
-                    if errors is not None:
-                        errors.append(str(exc))
-                    return False
-            if create:
-                if patch.get("submit") is not False and int((meta if versions is not None else await erp.doctype_meta(doctype)).get("is_submittable") or 0):
-                    actions.add("submit")
-            else:
-                current = await erp.get(doctype, name, live=True)
-                if versions is not None:
-                    _check_doc_allowed(doctype, current)
-                    if not current.get("modified") or f"{doctype}:{name}" in versions:
-                        return False
-                    versions[f"{doctype}:{name}"] = str(current["modified"])
-                status = int(current.get("docstatus") or 0)
-                if status == 2:
-                    return False
-                if void:
-                    actions.add("cancel" if status == 1 else "delete")
-                elif status == 1:
-                    actions.update(("cancel", "amend", "create", "submit"))
-                elif str(patch.get("docstatus")) == "1":
-                    actions.add("submit")
-            for action in actions:
-                grant = await erp.read_method_get("frappe.client.has_permission", doctype=doctype,
-                                                  docname="" if action == "create" else name, perm_type=action)
-                if not grant or not grant.get("has_permission"):
-                    return False
-            return True
-        finally:
-            await erp.close()
-    except Exception:
-        return False
+    claims, steps, outputs = chat.claims, patch.get("steps"), {}
+    if set(patch) != {"steps"} or not isinstance(steps, list) or not steps:
+        return [], "合办只传 steps 清单，其余参数写进各步"
+    clean = []
+    for number, step in enumerate(steps, 1):
+        where = f"第 {number} 步：" if len(steps) > 1 else ""
+        if not isinstance(step, dict) or not isinstance(step.get("patch"), dict) or not step["patch"]:
+            return [], f"{where}改单写 row_key 和 patch，新建只写 patch；总管对话不办作废"
+        changes, create = step["patch"], not step.get("row_key")
+        denied = f"{where}{document_step_denial(create)}"
+        dt, _sep, name = (str(changes.get("doctype") or ""), "", "") if create else (
+            str(step["row_key"]).removeprefix("erpnext.document:").partition(":"))
+        fields = changes.get("fields") or {}
+        if create and (not dt or dt in _CHAT_CREATE_DENIED_DOCTYPES):
+            return [], f"{where}{dt or '新建要写 doctype（单据类型），这种单'}暂不支持在总管对话中直接起草新建"
+        if not isinstance(fields, dict) or fields.get("company", settings.erpnext_company) != settings.erpnext_company:
+            return [], denied
+        if "files" in changes and len(steps) > 1:
+            return [], f"{where}合办不支持附件，请移除 files 后单独办理附件"
+        checks = [can_preview_target(chat, PREVIEW_EDIT_TOOL, dt, name, "create" if create else "write")]
+        if changes.get("merge_into"):
+            checks.append(permits_target(claims, dt, changes["merge_into"], "write"))
+        source = changes.get("from")
+        if isinstance(source, dict) and outputs.get(source.get("name")) != source.get("doctype"):
+            checks.append(permits_target(claims, str(source.get("doctype") or ""), str(source.get("name") or ""), "read"))
+        if not all([await check for check in checks]):
+            return [], denied
+        if create and dt == "Payment Entry":
+            if hint := await _precheck_payment_entry_create(chat, fields, denied=denied if len(steps) > 1 else ""):
+                return [], f"{where}{hint}"
+        outputs[f"${number}"] = dt
+        clean.append({**({} if create else {"row_key": f"{dt}:{name}"}), "patch": changes})
+    return clean, ""
 
 
 async def permits_target(claims: Mapping[str, object], doctype: str, name: str, action: str) -> bool:
@@ -747,7 +664,7 @@ async def authenticate_management_request(
     if credential is not None:
         # 附件链接、工具与写请求不能沿用撤权前的权限缓存。
         sensitive = (request.method.upper() not in _SAFE_MANAGEMENT_METHODS
-                     or request.url.path.startswith(("/api/bots/", "/api/business-edits/"))
+                     or request.url.path.startswith("/api/bots/")
                      or any(part in request.url.path for part in ("/media", "/attachment", "/source-file")))
         if sensitive:
             # 敏感请求不用跨请求的 60 秒记忆，每个请求都重新问 ERPNext；同一请求内各道门与单轮工具共用这一次核身。
@@ -764,6 +681,8 @@ async def authenticate_management_request(
                 raise HTTPException(status_code=403, detail="这个 ERPNext 账号没有 BizHub 管理权限")
             if claims.get("role") == "entry" and not entry_request_allowed(request.method, request.url.path):
                 raise HTTPException(status_code=403, detail="录单账号只能使用录入页")
+            if claims.get("role") == "finance" and not finance_request_allowed(request.method, request.url.path):
+                raise HTTPException(status_code=403, detail="这件事由老板办，财务账号不能操作")
             if (credential.kind == "session" and request.method.upper() not in _SAFE_MANAGEMENT_METHODS
                     and not str(request.headers.get(ERPNEXT_CSRF_HEADER) or "").strip()):
                 raise HTTPException(status_code=403, detail="缺少防伪令牌，请刷新页面后重试")
@@ -779,7 +698,7 @@ async def authenticate_erpnext_websocket(
     """长连接（总监／待办语音）用 ERPNext 同源会话认人：防伪令牌交 ERPNext 自己核（POST 问“我是谁”），
     核验通过的 ``(sid, csrf_token)`` 在进程内做 60 秒有界 TTL 缓存（退出立即作废），免除每次按住同步 POST ERPNext。
 
-    录单账号默认挡在外面；只有录入页的“按住说”（语音转文字，事项 #225 方案 1.3）传 ``allow_entry=True``。
+    录单、财务账号默认挡在外面；只有录入页的“按住说”（语音转文字，事项 #225 方案 1.3）传 ``allow_entry=True``。
     """
     credential = _erpnext_credential(headers, cookies)
     cleaned_csrf = csrf_token.strip()
@@ -796,7 +715,7 @@ async def authenticate_erpnext_websocket(
     claims = await _erpnext_claims(credential) if user else None
     if claims is None or claims.get("erpnext_user") != user:
         raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
-    if not _valid_management_access_claims(claims) or (claims.get("role") == "entry" and not allow_entry):
+    if not _valid_management_access_claims(claims) or (claims.get("role") in ("entry", "finance") and not allow_entry):
         raise HTTPException(status_code=403, detail="这个 ERPNext 账号没有 BizHub 管理权限")
     return claims
 
@@ -863,7 +782,8 @@ def require_management_route_access(policy: ManagementRoutePolicy):
         is_read = request.method.upper() in _SAFE_MANAGEMENT_METHODS or operation_name in policy.read_only_operations
         _reject_read_only_write(claims, is_read=is_read)
         required = policy.read_permissions if is_read else policy.write_permissions
-        authorize_management_permissions(claims, *required)
+        if request.url.path not in ASSISTANT_PATHS:
+            authorize_management_permissions(claims, *required)
         actor_token = _AUTHENTICATED_ACTOR.set(_actor_from_dashboard_claims(claims))
         claims_token = _AUTHENTICATED_CLAIMS.set(claims)
         # 和 require_auth 一样记下本次请求：通用档案的账本读写按本人带来的凭证走（见 current_person_erpnext_headers）。
@@ -883,7 +803,7 @@ def require_management_route_access(policy: ManagementRoutePolicy):
 def _valid_management_access_claims(claims: dict[str, object]) -> bool:
     roles = claims.get("roles")
     permissions = claims.get("permissions")
-    # 只认 ERPNext 认出来的：所有者（admin）、录单（entry）或只读查看（viewer），账号名必须在。
+    # 只认 ERPNext 认出来的：所有者（admin）、财务（finance）、录单（entry）或只读查看（viewer），账号名必须在。
     if claims.get("auth_source") != "erpnext":
         return False
     role = str(claims.get("role") or "")
@@ -1008,11 +928,9 @@ async def require_auth(
     token = _AUTHENTICATED_ACTOR.set(_actor_from_dashboard_claims(claims))
     claims_token = _AUTHENTICATED_CLAIMS.set(claims)
     request_token = _ACTIVE_REQUEST.set(request)
-    verified_edit = _VERIFIED_EDIT.set(None)
     try:
         yield claims
     finally:
-        _VERIFIED_EDIT.reset(verified_edit)
         _ACTIVE_REQUEST.reset(request_token)
         _AUTHENTICATED_ACTOR.reset(token)
         _AUTHENTICATED_CLAIMS.reset(claims_token)
@@ -1021,6 +939,8 @@ async def require_auth(
 @router.get("/me")
 async def current_account(claims: dict[str, object] = Depends(require_auth)):
     """页面启动时问“我是谁、有哪些权限”（电脑网页和大屏共用），替掉以前登录回包里的账号资料。"""
+    from backend.modules.platform.message_operations.public import closed_by_plugins
+
     return {
         "account_name": str(claims.get("account_name") or ""),
         "roles": list(claims.get("roles") or []),
@@ -1030,6 +950,7 @@ async def current_account(claims: dict[str, object] = Depends(require_auth)):
         "auth_source": "erpnext",
         "erpnext_site": settings.erpnext_site,
         "generic_runtime": bool(settings.generic_runtime),
+        "closed_pages": sorted(closed_by_plugins("pages")),  # 插件关着，菜单和搜索里收起
         "read_only": claims.get("read_only") is True,
         "erpnext_user": str(claims["erpnext_user"]),
         # 本人能不能自己改密码，由后端核过“没挂接口钥匙、不是程序号和电视共用号”才为 true（见 self_password_change_allowed）。

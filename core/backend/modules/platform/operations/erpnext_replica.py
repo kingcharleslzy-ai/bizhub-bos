@@ -23,7 +23,7 @@ from copy import deepcopy
 from datetime import datetime
 from typing import Any, Callable
 
-from backend.kernel.runtime.public import AsyncReadModelCache
+from backend.kernel.runtime.public import SharedCompute
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +82,7 @@ class _Replica:
 
 _REPLICAS: dict[tuple[str, str, int, str], _Replica] = {}
 _PERSON_REPLICA_LIMIT = 16
-_SWEEPS = AsyncReadModelCache(max_entries=8)  # 只用它的“同时来的只算一次”，不存结果
+_SWEEPS = SharedCompute()
 _MAX_QUERIES = 4000            # 副本里最多留这么多个不同查询（按单号记的每张单各算一个），多了先丢最早的
 
 
@@ -120,10 +120,6 @@ def _scope() -> dict[str, Any] | None:
     if cache is None or cache.get("erpnext_replica_off"):
         return None
     return cache
-
-
-def in_read_scope() -> bool:
-    return _scope() is not None
 
 
 def note_write(client: Any) -> None:
@@ -228,7 +224,7 @@ async def _ensure_fresh(client: Any, replica: _Replica, scope: dict[str, Any], d
             if kinds & group:
                 kinds |= group
         # 同一进程里同时打开的几个接口共用一轮：已有一轮在跑就等它；这一轮不借谁的会话，发起方走了也跑完。
-        await _SWEEPS.singleflight((replica.key,), lambda: _sweep(client, replica, kinds, marker, now), detached=True)
+        await _SWEEPS.run((replica.key,), lambda: _sweep(client, replica, kinds, marker, now))
         if doctype not in replica.watermarks:
             await _follow(client, replica, doctype)
         checked.clear()
@@ -408,5 +404,5 @@ async def _verify(client: Any, replica: _Replica) -> None:
         logger.warning("erpnext replica mismatch: %s", problems)
 
 
-__all__ = ["READ_METHODS", "in_read_scope", "note_write", "read_doc", "read_index",
+__all__ = ["READ_METHODS", "note_write", "read_doc", "read_index",
            "read_list", "read_report"]

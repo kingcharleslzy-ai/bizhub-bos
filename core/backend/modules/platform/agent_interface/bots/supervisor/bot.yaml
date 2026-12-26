@@ -23,7 +23,10 @@ tool_surface:
   - preview_business_edit_card
   - preview_work_item_action_card
   - preview_threshold_impact
+  - preview_customize_card
+  - show_setup_card
   - read_team_board
+  - search_archived_documents
 allow_write_apply: false
 order: 10
 is_default: true

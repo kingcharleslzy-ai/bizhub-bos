@@ -1,21 +1,4 @@
 {
-  "activation": {
-    "mode": "build-time",
-    "retains_existing_data_when_disabled": true,
-    "disabled_error_code": "procurement_settlement_module_disabled"
-  },
-  "capabilities": {
-    "provides": [
-      "procurement_settlement.payments",
-      "procurement_settlement.invoices",
-      "procurement_settlement.allocations",
-      "document.catalog.procurement_settlement",
-      "business.edit_datasets.procurement_settlement"
-    ],
-    "requires": [
-      "kernel.profile-registry"
-    ]
-  },
   "dependencies": [
     "kernel.profile_registry",
     "kernel.runtime",
@@ -29,227 +12,126 @@
     "trade_core"
   ],
   "module_id": "procurement_settlement",
-  "module_version": "0.1.0",
-  "ownership": {
-    "record_types": [],
-    "tables": []
-  },
   "package": {
     "backend": "backend.modules.procurement_settlement",
-    "frontend_entry": null,
     "public_api": "backend.modules.procurement_settlement.public:read_ledger_line_candidates",
     "source_paths": [
       "erpnext_apps/bizhub_erp/bizhub_erp/procurement_money.py"
     ]
   },
   "schema_version": "bizhub.runtime-module-manifest.v1",
-  "source": {
-    "commit": "c5e3812708bf420723a7c807f8f89170a23b0210",
-    "kind": "generic"
-  },
   "surfaces": {
-    "actions": [],
-    "jobs": [],
-    "mcp_tools": [],
-    "migrations": [],
-    "routes": [],
     "ui_routes": [
       {
-        "frontend_entry": "frontend/src/views/ProcurementView.vue",
         "navigation_key": null,
         "path": "/procurement",
         "surface_id": "management_web"
       },
       {
-        "frontend_entry": "frontend/src/views/ProcurementView.vue",
         "navigation_key": null,
         "path": "/procurement/history",
         "surface_id": "management_web"
       },
       {
-        "frontend_entry": "frontend/src/views/ProcurementView.vue",
         "navigation_key": null,
         "path": "/procurement/invoices",
         "surface_id": "management_web"
       },
       {
-        "frontend_entry": "frontend/src/views/ProcurementAnomalyDetailView.vue",
         "navigation_key": null,
         "path": "/procurement/anomalies",
         "surface_id": "management_web"
       },
       {
-        "frontend_entry": "frontend/src/views/SupplierHomeView.vue",
         "navigation_key": null,
         "path": "/procurement/supplier",
         "surface_id": "management_web"
       }
-    ],
-    "execution_entrypoints": [
+    ]
+  },
+  "activation": {
+    "disabled_error_code": "procurement_settlement_module_disabled"
+  },
+  "capabilities": {
+    "provides": [
+      "procurement_settlement.payments",
+      "procurement_settlement.invoices",
+      "procurement_settlement.allocations",
+      "document.catalog.procurement_settlement",
+      "business.edit_datasets.procurement_settlement",
+      "agent.contracts.procurement_settlement",
+      "agent.compiler_policy.procurement_settlement"
+    ]
+  },
+  "ownership": {
+    "record_types": [
       {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/components/SupplierHomeContent.vue:SupplierHomeContent",
-        "access": "read_only",
-        "gate_required": false
+        "canonical_writer": "backend/modules/platform/agent_runtime/trade_ledger_apply_service.py:apply_trade_ledger_result",
+        "owner_ref": "procurement_settlement:existing-owner-set",
+        "record_type": "procurement_payment_evidence",
+        "apply_entrypoint": "backend/modules/procurement_settlement/trade_ledger_apply.py:apply_procurement_payment_evidence_payload",
+        "business_write": {
+          "domain": "trade",
+          "auto_write_enabled": true,
+          "allowed_auto_entrypoints": [
+            "backend/modules/platform/agent_runtime/business_agent_semantic_coordinator.py:execute_semantic_business_agent_batch"
+          ],
+          "allowed_review_entrypoint": "backend/modules/platform/agent_runtime/business_agent_manual_review.py:apply_business_agent_review_edit",
+          "business_fact_tables": [
+            "business_parties",
+            "business_party_roles",
+            "material_items",
+            "master_data_governance_actions",
+            "procurement_batches",
+            "procurements",
+            "procurement_payments",
+            "procurement_payment_allocations",
+            "procurement_payment_evidence_links",
+            "procurement_evidence_links"
+          ],
+          "notes": "A strong supplier bank reference plus one exact procurement creates or deduplicates a formal payment and allocation. It never creates a receipt or inventory fact. A human Review may also confirm quantity and unit so the same Owner atomically creates missing supplier/material identities and the purchase.",
+          "order": 1
+        }
       },
       {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/components/SupplierRecordDrawer.vue:SupplierRecordDrawer",
-        "access": "read_only",
-        "gate_required": false
+        "canonical_writer": "backend/modules/procurement_settlement/native_invoices.py:record_invoice",
+        "owner_ref": "native-invoice:issued_invoice",
+        "record_type": "issued_invoice",
+        "apply_entrypoint": "backend/modules/procurement_settlement/native_invoices.py:record_invoice",
+        "business_write": {
+          "domain": "trade",
+          "auto_write_enabled": true,
+          "allowed_auto_entrypoints": [
+            "backend/modules/platform/agent_runtime/business_agent_semantic_coordinator.py:execute_semantic_business_agent_batch"
+          ],
+          "allowed_review_entrypoint": "backend/modules/platform/agent_runtime/business_agent_manual_review.py:apply_business_agent_review_edit",
+          "business_fact_tables": [
+            "VAT Invoice"
+          ],
+          "notes": "开出去的发票只归档，对得上的挂到应收，不当销售单；同一本公司同一票号只记一张。",
+          "order": 2
+        }
       },
       {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/components/procurement/SubcontractProcessingDetail.vue:SubcontractProcessingDetail",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/components/procurement/SubcontractProcessingLedger.vue:SubcontractProcessingLedger",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/components/procurement/processingLedger.ts:closureFormula",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/erpnext/procurement.ts:allocationFields",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/erpnext/procurementRoute.ts:useProcurementRoute",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/erpnext/subcontractProcessing.ts:useSubcontractingOrders",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/erpnext/supplierHome.ts:useSupplierHistory",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/erpnext/write/AmendPurchasePriceForm.vue:AmendPurchasePriceForm",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/erpnext/write/PaymentAllocationForm.vue:PaymentAllocationForm",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/erpnext/write/PurchaseLineForm.vue:PurchaseLineForm",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/erpnext/write/PurchaseReceivedForm.vue:PurchaseReceivedForm",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/erpnext/write/PurchaseVatForm.vue:PurchaseVatForm",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/erpnext/write/SupplierAllocationForm.vue:SupplierAllocationForm",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/views/ProcurementAllocationsDetail.vue:ProcurementAllocationsDetail",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/views/ProcurementDetail.vue:ProcurementDetail",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/views/ProcurementInvoiceView.vue:ProcurementInvoiceView",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "frontend/src/views/ProcurementLedger.vue:ProcurementLedger",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "access": "mutating",
-        "gate_required": true,
-        "kind": "canonical_service_writer",
-        "ref": "backend/modules/procurement_settlement/trade_ledger_apply.py:apply_procurement_invoice_payload"
-      },
-      {
-        "access": "mutating",
-        "gate_required": true,
-        "kind": "canonical_service_writer",
-        "ref": "backend/modules/procurement_settlement/trade_ledger_apply.py:apply_procurement_payment_evidence_payload"
-      },
-      {
-        "access": "read_only",
-        "gate_required": true,
-        "kind": "read_only_projection",
-        "ref": "backend/modules/procurement_settlement/trade_ledger_apply.py:preview_procurement_payment_evidence_payload"
-      },
-      {
-        "access": "read_only",
-        "gate_required": true,
-        "kind": "read_only_projection",
-        "ref": "backend/modules/procurement_settlement/trade_ledger_apply.py:_procurement_payment_core_preflight"
-      },
-      {
-        "access": "read_only",
-        "gate_required": true,
-        "kind": "read_only_projection",
-        "ref": "backend/modules/procurement_settlement/trade_ledger_apply.py:_preview_confirmed_payment_purchase"
-      },
-      {
-        "kind": "canonical_service_writer",
-        "ref": "backend/modules/procurement_settlement/trade_ledger_apply.py:apply_procurement_batch_payload",
-        "access": "mutating",
-        "gate_required": true
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "backend/modules/procurement_settlement/trade_ledger_apply.py:preview_procurement_batch_payload",
-        "access": "read_only",
-        "gate_required": false
-      },
-      {
-        "kind": "read_only_projection",
-        "ref": "backend/modules/procurement_settlement/trade_ledger_apply.py:preview_procurement_invoice_payload",
-        "access": "read_only",
-        "gate_required": false
+        "canonical_writer": "backend/modules/procurement_settlement/native_invoices.py:record_invoice",
+        "owner_ref": "native-invoice:received_invoice",
+        "record_type": "received_invoice",
+        "apply_entrypoint": "backend/modules/procurement_settlement/native_invoices.py:record_invoice",
+        "business_write": {
+          "domain": "trade",
+          "auto_write_enabled": true,
+          "allowed_auto_entrypoints": [
+            "backend/modules/platform/agent_runtime/business_agent_semantic_coordinator.py:execute_semantic_business_agent_batch"
+          ],
+          "allowed_review_entrypoint": "backend/modules/platform/agent_runtime/business_agent_manual_review.py:apply_business_agent_review_edit",
+          "business_fact_tables": [
+            "VAT Invoice",
+            "Purchase Invoice"
+          ],
+          "notes": "收到的发票挂到应付；没有应付的停下来问，点了才按票面补记一张应付并挂上。",
+          "order": 3
+        }
       }
-    ],
-    "duty_desk_sources": [],
-    "agent_tools": []
+    ]
   }
 }

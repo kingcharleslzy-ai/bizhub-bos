@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// 总管室里的“读单员、值班台各干到哪”：取自运行时心跳和用量账（不是 ERPNext 单据），打开总管室时读一次。
+// 这一间干到哪：值班台那间列值班台（带暂停、恢复），读单助手那间列读单员；收件渠道只在“连接器”里看。原来三样都在总管那间，
+// 老板想停值班台会点进“值班台”，那里什么都没有（#4823）。取自运行时心跳和用量账（不是 ERPNext 单据），打开房间时读一次。
 // 读不到写“读不到”、没登记写“未登记”，不写成 0；心跳超过十分钟没更新只标“没更新”，照样露上次时间。
 // 暂停/恢复值班走待办统一处理口（先预览后果、本人点确认再执行，服务端重核版本），三方合议 12-12 第 6.3 节。
 import { computed, onMounted, ref } from 'vue'
@@ -7,9 +8,10 @@ import { toast } from 'frappe-ui'
 import { parseServerTime } from '@bizhub-shared/snapshotFreshness'
 import UiButton from '../ui/UiButton.vue'
 import UiTag from '../ui/UiTag.vue'
+import { loadReceivers } from '@/erpnext/handover'
 import { applyWorkItemAction, getAgentTeamBoard, previewWorkItemAction, type TeamBoard, type TeamJob } from '@/api'
 
-const props = defineProps<{ canEdit: boolean; when: (date: Date | null) => string }>()
+const props = defineProps<{ job: 'reader' | 'duty_desk'; canEdit: boolean; when: (date: Date | null) => string }>()
 const DUTY_CONTROL_KEY = 'control:duty-desk'
 
 const board = ref<TeamBoard | null>(null)
@@ -17,6 +19,7 @@ const failed = ref('')
 const loading = ref(false)
 async function load() {
   loading.value = true
+  void loadReceivers() // 刚暂停、刚恢复，房牌跟着变
   try {
     board.value = await getAgentTeamBoard()
     failed.value = ''
@@ -28,7 +31,7 @@ async function load() {
 }
 onMounted(load)
 
-const jobs = computed(() => board.value?.jobs || [])
+const jobs = computed(() => (board.value?.jobs || []).filter((row) => row.job === props.job))
 const at = (value: string | null) => props.when(parseServerTime(value))
 const count = (value: number | null | undefined) => (value == null ? '读不到' : String(value))
 function usageText(job: TeamJob) {
@@ -83,21 +86,19 @@ async function confirm() {
 </script>
 
 <template>
-  <section v-if="!board?.hidden" class="team-board" aria-label="读单和值班">
-    <h3>读单和值班<small v-if="board?.as_of">{{ at(board.as_of) }}</small>
+  <section v-if="failed || jobs.length || board?.unreadable?.length" class="team-board" aria-label="进度">
+    <h3>进度<small v-if="board?.as_of">{{ at(board.as_of) }}</small>
       <UiButton class="team-board__more" variant="link" :disabled="loading" @click="load">刷新</UiButton></h3>
     <p v-if="failed" class="team-board__error" role="alert">没读到：{{ failed }}</p>
-    <p v-else-if="!board" class="team-board__muted">正在读取</p>
     <ul v-else class="team-board__rows">
       <li v-for="job in jobs" :key="job.job">
-        <div class="team-board__head">
-          <strong>{{ job.label }}</strong>
+        <div v-if="job.blocked_reason || job.stale || job.active_item" class="team-board__head">
           <UiTag v-if="job.blocked_reason" :meaning="job.blocked_reason === '尚无回报' ? 'info' : 'notice'" quiet>{{ job.blocked_reason }}</UiTag>
           <UiTag v-else-if="job.stale" meaning="notice" quiet>没更新</UiTag>
           <UiTag v-else-if="job.active_item" meaning="plan" quiet>在办</UiTag>
         </div>
         <dl class="team-board__facts">
-          <div><dt>上次办成</dt><dd>{{ job.last_success_at ? at(job.last_success_at) : '尚无回报' }}</dd></div>
+          <div><dt>上次巡查</dt><dd>{{ job.last_success_at ? at(job.last_success_at) : '尚无回报' }}</dd></div>
           <div><dt>{{ job.job === 'reader' ? '待读' : '在办' }}</dt><dd>{{ count(job.open_count) }}</dd></div>
           <div><dt>今天请求</dt><dd>{{ usageText(job) }}</dd></div>
         </dl>
@@ -136,7 +137,6 @@ async function confirm() {
 .team-board__rows { display: grid; gap: var(--ds-space-2); margin: 0; padding: 0; list-style: none; }
 .team-board__rows > li { display: grid; gap: var(--ds-space-2); padding: var(--ds-space-3); border-radius: var(--ds-radius); background: var(--ds-card-soft); }
 .team-board__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-2); }
-.team-board__head strong { font-weight: var(--ds-weight-medium); }
 .team-board__facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--ds-space-2); margin: 0; }
 .team-board__facts div { display: grid; gap: 2px; min-width: 0; }
 .team-board__facts dt { color: var(--ds-muted); font-size: var(--ds-fs-caption); }

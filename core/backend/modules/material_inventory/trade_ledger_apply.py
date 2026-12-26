@@ -8,7 +8,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.kernel.runtime.public import SourceKey, utc_time
+from backend.kernel.runtime.public import SourceKey
 from backend.modules.platform.agent_runtime.public import require_trade_record_module_enabled, sales_batch_mixed_document_guardrail_hits
 from backend.modules.platform.source_ingress.public import SourceMessage, message_store
 from backend.modules.sales_settlement.public import settlement_policy
@@ -32,7 +32,6 @@ async def _apply_native_shipment(db, *, payload, message, business_date, source_
         missing.pop("mixed", None)
         return missing
     source = SourceKey("msg", str(message.id))
-    submitted_at = utc_time(getattr(message, "wechat_timestamp", None))
     payload = deepcopy(payload)
     try:
         ledger = InventoryLedger(settings=material_policy().shadow_settings())
@@ -45,7 +44,7 @@ async def _apply_native_shipment(db, *, payload, message, business_date, source_
     policy.restore_shipment_batches(payload, prior)
     # 同源更正沿用原单时刻，首发用当地消息时刻，逐件预览和过账读同一个值。
     when = min((posting_instant(doc).time().isoformat() for _, doc in prior if doc.get("posting_time")),
-               default=stock_posting_clock(submitted_at))
+               default=stock_posting_clock(getattr(message, "wechat_timestamp", None)))
 
     async def validate_shipment(wanted):
         conflicts = await policy.shipment_outbound_conflicts(db, wanted, business_date, message)

@@ -13,8 +13,14 @@ import { toast } from 'frappe-ui'
 import CrystalProfileLink from '@bizhub-shared/components/CrystalProfileLink.vue'
 import BusinessSearchField from '@bizhub-shared/components/BusinessSearchField.vue'
 import { ATTENTION_CHANGED_EVENT, ATTENTION_LIST_CHANGED_EVENT } from '@/api'
+import AskingAnswers from './AskingAnswers.vue'
 import AttentionMessageEvidence from './AttentionMessageEvidence.vue'
 import AttentionReference from './AttentionReference.vue'
+import AttentionReviewEntry from './AttentionReviewEntry.vue'
+import HandOver from './HandOver.vue'
+import { bookable, dutyReceiver, holderOf, NOTED, tellDuty } from '@/erpnext/handover'
+import { DIRECT_INTAKE_DECLARED } from '@/erpnext/directIntake'
+import { recordTypeName } from '../wechat-workbench/workbenchUtils'
 import EventCard from '../event/EventCard.vue'
 import { eventFromAttention } from '@/erpnext/eventCard'
 import { useAttentionSourceOrigin } from '@/erpnext/sourceOrigin'
@@ -29,10 +35,10 @@ import UiTag from '../ui/UiTag.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { ensureErpnextSession } from '@/erpnext/session'
 import { hasPermission } from '@/stores/auth'
-import { usePeople } from '@/erpnext/documents'
+import { markedJson, usePeople } from '@/erpnext/documents'
 import {
-  DUTY_STALL_LIMIT, OTHER_MODULE, answerDuty, attentionModules, devHandoffLabel, executeAttentionAction, groupTodos, isCrystalId, isMissingWaybill, linkedDocumentsOf,
-  isShelveOption, messageSourceOf, modulesOf, nativeActionKey, readable, recommendedOption, replyTodoOf, reviewActionOf, useAttentionTimeline, useDutyReview, useHistoryTodos,
+  DUTY_STALL_LIMIT, OTHER_MODULE, actionError, attentionModules, devHandoffLabel, executeAttentionAction, groupTodos, isCrystalId, isMissingWaybill, linkedDocumentsOf,
+  attentionLine, messageSourceOf, moduleLabel, modulesOf, nativeActionKey, readable, reviewActionOf, useAttentionTimeline, useDutyReview, useHistoryTodos,
   ATTENTION_LABELS, useSharedAttentionBoard, type AttentionItem, type AttentionTab, type Asking, type DutyWork,
 } from '@/erpnext/attention'
 
@@ -214,17 +220,16 @@ function attentionRow(item: AttentionItem): Row {
     : asking ? { meaning: 'notice', text: ATTENTION_LABELS.todo }
       : work ? dutyTag(work)
         : isWatch(item) ? { meaning: 'watch', text: '关注' }
-          : item.review ? { meaning: 'plan', text: ATTENTION_LABELS.duty }
+          : item.review ? item.waiting ? { meaning: 'notice', text: ATTENTION_LABELS.todo } : { meaning: 'plan', text: ATTENTION_LABELS.duty }
             : { meaning: item.rows.some((row) => row.priority === 'High') ? 'error' : 'notice', text: ATTENTION_LABELS.anomaly }
-  const firstLine = item.reason.split('\n')[0] || ''
+  const holder = historyMode.value || asking || work ? undefined : holderOf(item)
+  if (holder && !holder.duty) { tag.meaning = 'plan'; tag.text = `在${holder.label}手上` }
   return {
     key: item.key,
     module: item.module,
     title: item.label,
     tag,
-    line: asking ? readable(asking.question).trim().split('\n')[0] || ''
-      : work?.text ? work.text.split('\n')[0] || ''
-        : item.subject && !firstLine.startsWith(item.subject) ? `${item.subject} · ${firstLine}` : firstLine,
+    line: work?.text ? work.text.split('\n')[0] || '' : attentionLine(item, asking),
     time: historyMode.value ? item.modified : asking ? asking.at : work?.at || item.since,
     item,
     asking,
@@ -255,7 +260,6 @@ const moduleTabs = computed(() => {
   return [{ key: 'all', label: '全部', count: tabRows.value.length }, ...shown]
     .map((chip) => ({ ...chip, count: historyMode.value ? null : chip.count }))
 })
-const moduleLabel = (key: string) => attentionModules.value.find((module) => module.key === key)?.label || '其他'
 const pageTitle = computed(() => {
   const base = activeModule.value && props.module ? `${moduleLabel(activeModule.value)} · 异常和关注` : '工作台'
   return historyMode.value ? `${base} · 历史` : base
@@ -267,6 +271,11 @@ const current = computed<Row | null>(() => visible.value.find((row) => row.key =
   || row.item?.rows.some((item) => item.bizhub_todo_key === selectedKey.value)) || visible.value[0] || null)
 const selected = computed(() => current.value?.item || null)
 const reviewAction = computed(() => selected.value && hasPermission('messages.review') ? reviewActionOf(selected.value) : null)
+// 读单建议记成哪一类：“按建议入账”要把建议写出来。
+const suggestion = computed(() => {
+  const review = markedJson(selected.value?.rows[0]?.description || '', /data-bizhub-review="([^"]*)"/)
+  return recordTypeName(String(review?.suggested_type || review?.decision_type || ''), '')
+})
 const timeline = useAttentionTimeline(() => selected.value, () => owner.value)
 const timelineReads = computed(() => [timeline.copies.value, timeline.comments.value].filter((read) => read !== null && read !== undefined))
 function select(row: Row) {
@@ -294,6 +303,7 @@ const card = computed(() => {
   if (!selected.value) return null
   const model = eventFromAttention(selected.value, timeline.records.value)
   if (dutyReview.value?.reason) model.why = dutyReview.value.reason
+  else if (dutyReceiver.value && selected.value.review) model.why = '' // 待审下的第一句是老板交出去时说的话，不是为什么要他看
   if (messageSource.value && model.source?.link) {
     model.source = model.source.text === '原来那条消息' ? null : { text: model.source.text }
   }
@@ -360,8 +370,9 @@ function onComposeEnter(event: KeyboardEvent, item: AttentionItem, asking?: Aski
 }
 function pickSuggestion(option: string) {
   reply.value = option
-  if (selected.value && current.value?.asking && isMissingWaybill(selected.value)
-    && option === '确认无需快递单号（客户自提或专车，结案）') {
+  // 值班台改完账只是告诉一声的，点那一句就收掉，不用再点一次“回答”。
+  if (selected.value && current.value?.asking && (dutyReceiver.value && option === NOTED
+    || isMissingWaybill(selected.value) && option === '确认无需快递单号（客户自提或专车，结案）')) {
     sendInstruction(selected.value, current.value.asking)
     return
   }
@@ -376,16 +387,7 @@ async function say(item: AttentionItem, text: string, done: string, asking?: Ask
   messageItem.value = item.key
   failed.value = false
   try {
-    const actionKey = reviewActionOf(item)?.key || item.actionKey || nativeActionKey(item, true)
-    if (actionKey) {
-      const action = asking && actionKey.includes(':erpnext:') ? 'answer_duty' : 'handoff'
-      const result = await executeAttentionAction(actionKey, action, text)
-      if (result?.status !== 'handed_off') throw new Error('值班台暂时没收到，请刷新后再试。')
-    } else {
-      const target = asking?.todo || replyTodoOf(item, owner.value)
-      if (!target) throw new Error('这条没有待办可以回话')
-      await answerDuty(target, text)
-    }
+    await tellDuty(item, owner.value, text, asking)
     if (current.value?.key === item.key) {
       reply.value = ''
       composeMode.value = null
@@ -396,18 +398,11 @@ async function say(item: AttentionItem, text: string, done: string, asking?: Ask
   } catch (reason: any) {
     if (route.fullPath === from) {
       failed.value = true
-      const detail = actionError(reason)
-      message.value = /[\u4e00-\u9fff]/.test(detail) ? detail : '没记上，请再试一次。'
+      message.value = actionError(reason) || '没记上，请再试一次。'
     }
   } finally {
     busy.value = false
   }
-}
-
-function actionError(reason: any) {
-  const detail = reason?.response?.data?.detail
-  return readable(String(detail?.message || (typeof detail === 'string' ? detail : '')
-    || reason?.messages?.join('；') || reason?.message || '')).trim()
 }
 
 async function settleReview(item: AttentionItem, actionId: string) {
@@ -432,6 +427,11 @@ async function settleReview(item: AttentionItem, actionId: string) {
   } finally {
     busy.value = false
   }
+}
+
+function entrySettled(key: string) {
+  settledReviews.value = new Set([...settledReviews.value, key])
+  void board.reload().catch(() => {})
 }
 
 // 主按钮：把写的这句话原样交给值班台（在问你时就是回答它）。
@@ -491,6 +491,7 @@ async function act(item: AttentionItem, kind: 'watch' | 'restore' | 'close' | 'n
 }
 
 function refreshOpen() {
+  void timeline.comments.value?.reload().catch(() => {})
   return board.reload()
 }
 
@@ -587,7 +588,7 @@ onBeforeUnmount(() => {
           @click="select(row)"
         >
           <span class="attention-workbench__row-head">
-            <UiTag v-if="!activeModule" meaning="info" quiet>{{ moduleLabel(row.module) }}</UiTag>
+            <UiTag v-if="!activeModule && moduleLabel(row.module)" meaning="info" quiet>{{ moduleLabel(row.module) }}</UiTag>
             <strong>{{ row.title }}</strong>
             <UiTag :meaning="row.tag.meaning">{{ row.tag.text }}</UiTag>
           </span>
@@ -620,7 +621,7 @@ onBeforeUnmount(() => {
               <section v-if="current.work" class="attention-workbench__work" aria-label="值班台在办">
                 <p class="attention-workbench__kicker">
                   <template v-if="current.work.state === 'working'">
-                    {{ current.work.at ? `值班台正在处理 · ${shortTime(current.work.at)} 接手` : '等值班台接手' }}
+                    {{ current.work.until ? `值班台正在处理 · ${shortTime(current.work.at)} 接手` : `交给值班台 · ${shortTime(current.work.at)}` }}
                   </template>
                   <template v-else-if="current.work.state === 'dev'">程序在修 · {{ shortTime(current.work.at) }} 转交</template>
                   <template v-else>值班台已暂停</template>
@@ -633,13 +634,7 @@ onBeforeUnmount(() => {
               <section v-if="current.asking" class="attention-workbench__ask" aria-label="值班台问你">
                 <p class="attention-workbench__kicker">值班台问你 · {{ shortTime(current.asking.at) }}</p>
                 <p class="attention-workbench__question">{{ readable(current.asking.question) || '请核对这件事后回复。' }}</p>
-                <!-- 现成答案竖排一项一行：第一个实质选项标“推荐”，“先挂着”画成文字链接（所有者 12-16：横排折行的长按钮一眼看不出区别）。 -->
-                <div v-if="current.asking.suggestions.length" class="attention-workbench__suggestions" role="group" aria-label="现成的答案">
-                  <UiButton v-for="option in current.asking.suggestions" :key="option" :variant="isShelveOption(option) ? 'link' : 'secondary'" :disabled="busy" @click="pickSuggestion(option)">
-                    <span>{{ readable(option) || '采用建议' }}</span>
-                    <UiTag v-if="option === recommendedOption(current.asking.suggestions)">推荐</UiTag>
-                  </UiButton>
-                </div>
+                <AskingAnswers :options="current.asking.suggestions" :disabled="busy" @pick="pickSuggestion" />
               </section>
             </template>
 
@@ -658,12 +653,13 @@ onBeforeUnmount(() => {
             </template>
 
             <template v-if="messageSource" #source>
-              <AttentionMessageEvidence :key="messageKey" :source="messageSource" @documents="messageDocs = $event" />
+              <AttentionMessageEvidence :key="messageKey" :source="messageSource" :pick="DIRECT_INTAKE_DECLARED && selected.review ? selected.reason : ''" @documents="messageDocs = $event" />
             </template>
 
             <template v-if="selected.status === 'Open' && !historyMode" #actions>
-              <div v-if="reviewAction" class="attention-workbench__reply">
-                <UiButton variant="primary" :disabled="busy" @click="settleReview(selected, 'apply_as_is')">确认按建议入账</UiButton>
+              <AttentionReviewEntry v-if="reviewAction && bookable(selected, current.asking)" :key="reviewAction.key" :item-key="reviewAction.key" @settled="entrySettled(reviewAction.key)" />
+              <div v-else-if="reviewAction && !holderOf(selected)?.duty" class="attention-workbench__reply">
+                <UiButton variant="primary" :disabled="busy" @click="settleReview(selected, 'apply_as_is')">{{ suggestion ? `按建议记成“${suggestion}”` : '确认按建议入账' }}</UiButton>
                 <UiButton :disabled="busy" @click="settleReview(selected, reviewAction.skip)">跳过不用记</UiButton>
               </div>
               <p v-if="current.work?.state !== 'paused' && stall >= DUTY_STALL_LIMIT" class="attention-workbench__stall" role="status">
@@ -677,7 +673,8 @@ onBeforeUnmount(() => {
                   <UiButton v-else :disabled="busy" @click="act(selected, 'acknowledged')">已知悉结案</UiButton>
                   <UiButton v-if="isWatch(selected) && nativeActionKey(selected)" :disabled="busy" @click="act(selected, 'restore')">转为异常</UiButton>
                 </template>
-                <template v-else>
+                <!-- 已经交给值班台的，由它办完再说；要改主意先收回来。 -->
+                <template v-else-if="!selected.waiting && !holderOf(selected)?.duty">
                   <UiButton :disabled="busy" @click="openCompose('watch')">转为关注</UiButton>
                   <UiButton :disabled="busy" @click="openCompose('close')">让值班台结案</UiButton>
                 </template>
@@ -708,6 +705,7 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
               </div>
+              <HandOver :item="selected" @done="refreshOpen" />
               <!-- 模块自己的处理动作（比如物流的“这是私人件”），由该模块的入口页放进来；办完调 refresh 重读。 -->
               <slot name="item-actions" :item="selected" :refresh="refreshOpen" />
               <p v-if="message && messageItem === current.key" class="attention-workbench__message" :class="{ failed }" role="status">{{ message }}</p>
@@ -982,33 +980,6 @@ onBeforeUnmount(() => {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-
-.attention-workbench__suggestions {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: var(--ds-space-2);
-  max-width: 560px;
-}
-
-.attention-workbench__suggestions .ui-button--secondary {
-  justify-content: space-between;
-  gap: var(--ds-space-3);
-  min-height: 40px;
-  padding: var(--ds-space-2) var(--ds-space-3);
-  font-size: var(--ds-fs-body);
-  line-height: 1.5;
-  text-align: left;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.attention-workbench__suggestions .ui-button--link {
-  align-self: flex-start;
-  color: var(--ds-secondary);
-}
-
-.attention-workbench__suggestions .ui-tag { flex: none; }
 
 .attention-workbench__reply {
   display: flex;

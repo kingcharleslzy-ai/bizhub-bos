@@ -7,7 +7,7 @@ from itertools import count
 
 import frappe
 from erpnext.stock.doctype.batch.batch import get_batch_qty
-from erpnext.stock.utils import get_stock_balance
+from erpnext.stock import utils
 from frappe.utils import nowdate
 
 from bizhub_erp.native_attention import settings_for
@@ -128,7 +128,7 @@ def get_system(section: str, effective_date: str):
         return tuple(row.batch_no for row in rows if row.qty > 0)
 
     def balance(item, warehouse):
-        return get_stock_balance(item, warehouses[warehouse], effective_date, clock)
+        return utils.get_stock_balance(item, warehouses[warehouse], effective_date, clock)
 
     snapshot = None
     providers = frappe.get_hooks("bizhub_stocktake_lines", {})

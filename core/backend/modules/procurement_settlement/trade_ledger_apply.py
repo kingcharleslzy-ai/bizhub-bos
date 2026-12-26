@@ -6,22 +6,23 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
-from copy import deepcopy
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.config import settings
 from backend.kernel.runtime.public import DecimalSpec, finite_decimal, quantize_decimal
-from backend.modules.master_data.public import intents as standard_intents, resolve, search_master_data
 from backend.modules.platform.agent_runtime.public import (
     _to_date, _to_int, require_trade_record_module_enabled, resolve_message_business_date,
 )
+from backend.modules.platform.operations.public import message_write_date, resolve_write_time
 from backend.modules.platform.source_ingress.public import SourceMessage, message_store
 from backend.modules.sales_settlement.public import SalesSettlementError, resolve_own_company_identity
 
 from . import procurement_money
 from .erpnext_ledger import LedgerError, LedgerUnavailable
+from .payment_evidence import payment_evidence_requirements, structure_payment_evidence
 from .policy import procurement_settlement_policy
 from .procurement_settlement_service import (
     ProcurementSettlementError,
@@ -148,7 +149,7 @@ async def _put_procurement_batch_direct(*, payload, message, db, source_kind, co
     preview = is_preview_only()
     result_base = {"type": "procurement_batch", "created": 0}
     policy = procurement_settlement_policy()
-    business_date = await policy.message_write_date(db, payload, message, "procurement_batch", field="business_date", aliases=())
+    business_date = await message_write_date(db, payload, message, "procurement_batch", field="business_date", aliases=())
     if business_date is None:
         return {**result_base, "error": "no_message_business_date"}
     command = _procurement_batch_command(
@@ -189,7 +190,7 @@ async def _put_procurement_batch_direct(*, payload, message, db, source_kind, co
         stock_lines = await policy.purchase_stock_weights(db, doc.lines)
         basis = "；".join(dict.fromkeys(str(value).strip() for value in (
             payload.get("summary"), payload.get("notes"), *(line.get("notes") for line in doc.lines)
-        ) if str(value or "").strip() and value != "management_confirmed_payment_purchase"))
+        ) if str(value or "").strip()))
         request, current = await plan_direct_purchase(
             db, command, doc.lines, prior, legacy, basis=basis, expense_only=stock_lines,
         )
@@ -228,7 +229,8 @@ async def _put_procurement_batch_direct(*, payload, message, db, source_kind, co
             if len(fee_agreements) != len(request["lines"]) or request["retire"]:
                 raise DocumentKernelError("加工费约定和要记账的采购在同一份来源里，请分开核对",
                                           risk_code="reference_ambiguous")
-            return {**result_base, "applied": True, "decision": "fee_agreement",
+            # 价目表和委外单上已有这一价，只核对、不写账：报“已办过”，不报“可以写”，否则写后回读永远核不上（#4791）。
+            return {**result_base, "status": "already_fulfilled", "decision": "fee_agreement",
                     "fee_agreements": fee_agreements, **({"dry_run": True} if preview else {})}
         if stock_lines:
             await policy.prepare_purchase_stock(db, business_date, doc.lines, request["lines"], stock_lines)
@@ -316,7 +318,7 @@ async def _procurement_payment_core_preflight(
     message: SourceMessage,
     db: AsyncSession,
 ) -> dict[str, Any]:
-    require_trade_record_module_enabled("procurement_batch")
+    require_trade_record_module_enabled("procurement_payment_evidence")
     policy = procurement_settlement_policy()
     currency = str(payload.get("currency") or "").strip().upper()
     if currency and currency not in policy.payment_currencies:
@@ -328,8 +330,9 @@ async def _procurement_payment_core_preflight(
     if on_behalf_of and not receipt_payer:
         raise ValueError("procurement_payment_on_behalf_payer_missing")
     # 个人代付：法律付款方是人工认定的本方公司，回单上的个人付款人原名另行留存。
-    payer_name, _ = resolve_own_company_identity(
-        on_behalf_of or receipt_payer,
+    payer_name, _ = await resolve_own_company_identity(
+        # 通用站一家公司一本账：微信、支付宝的付款页不印付款方，没印就是本公司付的；以前停在“付款方看不清”，点入账也过不去（#4795）。
+        on_behalf_of or receipt_payer or (settings.erpnext_company if settings.generic_runtime else ""),
         "" if on_behalf_of else payload.get("payer_tax_id"),
     )
     amount = finite_decimal(payload.get("amount"))
@@ -344,11 +347,11 @@ async def _procurement_payment_core_preflight(
         or payload.get("reference_no")
         or ""
     )
-    payment_method, reference_required = policy.payment_evidence_requirements(
+    payment_method, bank_transfer = payment_evidence_requirements(
         payload.get("payment_method"),
     )
-    if reference_required and len(re.sub(r"[^0-9A-Z]", "", reference_no)) < 6:
-        raise ValueError("procurement_payment_reference_missing")
+    if bank_transfer and reference_no and len(re.sub(r"[^0-9A-Z]", "", reference_no)) < 6:
+        raise ValueError("流水号太短，认不出是哪一笔；凭证上没有流水号就空着")
     message_ids = list(
         dict.fromkeys(
             [
@@ -364,7 +367,7 @@ async def _procurement_payment_core_preflight(
     existing_message_ids = set(await message_store.get_messages(message_ids))
     if existing_message_ids != set(message_ids):
         raise ValueError("procurement_payment_evidence_message_not_found")
-    payment_business_date = await policy.message_write_date(db, payload, message, 'procurement_payment', field='payment_date', aliases=('business_date',))
+    payment_business_date = await message_write_date(db, payload, message, 'procurement_payment', field='payment_date', aliases=('business_date',))
     if payment_business_date is None:
         raise ValueError("procurement_payment_date_missing")
     return {
@@ -389,7 +392,7 @@ async def _procurement_payment_evidence_preflight(
         message=message,
         db=db,
     )
-    await procurement_settlement_policy().structure_payment_evidence(
+    await structure_payment_evidence(
         db,
         payload=payload,
         source_scope=str(message.group_name or ""),
@@ -441,417 +444,6 @@ def _payment_names_purchase(payload):
     ))
 
 
-def _payment_purchase_source_hash(
-    *,
-    payload: dict[str, Any],
-    message_ids: list[int],
-) -> str:
-    return hashlib.sha256(
-        json.dumps(
-            {
-                "supplier_name": str(payload.get("supplier_name") or "").strip(),
-                "item_name": str(payload.get("item_name") or "").strip(),
-                "quantity": str(payload.get("quantity") or ""),
-                "unit": str(payload.get("unit") or "").strip(),
-                "amount": str(payload.get("amount") or ""),
-                "currency": str(payload.get("currency") or "").strip().upper(),
-                "reference_no": str(payload.get("reference_no") or "").strip(),
-                "message_ids": message_ids,
-            },
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-    ).hexdigest()
-
-
-def _exact_active_master_candidate(
-    search: dict[str, Any],
-    *,
-    field: str,
-    allow_missing: bool,
-) -> dict[str, Any] | None:
-    exact = [
-        item
-        for item in search.get("candidates") or []
-        if isinstance(item, dict)
-        and str(item.get("status") or "") == "active"
-        and float(item.get("score") or 0) >= 0.99
-    ]
-    if len(exact) == 1:
-        return exact[0]
-    if exact or search.get("candidates"):
-        raise ValueError(
-            f"procurement_payment_confirmed_purchase_{field}_ambiguous"
-        )
-    if allow_missing:
-        return None
-    raise ValueError(
-        f"procurement_payment_confirmed_purchase_{field}_missing"
-    )
-
-
-@standard_intents.preview_scope()
-async def _preview_confirmed_payment_purchase(
-    *,
-    payload: dict[str, Any],
-    message: SourceMessage,
-    db: AsyncSession,
-    source_correction: bool = False,
-) -> dict[str, Any]:
-    """Plan one human-confirmed purchase plus its payment without writes."""
-
-    core = await _procurement_payment_core_preflight(
-        payload=payload,
-        message=message,
-        db=db,
-    )
-    supplier_name = str(payload.get("supplier_name") or "").strip()
-    item_name = str(payload.get("item_name") or "").strip()
-    quantity = finite_decimal(payload.get("quantity"))
-    unit_name = str(payload.get("unit") or "").strip()
-    if not supplier_name:
-        raise ValueError(
-            "procurement_payment_confirmed_purchase_supplier_missing"
-        )
-    if not item_name:
-        raise ValueError(
-            "procurement_payment_confirmed_purchase_item_missing"
-        )
-    if quantity is None or quantity <= 0:
-        raise ValueError(
-            "procurement_payment_confirmed_purchase_quantity_missing"
-        )
-    if not unit_name:
-        raise ValueError(
-            "procurement_payment_confirmed_purchase_unit_missing"
-        )
-
-    source_refs = [f"wechat:{value}" for value in core["message_ids"]]
-    source_hash = _payment_purchase_source_hash(
-        payload=payload,
-        message_ids=core["message_ids"],
-    )
-    verified_evidence = {
-        "managementPreviewApply": True,
-        "paymentReceipt": True,
-    }
-    supplier_resolution = await resolve(
-        db,
-        "party",
-        supplier_name,
-        role="supplier",
-        context={"source_scope": str(message.group_name or "")},
-    )
-    # A new supplier is created only when no formal party is even similar.
-    if supplier_resolution.status in {"ambiguous", "role_missing"} or (
-        supplier_resolution.status == "new" and supplier_resolution.candidates
-    ):
-        raise ValueError(
-            "procurement_payment_confirmed_purchase_supplier_ambiguous"
-        )
-    supplier = (
-        {"entityId": supplier_resolution.entity_id}
-        if supplier_resolution.resolved
-        else None
-    )
-    supplier_intent = None
-    if supplier is None:
-        supplier_intent = await procurement_settlement_policy().preview_master_data_write_intent(
-            db,
-            action="create_supplier",
-            raw_text=supplier_name,
-            attributes={
-                "canonicalName": supplier_name,
-                "legalName": supplier_name,
-                "businessRole": "supplier",
-                "identifiers": [],
-            },
-            selected_canonical_ref=None,
-            evidence_refs=source_refs,
-            source_kind="business_agent_human_review",
-            source_id=int(message.id),
-            source_key=f"wechat:{int(message.id)}:confirmed-payment-supplier",
-            source_hash=source_hash,
-            requested_by="business_agent_human_review",
-            server_verified_evidence=verified_evidence,
-        )
-
-    unit_search = await search_master_data(
-        db,
-        domain="unit",
-        raw_text=unit_name,
-    )
-    unit = _exact_active_master_candidate(
-        unit_search,
-        field="unit",
-        allow_missing=False,
-    )
-    assert unit is not None
-
-    material_search = await search_master_data(
-        db,
-        domain="material",
-        raw_text=item_name,
-    )
-    material = _exact_active_master_candidate(
-        material_search,
-        field="material",
-        allow_missing=True,
-    )
-    material_intent = None
-    if material is None:
-        material_intent = await procurement_settlement_policy().preview_master_data_write_intent(
-            db,
-            action="create_material",
-            raw_text=item_name,
-            attributes={
-                "canonicalName": item_name,
-                "defaultUnitCanonicalRef": unit["canonicalRef"],
-            },
-            selected_canonical_ref=None,
-            evidence_refs=source_refs,
-            source_kind="business_agent_human_review",
-            source_id=int(message.id),
-            source_key=f"wechat:{int(message.id)}:confirmed-payment-material",
-            source_hash=source_hash,
-            requested_by="business_agent_human_review",
-            server_verified_evidence=verified_evidence,
-        )
-
-    amount = core["amount"]
-    # 更正已入账的付款时，先从 ERPNext 认原单。原采购和付款要一同换供应方时交人工核对。
-    from backend.modules.procurement_settlement.public import Ledger, party_name, payment_identity
-
-    existing_payment = None
-    if source_correction:
-        correction_source = _procurement_payment_source(
-            int(message.id),
-            core.get("reference_no"),
-            payload,
-            supplier_party_id=int(supplier["entityId"]) if supplier is not None else _to_int(payload.get("supplier_party_id")),
-            amount=amount,
-        )
-        ledger = Ledger.open()
-        try:
-            existing_payment = await ledger.current("Payment Entry", payment_identity("msg", correction_source))
-            if not existing_payment and correction_source != str(int(message.id)):
-                existing_payment = await ledger.current("Payment Entry", payment_identity("msg", str(int(message.id))))
-            if existing_payment:
-                existing_payment = await ledger.erp.get("Payment Entry", existing_payment["name"])
-        finally:
-            await ledger.close()
-        if existing_payment:
-            supplier_party_id = int(supplier["entityId"]) if supplier is not None else None
-            if supplier_party_id is None or existing_payment["party"] != await party_name(db, supplier_party_id):
-                raise ValueError("这笔要同时改已挂接的付款和原采购的供应方，请先在 ERPNext 核对这两张单")
-            if (finite_decimal(existing_payment["paid_amount"]) != amount
-                    or _to_date(existing_payment["posting_date"]) != core["payment_business_date"]):
-                raise ProcurementSettlementError("payment_reference_or_source_conflict")
-
-    purchase_payload = {
-        "business_date": core["payment_business_date"].isoformat(),
-        "supplier": supplier_name,
-        "entries": [
-            {
-                "supplier": supplier_name,
-                "supplier_party_id": (
-                    int(supplier["entityId"]) if supplier is not None else None
-                ),
-                "item_name": item_name,
-                "material_item_id": (
-                    int(material["entityId"]) if material is not None else None
-                ),
-                "quantity": quantity,
-                "unit": unit_name,
-                "quantity_unit_id": int(unit["entityId"]),
-                "unit_price": (amount / quantity),
-                "amount": amount,
-                "total_amount": amount,
-                "is_taxed": False,
-                "material_source": "external_purchase",
-                "inventory_effect": "none",
-                "master_data_status": "resolved",
-                "notes": "由管理确认的银行付款凭证同时建立采购；不形成收货或库存。",
-            }
-        ],
-        "notes": "management_confirmed_payment_purchase",
-    }
-    if material is None:
-        # 物料主数据要等管理确认后先建（material_intent），预览不能拿还没建的物料去试记采购（认不出物料的采购行会转人审）。
-        purchase_preview = {"would_create_batch": True}
-    else:
-        purchase_preview = await preview_procurement_batch_payload(
-            payload=purchase_payload,
-            message=message,
-            db=db,
-        )
-        if purchase_preview.get("error"):
-            raise ValueError(str(purchase_preview["error"]))
-
-    return {
-        **core,
-        "supplier": supplier,
-        "supplier_intent": supplier_intent,
-        "unit": unit,
-        "material": material,
-        "material_intent": material_intent,
-        "purchase_payload": purchase_payload,
-        "purchase_preview": purchase_preview,
-        "would_create_supplier": supplier_intent is not None,
-        "would_create_material": material_intent is not None,
-        "would_create_procurement": bool(
-            purchase_preview.get("would_create_batch")
-            or int(purchase_preview.get("inserted") or 0) > 0
-        ),
-        "would_create_payment": existing_payment is None,
-    }
-
-
-async def _apply_master_data_intent_preview(
-    db: AsyncSession,
-    *,
-    preview: dict[str, Any],
-) -> dict[str, Any]:
-    preview_attributes = dict(preview["attributes"])
-    if str(preview["action"]) == "create_supplier":
-        apply_attributes = {
-            "canonicalName": preview_attributes["canonicalName"],
-            "legalName": preview_attributes["legalName"],
-            "businessRole": "supplier",
-            "identifiers": list(
-                preview_attributes.get("identifiers") or []
-            ),
-        }
-    elif str(preview["action"]) == "create_material":
-        apply_attributes = {
-            "canonicalName": preview_attributes["canonicalName"],
-            "defaultUnitCanonicalRef": preview_attributes[
-                "defaultUnitCanonicalRef"
-            ],
-        }
-    else:
-        apply_attributes = preview_attributes
-    return await procurement_settlement_policy().apply_master_data_write_intent(
-        db,
-        action=str(preview["action"]),
-        raw_text=str(preview["rawText"]),
-        attributes=apply_attributes,
-        selected_canonical_ref=preview.get("selectedCanonicalRef"),
-        evidence_refs=list(preview["evidence"]["evidenceRefs"]),
-        source_kind=str(preview["sourceKind"]),
-        source_id=(
-            int(preview["sourceId"])
-            if preview.get("sourceId") is not None
-            else None
-        ),
-        source_key=str(preview["sourceKey"]),
-        source_hash=str(preview["sourceHash"]),
-        requested_by=str(preview["requestedBy"]),
-        preview_token=str(preview["previewToken"]),
-        applied_by="business_agent_human_review",
-        review_note="付款凭证经人工确认同时建立采购主数据。",
-        server_verified_evidence=dict(
-            preview["evidence"].get("serverVerified") or {}
-        ),
-        commit=False,
-    )
-
-
-async def _apply_confirmed_payment_purchase(
-    *,
-    payload: dict[str, Any],
-    message: SourceMessage,
-    db: AsyncSession,
-    source_correction: bool = False,
-    confirmed_correction: bool = False,
-) -> dict[str, Any]:
-    plan = await _preview_confirmed_payment_purchase(
-        payload=payload,
-        message=message,
-        db=db,
-        source_correction=source_correction,
-    )
-    if plan["supplier"] is not None:
-        supplier_party_id = int(plan["supplier"]["entityId"])
-    else:
-        supplier_party_id = int(
-            (
-                await _apply_master_data_intent_preview(
-                    db,
-                    preview=plan["supplier_intent"],
-                )
-            )["entityId"]
-        )
-        plan = await _preview_confirmed_payment_purchase(
-            payload=payload,
-            message=message,
-            db=db,
-            source_correction=source_correction,
-        )
-    material_item_id = (
-        int(plan["material"]["entityId"])
-        if plan["material"] is not None
-        else int(
-            (
-                await _apply_master_data_intent_preview(
-                    db,
-                    preview=plan["material_intent"],
-                )
-            )["entityId"]
-        )
-    )
-    purchase_payload = deepcopy(plan["purchase_payload"])
-    entry = purchase_payload["entries"][0]
-    entry["supplier_party_id"] = supplier_party_id
-    entry["material_item_id"] = material_item_id
-    purchase_result = await apply_procurement_batch_payload(
-        payload=purchase_payload,
-        message=message,
-        db=db,
-        source_kind="business_agent_human_review_payment_purchase",
-        confirmed_correction=confirmed_correction,
-    )
-    if purchase_result.get("error"):
-        raise ValueError(str(purchase_result["error"]))
-    refs = purchase_result["purchase_line_refs"]
-    if not refs:
-        raise ValueError(
-            "procurement_payment_confirmed_purchase_readback_missing"
-        )
-    procurement = {"line_ref": refs[0], "procurement_id": None}
-    payload.update(
-        {
-            "supplier_party_id": supplier_party_id,
-            "material_item_id": material_item_id,
-            "quantity_unit_id": int(plan["unit"]["entityId"]),
-            "procurement_id": None,
-            "purchase_line_ref": refs[0],
-        }
-    )
-    return {
-        "plan": plan,
-        "procurement": procurement,
-        "purchase_result": purchase_result,
-    }
-
-
-def _payment_has_confirmed_purchase_shape(payload: dict[str, Any]) -> bool:
-    """Return whether a human supplied enough facts to create a purchase.
-
-    A material label alone describes a payment purpose; it is not authority to
-    invent purchase quantity or units.  Only the complete human-confirmed
-    purchase shape may enter the purchase-creation branch.
-    """
-
-    return bool(
-        str(payload.get("supplier_name") or "").strip()
-        and str(payload.get("item_name") or "").strip()
-        and payload.get("quantity") not in (None, "")
-        and str(payload.get("unit") or "").strip()
-    )
-
-
 def _require_confirmed_on_behalf(payload: dict[str, Any], human_confirmed: bool) -> None:
     """个人代付只能来自人工答复（Review 人工确认），模型读图不能自行认定。"""
 
@@ -864,7 +456,7 @@ async def preview_procurement_payment_evidence_payload(
     payload: dict[str, Any],
     message: SourceMessage,
     db: AsyncSession,
-    management_confirmed_purchase: bool = False,
+    human_confirmed: bool = False,
     source_correction: bool = False,
 ) -> dict[str, Any]:
     """Query-only payment relation, identity, and allocation preflight."""
@@ -874,7 +466,7 @@ async def preview_procurement_payment_evidence_payload(
     with preview_only():
         return await _procurement_payment_direct(
             payload=payload, message=message, db=db, source_kind="trade_ledger_agent",
-            management_confirmed_purchase=management_confirmed_purchase, source_correction=source_correction,
+            human_confirmed=human_confirmed, source_correction=source_correction,
         )
 
 
@@ -884,7 +476,7 @@ async def apply_procurement_payment_evidence_payload(
     message: SourceMessage,
     db: AsyncSession,
     source_kind: str = "trade_ledger_agent",
-    management_confirmed_purchase: bool = False,
+    human_confirmed: bool = False,
     source_correction: bool = False,
     confirmed_correction: bool = False,
 ) -> dict[str, Any]:
@@ -893,54 +485,30 @@ async def apply_procurement_payment_evidence_payload(
 
     return await _procurement_payment_direct(
         payload=payload, message=message, db=db, source_kind=source_kind,
-        management_confirmed_purchase=management_confirmed_purchase, source_correction=source_correction,
+        human_confirmed=human_confirmed, source_correction=source_correction,
         confirmed_correction=confirmed_correction,
     )
 
 
 async def _procurement_payment_direct(
-    *, payload, message, db, source_kind, management_confirmed_purchase, source_correction,
+    *, payload, message, db, source_kind, human_confirmed, source_correction,
     confirmed_correction=False,
 ):
     from backend.kernel.runtime.public import is_preview_only
-    from backend.modules.platform.operations.public import payment_mode_name
+    from backend.modules.platform.operations.public import chosen_payment_mode
     from backend.modules.procurement_settlement.public import (
         Ledger, direct_purchase_invoice, party_name, payment_identity, require_distinct_supplier_payment)
 
     preview = is_preview_only()
     base = {"type": "procurement_payment_evidence", "created": 0}
     errors = (SalesSettlementError, ProcurementSettlementError, TypeError, ValueError)
-    confirmed = management_confirmed_purchase and _payment_has_confirmed_purchase_shape(payload)
     try:
-        _require_confirmed_on_behalf(payload, management_confirmed_purchase)
-        try:
-            preflight = await _procurement_payment_evidence_preflight(payload=payload, message=message, db=db)
-        except errors:
-            if not confirmed or _payment_names_purchase(payload):
-                raise
-            preflight = {}
-        purchase = None
+        _require_confirmed_on_behalf(payload, human_confirmed)
+        preflight = await _procurement_payment_evidence_preflight(payload=payload, message=message, db=db)
         procurement = preflight.get("procurement")
         purchase_invoice = None
-        if confirmed and procurement is None:
-            if preview:
-                plan = await _preview_confirmed_payment_purchase(
-                    payload=payload, message=message, db=db, source_correction=source_correction,
-                )
-                return {**base, "applied": True, "dry_run": True, "management_confirmed_purchase": True,
-                        "would_create_supplier": plan["would_create_supplier"],
-                        "would_create_material": plan["would_create_material"],
-                        "would_create_procurement": plan["would_create_procurement"],
-                        "would_create_payment": plan["would_create_payment"], "would_create_allocation": True,
-                        "allocation_status": "allocated", "evidence_message_ids": plan["message_ids"]}
-            purchase = await _apply_confirmed_payment_purchase(
-                payload=payload, message=message, db=db, source_correction=source_correction,
-            )
-            procurement = purchase["procurement"]
-            purchase_invoice = purchase["purchase_result"]["purchase_documents"].get("line0")
-            preflight = purchase["plan"]
         line_ref = (procurement or {}).get("line_ref")
-        if line_ref and not purchase_invoice:
+        if line_ref:
             ledger = Ledger.open()
             try:
                 purchase_invoice = await direct_purchase_invoice(ledger, line_ref)
@@ -958,7 +526,7 @@ async def _procurement_payment_direct(
         source_key = payment_identity("msg", source_message)
         if (
             not preflight["reference_no"]
-            and preflight["payment_method"] in {"", "unknown"}
+            and preflight["payment_method"] != "cash"
             and not source_correction
             and not confirmed_correction
         ):
@@ -990,14 +558,12 @@ async def _procurement_payment_direct(
                     **base, **fields, "created": 0, "updated": 0, "applied": True,
                     "linked": 0, "deduplicated": True,
                     "evidence_message_ids": preflight["message_ids"],
-                    "management_confirmed_purchase": False, "purchase_created": False,
                     **({"dry_run": True, "would_create_payment": False, "would_create_allocation": False} if preview else {}),
                 }
-        if not preflight["reference_no"]:
-            await require_distinct_supplier_payment(
-                db, supplier=supplier, party_id=int(payload["supplier_party_id"]), amount=amount,
-                day=preflight["payment_business_date"], source_message_ids={int(message.id), *preflight["message_ids"]},
-                source_message_id=preflight["message_ids"][0])
+        distinct_from = [] if preflight["reference_no"] else await require_distinct_supplier_payment(
+            db, supplier=supplier, party_id=int(payload["supplier_party_id"]), amount=amount,
+            day=preflight["payment_business_date"], source_message_ids={int(message.id), *preflight["message_ids"]},
+            source_message_id=preflight["message_ids"][0], own_source_key=source_key if ":slot:" in source_message else "")
         basis = "；".join(part for part in (
             f"{preflight['on_behalf_payer_name']}个人代付" if preflight["on_behalf_payer_name"] else "",
             str(payload.get("notes") or "").strip(),
@@ -1035,7 +601,7 @@ async def _procurement_payment_direct(
         result = await procurement_money.pay_supplier({
             "supplier": supplier,
             "posting_date": preflight["payment_business_date"].isoformat(), "amount": amount,
-            "mode_of_payment": payment_mode_name(preflight["payment_method"]),
+            "mode_of_payment": await chosen_payment_mode(preflight["payment_method"]),
             "reference_no": preflight["reference_no"], "entity": preflight["payer_name"],
             "source_key": source_key, "source_message": source_message,
             "source_message_ids": preflight["message_ids"],
@@ -1043,14 +609,16 @@ async def _procurement_payment_direct(
             "allocations": [{"purchase_invoice": purchase_invoice, "amount": amount}] if purchase_invoice else [],
             # 认不出这笔付的是哪张应付单：按应付单记账日期从早到晚自动挂、备注写明，挂不下的留作预付由 ERPNext 提醒（所有者 11-19）。
             "auto_allocate": not purchase_invoice,
-            "merge_allocations": True,
+            "merge_allocations": True, "distinct_from": distinct_from,
             "basis": basis, "evidence_message_ids": preflight["message_ids"],
         }, db=db)
     except (*errors, LedgerError, LedgerUnavailable) as exc:
         return {**base, "error": str(exc), "risk_code": getattr(exc, "risk_code", None),
-                **({"error_field": "payer_name"} if str(exc) == "invoice_issuer_is_not_own_company" else {}),
+                "no_write_right": getattr(exc, "status_code", None) == 403, "refused": getattr(exc, "status_code", None) == 417,
+                **({"error_field": "payer_name"} if str(exc) == "invoice_issuer_is_not_own_company" else
+                   {"error_field": "payment_method", "observed_value": exc.observed_value} if getattr(exc, "field", None) == "payment_method" else {}),
                 **({"error_code": "procurement_payment_existing_relation_requires_confirmation",
-                    "observed_value": {"occurrence_identity": exc.occurrence_identity}}
+                    "observed_value": exc.observed_value}
                    if getattr(exc, "occurrence_identity", None) else {})}
     done = result.get("status") == "already_done"
     fields = {
@@ -1063,8 +631,7 @@ async def _procurement_payment_direct(
                        financial_ledger_effect="procurement_payment_recorded", source_kind=source_kind)
     return {**base, **fields, "created": 0 if done else 1, "updated": 0, "applied": True,
             "linked": int(bool(purchase_invoice) and not done), "deduplicated": done,
-            "evidence_message_ids": preflight["message_ids"], "management_confirmed_purchase": purchase is not None,
-            "purchase_created": bool(purchase and purchase["purchase_result"].get("inserted")),
+            "evidence_message_ids": preflight["message_ids"],
             **({"dry_run": True, "would_create_payment": not done,
                 "would_create_allocation": bool(purchase_invoice) and not done} if preview else {})}
 
@@ -1092,7 +659,7 @@ async def _put_procurement_invoice_direct(*, payload, message, db, confirmed_cor
     preview = is_preview_only()
     base = {"type": "procurement_invoice", "created": 0, **({"dry_run": True} if preview else {})}
     policy = procurement_settlement_policy()
-    invoice_date = policy.resolve_write_time(
+    invoice_date = resolve_write_time(
         payload.get("invoice_date") or payload.get("business_date"), semantic="history",
     )[0] or resolve_message_business_date(message)
     if invoice_date is None:
@@ -1108,7 +675,7 @@ async def _put_procurement_invoice_direct(*, payload, message, db, confirmed_cor
             raise ValueError("进项发票需要确认供应方")
         supplier = await party_name(db, supplier_id)
         number = normalize_procurement_invoice_number(payload.get("invoice_number") or payload.get("invoice_no"))
-        entity, _tax_id = resolve_own_company_identity(
+        entity, _tax_id = await resolve_own_company_identity(
             payload.get("buyer_legal_name") or payload.get("buyer_name"), payload.get("buyer_tax_id"),
         )
         total = finite_decimal(payload.get("total_amount") or payload.get("tax_inclusive_amount") or payload.get("amount"))

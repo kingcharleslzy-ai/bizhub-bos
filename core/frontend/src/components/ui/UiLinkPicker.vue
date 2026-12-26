@@ -15,6 +15,8 @@ const props = withDefaults(defineProps<{
   modelValue: string
   doctype: LinkTarget
   company?: string; includeServices?: boolean
+  /** 选原单时是哪一家的：先只列他家的单。 */
+  party?: string
   /** 已选值的中文名（打开草稿、预填、复制上一张时带进来，免得框里只剩编码）。 */
   label?: string
   /** AI 预填给的几个候选（黄）：点开先列这些。 */
@@ -80,7 +82,7 @@ function search(text: string) {
   window.clearTimeout(timer)
   timer = window.setTimeout(async () => {
     searching.value = true
-    const rows = await searchLink(props.doctype, text, props.company, !props.includeServices).catch(() => [])
+    const rows = await searchLink(props.doctype, text, props.company, !props.includeServices, props.party).catch(() => [])
     if (id !== seq) return
     found.value = rows.map(toOption)
     searching.value = false

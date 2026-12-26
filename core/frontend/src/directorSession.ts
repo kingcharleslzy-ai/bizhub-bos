@@ -1,6 +1,8 @@
 // 总管确认卡及回读、时间显示和旧会话清理。
 import { call } from 'frappe-ui'
-import { previewBusinessEdit } from './api'
+import { reloadBusinessRules } from './api'
+import { pageApply, refusalText, type PageRequest } from './erpnext/write/gate'
+import { officialSaved, saveOfficial, undoOfficial, type OfficialStep } from './erpnext/write/official'
 import { erpnextBoot } from './erpnext/session'
 import { dutyCommentMeta } from './erpnext/attention'
 import type { PresentedView } from './dataView'
@@ -8,8 +10,8 @@ import { BEIJING_TIME_ZONE, parseServerTime } from '@bizhub-shared/snapshotFresh
 
 export const DOCK_STORAGE_PREFIX = 'bizhub_director_dock:'
 
-// 总管出的“请所有者确认”卡片：只展示要提交的内容；所有者本人点确认后，
-// 页面用当前登录身份调现有待办处理/保存入口，预览指纹与原值由那些入口核对。
+// 总管出的“请所有者确认”卡片：只展示要提交的内容；所有者本人点确认后，改账拿卡上的 request 用当前登录身份
+// 直接调站内确认口（和籽晶完结同一个），待办处理调现有待办入口。
 export type ConfirmChange = { field: string; label: string; before: unknown; after: unknown }
 export type ConfirmCard = {
   card_version: 1
@@ -21,18 +23,36 @@ export type ConfirmCard = {
 } & (
   | {
     kind: 'business_edit'; dataset_key: string; row_key: string; row_label: string
-    patch: Record<string, unknown>; expected_original: Record<string, unknown>
+    request: PageRequest
     changes: ConfirmChange[]; warnings: string[]
-    create?: boolean; reason?: string
+    create?: boolean; steps?: number
   }
   | {
     kind: 'work_item_action'; item_key: string; note: string; preview_hash: string
     action: { action_id: string; label: string; writes: boolean }
     changes?: { label: string; before: string; after: string }[]
   }
+  // 改定制（账本开关、助手这些）：steps 由本人登录按先后走账本官方保存，见 erpnext/write/official.ts。
+  | { kind: 'customize'; changes: ConfirmChange[]; warnings: string[]; steps: OfficialStep[] }
 )
-export type ConfirmState = 'pending' | 'submitting' | 'reading' | 'unverified' | 'done' | 'stale' | 'forbidden' | 'failed' | 'dismissed'
-export type ConfirmCardView = { action_id: string; card: ConfirmCard; state: ConfirmState; message?: string; acknowledged?: boolean }
+export type ConfirmState = 'pending' | 'submitting' | 'reading' | 'unverified' | 'done' | 'stale' | 'forbidden' | 'failed' | 'dismissed' | 'partial' | 'undone'
+// 卡上和刷新后留下的那一行用同一套说法。
+export type CardChip = { text: string; tone: string }
+export const CARD_CHIPS: Record<ConfirmState, CardChip> = {
+  pending: { text: '等你确认', tone: 'warn' },
+  submitting: { text: '提交中…', tone: '' },
+  reading: { text: '正在回读', tone: '' },
+  unverified: { text: '待核对', tone: 'warn' },
+  done: { text: '已改好', tone: 'ok' },
+  stale: { text: '没有保存', tone: 'danger' },
+  forbidden: { text: '没有权限', tone: 'danger' },
+  failed: { text: '没有保存', tone: 'danger' },
+  dismissed: { text: '没有提交', tone: '' },
+  partial: { text: '只存了一部分', tone: 'danger' },
+  undone: { text: '已撤回', tone: '' },
+}
+// undo：存好以后怎么撤回（只有改定制的卡有）；撤过了就去掉。
+export type ConfirmCardView = { action_id: string; card: ConfirmCard; state: ConfirmState; message?: string; acknowledged?: boolean; undo?: OfficialStep[] }
 
 export type DockMessage = {
   role: 'user' | 'assistant'
@@ -46,31 +66,20 @@ const nonEmpty = (value: unknown) => typeof value === 'string' && value.trim().l
 const plainObject = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 
-// 卡片只接受这两种形状；缺少提交所需的轮次或原值就不渲染。
+// 卡片只接受这三种形状；缺少提交所需的轮次或原值就不渲染。
 export function validateConfirmCard(card: unknown): { ok: true } | { ok: false; reason: string } {
   const value = card as Partial<ConfirmCard> & Record<string, unknown> | null
   if (!value || typeof value !== 'object' || value.card_version !== 1) return { ok: false, reason: 'invalid_card' }
   if (!nonEmpty(value.title) || !nonEmpty(value.owner_quote) || typeof value.can_confirm !== 'boolean') return { ok: false, reason: 'invalid_card' }
   if (value.kind === 'business_edit') {
-    const patch = value.patch
-    const original = value.expected_original
-    if (!nonEmpty(value.dataset_key) || !nonEmpty(value.row_key) || !plainObject(patch) || !plainObject(original)) {
-      return { ok: false, reason: 'invalid_card' }
-    }
-    const fields = Object.keys(patch)
-    if ('steps' in patch && (value.create !== true || value.dataset_key !== 'erpnext.document'
-      || fields.length !== 1 || !Array.isArray(patch.steps) || !patch.steps.length || patch.steps.length > 6
-      || patch.steps.some(step => !plainObject(step) || step.void || !plainObject(step.patch)
-        || !(nonEmpty(step.row_key) || nonEmpty(step.patch.doctype)))
-      || value.changes?.length !== patch.steps.length)) return { ok: false, reason: 'invalid_card' }
-    if (!fields.length) return { ok: false, reason: 'invalid_card' }
-    if (value.create === true) {
-      if (!nonEmpty(original.create_fingerprint)) return { ok: false, reason: 'invalid_card' }
-    } else if (fields.some((field) => !(field in original))) {
-      return { ok: false, reason: 'invalid_card' }
-    }
-    if (!Array.isArray(value.changes) || !Array.isArray(value.warnings)) return { ok: false, reason: 'invalid_card' }
-    return { ok: true }
+    const request = value.request
+    return nonEmpty(value.dataset_key) && plainObject(request) && nonEmpty(request.key) && Array.isArray(request.actions)
+      && request.actions.length && Array.isArray(value.changes) && value.changes.length && Array.isArray(value.warnings)
+      ? { ok: true } : { ok: false, reason: 'invalid_card' }
+  }
+  if (value.kind === 'customize') {
+    return Array.isArray(value.steps) && value.steps.length && Array.isArray(value.changes) && value.changes.length
+      && Array.isArray(value.warnings) ? { ok: true } : { ok: false, reason: 'invalid_card' }
   }
   if (value.kind === 'work_item_action') {
     const action = value.action as Record<string, unknown> | undefined
@@ -81,51 +90,15 @@ export function validateConfirmCard(card: unknown): { ok: true } | { ok: false; 
   return { ok: false, reason: 'invalid_card' }
 }
 
-// 确认时提交的请求：待办处理带卡片上的预览指纹；改账带卡片上的原值与所有者原话。
-// 编辑人不填，由保存入口取当前登录身份。
-export function confirmRequest(card: ConfirmCard, acknowledged: boolean) {
-  if (card.kind === 'work_item_action') {
-    return {
-      kind: 'work_item_action' as const,
-      body: {
-        item_key: card.item_key, action_id: card.action.action_id, note: card.note || null,
-        expected_preview_hash: card.preview_hash,
-      },
-    }
-  }
-  return {
-    kind: 'business_edit' as const,
-    body: {
-      dataset_key: card.dataset_key,
-      row_key: card.row_key,
-      patch: { ...card.patch },
-      expected_original: { ...card.expected_original },
-      ...(card.create ? { create: true } : {}),
-      reason: (nonEmpty(card.reason) ? card.reason!.trim() : `所有者在总管对话里确认，原话：${card.owner_quote}`).slice(0, 500),
-      acknowledge_warnings: card.warnings.length > 0 && acknowledged,
-    },
-  }
-}
-
-// 入口的回应 → 卡片状态：409 是待办刚变过或原值变了，不会盖掉别人的修改。
+// 入口拒绝 → 卡片状态：待办刚变过、单据刚被改过都不盖掉别人的修改（站内拦下回 417，待办入口回 409）。
 export function confirmOutcome(
   kind: ConfirmCard['kind'],
-  error: { status?: number; detail?: unknown } | null,
-  created = false,
+  error: { status?: number; detail?: unknown },
 ): { state: ConfirmState; message: string } {
-  if (!error) {
-    if (kind === 'work_item_action') return { state: 'done', message: '已按你的选择处理并回读，这条待办会从“要你处理”里消失。' }
-    if (created) return { state: 'done', message: '已新建并回读，单据时间线已留痕。' }
-    return { state: 'done', message: '已保存并回读，页面上能看到这次修改留痕。' }
-  }
   const detail = plainObject(error.detail) ? String(error.detail.message || '') : String(error.detail || '')
   if (error.status === 403) return { state: 'forbidden', message: '当前账号没有这项权限，没有写入任何数据。' }
-  if (error.status === 409) {
-    const fallback = kind === 'work_item_action'
-      ? '这条待办刚变过或已经处理了。'
-      : created
-        ? '这张单据已经建过或内容已变化。'
-        : '这条记录刚被改过。'
+  if ([404, 409, 417].includes(Number(error.status))) {
+    const fallback = kind === 'work_item_action' ? '这条待办刚变过或已经处理了。' : '这条记录刚被改过。'
     return {
       state: 'stale',
       message: `${detail || fallback}请再问一次总管，按最新情况重新出卡。`,
@@ -148,7 +121,6 @@ export function directorCards(
   isStreaming: () => boolean,
   persist: () => void,
   scrollToEnd: () => void,
-  applyBusinessEdit: typeof import('./api').applyBusinessEdit,
   applyWorkItemAction: typeof import('./api').applyWorkItemAction,
 ) {
   function insertCard(content: { confirm: ConfirmCardView }) {
@@ -175,109 +147,21 @@ export function directorCards(
   const receipts = new WeakMap<ConfirmCard, Record<string, any>>()
   const latest = (view: ConfirmCardView) => messages().find(m => m.confirm?.action_id === view.action_id)?.confirm
 
-  async function verifyDocument(doctype: string, name: string, patch: Record<string, any>, create: boolean, original = '',
-    check?: Record<string, any>, source?: string) {
-    const doc = await call<Record<string, unknown>>('frappe.client.get', { doctype, name })
-    if (doc.doctype !== doctype || doc.name !== name || doc.docstatus === 2) return false
-    if (original && original !== name && doc.amended_from !== original && patch.rename_to !== name && patch.merge_into !== name) return false
-    const matches = (actual: unknown, fields: unknown): boolean => plainObject(actual) && plainObject(fields)
-      && Object.entries(fields).every(([k, v]) => Object.prototype.hasOwnProperty.call(actual, k) && actual[k] === v)
-    if (patch.fields && !matches(doc, patch.fields)) return false
-    if (check) {
-      if (check.fields && !matches(doc, check.fields)) return false
-      if (check.status_not && (!doc.status || doc.status === check.status_not)) return false
-      for (const [table, count] of Object.entries(check.table_counts || {})) {
-        const rows = doc[table]
-        if (!Array.isArray(rows) || rows.length !== count) return false
-      }
-      for (const { table, index, values } of check.rows || []) {
-        const rows = doc[table]
-        if (!Array.isArray(rows) || !matches(rows[index], values)) return false
-      }
-      if (patch.rename_to || patch.merge_into) return name === (patch.rename_to || patch.merge_into)
-      if (patch.status && (check.status_not || check.fields?.status)) return true
-      if (patch.rows && (check.rows?.length || check.table_counts)) return true
-      if (create && check.fields?.docstatus == null) return false
-      if (create && patch.from) {
-        const children = Object.values(doc).filter(Array.isArray).flat().filter(plainObject)
-        if (!source || ![doc, ...children].some(item => Object.values(item).includes(source))) return false
-        return Object.entries(patch.tables || {}).every(([table, values]) => {
-          const records = doc[table]
-          return Array.isArray(values) && Array.isArray(records) && values.every(({ row, _delete, ...fields }) => {
-            const found = records.filter(item => Object.values(item).includes(row))
-            return _delete ? !found.length : found.length === 1 && matches(found[0], fields)
-          })
-        })
-      }
-    }
-    if (create) {
-      if (patch.doctype !== doctype || !patch.fields || (!check && patch.submit != null && doc.docstatus !== Number(patch.submit))) return false
-      return Object.entries(patch.tables || {}).every(([table, values]) => {
-        const records = doc[table]
-        return Array.isArray(values) && Array.isArray(records) && records.length === values.length
-          && values.every((fields, i) => matches(records[i], fields))
-      })
-    }
-    if (patch.docstatus != null && doc.docstatus !== patch.docstatus) return false
-    if (patch.status != null && doc.status !== patch.status) return false
-    if (!patch.rows?.length) return Boolean(patch.fields && Object.keys(patch.fields).length || patch.docstatus != null || patch.status != null)
-    const children = Object.values(doc).filter(Array.isArray).flat().filter(plainObject)
-    return patch.rows.every(({ row, ...fields }: Record<string, unknown>) => {
-      const line = children.find(child => child.name === row)
-      return Boolean(line) && matches(line, fields)
-    })
-  }
-
-  async function verify(card: ConfirmCard) {
+  async function verify(card: Extract<ConfirmCard, { kind: 'work_item_action' }>) {
     const result = receipts.get(card)
-    if (card.kind === 'work_item_action') {
-      if (result?.item_key !== card.item_key || result?.action?.action_id !== card.action.action_id) return false
-      const read = result.readback
-      if (result.status === 'handed_off' && read?.owner_words?.feedback_id) {
-        const reply = await call<{ content: string }>('frappe.client.get', {
-          doctype: 'Comment', name: read.owner_words.feedback_id,
-        })
-        const meta = dutyCommentMeta(reply.content)
-        return !!result.actor && meta?.actor === result.actor && meta?.item_key === card.item_key
-          && meta?.event_key === read.owner_words.event_key && meta?.text === card.note.trim()
-      }
-      return result.status === 'applied' && (read?.verified === true || read?.formal_readback_verified === true)
+    if (result?.item_key !== card.item_key || result?.action?.action_id !== card.action.action_id) return false
+    const read = result.readback
+    // 通用版交件时服务端已当场回读过待办和那句话；它是普通评论，没有下面要比的标记（#4823）。
+    if (result.status === 'handed_off' && read?.owner_words?.verified === true) return true
+    if (result.status === 'handed_off' && read?.owner_words?.feedback_id) {
+      const reply = await call<{ content: string }>('frappe.client.get', {
+        doctype: 'Comment', name: read.owner_words.feedback_id,
+      })
+      const meta = dutyCommentMeta(reply.content)
+      return !!result.actor && meta?.actor === result.actor && meta?.item_key === card.item_key
+        && meta?.event_key === read.owner_words.event_key && meta?.text === card.note.trim()
     }
-    if (result && (!result.saved || result.dataset_key !== card.dataset_key || (!card.create && result.row_key !== card.row_key))) return false
-    if (card.create && Array.isArray(card.patch.steps)) {
-      const steps = card.patch.steps
-      const refs = result?.step_refs
-      if (!steps.length || !Array.isArray(refs) || refs.length !== steps.length) return false
-      const checks = await Promise.all(steps.map(({ row_key, patch }, i) => {
-        const ref = refs[i]
-        const row = String(row_key || '').replace(/^erpnext\.document:/, '')
-        const pos = row.indexOf(':')
-        const dt = row ? row.slice(0, pos) : patch.doctype
-        if (!nonEmpty(ref?.name) || ref.doctype !== dt || (row && pos < 1)) return false
-        const source = patch.from?.name
-        const origin = source?.startsWith('$') ? refs[Number(source.slice(1)) - 1]?.name : source
-        return verifyDocument(dt, ref.name, patch, !row, row.slice(pos + 1), ref.check, origin)
-      }))
-      return checks.every(Boolean)
-    }
-    const patch = result?.preview?.normalized_patch || card.patch
-    // 自动编号的新单不能靠名称片段、备注或近似金额认领。回执丢失只凭明确主键查证。
-    const explicit = patch.doctype && patch.fields?.name ? patch.doctype + ':' + patch.fields.name : ''
-    const row = card.create ? result?.row_key || explicit : card.row_key
-    if (!row) return false
-    // 新建预览不是落账结果。用回执中的单据地址直接读原单，对照提交的字段和子表。
-    if (card.dataset_key === 'erpnext.document') {
-      const key = String(row).replace(/^erpnext\.document:/, '')
-      const pos = key.indexOf(':')
-      if (pos < 1 || !key.slice(pos + 1)) return false
-      const doctype = key.slice(0, pos), name = key.slice(pos + 1)
-      return verifyDocument(doctype, name, patch, !!card.create)
-    }
-    const { data } = await previewBusinessEdit({ dataset_key: card.dataset_key, row_key: row, patch })
-    if (data?.row_key !== row || data?.dataset_key !== card.dataset_key || !data?.original_row) return false
-    const original = data.original_row
-    return Object.keys(patch).every(field => Object.prototype.hasOwnProperty.call(original, field)
-      && JSON.stringify(original[field]) === JSON.stringify(patch[field]))
+    return result.status === 'applied' && (read?.verified === true || read?.formal_readback_verified === true)
   }
 
   async function confirmCard(view: ConfirmCardView, acknowledged: boolean) {
@@ -285,23 +169,67 @@ export function directorCards(
     if (!confirm || confirm !== view || !confirm.card.can_confirm || !erpnextBoot.value?.user) return
     const { action_id: id, card } = confirm
     const retryRead = confirm.state === 'unverified'
-    if (!retryRead && !erpnextBoot.value.bizhub_page_write) return
+    // 改定制由官方按本人权限把关，不看“页面写账”那个角色。
+    if (!retryRead && card.kind !== 'customize' && !erpnextBoot.value.bizhub_page_write) return
     if (!retryRead && confirm.state !== 'pending' && confirm.state !== 'failed') return
-    if (!retryRead && card.kind === 'business_edit' && card.warnings.length && !acknowledged) return
+    if (!retryRead && card.kind !== 'work_item_action' && card.warnings.length && !acknowledged) return
     const account = erpnextBoot.value
     const current = () => erpnextBoot.value === account && latest(view)?.card === card
+    const refresh = () => Promise.all(Array.from(activeReadbacks, (read) => read()))
+    if (card.kind === 'customize') {
+      updateConfirm(id, { state: retryRead ? 'reading' : 'submitting', acknowledged, message: '正在回读…' })
+      try {
+        const saved = retryRead ? await officialSaved(card.steps) : true
+        const undo = retryRead ? undefined : await saveOfficial(card.steps)
+        await refresh().catch(() => {})
+        if (!current()) return
+        updateConfirm(id, saved ? { state: 'done', message: '已保存。', undo }
+          : saved === null ? { state: 'unverified', message: '没收到结果，请到那一页看有没有新加出来，没有再重新说一次。' }
+            : { state: 'failed', message: '核过了，刚才没有存进去，可以再点一次。' })
+      } catch (reason) {
+        if (!current()) return
+        const { status, message, undo } = reason as { status?: number; message: string; undo?: OfficialStep[] }
+        // 几步里断在中间：前面存进去的如实说，给“撤回”，不让人再点一次把前面的重复存一遍。
+        updateConfirm(id, undo?.length ? { state: 'partial', undo, message: `前 ${undo.length} 步存好了，后面没存成：${message}` }
+          : status && status < 500 ? { state: status === 403 ? 'forbidden' : status === 417 || status === 404 ? 'stale' : 'failed', message }
+            : { state: 'unverified', message: '没收到结果，点“重新核对”看存进去没有，先别另外再改一次。' })
+      }
+      return
+    }
+    if (card.kind === 'business_edit') {
+      // 站内同一事务里写完并逐栏回读过，回“已办”就是写成了。没收到回执时只试办不写：写成过的会认出这张卡。
+      updateConfirm(id, { state: retryRead ? 'reading' : 'submitting', acknowledged, message: '正在回读…' })
+      try {
+        const status = await pageApply(card.request, retryRead)
+        if (status === 'preview') {
+          if (current()) updateConfirm(id, { state: 'failed', message: '核过了，刚才没有写进去，可以再点一次。' })
+          return
+        }
+        if (card.dataset_key === 'owner_thresholds') await reloadBusinessRules().catch(() => {})
+        await refresh().catch(() => {})
+        if (current()) updateConfirm(id, { state: 'done', message: '已保存，结果已核对。' })
+      } catch (reason) {
+        if (!current()) return
+        const status = (reason as { status?: number }).status
+        updateConfirm(id, status && status < 500 ? confirmOutcome(card.kind, { status, detail: refusalText(reason) })
+          : { state: 'unverified', message: '没收到结果，点“重新核对”看写成没有，切勿另外再办一次。' })
+      }
+      return
+    }
     if (!retryRead) {
       updateConfirm(id, { state: 'submitting', acknowledged })
-      const request = confirmRequest(card, acknowledged)
       try {
-        const response = request.kind === 'work_item_action' ? await applyWorkItemAction(request.body) : await applyBusinessEdit(request.body)
+        const response = await applyWorkItemAction({
+          item_key: card.item_key, action_id: card.action.action_id, note: card.note || null,
+          expected_preview_hash: card.preview_hash,
+        })
         if (!current()) return
         receipts.set(card, response.data)
       } catch (reason: any) {
         if (!current()) return
         const status = reason?.response?.status
         if ([400, 403, 409, 422].includes(status)) {
-          updateConfirm(id, confirmOutcome(card.kind, { status, detail: reason.response.data?.detail }, card.kind === 'business_edit' && !!card.create))
+          updateConfirm(id, confirmOutcome(card.kind, { status, detail: reason.response.data?.detail }))
           return
         }
       }
@@ -310,15 +238,27 @@ export function directorCards(
     updateConfirm(id, { state: 'reading', message: '正在回读…' })
     let verified = false
     try {
-      const [matches] = await Promise.all([verify(card), ...Array.from(activeReadbacks, refresh => refresh())])
+      const [matches] = await Promise.all([verify(card), refresh()])
       verified = matches
     } catch { /* 保持待核对，重读不触发提交 */ }
     if (!current()) return
     if (verified) {
       receipts.delete(card)
-      updateConfirm(id, { state: 'done', message: card.kind === 'work_item_action' ? '已处理，结果已核对。' : '已保存，结果已核对。' })
-    } else updateConfirm(id, { state: 'unverified', message: card.kind === 'business_edit' && card.create && !receipts.has(card)
-      ? '没收到新单号，请先核对原单，切勿重复新建。' : '结果待核对' })
+      updateConfirm(id, { state: 'done', message: '已处理，结果已核对。' })
+    } else updateConfirm(id, { state: 'unverified', message: '结果待核对' })
+  }
+
+  async function undoCard(confirm: ConfirmCardView) {
+    const { action_id: id, state } = confirm
+    if (latest(confirm) !== confirm || (state !== 'done' && state !== 'partial') || !confirm.undo?.length) return
+    updateConfirm(id, { state: 'reading', message: '正在撤回…' })
+    try {
+      await undoOfficial(confirm.undo)
+      await Promise.all(Array.from(activeReadbacks, (read) => read())).catch(() => {})
+      updateConfirm(id, { state: 'undone', undo: undefined, message: '已撤回，和改之前一样。' })
+    } catch (reason) {
+      updateConfirm(id, { state, message: (reason as Error).message })
+    }
   }
 
   function dismissCard(confirm: ConfirmCardView) {
@@ -326,7 +266,7 @@ export function directorCards(
     updateConfirm(confirm.action_id, { state: 'dismissed', message: '你选了不提交，没有写入任何数据。' })
   }
 
-  return { insertCard, confirmCard, dismissCard }
+  return { insertCard, confirmCard, undoCard, dismissCard }
 }
 
 type DockStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>

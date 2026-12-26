@@ -1,18 +1,15 @@
 """ERPNext 单据挂原图（A2）：按单据的来源键找回当初的群图片和原件，交写账口建成 Frappe 私有附件。
 
-一条路，新单和老单共用：
 - 写账：同模块的记账客户端 ``ErpClient.apply`` 提交前调 ``with_source_attachments``，放得下的图随同一个
   请求交给扩展包 ``bizhub_erp.ledger_apply.apply``，单和图在同一个事务里建成；放不下的、以及重放（已办过）时没挂上的，
   记完账紧接着由 ``finish_source_attachments`` 用扩展包的 ``attach`` 动作分批补上。补挂时账本暂时连不上就照样报
   “暂时不可用”，这笔记账整笔等账本恢复后重来（重来时单据认作已办过，只补缺的图），不会悄悄漏掉。
-- 老单补挂：决定包 ``erp_source_attachments``（预览 → 执行 → 回读），按同一个 ``source_refs`` 找图，走写账口的
-  ``attach`` 动作。
 
 找图规则（只认来源，不猜）：
 1. 来源键或动作声明中的消息引用 ``msg:<编号>``。来源键可能套几层编码，例如
    ``bos:<单据类型>:src:<编码后的来源>``。
 2. ERPNext 单据的来源消息栏及群往来记录的正式挂接。
-3. 切换前的单据用 ERPNext 私有迁移原档，补挂和指纹核对复用已有迁移补挂入口。
+3. 切换前的单据用 ERPNext 私有迁移原档。
 群原图交原图读取入口，其他原件也保留原始字节。
 """
 
@@ -22,22 +19,18 @@ import base64
 import hashlib
 import json
 import logging
-import mimetypes
 import re
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, Iterable, Mapping
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Iterable
 from urllib.parse import unquote
 
-_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
-PACK_VERSION = "erp_source_attachments.v1"
-PRODUCTION_ATTACHMENT_PACK_VERSION = "erp_production_source_attachments.v1"
 PRODUCTION_DOCUMENTS = ("Production Run", "Processing Task")
 CLASSIFICATION_METHOD = "bizhub_erp.files.apply_attachment_classification_batch"
 CLASSIFICATION_FIELDS = [
@@ -46,10 +39,9 @@ CLASSIFICATION_FIELDS = [
 CLASSIFICATION_FILTERS = [
     ["is_folder", "=", 0], ["file_name", "not like", "legacy-%.json"], ["file_url", "not like", "%-source-file.json"],
 ]
-PACK_BATCH = 100
 # 请求体上限：ERPNext 门口 nginx 50MB；Frappe 普通接口按站点 max_file_size，正式和测试站点都没设，即 25MB。
 # 附件转成 base64 放进 JSON 约大三分之一，所以原文件合计压在 12MB（上线约 16MB），单个文件不超过 10MB；
-# 超出的不带（新单）或拆到下一批（补挂包）。
+# 超出的不带（新单）或拆到下一批（记完账补挂）。
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_REQUEST_BYTES = 12 * 1024 * 1024
 MAX_DOCUMENTS_PER_REQUEST = 20
@@ -176,6 +168,12 @@ _MSG_RE = re.compile(r"(?<![A-Za-z0-9_])msg:(\d+)")
 _LEGACY_ROWS = frozenset({"sales_orders", "procurements", "procurement_payments", "sales_payments", "tax_invoices"})
 _LEGACY_ALIASES = {"sales:orders": "sales_orders", "sales:payments": "sales_payments",
                    "sales:tax_invoices": "tax_invoices"}
+
+
+def _ledger():
+    from .erpnext_client import ErpClient
+
+    return ErpClient.from_settings()
 
 
 @dataclass
@@ -334,8 +332,10 @@ async def _message_files(
     when = str(found.get("time") or "")
     stamp = f" {when[:10]} {when[11:13]}{when[14:16]}" if len(when) >= 16 else ""
     from backend.modules.platform.source_ingress.public import message_store
-    from .erpnext_client import LedgerUnavailable
+    from .erpnext_client import LedgerError, LedgerUnavailable
 
+    # 自己投的、发给收件邮箱的不是群里的图：以前也叫“群图片”，没有微信群的公司看不懂。
+    kind = "原图" if found.get("group") == message_store.DIRECT_GROUP else "群图片"
     urls = {}
     if found["files"]:
         lookup = erp or _ledger()
@@ -349,14 +349,14 @@ async def _message_files(
                 ])
                 urls = {r["content_hash"]: r["file_url"] for r in rows if r.get("content_hash")
                         and (r.get("file_url") or "").startswith("/private/files/")}
-        except LedgerUnavailable:
+        except (LedgerError, LedgerUnavailable):  # 记账的人自己看不到收件附件时，把原图内容一起交
             logger.warning("Could not read the private attachment reference for message %s", message_id)
         finally:
             if erp is None:
                 await lookup.close()
     originals = []
     for position, item in enumerate(found["files"], start=1):
-        original = SourceFile(f"群图片{stamp} 第{position}张{item['suffix']}", item["content"])
+        original = SourceFile(f"{kind}{stamp} 第{position}张{item['suffix']}", item["content"])
         originals.append(SourceFile(original.file_name, original.content, urls.get(original.content_hash)))
     return originals
 
@@ -499,8 +499,11 @@ def with_source_messages(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
-# 记成单的动作（建并提交、从发货单开销售单、改单、办公记录、导入单据）；主数据、批次、改栏、评论不挂消息。
-_DOCUMENT_OPS = frozenset({"submit", "invoice_from", "amend", "office_sync", "import_document"})
+# 记成单的动作（建并提交、从发货单开销售单、改单、办公记录、导入单据、站内生产轮次与加工任务）；主数据、批次、改栏、评论不挂消息。
+_DOCUMENT_OPS = frozenset({
+    "submit", "invoice_from", "amend", "office_sync", "import_document",
+    "production_upsert", "production_growth_daily", "production_processing_tasks", "production_confirm_stage",
+})
 
 
 def acting_message_ids() -> list[int]:
@@ -522,9 +525,9 @@ def source_message_documents(actions: list[dict[str, Any]]) -> list[tuple[str, s
         doc = action.get("doc") if isinstance(action.get("doc"), dict) else {}
         if action.get("op") not in _DOCUMENT_OPS:
             continue
-        ref = str(action.get("ref") or doc.get("bizhub_source_key") or "")
-        numbers = message_ids([*source_texts(str(doc.get("bizhub_source_key") or ""), action.get("sources") or ()),
-                               f"msg:{doc.get(SOURCE_MESSAGE_FIELD) or ''}"])
+        ref = str(action.get("ref") or doc.get("bizhub_source_key") or action.get("bizhub_source_key") or action.get("name") or "")
+        numbers = message_ids([*source_texts(str(doc.get("bizhub_source_key") or action.get("bizhub_source_key") or ""), action.get("sources") or ()),
+                               f"msg:{doc.get(SOURCE_MESSAGE_FIELD) or action.get('source_ref') or ''}"])
         numbers += [number for number in acting if number not in numbers]
         if ref and action.get("doctype") and numbers:
             found.append((ref, str(action["doctype"]), numbers))
@@ -708,8 +711,9 @@ async def with_source_attachments(
     declared = {id(action): sources for action, sources in pairs}
     plan = AttachmentPlan()
     submits = [action for action in actions
-               if (action.get("op") == "submit" or (action.get("op") == "office_sync" and action.get("doctype") == "Note"))
-               and (action.get("doc") or {}).get("bizhub_source_key")]
+               if ((action.get("op") == "submit" or (action.get("op") == "office_sync" and action.get("doctype") == "Note"))
+                   and (action.get("doc") or {}).get("bizhub_source_key"))
+               or action.get("op") in {"production_upsert", "production_growth_daily", "production_processing_tasks", "production_confirm_stage"}]
     if not submits:
         return actions, {}, plan
     payload = _Payload()
@@ -717,14 +721,16 @@ async def with_source_attachments(
     try:
         for action in submits:
             doc = action.get("doc") or {}
-            refs = await source_refs(None, doc["bizhub_source_key"], sources=declared.get(id(action), ()),
+            source_key = str(doc.get("bizhub_source_key") or action.get("bizhub_source_key") or "")
+            refs = await source_refs(None, source_key, sources=declared.get(id(action), ()),
                                      document={**doc, "doctype": action["doctype"]})
             files = await load_files(None, refs, erp=erp) if refs else []
             if not files:
                 continue
             inline = payload.refs(files)
             refs_by_action[id(action)] = inline
-            plan.entries.append((str(action.get("ref") or doc["bizhub_source_key"]), str(action["doctype"]), files,
+            ref_key = str(action.get("ref") or source_key or action.get("name") or "")
+            plan.entries.append((ref_key, str(action["doctype"]), files,
                                  {item.digest for item in files if item.digest[:16] in inline}))
     except Exception:  # noqa: BLE001 - 找图失败不挡记账；补挂包回读能看到还差哪些。
         logger.warning("source attachments skipped for ledger apply", exc_info=True)
@@ -768,13 +774,19 @@ async def finish_source_attachments(erp: Any, plan: AttachmentPlan, result: dict
     if not plan.entries or result.get("status") not in {"applied", "already_done"}:
         return 0
     created = result.get("created") or {}
+    prod_docs = result.get("production_documents") or ()
     replay = result.get("status") == "already_done"
     wanted: list[tuple[str, str, list[SourceFile]]] = []
     for key, doctype, files, inline in plan.entries:
-        name = created.get(key)
         rest = files if replay else [item for item in files if item.digest not in inline]
-        if name and rest:
+        if not rest:
+            continue
+        if name := created.get(key):
             wanted.append((doctype, str(name), rest))
+        elif key in {"growth_daily", "processing_tasks"}:
+            for row in prod_docs:
+                if row.get("doctype") == doctype and row.get("name"):
+                    wanted.append((doctype, str(row["name"]), rest))
     if not wanted:
         return 0
     have: set[tuple[str, str, str]] = set()
@@ -796,227 +808,6 @@ async def finish_source_attachments(erp: Any, plan: AttachmentPlan, result: dict
 # ---------------------------------------------------------------- 老单补挂（决定包：预览 → 执行 → 回读）
 
 
-@dataclass(frozen=True)
-class AttachmentPack:
-    reviewer: str
-    documents: tuple[tuple[str, str], ...]   # (单据类型, 单号)
-    remaining_before: int
-
-
-def _ledger():
-    from .erpnext_client import ErpClient
-
-    return ErpClient.from_settings()
-
-
-def _missing_files(files: list[SourceFile], attached: set[str]) -> list[SourceFile]:
-    return [item for item in files if item.content_hash not in attached]
-
-
-async def _attached_hashes(erp, doctypes):
-    attached = {}
-    for row in await erp.list("File", fields=["attached_to_doctype", "attached_to_name", "content_hash"],
-                              filters=[["attached_to_doctype", "in", list(doctypes)], ["is_private", "=", 1]], live=True):
-        key = (row["attached_to_doctype"], row["attached_to_name"])
-        attached.setdefault(key, set()).add(row["content_hash"])
-    return attached
-
-
-def _recorded_sha256(record: Any, file_name: str) -> set[str]:
-    """老记录 JSON 里文件名对上的原件引用登记的 SHA-256（搬迁的 ``media_ref``：``filename`` 或路径末段）。"""
-    if not isinstance(record, dict):
-        return set()
-    refs = [ref for source in record.get("sources") or () if isinstance(source, dict)
-            for ref in source.get("files") or ()]
-    if isinstance(pdf := record.get("optional_original_pdf"), dict):
-        refs += [{"path": path, "sha256": pdf.get("sha256")} for path in pdf.get("paths") or ()]
-    found = set()
-    for ref in refs:
-        ref = {"path": ref} if isinstance(ref, str) else ref
-        if not isinstance(ref, dict):
-            continue
-        name = ref.get("filename") or PurePosixPath(str(ref.get("path") or "").replace("\\", "/")).name
-        checksum = str(ref.get("sha256") or "").lower()
-        if name == file_name and _SHA256_RE.fullmatch(checksum):
-            found.add(checksum)
-    return found
-
-
-def _json_or_none(content: bytes) -> Any:
-    try:
-        return json.loads(content)
-    except ValueError:
-        return None
-
-
-def _fingerprint(content: bytes) -> dict[str, Any]:
-    return {"sha256": hashlib.sha256(content).hexdigest(), "md5": hashlib.md5(content, usedforsecurity=False).hexdigest(),
-            "size": len(content), "text_page": content[:512].lstrip()[:1] in (b"<", b"{", b"[")}
-
-
-def _not_original(file_name: str, site: Mapping[str, Any]) -> str | None:
-    """文件名说是图片、PDF、表格这类文件，内容却是空的或网页、文字：说清楚为什么不像原件；看着像的返回 None。"""
-    kind = mimetypes.guess_type(file_name)[0]
-    if not kind or kind.startswith("text/") or kind.endswith(("json", "xml")):
-        return None
-    if not site["size"]:
-        return f"内容是空的，不是{kind}原件"
-    if site["text_page"]:
-        return f"内容开头是网页或文字，不是{kind}原件"
-    return None
-
-
-async def _historical_originals(erp, doctype, name, source_key, *, issues):
-    """Read migrated business evidence with an exact archived source and matching business link."""
-    parent = [["attached_to_doctype", "=", doctype], ["attached_to_name", "=", name], ["is_private", "=", 1]]
-    rows = await erp.list("File", fields=["name", "file_url", "bizhub_source_key"], live=True,
-                          filters=[*parent, ["is_folder", "=", 0]])
-    archives = {row["name"]: row for row in rows if re.fullmatch(
-        r"opening:(business_evidence_assets|mail_attachments):[1-9][0-9]*", row.get("bizhub_source_key") or "",
-    )}
-    if not archives:
-        return [], set()
-    direct_urls = {row["file_url"] for row in rows if row["name"] not in archives}
-    raw = await erp.list("File", fields=["file_name", "file_url", "attached_to_name"], live=True, filters=[
-        ["attached_to_doctype", "=", "File"], ["attached_to_name", "in", list(archives)],
-        ["is_private", "=", 1], ["is_folder", "=", 0], ["bizhub_source_key", "is", "not set"],
-        ["file_url", "like", "/private/files/legacy/%"],
-    ])
-    files, records, attached_hashes = {}, {}, set()
-    for item in raw:
-        archive = item["attached_to_name"]
-        if archive not in records:
-            location = archives[archive]
-            url = str(location["file_url"] or "")
-            content = await erp.read_private_file(url) if url.startswith("/private/files/") else None
-            record = _json_or_none(content) if content else None
-            key = location["bizhub_source_key"]
-            fact = next((fact for fact in (record.get("sources") or ())
-                         if isinstance(fact, dict) and fact.get("key") == key.removeprefix("opening:")
-                         and isinstance(fact.get("original"), dict)), None) if isinstance(record, dict) else None
-            original = fact["original"] if fact is not None else {}
-            linked = isinstance(record, dict) and any(
-                isinstance(target, dict) and (target.get("doctype"), target.get("name")) == (doctype, name)
-                for target in (record.get("also_attach_to") or ())
-            )
-            records[archive] = {"sources": [fact]} if (linked and record.get("key") == key and
-                str(original.get("id")) == key.rsplit(":", 1)[1] and (
-                key.startswith("opening:mail_attachments:") or original.get("asset_kind") == "managed_upload"
-                or original.get("mail_attachment_id")
-            )) else None
-        record = records[archive]
-        filename, url = item["file_name"], item["file_url"]
-        issue = {"source": source_key, "path": filename}
-        if record is None:
-            issues.append({**issue, "reason": "无法核实迁移原件与该单据的来源关系"})
-            continue
-        content = await erp.read_private_file(url)
-        if not content:
-            issues.append({**issue, "reason": "迁移原件无法读取"})
-            continue
-        fingerprint = _fingerprint(content)
-        expected = _recorded_sha256(record, filename)
-        if expected != {fingerprint["sha256"]} or _not_original(filename, fingerprint):
-            issues.append({**issue, "reason": "迁移原件内容与来源记录不符"})
-            continue
-        if len(content) > MAX_FILE_BYTES:
-            issues.append({**issue, "reason": "迁移原件超过附件上限"})
-            continue
-        files.setdefault(fingerprint["sha256"], _original(filename, content))
-        if url in direct_urls:
-            attached_hashes.add(fingerprint["md5"])
-    return list(files.values()), attached_hashes
-
-
-async def _attachment_rows(db, erp, wanted=None):
-    """逐单比较来源原件和账本私有附件；已审名单也返回已经补齐的单，重送可安全跳过。"""
-    attached = await _attached_hashes(erp, DOCTYPES)
-    for doctype in DOCTYPES:
-        filters = [["docstatus", "=", 1], ["bizhub_source_key", "is", "set"]]
-        if wanted is not None:
-            names = [name for kind, name in wanted if kind == doctype]
-            if not names:
-                continue
-            filters.append(["name", "in", names])
-        fields = ["name", "bizhub_source_key"]
-        if doctype in SOURCE_MESSAGE_DOCTYPES:
-            fields.append(SOURCE_MESSAGE_FIELD)
-        for doc in await erp.list(doctype, fields=fields, filters=filters, live=True):
-            source_key = doc["bizhub_source_key"]
-            key = (doctype, doc["name"])
-            refs = await source_refs(db, source_key, erp=erp, document={**doc, "doctype": doctype})
-            issues: list[dict[str, Any]] = []
-            files = await load_files(db, refs, file_issues=issues, erp=erp)
-            originals = []
-            original_hashes = set()
-            if _legacy_row(source_key) or source_key.startswith(("opening:", "bizhub:vat_invoice:")):
-                originals, original_hashes = await _historical_originals(erp, *key, source_key, issues=issues)
-            missing = _missing_files(list({item.digest: item for item in (*originals, *files)}.values()),
-                                     attached.get(key, set()) | original_hashes)
-            if missing or issues or wanted is not None:
-                yield key, len(refs.messages), len(refs.assets) + len(refs.mail_attachments) + len(originals), missing, issues
-
-
-async def derive_attachment_pack(db: AsyncSession, *, reviewer: str) -> AttachmentPack:
-    if not str(reviewer or "").strip():
-        raise ValueError("reviewer_required")
-    erp = _ledger()
-    try:
-        pending = [key async for key, _, _, _, _ in _attachment_rows(db, erp)]
-    finally:
-        await erp.close()
-    return AttachmentPack(str(reviewer).strip(), tuple(pending[:PACK_BATCH]), len(pending))
-
-
-async def preview_attachment_pack(db: AsyncSession, pack: AttachmentPack) -> dict[str, Any]:
-    """逐单列出来源数、尚未补齐的文件数和不能核对的来源。"""
-    erp = _ledger()
-    try:
-        planned = [{"doctype": doctype, "name": name, "images": images,
-                    "originals": originals, "missing_files": len(missing), "file_issues": issues}
-                   async for (doctype, name), images, originals, missing, issues in _attachment_rows(db, erp, pack.documents)]
-    finally:
-        await erp.close()
-    errors = [] if len(planned) == len(pack.documents) else ["pack_changed"]
-    return {"status": "blocked" if errors else "ready", "errors": errors, "pack_version": PACK_VERSION,
-            "batch": len(planned), "remaining_before": pack.remaining_before, "documents": planned}
-
-
-async def apply_attachment_pack(db: AsyncSession, pack: AttachmentPack, *, confirmed: bool = False) -> dict[str, Any]:
-    if not confirmed:
-        return {"applied": False, "error": "attachment_pack_confirmation_required"}
-    preview = await preview_attachment_pack(db, pack)
-    if preview["status"] != "ready":
-        return {"applied": False, "preview_errors": preview["errors"]}
-    erp = _ledger()
-    attached, skipped, documents = 0, [], []
-    try:
-        async for (doctype, name), _, _, missing, issues in _attachment_rows(db, erp, pack.documents):
-            if missing:
-                documents.append((doctype, name, missing))
-            if issues:
-                skipped.append(name)
-        for actions, files in _attach_batches(documents):
-            attached += len((await erp.apply(actions, files=files)).get("attached") or [])
-    finally:
-        await erp.close()
-    return {"applied": True, "documents": len(pack.documents), "attached": attached, "no_readable_file": skipped,
-            "readback": await readback_attachments(db)}
-
-
-async def readback_attachments(db: AsyncSession) -> dict[str, Any]:
-    """缺文件和来源未能核对的单都保留在待办。"""
-    erp = _ledger()
-    by_type: dict[str, int] = {}
-    try:
-        async for (doctype, _), _, _, _, _ in _attachment_rows(db, erp):
-            by_type[doctype] = by_type.get(doctype, 0) + 1
-    finally:
-        await erp.close()
-    return {"status": "pending" if by_type else "clean", "missing": sum(by_type.values()),
-            "missing_by_doctype": by_type, "scope": "erpnext_source_attachments"}
-
-
 def production_sources(document):
     if document["doctype"] == "Processing Task":
         detail = str(document.get("source_detail") or "")
@@ -1027,154 +818,3 @@ def production_sources(document):
         document.get("plan_source_message"), document.get("lift_plan_source_message"),
         *(row.get("source_message") for row in document.get("stages", ())),
     )) if str(number).isdecimal()]
-
-
-async def _private_hashes(erp, doctype, name):
-    return {row["content_hash"] for row in await erp.list(
-        "File", fields=["content_hash"], filters=[
-            ["attached_to_doctype", "=", doctype], ["attached_to_name", "=", name], ["is_private", "=", 1],
-        ], live=True,
-    )}
-
-
-async def attach_production_sources(erp, document, *, sources=(), preview=False, files=None):
-    """One native File writer for new production events and reviewed backfill."""
-    key = document["bizhub_source_key"]
-    if files is None:
-        sources = sources or production_sources(document)
-        if not message_ids(source_texts(key, sources)):
-            return 0
-        refs = await source_refs(None, key, sources=sources, document=document)
-        files = await load_files(None, refs, erp=erp) if refs else []
-    if not files:
-        return 0
-    doctype, name = document["doctype"], document["name"]
-    have = await _private_hashes(erp, doctype, name)
-    missing = _missing_files(files, have)
-    if not preview:
-        for actions, payload in _attach_batches([(doctype, name, [item for item in missing if item.file_url])]):
-            await erp.apply(actions, files=payload)
-        for item in missing:
-            if item.file_url:
-                continue
-            await erp.upload_private_file(doctype, name, item.file_name, item.content, classify=False)
-        await classify_document_attachments(erp, {doctype: {name}})
-    return len(missing)
-
-
-async def derive_production_attachment_pack(db, *, reviewer):
-    """Review documents whose private source attachments are incomplete."""
-    if not str(reviewer or "").strip():
-        raise ValueError("reviewer_required")
-    erp = _ledger()
-    try:
-        attached = await _attached_hashes(erp, PRODUCTION_DOCUMENTS)
-        documents = []
-        for doctype in PRODUCTION_DOCUMENTS:
-            for row in await erp.list(doctype, fields=["name"], filters=[
-                ["docstatus", "<", 2], ["bizhub_source_key", "is", "set"],
-            ], order_by="name asc"):
-                doc = await erp.get(doctype, row["name"])
-                refs = await source_refs(db, doc["bizhub_source_key"], sources=production_sources(doc), document=doc)
-                if refs:
-                    have = attached.get((doctype, row["name"]))
-                    if have:
-                        issues = []
-                        files = await load_files(db, refs, file_issues=issues, erp=erp)
-                        if not issues and not _missing_files(files, have):
-                            continue
-                    documents.append({"doctype": doctype, "name": doc["name"], "source": doc["bizhub_source_key"],
-                                      "messages": refs.messages, "assets": refs.assets,
-                                      "mail_attachments": refs.mail_attachments,
-                                      **({"unresolved_messages": refs.unresolved_messages} if refs.unresolved_messages else {})})
-        return {"pack_version": PRODUCTION_ATTACHMENT_PACK_VERSION, "site": erp.site_identity,
-                "reviewer": reviewer, "documents": documents[:PACK_BATCH], "remaining_before": len(documents)}
-    finally:
-        await erp.close()
-
-
-async def _production_attachment_rows(db, erp, pack):
-    from .erpnext_client import LedgerError
-
-    if (pack.get("pack_version") != PRODUCTION_ATTACHMENT_PACK_VERSION or pack.get("site") != erp.site_identity
-            or not pack.get("reviewer") or len(pack["documents"]) > PACK_BATCH):
-        raise LedgerError("请使用本站点审过的生产原图名单")
-    for row in pack["documents"]:
-        if row["doctype"] not in PRODUCTION_DOCUMENTS:
-            raise LedgerError("生产原图名单只能包含生产轮次和加工任务")
-        doc = await erp.get(row["doctype"], row["name"])
-        refs = await source_refs(db, doc["bizhub_source_key"], sources=production_sources(doc), document=doc)
-        if (int(doc["docstatus"]) == 2 or doc["bizhub_source_key"] != row["source"]
-                or refs != SourceRefs(row["messages"], row["assets"], row["mail_attachments"],
-                                      row.get("unresolved_messages", []))):
-            raise LedgerError("生产单据或原图来源已变，请重新预览")
-        issues: list[dict[str, Any]] = []
-        files = await load_files(db, refs, file_issues=issues, erp=erp)
-        hashes = sorted(item.digest for item in files)
-        if "decision_digest" in pack and (
-            not files or hashes != row.get("hashes") or ("needs_review" in pack and issues)
-        ):
-            raise LedgerError("生产原图内容已变，请重新预览")
-        yield {**row, "hashes": hashes}, doc, files, issues
-
-
-async def preview_production_attachment_pack(db, pack):
-    from .erpnext_client import LedgerError, digest
-
-    erp = _ledger()
-    try:
-        if "decision_digest" in pack and pack["decision_digest"] != _production_attachment_digest(pack, digest):
-            raise LedgerError("生产原图审阅名单已变，请重新预览")
-        reviewed = "decision_digest" in pack
-        documents, needs_review, missing = [], list(pack.get("needs_review", [])), 0
-        async for row, doc, files, issues in _production_attachment_rows(db, erp, pack):
-            if not reviewed and (issues or not files):
-                needs_review.append({**row, "file_issues": issues or [
-                    {"source": row["source"], "path": None, "reason": "没有可读取的来源文件"},
-                ]})
-                continue
-            missing += await attach_production_sources(erp, doc, files=files, preview=True)
-            documents.append(row)
-        result = {**pack, "status": "ready", "documents": documents, "missing_files": missing,
-                  "needs_review": needs_review}
-        return {**result, "decision_digest": _production_attachment_digest(result, digest)}
-    except LedgerError as error:
-        return {"status": "blocked", "error": str(error)}
-    finally:
-        await erp.close()
-
-
-def _production_attachment_digest(pack, digest):
-    fields = ("pack_version", "site", "reviewer", "documents")
-    frozen = {field: pack[field] for field in fields}
-    if "needs_review" in pack:
-        frozen["needs_review"] = pack["needs_review"]
-    return digest(frozen, length=64)
-
-
-async def apply_production_attachment_pack(db, pack, *, confirmed):
-    from backend.kernel.runtime.public import is_preview_only
-
-    if not confirmed or is_preview_only() or not pack.get("decision_digest"):
-        return {"applied": False, "error": "须确认审过的生产原图名单"}
-    preview = await preview_production_attachment_pack(db, pack)
-    if preview["status"] != "ready":
-        return {**preview, "applied": False}
-    erp = _ledger()
-    try:
-        entries = [entry async for entry in _production_attachment_rows(db, erp, preview)]
-        attached = 0
-        for _, doc, files, _ in entries:
-            attached += await attach_production_sources(erp, doc, files=files)
-    finally:
-        await erp.close()
-    return {"applied": True, "attached": attached, "readback": await readback_production_attachments(db, pack)}
-
-
-async def readback_production_attachments(db, pack):
-    result = await preview_production_attachment_pack(db, pack)
-    if result["status"] != "ready":
-        return result
-    return {"status": "pending" if result["missing_files"] or result["needs_review"] else "clean",
-            "missing_files": result["missing_files"], "documents": len(result["documents"]),
-            "needs_review": result["needs_review"]}

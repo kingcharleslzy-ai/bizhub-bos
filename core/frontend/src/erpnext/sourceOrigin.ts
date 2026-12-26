@@ -4,6 +4,7 @@ import { computed, ref, toValue, watch, type ComputedRef, type MaybeRefOrGetter 
 import type { RouteLocationRaw } from 'vue-router'
 import type { TagMeaning } from '@/components/ui/tagMeaning'
 import { OTHER_MODULE, messageSourceOf, type AttentionItem } from './attention'
+import { DIRECT_INTAKE_DECLARED } from './directIntake'
 import { MAIL_PREFIX, WECHAT_PREFIX, isMail } from './messages'
 import { erpnextBoot } from './session'
 import { canExposePathOnCurrentSurface } from '@/productSurface'
@@ -44,8 +45,12 @@ export interface SourceOriginInput {
   owner?: string | null
 }
 
+const WECHAT_GROUP = '微信群'
+
 export const SOURCE_ORIGIN_LABELS: Readonly<Record<SourceOriginKind, string>> = {
-  wechat: '微信群',
+  // 网页投的、群里来的共用一套消息编号，光看编号分不出：开了网页投单的企业，读到消息自己的渠道之前只写“消息”，
+  // 免得还没读到、或读不到时把网页投的写成微信群（所有者 12-15：来源要写真的，查不出不猜）。
+  wechat: DIRECT_INTAKE_DECLARED ? '消息' : WECHAT_GROUP,
   im: '企微 / 飞书 / 钉钉',
   mail: '邮件',
   office: '员工电脑',
@@ -94,7 +99,10 @@ function inboxLink(commName?: string | null): RouteLocationRaw | null {
 function parseReadChannel(raw?: unknown): string {
   if (typeof raw !== 'string' || !raw.trim().startsWith('{')) return ''
   try {
-    const parsed = JSON.parse(raw) as { channel?: unknown }
+    const parsed = JSON.parse(raw) as { channel?: unknown; source?: { channel?: unknown } }
+    // 网页投的、企微飞书钉钉收的，渠道写在来源那一层。
+    const source = String(parsed?.source?.channel || '')
+    if (['direct', 'wecom', 'feishu', 'dingtalk'].includes(source)) return source
     return typeof parsed?.channel === 'string' ? parsed.channel.trim().toLowerCase() : ''
   } catch {
     return ''
@@ -115,11 +123,14 @@ function originFromCommunication(comm: CommMeta, fallback?: SourceOrigin): Sourc
   const channel = parseReadChannel(comm.bizhub_read_result)
   const sender = String(comm.sender_full_name || '').trim().toLowerCase()
   if (channel === 'direct' || comm.subject === '直投收件') {
-    return makeOrigin('manual')
+    return makeOrigin('manual', '网页投单', to)  // 投进来由读单读的，写“人工录入”会让人以为是谁手敲的
   }
   if (channel === 'wecom' || channel === 'feishu' || channel === 'dingtalk'
     || sender.startsWith('wecom:') || sender.startsWith('feishu:') || sender.startsWith('dingtalk:')) {
     return makeOrigin('im', SOURCE_ORIGIN_LABELS.im, to)
+  }
+  if (channel === 'wecom_archive' || sender.startsWith('wecom_archive:')) {
+    return makeOrigin('wechat', WECHAT_GROUP, to)
   }
   const keyed = classifySingleKey(comm.bizhub_source_key || '', '')
   if (isMail(comm) || keyed?.kind === 'mail' || ['imap', 'email', 'mail'].includes(channel)) {
@@ -129,7 +140,7 @@ function originFromCommunication(comm: CommMeta, fallback?: SourceOrigin): Sourc
     return fallback?.kind === 'mail' ? makeOrigin('mail', SOURCE_ORIGIN_LABELS.mail, to) : makeOrigin('history', '消息')
   }
   const group = cleanGroupName(comm.subject)
-  return makeOrigin('wechat', group ? `微信群 · ${group}` : SOURCE_ORIGIN_LABELS.wechat, to)
+  return makeOrigin('wechat', group ? `${WECHAT_GROUP} · ${group}` : WECHAT_GROUP, to)
 }
 
 function extractMessageNumbers(doc?: Record<string, unknown> | null): string[] {
