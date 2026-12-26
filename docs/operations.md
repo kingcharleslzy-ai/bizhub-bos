@@ -182,6 +182,26 @@ sudo docker restart bizhub-erp-scheduler bizhub-erp-worker
 
   换好以后，告诉同事新网址。账和附件都不受影响。
 
+<a id="add-domain"></a>
+
+## 先没域名装好的，换成有域名
+
+不用重装。账、附件、账号和密码都不变，只换打开的网址；换的时候会短暂停站。
+
+1. 在域名商那里把域名指到这台服务器，国内服务器先办好备案。
+2. 在服务器上装好 HTTPS 入口（如 Caddy），照 [`deploy/Caddyfile.example`](../deploy/Caddyfile.example) 改成自己的域名和允许进来的地址。
+3. 用[升级第 2 步](#generic-upgrade)那段把装机时的参数打印出来，只改访问方式、监听地址和域名这三项，别的照抄，再按打印的校验码批准：
+
+   ```bash
+   sudo ./bizhubctl plan --access domain --bind-address 127.0.0.1 --hostname 你的域名 （其余参数照抄） --output /tmp/bizhub-next-plan.json
+   sudo ./bizhubctl update --plan /tmp/bizhub-next-plan.json --approve EXACT_PLAN_HASH
+   ```
+
+4. 用新网址打开，拿原来的账号密码登录。各人要重新登录一次；连着的外部 AI 把网址换成新的再连一次。
+
+要换另一个域名，或者换回没有域名，也是这几步：没有域名的写 `--access loopback --bind-address 127.0.0.1`，不写 `--hostname`。
+换过网址的站，以后搬到新机器恢复备份，出计划时先照**第一次装的时候**那样填（当时没域名就先不填），恢复好了再照这几步换。
+
 ---
 
 ## 外部智能助手钥匙、企业纯数据参数与离线故障草稿
