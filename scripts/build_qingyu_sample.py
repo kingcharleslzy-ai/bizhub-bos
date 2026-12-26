@@ -446,7 +446,7 @@ MASTERS = {
                                ["B", "Standard Buying", "5.00", "CNY", "个", day_date(1)],
                                ["C", "Standard Selling", "100.00", "CNY", "套", day_date(1)]],
     "masters/warehouse.csv": [["warehouse_name", "parent_warehouse"],
-                              ["原料仓", "All Warehouses - QY"], ["成品仓", "All Warehouses - QY"]],
+                              ["原料仓", "所有仓库 - QY"], ["成品仓", "所有仓库 - QY"]],
     "masters/bom.csv": [["Item", "Quantity", "Component", "Component Qty", "Operating Cost"],
                         ["C", 1, "A", 1, "0.00"], ["C", 1, "B", 2, "0.00"]],
     "masters/employee.csv": [["Employee Name", "Company", "Status", "Gender", "Date of Birth", "Date of Joining"],

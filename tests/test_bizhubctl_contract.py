@@ -263,7 +263,8 @@ def test_loopback_plan_binds_immutable_images_and_resource_limits(monkeypatch):
     assert plan["external_steps"] == []
     assert plan["company_profile"]["data_authority_mode"] == "cloud"
     assert plan["plan_hash"] == cli.plan_hash(plan)
-    assert plan["instance"]["cloud_duty"] == "off"
+    assert plan["instance"]["worker"] == ",".join(cli.NEW_SITE_WORKERS)
+    assert plan["instance"]["cloud_duty"] == "agno_api"
     assert "generic_limits" not in plan["instance"] and "runtime_limits" not in plan["instance"]
     # Plain HTTP private LAN / Tailscale mesh automatically disables Secure cookie to prevent silent login drops.
     priv_args = SimpleNamespace(**{**vars(args), "access": "private", "bind_address": "100.80.1.10", "hostname": "", "allow_http_private": False})
@@ -352,7 +353,7 @@ def test_duty_render_and_health(duty_site, monkeypatch, tmp_path):
         assert not any("ACP" in k for k in env)
         assert env["BIZHUB_CLOUD_DUTY_LEVEL2_AUTO_FIX_ENABLED"] == "0"
         assert env["DEEPSEEK_API_KEY"] == "synthetic"
-        assert "ERPNEXT_API_TOKEN" not in env and "ERPNEXT_INGRESS_API_TOKEN" not in env
+        assert "ERPNEXT_API_TOKEN" not in env and "ERPNEXT_INGRESS_API_TOKEN" in env
         assert env["ERPNEXT_READER_AGENT_API_TOKEN"] == "reader:synthetic"
         assert env["ERPNEXT_DUTY_TASK_USER"] == "bizhub-task@example.bizhub.local"
         assert env["ERPNEXT_DUTY_TASK_API_TOKEN"] == "task:synthetic"
@@ -395,10 +396,11 @@ def test_duty_lifecycle(duty_site, monkeypatch):
     monkeypatch.setattr(cli, "container_running", lambda name: True)
     monkeypatch.setattr(cli, "wait_healthy", lambda plan: calls.append(["verified"]))
     monkeypatch.setattr(cli, "cloud_duty_status", lambda instance: {"status": "healthy"})
-    monkeypatch.setattr(cli, "duty_paused", lambda: False)
+    monkeypatch.setattr(cli, "duty_denied", lambda: False)
     cli.start_worker(state["instance"])
     assert not calls
     state["instance"].update(cloud_duty="agno_api", worker="channel_intake,cloud_duty_desk,generic_reader")
+    state["mode"] = "live"
     cfg = cli.read_env_file(cli.ETC / "secrets.env")
     cfg["WECOM_INTAKE_ENABLED"] = "1"
     cli.write_secure(cli.ETC / "secrets.env", cli.format_env_file(cfg))
@@ -542,7 +544,7 @@ def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp
                 registry_digest=digest, workers=list(cli.WORKERS), reader_roles=["generic-reader"], images=images,
                 base_digests={k: "base@" + digest for k in ("EDGE_IMAGE", "ERP_BASE", "NODE_IMAGE", "PYTHON_IMAGE")},
                 app_versions=dict(frappe="16", erpnext="16", bizhub_erp="1", hrms="16"),
-                lock_digests={k: digest for k in ("generic.lock.json", "package-lock.json", "requirements-tencent-live.lock")})
+                lock_digests={k: digest for k in ("package-lock.json", "requirements-tencent-live.lock")})
     source = {"commit": "d" * 40, "release_tag": "v" + cli.VERSION}
     monkeypatch.setattr(cli, "repository_root", lambda: tmp_path)
     monkeypatch.setattr(cli, "REVIEWED_MANIFEST_SHA256", None)
@@ -552,9 +554,9 @@ def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp
     monkeypatch.setattr(cli, "IMAGE_BUNDLES", {i["name"]: dict(i, image_id=digest, tag=cli.PINNED_IMAGES[i["name"]])
                                               for i in images})
     public = cli.PUBLIC_REPOSITORY + "/.github/workflows/generic-images.yml@refs/"
-    locks = {k: digest for k in ("generic.lock.json", "package-lock.json")}
+    locks = {"package-lock.json": digest}
     for change in (dict(source_sha="b" * 40), dict(github_run_attempt=0), dict(workflow_ref="unverified"),
-                   dict(installer_min="v0.9.6-preview.1"), dict(workers=["health"]), dict(images=images[1:]),
+                   dict(installer_min="v0.10.1-preview.1"), dict(workers=["health"]), dict(images=images[1:]),
                    dict(images=[dict(images[0], config_id="sha256:" + "a" * 64), *images[1:]]),
                    dict(workflow_ref=cli.PUBLIC_REPOSITORY + "/.github/workflows/erpnext-image.yml@refs/heads/main"),
                    dict(workflow_ref=public + "heads/dev"), dict(workflow_ref=public + "tags/latest"),
@@ -597,7 +599,7 @@ def registry_group(cli, monkeypatch, tmp_path):
                 images=images,
                 base_digests={k: "base@sha256:" + "b" * 64 for k in ("EDGE_IMAGE", "ERP_BASE", "NODE_IMAGE", "PYTHON_IMAGE")},
                 app_versions=dict(frappe="16", erpnext="16", bizhub_erp="1", hrms="16"),
-                lock_digests={k: "sha256:" + "b" * 64 for k in ("generic.lock.json", "package-lock.json", "requirements-tencent-live.lock")})
+                lock_digests={k: "sha256:" + "b" * 64 for k in ("package-lock.json", "requirements-tencent-live.lock")})
     monkeypatch.setattr(cli, "CORE_SOURCE_COMMIT", source_sha)
     monkeypatch.setattr(cli, "IMAGE_BUNDLES", {})
     monkeypatch.setattr(cli, "PINNED_IMAGES", {**cli.PINNED_IMAGES, **{i["name"]: i["registry_ref"] for i in images}})
@@ -626,7 +628,7 @@ def fake_registry_docker(cli, monkeypatch, data, inspected=None):
                 info = inspected(image["name"], info)
             return SimpleNamespace(stdout=json.dumps([info]), returncode=0)
         if args[:2] == ["docker", "run"]:
-            out = [data["lock_digests"]["generic.lock.json"], data["registry_digest"], data["workers"], data["reader_roles"]]
+            out = [data["registry_digest"], data["workers"], data["reader_roles"]]
             return SimpleNamespace(stdout=json.dumps(out), returncode=0)
         return SimpleNamespace(stdout="", returncode=0)
 
@@ -716,18 +718,26 @@ def test_registry_group_rejects_unpinned_or_mismatched_images(monkeypatch, tmp_p
         assert not calls
 
 
-def test_upgrade_preserves_paused_duty_status(duty_site, tmp_path, monkeypatch):
+def test_upgrade_starts_duty_after_a_fault_and_keeps_its_status(duty_site, tmp_path, monkeypatch):
+    # 出过故障的值班台也照样启动，权限改好了自己接着办；报过没权限的，开站时不拿它的钥匙去核。
     cli, plan = duty_site
     monkeypatch.setattr(cli, "volume", lambda name: tmp_path / name)
     for name in cli.RUNTIME_VOLUMES:
         (tmp_path / name / "data/agent-team").mkdir(parents=True)
     pause = tmp_path / "cloud-duty-state/cloud_duty_worker_status.json"
     plan["instance"].update(worker="cloud_duty_desk", cloud_duty="agno_api")
-    monkeypatch.setattr(cli, "run", lambda *a, **kw: pytest.fail("paused worker must never launch"))
+    cli.write_compose_env({**plan, "mode": "live"})
+    calls, checked = [], []
+    monkeypatch.setattr(cli, "run", lambda cmd, **kw: calls.append(cmd) or SimpleNamespace(returncode=0))
+    monkeypatch.setattr(cli, "_run_erpnext_bootstrap", lambda spec, **kw: checked.append(spec) or {"status": "ok"})
+    monkeypatch.setattr(cli, "cloud_duty_status", lambda instance: {"status": "healthy"})
     for payload in (dict(status="blocked"), dict(status="error", auth_expired=True), dict(failure_category="task_permission")):
+        calls.clear()
         pause.write_bytes(cli.canonical(payload))
         cli.start_worker(plan["instance"])
+        assert any("up" in c and "cloud-duty" in c for c in calls)
         assert pause.read_bytes() == cli.canonical(payload)
+    assert ["task_api_token" in spec for spec in checked] == [True, True, False]
 
 
 def test_unsigned_rehearsal_cannot_activate_or_sign_before_ubuntu():
@@ -920,6 +930,7 @@ def _run_site_setup(monkeypatch, users, admin_username="owner"):
     frappe = SimpleNamespace(init=lambda **kw: None, connect=lambda: None, set_user=lambda user: None,
                              get_installed_apps=lambda: ["frappe", "erpnext", "bizhub_erp"], db=db,
                              cache=SimpleNamespace(delete_value=lambda key: None), get_doc=get_doc,
+                             get_single=lambda kind: SimpleNamespace(update_versions=lambda: None),
                              conf=SimpleNamespace(pause_scheduler=True), clear_document_cache=lambda *a: None,
                              destroy=lambda: None)
     modules = {"frappe": frappe, "frappe.utils": SimpleNamespace(), "frappe.core": SimpleNamespace(),
@@ -954,7 +965,7 @@ def test_site_setup_grants_page_writer_only_to_owner(monkeypatch):
     assert "BizHub Ledger Writer" not in roles(users, owner) and roles(users, "Administrator") == ["BizHub 所有者"]
 
 
-def test_service_and_readonly_accounts_never_get_ledger_write_roles():
+def test_only_the_reader_and_duty_accounts_get_ledger_write_roles():
     import ast
 
     source = (ROOT / "deploy/erpnext_bootstrap.py").read_text(encoding="utf-8")
@@ -963,11 +974,17 @@ def test_service_and_readonly_accounts_never_get_ledger_write_roles():
     rows = next(node.value.elts for node in ast.walk(func) if isinstance(node, ast.Assign)
                 and getattr(node.targets[0], "id", "") == "identities")
     identities = dict(ast.literal_eval(ast.Tuple(row.elts[:2], ast.Load())) for row in rows)
-    assert set(identities) == {"bizhub-readonly", "bizhub-task", "bizhub-ingress", "bizhub-direct", "bizhub-gateway"}
+    assert set(identities) == {"bizhub-readonly", "bizhub-reader", "bizhub-task", "bizhub-ingress", "bizhub-direct", "bizhub-gateway"}
     assert not set(identities.values()) & {"BizHub 页面写账", "BizHub Ledger Writer"}
     # Each service account keeps exactly its one dedicated role, checked again at every verification.
-    assert 'if not doc.enabled or {row.role for row in doc.roles} != {role}:' in source
-    assert source.count("BizHub 页面写账") == 1 and "BizHub Ledger Writer" not in source
+    # Only the intake reader and the duty desk may also hold the smallest booking set, never an administrator role.
+    booking = next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign)
+                   and getattr(node.targets[0], "id", "") == "BOOKING_ROLES")
+    assert set(booking) == {"BizHub Ledger Writer", "Accounts User", "Sales User", "Purchase User", "Stock User"}
+    assert 'BOOKKEEPER_KEYS = frozenset({"intake_reader_api_token", "task_api_token"})' in source
+    assert source.count("BOOKING_ROLES if key in BOOKKEEPER_KEYS else ()) != {role}:") == 1
+    assert source.count("BOOKING_ROLES") == 3 and source.count("BizHub Ledger Writer") == 1
+    assert source.count("BizHub 页面写账") == 1
     assert "页面写账" not in (ROOT / "deploy/service_access.py").read_text(encoding="utf-8")
 
 

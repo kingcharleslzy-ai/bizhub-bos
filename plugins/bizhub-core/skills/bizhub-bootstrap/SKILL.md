@@ -78,7 +78,7 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
   sudo ./bizhubctl ai-access issue --owner <助手运行系统用户名>
   ```
   命令直接在该用户主目录生成权限 `0600` 的 `~/.config/bizhub/ai-token.secret`（格式 `<api_key>:<api_secret>`，终端不回显明文，且不会清空该账号的网页登录密码）。可随时用 `sudo ./bizhubctl ai-access revoke --owner <用户名>` 一键吊销，用 `sudo ./bizhubctl ai-access status` 查看状态。
-- **方式乙（老板或员工在办公电脑 Mac/Windows 上用 Codex / Claude Code / Cursor / Antigravity / WorkBuddy 远程连接）**：
+- **方式乙（老板或员工在办公电脑 Mac/Windows 上用 Codex / Cursor / Antigravity / WorkBuddy 远程连接）**：
   老板用本人管理员账号登录 `https://<客户域名>/app`，可在 ERPNext 用户页为对应账号生成 API Key，或在已登录 `/app` 的浏览器本人会话携带 `X-Frappe-CSRF-Token` 调用 `POST /api/method/bizhub_ai_access` 单次生成/重置钥匙（服务端调用 Frappe 原生 `generate_keys` 并单次返回 `<api_key>:<api_secret>`），保存到办公电脑本机 `~/.config/bizhub/ai-token.secret` 并设权限 `600`（`chmod 600 ~/.config/bizhub/ai-token.secret`），聊天全程零密码。
 
 ### 第 2 步：连接原生 13 工具 `/api/v2/mcp`（及可选 `bizhub-mcp` / `frappectl`）
@@ -97,6 +97,7 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
      }
    }
    ```
+   - **不想保管钥匙**：客户端支持账号登录的，只填 `url`、不写 `headers`。它会打开浏览器，本人登录后点“允许”，权限就是这个账号自己的；随时可以收回。只收跳回本人电脑（`localhost`、`127.0.0.1`）的程序，因为“允许”那一页只写对方自报的名字，放开外网，外人起个假名就能骗走权限；要跳回自己网址的 AI 请用钥匙。
    - 在 `site_stage: "live"`（已开放业务）期间，网关将全部 **13 个 Frappe `v16.67.0` 原生工具**（`search_doctypes`、`get_doctype_schema`、`list_documents`、`get_document`、`count_documents`、`search_methods`、`get_method_schema`、`list_document_methods`、`create_document`、`update_document`、`delete_document`、`call_method`、`call_document_method`）、REST v2（`/api/v2/document/*`）与文件上传（`/api/method/upload_file`）干净透传给 ERPNext，由该钥匙所属的 ERPNext 原生账号与角色做权限判定。
    - **操作习惯**：修改重大系统配置、增删栏位或大批量导表前，建议先跑一次 `sudo ./bizhubctl backup` 留存最新加密恢复点。
 2. **本插件 `bizhub-mcp`（7 个安装与只读体检工具）**：

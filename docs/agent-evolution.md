@@ -1,6 +1,6 @@
 # 客户侧智能助手演进指南（Customer Agent Evolution Guide）
 
-本文档说明客户自己的外部智能助手（Codex、Claude Code、Cursor、Antigravity、WorkBuddy 等）如何在不把生产系统变成“随意自我篡改环境”的前提下，安全代办建站配置、数据导入与受控扩展。
+本文档说明客户自己的外部智能助手（Codex、Cursor、Antigravity、WorkBuddy 等）如何在不把生产系统变成“随意自我篡改环境”的前提下，安全代办建站配置、数据导入与受控扩展。
 
 基础权限与客户隔离规则以插件内的[共享 Agent 合同](../plugins/bizhub-core/skills/bizhub-bootstrap/references/agent-contract.md)和唯一操作正文 [SKILL.md](../plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md) 为准。
 

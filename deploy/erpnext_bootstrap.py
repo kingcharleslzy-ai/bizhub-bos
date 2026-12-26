@@ -48,9 +48,41 @@ def run_bench(args: list[str], *, cwd: Path = BENCH_DIR, timeout: int = 600) -> 
         raise RuntimeError(f"command {' '.join(args[:4])} failed: {detail[-2000:]}")
 
 
-def clean_abbr(brand_mark: str) -> str:
+def clean_abbr(brand_mark: str, legal_name: str) -> str:
+    """公司缩写会跟在每个科目、仓库名后面：简称里有字母就用字母，没有就用简称本身（ERPNext 收中文）。"""
     letters = re.sub(r"[^A-Za-z0-9]", "", brand_mark or "").upper()
-    return letters[:6] if len(letters) >= 2 else "BZH"
+    return letters[:6] if len(letters) >= 2 else (re.sub(r"[\W_]", "", brand_mark or "") or re.sub(r"[\W_]", "", legal_name)[:4])
+
+
+# ERPNext 标准科目表的中文名。为什么建完再改名：开张向导按英文名认默认科目，直接建成中文会认不出；改名走官方入口，
+# 默认科目和税费模板跟着变。自带的中文翻译有错有重（机器设备译成“植物”，应收、应付上下两级同名），会计要看的这些照会计科目的
+# 通行叫法写在这里，其余用自带翻译。不编科目编号：用哪套会计准则由公司自己定。
+ACCOUNT_NAMES_ZH = {
+    "Application of Funds (Assets)": "资产", "Accounts Receivable": "应收款项", "Cash In Hand": "库存现金",
+    "Loans and Advances (Assets)": "预付及借出款项", "Employee Advances": "员工借款", "Securities and Deposits": "押金及保证金",
+    "Stock Assets": "存货", "Stock In Hand": "库存货品", "Tax Assets": "待抵扣税金", "Capital Equipment": "生产设备",
+    "Furniture and Fixtures": "家具用具", "Plants and Machineries": "机器设备", "Buildings": "房屋建筑物", "CWIP Account": "在建工程",
+    "Investments": "长期投资", "Temporary Accounts": "过渡科目", "Temporary Opening": "开账过渡",
+    "Cost of Goods Sold": "销售成本", "Entertainment Expenses": "业务招待费", "Legal Expenses": "法律服务费",
+    "Miscellaneous Expenses": "其他费用", "Office Maintenance Expenses": "办公维修费", "Postal Expenses": "快递邮寄费",
+    "Print and Stationery": "办公用品及印刷费", "Round Off": "尾差", "Telephone Expenses": "通讯费", "Utility Expenses": "水电费",
+    "Write Off": "坏账核销", "Bank Charges": "银行手续费", "Gain/Loss on Asset Disposal": "资产处置损益",
+    "Impairment": "资产减值损失", "Tax Expense": "税费", "Sales": "销售收入", "Service": "服务收入",
+    "Source of Funds (Liabilities)": "负债", "Accounts Payable": "应付款项", "Payroll Payable": "应付职工薪酬",
+    "Customer Advances": "预收账款", "Stock Liabilities": "暂估应付", "Stock Received But Not Billed": "暂估应付货款（货到票未到）",
+    "Asset Received But Not Billed": "暂估应付设备款（货到票未到）", "Duties and Taxes": "应交税费", "VAT": "增值税",
+    "Short-term Provisions": "短期预计负债", "Long-term Provisions": "长期预计负债", "Loans (Liabilities)": "借款",
+    "Unsecured Loans": "信用借款", "Bank Overdraft Account": "银行透支", "Employee Benefits Obligation": "长期应付职工薪酬",
+    "Equity": "所有者权益", "Capital Stock": "实收资本", "Dividends Paid": "已分配利润", "Opening Balance Equity": "期初权益",
+    "Retained Earnings": "未分配利润", "Revaluation Surplus": "重估增值",
+}
+
+# 开张向导建的五个仓也是英文名。中文名照网页上一直用的叫法；自带翻译把“在制品仓”译成“进行中”，看不出是仓。
+# 账本界面上不许改仓名，所以开张时就改好；强制开关是账本自己给科目、成本中心改名时用的那个。
+WAREHOUSE_NAMES_ZH = {
+    "All Warehouses": "所有仓库", "Stores": "仓库", "Work In Progress": "在制品仓",
+    "Finished Goods": "成品仓", "Goods In Transit": "在途仓",
+}
 
 
 def _redact_secrets(text: str, values: list[str]) -> str:
@@ -227,6 +259,10 @@ READER_SERVICE_DOCTYPES = (
     *VIEWER_READABLE, "Communication", "File", "Report", "Quotation", "Material Request",
     "BOM", "Work Order", "Cost Center", "Project", "Price List", "Item Price", "Address", "Contact",
 )
+# What the reader keeps for itself: what it has read, what it decided, what waits for a person, and its notes and switches.
+READER_RECORD_DOCTYPES = ("BizHub Read Batch", "BizHub Read Decision", "ToDo", "Comment", "Note")
+# Looked up while a payment or delivery is checked against the books: who "we" are, names already taught, invoices, defaults.
+READER_LOOKUP_DOCTYPES = ("User", "Payer Entity", "BizHub Vocabulary", "VAT Invoice", "Selling Settings", "Stock Settings")
 READONLY_VIEWER_ROLES = (
     ("BizHub 只读查看", 0),
     ("BizHub 只读查询", 1),
@@ -369,6 +405,18 @@ def require_hr_app_code() -> None:
         raise RuntimeError("the hr block needs the hrms app, which this image does not ship")
 
 
+def site_apps(site: str) -> list[str]:
+    import frappe
+
+    os.chdir(SITES_DIR)
+    frappe.init(site=site)
+    frappe.connect()
+    try:
+        return list(frappe.get_installed_apps())
+    finally:
+        frappe.destroy()
+
+
 def install_hr_app(site: str, pack: object, installed: object = ()) -> bool:
     """Install the bundled HR app once the profile enables the hr block. Never uninstalls it."""
     if not hr_block_enabled(pack) or "hrms" in installed:  # type: ignore[operator]
@@ -395,6 +443,45 @@ def _query_schema(frappe) -> tuple[list[tuple[object, ...]], str]:
     return columns, hashlib.sha256(json.dumps(columns, default=str).encode()).hexdigest()
 
 
+# 只有读单账号记账：认得清的单由系统自己直接记（每种单都能在“定制 → 连接器”拨回先给人点一下）。
+# 这是够用的最小一组，不给系统管理员：进写账口，加上收付款和发票、发货、收货、出入库各自那一类单。
+BOOKING_ROLES = ("BizHub Ledger Writer", "Accounts User", "Sales User", "Purchase User", "Stock User")
+# 值班台也记账：系统记错了一张，它对着原图自己改好、作废重做（所有者 12-06、12-07 定，默认开）。用自己的账号改，
+# 时间线上看得出是值班台改的，不和读单记的混在一起。改前备份、对不上整笔撤回、留痕都在账本那一层，绕不过去。
+BOOKKEEPER_KEYS = frozenset({"intake_reader_api_token", "task_api_token"})
+
+
+# 网页“派给谁”、单据留言和时间线写的是账号全名：老板看到的是“值班台”“自动读单”，不是账号代号。
+ACCOUNT_NAMES_SHOWN = {"task_api_token": "值班台", "intake_reader_api_token": "自动读单"}
+# 为什么：账本自带的抬头、版式把这几个词写死成英文，不走翻译，序号栏的 No 又译成“否”，报价单打给客户是英文标题。升级会刷回去，所以每次都补；改动时间不动，官方以后更新版式照样能进来。
+PRINT_WORDS = (("Letter Head", "content", "{{ doc.doctype }}", "{{ _(doc.doctype) }}"), ("Print Format", "format_data", " Billed To\\n", " 客户\\n"),
+               ("Print Format", "format_data", " Party Name\\n", " 客户\\n"), ("Print Format", "format_data", " Supplier\\n", " 供应商\\n"),
+               ("Print Format", "format_data", '"label":"No"', '"label":"Sr"'),
+               # 大写金额账本只会写英文，栏位设了“打印时隐藏”，这些版式还是照排：用版式自带的显示条件把那一条收起来。
+               ("Print Format", "format_data", '{"label":"","columns":[{"label":"","fields":[{"label":"In Words',
+                '{"label":"","visible_if":"0","columns":[{"label":"","fields":[{"label":"In Words'))
+
+
+def stock_places(company):
+    """到货、发货不用先去账本后台配仓库：没有拒收仓就建一个“不良品仓”，期初货放在哪个仓就默认走哪个仓。装好和升级都走这里，已经有的不动。
+
+    为什么：新公司第一张有拒收的送货单会停住，要自己先建仓；到货进一个仓、期初货在另一个仓，发货时两边都说不够。"""
+    import frappe
+    from bizhub_erp.stock_attention import keep_opening_warehouse
+
+    if not frappe.db.exists("Warehouse", {"company": company, "is_rejected_warehouse": 1, "is_group": 0, "disabled": 0}):
+        own = frappe.db.get_value("Warehouse", {"company": company, "warehouse_name": "不良品仓", "is_group": 0, "disabled": 0})
+        if own:
+            frappe.db.set_value("Warehouse", own, "is_rejected_warehouse", 1)
+        else:
+            root = frappe.db.get_value("Warehouse", {"company": company, "is_group": 1, "parent_warehouse": ["is", "not set"]})
+            frappe.get_doc({"doctype": "Warehouse", "warehouse_name": "不良品仓", "company": company,
+                            "parent_warehouse": root, "is_rejected_warehouse": 1}).insert()
+    for name in frappe.get_all("Stock Reconciliation", filters={"company": company, "purpose": "Opening Stock", "docstatus": 1},
+                               pluck="name", order_by="posting_date asc, creation asc"):
+        keep_opening_warehouse(frappe.get_doc("Stock Reconciliation", name))
+
+
 def service_accounts(spec, *, provision):
     import frappe
     from frappe.core.doctype.user.user import generate_keys
@@ -409,6 +496,12 @@ def service_accounts(spec, *, provision):
     try:
         if frappe.conf.get("server_script_enabled") or frappe.db.exists("Server Script", {"disabled": 0}):
             raise RuntimeError("review existing server scripts before upgrading")
+        if provision:
+            from frappe.desk.page.setup_wizard.setup_wizard import fill_required_system_settings
+
+            # 系统设置有几栏必填，开账那一步不写；空着时管理员在网页上存系统设置会被拒。官方自带的补空，填过的不动。
+            # 语言补英文：后端靠账本的英文原句分辨“现在就不够”和“倒填会变负”，人看到的中文跟各自账号的语言走。
+            fill_required_system_settings()
         if spec.get("legacy_gateway"):
             from frappe.utils.password import remove_encrypted_password
 
@@ -426,7 +519,8 @@ def service_accounts(spec, *, provision):
         result = {"status": "ok"}
         identities = (
             ("bizhub-readonly", "BizHub 只读查询", READER_SERVICE_DOCTYPES, "reader_api_token"),
-            ("bizhub-task", "BizHub 任务服务", ("ToDo", "Comment"), "task_api_token"),
+            ("bizhub-reader", "BizHub 读单服务", (*READER_SERVICE_DOCTYPES, *READER_RECORD_DOCTYPES, *READER_LOOKUP_DOCTYPES), "intake_reader_api_token"),
+            ("bizhub-task", "BizHub 任务服务", (*READER_SERVICE_DOCTYPES, *READER_RECORD_DOCTYPES, *READER_LOOKUP_DOCTYPES), "task_api_token"),
             ("bizhub-ingress", "BizHub 收件服务", ("Company", "Communication", "File"), "ingress_api_token"),
             ("bizhub-direct", "BizHub 直投收件", ("Company", "Communication", "File"), "direct_api_token"),
             ("bizhub-gateway", "BizHub 身份核验", ("User",), "api_token"),
@@ -434,9 +528,12 @@ def service_accounts(spec, *, provision):
         for slug, role, raw_tables, key in identities:
             tables = tuple(t for t in raw_tables if frappe.db.exists("DocType", t))
             email = f"{slug}@{site}"
-            if (spec.get("action") == "rekey" and key in {"ingress_api_token", "direct_api_token"}
+            # 读单账号是后来才有的：升级没成、退回旧版以后账本里没有它，也没人拿它的钥匙来核，跳过才开得了站。
+            if ((spec.get("action") == "rekey" and key in {"ingress_api_token", "direct_api_token", "intake_reader_api_token"}
+                    or key == "intake_reader_api_token" and not provision and key not in spec)
                     and not frappe.db.exists("User", email)):
-                result["legacy_identities" if key == "ingress_api_token" else "legacy_direct"] = True
+                if key != "intake_reader_api_token":
+                    result["legacy_identities" if key == "ingress_api_token" else "legacy_direct"] = True
                 continue
             if provision and spec.get("action") != "rekey":
                 if not frappe.db.exists("Role", role):
@@ -449,25 +546,54 @@ def service_accounts(spec, *, provision):
                             update_permission_property(table, role, 0, "create", 1)
                         if key in {"ingress_api_token", "direct_api_token"} and table == "File":
                             update_permission_property(table, role, 0, "create", 1)
-                    if key == "reader_api_token":
+                        if key == "intake_reader_api_token" and table in READER_RECORD_DOCTYPES:
+                            update_permission_property(table, role, 0, "write", 1)
+                            update_permission_property(table, role, 0, "create", 1)
+                    if key in {"reader_api_token", *BOOKKEEPER_KEYS}:
                         if not frappe.db.get_value("Custom DocPerm", {"parent": table, "role": role, "permlevel": 0, "if_owner": 0}, "report"):
                             update_permission_property(table, role, 0, "report", 1)
-                    if key == "task_api_token":
+                    # 老公司的值班账号早就有待办和评论这两行，只能看：补成能写，它自己的账才记得下来。
+                    # 供应商也是：老板答了“是新供应商”由它建档。客户、货品账本自带的角色就能建，独缺这一样。
+                    if key == "task_api_token" and (table in READER_RECORD_DOCTYPES or table == "Supplier"):
                         for grant in ("create", "write"):
-                            if frappe.db.get_value("Custom DocPerm", {"parent": table, "role": role}, grant):
-                                update_permission_property(table, role, 0, grant, 0)
+                            if not frappe.db.get_value("Custom DocPerm", {"parent": table, "role": role}, grant):
+                                update_permission_property(table, role, 0, grant, 1)
                 if not frappe.db.exists("User", email):
                     frappe.get_doc({"doctype": "User", "email": email, "first_name": slug,
                                     "username": slug, "user_type": "System User", "enabled": 1,
                                     "send_welcome_email": 0, "roles": [{"role": role}]}).insert()
-                if key in {"reader_api_token", "ingress_api_token", "direct_api_token"}:
+                shown = ACCOUNT_NAMES_SHOWN.get(key)
+                if shown and frappe.db.get_value("User", email, "full_name") != shown:
+                    frappe.db.set_value("User", email, {"first_name": shown, "full_name": shown})
+                if key in {"reader_api_token", *BOOKKEEPER_KEYS, "ingress_api_token", "direct_api_token"}:
                     company = spec["legal_name"]
                     if not frappe.db.exists("User Permission", {"user": email, "allow": "Company", "for_value": company}):
                         frappe.get_doc({"doctype": "User Permission", "user": email, "allow": "Company",
                                         "for_value": company, "apply_to_all_doctypes": 1}).insert()
+                if key in BOOKKEEPER_KEYS:
+                    # 直接加角色行，不整单保存账号：整单保存清掉过接口钥匙。角色被改名、删掉的老公司补不全也不挡升级，
+                    # 记不进去的单会停下来给人点，并写明缺权限。
+                    held = frappe.get_all("Has Role", filters={"parent": email, "parenttype": "User"}, pluck="role")
+                    for extra in BOOKING_ROLES:
+                        if extra not in held and frappe.db.exists("Role", extra):
+                            frappe.get_doc({"doctype": "Has Role", "parent": email, "parenttype": "User",
+                                            "parentfield": "roles", "role": extra}).insert(ignore_permissions=True)
                 frappe.clear_cache(user=email)
             doc = frappe.get_doc("User", email)
-            if key == "ingress_api_token" and spec.get("imap_intake_enabled") and frappe.db.exists("Role", "Super Email User"):
+            # 往来记录自带的权限里系统管理员只能看不能改：读单员的建议确认以后挂不上单，账本页上自带的“关闭”“改挂”也点不动。
+            if key == "ingress_api_token" and not frappe.db.get_value("Custom DocPerm", {
+                    "parent": "Communication", "role": "System Manager", "permlevel": 0, "if_owner": 0}, "write"):
+                update_permission_property("Communication", "System Manager", 0, "write", 1)
+            # 系统自己记成的单要挂回那条消息。“挂了哪些单”这一栏是第 2 级权限，没给的话账本不报错、悄悄丢掉。
+            if key == "ingress_api_token" and not frappe.db.exists("Custom DocPerm", {
+                    "parent": "Communication", "role": role, "permlevel": 2}):
+                add_permission("Communication", role, 2)
+                update_permission_property("Communication", role, 2, "write", 1)
+            # 收件身份默认就能读邮件往来：老板在“邮箱账户”页打开收信，系统马上开始收，不用回服务器补授权。
+            # 这个角色 Frappe 的往来记录权限里写死认它，新站里却没有这条记录，没有就建。
+            if key == "ingress_api_token":
+                if not frappe.db.exists("Role", "Super Email User"):
+                    frappe.get_doc({"doctype": "Role", "role_name": "Super Email User", "desk_access": 0}).insert(ignore_permissions=True)
                 if "Super Email User" not in {row.role for row in doc.roles}:
                     doc.append("roles", {"role": "Super Email User"})
                     doc.save(ignore_permissions=True)
@@ -477,9 +603,10 @@ def service_accounts(spec, *, provision):
             if key == "ingress_api_token":
                 if not doc.enabled or {row.role for row in doc.roles} not in ({role}, {role, "Super Email User"}):
                     raise RuntimeError("service role mismatch, review grants")
-            elif not doc.enabled or {row.role for row in doc.roles} != {role}:
+            elif not doc.enabled or {row.role for row in doc.roles} - set(
+                    BOOKING_ROLES if key in BOOKKEEPER_KEYS else ()) != {role}:
                 raise RuntimeError("service role mismatch, review grants")
-            if key in {"reader_api_token", "ingress_api_token", "direct_api_token"}:
+            if key in {"reader_api_token", *BOOKKEEPER_KEYS, "ingress_api_token", "direct_api_token"}:
                 permitted = frappe.get_all("User Permission", filters={"user": email, "allow": "Company"},
                                            fields=["for_value", "apply_to_all_doctypes"])
                 if len(permitted) != 1 or not permitted[0].apply_to_all_doctypes:
@@ -489,7 +616,7 @@ def service_accounts(spec, *, provision):
             for table in tables:
                 if not frappe.has_permission(table, "read", user=email):
                     raise RuntimeError("missing service access")
-            for table in VIEWER_READABLE:
+            for table in () if key in BOOKKEEPER_KEYS else VIEWER_READABLE:
                 if any(frappe.has_permission(table, action, user=email)
                        for action in ("create", "write", "delete", "submit", "cancel", "amend")):
                     raise RuntimeError("service account has business write authority")
@@ -509,6 +636,12 @@ def service_accounts(spec, *, provision):
             elif key in spec and not secrets.compare_digest(token, spec[key]):
                 raise RuntimeError("wrong service credentials")
         if provision and spec.get("action") != "rekey":
+            stock_places(spec["legal_name"])
+            frappe.get_attr("bizhub_erp.money_common.ensure_wallet_modes")(spec["legal_name"])  # 微信、支付宝各有付款方式和账户，升级也补
+            for doctype, field, old, new in PRINT_WORDS:
+                for name, text in frappe.get_all(doctype, filters={field: ["is", "set"]}, fields=["name", field], as_list=True):
+                    if old in text:
+                        frappe.db.set_value(doctype, name, field, text.replace(old, new), update_modified=False)
             write_actions = ("create", "write", "delete", "submit", "cancel", "amend")
             for role, desk_access in READONLY_VIEWER_ROLES:
                 if not frappe.db.exists("Role", role):
@@ -587,8 +720,8 @@ def evidence(spec):
                     with path.open("rb") as f:
                         files[str(path.relative_to(SITES_DIR / site))] = hashlib.file_digest(f, "sha256").hexdigest()
         if spec.get("decrypt"):
-            for slug in ("bizhub-task", "bizhub-readonly", "bizhub-gateway", "bizhub-ingress", "bizhub-direct"):
-                if slug in {"bizhub-ingress", "bizhub-direct"} and not frappe.db.exists("User", f"{slug}@{site}"):
+            for slug in ("bizhub-task", "bizhub-readonly", "bizhub-gateway", "bizhub-reader", "bizhub-ingress", "bizhub-direct"):
+                if slug in {"bizhub-reader", "bizhub-ingress", "bizhub-direct"} and not frappe.db.exists("User", f"{slug}@{site}"):
                     continue
                 if not get_decrypted_password("User", f"{slug}@{site}", fieldname="api_secret"):
                     raise RuntimeError("unreadable service credential")
@@ -844,15 +977,18 @@ def bootstrap_site(spec: dict[str, str]) -> dict[str, object]:
     created_site = False
     if not site_config.is_file():
         create_site_in_process(site, db_root_password, admin_password)
-        run_bench(["bench", "--site", site, "install-app", "erpnext"])
-        run_bench(["bench", "--site", site, "install-app", "bizhub_erp"])
-        install_hr_app(site, validate_profile_pack(spec.get("profile_pack") or {}))
-        run_bench(["bench", "--site", site, "migrate"])
         created_site = True
+    # 上次装到一半断了，站点已经在、应用没装全：再装一次时缺哪个补哪个，装不上就报错，不能报“装好了”。
+    installed = site_apps(site)
+    missing = [app for app in ("erpnext", "bizhub_erp") if app not in installed]
+    for app in missing:
+        run_bench(["bench", "--site", site, "install-app", app])
+    if install_hr_app(site, validate_profile_pack(spec.get("profile_pack") or {}), installed) or missing:
+        run_bench(["bench", "--site", site, "migrate"])
 
     country = CURRENCY_COUNTRIES.get(currency.upper(), "United States")
     year = datetime.now(timezone.utc).year
-    abbr = clean_abbr(brand_mark)
+    abbr = clean_abbr(brand_mark, legal_name)
 
     inner_script = r"""
 import json, os, sys
@@ -886,6 +1022,9 @@ try:
             "company_name": payload["legal_name"],
             "company_abbr": payload["abbr"],
             "chart_of_accounts": chart_name,
+            # 开张向导自带的一栏：不给，新公司没有银行科目，第一笔转账收付款就记不进。
+            "bank_account": "银行存款",
+            "set_default": 1,
             "fy_start_date": f"{payload['year']}-01-01",
             "fy_end_date": f"{payload['year']}-12-31",
             "full_name": payload["admin_username"],
@@ -893,7 +1032,32 @@ try:
             "password": payload["admin_password"],
             "setup_demo": 0,
         }))
+        # 收货时拒收的不开应付：程序开应付单只按合格数，账本自带的开关跟着关，不然收货单一直停在“部分开票”。
+        # 只在新公司开张时设一次，老公司自己定过的不动。
+        frappe.db.set_single_value("Buying Settings", "bill_for_rejected_quantity_in_purchase_invoice", 0)
+        # 点打印默认就是自带的中文版式，不然出来的是账本的英文名版式，客户找不到在哪改；大写金额账本只会写英文，不印。也只设这一次。
+        from frappe.printing.doctype.print_format.print_format import make_default
+        for name in ("中文送货单", "中文采购单", "中文销售单", "中文盘点表", "中文对账单"):
+            make_default(name)
+        frappe.get_doc("Global Defaults").update({"disable_in_words": 1}).save()
+        # 手工建货时单位默认“个”：账本出厂是英文的 Nos，单子上写“个”就对不上、被拦。
+        if not frappe.db.exists("UOM", "个"):
+            frappe.get_doc({"doctype": "UOM", "uom_name": "个"}).insert()
+        frappe.get_doc("Stock Settings").update({"stock_uom": "个"}).save()
         frappe.db.commit()
+        if payload["account_names"]:
+            from erpnext.accounts.doctype.account.account import update_account_number
+            for row in frappe.get_all("Account", filters={"company": payload["legal_name"]},
+                                      fields=["name", "account_name", "account_number"]):
+                name = payload["account_names"].get(row.account_name) or frappe._(row.account_name, "zh")
+                if name != row.account_name:
+                    update_account_number(row.name, name, row.account_number)
+            for old, new in payload["warehouse_names"].items():
+                name = frappe.db.get_value("Warehouse", {"warehouse_name": old, "company": payload["legal_name"]})
+                if name:
+                    frappe.db.set_value("Warehouse", name, "warehouse_name", new)
+                    frappe.rename_doc("Warehouse", name, f"{new} - {payload['abbr']}", force=1, show_alert=False)
+            frappe.db.commit()
 
     if payload.get("sample_tax_id"):
         company = frappe.get_doc("Company", payload["legal_name"])
@@ -912,7 +1076,7 @@ try:
             frappe.get_doc({"doctype": "Role", "role_name": role_name, "desk_access": desk_access}).insert(ignore_permissions=True)
 
     admin_user = payload["admin_username"]
-    if admin_user.split("@", 1)[0].strip().lower() in {"bizhub-readonly", "bizhub-task", "bizhub-ingress", "bizhub-direct", "bizhub-gateway"}:
+    if admin_user.split("@", 1)[0].strip().lower() in {"bizhub-readonly", "bizhub-reader", "bizhub-task", "bizhub-ingress", "bizhub-direct", "bizhub-gateway"}:
         raise RuntimeError("administrator username cannot use a reserved service identity")
     if admin_user.lower() != "administrator":
         admin_email = admin_user if "@" in admin_user else f"{admin_user}@{site}"
@@ -926,6 +1090,8 @@ try:
             user_doc = frappe.get_doc({
                 "doctype": "User", "email": admin_email, "first_name": admin_user, "username": admin_user,
                 "enabled": 1, "user_type": "System User", "send_welcome_email": 0,
+                # 只把账号设成中文；整站语言留英文，后端靠英文认账本报错。
+                "language": "zh",
                 "roles": [{"role": r} for r in desired_roles if frappe.db.exists("Role", r)],
             })
             user_doc.insert(ignore_permissions=True)
@@ -944,6 +1110,9 @@ try:
     if "BizHub 所有者" not in {r.role for r in admin_doc.roles}:
         admin_doc.append("roles", {"role": "BizHub 所有者"})
         admin_doc.save(ignore_permissions=True)
+
+    # ERPNext 自带的“开张已完成”登记：公司和管理员都建好后补记，不然开账按钮全会跳到英文开张向导。
+    frappe.get_single("Installed Applications").update_versions()
 
     frappe.db.set_single_value("System Settings", "enable_mcp", 1)
     frappe.db.set_single_value("System Settings", "strip_exif_metadata_from_uploaded_images", 0)
@@ -966,6 +1135,9 @@ finally:
     inner_payload = json.dumps({
         "site": site, "legal_name": legal_name, "abbr": abbr,
         "sample_tax_id": spec.get("sample_tax_id") if created_site else None,
+        # 样板数据包按英文科目名、仓名写好了，样板公司不改名。
+        "account_names": ACCOUNT_NAMES_ZH if country == "China" and not spec.get("sample_tax_id") else None,
+        "warehouse_names": WAREHOUSE_NAMES_ZH,
         "country": country, "timezone": timezone_name, "currency": currency,
         "year": year, "admin_username": admin_username, "admin_password": admin_password,
     })

@@ -18,21 +18,18 @@
 | 能力 | 你得到什么 |
 | --- | --- |
 | **经营五数一路追溯** | 老板最关心的五个数（如资金、应收、应付、存货、本期销售）放在一屏；每个数都能点开，按期间一路追到原始单据，算式和逐笔明细能复核。 |
-| **多渠道读单与待办协同** | 邮箱（IMAP）、企业微信、飞书、钉钉收件，不需要公网域名；AI 读单只出“候选”，要人确认的事统一进待办，同一件事只有一张卡、在哪点开都一样。 |
+| **多渠道读单与待办协同** | 邮箱（IMAP）、企业微信、飞书、钉钉收件，不需要公网域名；认得清的单自己记账，缺东西、认不准、像记过的停下来，值班台先查一遍，还不清楚才问人（每种单都能改成每张先给你看）；要人确认的事统一进待办，同一件事只有一张卡、在哪点开都一样。 |
 | **AI 总管查账** | 直接问“这个月还欠供应商多少”“这 8 件怎么算出来的”；AI 总管只用只读账号查 ERPNext 单据和报表，边查边汇报，回答带来源，和页面上的数是同一份。 |
 | **进销存与财务底账** | 收货、发货、退货，库存分状态管理；数电票解析并与采购、销售单配对；银行、微信、支付宝三渠道对账；不装人事模块也能报销。 |
-| **电脑端、手机端、电视大屏** | 电脑网页版和桌面客户端；苹果 iOS 液态玻璃质感的手机端（另有 Android、HarmonyOS NEXT 内测）；电视大屏是只读看板，用专门的只读查看账号登录。 |
+| **电脑端、手机端** | 电脑网页版和桌面客户端；苹果 iOS 液态玻璃质感的手机端（另有 Android、HarmonyOS NEXT 内测）。电视大屏不在通用版里，照您公司的情况现做。 |
 | **开箱与搬老账** | 开账页提供「AI 助手引导」「样板体验」「手工开账」三种入口；老账按 ERPNext 官方模板导入主档，期初库存与未结应收应付经唯一开账负责方核平入账。 |
 | **升级、回退和备份** | 升级保留现有账本，可回退到兼容的上一版程序；装完管理员批准一次即可录入，每晚自动本机备份，可再加 `restic` 加密异地备份；备份断了只提醒、不卡记账，恢复演练随时按需跑。 |
 
 > [!NOTE]
 > 能力随固定版本逐步开放。某个固定版本到底带哪些能力，以该版本的
 > [更新记录](CHANGELOG.md)、该版本自带的说明和装后 `bizhubctl verify`
-> 回读为准。当前正式通用版是 `v0.9.5`。三件镜像从公开镜像仓库按固定摘要增量拉取，
-> 可选工人默认关闭、支持按需组合同时开启（多渠道收件、自动读单、云端值班）；桌面客户端与手机 App 仍是内测。
->
-> **这一版还用不了、等下一版的两项**：AI 自动读单（开了也读不出来，消息会留着没读），AI 总管对话（填了模型钥匙也答不上）。
-> 先不用为它们配置模型钥匙；账本、页面录入、对账和报表照常用。
+> 回读为准。当前正式通用版是 `v0.10.0`。三件镜像从公开镜像仓库按固定摘要增量拉取，
+> 后台工人（多渠道收件、自动读单、值班）新装默认带上，没填大模型钥匙时空转等着；桌面客户端与手机 App 仍是内测。
 
 ## 让 AI 助手帮你装
 
@@ -110,16 +107,13 @@ static web edge with desktop and mobile web pages. All parts come from pinned
 immutable public container images; the target never builds frontend code.
 
 - **Install only from a fixed release** listed above, never from `main`.
-  The current generally available release is `v0.9.5`. It pulls all three
+  The current generally available release is `v0.10.0`. It pulls all three
   images from public GHCR by immutable digest, layer by layer.
   This repository was renamed from `bizhub-installer` to `bizhub-bos`; the
   installer inside `v0.8.0-preview.3` and `v0.3.0` accepts only the old origin,
   so clone those tags from `https://github.com/kingcharleslzy-ai/bizhub-installer.git`
   (GitHub redirects it here). Releases published after the rename accept only
   `kingcharleslzy-ai/bizhub-bos`.
-- **Not usable yet in `v0.9.5`, planned for the next release**: automatic AI
-  document reading and the AI supervisor chat. Do not configure model keys for
-  them yet. The ledger, manual entry, reconciliation and reports work.
 - **Try it online first**: <https://qilinshuzhi.com/bizhub/try>.
 - **Hardware**: Ubuntu 24.04 x86_64 with Docker Engine and Compose v2. Minimum
   4 cores, 8 GB RAM plus 4 GB swap, and 50 GB free disk; recommended 4 cores,
@@ -129,7 +123,7 @@ immutable public container images; the target never builds frontend code.
   `bizhub-core` plugin with one `bizhub-bootstrap` Skill and one `bizhub-mcp`;
   run preflight and plan; mutate only after the user approves the exact plan
   hash; the user types the administrator password in the target's TTY.
-- **Opening for business** in `v0.9.5` requires one administrator approval with
+- **Opening for business** in `v0.10.0` requires one administrator approval with
   `bizhubctl restart --open-business --approve open-business:<plan_hash>`.
   A nightly local backup is enabled automatically; an encrypted `restic`
   offsite repository is recommended and adds a second copy. Backup age never
