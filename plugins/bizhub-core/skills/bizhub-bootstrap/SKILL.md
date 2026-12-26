@@ -55,7 +55,7 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
 
 ### 3. 预检 → 生成计划 → 等用户确认校验码 → 用户亲手输密码安装
 
-1. 在目标机运行 `sudo ./bizhubctl preflight` 与 `sudo ./bizhubctl plan ...`，把来源提交、固定镜像摘要、网络绑定、资源上限与计划校验码完整展示给用户。
+1. 在目标机运行 `sudo ./bizhubctl preflight` 与 `sudo ./bizhubctl plan ...`，先用三句大白话说清装到哪台、怎么打开、装完会怎样，再附计划校验码；来源提交、固定镜像摘要、网络绑定和资源上限放在最后，注明“给懂技术的人核对用，您不用看”。
 2. 用户同意后，在交互终端执行 `sudo ./bizhubctl install --plan ... --approve <hash>`，由用户本人输入管理员密码（目标机 0 前端 Node/Vite 构建）。
    你自己的命令窗口输不了密码的，在服务器的代码目录里，用同一个登录用户把安装放进 `tmux`（没有就先 `sudo apt-get install -y tmux`）：
    `tmux new-session -d -s bizhub 'sudo ./bizhubctl install --plan ... --approve <hash>; exec bash'`

@@ -155,13 +155,13 @@ Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入
 
 照这一页在全新的 Mac 上真装过一遍，下面是绕过弯的地方。助手照做，老板不用记。
 
-1. **先打招呼再连服务器**：WorkBuddy 会自己弹框，写着“写入文件”“读取文件命中询问规则”，默认停在“拒绝”。
+1. **先打招呼，等他回话，再生成钥匙、连服务器**：WorkBuddy 会自己弹框，写着“写入文件”“读取文件命中询问规则”，默认停在“拒绝”。
    先告诉老板：“接下来会弹框，是让我用那把钥匙连您的服务器，请点第 2 项‘本次会话内始终允许同类操作’。”不要他开“完全访问”。
-2. **8 GB 内存的机器先加 4 GB 交换空间**：`free -h` 里 Swap 是 0 的，安装器不会替你加。写进要装什么里，老板说“同意”后先执行：
+2. **8 GB 内存的机器先加 4 GB 交换空间**：`free -h` 里 Swap 是 0 的，安装器不会替你加。写进要装什么里（先三句大白话：装到哪台、怎么打开、装完会怎样；镜像摘要、资源上限放最后，注明不用看），老板说“同意”后先执行：
    `sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile && echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab`
 3. **网页用老板自己的浏览器打开**（Mac 上 `open http://127.0.0.1:8080/app`）。WorkBuddy 右边那一栏太窄，出来的是手机版，没有左边菜单，找不到“开箱与财务”。
 4. **开公司**：先问“从零开始记，还是把老账搬进来”。从零开始的，由你调 `POST /api/message-platform/opening/zero/preview`，把公司名和“不搬老账”念给老板，
-   他说“同意”后带同一个 `expected_preview_hash` 调 `/zero/apply`，再回读。搬老账的照技能第 5 步。
+   他说“同意”后带同一个 `expected_preview_hash` 调 `/zero/apply`，再回读。税率这时不问、不改，等他要开票再说。搬老账的照技能第 5 步。
 5. **录第一张进货单**：问齐供应商、货品、数量、单位、含税总额、日期、付没付，**再问一句“这批货要不要算进库存”**。
    新货品默认不算库存，记了账就改不回来，只能作废重开。要算的，先用 `create_document` 建 `Item`：`item_code`、`item_name`、`stock_uom` 照老板说的，`item_group` 填 `Products`，`is_stock_item` 填 `1`；建完看返回里没有报错再往下，没建成也能记账，但库存不会加。
    然后调 `POST /api/v2/method/bizhub_erp.procurement_money.put_purchase_lines`，先预览、念给老板听，他说“同意”后把 `preview` 改成 `false` 再调一次，最后把欠款和库存数（`Bin`）都回读给他：
