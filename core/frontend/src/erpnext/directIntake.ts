@@ -5,9 +5,11 @@
 import * as profilePage from '@bizhub-desktop-profile/pageConfig'
 import { computed, ref, shallowRef } from 'vue'
 import {
-  getSubmission, recallSubmission, submitOriginals, type SubmissionDetail, type SubmissionReceipt,
+  getSubmission, liveRead, recallSubmission, submitOriginals, type SubmissionDetail, type SubmissionReceipt,
 } from '@/api'
-import { isAuthenticated } from '@/stores/auth'
+import { useReadResource } from '@bizhub-shared/composables/useReadResource'
+import { hasPermission, isAuthenticated } from '@/stores/auth'
+import { useOpeningProgress } from './opening'
 import { erpnextBoot, onErpnextSessionReset } from './session'
 
 // 收件口只在通用档案的后端开着（走微信群和邮件收件的企业档案，后端回“未启用通用收件”）。
@@ -156,7 +158,24 @@ export const SUBMISSION_STATUS_LABELS: Record<string, string> = {
 }
 
 /** 读单一次一张：在排队的说清前面还有几张，免得以为坏了又投一次。没在排队的回空。 */
-export const queueWord = (ahead?: number | null) => (ahead == null ? '' : ahead ? `前面还有 ${ahead} 张` : '轮到这一张了')
+export const queueWord = (ahead?: number | null, gap = '') => (ahead == null ? '' : gap ? '等接上大模型' : ahead ? `前面还有 ${ahead} 张` : '轮到这一张了')
+
+/** 读单没接上能看图的大模型时照实说一句；接上了、读不到都回空。为什么：没接上排多久都不会读，写“轮到这一张了”是骗人（#5011）。
+ *  认连接器页那份“读单用哪一家”；看不了连接器的（财务）认开箱进度里的“读单模型”，`told` 是投单回执当时说的。 */
+export function useReaderGap(watching: () => boolean, told: () => boolean = () => false) {
+  const status = liveRead('/api/ops/external-sync/status')
+  const sees = () => hasPermission('operations.read')
+  const hub = useReadResource({ key: () => DIRECT_INTAKE_DECLARED && watching() && sees() ? status.key : null, fetcher: status.fetcher, background: true })
+  const setup = useOpeningProgress(() => DIRECT_INTAKE_DECLARED && watching() && !sees())
+  const canConnect = computed(() => hasPermission('operations.write'))
+  const gap = computed(() => {
+    const uses = hub.data.value?.data?.connector_hub?.model_use as { what: string }[] | undefined
+    const lacking = sees() ? uses && !uses.some(use => use.what === '读单')
+      : told() || setup.progress.value?.steps.some(step => step.missing.includes('读单模型'))
+    return lacking ? `单子收好了，接上能看图的大模型才会读${canConnect.value ? '' : '，请管理员接上'}。` : ''
+  })
+  return { gap, canConnect, refresh: hub.refresh }
+}
 
 export function useSubmissionDetail() {
   const detail = shallowRef<SubmissionDetail | null>(null)

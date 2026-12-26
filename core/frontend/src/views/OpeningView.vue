@@ -319,7 +319,6 @@ const tab = computed(() => tabs.value.find(item => item.key === selected.value)?
 .stage-head { display:flex; align-items:center; gap:var(--ds-space-3); }
 .stage-head h1 { margin:0 0 var(--ds-space-1); font-size:var(--ds-fs-title); font-weight:var(--ds-weight-strong); color:var(--ds-text); }
 .stage-mark { width:36px; height:auto; flex:none; color:var(--ds-text); }
-.stage-mark :deep(.bos-mark__dot) { fill:var(--ds-beam); }
 .opening, .opening :deep(.flow), .stage-shell :deep(.flow) { display:grid; min-width:0; align-content:start; gap:var(--ds-space-4); overflow-wrap:anywhere; }
 .opening :deep(.flow > .ui-button), .stage-shell :deep(.flow > .ui-button) { justify-self:start; }
 .entry-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr)); gap:var(--ds-space-4); }

@@ -21,8 +21,8 @@ from bizhub_erp.bizhub_erp.doctype.vat_invoice.vat_invoice import cents
 from bizhub_erp.ledger_apply import _linked, invoice_delivery_rates
 from bizhub_erp.money_common import (
 	_allocations as _money_allocations,
-	_bank_side, _by_date, _company, _digest, _distinct_slotted_source, _identity_of, _note, _put_vat_invoice, _request, _run,
-	_set_payment_allocations, _set_vat_allocations, _set_vat_face_lines, _source_key as _money_source_key, source_message,
+	_bank_side, _by_date, _company, _digest, _identity_of, _note, _put_vat_invoice, _request, _run,
+	_set_payment_allocations, _set_vat_allocations, _set_vat_face_lines, _source_key as _money_source_key, payment_on_book, source_message,
 )
 
 
@@ -69,50 +69,43 @@ def _payment_action(request: dict, ref: str, allocations: dict) -> dict:
 def receive_payment(payload=None) -> dict:
 	"""收款（补收款、读单收款）：一张收款单，冲几张销售单一次交；没冲满的留作预收。
 	``{customer, posting_date, amount, mode_of_payment?, reference_no?, entity?, allocations:[{sales_invoice, amount}],
-	auto_allocate?, source_key?, source_message?（群消息号）, basis?, files?, attachments?, preview}``
+	auto_allocate?, source_key?, source_message?（群消息号）, rows?（同一次读出的几笔）, payment_entry?（更正哪一笔）, basis?, files?, attachments?, preview}``
+	记过没有、是不是同一笔只问 ``payment_on_book``：记过的原样返回，点名 ``payment_entry`` 才改账。
 	``auto_allocate``：调用方看不出挂哪张（读单）且没给挂接时，建好后按销售单记账日期从早到晚挂满（ERPNext 自带付款对账），
 	备注写明；页面“先不挂、留作预收”不带它。"""
 	request = _request(payload)
 	allocations = _allocations(request.get("allocations"))
-	# 群消息收款要带来源身份和来源消息，再按候选版本现场核对。程序账号自动记和人在待办上点了记是同一条路、同一把防重键
-	# （所有者定：收付款由老板和财务入账，手录和自动读单共用同一负责方），所以认 _request 的两种写账角色，不再只认程序账号。
-	group_receipt = bool(source_message(request.get("source_message")) or "receipt_version" in request
-		or "receipt_window_days" in request or str(request.get("source_key") or "").startswith("bos:sales_payment:src:msg%3A"))
-	if group_receipt and not (request.get("source_key") and source_message(request.get("source_message"))):
+	# 程序账号自动记和人在待办上点了记是同一条路（所有者定：收付款由老板和财务入账，手录和自动读单共用同一负责方），认 _request 的两种写账角色。
+	if source_message(request.get("source_message")) and not request.get("source_key"):
 		frappe.throw("群消息收款须经读单负责方核对", frappe.PermissionError)
-	customer = str(request.get("customer") or "").strip()
-	if customer:
-		frappe.db.get_value("Customer", customer, "name", for_update=True)
-	same = _same_receipt(request)
-	old = None
-	if same:
-		old = frappe.get_doc("Payment Entry", same, for_update=True, check_permission="read")
-		same_source = bool(request.get("source_key")) and _identity_of(old.bizhub_source_key) == str(request["source_key"]).strip()
-		if not _receipt_changed(old, request, same_source=same_source):
-			return {"status": "already_done", "docs": {"payment": same}, "cancelled": [], "name": same,
-				"allocated_amount": sum(_linked(old).values()), "summary": f"这笔收款已经记过（{same}）"}
-		if not same_source:
-			frappe.throw(f"已找到收款 {same}，本次凭证与原单内容不同，请核对后再办")
-	if group_receipt:
-		if check := _check_group_receipt(request, old):
-			return check
+	customer, amount = str(request.get("customer") or "").strip(), flt(request.get("amount"))
+	if not customer or amount <= 0:
+		frappe.throw("收款要写客户和大于 0 的金额")
+	posting = str(request.get("posting_date") or frappe.utils.today())[:10]
+	old, seen = payment_on_book(request, "Customer", customer, amount, posting, str(request.get("source_key") or "").strip())
+	if seen.get("status") == "ask":
+		return seen
+	if old and (seen or not _receipt_changed(old, request)):
+		return {"status": "already_done", "docs": {"payment": old.name}, "cancelled": [], "name": old.name,
+			"allocated_amount": sum(_linked(old).values()), "summary": f"这笔收款已经记过（{old.name}）"}
 	if old:
-		# 同一来源身份、内容变了＝更正（值班台改来源、读单重读）：作废原收款，按新内容修订一张（接原单号），
-		# 原来挂的销售单照挂回去；这次给了挂接的以这次为准（总管 11-18）。
+		# 更正：作废原收款，按新内容修订一张（接原单号），原来挂的销售单照挂回去；这次给了挂接的以这次为准（总管 11-18）。
 		if not allocations:
 			linked = {target: value for target, value in _linked(old).items() if cents(value) > 0}
 			if any(kind != "Sales Invoice" for kind, _name in linked):
 				frappe.throw("这笔收款还挂有销售单以外的单据，请核对原挂接后更正")
 			allocations = {name: amount for (_kind, name), amount in linked.items()}
+		request.update(posting_date=request.get("posting_date") or old.posting_date, source_key=_identity_of(old.bizhub_source_key) or request.get("source_key"),
+			source_message=old.get("bizhub_source_message") or request.get("source_message"), mode_of_payment=request.get("mode_of_payment") or old.mode_of_payment,
+			entity=request.get("entity") or old.get("payer_entity"), reference_no=request.get("reference_no") or _real_receipt_reference(old.reference_no))
 		action = _payment_action(request, "payment", allocations)
-		action["doc"]["amended_from"] = same
-		actions = [{"op": "cancel", "doctype": "Payment Entry", "name": same}, action]
+		action["doc"]["amended_from"] = old.name
+		actions = [{"op": "cancel", "doctype": "Payment Entry", "name": old.name}, action]
 		actions += _note("Payment Entry", "$payment", request.get("basis"), "更正收款")
-		if not group_receipt and not allocations:
-			actions += _by_date(request, "$payment")
-		result = _run(request, actions, f"更正收款 {same}：{request.get('customer')} {flt(request.get('amount')):,.2f}", "payment")
-		result["allocated_amount"] = sum(allocations.values()) + sum(flt(row[2]) for row in result.get("auto_allocated") or ())
+		result = _run(request, actions, f"更正收款 {old.name}：{customer} {amount:,.2f}", "payment")
+		result["allocated_amount"] = sum(allocations.values())
 		return result
+	request["source_key"] = seen.get("key") or request.get("source_key")
 	action = _payment_action(request, "payment", allocations)
 	return _run(request, [action, *([] if allocations else _by_date(request, "$payment"))], f"给{request.get('customer')}记一笔收款 {flt(request.get('amount')):,.2f}，"
 		f"冲 {len(allocations)} 张销售单共 {sum(allocations.values()):,.2f}", "payment")
@@ -124,78 +117,12 @@ def _real_receipt_reference(value):
 	return "" if reference.startswith(("bizhub:", "bos:", "opening:", "bank_transactions:")) else reference
 
 
-def _check_group_receipt(request, old):
-	"""客户行已锁定。现场候选在同一事务内重读，原答复只对核过的这一组有效。"""
-	days = request.get("receipt_window_days")
-	if type(days) is not int or days < 0 or not request.get("posting_date"):
-		frappe.throw("群消息收款缺少核对日期或查重窗口，请重新读取")
-	date = frappe.utils.getdate(request["posting_date"])
-	real = _real_receipt_reference(request.get("reference_no"))
-	rows = {}
-	if not old:
-		filters = {"docstatus": 1, "payment_type": "Receive", "party_type": "Customer", "company": _company(),
-			"party": request["customer"], "paid_amount": flt(request["amount"])}
-		selectors = [{"posting_date": ["between", [frappe.utils.add_days(date, -days), frappe.utils.add_days(date, days)]]}]
-		related = {source_message(value) for value in request.get("receipt_source_messages") or ()}
-		related -= {"", source_message(request.get("source_message"))}
-		if related:
-			selectors.append({"bizhub_source_message": ["in", sorted(related)]})
-		for selection in selectors:
-			for row in frappe.db.get_values("Payment Entry", {**filters, **selection}, ["name", "reference_no", "modified"],
-					as_dict=True, for_update=True, order_by="name"):
-				other = _real_receipt_reference(row.reference_no)
-				if not (real and other and real != other):
-					rows[row.name] = str(row.modified)
-	version = _digest({"source": request["source_key"], "customer": request["customer"], "amount": cents(request["amount"]),
-		"date": str(date), "reference": real, "original": [old.name, str(old.modified)] if old else None, "candidates": rows})
-	if request.get("receipt_version") != version:
-		return {"status": "receipt_check", "receipt_version": version, "candidate_ids": sorted(rows)}
-	return None
-
-
-def _receipt_changed(old, request: dict, *, same_source: bool) -> bool:
-	"""收款本身（客户、金额、日期、付款方式、真实流水号）跟这次的说法不一样。"""
-	reference = _real_receipt_reference(request.get("reference_no"))
-	old_reference = _real_receipt_reference(old.reference_no)
-	return (str(old.party) != str(request.get("customer") or "").strip()
-		or cents(old.paid_amount) != cents(request.get("amount"))
+def _receipt_changed(old, request: dict) -> bool:
+	"""更正那一笔：客户、金额、日期、付款方式、收款主体、真实流水号，有一样跟这次说的不一样。没说的不算。"""
+	return (str(old.party) != str(request.get("customer") or "").strip() or cents(old.paid_amount) != cents(request.get("amount"))
 		or str(old.posting_date)[:10] != str(request.get("posting_date") or old.posting_date)[:10]
-		or (bool(request.get("mode_of_payment")) and str(request["mode_of_payment"]) != str(old.mode_of_payment or ""))
-		or bool(reference and reference != old_reference and (same_source or old_reference)))
-
-
-def _same_receipt(request: dict) -> str | None:
-	"""先认正式来源身份，再认同客户同额的流水号；历史上下文只作查重候选。"""
-	filters = {"docstatus": 1, "company": _company(), "payment_type": "Receive", "party_type": "Customer"}
-	identity = str(request.get("source_key") or "").strip()
-	if identity:
-		for row in frappe.db.get_values("Payment Entry", {**filters, "bizhub_source_key": ["like", f"{identity}:%"]},
-				["name", "bizhub_source_key"], as_dict=True, for_update=True):
-			if _identity_of(row.bizhub_source_key) == identity:
-				return row.name
-	real = _real_receipt_reference(request.get("reference_no"))
-	filters["party"] = str(request.get("customer") or "").strip()
-	if real:
-		same = frappe.db.get_value("Payment Entry", {**filters, "reference_no": real,
-			"paid_amount": flt(request.get("amount"))}, "name", for_update=True)
-		if same:
-			return same
-	message = source_message(request.get("source_message"))
-	if message:
-		rows = frappe.db.get_values("Payment Entry", {**filters, "bizhub_source_message": message},
-			["name", "reference_no", "paid_amount", "bizhub_source_key"], as_dict=True, for_update=True)
-		matches = [row for row in rows
-			if not (real and (other := _real_receipt_reference(row.reference_no)) and other != real)
-			and not _distinct_slotted_source(identity, _identity_of(row.get("bizhub_source_key")))]
-		if len(matches) > 1:
-			same_amount = [row for row in matches if cents(row.paid_amount) == cents(request.get("amount"))]
-			matches = same_amount or matches
-		names = [row.name for row in matches]
-		if len(names) > 1:
-			frappe.throw("同一来源有多张有效收款单，请核对原收款：" + "、".join(sorted(names)))
-		if names:
-			return names[0]
-	return None
+		or any(said and str(said) != str(there or "") for said, there in ((request.get("mode_of_payment"), old.mode_of_payment),
+			(request.get("entity"), old.get("payer_entity")), (_real_receipt_reference(request.get("reference_no")), _real_receipt_reference(old.reference_no)))))
 
 
 @frappe.whitelist(methods=["POST"])

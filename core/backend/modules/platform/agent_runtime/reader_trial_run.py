@@ -94,6 +94,7 @@ async def _try(erp: Any, batch: dict[str, Any], instructions: str) -> list[dict[
             read = await run_simple_reader(
                 db=db, manifest=manifest, windows=None, model_config=model_config, request_id=Path(folder).name, prior_context=None,
                 knowledge=knowledge, visual_view_dir=Path(folder) / "views", check_candidates=preparation.check_candidates,
+                group_title=preparation.group_title,
                 erp_server_factory=lambda: DirectErpReadSession(role="reader", erp=erp._client, allowed_tools=READ_TOOLS))
     return compare(batch["records"], read.tool_bundle["simple_reader"]["records"])
 

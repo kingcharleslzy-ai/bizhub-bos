@@ -57,7 +57,6 @@ _QUERY_FIELDS = (
     "crystal_id",
     "furnace_no",
     "target_spec",
-    "related_specs",
     "returned_quantity",
     "recipient",
     "operator",
@@ -181,25 +180,6 @@ def _mail_rejected_weight_g(content: str) -> int | float | None:
 
 def _query_payload(**values: Any) -> dict[str, Any]:
     return {key: values.get(key) for key in _QUERY_FIELDS}
-
-
-# Query fields retired from the trade context schema.  The shared payload
-# builder still emits them for agents whose registered schema keeps them,
-# so the trade funnel strips them before the per-agent schema validation.
-_RETIRED_TRADE_QUERY_FIELDS = frozenset({"related_specs"})
-
-
-def _schema_scoped_query(
-    agent_name: str,
-    query: dict[str, Any],
-) -> dict[str, Any]:
-    if agent_name != "trade-ledger-agent":
-        return query
-    return {
-        key: value
-        for key, value in query.items()
-        if key not in _RETIRED_TRADE_QUERY_FIELDS
-    }
 
 
 def _slice_return_reference_date(value: Any) -> str | None:
@@ -1048,40 +1028,21 @@ async def _execute_deterministic_context_queries(
                 query_ref: candidate_ref
                 for query_ref, candidate_ref, _query in chunk
             }
-            request_ref = "detr_" + hashlib.sha256(
-                stable_json(
-                    {
-                        "source_ref": source_ref,
-                        "record_type": record_type,
-                        "query_refs": list(query_candidates),
-                    }
-                ).encode("utf-8")
-            ).hexdigest()[:20]
-            arguments = {
-                "requests": [
-                    {
-                        "request_ref": request_ref,
-                        "source_ref": source_ref,
-                        "record_type": record_type,
-                        "queries": [
-                            {
-                                "query_ref": query_ref,
-                                "capability": "find_formal_relation_candidates",
-                                "query": _schema_scoped_query(
-                                    agent_name, query
-                                ),
-                            }
-                            for query_ref, _candidate_ref, query in chunk
-                        ],
-                    }
-                ]
-            }
             context_call_count += 1
             try:
-                bundle = await policy.execute_business_agent_context_tool(
+                found = await policy.execute_business_agent_context_tool(
                     db,
                     agent_name=agent_name,
-                    arguments=arguments,
+                    source_ref=source_ref,
+                    record_type=record_type,
+                    queries=[
+                        {
+                            "query_ref": query_ref,
+                            "capability": "find_formal_relation_candidates",
+                            "query": query,
+                        }
+                        for query_ref, _candidate_ref, query in chunk
+                    ],
                     source_catalog=source_catalog,
                     source_scope=effective_source_scope,
                 )
@@ -1103,13 +1064,9 @@ async def _execute_deterministic_context_queries(
                     )
                 )
                 continue
-            for raw_result in bundle.get("results") or []:
-                if not isinstance(raw_result, dict):
-                    continue
-                query_ref = str(raw_result.get("query_ref") or "")
-                candidate_ref = query_candidates.get(query_ref)
-                if candidate_ref is None:
-                    continue
+            for raw_result in found:
+                query_ref = raw_result["query_ref"]
+                candidate_ref = query_candidates[query_ref]
                 results.append(
                     {
                         **raw_result,

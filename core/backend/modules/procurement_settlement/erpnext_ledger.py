@@ -218,19 +218,3 @@ async def source_revised(ledger: "Ledger", identities: Any) -> bool:
                    for row in rows):
                 return True
     return False
-
-
-async def require_distinct_supplier_payment(db, *, supplier: str, party_id: int, amount: Decimal, day: date,
-                                            source_message_ids: Any, source_message_id: int, own_source_key: str = "") -> list[str]:
-    """没流水号的付供应方：走收付款共用查重，同供应方同一天同金额已有付款（这次引用的来源消息记下的除外）就先停下交值班台。"""
-
-    from backend.modules.platform.operations.public import require_distinct_payment
-
-    ledger = Ledger.open()
-    try:
-        return await require_distinct_payment(db, ledger.erp, payment_type="Pay", party_type="Supplier", party=supplier,
-                                       party_id=party_id, amount=amount, day=day, window_days=0,
-                                       own_source_messages={int(value) for value in source_message_ids}, own_source_key=own_source_key,
-                                       record_type="procurement_payment_evidence", source_message_id=source_message_id)
-    finally:
-        await ledger.close()

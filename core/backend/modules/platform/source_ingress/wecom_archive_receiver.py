@@ -67,7 +67,6 @@ class ArchiveRuntimeConfig:
     private_key_pem: bytes
     sdk_lib_path: Path
     media_root: Path
-    key_from: str  # 账本 / 服务器，写进健康文件：看清楚都用上账本那份了，才删服务器上的
 
 
 class WeComFinanceSdk:
@@ -210,40 +209,21 @@ def resolve_media_root(media_root: str | None = None) -> Path:
         media_root, os.environ.get("WECOM_ARCHIVE_MEDIA_ROOT"), media_default, settings.wecom_archive_media_root))
 
 
-def resolve_runtime_config(*, config_json: str | None = None, corp_id: str | None = None, secret: str | None = None,
-                           private_key: str | None = None, sdk_lib: str | None = None,
-                           media_root: str | None = None) -> ArchiveRuntimeConfig:
+def resolve_runtime_config(*, sdk_lib: str | None = None, media_root: str | None = None) -> ArchiveRuntimeConfig:
     from backend.config import settings
     from backend.kernel.runtime.public import site_config_value
 
     frontend_root = str(site_config_value("frontend_root") or "")
-    secret_root = Path(frontend_root, "secrets", "wecom-archive") if frontend_root else None
-    config = json.loads(Path(config_json).read_text(encoding="utf-8")) if config_json else {}
-    # 三样要么都用账本的，要么都用服务器的，不混着用。账本一时连不上就用服务器那份；那份删了以后，这一分钟不收、下一分钟接着收。
     settings.refresh_ledger_keys(intake=True)
-    if settings.wecom_archive_private_key:
-        key_from, resolved_corp, resolved_secret = "账本", settings.wecom_archive_corp_id, settings.wecom_archive_secret
-        pem = settings.wecom_archive_private_key.encode()
-    else:
-        key_from = "服务器"
-        resolved_corp = _first_non_empty(corp_id, os.environ.get("WECOM_ARCHIVE_CORP_ID"), config.get("corp_id"),
-                                         settings.wecom_archive_corp_id)
-        resolved_secret = _first_non_empty(secret, os.environ.get("WECOM_ARCHIVE_SECRET"), config.get("archive_secret"),
-                                           settings.wecom_archive_secret)
-        missing = [name for name, value in (("corp_id", resolved_corp), ("secret", resolved_secret)) if not value]
-        if missing:
-            raise RuntimeError(f"missing config: {', '.join(missing)}")
-        pem = Path(_first_non_empty(
-            private_key, os.environ.get("WECOM_ARCHIVE_PRIVATE_KEY_PATH"), config.get("private_key_path"),
-            settings.wecom_archive_private_key_path, secret_root and secret_root / "wecom_archive_private.pem")).read_bytes()
+    if not settings.wecom_archive_private_key:  # 账本一时连不上：这一分钟不收，下一分钟从上次的号接着收
+        raise RuntimeError("账本里没取到会话存档的编号、密钥和私钥")
     return ArchiveRuntimeConfig(
-        corp_id=resolved_corp,
-        secret=resolved_secret,
-        private_key_pem=pem,
-        key_from=key_from,
+        corp_id=settings.wecom_archive_corp_id,
+        secret=settings.wecom_archive_secret,
+        private_key_pem=settings.wecom_archive_private_key.encode(),
         sdk_lib_path=Path(_first_non_empty(
             sdk_lib, os.environ.get("WECOM_ARCHIVE_SDK_LIB_PATH"), settings.wecom_archive_sdk_lib_path,
-            secret_root and secret_root / "sdk" / "C_sdk" / "libWeWorkFinanceSdk_C.so")),
+            frontend_root and Path(frontend_root, "secrets", "wecom-archive", "sdk", "C_sdk", "libWeWorkFinanceSdk_C.so"))),
         media_root=resolve_media_root(media_root),
     )
 
@@ -1225,5 +1205,5 @@ def write_ingest_status(path: Path, payload: dict[str, Any]) -> None:
         "media_downloaded_count": int(payload.get("media_downloaded_count") or 0),
         "error_count": int(payload.get("error_count") or 0), "pending_media": pending_media,
         "out_of_scope": int(payload.get("out_of_scope") or 0), "pending_expired": pending_expired,
-        "permanent_failed": permanent_failed, "key_from": payload.get("key_from"), "error": str(payload.get("error") or "")[:500] or None,
+        "permanent_failed": permanent_failed, "error": str(payload.get("error") or "")[:500] or None,
     })

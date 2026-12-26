@@ -104,7 +104,7 @@ async def write_subcontracting(db, open_ledger, prepare, *, dry_run, submitted_a
     return output
 
 
-async def read_sources(open_ledger, *, sources, receipt, receipt_suffix, include_receipt_order, conflict_code):
+async def read_sources(open_ledger, *, sources, receipt, receipt_suffix):
     ledger = open_ledger()
     try:
         refs = []
@@ -125,14 +125,6 @@ async def read_sources(open_ledger, *, sources, receipt, receipt_suffix, include
                 same_source = recorded_key == key if receipt else recorded_key.startswith(key + ":")
                 if not same_source or row["docstatus"] not in {1, 2}:
                     continue
-                if receipt and include_receipt_order and row["docstatus"] == 1:
-                    document = await ledger.erp.get(doctype, row["name"])
-                    if document["docstatus"] != 1:
-                        continue
-                    orders = {line["subcontracting_order"] for line in document.get("items") or []}
-                    if len(orders) != 1:
-                        raise LedgerError(f"{conflict_code}：同来源委外收货缺少唯一关联订单")
-                    row["subcontracting_order"], = orders
                 refs.append({**row, "doctype": doctype, "posting_date": row[day]})
         return refs
     finally:

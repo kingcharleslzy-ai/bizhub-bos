@@ -10,3 +10,7 @@
     <rect class="bos-mark__dot" x="76" y="10" width="14" height="14" />
   </svg>
 </template>
+
+<style scoped>
+.bos-mark__dot { fill: var(--ds-beam); }
+</style>

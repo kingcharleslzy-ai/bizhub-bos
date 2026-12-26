@@ -97,10 +97,14 @@ export function monthTitle(month: string): string {
   return matched ? `${Number(matched[2])} 月` : month
 }
 
-// 只替换账本标准名称，保留科目编号和公司后缀，编辑和提交仍用原值。
+// 只替换账本标准名称，保留科目编号和公司后缀，编辑和提交仍用原值。后三行是货品、客户、供应商的默认分组：
+// 装站时账本语言必须是英文，自带的按语言起名就没生效；导入样板和后端都按英文名认，所以不改名，只按自带译名显示。
 const ledgerNames: Record<string, string> = {
   Cash: '现金', Creditors: '应付账款', Debtors: '应收账款', Stores: '仓库', 'Finished Goods': '成品仓',
   'Work In Progress': '在制品仓', 'Goods In Transit': '在途仓', 'Print and Stationery': '印刷及文具费',
+  'All Item Groups': '所有物料组', 'All Customer Groups': '所有客户组', 'All Supplier Groups': '所有供应商', Products: '产品', 'Raw Material': '原材料',
+  Services: '服务', 'Sub Assemblies': '半成品', Consumable: '耗材', Commercial: '商业', Individual: '个人', 'Non Profit': '公益组织', Government: '政府',
+  Local: '当地', Electrical: '电气', Hardware: '硬件', Pharmaceutical: '医药', Distributor: '分销商',
 }
 export function displayLedgerName(value: string) {
   return value.replace(/^(\d+ - )?([A-Za-z ]+?)(?= - |$)/, (text, prefix, name) =>

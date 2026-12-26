@@ -607,6 +607,9 @@ async def verified_document_steps(chat, patch) -> tuple[list[dict], str]:
             return [], f"{where}{dt or '新建要写 doctype（单据类型），这种单'}暂不支持在总管对话中直接起草新建"
         if not isinstance(fields, dict) or fields.get("company", settings.erpnext_company) != settings.erpnext_company:
             return [], denied
+        rows = changes.get("rows") or []
+        if not create and (not isinstance(rows, list) or any(not isinstance(row, dict) or not row.get("row") for row in rows)):
+            return [], f"{where}明细行缺 row：每一行都要写 row，填 erp_get_document 读到的那一行的 name，不是第几行"
         if "files" in changes and len(steps) > 1:
             return [], f"{where}合办不支持附件，请移除 files 后单独办理附件"
         checks = [can_preview_target(chat, PREVIEW_EDIT_TOOL, dt, name, "create" if create else "write")]

@@ -78,7 +78,7 @@ const TOOL_LABELS: Record<string, string> = {
   show_setup_card: '打开流程卡',
   preview_work_item_action_card: '预演待办处理确认卡',
   preview_threshold_impact: '预演阈值历史影响',
-  read_team_board: '看读单员和值班台状态',
+  read_team_board: '看记账员状态',
   get_skill_instructions: '查阅业务手册',
   get_skill_reference: '查阅参考资料',
   get_skill_script: '查看核算方法',

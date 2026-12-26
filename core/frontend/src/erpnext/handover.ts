@@ -2,6 +2,7 @@
 import { computed, shallowRef } from 'vue'
 import { call } from 'frappe-ui'
 import { getReceivers, type Receiver } from '@/api'
+import { sayDuty } from '@/utils/businessText'
 import { answerDuty, executeAttentionAction, nativeActionKey, replyTodoOf, reviewActionOf, type Asking, type AttentionItem } from './attention'
 import { DIRECT_INTAKE_DECLARED } from './directIntake'
 
@@ -10,7 +11,9 @@ export const receivers = computed(() => book.value.people)
 /** 值班台有自己账号的站点才有；交给它、回它的话都直接写在账本待办上。 */
 export const dutyReceiver = computed(() => receivers.value.find((row) => row.duty))
 export async function loadReceivers() {
-  book.value = await getReceivers().then((reply) => reply.data, () => ({ me: '', people: [] }))
+  book.value = await getReceivers().then(({ data }) => ({
+    ...data, people: data.people.map((row) => ({ ...row, label: sayDuty(row.label), gap: sayDuty(row.gap) })),
+  }), () => ({ me: '', people: [] }))
 }
 /** 这件事现在在谁手上（只说财务、值班台；在老板自己手上的不说）。 */
 export const holderOf = (item: AttentionItem) => receivers.value.find((row) => item.assignees.includes(row.user))
@@ -58,7 +61,7 @@ export async function tellDuty(item: AttentionItem, owner: string, text: string,
   } else if (actionKey) {
     const action = asking && actionKey.includes(':erpnext:') ? 'answer_duty' : 'handoff'
     const result = await executeAttentionAction(actionKey, action, text)
-    if (result?.status !== 'handed_off') throw new Error('值班台暂时没收到，请刷新后再试。')
+    if (result?.status !== 'handed_off') throw new Error('记账员暂时没收到，请刷新后再试。')
   } else {
     const target = asking?.todo || replyTodoOf(item, owner)
     if (!target) throw new Error('这条没有待办可以回话')
@@ -69,7 +72,7 @@ export async function tellDuty(item: AttentionItem, owner: string, text: string,
 /** 账上的一张单记错了，写一句交给值班台改：一张单一条待办，还开着就接着用那条。 */
 export async function askDutyToFix(doctype: string, name: string, words: string) {
   const to = dutyReceiver.value
-  if (!to) throw new Error('这里没有值班台')
+  if (!to) throw new Error('这里没有记账员')
   await ready(to)
   // 编号只有两段：账本作废单据时会关掉“范围:规则:单号”三段的待办，改账就要作废旧单，这条不能被关。
   const key = `handover:${name}`

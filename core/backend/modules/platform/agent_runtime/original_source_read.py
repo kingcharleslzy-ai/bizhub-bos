@@ -55,6 +55,15 @@ def message_conversation(message: SourceMessage) -> str:
     return f"{message.group_name}|{source.get('channel')}|{conversation}" if conversation else str(message.group_name or "")
 
 
+def source_conversation_title(message: SourceMessage) -> str:
+    """通用收件的这个群在连接器页上叫什么；不是通用收件的群、没起名的回空。"""
+    from backend.architecture.profile_registry import get_runtime_registry
+
+    channel, conversation = (str((message.source or {}).get(key) or "") for key in ("channel", "conversation"))
+    groups = get_runtime_registry().resolve_capability(_SOURCE_MESSAGE_CAPABILITY, "intake_groups")
+    return groups.title(channel, conversation) if conversation else ""
+
+
 def carries_files(message: SourceMessage) -> bool:
     """收件带的是图片或文件（群里只有文字的消息，原件就是那段话，不算）。"""
     source = message.source or {}

@@ -507,9 +507,9 @@ watch(() => route.query.assistant, (name) => {
   void openAssistant(String(name))
 }, { immediate: true })
 
-// 调整菜单（从设置的“外观”进）：就在左边原地改。电视这类账号和在线试用不给；收起着就先展开，改的时候放宽一点好放下几个按钮。
+// 调整菜单（从设置的“外观”进）：就在左边原地改。电视这类账号不给；收起着就先展开，改的时候放宽一点好放下几个按钮。
 const menuEditing = ref(false)
-const canEditMenu = computed(() => !screenLanding.value && !isOnlineTrial() && !isMobileProductRoute.value && !isStandaloneRoute.value && !isImmersiveRoute.value)
+const canEditMenu = computed(() => !screenLanding.value && !isMobileProductRoute.value && !isStandaloneRoute.value && !isImmersiveRoute.value)
 const MENU_EDITOR_WIDTH = 236
 function editMenu() {
   closeSettings()

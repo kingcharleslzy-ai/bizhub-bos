@@ -527,26 +527,6 @@ def _owner_command_contract_schema_for_spec(
     }
 
 
-def _source_ref_schema(
-    allowed_source_refs: Iterable[str] | None,
-) -> dict[str, Any]:
-    if allowed_source_refs is None:
-        return {"type": "string"}
-    values = sorted(
-        {
-            str(item).strip()
-            for item in allowed_source_refs
-            if str(item).strip()
-        }
-    )
-    if not values:
-        raise ValueError("business_agent_source_scope_empty")
-    return {
-        "type": "string",
-        "enum": values,
-    }
-
-
 def fact_leaf_paths(schema: dict[str, Any]) -> tuple[str, ...]:
     """Return registry-owned fact field templates accepted from the model."""
 
@@ -595,75 +575,6 @@ def evidence_field_path(item: dict[str, Any]) -> str:
     if not isinstance(item_index, int) or item_index < 0:
         raise ValueError("array_field_requires_one_item_index")
     return template.replace("[]", f"[{item_index}]")
-
-
-def context_tool_schema_for_agent(
-    agent_name: str,
-    *,
-    allowed_source_refs: Iterable[str] | None = None,
-) -> dict[str, Any]:
-    specs = list_runtime_record_specs(agent_name=agent_name)
-    record_types = sorted(spec.record_type for spec in specs)
-    allowed_capabilities = sorted(
-        {
-            capability
-            for spec in specs
-            for capability in spec.context_capabilities
-        }
-    )
-    query_schema = _strict_object(
-        {
-            "query_ref": {"type": "string"},
-            "capability": {
-                "type": "string",
-                "enum": allowed_capabilities,
-            },
-            "query": deepcopy(agent_contracts().roles[agent_name].context_query_schema),
-        }
-    )
-    request_schema = _strict_object(
-        {
-            "request_ref": {"type": "string"},
-            "source_ref": _source_ref_schema(allowed_source_refs),
-            "record_type": {"type": "string", "enum": record_types},
-            "queries": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": 8,
-                "items": query_schema,
-            },
-        }
-    )
-    parameters = _strict_object(
-        {
-            "requests": {
-                "type": "array",
-                "maxItems": 8,
-                "items": request_schema,
-            }
-        }
-    )
-    domain = agent_name.removesuffix("-agent").replace("-", "_")
-    return {
-        "type": "function",
-        "name": f"query_{domain}_context",
-        "description": (
-            "Query bounded, read-only formal BizHub context. Group all needed "
-            "capabilities for the same source and record_type in one request; "
-            "the whole call may contain at most eight queries. Use only when "
-            "the current source cannot be closed from its own visible facts. "
-            "fetch_source_evidence returns only the nearest same-group text "
-            "metadata plus bounded same-day text matching explicit query "
-            "anchors around the selected source, and never returns protected "
-            "media. For master data, customer and supplier are party roles, "
-            "so use domain=party with role=customer or role=supplier; use "
-            "domain=material for a purchased material name. Relation "
-            "capabilities return at most ten formal "
-            "candidates. This tool cannot write business data."
-        ),
-        "parameters": parameters,
-        "strict": True,
-    }
 
 
 def stable_json(value: Any) -> str:
@@ -1044,14 +955,6 @@ def validate_runtime_registry() -> list[str]:
                 f"{spec.record_type}:owner_command_schema:"
                 f"{type(exc).__name__}:{exc}"
             )
-    for agent_name in host.formal_agent_names:
-        tool = context_tool_schema_for_agent(agent_name)
-        if tool.get("strict") is not True:
-            issues.append(f"{agent_name}:context_tool_not_strict")
-        issues.extend(
-            f"{agent_name}:context_tool:{issue}"
-            for issue in validate_strict_openai_schema(tool["parameters"])
-        )
     return issues
 
 

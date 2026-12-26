@@ -20,7 +20,7 @@ import hashlib
 import json
 import re
 import uuid
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
 
@@ -54,7 +54,6 @@ _ORDER_HEADER_FIELDS = {
 }
 _CLEARABLE_HEADER_FIELDS = ("po_no", "set_warehouse")
 _ORDER_ROW_FIELDS = ("item_code", "qty", "uom", "rate", "warehouse", "delivery_date", "schedule_date")
-_DUPLICATE_DAYS = 3
 
 
 class EntryRefused(ValueError):
@@ -402,7 +401,11 @@ async def order_preview(erp, *, company: str, doctype: str, name: str) -> dict:
     for field in meta.get("fields") or []:
         if field.get("fieldname") == "payer_entity" and int(field.get("reqd") or 0) and not doc.get("payer_entity"):
             blockers.append("没选付款主体")
-    warnings = [row["text"] for row in await similar_documents(erp, doc, party_field)]
+    # 像不像记过的，和读单记账问同一处（扩展包 same_one，#4985）；这里只提示，不拦。
+    seen = await erp.read_method("bizhub_erp.same_one.look", payload=json.dumps({
+        "doctype": doctype, "where": {"company": company}, "name": name, "days": 3,
+        "rows": [{"party": doc.get(party_field), "goods": items, "day": doc.get("transaction_date"), "number": doc.get("po_no")}]}, ensure_ascii=False, default=str))
+    warnings = [] if seen["status"] == "new" else [seen.get("fact") or f"客户订单号 {doc.get('po_no')} 已记在 {'、'.join(seen['names'])}"]
     lines = [{"item_code": row.get("item_code"), "item_name": row.get("item_name"), "qty": row.get("qty"),
               "uom": row.get("uom"), "rate": row.get("rate"), "amount": row.get("amount"),
               "warehouse": row.get("warehouse")} for row in items]
@@ -411,47 +414,6 @@ async def order_preview(erp, *, company: str, doctype: str, name: str) -> dict:
             "party_name": doc.get(f"{party_field}_name"), "transaction_date": doc.get("transaction_date"),
             "currency": doc.get("currency"), "grand_total": doc.get("grand_total"), "lines": lines,
             "blockers": blockers, "warnings": warnings}
-
-
-async def similar_documents(erp, doc: Mapping[str, Any], party_field: str) -> list[dict[str, str]]:
-    """同往来方近 3 天同金额或同货品数量、或同客户订单号的有效单（``name`` 单号、``text`` 说给人听的话、``number`` 那张原件自己的单号）。
-    录入页只提示（主管有全公司读权，员工端不查）；读单记发货、收货用同一份，查到就停下来问。"""
-    doctype = doc["doctype"]
-    day_field = "transaction_date" if doctype in ORDER_PARTY else "posting_date"
-    try:
-        day = date.fromisoformat(str(doc.get(day_field) or date.today().isoformat()))
-    except ValueError:
-        day = date.today()
-    rows = await erp.read_method_get(
-        "frappe.client.get_list", doctype=doctype,
-        fields=json.dumps(["name", "grand_total", day_field, "docstatus", *{
-            "Sales Order": ["po_no"], "Purchase Receipt": ["supplier_delivery_note"], "Delivery Note": ["instructions"]}.get(doctype, [])]),
-        filters=json.dumps([[party_field, "=", doc.get(party_field)], ["docstatus", "<", 2], ["name", "!=", doc["name"]],
-                            [day_field, "between", [(day - timedelta(days=_DUPLICATE_DAYS)).isoformat(),
-                                                             (day + timedelta(days=_DUPLICATE_DAYS)).isoformat()]]]),
-        limit_page_length=50)
-    warnings = []
-    mine = sorted((row.get("item_code"), str(Decimal(str(row.get("qty") or 0)).normalize())) for row in doc.get("items") or [])
-    for row in rows if isinstance(rows, list) else []:
-        state = "已入账" if row.get("docstatus") == 1 else "草稿"
-        number = row.get("po_no") or row.get("supplier_delivery_note") or str(row.get("instructions") or "").partition("凭证 ")[2]
-        if doc.get("grand_total") and Decimal(str(row.get("grand_total") or 0)) == Decimal(str(doc["grand_total"])):
-            warnings.append({"name": row["name"], "number": number, "text": f"{row[day_field]} 已有同往来方同金额的{state} {row['name']}"})
-            continue
-        other = await erp.get(doctype, row["name"], live=True)
-        theirs = sorted((r.get("item_code"), str(Decimal(str(r.get("qty") or 0)).normalize())) for r in other.get("items") or [])
-        if theirs == mine:
-            warnings.append({"name": row["name"], "number": number, "text": f"{row[day_field]} 已有同往来方同货品同数量的{state} {row['name']}"})
-    if doctype == "Sales Order" and doc.get("po_no"):
-        same = await erp.read_method_get(
-            "frappe.client.get_list", doctype=doctype, fields=json.dumps(["name"]),
-            filters=json.dumps([["customer", "=", doc.get("customer")], ["po_no", "=", doc["po_no"]],
-                                ["docstatus", "<", 2], ["name", "!=", doc["name"]]]), limit_page_length=5)
-        for row in same if isinstance(same, list) else []:
-            found = {"name": row["name"], "text": f"客户订单号 {doc['po_no']} 已记在 {row['name']}"}
-            if found not in warnings:
-                warnings.insert(0, found)
-    return warnings
 
 
 async def order_apply(erp, *, preview: dict, user: str) -> dict:

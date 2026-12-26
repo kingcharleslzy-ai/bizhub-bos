@@ -7,13 +7,14 @@ import { ExternalLink } from '@lucide/vue'
 import UiStatRow from '@/components/ui/UiStatRow.vue'
 import { openErpDocument } from '@/erpnext/documentCard'
 import { canAccessPath } from '@/stores/auth'
+import { sayDuty } from '@/utils/businessText'
 import type { ResultCardDigest, ResultMetricCard, ResultTableCard } from '@/composables/useSupervisorStore'
 
 // 第二期：card_digest 是刷新后读回、卡太大时服务端只存的摘要（标题、一句话、来源、打开对应页）。
 const props = defineProps<{ card: ResultTableCard | ResultMetricCard | ResultCardDigest }>()
 const emit = defineEmits<{ (event: 'open-view', view: NonNullable<ResultTableCard['open_view']>): void }>()
 
-const table = computed(() => (props.card.kind === 'result_table' ? props.card : null))
+const table = computed(() => (props.card.kind === 'result_table' ? { ...props.card, rows: props.card.rows.map((row) => row.map((cell) => cell && sayDuty(cell))) } : null))
 const metric = computed(() => (props.card.kind === 'result_metric' ? props.card : null))
 const digest = computed(() => (props.card.kind === 'card_digest' ? props.card : null))
 const openView = computed(() => (props.card.kind === 'result_metric' ? undefined : props.card.open_view))

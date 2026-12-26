@@ -16,9 +16,9 @@ export interface SetupStep {
     workflow_conflicts?: string[] }
 }
 interface Progress { company: string; steps: SetupStep[]; next: number | null; done: boolean }
-export function useOpeningProgress() {
+export function useOpeningProgress(enabled = () => true) {
   const read = useReadResource<Progress>({
-    key: () => canSeeBossFigures.value && erpnextBoot.value?.default_company
+    key: () => enabled() && canSeeBossFigures.value && erpnextBoot.value?.default_company
       ? liveResourceKey('opening-progress', { host: location.host, company: erpnextBoot.value.default_company }) : null,
     fetcher: async () => (await getOpeningProgress()).data,
     background: true,
@@ -26,8 +26,7 @@ export function useOpeningProgress() {
   const progress = computed(() => canSeeBossFigures.value && !read.error.value
     && read.data.value?.company === erpnextBoot.value?.default_company ? read.data.value : undefined)
   const mode = computed(() => progress.value?.steps.find(step => step.step === 5)?.facts.mode)
-  const next = computed(() => progress.value?.steps.find(step => step.step === progress.value?.next))
-  return { read, progress, mode, next }
+  return { read, progress, mode }
 }
 
 export const taxReadable = computed(() => hasPermission('sales.read') || hasPermission('procurement.read'))

@@ -150,7 +150,7 @@ interface ReportStatement extends OriginStatementSummary {
   source: string
   balances?: { key: string; label: string; quantity: number }[]
   /** 这个数的构成（如各资金账户余额、毛利）：一行一项，文字已排好。 */
-  breakdown?: { key: string; label: string; text: string; money?: boolean; href?: string; action?: string }[]
+  breakdown?: { key: string; label: string; text: string; money?: boolean; href?: string; open?: () => void; action?: string }[]
   paging?: OriginPaging
   lines: (OriginQuantityLine | OriginBalanceLine | OriginOpenLine)[]
 }

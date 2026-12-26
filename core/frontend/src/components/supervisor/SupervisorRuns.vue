@@ -4,6 +4,7 @@ import UiTag from '@/components/ui/UiTag.vue'
 import type { TagMeaning } from '@/components/ui/tagMeaning'
 import { BEIJING_TIME_ZONE } from '@bizhub-shared/snapshotFreshness'
 import { useSupervisorStore } from '@/composables/useSupervisorStore'
+import { sayDuty } from '@/utils/businessText'
 
 const store = useSupervisorStore()
 const { runs, runsState } = store
@@ -32,7 +33,7 @@ function when(value: unknown) {
   return `${part.year === thisYear ? '' : `${part.year}-`}${part.month}-${part.day} ${part.hour}:${part.minute}`
 }
 // 结果正文只取前面一段纯文字，全文在对话里。
-const plain = (text: string) => text.replace(/[#*_`>|]/g, '').replace(/\s+/g, ' ').trim()
+const plain = (text: string) => sayDuty(text).replace(/[#*_`>|]/g, '').replace(/\s+/g, ' ').trim()
 </script>
 
 <template>

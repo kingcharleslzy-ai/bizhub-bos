@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import re
-from collections.abc import Mapping
 from decimal import Decimal, ROUND_HALF_EVEN
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
-from backend.kernel.runtime.public import DecimalSpec, finite_decimal, quantize_decimal
+from backend.kernel.runtime.public import DecimalSpec, canonical_decimal_text, finite_decimal, quantize_decimal
 from backend.modules.platform.agent_runtime.public import (
     _to_date, _to_int, require_trade_record_module_enabled, resolve_message_business_date,
 )
@@ -32,38 +29,6 @@ from .procurement_settlement_service import (
 )
 
 _NUMERIC_SCALE_2_EVEN = DecimalSpec("scale_2", 2, rounding=ROUND_HALF_EVEN, signed_zero=True)
-
-
-def _procurement_payment_source(
-    message_id: int,
-    reference_no: str | None,
-    payload: Mapping[str, Any],
-    *,
-    supplier_party_id: int | None,
-    amount: Any,
-) -> str:
-    """构造采购付款来源身份（#4126）：
-    - 带银行/承兑流水号：``<消息号>:<流水号>``（与销售收款对齐）；
-    - 同一条消息拆出多笔（>=2 笔）无流水号付款时，拼入稳定候选槽位或供应方＋金额摘要，防止后一笔按同源键作废覆盖前一笔；
-    - 单笔无流水号消息保持原 ``<消息号>``，确保历史重放 100% 幂等且值班台单笔更正（同源作废重开）正常工作。"""
-    reference = str(reference_no or "").strip()
-    if reference:
-        return f"{int(message_id)}:{reference}"
-    explicit_slot = str(payload.get("payment_source_slot") or payload.get("source_slot") or "").strip()
-    if explicit_slot:
-        return f"{int(message_id)}:{explicit_slot}"
-    sibling_count = _to_int(payload.get("same_message_payment_count") or payload.get("sibling_payment_count")) or 0
-    if sibling_count >= 2 or bool(payload.get("multi_payment_in_message")):
-        slot_payload = {
-            "supplier_party_id": int(supplier_party_id) if supplier_party_id is not None else 0,
-            "amount": f"{Decimal(str(amount)):.2f}",
-            **({"index": int(idx)} if (idx := _to_int(payload.get("payment_candidate_index"))) is not None else {}),
-        }
-        digest = hashlib.sha256(
-            json.dumps(slot_payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
-        ).hexdigest()[:12]
-        return f"{int(message_id)}:item:{digest}"
-    return str(int(message_id))
 
 
 def _procurement_batch_command(
@@ -495,9 +460,8 @@ async def _procurement_payment_direct(
     confirmed_correction=False,
 ):
     from backend.kernel.runtime.public import is_preview_only
-    from backend.modules.platform.operations.public import chosen_payment_mode
-    from backend.modules.procurement_settlement.public import (
-        Ledger, direct_purchase_invoice, party_name, payment_identity, require_distinct_supplier_payment)
+    from backend.modules.platform.operations.public import chosen_payment_mode, payment_together, recorded_question
+    from backend.modules.procurement_settlement.public import Ledger, direct_purchase_invoice, party_name, payment_identity
 
     preview = is_preview_only()
     base = {"type": "procurement_payment_evidence", "created": 0}
@@ -515,111 +479,35 @@ async def _procurement_payment_direct(
             finally:
                 await ledger.close()
         amount = preflight["amount"]
-        source_message = _procurement_payment_source(
-            int(message.id),
-            preflight["reference_no"],
-            payload,
-            supplier_party_id=int(payload["supplier_party_id"]),
-            amount=amount,
-        )
-        supplier = await party_name(db, int(payload["supplier_party_id"]))
-        source_key = payment_identity("msg", source_message)
-        if (
-            not preflight["reference_no"]
-            and preflight["payment_method"] != "cash"
-            and not source_correction
-            and not confirmed_correction
-        ):
-            # 暂记付款已按后期银行回单或银行流水补实（写入真实银行流水号或清账日期）后，重放原暂记消息不得回滚银行事实（所有者 12-10 选 A）。
-            ledger = Ledger.open()
-            try:
-                existing_ref = await ledger.current("Payment Entry", source_key)
-                existing = await ledger.erp.get("Payment Entry", existing_ref["name"], live=True) if existing_ref else None
-            finally:
-                await ledger.close()
-            old_ref = str((existing or {}).get("reference_no") or "").strip()
-            has_real_ref = bool(old_ref) and not old_ref.startswith(("bizhub:", "bos:", "opening:", "bank_transactions:"))
-            if (
-                existing
-                and str(existing.get("party") or "").strip() == supplier
-                and finite_decimal(existing.get("paid_amount")) == finite_decimal(amount)
-                and (has_real_ref or bool(existing.get("clearance_date")))
-            ):
-                fields = {
-                    "procurement_id": (procurement or {}).get("procurement_id"),
-                    "purchase_line_ref": line_ref,
-                    "payment_id": None,
-                    "payment_ref": existing["name"],
-                    "payment_allocation_id": None,
-                    "allocation_status": "allocated" if finite_decimal(existing.get("total_allocated_amount")) else "unallocated",
-                    "payment_evidence_only": False,
-                }
-                return {
-                    **base, **fields, "created": 0, "updated": 0, "applied": True,
-                    "linked": 0, "deduplicated": True,
-                    "evidence_message_ids": preflight["message_ids"],
-                    **({"dry_run": True, "would_create_payment": False, "would_create_allocation": False} if preview else {}),
-                }
-        distinct_from = [] if preflight["reference_no"] else await require_distinct_supplier_payment(
-            db, supplier=supplier, party_id=int(payload["supplier_party_id"]), amount=amount,
-            day=preflight["payment_business_date"], source_message_ids={int(message.id), *preflight["message_ids"]},
-            source_message_id=preflight["message_ids"][0], own_source_key=source_key if ":slot:" in source_message else "")
+        supplier, reference = await party_name(db, int(payload["supplier_party_id"])), preflight["reference_no"]
         basis = "；".join(part for part in (
             f"{preflight['on_behalf_payer_name']}个人代付" if preflight["on_behalf_payer_name"] else "",
             str(payload.get("notes") or "").strip(),
             procurement_settlement_policy().cash_payment_note if preflight["payment_method"] == "cash" else "",
         ) if part)
-        correction_target = None
-        if (source_correction or confirmed_correction) and preflight["reference_no"]:
-            # 更正采购付款流水号（A -> B）时，若同消息已有唯一一张同供应方同金额的旧流水号付款，
-            # 显式传入 payment_entry 走原生作废＋修订，防止按新流水号重复建单（#4126）。
-            ledger = Ledger.open()
-            try:
-                rows = await ledger.erp.list(
-                    "Payment Entry",
-                    fields=["name", "reference_no", "paid_amount"],
-                    filters=[
-                        ["docstatus", "=", 1],
-                        ["payment_type", "=", "Pay"],
-                        ["party_type", "=", "Supplier"],
-                        ["party", "=", supplier],
-                        ["bizhub_source_message", "=", str(int(message.id))],
-                    ],
-                )
-            finally:
-                await ledger.close()
-            same_amount = [
-                row for row in rows
-                if finite_decimal(row.get("paid_amount")) == finite_decimal(amount)
-            ]
-            already_has_new = any(
-                str(row.get("reference_no") or "").strip() == str(preflight["reference_no"]).strip()
-                for row in same_amount
-            )
-            if not already_has_new and len(same_amount) == 1:
-                correction_target = same_amount[0]["name"]
         result = await procurement_money.pay_supplier({
             "supplier": supplier,
             "posting_date": preflight["payment_business_date"].isoformat(), "amount": amount,
             "mode_of_payment": await chosen_payment_mode(preflight["payment_method"]),
-            "reference_no": preflight["reference_no"], "entity": preflight["payer_name"],
-            "source_key": source_key, "source_message": source_message,
-            "source_message_ids": preflight["message_ids"],
-            **({"payment_entry": correction_target} if correction_target else {}),
+            "reference_no": reference, "entity": preflight["payer_name"],
+            "source_key": payment_identity("msg", f"{int(message.id)}:{reference}" if reference else str(int(message.id))), "source_message": str(int(message.id)),
+            "days": 3 if settings.generic_runtime else 0,
+            **await payment_together(message, record_type="procurement_payment_evidence", role="supplier", own={
+                "party": supplier, "amount": str(amount), "day": preflight["payment_business_date"].isoformat(), "number": reference}),
             "allocations": [{"purchase_invoice": purchase_invoice, "amount": amount}] if purchase_invoice else [],
             # 认不出这笔付的是哪张应付单：按应付单记账日期从早到晚自动挂、备注写明，挂不下的留作预付由 ERPNext 提醒（所有者 11-19）。
             "auto_allocate": not purchase_invoice,
-            "merge_allocations": True, "distinct_from": distinct_from,
+            "merge_allocations": True,
             "basis": basis, "evidence_message_ids": preflight["message_ids"],
         }, db=db)
+        if result.get("status") == "ask":
+            question = recorded_question(result, amount=canonical_decimal_text(amount))
+            return {**base, "error": question["say"], "error_code": "procurement_payment_existing_relation_requires_confirmation", "observed_value": question}
     except (*errors, LedgerError, LedgerUnavailable) as exc:
         return {**base, "error": str(exc), "risk_code": getattr(exc, "risk_code", None),
                 "no_write_right": getattr(exc, "status_code", None) == 403, "refused": getattr(exc, "status_code", None) == 417,
                 **({"error_field": "payer_name"} if str(exc) == "invoice_issuer_is_not_own_company" else
-                   {"error_field": "payment_method", "observed_value": exc.observed_value} if getattr(exc, "field", None) == "payment_method" else {}),
-                **({"error_code": "procurement_payment_existing_relation_requires_confirmation",
-                    "observed_value": exc.observed_value}
-                   if getattr(exc, "occurrence_identity", None) else {})}
+                   {"error_field": "payment_method", "observed_value": exc.observed_value} if getattr(exc, "field", None) == "payment_method" else {})}
     done = result.get("status") == "already_done"
     fields = {
         "procurement_id": (procurement or {}).get("procurement_id"), "purchase_line_ref": line_ref,

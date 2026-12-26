@@ -238,13 +238,13 @@ async function send(todo: string, text: string, done: string) {
   }
 }
 function answer() {
-  if (props.asking && reply.value.trim()) void send(props.asking.todo, reply.value.trim(), '回答了，值班台接着办')
+  if (props.asking && reply.value.trim()) void send(props.asking.todo, reply.value.trim(), '回答了，记账员接着办')
 }
 function act(kind: 'watch' | 'close' | 'restore') {
   if (!target.value) return
   if (kind !== 'restore' && !note.value.trim()) { openLine(kind); return }
   const text = kind === 'watch' ? `转为关注，原因：${note.value.trim()}` : kind === 'close' ? `结案，原因：${note.value.trim()}` : '恢复为异常'
-  void send(target.value.name, text, '已交给值班台办')
+  void send(target.value.name, text, '已交给记账员办')
 }
 
 function confirmLine() {
@@ -260,7 +260,7 @@ function confirmLine() {
     </template>
     <template v-if="item">
       <section v-if="asking" class="m-ask">
-        <p class="m-ask__kicker">值班台问你 · {{ shortTime(asking.at) }}</p>
+        <p class="m-ask__kicker">记账员问你 · {{ shortTime(asking.at) }}</p>
         <p class="m-ask__question">{{ asking.question }}</p>
         <div v-if="writable && asking.suggestions.length" class="m-ask__picks" role="radiogroup" aria-label="现成的答案">
           <button v-for="option in asking.suggestions" :key="option" type="button" role="radio" :aria-checked="reply === option" class="m-ask__pick" :class="{ 'm-ask__pick--on': reply === option, 'm-ask__pick--quiet': isShelveOption(option) }" @click="reply = option">
@@ -270,8 +270,8 @@ function confirmLine() {
         </div>
       </section>
       <section v-else-if="work" class="m-ask">
-        <p class="m-ask__kicker">{{ work.state === 'dev' ? '程序在修' : work.state === 'working' && !work.until ? '交给值班台' : '值班台在办' }} · {{ shortTime(work.at) }} 起</p>
-        <p class="m-ask__question">{{ work.text || '值班台还没记进度。' }}</p>
+        <p class="m-ask__kicker">{{ work.state === 'dev' ? '程序在修' : work.state === 'working' && !work.until ? '交给记账员' : '记账员在办' }} · {{ shortTime(work.at) }} 起</p>
+        <p class="m-ask__question">{{ work.text || '记账员还没记进度。' }}</p>
       </section>
       <p class="m-reason">{{ item.reason || '这条没有写说明，看下面挂的单据。' }}</p>
       <MobileFacts :facts="facts" />
@@ -330,7 +330,7 @@ function confirmLine() {
         <UiButton v-if="item.watchReason" class="m-btn" :disabled="busy" @click="act('restore')">恢复为异常</UiButton>
         <template v-else-if="!holderOf(item)?.duty">
           <UiButton v-if="!item.watched" class="m-btn" :disabled="busy" @click="openLine('watch')">转为关注</UiButton>
-          <UiButton class="m-btn" :disabled="busy" @click="openLine('close')">让值班台结案</UiButton>
+          <UiButton class="m-btn" :disabled="busy" @click="openLine('close')">让记账员结案</UiButton>
         </template>
       </div>
     </template>

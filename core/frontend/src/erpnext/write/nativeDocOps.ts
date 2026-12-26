@@ -6,7 +6,8 @@ import type { TagMeaning } from '@/components/ui/tagMeaning'
 import { DOCUMENT_DETAIL_FIELDS, DOCUMENT_FIELDS } from '../attention'
 import { processingStages } from '../processingQueue'
 import { batchLabel } from '../inventory'
-import { fmtNumber, formatDecimalMoney, sayUom } from '@/utils/salesDisplay'
+import { sayDuty } from '@/utils/businessText'
+import { displayLedgerName, fmtNumber, formatDecimalMoney, sayUom } from '@/utils/salesDisplay'
 import { erpnextBoot } from '../session'
 import { humanRemarks, sayStatus, useScopedRead, viewListCall } from '../documents'
 import { sayRejected } from '../sayings'
@@ -112,7 +113,7 @@ export function errorText(error: unknown, amendment = false) {
       ((status ?? 0) >= 500 || (status == null && e?.exc_type))) {
     return '服务器处理单据时出错，请重新打开单据确认状态。'
   }
-  const text = safeText(e?.messages?.join('；') || e?.message || error)
+  const text = sayDuty(safeText(e?.messages?.join('；') || e?.message || error))
   const shortage = text.match(/([\d.]+)\s+units\s+of\s+.+?\s+needed\s+in\s+(?:Warehouse\s+)?(.+?)\s+on\s+(\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}:\d{2})/i)
   if (shortage) {
     const [, qty, warehouse, time] = shortage
@@ -583,6 +584,7 @@ export function useNativeDocContents(doctype: string, name: string) {
         : field.options === 'UOM' ? safeText(sayUom(String(value)))
         // ERPNext 仓库名自带“ - 公司缩写”后缀，给人看只留仓库名。
         : field.options === 'Warehouse' ? safeText(String(value).replace(/ - [^\s-]+$/, ''))
+        : field.options?.endsWith(' Group') ? safeText(displayLedgerName(String(value)))
         : field.fieldtype === 'Select' ? safeText(saySelect(rowType, String(value)))
         : (fieldname === 'status' || fieldname === 'tracking_status'
           || fieldname === 'carrier' || statusLinkOptions.has(field.options || ''))

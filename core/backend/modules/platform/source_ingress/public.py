@@ -253,6 +253,7 @@ def registered_tool_ids() -> tuple[str, ...]:
 
 __all__ = [
     *sorted(_MAIL_EXPORTS),
+    "intake_groups",
     "message_store",
     "MessageStoreUnavailable",
     "private_qa_doc",

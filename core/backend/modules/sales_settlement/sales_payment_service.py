@@ -229,19 +229,15 @@ async def sales_payment_write_date(db, value, *, customer_party_id, amount, meth
     if source.kind == "msg":
         from .erpnext_ledger import Ledger, payment_identity
         from .ledger_documents import party_name
-        from backend.modules.platform.operations.public import payment_mode_name
 
         ledger = Ledger.open()
         try:
             match = await ledger.current("Payment Entry", payment_identity(source.kind, source.ref))
             if match:
                 payment = await ledger.erp.get("Payment Entry", match["name"])
-                if (payment["party"] != await party_name(db, customer_party_id)
-                        or _money(payment["paid_amount"], field="payment_amount") != _money(amount, field="payment_amount")
-                        or payment.get("mode_of_payment") != payment_mode_name(method)
-                        or (reference and normalize_sales_payment_reference(payment.get("reference_no")) != reference)):
-                    raise SalesPaymentError("payment_reference_conflict")
-                return date.fromisoformat(str(payment["posting_date"])[:10])
+                if (payment["party"] == await party_name(db, customer_party_id)  # 不是这一笔的就不用它的日期：一条消息两笔都没写日期，以前第二笔整笔拦下（#4985）
+                        and _money(payment["paid_amount"], field="payment_amount") == _money(amount, field="payment_amount")):
+                    return date.fromisoformat(str(payment["posting_date"])[:10])
             day = await _archived_payment_day(ledger.erp, db, source, reference=reference,
                 customer_party_id=customer_party_id, amount=amount, method=method)
             if day is not None:

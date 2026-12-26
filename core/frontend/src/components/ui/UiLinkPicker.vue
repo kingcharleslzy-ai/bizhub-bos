@@ -54,7 +54,7 @@ function toOption(option: LinkOption): Option {
   // 预填候选可能把外文名称放在唯一一段说明里，保留它供人辨认。
   const keepName = !option.label && parts.length === 1
   const rest = parts.filter(part => part !== label && (item || keepName || /\p{Script=Han}/u.test(part)))
-  return { value: option.value, label: props.doctype === 'Warehouse' ? displayLedgerName(label) : label, ...(rest.length ? { description: rest.slice(0, 2).join(' · ') } : {}) }
+  return { value: option.value, label: /^Warehouse$| Group$/.test(props.doctype) ? displayLedgerName(label) : label, ...(rest.length ? { description: rest.slice(0, 2).map(displayLedgerName).join(' · ') } : {}) }
 }
 
 const found = ref<Option[]>([])
@@ -64,7 +64,7 @@ const searching = ref(false)
 const typedSinceOpen = ref(false)
 
 const selected = computed<Option | null>(() => (props.modelValue
-  ? { value: props.modelValue, label: props.label || found.value.find(item => item.value === props.modelValue)?.label || (props.doctype === 'Warehouse' ? displayLedgerName(props.modelValue) : props.modelValue) }
+  ? { value: props.modelValue, label: props.label || found.value.find(item => item.value === props.modelValue)?.label || (/^Warehouse$| Group$/.test(props.doctype) ? displayLedgerName(props.modelValue) : props.modelValue) }
   : null))
 const options = computed<Option[]>(() => {
   const list = !typedSinceOpen.value && props.candidates?.length ? props.candidates.map(toOption) : found.value

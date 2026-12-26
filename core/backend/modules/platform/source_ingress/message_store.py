@@ -438,35 +438,6 @@ async def communication_links(names: list[str]) -> dict[str, list[tuple[str, str
     return found
 
 
-async def same_original_messages(message_ids: Iterable[int]) -> list[int]:
-    """还有哪几条消息发过一模一样的原件（同一张截图隔几天又发一遍）：认账本给附件自带的内容摘要，不看图。"""
-    names = [message.name for message in (await get_messages(message_ids)).values()]
-    if not names:
-        return []
-    of_messages = ["attached_to_doctype", "=", DOCTYPE]
-    try:
-        erp = _operations("ErpClient").for_reader_records()
-        try:
-            own = await erp.list("File", fields=["content_hash"], live=True,
-                                 filters=[of_messages, ["attached_to_name", "in", names], ["content_hash", "is", "set"]])
-            hashes = sorted({row["content_hash"] for row in own})
-            twins = await erp.list("File", fields=["attached_to_name"], live=True, filters=[
-                of_messages, ["attached_to_name", "not in", names], ["content_hash", "in", hashes]]) if hashes else []
-            found = {str(row["attached_to_name"]) for row in twins}
-            # 文字和照片常分几条发，单上只登记打头那一条：和这张图记在同一张单上的几条都算，否则拿图去对就对不上。
-            links = await erp.list("Communication Link", parent=DOCTYPE, fields=["link_name"],
-                                   filters=[["parent", "in", sorted(found)]]) if found else []
-            found |= {str(row["parent"]) for row in await erp.list(
-                "Communication Link", parent=DOCTYPE, fields=["parent"],
-                filters=[["link_name", "in", sorted({row["link_name"] for row in links})]])} - set(names) if links else set()
-        finally:
-            await erp.close()
-    except _ledger_errors() as exc:
-        raise MessageStoreUnavailable(f"ERPNext 群消息附件读不到：{exc}") from exc
-    rows = await _list([["name", "in", sorted(found)]], fields=["bizhub_source_key"]) if found else []
-    return sorted(number for row in rows if (number := message_number(row["bizhub_source_key"])) is not None)
-
-
 async def _records(rows: list[dict[str, Any]], *, with_links: bool) -> list[SourceMessage]:
     links = await communication_links([str(row["name"]) for row in rows]) if with_links else {}
     return [message for row in rows if (message := _record(row, links.get(str(row["name"]), ()))) is not None]

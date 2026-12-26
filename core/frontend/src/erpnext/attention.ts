@@ -13,6 +13,7 @@ import { groupLabel } from './messages'
 import { applyWorkItemAction, getDashboardWorkQueue, liveResourceKey, previewWorkItemAction } from '@/api'
 import { authEpoch, hasPermission } from '@/stores/auth'
 import { useReadResource } from '@bizhub-shared/composables/useReadResource'
+import { sayDuty } from '@/utils/businessText'
 
 export interface AttentionModule {
   key: string
@@ -322,7 +323,7 @@ export function readable(text: string): string {
     ...DUTY_TERMS,
   ])
   const modules = new Map(attentionModules.value.map((module) => [module.key, module.label]))
-  return sayDocNos(text, /\b[A-Z]{2,}(?:-[A-Z]{2,})+-(?:\d{4}-)?\d{3,}(?:-\d+)?\b/g)
+  return sayDocNos(sayDuty(text), /\b[A-Z]{2,}(?:-[A-Z]{2,})+-(?:\d{4}-)?\d{3,}(?:-\d+)?\b/g)
     .replace(/[；;，,]?\s*\b[a-z][a-z0-9_]*=[a-z0-9_]+\b/g, '')
     .replace(/\b(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?\b/g, shortStamp)
     .replace(/\b[a-z][a-z0-9_]*(?:-[a-z0-9_]+)*:\d+(?::[a-z0-9_]+)*\b/g, '')
@@ -802,9 +803,9 @@ export function useDutyReview(selection: () => AttentionItem | null) {
 }
 
 // 交开发的原始排障说明留在待办评论里，列表、详情和处理记录只显示跟进安排。
-const DEV_HANDOFF_TEXT = '值班台已转交开发人员处理，修好后会自动跟进。'
+const DEV_HANDOFF_TEXT = '记账员已转交开发人员处理，修好后会自动跟进。'
 const TIMELINE_LABELS: Record<string, string> = {
-  ask: '值班台提问', owner: '所有者回答', note: '值班台进展', result: '处理结果', rerun: '发起重读',
+  ask: '记账员提问', owner: '所有者回答', note: '记账员进展', result: '处理结果', rerun: '发起重读',
 }
 
 export function useAttentionTimeline(selection: () => AttentionItem | null, owner: () => string) {
@@ -971,7 +972,7 @@ export function isMissingWaybill(item: AttentionItem): boolean {
 // 在问你、还没回的 → 要你处理的；读单或记账入口拿不准、挂着等核对的（待办标签“待审”）一律归值班台：
 // 不管值班台此刻领没领在手上，都在“值班台在办”，不另设谁都不认领的“待审”一栏（所有者 12-09：“如果是值班台审不是应该
 // 放到值班台在办里吗”；合同本来就写“待审由值班台照常领取”）。其余按待办自带分类分关注、异常。
-export const ATTENTION_LABELS = { todo: '要你处理', duty: '值班台在办', anomaly: '异常', watch: '关注' } as const
+export const ATTENTION_LABELS = { todo: '要你处理', duty: '记账员在办', anomaly: '异常', watch: '关注' } as const
 export type AttentionTab = keyof typeof ATTENTION_LABELS
 
 export function attentionTabOf(item: AttentionItem, work: DutyWork | undefined, asking: boolean,

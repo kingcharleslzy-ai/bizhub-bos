@@ -10,6 +10,7 @@ from backend.config import settings
 from backend.database import async_session
 from . import intake_groups
 from .ingress_policy import ingress_policy
+from .worktool_bridge_client import say_duty
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +60,7 @@ class WeComTakenOver(RuntimeError):
 
 
 def _trim_text(text: str, *, limit: int = MAX_WECOM_REPLY_CHARS) -> str:
-    value = str(text or "").strip()
+    value = say_duty(str(text or "").strip())
     if len(value) <= limit:
         return value
     suffix = "\n\n（回复已截断）"

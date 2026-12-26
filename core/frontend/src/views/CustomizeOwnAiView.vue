@@ -13,16 +13,19 @@ import UiButton from '../components/ui/UiButton.vue'
 import UiCard from '../components/ui/UiCard.vue'
 import UiFold from '../components/ui/UiFold.vue'
 
-const SAY = `连上我的必知 BOS（${deskSiteUrl('/api/v2/mcp')}），先读里面的“怎么定制”，再听我说要改什么。`
-const line = ref<HTMLElement | null>(null)
-const copied = ref('复制')
-async function copy() {
-  const done = await navigator.clipboard.writeText(SAY).then(() => true, () => {
-    window.getSelection()?.selectAllChildren(line.value!)
+// WorkBuddy 要他自己在“添加 MCP”里贴一行。为什么不叫它自己写配置文件：写了界面不刷新，显示“暂无 MCP 服务器”，点不到“信任”（12-26 真装，#5011）。步骤同公开仓安装说明。
+const ADDRESS = deskSiteUrl('/api/v2/mcp')
+const PASTE = `{"mcpServers": {"bizhub": {"type": "http", "url": "${ADDRESS}"}}}`
+const SAY = `连上我的必知 BOS（${ADDRESS}），先读里面的“怎么定制”，再听我说要改什么。`
+const copied = ref({ text: '', word: '' })
+async function copy(text: string, event: Event) {
+  const line = (event.currentTarget as HTMLElement).previousElementSibling!
+  const done = await navigator.clipboard.writeText(text).then(() => true, () => {
+    window.getSelection()?.selectAllChildren(line)
     return document.execCommand('copy')
   })
-  copied.value = done ? '复制了' : '选中了，按 Ctrl+C'
-  window.setTimeout(() => { copied.value = '复制' }, 2400)
+  copied.value = { text, word: done ? '复制了' : '选中了，按 Ctrl+C' }
+  window.setTimeout(() => { copied.value = { text: '', word: '' } }, 2400)
 }
 const downloading = ref(false)
 async function download() {
@@ -51,9 +54,19 @@ const EXAMPLE = [['名字', '仓库管家'], ['管什么', '盯库存。快没�
 <template>
   <UiCard class="customize-card" title="让您自己的 AI 来改">
     <p>WorkBuddy、Codex 都行。它用您的账号登录，您能改的它才能改。说明里叫它改之前先给您看；没给看就改了的，到“改过什么”里撤回。</p>
-    <h3>把这句话发给它</h3>
-    <div class="own-ai__say"><span ref="line">{{ SAY }}</span><UiButton @click="copy">{{ copied }}</UiButton></div>
-    <div class="own-ai__plugin"><span>它会打开登录页，您登录后点“允许”（账号是英文界面的写着 Allow）就连上了。</span></div>
+    <h3>用 WorkBuddy，头一回先连上</h3>
+    <ol>
+      <li>点左边“专家·技能·连接器”，点“连接器”，再点右上角“自定义连接器”，点“添加 MCP”。</li>
+      <li>
+        把框里的字全选删掉，贴上这一行，点“保存”。以前加过别的连接的先别删，把这一行发给 WorkBuddy，让它并好了给您贴。
+        <div class="own-ai__say"><span>{{ PASTE }}</span><UiButton @click="copy(PASTE, $event)">{{ copied.text === PASTE ? copied.word : '复制' }}</UiButton></div>
+      </li>
+      <li>点“返回 MCP 列表”，在 bizhub 那一行点“信任”。</li>
+      <li>浏览器会弹出来。没登录过的先用您的账号登录（标题是英文 Sign In，正常），再点“允许”（英文界面写着 Allow），看到“授权完成”就连上了。</li>
+    </ol>
+    <h3>连上以后，把这句话发给它</h3>
+    <div class="own-ai__say"><span>{{ SAY }}</span><UiButton @click="copy(SAY, $event)">{{ copied.text === SAY ? copied.word : '复制' }}</UiButton></div>
+    <div class="own-ai__plugin"><span>用 Codex 这些别的 AI，不用贴上面那一行，直接发这句话，弹出登录页就登录、点“允许”。</span></div>
     <div v-if="!isReactivePhoneSurface()" class="own-ai__plugin">
       <span>只想让 WorkBuddy 查账、不让它改，装这个插件包。</span>
       <UiButton :disabled="downloading" @click="download">{{ downloading ? '正在打包…' : '下载' }}</UiButton>
@@ -90,6 +103,9 @@ const EXAMPLE = [['名字', '仓库管家'], ['管什么', '盯库存。快没�
 
 <style scoped>
 h3 { margin: 0; padding: var(--ds-space-3) 0; border-top: 1px solid var(--ds-line); font-size: var(--ds-fs-body); font-weight: var(--ds-weight-medium); }
+ol { display: grid; gap: var(--ds-space-2); margin: 0; padding-left: 1.4em; list-style: decimal; font-size: var(--ds-fs-body); line-height: 1.6; }
+ol + h3 { margin-top: var(--ds-space-4); }
+li .own-ai__say { margin-top: var(--ds-space-2); }
 .own-ai__say { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ds-space-3); padding: var(--ds-space-3); border-radius: var(--ds-radius); background: var(--ds-hover); font-size: var(--ds-fs-body); line-height: 1.6; }
 .own-ai__say span { min-width: 0; overflow-wrap: anywhere; }
 .own-ai__say .ui-button, .own-ai__plugin .ui-button { flex: none; }

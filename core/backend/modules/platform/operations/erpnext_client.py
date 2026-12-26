@@ -507,6 +507,11 @@ class ErpClient:
                 raise _stock_refusal(response)
             if response.status_code == 417 and error_type == "BusinessRuleRejected":
                 raise LedgerBusinessRuleRejected(_server_message(response))
+            if error_type == "OverAllowanceError":
+                # 超过原单还能收、发、开票的数（多半已经记过）：停下来给人核对，不当“没读成”重读（12-26，消息 21130）。
+                over = re.search(r"<(?:b|strong)>(-?[\d.,]+?)(?:\.0+)?</", _server_message(response))
+                raise LedgerBusinessRuleRejected(
+                    f"这次记的比原单还能记的多{f' {over[1]}' if over else ''}，像是已经记过。请核对原单和已记的单。")
         if response.status_code >= 500 or response.status_code in _TRANSIENT_STATUS:
             # 网关错误、它在重启、请求太多：算暂时连不上，等它好了自动重来。504 时它可能其实已办完——
             # 重来时先读它那边的现状、按来源键认回，不会记两次。
@@ -1220,71 +1225,27 @@ async def chosen_payment_mode(value: str | None) -> str:
     raise error
 
 
-class DistinctPaymentRequired(ValueError):
-    """没流水号的这笔钱和账本里已有的几笔像是同一笔：先停下，交值班台判断（拿不准问所有者）。"""
-
-    def __init__(self, candidates: list[str], identity: dict[str, Any]):
-        super().__init__("payment_existing_relation_requires_confirmation:" + ",".join(candidates))
-        self.occurrence_identity = identity
-        # 不说整句，页面会套通用的“金额在系统里找不到能对上的已有记录”，意思正好反了（#4795，12-26 老板看不懂）。
-        self.observed_value = {"occurrence_identity": identity, "say": f"账上已经记过同一家、同金额、日期相近的一笔（{'、'.join(candidates)}），像是同一笔。"
-                               "确实是另一笔，点“按原样入账”；就是同一笔，点“不入账”。"}
-
-    @classmethod
-    async def check_answer(cls, db, *, candidates, party_id, amount, day, record_type, source_message_id):
-        """现场收款或付款已有候选时，只认绑在这件待审、这组候选上的原答复。"""
-        if not candidates:
-            return
-        from decimal import Decimal
-        from backend.kernel.runtime.public import canonical_decimal_text
-        from backend.modules.platform.agent_runtime.public import confirmed_distinct_occurrence
-
-        identity = {"party_id": int(party_id), "business_date": day.isoformat(),
-                    "amount": canonical_decimal_text(Decimal(str(amount))), "candidate_ids": sorted(candidates)}
-        if not await confirmed_distinct_occurrence(db, record_type=record_type, source_message_id=source_message_id,
-                                                  identity=identity):
-            raise cls(identity["candidate_ids"], identity)
+def recorded_question(seen: dict[str, Any], **content: Any) -> dict[str, Any]:
+    """账本说像是记过（扩展包 ``same_one``，认单只在那一处）：停下来问的那一问，话照它的说。``content`` 是问的时候这一笔的数，数变了那句答复就不算。
+    值班台能照抄的两句都要老板说过话才给；两边都写着号、对上的，“已经记过”它自己就能认。
+    为什么：手册写了“没号的问老板”，它还是把同一天同金额的第二笔真付款当重复件点掉了，漏记一笔（样板机 12-26）。"""
+    skip = {"已经记过或不用记：不入账": {"disposition": "ignore_source"}}
+    other = {f"是另一笔，不是已记的 {'、'.join(seen['names'])}：照记": {"occurrence_decision": "distinct"}} if seen["other"] else {}
+    return {"say": seen["fact"] + seen["then"], "answers": skip if seen["numbered"] else {}, "owner_answers": other if seen["numbered"] else {**skip, **other},
+            "occurrence_identity": {"voided" if seen["kind"] == "voided" else "recorded": seen["names"], **content}}
 
 
-async def require_distinct_payment(db: Any, erp: Any, *, payment_type: str, party_type: str, party: str, party_id: int,
-                                   amount: Any, day: Any, window_days: int, own_source_messages: Any, record_type: str,
-                                   source_message_id: int, own_source_key: str = "") -> list[str]:
-    """没有真实流水号的付款：摆出同往来方、同金额、日期窗口内的原单，再核对所有者的答复；回来的是答过“是另一笔”的那几笔。
+async def payment_together(message: Any, *, record_type: str, role: str, own: dict[str, Any]) -> dict[str, Any]:
+    """收款、付款交给账本认单时要带的那一份（见 ``read_together``）；``role`` 是往来方在读数里的栏名。"""
+    from backend.kernel.runtime.public import canonical_decimal_text, finite_decimal
+    from backend.modules.platform.agent_runtime.public import read_together
 
-    同一条消息记下的算自己，不问；这条消息里的第二笔起（带 ``own_source_key``）只有自己那张才算自己，和前一笔像就要问。"""
-    from datetime import timedelta
-    from decimal import Decimal
-
-    from backend.config import settings
-    from backend.modules.platform.source_ingress.public import message_store
-
-    # 通用模板没有真实流水号时只给候选。已有企业继续使用各自批准的防重窗口。
-    scope = []
-    if settings.generic_runtime:
-        company = settings.erpnext_company
-        if not company or payment_type not in {"Pay", "Receive"}:
-            raise LedgerError("请核实款项方向和公司")
-        currency = (await erp.get("Company", company, live=True)).get("default_currency")
-        if not currency:
-            raise LedgerError("请核实公司本币")
-        scope = [["company", "=", company], ["paid_from_account_currency", "=", currency],
-                 ["paid_to_account_currency", "=", currency]]
-        window_days = 3
-    window = timedelta(days=int(window_days))
-    own = {str(value) for value in own_source_messages}
-    # 窗口外、但发过同一张图的消息记下的也算（同一张回单隔几天又发一遍）。
-    resent = {str(value) for value in await message_store.same_original_messages(own_source_messages)} - own
-    rows = await erp.list("Payment Entry", fields=["name", "bizhub_source_message", "bizhub_source_key", "paid_amount"], filters=[
-        *scope,
-        ["docstatus", "=", 1], ["payment_type", "=", payment_type], ["party_type", "=", party_type], ["party", "=", party]],
-        or_filters=[["posting_date", "between", [(day - window).isoformat(), (day + window).isoformat()]],
-                    *([["bizhub_source_message", "in", sorted(resent)]] if resent else [])], live=settings.generic_runtime)
-    others = sorted(row["name"] for row in rows if Decimal(str(row.get("paid_amount") or 0)) == Decimal(str(amount))
-                    and not (str(row.get("bizhub_source_key") or "").startswith(f"{own_source_key}:") if own_source_key
-                             else str(row.get("bizhub_source_message") or "") in own))
-    await DistinctPaymentRequired.check_answer(db, candidates=others, party_id=party_id, amount=amount, day=day,
-                                              record_type=record_type, source_message_id=source_message_id)
-    return others
+    known = await read_together(message, record_type=record_type, own=own, amount=canonical_decimal_text(finite_decimal(own["amount"])), shape=lambda said: {
+        "party": said.get(f"{role}_canonical_name") or said.get(f"{role}_code") or "", "amount": str(finite_decimal(said.get("amount")) or 0),
+        "day": str(said.get("payment_date") or said.get("business_date") or "")[:10],
+        "number": next((said[key] for key in ("transaction_no", "voucher_no", "bank_reference_no", "reference_no") if said.get(key)), "")})
+    correct = known.pop("correct")
+    return {**known, **({"payment_entry": correct} if correct else {})}
 
 
 def free_line_fields(rate: Any) -> dict[str, Any]:
@@ -1465,12 +1426,13 @@ async def call_ledger_method(open_ledger, method: str, payload: Mapping[str, Any
     finally:
         await ledger.close()
     message = dict(message or {})
-    if message_ids and not preview and (docs := message.get("docs") or {}).get("payment"):
-        # 收付款走账本自己的方法，不经上面那个一次办完的口子，以前没人把单挂回消息：记上了的收付款在消息页显示“不用记”，
-        # 点开也看不出记成了哪笔（#4795 走查）。
+    if message_ids and not preview and (docs := message.get("docs")):
+        # 收付款、外协送回走账本自己的方法，不经上面那个一次办完的口子，以前没人把单挂回消息：记上了的收付款在消息页显示“不用记”，
+        # 点开也看不出记成了哪笔（#4795 走查）；外协送回再读一遍也认不出是记过的（#4985）。
         from .erpnext_attachments import link_source_messages
 
-        await link_source_messages([("payment", "Payment Entry", message_ids)], docs)
+        await link_source_messages([("payment", "Payment Entry", message_ids), *(
+            (ref, "Subcontracting Receipt", message_ids) for ref in ("subcontracting_receipt", "next_subcontracting_receipt"))], docs)
     return message
 
 

@@ -23,6 +23,7 @@ from .original_source_read import (
     list_source_messages,
     load_source_message,
     message_conversation,
+    source_conversation_title,
     save_parse_state,
     source_message_store,
     submitted_whole,
@@ -534,6 +535,7 @@ async def _reactivate_quarantined_messages_for_new_code(
             states=("semantic_quarantined",),
         )
         if (not exact_ids or int(row.id) in exact_ids)
+        and (adapter.runtime_spec.readable is None or adapter.runtime_spec.readable(row))
         and adapter.business_date_resolver(row) == business_date
     ]
     refs = tuple(f"wechat:{row.id}" for row in rows)
@@ -612,15 +614,15 @@ def cluster_semantic_messages(
     """
 
     clusters: list[list[SemanticSourceMessage]] = []
-    # 通用收件几个会话共用一个收件组，一个群里几个人也会穿插着发：按会话和发送人各归各的，不拆散、不串人，和静默期的计时键同一口径
-    # （#4795：两个人同时发，图和后补的那句话被拆成两件各读各的）。普通群消息只有一格，照旧按先后归。
+    # 几个会话可能共用一个收件组，一个群里几个人也会穿插着发：按会话和发送人各归各的，不拆散、不串人，和静默期的计时键同一口径
+    # （#4795：两个人同时发，图和后补的那句话被拆成两件各读各的；#4956：企业群和通用收件同一种归法）。
     latest_cluster: dict[str, list[SemanticSourceMessage]] = {}
     requeued_batches: dict[tuple[int, bool], list[SemanticSourceMessage]] = {}
     for message in messages:
         if _is_trivial_acknowledgement_source(message):
             clusters.append([message])
             continue
-        lane = f"{message_conversation(message)}|{message.sender}" if message.source.get("conversation") else ""
+        lane = f"{message_conversation(message)}|{message.sender}"
         if int(message.id) in isolated_message_ids:
             clusters.append([message])
             latest_cluster.pop(lane, None)
@@ -644,8 +646,6 @@ def cluster_semantic_messages(
         starts_new = bool(
             previous is None
             or submitted_whole(message)
-            or previous.group_name != message.group_name
-            or previous.sender != message.sender
             or _seconds_between(
                 previous.wechat_timestamp,
                 message.wechat_timestamp,
@@ -1140,6 +1140,8 @@ class _GroupPreparation:
         self.sdk_settings, self.use_sdk, self.knowledge = sdk_settings, use_sdk, knowledge
         self.source_catalog = source_catalog_from_manifest(manifest)
         self.prior_context = None
+        # 读的这一刻这个群在连接器页上叫什么；普通群消息、单聊、问不到名字的都回空，照原样给。
+        self.group_title = source_conversation_title(rows[0]) if rows else ""
         self.scoped_sources = (
             {row.id: row.parsed_data_json for row in rows}
             if _cluster_owner_hints(rows) else None
@@ -1168,7 +1170,7 @@ class _GroupPreparation:
         inference = await run_simple_reader(sdk_settings=self.sdk_settings, db=self.db, manifest=manifest, windows=self.windows, model_config=self.model_config,
             request_id=self.artifact_dir.name, prior_context=self.prior_context, knowledge=self.knowledge,
             source_role=self.adapter.role, visual_view_dir=self.artifact_dir / "sdk-preview-visual-views",
-            check_candidates=self.check_candidates)
+            check_candidates=self.check_candidates, group_title=self.group_title)
         return InferenceCheckpoint(inference, {}, inference.model_call_count)
     async def check_candidates(self, semantic_payload, tool_bundle):
         """读单交单时按下面 compile 同一套步骤（读确定性上下文、编译）试整理，返回整理不过的候选（#3668）。
@@ -1347,7 +1349,8 @@ class _GroupConsumer:
             "manifest": manifest.to_payload(), "windows": [window.to_payload() for window in self.preparation.windows],
             "source_cluster": {"row_id": claim.cluster_row_id, "execution_key": claim.execution_key, "status": claim.status, "reason": claim.reason, "code_version": claim.code_version}})
     async def resume_persisted_effects(self, claim):
-        promotion=await promote_source_cluster_owner_effects(self.db, claim=claim)
+        async with self.preparation.adapter.runtime_spec.write_lock:
+            promotion=await promote_source_cluster_owner_effects(self.db, claim=claim)
         await _mark_deterministic_source_quarantine(self.db, source_refs={str(ref) for failure in promotion.failures if not failure.get("retryable") for ref in failure.get("source_refs") or []})
         await refresh_promotion_presentations_after_commit(self.db, source_ids=promotion.presentation_source_ids)
         return {"runtime_version": SEMANTIC_RUNTIME_VERSION, "source_cluster_id": claim.cluster_row_id,
@@ -1425,30 +1428,31 @@ class _GroupConsumer:
             ref for failure in (*compile_failures, *correction_compile.failures)
             for ref in failure.source_refs
         }
-        coordinated = await execute_semantic_business_agent_batch(
-            db,
-            compiled=runnable_compiled,
-            relation_dependencies=dependencies,
-            refresh_relation_candidate=refresh_relation,
-            source_cluster_id=claim.cluster_row_id,
-            scoped_sources=(
-                {
-                    source_id: queued
-                    for source_id, queued in self.preparation.scoped_sources.items()
-                    if f"wechat:{source_id}" not in failed_preparation_refs
-                }
-                if self.preparation.scoped_sources is not None else None
-            ),
-            semantic_payload=semantic_candidates_for_final_compile,
-            tool_bundle=merged_context.tool_bundle,
-            model=inference.model,
-            usage=combined_usage,
-            model_call_count=inference.model_call_count,
-            context_call_count=(
-                inference.context_call_count
-                + merged_context.context_call_count
-            ),
-        )
+        async with adapter.runtime_spec.write_lock:
+            coordinated = await execute_semantic_business_agent_batch(
+                db,
+                compiled=runnable_compiled,
+                relation_dependencies=dependencies,
+                refresh_relation_candidate=refresh_relation,
+                source_cluster_id=claim.cluster_row_id,
+                scoped_sources=(
+                    {
+                        source_id: queued
+                        for source_id, queued in self.preparation.scoped_sources.items()
+                        if f"wechat:{source_id}" not in failed_preparation_refs
+                    }
+                    if self.preparation.scoped_sources is not None else None
+                ),
+                semantic_payload=semantic_candidates_for_final_compile,
+                tool_bundle=merged_context.tool_bundle,
+                model=inference.model,
+                usage=combined_usage,
+                model_call_count=inference.model_call_count,
+                context_call_count=(
+                    inference.context_call_count
+                    + merged_context.context_call_count
+                ),
+            )
         inference_failures = []
         for raw_failure in inference.technical_failures:
             source_refs = tuple(
@@ -1660,11 +1664,8 @@ async def run_group_business_agent_semantic_for_date(
     adapter: SemanticGroupAgentAdapter,
     business_date: str,
     bundle_name: str | None = None,
-    queue_wait_seconds: float = 0.0,
     message_ids: list[int] | None = None,
-    sdk_settings: Any = None,
 ) -> dict[str, Any]:
-    del queue_wait_seconds  # Per-request admission telemetry owns queue time.
     safe_bundle = validate_agent_bundle_name(
         bundle_name,
         default=f"{adapter.role}-{business_date}",
@@ -1819,7 +1820,7 @@ async def run_group_business_agent_semantic_for_date(
                 knowledge.digest if knowledge is not None and knowledge.clarifications else None,
                 recovery_execution_id, executor_plan.sdk_continuation_fingerprint)
             preparation=_GroupPreparation(db=db, adapter=adapter, manifest=manifest, rows=rows, windows=windows,
-                model_config=model_config, artifact_dir=artifact_dir, sdk_settings=sdk_settings,
+                model_config=model_config, artifact_dir=artifact_dir, sdk_settings=None,
                 use_sdk=use_source_inference_runner, knowledge=knowledge)
             consumer=_GroupConsumer(preparation)
             run=await run_source_lifecycle(manifest=manifest, identity=identity,

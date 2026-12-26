@@ -217,6 +217,10 @@ const HIDDEN_TECHNICAL_PREFIXES = [
   'second_row_coating_outbound',
 ]
 
+/** 后台那道工序叫“值班台”，给老板看的一律叫“记账员”（所有者 12-25 定里面只留总管和记账员两位，#4956）。
+ * 只在显示时换：账本里存着的评论、账号名和老板写的“只给某某”都靠原名认。 */
+export const sayDuty = (text: string) => text.replace(/值班台/g, '记账员')
+
 export function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }

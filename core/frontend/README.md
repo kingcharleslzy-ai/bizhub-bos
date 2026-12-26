@@ -20,4 +20,4 @@ npm run build
 
 Vite 保留默认 `500 kB` chunk 提示；`manualChunks` 用于隔离 ECharts / zrender / vue-echarts，不以增大阈值隐藏后续业务包膨胀。
 
-生产发布统一走 [当前规则第 6 节](../CURRENT_RULES.md#6-提交和发布)：可信 Mac/CI 构建管理端与员工端并生成校验包，正式机只验证、切换与回读产物。
+生产发布统一走 [当前规则第 6 节](../CURRENT_RULES.md#6-提交和发布)：可信 Mac/CI 构建管理端并生成校验包，正式机只验证、切换与回读产物。

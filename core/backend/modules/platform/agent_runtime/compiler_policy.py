@@ -387,7 +387,6 @@ class OwnerPolicy(_PolicyGroup):
 
     normalize_owner_command_write_time: Callable[..., Awaitable[None]] | None = _slot("agent_assembly")
     read_prior_stock_documents: Callable[..., Awaitable[list[str]]] | None = _slot("agent_assembly")
-    readback_sales_batch_pricing: Callable[..., Awaitable[Any]] | None = _slot(_SALES)
     COATING_RETURN_FINISHED_SOURCE_KIND: str | None = _slot(_CRYSTAL_MATERIALS)
     EXTERNAL_PURCHASE_FINISHED_SOURCE_KIND: str | None = _slot(_PROCESSING)
     coating_return_outcome_quantities: Callable[..., Any] | None = _slot(

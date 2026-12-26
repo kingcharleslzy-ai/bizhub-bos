@@ -2,7 +2,6 @@
 import { effectScope, ref } from 'vue'
 import { useCall } from 'frappe-ui'
 import { erpnextBoot } from '@/erpnext/session'
-import { isOnlineTrial } from '@/productSurface'
 import { openPath } from '@/stores/auth'
 
 export interface Assistant {
@@ -25,7 +24,7 @@ export async function loadAssistants() {
     assistants.value = []
     assistantsReady.value = false
   }
-  if (user && !isOnlineTrial()) {
+  if (user) {
     const rows = await read.reload().catch(() => null)
     if (owner !== user) return
     assistantsReady.value = Array.isArray(rows) && !read.error

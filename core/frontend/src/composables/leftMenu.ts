@@ -1,12 +1,11 @@
 // 左边菜单：只有账本官方那一张菜单单（出厂的随应用装，全公司和每个人改过的各存一层），这里读本人最终该看到的。
-// 没读到（刚打开、断网、在线试用）就按随程序带的出厂那份摆，不会空着。
+// 没读到（刚打开、断网）就按随程序带的出厂那份摆，不会空着。
 import { computed, effectScope, shallowRef, watch, type EffectScope } from 'vue'
 import { useCall } from 'frappe-ui'
 import { FACTORY_MENU } from '@bizhub-desktop-profile/generated/viewCatalog'
 import { activeReadbacks } from '../directorSession'
 import { erpnextBoot } from '../erpnext/session'
 import { MENU_LAYER_METHOD, type MenuLayer } from '../erpnext/write/official'
-import { isOnlineTrial } from '../productSurface'
 
 const readMenu = () => useCall<MenuLayer, { layer: string; sidebar: string }>({
   url: `/api/v2/method/${MENU_LAYER_METHOD}`,
@@ -22,7 +21,7 @@ watch(() => erpnextBoot.value?.user, (user) => {
   scope?.stop()
   scope = effectScope(true)
   readAt = Date.now()
-  reading.value = user && !isOnlineTrial() ? scope.run(readMenu)! : null
+  reading.value = user ? scope.run(readMenu)! : null
 }, { immediate: true })
 
 export async function reloadMenu() {

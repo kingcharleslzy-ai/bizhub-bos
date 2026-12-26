@@ -18,7 +18,7 @@ from .business_agent_owner_execution import (
     _reconcile_execution_sources,
     _verify_multi_candidate_owner_effects,
 )
-from .business_agent_owner import preview_owner_candidates, preview_owner_command
+from .business_agent_owner import READ_TOGETHER, preview_owner_candidates, preview_owner_command
 from .business_agent_registry import runtime_fingerprint
 
 
@@ -126,6 +126,7 @@ async def execute_semantic_business_agent_batch(
     # preparation after all their prerequisites have verified Owner effects.
     ordered = [c for c in compiled.candidates if c.candidate_ref not in dependencies]
     ordered.extend(c for c in compiled.candidates if c.candidate_ref in dependencies)
+    READ_TOGETHER.set(tuple(ordered))
     settled_meanwhile = await _sources_settled_while_reading(db, scoped_sources)
     for candidate in ordered:
         if settled_meanwhile.intersection(candidate.source_refs):

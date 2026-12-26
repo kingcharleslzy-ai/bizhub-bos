@@ -7,8 +7,9 @@ import re
 import logging
 import random
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
+from hashlib import sha1
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 from uuid import uuid4
 
@@ -34,7 +35,6 @@ from .source_cluster_store import inventory_waiting_clusters, list_clusters
 
 
 BusinessDateResolver = Callable[[SourceMessage], str | None]
-RunnerFactory = Callable[..., Awaitable[dict[str, Any]]]
 logger = logging.getLogger(__name__)
 
 IMAGE_CHAIN_ERROR_TYPES = {
@@ -69,6 +69,11 @@ class GroupAgentRuntimeSpec:
     private_quiet_seconds: int = 0  # 跟机器人单独聊的等多久；群里按上一行
     # 排着的消息这一轮能不能读（通用收件要核原件齐了没有、来自本公司启用的渠道）；不给就都能读。
     readable: Callable[[SourceMessage], bool] | None = None
+    # 大于 1 就按会话分道，最多同时读这么多道：一处卡住不再全公司等着（#4956）。``lanes`` 是正在读的那几道。
+    max_lanes: int = 1
+    lanes: dict[str, asyncio.Task] = field(default_factory=dict, compare=False)
+    # 读可以几道一起读，写账仍一批一批来：同一张单从两个会话同时交上来，后写的那张要看得见先写的。
+    write_lock: asyncio.Lock = field(default_factory=asyncio.Lock, compare=False)
 
 
 @dataclass
@@ -92,75 +97,6 @@ MODEL_RETRYABLE_FAILURE_CATEGORIES = frozenset(
         "model_transport",
     }
 )
-
-
-def _runner_accepts_param(runner: RunnerFactory, name: str, *, default: bool = True) -> bool:
-    try:
-        parameters = inspect.signature(runner).parameters.values()
-    except (TypeError, ValueError):
-        return default
-    return any(
-        parameter.name == name or parameter.kind == inspect.Parameter.VAR_KEYWORD
-        for parameter in parameters
-    )
-
-
-def _runner_accepts_bundle_name(runner: RunnerFactory) -> bool:
-    return _runner_accepts_param(runner, "bundle_name", default=True)
-
-
-async def execute_semantic_source_clusters(
-    *,
-    db: AsyncSession,
-    spec: GroupAgentRuntimeSpec,
-    runner: RunnerFactory,
-    business_date: str | None,
-    runner_kwargs: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Run semantic discovery without acquiring the retired date claim.
-
-    Business date is only a bounded discovery partition.  Each actual work
-    unit is persisted and atomically leased by its read batch (读单批次)
-    inside the semantic runner.
-    """
-
-    kwargs: dict[str, Any] = {
-        key: value for key, value in (runner_kwargs or {}).items() if value is not None
-    }
-    kwargs["db"] = db
-    if business_date is not None:
-        kwargs["business_date"] = business_date
-    # 不带日期的恢复（review_id / source_cluster_row_id）不给默认产物目录：由 runner 解析出
-    # 业务日期后按 <role>-<日期> 命名，避免不同恢复共用一个目录、互相覆盖证据。
-    if business_date is not None and _runner_accepts_bundle_name(runner) and not kwargs.get("bundle_name"):
-        kwargs["bundle_name"] = f"{spec.name}-semantic-{business_date}"
-    result = dict(await runner(**kwargs))
-    result["agent_claim"] = {
-        "status": "source_cluster_owned",
-        "date_claim_used": False,
-    }
-    return result
-
-
-async def run_group_agent_business_date(
-    *,
-    db: AsyncSession,
-    spec: GroupAgentRuntimeSpec,
-    runner: RunnerFactory,
-    business_date: str | None,
-    runner_kwargs: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """网页 run-date、定时任务与 MCP 跑某一天的唯一入口，三处共用同一把占位。
-
-    占位是读单批次（SourceCluster）原子认领（runner 内按批次认领、带租约），同一批次
-    不会被并发的两次运行各做一遍。调用方不自选锁；只支持语义读单程序。
-    """
-
-    if spec.owner != SEMANTIC_GROUP_AGENT_OWNER:
-        raise RuntimeError(f"unsupported_group_agent_runtime_owner:{spec.owner}")
-    return await execute_semantic_source_clusters(
-        db=db, spec=spec, runner=runner, business_date=business_date, runner_kwargs=runner_kwargs,
-    )
 
 
 def _runtime_state_key(spec_or_name: GroupAgentRuntimeSpec | str) -> str:
@@ -667,7 +603,9 @@ def _mark_group_agent_failure(spec: GroupAgentRuntimeSpec, exc: BaseException) -
 
 
 def _backoff_payload(spec: GroupAgentRuntimeSpec) -> dict[str, Any]:
-    state = _backoff_state_for(spec)
+    # 分了道的报卡得最久的那一道。
+    state = max((_backoff_state_for(name) for name in (spec.name, *_BACKOFF_STATES) if name == spec.name or name.startswith(f"{spec.name}|")),
+                key=lambda one: (one.consecutive_failures, str(one.last_success_at or "")))
     now = utc_now()
     failure_duration_seconds = (
         max(0.0, (now - state.first_failed_at).total_seconds())
@@ -876,9 +814,14 @@ async def _pending_group_agent_dispatch_plan(
     db: AsyncSession,
     spec: GroupAgentRuntimeSpec,
     business_date_resolver: BusinessDateResolver,
-) -> list[tuple[str, list[int] | None]]:
+) -> list[tuple[str, str, list[int] | None]]:
+    """这一轮该读的（哪一道、哪一天、点名哪几条；不点名就是那一道那一天全部）。不分道的只有一道，写作空。"""
+
+    def lane_of(message: SourceMessage) -> str:
+        return message_conversation(message) if spec.max_lanes > 1 else ""
+
     promotion_dates: list[str] = []
-    reactivation_dates: list[str] = []
+    reactivation_dates: list[tuple[str, str]] = []
     if spec.owner == SEMANTIC_GROUP_AGENT_OWNER:
         from .business_agent_decision_v2_service import (
             business_agent_decision_mode,
@@ -951,13 +894,13 @@ async def _pending_group_agent_dispatch_plan(
             include_provider_outage=True,
         )
         reactivation_dates = [
-            business_date
+            (lane_of(message), business_date)
             for message in quarantined_messages
             if f"wechat:{message.id}" in due_refs
             and (business_date := business_date_resolver(message))
         ]
     rows = await _pending_queue_messages(db, spec)
-    targeted_ids_by_date: dict[str, list[int]] = {}
+    targeted_ids_by_date: dict[tuple[str, str], list[int]] = {}
     if spec.queue_quiet_seconds > 0:
         now = utc_now()
         if now.tzinfo is None:
@@ -1016,13 +959,13 @@ async def _pending_group_agent_dispatch_plan(
         # 同一发送人流待处理的全是纯确认语时不必陪静默窗口（确定性 ignore、不调模型）；
         # 部分发送人流已满静默期或存在锁定重排批次、而当日其他发送人仍在静默期时，
         # 按已就绪消息号精准放行，既不跨发送人空等，也绝不提前消费仍在静默期的其他发送人消息（#4210）。
-        pending_rows_by_date: dict[str, list[SourceMessage]] = {}
+        pending_rows_by_date: dict[tuple[str, str], list[SourceMessage]] = {}
         pending_rows_by_stream: dict[tuple[str, str, str], list[SourceMessage]] = {}
         for row in rows:
             business_date = business_date_resolver(row)
             if not business_date:
                 continue
-            pending_rows_by_date.setdefault(business_date, []).append(row)
+            pending_rows_by_date.setdefault((lane_of(row), business_date), []).append(row)
             if not _is_targeted_reprocess_message(row):
                 pending_rows_by_stream.setdefault(_quiet_stream_key(row, business_date), []).append(row)
         for stream_key, stream_rows in pending_rows_by_stream.items():
@@ -1035,8 +978,8 @@ async def _pending_group_agent_dispatch_plan(
                 for row in stream_rows
             ):
                 ready_streams.add(stream_key)
-        ready_dates: set[str] | None = set()
-        for business_date, date_rows in pending_rows_by_date.items():
+        ready_dates: set[tuple[str, str]] | None = set()
+        for (lane, business_date), date_rows in pending_rows_by_date.items():
             has_targeted = any(_is_targeted_reprocess_message(row) for row in date_rows)
             ready_ids = [
                 int(row.id)
@@ -1047,144 +990,81 @@ async def _pending_group_agent_dispatch_plan(
             # 只要当日包含锁定重排消息，或仅部分发送人流就绪，就必须按精确 message_ids 放行，
             # 绝不扩大成 (business_date, None) 整日消费，免得派发与执行间隙新到的普通图片被提前读走（#4210）。
             if ready_ids and len(ready_ids) == len(date_rows) and not has_targeted:
-                ready_dates.add(business_date)
+                ready_dates.add((lane, business_date))
             elif ready_ids:
-                targeted_ids_by_date[business_date] = ready_ids
+                targeted_ids_by_date[lane, business_date] = ready_ids
     else:
         ready_dates = None
-    plan: list[tuple[str, list[int] | None]] = []
-    seen: set[str] = set()
-    for business_date in promotion_dates:
-        if business_date and business_date not in seen:
-            seen.add(business_date)
-            plan.append((business_date, None))
-    for business_date in reactivation_dates:
-        if business_date and business_date not in seen:
-            seen.add(business_date)
-            plan.append((business_date, None))
+    plan: dict[tuple[str, str], list[int] | None] = {}
+    for key in (*(("", business_date) for business_date in promotion_dates), *reactivation_dates):
+        if key[1]:
+            plan.setdefault(key, None)
     for row in rows:
-        business_date = business_date_resolver(row)
-        if not business_date or business_date in seen:
-            continue
-        if ready_dates is None or business_date in ready_dates:
-            seen.add(business_date)
-            plan.append((business_date, None))
-        elif business_date in targeted_ids_by_date:
-            seen.add(business_date)
-            plan.append((business_date, targeted_ids_by_date[business_date]))
-    return plan
+        key = (lane_of(row), business_date_resolver(row) or "")
+        if key[1] and (ready_dates is None or key in ready_dates or key in targeted_ids_by_date):
+            plan.setdefault(key, targeted_ids_by_date.get(key))
+    return [(lane, business_date, message_ids) for (lane, business_date), message_ids in plan.items()]
 
 
-async def list_pending_group_agent_business_dates(
-    *,
-    db: AsyncSession,
-    spec: GroupAgentRuntimeSpec,
-    business_date_resolver: BusinessDateResolver,
-) -> list[str]:
-    plan = await _pending_group_agent_dispatch_plan(
-        db=db,
-        spec=spec,
-        business_date_resolver=business_date_resolver,
-    )
-    return [business_date for business_date, _message_ids in plan]
+async def consume_pending_group_agent_queue_once(*, adapter: Any, session_factory) -> dict[str, Any]:
+    """看一次队列：先清过期批次、补没记完的，再把该读的读掉。不分道的读完才回；分道的各道自己读，这里起了就回。"""
+    from .business_agent_semantic_gate import assert_business_agent_semantic_fingerprints
 
-
-async def consume_pending_group_agent_queue_once(
-    *,
-    spec: GroupAgentRuntimeSpec,
-    session_factory,
-    business_date_resolver: BusinessDateResolver,
-    runner: RunnerFactory,
-    max_dates: int | None = None,
-) -> dict[str, Any]:
-    if spec.owner == SEMANTIC_GROUP_AGENT_OWNER:
-        from backend.modules.platform.agent_runtime.business_agent_semantic_gate import (
-            assert_business_agent_semantic_fingerprints,
-        )
-
-        assert_business_agent_semantic_fingerprints(role=spec.name)
-    elif spec.owner.startswith("business_agent_"):
-        raise RuntimeError(
-            f"unsupported_formal_business_agent_runtime:{spec.owner}"
-        )
-    async with session_factory() as db:
-        await load_group_agent_backoff_state(db=db, spec=spec)
+    spec = adapter.runtime_spec
+    assert_business_agent_semantic_fingerprints(role=spec.name)
     if spec.consumer_lock.locked():
         return {"status": "skipped_locked", "processed_dates": [], "results": [], **_backoff_payload(spec)}
-    state = _backoff_state_for(spec)
-    if _is_backoff_active(state):
+    if spec.max_lanes == 1 and _is_backoff_active(_backoff_state_for(spec)):
         return {"status": "backoff", "processed_dates": [], "results": [], **_backoff_payload(spec)}
     async with spec.consumer_lock:
         async with session_factory() as db:
-            state = await load_group_agent_backoff_state(db=db, spec=spec)
-        if _is_backoff_active(state):
-            return {"status": "backoff", "processed_dates": [], "results": [], **_backoff_payload(spec)}
-        async with session_factory() as db:
-            dispatch_plan = await _pending_group_agent_dispatch_plan(
-                db=db,
-                spec=spec,
-                business_date_resolver=business_date_resolver,
-            )
-        accepts_message_ids = _runner_accepts_param(runner, "message_ids", default=False)
-        dispatch_plan = [
-            (business_date, message_ids)
-            for business_date, message_ids in dispatch_plan
-            if message_ids is None or accepts_message_ids
-        ]
-        if max_dates is not None:
-            dispatch_plan = dispatch_plan[: max(0, int(max_dates))]
-        results: list[dict[str, Any]] = []
-        processed_dates: list[str] = []
-        for business_date, message_ids in dispatch_plan:
-            try:
-                async with session_factory() as db:
-                    result = await run_group_agent_business_date(
-                        db=db,
-                        spec=spec,
-                        runner=runner,
-                        business_date=business_date,
-                        runner_kwargs={"message_ids": message_ids} if message_ids is not None else None,
-                    )
-                results.append(result)
-                processed_dates.append(business_date)
-            except Exception as exc:
-                logger.exception("%s consumer failed for business_date=%s: %s", spec.name, business_date, exc)
-                state = _mark_group_agent_failure(spec, exc)
-                try:
-                    async with session_factory() as db:
-                        await persist_group_agent_backoff_state(
-                            db=db,
-                            spec=spec,
-                            state=state,
-                        )
-                except Exception:
-                    logger.exception(
-                        "%s failed to persist durable backoff state",
-                        spec.name,
-                    )
-                results.append(
-                    {
-                        "business_date": business_date,
-                        "status": "error",
-                        "error": str(exc),
-                    }
-                )
-                return {
-                    "status": "partial_error",
-                    "processed_dates": processed_dates,
-                    "failed_business_date": business_date,
-                    "results": results,
-                    **_backoff_payload(spec),
-                }
-        if processed_dates:
-            state = _mark_group_agent_success(spec)
+            plan = await _pending_group_agent_dispatch_plan(
+                db=db, spec=spec, business_date_resolver=adapter.business_date_resolver)
+        if spec.max_lanes == 1:
+            return await _consume_lane(adapter, [step[1:] for step in plan], session_factory)
+        waiting = dict.fromkeys(step[0] for step in plan)
+        for key in [key for key in _BACKOFF_STATES if key.startswith(f"{spec.name}|")]:
+            if key.partition("|")[2] not in {*waiting, *spec.lanes}:
+                del _BACKOFF_STATES[key]  # 那一道已经没东西可读，旧的失败不再挂着报警
+        for lane in waiting:
+            lane_name = f"{spec.name}|{lane}"
+            # 空名那道只把老板点过的写进账、不调模型，不占名额。
+            full = bool(lane) and sum(map(bool, spec.lanes)) >= spec.max_lanes
+            if lane in spec.lanes or full or _is_backoff_active(_backoff_state_for(lane_name)):
+                continue
+            only = replace(spec, name=lane_name, readable=lambda message, lane=lane: (
+                message_conversation(message) == lane and (spec.readable is None or spec.readable(message))))
+            task = spec.lanes[lane] = asyncio.create_task(_consume_lane(
+                replace(adapter, runtime_spec=only), [step[1:] for step in plan if step[0] == lane], session_factory))
+            task.add_done_callback(lambda _task, lane=lane: spec.lanes.pop(lane, None))
+        stuck = _backoff_payload(spec)
+        return {"status": "backoff" if stuck["consecutive_failures"] else "ok", "processed_dates": [], "results": [], **stuck}
+
+
+async def _consume_lane(adapter: Any, steps: list[tuple[str, list[int] | None]], session_factory) -> dict[str, Any]:
+    """一道里一天一天读；出了整道的错就停下，这一道自己退避，别的道照读。"""
+    from .business_agent_semantic_group_runtime import run_group_business_agent_semantic_for_date
+
+    spec = adapter.runtime_spec
+    name, _, lane = spec.name.partition("|")
+    results: list[dict[str, Any]] = []
+    processed_dates: list[str] = []
+    for business_date, message_ids in steps:
+        try:
             async with session_factory() as db:
-                await persist_group_agent_backoff_state(
-                    db=db,
-                    spec=spec,
-                    state=state,
-                )
-        return {"status": "ok", "processed_dates": processed_dates, "results": results, **_backoff_payload(spec)}
+                results.append(await run_group_business_agent_semantic_for_date(
+                    db=db, adapter=adapter, business_date=business_date, message_ids=message_ids,
+                    bundle_name=f"{name}-semantic-{business_date}" + (f"-{sha1(lane.encode()).hexdigest()[:8]}" if lane else "")))
+            processed_dates.append(business_date)
+        except Exception as exc:  # noqa: BLE001 - 这一道退避后再试
+            logger.exception("%s consumer failed for business_date=%s: %s", spec.name, business_date, exc)
+            _mark_group_agent_failure(spec, exc)
+            results.append({"business_date": business_date, "status": "error", "error": str(exc)})
+            return {"status": "partial_error", "processed_dates": processed_dates, "failed_business_date": business_date,
+                    "results": results, **_backoff_payload(spec)}
+    if processed_dates:
+        _mark_group_agent_success(spec)
+    return {"status": "ok", "processed_dates": processed_dates, "results": results, **_backoff_payload(spec)}
 
 
 async def group_agent_consumer_loop(

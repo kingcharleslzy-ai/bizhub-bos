@@ -539,11 +539,15 @@ async def assigned_task(action: str, *, preview: bool = False, task_id: str = ""
                             "outcome": last["meta"].get("outcome", "resolved"), "comment": last["id"]}
                 continue
             if action == "next" and last and not replied and last["tag"] == RERUN:
-                if await _reread_finished(last):
+                if not await _reread_finished(last):
+                    continue
+                # 老板说过话、停的是写账程序自己那一问：值班台拿原话再办一次，只让一次。为什么：他答了“是另外一笔”，重读后又叫他点一遍（样板机 12-26）。
+                again = words and sum(item["tag"] == RERUN for item in timeline[timeline.index(words[-1]):]) == 1 and await _review(task)
+                if not (again and _choices(again, words)):
                     await erp.call("frappe.desk.form.utils.add_comment", reference_doctype="ToDo", reference_name=name,
                                    content=body(ASK, REREAD_FAILED, version=task["modified"])[0], comment_email=user, comment_by=user)
-                continue
-            if last and not replied and last["tag"] in (ASK, RESULT, RERUN) and last["meta"].get("version") == task["modified"]:
+                    continue
+            elif last and not replied and last["tag"] in (ASK, RESULT, RERUN) and last["meta"].get("version") == task["modified"]:
                 if action == "next":
                     continue
                 raise PermissionError("本次任务已留处理记录，请重新领件")

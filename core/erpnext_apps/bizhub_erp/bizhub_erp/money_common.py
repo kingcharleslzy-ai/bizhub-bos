@@ -263,15 +263,32 @@ def source_message(value) -> str:
 	return text if text.isdigit() else ""
 
 
-def _distinct_slotted_source(identity: str, other_identity: str) -> bool:
-	"""同一条消息拆出多笔无流水号收付款时，按显式槽位区分不同笔，不经消息号回查互相撞单（#4126）。"""
-	if not identity or not other_identity or identity == other_identity:
-		return False
-	return any(
-		marker in value
-		for value in (identity, other_identity)
-		for marker in (":slot:", "%3Aslot%3A", ":item:", "%3Aitem%3A", ":obs:", "%3Aobs%3A")
-	)
+def payment_on_book(request, party_type, party, amount, posting, identity="") -> tuple:
+	"""收付款记之前都先问这里。返回（账上那张单, 认单的结果）：点名 ``payment_entry`` 是来更正那一笔的，结果为空，改过的认改后的那张；
+	没点名的问 ``same_one``，记过的原样认回，从来不改。读单带 ``rows``（一次读出的几笔），要问人的带回去问；页面上直接说给点的人听，
+	他亲手录的就是要记，作废过的不拦。"""
+	from bizhub_erp.same_one import same_one
+
+	receive, rows = party_type == "Customer", request.get("rows")
+	where = {"payment_type": "Receive" if receive else "Pay", "party_type": party_type, "company": _company()}
+	target, seen = str(request.get("payment_entry") or "").strip(), {}
+	while later := target and frappe.db.get_value("Payment Entry", {"amended_from": target}, "name", order_by="creation desc"):
+		target = later
+	if rows and target and frappe.db.get_value("Payment Entry", target, "docstatus") == 2:
+		target = ""  # 要更正的那张已经作废，没有原单可改，照重记办
+	if not target:
+		frappe.db.get_value(party_type, party, "name", for_update=True)  # 同一家的收付款排着记
+		rows = rows or [{"party": party, "amount": amount, "day": posting, "number": request.get("reference_no"),
+			"messages": [message] if (message := source_message(request.get("source_message"))) else []}]
+		seen = same_one({**{key: request.get(key) for key in ("index", "days", "distinct_from")}, "redo": request.get("redo") or not request.get("rows"),
+			"doctype": "Payment Entry", "where": where, "rows": rows, "source_key": identity}, lock=True)
+		if seen["status"] == "ask" and not request.get("rows"):
+			frappe.throw(seen["fact"])
+		target = seen["names"][0] if seen["status"] == "recorded" else ""
+	old = frappe.get_doc("Payment Entry", target, for_update=True, check_permission="read") if target else None
+	if old and (old.docstatus != 1 or any(old.get(field) != value for field, value in where.items())):
+		frappe.throw(f"这笔单不是有效的{'客户收款' if receive else '供应方付款'} {target}")
+	return old, seen
 
 
 def _identity_of(key: str) -> str:
@@ -457,7 +474,9 @@ def _archive_party(doc):
 		"name": ["in", [name, *aliases]]}, fields=["name", "tax_id"])
 	if len(matches) == 1 and (not tax_id or not matches[0].tax_id or tax_id == matches[0].tax_id):
 		return matches[0].name
-	return ""
+	# 第一次打交道的供应方按税局全称建档：空着的话，值班台照这张票建不了应付（12-04 那批三张里有一张是新店）。自家公司互开的不建。
+	known = matches or frappe.db.exists("Supplier", name) or frappe.db.exists("Payer Entity", name)
+	return name if kind == "Supplier" and not known else ""
 
 
 def _supplement_archived_vat(request, direction, old, doc):
