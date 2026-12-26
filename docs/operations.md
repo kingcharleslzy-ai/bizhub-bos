@@ -273,12 +273,12 @@ sudo ./bizhubctl custom rollback
 
    ```bash
    cd ~
-   git clone --branch v0.10.0 --depth 1 https://github.com/kingcharleslzy-ai/bizhub-bos.git bizhub-bos-v0.10.0
-   cd bizhub-bos-v0.10.0
+   git clone --branch v0.10.1 --depth 1 https://github.com/kingcharleslzy-ai/bizhub-bos.git bizhub-bos-v0.10.1
+   cd bizhub-bos-v0.10.1
    python3 scripts/verify_checksums.py
    ```
 
-   国内克隆卡住，照[安装说明](install.md#china-download)从加速站取，目录名一样写成 `bizhub-bos-v0.10.0`。
+   国内克隆卡住，照[安装说明](install.md#china-download)从加速站取，目录名一样写成 `bizhub-bos-v0.10.1`。
 
 2. 出计划。装的时候填过什么不用记，下面这段会读出来，拼成一条命令打印在屏幕上：
 
@@ -327,7 +327,7 @@ sudo ./bizhubctl custom rollback
    - **第二档（停写封闭期内迁移或放流前内部健康核验失败）**：此时从未对外放流且封闭停写证明完好，安装器直接调用 `restore_data` 从 `/var/lib/bizhub/update-snapshots/<id>` 还原数据库、`site_config.json`（含 `bizhub_profile_pack`）与旧 `custom-state.json`，切回旧镜像并重跑 `erp-configurator` 刷回 `sites/apps.txt`，重新拉起旧版容器组并通过健康核验后报“升级已中止并已确定性恢复至升级前快照”，后面写明原因。
      **新版已经开起来、体检没过，也走这一档**：这时网页还不能记账，账和升级前一样，安装器把新版重新停干净、还原快照、开回旧版，不会停在维护状态等人。只有已经放行记账、单单后台工人没起来的不退回，免得冲掉新单；照报错处理那个工人就行。
    - **第三档（已放流恢复营业后发现业务瑕疵，且表结构已经变过）**：一旦解除停写恢复营业，**100% 严禁自动倒库**（防止冲掉放流后新录入的业务单据！）。凡表结构已发生演进，`bizhubctl rollback` 与 `bizhubctl custom rollback` 均在 `freeze` 前零停机拒绝自动倒库；此时只允许向前发布修复版本，或由管理员确认放流后确无新录单据再人工显式从备份恢复。
-   - **第四档（表结构没变的升级或定制切换）**：`bizhubctl rollback` 把程序换回上一版，账本程序换过的也一起换回去；数据库一个字不动，升级以后新录的单子全部保留，停站十来秒。`v0.9.3`、`v0.9.4`、`v0.9.5` 升到本版都属于这一档。**要用新版的安装目录运行这条命令**，别用旧版目录里的安装器去“升级”回旧版，它不认得新版，会停下来。装了定制包又换过账本程序的，照旧拒绝。`bizhubctl custom rollback` 只切换定制镜像。
+   - **第四档（表结构没变的升级或定制切换）**：`bizhubctl rollback` 把程序换回上一版，账本程序换过的也一起换回去；数据库一个字不动，升级以后新录的单子全部保留，停站十来秒。`v0.9.3`、`v0.9.4`、`v0.9.5`、`v0.10.0` 升到本版都属于这一档。**要用新版的安装目录运行这条命令**，别用旧版目录里的安装器去“升级”回旧版，它不认得新版，会停下来。装了定制包又换过账本程序的，照旧拒绝。`bizhubctl custom rollback` 只切换定制镜像。
 
 3. **受限保护态与人工干预路径**：
    - 若封闭期内检出非预期的外部写入破坏了隔离证明，或自动还原／旧站拉起健康检查自身失败，安装器**绝不谎报已恢复**，会将站点锁定在受限保护态（对外流量保持关闭），报错里的 `next_step` 给出要运行的那一条命令（`sudo ./bizhubctl restart --approve <计划校验码>`，校验码已经填好），并在报错信息及 `/var/lib/bizhub/install-state.json` 的 `update_snapshot_path` 字段输出精确持久快照路径 `/var/lib/bizhub/update-snapshots/<id>`。

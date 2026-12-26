@@ -1,5 +1,75 @@
 # Changelog
 
+## v0.10.1
+
+这一版补的是新客户自己过不去的几处，和读单时重复问、问错的几处。从 v0.10.0、v0.9.5 都能直接升，升完不用改设置，账不动。
+
+**升级上来的请留意**
+
+- 升级照运维手册[“照着做”](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.1/docs/operations.md#generic-upgrade)那四步，命令能照抄。
+- 从 v0.9.5 或更早的版本直接升上来的，先看下面 v0.10.0 那一节的“升级上来的请留意”，那几件照样要做。
+- 工作台和手机上的“值班台”改叫“记账员”，和助手页一个叫法，人和事都没变。跟总管说“值班台”它也懂；您写过“只给值班台”的规矩照样管用。
+
+**刚装好，看得懂下一步**
+
+- 收了货还没记应付的，以前首页一个字不提，“还欠供方”甚至写“确实为零”。现在写“另有多少钱货已收，还没记应付”，点开列出是哪几张收货单、怎么补。“客户还欠”“本月净销售”也一样，发了货没开销售单的会写出来。
+- 真的没有的，写“没有欠款”“本月还没有销售”，不再写“确实为零”。
+- 还没接大模型就投单，以前一直写“轮到这一张了”。现在写“单子收好了，接上能看图的大模型才会读”，旁边能点过去接。
+- 还没开公司就用手机打开，会写明请用电脑打开哪个网址、点哪里。
+- 选货品、客户、供应商的分组，录入页里显示中文名；账本后台里还是英文。
+- “定制 → 让您自己的 AI 来改”，接 WorkBuddy 改成贴一行就连上：那一行页面上能直接复制，网址是您自己的，后面点哪几下也写清了。以前照着做，它的窗口里会一直显示没有连接。
+
+**没有域名先装，以后能换**
+
+- 装的时候没填域名的，办好域名以后能直接换成有域名，不用重装，停站不到一分钟；账、附件、账号、密码都不变，各人重新登录一次。以前装好就换不了。步骤见运维手册[“换成有域名”](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.1/docs/operations.md#add-domain)。
+- 要换另一个域名，或者换回没有域名，也是同样几步。
+- 换过网址的，以后搬到新机器恢复备份，新机器要照第一次装的时候那样填；填得不对，报错里会写该怎么填。
+
+**国内下载卡住，自己换站**
+
+- 装的时候，国内下载站连着 2 分钟没动静，或者下到一半断了，安装程序自己换一个站接着下，下好的不重下，密码不用再输。以前会一直等，看着像死机。都不行才停下来，写清试过哪几个站、怎么再来一次。公司自己写的镜像站设置，一律不动。
+
+**读单记账**
+
+- 规矩可以只管某一个群了。您写“某某群发来的单子，按这样记”，读单员看得到单子来自哪个群，群名照“定制 → 连接器”页上显示的写。飞书、钉钉、企业微信都行。以前写了群名，它不会照做，也不说。
+- 每个群各排各的队。以前全公司的单子排一条队，一张卡住，别的群也跟着等；现在最多三个群同时读，一个群卡住不耽误别的群。记账还是一张一张记，不会撞。
+- 同一张图、同一条消息再读一遍，不会记第二遍，也不会把旁边那一笔改掉；一条消息里有两笔收款的，两笔都记。
+- 您答过“是另一笔”的，不再问第二遍。
+- 单子已经写进账本的，不再报“没读成”又办一遍。
+- 数量比原单还能收、能发、能开票的多，停下来写明多了多少、像是已经记过，等人核对；以前写成没读成，一遍遍重读。
+- 跟总管说“把某张单的数量改成多少”，出确认卡更稳了；以前同一句话，有时出卡，有时说改不了。
+
+**已知限制**
+
+- 163、126 邮箱是新接的，还没拿真的网易邮箱收过信。
+- 扫码质检还只有管理员账号能用；员工能扫货看库存、扫工序卡报工。工单里有成本，员工扫不了工单，请把工序卡打给他们扫。
+- 这本账按含税金额记，专用发票上的进项税不单独分出来。
+- 银行流水不会自动记，请到“开箱与财务”办。报销批准时没付、过后再付的，也到那里办。外发加工、退给供应商的货会停下来，告诉你去哪办。
+- 财务账号看不到连接器：只接了看不了图的大模型时，财务在消息页还会看到“轮到这一张了”，请管理员到连接器页看。
+- 送货单写的数量少于实际，或者照片糊、手写数字看错（比如 1 看成 7），系统不一定都能看出来。月底照对账单核一遍。
+- 本版不分发桌面或手机安装包。
+
+安装器使用[官方托管机构建的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/51928494521)，对应本仓提交 `68dd8024883c7a8dd2d649b8b5b8bad0187b40f8`。镜像地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `481386eabaa29b6145b2b074d0f55fcac8bf084f32f9845f8b5a1967bd794369`。
+
+**核验方法**
+
+在官方仓库的固定版本目录中运行。两份证明都应来自发布标签对应的提交。
+
+```bash
+git checkout --detach refs/tags/v0.10.1 &&
+python3 scripts/verify_checksums.py &&
+gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.10.1 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners &&
+gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.10.1 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
+```
+
+**Highlights (English)**
+
+`v0.10.1` clears spots where a new customer gets stuck without help. The home page now says when goods were received but not yet billed (or shipped but not invoiced) instead of a bare zero. Uploads say plainly when no vision model is connected yet. Reading rules can target one chat group by its real name in Feishu, DingTalk and WeCom. A stalled download mirror is swapped automatically. A site installed without a domain can move to one later without reinstalling. Reading the same message again never books it twice, and an answer you already gave is not asked for again. The "duty desk" label is now "bookkeeper" on the work pages. Sites on `v0.9.3` to `v0.10.0` can update directly; the ledger is unchanged.
+
 ## v0.10.0
 
 从这一版起，照片和文件发进来，系统能自己读、自己记账。钥匙、收件、调左边菜单、暂停值班台都在网页上办，不用改服务器上的文件。

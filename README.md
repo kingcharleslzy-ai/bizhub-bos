@@ -28,7 +28,7 @@
 > [!NOTE]
 > 能力随固定版本逐步开放。某个固定版本到底带哪些能力，以该版本的
 > [更新记录](CHANGELOG.md)、该版本自带的说明和装后 `bizhubctl verify`
-> 回读为准。当前正式通用版是 `v0.10.0`。三件镜像从公开镜像仓库按固定摘要增量拉取，
+> 回读为准。当前正式通用版是 `v0.10.1`。三件镜像从公开镜像仓库按固定摘要增量拉取，
 > 后台工人（多渠道收件、自动读单、值班）新装默认带上，没填大模型钥匙时空转等着；桌面客户端与手机 App 仍是内测。
 
 ## 让 AI 助手帮你装
@@ -108,7 +108,7 @@ static web edge with desktop and mobile web pages. All parts come from pinned
 immutable public container images; the target never builds frontend code.
 
 - **Install only from a fixed release** listed above, never from `main`.
-  The current generally available release is `v0.10.0`. It pulls all three
+  The current generally available release is `v0.10.1`. It pulls all three
   images from public GHCR by immutable digest, layer by layer.
   This repository was renamed from `bizhub-installer` to `bizhub-bos`; the
   installer inside `v0.8.0-preview.3` and `v0.3.0` accepts only the old origin,
@@ -124,7 +124,7 @@ immutable public container images; the target never builds frontend code.
   `bizhub-core` plugin with one `bizhub-bootstrap` Skill and one `bizhub-mcp`;
   run preflight and plan; mutate only after the user approves the exact plan
   hash; the user types the administrator password in the target's TTY.
-- **Opening for business** in `v0.10.0` requires one administrator approval with
+- **Opening for business** in `v0.10.1` requires one administrator approval with
   `bizhubctl restart --open-business --approve open-business:<plan_hash>`.
   A nightly local backup is enabled automatically; an encrypted `restic`
   offsite repository is recommended and adds a second copy. Backup age never

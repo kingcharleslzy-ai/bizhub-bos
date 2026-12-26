@@ -102,8 +102,9 @@
 
 | 渠道 | 固定版本 | 身份 | 用途 |
 | --- | --- | --- | --- |
-| 正式通用版（推荐） | [`v0.10.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.0) | 解析并核验这个固定标签 | 通用底座 `a04ff3ab1fd0`，照片和文件能自动读、自动记账，钥匙、收件和菜单都在网页上办 |
-| 上一正式版 | [`v0.9.5`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.5) | `b779ffebc6b5a4397dd078521c8d497e9ce00d73` | 通用底座 `aac3b7b39d42`（和 v0.9.3 同一套镜像），和总管说过话以后每晚备份、升级不再失败 |
+| 正式通用版（推荐） | [`v0.10.1`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.1) | 解析并核验这个固定标签 | 通用底座 `68dd8024883c`，收了货没记应付首页会写明，规矩能只管某一个群，同一张单重读不会记两遍 |
+| 上一正式版 | [`v0.10.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.0) | `32c4d0ca9847adef45c5e6d116e07282ae8d07d3` | 通用底座 `a04ff3ab1fd0`，照片和文件能自动读、自动记账，钥匙、收件和菜单都在网页上办 |
+| 旧正式版 | [`v0.9.5`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.5) | `b779ffebc6b5a4397dd078521c8d497e9ce00d73` | 通用底座 `aac3b7b39d42`（和 v0.9.3 同一套镜像），和总管说过话以后每晚备份、升级不再失败 |
 | 旧正式版 | [`v0.9.4`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.4) | `cce7be96e2d0c994d6f0c79af38c3d813e1dedfa` | 通用底座 `aac3b7b39d42`（和 v0.9.3 同一套镜像），国内安装和升级先走国内镜像站 |
 | 旧正式版 | [`v0.9.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.3) | `66c45dd9e9394e4d5d1c054944915f517997786c` | 通用底座 `aac3b7b39d42`，修正指定仓库、采购合计、现金余额和客户对账，改进新站建档 |
 | 旧正式版 | [`v0.9.2`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.2) | `8e7c13963e7b0457fd54ee52cf0f1a5d19a69a08` | 通用底座 `6060149b579b`，修复登录后停在原页和带端口访问时实时推送中断的问题 |
@@ -125,7 +126,7 @@
 > 不要把它的 `origin` 改成新地址，否则安装器会以“来源不是官方公开仓”拒绝。
 > 改名后发布的固定版本起只认新地址 `kingcharleslzy-ai/bizhub-bos`。
 
-正式通用版 `v0.10.0` 的发布工作流先检查私有词，在全新 Ubuntu 24.04 上匿名拉取三件镜像，跑通冷装、九步业务流、备份恢复和
+正式通用版 `v0.10.1` 的发布工作流先检查私有词，在全新 Ubuntu 24.04 上匿名拉取三件镜像，跑通冷装、九步业务流、备份恢复和
 升级回退，再对校验和清单与镜像清单做 GitHub 制品证明。每套真实部署在客户数据进入前，仍须自行核验自己的 HTTPS 证书、域名或
 Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入方或装进已有的私有系统。
 
@@ -196,7 +197,7 @@ codex plugin list --json
 **也可以自己用命令行装**。在目标机通过已批准的 SSH 会话，从官方公开仓拉取固定标签。先核对标签、40 位提交号和校验和，再按[本版核验方法](../CHANGELOG.md#v0100)验签，通过后才运行预检。GitHub 发布页的源码包 ZIP 不含提交、标签与官方仓来源元数据，直接解压运行 `bizhubctl plan` 会被来源核验拦截。
 
 ```bash
-git clone --branch v0.10.0 --depth 1 https://github.com/kingcharleslzy-ai/bizhub-bos.git
+git clone --branch v0.10.1 --depth 1 https://github.com/kingcharleslzy-ai/bizhub-bos.git
 cd bizhub-bos
 git tag --points-at HEAD
 git rev-parse HEAD
@@ -288,7 +289,7 @@ v0.10.1 起，下到一半连着 2 分钟没动静或断了，也会自己换一
   试两次还不行，从加速站克隆，再把来源改回官方：
 
   ```bash
-  git clone --branch v0.10.0 --depth 1 https://ghproxy.net/https://github.com/kingcharleslzy-ai/bizhub-bos.git
+  git clone --branch v0.10.1 --depth 1 https://ghproxy.net/https://github.com/kingcharleslzy-ai/bizhub-bos.git
   cd bizhub-bos
   git remote set-url origin https://github.com/kingcharleslzy-ai/bizhub-bos.git
   git rev-parse HEAD
