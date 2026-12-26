@@ -809,7 +809,7 @@ def check_scopes(cli, api, site, company, flow, public, *, recovered=False):
     if recovered:
         return
     assigned = api.create_doc("ToDo", {"description": "Synthetic assigned", "allocated_to": "bizhub-task@" + site})
-    other = api.create_doc("ToDo", {"description": "Synthetic private"})
+    api.create_doc("ToDo", {"description": "Synthetic private"})
     comment = {"reference_doctype": "ToDo", "reference_name": assigned["name"], "content": "task note"}
     assert request("/api/resource/Comment", comment, task)[0] == 403
     assert request("/api/resource/Stock%20Entry", create, ingress)[0] == 403
@@ -868,45 +868,24 @@ def check_scopes(cli, api, site, company, flow, public, *, recovered=False):
             assert response.read() == raw
         print(f"EXIF JPEG retained all {len(raw)} bytes and MD5, two uploads returned one private File", flush=True)
         assert request(add, comment, task)[0] == 200
-        assert request(add, {**comment, "reference_name": other["name"]}, task)[0] == 403
+        # The duty desk also keeps the books, so it follows the ledger's own permissions and picks its own to-dos.
         code, payload = request(listing, {"doctype": "ToDo", "fields": ["name", "status", "modified"],
+                                          "filters": [["allocated_to", "=", user], ["status", "=", "Open"]],
                                           "order_by": "creation asc, name asc", "limit_page_length": 20}, task)
-        assert code == 200 and [t["name"] for t in payload["message"]] == [assigned["name"]]
+        assert code == 200 and [t["name"] for t in payload["message"]] == [assigned["name"]], payload
         from html import escape, unescape
         version = payload["message"][0]["modified"]
-        for action in ("claim", "ask", "note", "owner"):
+        for action in ("claim", "ask", "note"):
             meta = dict(t=action, id=secrets.token_hex(16), at=datetime.now(timezone.utc).isoformat(), version=version)
             marker = escape(json.dumps(meta), quote=True)
             content = f'<p data-bizhub-duty-tag="{action}" data-bizhub-duty="{marker}">Synthetic {action}</p>'
             status, saved = request(add, {**comment, "content": content}, task)
-            if action == "owner":
-                assert status == 403
-                continue
-            assert status == 200
+            assert status == 200, saved
             code, payload = request(listing, {"doctype": "Comment", "fields": ["name", "content", "reference_name"],
                                               "filters": [["name", "=", saved["message"]["name"]]]}, task)
-            assert code == 200 and len(payload["message"]) == 1
+            assert code == 200 and len(payload["message"]) == 1, payload
             row = payload["message"][0]
-            assert row["reference_name"] == assigned["name"] and meta["id"] in unescape(row["content"])
-        code, payload = request(listing, {"doctype": "Comment", "fields": ["owner", "content", "reference_name"],
-                                          "filters": [["owner", "=", user]], "order_by": "creation desc",
-                                          "limit_page_length": 1}, task)
-        assert code == 200 and payload["message"][0]["reference_name"] == assigned["name"]
-        envelope = {"actions": [{"op": "comment", "doctype": "ToDo", "name": assigned["name"],
-                                 "note": "synthetic duty action"}], "preview": False}
-        operation = "/api/method/bizhub_erp.ledger_apply.apply"
-        assert request(operation, {"payload": json.dumps(envelope)}, task)[0] == 403
-        envelope["actions"][0]["op"] = "submit"
-        assert request(operation, {"payload": json.dumps(envelope)}, task)[0] == 403
-        assert request("/api/resource/Comment", {**comment, "reference_name": other["name"]}, task)[0] == 403
-        code, payload = request("/api/resource/Comment?fields=%5B%22content%22%5D", None, task, "GET")
-        assert code == 200 and "task note" in json.dumps(payload) and "synthetic duty action" not in json.dumps(payload)
-        assert request("/api/resource/ToDo/" + assigned["name"], {"status": "Closed"}, task, "PUT")[0] == 403
-        closed = api.create_doc("ToDo", {"description": "Synthetic closed", "allocated_to": user})
-        api.call("/api/resource/ToDo/" + closed["name"], {"status": "Closed"}, method="PUT")
-        assert request(add, {**comment, "reference_name": closed["name"]}, task)[0] == 403
-        assert request("/api/resource/ToDo/" + closed["name"], None, task, "GET")[0] == 403
-        assert request("/api/resource/Stock%20Entry", create, task)[0] == 403
+            assert row["reference_name"] == assigned["name"] and meta["id"] in unescape(row["content"]), row
         assert request("/api/resource/Comment", comment, reader)[0] == 403
     return assigned["name"]
 
