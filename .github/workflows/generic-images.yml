@@ -97,7 +97,7 @@ jobs:
               erp) target="$IMAGE_PREFIX/bizhub-erp:generic-$GITHUB_SHA"
                    args=(-f erpnext_apps/bizhub_erp/Containerfile) ;;
               runtime) args=(-f packaging/runtime.Dockerfile --build-arg PYTHON_IMAGE --build-arg RUNTIME_LOCK=requirements-runtime.lock) ;;
-              edge) args=(-f packaging/edge.Dockerfile --build-arg NODE_IMAGE --build-arg EDGE_IMAGE) ;;
+              edge) args=(-f packaging/edge.Dockerfile --build-arg NODE_IMAGE --build-arg EDGE_IMAGE --build-arg GITHUB_SHA) ;;
             esac
             [[ "$name" == erp ]] || labels+=(--label "com.bizhub.layer=generic-$name"
               --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY")
