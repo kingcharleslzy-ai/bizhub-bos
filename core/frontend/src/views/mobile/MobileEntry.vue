@@ -27,7 +27,7 @@ import {
   type EntryScene, type EntrySceneKey,
 } from '@/api'
 import {
-  attachOriginal, autoVoucher, dateField, dateLabel, downscaleImage, frequentItems, isOrderScene, itemDefaults, mergePrefillLines, newLine, useOpenOrders,
+  attachOriginal, autoVoucher, dateField, dateLabel, downscaleImage, frequentItems, isOrderScene, itemDefaults, itemName, mergePrefillLines, newLine, useOpenOrders,
   orderLines, partyDefaults, partyLabel, PREFILL_ACCEPT, searchLink, submitEntryExpense,
   type EntryBootFull, type EntryLine, type LinkOption, type OpenOrder, type OrderLine, type PrefillResult,
 } from '@/erpnext/entry'
@@ -180,7 +180,7 @@ watch(pickerText, () => {
   }, 250)
 })
 function bump(option: LinkOption, delta: number) {
-  const current = picks[option.value] || { qty: 0, label: String(option.description || option.value) }
+  const current = picks[option.value] || { qty: 0, label: itemName(option) }
   current.qty = Math.max(0, current.qty + delta)
   picks[option.value] = current
 }
@@ -531,7 +531,7 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
     <MobileSheet :open="pickerOpen" title="选货品" :locked="picked" @update:open="closePicker">
       <label class="m-entry__field m-entry__search">找货品<input v-model="pickerText" type="search" enterkeyhint="search" /></label>
       <div v-for="option in pickerOptions" :key="option.value" class="m-entry__pick">
-        <span>{{ String(option.description || option.value).split(/,\s*/)[0] }}</span>
+        <span>{{ itemName(option) }}</span>
         <div class="m-entry__stepper">
           <button type="button" aria-label="减一" @click="bump(option, -1)"><Minus :size="20" /></button>
           <output>{{ picks[option.value]?.qty || 0 }}</output>

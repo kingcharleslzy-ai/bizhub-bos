@@ -10,6 +10,11 @@ import { money } from './sayings'
 
 export type LinkOption = { value: string; description?: string; label?: string }
 
+/** 货品的品名：账本回的说明头一段就是它，后面才是分组、规格。
+ *  为什么不能跳过和编码一样的那段：小公司建货多半把编码和品名写成一样，跳过去下拉就只剩分组名，几种货看着一模一样。 */
+export const itemName = (option: LinkOption) => (option.label && option.label !== option.value ? option.label
+  : String(option.description || '').split(/,\s*/)[0]?.trim() || option.value)
+
 export interface EntryLine {
   key: string
   item_code: string
@@ -145,12 +150,12 @@ export async function pasteRows(text: string): Promise<EntryLine[]> {
   const rows = text.split(/\r?\n/).map(row => row.split('\t').map(cell => cell.trim())).filter(cells => cells[0])
   return Promise.all(rows.slice(0, 200).map(async ([name = '', qty = '', rate = '']) => {
     const options = await searchLink('Item', name).catch(() => [])
-    const exact = options.filter(option => option.value === name || option.description === name)
+    const exact = options.filter(option => option.value === name || itemName(option) === name)
     const pick = exact.length === 1 ? exact[0] : options.length === 1 ? options[0] : null
     const quantity = Number(qty.replace(/,/g, ''))
     const price = Number(rate.replace(/,/g, ''))
     return newLine({
-      item_code: pick?.value || '', item_name: pick ? String(pick.description || pick.value) : '',
+      item_code: pick?.value || '', item_name: pick ? itemName(pick) : '',
       qty: quantity > 0 ? quantity : 0, rate: price >= 0 && rate ? price : 0,
       ...(pick ? {} : { raw: name, candidates: options }),
     })
