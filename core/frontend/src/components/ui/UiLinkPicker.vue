@@ -7,7 +7,7 @@ import { computed, ref, useAttrs, watch } from 'vue'
 import { deskDocument } from '@/erpnext/documents'
 import { displayLedgerName } from '@/utils/salesDisplay'
 import { call, Combobox } from 'frappe-ui'
-import { searchLink, type LinkOption, type LinkTarget } from '@/erpnext/entry'
+import { itemName, searchLink, type LinkOption, type LinkTarget } from '@/erpnext/entry'
 
 defineOptions({ inheritAttrs: false })
 
@@ -50,8 +50,7 @@ function toOption(option: LinkOption): Option {
   const text = item ? description.replace(/BizHub 库存货品：.*/s, '') : description
   const parts = text.split(/,\s*/).map(part => part.trim()).filter(part => part && part !== option.value)
   // 只有货品的 value 是需隐藏的编码。往来方和仓库的标题可以与名称相同。
-  const label = item && (!option.label || option.label === option.value)
-    ? parts.shift() || option.value : option.label || option.value
+  const label = item ? itemName(option) : option.label || option.value
   // 预填候选可能把外文名称放在唯一一段说明里，保留它供人辨认。
   const keepName = !option.label && parts.length === 1
   const rest = parts.filter(part => part !== label && (item || keepName || /\p{Script=Han}/u.test(part)))

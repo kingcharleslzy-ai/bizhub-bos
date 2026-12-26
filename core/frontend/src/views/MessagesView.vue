@@ -753,7 +753,7 @@ async function runMailNow() {
                   <p>{{ headline }}</p>
                   <p v-if="advice" class="messages-muted">建议：{{ advice }}</p>
                 </template>
-                <p v-else class="messages-muted">{{ stateWord(doc) === '不用记' ? '这条没有要记的业务。' : stateWord(doc) === '已入账' ? '已经记成单据。' : queueText(doc) ? `在排队等读单，${queueText(doc)}。读单一次读一张。` : '读单结果没有留在这条消息上。' }}</p>
+                <p v-else class="messages-muted">{{ stateWord(doc) === '不用记' ? '这条没有要记的业务。' : stateWord(doc) === '已入账' ? '已经记成单据。' : queueText(doc) ? `在排队等读单，${queueText(doc)}。读单一次读一张。几分钟还没动，到“定制 → 连接器”看看大模型接上没有。` : '读单结果没有留在这条消息上。' }}</p>
                 <p v-if="skipped.length">跳过 {{ skipped.length }} 处：{{ skipped.map((line) => [line.text, line.reason].filter(Boolean).join('，')).join('；') }}</p>
               </ReadBlock>
             </section>
