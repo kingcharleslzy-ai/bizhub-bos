@@ -13,14 +13,16 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
 ## 怎么跟用户说话
 
 - 一律用大白话中文，一次只问一件事；先说结果，再说下一步要用户做什么。
-- 命令、参数、提交号和计划校验码原样展示，不翻译、不缩写。
+- 命令、参数、提交号和计划校验码原样展示，不翻译、不缩写；要用户看懂的意思另用一句大白话说。
+- 用户要做的动作一次给一个：点哪里、贴哪一行、贴完会看到什么。能由你查到或替他定的不问他。
 - `bizhub_bootstrap_questions` 返回的英文问题翻成大白话再问；不要求用户懂 Docker。
 - 全程**绝不在聊天框索要或接收任何管理员密码、数据库口令、`restic` 仓库密码或 API 密钥明文**。
 
 ## 必须停下来等用户本人的 4 处
 
-1. **装插件前**：列出全部插件、MCP、目标机、网络和文件改动，等用户同意。
-2. **改机器前**：展示安装/升级/恢复计划和 64 位计划校验码，等用户亲口确认**这个精确校验码**。
+1. **装插件前**（没有插件命令的助手不装，跳过）：列出全部插件、MCP、目标机、网络和文件改动，等用户同意。
+2. **改机器前**：先说清装到哪台、怎么打开、公司叫什么，再附安装/升级/恢复计划和 64 位计划校验码，等用户明确说“同意”。
+   他同意的只是**这一个校验码**，由你原样填进命令，不用他抄；计划一变就重新出、重新问。
 3. **设管理员密码时**：请用户在目标机的交互终端里亲手输入两遍管理员密码。
 4. **期初正式入账与定制包切换前**：改重大配置或大批量导入前建议先跑一次 `sudo ./bizhubctl backup`；期初库存与应收应付入账前把预览汇总总额报给用户核对，用户点头后才凭一致的 `expected_preview_hash` 执行正式入账。
 
@@ -30,22 +32,35 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
 
 ### 1. 核对固定版本和校验和
 
-核对仓库、发布标签、提交号和 `install/CHECKSUMS.sha256`（用户未指定固定标签时先请用户从发布表选一个固定标签，绝不用移动分支 `main`）。回读确认当前会话只启用唯一一个装在已核验发布提交上的 `bizhub-core@bizhub-public`、唯一一个 `bizhub-bootstrap` 技能与唯一一个 `bizhub-mcp`。
+核对仓库、发布标签、提交号和 `install/CHECKSUMS.sha256`（用户没指定版本的，用 `docs/install.md` 固定版本表里标“推荐”的那个，告诉他一声，不让他挑；绝不用移动分支 `main`）。
+
+- **有插件命令的助手**：回读确认当前会话只启用唯一一个装在已核验发布提交上的 `bizhub-core@bizhub-public`、唯一一个 `bizhub-bootstrap` 技能与唯一一个 `bizhub-mcp`。
+- **没有插件命令的助手（如 WorkBuddy）**：不装插件和 MCP，也不在用户电脑上装 git。先按下面第 2 步连上服务器，在服务器上取固定版本、跑 `python3 scripts/verify_checksums.py`（连不动 GitHub 时照 `docs/install.md` 的“源码克隆卡住”），再读那份代码里的本文件继续。下文提到 `bizhub_…` 工具的地方，改在服务器上用 `bizhubctl` 或读网页的 `/backup-status.json`。
 
 ### 2. 用大白话问清三件事（目标机器、访问方式、公司信息）
 
-先调用 `bizhub_bootstrap_status`，再按 `deployment`、`access`、`company` 顺序逐段确认：
+装了插件的先调用 `bizhub_bootstrap_status`，再按 `deployment`、`access`、`company` 顺序逐段确认：
 
-- **目标机器**：Ubuntu 24.04（x86_64）云服务器或办公室 24 小时常开主机。经用户批准的 SSH 只读检查 `nproc`、`free -h`、`df -h`：
+- **目标机器**：Ubuntu 24.04（x86_64）云服务器或办公室 24 小时常开主机。还没买的，照 `docs/install.md` 的“买云服务器时这样选”告诉他。
+  - **连上去**：只问公网地址和登录用户名，不要服务器密码。在用户电脑上生成一把专用钥匙（如 `~/.ssh/bizhub_server`，不带口令、不覆盖已有的），把下面这行填好公钥给他，请他打开云厂商网页的“远程登录”窗口贴进去、按回车：
+    `mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '<公钥整行>' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`
+    然后用这把钥匙连（首次用 `-o StrictHostKeyChecking=accept-new`）。连不上先查用户名对不对、22 端口开没开。
+- **机器够不够**：连上后只读检查 `nproc`、`free -h`、`df -h`：
   - 最低安全起步：4 核、8 GB 内存（建议另配 4 GB 交换空间）、50 GB 可用硬盘；
   - 推荐：4 核、16 GB 内存、100 GB 硬盘（低于最低起步如实劝退，不用会合盖休眠的笔记本）。
-- **访问方式**：`loopback`（仅本机或 SSH 端口转发）、`private`（公司内网固定私有 IPv4，明文 HTTP 须显式加 `--allow-http-private`）、`domain`（自有域名 HTTPS）或 `cloudflare`（Cloudflare Tunnel，主机不暴露公网端口）。
+- **访问方式**：只问一句“只在您自己这台电脑上用，还是手机和同事也要用？有没有自己的域名？”，由你对应，不把下面的英文选项念给他：
+  - 云服务器、没有域名：用 `loopback`，装好后由你在他电脑上拉加密通道（见 `docs/install.md` 的“云服务器还没有域名”），替他打开 `http://127.0.0.1:8080/app`。先说清两件事：只有这台电脑能用；这一版装好后不能直接改成有域名，近期就要给手机和同事用的，先办域名（国内服务器要备案）再装。
+  - 其余按情况选：`private`（公司内网固定私有 IPv4，明文 HTTP 须显式加 `--allow-http-private`）、`domain`（自有域名 HTTPS）或 `cloudflare`（Cloudflare Tunnel，主机不暴露公网端口）。
 - **公司信息**：法定全称、显示名称、品牌简称（1～6 字符）、时区、币种、管理员用户名。
 
 ### 3. 预检 → 生成计划 → 等用户确认校验码 → 用户亲手输密码安装
 
 1. 在目标机运行 `sudo ./bizhubctl preflight` 与 `sudo ./bizhubctl plan ...`，把来源提交、固定镜像摘要、网络绑定、资源上限与计划校验码完整展示给用户。
-2. 用户亲口确认精确校验码后，在交互终端执行 `sudo ./bizhubctl install --plan ... --approve <hash>`，由用户本人输入管理员密码（目标机 0 前端 Node/Vite 构建）。
+2. 用户同意后，在交互终端执行 `sudo ./bizhubctl install --plan ... --approve <hash>`，由用户本人输入管理员密码（目标机 0 前端 Node/Vite 构建）。
+   你自己的命令窗口输不了密码的，在服务器的代码目录里，用同一个登录用户把安装放进 `tmux`（没有就先 `sudo apt-get install -y tmux`）：
+   `tmux new-session -d -s bizhub 'sudo ./bizhubctl install --plan ... --approve <hash>; exec bash'`
+   再请用户在“远程登录”窗口贴 `tmux attach -t bizhub`，输两遍密码；先告诉他输的时候屏幕不显示，是正常的。窗口断了安装不会停。
+   输完由你用 `tmux capture-pane -p -t bizhub` 看进度并报给他，不用他守着；这个窗口只用来看进度，不读他输过什么。
 
 ---
 
@@ -78,7 +93,7 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
   sudo ./bizhubctl ai-access issue --owner <助手运行系统用户名>
   ```
   命令直接在该用户主目录生成权限 `0600` 的 `~/.config/bizhub/ai-token.secret`（格式 `<api_key>:<api_secret>`，终端不回显明文，且不会清空该账号的网页登录密码）。可随时用 `sudo ./bizhubctl ai-access revoke --owner <用户名>` 一键吊销，用 `sudo ./bizhubctl ai-access status` 查看状态。
-- **方式乙（老板或员工在办公电脑 Mac/Windows 上用 Codex / Claude Code / Cursor / Antigravity / WorkBuddy 远程连接）**：
+- **方式乙（老板或员工在办公电脑 Mac/Windows 上用 Codex / Cursor / Antigravity / WorkBuddy 远程连接）**：
   老板用本人管理员账号登录 `https://<客户域名>/app`，可在 ERPNext 用户页为对应账号生成 API Key，或在已登录 `/app` 的浏览器本人会话携带 `X-Frappe-CSRF-Token` 调用 `POST /api/method/bizhub_ai_access` 单次生成/重置钥匙（服务端调用 Frappe 原生 `generate_keys` 并单次返回 `<api_key>:<api_secret>`），保存到办公电脑本机 `~/.config/bizhub/ai-token.secret` 并设权限 `600`（`chmod 600 ~/.config/bizhub/ai-token.secret`），聊天全程零密码。
 
 ### 第 2 步：连接原生 13 工具 `/api/v2/mcp`（及可选 `bizhub-mcp` / `frappectl`）
@@ -97,6 +112,7 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
      }
    }
    ```
+   - **不想保管钥匙**：客户端支持账号登录的，只填 `url`、不写 `headers`。它会打开浏览器，本人登录后点“允许”，权限就是这个账号自己的；随时可以收回。只收跳回本人电脑（`localhost`、`127.0.0.1`）的程序，因为“允许”那一页只写对方自报的名字，放开外网，外人起个假名就能骗走权限；要跳回自己网址的 AI 请用钥匙。
    - 在 `site_stage: "live"`（已开放业务）期间，网关将全部 **13 个 Frappe `v16.67.0` 原生工具**（`search_doctypes`、`get_doctype_schema`、`list_documents`、`get_document`、`count_documents`、`search_methods`、`get_method_schema`、`list_document_methods`、`create_document`、`update_document`、`delete_document`、`call_method`、`call_document_method`）、REST v2（`/api/v2/document/*`）与文件上传（`/api/method/upload_file`）干净透传给 ERPNext，由该钥匙所属的 ERPNext 原生账号与角色做权限判定。
    - **操作习惯**：修改重大系统配置、增删栏位或大批量导表前，建议先跑一次 `sudo ./bizhubctl backup` 留存最新加密恢复点。
 2. **本插件 `bizhub-mcp`（7 个安装与只读体检工具）**：

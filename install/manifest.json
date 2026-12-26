@@ -12,34 +12,33 @@
     "PYTHON_IMAGE": "python:3.12.12-slim-bookworm@sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c"
   },
   "github_run_attempt": 1,
-  "github_run_id": 50973049006,
+  "github_run_id": 51884957770,
   "images": [
     {
-      "config_id": "sha256:dd9150806fa066a88dfaad150042797e42f340bf60ccdb67da8af97a70122189",
+      "config_id": "sha256:fcf82b0e5bd1371aaf70faa5d59dc2c088fa0719fb7a8a8a23120ffb1461c8d0",
       "name": "erp",
-      "oci_digest": "sha256:c1b695a1ebaf92348a3e0560047d28a972eadae91cb4a5006c18cc4891fdc0fa",
-      "registry_ref": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:c1b695a1ebaf92348a3e0560047d28a972eadae91cb4a5006c18cc4891fdc0fa",
+      "oci_digest": "sha256:48e6acf6d031cfa5582aad6bcae7abb8d46b840cd85a01d80a41bf8303161df8",
+      "registry_ref": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:48e6acf6d031cfa5582aad6bcae7abb8d46b840cd85a01d80a41bf8303161df8",
       "transport": "registry"
     },
     {
-      "config_id": "sha256:f7ba489154a2f56983850c85ed2bc2854b238d13dae1e07960e3c004da3a3f8e",
+      "config_id": "sha256:8504d252f3e30274dcc18c676ac013e15f8d6906194c81823b282c3333bf7422",
       "name": "runtime",
-      "oci_digest": "sha256:944070dfedd953a6e10e3c8eb61d22c0f4bbfb4b39385b72e3513f5f59145e6f",
-      "registry_ref": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:944070dfedd953a6e10e3c8eb61d22c0f4bbfb4b39385b72e3513f5f59145e6f",
+      "oci_digest": "sha256:f476c56c4de14f68e7a91ee8d085a75c6a9111cbe03c801ee2700d8af6d7400c",
+      "registry_ref": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:f476c56c4de14f68e7a91ee8d085a75c6a9111cbe03c801ee2700d8af6d7400c",
       "transport": "registry"
     },
     {
-      "config_id": "sha256:b45176accf94a14f5f531359c20fe652236b227cb2f04cf08bbe930351a3dde0",
+      "config_id": "sha256:aa05eaa803fc2b0471cdfc89c9468784c32d15b96ed57ffb1051f2661f4d2142",
       "name": "edge",
-      "oci_digest": "sha256:fb5422d3de208249334727a8a560ecb9660a015b22ee6ad14715996fc373ed5a",
-      "registry_ref": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:fb5422d3de208249334727a8a560ecb9660a015b22ee6ad14715996fc373ed5a",
+      "oci_digest": "sha256:ad70e9c9a22698f5add78cd2fcaa8f103fd129beb2bb6ad167fb0f3426ee4e51",
+      "registry_ref": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:ad70e9c9a22698f5add78cd2fcaa8f103fd129beb2bb6ad167fb0f3426ee4e51",
       "transport": "registry"
     }
   ],
-  "installer_min": "v0.9.0",
+  "installer_min": "v0.10.0",
   "lock_digests": {
-    "generic.lock.json": "sha256:dfca77d22681d627dae6dce3a6666c3bfdda7450bd16f1372618a5ffa1d3ee45",
-    "package-lock.json": "sha256:85564564b09fea68aefbf909207ea59e5509ac0f230c1db7ac08e638a13bf013",
+    "package-lock.json": "sha256:fa50c2f1b632ca3e33d10f1665a4a93b8fed9dba7abb58be3a4effc54f9d5bb7",
     "requirements-runtime.lock": "sha256:87189a7d156debe744afbf12c1c4299ed55bfac5426c0f9dea4f11aefe5c1423"
   },
   "platform": "linux/amd64",
@@ -47,8 +46,8 @@
   "reader_roles": [
     "generic-reader"
   ],
-  "registry_digest": "sha256:8308b1b19387816dc7c6e43c5273f82d043d6254a0ab5c1e00376ea82f9cccb7",
-  "source_sha": "101590fb9c3e0099fe7e4b0416cc19049ca5339a",
+  "registry_digest": "sha256:ed79b4292073d077cb20d1e718e4dcbdbc41012d3f8287e21c4f862487922eeb",
+  "source_sha": "a04ff3ab1fd0ba053aa1340e34884dfbfb61326d",
   "workers": [
     "channel_intake",
     "cloud_duty_desk",

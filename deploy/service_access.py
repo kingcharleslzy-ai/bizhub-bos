@@ -5,6 +5,7 @@ Business writes open once on explicit administrator approval. Backup age never b
 from datetime import datetime
 from html import unescape
 import hashlib
+import io
 import json
 import math
 import os
@@ -91,7 +92,7 @@ def service_list(frappe, request, kind, scope):
         order = args.get("order_by") or "creation asc"
         if (not isinstance(fields, list) or not fields or not set(fields) <= SERVICE_FIELDS[kind]
                 or not isinstance(filters, list) or min(start, limit) < 0
-                or not re.fullmatch(r"(?:creation|modified|name|communication_date|subject) (?:asc|desc)(?:, (?:name|creation) (?:asc|desc))?", order)):
+                or not re.fullmatch(r"(?:creation|modified|name|communication_date|subject) (?:asc|desc)(?:, (?:name|creation) (?:asc|desc)){0,2}", order)):
             raise frappe.PermissionError
         for f in filters:
             if (not isinstance(f, list) or len(f) != 3 or f[0] not in SERVICE_FIELDS[kind]
@@ -187,7 +188,7 @@ def public_backup_status():
     health = backup_health(record, business_open=stage == "live")
     point = record.get("recovery_point")
     return {
-        "site_stage": stage, "business_open": stage == "live",
+        "version": record.get("version"), "site_stage": stage, "business_open": stage == "live",
         # A live site with any backup alert reports "failed": the management page shows its red banner.
         "status": "failed" if health["alerts"] else status,
         "gap": "since recovery_point" if status == "ok" else "unknown",
@@ -512,6 +513,15 @@ def ingress_request(frappe, request):
         return frappe.api.handle(request)
     if request.method == "GET" and _normalized_method(request.path) == "frappe.client.get_list" and args.get("doctype") == "Company":
         return Response(frappe.as_json({"message": unique_company(frappe, company)}), mimetype="application/json")
+    if request.method in ("GET", "POST") and _normalized_method(request.path) == "frappe.client.get_list" and args.get("doctype") == "Email Account":
+        # 收件工人只需要知道“哪些邮箱开了收信、什么时候建的”。固定回这三栏，不给它看邮箱账户的权限，更看不到密码栏。
+        rows = frappe.get_all("Email Account", filters={"enable_incoming": 1, "awaiting_password": 0},
+                              fields=["name", "creation"], order_by="name asc")
+        return Response(frappe.as_json({"message": [{**row, "now": frappe.utils.now()} for row in rows]}),
+                        mimetype="application/json")
+    if request.method == "GET" and _normalized_method(request.path) == "bizhub_erp.connection_keys.read_keys":
+        # 收件工人来取机器人钥匙：存在账本里，这个方法只回点了名的那几条，不给它看单据的权限。
+        return frappe.api.handle(request)
     if request.method == "GET" and request.path.startswith("/private/files/"):
         rows = frappe.get_list("File", filters={"is_private": 1, "file_url": request.path,
                                "attached_to_doctype": "Communication"}, fields=["name"], limit_page_length=1)
@@ -597,6 +607,18 @@ def _ensure_service_token_only_guard(frappe, web):
     web._bizhub_service_cookie_guarded = True
 
 
+def _where_to_sign_in(web, environ, start_response, mcp):
+    """外面的 AI 问“去哪登录”、本人打开登录和“允许”那页：由账本照官方回，网址照访客看到的写（中间那层会丢掉 :8080）。
+
+    只回地址、不办事，请求里夹带的内容一律扔掉。为什么：访客自报的网址不能信，官方写信（重设密码、登录链接）也拿它拼链接，
+    而任何接口都能夹带 cmd 换成别的命令；外人就能让账本寄出一封链接指向他网站的重设密码信（12-24 在试验机上证实过）。"""
+    environ["HTTP_HOST"] = environ.get("HTTP_X_FORWARDED_HOST") or environ.get("HTTP_HOST", "")
+    environ["wsgi.input"], environ["CONTENT_LENGTH"] = io.BytesIO(), "0"
+    for key in ("CONTENT_TYPE", "HTTP_TRANSFER_ENCODING", "HTTP_AUTHORIZATION", *(("HTTP_COOKIE",) if mcp else ())):
+        environ.pop(key, None)
+    return web.application(environ, start_response)
+
+
 def ledger(environ, start_response):
     """Use native Frappe authentication, permissions and MCP transport. No server scripts."""
     import frappe
@@ -604,11 +626,17 @@ def ledger(environ, start_response):
     from werkzeug.wrappers import Request, Response
 
     _ensure_service_token_only_guard(frappe, web)
+    if environ.get("HTTP_X_FORWARDED_HOST") and environ.get("HTTP_X_FRAPPE_SITE_NAME"):
+        environ["HTTP_HOST"] = environ["HTTP_X_FRAPPE_SITE_NAME"]  # 从门口进来的一律用内部站名，原因见 _where_to_sign_in。
     request = Request(environ)
     mcp = request.path.rstrip("/") == "/api/v2/mcp"
     identify = _normalized_method(request.path) == "frappe.auth.get_logged_user"
     ai_access = _normalized_method(request.path) == "bizhub_ai_access"
-    if "HTTP_AUTHORIZATION" not in environ and not mcp and not identify and not ai_access:
+    sign_in = (request.path in ("/login", "/api/method/frappe.integrations.oauth2.authorize")
+               or request.path.startswith("/.well-known/")) and request.method in ("GET", "HEAD")
+    if (mcp and "HTTP_AUTHORIZATION" not in environ) or (sign_in and "cmd" not in request.args):
+        return _where_to_sign_in(web, environ, start_response, mcp)
+    if "HTTP_AUTHORIZATION" not in environ and not identify and not ai_access:
         return web.application(environ, start_response)
     delegated_web = False
     try:
@@ -653,7 +681,8 @@ def ledger(environ, start_response):
                 frappe.destroy()
                 return web.application(environ, start_response)
             response = frappe.api.handle(request)
-        elif not _is_reserved_service_user(user, site):
+        # 值班账号补了记账权限以后和读单账号一样走账本自己的权限；没补的老公司照上面只碰自己的待办。
+        elif not _is_reserved_service_user(user, site) or user == f"bizhub-task@{site}" and "BizHub Ledger Writer" in roles:
             allowed = has_access() or (not mcp and request.method in ("GET", "HEAD") and has_access(synthetic_read=True))
             if not allowed:
                 raise frappe.PermissionError
@@ -665,13 +694,22 @@ def ledger(environ, start_response):
         else:
             raise frappe.PermissionError
         web.sync_database()
-    except frappe.PermissionError:
+    except frappe.PermissionError as exc:
         if getattr(frappe.local, "db", None):
             frappe.db.rollback()
-        response = Response('{"error":"Permission denied by service role"}', 403, mimetype="application/json")
+        if getattr(frappe.local, "mcp_request", None):
+            # 已经进了账本的助手接口、是账本自己说没权限：照官方把原因交给客户的 AI。
+            # 换成下面那句英文，AI 会当成登录坏了，员工也不知道自己缺哪样权限。
+            response = web.handle_exception(exc)
+        else:
+            response = Response('{"error":"Permission denied by service role"}', 403, mimetype="application/json")
     except Exception as exc:
         if getattr(frappe.local, "db", None):
             frappe.db.rollback()
+        if mcp and isinstance(exc, frappe.AuthenticationError):  # 凭据过期或收回了，和没带一样，告诉他去哪重新登录。
+            delegated_web = True
+            frappe.destroy()
+            return _where_to_sign_in(web, environ, start_response, mcp)
         response = web.handle_exception(exc)
     finally:
         if not delegated_web:

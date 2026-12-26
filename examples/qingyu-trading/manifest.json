@@ -551,11 +551,11 @@
       "sha256": "3eda0d7a9e129a0e2bb580e96361cd447d1941129fcf3310463059e46fd108cf"
     },
     {
-      "bytes": 92,
+      "bytes": 88,
       "media_type": "text/csv",
       "path": "masters/warehouse.csv",
       "role": "master",
-      "sha256": "f2c7174d2a1068aa9e459acb83e87060b7c42417d88e23e1be5f08c12c3e37c1"
+      "sha256": "c78708cd12148e48d4b29d4eff7e68ef07c555bc85987cdcebf4a39848099cc8"
     },
     {
       "bytes": 177,

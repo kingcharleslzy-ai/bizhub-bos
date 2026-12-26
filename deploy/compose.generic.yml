@@ -61,6 +61,7 @@ services:
     entrypoint: ["bash", "-c"]
     command:
       - >
+        ln -sfn /home/frappe/frappe-bench/assets sites/assets;
         ls -1 apps > sites/apps.txt;
         bench set-config -g db_host $$DB_HOST;
         bench set-config -gp db_port $$DB_PORT;
@@ -72,8 +73,15 @@ services:
         bench set-config -gp webserver_port $$WEBSERVER_PORT;
         bench set-config -gp server_script_enabled 0;
         bench set-config -g flow_server_manager supervisor;
+        bench set-config -g chromium_path /usr/lib/chromium/chromium-headless-shell;
+        bench set-config -g host_name "$$BIZHUB_PUBLIC_URL";
     environment:
+      # sites/assets：官方入口要到服务启动才接这条链；建站在那之前，翻译文件会找不到，残缺的中文一直留在缓存里。
       # flow_server_manager：官方 AI 助手（Flow）守护进程按官方开关交给外部管理且不配管理进程，install/migrate 后不再自启。
+      # chromium_path：镜像自带打印用的浏览器，官方编排也写这一行；不写，账本会另外下载一份，缺系统库起不来，单子印不成 PDF。
+      # host_name：重设密码信里的链接、打印时取图片都用它。不写就看来访请求自报的地址，信里的链接点不开，也能被外人伪造。
+      # 写在这份公共设置里，不进站点备份；换网址后重跑一次就跟着变。
+      BIZHUB_PUBLIC_URL: ${BIZHUB_PUBLIC_URL:?}
       DB_HOST: db
       DB_PORT: "3306"
       REDIS_CACHE: redis-cache:6379
@@ -96,8 +104,10 @@ services:
     init: true
     image: ${BIZHUB_ERP_IMAGE}
     container_name: bizhub-erp-backend
+    # duty_egress：邮箱账户保存时要登录客户的邮箱核对，收信发信也从这里出去。
     networks:
       - bizhub_net
+      - duty_egress
     restart: unless-stopped
     mem_limit: 2048m
     pids_limit: 256
@@ -158,6 +168,7 @@ services:
     container_name: bizhub-erp-worker
     networks:
       - bizhub_net
+      - duty_egress
     restart: unless-stopped
     mem_limit: 1024m
     pids_limit: 256
@@ -228,8 +239,8 @@ services:
     image: ${BIZHUB_RUNTIME_IMAGE}
     container_name: bizhub-runtime
     command: ["python", "-m", "uvicorn", "service_access:gateway", "--factory", "--app-dir", "/opt/bizhub-access", "--host", "0.0.0.0", "--port", "8000"]
-    networks:
-      - bizhub_net
+    # duty_egress：总管要连外面的大模型接口。只接内部网络时填了真钥匙也永远答不上。
+    networks: [bizhub_net, duty_egress]
     restart: unless-stopped
     cap_drop:
       - ALL
@@ -255,6 +266,8 @@ services:
       ERPNEXT_COMPANY: ${ERPNEXT_COMPANY:?}
       ERPNEXT_API_TOKEN: ${ERPNEXT_API_TOKEN:?}
       ERPNEXT_INGRESS_USER: ${BIZHUB_DIRECT_USER:?}
+      # 网页要知道值班台是哪个账号，卡上才有“交给值班台”。只给账号名，不给钥匙。
+      ERPNEXT_DUTY_TASK_USER: ${ERPNEXT_DUTY_TASK_USER:-}
       ERPNEXT_INGRESS_API_TOKEN: ${BIZHUB_DIRECT_TOKEN:-}
       ERPNEXT_READER_AGENT_API_TOKEN: ${ERPNEXT_READER_AGENT_API_TOKEN:-}
       ERPNEXT_DIRECTOR_AGENT_API_TOKEN: ${ERPNEXT_DIRECTOR_AGENT_API_TOKEN:-}
@@ -275,7 +288,7 @@ services:
       DINGTALK_CORP_ID: ${DINGTALK_CORP_ID:-}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       KIMI_CODE_API_KEY: ${KIMI_CODE_API_KEY:-}
-      KIMI_CODE_BASE_URL: ${KIMI_CODE_BASE_URL:-}
+      KIMI_CODE_BASE_URL: ${KIMI_CODE_BASE_URL:-https://api.moonshot.cn/v1}
       DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
       SUPERVISOR_CLIPROXY_BASE_URL: ${SUPERVISOR_CLIPROXY_BASE_URL:-}
       SUPERVISOR_CLIPROXY_API_KEY: ${SUPERVISOR_CLIPROXY_API_KEY:-}
@@ -325,6 +338,9 @@ services:
       ERPNEXT_DUTY_TASK_API_TOKEN: ${ERPNEXT_TASK_API_TOKEN:-}
       ERPNEXT_READER_AGENT_API_TOKEN: ${ERPNEXT_READER_AGENT_API_TOKEN:-}
       ERPNEXT_DIRECTOR_AGENT_API_TOKEN: ${ERPNEXT_DIRECTOR_AGENT_API_TOKEN:-}
+      # 值班台带提示重读要把那条消息排回队里：用收件账号，只能读写收件和附件，记不了账。没开自动读单就是空的。
+      ERPNEXT_INGRESS_USER: ${ERPNEXT_INGRESS_USER:-}
+      ERPNEXT_INGRESS_API_TOKEN: ${ERPNEXT_INGRESS_API_TOKEN:-}
       BIZHUB_CLOUD_DUTY_DESK_ENABLED: ${BIZHUB_CLOUD_DUTY_DESK_ENABLED:-0}
       BIZHUB_DUTY_DESK_TRACK: agno_api
       BIZHUB_CLOUD_DUTY_INTERVAL_SECONDS: ${BIZHUB_CLOUD_DUTY_INTERVAL_SECONDS:-120}
@@ -335,7 +351,7 @@ services:
       BIZHUB_CLOUD_DUTY_LEVEL2_AUTO_FIX_ENABLED: "0"
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       KIMI_CODE_API_KEY: ${KIMI_CODE_API_KEY:-}
-      KIMI_CODE_BASE_URL: ${KIMI_CODE_BASE_URL:-}
+      KIMI_CODE_BASE_URL: ${KIMI_CODE_BASE_URL:-https://api.moonshot.cn/v1}
       DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
       SUPERVISOR_CLIPROXY_BASE_URL: ${SUPERVISOR_CLIPROXY_BASE_URL:-}
       SUPERVISOR_CLIPROXY_API_KEY: ${SUPERVISOR_CLIPROXY_API_KEY:-}
@@ -367,7 +383,7 @@ services:
           expired = bool(d["auth_expired"])
           print(json.dumps(dict(probe=probe, failures=failures, expired=expired, track=os.environ["BIZHUB_DUTY_DESK_TRACK"])))
           ok = (d["enabled"] is True and d["track"] == os.environ["BIZHUB_DUTY_DESK_TRACK"]
-                and d["status"] in ("ok", "idle", "idle_patrol_checked")
+                and d["status"] in ("ok", "idle", "idle_patrol_checked", "running", "paused")
                 and not expired and failures == 0 and 0 <= time.time() - probe < 900)
           sys.exit(0 if ok else 1)
       interval: 30s
@@ -431,7 +447,7 @@ services:
       DINGTALK_INTAKE_CONVERSATIONS: ${DINGTALK_INTAKE_CONVERSATIONS:-}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       KIMI_CODE_API_KEY: ${KIMI_CODE_API_KEY:-}
-      KIMI_CODE_BASE_URL: ${KIMI_CODE_BASE_URL:-}
+      KIMI_CODE_BASE_URL: ${KIMI_CODE_BASE_URL:-https://api.moonshot.cn/v1}
       DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
       SUPERVISOR_CLIPROXY_BASE_URL: ${BIZHUB_READER_MODEL_URL:-}
       SUPERVISOR_CLIPROXY_API_KEY: ${BIZHUB_READER_MODEL_KEY:-}
@@ -446,6 +462,8 @@ services:
     init: true
     image: ${BIZHUB_EDGE_IMAGE}
     container_name: bizhub-edge
+    # 停机备份、升级时网页上的长连接不会自己断；nginx 官方参数限时断开，免得等到被强停、把站留在停机里。
+    command: ["nginx", "-g", "daemon off; worker_shutdown_timeout 20s;"]
     networks:
       - bizhub_net
       - public

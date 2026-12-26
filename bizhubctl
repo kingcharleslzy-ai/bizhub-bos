@@ -21,6 +21,7 @@ import zipfile
 import zlib
 from decimal import Decimal
 from xml.etree import ElementTree
+import errno
 import getpass
 import hashlib
 import ipaddress
@@ -61,7 +62,7 @@ def _load_toml(text: str) -> dict[str, Any]:
     return tomllib.loads(text)
 
 
-VERSION = "0.9.5"
+VERSION = "0.10.0"
 COMPOSE_PROJECT = "bizhub"
 RUNTIME_CONTAINER = "bizhub-runtime"
 EDGE_CONTAINER = "bizhub-edge"
@@ -69,11 +70,13 @@ ERP_BACKEND_CONTAINER = "bizhub-erp-backend"
 CLOUD_DUTY_CONTAINER = "bizhub-cloud-duty"
 WORKERS = ("channel_intake", "cloud_duty_desk", "collector", "duty_board_service", "generic_reader", "health")
 STARTABLE_WORKERS = ("channel_intake", "cloud_duty_desk", "collector", "generic_reader", "health")
+# 新装的公司默认带上收件、读单、值班。为什么：钥匙由老板在网页上填，填好要能马上用；没填时它们空转等着，不调模型。
+NEW_SITE_WORKERS = ("channel_intake", "cloud_duty_desk", "generic_reader")
 INGRESS_ROLES = ("collector",)
 PUBLIC_REPOSITORY = "kingcharleslzy-ai/bizhub-bos"
 # The reviewed manifest bytes (including this repository's public image workflow,
 # run, attempt and SHA), pinned together with the three public image pins.
-REVIEWED_MANIFEST_SHA256 = "12a7ef3f75dab0be7d72a3cb1b222948a04ef36557cc3fed95c3f10cd3b7f513"
+REVIEWED_MANIFEST_SHA256 = "4c58d4933cd0d51cdb353a29d00bcf43ee3fa351868dff2c1ede9f3f23ee202b"
 CLOUD_DUTY_TRACKS = ("off", "agno_api")
 MODEL_KEYS = ("DEEPSEEK_API_KEY", "KIMI_CODE_API_KEY", "DASHSCOPE_API_KEY", "SUPERVISOR_CLIPROXY_API_KEY")
 MODEL_ENV_VARS = (*MODEL_KEYS, "KIMI_CODE_BASE_URL", "SUPERVISOR_CLIPROXY_BASE_URL", "BIZHUB_AGENT_MODEL", "BIZHUB_AGENT_VISUAL_MODEL")
@@ -110,15 +113,15 @@ REQUIRED_SERVICES = (
 
 # Pinned immutable public container images (updated together with install/bootstrap.yaml).
 PINNED_IMAGES: dict[str, str] = {
-    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:c1b695a1ebaf92348a3e0560047d28a972eadae91cb4a5006c18cc4891fdc0fa",
-    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:944070dfedd953a6e10e3c8eb61d22c0f4bbfb4b39385b72e3513f5f59145e6f",
-    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:fb5422d3de208249334727a8a560ecb9660a015b22ee6ad14715996fc373ed5a",
+    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:48e6acf6d031cfa5582aad6bcae7abb8d46b840cd85a01d80a41bf8303161df8",
+    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:f476c56c4de14f68e7a91ee8d085a75c6a9111cbe03c801ee2700d8af6d7400c",
+    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:ad70e9c9a22698f5add78cd2fcaa8f103fd129beb2bb6ad167fb0f3426ee4e51",
     "mariadb": "mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24",
     "redis": "redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881",
 }
 # Registry releases pull every image by digest; archive bundles stay empty.
 IMAGE_BUNDLES: dict[str, dict[str, str]] = {}
-CORE_SOURCE_COMMIT = "101590fb9c3e0099fe7e4b0416cc19049ca5339a"
+CORE_SOURCE_COMMIT = "a04ff3ab1fd0ba053aa1340e34884dfbfb61326d"
 # Registry-transport manifests may only name these repositories, each pinned by
 # "@" plus the manifest's own OCI digest; never a tag or another repository.
 REGISTRY_REPOSITORIES = {
@@ -300,10 +303,13 @@ def target_fingerprint() -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+DOCKER_MISSING = "这台机器还没装 Docker。照官方说明装好再重跑：https://docs.docker.com/engine/install/ubuntu/"
+
+
 def docker_available() -> tuple[bool, str]:
     executable = shutil.which("docker")
     if not executable:
-        return False, "docker executable is unavailable"
+        return False, DOCKER_MISSING
     result = run([executable, "version", "--format", "{{.Server.Version}}"], check=False)
     return (result.returncode == 0, result.stdout.strip() or result.stderr.strip())
 
@@ -311,7 +317,7 @@ def docker_available() -> tuple[bool, str]:
 def docker_compose_available() -> tuple[bool, str]:
     executable = shutil.which("docker")
     if not executable:
-        return False, "docker executable is unavailable"
+        return False, DOCKER_MISSING
     result = run([executable, "compose", "version", "--short"], check=False)
     return (result.returncode == 0, result.stdout.strip() or result.stderr.strip())
 
@@ -524,7 +530,7 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
     if not 3 <= len(admin_username) <= 80:
         raise ValueError("administrator username must contain 3 to 80 characters")
     if admin_username.split("@", 1)[0].strip().lower() in {
-        "bizhub-readonly", "bizhub-task", "bizhub-ingress", "bizhub-direct", "bizhub-gateway", "bizhub-ai",
+        "bizhub-readonly", "bizhub-reader", "bizhub-task", "bizhub-ingress", "bizhub-direct", "bizhub-gateway", "bizhub-ai",
     }:
         raise ValueError("administrator username cannot use a reserved service identity")
     try:
@@ -579,7 +585,8 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
     # on later program upgrades, regardless of the replacement host ID.
     if previous.get("recovery_origin") and previous["company_profile"]["profile_id"] == args.profile_id:
         profile.update({key: previous["company_profile"][key] for key in COMPANY_IDENTITY_FIELDS})
-    selected = set(worker_roles(previous.get("instance", {})))
+    selected = set(NEW_SITE_WORKERS if not previous and args.profile_id != "qingyu-sample"
+                   else worker_roles(previous.get("instance", {})))
     raw_worker_arg = getattr(args, "worker", None)
     if raw_worker_arg is not None:
         raw_parts = [p.strip() for p in str(raw_worker_arg).split(",") if p.strip()]
@@ -650,6 +657,8 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
             "initialize one clean generic ERPNext company site with TTY or root-protected file administrator password",
             "start the resource-limited generic BizHub Compose stack bound to the planned loopback/private address",
             f"start the selected generic workers: {role} (cloud duty track: {duty})",
+            *([("升级以后，" if previous else "") + "自动读单认得清的单由系统自己直接记账，缺东西、认不准、像记过的停下来等人点；"
+               "读单账号会加上记账角色。想先点一下再记，到“定制 → 规则”最后一步“记账，还是问您”改"] if "generic_reader" in selected else []),
         ],
         "external_steps": external_steps,
         "rollback": "compatible program images and resource limits only; never overwrite current records or files",
@@ -890,12 +899,16 @@ def write_compose_env(plan: dict[str, Any], *, custom_state: Any = _AUTO_CUSTOM)
     services = worker_services(instance)
     raw_bind = str(plan["instance"]["bind_address"])
     compose_bind = f"[{raw_bind}]" if ":" in raw_bind and not raw_bind.startswith("[") else raw_bind
+    # The reader's own account, kept in its own slot: health checks, backups and an older version after a rollback
+    # keep using the read-only account's key. A site whose ledger predates it reads through the read-only one.
+    reader_token = secrets_values.get("ERPNEXT_INTAKE_READER_API_TOKEN") or secrets_values.get("ERPNEXT_READER_AGENT_API_TOKEN", "")
     values = {
         **{k: v for k, v in secrets_values.items() if k in {
-            "SECRET_KEY", "ERPNEXT_API_TOKEN", "ERPNEXT_READER_AGENT_API_TOKEN",
+            "SECRET_KEY", "ERPNEXT_API_TOKEN",
             "ERPNEXT_DIRECTOR_AGENT_API_TOKEN", "ERPNEXT_READONLY_DB_URL",
             *MODEL_ENV_VARS, *CHANNEL_INTAKE_ENV_VARS,
         }},
+        "ERPNEXT_READER_AGENT_API_TOKEN": reader_token,
         "BIZHUB_DEPLOYMENT_ID": plan.get("deployment", ""),
         "BIZHUB_OPERATOR": plan.get("operator") or operator_name(plan),
         "BIZHUB_STATUS_DIR": str(DATA / "public-status"),
@@ -916,6 +929,7 @@ def write_compose_env(plan: dict[str, Any], *, custom_state: Any = _AUTO_CUSTOM)
         "BIZHUB_APP_TITLE": company["display_name"],
         "BIZHUB_BIND_ADDRESS": compose_bind,
         "BIZHUB_PORT": str(plan["instance"]["port"]),
+        "BIZHUB_PUBLIC_URL": visitor_url(instance),
         "BIZHUB_RUNTIME_MEMORY_BYTES": str(limits["memory_bytes"]),
         "BIZHUB_RUNTIME_MEMORY_SWAP_TOTAL_BYTES": str(limits["memory_swap_total_bytes"]),
         "BIZHUB_RUNTIME_CPUS": f"{limits['nano_cpus'] / 1_000_000_000:g}",
@@ -939,7 +953,7 @@ def write_compose_env(plan: dict[str, Any], *, custom_state: Any = _AUTO_CUSTOM)
         values["ERPNEXT_DUTY_TASK_USER"] = "bizhub-task@" + instance["erpnext_site"]
         values["BIZHUB_WORKER_TASK_TOKEN"] = secrets_values.get("ERPNEXT_TASK_API_TOKEN", "")
     if "generic_reader" in roles:
-        values["BIZHUB_WORKER_READER_TOKEN"] = secrets_values.get("ERPNEXT_READER_AGENT_API_TOKEN", "")
+        values["BIZHUB_WORKER_READER_TOKEN"] = reader_token
         values["BIZHUB_READER_MODEL_URL"] = secrets_values.get("SUPERVISOR_CLIPROXY_BASE_URL", "")
         values["BIZHUB_READER_MODEL_KEY"] = secrets_values.get("SUPERVISOR_CLIPROXY_API_KEY", "")
     if "health" in roles:
@@ -1003,6 +1017,11 @@ def require_container_resources(instance: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def business_open() -> bool:
+    # Until business opens the ledger refuses every service account; intake and reading would only crash-loop.
+    return (current_state() or {}).get("mode") == "live"
+
+
 def required_services(instance: dict[str, Any]) -> tuple[str, ...]:
     return REQUIRED_SERVICES + worker_services(instance)
 
@@ -1015,9 +1034,36 @@ def container_running(name: str) -> bool:
 def service_containers_status(instance: dict[str, Any]) -> dict[str, bool]:
     statuses: dict[str, bool] = {}
     for service in required_services(instance):
+        if service == "generic-worker" and not business_open():
+            continue
         name = service if service.startswith("bizhub-") else f"bizhub-{service}"
         statuses[name] = container_running(name)
     return statuses
+
+
+def interrupted_help(state: dict[str, Any]) -> str:
+    return ("上次备份或升级没有收尾，站停着，网页打不开；账没有丢。"
+            f"运行 sudo ./bizhubctl restart --approve {state['plan_hash']} 开回来。")
+
+
+def gateway_problem(state: dict[str, Any]) -> str | None:
+    """网页打不开时，用大白话说原因；最常见是路由器给了新的内网地址。
+
+    先直接问机器这个地址还是不是它的：开着机时地址变了，入口照样显示在跑，只看入口停没停会漏掉。"""
+    if state.get("status") in INTERRUPTED_STATUSES and not container_running("bizhub-edge"):
+        return interrupted_help(state)
+    bind = state["instance"]["bind_address"]
+    with socket.socket() as probe:
+        try:
+            probe.bind((bind, 0))
+        except OSError as exc:
+            if exc.errno == errno.EADDRNOTAVAIL:
+                return (f"网页打不开：安装时填的地址 {bind} 已经不是这台机器的了，多半是路由器给了新地址。"
+                        f"在路由器上把这台机器固定回 {bind}，再运行 sudo docker start bizhub-edge；"
+                        "要改用新地址，看运维手册“服务器地址变了”。")
+    if container_running("bizhub-edge"):
+        return None
+    return "入口网关没起来，网页打不开。先运行 sudo docker start bizhub-edge；还不行再运行 sudo docker logs bizhub-edge 看原因。"
 
 
 def core_running() -> bool:
@@ -1025,22 +1071,13 @@ def core_running() -> bool:
     return all(service_containers_status({}).values())
 
 
-def duty_paused():
+def duty_denied():
+    """值班台自己报过账号没权限：开站时不拿它的钥匙去核，免得读单、收件跟着开不起来。它照样启动，权限改好了自己接着办。"""
     try:
         state = json.loads((volume("cloud-duty-state") / "cloud_duty_worker_status.json").read_bytes())
-    except FileNotFoundError:
-        return False
     except (OSError, ValueError):
-        return True
-    if not isinstance(state, dict) or bool(state.get("auth_expired")):
-        return True
-    if state.get("status") == "blocked" and state.get("failure_category") == "control_unreadable":
-        inst = current_state() or {}
-        if inst.get("mode") == "live":
-            return False
-    return (state.get("status") in {"paused", "blocked", "unreadable"}
-            or state.get("failure_category") in {"task_permission", "task_unavailable", "configuration"}
-            or (state.get("status") == "error" and not state.get("retry_at")))
+        return False
+    return isinstance(state, dict) and state.get("failure_category") == "task_permission"
 
 
 def cloud_duty_status(instance: dict[str, Any]) -> dict[str, Any]:
@@ -1049,8 +1086,6 @@ def cloud_duty_status(instance: dict[str, Any]) -> dict[str, Any]:
     result = run(["docker", "inspect", "-f", "{{json .State}}", CLOUD_DUTY_CONTAINER], check=False)
     state = {} if result.returncode else json.loads(result.stdout)
     if not state.get("Running"):
-        if track != "off" and duty_paused():
-            summary["status"] = "paused"
         return summary
     if track == "off":
         return {**summary, "status": "unexpectedly_running"}
@@ -1078,24 +1113,11 @@ def cloud_duty_status(instance: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _has_configured_model_channel(config: dict[str, str], *, reader_alias: bool = False) -> bool:
-    gw_url = (config.get("BIZHUB_READER_MODEL_URL") or config.get("SUPERVISOR_CLIPROXY_BASE_URL")) if reader_alias else config.get("SUPERVISOR_CLIPROXY_BASE_URL")
-    gw_key = (config.get("BIZHUB_READER_MODEL_KEY") or config.get("SUPERVISOR_CLIPROXY_API_KEY")) if reader_alias else config.get("SUPERVISOR_CLIPROXY_API_KEY")
-    return bool(any(config.get(k) for k in ("DEEPSEEK_API_KEY", "KIMI_CODE_API_KEY", "DASHSCOPE_API_KEY")) or (gw_url and gw_key))
-
-
-def _has_configured_intake_channel(config: dict[str, str]) -> bool:
-    return bool(any(str(config.get(k, "")).strip().lower() in {"1", "true", "yes", "on"} for k in ("WECOM_INTAKE_ENABLED", "FEISHU_INTAKE_ENABLED", "DINGTALK_INTAKE_ENABLED"))
-                or (config.get("BIZHUB_IMAP_INTAKE_ACCOUNTS") and config.get("BIZHUB_IMAP_INTAKE_SINCE")))
-
-
 def check_duty_config(instance: dict[str, Any], config: dict[str, str]) -> None:
     signing_key = config.get("BIZHUB_DUTY_SECRET_KEY")
     if signing_key and (len(signing_key) < 32 or signing_key == config.get("SECRET_KEY")):
         raise RuntimeError("cloud duty requires an independent signing key of at least 32 characters")
     cloud_duty_track(instance)
-    if not _has_configured_model_channel(config):
-        raise RuntimeError("configure a model channel in /etc/bizhub/secrets.env before enabling API duty")
 
 
 def check_worker_support(plan: dict[str, Any]) -> None:
@@ -1110,10 +1132,6 @@ def check_worker_support(plan: dict[str, Any]) -> None:
             raise RuntimeError("upgrade the legacy task credential mapping before starting duty")
     if any(r in INGRESS_ROLES for r in roles) and instance.get("groups_sha256") != group_digest(",".join(roles), config):
         raise RuntimeError("ingress groups changed since approval")
-    if "channel_intake" in roles and not _has_configured_intake_channel(config):
-        raise RuntimeError("configure at least one WeCom, Feishu, DingTalk, or IMAP intake channel in /etc/bizhub/secrets.env before enabling channel_intake")
-    if "generic_reader" in roles and not _has_configured_model_channel(config):
-        raise RuntimeError("configure a supported model channel (DeepSeek, Kimi, DashScope, or model gateway) in /etc/bizhub/secrets.env before enabling generic_reader")
 
 
 def stop_worker(instance: dict[str, Any], *, services: tuple[str, ...] | None = None) -> None:
@@ -1132,7 +1150,7 @@ def start_worker(instance: dict[str, Any]) -> None:
         raise RuntimeError("upgrade the legacy task credential mapping before starting duty")
     credentials: dict[str, str] = {}
     active_services: list[tuple[str, str]] = []
-    if "generic-worker" in services:
+    if "generic-worker" in services and business_open():
         gen_role = generic_worker_role(instance)
         gen_parts = tuple(r for r in roles if r != "cloud_duty_desk")
         if "health" in gen_parts:
@@ -1140,11 +1158,10 @@ def start_worker(instance: dict[str, Any]) -> None:
         else:
             credentials["ingress_api_token"] = values["ERPNEXT_INGRESS_API_TOKEN"]
             if "generic_reader" in gen_parts:
-                if not _has_configured_model_channel(values, reader_alias=True):
-                    raise RuntimeError("generic_reader requires a configured model channel")
-                credentials["reader_api_token"] = values["BIZHUB_WORKER_READER_TOKEN"]
+                own = read_env_file(ETC / "secrets.env").get("ERPNEXT_INTAKE_READER_API_TOKEN")
+                credentials["intake_reader_api_token" if own else "reader_api_token"] = values["BIZHUB_WORKER_READER_TOKEN"]
         active_services.append(("generic-worker", gen_role))
-    if "cloud-duty" in services and not duty_paused():
+    if "cloud-duty" in services:
         check_duty_config(instance, values)
         task = values.get("ERPNEXT_TASK_API_TOKEN", "")
         if (values.get("BIZHUB_CLOUD_DUTY_DESK_ENABLED") != "1"
@@ -1152,13 +1169,12 @@ def start_worker(instance: dict[str, Any]) -> None:
                 or values.get("ERPNEXT_DUTY_TASK_USER") != "bizhub-task@" + site
                 or ":" not in task or task in (values.get("ERPNEXT_API_TOKEN"), values.get("ERPNEXT_READER_AGENT_API_TOKEN"))):
             raise RuntimeError("cloud duty requires its dedicated task account")
-        credentials["task_api_token"] = task
+        if not duty_denied():
+            credentials["task_api_token"] = task
         active_services.append(("cloud-duty", "cloud_duty_desk"))
     if not active_services:
         return
-    imap_on = bool(str(values.get("BIZHUB_IMAP_INTAKE_ACCOUNTS") or "").strip())
-    _run_erpnext_bootstrap({"action": "verify_worker_access", "site": site,
-                            **({"imap_intake_enabled": True} if imap_on else {}), **credentials},
+    _run_erpnext_bootstrap({"action": "verify_worker_access", "site": site, **credentials},
                            redact=list(credentials.values()))
     for service, svc_role in active_services:
         probe = run(compose_cmd("--profile", service, "run", "--rm", "-T", "--no-deps", "--entrypoint",
@@ -1169,10 +1185,14 @@ worker_main.initialize_runtime()
 worker_main.select_worker_loop_factories(sys.argv[1])
 """, svc_role), check=False)
         if probe.returncode:
-            raise RuntimeError(f"{svc_role} refused startup, check site, identities, intake switches, and model channel")
+            raise RuntimeError(f"{svc_role} refused startup, check site and service identities")
         result = run(compose_cmd("--profile", service, "up", "-d", "--no-deps", "--wait",
                                  "--wait-timeout", "180", service), check=False)
-        if result.returncode or (service == "cloud-duty" and cloud_duty_status(instance)["status"] != "healthy"):
+        duty = cloud_duty_status(instance) if service == "cloud-duty" else {}
+        # 值班台上一次事情没办成，次数跨重启留着，状态里照样看得到；那不等于这一版没装好，不该让升级、备份报失败。
+        if duty.get("status") == "healthy" or duty.get("consecutive_failures") and not duty["auth_expired"]:
+            continue
+        if result.returncode or duty:
             raise RuntimeError(f"site is active but {svc_role} failed health verification, check bizhubctl status")
 
 
@@ -1183,6 +1203,13 @@ def base_url_for_instance(instance: dict[str, Any]) -> str:
     elif ":" in bind and not bind.startswith("["):
         bind = f"[{bind}]"
     return f"http://{bind}:{instance['port']}"
+
+
+def visitor_url(instance: dict[str, Any]) -> str:
+    """同事在浏览器里打开的网址。"""
+    if not instance.get("hostname"):
+        return base_url_for_instance(instance)
+    return f"https://{instance['hostname']}" if instance.get("cookie_secure", True) else f"http://{instance['hostname']}:{instance['port']}"
 
 
 # Self-checks only reach this host's published port and its own containers. Never route them through a
@@ -1239,43 +1266,52 @@ def verify_generic_rule_map(body: Any) -> int:
             raise RuntimeError("generic rule-map missing private_code cells")
         return private
 
-    if (body["contract"] != "rule_map.four_sources.v1" or set(body) != {"contract", "sources", "rules"}
+    # 词表那一类 12-25 起不列了；退回旧版也走这里，旧格式照认。
+    kinds = {"rule_map.three_sources.v1": ("official", "guard", "skill"),
+             "rule_map.four_sources.v1": ("official", "guard", "skill", "enterprise")}.get(str(body["contract"]))
+    if (kinds is None or set(body) != {"contract", "sources", "rules"}
             or not isinstance(body["sources"], list) or not isinstance(body["rules"], list) or not body["rules"]):
         raise RuntimeError("unsupported or incomplete generic rule-map contract")
-    counts = {}
+    # 新版程序不再附“每类几条”，条数由这里照清单数；旧版附了的要每类都有、都对得上（升级、退回旧版都走这里）。
+    listed = [rule.get("source") if isinstance(rule, dict) else None for rule in body["rules"]]
+    shape = {"key", "name_zh", "unreadable"} | ({"count"} if any(isinstance(row, dict) and "count" in row for row in body["sources"]) else set())
+    seen = set()
     for row in body["sources"]:
-        if (not isinstance(row, dict) or set(row) != {"key", "name_zh", "count", "unreadable"}
-                or row["key"] not in ("official", "guard", "skill", "enterprise") or row["key"] in counts
-                or not isinstance(row["name_zh"], str) or not row["name_zh"].strip()
-                or type(row["count"]) is not int or row["count"] < 0 or type(row["unreadable"]) is not bool):
+        if (not isinstance(row, dict) or set(row) != shape
+                or row["key"] not in kinds or row["key"] in seen
+                or not isinstance(row["name_zh"], str) or not row["name_zh"].strip() or type(row["unreadable"]) is not bool
+                or "count" in row and type(row["count"]) is not int):
             raise RuntimeError("invalid generic rule-map source")
+        total = listed.count(row["key"])
+        if row.get("count", total) != total:
+            raise RuntimeError("generic rule-map source counts disagree with rules")
         # The restricted gateway cannot read ledger settings or manual data.
         # Code sources (hooks and registered skills) must always be readable.
-        if row["unreadable"] and (row["key"] in ("guard", "skill") or row["count"]):
+        if row["unreadable"] and (row["key"] in ("guard", "skill") or total):
             raise RuntimeError("unverified generic rule-map source")
-        counts[row["key"]] = row["count"]
-    if len(counts) != 4 or counts["enterprise"]:
-        raise RuntimeError("generic rule-map requires four sources and zero enterprise rules")
+        seen.add(row["key"])
+    if len(seen) != len(kinds) or "enterprise" in listed:
+        raise RuntimeError("generic rule-map requires every source and zero enterprise rules")
 
     fields = {"id", "source", "title", "value", "tag", "say", "doctype", "name"}
     for rule in body["rules"]:
-        if (not isinstance(rule, dict) or set(rule) != fields or not all(isinstance(v, str) for v in rule.values())
+        # 页面上能直接改的那几项多带一份 edit（现值和改动时间），有权看账本设置的账号才读得到。
+        if (not isinstance(rule, dict) or set(rule) - {"edit"} != fields or not isinstance(rule.get("edit", {}), dict)
+                or not all(isinstance(rule[key], str) for key in fields)
                 or not rule["title"].strip() or not rule["tag"].strip()):
             raise RuntimeError("invalid generic rule-map rule")
         source, identifier, tag = rule["source"], rule["id"], rule["tag"]
         if source == "guard":
             generic = tag == "通用扩展包" and re.fullmatch(r"guard:[^:]+:[^:]+:bizhub_erp\.\w+(?:\.\w+)+", identifier)
         elif source == "skill":
-            # The generic registry ships manuals only, no threshold providers.
-            generic = tag in ("岗位手册", "技能手册") and re.fullmatch(r"skill:[a-z0-9][a-z0-9-]*", identifier)
+            # The generic registry ships manuals and its own modules' thresholds; a company's own modules are named *_extensions.
+            generic = (tag in ("岗位手册", "技能手册") and re.fullmatch(r"skill:[a-z0-9][a-z0-9-]*", identifier)
+                       or tag.endswith("阈值") and re.fullmatch(r"threshold:(?!\w+_extensions:)[a-z_]+:[a-z_]+(?::[a-z_]+)?", identifier))
         else:
             generic = (source == "official" and tag in ("库存设置", "销售设置", "采购设置", "财务设置", "表单定制", "定价规则")
                        and re.fullmatch(r"official:[^:]+:.+", identifier))
         if not generic:
             raise RuntimeError("private or unknown generic rule-map rule")
-        counts[source] -= 1
-    if any(counts.values()):
-        raise RuntimeError("generic rule-map source counts disagree with rules")
     try:
         sample_scan_markers(json.dumps(body, ensure_ascii=False), "rule-map", required=True)
     except ValueError as exc:
@@ -1454,13 +1490,11 @@ def provision(plan, *, rotate=False):
     values = ensure_secrets_env()
     root = values["DB_ROOT_PASSWORD"]
     password = _resolve_readonly_db_password(values.get("ERPNEXT_READONLY_DB_URL", ""))
-    imap_on = bool(str(values.get("BIZHUB_IMAP_INTAKE_ACCOUNTS") or "").strip())
     result = _run_erpnext_bootstrap({
         "action": "rekey" if rotate else "provision",
         "legacy_gateway": values["ERPNEXT_API_TOKEN"] if plan.get("retire_legacy_gateway") else None,
         "site": plan["instance"]["erpnext_site"], "legal_name": plan["company_profile"]["legal_name"],
         "db_root_password": root, "ro_password": password,
-        **({"imap_intake_enabled": True} if imap_on else {}),
     }, redact=[root, password])
     return save_identities(plan, result, values, password)
 
@@ -1469,7 +1503,6 @@ def bootstrap_erpnext_site(plan: dict[str, Any], admin_password: str) -> dict[st
     secrets_values = ensure_secrets_env()
     db_root_password = secrets_values["DB_ROOT_PASSWORD"]
     ro_password = _resolve_readonly_db_password(secrets_values.get("ERPNEXT_READONLY_DB_URL", ""))
-    imap_on = bool(str(secrets_values.get("BIZHUB_IMAP_INTAKE_ACCOUNTS") or "").strip())
     spec = {
         "site": plan["instance"]["erpnext_site"],
         "db_root_password": db_root_password,
@@ -1481,7 +1514,6 @@ def bootstrap_erpnext_site(plan: dict[str, Any], admin_password: str) -> dict[st
         "sample_tax_id": plan.get("sample_tax_id"),
         "timezone": plan["company_profile"]["timezone"],
         "currency": plan["company_profile"]["currency"],
-        **({"imap_intake_enabled": True} if imap_on else {}),
     }
     result = _run_erpnext_bootstrap(spec, redact=[db_root_password, admin_password, ro_password])
     return save_identities(plan, result, secrets_values, ro_password)
@@ -1492,6 +1524,7 @@ def save_identities(plan, result, secrets_values, ro_password):
     legacy = result.pop("legacy_identities", False)
     ingress = None if legacy else result.pop("ingress_api_token")
     direct = None if result.pop("legacy_direct", False) else result.pop("direct_api_token")
+    intake_reader = result.pop("intake_reader_api_token", None)
     api_token = str(result.pop("api_token", "")).strip()
     reader_api_token = str(result.pop("reader_api_token", "")).strip()
     db_name = str(result.get("readonly_db_name") or "").strip()
@@ -1502,6 +1535,11 @@ def save_identities(plan, result, secrets_values, ro_password):
         secrets_values["ERPNEXT_DIRECT_API_TOKEN"] = direct
     else:
         secrets_values.pop("ERPNEXT_DIRECT_API_TOKEN", None)
+    if intake_reader is not None:
+        credentials += (intake_reader,)
+        secrets_values["ERPNEXT_INTAKE_READER_API_TOKEN"] = intake_reader
+    else:
+        secrets_values.pop("ERPNEXT_INTAKE_READER_API_TOKEN", None)
     if len({t.partition(":")[0] for t in credentials}) != len(credentials) or not all(re.fullmatch("[^:]+:[^:]+", t) for t in credentials):
         raise RuntimeError("ERPNext bootstrap did not return valid API tokens")
     secrets_values["ERPNEXT_TASK_API_TOKEN"] = task
@@ -1555,7 +1593,7 @@ def validate_manifest(data):
     # The runtime lock may carry its legacy or its generic name, never both.
     runtime_lock = next((name for name in RUNTIME_LOCK_NAMES if isinstance(locks, dict) and name in locks), RUNTIME_LOCK_NAMES[0])
     for key, names, pattern in (
-        ("lock_digests", {"generic.lock.json", "package-lock.json", runtime_lock}, digest),
+        ("lock_digests", {"package-lock.json", runtime_lock}, digest),
         ("base_digests", {"EDGE_IMAGE", "ERP_BASE", "NODE_IMAGE", "PYTHON_IMAGE"}, r"[^\s]+@" + digest),
         ("app_versions", {"bizhub_erp", "erpnext", "frappe", "hrms"}, r"[0-9][A-Za-z0-9.+-]*"),
     ):
@@ -1734,13 +1772,11 @@ from backend.modules.platform.agent_runtime.agent_runtime_bindings import agent_
 worker_main.initialize_runtime()
 def digest(path):
     return "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()
-print(json.dumps([digest("backend/profiles/generic.lock.json"),
-                  digest("backend/generated/generic_runtime_registry.v1.json"),
+print(json.dumps([digest("backend/profiles/generic.profile.json"),
                   sorted(worker_main.build_worker_loop_factories()), sorted(agent_runtime_bindings())]))
 """])
     if json.loads(probe.stdout.splitlines()[-1]) != [
-        manifest["lock_digests"]["generic.lock.json"], manifest["registry_digest"],
-        manifest["workers"], manifest["reader_roles"],
+        manifest["registry_digest"], manifest["workers"], manifest["reader_roles"],
     ]:
         raise RuntimeError("installed runtime profile, worker or reader registry mismatch")
 
@@ -1906,10 +1942,13 @@ def _read_admin_password(password_file: Path | None) -> str:
         return pw
     if not sys.stdin.isatty():
         raise RuntimeError("initial administrator password requires an interactive TTY or --admin-password-file")
-    first, second = getpass.getpass("Administrator password: "), getpass.getpass("Repeat administrator password: ")
-    if first != second or len(first) < 8:
-        raise RuntimeError("administrator passwords did not match" if first != second else "administrator password must be at least 8 characters")
-    return first
+    for _ in range(3):
+        first = getpass.getpass("给管理员定一个登录密码（至少 8 位，输入时屏幕不显示）：")
+        second = getpass.getpass("再输入一遍：")
+        if first == second and len(first) >= 8:
+            return first
+        print("两次输入的不一样，重新来。" if first != second else "密码不到 8 位，重新来。", file=sys.stderr)
+    raise RuntimeError("管理员密码三次都没设好，安装没有开始；准备好后再运行一次同样的命令")
 
 
 def install(args: argparse.Namespace) -> dict[str, Any]:
@@ -1922,6 +1961,9 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
 
     if state and state["status"] != "uninstalled_data_retained":
         raise RuntimeError("existing installation found; use update, restart, or approved recovery")
+    # 全新安装先问好密码再下载，后面几分钟不用守着。
+    admin_pw = None if (ETC / "company.json").exists() else _read_admin_password(getattr(args, "admin_password_file", None))
+    print("正在下载程序并建账本，一般要 3 到 10 分钟，看网速，中间没有输出是正常的。", file=sys.stderr)
     ensure_directories()
     publish("access", {"expires": 0})
     publish("backup", {"status": "unverified", "gap": "unknown", "recovery_point": None})
@@ -1941,7 +1983,7 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
     site = plan["instance"]["erpnext_site"]
     bootstrap_info: dict[str, Any] | None = None
     if not site_initialized(site, plan["company_profile"]["legal_name"]):
-        admin_pw = _read_admin_password(getattr(args, "admin_password_file", None))
+        admin_pw = admin_pw or _read_admin_password(getattr(args, "admin_password_file", None))
         bootstrap_info = bootstrap_erpnext_site(plan, admin_pw)
     else:
         provision(plan)
@@ -1975,6 +2017,10 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
         "health": health,
         "resources": resources,
         "external_steps": plan["external_steps"],
+        "next_steps": [
+            f"开放业务（只做一次）：sudo ./bizhubctl restart --open-business --approve open-business:{plan['plan_hash']}",
+            f"用浏览器打开 {visitor_url(plan['instance'])}/app ，用户名 {operator_name(plan)}，密码是刚才设的那个",
+        ],
     }
 
 
@@ -2034,7 +2080,9 @@ def closed_window(state):
     for service in WRITERS:
         info = inspect_container(service if service.startswith("bizhub-") else "bizhub-" + service)
         status = info["State"]
-        if status["Status"] != "exited" or status["OOMKilled"] or status["ExitCode"] == 137:
+        # 入口网关只转发、不写账：老版本编排没有限时断开，被强停（137）不影响账的完整。
+        killed = status["ExitCode"] == 137 and service != "bizhub-edge"
+        if status["Status"] != "exited" or status["OOMKilled"] or killed:
             raise RuntimeError(f"writer did not drain cleanly: {service} ({status['Status']}, exit {status['ExitCode']})")
         proof.append((info["Id"], status["StartedAt"], status["FinishedAt"]))
     for service in ("cloud-duty", "generic-worker"):
@@ -2052,7 +2100,20 @@ def closed_window(state):
     return proof
 
 
+def require_disk_room() -> None:
+    """盘满时停得下来、开不回去，半夜自动备份会把站停到天亮；所以空间不够就先不停。"""
+    local_root, _ = local_backup_settings()
+    sets = sorted(p for p in local_root.iterdir() if _is_complete_snapshot_dir(p))
+    last = sum(f.stat().st_size for f in sets[-1].rglob("*") if f.is_file()) if sets else 0
+    for path, need in ((local_root, last + 1024**3), (DATA, 1024**3)):
+        free = shutil.disk_usage(path).free
+        if free < need:
+            raise RuntimeError(f"服务器磁盘快满了（{path} 只剩 {free / 1024**3:.1f} GB，这一步至少要 {need / 1024**3:.1f} GB），"
+                               "没有停站，也没有做这一步。先腾出空间，再运行一次同样的命令。")
+
+
 def freeze(state):
+    require_disk_room()
     if (ROOT / SAMPLE_MARKER).exists():
         check_running_ids(state["image_ids"])
     was_interrupted = state.get("status") in INTERRUPTED_STATUSES
@@ -2060,17 +2121,24 @@ def freeze(state):
     epoch = state.get("company_profile", {}).get("authority_epoch", 1)
     publish("access", {"expires": 0, "ever_live": ever_live, "frozen": True, "authority_epoch": epoch})
     write_state({**state, "status": "maintenance_interrupted", "reason": "maintenance in progress", "operation": secrets.token_hex(16)})
-    run(compose_cmd("stop", "-t", "130", "bizhub-edge"))
-    run(["docker", "stop", "--signal", "SIGINT", "-t", "130", "bizhub-erp-scheduler"])
-    for service in ("cloud-duty", "generic-worker"):
-        if container_running("bizhub-" + service):
-            run(compose_cmd("--profile", service, "stop", "-t", "620", service))
-            if inspect_container("bizhub-" + service)["State"]["ExitCode"] == 137:
-                raise RuntimeError(f"{service} drain timed out")
-    run(compose_cmd("stop", "-t", "130", "bizhub-runtime", "erp-frontend", "erp-websocket", "erp-worker"))
-    run(compose_cmd("stop", "-t", "130", "erp-backend"))
-    maintenance(state, True, allow_already=was_interrupted)
-    return closed_window(state)
+    try:
+        run(compose_cmd("stop", "-t", "30", "bizhub-edge"))
+        run(["docker", "stop", "--signal", "SIGINT", "-t", "130", "bizhub-erp-scheduler"])
+        for service in ("cloud-duty", "generic-worker"):
+            if container_running("bizhub-" + service):
+                run(compose_cmd("--profile", service, "stop", "-t", "620", service))
+                if inspect_container("bizhub-" + service)["State"]["ExitCode"] == 137:
+                    raise RuntimeError(f"{service} drain timed out")
+        run(compose_cmd("stop", "-t", "130", "bizhub-runtime", "erp-frontend", "erp-websocket", "erp-worker"))
+        run(compose_cmd("stop", "-t", "130", "erp-backend"))
+        maintenance(state, True, allow_already=was_interrupted)
+        return closed_window(state)
+    except Exception:
+        # 到这一步只停了服务，账还没动过：停不干净就原样开回去，不能把站留在停机里等人发现。
+        # 出错时维护开关可能还没打开，按“维护没收尾”来开：开关开没开过都能开回去，报出来的也是真原因。
+        if not was_interrupted:
+            resume({**state, "status": "maintenance_interrupted"}, paused=state.get("status") == "recovered_paused")
+        raise
 
 
 def evidence(state, decrypt=True, *, whole_database=False):
@@ -2201,13 +2269,18 @@ def fingerprints(stage):
 
 def verify_set(stage, state):
     meta = json.loads((stage / "manifest.json").read_bytes())
-    if (meta["schema"] != 3 or meta["files"] != fingerprints(stage)
-            or meta["ledger"]["site"] != state["instance"]["erpnext_site"]
+    if meta["schema"] != 3 or meta["files"] != fingerprints(stage) or set(meta["volumes"]) != set(RUNTIME_VOLUMES):
+        raise RuntimeError("backup integrity mismatch（这份备份不完整，换更早的一份再试）")
+    if (meta["images"] != state["images"]
+            or meta["source"]["core_source_commit"] != state["source"]["core_source_commit"]):
+        made, here = (item["source"].get("release_tag") or "?" for item in (meta, state))
+        raise RuntimeError(f"backup release mismatch（这份备份是 {made} 做的，现在用的安装目录是 {here}；"
+                           f"请先用 {made} 的安装目录恢复，开起来以后再升级）")
+    if (meta["ledger"]["site"] != state["instance"]["erpnext_site"]
             or meta["company"]["legal_name"] != state["company_profile"]["legal_name"]
-            or meta["company"]["profile_id"] != state["company_profile"]["profile_id"]
-            or meta["images"] != state["images"] or meta["source"]["core_source_commit"] != state["source"]["core_source_commit"]
-            or set(meta["volumes"]) != set(RUNTIME_VOLUMES)):
-        raise RuntimeError("backup integrity, site identity or release mismatch")
+            or meta["company"]["profile_id"] != state["company_profile"]["profile_id"]):
+        raise RuntimeError(f"backup site identity mismatch（公司全称和代号要和备份里一样：{meta['company']['legal_name']}、"
+                           f"{meta['company']['profile_id']}）")
     eff = effective_erp_image({**state, "image_ids": {}}, meta.get("custom_pack"))
     if "custom_pack" in meta and not eff["custom"]:
         raise RuntimeError("invalid custom_pack metadata in snapshot manifest")
@@ -2524,8 +2597,10 @@ def fetch(env, snapshot_id, stage):
 def resume(state, *, paused=False, recreate_erp=False):
     maintenance(state, False, allow_already=state.get("status") in INTERRUPTED_STATUSES)
     write_compose_env(state)
-    run(compose_cmd("up", "-d", "--no-deps", "redis-cache", "redis-queue"))
     up_flags = ("--no-deps", "--force-recreate") if recreate_erp else ("--no-deps",)
+    # 换了账本程序，缓存也换新：里面记着上一版的程序清单，留着的话退回以后开单报错、员工登不上。缓存不存盘，丢了自己重建。
+    run(compose_cmd("up", "-d", *up_flags, "redis-cache"))
+    run(compose_cmd("up", "-d", "--no-deps", "redis-queue"))
     run(compose_cmd("up", "-d", *up_flags, "erp-backend", "erp-websocket", "erp-frontend",
                     "bizhub-runtime", "bizhub-edge"))
     state["health"] = wait_healthy(state)
@@ -2567,7 +2642,7 @@ def backup_record(state):
         {"status": "ok", "last_ok_at": point.get("recovery_point")} if ok and point.get("rehearsal") is False else {})
     drill = state.get("restore_drill") or (
         {"status": "verified", "mode": state.get("drill_mode", "independent_host")} if state.get("receipt") else {})
-    return {"status": point.get("status", "unverified"), "recovery_point": point.get("recovery_point"),
+    return {"version": VERSION, "status": point.get("status", "unverified"), "recovery_point": point.get("recovery_point"),
             "gap": "since recovery_point" if ok else "unknown", "rehearsal": bool(point.get("rehearsal")),
             "offsite_verified": ok and point.get("rehearsal") is False and point.get("repository") == state.get("repository"),
             "business_open": state.get("mode") == "live", "opened_at": state.get("opened_at"),
@@ -2648,8 +2723,7 @@ def backup_instance(args):
                 try:
                     resume(state)
                 except Exception:
-                    # The site is open again and only an optional worker failed its check (for example the duty
-                    # desk's last task went wrong). The set is complete; deleting it lost that night's backup.
+                    # 站已经开回来，只是可选工人没起来：这份备份是完整的，删掉等于那一晚没备份。
                     if meta is None or (current_state() or {}).get("status") != "installed":
                         raise
                     result["workers"] = "failed"
@@ -2704,8 +2778,6 @@ def restore_instance(args):
         raise RuntimeError("unsigned rehearsal only supports synthetic restore")
     if current_state() or (ETC / "company.json").exists() or (ETC / "secrets.env").exists():
         raise RuntimeError("only an empty recovery target is accepted")
-    if worker_services(plan["instance"]):
-        raise RuntimeError("recovery must have consumption disabled")
     ensure_directories()
     publish("access", {"expires": 0})
     publish("backup", {"status": "unverified", "recovery_point": None, "offsite_verified": False})
@@ -2743,7 +2815,10 @@ def restore_instance(args):
         restore_data(stage, state, disaster=True)
         provision(state, rotate=True)
         resume(state, paused=True)
-        run(compose_cmd("restart", "erp-backend", "erp-frontend", "bizhub-runtime", "bizhub-edge"))
+        # 一起停再一起开：逐个重启时内网地址会互换，转发层记着旧地址，请求会送到别的服务。
+        again = ("erp-backend", "erp-frontend", "bizhub-runtime", "bizhub-edge")
+        run(compose_cmd("stop", *again))
+        run(compose_cmd("up", "-d", "--no-deps", *again))
         wait_healthy(state)
         restored = evidence(state)
         if restored != meta["ledger"]:
@@ -2830,6 +2905,7 @@ def promote_recovery(args):
     if proof:
         verify_drill(env, proof, state, state["restored_from"], state["recovery_plan_hash"],
                      state["recovery_origin"], target=target_fingerprint())
+    ensure_backup_timer()
     run(["systemctl", "is-active", "--quiet", "bizhub-backup.timer"])
     run(["systemctl", "is-enabled", "--quiet", "bizhub-backup.timer"])
     expires = datetime.fromisoformat(state["recovery_point"]).timestamp() + BACKUP_LEASE_SECONDS
@@ -2853,7 +2929,9 @@ def promote_recovery(args):
     wait_healthy(state)
     write_state(state)
     publish_access(state)
-    return {"status": "promoted", "mode": "live", "outbound_connectors": "paused"}
+    start_worker(state["instance"])  # 恢复期间一直没启动，接管以后才开
+    return {"status": "promoted", "mode": "live", "outbound_connectors": "paused", "next_steps": [
+        "定时任务和发信还停着，网页上填的钥匙也没带过来：照运维手册“换机器恢复以后，还要做两件事”打开、重填"]}
 
 
 def restart_instance(args):
@@ -2871,7 +2949,9 @@ def restart_instance(args):
     else:
         require_confirmation(state, args.approve)
     check_worker_support(state)
-    freeze(state)
+    # 上次维护没收尾时服务本来就停着，再验一遍“停干净没有”只会读到上次的旧记录、永远起不来。
+    if state.get("status") not in INTERRUPTED_STATUSES:
+        freeze(state)
     resume(state)
     result = {"status": "restarted", "health": state["health"], "mode": state["mode"]}
     if state["mode"] == "live":
@@ -3072,7 +3152,7 @@ def update_instance(args):
 
     snap_id, snap_dir = _prepare_update_snapshot_dir(previous["plan_hash"])
     window = freeze(previous)
-    frozen_secrets_bytes = (ETC / "secrets.env").read_bytes()
+    frozen_secrets_bytes, frozen_profile_bytes = (ETC / "secrets.env").read_bytes(), (ETC / "company.json").read_bytes()
     try:
         meta = snapshot(previous, snap_dir, window, "before-update", upgrade=True, decrypt=not legacy)
     except Exception:
@@ -3088,6 +3168,33 @@ def update_instance(args):
                  "rollback_point": None if legacy else point, "status": "installed"}
     migration_attempted = False
     post_schema = str(meta["ledger"]["schema"])
+
+    # 只换网址、没换程序时也要重写账本里那份网址，不然重设密码信还指向旧地址。
+    moved = visitor_url(candidate["instance"]) != visitor_url(previous["instance"])
+
+    def back_out(cause, *, started=False):
+        """退回升级前：程序、钥匙、账本都回到快照那一刻，站照旧开着。新版已经起来过（started）就先重新停干净。"""
+        recreate_old = not legacy and (started or needs_migration or reoverlaid_custom != old_custom or ids["erp"] != previous["image_ids"]["erp"])
+        try:
+            write_secure(ETC / "secrets.env", frozen_secrets_bytes)
+            write_secure(ETC / "company.json", frozen_profile_bytes)
+            write_custom_state(old_custom) if old_custom is not None else clear_custom_state()
+            write_compose_env(previous, custom_state=old_custom)
+            if started:
+                proof = freeze({**previous, "status": "maintenance_interrupted"})
+            else:
+                proof = [*window[:3], hashlib.sha256(frozen_secrets_bytes).hexdigest(), *window[4:]]
+            if not legacy and (needs_migration or moved or reoverlaid_custom is not None):
+                run(compose_cmd("up", "-d", "--no-deps", "redis-cache", "redis-queue"))
+                _refresh_and_verify_apps_txt(expect_customer_pack=(old_custom is not None))
+            automatic_recovery(previous, snap_dir, proof, meta, migration_attempted=migration_attempted or started)
+            resume(previous, recreate_erp=recreate_old)
+        except Exception as failure:
+            write_state({**previous, "status": "maintenance_interrupted", "reason": "automatic recovery refused or failed",
+                         "update_snapshot_id": snap_id, "update_snapshot_path": str(snap_dir)})
+            raise RuntimeError(f"自动恢复未完成，站点已进入受限保护态；持久冻结快照保留于 {snap_dir}。升级没成的原因：{cause}；没退回去的原因：{failure}") from failure
+        raise RuntimeError(f"升级已中止并已确定性恢复至升级前快照 ({snap_dir})。原因：{cause}") from cause
+
     try:
         if reoverlaid_custom is not None:
             write_custom_state(reoverlaid_custom)
@@ -3099,7 +3206,7 @@ def update_instance(args):
             prepare_runtime_dirs()
             if ids["redis"] != previous["image_ids"]["redis"]:
                 run(compose_cmd("up", "-d", "--no-deps", "--force-recreate", "redis-cache", "redis-queue"))
-            if needs_migration or reoverlaid_custom is not None:
+            if needs_migration or moved or reoverlaid_custom is not None:
                 _refresh_and_verify_apps_txt(expect_customer_pack=(reoverlaid_custom is not None))
             if closed_window(previous) != window:
                 raise RuntimeError("write isolation or snapshot changed")
@@ -3124,22 +3231,7 @@ def update_instance(args):
             if not needs_migration and post_schema != point["schema"]:
                 raise RuntimeError("schema change needs a forward migration")
     except Exception as cause:
-        recreate_old = not legacy and (needs_migration or reoverlaid_custom != old_custom or ids["erp"] != previous["image_ids"]["erp"])
-        try:
-            write_secure(ETC / "secrets.env", frozen_secrets_bytes)
-            write_custom_state(old_custom) if old_custom is not None else clear_custom_state()
-            write_compose_env(previous, custom_state=old_custom)
-            if not legacy and (needs_migration or reoverlaid_custom is not None):
-                run(compose_cmd("up", "-d", "--no-deps", "redis-cache", "redis-queue"))
-                _refresh_and_verify_apps_txt(expect_customer_pack=(old_custom is not None))
-            orig_window = [*window[:3], hashlib.sha256(frozen_secrets_bytes).hexdigest(), *window[4:]]
-            automatic_recovery(previous, snap_dir, orig_window, meta, migration_attempted=migration_attempted)
-            resume(previous, recreate_erp=recreate_old)
-        except Exception as failure:
-            write_state({**previous, "status": "maintenance_interrupted", "reason": "automatic recovery refused or failed",
-                         "update_snapshot_id": snap_id, "update_snapshot_path": str(snap_dir)})
-            raise RuntimeError(f"自动恢复未完成，站点已进入受限保护态；持久冻结快照保留于 {snap_dir}") from failure
-        raise RuntimeError(f"升级已中止并已确定性恢复至升级前快照 ({snap_dir})") from cause
+        back_out(cause)
 
     schema_migrated = post_schema != meta["ledger"]["schema"]
     if not legacy:
@@ -3162,11 +3254,19 @@ def update_instance(args):
     recreate_erp = ids["erp"] != previous["image_ids"]["erp"] or schema_migrated or (
         reoverlaid_custom is not None and reoverlaid_custom is not old_custom
     )
-    # Before resume: an unhealthy duty worker makes resume raise with the site already on this version,
-    # and the nightly backup would keep running the previous version's program.
+    try:
+        resume(candidate, recreate_erp=recreate_erp)
+    except Exception as cause:
+        # 新版起来了但体检没过：写账还没放行，账和升级前一样，退回旧版。为什么：以前停在这里不管，表结构变过的
+        # 连退回命令也会拒绝，客户身边没有我们。已经放行写账的（只是后台工人没起来）不退，免得冲掉新单。
+        if legacy or (current_state() or {}).get("status") not in INTERRUPTED_STATUSES:
+            # 站留在新版上，每晚备份也要跟着用新版的程序。
+            if candidate.get("mode") == "live":
+                ensure_backup_timer()
+            raise
+        back_out(cause, started=True)
     if candidate.get("mode") == "live":
         ensure_backup_timer()
-    resume(candidate, recreate_erp=recreate_erp)
     return {"status": "updated", "health": candidate["health"], "resources": candidate["resources"],
             "company_profile_transition": transition, "schema_migrated": schema_migrated,
             "snapshot_id": snap_id, "snapshot_path": str(snap_dir)}
@@ -3203,12 +3303,12 @@ def rollback_instance(args):
             "incompatible ledger schema; rollback refused without downtime "
             "(已放流恢复营业且表结构已演进，严禁自动倒库冲单；请向前发布修复包，或确认无新单后人工显式执行 restore)"
         )
-    if (
-        point_eff["image_ref"] != cur_eff["image_ref"]
-        or point_eff["image_id"] != cur_eff["image_id"]
-        or point["images"]["mariadb"] != current["images"]["mariadb"]
-    ):
-        raise RuntimeError("incompatible ledger images; rollback refused without downtime")
+    swap_ledger = point_eff["image_ref"] != cur_eff["image_ref"] or point_eff["image_id"] != cur_eff["image_id"]
+    # 账本程序换过、表结构一栏没变的，连账本程序一起换回去，账不动。为什么：以前一律拒绝，升级后客户就没有回头路。
+    # 装了定制包的，或数据库本身换过版本的，照旧拒绝。
+    if point["images"]["mariadb"] != current["images"]["mariadb"] or swap_ledger and (active_custom or point_custom):
+        raise RuntimeError("incompatible ledger images; rollback refused without downtime "
+                           "(站没停、账没动。这两版的账本程序不能直接互换，请等修复版升上去)")
     for key in point["images"]:
         ref = point_eff["image_ref"] if key == "erp" else point["images"][key]
         expected_id = point_eff["image_id"] if key == "erp" else point["image_ids"][key]
@@ -3223,7 +3323,10 @@ def rollback_instance(args):
     if evidence(current)["schema"] != point["schema"]:
         raise RuntimeError("incompatible ledger; left in maintenance_interrupted state")
     stop_worker(current["instance"])
-    resume(candidate)
+    if swap_ledger:
+        write_compose_env(candidate)
+        _refresh_and_verify_apps_txt(expect_customer_pack=False)
+    resume(candidate, recreate_erp=swap_ledger)
     return {"status": "rolled_back", "plan_hash": candidate["plan_hash"], "health": candidate["health"],
             "resources": candidate["resources"]}
 
@@ -6141,6 +6244,7 @@ def main() -> None:
                     "status": state["status"],
                     "stack_running": running,
                     "services": services,
+                    "gateway_problem": gateway_problem(state),
                     "cloud_duty": cloud_duty_status(state["instance"]),
                     "resources": container_resource_status(state["instance"]) if running else None,
                     "business_open": state.get("mode") == "live",
@@ -6178,7 +6282,12 @@ def main() -> None:
         detail = str(exc)
         if isinstance(exc, subprocess.CalledProcessError):
             detail = f"{exc.cmd[0]} failed (exit {exc.returncode})"
-        emit({"status": "failed", "error": detail})
+        if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+            detail = "服务器磁盘满了，这一步没做成。先腾出空间，再运行一次同样的命令。"
+        failed = {"status": "failed", "error": detail}
+        if locks and (state := current_state() or {}).get("status") in INTERRUPTED_STATUSES:
+            failed["next_step"] = interrupted_help(state)
+        emit(failed)
         raise SystemExit(2) from None
 
 

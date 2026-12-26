@@ -35,6 +35,8 @@ LOCAL_BACKUP_KEEP=14
 
 （实际备份放在 `LOCAL_BACKUP_DIR/local/` 子目录，安装器只清理这个子目录里的旧备份。）
 
+**自己电脑上也留一份**：管理员在电脑上打开网页，“设置 → 备份和版本 → 下载到自己电脑”，点“做一份”，做好后把“账本”“附件”“公开图片”三个文件都下载下来，放在同一个目录。做的时候大家照常用。这份能把账和附件还原回来；网页上填过的钥匙要重新填。里面是全公司的账，别放在公用电脑和网盘上。
+
 **本机备份防不了整机损坏**，所以建议再配异地加密仓库。在目标机安装发行版自带 `restic`，准备独立故障域的 S3 HTTPS、SFTP、REST HTTPS 或 rclone 远端（同机目录不算异地；密码与访问凭据另存离线副本，严禁放进代码检出目录、容器卷或命令行参数）。以 `root` 创建权限 `0600` 的 `/etc/bizhub/restic.env` 与独立密码文件（`0600`）：
 
 ```ini
@@ -79,23 +81,106 @@ sudo ./bizhubctl status
   sudo ./bizhubctl verify-offsite-drill
   ```
   命令从异地加密 `restic` 仓库拉回最新快照，在无固定容器名、纯内网、零端口映射、零挂载正式卷的临时三容器环境（`db` + `redis-cache` + `erp`）内完整还原，核对核心单据与总账库存表、附件摘要、表结构、企业参数包、持久会话库及加密凭据可解与换钥回读，随后销毁临时环境（正式站不停机）。成功后结果自动记进 `restore_drill`，命令输出里的 `guide` 是给客户看的结果说明：**它只证明异地备份拉得回来，不等同第二台独立机器接管。**
-- **双机异机演练**：在另一台干净主机准备相同版本与公司计划（关闭可选后台工人），从异地仓库拉取快照完整还原：
+- **双机异机演练**：在另一台干净主机准备相同版本与公司计划，从异地仓库拉取快照完整还原（后台工人先不启动，正式接管以后才开）：
   ```bash
-  sudo ./bizhubctl restore --plan recovery.json --snapshot SNAPSHOT_ID \
+  sudo ./bizhubctl restore --plan /tmp/recovery.json --snapshot SNAPSHOT_ID \
     --approve restore:TARGET_PLAN_HASH:SNAPSHOT_ID
   ```
   还原主机核对完账本、附件、企业参数包、定制镜像包与持久会话库并重签服务钥匙后，保持在 `recovered_paused` 暂停隔离态，并把演练回执上传到异地仓库。
 
 老版本的 `sudo ./bizhubctl restart --accept-drill RECEIPT_ID --approve activate:CURRENT_PLAN_HASH:RECEIPT_ID` 仍可用：它记下演练回执并开放业务，效果等同于先演练再 `--open-business`。
 
-> **灾难接管硬边界**：`same_host_isolated` 回执绝不能用于 `restart --promote-recovery` 灾备接管。真正的整机故障切换必须在第二台独立恢复主机上，先物理隔离故障原机、核清时间窗口差异并配好新机 `bizhub-backup.timer` 后，显式执行：
+> **灾难接管硬边界**：`same_host_isolated` 回执绝不能用于 `restart --promote-recovery` 灾备接管。真正的整机故障切换必须在第二台独立恢复主机上，先物理隔离故障原机、核清时间窗口差异后，显式执行（每晚备份的定时器会一并配好）：
 > `sudo ./bizhubctl restart --promote-recovery --approve promote-fenced-reconciled:TARGET_PLAN_HASH:SNAPSHOT_ID`
 
 （在合成样板环境上，`backup --rehearsal`、`restore --rehearsal` 与 `verify-offsite-drill --rehearsal` 仅用于本地沙盒演练，不能开放真实业务。）
 
-### 5. 老装机升级
+<a id="local-restore"></a>
+
+### 5. 只有本机备份时怎么恢复
+
+误删数据、账被弄乱，但机器还在，用每晚的本机备份就能回到备份那一刻。**备份之后录的单子会没有**，先把它们记下来，恢复后补录。
+整台机器坏了用不了这一节，要靠异地备份（上面第 2、4 节）。
+
+在服务器上按顺序运行，约一分钟：
+
+```bash
+# 1. 看有哪些备份，挑一份（目录名带日期时间），下面用它代替“备份目录”
+sudo ls -1 /var/backups/bizhub/local/
+B=/var/backups/bizhub/local/备份目录
+
+# 2. 查出站点名和数据库管理员口令（只在本机用，不要抄到别处）
+SITE=$(sudo sed -n 's/^ERPNEXT_SITE=//p' /etc/bizhub/compose.env)
+PW=$(sudo sed -n 's/^DB_ROOT_PASSWORD=//p' /etc/bizhub/secrets.env)
+
+# 3. 先停住会写账的服务，后台工人也一起停
+S=$(sudo docker ps --format '{{.Names}}' | grep -E '^bizhub-(edge|runtime|erp-scheduler|erp-worker|generic-worker|cloud-duty)$')
+sudo docker stop $S
+
+# 4. 用账本自带的官方恢复命令还原数据库和附件
+sudo docker cp "$B/erp" bizhub-erp-backend:/tmp/restore
+sudo docker exec -e SITE="$SITE" -e PW="$PW" bizhub-erp-backend bash -c '
+  cd /home/frappe/frappe-bench && bench --site "$SITE" restore /tmp/restore/*-database.sql.gz \
+    --with-public-files "$(ls /tmp/restore/*-files.tar | grep -v private)" \
+    --with-private-files "$(ls /tmp/restore/*-private-files.tar)" \
+    --db-root-password "$PW"'
+sudo docker exec -u root bizhub-erp-backend rm -rf /tmp/restore
+
+# 5. 重新打开，核对，再做一份新备份
+sudo docker start $S
+sleep 60   # 等各服务起来，马上核对会报“没就绪”
+sudo ./bizhubctl verify
+sudo ./bizhubctl backup
+```
+
+第 4 步报错时，不要继续录单，保留现场并联系技术支持；备份目录没有被改动，可以重来。
+
+<a id="keys-after-restore"></a>
+
+### 6. 换机器恢复以后，还要做两件事
+
+**第一件：把定时任务和发信打开。** 接管以后这两样还是停着的，免得旧机器没关干净时两边同时收信、发信。确认旧机器已经停了，再运行：
+
+```bash
+SITE=$(sudo sed -n 's/^ERPNEXT_SITE=//p' /etc/bizhub/compose.env)
+sudo docker exec bizhub-erp-backend bash -c "cd /home/frappe/frappe-bench && bench --site $SITE scheduler resume && bench --site $SITE enable-scheduler && bench --site $SITE set-config -p mute_emails 0"
+sudo docker restart bizhub-erp-scheduler bizhub-erp-worker
+```
+
+没做这一步，邮箱不收信，每天的提醒和核对也不跑。
+
+**第二件：核对连接，微信群改登记地址。**
+
+网页上填的钥匙跟着账本回来了，不用重填，勾过的群也还在。**接管以前一定先停掉旧机器**：新机器一接管就会用同一把钥匙去连，两台同时连会抢消息。
+到“定制 → 连接器”看每一行连上没有。网页上从没填过、写在旧机器配置文件里的钥匙不在备份里，要重新填。
+
+接了微信群的多一步：企业微信只认登记过的服务器地址。点“更换”，把新的服务器地址登记到企业微信后台，公钥不用换。
+
+### 7. 老装机升级
 
 已经开放过业务的老站点升级到本版后：不会被重新锁住（以前异地备份租约过期导致的只读降级整段取消）；若还没有每晚定时器会自动补上；已有的演练回执显示为 `restore_drill: verified`。老站点没有宽限期，异地备份超过 72 小时没成功会直接出提醒。
+
+旧版上还没点完的“只给建议”收件，升级后没有确认入口，请重发一次，或在“要你处理”里点“重读”。
+
+升级前请先把停着的付款、收款卡答完：旧卡上的付款方式是升级前读的，升级后再答，微信、支付宝付的会从银行户出。
+
+---
+
+<a id="address-changed"></a>
+
+## 服务器地址变了，页面打不开
+
+按内网地址安装的，路由器给机器换了地址以后，页面就打不开。`sudo ./bizhubctl status` 的 `gateway_problem` 会写明安装时填的地址已经不是这台机器的了。
+
+- **最省事**：在路由器里把原来的地址固定分给这台机器，再运行 `sudo docker start bizhub-edge`。
+- **必须换新地址**：用和安装时同样的参数（忘了的，用[升级第 2 步](#generic-upgrade)那段打印出来）重新出一份计划，只把 `--bind-address` 改成新地址，再按打印的校验码批准：
+
+  ```bash
+  sudo ./bizhubctl plan （安装时的那些参数，--bind-address 写新地址） --output /tmp/bizhub-next-plan.json
+  sudo ./bizhubctl update --plan /tmp/bizhub-next-plan.json --approve EXACT_PLAN_HASH
+  ```
+
+  换好以后，告诉同事新网址。账和附件都不受影响。
 
 ---
 
@@ -156,14 +241,59 @@ sudo ./bizhubctl custom rollback
 
 ---
 
-## 通用升级、回退、可选后台工人与卸载
+## 通用升级、回退、后台工人与卸载
+
+<a id="generic-upgrade"></a>
 
 ### 1. 升级与回退（四档真实边界与持久冻结快照）
 
-```bash
-sudo ./bizhubctl update --plan next-plan.json --approve EXACT_PLAN_HASH
-sudo ./bizhubctl rollback --approve rollback:CURRENT_PLAN_HASH
-```
+**照着做**（在装系统的那台机器上；停站约一分钟，账、附件、账号、钥匙都留着）：
+
+1. 新版放进新目录，和旧目录并排，旧的先别动。核对校验和：
+
+   ```bash
+   cd ~
+   git clone --branch v0.10.0 --depth 1 https://github.com/kingcharleslzy-ai/bizhub-bos.git bizhub-bos-v0.10.0
+   cd bizhub-bos-v0.10.0
+   python3 scripts/verify_checksums.py
+   ```
+
+   国内克隆卡住，照[安装说明](install.md#china-download)从加速站取，目录名一样写成 `bizhub-bos-v0.10.0`。
+
+2. 出计划。装的时候填过什么不用记，下面这段会读出来，拼成一条命令打印在屏幕上：
+
+   ```bash
+   sudo python3 - <<'PY'
+   import json, shlex
+   s = json.load(open("/var/lib/bizhub/install-state.json"))
+   i, c, r = s["instance"], s["company_profile"], s["instance"]["resource_limits"]
+   a = {"access": i["access"], "bind-address": i["bind_address"], "port": i["port"], "hostname": i["hostname"],
+        "profile-id": c["profile_id"], "legal-name": c["legal_name"], "display-name": c["display_name"], "brand-mark": c["brand_mark"],
+        "timezone": c["timezone"], "currency": c["currency"], "admin-username": s["operator"].removesuffix("@" + i["erpnext_site"]),
+        "memory-mib": r["memory_mib"], "swap-mib": r["swap_mib"], "cpu-millicores": r["cpu_millicores"], "pids-limit": r["pids_limit"]}
+   line = " ".join(f"--{k} {shlex.quote(str(v))}" for k, v in a.items() if v != "")
+   if i["access"] == "private" and i["hostname"] and not i["cookie_secure"]:
+       line += " --allow-http-private"
+   print("sudo ./bizhubctl plan", line, "--output /tmp/bizhub-next-plan.json")
+   PY
+   ```
+
+   把打印出来的那条复制下来运行。要开自动读单和值班台的，在末尾多加一项，见[安装说明的“后台工人”](install.md#后台工人)。
+
+3. 升级。`EXACT_PLAN_HASH` 换成上一步最后打印的计划校验码：
+
+   ```bash
+   sudo ./bizhubctl update --plan /tmp/bizhub-next-plan.json --approve EXACT_PLAN_HASH
+   sudo ./bizhubctl verify
+   ```
+
+   先在旁边试升一遍，试成了才停站换。升完用浏览器打开看一眼，再把更新说明里“升级上来的请留意”逐条过一遍。
+
+4. 以后的命令都在新目录里运行，每晚备份也自动改指到新目录。用了几天没问题，旧目录可以删。想退回上一版，也在新目录里运行：
+
+   ```bash
+   sudo ./bizhubctl rollback --approve rollback:CURRENT_PLAN_HASH
+   ```
 
 `bizhubctl update` 全程持有 `/run/bizhubctl.lock` 排他锁，按以下直线顺序安全推进，并严格按**四档真实边界**处置失败或回退（绝不作做不到的“自动回退”虚承诺）：
 
@@ -174,17 +304,22 @@ sudo ./bizhubctl rollback --approve rollback:CURRENT_PLAN_HASH
 
 2. **升级与回退四档真实边界**：
    - **第一档（停站前预演或前置检查失败）**：临时栈迁移预演、内存核验或前置检查任一步失败直接返回报错详情，**正式站 0 秒停机、0 状态污染**。
-   - **第二档（停写封闭期内迁移或放流前内部健康核验失败）**：此时从未对外放流且封闭停写证明完好，安装器直接调用 `restore_data` 从 `/var/lib/bizhub/update-snapshots/<id>` 还原数据库、`site_config.json`（含 `bizhub_profile_pack`）与旧 `custom-state.json`，切回旧镜像并重跑 `erp-configurator` 刷回 `sites/apps.txt`，重新拉起旧版容器组并通过健康核验后报“升级已中止并已确定性恢复至升级前快照”。
-   - **第三档（已放流恢复营业后发现业务瑕疵）**：一旦解除停写恢复营业，**100% 严禁自动倒库**（防止冲掉放流后新录入的业务单据！）。凡表结构已发生演进，`bizhubctl rollback` 与 `bizhubctl custom rollback` 均在 `freeze` 前零停机拒绝自动倒库；此时只允许向前发布修复版本，或由管理员确认放流后确无新录单据再人工显式从备份恢复。
-   - **第四档（无表结构变更的常规升级或定制切换）**：当表结构摘要与账本镜像兼容时，`bizhubctl rollback` 与 `bizhubctl custom rollback` 保持秒级切回上一版程序或定制镜像并重刷 `sites/apps.txt`，零动数据库、100% 保留期间全部新单。
+   - **第二档（停写封闭期内迁移或放流前内部健康核验失败）**：此时从未对外放流且封闭停写证明完好，安装器直接调用 `restore_data` 从 `/var/lib/bizhub/update-snapshots/<id>` 还原数据库、`site_config.json`（含 `bizhub_profile_pack`）与旧 `custom-state.json`，切回旧镜像并重跑 `erp-configurator` 刷回 `sites/apps.txt`，重新拉起旧版容器组并通过健康核验后报“升级已中止并已确定性恢复至升级前快照”，后面写明原因。
+     **新版已经开起来、体检没过，也走这一档**：这时网页还不能记账，账和升级前一样，安装器把新版重新停干净、还原快照、开回旧版，不会停在维护状态等人。只有已经放行记账、单单后台工人没起来的不退回，免得冲掉新单；照报错处理那个工人就行。
+   - **第三档（已放流恢复营业后发现业务瑕疵，且表结构已经变过）**：一旦解除停写恢复营业，**100% 严禁自动倒库**（防止冲掉放流后新录入的业务单据！）。凡表结构已发生演进，`bizhubctl rollback` 与 `bizhubctl custom rollback` 均在 `freeze` 前零停机拒绝自动倒库；此时只允许向前发布修复版本，或由管理员确认放流后确无新录单据再人工显式从备份恢复。
+   - **第四档（表结构没变的升级或定制切换）**：`bizhubctl rollback` 把程序换回上一版，账本程序换过的也一起换回去；数据库一个字不动，升级以后新录的单子全部保留，停站十来秒。`v0.9.3`、`v0.9.4`、`v0.9.5` 升到本版都属于这一档。**要用新版的安装目录运行这条命令**，别用旧版目录里的安装器去“升级”回旧版，它不认得新版，会停下来。装了定制包又换过账本程序的，照旧拒绝。`bizhubctl custom rollback` 只切换定制镜像。
 
 3. **受限保护态与人工干预路径**：
-   - 若封闭期内检出非预期的外部写入破坏了隔离证明，或自动还原／旧站拉起健康检查自身失败，安装器**绝不谎报已恢复**，会将站点锁定在 `restricted` 受限保护态（对外流量保持关闭），并在报错信息及 `/var/lib/bizhub/install-state.json` 的 `update_snapshot_path` 字段输出精确持久快照路径 `/var/lib/bizhub/update-snapshots/<id>`。
-   - 人工干预步骤：先排查宿主机磁盘空间、容器状态或异常写入来源，核验 `/var/lib/bizhub/update-snapshots/<id>/manifest.json` 与异地加密 `restic` 仓库最新快照；如需在全新空白目标机从异地备份恢复，执行 `sudo ./bizhubctl restore --plan <plan.json> --snapshot <RESTIC_64HEX_ID> --approve restore:<PLAN_HASH>:<RESTIC_64HEX_ID>`，恢复核对账本与成本保护锁无误后再运行 `sudo ./bizhubctl verify` 验收。
+   - 若封闭期内检出非预期的外部写入破坏了隔离证明，或自动还原／旧站拉起健康检查自身失败，安装器**绝不谎报已恢复**，会将站点锁定在受限保护态（对外流量保持关闭），报错里的 `next_step` 给出要运行的那一条命令（`sudo ./bizhubctl restart --approve <计划校验码>`，校验码已经填好），并在报错信息及 `/var/lib/bizhub/install-state.json` 的 `update_snapshot_path` 字段输出精确持久快照路径 `/var/lib/bizhub/update-snapshots/<id>`。
+   - **还在 `v0.9.5` 或更早、报 `writer did not drain cleanly: bizhub-edge` 的**：做备份时有人开着网页，入口网关被强停了，账没有事。先让入口网关干净地停一次，再照 `next_step` 运行，十来秒就回来：
+     `sudo docker start bizhub-edge; sleep 5; sudo docker stop --signal SIGTERM -t 10 bizhub-edge`。`v0.10.0` 起不会再这样。
+   - 人工干预步骤：先照 `next_step` 运行那一条；还起不来，再排查宿主机磁盘空间、容器状态或异常写入来源，核验 `/var/lib/bizhub/update-snapshots/<id>/manifest.json` 与异地加密 `restic` 仓库最新快照；如需在全新空白目标机从异地备份恢复，执行 `sudo ./bizhubctl restore --plan <plan.json> --snapshot <RESTIC_64HEX_ID> --approve restore:<PLAN_HASH>:<RESTIC_64HEX_ID>`，恢复核对账本与成本保护锁无误后再运行 `sudo ./bizhubctl verify` 验收。
 
-### 2. 可选后台工人与资源核验
+<a id="generic-workers"></a>
 
-默认安装不启动外部消息消费或付费模型后台进程（`--worker off`）；如需启用单一已注册角色（`cloud_duty_desk`、`collector`、`generic_reader`、`health`），在计划中指定并在 `/etc/bizhub/secrets.env` 配齐对应通道凭据，各服务号按最小权限独立签发。
+### 2. 后台工人与资源核验
+
+新装默认带上 `channel_intake`、`generic_reader`、`cloud_duty_desk`；没填钥匙时空转，不收外部消息、不调付费模型。空转时合计约占 140 MB 内存。升级沿用原来的选择。要增减在计划里用 `--worker` 指定（另有 `collector`、`health`），各服务号按最小权限独立签发。钥匙怎么填见[安装说明](install.md#接上大模型)。
 
 `bizhubctl status` 与 `bizhubctl verify` 同时核验容器运行状态、`effective_erp_image()` 有效镜像 ID 以及 Linux cgroup v2 的内存、附加交换空间、CPU 与进程数真实上限。
 
