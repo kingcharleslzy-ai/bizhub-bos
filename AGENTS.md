@@ -24,7 +24,10 @@ When a user provides this repository URL:
    before requesting approval.
 4. Register the repo marketplace at the verified 40-character release commit,
    install `bizhub-core@bizhub-public` through the host-native plugin flow, and
-   read back the installed version. Never use a moving branch.
+   read back the installed version. Never use a moving branch. Hosts without
+   native plugin commands (such as WorkBuddy) skip this step and step 5: check
+   out the fixed release on the target server, verify its checksums there, and
+   follow the bundled Skill from that checkout.
 5. Start a new task, then load exactly one `bizhub-bootstrap` Skill and one
    `bizhub-mcp`. Stop on
    duplicates.

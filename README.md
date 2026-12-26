@@ -33,16 +33,17 @@
 
 ## 让 AI 助手帮你装
 
-在 WorkBuddy、Codex 或其他支持标准插件与技能的 AI 助手里说一句：
+先准备一台服务器，[买的时候这样选](docs/install.md#buy-server)。然后把这句话原样发给 WorkBuddy、Codex 或别的能在电脑上跑命令的 AI 助手：
 
-> 请帮我按 `kingcharleslzy-ai/bizhub-bos` 的固定版本 `<tag>` 装一套必知 · BizHub BOS。
+> 请帮我在一台新服务器上装一套必知 BOS，照 https://github.com/kingcharleslzy-ai/bizhub-bos 里推荐的正式版说明做。我不懂技术，请一步一步带着我，每次只让我做一件事。
 
-`<tag>` 从[固定版本表](docs/install.md#第-1-步选定固定版本)里选。助手会先核验标签、提交号和校验和，
-只装一个插件、一个技能、一个 MCP，并在 3 处停下来等你本人：装插件前、改机器前
-（确认 64 位计划校验码）、设管理员密码时（只在目标机终端里输入，不经过聊天）。
+版本不用你挑，助手用[固定版本表](docs/install.md#第-1-步选定固定版本)里标“推荐”的那个，先核对标签、提交号和校验和。
+改机器前它会讲清要装什么，等你说“同意”；管理员密码由你自己在服务器窗口里输，不经过聊天。
 完整流程见[自己动手装](docs/install.md#从零到上线五步)。
 
-助手所在环境的标准插件流程（Codex 命令行示例）：
+**给 AI 助手**：没有插件命令的（如 WorkBuddy）不用装插件，也不用在用户电脑上装 git。连上服务器后，在服务器上
+取固定版本、核对校验和，再读那份代码里的 `plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md`，照它做。
+有插件命令的走标准插件流程（Codex 命令行示例）：
 
 ```bash
 codex plugin marketplace add kingcharleslzy-ai/bizhub-bos \
