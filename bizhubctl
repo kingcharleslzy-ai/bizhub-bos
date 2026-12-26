@@ -1720,16 +1720,41 @@ def use_image_mirrors(plan):
             print(f"国内镜像站都不通，改走官方地址 {registry}，会慢很多，可能要几个小时。也可以按 Ctrl+C 停下，过一会儿再运行同一条命令。", file=sys.stderr)
 
 
+def docker_pull(ref):
+    """下好返回空，否则返回原因。Docker 自己只管连不连得上，连上了没数据会一直等：还有层没下完、机器却连着 2 分钟收不到 1 MB，就停掉。"""
+    received = lambda: sum(map(int, re.findall(r"^ *(?!lo:|docker|br-|veth)\S+: *(\d+)", Path("/proc/net/dev").read_text(), re.M)))
+    with tempfile.TemporaryFile() as log, subprocess.Popen(["docker", "pull", ref], stdout=log, stderr=log) as pull:
+        output = lambda: os.pread(log.fileno(), 1 << 20, 0).decode(errors="replace")
+        mark, since = received(), time.monotonic()
+        while pull.poll() is None:
+            layers, done = (set(re.findall(rf"(\w+): (?:{word})", output())) for word in ("Pulling fs layer", "Download complete|Already exists"))
+            if received() - mark > 1_000_000 or "Pulling from" in output() and layers <= done:  # 都下完了在解压，不算挂住
+                mark, since = received(), time.monotonic()
+            elif time.monotonic() - since > 120:
+                pull.terminate()
+                return "连着 2 分钟没有数据"
+            time.sleep(1)
+        return pull.returncode and (output().strip().splitlines() or ["没有说明"])[-1]
+
+
 def pull_image(name, ref):
     label = IMAGE_LABELS.get(name, name)
     print(f"正在下载：{label}", file=sys.stderr)
-    try:
-        run(["docker", "pull", ref])
-    except subprocess.CalledProcessError as exc:
-        raise RuntimeError(
-            f"{label}没下下来，镜像站和官方地址都没拉动。先看这台机器能不能上网，过几分钟把同一条命令原样再运行一次，"
-            "下好的部分不会重下；还是不行，看说明书“国内下载慢或下不来”。Docker 的原话："
-            + ((exc.stderr or "").strip().splitlines() or ["没有说明"])[-1]) from exc
+    path = ROOT / "etc/docker/certs.d" / ("ghcr.io" if ref.startswith("ghcr.io/") else "docker.io") / "hosts.toml"
+    head, *sites = path.read_text(encoding="utf-8").split("\n[host.") if path.exists() else [""]
+    for tries in (2, 1, 0):  # 卡的不一定是排第一的那个，所以轮完一圈再回头试一次
+        problem = docker_pull(ref)
+        if not problem:
+            return
+        if tries:
+            print(f"这个下载站没动静或断了，换一个接着下，下好的不用重下。（{problem}）", file=sys.stderr)
+        if "由 BizHub 安装器写入" in head:  # 别人写的设置不动，只重新连
+            sites.append(sites.pop(0))
+            path.write_text("\n[host.".join([head, *sites]), encoding="utf-8")
+    tried = " 和 ".join(site.split('"')[1][8:] for site in sites) or path.parent.name
+    raise RuntimeError(
+        f"{label}没下下来，{tried} 都试过了。先看这台机器能不能上网，过几分钟把同一条命令原样再运行一次，"
+        f"下好的部分不会重下；还是不行，看说明书“国内下载慢或下不来”。最后一次的原因：{problem}")
 
 
 def pull_registry_images(manifest):

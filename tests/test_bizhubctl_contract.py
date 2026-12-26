@@ -633,6 +633,7 @@ def fake_registry_docker(cli, monkeypatch, data, inspected=None):
         return SimpleNamespace(stdout="", returncode=0)
 
     monkeypatch.setattr(cli, "run", run)
+    monkeypatch.setattr(cli, "docker_pull", lambda ref: cli.run(["docker", "pull", ref]).returncode)
     return calls
 
 
