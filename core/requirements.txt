@@ -27,7 +27,7 @@ xlrd>=2.0.1
 openpyxl>=3.1
 defusedxml==0.7.1
 python-docx>=1.2.0
-pypdf==6.21.4
+pypdf==7.2.0
 filelock==4.4.2
 setuptools==84.1.0
 opencv-python-headless>=4.10
