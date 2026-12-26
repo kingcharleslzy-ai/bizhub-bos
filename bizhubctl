@@ -1749,7 +1749,7 @@ def pull_image(name, ref):
         if not problem:
             return
         if tries:
-            print(f"这个下载站没动静或断了，换一个接着下，下好的不用重下。（{problem}）", file=sys.stderr)
+            print("这个下载站没动静或断了，换一个接着下，下好的不用重下。", file=sys.stderr)
         if "由 BizHub 安装器写入" in head:  # 别人写的设置不动，只重新连
             sites.append(sites.pop(0))
             path.write_text("\n[host.".join([head, *sites]), encoding="utf-8")
