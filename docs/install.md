@@ -89,7 +89,7 @@
 
 | 渠道 | 固定版本 | 身份 | 用途 |
 | --- | --- | --- | --- |
-| 正式通用版（推荐） | [`v0.10.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.0) | 解析并核验这个固定标签 | 通用底座 `62badc5d19f5`，照片和文件能自动读、自动记账，钥匙、收件和菜单都在网页上办 |
+| 正式通用版（推荐） | [`v0.10.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.0) | 解析并核验这个固定标签 | 通用底座 `47c00c9877e4`，照片和文件能自动读、自动记账，钥匙、收件和菜单都在网页上办 |
 | 上一正式版 | [`v0.9.5`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.5) | `b779ffebc6b5a4397dd078521c8d497e9ce00d73` | 通用底座 `aac3b7b39d42`（和 v0.9.3 同一套镜像），和总管说过话以后每晚备份、升级不再失败 |
 | 旧正式版 | [`v0.9.4`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.4) | `cce7be96e2d0c994d6f0c79af38c3d813e1dedfa` | 通用底座 `aac3b7b39d42`（和 v0.9.3 同一套镜像），国内安装和升级先走国内镜像站 |
 | 旧正式版 | [`v0.9.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.3) | `66c45dd9e9394e4d5d1c054944915f517997786c` | 通用底座 `aac3b7b39d42`，修正指定仓库、采购合计、现金余额和客户对账，改进新站建档 |
@@ -160,7 +160,7 @@ git rev-parse HEAD
 python3 scripts/verify_checksums.py
 ```
 
-验签要用 GitHub 的命令行工具 `gh`。没装也能继续：安装器会改按固定摘要核对镜像，并提示一句。
+验签要用 GitHub 的命令行工具 `gh`。没装，或者版本太旧（Ubuntu 24.04 自带的那版就没有验签命令），也能继续：出计划和升级时安装器会改按固定摘要核对镜像，提示一句英文的 `falling back to pinned offline SHA-256 digests`，这是正常的。
 机器上还没有 Docker 的，Ubuntu 24.04 直接用系统自带的包装，国内源就下得动：
 
 ```bash

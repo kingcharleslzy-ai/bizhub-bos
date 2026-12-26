@@ -278,7 +278,8 @@ def verify_generic_surface(cli, repo: Path, api: ErpApi) -> dict:
         assert set(version_json) == {"app", "buildTime", "git"}
         assert isinstance(version_json["app"], str) and version_json["app"].strip()
         assert datetime.fromisoformat(version_json["buildTime"]).tzinfo is not None
-        assert version_json["git"] == {"commit": None, "shortCommit": None, "branch": None, "dirty": False}
+        commit = json.loads(manifest)["source_sha"]
+        assert version_json["git"] == {"commit": commit, "shortCommit": commit[:10], "branch": None, "dirty": False}
     else:
         profile = version_json.get("profile")
     assert profile == "generic"
@@ -348,8 +349,8 @@ def run_nine_step_business_flow(api: ErpApi, site: str, company: str, abbr: str)
         filters={"company": company, "is_group": 0},
     )
     wh_by_name = {w["warehouse_name"]: w["name"] for w in warehouses}
-    raw_wh = wh_by_name.get("Stores") or warehouses[0]["name"]
-    fg_wh = wh_by_name.get("Finished Goods") or raw_wh
+    raw_wh = wh_by_name.get("仓库") or warehouses[0]["name"]
+    fg_wh = wh_by_name.get("成品仓") or raw_wh
 
     company_doc = api.get_doc("Company", company)
     cash_account = company_doc.get("default_cash_account") or company_doc.get("default_bank_account")

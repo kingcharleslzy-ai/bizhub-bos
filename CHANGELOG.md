@@ -116,7 +116,7 @@
 - 送货单写的数量少于实际，或者照片糊、手写数字看错（比如 1 看成 7），系统不一定都能看出来。月底照对账单核一遍。
 - 本版不分发桌面或手机安装包。
 
-安装器使用[官方托管机构建的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/51877632598)，对应本仓提交 `62badc5d19f5f335a6daf623b3594f56fbfa97bc`。镜像地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `24c96d058541ca69495f109cc5f03b47cdf987941486f92b530fe236b8b2c5ba`。
+安装器使用[官方托管机构建的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/51880167537)，对应本仓提交 `47c00c9877e44ac3a6c6bef8e5d1e317588097ba`。镜像地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `7e97f47469342c9ee2ebb29abd890f5f8fa5831a9b0acc97830c29b949dad114`。
 
 **核验方法**
 

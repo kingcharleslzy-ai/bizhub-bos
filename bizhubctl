@@ -76,7 +76,7 @@ INGRESS_ROLES = ("collector",)
 PUBLIC_REPOSITORY = "kingcharleslzy-ai/bizhub-bos"
 # The reviewed manifest bytes (including this repository's public image workflow,
 # run, attempt and SHA), pinned together with the three public image pins.
-REVIEWED_MANIFEST_SHA256 = "24c96d058541ca69495f109cc5f03b47cdf987941486f92b530fe236b8b2c5ba"
+REVIEWED_MANIFEST_SHA256 = "7e97f47469342c9ee2ebb29abd890f5f8fa5831a9b0acc97830c29b949dad114"
 CLOUD_DUTY_TRACKS = ("off", "agno_api")
 MODEL_KEYS = ("DEEPSEEK_API_KEY", "KIMI_CODE_API_KEY", "DASHSCOPE_API_KEY", "SUPERVISOR_CLIPROXY_API_KEY")
 MODEL_ENV_VARS = (*MODEL_KEYS, "KIMI_CODE_BASE_URL", "SUPERVISOR_CLIPROXY_BASE_URL", "BIZHUB_AGENT_MODEL", "BIZHUB_AGENT_VISUAL_MODEL")
@@ -113,15 +113,15 @@ REQUIRED_SERVICES = (
 
 # Pinned immutable public container images (updated together with install/bootstrap.yaml).
 PINNED_IMAGES: dict[str, str] = {
-    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:c4b53a88d62b11501d8a9c7eb7282fa3887bd89f89a7b2877e2d453b5aff99ef",
-    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:10f5b81830c9e492fefc3fba276a3758a654d93e5c9d0fbe580a692ddf472d2f",
-    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:182c34e7d94cb425e8893fd5048a4ab5be480dfff8d515eea9a28307a925916b",
+    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:2f03b2dc2292dbf3491e6290ebe9bdb56ffcdfb0edc669eb177a61efe4c50407",
+    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:1ccb79d70812ac3270bf777d55fc7c861dd6120b7f6973c54ff59c3b472fddf4",
+    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:213bb3b742baf47db55a2f2859d62702c8f80f409d33eae84e9cdd08db76287b",
     "mariadb": "mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24",
     "redis": "redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881",
 }
 # Registry releases pull every image by digest; archive bundles stay empty.
 IMAGE_BUNDLES: dict[str, dict[str, str]] = {}
-CORE_SOURCE_COMMIT = "62badc5d19f5f335a6daf623b3594f56fbfa97bc"
+CORE_SOURCE_COMMIT = "47c00c9877e44ac3a6c6bef8e5d1e317588097ba"
 # Registry-transport manifests may only name these repositories, each pinned by
 # "@" plus the manifest's own OCI digest; never a tag or another repository.
 REGISTRY_REPOSITORIES = {
@@ -2595,8 +2595,10 @@ def fetch(env, snapshot_id, stage):
 def resume(state, *, paused=False, recreate_erp=False):
     maintenance(state, False, allow_already=state.get("status") in INTERRUPTED_STATUSES)
     write_compose_env(state)
-    run(compose_cmd("up", "-d", "--no-deps", "redis-cache", "redis-queue"))
     up_flags = ("--no-deps", "--force-recreate") if recreate_erp else ("--no-deps",)
+    # 换了账本程序，缓存也换新：里面记着上一版的程序清单，留着的话退回以后开单报错、员工登不上。缓存不存盘，丢了自己重建。
+    run(compose_cmd("up", "-d", *up_flags, "redis-cache"))
+    run(compose_cmd("up", "-d", "--no-deps", "redis-queue"))
     run(compose_cmd("up", "-d", *up_flags, "erp-backend", "erp-websocket", "erp-frontend",
                     "bizhub-runtime", "bizhub-edge"))
     state["health"] = wait_healthy(state)
