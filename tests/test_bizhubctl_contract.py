@@ -266,6 +266,12 @@ def test_loopback_plan_binds_immutable_images_and_resource_limits(monkeypatch):
     assert plan["instance"]["worker"] == ",".join(cli.NEW_SITE_WORKERS)
     assert plan["instance"]["cloud_duty"] == "agno_api"
     assert "generic_limits" not in plan["instance"] and "runtime_limits" not in plan["instance"]
+    # 没域名装好的站换成有域名：站点名、登录身份和公司资料不变，只换访问方式。
+    monkeypatch.setattr(cli, "current_state", lambda: plan)
+    moved = cli.make_plan(SimpleNamespace(**{**vars(args), "access": "domain", "hostname": "bizhub.example.com"}))
+    assert (moved["company_profile"], cli.operator_name(moved)) == (plan["company_profile"], cli.operator_name(plan))
+    assert cli.visitor_url(moved["instance"]) == "https://bizhub.example.com"
+    monkeypatch.setattr(cli, "current_state", lambda: None)
     # Plain HTTP private LAN / Tailscale mesh automatically disables Secure cookie to prevent silent login drops.
     priv_args = SimpleNamespace(**{**vars(args), "access": "private", "bind_address": "100.80.1.10", "hostname": "", "allow_http_private": False})
     priv_plan = cli.make_plan(priv_args)

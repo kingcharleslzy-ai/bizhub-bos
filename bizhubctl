@@ -551,7 +551,10 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
         source["rehearsal_only"] = True
     manifest = release_manifest(source)
     fingerprint = target_fingerprint()
-    site_name = site_name_for_profile(args.profile_id, args.hostname)
+    previous = current_state() or {}
+    # 装好以后站点名不再跟着域名走：登录账号和附件目录都挂在它名下，换访问方式只换网址。
+    same_company = previous.get("company_profile", {}).get("profile_id") == args.profile_id
+    site_name = previous["instance"]["erpnext_site"] if same_company else site_name_for_profile(args.profile_id, args.hostname)
     profile = {
         "schema_version": 2,
         "profile_id": args.profile_id,
@@ -580,7 +583,6 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
                 "template": "deploy/cloudflared-config.example.yaml",
             }
         )
-    previous = current_state() or {}
     # A promoted recovery keeps the data identity and its new writer epoch
     # on later program upgrades, regardless of the replacement host ID.
     if previous.get("recovery_origin") and previous["company_profile"]["profile_id"] == args.profile_id:
@@ -2280,7 +2282,8 @@ def verify_set(stage, state):
             or meta["company"]["legal_name"] != state["company_profile"]["legal_name"]
             or meta["company"]["profile_id"] != state["company_profile"]["profile_id"]):
         raise RuntimeError(f"backup site identity mismatch（公司全称和代号要和备份里一样：{meta['company']['legal_name']}、"
-                           f"{meta['company']['profile_id']}）")
+                           f"{meta['company']['profile_id']}；站点名也要一样：{meta['ledger']['site']}，"
+                           "以 .bizhub.local 结尾的出计划时先不填域名，别的把它填成 --hostname，恢复好再换网址）")
     eff = effective_erp_image({**state, "image_ids": {}}, meta.get("custom_pack"))
     if "custom_pack" in meta and not eff["custom"]:
         raise RuntimeError("invalid custom_pack metadata in snapshot manifest")
