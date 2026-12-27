@@ -228,7 +228,7 @@ const tab = computed(() => tabs.value.find(item => item.key === selected.value)?
       <template #summary>{{ company }}</template>
       <template #actions><UiButton v-if="ownerMaskingOn" @click="setOwnerMasking(false)">显示金额</UiButton></template>
     </UiPageHeader>
-    <p v-if="siteBackupWarning" role="alert">备份没有按时成功（本机每晚备份或异地备份）。记账照常可用，请尽快在服务器修好备份。</p>
+    <p v-if="siteBackupWarning" role="alert">{{ siteBackupWarning }}</p>
     <UiFilterBar v-if="tab" label="办理事项" :refresh="tab === 'setup'" :refreshing="read.refreshing.value" @refresh="read.refresh()">
       <template #lead><UiTabs :model-value="tab" :tabs="tabs" @update:model-value="selected = $event" /></template>
     </UiFilterBar>

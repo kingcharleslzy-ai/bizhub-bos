@@ -50,7 +50,7 @@ _AUTOMATIC_ROLES = frozenset({"All", "Guest", "Desk User", "Employee"})
 # 第三格是给老板看的一句人话，设置页、开号卡、总管都用这一句。
 POSTS: dict[str, tuple[str, frozenset[str], str]] = {
     "sales_entry": ("销售录单员", frozenset({"BizHub 销售录单"}), "开销售订单，存着等您入账，看不到成本和毛利"),
-    "warehouse_entry": ("仓管收发货员", frozenset({"BizHub 仓管录单"}), "收货、发货，存着等您入账，看不到成本和毛利"),
+    "warehouse_entry": ("仓管收发货员", frozenset({"BizHub 仓管录单"}), "收货、发货，存着等您入账；看得到订单和收货单上的单价、金额，看不到毛利"),
     "purchase_entry": ("采购录单员", frozenset({"BizHub 采购录单"}), "开采购订单，存着等您入账，看不到成本和毛利"),
     "finance": ("财务", frozenset({FINANCE_ROLE, "Accounts User", PAGE_WRITE_ROLE}), "记收款、付款、发票，点了就入账；改不了公司设置"),
     "viewer": ("只读查看员", frozenset({QUERY_VIEWER_ROLE}), "什么都能看，连进价也看得到，什么都改不了"),

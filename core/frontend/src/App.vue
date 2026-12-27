@@ -786,7 +786,7 @@ onBeforeUnmount(() => {
     <main class="main-content">
       <RestoredDataNotice />
       <p v-if="siteBackupWarning" class="site-backup-banner" role="alert">
-        备份没有按时成功（本机每晚备份或异地备份）。记账照常可用，请尽快在服务器修好备份。
+        {{ siteBackupWarning }}
       </p>
       <!-- 页面顶上一条：每页都有，分割线和左边导航顶上那条对齐。只有 macOS 窗口态收起导航时，展开按钮紧跟窗口按钮并进这一条；
            总管边栏收起时这一条贴着窗口右边，右边给 Windows“- □ ×”让位（main-topbar--edge） -->

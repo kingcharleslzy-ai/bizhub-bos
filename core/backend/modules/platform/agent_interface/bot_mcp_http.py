@@ -209,8 +209,9 @@ async def _link_correction_to_sources(
     if str(getattr(spec, "key", "") or "") != "erpnext.document":
         return {}  # 专门数据集按各自负责方挂（如生产轮次补阶段按“依据消息号”挂回）
     steps = patch.get("steps") or [{"patch": patch}]
-    # 对冲、拆批、改名合并不是“一张单记下这笔”，回的单号也不一定是入账那张，不挂；一次交几张的，每张都挂（#5043）。
-    booked = [not step.get("void") and not {"offset", "split_batch", "rename_to", "merge_into"} & set(step.get("patch") or {}) for step in steps]
+    # 对冲、拆批、改名合并、建档不是“一张单记下这笔”，回的单号也不一定是入账那张，不挂；一次交几张的，每张都挂（#5043）。
+    booked = [not step.get("void") and not {"offset", "split_batch", "rename_to", "merge_into"} & set(step.get("patch") or {})
+              and (step.get("patch") or {}).get("doctype") not in _MASTERS for step in steps]
     from backend.modules.platform.source_ingress.public import message_store
 
     _todos, _todo_names, sources = _own_record_keys(event, task_key)
@@ -281,6 +282,42 @@ _BAD_ROW_KEY = "row_key 写法不对：通用更正填“单据类型:单号”�
 _TARGET_OUT_OF_SCOPE = "目标单据没有关联这件待办、原始消息或本批读单选定的正式单据，请先核对原单。"
 
 
+def _row_documents(spec: Any, row_key: str) -> list[tuple[str, str]]:
+    """专门数据集的一个行号指的是哪张单；一个入口管几类单的，几类都列上，单号是哪类查了才知道。"""
+    kinds = getattr(spec.resolve_refs, "doctypes", None) or (getattr(getattr(spec.rows, "native", spec.rows), "doctype", ""),)
+    key = row_key.removeprefix(f"{spec.row_prefix}:")
+    return [(kind, key.partition("/")[0] if getattr(spec.rows, "parent_field", "") else key.removeprefix(f"{kind}:")) for kind in kinds]
+
+
+async def _require_new_masters(session: Any, patch: Mapping[str, Any], owner_said: bool, dataset_key: str) -> None:
+    """新建客户、货品要老板说过；供应商原件上有全称就能建（所有者 09-01）。供应商、客户先认已有的，和网页“建档并记”同一套认法。
+
+    只是写法相近的，老板说了是另一家就放行，不然问完还是建不成；同名、同税号的谁说都不建第二家（#5043）。"""
+    from backend.architecture.profile_registry import get_runtime_registry
+    from backend.modules.platform.agent_runtime.public import compiler_policy
+
+    unnumbered = get_runtime_registry().resolve_capability("master-data.identity", "is_native_id")
+    steps = patch["steps"] if isinstance(patch.get("steps"), list) else [{"patch": patch}]
+    for change in (step.get("patch") for step in steps if isinstance(step, Mapping) and not step.get("row_key")):
+        kind = str(change.get("doctype") or dataset_key) if isinstance(change, Mapping) else ""
+        if kind in _MASTERS - {"Supplier"} and not owner_said:
+            raise _RelayRefused("answer_basis_invalid", "建新客户、新货品要老板说了是新的才行：先查是不是已有那家的别的写法，不是就 ask。")
+        if kind not in {"Supplier", "Customer"} or not isinstance(said := change.get("fields"), dict):
+            continue
+        role = kind.lower()
+        name = str(said.get(f"{role}_name") or "").strip()
+        found = await compiler_policy().context_data.resolve_master_data(
+            session, "party", name, role=role, context={"identity_values": [said["tax_id"]] if said.get("tax_id") else []})
+        if found.status == "new" or owner_said and found.method in {"containment", "fuzzy"}:
+            continue
+        if (found.status, found.label) == ("role_missing", name):  # 只做过客户（供应商）的补另一边：沿用它的往来方编号，不然同一家裂成两条
+            said.update({} if unnumbered(found.entity_id) else {"bizhub_party_id": found.entity_id})
+            continue
+        there = "、".join([found.label] if found.label else [item["canonicalLabel"] for item in found.candidates[:3]])
+        raise _RelayRefused("invalid_arguments", f"账上已有“{there}”，就用这个名字，不建第二家；真是另一家就 ask。" if there else
+                            f"{role}_name 没写，或账上有几家相近的分不清：写全称再试，还不行就 ask。")
+
+
 async def _require_correction_target_in_scope(
     *, event: Mapping[str, Any], spec: Any, row_key: str, documents: set[tuple[str, str]],
     patch: Mapping[str, Any], task_key: str, create: bool = False, owner_answer: bool = False, for_review: bool = False,
@@ -288,7 +325,8 @@ async def _require_correction_target_in_scope(
     """只按正式类型和单号核对。凭证属于同群，不等于该群的每张单都能改。
 
     ``for_review``：顶替本件卡住的那张待审另开的，前面已核过是这件的，新单本身就算有关联。为什么：厂内调拨、入库
-    没有往来方也没有上游单，续办叫它另开、这里又拒，账一直记不上（#5043）。单上写了往来方、上游单的照旧逐张核。"""
+    没有往来方也没有上游单，续办叫它另开、这里又拒，账一直记不上（#5043）。单上写了往来方、上游单的照旧逐张核。
+    新建供应商、客户、货品不核关联：它们身上没有别的单可关联，以前一律被拒，手册写着能建却建不成；归 ``_require_new_masters`` 管。"""
     from backend.modules.platform.agent_runtime.public import LINKED_DOCS_METHOD
     from backend.modules.platform.evidence.public import edit_field_validators
     from backend.modules.platform.operations.public import ErpClient
@@ -343,7 +381,7 @@ async def _require_correction_target_in_scope(
                 bound = new_links(change.get("fields") or {}, change.get("tables") or {}, kind)
                 if in_house and not key and kind and not change.get("from") and not (change.get("fields") or {}).get("company"):
                     unstated.add(kind)
-                if not in_house and not key and kind and not bound and not for_review and not change.get("from") and not (event.get("scope") == spec.key and event.get("reference_type") == kind):
+                if not in_house and not key and kind and kind not in _MASTERS and not bound and not for_review and not change.get("from") and not (event.get("scope") == spec.key and event.get("reference_type") == kind):
                     raise _RelayRefused("target_out_of_scope", _TARGET_OUT_OF_SCOPE)
             for ref in refs:
                 dt, _, name = str(ref).strip().removeprefix("erpnext.document:").partition(":")
@@ -369,7 +407,7 @@ async def _require_correction_target_in_scope(
                 raise _RelayRefused("target_out_of_scope", _TARGET_OUT_OF_SCOPE)
         if not create or parent:
             if not (spec.key == event.get("scope") and key and key == str(event.get("object_id") or "")):
-                refs = {(dt, key.partition("/")[0] if parent else key.removeprefix(f"{dt}:")) for dt in types}
+                refs = set(_row_documents(spec, key))
                 if office or not refs.intersection(documents):
                     name = key.partition("/")[0] if parent else next((key.removeprefix(f"{dt}:") for dt in types if key.startswith(f"{dt}:")), key)
                     target = (types[0], name)
@@ -386,7 +424,9 @@ async def _require_correction_target_in_scope(
     # 从已有单据生成、对冲、拆批、合并和多步里的每张旧单，分别核正式链接，不通过同名往来方传递授权。
     if office and (not settings.erpnext_company or (documents and (not parties <= documents or targets & documents))):
         raise _RelayRefused("target_out_of_scope", _TARGET_OUT_OF_SCOPE)
-    missing = (targets | parties) - documents
+    # 这件自己刚写成的单也算在范围里，只认这几张，不沿它们往外找。为什么：票没有采购可挂，值班台补了采购再把票挂上去，
+    # 被当成不相干的单拒掉（12-27，#5043）。
+    missing = (targets | parties) - documents - event["written"]
     if missing or unstated:
         erp = ErpClient.from_settings()
         try:
@@ -842,10 +882,9 @@ def _build_duty_desk_handlers(
                     if not reply:
                         raise _RelayRefused("invalid_arguments", "凭来源证据办要在 answer_text 写一句来源核对结论。")
                 opening = str(patch.get("doctype") or clean_dataset_key)
-                master = create and opening in _MASTERS
-                if master and evidence_ids and opening != "Supplier":  # 供应商例外：原件上有全称就能建（所有者 09-01）
-                    raise _RelayRefused("answer_basis_invalid", "建新客户、新货品要老板说了是新的才行：先查是不是已有那家的别的写法，不是就 ask。")
-                waiting = await open_wechat_reviews(event, opening) if create and not master else {}
+                if create:
+                    await _require_new_masters(session, patch, evidence_ids is None, clean_dataset_key)
+                waiting = await open_wechat_reviews(event, opening) if create and opening not in _MASTERS else {}
                 replaced = int(review_id or 0) or next((number for number in waiting if (str(claim_token).strip(), number) in program_stuck), 0)
                 if waiting and (replaced not in waiting or (str(claim_token).strip(), replaced) not in program_stuck):
                     # 为什么挡：单另开了、待审还停着，老板再点一次就记两遍（#4823）。
@@ -894,7 +933,8 @@ def _build_duty_desk_handlers(
                 # 有些负责方已同步关单。留痕失败不能把已落账误报成失败，诱发重复写入。
                 try:
                     async with sf() as session:
-                        await add_note(session, task_id=task_id, claim_token=claim_token, readback_verified=True,
+                        written = result.get("documents") or [":".join(ref) for ref in _row_documents(spec, str(result.get("row_key") or clean_row_key))]
+                        await add_note(session, task_id=task_id, claim_token=claim_token, readback_verified=written,
                                        note=f"更正已写入并回读：{result.get('row_key') or clean_row_key}")
                 except Exception:
                     logger.warning("更正已回读，待办已关闭或进度未写入", exc_info=True)

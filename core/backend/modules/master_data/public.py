@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .contracts import is_master_data_ref
+from .contracts import is_master_data_ref, is_native_id
 from .matching import normalize_identity
 from .name_types import NAME_TYPES, NameType, scope_key
 from .policy import default_normalize_name, normalize_business_identifier
@@ -38,6 +38,7 @@ __all__ = [
     "read_party",
     "MasterDataError",
     "is_master_data_ref",
+    "is_native_id",
     "default_normalize_name",
     "normalize_business_identifier",
     "normalize_identity",
