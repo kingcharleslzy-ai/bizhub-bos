@@ -17,7 +17,8 @@ import time
 OFFSITE_ALERT_SECONDS = 259200  # 72h without a successful offsite upload
 LOCAL_ALERT_SECONDS = 172800  # two missed nightly local backups
 BACKUP_ALERT_TEXT = {
-    "offsite_backup_overdue": "异地备份已超过 72 小时没有成功（或还没配置）。记账照常可用，请尽快配好或修复异地备份",
+    "offsite_backup_missing": "还没有配异地备份，这台机器整个坏了，账就找不回来。让帮您装的 AI 助手照运维手册“备份”那一节配好，就不再提醒",
+    "offsite_backup_overdue": "异地备份已超过 72 小时没有成功。记账照常可用，请尽快修好异地备份",
     "local_backup_overdue": "本机每晚备份最近没有成功，请在服务器运行 sudo ./bizhubctl backup 查看原因",
 }
 RESERVED_SERVICE_SLUGS = frozenset({"bizhub-readonly", "bizhub-task", "bizhub-ingress", "bizhub-direct", "bizhub-gateway"})
@@ -157,21 +158,25 @@ def backup_health(record, *, business_open, now=None):
                                       _timestamp(record.get("grace_until")))
     in_grace = bool(business_open and grace_ts is not None and now < grace_ts)
     offsite_fresh = offsite_ts is not None and now - offsite_ts < OFFSITE_ALERT_SECONDS
+    offsite_status = offsite.get("status") or ("ok" if legacy_ok else "not_configured")
     alerts = []
     if business_open and not in_grace:
-        if not offsite_fresh:
-            alerts.append("offsite_backup_overdue")
+        if not offsite_fresh:  # 没配和没成功是两回事，没配的不说成备份失败
+            alerts.append("offsite_backup_missing" if offsite_status == "not_configured" else "offsite_backup_overdue")
         if local.get("status") == "failed" or (local_ts is not None and now - local_ts >= LOCAL_ALERT_SECONDS):
             alerts.append("local_backup_overdue")
+    message = "；".join(BACKUP_ALERT_TEXT[a] for a in alerts) or None
+    if alerts == ["offsite_backup_missing"] and local.get("status") == "ok":
+        message = "本机备份正常，" + message
     return {
         "grace_until": record.get("grace_until") if grace_ts is not None else None, "in_grace": in_grace,
         "local_backup": {"status": local.get("status") or "never", "last_ok_at": local.get("last_ok_at"),
                          "keep": local.get("keep")},
-        "offsite_backup": {"status": offsite.get("status") or ("ok" if legacy_ok else "not_configured"),
+        "offsite_backup": {"status": offsite_status,
                            "last_ok_at": offsite_at, "fresh": offsite_fresh},
         "restore_drill": {"status": drill.get("status") or "never", "at": drill.get("at"), "mode": drill.get("mode")},
         "offsite_verified": bool(record.get("offsite_verified") is True and offsite_fresh),
-        "alerts": alerts, "alert_message": "；".join(BACKUP_ALERT_TEXT[a] for a in alerts) or None,
+        "alerts": alerts, "alert_message": message,
     }
 
 
@@ -189,8 +194,8 @@ def public_backup_status():
     point = record.get("recovery_point")
     return {
         "version": record.get("version"), "site_stage": stage, "business_open": stage == "live",
-        # A live site with any backup alert reports "failed": the management page shows its red banner.
-        "status": "failed" if health["alerts"] else status,
+        # A backup that did not succeed reports "failed"; an offsite copy never set up is only a reminder.
+        "status": "failed" if set(health["alerts"]) - {"offsite_backup_missing"} else status,
         "gap": "since recovery_point" if status == "ok" else "unknown",
         "recovery_point": point if isinstance(point, str) else None,
         "rehearsal": record.get("rehearsal") is True, "backup_overdue": bool(health["alerts"]), **health,

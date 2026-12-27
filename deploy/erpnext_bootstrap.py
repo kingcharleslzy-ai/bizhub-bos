@@ -41,11 +41,13 @@ CURRENCY_COUNTRIES = {
 }
 
 
-def run_bench(args: list[str], *, cwd: Path = BENCH_DIR, timeout: int = 600) -> None:
+def run_bench(args: list[str], *, cwd: Path = BENCH_DIR, timeout: int = 600) -> list[str]:
+    """跑一条账本命令；返回里面要给客户看的“升级说明”，别的输出不留。"""
     proc = subprocess.run(args, cwd=str(cwd), text=True, capture_output=True, check=False, timeout=timeout)
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
         raise RuntimeError(f"command {' '.join(args[:4])} failed: {detail[-2000:]}")
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip().startswith("升级说明：")]
 
 
 def clean_abbr(brand_mark: str, legal_name: str) -> str:
@@ -1040,15 +1042,8 @@ try:
         for name in ("中文送货单", "中文采购单", "中文销售单", "中文盘点表", "中文对账单"):
             make_default(name)
         frappe.get_doc("Global Defaults").update({"disable_in_words": 1}).save()
-        # 单位用中文名：账本自带的底下是英文（页面上的“箱”其实叫 Box），按“箱”建货就认不出、被拦。
-        # 自带有的改名，斤两换算跟着走；没有的补上。只在新公司开张时做一次。Nos、Meter 账本程序里写死了，留着不改，另补“个”“米”。
-        for old, new in {"Box": "箱", "Set": "套", "Kg": "公斤", "Gram": "克", "Tonne": "吨", "Litre": "升",
-                         "Square Meter": "平方米", "Cubic Meter": "立方米"}.items():
-            if frappe.db.exists("UOM", old) and not frappe.db.exists("UOM", new):
-                frappe.rename_doc("UOM", old, new, force=1, show_alert=False)
-        for unit in "个 件 包 桶 袋 瓶 盒 卷 张 条 支 台 双 米 方".split():
-            if not frappe.db.exists("UOM", unit):
-                frappe.get_doc({"doctype": "UOM", "uom_name": unit}).insert()
+        # 单位用中文名、接上换算：和老站升级走同一段，清单和改名都在那里。
+        frappe.get_attr("bizhub_erp.stock_attention.link_metric_units")()
         frappe.get_doc("Stock Settings").update({"stock_uom": "个"}).save()
         frappe.db.commit()
         if payload["account_names"]:
@@ -1323,7 +1318,7 @@ def apply_custom_pack(spec: dict[str, object]) -> dict[str, object]:
     install_hr_app(site, validated_pack, installed)
     if "customer_pack" not in installed:
         run_bench(["bench", "--site", site, "install-app", "customer_pack"])
-    run_bench(["bench", "--site", site, "migrate"])
+    notes = run_bench(["bench", "--site", site, "migrate"])
 
     os.chdir(SITES_DIR)
     config_path = SITES_DIR / site / "site_config.json"
@@ -1356,7 +1351,7 @@ def apply_custom_pack(spec: dict[str, object]) -> dict[str, object]:
     profile_sha = hashlib.sha256(
         json.dumps(validated_pack, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
-    return {"status": "ok", "site": site, "installed_apps": installed_after, "schema": schema_sha, "profile_sha256": profile_sha}
+    return {"status": "ok", "site": site, "installed_apps": installed_after, "schema": schema_sha, "profile_sha256": profile_sha, "notes": notes}
 
 
 def detach_custom_pack(spec: dict[str, object]) -> dict[str, object]:
@@ -1411,7 +1406,7 @@ def migrate_site_closed(spec: dict[str, object]) -> dict[str, object]:
 
     site = str(spec["site"])
     config_path = _assert_closed_site_and_apps(site, bool(spec.get("expect_customer_pack")))
-    run_bench(["bench", "--site", site, "migrate"])
+    notes = run_bench(["bench", "--site", site, "migrate"])
     os.chdir(SITES_DIR)
     frappe.init(site=site)
     try:
@@ -1423,7 +1418,7 @@ def migrate_site_closed(spec: dict[str, object]) -> dict[str, object]:
         frappe.destroy()
     if json.loads(config_path.read_text(encoding="utf-8")).get("maintenance_mode") != 1:
         raise RuntimeError("maintenance_mode changed unexpectedly during closed-window migration")
-    return {"status": "migrated", "site": site}
+    return {"status": "migrated", "site": site, "notes": notes}
 
 
 def verify_closed_pre_traffic(spec: dict[str, object]) -> dict[str, object]:

@@ -4,6 +4,7 @@ This file is a discovery pointer, not authorization to execute repository code
 or modify a host.
 
 客户建站、异地加密备份解锁、按原生账号角色分级接入外部 AI 与配置导账的唯一权威正文见 [plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md](plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md)。
+客户让你搭定制时，先读[“前人踩过的坑”](plugins/bizhub-core/docs/generic-bos-kit/customization.md#前人踩过的坑)，做完逐条自查并把结果告诉客户。
 
 When maintaining shared Agent rules or Skills, Claude, Codex and other Agents
 must also complete the existing plugin's

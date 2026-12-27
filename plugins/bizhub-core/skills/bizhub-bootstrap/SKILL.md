@@ -66,6 +66,8 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
 
 ## 第二部分：建站定制与数据导入标准闭环（第 0 步 ～ 第 6 步）
 
+**客户让你搭定制时**，动手前先读[“前人踩过的坑”](../../docs/generic-bos-kit/customization.md#前人踩过的坑)；做完照每条的“验”逐条自查，把结果告诉客户。
+
 ### 第 0 步：看 `site_stage`，由管理员显式开放业务
 
 在尝试任何登录、配置或导入前，先读取公开状态接口 `GET https://<客户域名>/backup-status.json`（或调 `bizhub-mcp` 的 `bizhub_backup_status`），按 `site_stage` 引导：
@@ -77,7 +79,7 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
   - `local_backup`：本机每晚备份（默认保留最近 7 份）；
   - `offsite_backup`：异地加密备份（客户配了 `/etc/bizhub/restic.env` 才有，配了就本机＋异地双备）；
   - `restore_drill`：恢复演练有没有做过（可选，管理员随时自己跑）。
-  若 `alerts` 非空（新站宽限过后异地备份 72 小时没成功，或本机备份失败），`status` 会变成 `"failed"`，管理页顶上挂红条，值班台会收到一条“备份提醒”待办。**这时记账照常，不拦写**；用大白话把 `alert_message` 转告用户，按同版本 `docs/operations.md` 帮他配好或修复备份。
+  若 `alerts` 非空（新站宽限过后还没配异地备份、异地备份 72 小时没成功，或本机备份失败），管理页顶上会挂出 `alert_message` 那句话（没配异地备份的不算失败，其余 `status` 会变成 `"failed"`），值班台会收到一条“备份提醒”待办。**这时记账照常，不拦写**；用大白话把 `alert_message` 转告用户，按同版本 `docs/operations.md` 帮他配好或修复备份。
 - `"recovered_paused"`：灾备还原后的暂停核对态。须由管理员核清断点并显式批准 `--promote-recovery` 后才恢复写入。
 - `"unknown"`：状态文件读不到。不要当成新站重装，先在目标机运行 `sudo ./bizhubctl status` 看原因。
 
@@ -125,7 +127,7 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
 1. **业务开关**：先核对[26 项 ERPNext `v16.61.0` 官方配置只读查证表](references/erpnext-v16-official-settings.md)，用 `update_document` 调整 `Company`、`Selling Settings`、`Buying Settings`、`Stock Settings`、`Accounts Settings` 及税率模板（`Sales/Purchase Taxes and Charges Template`）。
 2. **选填自定义栏在 `/app/` 日常页面显示（`customFormFields`）**：
    - 用 `create_document("Custom Field", ...)` 在目标单据（如 `Item`）创建自定义栏（建议 `custom_` 前缀）；
-   - 日常 `/app/` 表单默认只自动兜底显示无默认值的必填栏。为了让**选填自定义栏（`reqd=0`）**也在 `/app/` 新建/编辑抽屉原生显示，准备纯数据 JSON 文件（严禁含任何密钥）并在目标机执行：
+   - 日常 `/app/` 表单默认只自动兜底显示无默认值的必填栏。为了让**选填自定义栏（`reqd=0`）**也在 `/app/` 新建、编辑抽屉里显示，准备纯数据 JSON 文件（严禁含任何密钥）并在目标机执行：
      ```bash
      cat > /tmp/profile-fields.json <<'JSON'
      {
@@ -139,6 +141,8 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
      sudo ./bizhubctl set-profile /tmp/profile-fields.json
      ```
      （`bizhubctl set-profile` 在 Python 内校验纯数据结构并增量合并调用 `update_site_config`，**严禁把原始 JSON 传给 `bench set-config -p`**！）
+   - 存好后**等一分钟再刷新网页**，早了看到的还是旧样子。
+   - 哪里看得到，照实告诉老板：“新建客户”“改客户资料”里能填；订单、发货单点“更正”那一页看得到，已入账的订单上只能看；货品点开能看，不能改。**“录入”页开单时不显示**，要在开单时填的，请他到账本后台（`/desk`）的表单里填，或由你代填。
 3. **送货单/订单打印历史快照固化（`fetch_from`）**：
    凡需打印在订单或送货单上的货品扩展属性（如图号、材质），必须在 `Sales Order Item` / `Delivery Note Item` 同步建同名自定义栏，并设官方属性 `fetch_from = "item_code.<自定义栏名>"`、`fetch_if_empty = 1`，再配置 `Print Format`。这样开单时自动带出并永久固化在当次明细行上，日后改货品档案不会篡改历史已发单据。
 4. **两条硬防线（配置后必核）**：
