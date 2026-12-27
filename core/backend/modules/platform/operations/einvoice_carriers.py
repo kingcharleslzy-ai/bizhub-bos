@@ -35,7 +35,6 @@ MAX_PDF_PAGES = 10
 MAX_PDF_ATTACHMENTS = 8
 MAX_PDF_CONTENT_BYTES = 2 * 1024 * 1024
 _CENT = Decimal("0.01")
-_STRUCTURED = ("xml", "ofd_attachment", "pdf_attachment")
 
 # 本地名（去命名空间、转小写、去 - 和 _）→ 字段；同一字段按先后取第一个有值的。
 _ALIASES = {
@@ -90,7 +89,7 @@ class Carrier:
     sha256: str
     container: str                 # xml / pdf / ofd / unknown
     status: str                    # parsed / needs_supplement / rejected
-    source: str = ""               # xml / pdf_attachment / pdf_text / ofd_attachment
+    source: str = ""               # xml / pdf_attachment / pdf_text / pdf_layout / ofd_attachment
     face: InvoiceFace | None = None
     reason: str = ""
     verified: bool = False         # 永远 False：不验签、不把二维码当验真
@@ -180,12 +179,24 @@ _PDF_PATTERNS = {
 }
 _PDF_SUM = re.compile(r"合计[¥￥]?(-?[\d,]+\.\d{2})[¥￥]?(-?[\d,]+\.\d{2})")
 _PDF_PARTY = re.compile(r"名称[:：]([^:：]{2,60}?)(?:统一社会信用代码/纳税人识别号|纳税人识别号|统一社会信用代码)[:：]([0-9A-Z]{15,20})")
+# 税务局数电票按位置排好是固定的几行：开票日期、左购右销的名称、税号，后面单独一行合计，下面紧挨价税合计（客运票中间多一张出行人表）。
+# 一行不差才认，不猜：名称折成两行的、品名和备注里写着“合计”的都对不上；税额印着星号（免税、不征税）才算 0。
+_PDF_ROWS = re.compile(
+    r"开票日期[:：](.*)\n(?:共\d+页第\d+页\n)?购名称[:：]([^:：\n]+?)销名称[:：]([^:：\n]+)\n买售\n方方\n"
+    r"信统一社会信用代码/纳税人识别号[:：]([0-9A-Z]{15,20})信统一社会信用代码/纳税人识别号[:：]([0-9A-Z]{15,20})\n息息\n"
+    r"(?:.*\n)*?合计[¥￥](-?[\d,]+\.\d{2})(?:[¥￥](-?[\d,]+\.\d{2})|\*+)\n"
+    r"(?:出行人.*\n(?:.*\n)*?)?价税合计[（(]大写[）)].*[（(]小写[）)][¥￥](-?[\d,]+\.\d{2})")
 
 
-def parse_pdf_text(text: str) -> InvoiceFace | None:
-    """版式文字：去掉空白后按票面标签取；双方按出现先后记为购买方、销售方（数电票版式左购右销），方向由本方税号再定。"""
+def parse_pdf_text(text: str, *, by_position: bool = False) -> InvoiceFace | None:
+    """版式文字：去掉空白后按票面标签取；双方按出现先后记为购买方、销售方（数电票版式左购右销），方向由本方税号再定。
+    by_position 是按位置排好的文字，双方和合计只认写明的那几行。"""
     flat = re.sub(r"\s", "", text or "")
     values = {key: (pattern.search(flat).group(1) if pattern.search(flat) else "") for key, pattern in _PDF_PATTERNS.items()}
+    if by_position:
+        rows = _PDF_ROWS.search(re.sub(r"\s*\n\s*", "\n", re.sub(r"[^\S\n]+", "", text or "")))
+        return _face_from_values(values | dict(zip(("date", "buyer_name", "seller_name", "buyer_tax_id", "seller_tax_id", "net", "tax", "total"),
+                                                   rows.groups("0.00")))) if rows else None
     if match := _PDF_SUM.search(flat):
         values["net"], values["tax"] = match.groups()
     parties = _PDF_PARTY.findall(flat)
@@ -377,13 +388,22 @@ def _read_pdf(content: bytes, carrier: Carrier) -> Carrier:
         budget = sum(_stream_length(page.get("/Contents")) for page in reader.pages if page.get("/Contents") is not None)
         if budget > MAX_PDF_CONTENT_BYTES:
             raise CarrierRejected("PDF 页面内容过大")
-        text = "\n".join(page.extract_text() or "" for page in reader.pages)
+        # 先用 pypdf 自带的按位置排版读：税务局下载的数电票先存全部标签、再存全部数值，照存的顺序读对不上。对不上版式的再照存的顺序读。
+        for mode, source in (("layout", "pdf_layout"), ("plain", "pdf_text")):
+            try:
+                text = "\n".join(page.extract_text(extraction_mode=mode) or "" for page in reader.pages)
+            except (PdfReadError, ValueError, LookupError, ArithmeticError, TypeError, AttributeError):
+                continue   # 如零号字排不出位置
+            numbers = _PDF_PATTERNS["number"].findall(_PDF_PATTERNS["original_number"].sub("", re.sub(r"\s", "", text)))
+            if len({number for number in numbers if len(number) in (8, 20)}) > 1:   # 不然两张票的字段会拼成一张；税票的号是 8 位或 20 位，别的位数是对方系统的号
+                return replace(carrier, reason="一个文件里有几张票，请一张票一个文件传")
+            if face := parse_pdf_text(text, by_position=mode == "layout"):
+                return replace(carrier, status="parsed", source=source, face=face)
     except CarrierRejected:
         raise
     except (PdfReadError, ValueError, KeyError, TypeError, AttributeError):
         return replace(carrier, reason="PDF 读不出文字，请补同票 XML 或清晰图")
-    face = parse_pdf_text(text)
-    return replace(carrier, status="parsed", source="pdf_text", face=face) if face else carrier
+    return carrier
 
 
 @dataclass
@@ -396,15 +416,11 @@ class Ticket:
     status: str = "ready"          # ready / conflict / subject_mismatch / layout_only
     reason: str = ""
 
-    @property
-    def structured(self) -> bool:
-        return any(carrier.source in _STRUCTURED for carrier in self.carriers)
-
 
 def group_tickets(carriers: list[Carrier], own_tax_id: str) -> tuple[list[Ticket], list[Carrier], list[Carrier]]:
     """归并同票多载体：返回（票、需补件或拒收的原件、重复上传的同一文件）。
     结构化载体优先作票面；几份载体要素不一致整张进待审，不挑一个覆盖（合议 6.1）。
-    只有版式文字时双方按“左购右销”读，方向仍由本方税号定，标明未经结构化核对。"""
+    只有版式文字、双方按“左购右销”先后读的，方向仍由本方税号定，标明未经结构化核对；按位置读的票面写明了购、销，不会读反，照常往下走。"""
     own = str(own_tax_id or "").strip().upper()
     seen: set[str] = set()
     tickets: dict[str, Ticket] = {}
@@ -420,10 +436,10 @@ def group_tickets(carriers: list[Carrier], own_tax_id: str) -> tuple[list[Ticket
         ticket = tickets.setdefault(carrier.face.number, Ticket(carrier.face.number, "unknown", carrier.face))
         ticket.carriers.append(carrier)
     for ticket in tickets.values():
-        structured = [c for c in ticket.carriers if c.source in _STRUCTURED]
-        ticket.face = (structured or ticket.carriers)[0].face
+        labeled = sorted((c for c in ticket.carriers if c.source != "pdf_text"), key=lambda c: c.source == "pdf_layout")
+        ticket.face = (labeled or ticket.carriers)[0].face
         if len({c.face.comparable() for c in ticket.carriers}) > 1 \
-                or len({c.face.seller_tax_id for c in structured}) > 1:
+                or len({c.face.seller_tax_id for c in labeled}) > 1:
             ticket.status, ticket.reason = "conflict", "同一张票的几份载体金额、日期或税号不一致，进待审"
             continue
         if own and own == ticket.face.seller_tax_id:
@@ -433,7 +449,7 @@ def group_tickets(carriers: list[Carrier], own_tax_id: str) -> tuple[list[Ticket
         else:
             ticket.status, ticket.reason = "subject_mismatch", "购销双方都不是本公司税号，不归本公司"
             continue
-        if not structured:
+        if not labeled:
             # 版式文字左右可能读反，方向和对方不能只凭它定：请本人确认或补同票 XML。
             ticket.status, ticket.reason = "layout_only", "只有版式文字，票面未经结构化税务数据核对，请确认或补同票 XML"
     return list(tickets.values()), leftovers, duplicates

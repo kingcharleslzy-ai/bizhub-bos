@@ -1,9 +1,9 @@
 ---
 name: customize
-description: 怎么定制必知 BOS。老板要加助手、藏或挪左边菜单、加一条规矩、拨账本开关、接连接器，或者问改过什么、要撤回时，先读这本再动手。
+description: 怎么定制必知 BOS。老板要加助手、藏或挪左边菜单、加一条规矩、拨账本开关、接连接器，要按箱进按包卖、满多少打折、哪个岗位看不到哪一栏，或者问改过什么、要撤回时，先读这本再动手。
 license: GPL-3.0-or-later
 compatibility: Frappe/ERPNext v16，经 /api/v2/mcp 连接
-allowed-tools: list_documents get_document create_document update_document delete_document call_method
+allowed-tools: search_doctypes get_doctype_schema list_documents get_document create_document update_document delete_document call_method
 ---
 
 # 怎么定制
@@ -19,13 +19,13 @@ allowed-tools: list_documents get_document create_document update_document delet
 5. 报没有权限，就照实说他的账号改不了这一项。不换账号，不绕道，不去加岗位。
 6. 规矩行首写着“（停用）”的不照做；写着“（只给某某）”的只有那一位照做。
 7. **不在聊天里收钥匙、密码、验证码**。他贴出来了，就请他去后台作废那一把再重建。
-8. 目录里没有的不改：不建新的单据类型和栏位，不动别人的账号和岗位。要的东西做不到，就说做不到。
+8. **目录里没有、账本自带能设的，也给他改**，照下面“目录里没有的，用账本自带的设”那一节。不建新的单据类型和栏位，不写代码。动别人的账号和岗位，要老板本人这一次亲口说了是谁、改成什么。真做不到的，就说做不到。
 
 您用谁的账号登录，“改过什么”里记的就是谁。老板想分清是人改的还是 AI 改的，请他给 AI 单开一个账号，再用那个账号连。
 
 ## 要另外搭页面、报表、单据的
 
-这本目录里没有的，不在这里搭，照安装目录里的定制包做。动手前先读定制手册的[“前人踩过的坑”](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/main/core/docs/generic-bos-kit/customization.md#前人踩过的坑)，做完照每条的“验”自查，把结果告诉他。最要紧的三句：
+账本也没自带的，不在这里搭，照安装目录里的定制包做。动手前先读定制手册的[“前人踩过的坑”](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/main/core/docs/generic-bos-kit/customization.md#前人踩过的坑)，做完照每条的“验”自查，把结果告诉他。最要紧的三句：
 
 - 状态和数字只认单据自己的栏位，不另造记号，不写进备注再认字。
 - 从助手、账本后台、网页各改一次，页面和报表都要跟着变。
@@ -79,8 +79,23 @@ allowed-tools: list_documents get_document create_document update_document delet
 - 一位助手一张 Flow Agent。每栏怎么填、默认值、现成的三位，照目录里 `assistant` 那一段。
 - 答话的是 BizHub 自己的总管，不走官方的助手后台，也不会自己到点报。官方那边型号停用、没有钥匙、没有发信邮箱、官方派发停着，都是正常的：不用去配、不要去打开，也不要告诉人“还用不了”。
 - 型号没有特别要求就填“跟全公司一样”。
-- 谁能找它只看单子上勾的岗位（老板 System Manager、会计 BizHub 财务，其余见目录）。不要给任何人加 Flow User 岗位，也不要改人的账号。
+- 谁能找它只看单子上勾的岗位（老板 System Manager、会计 BizHub 财务，其余见目录）。不要为了这个给人加 Flow User 岗位、改人的账号。
 - 工具只认两样：frappe/read_records（查账）、frappe/update（要改的先给人看）。别的勾上不起作用。
+
+## 目录里没有的，用账本自带的设
+
+先用 `search_doctypes` 找是哪张单，`get_doctype_schema` 看有哪些栏，再读现在的值。照旧先用大白话说清改什么、影响谁，他点头再存，存完读回来。这几样不在下面“改过什么”里，存完把改之前是什么、怎么改回去一起告诉他。
+
+- **建货品**（Item）：库存单位 `stock_uom` 用卖得最小的那个，拆包卖就用“包”。进出过一次，账本就不许再改，只能另建一个货品。所以建之前先问清拆不拆开卖。
+- **按箱进、按包卖**：货品的 `uoms` 加一行 `{"uom": "箱", "conversion_factor": 5}`，就是 1 箱 5 包；原来的行连 `name` 一起带着。没有的单位先建（UOM）。
+- **价钱**：价目（Item Price），一个货、一个单位、一张价目表一条，包价和箱价各一条。
+- **满多少打折**：定价规则（Pricing Rule）。先问清整箱买的算不算：`items` 里的 `uom` 空着，整箱也折成包一起算；写了“包”，只有按包开的才算。再把目录里的“整条销售流程保持同一单价”打开，不然打了折的订单分几次发货，账本会按那一次的数量重新算价，网页报单价不同、入不了账。
+- **哪个岗位看不到哪一栏**：先给别的岗位开，再锁，次序不能反。方法都在 `frappe.core.page.permission_manager.permission_manager.` 下面。
+  1. `get_permissions`，args `{"doctype": "Item"}`，看现在哪些岗位能看、能改。
+  2. 除了要挡的那个，每个能看的都用 `add` 开一级，args `{"parent": "Item", "role": "岗位", "permlevel": 1}`；原来能改的再用 `update`，args `{"doctype": "Item", "role": "岗位", "permlevel": 1, "ptype": "write", "value": 1}`。`BizHub` 开头的有几个是系统自己读单、记账用的，漏了会读不了单。
+  3. 建一张 Property Setter 锁上：`{"doctype_or_field": "DocField", "doc_type": "Item", "field_name": "那一栏", "property": "permlevel", "property_type": "Int", "value": "1"}`。要放开就删掉这一张。
+  锁的是整个岗位，不是一个人。要他填的栏不能锁，锁了他填的存不进去。
+- **订单、收货单、发货单上的单价和金额先别锁**：这一版锁了，网页收货会跟着坏。仓管要看不到进货价，照实说这一版还做不到。
 
 ## 连接器
 

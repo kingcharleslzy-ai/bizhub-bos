@@ -93,8 +93,8 @@ const selfPasswordChange = ref(false)
 export const selfPasswordChangeAllowed = readonly(selfPasswordChange)
 const siteStage = ref<EffectiveSiteStage>(null)
 export const currentSiteStage = readonly(siteStage)
-const backupFailedInLive = ref(false)
-export const siteBackupWarning = readonly(backupFailedInLive)
+const backupNotice = ref('')
+export const siteBackupWarning = readonly(backupNotice)
 const genericRuntime = ref(!PUBLIC_SITE_HOSTNAME)
 export const isGenericSite = readonly(genericRuntime)
 let siteStageAbsent = Boolean(PUBLIC_SITE_HOSTNAME)
@@ -257,7 +257,7 @@ type SiteStageProbe = SiteStage | 'blocked' | 'absent' | 'transient_error'
 async function readSiteStage(): Promise<SiteStageProbe> {
   if (PUBLIC_SITE_HOSTNAME) {
     siteStage.value = null
-    backupFailedInLive.value = false
+    backupNotice.value = ''
     return 'absent'
   }
   try {
@@ -274,7 +274,7 @@ async function readSiteStage(): Promise<SiteStageProbe> {
       const contentType = (response.headers.get('content-type') || '').toLowerCase()
       if (!response.ok || !contentType.includes('application/json')) {
         siteStage.value = 'blocked'
-        backupFailedInLive.value = false
+        backupNotice.value = ''
         genericRuntime.value = true
         return 'blocked'
       }
@@ -283,13 +283,13 @@ async function readSiteStage(): Promise<SiteStageProbe> {
       if (typeof rawStage === 'string' && VALID_SITE_STAGES.has(rawStage as SiteStage)) {
         const resolved = rawStage as SiteStage
         siteStage.value = resolved
-        backupFailedInLive.value = resolved === 'live' && payload?.status === 'failed'
+        backupNotice.value = resolved === 'live' && typeof payload?.alert_message === 'string' ? payload.alert_message : ''
         genericRuntime.value = true
         return resolved
       }
       // 通用站缺少或返回未知 site_stage 一律 fail-closed，绝不误放欢迎页或退回无门禁登录。
       siteStage.value = 'blocked'
-      backupFailedInLive.value = false
+      backupNotice.value = ''
       genericRuntime.value = true
       return 'blocked'
     })
@@ -421,7 +421,7 @@ export function clearSession(preserveStage = false) {
   selfPasswordChange.value = false
   if (!preserveStage) {
     siteStage.value = null
-    backupFailedInLive.value = false
+    backupNotice.value = ''
   }
   sessionRevision += 1
   sessionPromise = null

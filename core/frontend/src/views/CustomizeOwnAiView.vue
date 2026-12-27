@@ -16,7 +16,7 @@ import UiFold from '../components/ui/UiFold.vue'
 // WorkBuddy 要他自己在“添加 MCP”里贴一行。为什么不叫它自己写配置文件：写了界面不刷新，显示“暂无 MCP 服务器”，点不到“信任”（12-26 真装，#5011）。步骤同公开仓安装说明。
 const ADDRESS = deskSiteUrl('/api/v2/mcp')
 const PASTE = `{"mcpServers": {"bizhub": {"type": "http", "url": "${ADDRESS}"}}}`
-const SAY = `连上我的必知 BOS（${ADDRESS}），先读里面的“怎么定制”，再听我说要改什么。`
+const SAY = `连上我的必知 BOS（${ADDRESS}），先读里面的“怎么定制”（用 get_document 打开 Flow Skill 的 bizhub_erp/customize），再听我说要改什么。`
 const copied = ref({ text: '', word: '' })
 async function copy(text: string, event: Event) {
   const line = (event.currentTarget as HTMLElement).previousElementSibling!

@@ -315,6 +315,14 @@ class Task:
         return [{"at": item["at"], "text": item["text"]} for item in self._of(store.NOTE, store.RERUN)]
 
     @property
+    def written(self) -> set[tuple[str, str]]:
+        """这件办的时候已经写成、回读过的单。只认程序写成后留的那条记号，值班台自己记的进度带不上它。"""
+        marks = [(item["meta"].get("readback_verified"), item["text"]) for item in self._of(store.NOTE)]
+        # 12-28 换版前留的记号只写了“是”，单号在同一条里。
+        names = [name for mark, text in marks if mark for name in (mark if isinstance(mark, list) else [text.partition("：")[2]])]
+        return {(kind, number) for kind, _, number in (name.partition(":") for name in names) if kind and number}
+
+    @property
     def owner_words(self) -> list[dict[str, Any]]:
         return [{"id": item["id"], "at": item["at"], "channel": item["meta"].get("channel"), "text": item["text"],
                  "event_key": self.event.get("event_key")} for item in self._of(store.OWNER)]
@@ -1806,7 +1814,7 @@ async def claimed_owner_reply(
 
 async def _claimed(db: AsyncSession, task_id: str, claim_token: str, *, whole: bool = False) -> Task:
     """还在手上的这一件。已经自己办掉的那几张不再算进来，问老板、交结果、叫重读都照剩下的记，不然刚问完又当成“情况变了”
-    领回来重问；``whole`` 给核范围用：领到手的每一张都算，办掉的也要能回读。"""
+    领回来重问；``whole`` 给核范围用：领到手的每一张都算，办掉的也要能回读，办的时候自己写成的单也带上。"""
     key = str(task_id or "")
     rows = await store.read_todos([key]) or await store.read_todos([key], statuses=("Closed",))
     if not rows:
@@ -1827,7 +1835,7 @@ async def _claimed(db: AsyncSession, task_id: str, claim_token: str, *, whole: b
         if current is None and await _source_state(db, get_runtime_registry(), bound) == "active":
             raise ValueError("邮件审核已换轮或当前轮无法核实，请重新领取")
     task.now = (current or saved).get("fingerprint")
-    task.event = bound
+    task.event = {**bound, "written": task.written} if whole else bound
     if not whole and current and bound.get("members") and (closed := _member_keys(bound) - _member_keys(current)):
         task.event = _joined({**bound, "owner_todo_keys": current.get("owner_todo_keys") or []},
                              [item for item in bound["members"] if str(item["event_key"]) not in closed])
@@ -1844,7 +1852,7 @@ def _clean(value: Any, *, name: str, limit: int) -> str:
 
 
 async def add_note(db: AsyncSession, *, task_id: str, claim_token: str, note: str = "", release: bool = False,
-                   rerun: bool = False, readback_verified: bool = False, party: str = "", after: str = "",
+                   rerun: bool = False, readback_verified: bool | list[str] = False, party: str = "", after: str = "",
                    down: bool = False) -> dict[str, Any]:
     """记一笔；``release`` 放下这件事（下次再领），不交结果；``party`` 登记这张对账表是哪一家（``name_office_party``）。
     放下时 ``after`` 写在等哪一件（那件的 task_id），那件办完才再领；``down`` 是大模型断线、循环替它放下的，不占次数。"""
