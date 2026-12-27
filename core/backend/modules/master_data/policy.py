@@ -1,6 +1,6 @@
 """主数据标准流程的固定挂钩位置。
 
-通用流程只认这里声明的口子；客户特有的措辞规则（名称归一、本公司名称、错字容忍、
+通用流程只认这里声明的口子；客户特有的措辞规则（名称归一、本公司名称、
 额外的主数据种类、写之前的附加检查）由客户在自己的模块里给出一份策略交进来。
 不给时用下面的通用默认。
 """
@@ -46,7 +46,7 @@ ExtraSearch = Callable[[sqlite3.Connection, "MasterDataPolicy", str, str, str], 
 @dataclass(frozen=True)
 class MasterDataPolicy:
     name_types: Mapping[str, NameType] = field(default_factory=lambda: dict(NAME_TYPES))
-    # 名称比较键（往来方为“核心名”，产品可折叠易混字）。
+    # 名称比较键（产品可折叠易混字）。
     normalize_name: Callable[[str, object], str] = default_normalize_name
     # 别名存库的键；默认与名称身份归一相同。
     normalize_alias: Callable[[str, object], str] = lambda _entity_type, value: normalize_identity(value)
@@ -73,10 +73,6 @@ class MasterDataPolicy:
     erpnext_product_parent_group: str = "All Item Groups"
     # 全量历史站规格的老“家族键”：成员货品“规格家族”栏指的那张词表单据 → 家族键（不是家族组给空）；不给就不派生。
     erpnext_spec_family_key: Callable[[Mapping[str, Any]], str] | None = None
-    # 往来方错字容忍：(核心名最大长度, 允许的编辑距离) 有序表；默认只认核心名完全相同。
-    party_fuzzy_distance_by_length: tuple[tuple[int | None, int | None], ...] = ((None, 0),)
-    party_fuzzy_min_gap: int = 1
-    fuzzy_alias_origin: str = "auto_fuzzy_unique"
     # 往来方名称“包含”匹配的门槛，以及正式名后面可省略的公司类型词。
     party_contains_min_score: float = 0.78
     alias_contains_min_score: float = 0.82

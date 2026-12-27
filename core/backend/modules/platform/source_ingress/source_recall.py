@@ -760,6 +760,13 @@ def _has_reader() -> bool:
     return bool(settings.erpnext_reader_agent_api_token) or not settings.generic_runtime
 
 
+async def _being_read(message_id: int) -> bool:
+    """正读着、正记着的先只标撤回，读完再由 ``settle_recalls`` 照规则办：这会儿账上还没有它的单，几秒后就记出来了，现在收掉就没人问。"""
+    return any(batch.lease_expires_at is None or batch.lease_expires_at > message_store.utc_now()
+               for _, batch in await source_cluster_store.source_history(
+                   source_refs=[f"wechat:{message_id}"], statuses=("running", "awaiting_owner_apply", "promotion_running")))
+
+
 async def recall_message(message_id: int, *, at: datetime, original_id: str) -> None:
     """通用收件口说这条撤回了（``at`` 是业务时间）。账和待审都用读单员自己的账号办，单本来就是它记的。"""
     message = await message_store.get_message(message_id, with_links=_has_reader())
@@ -769,6 +776,11 @@ async def recall_message(message_id: int, *, at: datetime, original_id: str) -> 
         await message_store.save_message(message)
         return
     with acting_agent("reader_agent"):
+        if await _being_read(message_id):
+            if message.parse_status not in RECALL_STATUSES:
+                message.parse_status = "recalled"
+                await message_store.save_message(message)
+            return
         buf = MessageBuffer()
         buf.mark(message)
         await mark_planned_message_recalled(buf, {"existing_match": {"id": message_id}, "recall": {
@@ -777,7 +789,9 @@ async def recall_message(message_id: int, *, at: datetime, original_id: str) -> 
 
 
 async def settle_recalls() -> None:
-    """通用收件口每分钟顺带收一次：撤回后马上重发、已经挂到同一笔的，单子已经作废的，把开着的复核收掉。"""
+    """通用收件口每分钟顺带收一次：撤回后马上重发、已经挂到同一笔的，单子已经作废的，把开着的复核收掉；只标了撤回的（网页上撤的、撤的时候正读着的），照同一套规则办完。
+
+    只办一天内撤的：以前的版本撤回不动账，老早撤过、人已经处理好的，升级后不回头去作废。"""
     if not _has_reader():
         return
     async with message_store.ingress_lock():  # 看完到收掉之间，不能又有一条撤回并进来被一起收了
@@ -785,3 +799,7 @@ async def settle_recalls() -> None:
             buf = MessageBuffer()
             await _settle_recall_reviews(buf, apply=True)
             await buf.flush()
+        for message in await message_store.list_messages(groups=[message_store.DIRECT_GROUP], states=RECALL_STATUSES, with_content=False):
+            at = datetime.fromisoformat(str(message.modified))
+            if message.parsed_type != "source_recall" and at > message_store.business_time(message_store.utc_now()) - timedelta(days=1):
+                await recall_message(message.id, at=at, original_id=message.source["external_id"])

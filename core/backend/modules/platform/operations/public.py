@@ -167,7 +167,7 @@ _ERPNEXT_CLIENT_EXPORTS = frozenset({
     "digest", "base_key", "identity_of", "legacy_row_of", "source_key_patterns", "MIGRATION_KEY_PREFIX", "clock_text", "native_history_from", "full_history_reader", "full_history_writer",
     "entity_dimension", "entity_of", "UNSPECIFIED_ENTITY",
     "payment_mode_name", "enabled_payment_modes", "chosen_payment_mode", "unverified_mode_note",
-    "payment_together", "recorded_question",
+    "payment_together", "recorded_question", "book_payment",
     "item_group_for", "item_group_tree_actions", "expire_item_price_action", "free_line_fields",
     "native_revision_actions",
     "current_amendment", "current_amendment_lines", "with_amendments", "prior_name_target", "prior_line_target", "resolve_prior_name", "resolve_prior_reference", "remap_prior_names",

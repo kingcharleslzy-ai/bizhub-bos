@@ -14,6 +14,7 @@ from .business_agent_owner_execution import (
     CandidateExecution,
     _decision_inputs,
     _execute_candidate,
+    _is_recalled_wechat_message,
     adopt_journal_numeric_identity,
     _reconcile_execution_sources,
     _verify_multi_candidate_owner_effects,
@@ -76,18 +77,16 @@ QUEUED_SOURCE_PARSE_STATUS = "agent_pending"
 
 
 async def _sources_settled_while_reading(
-    db: AsyncSession, scoped_sources: dict[int, str | None] | None,
-) -> frozenset[str]:
-    """定向重读的来源里，读的期间已被别处办掉的（不再是排队时那一份、也不在排队状态）。"""
+    db: AsyncSession, source_refs: set[str], scoped_sources: dict[int, str | None] | None,
+) -> tuple[frozenset[str], frozenset[str]]:
+    """读的期间已经不用记的来源：撤回了的；定向重读的里被别处办掉的（不再是排队时那一份、也不在排队状态）。"""
 
-    if not scoped_sources:
-        return frozenset()
     from .original_source_read import load_source_messages
 
-    rows = (await load_source_messages(db, scoped_sources)).values()
-    return frozenset(
-        f"wechat:{int(row.id)}" for row in rows
-        if row.parse_status != QUEUED_SOURCE_PARSE_STATUS or row.parsed_data_json != scoped_sources[int(row.id)]
+    rows = (await load_source_messages(db, [int(ref[7:]) for ref in source_refs if ref.startswith("wechat:")])).values()
+    return frozenset(f"wechat:{int(row.id)}" for row in rows if _is_recalled_wechat_message(row)), frozenset(
+        f"wechat:{int(row.id)}" for row in rows if int(row.id) in (scoped_sources or ())
+        and (row.parse_status != QUEUED_SOURCE_PARSE_STATUS or row.parsed_data_json != scoped_sources[int(row.id)])
     )
 
 
@@ -130,8 +129,10 @@ async def execute_semantic_business_agent_batch(
     refs = {said for c in ordered for ref in c.source_refs for said in (ref, ref.removeprefix("wechat:"))}
     ordered.sort(key=lambda c: 2 if c.record_type in ("procurement_invoice", "sales_invoice") else (c.command.get("payload") or {}).get("original") in refs)
     READ_TOGETHER.set(tuple(ordered))
-    settled_meanwhile = await _sources_settled_while_reading(db, scoped_sources)
+    recalled, settled_meanwhile = await _sources_settled_while_reading(db, {ref for c in ordered for ref in c.source_refs}, scoped_sources)
     for candidate in ordered:
+        if candidate.source_refs and recalled.issuperset(candidate.source_refs):
+            continue  # 记账这一刻已经撤回：不记。还有没撤的消息也写着这件事的照记，读完由撤回的收尾问人（#5157）。
         if settled_meanwhile.intersection(candidate.source_refs):
             # 重读排队后、读完之前，这条来源已被人办掉（驳回、确认入账或照原样记）：以人办的为准，
             # 这次重读的结果作废，不写单、不再开待审。

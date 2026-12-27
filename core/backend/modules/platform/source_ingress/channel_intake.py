@@ -529,9 +529,6 @@ async def sweep(channel: str, fetcher_for: Callable[[store.SourceMessage], Fetch
         return
     for message in pending:
         await _guarded(recover_one(message, fetcher_for(message)), channel)
-    from .source_recall import settle_recalls
-
-    await _guarded(settle_recalls(), channel)
 
 
 async def _sweep_forever(channel: str, fetcher_for: Callable[[store.SourceMessage], Fetcher | None]) -> None:
@@ -1188,10 +1185,19 @@ async def _watch_switch_changes(started: frozenset[str]) -> None:
     await asyncio.Event().wait()
 
 
+async def _settle_recalls_forever() -> None:
+    """撤回的收尾。为什么不跟着渠道走：只在网页上投单、一个渠道都没开的公司也会撤回。"""
+    from .source_recall import settle_recalls
+
+    while True:
+        await _guarded(settle_recalls(), "direct")
+        await asyncio.sleep(60)
+
+
 async def channel_intake_loop() -> None:
     """worker 工种 channel_intake：按配置与热开关起已就绪渠道，零启用渠道时静默待命。"""
     logging.getLogger("httpx").setLevel(logging.WARNING)
     channels = enabled_channels()
     for channel in CHANNEL_LABELS:
         report(channel, "connecting")  # 上一轮的好坏不算数，停着的也一样：重新打开时页面先写“正在连”
-    await asyncio.gather(*(_supervise(channel) for channel in channels), _watch_switch_changes(frozenset(channels)))
+    await asyncio.gather(*(_supervise(channel) for channel in channels), _watch_switch_changes(frozenset(channels)), _settle_recalls_forever())

@@ -215,34 +215,6 @@ async def apply_sales_payment_command(
     return response
 
 
-async def _earlier_receipt(ledger, *, customer: str, amount: Decimal, answered: set[str]) -> dict[str, Any] | None:
-    """单据写“已预付”、没写哪天到账：说的是以前的钱，账上多半早有。把这家已有的收款（没用掉的排前面）、退货摆给值班台，看原图认是哪一笔，真分不清才问老板。
-    一笔都没有的就是新收的，回空照记；``answered`` 是答过不是哪几张，摆出来的都答过了也回空。看的是答没答过这几张，不看谁点的：他点的可能是
-    “建客户”“用微信付的”，早先那笔定金没给他看过（完工单写“已收定金 1000”，1000 记了两遍，#5072）。
-    原来预收够这个数就自己认成旧款、不记也不说；认错了就是漏记一笔真收款，没人知道（所有者 12-27：哪张单跟哪件事有关，程序不判）。
-    为什么：有张装箱单的“已预付”其实是退货抵的，被按消息日又记成一笔收款，这家全年收款多出一截（12-24，#4869）。"""
-    mine = [["docstatus", "=", 1], ["company", "=", ledger.config.company]]
-    paid = await ledger.erp.list("Payment Entry", live=True, order_by="posting_date desc", filters=[
-        *mine, ["payment_type", "=", "Receive"], ["party_type", "=", "Customer"], ["party", "=", customer]],
-        fields=["name", "posting_date", "paid_amount", "unallocated_amount"])
-    paid.sort(key=lambda row: not row["unallocated_amount"])
-    returned = await ledger.erp.list("Sales Invoice", live=True, order_by="posting_date desc", fields=["name", "posting_date", "grand_total"],
-                                     filters=[*mine, ["customer", "=", customer], ["is_return", "=", 1]])
-    there = {row["name"]: f"{str(row['posting_date'])[:10]} 收款 {row['paid_amount']:,.2f} 元" + (
-        f"（没用掉 {row['unallocated_amount']:,.2f}）" if row["unallocated_amount"] else "") for row in paid[:8]}
-    there |= {row["name"]: f"{str(row['posting_date'])[:10]} 退货 {abs(row['grand_total']):,.2f} 元" for row in returned[:8]}
-    if {*there} <= answered:
-        return None
-    sheets = await ledger.erp.list("File", live=True, order_by="creation desc", limit_page_length=1, fields=["file_name"], filters=[
-        ["attached_to_doctype", "=", "Customer"], ["attached_to_name", "=", customer], ["file_name", "like", "%对账%"]])
-    return {"status": "ask", "kind": "alike", "names": [*there], "doctype": "Payment Entry" if paid else "Sales Invoice", "other": True, "numbered": False,
-        "answers": {**{f"就是 {name}（{said}）：不入账": {"disposition": "ignore_source"} for name, said in there.items()},
-                    "都不是，是另收的一笔：照记": {"occurrence_decision": "distinct"}},
-        "fact": f"单据写以前已付 {amount:,.2f} 元，没写哪天到账，先不新记收款。账上{customer}有：{'、'.join(there.values())}；"
-                f"最近一份对账表：{sheets[0]['file_name'] if sheets else '客户档案里没存'}。",
-        "then": "请核这笔是哪次付的，还是退货抵的：是就点“不入账”；确实是一笔还没记过的收款，再点“按原样入账”。"}
-
-
 async def _receive_payment_direct(
     db, *, command, reference, message, dry_run,
 ) -> dict:
@@ -252,11 +224,8 @@ async def _receive_payment_direct(
     “没凭据的收付款照记”；原来这里另有一道“没号就拦”，和付款两样，答过“是另一笔”也记不进。
     ERPNext 暂时连不上照读单现成的等待重试走、整件不记；口子拦下的大白话原因交模型或值班台。"""
 
-    from contextlib import nullcontext
-
-    from backend.kernel.runtime.public import preview_only
     from backend.modules.platform.operations.public import (
-        chosen_payment_mode, payment_mode_name, payment_together, recorded_question, unverified_mode_note)
+        book_payment, chosen_payment_mode, payment_mode_name, payment_together, recorded_question, unverified_mode_note)
     from . import sales_money
     from .erpnext_ledger import Ledger, payment_identity
     from .ledger_documents import party_name
@@ -285,17 +254,9 @@ async def _receive_payment_direct(
         **together,
     }
     request["basis"] = "；".join(filter(None, (command.notes, "现结客户，按现金记" if in_cash else "", unverified_mode_note(mode, command.notes, request))))
-    with preview_only() if dry_run or look_first else nullcontext():
-        result = await sales_money.receive_payment(request, db=db)
-    if look_first and result.get("status") != "already_done":
-        ledger = Ledger.open()
-        try:  # 同一张单上另一笔（这次新付的）已记过，不等于“以前付的”那笔也记过：没记过就先对账上早先的，不新记。
-            earlier = await _earlier_receipt(ledger, customer=customer, amount=Decimal(str(command.amount)), answered={*together["distinct_from"]})
-        finally:
-            await ledger.close()
-        result = earlier or (result if dry_run else await sales_money.receive_payment(request, db=db))
+    result = await book_payment(sales_money.receive_payment, request, db=db, ledger=Ledger, party=customer, look_first=look_first, dry_run=dry_run)
     if result.get("status") == "ask":
-        question = recorded_question(result, amount=canonical_decimal_text(Decimal(str(command.amount))), **({"doctype": result["doctype"]} if "doctype" in result else {}))
+        question = recorded_question(result, amount=canonical_decimal_text(Decimal(str(command.amount))))
         error = SalesPaymentError(question["say"])
         error.occurrence_identity, error.observed_value = question["occurrence_identity"], question
         raise error

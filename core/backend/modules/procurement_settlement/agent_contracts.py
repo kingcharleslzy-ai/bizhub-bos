@@ -15,7 +15,7 @@ from backend.modules.platform.agent_runtime.public import (
     OwnerPolicy,
     SemanticCompilePolicy,
     TypedCompilePolicy,
-    extend_object_schema, payment_method_field,
+    PAID_EARLIER_FIELD, extend_object_schema, payment_method_field,
     record_spec,
     strict_object_schema,
 )
@@ -46,7 +46,7 @@ def _enrich_owner_schema(_spec, schema):
         "purchase_line_ref": _TEXT, "evidence_kind": _TEXT, "quantity": {"type": ["number", "null"]}, "unit": _TEXT,
     })
     # 负责方也接收没有这几栏、或还带着老栏的旧命令、待审和页面命令。
-    schema["required"] = [name for name in schema.get("required") or () if name not in ("expense_account", "original")]
+    schema["required"] = [name for name in schema.get("required") or () if name not in ("expense_account", "original", "paid_earlier")]
     return schema
 
 
@@ -87,6 +87,7 @@ def agent_contracts(*, identifier_grammar) -> AgentContribution:
                 "payment_method": payment_method_field({
                     **_TEXT, "enum": ["bank_transfer", "bank_acceptance", "cash", "other", "unknown", None],
                     "description": "银行回单写 bank_transfer；明确已付的现金写 cash（流水号空，不要发票）；只说现金结算或没开票不算已付款"}),
+                "paid_earlier": PAID_EARLIER_FIELD,
                 "notes": _TEXT,
                 "business_classification": {
                     **_TEXT, "enum": ["ordinary_procurement", "expense", "unknown", None],

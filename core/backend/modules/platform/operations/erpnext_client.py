@@ -1261,7 +1261,49 @@ def recorded_question(seen: dict[str, Any], **content: Any) -> dict[str, Any]:
     skip = {"已经记过或不用记：不入账": {"disposition": "ignore_source"}}
     other = {f"是另一笔{'，不是已记的 ' if seen['names'] else ''}{'、'.join(seen['names'])}：照记": {"occurrence_decision": "distinct"}} if seen["other"] else {}
     return {"say": seen["fact"] + seen["then"], "answers": seen.get("answers") or (skip if seen["numbered"] else {}), "owner_answers": other if seen["numbered"] else {**skip, **other},
-            "occurrence_identity": {"voided" if seen["kind"] == "voided" else "recorded": seen["names"], **content}}
+            "occurrence_identity": {"voided" if seen["kind"] == "voided" else "recorded": seen["names"], **({"doctype": seen["doctype"]} if "doctype" in seen else {}), **content}}
+
+
+async def book_payment(write, request: dict[str, Any], *, db: Any, ledger: Any, party: str, look_first: bool, dry_run: bool, paying: bool = False) -> dict[str, Any]:
+    """收款、付款写进账本都走这里，``write`` 是真去记的那一步。单据写“已预付”、没写哪天付的（``look_first``）：说的是以前的钱，账上多半早有。
+    先只看不记，把这家已有的收款（付款）和退货摆给值班台，没用掉的排前面，看原图认是哪一笔，真分不清才问老板。一笔都没有的就是新的，照记；
+    ``distinct_from`` 是答过不是哪几张，摆出来的都答过了也照记。看的是答没答过这几张，不看谁点的：他点的可能是“建客户”“用微信付的”，
+    早先那笔定金没给他看过（完工单写“已收定金 1000”，1000 记了两遍，#5072）。同一张单上另一笔（这次新付的）已记过，也不等于以前付的那笔记过。
+    原来预收够这个数就自己认成旧款、不记也不说；认错了就是漏记一笔真钱，没人知道（所有者 12-27：哪张单跟哪件事有关，程序不判）。
+    为什么：有张装箱单的“已预付”其实是退货抵的，被按消息日又记成一笔收款，这家全年收款多出一截（12-24，#4869）；付款那边十天前付过的定金又记一遍（#5161）。"""
+    from contextlib import nullcontext
+
+    from backend.kernel.runtime.public import preview_only
+
+    with preview_only() if dry_run or look_first else nullcontext():
+        result = await write(request, db=db)
+    if not look_first or result.get("status") == "already_done":
+        return result
+    kind, role, bill, word = ("Pay", "Supplier", "Purchase Invoice", "付") if paying else ("Receive", "Customer", "Sales Invoice", "收")
+    book = ledger.open()
+    try:
+        mine = [["docstatus", "=", 1], ["company", "=", book.config.company]]
+        paid = await book.erp.list("Payment Entry", live=True, order_by="posting_date desc", filters=[
+            *mine, ["payment_type", "=", kind], ["party_type", "=", role], ["party", "=", party]],
+            fields=["name", "posting_date", "paid_amount", "unallocated_amount"])
+        paid.sort(key=lambda row: not row["unallocated_amount"])
+        returned = await book.erp.list(bill, live=True, order_by="posting_date desc", fields=["name", "posting_date", "grand_total"],
+                                       filters=[*mine, [role.lower(), "=", party], ["is_return", "=", 1]])
+        there = {row["name"]: f"{str(row['posting_date'])[:10]} {word}款 {row['paid_amount']:,.2f} 元" + (
+            f"（没用掉 {row['unallocated_amount']:,.2f}）" if row["unallocated_amount"] else "") for row in paid[:8]}
+        there |= {row["name"]: f"{str(row['posting_date'])[:10]} 退货 {abs(row['grand_total']):,.2f} 元" for row in returned[:8]}
+        if {*there} <= {*request["distinct_from"]}:
+            return result if dry_run else await write(request, db=db)
+        sheets = await book.erp.list("File", live=True, order_by="creation desc", limit_page_length=1, fields=["file_name"], filters=[
+            ["attached_to_doctype", "=", role], ["attached_to_name", "=", party], ["file_name", "like", "%对账%"]])
+    finally:
+        await book.close()
+    return {"status": "ask", "kind": "alike", "names": [*there], "doctype": "Payment Entry" if paid else bill, "other": True, "numbered": False,
+        "answers": {**{f"就是 {name}（{said}）：不入账": {"disposition": "ignore_source"} for name, said in there.items()},
+                    f"都不是，是另{word}的一笔：照记": {"occurrence_decision": "distinct"}},
+        "fact": f"单据写以前已付 {float(request['amount']):,.2f} 元，没写哪天{'付的' if paying else '到账'}，先不新记{word}款。账上{party}有：{'、'.join(there.values())}；"
+                f"最近一份对账表：{sheets[0]['file_name'] if sheets else ('供应商' if paying else '客户') + '档案里没存'}。",
+        "then": f"请核这笔是哪次付的，还是退货抵的：是就点“不入账”；确实是一笔还没记过的{word}款，再点“按原样入账”。"}
 
 
 async def payment_together(message: Any, *, record_type: str, role: str, own: dict[str, Any], original: Any = "") -> dict[str, Any]:

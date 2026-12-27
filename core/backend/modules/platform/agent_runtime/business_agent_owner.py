@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.config import settings
-from backend.kernel.runtime.public import MASTER_DATA_AUTO_ALIASES_KEY, DocumentKernelError, TradeMasterDataError, acting_agent
+from backend.kernel.runtime.public import DocumentKernelError, TradeMasterDataError, acting_agent
 from backend.modules.platform.agent_attention.public import attention_policy
 from .original_source_read import SourceMessage, load_source_message
 from .public import compiler_policy
@@ -721,11 +721,6 @@ async def _normalize_owner_command(
                 if not risks:
                     raise BusinessAgentOwnerTechnicalError(str(exc)) from exc
                 normalization_risks.extend(risks)
-            auto_aliases = command["payload"].pop(
-                MASTER_DATA_AUTO_ALIASES_KEY, None
-            )
-            if auto_aliases and isinstance(command.get("evidence"), dict):
-                command["evidence"][MASTER_DATA_AUTO_ALIASES_KEY] = auto_aliases
         if candidate.record_type == "material_inventory_event":
             normalization_risks.extend(
                 await policy.normalize_material_command(
@@ -2193,33 +2188,6 @@ async def preview_consumed_decision_recovery(
     )
 
 
-def _auto_alias_entries(command: dict[str, Any]) -> Any:
-    evidence = command.get("evidence")
-    return (
-        evidence.get(MASTER_DATA_AUTO_ALIASES_KEY)
-        if isinstance(evidence, dict)
-        else None
-    )
-
-
-async def _remember_auto_aliases(
-    db: AsyncSession,
-    *,
-    command: dict[str, Any],
-    source_refs: list[str],
-) -> None:
-    """Remember the near-name resolutions this successful write relied on."""
-
-    entries = _auto_alias_entries(command)
-    if not entries:
-        return
-    await compiler_policy().context_data.remember_master_data_resolutions(
-        db,
-        entries,
-        source_ref=",".join(source_refs),
-    )
-
-
 async def _resend_waiting(db: AsyncSession, candidate: CompiledCandidateV1) -> None:
     """这张单刚记上：早先说了付的是它、只能先留作预付的付款，拿存着的原话再送一次，由账本补挂过来（#5041）。为什么：合同在卡上答完才记上，
     没有别处会再送那笔付款，应付就一直显示没付。先试算，认回的是原来那笔才送：作废过的不能又记出一笔。付款是记账员记的，答卡的人不一定有付款权限。"""
@@ -2575,21 +2543,6 @@ async def readback_owner_apply(
         )
     mismatches = _apply_readback_mismatches(preview, apply_result) + formal_mismatches
     verified = not mismatches
-    if (
-        verified
-        and apply_result.status == "applied"
-        and _auto_alias_entries(preview.normalized_command)
-    ):
-        # Near-name resolutions become confirmed aliases only after the
-        # readback verified the write.  Remembering them earlier changes the
-        # master data the re-preview normalizes against (the alias is then an
-        # exact match, so the command loses its auto-alias evidence and its
-        # hash) and every first near-name write failed its own readback.
-        await _remember_auto_aliases(
-            db,
-            command=preview.normalized_command,
-            source_refs=list(candidate.source_refs),
-        )
     return OwnerReadbackV1(
         schema_version="owner_readback.v1",
         status="verified" if verified else "failed",

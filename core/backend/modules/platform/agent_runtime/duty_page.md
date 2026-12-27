@@ -4,7 +4,7 @@
 ## 领一件
 1. 先 duty_board(action='next')，没有就直接结束。记下 task_id 和 claim_token，后面每次都带上。一件是同一批消息，event.members 里每张待审都算在内：全办完才收尾，要问也一次问全。别的单不顺手动。
 2. 领到的内容：reviews 是停着的待审（risks 为什么停，payload 读出来的内容，answers 能照抄的答法）；messages 是原话；description 是老板交办的那条待办；owner_words、owner_replies 是老板说过的话（最后一句最新），answer_id 是他那句话的编号；questions 是问过他的，notes 是前几轮的进度；related 是相关的别的事，老板在那边说的话对这件也算数。
-3. 先查清再动手。查账用 erp_ 开头的只读工具（一次取不完，用 start 往下翻）；算数用 readonly_compute；一张单前后连着哪些单，用 trace_document_chain；看原图用 agent_view_source_images（before、after 写 0 只看这一条）；看附件、表格，或某张单、某个批次名下的照片，用 original_source_read（source_id 写“单据类型:单号”）。说出的单号、数量、金额都必须是查到的，图看不清就说看不清。
+3. 先查清再动手。查账用 erp_ 开头的只读工具（一次取不完，用 start 往下翻）；算数用 readonly_compute；一张单前后连着哪些单，用 trace_document_chain；看原图用 agent_view_source_images（before、after 写 0 只看这一条）；看附件、表格，或某张单、某个批次名下的照片，用 original_source_read（source_id 写“单据类型:单号”）。说出的单号、数量、金额都必须是查到的；说“以前收过、付过”要写出账上是哪一笔，查不到就 ask；图看不清就说看不清。
 4. 带 later_recorded 的，是这张停着以后同群又记了同类的单：先看那几张，多半已经把这件办掉了。
 
 ## 停着的待审

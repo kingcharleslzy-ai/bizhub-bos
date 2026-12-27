@@ -87,7 +87,7 @@ allowed-tools: search_doctypes get_doctype_schema list_documents get_document cr
 先用 `search_doctypes` 找是哪张单，`get_doctype_schema` 看有哪些栏，再读现在的值。照旧先用大白话说清改什么、影响谁，他点头再存，存完读回来。这几样不在下面“改过什么”里，存完把改之前是什么、怎么改回去一起告诉他。
 
 - **建货品**（Item）：库存单位 `stock_uom` 用卖得最小的那个，拆包卖就用“包”。进出过一次，账本就不许再改，只能另建一个货品。所以建之前先问清拆不拆开卖。
-- **按箱进、按包卖**：货品的 `uoms` 加一行 `{"uom": "箱", "conversion_factor": 5}`，就是 1 箱 5 包；原来的行连 `name` 一起带着。没有的单位先建（UOM）。
+- **按箱进、按包卖**：货品的 `uoms` 加一行 `{"uom": "箱", "conversion_factor": 5}`，就是 1 箱 5 包；原来的行连 `name` 一起带着。进货单位 `purchase_uom` 也填“箱”，不填的话网页“采购下单”只能按包，换不成箱。没有的单位先建（UOM）。
 - **价钱**：价目（Item Price），一个货、一个单位、一张价目表一条，包价和箱价各一条。
 - **满多少打折**：定价规则（Pricing Rule）。先问清整箱买的算不算：`items` 里的 `uom` 空着，整箱也折成包一起算；写了“包”，只有按包开的才算。再把目录里的“整条销售流程保持同一单价”打开，不然打了折的订单分几次发货，账本会按那一次的数量重新算价，网页报单价不同、入不了账。
 - **哪个岗位看不到哪一栏**：先给别的岗位开，再锁，次序不能反。方法都在 `frappe.core.page.permission_manager.permission_manager.` 下面。

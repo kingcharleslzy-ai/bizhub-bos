@@ -24,7 +24,7 @@ from .record_contract import (
     _extend_schema_array_items as extend_array_item_schema,
     _extend_schema_object as extend_object_schema,
     _spec as record_spec,
-    movement_record_specs, payment_method_field,
+    PAID_EARLIER_FIELD, movement_record_specs, payment_method_field,
     _strict_object as strict_object_schema,
 )
 
@@ -993,7 +993,7 @@ __all__ = [
     "bounded_request",
     "MASTER_DATA_ROOT_FIELDS",
     "record_spec",
-    "movement_record_specs", "payment_method_field",
+    "PAID_EARLIER_FIELD", "movement_record_specs", "payment_method_field",
     "array_schema",
     "strict_object_schema",
     "extend_object_schema",

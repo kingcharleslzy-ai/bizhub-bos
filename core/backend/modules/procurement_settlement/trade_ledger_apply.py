@@ -400,7 +400,7 @@ async def _procurement_payment_direct(
     confirmed_correction=False,
 ):
     from backend.kernel.runtime.public import is_preview_only
-    from backend.modules.platform.operations.public import chosen_payment_mode, payment_together, recorded_question, unverified_mode_note
+    from backend.modules.platform.operations.public import book_payment, chosen_payment_mode, payment_together, recorded_question, unverified_mode_note
     from backend.modules.procurement_settlement.public import Ledger, party_name, payment_identity
 
     preview = is_preview_only()
@@ -422,14 +422,15 @@ async def _procurement_payment_direct(
         amount = preflight["amount"]
         supplier, reference = await party_name(db, int(payload["supplier_party_id"])), preflight["reference_no"]
         policy, notes = procurement_settlement_policy(), str(payload.get("notes") or "").strip()
-        mode = await chosen_payment_mode(preflight["payment_method"], ask_unstated=policy.ask_unstated_payment_method)
+        look_first = payload.get("paid_earlier") is True and not reference
+        mode = await chosen_payment_mode(preflight["payment_method"], ask_unstated=policy.ask_unstated_payment_method and not look_first)
         together = await payment_together(message, record_type="procurement_payment_evidence", role="supplier", original=payload.get("original"), own={
             "party": supplier, "amount": str(amount), "day": preflight["payment_business_date"].isoformat(), "number": reference})
         basis = "；".join(part for part in (
             f"{preflight['on_behalf_payer_name']}个人代付" if preflight["on_behalf_payer_name"] else "",
             notes, policy.cash_payment_note if preflight["payment_method"] == "cash" else "", unverified_mode_note(mode, notes, together),
         ) if part)
-        result = await procurement_money.pay_supplier({
+        result = await book_payment(procurement_money.pay_supplier, {
             "supplier": supplier,
             "posting_date": preflight["payment_business_date"].isoformat(), "amount": amount,
             "mode_of_payment": mode,
@@ -440,7 +441,7 @@ async def _procurement_payment_direct(
             # 没说付的是哪张应付单：按应付单记账日期从早到晚自动挂、备注写明，挂不下的留作预付（所有者 11-19）。
             "auto_allocate": True, "expense": expense,
             "basis": basis, "evidence_message_ids": evidence,
-        }, db=db)
+        }, db=db, ledger=Ledger, party=supplier, look_first=look_first, dry_run=preview, paying=True)
         if result.get("status") == "ask":
             question = recorded_question(result, amount=canonical_decimal_text(amount))
             return {**base, "error": question["say"], "error_code": "procurement_payment_existing_relation_requires_confirmation", "observed_value": question}
