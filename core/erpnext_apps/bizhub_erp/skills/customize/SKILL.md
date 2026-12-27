@@ -23,6 +23,14 @@ allowed-tools: list_documents get_document create_document update_document delet
 
 您用谁的账号登录，“改过什么”里记的就是谁。老板想分清是人改的还是 AI 改的，请他给 AI 单开一个账号，再用那个账号连。
 
+## 要另外搭页面、报表、单据的
+
+这本目录里没有的，不在这里搭，照安装目录里的定制包做。动手前先读定制手册的[“前人踩过的坑”](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/main/core/docs/generic-bos-kit/customization.md#前人踩过的坑)，做完照每条的“验”自查，把结果告诉他。最要紧的三句：
+
+- 状态和数字只认单据自己的栏位，不另造记号，不写进备注再认字。
+- 从助手、账本后台、网页各改一次，页面和报表都要跟着变。
+- 改错用自带的作废、修订、冲红，不直接改数，不删单。
+
 ## 目录：能改的都在这一份里
 
 `call_method`，method 写 `bizhub_erp.customize.catalog`，args 空着。回来的几段：

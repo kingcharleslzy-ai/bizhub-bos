@@ -37,3 +37,5 @@ Disassemble,拆件,Stock Entry
 Your password was changed by {0},您的登录密码被 {0} 重设了
 Series,编号规则
 Sub Total,小计
+Company,公司
+Could not find {0},账上还没有这一项：{0}。跟助手说一声就能建，或自己在对应的表里加上再记

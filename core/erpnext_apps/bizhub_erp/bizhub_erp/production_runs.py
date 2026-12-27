@@ -314,14 +314,16 @@ def _refresh_workstation_status(workstation, production, today, receipt_types, r
 	if run:
 		system, status = run.get("crystal_system"), run.get("status")
 		config = {**production["growthBoard"]["thresholds"], **production["crystalSystems"][system]["board"]}
-		receipts = ()
+		receipts, end = (), run.get("end_date")
+		scrapped = bool(end and status == config["failedStatus"])
+		if scrapped:  # 做完了才整批报废：没有东西要收，设备等下一轮，不算故障（#5090）
+			status = roles["completed_value"]
 		if is_completed_status(status, profile=prof) and (batch := run.get("crystal_batch")):
 			company = frappe.db.get_value("Plant Floor", station.get("plant_floor"), "company")
 			if company not in receipts_by_company:
 				receipts_by_company[company] = submitted_growth_receipts(company, today, receipt_types).reported_by_batch()
 			receipts = receipts_by_company[company].get(batch, ())
-		received = bool(growth_inbound_date(run, (row.posting_date for row in receipts), today))
-		end = run.get("end_date")
+		received = scrapped or bool(growth_inbound_date(run, (row.posting_date for row in receipts), today))
 		terminal = date.fromisoformat(str(end)) if end and status in config["terminalStatuses"] else None
 		cohort = growth_workstation_cohort(run, terminal, today=today, config=config)
 		cohort_runs = frappe.get_all("Production Run", filters={**actual, "workstation": ["in", cohort]},
@@ -483,7 +485,7 @@ def _forecast_quantile(values: list[int], quantile: float) -> int:
 	return ordered[index]
 
 
-def _sample_based_forecast(doc, active_rows, *, system_cfg, rules, complete_stage: str, attn_cfg, today: date, prof: dict) -> tuple[str | None, str] | None:
+def _sample_based_forecast(doc, active_rows, *, system_cfg, rules, complete_stage: str, attn_cfg, today: date, prof: dict) -> tuple[str, str, date] | None:
 	"""面向按历史样本估算周期的生产系统（无固定 planDaysBySize）：按站点配置与历史已完成轮次动态估算。"""
 	from bizhub_erp.production_attention import _station_system
 
@@ -580,16 +582,17 @@ def _sample_based_forecast(doc, active_rows, *, system_cfg, rules, complete_stag
 		if len(all_days) >= 20 and len(ws_days) >= 3:
 			confidence = "高"
 	expected = anchor_day + timedelta(days=point)
+	late = anchor_day + timedelta(days=late_days)
 	source_label = f"正式工序「{anchor_stage}」" if ws_has_prior_complete else f"工序估算「{anchor_stage}」"
 	station_term = prof["terms"]["station"]
 	basis = (
 		f"锚点：{anchor_day.isoformat()} {source_label}；置信度：{confidence}；"
 		f"估算：{point} 天，窗口 {win_start}–{win_end} 天；"
 		f"推迟日：{(anchor_day + timedelta(days=win_end)).isoformat()}；"
-		f"延后日：{(anchor_day + timedelta(days=late_days)).isoformat()}；"
+		f"延后日：{late.isoformat()}；"
 		f"ERPNext 样本 {len(all_days)} 个，同{station_term} {len(ws_days)} 个"
 	)
-	return expected.isoformat(), basis
+	return expected.isoformat(), basis, late + timedelta(days=1)
 
 
 def _sync_derived_run_fields(doc, previous) -> None:
@@ -622,15 +625,17 @@ def _sync_derived_run_fields(doc, previous) -> None:
 
 	active_rows = [row for row in (doc.get("stages") or ()) if not row.get("voided") and row.get("stage_date")]
 	stages_changed = (previous is None) or (_stages_signature(doc) != _stages_signature(previous))
-	if stages_changed and doc.get("status") != failed_status:
-		terminal = [row for row in active_rows if row.get("stage") in rules.end_stages]
+	terminal = [row for row in active_rows if row.get("stage") in rules.end_stages]
+	failed = doc.get("status") == failed_status  # 人记的“失败”（整批报废）后来补工序也不冲掉，只补完成日
+	if stages_changed and (terminal or not failed):
 		if not terminal:
 			doc.status = roles["active_value"]
 			doc.end_date = None
 		else:
 			order = {name: idx for idx, name in enumerate(rules.stages)}
 			last = max(terminal, key=lambda row: (order.get(row.get("stage"), -1), str(row.get("stage_date"))[:10]))
-			doc.status = roles["stop_value"] if last.get("stage") == stop_stage else roles["completed_value"]
+			if not failed:
+				doc.status = roles["stop_value"] if last.get("stage") == stop_stage else roles["completed_value"]
 			doc.end_date = str(last.get("stage_date"))[:10]
 
 	size_or_start_changed = (
@@ -642,6 +647,12 @@ def _sync_derived_run_fields(doc, previous) -> None:
 		str(doc.get("expected_lift_date") or "")[:10] != str(previous.get("expected_lift_date") or "")[:10]
 		or str(doc.get("forecast_basis") or "") != str(previous.get("forecast_basis") or "")
 	)
+	expected, prior, due = (_parse_iso_day(value) for value in (
+		doc.get("expected_lift_date"), previous and previous.get("expected_lift_date"),
+		previous and previous.get("bizhub_forecast_attention_date")))
+	if expected and prior and due and expected.isoformat() != doc.flags.get("bizhub_forecast"):
+		# 人改了预计日，延后提醒跟着挪同样天数（#5090）：不挪就还按旧日子报延后。刚按样本算出来的不算人改（校验会跑第二遍）。
+		doc.bizhub_forecast_attention_date = due + (expected - prior)
 	if not (stages_changed or size_or_start_changed) or caller_set_forecast or (previous is None and doc.get("expected_lift_date")):
 		return
 	# 12-10 铁律：如果本次仅增改了终态工序（非终态工序、规格、开始日均未变）且已有原预计完成日，严禁覆盖。
@@ -699,7 +710,8 @@ def _sync_derived_run_fields(doc, previous) -> None:
 			attn_cfg=attn_cfg, today=today, prof=prof,
 		)
 		if result is not None:
-			doc.expected_lift_date, doc.forecast_basis = result
+			doc.expected_lift_date, doc.forecast_basis, doc.bizhub_forecast_attention_date = result
+			doc.flags.bizhub_forecast = doc.expected_lift_date
 
 
 def validate_production_run(doc, method=None):

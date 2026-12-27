@@ -44,7 +44,7 @@ export type SupervisorUiAction =
   | ResultMetricCard
   | ResultCardDigest
   | ConfirmStub
-  | { kind: 'setup_card'; name: string; label: string }
+  | { kind: 'setup_card'; name: string; label: string; fill?: Record<string, unknown> }
 // 告诉后端这个网页会画结果卡、流程卡；没声明的通道（企业微信、后台、对外工具口）后端不给出卡工具，照旧出完整文字。
 const CLIENT_CAPS = ['result_cards.v1', 'setup_card.v1']
 export type SupervisorMessage = DockMessage & {
@@ -264,7 +264,7 @@ function parseUiAction(raw: unknown): SupervisorUiAction | null {
   }
   // 只认标题和时间，不含任何可提交内容；页面上只显示一行失效提示（所有者 12-13：旧确认卡不恢复成可点）。
   if (value.kind === 'confirm_stub') return { kind: 'confirm_stub', title: text(value.title) || '确认卡', created_at: text(value.created_at), action_id: text(value.action_id) }
-  if (value.kind === 'setup_card') return text(value.name) ? { kind: 'setup_card', name: text(value.name), label: text(value.label) } : null
+  if (value.kind === 'setup_card') return text(value.name) ? { kind: 'setup_card', name: text(value.name), label: text(value.label), fill: value.fill as Record<string, unknown> | undefined } : null
   if (value.kind === 'open_doc') {
     const doctype = String(value.doctype || '').trim()
     const name = String(value.name || '').trim()

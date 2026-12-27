@@ -39,6 +39,8 @@ _DOCUMENT_LABELS = {
     "Bin": "库存结存",
     "Item": "货品",
     "Item Group": "货品分组",
+    "Item Price": "货品价格",
+    "Journal Entry": "日记账凭证",
     "Warehouse": "仓库",
     "Stock Ledger Entry": "库存流水",
     "Batch": "批次",
@@ -94,16 +96,14 @@ class AgentLedgerKeyMissing(RuntimeError):
 
 
 def _person_headers() -> dict[str, str] | None:
-    """通用档案里替网页上的人办事时，这个人自己的 ERPNext 凭证；别的情况回 None（用程序钥匙）。
+    """替网页上的人办事时，这个人自己的 ERPNext 凭证；没有人在点、或标了当前助手的回 None（用程序或助手的钥匙）。
 
-    为什么只在通用档案：安装器给通用站后端的程序钥匙只核对“这是谁”，读写账本一律 403（所有者 12-12 首日真机：
-    要你办、早报、规则地图读不到，三处接口 500）；页面读写按本人权限走才是对的，不借服务身份、不提权，
-    权限全由 ERPNext 判。企业站后端照旧用自己的服务账号，这里不改它。
-    读单、总监、值班台等助手（标了当前助手的）各用各的钥匙，不借页面上那个人的。"""
-    from backend.config import settings
+    为什么：看得到什么、改得了什么由 ERPNext 按本人权限判，不借服务身份、不提权（所有者 12-12 首日真机：借程序钥匙时
+    要你办、早报、规则地图读不到，三处接口 500）。企业站原来借后台那把，“没有权限”这类毛病自己天天用却看不见，
+    12-26 并成同一条（#5046）。程序自己的记录不跟人走，见 ``ErpClient.for_platform_records``。"""
     from backend.kernel.runtime.public import current_acting_agent
 
-    if not settings.generic_runtime or current_acting_agent():
+    if current_acting_agent():
         return None
     from backend.routers.auth import current_person_erpnext_headers
 
@@ -316,11 +316,11 @@ async def full_history_writer():
         await erp.close()
 
 
-async def read_numbered_todos(*, fields, filters, or_filters, order_by, live=False):
+async def read_numbered_todos(*, doctype="ToDo", fields, filters, or_filters, order_by, live=False):
     try:
         ledger = ErpClient.from_settings()
         try:
-            return await ledger.list("ToDo", fields=fields, filters=filters, or_filters=or_filters,
+            return await ledger.list(doctype, fields=fields, filters=filters, or_filters=or_filters,
                                      order_by=order_by, live=live)
         finally:
             await ledger.close()
@@ -350,7 +350,8 @@ async def read_attention_board() -> dict[str, Any] | None:
 
 async def apply_numbered_todo_resolution(action):
     try:
-        ledger = ErpClient.from_settings()
+        # 结案、转异常时扩展包会在待办下留一句；署成老板，值班台会当成他答的话去办（#5046）。
+        ledger = ErpClient.for_platform_records()
         try:
             await ledger.apply([action], preview=True)
             await ledger.apply([action])
@@ -401,8 +402,8 @@ class ErpClient:
 
     @classmethod
     def for_books(cls, config: Any) -> ErpClient:
-        """销售、采购、库存三本账开连接都走这里：通用版网页上有人在点，就用他本人的账号记，记不记得进由账本按他的权限判；
-        没有人在点（读单、后台、企业版）照配置里的钥匙。"""
+        """销售、采购、库存三本账开连接都走这里：网页上有人在点，就用他本人的账号记，记不记得进由账本按他的权限判；
+        没有人在点（读单、后台）照配置里的钥匙。"""
         person = _person_headers()
         return cls._for_person(str(config.base_url), str(config.site or ""), person) if person else cls(config)
 
@@ -410,14 +411,33 @@ class ErpClient:
     def for_reader_records(cls) -> ErpClient:
         """读单自己的记录（批次、结论、待审、评论、开关）用的连接。通用版不管谁在页面上看，都用读单账号存取：
         这些是程序要读全的事实（读没读过、答没答过），跟着看的人的权限走会缺一块、重读重记。
-        人能不能看这条待办、能不能记这张单，仍用他本人的账号判。企业版只有一把钥匙，照旧。"""
-        from backend.config import settings
-        from backend.kernel.runtime.public import acting_agent
+        人能不能看这条待办、能不能记这张单，仍用他本人的账号判。企业版照旧用后台那把。"""
+        return cls._for_program("reader_agent")
 
-        if not settings.generic_runtime:
+    @classmethod
+    def for_platform_records(cls) -> ErpClient:
+        """程序自己的记录（流程任务、早报选用、报错登记、值班台的评论）用的连接：企业版不管谁在页面上点，都用后台那把。
+
+        为什么：私人便签只有建它的账号读得到，别人读到的是空，账本不报错；值班台的评论只认值班台账号写的，
+        换成点的人写，老板的答复会被当成没说（#5046）。通用版后台那把只核对“这是谁”、读写不了账本，照旧用点的人的。"""
+        from backend.kernel.runtime.public import current_acting_agent
+
+        return cls._for_program(current_acting_agent())
+
+    @classmethod
+    def _for_program(cls, generic_agent: str | None) -> ErpClient:
+        from backend.config import settings
+        from backend.kernel.runtime.public import acting_agent, acting_program
+
+        with acting_agent(generic_agent) if settings.generic_runtime else acting_program():
             return cls.from_settings()
-        with acting_agent("reader_agent"):
-            return cls.from_settings()
+
+    @classmethod
+    def for_person(cls, credential: dict[str, str]) -> ErpClient:
+        """用网页上这个人本人的登录开连接，写下的就是他本人；不看是哪家公司。"""
+        from backend.config import settings
+
+        return cls._for_person(str(settings.erpnext_base_url).strip().rstrip("/"), str(settings.erpnext_site or "").strip(), credential)
 
     @classmethod
     def _for_person(cls, base_url: str, site: str, credential: dict[str, str]) -> ErpClient:
@@ -1192,7 +1212,7 @@ def base_key(source_key: str) -> str:
     return str(source_key or "").split("~", 1)[0]
 
 
-# 通用版直接写账本“付款方式”（Mode of Payment）的名字，客户在账本里加一种就认得。这四个代码是企业版读单说明里的老写法，
+# 直接写账本“付款方式”（Mode of Payment）的名字，在账本里加一种就认得。这几个代码是老的读单说明里的写法，
 # 换成账本的名字；以后加付款方式不改这里。
 PAYMENT_MODE_NAMES = {"bank_transfer": "转账", "cash": "现金", "bank_acceptance": "承兑", "other": "其他", "unknown": ""}
 
@@ -1209,14 +1229,16 @@ async def enabled_payment_modes() -> list[str]:
         "Mode of Payment", fields=["name"], filters=[["enabled", "=", 1]], order_by="name asc", live=True)]
 
 
-async def chosen_payment_mode(value: str | None) -> str:
-    """新记收付款时单子上写哪种付款方式。通用版只认账本里开着的那几种，没写的、账本里没有的都停下来问；企业版照旧。
+async def chosen_payment_mode(value: str | None, *, ask_unstated: bool) -> str:
+    """新记收付款时单子上写哪种付款方式：只认账本里开着的那几种，没开着的停下来问。原件没写的按这家的结算设定
+    （``ask_unstated_payment_method``）：默认停下来问；设成不问的留空照记，备注写明没核实（``unverified_mode_note``）。
     为什么：以前只有四种可挑，微信一会儿算现金、一会儿算转账，没写的悄悄记进银行户，对现金、对流水时才发现（#4795）。"""
-    from backend.config import settings
     from backend.kernel.runtime.public import TradeMasterDataError
 
     name = payment_mode_name(value)
-    if not settings.generic_runtime or name in (modes := await enabled_payment_modes()):
+    if not name and not ask_unstated:
+        return ""
+    if name in (modes := await enabled_payment_modes()):
         return name
     said = f"账本的“付款方式”里没有开着的“{name}”" if name else "看不出这笔钱是用什么付的"
     error = TradeMasterDataError(f"{said}，先没记。请从这几种里选一种：{'、'.join(modes)}。",
@@ -1225,12 +1247,19 @@ async def chosen_payment_mode(value: str | None) -> str:
     raise error
 
 
+def unverified_mode_note(mode: str, notes: str, request: dict[str, Any]) -> str:
+    """付款方式留空照记的那笔，备注里说一声。更正已记的那笔（带 ``payment_entry``）不说：这次没写，账本照旧用原来那笔的方式。
+    为什么：留空又不说，看账的人分不清是漏填还是没核实；后到的凭据也靠这一句认出哪笔还能补。"""
+    said = "付款方式未核实"
+    return "" if mode or request.get("payment_entry") or said in notes else said
+
+
 def recorded_question(seen: dict[str, Any], **content: Any) -> dict[str, Any]:
     """账本说像是记过（扩展包 ``same_one``，认单只在那一处）：停下来问的那一问，话照它的说。``content`` 是问的时候这一笔的数，数变了那句答复就不算。
     值班台能照抄的两句都要老板说过话才给；两边都写着号、对上的，“已经记过”它自己就能认。
     为什么：手册写了“没号的问老板”，它还是把同一天同金额的第二笔真付款当重复件点掉了，漏记一笔（样板机 12-26）。"""
     skip = {"已经记过或不用记：不入账": {"disposition": "ignore_source"}}
-    other = {f"是另一笔，不是已记的 {'、'.join(seen['names'])}：照记": {"occurrence_decision": "distinct"}} if seen["other"] else {}
+    other = {f"是另一笔{'，不是已记的 ' if seen['names'] else ''}{'、'.join(seen['names'])}：照记": {"occurrence_decision": "distinct"}} if seen["other"] else {}
     return {"say": seen["fact"] + seen["then"], "answers": skip if seen["numbered"] else {}, "owner_answers": other if seen["numbered"] else {**skip, **other},
             "occurrence_identity": {"voided" if seen["kind"] == "voided" else "recorded": seen["names"], **content}}
 
@@ -1240,8 +1269,8 @@ async def payment_together(message: Any, *, record_type: str, role: str, own: di
     from backend.kernel.runtime.public import canonical_decimal_text, finite_decimal
     from backend.modules.platform.agent_runtime.public import read_together
 
-    known = await read_together(message, record_type=record_type, own=own, amount=canonical_decimal_text(finite_decimal(own["amount"])), shape=lambda said: {
-        "party": said.get(f"{role}_canonical_name") or said.get(f"{role}_code") or "", "amount": str(finite_decimal(said.get("amount")) or 0),
+    known = await read_together(message, record_type=record_type, own=own, amount=canonical_decimal_text(finite_decimal(own["amount"])), beside={"sales_payment": "delivery", "delivery": "sales_payment"}.get(record_type, ""), shape=lambda said: None if "lines" in said and not said.get("received_amount") else {
+        "party": said.get(f"{role}_canonical_name") or said.get(f"{role}_code") or "", "amount": str(finite_decimal(said.get("received_amount") or said.get("amount")) or 0),
         "day": str(said.get("payment_date") or said.get("business_date") or "")[:10],
         "number": next((said[key] for key in ("transaction_no", "voucher_no", "bank_reference_no", "reference_no") if said.get(key)), "")})
     correct = known.pop("correct")

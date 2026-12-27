@@ -241,6 +241,11 @@ class Ledger:
         return [{"op": "ensure", "doctype": "Customer", "name": customer, "doc": {
             "customer_name": customer, "customer_type": "Company", "customer_group": group, "territory": territory}}]
 
+    async def settles_in_cash(self, customer: str) -> bool:
+        """客户档勾了“现结”：出货当单收款，收的一律是现金。新客户还没有档案，回否。"""
+        rows = await self.erp.list("Customer", fields=["bizhub_cash_settlement"], filters=[["name", "=", customer]])
+        return any(int(row.get("bizhub_cash_settlement") or 0) for row in rows)
+
     async def customer_unbilled(self, customer: str, as_of: date) -> dict[str, Decimal]:
         """扩展包“按总数对账”报表：这家客户截到这天每个货品还剩多少没开票 {货品名: 数量}。"""
 

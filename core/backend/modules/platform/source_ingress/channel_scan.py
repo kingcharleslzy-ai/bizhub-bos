@@ -82,7 +82,7 @@ async def _feishu(show: Show) -> list[str]:
         on_qr_code=lambda info: show(info["url"]), source=_SOURCE, create_only=True,
         app_preset={"name": "收单助手", "desc": "群里发的单子自动读"},
         addons={"scopes": {"tenant": ["im:message.group_msg", "im:message.p2p_msg:readonly", "im:message:readonly", "im:chat:readonly"]},
-                "events": {"items": {"tenant": ["im.message.receive_v1"]}}})
+                "events": {"items": {"tenant": ["im.message.receive_v1", "im.message.recalled_v1"]}}})
     return [got["client_id"], got["client_secret"]]
 
 

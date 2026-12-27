@@ -18,10 +18,8 @@ watch(() => props.advances, (rows) => {
   if (payment.value && rows.some((row) => row.name === payment.value)) return
   payment.value = rows.length === 1 ? rows[0]!.name : ''
 }, { immediate: true })
-function reference(row: AdvancePayment) {
-  const text = row.reference_no && !/^(?:bizhub|bos):/i.test(row.reference_no) ? row.reference_no : ''
-  return [row.mode_of_payment, text ? `流水 ${text}` : ''].filter(Boolean).join(' · ')
-}
+const reference = (row: AdvancePayment) =>
+  [row.mode_of_payment, row.reference_no && `流水 ${row.reference_no}`].filter(Boolean).join(' · ')
 </script>
 
 <template>

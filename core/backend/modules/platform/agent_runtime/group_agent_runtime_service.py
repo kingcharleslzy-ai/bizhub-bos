@@ -182,8 +182,8 @@ def _duty_ledger(symbol: str) -> Any:
     return get_runtime_registry().resolve_capability("platform.operations.composition", symbol)
 
 
-async def _duty_heartbeat_call(work):
-    """值班台心跳一律用值班台那把钥匙读写（同值班台待办）。
+async def _duty_heartbeat_call(work, *, as_person: bool = False):
+    """值班台心跳一律用值班台那把钥匙读写（同值班台待办）；``as_person``：按暂停、恢复的，两家都用点的人本人的登录。
 
     通用站网页上有人在点时用他本人的登录：网页服务没有值班台的钥匙（安装器故意不给，#4823），只认值班台自己和老板；
     别人看不到那条待办，会被当成“从没暂停过”。"""
@@ -192,9 +192,8 @@ async def _duty_heartbeat_call(work):
 
     errors = (_duty_ledger("LedgerError"), _duty_ledger("LedgerUnavailable"))
     try:
-        if settings.generic_runtime and current_person_erpnext_headers():
-            with acting_agent(None):
-                erp = _duty_ledger("ErpClient").from_settings()
+        if (settings.generic_runtime or as_person) and (person := current_person_erpnext_headers()):
+            erp = _duty_ledger("ErpClient").for_person(person)
         elif settings.generic_runtime:
             from backend.architecture.profile_registry import get_runtime_registry
             erp = get_runtime_registry().resolve_capability("platform.message_operations.composition", "task_client")()
@@ -406,7 +405,7 @@ async def record_duty_desk_consumer_heartbeat(
 
 # 暂停或恢复值班（三方合议 6.3“总管怎样查看和调度”）：目标状态记在值班心跳那条待办下，每按一次添一条控制评论，以最新一条为准。
 # 由老板本人的登录写，签发人认评论真正的建立账号（写的时候填不了别人），不认正文里的署名；早先值班台账号代写的旧记录照认。
-# 通用值班调度每次领新件前读它；读不到就按暂停处理（fail-closed），不删任务、不杀进程、在途的照常收尾。
+# 值班台每次领新件前读它；读不到就按暂停处理（fail-closed），不删任务、不杀进程、在途的照常收尾。
 DUTY_CONTROL_TAG = "duty_control"
 DUTY_CONTROL_STATES = ("running", "paused")
 
@@ -426,7 +425,7 @@ async def _latest_control(erp: Any) -> tuple[dict[str, Any] | None, dict[str, An
     rows = await erp.read_method("frappe.client.get_list", doctype="Comment", fields=["name", "content", "owner"],
                                  filters={"reference_doctype": "ToDo", "reference_name": todo, "comment_type": "Comment",
                                           # 作者在查询里就限定成老板和值班台：别人仿写的再多也挤不掉真正那条。
-                                          "owner": ["in", [settings.erpnext_duty_task_user, *sorted(owners)]],
+                                          "owner": ["in", [*filter(None, [settings.erpnext_duty_task_user]), *sorted(owners)]],
                                           "content": ["like", f'%data-bizhub-duty-tag="{DUTY_CONTROL_TAG}"%']},
                                  order_by="creation desc, name desc", limit_page_length=1)
     for row in rows:
@@ -455,15 +454,13 @@ async def _heartbeat_todo_name(erp: Any) -> str | None:
 async def read_duty_control() -> dict[str, Any]:
     """值班现在该不该领新件：``{state, signer, at, reason, version, recorded}``。从没记过算“照常”。
 
-    只在通用档案下有意义（企业档案的 7×24 单消费者不读它）；读不通照实抛 ``DutyDeskHeartbeatUnavailable``，由调用方按暂停处理。"""
+    读不通照实抛 ``DutyDeskHeartbeatUnavailable``，由调用方按暂停处理。"""
 
     async def read(erp: Any) -> dict[str, Any]:
         _, meta = await _latest_control(erp)
         return {"state": meta.get("state") or "running", "signer": meta.get("signer"), "at": meta.get("at"),
                 "reason": meta.get("reason"), "version": _control_version(meta), "recorded": bool(meta)}
 
-    if not settings.generic_runtime:
-        raise DutyDeskHeartbeatUnavailable("本档案的值班不经这里暂停")
     return await _duty_heartbeat_call(read)
 
 
@@ -472,8 +469,6 @@ async def write_duty_control(*, state: str, reason: str, expected_version: str) 
 
     if state not in DUTY_CONTROL_STATES:
         raise ValueError("只能暂停或恢复")
-    if not settings.generic_runtime:
-        raise DutyDeskHeartbeatUnavailable("本档案的值班不经这里暂停")
 
     async def write(erp: Any) -> dict[str, Any]:
         from html import escape
@@ -502,7 +497,7 @@ async def write_duty_control(*, state: str, reason: str, expected_version: str) 
         return {"state": state, "signer": signer, "at": at, "version": _control_version(saved)}
 
     async with _DUTY_CONTROL_LOCK:  # 本进程里两人同时确认：先核版本再写，第二个必然看到版本变了
-        return await _duty_heartbeat_call(write)
+        return await _duty_heartbeat_call(write, as_person=True)
 
 
 _DUTY_CONTROL_LOCK = asyncio.Lock()

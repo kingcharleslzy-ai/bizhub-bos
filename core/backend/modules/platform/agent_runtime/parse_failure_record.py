@@ -165,7 +165,8 @@ async def open_wechat_read_failures(source_ids: Iterable[int] | None = None) -> 
             "occurred_at": when.strftime("%Y-%m-%d %H:%M:%S.%f") if when else None,
             "fingerprint": str(latest.get("name") or message.parse_status),
             "incident_key": f"incident:wechat:{number}",
-            "reason": failure_reason(latest.get("content")) or "读单出错，尚未入账",
+            "reason": message.source.get("reason") or failure_reason(latest.get("content")) or "读单出错，尚未入账",
+            "untaken": bool(message.source.get("reason")),  # 原件就没收下（上面写着为什么），不是读不成
         }
     covered: set[int] = set()
     if failures:

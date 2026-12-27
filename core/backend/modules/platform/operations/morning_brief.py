@@ -328,7 +328,7 @@ async def _select_news(profile, day, used):
 async def _note_client():
     # 各进程用同一个私有笔记主人，早报当天只选一次。
     with acting_agent(None):
-        erp = ErpClient.from_settings()
+        erp = ErpClient.for_platform_records()
     try:
         yield erp
     finally:

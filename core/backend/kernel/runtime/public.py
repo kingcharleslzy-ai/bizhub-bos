@@ -90,7 +90,7 @@ def __getattr__(name: str):
         from . import shared_cache as _shared_cache
 
         return getattr(_shared_cache, name)
-    if name in {"acting_agent", "acting_sources", "current_acting_agent", "current_acting_sources"}:
+    if name in {"acting_agent", "acting_program", "acting_sources", "current_acting_agent", "current_acting_sources"}:
         from . import acting_agent as _acting_agent
 
         return getattr(_acting_agent, name)

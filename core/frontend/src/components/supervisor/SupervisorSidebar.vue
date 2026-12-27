@@ -15,6 +15,7 @@ import { authEpoch, getCurrentAccountName } from '@/stores/auth'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiIconButton from '@/components/ui/UiIconButton.vue'
 import UiTabs from '@/components/ui/UiTabs.vue'
+import AskFiles from '@/components/intake/AskFiles.vue'
 import AssistantPicker from './AssistantPicker.vue'
 import SupervisorAsks from './SupervisorAsks.vue'
 import SupervisorFeed from './SupervisorFeed.vue'
@@ -35,6 +36,7 @@ const tabs = computed(() => [
   { key: 'runs', label: '在办', count: activeRunCount.value || null },
 ])
 const input = ref<HTMLTextAreaElement | null>(null)
+const clip = ref<InstanceType<typeof AskFiles>>()
 const body = ref<HTMLElement | null>(null)
 const feed = ref<HTMLElement | null>(null)
 const confirmingReset = ref(false)
@@ -48,8 +50,9 @@ function fitInput() {
 }
 
 async function submit() {
-  const text = draft.value.trim()
-  if (!text || busy.value) return
+  if (busy.value) return
+  const text = clip.value?.say(draft.value.trim()) ?? draft.value.trim()
+  if (!text) return
   draft.value = ''
   void nextTick(fitInput)
   await store.send(text)
@@ -237,6 +240,7 @@ onBeforeUnmount(() => {
         思考
         <UiTabs :tabs="store.displayOptions" :model-value="displayMode" aria-label="思考显示" @update:model-value="store.setDisplayMode" />
       </div>
+      <div data-ask-files></div>
       <div class="sv-dock__field">
         <textarea
           ref="input"
@@ -248,9 +252,11 @@ onBeforeUnmount(() => {
           :disabled="!canAsk"
           @input="fitInput"
           @keydown="onKeydown"
+          @paste="clip?.add($event.clipboardData?.files)"
         ></textarea>
         <!-- 输入框里右边一排：麦克风、换模型、发送，同一行同高（做法 A，不另占一行）。 -->
         <span class="sv-dock__actions">
+          <AskFiles v-if="canAsk && !assistant" ref="clip" :disabled="busy" />
           <Tooltip v-if="voiceAvailable" :text="voiceActive ? '再点一下结束，Esc 取消' : '点一下开始说，再点一下结束；也可按住说'" side="top" :hover-delay="300">
             <button type="button" class="sv-dock__tool" :class="{ 'is-recording': voiceActive }" :aria-label="voiceLabel" :aria-pressed="voiceActive"
               :disabled="voiceState === 'finishing'"
@@ -263,7 +269,7 @@ onBeforeUnmount(() => {
           <button v-if="busy" type="button" class="sv-dock__send" aria-label="停下" @click="store.cancel()">
             <Square :size="14" aria-hidden="true" />
           </button>
-          <button v-else type="button" class="sv-dock__send" aria-label="发送" :disabled="!draft.trim() || !canAsk" @click="submit">
+          <button v-else type="button" class="sv-dock__send" aria-label="发送" :disabled="!draft.trim() && !clip?.held || !canAsk" @click="submit">
             <SendHorizontal :size="15" aria-hidden="true" />
           </button>
         </span>

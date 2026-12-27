@@ -78,7 +78,7 @@ const deliveryNos = nos('Delivery Note')
 const salesNos = nos('Sales Invoice')
 const recoNos = nos('Stock Reconciliation')
 const entryFields = ['stock_entry_type', 'purpose', 'remarks']
-if (props.warehouseNet) entryFields.push('bizhub_source_key', 'bizhub_source')
+if (props.warehouseNet) entryFields.push('bizhub_source_key')
 if (props.showLoss) entryFields.push('bizhub_reported_loss_g')
 const entries = useVoucherFields<FlowEntry & { name: string; stock_entry_type: string; remarks?: string; bizhub_reported_loss_g?: number }>('Stock Entry', entryFields, entryNos, scope)
 const deliveries = useVoucherFields<{ name: string; customer_name: string; is_return: number }>('Delivery Note', ['customer_name', 'is_return'], deliveryNos, scope)

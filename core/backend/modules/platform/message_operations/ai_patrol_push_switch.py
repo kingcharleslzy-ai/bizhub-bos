@@ -73,15 +73,18 @@ def load_ai_patrol_push_state() -> dict[str, Any]:
     return state
 
 
-@lru_cache(maxsize=1)
 def plugins() -> tuple[dict[str, Any], ...]:
     """装着的插件：``block`` 是 plugin 的带一个连接器，pack 的只有页面和助手。
 
     ``starts_off`` 的只给通用版：定制版的网页没有它管的那几块，摆出来也点不动什么。"""
+    return tuple(one for one in registered() if one["block"] in {"plugin", "pack"} and (settings.generic_runtime or not one.get("starts_off")))
+
+
+@lru_cache(maxsize=1)
+def registered() -> tuple[dict[str, Any], ...]:
+    """各应用登记的连接、插件、办事卡，一样不漏。"""
     apps = Path(__file__).resolve().parents[4] / "erpnext_apps"
-    return tuple(one for path in sorted(apps.glob("*/skills/*/connectors.json"))
-                 for one in json.loads(path.read_text(encoding="utf-8"))["connectors"]
-                 if one["block"] in {"plugin", "pack"} and (settings.generic_runtime or not one.get("starts_off")))
+    return tuple(one for path in sorted(apps.glob("*/skills/*/connectors.json")) for one in json.loads(path.read_text(encoding="utf-8"))["connectors"])
 
 
 def closed_by_plugins(part: str) -> frozenset[str]:

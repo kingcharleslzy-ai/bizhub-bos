@@ -408,7 +408,7 @@ export const SAYINGS = {
       if (doc.unallocated_amount >= doc.paid_amount) return { label: '还没挂到采购应付单上', tone: 'notice' }
       return { label: `还有 ${money(doc.unallocated_amount)} 没挂`, tone: 'notice' }
     },
-    outsideNumbers: (doc) => ([['对方单号', doc.reference_no]] as [string, string][]).filter(([, v]) => v && !/^(?:bizhub|bos):/i.test(v)),
+    outsideNumbers: (doc) => ([['对方单号', doc.reference_no]] as [string, string][]).filter(([, v]) => v),
     tally: '付款',
     unit: '笔',
     supplierParty: true,

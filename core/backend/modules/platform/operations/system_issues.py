@@ -179,7 +179,7 @@ def _program_error_key(where: str, exc: BaseException) -> str:
 async def _apply(actions: list[dict[str, Any]]) -> None:
     from .erpnext_client import ErpClient
 
-    erp = ErpClient.from_settings()
+    erp = ErpClient.for_platform_records()
     try:
         await erp.apply(actions)
     finally:
@@ -204,7 +204,7 @@ async def report_program_error(where: str, exc: BaseException) -> str | None:
     location, _ = _where_in_code(exc)
     stack = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
     try:
-        erp = ErpClient.from_settings()
+        erp = ErpClient.for_platform_records()
         try:
             log = await erp.insert("Error Log", {"method": f"程序报错：{where}"[:140], "error": stack[-60000:]})
             item = {"key": key, "reference_doctype": "Error Log", "reference_name": log["name"],
@@ -296,7 +296,7 @@ async def _failed_job_items() -> list[dict[str, Any]] | None:
 
     since = (datetime.now() - timedelta(days=2)).strftime("%Y-%m-%d %H:%M:%S")
     try:
-        erp = ErpClient.from_settings()
+        erp = ErpClient.for_platform_records()
         try:
             failed = await erp.list("Scheduled Job Log", fields=["name", "scheduled_job_type", "creation"],
                                     filters=[["creation", ">=", since], ["status", "=", "Failed"]],
@@ -444,10 +444,8 @@ async def _close_fixed_program_errors(todos: list[dict[str, Any]]) -> list[dict[
         text = unescape(re.sub(r"<[^>]*>", "\n", str(todo["rows"][0].get("description") or "")))
         recorded = next((line.split("：", 1)[1].strip() for line in text.splitlines() if line.startswith("程序版本：")), "")
         if recorded and recorded != version:
-            description = str(todo["rows"][0].get("description") or "")
-            actions.append({"op": "sync_todos", "scope": SCOPE, "roles": _roles(), "keys": [todo["key"]],
-                            "items": [{"key": todo["key"], "status": "Closed",
-                                       "description": f"{description}<br>关闭原因：已发新版，新版上没再出；再出会重新打开。"}]})
+            actions.append({"op": "resolve_todo", "key": todo["key"], "outcome": "close", "note": "已发新版，新版上没再出；再出会重新打开",
+                            "expected": {row["name"]: row["modified"] for row in todo["rows"]}})
     return actions
 
 

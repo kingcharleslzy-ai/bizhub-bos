@@ -123,18 +123,12 @@ export interface StocktakeDraft {
   modified: string
   posting_date: string
   posting_time: string
-  bizhub_source: string
   bizhub_source_key: string
-  items: (StocktakeItem & { quantity_difference: number | string })[]
+  items: (StocktakeItem & { item_group?: string; quantity_difference: number | string })[]
 }
 
 const reconciliation = 'Stock Reconciliation'
 const purpose = 'Stock Reconciliation'
-const sourcePrefix = 'stocktake-page:'
-
-export function stocktakeSource(sheet: StocktakeSheet, morning: boolean) {
-  return `${sourcePrefix}${sheet.key}:${morning ? 'morning' : 'close'}:`
-}
 
 // 开盘点时的货品、仓库和系统数是办事前核候选，按页面取数合同的实时例外用服务器当时的数，不登记来源（#4271）。
 function useStocktakeEntryData(company: string, groups: string[], warehouseNames: string[]) {
@@ -190,25 +184,16 @@ export function useStocktakeDrafts(company: MaybeRefOrGetter<string>) {
     url: '/api/v2/method/frappe.client.get_list', method: 'GET', immediate: false, refetch: false,
   })
 
-  async function listPage(filters: unknown[], start = 0) {
+  // 哪扇门建的盘点草稿都算：只看盘点单自带的用途和草稿状态。
+  async function listDrafts(sourceKey?: string) {
     const rows = await list.submit({
-      doctype: reconciliation, fields: JSON.stringify(['name', 'docstatus', 'modified', 'posting_date', 'bizhub_source']),
-      filters: JSON.stringify([['company', '=', toValue(company)], ['purpose', '=', purpose], ...filters]),
-      order_by: 'modified desc, name desc', limit_page_length: 50, limit_start: start,
+      doctype: reconciliation, order_by: 'modified desc, name desc', limit_page_length: 0,
+      fields: JSON.stringify(['name', 'modified', 'posting_date', { items: ['item_code', 'item_name', 'item_group', 'warehouse', 'batch_no', 'serial_and_batch_bundle'] }]),
+      filters: JSON.stringify([['company', '=', toValue(company)], ['purpose', '=', purpose], ['docstatus', '=', 0],
+        ...(sourceKey ? [['bizhub_source_key', '=', sourceKey]] : [])]),
     })
     if (!Array.isArray(rows)) throw new Error('草稿没有读完整，请重试。')
     return rows
-  }
-
-  async function listDrafts() {
-    const rows: StocktakeDraft[] = []
-    for (let start = 0; ; start += 50) {
-      const page = await listPage([
-        ['docstatus', '=', 0], ['bizhub_source', 'like', `${sourcePrefix}%`],
-      ], start)
-      rows.push(...page)
-      if (page.length < 50) return rows
-    }
   }
 
   async function read(name: string) {
@@ -221,25 +206,24 @@ export function useStocktakeDrafts(company: MaybeRefOrGetter<string>) {
     return { doc, comments: result.docinfo.comments || [] }
   }
 
-  async function saveDraft(existing: StocktakeDraft | undefined, sourceKey: string, source: string,
-    postingDate: string, postingTime: string, items: CountedStock[]) {
+  async function saveDraft(existing: StocktakeDraft | undefined, sourceKey: string,
+    postingDate: string, postingTime: string, items: CountedStock[]): ReturnType<typeof read> {
     const doc = {
       ...existing, doctype: reconciliation, docstatus: 0, company: toValue(company), purpose, set_posting_time: 1,
-      posting_date: postingDate, posting_time: postingTime, items,
-      bizhub_source: source, bizhub_source_key: sourceKey,
+      posting_date: postingDate, posting_time: postingTime, items, bizhub_source_key: sourceKey,
     }
     let saved: StocktakeDraft
     try {
       saved = await save.submit({ doc })
     } catch (error) {
-      // 响应可能丢失，用同一来源键和这次录入的标识读回。
-      const [found] = await listPage([['bizhub_source_key', '=', sourceKey]]).catch(() => [])
-      if (found?.bizhub_source !== source || found.docstatus !== 0) throw error
-      saved = found
+      // 头一次保存的响应可能丢失：按来源键找回那张草稿，把这次的内容再存一遍。
+      const [found] = existing ? [] : await listDrafts(sourceKey).catch(() => [])
+      if (!found) throw error
+      return saveDraft((await read(found.name)).doc, sourceKey, postingDate, postingTime, items)
     }
     if (!saved?.name) throw new Error('草稿没有读回，请用原内容重试。')
     const result = await read(saved.name)
-    if (result.doc.bizhub_source !== source || result.doc.docstatus !== 0) {
+    if (result.doc.modified !== saved.modified || result.doc.docstatus !== 0) {
       throw new Error('草稿已经更新，请打开最新草稿。')
     }
     return result
@@ -290,7 +274,6 @@ export function useStocktakeEntry(props: {
   const balance = ref<{ date: string; rows: StocktakeBalance[] }>()
   const draft = ref<StocktakeDraft>()
   const sourceKey = ref('')
-  const saveAttempt = ref<{ signature: string; source: string }>()
   const savedForm = ref('')
   const pendingComment = ref('')
   const awaitingReadback = ref(false)
@@ -301,6 +284,8 @@ export function useStocktakeEntry(props: {
   const validDate = computed(() => /^\d{4}-\d{2}-\d{2}$/.test(date.value) && date.value <= siteToday())
   const postingDate = computed(() => validDate.value
     ? shiftStocktakeDate(date.value, morning.value ? props.timing.morningOffsetDays : 0) : '')
+  // 总管或账本后台建的草稿有自己的过账时刻，没换日期就一直照它的：改成收盘会把中间的出入算进实盘。
+  const postingTime = computed(() => draft.value?.posting_date === postingDate.value ? draft.value.posting_time : props.timing.closeTime)
   const systemReady = computed(() => Boolean(balance.value && balance.value.date === postingDate.value))
   const itemList = computed(() => master.items.data || [])
   function itemMatch(name: string) {
@@ -398,17 +383,8 @@ export function useStocktakeEntry(props: {
     const item = row.item
     if (!item) return null
     const qty = actual(row, index)
-    if (preview.value && qty !== '') {
-      return place.warehouses.reduce((total, warehouse) => {
-        const matches = preview.value!.items.filter((line) =>
-          line.item_code === item.name && line.warehouse === byWarehouse.value.get(warehouse))
-        // ERPNext 省去账实相同的明细，省去的仓库以此次实盘数显示为账实一致。
-        const before = matches.length
-          ? matches.reduce((sum, line) => sum + Number(line.current_qty), 0)
-          : warehouse === (place.adoptInto || place.warehouses[0]) ? Number(qty) : 0
-        return total + before
-      }, 0)
-    }
+    // ERPNext 省去账实相同的明细，所以用实盘减差异倒推，省去的那部分也算在内。
+    if (preview.value && qty !== '') return Number(qty) - difference(row, place, index)!
     return systemReady.value
       ? place.warehouses.flatMap((warehouse) => atWarehouse(item, warehouse)).reduce((sum, line) => sum + Number(line.qty), 0)
       : null
@@ -429,7 +405,7 @@ export function useStocktakeEntry(props: {
     return {
       label: [row.label, sheet.columns ? place.label : ''].filter(Boolean).join(' · '),
       unit: sheet.unit,
-      asOf: { date: postingDate.value, time: props.timing.closeTime },
+      asOf: { date: postingDate.value, time: postingTime.value },
       cells,
       except: closed.value && draft.value ? { doctype: reconciliation, name: draft.value.name } : undefined,
       expected: system(row, place, index),
@@ -492,7 +468,7 @@ export function useStocktakeEntry(props: {
     await run('load', async () => {
       balance.value = undefined
       const day = postingDate.value
-      const rows = await master.loadBalances(warehouseNames.map((name) => byWarehouse.value.get(name)!), day, props.timing.closeTime)
+      const rows = await master.loadBalances(warehouseNames.map((name) => byWarehouse.value.get(name)!), day, postingTime.value)
       balance.value = { date: day, rows }
     })
   }
@@ -552,7 +528,7 @@ export function useStocktakeEntry(props: {
   // 原生盘点会省去无差异的行。用单据时间线保存这次录入和备注，跨设备也能还原合并格。
   function draftComment(doc: StocktakeDraft) {
     const content = document.createElement('div')
-    content.dataset.stocktakeDraft = doc.bizhub_source
+    content.dataset.stocktakeDraft = doc.modified
     function append(parent: HTMLElement, tag: string, value = '') {
       const element = document.createElement(tag)
       element.textContent = value
@@ -583,7 +559,7 @@ export function useStocktakeEntry(props: {
   function savedComment(raw: { content: string }[], doc: StocktakeDraft) {
     for (const { content } of raw) {
       const node = new DOMParser().parseFromString(content, 'text/html').querySelector<HTMLElement>('[data-stocktake-draft]')
-      if (node?.dataset.stocktakeDraft === doc.bizhub_source) return node
+      if (node?.dataset.stocktakeDraft === doc.modified) return node
     }
   }
   function restoreComment(node: HTMLElement) {
@@ -598,6 +574,23 @@ export function useStocktakeEntry(props: {
     }
   }
 
+  // 没有对得上的录入记录（总管或账本后台建的、改过的）：实盘数照盘点单明细填。
+  // ERPNext 省去账实相同的明细，同一格里没列出的仓库、批次按过账时刻的账存补上，不然再存会把它们清零。
+  async function restoreItems(doc: StocktakeDraft) {
+    await Promise.all([master.items.reload(), master.warehouses.reload()])
+    const stock = await master.loadBalances(warehouseNames.map((name) => byWarehouse.value.get(name)!), doc.posting_date, doc.posting_time)
+    balance.value = { date: doc.posting_date, rows: stock }
+    if (sheet.defaultItems) added.value = extras.value.map((item) => item.name).filter((name) => doc.items.some((line) => line.item_code === name))
+    for (const row of rows.value) row.places.forEach((place, index) => {
+      const here = (line: { item_code: string; warehouse: string }) => line.item_code === row.item?.name
+        && place.warehouses.some((name) => byWarehouse.value.get(name) === line.warehouse)
+      const lines = doc.items.filter(here)
+      const kept = stock.filter((line) => here(line) && !lines.some((counted) => counted.warehouse === line.warehouse
+        && (!counted.batch_no || counted.batch_no === line.batch_no)))
+      if (lines.length) setActual(row, index, [...lines, ...kept].reduce((sum, line) => sum + Number(line.qty), 0), true)
+    })
+  }
+
   async function saveDraft() {
     await run('save', async () => {
       if (!writable.value || !systemReady.value || missing.value) return
@@ -606,16 +599,11 @@ export function useStocktakeEntry(props: {
         const items = await prepareItems()
         if (!items.length) throw new Error('没有可写入盘点单的实盘项目。')
         sourceKey.value ||= `stocktake-page:${crypto.randomUUID()}`
-        if (saveAttempt.value?.signature !== signature.value) {
-          saveAttempt.value = { signature: signature.value, source: stocktakeSource(sheet, morning.value) + crypto.randomUUID() }
-        }
-        const saved = await drafts.saveDraft(draft.value, sourceKey.value, saveAttempt.value.source,
-          postingDate.value, props.timing.closeTime, items)
+        const saved = await drafts.saveDraft(draft.value, sourceKey.value, postingDate.value, postingTime.value, items)
         draft.value = saved.doc
-        // 用这次保存的来源标识关联录入，旧备注不会覆盖其他设备的版本。
+        // 用这次保存的修改时间关联录入，单子在别处改过，旧录入就不再算数。
         savedForm.value = signature.value
         pendingComment.value = draftComment(saved.doc)
-        if (savedComment(saved.comments, saved.doc)) pendingComment.value = ''
         onSaved()
       }
       if (pendingComment.value) {
@@ -643,7 +631,6 @@ export function useStocktakeEntry(props: {
     remarks.value = ''
     draft.value = undefined
     sourceKey.value = ''
-    saveAttempt.value = undefined
     savedForm.value = ''
     pendingComment.value = ''
     awaitingReadback.value = false
@@ -654,21 +641,15 @@ export function useStocktakeEntry(props: {
   async function openDraft(name: string) {
     await run('open', async () => {
       const { doc, comments } = await drafts.read(name)
-      if (!doc.bizhub_source.startsWith(stocktakeSource(sheet, true)) && !doc.bizhub_source.startsWith(stocktakeSource(sheet, false))) {
-        throw new Error('这张草稿不属于当前盘点表。')
-      }
       reset()
       draft.value = doc
       sourceKey.value = doc.bizhub_source_key
-      morning.value = doc.bizhub_source.startsWith(stocktakeSource(sheet, true))
-      date.value = shiftStocktakeDate(doc.posting_date, morning.value ? -props.timing.morningOffsetDays : 0)
+      morning.value = false
+      date.value = doc.posting_date
       const snapshot = savedComment(comments, doc)
-      if (snapshot) {
-        restoreComment(snapshot)
-        savedForm.value = signature.value
-      } else if (doc.docstatus === 0) {
-        error.value = '草稿的录入和备注没有读齐，请重新核对实盘数后保存。'
-      }
+      if (snapshot) restoreComment(snapshot)
+      else await restoreItems(doc)
+      savedForm.value = signature.value
       if (doc.docstatus === 1) notice.value = '这张盘点已提交并读回。'
     })
   }
@@ -713,7 +694,7 @@ export function useStocktakeEntry(props: {
   }
 
   return reactive({
-    date, morning, postingDate, validDate, systemReady, rows, extras, extraItem, rowNotes, remarks, master,
+    date, morning, postingDate, postingTime, validDate, systemReady, rows, extras, extraItem, rowNotes, remarks, master,
     preview, closed, locked, writable, missing, entered, scopeNotice, blockedLine, draft, awaitingReadback, phase, notice, error,
     actual, setActual, addRow, system, originTarget, difference, differenceLabel, differenceTone, mergedPreview,
     fillBlanks, loadSystem, saveDraft, openDraft, reset, confirmDraft, checkSubmission, reopenDraft,

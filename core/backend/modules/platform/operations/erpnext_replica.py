@@ -52,8 +52,8 @@ _LINKED_GROUPS = (
 
 
 class _Replica:
-    def __init__(self, key: tuple[str, str]):
-        self.key = key
+    def __init__(self, key: tuple[str, ...]):
+        self.key = key  # 站点＋谁在读：两个人同时打开时各跟各的新，不拿别人那一轮当自己的
         self.queries: dict[str, tuple[str, list[dict[str, Any]]]] = {}   # 查询签名 → (单据类型, 结果)
         self.indexes: dict[tuple[str, str], dict[Any, list[dict[str, Any]]]] = {}
         self.gets: dict[tuple[str, str], dict[str, Any]] = {}
@@ -97,7 +97,7 @@ def _remember(replica: _Replica, signature: str, doctype: str, rows: list[dict[s
 
 def _replica_for(client: Any) -> _Replica:
     # 连接池和事件循环绑定：同一循环里共用一份副本（测试每个用例一个新循环，互不串）。
-    # 通用档案按本人凭证读的（replica_identity 非空）各自一份：本人权限读到的不给别人用（见 ErpClient.from_settings）。
+    # 按本人凭证读的（replica_identity 非空）各自一份：本人权限读到的不给别人用（见 ErpClient.from_settings）。
     key = (str(getattr(client, "_base_url", "")), str(getattr(client, "_site", "")), id(asyncio.get_running_loop()),
            str(getattr(client, "replica_identity", "") or ""))
     replica = _REPLICAS.get(key)
@@ -109,7 +109,7 @@ def _replica_for(client: Any) -> _Replica:
             people = [item for item in _REPLICAS if item[3]]
             for stale in people[:max(0, len(people) - _PERSON_REPLICA_LIMIT + 1)]:
                 _REPLICAS.pop(stale, None)
-        replica = _REPLICAS[key] = _Replica(key[:2])
+        replica = _REPLICAS[key] = _Replica((*key[:2], key[3]))
     return replica
 
 

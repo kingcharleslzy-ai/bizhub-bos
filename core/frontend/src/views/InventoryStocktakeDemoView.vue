@@ -14,13 +14,13 @@ import NumberOriginDrawer from '@/components/ui/NumberOriginDrawer.vue'
 import NumberOriginStatement from '@/components/ui/NumberOriginStatement.vue'
 import { groupByMonth } from '@/composables/useMonthFold'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
-import { humanRemarks, siteToday, thisYear } from '@/erpnext/documents'
+import { deskDocument, humanRemarks, siteToday, thisYear } from '@/erpnext/documents'
 import { useStockNumberOrigin, type OriginTarget } from '@/erpnext/numberOrigin'
 import { fmtNumber } from '@/utils/salesDisplay'
 import { useInventoryRoute } from '@/erpnext/inventoryRoute'
-import { hasStocktakeDifference, stocktakeSource, stocktakeTitle, useStocktakeDrafts, useStocktakeEntry, useStocktakeHistory,
+import { hasStocktakeDifference, stocktakeTitle, useStocktakeDrafts, useStocktakeEntry, useStocktakeHistory,
   checkStatus, stocktakeLimit, useStocktakeCheckHistory, useStocktakeCheckDetail, useStocktakeCheckEntry,
-  type StocktakeCheckCode, type StocktakeDraft, type StocktakeItem, type StocktakeSheetConfig } from '@/erpnext/inventoryStocktakes'
+  type StocktakeCheckCode, type StocktakeDraft, type StocktakeItem, type StocktakeSheet, type StocktakeSheetConfig } from '@/erpnext/inventoryStocktakes'
 import { inventoryPages } from '@/erpnext/inventoryProfile'
 import { ensureErpnextSession, erpnextBoot } from '@/erpnext/session'
 import { PRODUCTION_PAGE_CONFIG, STOCK_SPEC_FAMILY } from '@bizhub-desktop-profile/pageConfig'
@@ -108,6 +108,7 @@ function refreshRecords() {
   void ensureErpnextSession().then((state) => {
     if (state !== 'ready') return
     void take.reload()
+    void readDrafts()
     if (checkSheets.value.length) void checks.reload()
   })
 }
@@ -176,24 +177,29 @@ const activeSheet = ref('')
 const checkSheet = computed(() => checkSheets.value.find((sheet) => sheet.key === activeSheet.value))
 const entrySheet = computed(() => checkSheet.value ? undefined
   : entryConfig.value?.sheets.find((sheet) => sheet.key === activeSheet.value) || entryConfig.value?.sheets[0])
-const groupsForEntry = computed(() => {
-  const sheet = entrySheet.value
-  if (!sheet) return []
+const groupsForEntry = computed(() => entrySheet.value ? groupsOf(entrySheet.value) : [])
+function groupsOf(sheet: StocktakeSheet) {
   if (sheet.itemGroup) return [sheet.itemGroup]
   const page = inventoryPages.value.find((page) => page.key === sheet.inventoryPage)
   return page?.form === 'category' && sheet.groupsFrom ? page[sheet.groupsFrom] || [] : []
-})
+}
 const draftApi = useStocktakeDrafts(company)
 const openDrafts = ref<StocktakeDraft[]>([])
 const draftsLoading = ref(false)
 const draftsError = ref(false)
 let draftsRefreshPending = false
+// 归哪张盘点表看明细的货品和仓库；归不到的、只挂批次包看不出是哪几批的，在账本里打开。
 function sheetOfDraft(doc: StocktakeDraft) {
-  return entryConfig.value?.sheets.find((sheet) =>
-    [stocktakeSource(sheet, true), stocktakeSource(sheet, false)].some((prefix) => doc.bizhub_source.startsWith(prefix)))
+  return entryConfig.value?.sheets.find((sheet) => doc.items.length > 0 && doc.items.every((row) => {
+    const names = [row.item_code, row.item_name]
+    const places = sheet.lines?.filter((line) => names.includes(line.item)) || sheet.columns || [sheet]
+    return places.some((place) => place.warehouses?.includes(warehouseLabel(row.warehouse)))
+      && (Boolean(row.batch_no) || !row.serial_and_batch_bundle) && !sheet.excludeItems?.some((name) => names.includes(name))
+      && (Boolean(sheet.lines) || groupsOf(sheet).includes(row.item_group || ''))
+  }))
 }
 async function readDrafts() {
-  if (!canWrite.value || !company.value || !entryConfig.value) return
+  if (!canWrite.value || !company.value) return
   if (draftsLoading.value) {
     draftsRefreshPending = true
     return
@@ -201,7 +207,7 @@ async function readDrafts() {
   draftsLoading.value = true
   draftsError.value = false
   try {
-    openDrafts.value = (await draftApi.listDrafts()).filter(sheetOfDraft)
+    openDrafts.value = await draftApi.listDrafts()
   } catch {
     draftsError.value = true
   } finally {
@@ -212,7 +218,7 @@ async function readDrafts() {
     }
   }
 }
-watch([company, canWrite, entryConfig], () => { void readDrafts() }, { immediate: true })
+watch([company, canWrite], () => { void readDrafts() }, { immediate: true })
 function selectSheet(key: string) {
   activeSheet.value = key
 }
@@ -276,7 +282,8 @@ watch([entryOpen, company, entrySheet, groupsForEntry], ([open, name, sheet, gro
       <section v-if="canWrite && (openDrafts.length || draftsError)" class="stocktake-drafts" aria-label="未提交的盘点草稿">
         <span v-if="openDrafts.length">未提交的草稿</span>
         <UiButton v-for="doc in openDrafts" :key="doc.name" type="button" class="inv-text-button" :disabled="entryBusy"
-          @click="openDraft(doc)">{{ sheetOfDraft(doc)?.title }} · {{ doc.posting_date }} 收盘 · {{ doc.modified.slice(11, 16) }} 保存</UiButton>
+          :href="sheetOfDraft(doc) ? undefined : deskDocument('Stock Reconciliation', doc.name)" target="_blank" rel="noopener"
+          @click="openDraft(doc)">{{ sheetOfDraft(doc)?.title || [...new Set(doc.items.map((row) => warehouseLabel(row.warehouse)))].join('、') }} · {{ doc.posting_date }} · {{ doc.modified.slice(11, 16) }} 保存</UiButton>
         <UiButton v-if="draftsError" type="button" class="inv-text-button" @click="readDrafts">草稿读取失败，重新读取</UiButton>
       </section>
       <section v-if="canWrite && entryConfig && company" v-show="entryOpen" class="stocktake-entry-area" aria-label="盘点录入">
@@ -382,7 +389,7 @@ watch([entryOpen, company, entrySheet, groupsForEntry], ([open, name, sheet, gro
           <div class="stocktake-tools">
             <label>盘点日期 <UiDateField v-model="entry.date" :max="siteToday()" :disabled="entry.locked" /></label>
             <label class="stocktake-check"><input v-model="entry.morning" type="checkbox" :disabled="entry.locked">上午盘点，按前一天收盘生效</label>
-            <span v-if="entry.postingDate">生效截止 {{ entry.postingDate }} {{ entryConfig.timing.closeTime }}</span>
+            <span v-if="entry.postingDate">生效截止 {{ entry.postingDate }} {{ entry.postingTime.split('.')[0] }}</span>
           </div>
           <div class="stocktake-tools">
             <UiButton :disabled="entry.locked || !entry.validDate || entry.missing" @click="entry.loadSystem">

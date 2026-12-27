@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from starlette.datastructures import UploadFile
 from backend.config import settings
 from backend.modules.platform.operations.public import (
-    LedgerError, LedgerUnavailable, LedgerStockShortage, MAX_REQUEST_BYTES, TableRejected, opening_setup, refusal_text,
+    LedgerError, LedgerUnavailable, LedgerStockShortage, MAX_REQUEST_BYTES, TableRejected, opening_import, opening_setup, refusal_text,
 )
 from backend.modules.platform.source_ingress.public import intake_as_person, intake_channel_status, message_store
 from backend.modules.trade_core.public import digest_json
@@ -36,6 +36,7 @@ from ..schemas.message_platform import (
     FeeEntryIn,
     TransferReconcileIn,
     ExpenseClaimIn,
+    OpeningImportIn,
     ReceiptClaimIn,
 )
 from backend.modules.platform.message_operations.message_platform_service import (
@@ -148,6 +149,12 @@ async def apply_work_item_action_route(
 async def _personal(claims, *, read_only=False, allow_api_key=False):
     if not settings.generic_runtime:
         raise HTTPException(404, "本档案未启用通用收件")
+    async with _own_ledger(claims, read_only=read_only, allow_api_key=allow_api_key) as erp:
+        yield erp
+
+
+@asynccontextmanager
+async def _own_ledger(claims, *, read_only=False, allow_api_key=False):
     is_api_key = allow_api_key and claims.get("credential_kind") == "api_key"
     if claims.get("credential_kind") != "session" and not is_api_key:
         raise HTTPException(403, "请本人登录操作")
@@ -180,8 +187,8 @@ async def _personal(claims, *, read_only=False, allow_api_key=False):
 async def submit_originals(request: Request, claims=Depends(require_auth)):
     async with _personal(claims):
         length = request.headers.get("content-length", "")
-        if not length.isdecimal() or int(length) > MAX_REQUEST_BYTES + 65536:
-            raise HTTPException(413, "请提供长度明确的原件，整批不超过 12 MB")
+        if not length.isdecimal() or int(length) > message_store.MAX_SUBMISSION_BYTES + 65536:
+            raise HTTPException(413, "这一批太大了，合计不能超过 40 MB，请分两次投")
         async with request.form(max_files=10, max_fields=3, max_part_size=16384) as form:
             if set(form) - {"request_id", "files", "note"} or len(form.getlist("request_id")) != 1:
                 raise HTTPException(422, "请提供请求号和原件")
@@ -478,8 +485,8 @@ async def _duty_gap() -> str:
 
     if not settings.cloud_duty_desk_enabled:
         return "值班台没开"
-    if not agent_model_routing.model_ready("duty-desk"):
-        return "大模型钥匙还没填，值班台干不了活"
+    if settings.duty_desk_track != "acp_cli" and not agent_model_routing.model_ready("duty-desk"):
+        return "大模型钥匙还没填，或者选的模型看不了图，值班台干不了活"
     status = read_cloud_duty_status()
     try:
         alive = 0 <= time.time() - datetime.fromisoformat(status["last_probe_at"]).timestamp() < 900
@@ -492,7 +499,7 @@ async def _duty_gap() -> str:
         paused = (await read_duty_control())["state"] == "paused"
     if paused:
         return "值班台暂停着"
-    return f"值班台停下来了（{status.get('last_error') or '出了故障'}）" if status.get("status") == "blocked" else ""
+    return f"值班台停下来了（{status.get('last_error') or '出了故障'}）" if status.get("consecutive_failures", 0) >= 3 else ""
 
 
 @router.get("/handover")
@@ -581,6 +588,38 @@ async def zero_opening_preview(request: Request, claims=Depends(require_auth)):
 @router.post("/opening/zero/apply")
 async def zero_opening_apply(request: Request, claims=Depends(require_auth)):
     return await _zero_opening(request, claims, True)
+
+
+# —— 老底子：库存、欠款、名单（#5068） ——
+
+async def _opening_import(claims, *, kind: str, day: str, rows: list[dict], expected: str = "", apply: bool = False):
+    about = {"company": settings.erpnext_company, "kind": kind, "day": date.fromisoformat(day or str(_business_today()))}
+    async with _own_ledger(claims) as erp:
+        return await _confirm(claims, apply=apply, expected=expected, plan=lambda: opening_import.plan(erp, **about, rows=rows),
+                              execute=lambda preview: opening_import.apply(erp, preview, **about))
+
+
+@router.post("/opening/import/preview")
+async def opening_import_preview(request: Request, claims=Depends(require_auth)):
+    """一张表或一张照片读成一行行，对着账本核一遍，还没录。"""
+    from backend.modules.entry.public import PrefillRefused, read_list
+
+    authorize_management_permissions(claims, "sales.write", "procurement.write")
+    form, [(_name, content)] = await _form(request, fields={"kind", "day"}, max_files=1)
+    kind = str(form.get("kind"))
+    if kind not in opening_import.KINDS:
+        raise HTTPException(422, "请先选录哪一样")
+    try:
+        rows = await read_list(opening_import.KINDS[kind], content=content, media_type=str(form.getlist("files")[0].content_type or ""))
+    except PrefillRefused as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return await _opening_import(claims, kind=kind, day=str(form.get("day") or ""), rows=rows)
+
+
+@router.post("/opening/import/apply")
+async def opening_import_apply(payload: OpeningImportIn, claims=Depends(require_auth)):
+    authorize_management_permissions(claims, "sales.write", "procurement.write")
+    return await _opening_import(claims, kind=payload.kind, day=payload.day, rows=payload.rows, expected=payload.expected_preview_hash, apply=True)
 
 
 # —— 费用报销（不装人事模块） ——

@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-from contextvars import ContextVar
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,7 +30,7 @@ from backend.modules.master_data.public import (
     stage_entity,
     writes,
 )
-from backend.modules.platform.evidence.public import BusinessEditError, DatasetSpec, EditDatasetContribution, _impact
+from backend.modules.platform.evidence.public import BusinessEditError, DatasetSpec, EditDatasetContribution, RowNow, _impact
 
 from .governance import apply_business_party_merge, preview_business_party_merge
 
@@ -41,7 +40,7 @@ _LABELS = {"display_name": "名称", "dimension": "量纲", "factor_to_base": "�
            "status": "状态", _MERGE_FIELD: "并进单位"}
 
 
-async def _edit_unit(db: AsyncSession, row_id: int, patch: dict[str, Any], *, reason: str, actor: str) -> None:
+async def _edit_unit(db: AsyncSession, row_id: int, patch: dict[str, Any], *, reason: str, actor: str) -> RowNow | None:
     unknown = set(patch) - _FIELDS - {"status", _MERGE_FIELD}
     if unknown:
         raise BusinessEditError(f"单位不能改这些字段：{sorted(unknown)}")
@@ -54,7 +53,11 @@ async def _edit_unit(db: AsyncSession, row_id: int, patch: dict[str, Any], *, re
                                   reviewer=actor, note=reason)
         except MasterDataError as exc:
             raise BusinessEditError(f"单位合并被主数据拒收：{exc.message}", code=exc.code) from exc
-        return
+        if is_preview_only():
+            return None
+        # 写口已按单位名核过：并掉的没了、编号挂到了留下的那个；“并进单位”不是单位档上的栏，回复里给留下的那个的名称。
+        row = await run_standard_read(db, lambda connection: writes.entity_row(connection, "unit", row_id))
+        return RowNow(int(row_id), {"display_name": row["display_name"]}) if row else None
     status = patch.get("status")
     if status not in (None, "active", "deprecated"):
         raise BusinessEditError("单位状态只能是 使用中 / 停用")
@@ -96,10 +99,15 @@ async def _create_unit(db: AsyncSession, values: dict[str, Any], *, reason: str,
     if values.get("factor_to_base") not in (None, ""):
         attributes["factorToBase"] = values["factor_to_base"]
     try:
-        entity_id, _created = await stage_entity(db, domain="unit", canonical_name=name, attributes=attributes,
-                                                 reviewer=actor, review_note=reason)
+        entity_id, created = await stage_entity(db, domain="unit", canonical_name=name, attributes=attributes,
+                                                reviewer=actor, review_note=reason)
     except (MasterDataError, ValueError) as exc:
         raise BusinessEditError(f"新增单位被主数据拒收：{exc}") from exc
+    if created:
+        # 预演只算不存，账本里还读不到这个单位；不记下来，预览每次都报“写后回读不一致”，单位一直建不了（#5087）。
+        remember_previewed_row("measurement_units", entity_id, {
+            "id": int(entity_id), "display_name": name, "canonical_code": code, "dimension": dimension,
+            "factor_to_base": attributes.get("factorToBase"), "status": "active"})
     return int(entity_id)
 
 
@@ -210,11 +218,19 @@ def _merge_refs(row_id: int, patch: dict[str, Any]) -> tuple[str, str]:
     return f"party:{int(row_id)}", f"party:{target}"
 
 
-async def _merge_party(db: AsyncSession, row_id: int, patch: dict[str, Any], *, reason: str, actor: str) -> None:
+async def _party_numbers(db: AsyncSession, docs: dict[str, str]) -> set[int]:
+    """这几张客户、供应商档现在是哪个往来方编号：没正式编号的按档名算，改了名就变；合并时也可能才发正式号。"""
+    return await run_standard_read(db, lambda connection: {
+        number for kind, name in docs.items() if (number := master_source(connection).party_id_of(kind, name)) is not None})
+
+
+async def _merge_party(db: AsyncSession, row_id: int, patch: dict[str, Any], *, reason: str, actor: str) -> RowNow | None:
     if set(patch) != {MERGE_FIELD}:
         raise BusinessEditError("合并往来方时不能同时改别的资料，分两次做")
     source, target = _merge_refs(row_id, patch)
     try:
+        gone, kept = await run_standard_read(db, lambda connection: [
+            master_source(connection).party_names(int(ref.removeprefix("party:"))) for ref in (source, target)])
         preview = await preview_business_party_merge(db, source_canonical_ref=source, target_canonical_ref=target)
         await apply_business_party_merge(
             db, source_canonical_ref=source, target_canonical_ref=target, preview_token=preview["previewToken"],
@@ -222,12 +238,17 @@ async def _merge_party(db: AsyncSession, row_id: int, patch: dict[str, Any], *, 
         )
     except (ValueError, RuntimeError) as exc:
         raise BusinessEditError(f"合并被拒收：{_MERGE_ERRORS.get(str(exc), str(exc))}") from exc
+    if is_preview_only():
+        return None
+    now = await _party_numbers(db, kept)
+    if len(now) != 1 or await _party_numbers(db, gone) - now:
+        raise MasterDataError("master_data_erpnext_readback_drift", "并掉的那家还在，或留下的那家认不出", committed=True)
+    return RowNow(now.pop(), {"canonical_name": preview["targetCanonicalLabel"]})
 
 
-async def _edit_party(db: AsyncSession, row_id: int, patch: dict[str, Any], *, reason: str, actor: str) -> None:
+async def _edit_party(db: AsyncSession, row_id: int, patch: dict[str, Any], *, reason: str, actor: str) -> RowNow | None:
     if MERGE_FIELD in patch:
-        await _merge_party(db, row_id, patch, reason=reason, actor=actor)
-        return
+        return await _merge_party(db, row_id, patch, reason=reason, actor=actor)
     if ALIAS_FIELD in patch:
         await edit_aliases(db, "party", row_id, patch, reason=reason, actor=actor)
         return
@@ -235,7 +256,7 @@ async def _edit_party(db: AsyncSession, row_id: int, patch: dict[str, Any], *, r
     if unknown:
         raise BusinessEditError(f"往来方只能改简称和全称：{sorted(unknown)}")
 
-    def work(connection) -> None:
+    def work(connection) -> dict[str, str]:
         party = writes.entity_row(connection, "party", row_id)
         if party is None:
             raise BusinessEditError("往来方不存在")
@@ -244,9 +265,15 @@ async def _edit_party(db: AsyncSession, row_id: int, patch: dict[str, Any], *, r
             "canonical_name": patch.get("canonical_name", party["canonical_name"]),
             "legal_name": patch.get("legal_name", party["legal_name"]),
         }, actor, reason)
+        docs = master_source(connection).party_names(int(row_id))
         commands.apply_change(connection, change, policy=installed_master_data_policy())
+        return docs
 
-    await _owner_run(db, work, what="往来方")
+    docs = await _owner_run(db, work, what="往来方")
+    if is_preview_only() or not patch.get("canonical_name"):
+        return None
+    now = await _party_numbers(db, dict.fromkeys(docs, patch["canonical_name"]))
+    return RowNow(now.pop(), patch) if len(now) == 1 else None
 
 
 _COUNT_LABELS = {"salesOrders": "销售单", "salesPayments": "收款", "procurements": "采购", "coatingOrders": "镀膜单"}
@@ -298,16 +325,7 @@ async def _create_material(db: AsyncSession, values: dict[str, Any], *, reason: 
     return int(entity_id)
 
 
-# 这次请求里改指过的写法：旧行号 → 现在的行号。写法的行号由“种类＋挂在哪一家＋归一写法”算出，改指另一家后跟着变；
-# 写后回读和回复按写法的稳定身份（种类＋归一写法＋新的那一家）认到现在这一行（同 remember_previewed_row 的请求内记法）。
-_MOVED_ALIASES: ContextVar[dict[str, str] | None] = ContextVar("master_data_moved_aliases", default=None)
-
-
-async def _alias_refs(db: AsyncSession, ref: Any, values: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    return (_MOVED_ALIASES.get() or {}).get(str(ref), ref), values
-
-
-async def _edit_alias(db: AsyncSession, row_id: int, patch: dict[str, Any], *, reason: str, actor: str) -> None:
+async def _edit_alias(db: AsyncSession, row_id: int, patch: dict[str, Any], *, reason: str, actor: str) -> RowNow | None:
     unknown = set(patch) - {"alias_status", "entity_id"}
     if unknown:
         raise BusinessEditError(f"写法只能改状态和指向：{sorted(unknown)}")
@@ -320,8 +338,13 @@ async def _edit_alias(db: AsyncSession, row_id: int, patch: dict[str, Any], *, r
         return row
 
     row = await _owner_run(db, work, what="写法")
-    if row is None or "entity_id" not in patch or is_preview_only():
-        return
+    if row is None or is_preview_only():
+        return None
+    if patch.get("alias_status") == "deprecated":
+        return RowNow()
+    if "entity_id" not in patch:
+        return None
+    # 写法的行号由“种类＋挂在哪一家＋归一写法”算出，改指另一家后跟着变。
     target = patch["entity_id"]
 
     def moved(connection) -> Any:
@@ -330,8 +353,7 @@ async def _edit_alias(db: AsyncSession, row_id: int, patch: dict[str, Any], *, r
                     None)
 
     new_id = await run_standard_read(db, moved)
-    if new_id is not None and int(new_id) != int(row_id):
-        _MOVED_ALIASES.set({**(_MOVED_ALIASES.get() or {}), str(row_id): str(new_id)})
+    return None if new_id is None else RowNow(new_id, patch)
 
 
 async def _void_alias(db: AsyncSession, row_id: int, *, reason: str, actor: str) -> None:
@@ -354,20 +376,29 @@ async def _edit_contact(db: AsyncSession, row_id: int, patch: dict[str, Any], *,
     await _owner_run(db, work, what="联系人")
 
 
-async def _edit_identifier(db: AsyncSession, row_id: int, patch: dict[str, Any], *, reason: str, actor: str) -> None:
+async def _edit_identifier(db: AsyncSession, row_id: int, patch: dict[str, Any], *, reason: str, actor: str) -> RowNow | None:
     unknown = set(patch) - {"party_id", "status"}
     if unknown:
         raise BusinessEditError(f"号码只能改归属和状态：{sorted(unknown)}")
 
-    def work(connection) -> None:
+    def work(connection) -> dict[str, Any]:
         before = writes.update_identifier(connection, int(row_id), **patch)
         after = {**before, **patch}
         writes.record_governance_action(
             connection, domain="party", entity_id=int(after["party_id"]), label=after["display_value"],
             source_kind="business_edit", source_field="business_party_identifiers", reviewer=actor, review_note=reason,
         )
+        return after
 
-    await _owner_run(db, work, what="号码")
+    after = await _owner_run(db, work, what="号码")
+    if is_preview_only():
+        return None
+    if after["status"] != "active":
+        return RowNow()
+    now = await run_standard_read(db, lambda connection: next(
+        (row["id"] for row in master_source(connection).party_identifiers(int(after["party_id"]))
+         if all(row[key] == after[key] for key in ("identifier_type", "normalized_value"))), None))
+    return None if now is None else RowNow(now, patch)
 
 
 async def _create_contact(db: AsyncSession, values: dict[str, Any], *, reason: str, actor: str) -> int:
@@ -505,7 +536,6 @@ def edit_datasets() -> EditDatasetContribution:
                 field_labels_zh={"alias_status": "状态", "entity_id": "指向", "alias_name": "写法"},
                 owner_edit=_edit_alias,
                 owner_void=_void_alias,
-                resolve_refs=_alias_refs,
                 agent_hint="不再认这个写法：void=true（expected_original 带看到的 alias_status）；改指另一家：patch={\"entity_id\": 那一家的编号}",
                 write_permissions=("operations.write",),
             ),

@@ -121,7 +121,6 @@ ARTIFACT_ROOT = (settings.deploy_path("runtime", "business-agent-semantic-v1") i
 # a relation or authorizes a correction by proximity.
 PRIOR_CONTEXT_LOOKBACK_HOURS = 36
 PRIOR_CONTEXT_MAX_SOURCES = 48
-PRIOR_CONTEXT_MAX_IMAGES = 5
 # 通用收件的原件在账本私有附件里：读之前取到这里，每轮读完由岗位入口清掉旧的。
 ORIGINALS_DIR = ARTIFACT_ROOT / "originals"
 logger = logging.getLogger(__name__)
@@ -600,6 +599,16 @@ def _seconds_between(
     return abs((second - first).total_seconds())
 
 
+# 一批最多读几份图和文件，满了另起一批，后一批照旧看得到前一批。为什么：一批一次读完，限 15 分钟；读过最大的一批 9 张用了
+# 11 分钟，一天的送货单攒到下班一起发二十来张，必超时，再退回一张一张重读要拖一两个小时（#5052）。
+MAX_BATCH_FILES = 10
+
+
+def _file_count(message: SemanticSourceMessage) -> int:
+    """这条带几份图和文件；只有一句话的不占数，跟着前面的图走。"""
+    return len(message.source["media"] if carries_files(message) else _json_value(message.image_paths_json) or [])
+
+
 def cluster_semantic_messages(
     messages: list[SemanticSourceMessage],
     *,
@@ -646,6 +655,7 @@ def cluster_semantic_messages(
         starts_new = bool(
             previous is None
             or submitted_whole(message)
+            or sum(map(_file_count, business_cluster)) + _file_count(message) > MAX_BATCH_FILES
             or _seconds_between(
                 previous.wechat_timestamp,
                 message.wechat_timestamp,
@@ -874,7 +884,6 @@ async def build_semantic_group_prior_context(
     messages: list[SemanticSourceMessage],
     adapter: SemanticGroupAgentAdapter,
     business_date: str,
-    visual_view_dir: Path,
 ) -> PriorContextV1 | None:
     """Load a bounded same-group history pool; it is never a relation itself."""
 
@@ -902,6 +911,7 @@ async def build_semantic_group_prior_context(
             groups=group_names,
             since=earliest - timedelta(hours=PRIOR_CONTEXT_LOOKBACK_HOURS),
             until=earliest,
+            with_links=True,
         )
         if message_conversation(row) in conversations
     ][-PRIOR_CONTEXT_MAX_SOURCES * 2:]
@@ -922,11 +932,13 @@ async def build_semantic_group_prior_context(
         business_date=business_date,
         historical=True,
     )
-    return build_prior_context(
-        manifest,
-        max_images=PRIOR_CONTEXT_MAX_IMAGES,
-        overview_cache_dir=visual_view_dir / "overviews",
-    )
+    handled: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        documents: dict[str, list[str]] = {}
+        for doctype, name in row.links:
+            documents.setdefault(doctype, []).append(name)
+        handled[f"wechat:{row.id}"] = {"status": row.status, "documents": documents}
+    return build_prior_context(manifest, handled=handled)
 
 
 def _artifact_dir(
@@ -1160,7 +1172,7 @@ class _GroupPreparation:
         if not self.use_sdk:
             raise SemanticInferenceError("legacy_semantic_executor_retired", category="runtime_configuration", retryable=False, source_refs=manifest.source_refs)
         self.prior_context = await build_semantic_group_prior_context(self.db, messages=self.rows, adapter=self.adapter,
-            business_date=manifest.business_date, visual_view_dir=self.artifact_dir / "prior-context")
+            business_date=manifest.business_date)
         if self.prior_context is not None:
             _write_json(self.artifact_dir / "prior-context.json", self.prior_context.prompt_payload())
         return None

@@ -18,11 +18,6 @@ from backend.routers.auth import current_management_permissions
 
 LOCAL_ZONE = ZoneInfo("Asia/Shanghai")
 
-# 统一更正入口新建的单据（如盘点更正单）在来源栏写这个值：它更正的是以前记错的账，不是记账那天发生的业务。
-# 为什么要有：12-07 更正搬迁旧账建的贵金属盘点单按记账日进了“今天”，被当成当天真盘点（所有者 12-07：
-# “那明明是我们修复 bug 又没真的盘点，你应该记到补记里才对吧”）。公司动态报表据此把它放进“补记”。
-CORRECTION_SOURCE = "unified_correction"
-
 REPORT_NAME = "Company Activity"
 # 报表一次最多读 31 天（报表里 MAX_DAYS 同一个数）。
 MAX_DAYS = 31

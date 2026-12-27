@@ -17,12 +17,11 @@
 import frappe
 from frappe.utils import flt
 
-from bizhub_erp.bizhub_erp.doctype.vat_invoice.vat_invoice import cents
-from bizhub_erp.ledger_apply import _linked, invoice_delivery_rates
+from bizhub_erp.ledger_apply import invoice_delivery_rates
 from bizhub_erp.money_common import (
 	_allocations as _money_allocations,
-	_bank_side, _by_date, _company, _digest, _identity_of, _note, _put_vat_invoice, _request, _run,
-	_set_payment_allocations, _set_vat_allocations, _set_vat_face_lines, _source_key as _money_source_key, payment_on_book, source_message,
+	_company, _digest, _note, _put_vat_invoice, _request, _run,
+	_set_payment_allocations, _set_vat_allocations, _set_vat_face_lines, _source_key as _money_source_key, payment_doc, put_payment, source_message,
 )
 
 
@@ -36,93 +35,18 @@ def _allocations(rows) -> dict:
 
 # ---------------------------------------------------------------- 收款
 
-def _payment_action(request: dict, ref: str, allocations: dict) -> dict:
-	from erpnext.accounts.party import get_party_account
-
-	company = _company()
-	customer = str(request.get("customer") or "").strip()
-	amount = flt(request.get("amount"))
-	if not customer or amount <= 0:
-		frappe.throw("收款要写客户和大于 0 的金额")
-	if cents(sum(allocations.values())) > cents(amount):
-		frappe.throw(f"冲销合计 {sum(allocations.values()):,.2f} 超过收款 {amount:,.2f}")
-	mode = str(request.get("mode_of_payment") or "").strip() or None
-	posting = str(request.get("posting_date") or frappe.utils.today())[:10]
-	content = {"customer": customer, "amount": amount, "posting_date": posting, "mode": mode,
-		"reference_no": request.get("reference_no"), "allocations": allocations}
-	key = _source_key(request, "payment", content)
-	basis = str(request.get("basis") or "").strip()
-	doc = {"payment_type": "Receive", "company": company, "party_type": "Customer", "party": customer,
-		"posting_date": posting, "set_posting_time": 1, "paid_from": get_party_account("Customer", customer, company),
-		**_bank_side(company, mode, receive=True, entity=str(request.get("entity") or "").strip()), "paid_amount": amount, "received_amount": amount,
-		"reference_no": str(request.get("reference_no") or "").strip() or key.rsplit(":", 1)[0], "reference_date": posting,
-		"mode_of_payment": mode, "payer_entity": str(request.get("entity") or "").strip(),
-		"bizhub_source_key": key, "bizhub_source_message": source_message(request.get("source_message")),
-		"references": [{"reference_doctype": "Sales Invoice", "reference_name": name, "allocated_amount": value}
-			for name, value in sorted(allocations.items())]}
-	if basis:
-		doc.update(custom_remarks=1, remarks=basis)
-	return {"ref": ref, "op": "submit", "doctype": "Payment Entry", "doc": doc, "attachments": request.get("attachments")}
-
-
 @frappe.whitelist(methods=["POST"])
 def receive_payment(payload=None) -> dict:
 	"""收款（补收款、读单收款）：一张收款单，冲几张销售单一次交；没冲满的留作预收。
 	``{customer, posting_date, amount, mode_of_payment?, reference_no?, entity?, allocations:[{sales_invoice, amount}],
-	auto_allocate?, source_key?, source_message?（群消息号）, rows?（同一次读出的几笔）, payment_entry?（更正哪一笔）, basis?, files?, attachments?, preview}``
-	记过没有、是不是同一笔只问 ``payment_on_book``：记过的原样返回，点名 ``payment_entry`` 才改账。
+	original?（客户说付的是哪张，见 _named_bills）, auto_allocate?, source_key?, source_message?（群消息号）, rows?（同一次读出的几笔）, payment_entry?（更正哪一笔）, basis?, files?, attachments?, preview}``
 	``auto_allocate``：调用方看不出挂哪张（读单）且没给挂接时，建好后按销售单记账日期从早到晚挂满（ERPNext 自带付款对账），
 	备注写明；页面“先不挂、留作预收”不带它。"""
 	request = _request(payload)
-	allocations = _allocations(request.get("allocations"))
 	# 程序账号自动记和人在待办上点了记是同一条路（所有者定：收付款由老板和财务入账，手录和自动读单共用同一负责方），认 _request 的两种写账角色。
 	if source_message(request.get("source_message")) and not request.get("source_key"):
 		frappe.throw("群消息收款须经读单负责方核对", frappe.PermissionError)
-	customer, amount = str(request.get("customer") or "").strip(), flt(request.get("amount"))
-	if not customer or amount <= 0:
-		frappe.throw("收款要写客户和大于 0 的金额")
-	posting = str(request.get("posting_date") or frappe.utils.today())[:10]
-	old, seen = payment_on_book(request, "Customer", customer, amount, posting, str(request.get("source_key") or "").strip())
-	if seen.get("status") == "ask":
-		return seen
-	if old and (seen or not _receipt_changed(old, request)):
-		return {"status": "already_done", "docs": {"payment": old.name}, "cancelled": [], "name": old.name,
-			"allocated_amount": sum(_linked(old).values()), "summary": f"这笔收款已经记过（{old.name}）"}
-	if old:
-		# 更正：作废原收款，按新内容修订一张（接原单号），原来挂的销售单照挂回去；这次给了挂接的以这次为准（总管 11-18）。
-		if not allocations:
-			linked = {target: value for target, value in _linked(old).items() if cents(value) > 0}
-			if any(kind != "Sales Invoice" for kind, _name in linked):
-				frappe.throw("这笔收款还挂有销售单以外的单据，请核对原挂接后更正")
-			allocations = {name: amount for (_kind, name), amount in linked.items()}
-		request.update(posting_date=request.get("posting_date") or old.posting_date, source_key=_identity_of(old.bizhub_source_key) or request.get("source_key"),
-			source_message=old.get("bizhub_source_message") or request.get("source_message"), mode_of_payment=request.get("mode_of_payment") or old.mode_of_payment,
-			entity=request.get("entity") or old.get("payer_entity"), reference_no=request.get("reference_no") or _real_receipt_reference(old.reference_no))
-		action = _payment_action(request, "payment", allocations)
-		action["doc"]["amended_from"] = old.name
-		actions = [{"op": "cancel", "doctype": "Payment Entry", "name": old.name}, action]
-		actions += _note("Payment Entry", "$payment", request.get("basis"), "更正收款")
-		result = _run(request, actions, f"更正收款 {old.name}：{customer} {amount:,.2f}", "payment")
-		result["allocated_amount"] = sum(allocations.values())
-		return result
-	request["source_key"] = seen.get("key") or request.get("source_key")
-	action = _payment_action(request, "payment", allocations)
-	return _run(request, [action, *([] if allocations else _by_date(request, "$payment"))], f"给{request.get('customer')}记一笔收款 {flt(request.get('amount')):,.2f}，"
-		f"冲 {len(allocations)} 张销售单共 {sum(allocations.values()):,.2f}", "payment")
-
-
-def _real_receipt_reference(value):
-	reference = str(value or "").strip()
-	# 迁移账在缺银行凭证号时按原付款或银行记录取内部引用。
-	return "" if reference.startswith(("bizhub:", "bos:", "opening:", "bank_transactions:")) else reference
-
-
-def _receipt_changed(old, request: dict) -> bool:
-	"""更正那一笔：客户、金额、日期、付款方式、收款主体、真实流水号，有一样跟这次说的不一样。没说的不算。"""
-	return (str(old.party) != str(request.get("customer") or "").strip() or cents(old.paid_amount) != cents(request.get("amount"))
-		or str(old.posting_date)[:10] != str(request.get("posting_date") or old.posting_date)[:10]
-		or any(said and str(said) != str(there or "") for said, there in ((request.get("mode_of_payment"), old.mode_of_payment),
-			(request.get("entity"), old.get("payer_entity")), (_real_receipt_reference(request.get("reference_no")), _real_receipt_reference(old.reference_no)))))
+	return put_payment(request, "Customer", str(request.get("customer") or "").strip(), _allocations(request.get("allocations")))
 
 
 @frappe.whitelist(methods=["POST"])
@@ -216,12 +140,10 @@ def _cash_action(cash: dict, customer: str, posting: str, basis: str, invoice_ac
 	if amount <= 0:
 		frappe.throw("现结要写收了多少")
 	identity = invoice_action["doc"]["bizhub_source_key"].rsplit(":", 1)[0]
-	action = _payment_action({"customer": customer, "posting_date": posting, "amount": amount, "basis": basis,
-		"mode_of_payment": cash.get("mode_of_payment"), "reference_no": cash.get("reference_no"),
-		"source_key": f"{identity}:cash"}, "cash", {})
-	action["doc"]["references"] = [{"reference_doctype": "Sales Invoice", "reference_name": "$invoice",
-		"allocated_amount": amount}]
-	return action
+	said = {key: str(cash.get(key) or "").strip() for key in ("mode_of_payment", "reference_no", "entity")}
+	key = _source_key({"source_key": f"{identity}:cash"}, "", {"customer": customer, "amount": amount, "posting_date": posting, **said})
+	return {"ref": "cash", "op": "submit", "doctype": "Payment Entry", "doc": payment_doc("Customer", customer, amount, posting, said, key,
+		[{"reference_doctype": "Sales Invoice", "reference_name": "$invoice", "allocated_amount": amount}], basis)}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -268,13 +190,15 @@ def amend_sales_invoice(payload=None) -> dict:
 	if vat_mode:
 		# 开不开票连着改的发货单（预览里列给改的人看）
 		listed["delivery_notes"] = sorted({row.delivery_note for row in invoice.items if row.get("delivery_note")})
+	change = {"actor": request.get("actor"), "old": invoice, "rows": {row.get("sales_invoice_item"): row for row in items},
+		"header": {**doc, **({"bizhub_no_vat_invoice": int(bool(request["no_vat_invoice"]))} if vat_mode else {})}}
 	if vat_mode and not items and len(doc) == 1 and not (align and delivery_rates):
 		# 只改开不开票：原单和它挂的发货单行上改，不作废、不修订
-		actions = vat_mode + _note("Sales Invoice", name, request.get("basis"), "改开不开票")
+		actions = vat_mode + _note("Sales Invoice", name, request.get("basis"), "改开不开票", **change)
 		return {**_run(request, actions, f"销售单 {name} {mode_text}"), "name": name, **listed}
 	actions = vat_mode + [{"ref": "invoice", "op": "amend", "doctype": "Sales Invoice", "name": name, "items": items, "doc": doc,
 		**({"align_delivery_rates": True} if align else {})}]
-	actions += _note("Sales Invoice", "$invoice", request.get("basis"), "改单")
+	actions += _note("Sales Invoice", "$invoice", request.get("basis"), "改单", **change)
 	return {**_run(request, actions, f"销售单 {name} 作废＋修订：改 {len(items)} 行" + (f"，{mode_text}" if mode_text else "")
 		+ ("，发货单单价跟着改" if align and delivery_rates else ""), "invoice"), **listed}
 

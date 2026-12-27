@@ -12,14 +12,14 @@ import UiTag from './ui/UiTag.vue'
 import ReadBlock from '../erpnext/ReadBlock.vue'
 import { hasViewSource, siteToday, useLinkedDocuments, humanRemarks } from '../erpnext/documents'
 import {
-  groupCrystalTransfers, crystalCutSummary, crystalInventoryConfig, crystalOutputLines, useCrystalOutputEntries, useCrystalRuns,
-  zeroWeightLiftScrap,
+  groupCrystalTransfers, crystalCutSummary, crystalInventoryConfig, crystalOutputLines, useCrystalRecuts, useCrystalRuns,
+  liftScrap,
   type CrystalRunStage, type CrystalSale, type StockVoucher,
 } from '../erpnext/crystalProfile'
 import { batchLabel, batchNote, useBatchMoves, useErpTranslations, type BatchBalance, type BatchMove, type BatchInfo } from '../erpnext/inventory'
 import { useCrystalProcessingTasks } from '../erpnext/production'
 import { requestCardAction, activeCardAction } from '@/composables/useCardActions'
-import { newConfirmKey, pageApply, refusalText } from '@/erpnext/write/gate'
+import { newConfirmKey, pageApply, refusalText, type PageRequest } from '@/erpnext/write/gate'
 import { hasPermission } from '@/stores/auth'
 import { formatHumanText } from '@/utils/businessText'
 import { useProcessingQueue } from '../erpnext/processingQueue'
@@ -28,7 +28,7 @@ import { sayLedgerMove, stockEntryPurpose } from '../erpnext/sayings'
 import { originWarehouseLabel } from '../erpnext/numberOrigin'
 import { fmtNumber, sayUom } from '@/utils/salesDisplay'
 
-const props = defineProps<{ batch: BatchInfo; step: string; uniqueCrystal: boolean; asOf?: string; readonly?: boolean }>()
+const props = defineProps<{ batch: BatchInfo; step: string; asOf?: string; readonly?: boolean }>()
 const emit = defineEmits<{ batchSaved: []; movementSaved: [] }>()
 const batch = reactive({ ...props.batch })
 async function reloadBatch() {
@@ -53,15 +53,10 @@ async function registerOutput(task: NonNullable<typeof tasks.data>[number]) {
   const pending = () => !props.readonly && task.requirement_kind === 'seed_cut' && pendingSeedTasks.value.has(task.name)
   if (registering.value || !pending()) return
   registering.value = true
-  const target = { doctype: 'Processing Task', name: task.name }
   const notice = `保存后这轮加工完结，加工中仓剩余的${INPUT_MATERIAL_LABEL}按自用耗用出库。`
-  const editorKey = 'bizhub.businessEdit.editor'
   try {
     if (!hasPermission('operations.write')) throw new Error('没有登记完工的权限')
-    const seen = await readDoc(target.doctype, target.name)
     if (!pending() || activeCardAction.value) throw new Error('请重新打开在切任务核对')
-    let editor = ''
-    try { editor = localStorage.getItem(editorKey) || '' } catch { /* 本机不允许保存时手填 */ }
     let confirm = ''
     let save: (() => Promise<void>) | undefined
     const ready = await requestCardAction({
@@ -69,26 +64,18 @@ async function registerOutput(task: NonNullable<typeof tasks.data>[number]) {
       fields: [
         { key: 'qty', label: '完工条数', inputmode: 'decimal', required: true, value: String(task.seed_quantity || '') },
         { key: 'date', label: '数量确认日', type: 'date', required: true, value: task.seed_quantity_confirmed_date || '' },
-        { key: 'editor', label: '编辑人', required: true, value: editor },
         { key: 'reason', label: '修改原因', type: 'textarea', required: true },
       ],
-      run: async ({ qty: quantity, date, reason, editor }) => {
-        if (!date || !reason?.trim() || !editor?.trim()) throw new Error('请填写确认日、编辑人和修改原因')
+      run: async ({ qty: quantity, date, reason }) => {
+        if (!date || !reason?.trim()) throw new Error('请填写确认日和修改原因')
         const qty = Number(quantity)
         if (!Number.isSafeInteger(qty) || qty <= 0) throw new Error('请填写正整数条数')
         const fields: Record<string, string | number> = {}
         if (qty !== task.seed_quantity) fields.seed_quantity = qty
         if (date !== task.seed_quantity_confirmed_date) fields.seed_quantity_confirmed_date = date
         if (!Object.keys(fields).length) throw new Error('没有修改内容')
-        const labels: Record<string, string> = { seed_quantity: '完工条数', seed_quantity_confirmed_date: '数量确认日' }
-        const changed = Object.entries(fields).map(([key, value]) => `${labels[key]} ${seen[key] || '空'}→${value}`).join('；')
-        const snapshot = `更正前快照-${task.name}-${String(seen.modified).replace(/\D/g, '').slice(0, 14)}.json`
-        const request = { key: newConfirmKey(), actions: [
-          { op: 'attach', ...target, file_name: snapshot },
-          { op: 'edit', ...target, expected_modified: seen.modified, values: fields },
-          { op: 'verify', ...target, fields },
-          { op: 'comment', ...target, note: `【通用更正】${editor.trim()}（${reason.trim()}）：${changed}；改前原样见附件 ${snapshot}` },
-        ] }
+        const request: PageRequest = { key: newConfirmKey(), reason, actions: [
+          { op: 'change', row_key: `Processing Task:${task.name}`, patch: { fields } } ] }
         const send = (preview: boolean) => pageApply(request, preview).catch((error) => {
           throw new Error(formatHumanText(refusalText(error)) || '没有保存，请重新核对')
         })
@@ -97,7 +84,6 @@ async function registerOutput(task: NonNullable<typeof tasks.data>[number]) {
         save = async () => {
           if (!pending()) throw new Error('这条任务已不在切，请重新核对')
           await send(false)
-          try { localStorage.setItem(editorKey, editor.trim()) } catch { /* 不影响登记 */ }
         }
       },
     })
@@ -113,8 +99,6 @@ async function registerOutput(task: NonNullable<typeof tasks.data>[number]) {
   }
 }
 const moves = useBatchMoves(batch.name, 10000)
-const cuttingOutput = useCrystalOutputEntries(batch, 'processing_slice_count', props.uniqueCrystal)
-const finishedOutput = useCrystalOutputEntries(batch, 'finished_product', props.uniqueCrystal)
 const item = useDoc<{ name: string; stock_uom: string }>({ doctype: 'Item', name: batch.item })
 const balance = useCall<BatchBalance[], Record<string, string>>({
   url: '/api/v2/method/erpnext.stock.doctype.batch.batch.get_batch_qty',
@@ -127,8 +111,9 @@ const config = crystalInventoryConfig()
 const voucherNames = (doctype: string) => [...new Set(moveRows.value.filter((row) => row.voucher_type === doctype).map((row) => row.voucher_no))]
 const entries = useLinkedDocuments<StockVoucher>('Stock Entry',
   ['posting_date', 'stock_entry_type', 'purpose', 'remarks', 'bizhub_pickup_target_spec', 'bizhub_source', 'bizhub_source_key', 'bizhub_stock_operator',
-    { items: ['name', 'item_name', 'qty', 'uom', 't_warehouse', 's_warehouse', 'batch_no', 'is_finished_item'] }],
+    { items: ['name', 'item_name', 'qty', 'uom', 't_warehouse', 's_warehouse', 'batch_no', 'bizhub_line_key'] }],
   () => voucherNames('Stock Entry'), batch.name)
+const recuts = useCrystalRecuts(batch.name, () => voucherNames('Stock Entry'))
 const deliveries = useLinkedDocuments<CrystalSale>('Delivery Note',
   ['customer', 'customer_name', 'is_return', 'po_no', 'lr_no', 'transporter_name',
     { items: ['batch_no', 'serial_and_batch_bundle', 'bizhub_customer_shipment_no'] }],
@@ -140,9 +125,10 @@ const saleOf = computed(() => new Map([...(deliveries.data || []), ...(invoices.
   .map((row) => [row.name, row])))
 function reloadMovements() {
   emit('movementSaved')
-  for (const read of new Set([balance, ...stockReads.value, ...saleReads.value])) void read.reload()
+  for (const read of new Set([balance, ...cutReads.value, ...saleReads.value])) void read.reload()
 }
 const stockReads = computed(() => [moves, ...(voucherNames('Stock Entry').length ? [entries] : [])])
+const cutReads = computed(() => [...stockReads.value, ...(voucherNames('Stock Entry').length ? [recuts] : [])])
 const saleReads = computed(() => [moves,
   ...(voucherNames('Delivery Note').length ? [deliveries] : []),
   ...(voucherNames('Sales Invoice').length ? [invoices] : []),
@@ -221,25 +207,16 @@ function runWeight(run: { crystal_weight_g?: number | null }) {
   return receipt.value && unit.value === '克' ? receipt.value.qty : ''
 }
 const scrapped = computed(() => timeline.value.filter(row => row.status?.value === 'scrapped'))
-const zeroWeightScrap = computed(() => zeroWeightLiftScrap(batch, runs.data, moves.data))
+const liftScrapped = computed(() => liftScrap(runs.data))
 const returns = computed(() => timeline.value.filter(row => Number(row.sale?.is_return) === 1))
 const requirementLabels = new Map([['exact_spec', '指定规格'], ['seed_cut', '切' + OBJECT_PROFILE_LABELS.seed], ['multi_spec', '多规格']])
-const cutRows = computed(() => (props.uniqueCrystal ? cuttingOutput.data || [] : []).flatMap((entry) => {
-  const rows = crystalOutputLines(entry, batch)
-  return rows.length ? [{ entry, rows }] : []
-}))
-const cutSummary = computed(() => crystalCutSummary(cutRows.value))
-const finishedRows = computed(() => (finishedOutput.data || []).flatMap((entry) => {
-  const rows = crystalOutputLines(entry, batch)
-  return rows.length ? [{ entry, rows }] : []
-}))
-// 只展示 ERPNext 在同一张凭证上登记的产出行。凭证有多块投料时仍按单展示产出。
-const outputs = computed(() => (entries.data || []).flatMap((entry) => {
-  if (entry.purpose !== 'Repack' || cutRows.value.some((cut) => cut.entry.name === entry.name)) return []
-  const rows = (entry.items || []).filter((row) => Number(row.is_finished_item) === 1
-    || (config.finishedWarehouse && row.t_warehouse?.replace(/ - [^-]+$/, '') === config.finishedWarehouse))
-  return rows.length ? [{ entry, rows }] : []
-}))
+// 切了几次照单据本身数（#5090）：这批流水里把它切成片的重新包装单，加上不再扣原料的收片单；不看单据的来源字样，
+// 起算前搬过来的单子没有那几个字，按字样找就会漏。
+const cutSummary = computed(() => crystalCutSummary(
+  [...(entries.data || []).filter((entry) => entry.purpose === 'Repack'), ...(recuts.data || [])].flatMap((entry) => {
+    const rows = crystalOutputLines(entry, batch)
+    return rows.length ? [{ entry, rows }] : []
+  })))
 const stages = (rows: CrystalRunStage[] | undefined) => (rows || []).filter((row) => !Number(row.voided)
   && row.stage_date && row.stage_date <= siteToday()).sort((a, b) => a.stage_date.localeCompare(b.stage_date) || a.idx - b.idx)
 
@@ -255,7 +232,7 @@ function seedWords(task: SeedTask) {
 
 const sections = [
   { key: 'growth', label: '生长' }, { key: 'inbound', label: '入库' }, { key: 'pickup', label: '领料' },
-  { key: 'cutting', label: '切割' }, { key: 'finished', label: '成品' }, { key: 'sale', label: '卖给谁' },
+  { key: 'cutting', label: '切割' }, { key: 'sale', label: '卖给谁' },
   { key: 'returns', label: '退货' }, { key: 'photos', label: ATTACHMENT_TAG_CONFIG.objectPhotoSectionTitle },
 ]
 const opened = reactive(new Set<string>())
@@ -264,7 +241,7 @@ function goTo(section: string) {
   root.value?.querySelector(`[id="crystal-${section}"]`)?.scrollIntoView({ block: 'start' })
 }
 watch(() => props.step, async (step) => {
-  const aliases: Record<string, string> = { return: 'returns', exception: 'returns', product: 'finished' }
+  const aliases: Record<string, string> = { return: 'returns', exception: 'returns', product: 'cutting', finished: 'cutting' }
   const section = aliases[step] || step
   if (!sections.some((entry) => entry.key === section)) return
   await nextTick()
@@ -278,7 +255,7 @@ watch(() => props.step, async (step) => {
       <strong>{{ batchLabel(batch) }}</strong>
       <UiTag>{{ batch.item_name }}</UiTag>
       <UiTag v-if="batch.bizhub_crystal_size">{{ batch.bizhub_crystal_size }}</UiTag>
-      <UiTag v-if="zeroWeightScrap">{{ zeroWeightScrap.reason }}</UiTag>
+      <UiTag v-if="liftScrapped">{{ liftScrapped.reason }}</UiTag>
       <span v-if="batch.manufacturing_date">生产日期 {{ batch.manufacturing_date }}</span>
     </div>
     <p v-if="batchNote(batch)">{{ batchNote(batch) }}</p>
@@ -348,40 +325,18 @@ watch(() => props.step, async (step) => {
         </div>
         <UiButton v-if="tasks.hasNextPage" :disabled="tasks.loading" @click="tasks.next()">加载更多加工任务</UiButton>
       </ReadBlock>
-      <ReadBlock v-if="uniqueCrystal" :reads="cuttingOutput" label="出片记录">
-        <p v-if="!cutRows.length">没有挂接出片记录。</p>
-        <p v-if="cutSummary.cuts.length">切了 {{ cutSummary.cuts.length }} 次 · 合计 {{ cutSummary.totals.map((total) => `${total.item} ${fmtNumber(total.qty, 3)} ${total.uom}`).join('，') }}</p>
+      <ReadBlock :reads="cutReads" label="出片记录">
+        <p v-if="!cutSummary.cuts.length">没有挂接出片记录。</p>
+        <p v-else>切了 {{ cutSummary.cuts.length }} 次 · 合计 {{ cutSummary.totals.map((total) => `${total.item} ${fmtNumber(total.qty, 3)} ${total.uom}`).join('，') }}</p>
         <div v-for="{ entry, rows, order } in cutSummary.cuts" :key="entry.name">
           <details :open="cutSummary.cuts.length <= 3" @toggle="($event.target as HTMLDetailsElement).open && opened.add(entry.name)">
-            <summary>第 {{ order }} 次 · {{ entry.posting_date }} · {{ rows.map((row) => `${row.item_name} ${fmtNumber(Number(row.qty), 3)} ${row.uom}`).join('，') }} · 出片 {{ entry.bizhub_stock_operator }}</summary>
+            <summary>第 {{ order }} 次 · {{ entry.posting_date }} · {{ rows.map((row) => `${row.item_name} ${fmtNumber(Number(row.qty), 3)} ${row.uom}`).join('，') }}{{ entry.bizhub_stock_operator ? ` · 出片 ${entry.bizhub_stock_operator}` : '' }}</summary>
             <ul class="timeline"><li v-for="row in rows" :key="row.name">{{ row.item_name }} · {{ fmtNumber(Number(row.qty), 3) }} {{ row.uom }} · {{ originWarehouseLabel(row.t_warehouse || '') }}</li></ul>
-            <NativeDocEditPanel view :readonly="readonly" doctype="Stock Entry" :name="entry.name" label="查看出片凭证" @saved="cuttingOutput.reload(); moves.reload()" />
+            <NativeDocEditPanel view :readonly="readonly" doctype="Stock Entry" :name="entry.name" label="查看出片凭证" @saved="reloadMovements" />
             <ErpnextOriginals v-if="opened.has(entry.name)" doctype="Stock Entry" :name="entry.name" />
           </details>
-          <NativeDocEditPanel v-if="!readonly" doctype="Stock Entry" :name="entry.name" label="改切割片数" @saved="cuttingOutput.reload(); reloadMovements()" />
+          <NativeDocEditPanel v-if="!readonly" doctype="Stock Entry" :name="entry.name" label="改切割片数" @saved="reloadMovements" />
         </div>
-      </ReadBlock>
-    </ObjectHomeSection>
-
-    <ObjectHomeSection id="crystal-finished" title="成品">
-      <p v-if="!uniqueCrystal">同一{{ OBJECT_PROFILE_LABELS.shortId }}有多个批次，仅显示能沿这批库存流水查到的产出。</p>
-      <ReadBlock v-if="uniqueCrystal" :reads="finishedOutput" label="成品入库">
-        <p v-if="!finishedRows.length">没有挂接成品入库记录。</p>
-        <details v-for="{ entry, rows } in finishedRows" :key="entry.name" @toggle="($event.target as HTMLDetailsElement).open && opened.add(entry.name)">
-          <summary>{{ entry.posting_date }} · 成品入库 {{ entry.bizhub_stock_operator }}</summary>
-          <ul class="timeline"><li v-for="row in rows" :key="row.name">{{ row.item_name }} · {{ fmtNumber(Number(row.qty), 3) }} {{ row.uom }} · {{ originWarehouseLabel(row.t_warehouse || '') }}</li></ul>
-          <NativeDocEditPanel view :readonly="readonly" doctype="Stock Entry" :name="entry.name" label="查看成品入库凭证" @saved="finishedOutput.reload(); moves.reload()" />
-          <ErpnextOriginals v-if="opened.has(entry.name)" doctype="Stock Entry" :name="entry.name" />
-        </details>
-      </ReadBlock>
-      <ReadBlock :reads="stockReads" label="同单产出">
-        <p v-if="!outputs.length">没有查到同一张库存凭证上的成品产出。</p>
-        <details v-for="{ entry, rows } in outputs" :key="entry.name" @toggle="($event.target as HTMLDetailsElement).open && opened.add(entry.name)">
-          <summary>{{ entry.posting_date }} · 加工出片的整单产出</summary>
-          <ul class="timeline"><li v-for="row in rows" :key="row.name">{{ row.item_name }} · {{ fmtNumber(Number(row.qty), 3) }} {{ row.uom }}</li></ul>
-          <NativeDocEditPanel view :readonly="readonly" doctype="Stock Entry" :name="entry.name" label="查看产出凭证" @saved="entries.reload(); moves.reload()" />
-          <ErpnextOriginals v-if="opened.has(entry.name)" doctype="Stock Entry" :name="entry.name" />
-        </details>
       </ReadBlock>
     </ObjectHomeSection>
 
@@ -401,10 +356,10 @@ watch(() => props.step, async (step) => {
         </template>
       </ReadBlock>
       <ReadBlock v-if="!scrapped.length" :reads="[...stockReads, runs]" label="提炉报废记录">
-        <template v-if="zeroWeightScrap">
+        <template v-if="liftScrapped">
           <h3>报废</h3>
           <ul class="timeline">
-            <li><time>{{ zeroWeightScrap.date }}</time> {{ zeroWeightScrap.reason }}</li>
+            <li><time>{{ liftScrapped.date }}</time> {{ liftScrapped.reason }}</li>
           </ul>
         </template>
       </ReadBlock>

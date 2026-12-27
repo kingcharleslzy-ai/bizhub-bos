@@ -30,6 +30,7 @@ _EDIT_SERVICE_EXPORTS = frozenset({
     "OWNER_AGENT_EDITOR_PREFIX",
     "DatasetSpec",
     "EditDatasetContribution",
+    "RowNow",
     "assemble_edit_datasets",
     "create_only_dataset",
     "edit_dataset_specs",
@@ -92,10 +93,10 @@ def __getattr__(name: str):
         from . import image_preview_cache_service as _image_preview_cache
 
         return getattr(_image_preview_cache, name)
-    if name == "render_scanned_pdf_pages":
+    if name == "scanned_page_images":
         from . import office_archive_classification
 
-        return office_archive_classification._render_scanned_pdf_pages
+        return office_archive_classification.scanned_page_images
     if name in {"build_workbook_preview", "load_workbook_sheets"}:
         from . import workbook_preview_service as _workbook_preview
 
@@ -116,6 +117,7 @@ __all__ = [
     "OWNER_AGENT_EDITOR_PREFIX",
     "DatasetSpec",
     "EditDatasetContribution",
+    "RowNow",
     "assemble_edit_datasets",
     "create_only_dataset",
     "edit_dataset_specs",

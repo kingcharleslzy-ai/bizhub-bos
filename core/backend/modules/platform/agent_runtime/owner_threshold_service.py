@@ -132,13 +132,9 @@ def _rows_digest(rows: list[tuple[str, str, str]]) -> str:
 def _threshold_client():
     from backend.architecture.profile_registry import get_runtime_registry
 
-    from backend.config import settings
-
     client = get_runtime_registry().resolve_capability("platform.operations.composition", "ErpClient")
-    if settings.generic_runtime:
-        return client.for_reader_records()  # 网页改、读单工人读，私有笔记得是同一个账号的
     with acting_agent(None):
-        return client.from_settings()
+        return client.for_reader_records()  # 网页改、读单工人读，私有笔记得是同一个账号的
 
 
 def _external_revision():

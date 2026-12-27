@@ -190,7 +190,6 @@
       "business.edit_datasets.logistics",
       "operations.external_sync.logistics",
       "logistics.owner-matches.read",
-      "logistics.waybill-backfill",
       "agent.contracts.logistics"
     ]
   }

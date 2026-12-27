@@ -32,6 +32,7 @@ from .sales_payment_service import (
     sales_payment_write_date,
 )
 from .delivery_note_correction import delivery_logistics_requirement, delivery_note_needs_no_waybill, requirement_labels  # 发货单说明栏里记的物流要求；不该有运单号的发货单
+from .delivery_note_correction import fill_missing_waybill, late_waybill_actions  # 后到的快递单号、自提补回原单
 from .sales_waybills import (
     SalesWaybillUnavailable,
     delivery_note_logistics_rows,

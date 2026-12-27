@@ -62,7 +62,7 @@ def _allocations(value):
     for row in rows:
         name = str(row.get("purchase_invoice") or "").strip() if isinstance(row, dict) else ""
         if not name or name in output:
-            raise BusinessEditError("每一行要写不同的应付单号")
+            raise BusinessEditError("每一行要写不同的应付单号（purchase_invoice）和金额（amount）")
         output[name] = _number(row.get("amount"), "金额", positive=True)
     return [{"purchase_invoice": name, "amount": amount} for name, amount in sorted(output.items())]
 
@@ -73,7 +73,7 @@ def _items(value):
     rows = []
     for row in value:
         if not isinstance(row, dict) or not (row.get("row") or row.get("item_code")):
-            raise BusinessEditError("每行请填写原单行号或货品编号")
+            raise BusinessEditError("每行请填写原单行号（row）或货品编号（item_code）")
         item = {key: str(row[key]).strip() for key in ("row", "item_code", "item_name", "uom", "description") if row.get(key)}
         for key, label in (("qty", "数量"), ("rate", "单价"), ("amount", "金额"), ("stated_rate", "原话单价")):
             if row.get(key) not in (None, ""):
@@ -229,13 +229,13 @@ async def _edit_payment(db, ref, patch, *, reason, actor):
             raise BusinessEditError("找不到这笔有效的供应方付款，请核对付款单号")
         payload = {"payment_entry": str(ref), "supplier": current["supplier"], "amount": current["amount"],
                    "posting_date": current["posting_date"], "mode_of_payment": mode,
-                   "reference_no": current["reference_no"], "entity": current["entity"], "basis": reason}
+                   "reference_no": current["reference_no"], "entity": current["entity"], "basis": reason, "actor": actor}
         if "purchase_payment_allocations" in patch:
             payload["allocations"] = patch.get("purchase_payment_allocations") or []
         await money.pay_supplier(payload, db=db)
         return
     await money.set_payment_allocations({"payment_entry": str(ref),
-        "allocations": patch.get("purchase_payment_allocations") or [], "basis": reason}, db=db)
+        "allocations": patch.get("purchase_payment_allocations") or [], "basis": reason, "actor": actor}, db=db)
 
 
 async def _void_payment(db, ref, *, reason, actor):
@@ -287,7 +287,7 @@ async def _edit_purchase(db, ref, patch, *, reason, actor):
     doctype, doc = await _lookup(_purchase_doc, str(ref))
     if not doc:
         raise BusinessEditError("找不到有效采购单")
-    target = {"purchase_invoice" if doctype == _INVOICE else "purchase_order": doc["name"], "basis": reason}
+    target = {"purchase_invoice" if doctype == _INVOICE else "purchase_order": doc["name"], "basis": reason, "actor": actor}
     if "purchase_received" in patch:
         if len(patch) != 1:
             raise BusinessEditError("改到货请单独提交")
@@ -323,7 +323,7 @@ async def _edit_vat(db, ref, patch, *, reason, actor):
         await ledger.close()
     if set(patch) == {"purchase_vat_allocations"}:
         await money.set_vat_allocations({"vat_invoice": doc["name"], "allocations": patch["purchase_vat_allocations"] or [],
-                                         "basis": reason}, db=db)
+                                         "basis": reason, "actor": actor}, db=db)
         return
     fields = ("invoice_no", "payer_entity", "posting_date", "party", "party_name", "party_tax_id",
               "invoice_type", "invoice_status", "net_total", "tax_amount", "grand_total")
@@ -332,20 +332,22 @@ async def _edit_vat(db, ref, patch, *, reason, actor):
         payload["allocations"] = patch["purchase_vat_allocations"] or []
     # 指明改的是哪张原票（C211a，#3760）：票号读错改正时按新票号查不到原票，会另开一张、错号票和它的分配仍有效；
     # 带上原票，账本在同一次里作废原票、按新票号修订，分配跟着原票走。
-    await money.put_vat_invoice({**payload, "basis": reason, "return_against": original_no, "correction": True,
+    await money.put_vat_invoice({**payload, "basis": reason, "actor": actor, "return_against": original_no, "correction": True,
                                  "amends": doc["name"]}, db=db)
 
 
 def direct_datasets() -> tuple[DatasetSpec, ...]:
     def spec(key, table, fields, reader, allowed, label, risk, hint, *, edit, refs, create=None, void=None, required=(), creation=(),
-             amended=(), row_field_kinds):
+             amended=(), lines=None, row_field_kinds):
         return DatasetSpec(
             key=f"procurement_money.{key}", rows=_Reader(table, fields, reader), row_prefix=table, ref_rows=True,
             allowed_fields=frozenset(allowed), required_fields=frozenset(), create_fields=frozenset(creation),
             create_required_fields=frozenset(required),
             row_field_kinds=row_field_kinds, field_kinds=fields, field_labels_zh={field: _LABELS[field] for field in fields},
             owner_create=create, owner_edit=edit, owner_void=void,
-            resolve_refs=with_amendments(refs, amended) if amended else refs,
+            resolve_refs=with_amendments(refs, amended, lines) if amended else refs,
+            # 修订后明细行号会换：按行号一行对一行比，和销售单一样；不翻号，账改对了也报“写后回读不一致”（#5043）。
+            patch_row_fields={field: key for field, (key, _identity) in (lines or {}).items()},
             label_zh=label, write_permissions=("procurement.write",),
             risk_label=risk, agent_hint=hint,
         )
@@ -354,7 +356,7 @@ def direct_datasets() -> tuple[DatasetSpec, ...]:
         spec("payment", "erp_supplier_payment", PAYMENT_FIELDS, _read_payment,
              ("purchase_payment_allocations", "mode_of_payment"),
              "采购付款（ERPNext）", "补付款、整份改挂、改付款方式（作废并修订，付款科目随方式换）或作废付款单。",
-             "填 ERPNext 付款单号。改挂交整份挂接，没列的撤下留作预付。改付款方式只交 mode_of_payment（如 转账），"
+             "填 ERPNext 付款单号。改挂交整份挂接 purchase_payment_allocations=[{purchase_invoice, amount}]，没列的撤下留作预付。改付款方式只交 mode_of_payment（如 转账），"
              "供应方、金额、日期和挂接照原单。",
              row_field_kinds={"purchase_payment_allocations": {"amount": "number"}},
              edit=_edit_payment, refs=_edit_refs(_PAYMENT, allocations="purchase_payment_allocations"),
@@ -363,16 +365,16 @@ def direct_datasets() -> tuple[DatasetSpec, ...]:
         spec("purchase", "erp_purchase", PURCHASE_FIELDS, _read_purchase,
              ("purchase_items", "posting_date", "bill_date", "purchase_received", "purchase_pricing"),
              "采购单（ERPNext）", "采购改单会作废并修订，原有付款、进项票分配和收货跟随。",
-             "填 ERPNext 应付单或采购订单号。改单填原单行号，定价填订单行号和金额或单价，改到货单独提交。",
+             "填 ERPNext 应付单或采购订单号。改单写 purchase_items=[{row, qty, rate}]，只列要改的行，row 是原单行号；定价写 purchase_pricing=[{row, rate 或 amount}]，row 是订单行号；改到货单独提交 purchase_received={date, warehouse, batch_no}。",
              row_field_kinds={field: dict.fromkeys(("qty", "rate", "amount", "stated_rate"), "number")
                               for field in ("purchase_items", "purchase_pricing")},
              edit=_edit_purchase, refs=_edit_refs(_INVOICE), create=_create_purchase, void=_void_purchase,
-             amended=(_INVOICE, _ORDER),
+             amended=(_INVOICE, _ORDER), lines={"purchase_items": ("row", ("bizhub_line_key", "pr_detail", "po_detail"))},
              required=("supplier", "posting_date", "purchase_items"),
              creation=("supplier", "posting_date", "bill_date", "entity", "purchase_items", "purchase_received")),
         spec("vat_allocation", "erp_purchase_vat", VAT_FIELDS, _read_vat, VAT_FIELDS,
              "进项增值税发票（ERPNext）", "改进项票票号、日期、票种、票状态或整份发票分配。",
-             "填 ERPNext 进项增值税发票号。改分配交改后的整份清单，空清单撤销全部分配。",
+             "填 ERPNext 进项增值税发票号。改分配交改后的整份清单 purchase_vat_allocations=[{purchase_invoice, amount}]，空清单撤销全部分配。",
              row_field_kinds={"purchase_vat_allocations": {"amount": "number"}},
              edit=_edit_vat, refs=_edit_refs(_VAT, allocations="purchase_vat_allocations"), amended=(_VAT,)),
     )

@@ -12,7 +12,7 @@
 	   {"op": "set", "doctype": "Purchase Invoice", "name": "...", "values": {...}},    # 改提交后还能改的字段（或主数据）
 	   {"op": "ensure", "doctype": "Supplier", "name": "...", "doc": {...}},             # 主数据缺了就建（不提交）
 	   {"op": "order_items", "doctype": "Sales Order" | "Purchase Order", "name": "...", "items": [{"docname": "行ID", "qty": 950, "rate": 10}, ...]},
-	   {"op": "close_order" | "reopen_order", "doctype": "Sales Order" | "Delivery Note" | "Purchase Order" | "Purchase Receipt" | "Subcontracting Order" | "Material Request", "name": "..."},  # 自带的关闭／重新打开
+	   {"op": "close_order" | "reopen_order", "doctype": "Sales Order" | "Delivery Note" | "Purchase Order" | "Purchase Receipt" | "Subcontracting Order" | "Material Request" | "Work Order", "name": "..."},  # 自带的关闭／重新打开
 	   {"op": "attach", "doctype": "Sales Invoice", "name": "...", "attachments": ["f1"]},   # 给已有单补挂原图
 	   {"op": "reconcile", "doctype": "Payment Entry", "name": "ACC-PAY-...",                 # 付款对账：把收付款挂到单上
 	    "allocations": [{"reference_doctype": "Sales Invoice", "reference_name": "...", "allocated_amount": 100}]},
@@ -225,7 +225,7 @@ def page_amend(payload: str | None = None) -> dict:
 	return {"name": new_doc.name, "cancelled": original.name}
 
 
-# 页面确认口认的动作。作废、对冲、拆批和按来源键建账这些不在页面确认里办。
+# 页面确认口认的动作。对冲、拆批和按来源键建账这些不在页面确认里办；作废只认站内自己规划出来的（带一起记的那几张、先预览）。
 _PAGE_WRITES = frozenset({"edit", "revise", "submit_draft", "rename", "files", *ORDER_OPS, *LINK_OPS})
 _PAGE_FOLLOWUPS = frozenset({"attach", "verify", "comment"})
 _CONFIRM_MARK = '<span data-bizhub-confirm="{}"></span>'
@@ -242,10 +242,11 @@ def page_apply(payload: str | None = None) -> dict:
 	- 时间线那句带确认卡编号：同一张卡再交一次认作已办过，零写入；没收到回执时再预览一次就知道写没写成。
 	- 动作写 ``{"op": "change", "row_key", "patch" | "void"}`` 时只说改成什么，怎么办由 ``document_change.plan`` 照现单定；
 	  预览回改前改后（``changes``）和指纹（``expect``），真办要带回来，单据版本或内容变了就拦。
-	- 接口钥匙只有值班台那把（写账角色）能用，而且只能交 ``change``；作废、对冲、拆批只有它能办，页面和总管不行。
+	- 接口钥匙只有值班台那把（写账角色）能用，而且只能交 ``change``；对冲、拆批只有它能办，页面和总管不行。
+	  作废本人也能办（#5068）：记错的单老板自己撤，照样逐张核本人的作废权限。
 	"""
 	from bizhub_erp.api import api_token_call
-	from bizhub_erp.document_change import plan, step_errors
+	from bizhub_erp.document_change import for_people, plan, said_by, step_errors
 
 	request, roles, desk = json.loads(payload or "{}"), set(frappe.get_roles()), api_token_call()
 	key, actions, preview = str(request.get("key") or ""), request.get("actions"), bool(request.get("preview"))
@@ -265,9 +266,9 @@ def page_apply(payload: str | None = None) -> dict:
 		return {"status": "already_done", "created": {}, "cancelled": [], "set": [], "documents": done}
 	planned = {}
 	if change:
-		actor = str(request.get("actor") or "") if desk else frappe.session.user
-		planned = plan([{name: value for name, value in action.items() if name != "op"} for action in actions],
-			actor=actor, reason=str(request.get("reason") or ""))
+		actor, reason = str(request.get("actor") or "") if desk else "", str(request.get("reason") or "")
+		frappe.flags.updater_reference = said_by(actor, reason)
+		planned = plan([{name: value for name, value in action.items() if name != "op"} for action in actions], actor=actor, reason=reason)
 		actions = planned.pop("actions")
 		if not actions:
 			return {"status": "already_done", "created": {}, "cancelled": [], "set": [], **planned}
@@ -276,9 +277,9 @@ def page_apply(payload: str | None = None) -> dict:
 
 	targets, desk_only = {}, ("cancel", "offset", "split_batch") if desk else ()
 	for action in actions:
-		if action.get("op") in _PAGE_WRITES or action.get("op") == "cancel" and desk:
+		if action.get("op") in _PAGE_WRITES or action.get("op") == "cancel" and change:
 			targets.update(_page_targets(action))
-		elif action.get("op") not in ("create", *_PAGE_FOLLOWUPS, *desk_only):
+		elif action.get("op") not in ("create", "resolve_todo", *_PAGE_FOLLOWUPS, *desk_only):
 			frappe.throw(f"页面确认不办这个动作 {action.get('op')}")
 	files, noted = {}, False
 	for index, action in enumerate(actions):
@@ -295,14 +296,19 @@ def page_apply(payload: str | None = None) -> dict:
 			files[f"before{index}"] = {"file_name": action.get("file_name"), "content": base64.b64encode(content).decode()}
 			action["attachments"] = [f"before{index}"]
 		elif action["op"] == "comment":
-			trace = f'<span data-bizhub-change="{escape(action.pop("trace"))}"></span>' if action.get("trace") else ""
-			action["note"], noted = escape(str(action.get("note") or ""), quote=False) + trace + mark, True
+			again = _CONFIRM_MARK.format(action.pop("key")) if action.get("key") else ""  # 新建、对冲、拆批的重放键
+			action["note"], noted = escape(str(action.get("note") or ""), quote=False) + again + mark, True
 	if not noted:
 		frappe.throw("页面确认要在时间线留一句，请重新预览")
 	with step_errors():
 		result = execute({"actions": actions, "preview": preview, "files": files})
 	for row in planned.get("documents") or ():
 		row["name"] = result["created"].get(row["name"][1:], row["name"])
+	made = result.pop("made", {})
+	for row in [row for row in planned.get("changes") or () if row["label"].endswith("来源")]:   # 从来源单生成的那步没写明细，补上开了几个、多少钱
+		row["after"] += "".join(f"；{one['after']}" for one in made.get(row["ref"], ()) if one["label"] in ("货品", "收到", "付出"))
+	if planned:
+		planned["changes"] = [*planned["changes"], *result.get("moved", ())] if desk else for_people(planned["changes"], made)
 	return {**result, **planned}
 
 
@@ -434,6 +440,7 @@ def _restore_payment_references(new_doc, payments: list, *, strict_full: bool = 
 		)
 	left = capacity
 	expected_by_parent: dict[str, float] = {}
+	why, frappe.flags.updater_reference = frappe.flags.updater_reference, {"doctype": doctype, "docname": new_doc.name}
 	for row in payments:
 		wanted = flt(row.allocated_amount)
 		amount = wanted if strict_full else min(wanted, left)
@@ -445,6 +452,7 @@ def _restore_payment_references(new_doc, payments: list, *, strict_full: bool = 
 				_reconcile_one(payment, doctype, new_doc.name, amount)
 			expected_by_parent[row.parent] = flt(expected_by_parent.get(row.parent, 0.0) + amount)
 			left -= amount
+	frappe.flags.updater_reference = why
 	new_doc.reload()
 	problems = _check_payment_references_restored(new_doc, expected_by_parent)
 	if problems:
@@ -559,12 +567,19 @@ def _clone_revision_bundles(doctype: str, doc: dict, queued: list[tuple[dict, st
 # 发货、收货、退货由系统连应收应付一次记成的几张：来源键都是这个开头（后端 native_fulfillment 的 key）。
 # 为什么账本里也要认（#4823）：值班台改单不经网页，只改或只作废其中一张，库存和应收应付就对不上。
 _PAIR_KEY = "bos:fulfillment:"
+EXPENSE = ":expense:"   # 付费用时当场补记的应付（procurement_money.pay_supplier），来源键里带这一段
 _PAIR = {"Delivery Note": ("Sales Invoice", "delivery_note", "dn_detail"),
 	"Purchase Receipt": ("Purchase Invoice", "purchase_receipt", "pr_detail")}
 
 
 def booked_together(doc) -> list:
 	"""和这张一起记成、还有效的另几张，应收应付在前、货单在后（作废照这个先后）。"""
+	if doc.doctype == "Payment Entry":
+		# 付费用时当场补记的应付。已经配上发票的、这笔只付了一部分的不算：那是真有这笔费用，付款没了就还欠着（#5047）。
+		bills = [frappe.get_doc("Purchase Invoice", row.reference_name) for row in doc.references
+			if row.reference_doctype == "Purchase Invoice" and 0 < flt(row.total_amount) <= flt(row.allocated_amount)]
+		return [bill for bill in bills if bill.docstatus == 1 and EXPENSE in str(bill.get("bizhub_source_key") or "") and not frappe.db.exists(
+			"VAT Invoice Allocation", {"reference_doctype": bill.doctype, "reference_name": bill.name, "docstatus": 1})]
 	goods_type = next((goods for goods, pair in _PAIR.items() if doc.doctype in (goods, pair[0])), None)
 
 	def find(doctype, key, linked=()):
@@ -587,6 +602,14 @@ def booked_together(doc) -> list:
 	bills = find(bill_type, goods[0].bizhub_source_key,
 		frappe.get_all(f"{bill_type} Item", filters={link: goods[0].name, "docstatus": 1}, pluck="parent"))
 	return [item for item in (*bills, *goods) if (item.doctype, item.name) != (doc.doctype, doc.name)]
+
+
+def cancel_expense(doc, method=None):
+	"""付款作废，当场补记的费用跟着作废，不然费用还在、看着像欠这家的钱（#5047）。挂在账本的作废钩子上：网页、账本后台、值班台走哪条路都一样。"""
+	doc.flags.expenses = booked_together(doc)
+	for bill in doc.flags.expenses:
+		bill.flags.ignore_permissions = True
+		bill.cancel()
 
 
 @frappe.whitelist()
@@ -696,6 +719,14 @@ def _amend_in_place(original, doc: dict, *, cancelled: list | None = None):
 			_cancel_for_revision(original, checks)
 	else:
 		_cancel_for_revision(original, checks)
+	if original.flags.expenses:   # 付款原地改了日期、金额：当场补记的费用照改后的重开
+		from bizhub_erp.procurement_money import redo_expense
+		redo_expense(original, doc)
+	if doctype == "Payment Entry" and original.book_advance_payments_in_separate_party_account:
+		# 先记成预收预付、后来挂上发票的，照抄预收预付科目自带存不进去。没点名改的留空，自带按往来方补；没挂发票的它再自己转回预收预付（#5090）。
+		side = original.party_account_field
+		if doc.get(side) == original.get(side):
+			doc.update({side: None, f"{side}_account_type": None, f"{side}_account_currency": None})
 	if queued_bundles:
 		_clone_revision_bundles(doctype, doc, queued_bundles)
 	doc.pop("bizhub_source_key", None)
@@ -873,9 +904,10 @@ def _created_by_key(action):
 
 def _create(action, created=None, created_docs=None):
 	if not action.get("from"):
-		doc = frappe.get_doc(dict(action.get("doc") or {}, doctype=action["doctype"]))
+		doc = frappe.get_doc(dict(_resolve(action.get("doc") or {}, created or {}, created_docs), doctype=action["doctype"]))
 	else:
 		doc, source_name = _mapped_draft(action, created or {}, created_docs)
+	doc.flags.updater_reference = frappe.flags.updater_reference  # 新建自带不记修改记录，给了这一格才记一条“谁叫建的”
 	doc.insert()
 	if doc.meta.is_submittable and action.get("submit", True):
 		doc.submit()
@@ -936,6 +968,8 @@ def _mapped_draft(action, created, created_docs):
 			doc.update_billed_amount_in_sales_order = 1
 	for key, value in (action.get("doc") or {}).items():
 		doc.set(key, value)
+	if target in ("Sales Invoice", "Purchase Invoice") and source_doctype != target and not (action.get("doc") or {}).get("due_date"):
+		doc.update({"due_date": None, "payment_schedule": []})   # 来源单抄来的是按开单那天算的，补记以前日子会被拦；清掉，账本存单时自己按这张单的日期重算
 	for item in action.get("rows") or ():
 		row = _source_line(doc, item.get("table"), item.get("row"))
 		if row is None:
@@ -1305,7 +1339,10 @@ def _execute(request: dict) -> dict:
 	amended_invoices = []
 	steps = any(action.get("step") for action in actions)
 	if steps:
+		from bizhub_erp.document_change import brief, moved
+
 		_lock_steps(actions)
+		stood = moved() if preview else {}
 	many = steps and len({action.get("step") for action in actions}) > 1
 	for index, action in enumerate(actions):
 		op = action.get("op")
@@ -1374,9 +1411,13 @@ def _execute(request: dict) -> dict:
 		elif op == "cancel":
 			expected = action.get("expected_modified")
 			doc = frappe.get_doc(action["doctype"], action["name"], for_update=True)
-			# 草稿单据尚未提交，不能走作废并假报成功（所有者 2026-12-10 拍板，#4127）。
+			# 草稿单据尚未提交，不能走作废并假报成功（所有者 2026-12-10 拍板，#4127）；要丢弃草稿的写明 ``draft``，走自带的“丢弃”。
 			if int(doc.docstatus or 0) == 0:
-				frappe.throw("草稿单据尚未提交，不能执行作废")
+				if not action.get("draft"):
+					frappe.throw("草稿单据尚未提交，不能执行作废")
+				if str(doc.modified) != str(expected):
+					frappe.throw("单据已变化，请重新预览")
+				doc.discard()
 			if action.get("require_active") and doc.docstatus != 1:
 				frappe.throw("原单已不再有效，请重新预览")
 			if doc.docstatus == 1:
@@ -1396,9 +1437,6 @@ def _execute(request: dict) -> dict:
 					_cancel_for_revision(doc, deferred_stock_checks)
 			cancelled.append(doc.name)
 			suppliers.add(doc.get("supplier") or doc.get("party") or "")
-		elif op == "fill_waybill":
-			if _fill_waybill(action):
-				changed.append(action["name"])
 		elif op == "set":
 			stock_remarks = action["doctype"] == "Stock Entry" and set(action["values"]) == {"bizhub_correction_remarks"}
 			item_price = action["doctype"] == "Item Price"
@@ -1547,6 +1585,9 @@ def _execute(request: dict) -> dict:
 		**({"production_documents": production_docs} if production_docs else {})}
 	if preview:
 		# 只预览：全做一遍算出结果，然后整体回滚，库里什么都不留
+		if steps:
+			result["moved"] = moved(stood)
+			result["made"] = {action["ref"]: brief(created_docs[action["ref"]]) for action in actions if action.get("step") and action["op"] == "create"}
 		frappe.db.rollback()
 	return result
 
@@ -1600,12 +1641,22 @@ def _move_invoice_allocations(doctype, old_name, target, cancelled_deliveries=No
 			target = None
 	if not target or target.doctype != doctype or target.docstatus != 1 or target.get("bizhub_no_vat_invoice"):
 		frappe.throw(f"{old_name} 已有增值税发票匹配记录，请先在对应税票调整分配后再办理拆单更正")
-	_check_invoice_capacity(target, rows)
-	for name in sorted({parent for parent, _ in rows}):
-		vat = frappe.get_doc("VAT Invoice", name, for_update=True)
-		for row in vat.allocations:
+	# 开了票又降价：挂接跟着降到新金额，从最后开的那张减起，多出来的留在票上等红字票。为什么：原来整张退回、叫人先去改税票的
+	# 分配，记账员够不着那张税票，开了票再降价就走不通（#5043）。拆单换单的照旧拦，那是该挂到别的单上。
+	over = max(flt(sum(flt(value) for _, value in rows) - target.grand_total, 2), 0) if (
+		doctype == "Sales Invoice" and target.amended_from == old_name and target.grand_total >= 0) else 0
+	if not over:
+		_check_invoice_capacity(target, rows)
+	for name in sorted({parent for parent, _ in rows}, reverse=True):
+		vat, had = frappe.get_doc("VAT Invoice", name, for_update=True), over
+		for row in vat.allocations[:]:
 			if row.reference_doctype == doctype and row.reference_name == old_name:
 				row.reference_name = target.name
+				if less := min(over, max(row.allocated_amount, 0)):
+					over, row.allocated_amount = flt(over - less, 2), flt(row.allocated_amount - less, 2)
+					if not row.allocated_amount:
+						vat.remove(row)
+		vat.flags.update(price_cut=over < had, updater_reference={"doctype": doctype, "docname": target.name})
 		token = invoice_replacement.set((doctype, old_name, target.name))
 		try:
 			vat.save()
@@ -1841,6 +1892,7 @@ def _lock_todo_keys():
 def _sync_todos(action: dict, *, execute: bool = False) -> bool:
 	"""Project one open native task per business key, retaining closed history."""
 	from bizhub_erp.api import active_role_recipients
+	from bizhub_erp.attention_board import owner_users
 
 	scope, roles, items = action.get("scope"), action.get("roles", action.get("role")), action.get("items")
 	if isinstance(roles, str):
@@ -1866,7 +1918,7 @@ def _sync_todos(action: dict, *, execute: bool = False) -> bool:
 	reopen_closed = action.get("reopen_closed", True)
 	if not isinstance(reopen_closed, bool):
 		frappe.throw("是否重开已关闭待办须为是或否")
-	entries, cancellations = {}, {}
+	entries = {}
 	for item in items:
 		if not isinstance(item, dict):
 			frappe.throw("待办条目须包含编号和说明")
@@ -1879,17 +1931,12 @@ def _sync_todos(action: dict, *, execute: bool = False) -> bool:
 		if bool(reference_type) != bool(reference_name):
 			frappe.throw("待办关联单据须同时填写类型和单号")
 		status = item.get("status", "Open")
-		if status not in ("Open", "Closed", "Cancelled"):
-			frappe.throw("同步待办状态须为打开、关闭或作废")
+		if status not in ("Open", "Closed"):
+			frappe.throw("同步待办状态须为打开或关闭")
 		description = sanitize_html(description, linkify=True)
 		item_priority = item.get("priority", priority)
 		if item_priority not in ("Low", "Medium", "High"):
 			frappe.throw("待办优先级须为低、中或高")
-		if status == "Cancelled":
-			previous = item.get("previous_description")
-			if not isinstance(previous, str) or not previous.strip():
-				frappe.throw("作废待办须提供确认过的原说明")
-			cancellations[key] = (description, sanitize_html(previous, linkify=True))
 		entries[key] = {"description": description, "reference_type": reference_type,
 			"reference_name": reference_name, "priority": item_priority, "status": status}
 		if item.get("date"):
@@ -1903,7 +1950,7 @@ def _sync_todos(action: dict, *, execute: bool = False) -> bool:
 	# 空角色不能产生无人接手的新待办，单纯结案不依赖角色仍有成员。
 	recipients = active_role_recipients(roles, required=any(v["status"] == "Open" for v in entries.values()))
 	pattern = key_prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-	fields = ["name", "bizhub_todo_key", "allocated_to", "description", "reference_type", "reference_name", "priority", "status", "modified",
+	fields = ["name", "bizhub_todo_key", "allocated_to", "assigned_by", "description", "reference_type", "reference_name", "priority", "status", "modified",
 		"creation", "bizhub_attention_since", "bizhub_watch_reason", "date"]
 	key_filter = ["in", keys] if keys is not None else ["like", pattern]
 	rows = frappe.db.get_values("ToDo", {"bizhub_todo_key": key_filter, "status": "Open"},
@@ -1930,23 +1977,22 @@ def _sync_todos(action: dict, *, execute: bool = False) -> bool:
 		if row.get("bizhub_watch_reason"):
 			watch_reasons[key] = row.bizhub_watch_reason
 	default_recipient = preferred if preferred in recipients else next(iter(recipients), None)
-	desired = {(key, assigned.get(key, default_recipient)): values for key, values in entries.items()
-		if values["status"] != "Cancelled"}
+	desired = {(key, assigned.get(key, default_recipient)): values for key, values in entries.items()}
 	event_time = now_datetime() if execute else None
 	changed = False
 	for row in rows:
 		if not row.allocated_to or not row.bizhub_todo_key.startswith(key_prefix) or (keys is not None and row.bizhub_todo_key not in keys):
 			continue
-		if row.bizhub_todo_key in cancellations:
-			frappe.throw("待办已打开，请重新预览")
 		values = desired.pop((row.bizhub_todo_key, row.allocated_to or None), None)
 		if values is None:
 			values = {"status": "Closed"}
 		else:
 			values = {**values, "bizhub_attention_since": open_events.get(row.bizhub_todo_key),
 				"bizhub_watch_reason": watch_reasons.get(row.bizhub_todo_key)}
-			# 值班台问人和收到答复都沿用这一张，换收件人时不再重建一份。
-			if (row.allocated_to or None) not in recipients and values["status"] == "Open":
+			# 值班台问人和收到答复都沿用这一张，换收件人时不再重建一份。老板亲手派给财务、派给值班台的，别的巡检不抢回来：
+			# 在谁手上只看派给谁，抢回来就等于他没派过（#5098）。
+			if row.allocated_to not in recipients and values["status"] == "Open" and (
+					scope == "duty" or row.assigned_by not in owner_users()):
 				values["allocated_to"] = default_recipient
 		if all((row.get(field) or None) == value for field, value in values.items()):
 			continue
@@ -1961,44 +2007,23 @@ def _sync_todos(action: dict, *, execute: bool = False) -> bool:
 					doc.reference_type or None, doc.reference_name or None):
 				doc.get_doc_before_save().update_in_reference()
 	closed_descriptions = {key: values["description"] for key, values in desired.items() if values["status"] == "Closed"}
-	history_keys = sorted({key for key, _ in closed_descriptions} | cancellations.keys())
-	if history_keys:
-		history = frappe.db.get_values("ToDo", {"bizhub_todo_key": ["in", history_keys],
-			"status": ["in", ["Closed", "Cancelled"]]},
-			fields, as_dict=True, for_update=True)
+	if closed_descriptions:
+		history = frappe.db.get_values("ToDo", {"bizhub_todo_key": ["in", sorted({key for key, _ in closed_descriptions})],
+			"status": ["!=", "Open"]}, fields, as_dict=True, for_update=True)
 		for row in history:
-			business_key = row.bizhub_todo_key
-			if not row.allocated_to:
-				if business_key in cancellations:
-					frappe.throw("历史未分派待办须先人工核查")
-				desired.pop((business_key, default_recipient), None)
-				continue
-			key = (business_key, row.allocated_to)
-			if business_key in cancellations:
-				description, previous = cancellations[business_key]
-				if row.description not in (description, previous):
-					frappe.throw("待办原说明已变化，请重新预览")
-				status = "Cancelled"
-			elif row.status == "Closed":
-				description = closed_descriptions.get(key)
-				if description is not None:
-					desired.pop(key, None)
-				status = "Closed"
-			else:
-				continue
-			if description is None:
-				continue
-			if row.description != description or row.status != status:
+			key = (row.bizhub_todo_key, row.allocated_to or default_recipient)
+			desired.pop(key, None)
+			description = closed_descriptions.get(key)
+			if row.allocated_to and description is not None and row.description != description:
 				changed = True
 				if execute:
 					doc = frappe.get_doc("ToDo", row.name, for_update=True)
 					doc.description = description
-					doc.status = status
 					doc.save(ignore_permissions=True)
 	if keys is not None and desired:
 		reopen_after = action.get("reopen_after", {})
 		closed = frappe.db.get_values("ToDo", {
-			"bizhub_todo_key": ["in", sorted({key for key, _ in desired})], "status": "Closed",
+			"bizhub_todo_key": ["in", sorted({key for key, _ in desired})], "status": ["!=", "Open"],
 		}, fields, as_dict=True, for_update=True, order_by="modified desc, name desc")
 		latest_closure = {}
 		for row in closed:
@@ -2040,9 +2065,7 @@ def _sync_todos(action: dict, *, execute: bool = False) -> bool:
 				if row.bizhub_todo_key in alert_keys and row.allocated_to and row.bizhub_todo_key not in watch_reasons:
 					_alert_for_todo(row.allocated_to, values)
 		# A recipient change must not create another open copy of a closed event.
-		if action.get("reopen_after") is not None:
-			desired = {key: values for key, values in desired.items()
-				if values["status"] != "Open" or may_open(key[0])}
+		desired = {key: values for key, values in desired.items() if values["status"] != "Open" or may_open(key[0])}
 	if any(not user for _, user in desired):
 		frappe.throw("新增待办必须有启用的经办人")
 	if execute:
@@ -2138,7 +2161,7 @@ def _sync_return_case(action, *, write=False, preview=False):
 	if not write or preview:
 		return name, False
 	from .native_attention import write_todo_kind
-	from .return_claims import follow_up, task_links
+	from .return_claims import follow_up, settle_case, task_links
 
 	case = frappe._dict({k.removeprefix("bizhub_return_"): v for k, v in values.items()})
 	current = [frappe._dict(row) for row in rows]
@@ -2173,6 +2196,9 @@ def _sync_return_case(action, *, write=False, preview=False):
 		write_todo_kind(doc, kind)
 	markers = "".join(f"<br>BizHubReturnSource:{marker}" for marker in source_markers)
 	doc.add_comment("Comment", note + f"<br>BizHubReturnReceipt:{receipt}" + markers)
+	if doc.status == "Open":
+		# 单据可能比案子先到：写完当场按正式单据核一遍，以后靠发货单变动触发（#5027）。
+		settle_case(doc.name)
 	return doc.name, False
 
 
@@ -2183,25 +2209,25 @@ def _resolve_todo(action, *, execute=False):
 	同一来源键下其余人的副本一起处理，不要求调用方列全。
 
 	``watch`` 转为关注（原因记在 ``bizhub_watch_reason``）；``restore`` 清掉关注原因、回到异常（分类标签写“异常”，
-	原因有字就记一条评论）——天生默认就是关注的待办也是走它升成异常；但规则本身是“待审”的只清原因、标签仍是“待审”，值班台到期复核走这条路时不会把暂挂的待审改成异常；``close`` 结案。"""
+	原因有字就记一条评论）——天生默认就是关注的待办也是走它升成异常；但规则本身是“待审”的只清原因、标签仍是“待审”，值班台到期复核走这条路时不会把暂挂的待审改成异常；``close`` 结案；
+	``cancel`` 取消（看过了，根本不是公司的事）。"""
 	from bizhub_erp.native_attention import todo_kind, todo_kind_tag, write_todo_kind
 
 	key, outcome = action.get("key"), action.get("outcome")
 	note = str(action.get("note") or "").strip()
 	expected = action.get("expected")
 	if (not isinstance(key, str) or ":" not in key or not isinstance(expected, dict) or not expected
-			or outcome not in ("watch", "restore", "close") or (outcome != "restore" and not note)):
+			or outcome not in ("watch", "restore", "close", "cancel") or (outcome != "restore" and not note)):
 		frappe.throw("需要待办编号、原记录版本和处理原因")
+	ended = {"close": "Closed", "cancel": "Cancelled"}.get(outcome)
 	rows = frappe.db.get_values("ToDo", {"bizhub_todo_key": key, "status": "Open"},
 		["name", "modified", "bizhub_watch_reason", "_user_tags"], as_dict=True, for_update=True, order_by="name")
-	if outcome == "close" and not rows:
-		if action.get("require_open"):
-			closed = frappe.db.get_values("ToDo", {"bizhub_todo_key": key, "status": "Closed"},
-				["name", "description"], as_dict=True, for_update=True)
-			closed_by_source = {row.name for row in closed
-				if unescape(frappe.utils.strip_html_tags(row.description or "")).rstrip().endswith(f"关闭原因：{note}")}
-			if not set(expected) <= closed_by_source:
-				frappe.throw("待办已变化，请重新预览")
+	if ended and not rows:
+		# 同一笔重送：这几条就是上一次连着账一起关的（时间线上那句理由一样），不再办；是别人关的就停，免得账记两遍。
+		if action.get("require_open") and not set(expected) <= {row.reference_name for row in frappe.get_all("Comment",
+				{"reference_doctype": "ToDo", "reference_name": ["in", list(expected)]}, ["reference_name", "content"])
+				if unescape(frappe.utils.strip_html_tags(row.content or "")).startswith(f"关闭原因：{note.rstrip('。')}")}:
+			frappe.throw("待办已变化，请重新预览")
 		return True
 	current = {row.name: row.modified for row in rows}
 	if not set(expected) <= set(current) or any(
@@ -2221,7 +2247,7 @@ def _resolve_todo(action, *, execute=False):
 		# 规则本身是“待审”的（暂挂时标签可能已被改成“关注”，所以不看当前标签，只看规则默认）恢复成“待审”；其余一律回“异常”。
 		return "待审" if todo_kind(key) == "待审" else "异常"
 
-	if outcome != "close" and all((row.bizhub_watch_reason or None) == watch_reason
+	if not ended and all((row.bizhub_watch_reason or None) == watch_reason
 			and todo_kind_tag(row._user_tags) == decided_kind(row) for row in rows):
 		return True
 	if execute:
@@ -2229,20 +2255,18 @@ def _resolve_todo(action, *, execute=False):
 		for row in rows:
 			doc = frappe.get_doc("ToDo", row.name, for_update=True)
 			kind = decided_kind(row)
-			original_description = doc.description or ""
-			if outcome == "close":
-				doc.status = "Closed"
-				doc.description = original_description + _todo_closure(note)
+			if ended:
+				doc.status, doc.flags.bizhub_close_reason = ended, note
 			else:
 				doc.bizhub_watch_reason = watch_reason
 			doc.save(ignore_permissions=True)
-			if outcome == "close" and doc.reference_type and doc.reference_name and doc.reference_type != "ToDo":
+			if ended and doc.reference_type and doc.reference_name and doc.reference_type != "ToDo":
 				ref = (doc.reference_type, doc.reference_name)
 				# 所有者 12-06 原话：“关闭异常必须写合理理由进备注”。
 				# 为什么：只在待办里关掉，事后看原单据不知道为什么放过这条异常。
 				if ref not in closed_refs and frappe.db.exists(doc.reference_type, doc.reference_name):
 					closed_refs.add(ref)
-					title = _todo_close_title(key, original_description)
+					title = _todo_close_title(key, doc.description)
 					_timeline_note(doc.reference_type, doc.reference_name,
 						escape(f"异常结案：{title}。理由：{note}", quote=False), execute=True)
 			if kind is not None:
@@ -2265,10 +2289,6 @@ def _todo_close_title(key: str, description: str) -> str:
 	return title or code or key
 
 
-def _todo_closure(note):
-	return f"<br>关闭原因：{escape(note)}"
-
-
 def _alert_for_todo(user, values):
 	frappe.get_doc({
 		"doctype": "Notification Log", "type": "Alert", "for_user": user,
@@ -2276,21 +2296,6 @@ def _alert_for_todo(user, values):
 		"email_content": values["description"],
 		"document_type": values["reference_type"], "document_name": values["reference_name"],
 	}).insert(ignore_permissions=True)
-
-
-def _redo_due_date(doc) -> None:
-	"""从来源单生成、作废修订出来的应收／应付单：付款计划和到期日都清掉，按这张单自己的记账日期＋付款条件重算。
-	来源单（发货单、订单、原单）抄来的到期日是按开单那天算的，记账日期早于今天（补记前几天的出货）时会超出“记账日＋账期”，
-	ERPNext 拦“到期日不能晚于…”，整笔记不进（11-19 测试站点回放试出）。"""
-	from erpnext.accounts.party import get_due_date
-
-	doc.set("payment_schedule", [])
-	if doc.doctype == "Sales Invoice":
-		party_type, party, bill_date = "Customer", doc.get("customer"), None
-	else:
-		party_type, party, bill_date = "Supplier", doc.get("supplier"), doc.get("bill_date")
-	doc.due_date = get_due_date(doc.get("posting_date") or frappe.utils.today(), party_type, party, doc.get("company"),
-		bill_date=bill_date, template_name=doc.get("payment_terms_template")) if party else None
 
 
 def _pending_actions(actions: list, files: dict) -> tuple[list, dict]:
@@ -2331,8 +2336,6 @@ def _pending_actions(actions: list, files: dict) -> tuple[list, dict]:
 				existing[ref] = (doctype, name)
 		elif op == "cancel":
 			same = not action.get("require_active") and frappe.db.get_value(action["doctype"], action["name"], "docstatus") == 2
-		elif op == "fill_waybill":
-			same = False  # 即使预览时已相同，也由锁内的原单判断。
 		elif op == "set":
 			same = _same_values(action["doctype"], action["name"], action["values"])
 		elif op == "ensure":
@@ -2373,9 +2376,10 @@ def _pending_actions(actions: list, files: dict) -> tuple[list, dict]:
 			links[index] = action
 			continue
 		elif op == "allocate_by_date":
-			# 用请求里的引用时跟着建单走；指现成的单时核对是否还有可挂的款。
+			# 用请求里的引用时跟着建单走；指现成的单时核对是否还有可挂的款。同一请求前面还有要办的就一起办：
+			# 要挂的那张应收可能正要建，这时去核会当成没得挂、跳过（#5041）。
 			name = action["name"]
-			same = name[1:] in refs if str(name).startswith("$") else not _allocate_by_date(action, refs)
+			same = name[1:] in refs if str(name).startswith("$") else not pending and not _allocate_by_date(action, refs)
 		elif op == "vat_allocations":
 			same = _vat_allocations(_resolve(action, refs))
 		elif op == "vat_face_lines":
@@ -2504,7 +2508,7 @@ def _sync_sales_delivery_todos(order_name, *, line_idx=None, recipient=None, pre
 				if not preview:
 					doc = frappe.get_doc("ToDo", todo.name, for_update=True)
 					doc.status = "Closed"
-					doc.description = f"{doc.description or ''}<br>关闭原因：{ended}。"
+					doc.flags.bizhub_close_reason = ended
 					doc.save(ignore_permissions=True)
 			continue
 		if not todos and not recipient:
@@ -2928,32 +2932,6 @@ def _resolve(value, created: dict, created_docs: dict | None = None):
 	return value
 
 
-def _fill_waybill(action):
-	values = action["values"]
-	if (action.get("doctype") != "Delivery Note" or set(values) != {"lr_no", "lr_date", "transporter"}
-			or not all(isinstance(value, str) and value.strip() for value in values.values())):
-		frappe.throw("补运单须提供发货单的运单号、日期和承运方")
-	doc = frappe.get_doc("Delivery Note", action["name"], for_update=True)
-	if doc.docstatus != 1 or doc.is_return:
-		frappe.throw("仅可为已提交的原发货单补运单")
-	missing = {}
-	for key, target in values.items():
-		current = doc.get(key)
-		if not current:
-			missing[key] = target
-		elif key == "lr_no":
-			def numbers(value):
-				return set(filter(None, re.split(r"[,，;；、\s/]+", value.upper())))
-			if numbers(current) != numbers(target):
-				frappe.throw(f"发货单 {doc.name} 已有不同运单号 {current}，请人工核对")
-		elif str(current) != target:
-			frappe.throw(f"发货单 {doc.name} 已有不同的运单日期或承运方，请人工核对")
-	if missing:
-		doc.update(missing)
-		doc.save()
-	return bool(missing)
-
-
 def _same_values(doctype: str, name: str, values: dict) -> bool:
 	meta = frappe.get_meta(doctype)
 	if any(meta.get_field(key) and meta.get_field(key).fieldtype in ("Table", "Table MultiSelect") for key in values):
@@ -2992,11 +2970,12 @@ _CLOSABLE_CLOSED_STATUS = {
 	"Purchase Receipt": "Closed",
 	"Subcontracting Order": "Closed",
 	"Material Request": "Stopped",
+	"Work Order": "Stopped",
 }
 
 
 def _close_reopen_status(action: dict, created: dict, execute: bool = False) -> bool:
-	"""ERPNext v16 全部 6 类可原生关闭/停止与重开单据的统一状态切换口。"""
+	"""ERPNext v16 能原生关闭/停止与重开的单据，统一从这里切换状态。"""
 	doctype = action.get("doctype")
 	if doctype not in _CLOSABLE_CLOSED_STATUS:
 		frappe.throw(f"{doctype} 不支持原生关闭或重新打开")
@@ -3036,6 +3015,10 @@ def _close_reopen_status(action: dict, created: dict, execute: bool = False) -> 
 			from erpnext.stock.doctype.material_request.material_request import update_status
 
 			update_status(name=name, status="Stopped" if closing else "Submitted")
+		elif doctype == "Work Order":
+			from erpnext.manufacturing.doctype.work_order.work_order import stop_unstop
+
+			stop_unstop(name, "Stopped" if closing else "Resumed")
 	return same
 
 
@@ -3429,10 +3412,9 @@ def _check_receipt_invoice_total(invoice, expected_total):
 
 
 def _submit_purchase_invoice(target, values, *, expected_total=None, keep_taxes=False):
-	target.update({**values, "ignore_pricing_rule": 1, "update_stock": 0})
+	target.update({**values, "ignore_pricing_rule": 1, "update_stock": 0, "due_date": None, "payment_schedule": []})
 	if not keep_taxes:
 		target.update({"taxes_and_charges": "", "taxes": []})
-	_redo_due_date(target)
 	target.bizhub_source_key = _fresh_key("Purchase Invoice", target.bizhub_source_key)
 	target.run_method("calculate_taxes_and_totals")
 	target.insert()
@@ -3521,7 +3503,7 @@ def _credit_sales_return(lines, values):
 		if len(amounts) != len(lines):
 			frappe.throw("同张折价红字的每行都须确认扣款金额")
 		target.update({"taxes_and_charges": "", "discount_amount": 0, "additional_discount_percentage": 0,
-			"disable_rounded_total": 1, "bizhub_deduction_credit": 1})
+			"disable_rounded_total": 1})
 		target.set("taxes", [])
 		target.flags.dont_auto_add_taxes = True
 	target.bizhub_source_key = _fresh_key("Sales Invoice", key)
@@ -3789,8 +3771,7 @@ def _invoice_from(action: dict, created: dict, created_docs: dict):
 	target.update({"tc_name": "", "terms": "", "taxes_and_charges": ""})
 	target.set("taxes", [])
 	# 付款条件照留（客户／公司默认付款条件）；来源单抄来的付款计划是按来源单日期算的，清掉让它按这张销售单的日期重算到期日。
-	target.update(dict(action.get("doc") or {}, ignore_pricing_rule=1, update_stock=0))
-	_redo_due_date(target)
+	target.update(dict(action.get("doc") or {}, ignore_pricing_rule=1, update_stock=0, due_date=None, payment_schedule=[]))
 	target.bizhub_source_key = _fresh_key("Sales Invoice", target.get("bizhub_source_key"))
 	if target.get("is_return") and not target.get("return_against"):
 		# 退货：挂回原销售单＝退货发货单指回的原发货单开出的那张（原生没带上时按发货单补）
@@ -3949,6 +3930,14 @@ def _insert_amended(doc):
 
 	doc.copy_attachments_from_amended_from = link_attachments
 	_prepare_voucher(doc)
+	# 每行改自原单哪一行，照自带“修订”的写法带上，自带的修改记录才写得出改了哪一栏；不带就记成整行删了重加（#5098）。
+	# 没带的（整张照抄、网页送来的）没增减行，按次序认。
+	before = frappe.get_doc(doc.doctype, doc.amended_from)
+	for table in doc.meta.get_table_fields():
+		rows = before.get(table.fieldname) or (), doc.get(table.fieldname) or ()
+		if len(rows[0]) == len(rows[1]) and not any(row.get("_amended_from") for row in rows[1]):
+			for old, new in zip(*rows):
+				new._amended_from = old.name
 	doc.insert()
 
 
@@ -4074,7 +4063,7 @@ def _amend(action: dict, created: dict, created_docs: dict, cancelled: list):
 		frappe.throw("这几行不在原单上：" + "、".join(changes))
 	new.update(dict(action.get("doc") or {}, ignore_pricing_rule=1))
 	expected_total = _set_receipt_invoice_price(new, new.items[0], receipt_rate) if receipt_rate is not None else None
-	_redo_due_date(new)   # 金额、日期可能变了：付款计划、到期日按付款条件重算
+	new.update({"due_date": None, "payment_schedule": []})   # 金额、日期可能变了：清掉，账本存单时自己按付款条件重算
 	if is_purchase:
 		if "remarks" not in action["doc"]:
 			new.remarks = old.remarks

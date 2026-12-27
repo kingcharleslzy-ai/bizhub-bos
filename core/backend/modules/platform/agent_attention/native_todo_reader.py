@@ -168,6 +168,15 @@ async def read_native_attention(*, status="Open"):
     return await once_per_read("native_attention", status, lambda: _load(status))
 
 
+async def close_reasons(names):
+    """为什么关的写在那条待办的时间线上：账本关的时候写的那句，或值班台交的结果。"""
+    rows = names and await _ledger("read_numbered_todos")(
+        doctype="Comment", fields=["reference_name", "content"], order_by="creation asc",
+        filters=[["reference_doctype", "=", "ToDo"], ["reference_name", "in", names], ["comment_type", "=", "Comment"]],
+        or_filters=[["content", "like", "关闭原因：%"], ["content", "like", '%data-bizhub-duty-tag="result"%']])
+    return {row["reference_name"]: _text(row["content"]) for row in rows or ()}
+
+
 async def resolve_native_todo(key, *, outcome, note, opened_at=None, modified=None):
     """Preview and apply the decision to the exact allocations the owner saw."""
     from .read_scope import allowed_read_modules

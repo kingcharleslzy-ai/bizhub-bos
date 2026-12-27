@@ -51,7 +51,7 @@ def normalize_invoice_amounts(value: Any) -> list[dict[str, str]]:
     for row in rows:
         name = str((row or {}).get("sales_invoice") or "").strip() if isinstance(row, dict) else ""
         if not name:
-            raise BusinessEditError("清单里每一行都要写销售单号")
+            raise BusinessEditError("清单里每一行都要写销售单号（sales_invoice）和金额（amount）")
         if name in out:
             raise BusinessEditError(f"同一张销售单列了两次：{name}")
         amount = _money(row.get("amount"), label="金额")
@@ -62,15 +62,21 @@ def normalize_invoice_amounts(value: Any) -> list[dict[str, str]]:
 
 
 def normalize_invoice_items(value: Any) -> list[dict[str, Any]]:
-    """销售单的行：改单写 ``sales_invoice_item``（原单行号）＋要改的数量、单价；补收费项写 ``item_code``＋数量、单价。"""
+    """销售单的行：改单写 ``sales_invoice_item``（原单行号）＋要改的数量、单价；补收费项写 ``item_code``＋数量、单价。
+
+    行号写成 ``row``、``name`` 也认，退回时写明栏名。为什么：通用更正的行就叫 row，值班台照着写，只回一句“要写原单行号”，
+    它明明写了，两轮都改不对就交了开发（#5043）。"""
 
     if not isinstance(value, (list, tuple)) or not value:
         raise BusinessEditError("要写清楚改哪几行、改成多少")
     out = []
     for row in value:
-        if not isinstance(row, dict) or not (row.get("sales_invoice_item") or row.get("item_code")):
-            raise BusinessEditError("每一行要写原单行号或货品")
-        item = {key: str(row[key]).strip() for key in ("sales_invoice_item", "item_code") if row.get(key)}
+        line = (row.get("sales_invoice_item") or row.get("row") or row.get("name")) if isinstance(row, dict) else None
+        if not line and not (isinstance(row, dict) and row.get("item_code")):
+            raise BusinessEditError("每一行要写原单行号（sales_invoice_item）；补收费项写货品（item_code）")
+        if line and row.get("item_code"):
+            raise BusinessEditError("改已有的行只写原单行号（sales_invoice_item）、数量（qty）、单价（rate），不带货品（item_code）")
+        item = {"sales_invoice_item": str(line).strip()} if line else {"item_code": str(row["item_code"]).strip()}
         for key, label in (("qty", "数量"), ("rate", "单价")):
             if row.get(key) not in (None, ""):
                 number = Decimal(str(row[key]).strip()) if str(row[key]).strip() else None
@@ -224,7 +230,7 @@ async def _create_payment(db: Any, values: dict[str, Any], *, reason: str, actor
 async def _edit_payment(db: Any, ref: Any, patch: dict[str, Any], *, reason: str, actor: str) -> None:
     from .sales_money import set_payment_allocations
 
-    await set_payment_allocations({"payment_entry": str(ref), "basis": reason,
+    await set_payment_allocations({"payment_entry": str(ref), "basis": reason, "actor": actor,
                                    "allocations": [{"sales_invoice": row["sales_invoice"], "amount": row["amount"]}
                                                    for row in patch.get("payment_allocations") or ()]})
 
@@ -310,7 +316,7 @@ async def _edit_invoice(db: Any, ref: Any, patch: dict[str, Any], *, reason: str
 
     from .sales_money import amend_sales_invoice
 
-    payload: dict[str, Any] = {"sales_invoice": str(ref), "basis": reason,
+    payload: dict[str, Any] = {"sales_invoice": str(ref), "basis": reason, "actor": actor,
                                "items": [row for row in patch.get("invoice_items") or () if row.get("sales_invoice_item")]}
     if "estimated" in patch:
         payload["estimated"] = bool(patch["estimated"])
@@ -353,7 +359,7 @@ def normalize_face_lines(value: Any) -> list[dict[str, Any]]:
     if not isinstance(value, (list, tuple)) or not value:
         raise BusinessEditError("要写成清单：票面每一行的品名、数量、单位、未税金额、税额")
     if any(not isinstance(row, dict) or not str(row.get("name") or row.get("item_name") or "").strip() for row in value):
-        raise BusinessEditError("票面每一行都要写品名")
+        raise BusinessEditError("票面每一行都要写品名（name）")
     from backend.kernel.runtime.public import MASS_UNIT_GRAMS, parse_measure
 
     def grams(row):
@@ -391,7 +397,7 @@ async def _edit_vat(db: Any, ref: Any, patch: dict[str, Any], *, reason: str, ac
     if "vat_face_lines" in patch:
         await set_vat_face_lines({"vat_invoice": str(ref), "basis": reason, "face_lines": patch["vat_face_lines"]})
     if "vat_allocations" in patch:
-        await set_vat_allocations({"vat_invoice": str(ref), "basis": reason,
+        await set_vat_allocations({"vat_invoice": str(ref), "basis": reason, "actor": actor,
                                    "allocations": [{"sales_invoice": row["sales_invoice"], "amount": row["amount"]}
                                                    for row in patch.get("vat_allocations") or ()]})
 
@@ -496,7 +502,7 @@ def direct_datasets() -> tuple[DatasetSpec, ...]:
             owner_void=lambda db, ref, *, reason, actor: _void("Payment Entry", ref, reason),
             label_zh="收款（ERPNext 直写）", write_permissions=write,
             risk_label="直接改 ERPNext 收款单：补收款、整份改挂撤挂、作废；挂超、客户不符由 ERPNext 拦。",
-            agent_hint="行号写 ERPNext 收款单号；改挂交这笔收款改后的整份挂接，没列的撤下留作预收。"),
+            agent_hint="行号写 ERPNext 收款单号；改挂交这笔收款改后的整份挂接 payment_allocations=[{sales_invoice, amount}]，没列的撤下留作预收。"),
         DatasetSpec(
             key="sales_money.invoice", rows=InvoiceReader(), row_prefix=InvoiceReader.table, ref_rows=True,
             allowed_fields=frozenset({"invoice_items", "estimated", "posting_date", "no_vat_invoice", "delivery_rate_follows"}),
@@ -516,9 +522,9 @@ def direct_datasets() -> tuple[DatasetSpec, ...]:
             risk_label="直接改 ERPNext 销售单：改价改量（作废＋修订，收款和发票分配跟着改指新单）、改开不开票（原单和它挂的发货单行上"
                        "直接改，不作废）、补收费项、作废。销售单和挂着的发货单单价不一样时预览里两边的价都列出来，"
                        "勾了“发货单单价和销售单一致”才把发货单一起作废＋修订成销售单的价。",
-            agent_hint="改单交这张单改后的整份行：每行原单行号、数量（按合格数量记，不收接受率）、单价；"
+            agent_hint="改单交这张单改后的整份行 invoice_items=[{sales_invoice_item, qty, rate}]：原单行号（明细行的 name）、数量（按合格数量记，不收接受率）、单价；"
                        "不开票打勾 no_vat_invoice=true、要开票 false，可以单独改；两边单价本来可以不同（如按税票价开销售单），"
-                       "确是只改了一边的才勾 delivery_rate_follows=true；补销售单只收不进库存的收费项。"),
+                       "确是只改了一边的才勾 delivery_rate_follows=true；补销售单只收不进库存的收费项，写 [{item_code, qty, rate}]。"),
         DatasetSpec(
             key="sales_money.vat_allocation", rows=VatReader(), row_prefix=VatReader.table, ref_rows=True,
             allowed_fields=frozenset({"vat_allocations", "vat_face_lines"}), required_fields=frozenset(),
@@ -529,5 +535,5 @@ def direct_datasets() -> tuple[DatasetSpec, ...]:
             owner_edit=_edit_vat, resolve_refs=with_amendments(_edit_refs("VAT Invoice", allocations="vat_allocations"), ("VAT Invoice",)),
             label_zh="增值税发票分配（ERPNext 直写）", write_permissions=write,
             risk_label="直接改这张增值税发票的整份分配或整份票面货品行（提交后可改，不作废重开）；不超票面由 ERPNext 单据自己拦。",
-            agent_hint="行号写增值税发票号（VAT-…）；交这张票改后的整份分配，或照票面逐行抄的整份票面货品行。"),
+            agent_hint="行号写增值税发票号（VAT-…）；交这张票改后的整份分配 vat_allocations=[{sales_invoice, amount}]，或照票面逐行抄的整份票面货品行 vat_face_lines=[{name, quantity, unit, amount, tax_amount}]。"),
     )

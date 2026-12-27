@@ -112,7 +112,6 @@ export interface SalesDocument {
   per_billed?: number
   per_returned?: number
   bizhub_estimated?: number
-  bizhub_deduction_credit?: number
   description?: string
 }
 
@@ -133,7 +132,7 @@ export interface SalesOrder {
 }
 
 const itemFields = ['item_code', 'item_name', 'description', 'qty', 'uom', 'rate', 'amount']
-const invoiceFields = ['name', 'posting_date', 'due_date', 'customer', 'customer_name', 'grand_total', 'outstanding_amount', 'is_return', 'return_against', 'bizhub_deduction_credit', 'po_no', 'bizhub_source_key', 'bizhub_source_message', 'remarks', 'payer_entity', 'bizhub_tax_invoice_no', { items: [...itemFields, 'delivery_note', 'batch_no', 'base_net_amount', 'stock_qty', 'stock_uom'] }]
+const invoiceFields = ['name', 'posting_date', 'due_date', 'customer', 'customer_name', 'grand_total', 'outstanding_amount', 'is_return', 'return_against', 'po_no', 'bizhub_source_key', 'bizhub_source_message', 'remarks', 'payer_entity', 'bizhub_tax_invoice_no', { items: [...itemFields, 'delivery_note', 'batch_no', 'base_net_amount', 'stock_qty', 'stock_uom'] }]
 const deliveryFields = ['name', 'posting_date', 'customer', 'customer_name', 'grand_total', 'is_return', 'per_billed', 'status', 'po_no', 'lr_no', { items: ['name', ...itemFields, 'batch_no', 'stock_qty', 'stock_uom', 'bizhub_customer_shipment_no'] }]
 const paymentFields = ['name', 'posting_date', 'payment_type', 'party', 'party_name', 'paid_amount', 'unallocated_amount', 'mode_of_payment', 'paid_to_account_type', { references: allocationFields }]
 const vatFields = ['name', 'posting_date', 'party', 'party_name', 'party_tax_id', 'payer_entity', 'invoice_no', 'invoice_type', 'invoice_status', 'is_return', 'grand_total', 'net_total', 'tax_amount', 'allocated_total', 'allocated_before_cutover', 'unallocated_amount',

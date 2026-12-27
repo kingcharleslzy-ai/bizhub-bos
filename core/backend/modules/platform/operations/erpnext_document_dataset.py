@@ -77,7 +77,7 @@ def erpnext_document_dataset() -> tuple[DatasetSpec, tuple[tuple[str, Any], ...]
         label_zh="任意 ERPNext 单据（通用更正）", write_permissions=("operations.write",),
         risk_label=("在 ERPNext 原单上改：提交后可改栏原地保存；已提交销售/采购订单仅改明细自动走原生更新明细（不作废下游单）；"
                     "已提交收付款单仅改核销行自动走无损对账（不作废收付款单）；其余已提交单同一事务原生作废＋修订并自动克隆批次包；"
-                    "未提交单与草稿原地保存（支持补行/删行/提交，废除草稿只标【已弃用】留痕不做物理删除）。"
+                    "未提交单与草稿原地保存（支持补行/删行/提交，废除草稿走自带的丢弃，单子留着不做物理删除）。"
                     "改前整份备份成原单附件，改完同一事务回读并核总账借贷，对不上整笔撤回；原单和新单时间线留一句为什么、改了什么。"),
         agent_hint=("专门数据集办不了时用这一份，任何合法单据都能改。行号写“单据类型:单号”（如 Payment Entry:ACC-PAY-YYYY-NNNNN），"
                     "先用 erpnext 查账工具 get_document 看原单。fields 写 {栏名: 新值}，rows 写 [{row: 原单明细行号(name), 栏名: 新值}]；"
@@ -87,9 +87,9 @@ def erpnext_document_dataset() -> tuple[DatasetSpec, tuple[tuple[str, Any], ...]
                     "已提交 Sales Order / Purchase Order 仅改 items（数量/单价/交期/单位/说明或增删未履约行）自动走原生 update_child_qty_rate 不作废下游单。"
                     "已提交 Payment Entry 仅改 references 核销行自动走无损对账不作废原单；改 mode_of_payment 须同时传匹配的 paid_from/paid_to。"
                     "草稿单提交入账：patch 只写 {docstatus: 1}。"
-                    "void=true：已提交单原生作废；草稿单严禁物理删除，仅在备注/说明栏（若有）与时间线标明【已弃用】并存改前快照留痕。"
-                    "原生关闭／重开（Sales Order / Delivery Note / Purchase Order / Purchase Receipt / Subcontracting Order / Material Request）："
-                    "patch 只写 {status: Closed} 或 {status: Open}（Material Request 关闭对应 Stopped）。"
+                    "void=true：已提交单原生作废；草稿走自带的丢弃（单子留着、状态成已作废）；生产轮次改成它自己的“已弃用”状态；别的资料没有作废，改它自己的停用栏。"
+                    "原生关闭／重开（Sales Order / Delivery Note / Purchase Order / Purchase Receipt / Subcontracting Order / Material Request / Work Order）："
+                    "patch 只写 {status: Closed} 或 {status: Open}（Material Request、Work Order 关闭对应 Stopped）。"
                     "新建（create=true，不写 row_key）：doctype、fields、可选 tables、可选 submit=false（留草稿，默认 true 建完即提）。"
                     "改名（批号写错、客户或供应商改名等，ERPNext 自带改名，所有用到它的单据包括已提交的一起改，数量金额不动）："
                     "patch 只写 {rename_to: 新单号}；重复的客户、供应商并成一个："

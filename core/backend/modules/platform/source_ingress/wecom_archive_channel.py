@@ -90,7 +90,8 @@ async def _round(sdk: archive.WeComFinanceSdk, key: Any, fetch: intake.Fetcher) 
 
 async def _take(row: dict[str, Any], fetch: intake.Fetcher) -> None:
     for event in archive.recall_events([row]):
-        await store.recall_channel_message(CHANNEL, event["original_wecom_msg_id"])
+        await store.recall_channel_message(CHANNEL, event["original_wecom_msg_id"],
+                                           at=archive.wecom_time_to_beijing(row["msg_time_ms"]))
     room, sender = row["room_id"], row["sender_id"]
     if not room or not sender or row["action"] != "send" or sender.startswith("wb"):  # 单聊、撤回通知、机器人发的
         return
@@ -107,11 +108,16 @@ async def _take(row: dict[str, Any], fetch: intake.Fetcher) -> None:
         logger.warning("wecom archive message %s not understood", row["seq"])
         return
     try:
+        close = ""
+        try:
+            refs = intake.originals_or_text(refs, text)
+        except intake.Told as exc:  # 张数太多：这里回不了话，照样留一条，让老板看得到
+            refs, close = refs[:intake._MAX_REFS], str(exc)
         message = await intake.admit(intake.ChannelItem(
             channel=CHANNEL, org=settings.wecom_archive_corp_id, app="msgaudit", conversation=room, sender=sender,
-            external_id=row["msg_id"], refs=intake.originals_or_text(refs, text, single=False), note=text[:4000],
+            external_id=row["msg_id"], refs=refs, note=text[:4000],
             sent_at=at, sender_name=shown if shown != sender else "", evidence=dict(seq=row["seq"], message_type=row["msg_type"])))
-        await intake.finish(message, fetch)
+        await intake.finish(message, fetch, close_reason=close)
     except intake.FetchFailed as exc:
         logger.info("wecom archive original not ready: %s", exc)  # 已留收件，补取那一轮再取
     except intake._not_taken() as exc:
@@ -146,7 +152,7 @@ def _originals(row: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
 
 async def _fetch(sdk: archive.WeComFinanceSdk, ref: dict[str, Any], index: int) -> tuple[str, bytes]:
     if ref["bytes"] > intake._file_limit():
-        raise intake.MediaRefused("原件超过单件上限")
+        raise intake.MediaRefused(intake.too_big(ref["bytes"], ref["name"]))
     with TemporaryDirectory(prefix="wecom-archive-") as folder:
         path = Path(folder, "original")
         try:

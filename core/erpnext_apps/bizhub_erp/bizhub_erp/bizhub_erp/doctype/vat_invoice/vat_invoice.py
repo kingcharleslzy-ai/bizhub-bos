@@ -7,6 +7,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt
 
+from bizhub_erp.attention_keys import SALES_WATCH, VAT_ALLOCATION_REMAINDER, todo_key
 
 invoice_replacement = ContextVar("invoice_replacement", default=None)
 
@@ -41,6 +42,41 @@ class VATInvoice(Document):
 
 	def before_update_after_submit(self):
 		self._validate_allocations()
+
+	def on_submit(self):
+		self.watch_red_invoice(again=self.amended_from)
+
+	def on_update_after_submit(self):
+		self.watch_red_invoice(new=self.flags.price_cut)
+
+	def on_cancel(self):
+		self.watch_red_invoice(again=True)
+
+	def watch_red_invoice(self, new=False, again=False):
+		"""开票后降了价：票比账上多出来的那截挂一条关注，写明多多少；红字票、票状态、挂接一变就重算，对上了自己关（#5043）。
+		红字先抵这张票上各单的退货，多的才算冲降价：不然替别的单退货开的红字，会把这条悄悄关掉。"""
+		from bizhub_erp.api import active_role_recipients
+
+		vat = frappe.get_doc("VAT Invoice", self.return_against) if self.return_against else self
+		key, old = (todo_key(SALES_WATCH, VAT_ALLOCATION_REMAINDER, name) for name in (vat.name, vat.amended_from))
+		name, status = frappe.db.get_value("ToDo", {"bizhub_todo_key": key}, ["name", "status"], order_by="creation desc") or (None, None)
+		# 自己关掉的，红字作废、原票改过重开时再挂起来；人看过关掉的，平常改动不再翻出来。
+		if status != "Open" and not new and not (again and frappe.db.exists("ToDo", {"bizhub_todo_key": ["in", [key, old]]})):
+			return
+		red = sum(frappe.get_all("VAT Invoice", {"return_against": vat.name, "docstatus": 1}, pluck="unallocated_amount"))
+		for row in vat.allocations:
+			for back in frappe.get_all("Sales Invoice", {"return_against": row.reference_name, "docstatus": 1}, ["name", "grand_total"]):
+				red -= back.grand_total - sum(frappe.get_all("VAT Invoice Allocation", {"reference_name": back.name, "docstatus": 1}, pluck="allocated_amount"))
+		red = min(flt(red, 2), 0)
+		left = max(flt(vat.unallocated_amount + red, 2), 0) if vat.docstatus == 1 and vat.invoice_status != "已作废" else 0
+		if status != "Open" and not left:
+			return
+		todo = frappe.get_doc("ToDo", name) if status == "Open" else frappe.new_doc("ToDo", bizhub_todo_key=key,
+			reference_type="VAT Invoice", reference_name=vat.name, allocated_to=active_role_recipients(["Accounts User"])[0])
+		todo.update({"status": "Open", "bizhub_watch_reason": "等红字发票", "description": f"对象：{vat.party_name or vat.party} 的销项票 {vat.invoice_no}"
+			f"<br>原因：开票后降了价，票比账上多 {left:,.2f} 元{'（开过的红字已扣掉）' if red else ''}，等红字发票。"} if left else {"status": "Closed"})
+		todo.flags.bizhub_close_reason = "票和账对上了"
+		todo.save(ignore_permissions=True)
 
 	def _validate_unique(self):
 		"""同一主体、同一方向、同一票号只能有一张有效单；来源键也只能有一张有效单。"""

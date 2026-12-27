@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 import hashlib
 import re
 import unicodedata
@@ -43,9 +43,8 @@ from .business_agent_ledger_identity import (
 )
 from .business_text_catalog import is_semantic_agent_of_kind
 from .business_agent_semantic_contract import candidate_rows
-from .semantic_fact_helpers import SERVER_CONTEXT_BINDING_ORIGIN, row_texts
+from .semantic_fact_helpers import SERVER_CONTEXT_BINDING_ORIGIN
 
-from backend.kernel.runtime.public import canonical_decimal_text, finite_decimal
 
 _QUERY_FIELDS = (
     "domain",
@@ -77,31 +76,10 @@ _QUERY_FIELDS = (
     "event_type",
     "po_number",
     "invoice_number",
-    "payment_amount",
-    "payment_percentage",
     "crystal_type",
     "activity_window_days",
 )
 
-_PAYMENT_PERCENT_RE = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d+)?)\s*[%％]")
-_PAYMENT_PERCENT_CONTEXT_TOKENS = (
-    "货款",
-    "款项",
-    "付款",
-    "支付",
-    "预付",
-    "定金",
-    "尾款",
-)
-
-
-def _is_cny(text: str) -> bool:
-    """CNY by this enterprise's registered currency wordings (identity only, never an amount conversion)."""
-
-    from .compiler_policy import compiler_policy
-
-    resolve = compiler_policy().services.name_wording
-    return bool(text) and resolve is not None and resolve("currency", "deterministic_context", text) == "CNY"
 _MAIL_MATERIAL_CONTEXT_RE = re.compile(
     r"(?:\bPO\s*[-:#：]?\s*\d{5,}\b|\bNUM\s*[-:#：]?\s*\d+\b|"
     r"\d+(?:\.\d+)?\s*(?:g|kg|克|公斤|个|块|片)\b|"
@@ -218,53 +196,6 @@ def _normalized_identity(value: Any) -> str:
         "",
         unicodedata.normalize("NFKC", str(value or "")).casefold(),
     )
-
-
-def _explicit_procurement_payment_percentage(
-    candidate: dict[str, Any],
-) -> float | None:
-    """Read one explicit payment percentage without interpreting prose.
-
-    The percentage must be visibly tied to payment wording.  Conflicting
-    percentages stay unresolved; fractions such as ``一半`` are intentionally
-    left to Review because they are not an exact numeric source anchor.
-    """
-
-    texts = row_texts(candidate.get("facts") or {})
-    texts.extend(
-        str(value).strip()
-        for evidence in candidate.get("evidence") or []
-        if isinstance(evidence, dict)
-        for value in (
-            evidence.get("raw_text"),
-            evidence.get("visible_text"),
-        )
-        if str(value or "").strip()
-    )
-    percentages: set[Decimal] = set()
-    for text in texts:
-        for match in _PAYMENT_PERCENT_RE.finditer(text):
-            context = text[max(0, match.start() - 8) : match.end() + 8]
-            if not any(
-                token in context for token in _PAYMENT_PERCENT_CONTEXT_TOKENS
-            ):
-                continue
-            try:
-                value = Decimal(match.group(1))
-            except InvalidOperation:
-                continue
-            if Decimal("0") < value <= Decimal("100"):
-                percentages.add(finite_decimal(canonical_decimal_text(value, notation="normalized", signed_zero=True)))
-    if len(percentages) != 1:
-        return None
-    return float(next(iter(percentages)))
-
-
-def _explicit_cny_payment_amount(facts: dict[str, Any]) -> float | None:
-    if not _is_cny(str(_fact_value(facts, "currency") or "").strip().upper()):
-        return None
-    amount = finite_decimal(_fact_value(facts, "amount"))
-    return float(amount) if amount is not None and amount > 0 else None
 
 
 def _evidence_source_ref(
@@ -756,64 +687,6 @@ def _trade_slice_sales_return_context_queries(
     return grouped
 
 
-def _trade_procurement_payment_context_queries(
-    semantic_payload: dict[str, Any],
-) -> dict[tuple[str, str], list[tuple[str, str, dict[str, Any]]]]:
-    """Link payment evidence by material or exact supplier/date arithmetic."""
-
-    grouped: dict[
-        tuple[str, str],
-        list[tuple[str, str, dict[str, Any]]],
-    ] = {}
-    envelope_date = str(semantic_payload.get("business_date") or "") or None
-    for candidate in semantic_payload.get("candidates") or []:
-        if (
-            not isinstance(candidate, dict)
-            or candidate.get("record_type")
-            != "procurement_payment_evidence"
-        ):
-            continue
-        candidate_ref = str(candidate.get("candidate_ref") or "")
-        if not candidate_ref:
-            continue
-        facts = candidate.get("facts") or {}
-        item_name = _fact_value(facts, "item_name")
-        supplier_name = _fact_value(facts, "supplier_name")
-        if _fact_value(facts, "business_classification") == "expense":
-            continue
-        business_date = _fact_value(facts, "business_date") or envelope_date
-        payment_amount = _explicit_cny_payment_amount(facts)
-        payment_percentage = _explicit_procurement_payment_percentage(
-            candidate
-        )
-        numeric_closure_ready = all(
-            value not in (None, "")
-            for value in (
-                supplier_name,
-                business_date,
-                payment_amount,
-                payment_percentage,
-            )
-        )
-        if item_name in (None, "") and not numeric_closure_ready:
-            continue
-        source_ref = _first_source_ref(candidate)
-        if source_ref is None:
-            continue
-        query = _query_payload(
-            relation_type="procurement",
-            business_date=business_date,
-            supplier_name=supplier_name,
-            item_name=item_name,
-            payment_amount=(payment_amount if numeric_closure_ready else None),
-            payment_percentage=(
-                payment_percentage if numeric_closure_ready else None
-            ),
-        )
-        _plan_query(grouped, source_ref, "procurement_payment_evidence", candidate_ref, query)
-    return grouped
-
-
 def _trade_coating_return_context_queries(
     semantic_payload: dict[str, Any],
 ) -> dict[tuple[str, str], list[tuple[str, str, dict[str, Any]]]]:
@@ -1147,7 +1020,6 @@ async def close_deterministic_business_context(
         for planner in (
             _trade_sales_return_context_queries,
             _trade_slice_sales_return_context_queries,
-            _trade_procurement_payment_context_queries,
             *_provided_context_planners(),
             _trade_coating_return_context_queries,
         ):

@@ -469,17 +469,17 @@ def _model_view_jpeg(path: Path) -> bytes:
         return output.getvalue()
 
 
-async def _attachment_text(path: Path, filename: str) -> str:
-    """收件带的表格、PDF 不是图，读成文字给，用读单同一个读法。"""
-    import asyncio
-
-    from backend.modules.platform.evidence.public import read_source_file
+def _attachment_content(path: Path, filename: str, max_pages: int) -> tuple[str, list[bytes], list[int]]:
+    """收件带的表格、PDF 不是图，读成文字给，用读单同一个读法；没有文字的页给页面图。返回（文字、页面图、没看到的页）。"""
+    from backend.modules.platform.evidence.public import read_source_file, scanned_page_images
 
     try:
-        text, _metadata = await asyncio.to_thread(read_source_file, path, filename=filename)
+        text, metadata = read_source_file(path, filename=filename)
+        with tempfile.TemporaryDirectory() as directory:
+            pages, unseen = scanned_page_images(path, Path(directory), meta=metadata, max_pages=max_pages)
+            return str(text or "")[:20000], [_model_view_jpeg(image) for _, image in pages], unseen
     except Exception:  # noqa: BLE001 - 读不了就照旧说读不了
-        return ""
-    return str(text or "")[:20000]
+        return "", [], []
 
 
 SOURCE_IMAGE_BATCH_NEIGHBOR_WINDOW = timedelta(days=30)
@@ -568,8 +568,14 @@ async def read_source_image_batch(
             try:
                 jpeg = await asyncio.to_thread(_model_view_jpeg, Path(item["path"]))
             except Exception:  # noqa: BLE001 - one unreadable image must not hide the others.
-                if asked and item.get("filename") and (text := await _attachment_text(Path(item["path"]), item["filename"])):
-                    files.append({"filename": item["filename"], "text": text})
+                text, pages, unseen = await asyncio.to_thread(
+                    _attachment_content, Path(item["path"]), item["filename"], min(budget, 10),
+                ) if asked and item.get("filename") else ("", [], [])
+                if text or pages:
+                    files.append({"filename": item["filename"], "text": text,
+                                  **({"page_images": len(pages)} if pages else {}), **({"pages_not_seen": unseen} if unseen else {})})
+                    rows += [{"mime_type": "image/jpeg", "data": base64.b64encode(page).decode("ascii")} for page in pages]
+                    budget -= len(pages)
                     continue
                 notes_by_message[current_id] = "original image unreadable"
                 if file_issues is not None:

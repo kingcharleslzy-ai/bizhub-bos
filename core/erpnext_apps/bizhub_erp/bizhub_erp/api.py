@@ -8,7 +8,12 @@ def active_role_recipients(roles, *, required=True):
 	users = frappe.get_all("Has Role", filters={"parenttype": "User", "role": ["in", roles],
 		"parent": ["!=", "Administrator"]}, pluck="parent") if roles else []
 	active = frappe.get_all("User", filters={"name": ["in", users], "enabled": 1}, pluck="name") if users else []
-	recipients = sorted(set(active) - {"Administrator", "Guest"})
+	# 关注、退货案只派给第一个人，所以老板排最前，其余按字母。为什么：以前全按字母，关注会派给一个没人用的
+	# 管理员账号，老板在账本自带的待办里看不到（#5062）。
+	from bizhub_erp.attention_board import OWNER_ROLE
+
+	owners = set(frappe.get_all("Has Role", filters={"parenttype": "User", "role": OWNER_ROLE}, pluck="parent"))
+	recipients = sorted(set(active) - {"Administrator", "Guest"}, key=lambda user: (user not in owners, user))
 	if required and not recipients:
 		frappe.throw("待办角色没有启用的经办人，请核对角色和账号")
 	return recipients

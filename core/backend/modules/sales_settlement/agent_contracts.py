@@ -29,8 +29,8 @@ CUSTOMER_CODE_FIELD = {**_TEXT, "description": (
 
 def _enrich_owner_schema(_spec, schema):
     extend_object_schema(schema, MASTER_DATA_ROOT_FIELDS)
-    # 模型按严格格式给 payee_name、paid_earlier，负责方也接收缺少这两栏的旧命令、待审和页面命令。
-    schema["required"] = [name for name in schema.get("required") or () if name not in ("payee_name", "paid_earlier")]
+    # 模型按严格格式给这三栏，负责方也接收缺少它们的旧命令、待审和页面命令。
+    schema["required"] = [name for name in schema.get("required") or () if name not in ("payee_name", "paid_earlier", "original")]
     return schema
 
 
@@ -58,6 +58,12 @@ def agent_contracts(*, identifier_grammar) -> AgentContribution:
                 "payment_method": payment_method_field({**_TEXT, "enum": ["bank_transfer", "bank_acceptance", "cash", "other", "unknown", None]}),
                 "reference_no": _TEXT,
                 "payment_date": _TEXT,
+                # 付的是哪张由读单认（和付款的 item_name 一个道理）；没说的才由账本按先后挂。客户说了付哪张、却挂到最早那张，对账就对不上（#5047）。
+                "original": {**_TEXT, "description": (
+                    "这笔钱付的是哪张单：只在客户说了、回单摘要或同组消息写了是哪张（送货单号、订单号、“那批某某的尾款”）时填。"
+                    "在这家没收清的销售发票（Sales Invoice，docstatus=1、outstanding_amount>0，明细行带 delivery_note、sales_order）里对上唯一一张，"
+                    "写它的 name；说的是还没发货的订单的定金，写那张销售订单（Sales Order）的 name；notes 写对上的依据。"
+                    "没说是哪张、对不上、有几张都可能就留空，不要按金额自己挑，程序会按先后挂")},
                 "paid_earlier": {"type": ["boolean", "null"], "description": (
                     "原件把这笔钱写成以前就付过的（“已预付”“此前已付”），又没写哪天到账，填 true，照常 write，不用自己停下问："
                     "账本会拿这家的预收、收款、退货去核，对不上由它转人核，不会多记。"

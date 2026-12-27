@@ -326,6 +326,16 @@
       },
       {
         "method": "POST",
+        "path": "/api/message-platform/opening/import/preview",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/message-platform/opening/import/apply",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
         "path": "/api/message-platform/expense/preview",
         "surface_id": "management_api"
       },

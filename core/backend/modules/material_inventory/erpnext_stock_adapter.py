@@ -140,35 +140,6 @@ def _business_clock(moment):
     return local.strftime('%H:%M:%S') if local else '00:00:00'
 
 
-def is_zero_weight_scrap_closure(settings, kind, line):
-    """明确 0 克生产入库报废闭环：按克记、非盘点、明确传 0（非 None）、来自生产入库源、去向为报废、且绑定生产轮次。
-
-    为什么与未称重（weight_g is None）分开（所有者 12-10 批复）：
-    - 未称重（None）的报废品仍走缺省克重规则；
-    - 明确 0 克生产报废闭环绝不套缺省克重、不建有重量的库存流水，只把空批次置停用并回挂 Production Run；
-    - 普通非报废或未绑定生产轮次的 0 克移动（如销售、调拨误填 0 克）仍按非法数量拦截。
-    """
-    key = str(line.item_key)
-    weighed = kind in settings.get('weight_kinds', ()) and not counted(settings, kind, key)
-    if not weighed or getattr(line, 'qty_after', None) is not None:
-        return False
-    weight = line.weight_g
-    if weight is None:
-        return False
-    try:
-        numeric = Decimal(str(weight))
-    except Exception:
-        return False
-    if not numeric.is_finite() or numeric != 0:
-        return False
-    refs = getattr(line, 'refs', None) or {}
-    return (
-        line.from_location in settings.get('cycle_origins', {}).get(kind, ())
-        and line.to_location == 'scrap'
-        and bool(refs.get('production_run'))
-    )
-
-
 def _read_memo():
     """只读请求范围（网页查看、快照重算）里的本次记忆；写入路径不在范围里，返回 None 照常现查。"""
     from backend.kernel.runtime.public import read_request_cache
@@ -462,7 +433,6 @@ class ErpStockAdapter:
         # 同一品类里按件数记的那几类（企业参数 counted_keys）：数量是件数，单上的克数只作这张单的附带。
         weighed = kind in settings.get('weight_kinds', ()) and not counted(settings, kind, key)
         weight = line.weight_g
-        zero_weight_closure = is_zero_weight_scrap_closure(settings, kind, line)
         qty, note = (weight if weighed else line.quantity), None
         if weighed and qty is None and getattr(line, 'qty_after', None) is None:
             default = material_policy().missing_weight(kind, line)
@@ -502,7 +472,7 @@ class ErpStockAdapter:
             unit = targets[0].display_name
         if getattr(line, 'qty_after', None) is None:
             amount = Decimal(str(qty))
-            if not amount.is_finite() or (amount < 0 if zero_weight_closure else amount <= 0):
+            if not amount.is_finite() or amount <= 0:
                 raise DocumentKernelError('stock_move_quantity_invalid', str(qty), risk_code='numeric_closure_failed')
             if line.weight_g is not None and (not Decimal(str(line.weight_g)).is_finite() or Decimal(str(line.weight_g)) < 0):
                 raise DocumentKernelError('stock_move_quantity_invalid', str(line.weight_g), risk_code='numeric_closure_failed')
@@ -514,9 +484,6 @@ class ErpStockAdapter:
                'from': line.from_location, 'to': line.to_location,
                'weight_g': weight,
                '_move': {**{key: getattr(line, key) for key in ('item_kind', 'item_key', 'line_key', 'from_location', 'to_location', 'quantity', 'weight_g', 'move_date', 'party_id')}, 'refs': dict(line.refs)}}
-        if zero_weight_closure:
-            row['_zero_weight_closure'] = True
-            row['batch_date'] = str(line.move_date)
         if document and document.header.get('protect_stock_reconciliation'):
             row['_protect_stock_reconciliation'] = True
         # 负责方给这一行的说明（如贵金属实称克重与扣账数不同）随行带进单据备注，备注不进指纹。
@@ -782,7 +749,6 @@ class ErpStockAdapter:
         for adapter in {line.item_kind: catalog.adapter(line.item_kind) for line in lines}.values():
             rows = await adapter.allocate(db, rows, ledger, document_id=document_id, document=document)
         rows = await self.prepare_whole_piece_rows(ledger, label, rows, originals=originals)
-        rows = await self.prepare_zero_weight_closure_rows(ledger, label, rows)
         settings = ledger.settings
         # 出到客户记原生发货单（T2）：客户按现在的名字（主体合并过的顺着接替方找），和销售发票同一个客户。
         deliveries = ledger.settings.get('delivery_locations', {})
@@ -853,107 +819,6 @@ class ErpStockAdapter:
             elif whole > 0:
                 row['quantity'] = str(whole)
         return prepared
-
-    async def prepare_zero_weight_closure_rows(self, ledger, label, rows):
-        """0 克生产报废闭环的空批次安全复用与防冲突校验。
-
-        为什么需要：此前预建的空批次或错单作废留下的空批次若不复用而另建新批，
-        同一物品编号会出现多个批次导致档案读口无法唯一认回；复用前必核零结存、
-        无有效库存流水且未挂其他轮次。
-        """
-        from backend.modules.inventory.public.erpnext import zero_weight_closure_source
-
-        settings = ledger.settings
-        source = source_identity(label)
-        for row in rows:
-            if not row.get('_zero_weight_closure'):
-                continue
-            move = row.get('_move') or {}
-            refs = move.get('refs') or {}
-            run_name = refs.get('production_run')
-            if not run_name:
-                raise LedgerError('0 克报废闭环必须绑定生产轮次')
-            item_code = map_row(row, settings, 'to')['item_code']
-            computed_batch = batch_number(row, settings, 'to')
-            base = str(move.get('item_key') or '').partition('@')[0]
-            runs = await ledger.erp.list(
-                'Production Run',
-                fields=['name', 'crystal_batch', 'historical_inbound_source'],
-                filters=[['name', '=', run_name], ['docstatus', '<', 2]],
-                live=True,
-            )
-            if len(runs) != 1:
-                raise LedgerError(f'生产轮次不存在或已作废：{run_name}')
-            run = runs[0]
-            existing_batch = run.get('crystal_batch')
-            expected_source = zero_weight_closure_source(source, move.get('line_key') or existing_batch or computed_batch)
-            existing_source = str(run.get('historical_inbound_source') or '').strip()
-            if existing_source and existing_source != expected_source:
-                raise LedgerError(f'生产轮次 {run_name} 已由其他来源闭环（{existing_source}），不能重复按 0 克报废闭环')
-
-            async def has_stock_activity(batch_name):
-                bundles = await ledger.erp.list(
-                    'Serial and Batch Bundle',
-                    fields=['name'],
-                    filters=[['docstatus', '=', 1], ['is_cancelled', '=', 0],
-                             ['Serial and Batch Entry', 'batch_no', '=', batch_name]],
-                    live=True,
-                )
-                return bool(bundles)
-
-            async def linked_other_runs(batch_name):
-                return await ledger.erp.list(
-                    'Production Run',
-                    fields=['name'],
-                    filters=[['crystal_batch', '=', batch_name], ['docstatus', '<', 2], ['name', '!=', run_name]],
-                    live=True,
-                )
-
-            if existing_batch:
-                batch_rows = await ledger.erp.list(
-                    'Batch', fields=['name', 'item', 'batch_qty'],
-                    filters=[['name', '=', existing_batch]], live=True,
-                )
-                if len(batch_rows) == 1:
-                    batch_doc = batch_rows[0]
-                    if Decimal(str(batch_doc.get('batch_qty') or 0)) != 0 or await has_stock_activity(existing_batch):
-                        raise LedgerError(f'生产轮次 {run_name} 已关联有库存流水的批次 {existing_batch}，不能按 0 克报废闭环')
-                    if batch_doc.get('item') == item_code:
-                        row['native_batch_no'] = existing_batch
-                        continue
-            or_filters = [
-                ['name', '=', computed_batch],
-                ['name', '=', f'{item_code}:{base}'],
-                ['name', 'like', f'{item_code}:{base}@%'],
-                ['name', '=', base],
-                ['name', 'like', f'{base}@%'],
-            ]
-            candidates = await ledger.erp.list(
-                'Batch',
-                fields=['name', 'item', 'batch_qty'],
-                filters=[['item', '=', item_code]],
-                or_filters=or_filters,
-                live=True,
-            )
-            matching = [
-                b for b in candidates
-                if batch_label(b['name'], b['item']).replace('＠', '@').partition('@')[0] == base
-            ]
-            exact = next((b for b in matching if b['name'] == computed_batch), None)
-            if exact is not None:
-                if (Decimal(str(exact.get('batch_qty') or 0)) != 0
-                        or await has_stock_activity(exact['name'])
-                        or await linked_other_runs(exact['name'])):
-                    raise LedgerError(f'批次 {exact["name"]} 已有库存流水或已挂其他轮次，不能按 0 克报废闭环')
-                row['native_batch_no'] = exact['name']
-                continue
-            for candidate in sorted(matching, key=lambda item: item['name']):
-                if (Decimal(str(candidate.get('batch_qty') or 0)) == 0
-                        and not await has_stock_activity(candidate['name'])
-                        and not await linked_other_runs(candidate['name'])):
-                    row['native_batch_no'] = candidate['name']
-                    break
-        return rows
 
     async def source_rows(self, db, lines, *, when, document):
         from backend.kernel.runtime.public import document_catalog
@@ -1227,21 +1092,8 @@ class ErpStockAdapter:
                 from backend.modules.inventory.public.erpnext import source_prefix
                 prior = await ledger.current(source_prefix(label))
                 if prior:
-                    from backend.kernel.runtime.public import document_catalog
-                    catalog = document_catalog()
-                    all_zero_closures = bool(lines) and all(
-                        is_zero_weight_scrap_closure(
-                            ledger.settings,
-                            getattr(catalog.adapter(line.item_kind), 'table_item_kind', line.item_kind),
-                            line,
-                        )
-                        for line in lines
-                    )
-                    # 仅对“全部为明确 0 克生产报废闭环且历史单均已作废（docstatus=2，无草稿）”放行，
-                    # 例如此前误按缺省重量入账并已作废错单后的同来源复办；普通库存单及草稿单防线不变。
-                    if not (all_zero_closures and all(row.get('docstatus') == 2 for _, row in prior)):
-                        raise DocumentKernelError("native_stock_source_conflict", "同来源有已撤销或草稿库存单，请核实原单。",
-                                                  risk_code="formal_relation_ambiguous")
+                    raise DocumentKernelError("native_stock_source_conflict", "同来源有已撤销或草稿库存单，请核实原单。",
+                                              risk_code="formal_relation_ambiguous")
             if verify_native_source and not active:
                 migrated = await self.migrated_source_replay(db, ledger, preview)
                 if migrated:
@@ -1314,7 +1166,7 @@ class ErpStockAdapter:
     @staticmethod
     async def wake_incoming(db, rows, settings):
         from backend.modules.platform.agent_runtime.public import wake_inventory_waits
-        keys = {key for row in rows if not row.get('_zero_weight_closure') and warehouse(settings, row['kind'], row['to'])
+        keys = {key for row in rows if warehouse(settings, row['kind'], row['to'])
                 for key in inventory_wait_keys(row, settings, 'to')}
         if keys:
             await wake_inventory_waits(db, inventory_keys=keys)

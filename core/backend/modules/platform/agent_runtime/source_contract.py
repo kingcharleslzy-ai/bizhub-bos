@@ -399,45 +399,16 @@ class PriorContextV1:
     context_hash: str
     source_refs: tuple[str, ...]
     sources: tuple[dict[str, Any], ...]
-    image_paths: tuple[Path, ...]
+    # 前文里的原图和附件：只给模型列编号，它要看时才用 view_source 打开（#5001）。
+    parts: tuple[SourcePartV1, ...]
 
-    def with_image_limit(self, max_images: int) -> "PriorContextV1":
-        limit = max(0, int(max_images))
-        if limit >= len(self.image_paths):
-            return self
-        rows = deepcopy(list(self.sources))
-        for source in rows:
-            kept_images: list[dict[str, Any]] = []
-            omitted = int(source.get("omitted_available_image_count") or 0)
-            for image in source.get("images") or []:
-                if int(image.get("context_image_order") or 0) <= limit:
-                    kept_images.append(image)
-                else:
-                    omitted += 1
-            source["images"] = kept_images
-            source["omitted_available_image_count"] = omitted
-        return PriorContextV1(
-            context_hash=self.context_hash,
-            source_refs=self.source_refs,
-            sources=tuple(rows),
-            image_paths=self.image_paths[:limit],
-        )
-
-    def prompt_payload(self, *, image_offset: int = 0) -> dict[str, Any]:
-        rows = deepcopy(list(self.sources))
-        for source in rows:
-            for image in source.get("images") or []:
-                image_order = int(image.pop("context_image_order", 0) or 0)
-                if image_order > 0:
-                    image["image_ref"] = (
-                        f"input_image_{max(0, int(image_offset)) + image_order}"
-                    )
+    def prompt_payload(self) -> dict[str, Any]:
         return {
             "contract": PRIOR_CONTEXT_VERSION,
             "authority": "interpretation_and_relation_only",
             "context_hash": self.context_hash,
             "ordered_source_refs": list(self.source_refs),
-            "sources": rows,
+            "sources": deepcopy(list(self.sources)),
         }
 
     def audit_payload(self) -> dict[str, Any]:
@@ -452,7 +423,7 @@ class PriorContextV1:
                 for source in self.sources
                 if str(source.get("source_ref") or "")
             },
-            "image_count": len(self.image_paths),
+            "image_count": sum(part.is_image for part in self.parts),
             # Preserve the exact parts seen by inference for later case reads.
             "sources": deepcopy(list(self.sources)),
         }

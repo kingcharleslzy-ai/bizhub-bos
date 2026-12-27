@@ -402,9 +402,10 @@ async def _todo_doc(erp: Any, kind: str, review_id: int) -> dict[str, Any] | Non
 
 
 def _like_text(text: str) -> str:
-    """按说明里隐藏标记的写法转过（先按 JSON 字符串、再按网页属性转义）；网页清洗会改写的几个字符换成通配。"""
+    """按说明里隐藏标记的写法转过（先按 JSON 字符串、再按网页属性转义）；网页清洗会改写的几个字符换成通配。
+    反斜杠在 LIKE 里是转义符，也换成通配：以前带引号的一条都查不到，同一次撤回会开出好几张复核（#5042）。"""
     escaped = escape(json.dumps(str(text), ensure_ascii=False)[1:-1], quote=True)
-    for entity in ("&lt;", "&gt;", "&#x27;"):
+    for entity in ("&lt;", "&gt;", "&#x27;", "\\"):
         escaped = escaped.replace(entity, "%")
     return escaped
 
@@ -661,7 +662,8 @@ def awaits_click(review: Review) -> bool:
 
     为什么：值班台领了会替他点“按原样入账”，老板选的“您点了才记账”就成了摆设（所有者 12-24 点头的样图，#4834）。
     这种单因为别的疑点停下来的也算：疑点补上就该他点了，值班台补完替他记掉，等于没选。
-    委外、退给供应商的（not_receipt）也只等他去账本办：值班台领了会答应“新建委外订单”，读单员照着记成一张没人下过的采购订单（#4795）。"""
+    委外、退给供应商的（not_receipt）也只等他去账本办：值班台领了会答应“新建委外订单”，读单员照着记成一张没人下过的采购订单（#4795）。
+    页面摆不摆给老板是同一条，在账本里照单上这几栏判（attention_board._awaits_click），改这里要一起改。"""
     if confirms_first(review.record_type or ""):
         return True
     try:
@@ -688,9 +690,9 @@ async def insert_review(review: Review) -> Review:
 
         async def work(erp):
             new = _new_doc(review)
-            if (settings.generic_runtime or awaits_click(review)) and new["status"] == "Open":
-                # 通用版的待审先落在老板名下：值班台不一定装了、开着，落在它名下就可能没人点；它在的话自己会来先查一遍
-                # （duty_todo_store.assigned_task），查不清才问他。财务要点的，老板在待办上改派给他。
+            if new["status"] == "Open":
+                # 待审一律挂老板名下：值班台不一定装了、开着，落在它名下就可能没人点；它在办的话自己会来先查一遍，页面写着
+                # “值班台在办”，查不清才问他（attention_board.desk_away）。财务要点的，老板在待办上改派给他。
                 new["allocated_to"] = await erp._todo_recipient(roles=[settings.erpnext_owner_role])
             doc = await erp.insert(DOCTYPE, new)
             # 只预览时没真写，读不回：按要写的那张算出来交回。

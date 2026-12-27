@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -32,10 +33,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.architecture.profile_registry import get_runtime_registry
 from backend.config import settings
-from backend.modules.platform.agent_attention.public import NativeAttentionUnavailable, dev_handoff_label
+from backend.modules.platform.agent_attention.public import NativeAttentionUnavailable, attention_policy, dev_handoff_label
 from backend.kernel.runtime.public import business_time
 from backend.modules.platform.agent_runtime.public import (
-    QUEUED_WECHAT_SOURCE_STATUSES, answer_case_event_keys, open_wechat_read_failures, record_duty_desk_consumer_heartbeat, requeue_review_with_hint,
+    QUEUED_WECHAT_SOURCE_STATUSES, answer_case_event_keys, get_runtime_record_spec, open_wechat_read_failures, record_duty_desk_consumer_heartbeat, requeue_review_with_hint,
     read_decision_store, review_todo_store,
     semantic_runtime_code_version, source_cluster_store,
 )
@@ -46,6 +47,7 @@ from backend.timeutils import utc_now
 from . import duty_todo_store as store
 from .ai_patrol_service import legacy_owner_words, lookup_owner_words
 
+logger = logging.getLogger(__name__)
 ACTOR_REF = "duty-board"
 LEASE_SECONDS = store.LEASE_SECONDS
 # shelved：所有者说先放着。来源照旧开着、什么都不动；来源指纹变了（如没挂余额变了）才重新出现。
@@ -90,6 +92,8 @@ def _sources(registry: Any) -> list[dict[str, Any]]:
 
 
 async def _current_events(db: AsyncSession, registry: Any, *, source_errors: list[str] | None = None) -> list[dict[str, Any]]:
+    """各来源现在开着的事。没装“交开发转议题”的公司不领程序故障类（读坏了的、每日体检）：交开发没人接，会每天多一件关不掉的；
+    读坏了的照旧由老板自己点“重读”或“不入账”（#5043）。"""
     sources = _sources(registry)
     kinds = registry.duty_desk_event_kinds()
     readable_kinds = {kind for source in sources for kind in source.get("live_state", {})}
@@ -142,6 +146,8 @@ async def _current_events(db: AsyncSession, registry: Any, *, source_errors: lis
             rows = [row for row in rows if row["event_kind"] not in ("mail_review", "mail_technical_failure")
                     or row["source_id"] not in covered]
             rows.extend(round_events)
+    if not await store.dev_handoffs_installed():
+        rows = [row for row in rows if not (kinds.get(row["event_kind"]) or {}).get("technical")]
     for row in rows:
         if row["event_kind"] in _MAIL_KINDS:
             row["incident_key"] = f"incident:mail:{row['source_id']}"  # 一封邮件一件事，每一轮待审、读坏了都是它
@@ -285,10 +291,12 @@ def _in_occurrence(comment: dict[str, Any], start: datetime | None) -> bool:
 class Task:
     """一件值班任务：值班台自己的待办，或者模块自己的编号待办（``native``）。"""
 
-    def __init__(self, key: str, event: dict[str, Any], rows: list[dict[str, Any]], timeline: list[dict[str, Any]]):
+    def __init__(self, key: str, event: dict[str, Any], rows: list[dict[str, Any]], timeline: list[dict[str, Any]],
+                 sources: list[dict[str, Any]] | tuple = ()):
         # 编号不是 ``duty:`` 开头的就是模块自己的待办：只记评论，不改派、不关、不挂关注。
         self.key, self.event, self.rows = key, event, rows
         self.native = not key.startswith(store.KEY_PREFIX)
+        self.kept_by_person = store.kept_by_person([*rows, *sources])  # ``sources``：这件管着的几张待审
         # 这一次出现以来的评论（同一编号关了又开、模块待办换了一回出现，前一回的评论不算）。
         start = min(filter(None, (_occurrence_start(row) for row in rows)), default=None)
         # 群消息、邮件一批一件：这批每张待审的问答、结果都在同一条时间线上（一件事同时最多一句在问所有者）。
@@ -338,6 +346,13 @@ class Task:
         return _after(self.owner_words, floor) if floor else []
 
     @property
+    def standing_words(self) -> list[dict[str, Any]]:
+        """能凭着办事的老板的话：问过他的，只算最后一问之后的；从没问过的，算他抢先说的、还没办结的。
+        为什么收在一处：领件时给编号、办的时候认编号，以前各算各的；老板看到卡先答了，领到编号却说不算，又叫他原话再回一遍（#5043）。"""
+        said = self.owner_words if self.last_ask is None else []
+        return self.owner_replies or (said if said and _owner_reply_actionable(self, said[-1]) else [])
+
+    @property
     def new_replies(self) -> list[dict[str, Any]]:
         """还没被值班台领去看过的回话（最后一问、上一个结果之后，且在最后一次“开始办”之后）：只有这些让任务优先领。"""
         floors = [at for at in (self.reply_floor, (self.last_result or {}).get("at")) if at]
@@ -377,9 +392,9 @@ class Task:
 
     def lease(self) -> dict[str, Any] | None:
         """还在租约里的那次“开始办”：之后没有放下、问人、交结果，且最近一次动静（开始办，或带这次领取凭据的进度、重做）
-        在 30 分钟内——值班台每记一笔就续一次租。"""
+        在 30 分钟内——值班台每记一笔就续一次租。老板交给了别人、收回自己办的，领着也不算。"""
         marks = self._of(store.CLAIM, store.RELEASE, store.ASK, store.RESULT)
-        if not marks or marks[-1]["tag"] != store.CLAIM:
+        if self.kept_by_person or not marks or marks[-1]["tag"] != store.CLAIM:
             return None
         claim = marks[-1]
         if self.event.get("event_kind") == "mail_review" and _changed(claim["meta"].get("event") or {}, self.event):
@@ -397,10 +412,22 @@ class Task:
         return any(row.get("bizhub_watch_reason") for row in self.rows)
 
     stalled_claim: dict[str, Any] | None = None
+    now: str | None = None  # 来源眼下的指纹：放下时记下，办的时候自己改动过的不算新材料
 
     @property
     def held_by_owner(self) -> bool:
-        return not self.native and store.holder_role(self.rows) == store.owner_role() != store.duty_role()
+        return not self.native and bool(store.holder_role(self.rows))
+
+    @property
+    def handed_over(self) -> bool:
+        """老板亲手交办的：用“分派给”交的，或没人问、他自己先说的。办不成要回他一句；系统自己翻出来的只停下，不多问他。"""
+        return self.key.startswith("handover:") or self.instructed and self.last_ask is None
+
+    def waits_for(self, tasks: Mapping[str, Task]) -> bool:
+        """放下时说了在等哪一件：那件还没办完就先不领，不白领白放。"""
+        marks = self._of(store.CLAIM, store.RELEASE, store.ASK, store.RESULT, store.OWNER)
+        other = tasks.get(marks[-1]["meta"].get("after") or "") if marks else None
+        return other is not None and not _after(other._of(store.RESULT), marks[-1]["at"])
 
     def comment_target(self) -> str:
         """评论记在哪一份副本上：值班台自己的待办记在开着的那份；模块待办记在最早那份。"""
@@ -434,9 +461,10 @@ def _event_for(todo: dict[str, Any]) -> dict[str, Any]:
     if key.startswith(store.KEY_PREFIX):
         return store.stored_event(todo) or {"event_kind": "", "event_key": key[len(store.KEY_PREFIX):],
                                            "scope": "", "subject": subject}
-    # 已分派的普通异常可原单领取。消息待审由读单批次领取，不能再领一个副本。
-    assigned = bool(todo.get("allocated_to") and not key.startswith(("wechat-review:", "mail-review:"))
-                    and "异常" in str(todo.get("_user_tags") or "").split(","))
+    # 已分派的普通异常、老板用“分派给”交办的可原单领取。消息待审由读单批次领取，不能再领一个副本。
+    assigned = key.startswith("handover:") or bool(
+        todo.get("allocated_to") and not key.startswith(("wechat-review:", "mail-review:"))
+        and "异常" in str(todo.get("_user_tags") or "").split(","))
     return {
         "event_kind": "native_attention", "event_key": key, "incident_key": key, "todo_key": key,
         "scope": key.split(":", 1)[0], "subject": subject, "source_ref": f"ToDo:{todo['name']}",
@@ -450,15 +478,17 @@ def _owner_todo_keys(event: dict[str, Any]) -> set[str]:
     return set(event.get("owner_todo_keys") or event.get("round_todo_keys") or ()) - {_task_key(event)}
 
 
-def _task_timeline(key: str, event: dict[str, Any], timelines: dict[str, list[dict[str, Any]]],
-                   copies: dict[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
+def _task(key: str, event: dict[str, Any], rows: list[dict[str, Any]], timelines: dict[str, list[dict[str, Any]]],
+          copies: dict[str, list[dict[str, Any]]]) -> Task:
     sources = _owner_todo_keys(event)
-    starts = {str(row["name"]): _occurrence_start(row) for source in sources
-              for row in copies.get(source, ()) if row["status"] == "Open"}
+    opened = [row for source in sources for row in copies.get(source, ()) if row["status"] == "Open"]
+    starts = {str(row["name"]): _occurrence_start(row) for row in opened}
+    # 原待审上问过的话、重读过的也带上：旧版直接记在原待审下，换版后不重问、不重读。
     source_words = [{**comment, "source_owner_word": True} for source in sources for comment in timelines.get(source, ())
-                    if comment["tag"] == store.OWNER and comment["todo"] in starts
+                    if comment["tag"] in (store.OWNER, store.ASK, store.RERUN) and comment["todo"] in starts
                     and _in_occurrence(comment, starts[comment["todo"]])]
-    return sorted([*timelines.get(key, ()), *source_words], key=lambda comment: (comment["at"], comment["id"]))
+    return Task(key, event, rows, sorted([*timelines.get(key, ()), *source_words],
+                                         key=lambda comment: (comment["at"], comment["id"])), opened)
 
 
 async def _board(events: list[dict[str, Any]] | None):
@@ -487,8 +517,9 @@ async def _board(events: list[dict[str, Any]] | None):
         if not opened:
             continue
         event = current.get(key) or _event_for(opened[0])
-        tasks[key] = task = Task(key, event, opened, _task_timeline(key, event, timelines, by_key))
-        task.stalled_claim = await store.stalled_claim(task.timeline, opened, event)
+        tasks[key] = task = _task(key, event, opened, timelines, by_key)
+        if not (task.lease() or task.awaiting_owner):
+            task.stalled_claim = await store.stalled_claim(task.timeline, opened, event)
     return tasks, by_key, timelines, current
 
 
@@ -515,12 +546,8 @@ def _by_task(events: list[dict[str, Any]], opened: list[dict[str, Any]] | tuple 
         if event.get("event_kind") in store.MESSAGE_EVENT_KINDS and not event.get("todo_key"):
             mine = set().union(*map(_identities, members))
             key = next((old for old, ids in held if ids & mine and old not in current), key)
-            event = {**event, "members": [{field: item[field] for field in _MEMBER_FIELDS if field in item}
-                                          for item in members],
-                     "owner_todo_keys": sorted({todo for item in members for todo in item.get("owner_todo_keys") or ()})}
-            if len(members) > 1:
-                joined = "|".join(f"{item['event_key']}@{item.get('fingerprint')}" for item in members)
-                event["fingerprint"] = f"{members[0].get('fingerprint')}+{hashlib.sha256(joined.encode()).hexdigest()[:16]}"
+            event = _joined({**event, "owner_todo_keys": sorted({todo for item in members for todo in item.get("owner_todo_keys") or ()})},
+                            [{field: item[field] for field in _MEMBER_FIELDS if field in item} for item in members])
         current.setdefault(key, event)
     return current
 
@@ -528,10 +555,22 @@ def _by_task(events: list[dict[str, Any]], opened: list[dict[str, Any]] | tuple 
 _MEMBER_FIELDS = ("event_kind", "event_key", "object_id", "source_id", "subject", "status", "fingerprint", "occurred_at")
 
 
+def _joined(event: dict[str, Any], members: list[dict[str, Any]]) -> dict[str, Any]:
+    """这几张（按先后排好）合成的一件：打头那张的编号、对象算这件的，指纹把每张都算进去。"""
+    event = {**event, **members[0], "members": members}
+    if len(members) > 1:
+        joined = "|".join(f"{item['event_key']}@{item.get('fingerprint')}" for item in members)
+        event["fingerprint"] = f"{members[0].get('fingerprint')}+{hashlib.sha256(joined.encode()).hexdigest()[:16]}"
+    return event
+
+
+def _member_keys(event: dict[str, Any]) -> set[str]:
+    return {str(item["event_key"]) for item in event.get("members") or [event]}
+
+
 def _identities(event: dict[str, Any]) -> set[str]:
     """认“是不是同一件事”用的：它的每个成员事件和这批的每条消息。"""
-    return ({str(item["event_key"]) for item in event.get("members") or [event]}
-            | {f"wechat:{number}" for number in event.get("batch") or ()})
+    return _member_keys(event) | {f"wechat:{number}" for number in event.get("batch") or ()}
 
 
 async def task_key_for_event(db: AsyncSession, event_key: str) -> tuple[str, dict[str, Any] | None]:
@@ -555,6 +594,8 @@ async def event_key_for_todo(db: AsyncSession, todo_name: str) -> str | None:
     key = str(rows[0]["bizhub_todo_key"])
     if key.startswith(store.KEY_PREFIX):
         return (store.stored_event(rows[0]) or {}).get("event_key")
+    if key.startswith("wechat-review:pending:"):
+        return key.replace(":pending:", ":")  # 等老板点的、刚收掉的不在当前来源里，照编号认
     for event in await _current_events(db, get_runtime_registry()):
         if event.get("todo_key") == key or key in _owner_todo_keys(event):
             return event["event_key"]
@@ -578,12 +619,12 @@ def _item(event: dict[str, Any], task_key: str | None) -> dict[str, Any]:
             "status": "Open", "priority": "Medium"}
 
 
-async def ensure_duty_todo(event: dict[str, Any], *, role: str | None = None, reopen: bool = True,
+async def ensure_duty_todo(event: dict[str, Any], *, role: str = "", reopen: bool = True,
                            task_key: str | None = None) -> None:
     """值班台自己的待办建好（或重开、改派）给这个角色；默认值班台。模块自己的待办不归这里管。"""
     if event.get("todo_key"):
         raise ValueError("模块自己的待办不能改派")
-    await store.apply([store.sync_action([_item(event, task_key)], role or store.duty_role(), reopen=reopen)])
+    await store.apply([store.sync_action([_item(event, task_key)], role, reopen=reopen, service=await store.service_user())])
 
 
 # ----------------------------------------------------------------- 所有者的话
@@ -720,7 +761,8 @@ async def _related(db: AsyncSession, registry: Any, event: dict[str, Any], event
         same_hold_scope = bool(hold_scope and await _hold_scope(db, registry, other) == hold_scope)
         if not shared and not adjacent and not same_hold_scope:
             continue
-        related.append({"event": other, "shared_identifiers": shared[:5], "adjacent_source": adjacent,
+        related.append({"task_id": next((key for key, task in tasks.items() if other["event_key"] in _identities(task.event)), _task_key(other)),
+                        "event": other, "shared_identifiers": shared[:5], "adjacent_source": adjacent,
                         "same_hold_scope": same_hold_scope,
                         "case_refs": _case_refs(registry, other),
                         "owner_words": await owner_words(db, other["event_key"], task=tasks.get(_task_key(other)))})
@@ -988,12 +1030,12 @@ async def _plan(db: AsyncSession, registry: Any) -> dict[str, Any]:
     source_errors = []
     events = await _current_events(db, registry, source_errors=source_errors)
     tasks, copies, timelines, current = await _board(events)
-    answered, fresh, other, stale, reopen, restore, repair = [], [], [], [], [], [], []
+    answered, fresh, other, stale, reopen, restore, repair, stalled, noted = [], [], [], [], [], [], [], [], []
     active_event_keys = {key for event in current.values() for key in _identities(event)}
     current_mail = {event["source_id"] for event in current.values() if event["event_kind"] == "mail_review"}
     # 在等所有者回话的群消息待审：之后同群又入账了同类单据、值班台还没看过的，交回值班台重核（见 _later_recorded）。
     waiting_later = [(current[key], _later_seen(task)) for key, task in tasks.items()
-                     if key in current and task.awaiting_owner]
+                     if key in current and (task.awaiting_owner or task.stalled_claim)]
     later = await _later_recorded(
         [event for event, _ in waiting_later],
         seen_by_event={event["event_key"]: seen for event, seen in waiting_later},
@@ -1027,6 +1069,11 @@ async def _plan(db: AsyncSession, registry: Any) -> dict[str, Any]:
             continue
         if key in current:
             task.event = {**task.event, **current[key]}
+        if task.kept_by_person:
+            continue
+        if task.awaiting_owner and task.last_ask["meta"].get("notice"):
+            noted.append(task)
+            continue
         # 所有者答过的要能办掉（所有者 2026-08-24 原话：“前面的5条 都已经确认保留了 为啥还要再提起？？”）：
         # 不管这件是挂着的、交过结果的还是在等回答，只要来了所有者还没被看过的新回话，就排到最前面领。
         # 判断只在这一处，下面各分支不再各查一遍。
@@ -1041,6 +1088,10 @@ async def _plan(db: AsyncSession, registry: Any) -> dict[str, Any]:
                 repair.append((task, "close", "已回读原单确认满足办结条件"))
                 continue
         if task.stalled_claim and not later.get(task.event["event_key"]):
+            if not task._of(store.CLAIM, store.RELEASE)[-1]["meta"].get("stalled"):
+                stalled.append(task)
+            continue
+        if task.waits_for(tasks):
             continue
         if task.watched and not task.instructed:
             review_at = _utc_instant(((task.last_result or {}).get("meta") or {}).get("follow_up_at"))
@@ -1101,10 +1152,14 @@ async def _plan(db: AsyncSession, registry: Any) -> dict[str, Any]:
         if event.get("todo_key"):
             continue  # 模块待办这一轮没读到开着的副本：不替它建，下一轮再看
         history = copies.get(key, [])
-        pending = Task(key, event, [], _task_timeline(key, event, timelines, copies))
+        pending = _task(key, event, [], timelines, copies)
+        if pending.kept_by_person:
+            continue
         if pending.new_replies:
             answered.append((pending, pending.new_replies))
             continue
+        if pending.awaiting_owner:
+            continue  # 旧版直接在原待审上问过、老板还没答：不重问
         if not history:
             if event["event_key"] not in reading:  # 比这批早的消息还在读：读完再建这件
                 fresh.append(event)
@@ -1120,7 +1175,8 @@ async def _plan(db: AsyncSession, registry: Any) -> dict[str, Any]:
         elif event.get("event_kind") in store.MESSAGE_EVENT_KINDS:
             reopen.append((event, "rerun" if _fix_rerun(pending) else None))
     return {"source_errors": source_errors, "events": events, "tasks": tasks, "copies": copies, "answered": answered, "fresh": fresh, "other": other,
-            "stale": stale, "reopen": reopen, "restore": restore, "repair": repair, "later": later}
+            "stale": stale, "reopen": reopen, "restore": restore, "repair": repair, "later": later,
+            "stalled": stalled, "noted": noted}
 
 
 async def _shelve_changed(db: AsyncSession, registry: Any, task: Task, event: dict[str, Any] | None) -> bool:
@@ -1199,6 +1255,27 @@ async def _close_stale(db: AsyncSession, plan: dict[str, Any]) -> None:
             await _resolve_task(task, outcome, note)
         except store.DutyStoreUnavailable:
             continue
+    for task in plan["stalled"]:
+        # 三次没进展：老板亲手交办的回他一句，系统自己翻出来的只记停住（页面照这个记号摆，不另数），接着办下一件。
+        try:
+            if task.handed_over:
+                await store.add_comment(task.comment_target(), store.ASK, store.GAVE_UP, question=store.GAVE_UP)
+                if not task.native:
+                    await ensure_duty_todo(task.event, role=store.owner_role(), task_key=task.key)
+            else:
+                await store.add_comment(task.comment_target(), store.RELEASE, store.CLAIM_PAUSED_TEXT, stalled=True,
+                                        fingerprint=task.event.get("fingerprint"))
+        except store.DutyStoreUnavailable:
+            continue
+    for task in plan["noted"]:
+        # 旧版改完账留一句等老板点“知道了”，现在都进处理记录、不用点：换版时还没点的自动收掉。
+        text = task.last_ask["text"]
+        try:
+            await store.add_comment(task.comment_target(), store.RESULT, f"已办结：{text}", outcome="done", summary=text,
+                                    owner_notice=text, event=task.event)
+            await _resolve_task(task, "close", "改账已记进处理记录")
+        except store.DutyStoreUnavailable:
+            continue
 
 
 async def _resolve_task(task: Task, outcome: str, note: str) -> None:
@@ -1226,16 +1303,119 @@ def _local_instant(value: Any) -> Any:
     return instant.astimezone(ZoneInfo(settings.business_timezone)).isoformat() if instant else value
 
 
-async def _packet(db: AsyncSession, registry: Any, task: Task, *, claim_token: str | None,
-                  events: list[dict[str, Any]], tasks: dict[str, Task],
-                  later_recorded: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    return _business_times(await _raw_packet(
-        db, registry, task, claim_token=claim_token, events=events, tasks=tasks, later_recorded=later_recorded))
+async def _packet(db: AsyncSession, registry: Any, task: Task, **context: Any) -> dict[str, Any]:
+    return _business_times(await _raw_packet(db, registry, task, **context))
+
+
+async def _open_reviews(event: Mapping[str, Any]) -> list[Any]:
+    """这件事里还开着的待审（群消息、网页交的、邮件）。"""
+    reviews = [await review_todo_store.get_wechat_review(item["object_id"]) for item in _reviews_of(event)]
+    if event.get("event_kind") == "mail_review" and (number := str(event["event_key"]).rsplit(":", 1)[-1]).isdecimal():
+        reviews.append(await review_todo_store.get_mail_review(int(number)))
+    return [review for review in reviews if review is not None and review_todo_store.is_open(review)]
+
+
+def _review_payload(review: Any) -> dict[str, Any]:
+    return (json.loads(review.payload_json or "{}").get("editable_owner_command") or {}).get("payload") or {}
+
+
+def _owners_call(review: Any) -> bool:
+    """这张停着是在等老板定，不是程序办不了：是不是同一笔、认不认得这家、只等他点的、没写价又没让值班台定价的。"""
+    risks = json.loads(review.payload_json or "{}").get("risks") or []
+    return bool(store.choices(review, False) is not None or review_todo_store.awaits_click(review)
+                or any(risk.get("code") == "master_data_ambiguous" for risk in risks)
+                or not attention_policy().desk_settles_price
+                and any("rate" in line and line["rate"] is None for line in _review_payload(review).get("lines") or ()))
+
+
+async def card_answers(review_id: int, by_owner: bool) -> dict[str, Any] | None:
+    review = await review_todo_store.get_wechat_review(review_id)
+    return store.choices(review, by_owner) if review is not None else None
+
+
+async def may_open_separately(review_id: int) -> bool:
+    """续办被程序自己卡住的这张，能不能另开一张新单把它记上。等老板定的一律不行（#4823：单还停着又另开一张，记了两遍）。"""
+    review = await review_todo_store.get_wechat_review(review_id)
+    return review is not None and review_todo_store.is_open(review) and not _owners_call(review)
+
+
+_PAYMENTS = frozenset({"Payment Entry", "Journal Entry", "sales_money.payment", "sales_money.journal_entry", "procurement_money.payment"})
+
+
+async def open_wechat_reviews(event: Mapping[str, Any], opening: str) -> dict[int, int]:
+    """这件里还停着、另开 ``opening`` 这种单会记重的群消息和网页待审：待审号对消息号。
+
+    收付款只会和收付款记重，货和票只会和货、票记重；对账表本来不记账。为什么要分：付款停着是因为缺那张采购单，
+    照老板的话补采购单也拦，付款就永远办不完（#5043）。"""
+    waiting = {}
+    for review in await _open_reviews(event):
+        spec = get_runtime_record_spec(review.record_type or "")
+        pays = spec is not None and "payment_method" in (spec.facts_schema.get("properties") or {})
+        if review.kind == review_todo_store.WECHAT and pays == (opening in _PAYMENTS) and not (
+                spec is not None and spec.effect == "context" and spec.owner_case_context_reader):
+            waiting[review.id] = int(review.wechat_message_id)
+    return waiting
+
+
+async def require_recorded(event: Mapping[str, Any], review_id: int, recorded_in: Any) -> None:
+    """值班台自己把一张待审按“不入账”关掉以前，核它说的那张账上单真在、真是这一笔。老板说过的、照抄卡上答法的不走这里。
+
+    为什么：委外送回的货它看完图写一段理由就替老板关了，账上没有、也没人知道（#4795）。认三样：那张单带着同一个单号
+    （客户的订单号不算，一个订单会送好几回）；那张单就是这条消息记出来的，一张单只顶一张待审；对账表本来不记账，写清对上哪些单就行。
+    是不是这条消息记的，看消息上挂着的，也看单子自己写的来源：委外发出的单不往消息上挂，只写在单子上（#5043）。"""
+    review = next((item for item in await _open_reviews(event) if item.id == review_id and item.kind == review_todo_store.WECHAT), None)
+    refs = [str(ref).partition(":")[::2] for ref in (recorded_in if isinstance(recorded_in, list) else [recorded_in]) if ref]
+    if review is None or not refs or not all(kind and name for kind, name in refs):
+        raise PermissionError("老板没说过不用记，要自己关就写明已经记在账上哪张单：resolution 里加 \"recorded_in\": [\"单据类型:单号\"]。账上没有就 ask 一句。")
+    spec = get_runtime_record_spec(review.record_type or "")
+    numbers = {str(value).strip() for key, value in _review_payload(review).items() if key.endswith("_no") and key != "po_no" and value}
+    message = await message_store.get_message(int(review.wechat_message_id), with_links=True)
+    settled = await review_todo_store.list_reviews(review_todo_store.WECHAT, source_ids=[review.wechat_message_id], exclude_statuses=["superseded"], open_only=False)
+    docs = await store._with_ledger("账上那张单读不到", lambda erp: _all_docs(erp, refs))
+    sourced = store._operations("message_ids")
+    linked = set(message.links if message else ()) | {ref for ref, doc in zip(refs, docs) if int(review.wechat_message_id) in sourced(
+        [doc.get("bizhub_source_key"), doc.get("bizhub_source"), f"msg:{doc.get('bizhub_source_message')}"])}
+    for (kind, name), doc in zip(refs, docs):
+        same = numbers & {str(doc.get("name")), *(str(value).strip() for value in doc.values() if isinstance(value, str))} or spec is not None and spec.effect == "context"
+        if doc.get("docstatus") == 2 or not (same or (kind, name) in linked):
+            raise PermissionError(f"{kind}:{name} 和这张对不上（单号不同、也不是这条消息记的，或已作废），不能凭它关。真是同一笔就 ask 一句。")
+        if not same and len(settled) >= len(linked):
+            raise PermissionError(f"这条消息有 {len(settled)} 张待审，写出来的单只有 {len(linked)} 张，一张单只顶一张待审。它还记出了别的单就一起写进 recorded_in；没有别的，ask 一句是不是同一笔。")
+
+
+async def _all_docs(erp: Any, refs: list[tuple[str, str]]) -> list[dict[str, Any]]:
+    return [await erp.get(kind, name, live=True) for kind, name in refs]
+
+
+async def _materials(task: Task) -> dict[str, Any]:
+    """领到手就能看的材料：为什么停、读出来的内容、能照抄的答法、原话原文、老板那句话的凭据。
+
+    以前只有通用版给这些，企业站要自己再查一遍；邮件那条往来值班台的账号看不到，不给原文它连是哪封都不知道（#4823）。"""
+    event, words = task.event, task.standing_words
+    reviews = []
+    for review in await _open_reviews(event):
+        stored = json.loads(review.payload_json or "{}")
+        answers = store.choices(review, words)
+        reviews.append({"event_key": f"wechat-review:{review.id}" if review.kind == review_todo_store.WECHAT else event["event_key"],
+                        "review_id": review.id, "record_type": review.record_type,
+                        "risks": stored.get("risks") or stored.get("_review_reason"),  # 撤回复核只有一句原因
+                        "payload": _review_payload(review) or None,
+                        **({"answers": list(answers)} if answers is not None else {})})
+    ids, kind, name = _event_wechat_source_ids(event), event.get("reference_doctype") or event.get("reference_type"), event.get("reference_name")
+    if task.native and kind and name:  # 交办改哪张单的：那张单是凭哪几条消息记的
+        ids.update(await store._with_ledger("原消息读不到", lambda erp: store._operations("document_message_ids")(erp, kind, name)))
+    messages = (await message_store.get_messages(ids)).values()
+    return {"reviews": reviews,
+            "messages": [{"message_id": item.id, "scope": item.group_name, "sender": item.sender, "sent_at": str(item.occurred_at or "")[:16],
+                          "text": (item.content or "")[:4000]} for item in messages],
+            **({"description": store.plain(task.rows[0].get("description"))[:4000]} if task.native and task.rows else {}),
+            **({"answer_id": f"{_OWNER_WORDS_PREFIX}{words[-1]['id']}"} if words else {})}
 
 
 async def _raw_packet(db: AsyncSession, registry: Any, task: Task, *, claim_token: str | None,
                       events: list[dict[str, Any]], tasks: dict[str, Task],
-                      later_recorded: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                      later_recorded: list[dict[str, Any]] | None = None,
+                      related: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     event = task.event
     event_key = event.get("event_key")
     later = (later_recorded if later_recorded is not None else
@@ -1247,12 +1427,14 @@ async def _raw_packet(db: AsyncSession, registry: Any, task: Task, *, claim_toke
         "case_refs": list({json.dumps(ref, sort_keys=True, default=str): ref for item in event.get("members") or [event]
                            for ref in _case_refs(registry, {**event, **item})}.values()),
         "owner_words": await owner_words(db, event["event_key"], task=task),
-        "related": await _related(db, registry, event, events, tasks),
+        "related": related if related is not None else await _related(db, registry, event, events, tasks),
+        **await _materials(task),
         # 这条之后同群已入账的同类单据：先按正式记录核这道题是不是已被它办掉（见 _later_recorded）。
         **({"later_recorded": later, "later_recorded_hint": LATER_RECORDED_HINT} if later else {}),
         "notes": task.notes, "questions": task.questions, "owner_replies": task.owner_replies,
         # 只在真领到时读（预览和上线逐件组装不读，免得每两分钟多扫一遍评论）。
-        **({"open_dev_handoffs": await _open_dev_handoffs(exclude=task.key)} if claim_token else {}),
+        **({"open_dev_handoffs": await _open_dev_handoffs(exclude=task.key)}
+           if claim_token and await store.dev_handoffs_installed() else {}),
     }
 
 
@@ -1281,18 +1463,20 @@ async def _open_dev_handoffs(*, exclude: str = "") -> list[dict[str, Any]]:
 async def _reload(key: str, event: dict[str, Any]) -> Task:
     """重读一件：开着的副本是任务本身，评论连同已关副本下的一起读（改派过的，问和答记在不同副本下）。"""
     rows = await store.read_todos([key, *_owner_todo_keys(event)], statuses=("Open", "Closed"))
-    opened = [row for row in rows if row["status"] == "Open" and row["bizhub_todo_key"] == key]
+    mine = [row for row in rows if row["bizhub_todo_key"] == key]
+    # 改账是作废旧单、开新单，账本顺手关掉挂在旧单上的待办：这一轮还得能接着改别的、收尾，不算“已收回”。
+    opened = [row for row in mine if row["status"] == "Open"] or [
+        row for row in mine if await store.voided(row)][-1:]
     if not opened:
         raise ValueError("这件任务的待办已关，请重新领")
     copies: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         copies.setdefault(str(row["bizhub_todo_key"]), []).append(row)
-    timeline = _task_timeline(key, event, await store.read_timelines(rows), copies)
-    return Task(key, event, opened, timeline)
+    return _task(key, event, opened, await store.read_timelines(rows), copies)
 
 
-async def next_task(db: AsyncSession, *, preview: bool = False, preview_all: bool = False) -> dict[str, Any]:
-    """领下一件（带租约）；``preview`` 只看会领到哪件，不写任何东西。
+async def next_task(db: AsyncSession, *, preview: bool = False, preview_all: bool = False, sweep: bool = False) -> dict[str, Any]:
+    """领下一件（带租约）；``preview`` 只看会领到哪件，不写任何东西；``sweep`` 只收尾、补编号，不领。
     ``preview_all`` 给上线合成检查用：能领的和已暂停重领的每一件都按领取时的样子组装一遍，只报哪件组装出错，不写任何东西。"""
     registry = get_runtime_registry()
     if preview_all:
@@ -1303,7 +1487,7 @@ async def next_task(db: AsyncSession, *, preview: bool = False, preview_all: boo
         candidates = _candidates(plan)
         if not candidates:
             # 空板仍可能有旧待办要收尾，预览只提示，仍由正式 next 持锁处理。
-            cleanup = any(plan[key] for key in ("stale", "restore", "repair"))
+            cleanup = any(plan[key] for key in ("stale", "restore", "repair", "stalled", "noted")) or await store.unnumbered()
             return {"status": "unavailable" if partial else "empty", "open_events": len(plan["events"]),
                     **({"cleanup_pending": True} if cleanup else {}), **partial}
         kind, target, extra = candidates[0]
@@ -1313,24 +1497,25 @@ async def next_task(db: AsyncSession, *, preview: bool = False, preview_all: boo
             later_recorded=plan["later"].get(task.event.get("event_key"))),
             "candidates": len(candidates), "open_events": len(plan["events"])}
     async with _locked():
+        await store.number_handed_over()
         plan = await _plan(db, registry)
         partial = {"source_errors": plan["source_errors"]} if plan["source_errors"] else {}
         await _close_stale(db, plan)
         version = semantic_runtime_code_version()
         failure = None
-        for kind, target, extra in _candidates(plan):
+        for kind, target, extra in () if sweep else _candidates(plan):
             try:
-                taken = await _take(db, kind, target, extra, version, planned_later=plan["later"])
+                taken = await _take(db, kind, target, extra, version, plan=plan)
             except (store.DutyStoreUnavailable, ValueError) as exc:
                 failure = exc  # 这件刚变过或写不进去：领下一件
                 continue
             if taken is None:
                 continue
-            task, later_batch = taken
+            task, later_batch, related = taken
             claim = task.lease()
             return {"status": "claimed", **partial, **await _packet(
                 db, registry, task, claim_token=claim["meta"]["id"], events=plan["events"], tasks=plan["tasks"],
-                later_recorded=later_batch)}
+                later_recorded=later_batch, related=related)}
         if failure is not None and isinstance(failure, store.DutyStoreUnavailable):
             raise failure  # 一件都没领上、又是 ERPNext 写不进去：照实报错，不当成“没活”
         return {"status": "unavailable" if partial else "empty", "open_events": len(plan["events"]), **partial}
@@ -1338,8 +1523,8 @@ async def next_task(db: AsyncSession, *, preview: bool = False, preview_all: boo
 
 async def _take(
     db: AsyncSession, kind: str, target: Any, extra: Any, version: str,
-    *, planned_later: dict[str, list[dict[str, Any]]] | None = None,
-) -> tuple[Task, list[dict[str, Any]]] | None:
+    *, plan: dict[str, Any],
+) -> tuple[Task, list[dict[str, Any]], list[dict[str, Any]]] | None:
     """把一个候选变成领到手的任务（建待办、改派回来、自动重做、记“开始办”）；排了自动重做的先不交出去，返回 None。"""
     if kind in ("fresh", "reopen") and not isinstance(target, Task):
         await ensure_duty_todo(target)
@@ -1357,8 +1542,8 @@ async def _take(
         return None
     event_key = task.event.get("event_key")
     # 规划、开始办留痕、领办回执使用同一批未见入账，避免标记了本次没看到的消息（#3886）。
-    if planned_later is not None and event_key in planned_later:
-        seen = list(planned_later[event_key])
+    if event_key in plan["later"]:
+        seen = list(plan["later"][event_key])
     else:
         seen = (await _later_recorded([task.event], seen_by_event={event_key: _later_seen(task)})).get(event_key, [])
     if task.native and not task.event.get("reference_name"):
@@ -1369,13 +1554,14 @@ async def _take(
         if len(docs) == 1:
             kind, name = next(iter(docs))
             task.event.update(reference_doctype=kind, reference_name=name)
+    related = await _related(db, get_runtime_registry(), task.event, plan["events"], plan["tasks"])
     await store.add_comment(task.comment_target(), store.CLAIM, "开始办这件", code_version=version,
-                            event=task.event,
+                            event=task.event, related=[item["task_id"] for item in related],
                             **({"later_recorded": [item["message_id"] for item in seen]} if seen else {}))
     task = await _reload(task.key, task.event)
     if task.lease() is None:
         raise store.DutyStoreUnavailable("“开始办”记了但读不回")
-    return task, seen
+    return task, seen, related
 
 
 _REVIEW_KEYS = ("office-sync:reconcile:", "office-sync:voucher-review:", "inventory-review:")
@@ -1550,7 +1736,7 @@ async def claimed_owner_reply(
     cleaned_answer_id = str(answer_id or "").strip()
     if for_correction and cleaned_answer_id == f"{_SOURCE_EVIDENCE_PREFIX}tax-invoice":
         # 税票是从税局同步来的，没有群消息；票面就是原件，只凭本件挂着的那一张办。
-        task = await _claimed(db, task_id, claim_token)
+        task = await _claimed(db, task_id, claim_token, whole=True)
         documents, finding = await _event_documents(task.event), str(answer_text or "").strip()
         if {kind for kind, _ in documents} != {"VAT Invoice"} or len(finding) > 4000:
             raise PermissionError("这件不是进项票补记，或核对说明超过 4000 字")
@@ -1561,12 +1747,9 @@ async def claimed_owner_reply(
         finding = str(answer_text or "").strip()
         if len(finding) > 4000:
             raise PermissionError("来源核对说明不能超过 4000 字")
-        if settings.generic_runtime and not str(task_id).startswith(store.KEY_PREFIX):
-            event, _, extra_desc = await store.verify_assigned_claim(str(task_id), str(claim_token))
-        else:
-            task = await _claimed(db, task_id, claim_token)
-            event = task.event
-            extra_desc = "\n".join(store.plain(row.get("description")) for row in task.rows)
+        task = await _claimed(db, task_id, claim_token, whole=True)
+        event = task.event
+        extra_desc = "\n".join(store.plain(row.get("description")) for row in task.rows)
         if not event.get("event_key"):
             raise PermissionError("当前任务缺少有效事项")
         task_source_ids = _event_wechat_source_ids(event, "" if for_correction else extra_desc)
@@ -1602,15 +1785,8 @@ async def claimed_owner_reply(
 
     raw_id = _normalize_owner_words_id(cleaned_answer_id)
     canonical_id = f"{_OWNER_WORDS_PREFIX}{raw_id}"
-    if settings.generic_runtime and not str(task_id).startswith(store.KEY_PREFIX):
-        event, reply_text = await store.verify_assigned_owner_reply(str(task_id), str(claim_token), raw_id)
-        if not for_correction:
-            return event, reply_text, canonical_id
-        key = str(event.get("todo_key") or "")
-        return event, reply_text, canonical_id, await (
-            _review_documents(key, event) if key.startswith(_REVIEW_KEYS) else _event_documents(event))
-    task = await _claimed(db, task_id, claim_token)
-    replies = task.owner_replies
+    task = await _claimed(db, task_id, claim_token, whole=True)
+    replies = task.standing_words
     if not task.event.get("event_key"):
         raise PermissionError("当前任务缺少有效事项")
     if not replies or not replies[-1]["text"].strip():
@@ -1628,9 +1804,11 @@ async def claimed_owner_reply(
     return task.event, replies[-1]["text"], canonical_id
 
 
-async def _claimed(db: AsyncSession, task_id: str, claim_token: str) -> Task:
+async def _claimed(db: AsyncSession, task_id: str, claim_token: str, *, whole: bool = False) -> Task:
+    """还在手上的这一件。已经自己办掉的那几张不再算进来，问老板、交结果、叫重读都照剩下的记，不然刚问完又当成“情况变了”
+    领回来重问；``whole`` 给核范围用：领到手的每一张都算，办掉的也要能回读。"""
     key = str(task_id or "")
-    rows = await store.read_todos([key])
+    rows = await store.read_todos([key]) or await store.read_todos([key], statuses=("Closed",))
     if not rows:
         raise ValueError("这件任务不在你手上了（待办已关），请重新领")
     saved = _event_for(rows[0])
@@ -1641,33 +1819,51 @@ async def _claimed(db: AsyncSession, task_id: str, claim_token: str) -> Task:
         raise ValueError("这件任务不在你手上了（租约过期或已交结果），请重新领")
     bound = lease["meta"].get("event")
     expected = current if current is not None else (saved if not task.native else bound)
-    if not bound or not expected or bound.get("event_key") != expected.get("event_key"):
+    # 一件里有几张待审，还开着的有一张是领到手的那几张里的，就还是这件。为什么：以前只比打头那张，打头的一办完，
+    # 剩下那张续不了、放不下，也问不了老板，要干等半小时租约过（旧单回放两件都卡在这，#5043）。
+    if not bound or not expected or not _member_keys(bound) & _member_keys(expected):
         raise ValueError("当前事件和领取时不同，请重新领")
     if bound.get("event_kind") == "mail_review":
         if current is None and await _source_state(db, get_runtime_registry(), bound) == "active":
             raise ValueError("邮件审核已换轮或当前轮无法核实，请重新领取")
+    task.now = (current or saved).get("fingerprint")
     task.event = bound
+    if not whole and current and bound.get("members") and (closed := _member_keys(bound) - _member_keys(current)):
+        task.event = _joined({**bound, "owner_todo_keys": current.get("owner_todo_keys") or []},
+                             [item for item in bound["members"] if str(item["event_key"]) not in closed])
     return task
 
 
 def _clean(value: Any, *, name: str, limit: int) -> str:
+    if isinstance(value, (dict, list)):  # 以前照样转成字存下，老板看到的答法是带大括号的一串（#5043）
+        raise ValueError(f"{name} 每条只写一句话，不要写成带栏名的一组")
     cleaned = str(value or "").strip()
     if not cleaned or len(cleaned) > limit:
         raise ValueError(f"{name} must be 1-{limit} characters")
     return cleaned
 
 
-async def add_note(db: AsyncSession, *, task_id: str, claim_token: str, note: str, release: bool = False,
-                   rerun: bool = False, readback_verified: bool = False, party: str = "") -> dict[str, Any]:
-    """记一笔；``release`` 放下这件事（下次启动再领），不交结果；``party`` 登记这张对账表是哪一家（``name_office_party``）。"""
+async def add_note(db: AsyncSession, *, task_id: str, claim_token: str, note: str = "", release: bool = False,
+                   rerun: bool = False, readback_verified: bool = False, party: str = "", after: str = "",
+                   down: bool = False) -> dict[str, Any]:
+    """记一笔；``release`` 放下这件事（下次再领），不交结果；``party`` 登记这张对账表是哪一家（``name_office_party``）。
+    放下时 ``after`` 写在等哪一件（那件的 task_id），那件办完才再领；``down`` 是大模型断线、循环替它放下的，不占次数。"""
     async with _locked():
         task = await _claimed(db, task_id, claim_token)
+        if after:
+            other = (await store.read_timelines(await store.read_todos([after]))).get(after)
+            if after == task.key or other is None:
+                raise ValueError("after 要填 related 里另一件已经领过、还没办完的 task_id；那件办完了就不用等，接着办")
+            if any(item["meta"].get("after") == task.key for item in other[-1:]):
+                raise ValueError("那件正等着这一件：先把这件办了，办不了就问老板")
         if party:
             await store.name_party(db, task.rows[0], party, note)
-        await store.add_comment(task.comment_target(), store.RERUN if rerun else store.NOTE, _clean(note, name="note", limit=2000),
-                                claim=str(claim_token), readback_verified=readback_verified)  # 带上领取凭据：记一笔就续一次租
+        if note or not release:
+            await store.add_comment(task.comment_target(), store.RERUN if rerun else store.NOTE, _clean(note, name="note", limit=2000),
+                                    claim=str(claim_token), readback_verified=readback_verified)  # 带上领取凭据：记一笔就续一次租
         if release:
-            await store.add_comment(task.comment_target(), store.RELEASE, "先放下，下次再领")
+            await store.add_comment(task.comment_target(), store.RELEASE, "先放下，下次再领", fingerprint=task.now,
+                                    **({"down": True} if down else {}), **({"after": after} if after else {}))
     return {"status": "released" if release else "noted", "task_id": task.key}
 
 
@@ -1687,6 +1883,8 @@ async def ask_owner(db: AsyncSession, *, task_id: str, claim_token: str, questio
         lines = question + "".join(f"\n{index}. {item}" for index, item in enumerate(options, 1))
         # 上一问所有者还没答（发新版后领回来重判、要问的变了）：换成这一问，回话仍从上一问之后算。
         floor = {"floor_at": task.reply_floor} if task.awaiting_owner else {}
+        if task.rows[0]["status"] != "Open":
+            task.key = await store.reopen_voided(task.rows[0])
         await store.add_comment(task.comment_target(), store.ASK, lines, question=question, suggestions=options,
                                 code_version=semantic_runtime_code_version(), **floor)
         if not task.native:
@@ -1717,6 +1915,8 @@ async def finish_task(db: AsyncSession, *, task_id: str, claim_token: str, outco
         raise ValueError("owner_notice 只用于已办结：替所有者改了账，事后告诉他一声")
     if same_as not in (None, "") and outcome != "dev":
         raise ValueError("same_as 只用于交开发：点名 open_dev_handoffs 里同一个程序问题的那件")
+    if outcome == "dev" and not await store.dev_handoffs_installed():
+        raise ValueError("这家公司没有开发接手，交出去没人管：改用 ask，用大白话告诉老板哪一步记不了、他自己可以怎么办")
     level = (str(dev_level) if dev_level else "generic") if outcome == "dev" else None
     notice = _clean(owner_notice, name="owner_notice", limit=300) if owner_notice else None
     registry = get_runtime_registry()
@@ -1740,9 +1940,7 @@ async def finish_task(db: AsyncSession, *, task_id: str, claim_token: str, outco
         if same and same not in {item["task_id"] for item in await _open_dev_handoffs(exclude=task.key)}:
             raise ValueError("same_as 要填 open_dev_handoffs 里另一件的 task_id（近几天仍在交开发的件）")
         owner_resolves_todo = task.native and task.event.get("owner_resolves_todo")
-        words = task.owner_replies
-        if not words and task.instructed:
-            words = task.owner_words[-1:]
+        words = task.standing_words
         confirmation = str(words[-1]["text"]) if owner_resolves_todo and outcome == "done" and words else ""
         state = await _source_state(
             db, registry, task.event, owner_confirmation=confirmation,
@@ -1772,7 +1970,8 @@ async def finish_task(db: AsyncSession, *, task_id: str, claim_token: str, outco
         if (outcome == "done" and task.event["event_kind"] == "mail_review"
                 and state not in {"active", "inactive"}):
             raise ValueError("没有读到领取的邮件审核结果，请核对后重新领取")
-        if outcome == "done" and state == "active" and not kind.get("closes_on_report"):
+        handed_over = task.key.startswith("handover:")  # 老板用“分派给”交办的，没有别的来源会来关它，办完就由这里关
+        if outcome == "done" and state == "active" and not kind.get("closes_on_report") and not handed_over:
             raise ValueError("领取的原事项还开着，请先通过负责方办结并核对正式记录")
         if outcome == "done" and not readback:
             raise ValueError("已办结必须带负责方的正式回读")
@@ -1784,7 +1983,7 @@ async def finish_task(db: AsyncSession, *, task_id: str, claim_token: str, outco
             # 这类事项所有者定过“查不到就先挂着”（登记在规则的 duty_standing_hold，如缺快递单号 11-27“不催、不报”），
             # 照那句原话挂着，不再逐件问（所有者 12-09 批：没出处的“查不到就问”改掉）。
             basis = {"kind": "standing_rule", "owner_quote": str(task.event["standing_hold"])}
-        if outcome == "not_needed" and state == "active":
+        if outcome == "not_needed" and state == "active" and not handed_over:
             raise ValueError("来源还开着，不能按“已不需要”结束")
         if outcome == "shelved" and not basis:
             raise ValueError("“先放着”须有本事项的所有者回话，或引用同一件事且证据未变的原搁置答复")
@@ -1799,17 +1998,22 @@ async def finish_task(db: AsyncSession, *, task_id: str, claim_token: str, outco
                   **({"handoff_label": dev_handoff_label(task.event.get("event_kind")), "dev_level": level,
                       **({"same_as": same} if same else {})}
                      if outcome == "dev" else {}),
-                  **({"owner_notice": notice} if notice else {}),
+                  # 改完账不用他点“知道了”；没问过他、自己凭凭据改的标出来，处理记录里看得到今天有几笔。
+                  **({"owner_notice": notice, **({} if words else {"by_itself": True})} if notice else {}),
                   # 记下是在哪一版程序上判的：交开发的发新版后再试；办完但来源仍隔离的技术失败发新版后重开。
                   "code_version": semantic_runtime_code_version(), **({"hold_basis": basis} if basis else {})}
         label = {"done": "已办结", "not_needed": "已不需要", "shelved": "先放着", "dev": "交开发（程序在修）"}[outcome]
         await store.add_comment(task.comment_target(), store.RESULT, f"{label}：{summary}", **result,
                                 event=task.event)
+        if outcome == "shelved" and not task.native and _changed(store.stored_event(task.rows[0]) or {}, task.event):
+            # 办掉过几张：待办说明也只留还开着的，不然下一轮又当成“依据变了”拿出来。
+            await ensure_duty_todo(task.event, role=store.holder_role(task.rows), task_key=task.key)
+            task = await _reload(task.key, task.event)
         if outcome == "dev" and task.held_by_owner:
             await ensure_duty_todo(task.event, task_key=task.key)  # 交开发不留在所有者的待办里
-        elif not task.native or owner_resolves_todo:
-            if outcome in ("done", "not_needed"):
-                await _resolve_task(task, "close", summary)
+        elif task.rows[0]["status"] == "Open" and (not task.native or owner_resolves_todo or handed_over):
+            if outcome in ("done", "not_needed"):  # 看过、根本不是公司的事的算取消，不算办结
+                await _resolve_task(task, "cancel" if isinstance(readback, Mapping) and readback.get("unrelated") else "close", summary)
             elif outcome == "shelved":
                 await _resolve_task(task, "watch", basis["owner_quote"][:500])
     return {"status": "finished", "task_id": task.key, **result, "at": utc_now().isoformat()}
@@ -1820,13 +2024,17 @@ async def rerun_with_hint(db: AsyncSession, *, task_id: str, claim_token: str, h
     """按任务来源让员工带提示重读；待审可点名取证，技术隔离恢复已登记的一批。"""
     task = await _claimed(db, task_id, claim_token)
     event = task.event
+    # 老板没再说话、程序也没修过，同一件只自己重读一遍：读两遍还不对，再读也一样（以前重读一次就从头数，会没完没了）。
+    floor = [item["at"] for item in task.timeline if item["tag"] == store.OWNER or item["meta"].get("fixed")]
+    if any(item["meta"].get("claim") or item["meta"].get("hint") for item in _after(task._of(store.RERUN), max(floor, default=None))):
+        raise ValueError("这份原件已经重读过一遍了：能定就续办，定不了就问老板")
     if event["event_kind"] in _MAIL_KINDS:
         # 邮件一封一读：重读这封邮件本身，提示记在这封邮件上；点名别的来源不适用。
         if source_message_ids:
             raise ValueError("source_message_ids only applies to wechat reviews")
         result = await requeue_mail_with_hint(db, message_id=int(event["source_id"]), hint=hint, actor=ACTOR_REF,
                                               review_id=review_id)
-        await add_note(db, task_id=task.key, claim_token=claim_token, rerun=True,
+        await add_note(db, task_id=task.key, claim_token=claim_token, rerun=True, release=True,
                        note=f"已让员工带提示重读邮件 {int(event['source_id'])}：{str(hint).strip()}")
         return {"status": "requeued", "task_id": task.key, "mail_id": int(event["source_id"]), "requeue": result}
     if event["event_kind"] == "wechat_technical_failure":
@@ -1835,7 +2043,7 @@ async def rerun_with_hint(db: AsyncSession, *, task_id: str, claim_token: str, h
         hint = _clean(hint, name="hint", limit=REVIEW_HINT_LIMIT)
         source_id = int(event["source_id"])
         result = await _requeue_quarantined_source(db, source_id, hint=hint)
-        await add_note(db, task_id=task.key, claim_token=claim_token, rerun=True,
+        await add_note(db, task_id=task.key, claim_token=claim_token, rerun=True, release=True,
                        note=(f"来源 {source_id} 最近一次已读成功，没再重读，按那次结果收尾" if result.get("restored")
                              else f"已让员工带提示重读来源 {source_id} 的技术隔离批次：{hint}"))
         return {"status": "requeued", "task_id": task.key, "source_id": source_id, "requeue": result}
@@ -1845,7 +2053,7 @@ async def rerun_with_hint(db: AsyncSession, *, task_id: str, claim_token: str, h
     result = await requeue_review_with_hint(db=db, review_id=int(target), hint=hint, actor=ACTOR_REF,
                                             source_message_ids=source_message_ids)
     named = f"（一起取证来源 {', '.join(map(str, source_message_ids))}）" if source_message_ids else ""
-    await add_note(db, task_id=task.key, claim_token=claim_token, rerun=True,
+    await add_note(db, task_id=task.key, claim_token=claim_token, rerun=True, release=True,
                    note=f"已让员工带提示重做待审单 {target}{named}：{str(hint).strip()}")
     return {"status": "requeued", "task_id": task.key, "review_id": int(target), "requeue": result}
 
@@ -1892,11 +2100,12 @@ async def open_tasks(db: AsyncSession | None) -> list[dict[str, Any]]:
     - ``working``：持有有效租约或刚收到回话，``text`` 是值班台最近记的进度，
       ``at`` 是这件任务开始的时刻。
     """
-    if settings.generic_runtime:
-        # 通用版网页没有值班台的钥匙：值班台在问、在办的，页面直接读账本里的待办和评论；这里只补读坏了、还没进账的消息，
-        # 不然客户不知道有一张没记上。同一批几条消息算一件。
+    if not await store.dev_handoffs_installed():
+        # 没装“交开发转议题”的：读坏了、还没进账的消息值班台不领，由老板自己点，这里补给页面，不然客户不知道有一张没记上。
+        # 值班台在问、在办的，页面直接读账本里的待办和评论。同一批几条消息算一件。
         # 程序报的原因多半是英文代码，不放卡上，留在那条消息自己的记录里。
-        failed = [{**row, "reason": READ_FAILED_ADVICE} for row in await _generic_read_failures()]
+        failed = [{**row, "reason": f"没收下，账上没有记。{row['reason'].rstrip('。')}。看过了点“知道了，不用记”。" if row["untaken"] else READ_FAILED_ADVICE}
+                  for row in await _generic_read_failures()]
         tasks, current = {}, {row["incident_key"]: row for row in reversed(failed)}
     else:
         events = await _current_events(db, get_runtime_registry()) if db is not None else None
@@ -1907,6 +2116,8 @@ async def open_tasks(db: AsyncSession | None) -> list[dict[str, Any]]:
             task.event = {**task.event, **current[key]}
         elif task.event.get("event_kind") in store.MESSAGE_EVENT_KINDS:
             continue  # 来源已关闭，等任务板收尾时也不再对外显示。
+        if task.kept_by_person:
+            continue
         if stalled := task.stalled_claim:
             rows.append({"task_id": key, "event": task.event, "state": "paused",
                          "text": store.CLAIM_PAUSED_TEXT, "suggestions": [], "at": stalled["at"]})
@@ -1960,7 +2171,7 @@ async def finished_tasks(db: AsyncSession, *, offset: int = 0, limit: int = 200,
         event = comment["meta"].get("event") or _event_for(todo)
         items.append({"task_id": comment["id"], "event": event, "outcome": comment["meta"].get("outcome"),
                       "summary": comment["meta"].get("summary") or "", "at": at,
-                      **{key: comment["meta"][key] for key in ("dev_level", "owner_notice", "same_as")
+                      **{key: comment["meta"][key] for key in ("dev_level", "owner_notice", "by_itself", "same_as")
                          if comment["meta"].get(key)},
                       "todo": comment["todo"], "task_key": str(todo.get("bizhub_todo_key") or "")})
     return {"total": len(items), "items": items[offset:offset + limit]}
@@ -2056,15 +2267,8 @@ async def escalate_handoff(db: AsyncSession, *, task_key: str, question: str,
 # ----------------------------------------------------------------- 工具入口
 
 async def call_duty_board(db: AsyncSession, *, action: str, **arguments: Any) -> dict[str, Any]:
-    if settings.generic_runtime:
-        # 通用站心跳由云值班进程记录在已有的状态文件，绝不调用账务批量写口。
-        return await store.assigned_task(action, db=db, **arguments)
-    # 值班每次用任务板（只看不领的预览、领任务、记进度、提问、交结果）就是它的心跳：线上健康检查按这条心跳
-    # 判断值班台有没有停（时间用服务器的）。本机定时器每 2 分钟先预览一次、没活不起模型，这一步就是
-    # “去看有没有活”，所以预览也记心跳（心跳是运维状态，不是任务板数据：预览仍不改任务板）。
-    # 领任务或预览本身报错记成失败。上线合成检查的逐件预览（preview_all）不是值班台在看活，不记心跳。
-    if action == "next" and arguments.get("preview_all") is True:
-        return await _call_duty_board(db, action=action, **arguments)
+    # 真领了、记了、问了、结了，就是值班台在办：记一次心跳，一件办得久也不会被当成停了（线上健康检查和“要你处理”都按它认）。
+    # 只看不领的预览、领的时候出了错，由值班循环自己记（它还知道钥匙、暂停、大模型那头），免得同一轮记两次。
     if action == "beat":
         # 本机每小时的定时任务（交开发转议题、修复工）跑成一轮报一声：健康巡检按它看这几项有没有停
         # （Mac 关机、断网、登录失效都会停），停了报“本机定时任务停了”异常。值班台自己的心跳照旧由 next 记。
@@ -2086,31 +2290,25 @@ async def call_duty_board(db: AsyncSession, *, action: str, **arguments: Any) ->
                                         suggestions=arguments.get("suggestions"))
         await db.commit()
         return result
-    try:
-        result = await _call_duty_board(db, action=action, **arguments)
-    except Exception as exc:
-        if action == "next":
-            await db.rollback()
-            await record_duty_desk_consumer_heartbeat(db, succeeded=False, failure_category="next_failed", error=str(exc))
-            await db.commit()
-        raise
-    if errors := result.get("source_errors"):
-        await record_duty_desk_consumer_heartbeat(db, succeeded=False, failure_category="next_failed", error="；".join(errors))
-    else:
-        await record_duty_desk_consumer_heartbeat(db, succeeded=True)
+    result = await _call_duty_board(db, action=action, **arguments)
     await db.commit()
+    if not (arguments.get("preview") or arguments.get("preview_all") or result.get("source_errors")):
+        try:
+            await record_duty_desk_consumer_heartbeat(db, succeeded=True)
+        except Exception:  # noqa: BLE001  事已经办成了，心跳没记上不能报成没办成，不然会再办一遍
+            logger.warning("duty board heartbeat skipped", exc_info=True)
     return result
 
 
 async def _call_duty_board(db: AsyncSession, *, action: str, **arguments: Any) -> dict[str, Any]:
     if action == "next":
         return await next_task(db, preview=arguments.get("preview") is True,
-                               preview_all=arguments.get("preview_all") is True)
+                               preview_all=arguments.get("preview_all") is True, sweep=arguments.get("sweep") is True)
     handlers = {"note": add_note, "ask": ask_owner, "finish": finish_task, "rerun": rerun_with_hint}
     if action not in handlers:
         raise ValueError(f"action must be one of {['next', *handlers]}")
     allowed = {
-        "note": ("note", "release", "party"), "ask": ("question", "suggestions"),
+        "note": ("note", "release", "party", "after", "down"), "ask": ("question", "suggestions"),
         "finish": ("outcome", "summary", "readback", "related_reply_id", "dev_level", "owner_notice", "same_as"), "rerun": ("hint", "review_id", "source_message_ids"),
     }[action]
     return await handlers[action](db, task_id=str(arguments["task_id"]), claim_token=str(arguments.get("claim_token") or ""),

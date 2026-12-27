@@ -88,7 +88,7 @@ _TABULAR_EXPORTS = frozenset({"SUMMARY_ROW", "TableRejected", "is_formula", "rea
 # 数电票原件的纯解析（不碰账本）：和表格读取一样放在底层共用，财务凭证收票和员工录入预填都从这里读（事项 #225）。
 _EINVOICE_EXPORTS = frozenset({"Carrier", "CarrierRejected", "InvoiceFace", "Ticket", "face_dict", "group_tickets",
                                "read_carrier"})
-_OPENING_SETUP_EXPORTS = frozenset({"opening_setup"})
+_OPENING_SETUP_EXPORTS = frozenset({"opening_setup", "opening_import"})
 
 _AGENT_TEAM_EXPORTS = frozenset({
     "channel_status",
@@ -148,7 +148,6 @@ _DAILY_REPORT_EXPORTS = frozenset({
     "safe_report_read",
 })
 _COMPANY_ACTIVITY_EXPORTS = frozenset({
-    "CORRECTION_SOURCE",
     "LOCAL_ZONE",
     "read_company_activity",
     "read_today_company_plans",
@@ -167,7 +166,7 @@ _ERPNEXT_CLIENT_EXPORTS = frozenset({
     "LedgerFutureNegative", "LedgerStockShortage", "_server_message", "_TRANSIENT_STATUS",
     "digest", "base_key", "identity_of", "legacy_row_of", "source_key_patterns", "MIGRATION_KEY_PREFIX", "clock_text", "native_history_from", "full_history_reader", "full_history_writer",
     "entity_dimension", "entity_of", "UNSPECIFIED_ENTITY",
-    "payment_mode_name", "enabled_payment_modes", "chosen_payment_mode",
+    "payment_mode_name", "enabled_payment_modes", "chosen_payment_mode", "unverified_mode_note",
     "payment_together", "recorded_question",
     "item_group_for", "item_group_tree_actions", "expire_item_price_action", "free_line_fields",
     "native_revision_actions",
@@ -187,7 +186,7 @@ _ERPNEXT_ATTACHMENT_EXPORTS = frozenset({
     "attachment_classification", "classify_existing_attachments",
     "link_mail_communication", "with_source_attachments", "without_declared_sources", "finish_source_attachments", "source_refs",
     "SourceRefs", "load_files", "with_source_messages", "source_attachment_payload",
-    "SOURCE_MESSAGE_DOCTYPES", "SOURCE_MESSAGE_FIELD", "read_source_message_documents", "document_message_ids",
+    "SOURCE_MESSAGE_DOCTYPES", "SOURCE_MESSAGE_FIELD", "read_source_message_documents", "document_message_ids", "message_ids",
 })
 
 # 已提交单据补搬栏位：相关一次性搬迁回填模块已封存清退。
@@ -275,9 +274,13 @@ def __getattr__(name: str):
 
         return getattr(_einvoice_carriers, name)
     if name in _OPENING_SETUP_EXPORTS:
-        from . import opening_setup as _opening_setup
+        from . import opening_import as _opening_import, opening_setup as _opening_setup
 
-        return _opening_setup
+        return _opening_import if name == "opening_import" else _opening_setup
+    if name == "TEAM_POSTS":
+        from .team_accounts import POSTS
+
+        return POSTS
     if name in _AGENT_TEAM_EXPORTS:
         from . import agent_team_service as _agent_team_service
 

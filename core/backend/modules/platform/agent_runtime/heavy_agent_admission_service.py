@@ -193,6 +193,9 @@ def _model_request_capacity_for_lane(lane: str) -> int:
     """Return provider-scoped capacity without crossing auth boundaries."""
 
     if lane == CODEX_AUTH_MODEL_REQUEST_LANE:
+        if settings.generic_runtime:
+            # 账号状态文件只有自家模型网关才写。通用版直接连模型厂商，没有它不是坏了，照配的名额同时问（#5074）。
+            return settings.business_agent_model_request_capacity
         return _effective_model_request_capacity()
     if lane == KIMI_API_MODEL_REQUEST_LANE:
         return max(

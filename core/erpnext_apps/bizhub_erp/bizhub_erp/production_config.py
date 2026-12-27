@@ -83,7 +83,6 @@ DEFAULT_PROFILE: dict[str, Any] = {
 	},
 	"keys": {
 		"sample_source_key_prefix": "",
-		"archived_stop_remark_like": "",
 		"batch_label_prefix": "",
 		"migrated_receipt_prefixes": (),
 		"plan_run_no_prefix": "计划-",

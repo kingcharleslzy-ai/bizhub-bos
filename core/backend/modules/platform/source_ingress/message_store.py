@@ -131,6 +131,8 @@ class SourceMessage:
     media: list[dict[str, Any]] = field(default_factory=list)
     modified: str | None = None
     source: dict[str, Any] = field(default_factory=dict)
+    # 办完没有：往来记录自带状态 Open／Linked／Closed（见 ``closure_status``）。
+    status: str = ""
 
     @property
     def occurred_at(self) -> datetime | None:
@@ -366,7 +368,7 @@ def _record(row: dict[str, Any], links: Iterable[tuple[str, str]] = ()) -> Sourc
         parse_confidence=data.get("parse_confidence"), links=list(links),
         media=[item for item in data.get("media") or [] if isinstance(item, dict)],
         modified=row.get("modified"),
-        source=source,
+        source=source, status=str(row.get("status") or ""),
     )
 
 
@@ -789,8 +791,9 @@ async def unresolved_open_messages(
         batch = batches.get(number, (None, None))[1]
         if batch is None:
             # 没进过批次、也不在排队：读完或已结案的不报；停在别的状态（读坏了、等审却没待审）的超时报。
+            # 原件没收下的（failed）在“单据没读成”里等人看，不再报一遍。
             state = str(row.get(STATE_FIELD) or _result(row).get("parse_status") or "").strip()
-            if state not in _DONE_STATES and state not in _CLOSED_STATES and stale(utc_time(_when(row.get("modified")))):
+            if state not in _DONE_STATES | _CLOSED_STATES | {"failed"} and stale(utc_time(_when(row.get("modified")))):
                 overdue.append(number)
             continue
         status = str(batch.status or "")
@@ -843,14 +846,17 @@ async def find_by_source_message_id(source_message_id: str) -> SourceMessage | N
 
 DIRECT_PREFIX = "bizhub:direct:"
 DIRECT_GROUP = "bizhub:submissions"
-# 通用收件渠道共用同一收件组、串行分号和读单岗位（三方合议 6.2）。直投和各聊天平台各建一条往来记录；
-# 原生收信（imap）复用 ERPNext 收信时建好的那条往来记录，只补收件号和读单结果，不重插第二张。
+# 通用收件渠道共用同一收件组、串行分号和读单岗位（三方合议 6.2），每个渠道的每一条都另建一条往来记录。
 LONG_CONNECTION_CHANNELS = frozenset({"wecom", "feishu", "dingtalk", "wecom_archive"})
+# 只能看、回不了话的渠道：没收下的发的人不知道，要进“单据没读成”让老板看到；机器人渠道当场就回了“这张没收下：原因”。
+_SILENT_CHANNELS = frozenset({"wecom_archive", "imap"})
 INTAKE_CHANNELS = LONG_CONNECTION_CHANNELS | {"direct", "imap"}
+# 邮件以前（#5058 之前）直接标在账本收的那封信上，那些还照这个认：没读完的接着读，不重收。
 _ADOPTED_FILTERS = [["communication_medium", "=", "Email"],
                     [RESULT_FIELD, "like", "%" + json.dumps({"group": DIRECT_GROUP})[1:-1] + "%"]]
-_ADOPT_PENDING = "adopt:"
-_ALLOWED_SUFFIXES = frozenset({".pdf", ".xml", ".ofd", ".xls", ".xlsx", ".csv", ".txt", ".wav"})
+# Word、幻灯要靠 LibreOffice 转，通用版镜像装上以后才收（#5032）；页面那份名单在 directIntake.ts。
+_ALLOWED_SUFFIXES = frozenset({".pdf", ".xml", ".ofd", ".xls", ".xlsx", ".csv", ".txt", ".wav",
+                               ".doc", ".docx", ".wps", ".rtf", ".ppt", ".pptx"})
 
 
 def _channel_switch_enabled(channel: str, default: bool) -> bool:
@@ -966,10 +972,8 @@ async def _insert_serial(message: SourceMessage, path: Path, number: int | None 
         raise MessageStoreUnavailable("缺少可核对的外部消息号")
     state = json.loads(path.read_text()) if path.exists() else {"high": await _highest_number()}
     high = int(state["high"])
-    pending = state.get("pending")
-    if pending and pending.startswith(_ADOPT_PENDING):
-        high = await _recover_adoption(path, high, pending, state.get("reserved"))
-    elif pending:
+    pending = str(state.get("pending") or "")
+    if pending and not pending.startswith("adopt:"):  # 升级前邮件占的号按原信记，这里查不到；落没落账都不会重号，放掉
         previous = await find_by_source_message_id(pending)
         reserved = state.get("reserved")
         if previous and previous.source_message_id == pending and previous.id == reserved:
@@ -1046,8 +1050,8 @@ async def _insert_message(message: SourceMessage, *, number: int | None = None) 
             STATE_FIELD: message.parse_status, RESULT_FIELD: read_result_text(message),
             "status": closure_status(message.parse_status, linked=False, parsed_type=message.parsed_type),
         }
-        if message.group_name == DIRECT_GROUP and message.source.get("channel") in {"direct"} | LONG_CONNECTION_CHANNELS:
-            # 原生往来记录和私有附件按父单鉴权，公司隔离不能只写在结果 JSON 中（直投和三家长连接新建的都挂公司）。
+        if message.group_name == DIRECT_GROUP and message.source.get("channel") in INTAKE_CHANNELS:
+            # 原生往来记录和私有附件按父单鉴权，公司隔离不能只写在结果 JSON 中（各渠道新建的都挂公司）。
             doc.update(reference_doctype="Company", reference_name=message.source["tenant"])
         try:
             erp = _ledger()
@@ -1367,19 +1371,24 @@ def _receipt(message):
                 media_status=status, next_action=action)
 
 
+# 收件一次的合计上限：10 张手机原图（每张三五 MB）一次交得完，网关放行到 50 MB。原件一份一份交给账本，不受记账那条路“合计 12 MB”的限制。
+# 不靠压图省地方：压过的单子读错得多（见 ``simple_reader`` 看原图那段）。页面 ``INTAKE_MAX_TOTAL_BYTES`` 跟这里一致。
+MAX_SUBMISSION_BYTES = 40 * 1024 * 1024
+
+
 def _checked_media(files: list[tuple[str, bytes]], note: str = "") -> tuple[int, list[dict[str, Any]]]:
     """各渠道同一套单件、整批和格式上限（直投原样沿用）。"""
     from backend.modules.platform.evidence.public import IMAGE_EXTENSIONS
 
     size = sum(len(raw) for _, raw in files) + len(note.encode())
-    if size > _operations("MAX_REQUEST_BYTES"):
-        raise ValueError("整批原件过大")
+    if size > MAX_SUBMISSION_BYTES:
+        raise ValueError(f"这一批合计超过 {MAX_SUBMISSION_BYTES // 1048576} MB，请分几次发")
     media = []
     file_limit = _operations("MAX_FILE_BYTES")
     for index, (filename, raw) in enumerate(files, 1):
         if (not 0 < len(raw) <= file_limit or len(filename) > 140 or not filename.isprintable()
                 or Path(filename).suffix.lower() not in IMAGE_EXTENSIONS | _ALLOWED_SUFFIXES):
-            raise ValueError("原件大小或格式不符")
+            raise ValueError(f"“{filename}”是空的、太大，或者这种格式收不了")
         media.append(dict(index=index, filename=filename, bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest()))
     return size, media
 
@@ -1408,7 +1417,9 @@ async def submit_originals(*, sender: str, request_id: str, files: list[tuple[st
             if _is_recalled_message(message):
                 return _receipt(message)
             if recall:
-                await _mark_recalled(message)
+                from .source_recall import recall_message
+
+                await recall_message(message.id, at=business_time(utc_now()), original_id=request_id)
                 return _receipt(await get_message(message.id))
             if (message.source.get("note") != note or
                     [{k: v for k, v in item.items() if k != "file"} for item in message.source["media"]] != media):
@@ -1452,15 +1463,11 @@ async def submit_originals(*, sender: str, request_id: str, files: list[tuple[st
         return _receipt(saved)
 
 
-async def _mark_recalled(message: SourceMessage) -> None:
-    """撤回：还没读的不再读；读过的标成“撤回待核”，记出的单不自动作废。"""
-    message.source["media_status"] = "recalled"
-    message.parse_status = "recalled" if message.parse_status in {"pending", "agent_pending"} else "recalled_review"
-    await save_message(message)
+async def recall_channel_message(channel: str, external_id: str, *, at: datetime) -> None:
+    """平台说某条消息撤回了：撤回通知里只有原消息号，群可能是空的，所以按渠道和消息号找。没收过的不管。
+    记过账的怎么办见 ``source_recall``，和企业收件同一套。"""
+    from .source_recall import recall_message
 
-
-async def recall_channel_message(channel: str, external_id: str) -> None:
-    """平台说某条消息撤回了：撤回通知里只有原消息号，群可能是空的，所以按渠道和消息号找。没收过的不管。"""
     async with ingress_lock():
         found = await _records(await _list(_filters(groups=[DIRECT_GROUP]) + [
             [RESULT_FIELD, "like", "%" + json.dumps({"external_id": external_id}, ensure_ascii=False)[1:-1] + "%"]], limit=5),
@@ -1468,7 +1475,7 @@ async def recall_channel_message(channel: str, external_id: str) -> None:
         for message in found:
             if (message.source.get("channel") == channel and message.source.get("external_id") == external_id
                     and not _is_recalled_message(message)):
-                await _mark_recalled(message)
+                await recall_message(message.id, at=at, original_id=external_id)
 
 
 def _channel_identity(*, channel: str, org: str, app: str, conversation: str, sender: str, external_id: str) -> dict:
@@ -1495,7 +1502,7 @@ async def admit_channel_message(*, channel: str, org: str, app: str, conversatio
     from backend.config import settings
 
     sender = f"{channel}:{sender}" if sender else ""
-    if (channel not in LONG_CONNECTION_CHANNELS or channel not in intake_sources()
+    if (channel not in INTAKE_CHANNELS - {"direct"} or channel not in intake_sources()
             or not settings.erpnext_site or not settings.erpnext_company or not verified_sender(sender)):
         raise PermissionError("本公司未启用该收件渠道")
     if (not all((org, app, conversation)) or not re.fullmatch(r"[\x21-\x7e]{1,128}", external_id)
@@ -1575,7 +1582,7 @@ async def attached_originals(message: SourceMessage) -> list[tuple[str, bytes]]:
 async def _pending_channel_message(message_id: int, external: str) -> SourceMessage | None:
     current = await get_message(message_id)
     if (not current or current.source_message_id != external or current.group_name != DIRECT_GROUP
-            or current.source.get("channel") not in LONG_CONNECTION_CHANNELS):
+            or current.source.get("channel") not in INTAKE_CHANNELS - {"direct"}):
         raise MessageStoreUnavailable("收件关联发生变化")
     if _is_recalled_message(current) or current.source.get("media_status") != "pending":
         return None
@@ -1618,8 +1625,10 @@ async def close_channel_media(message_id: int, external: str, status: str, reaso
         current = await _pending_channel_message(message_id, external)
         if current is None:
             return await get_message(message_id)
+        if current.source["channel"] == "imap":  # 别的渠道看得出是谁在哪个群发的，邮件写明是哪一封
+            reason = f"{current.source['sender'].partition(':')[2]} 发来的{current.source['note'].splitlines()[0]}。{reason}"
         current.source.update(media_status=status, reason=str(reason)[:200])
-        current.parse_status = "skipped"
+        current.parse_status = "failed" if current.source["channel"] in _SILENT_CHANNELS else "skipped"
         await save_message(current)
         return await get_message(message_id)
 
@@ -1631,124 +1640,3 @@ async def pending_channel_messages(channel: str, *, limit: int = 50) -> list[Sou
         [RESULT_FIELD, "like", "%" + json.dumps({"channel": channel})[1:-1] + "%"]]
     found = await _records(await _list(filters, limit=limit), with_links=False)
     return [row for row in found if row.source.get("channel") == channel and row.source.get("media_status") == "pending"]
-
-
-async def _recover_adoption(path: Path, high: int, pending: str, reserved: Any) -> int:
-    erp = _ledger()
-    try:
-        rows = await erp.read_method("frappe.client.get_list", doctype=DOCTYPE, fields=["bizhub_source_key"],
-                                     filters=[["name", "=", pending[len(_ADOPT_PENDING):]]], limit_page_length=1)
-    finally:
-        await erp.close()
-    if not isinstance(rows, list):
-        raise MessageStoreUnavailable("上次收信结果未核清，暂停分号")
-    if rows and reserved and rows[0].get("bizhub_source_key") == source_key(int(reserved)):
-        high = max(high, int(reserved))
-    _watermark(path, high)
-    return high
-
-
-async def _adopted_twins(account: str, mail_id: str, digest: str) -> list[str]:
-    """同一邮箱里已纳入、原 Message-ID 和原件摘要都相同的往来记录（重抓、换 UIDVALIDITY 后重收的同一封）。
-    消息号也在账本里筛：同摘要、不同消息号的信再多也挤不掉要找的那条。"""
-    filters = [["bizhub_source_key", "like", KEY_PREFIX + "%"], ["email_account", "=", account],
-               ["message_id", "=", mail_id] if mail_id else ["message_id", "is", "not set"],
-               [RESULT_FIELD, "like", "%" + json.dumps({"digest": digest})[1:-1] + "%"]] + _ADOPTED_FILTERS
-    found = await _records(await _list(filters, limit=20), with_links=False)
-    return [twin.name for twin in found if _adopted_mail(twin.source) and twin.source.get("account") == account
-            and twin.source.get("digest") == digest and str(twin.source.get("message_id") or "") == mail_id]
-
-
-async def adopt_native_mail(row: dict[str, Any], *, account: str,
-                            files: list[tuple[str, str, bytes]]) -> SourceMessage | None:
-    """把 ERPNext 原生收信（Email Account 收进的往来记录）纳入通用收件：同一条往来记录补收件号和读单结果，不重插。
-
-    ``files`` 是 (原附件文件号, 文件名, 字节)，都取自这条往来记录的私有附件。唯一性按账号、原 Message-ID
-    和摘要（正文连同各原件 SHA-256）核；没有 Message-ID 的就按账号和摘要核——ERPNext 原生收信不在往来记录上
-    记文件夹，UID 换了 UIDVALIDITY 也会重复，只作证据。已收过、同件重复或这条已有收件号的返回 None。
-    发件地址只作证据，不当身份或记账授权。"""
-    from backend.config import settings
-
-    if "imap" not in intake_sources() or not settings.generic_runtime or not settings.erpnext_company:
-        raise PermissionError("本公司未启用原生收信")
-    name = str(row["name"])
-    mail_id = str(row.get("message_id") or "")
-    sender = "imap:" + str(row.get("sender") or "").strip().casefold()
-    if not verified_sender(sender) or not files or len(files) > 10:
-        raise ValueError("缺发件地址或原件数量不符")
-    content = _plain(row.get("content")) or ""
-    # 正文也交读单：和直投的说明一样计入整批单件与总大小上限。
-    _size, media = _checked_media([(filename, raw) for _, filename, raw in files], content)
-    await _parse_originals([(filename, raw) for _, filename, raw in files])
-    # 摘要取重抓不变的：发件人、主题、去掉网页标签后的正文、各原件 SHA-256。不用网页原文（ERPNext 重抓时把
-    # 内嵌图改写成这次的附件地址），不用信头日期（缺日期的信 ERPNext 填收信时刻，重抓会变）。
-    html = str(row.get("content") or "")
-    text = " ".join(unescape(re.sub(r"<[^>]*>", " ", html)).split())
-    # 正文里的外部链接按出现顺序进摘要（链接不同或对调就是不同的信）；指向本站附件或内嵌图的不算，ERPNext 重抓会改写。
-    links = [link for link in re.findall(r"""href\s*=\s*["']([^"']+)["']""", html, re.IGNORECASE)
-             if not link.startswith(("/private/files/", "/files/", "cid:"))]
-    subject = str(row.get("subject") or "")
-    digest = hashlib.sha256(json.dumps([sender, subject, text, links,
-                                        sorted(entry["sha256"] for entry in media)]).encode()).hexdigest()
-    # 单号常只写在标题里，和正文一起交读单。
-    note = "\n".join(part for part in (subject.strip() and "邮件标题：" + subject.strip(), text) if part)
-    async with ingress_lock() as path:
-        erp = _ledger()
-        try:
-            live = await erp.get(DOCTYPE, name, live=True)
-            if (live.get("bizhub_source_key") or live.get("communication_medium") != "Email"
-                    or live.get("sent_or_received") != "Received" or live.get("email_account") != account):
-                return None
-            if await _adopted_twins(account, mail_id, digest):
-                return None
-            entries = []
-            for entry, (file_name, _, raw) in zip(media, files, strict=True):
-                saved = {**entry, "file": file_name}
-                await read_original(erp, DOCTYPE, name, saved)
-                entries.append(saved)
-            now = utc_now()
-            message = SourceMessage(
-                id=0, name=name, source_message_id=mail_id or None, group_name=DIRECT_GROUP, sender=sender,
-                msg_type="submission", content=content, collected_at=now, parsed_type="generic_reader",
-                parse_status="agent_pending", source=dict(
-                    channel="imap", group=DIRECT_GROUP, tenant=settings.erpnext_company,
-                    connection=settings.erpnext_site, account=account, message_id=mail_id,
-                    uid=row.get("uid"), digest=digest, sender=sender, trust="evidence_only", note=note[:4000],
-                    received_at=now.replace(tzinfo=timezone.utc).isoformat(), media=entries, media_status="ready"))
-            state = json.loads(path.read_text()) if path.exists() else {"high": await _highest_number()}
-            high = int(state["high"])
-            pending = str(state.get("pending") or "")
-            if pending.startswith(_ADOPT_PENDING):
-                high = await _recover_adoption(path, high, pending, state.get("reserved"))
-            elif pending:
-                # 直投上次分号未收尾：落了就记入水位，没落就放掉这个号（直投重试会重新分号）。
-                previous = await find_by_source_message_id(pending)
-                if previous and previous.id == state.get("reserved"):
-                    high = max(high, previous.id)
-                elif previous:
-                    raise MessageStoreUnavailable("上次收件结果未核清，暂停分号")
-                _watermark(path, high)
-            for _ in range(_INSERT_ATTEMPTS):
-                message.id = max(high + 1, await next_message_number())
-                _watermark(path, high, _ADOPT_PENDING + name, message.id)
-                try:
-                    await erp.update(DOCTYPE, name, {"bizhub_source_key": source_key(message.id),
-                                                     STATE_FIELD: message.parse_status,
-                                                     RESULT_FIELD: read_result_text(message),
-                                                     "modified": live["modified"]})
-                except _ledger_errors() as exc:
-                    if "Duplicate entry" in str(exc) and "bizhub_source_key" in str(exc):
-                        high = max(high, message.id)
-                        _watermark(path, high)
-                        continue
-                    raise MessageStoreUnavailable(f"原生收信纳入失败：{exc}") from exc
-                break
-            else:
-                raise MessageStoreUnavailable("收件号连续冲突，请核对收件进程")
-            saved = await get_message(message.id)
-            if not saved or saved.name != name or saved.source != message.source or saved.parse_status != "agent_pending":
-                raise MessageStoreUnavailable("原生收信纳入后未能回读")
-            _watermark(path, max(high, message.id))
-            return saved
-        finally:
-            await erp.close()

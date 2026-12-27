@@ -94,68 +94,29 @@ def _file_sha256(path: Path) -> str:
 def build_prior_context(
     manifest: SourceManifestV1,
     *,
-    max_images: int = DEFAULT_WINDOW_IMAGES,
-    overview_cache_dir: Path = SEMANTIC_OVERVIEW_CACHE_DIR,
+    handled: dict[str, dict[str, Any]],
 ) -> PriorContextV1:
     """Build a bounded prior-source view without changing manifest coverage."""
 
-    image_limit = max(0, int(max_images))
-    available_images = [
-        part
-        for part in manifest.parts
-        if part.is_image and part.local_path
+    source_rows = [
+        {
+            **source.to_payload(),
+            "source_sha256": manifest.source_sha256(source.source_ref),
+            "visible_text": [
+                str(part.prompt_text)
+                for part in manifest.parts
+                if part.source_ref == source.source_ref and part.kind == "text" and part.prompt_text
+            ],
+            "images": [
+                {"part_ref": part.part_ref, "sha256": part.sha256, "role": part.role}
+                for part in manifest.parts
+                if part.source_ref == source.source_ref and part.is_image and part.local_path
+            ],
+            # 前面那条办到哪了、记成了哪些单：不给它，后面这条会替还在办的那批再记一遍（#5001）。
+            **handled[source.source_ref],
+        }
+        for source in manifest.sources
     ]
-    selected_image_refs = (
-        {part.part_ref for part in available_images[-image_limit:]}
-        if image_limit
-        else set()
-    )
-    image_paths: list[Path] = []
-    parts_by_source: dict[str, list[SourcePartV1]] = {
-        source_ref: [] for source_ref in manifest.source_refs
-    }
-    for part in manifest.parts:
-        parts_by_source[part.source_ref].append(part)
-    source_rows: list[dict[str, Any]] = []
-    for source in manifest.sources:
-        source_parts = parts_by_source[source.source_ref]
-        images: list[dict[str, Any]] = []
-        for part in source_parts:
-            if part.part_ref not in selected_image_refs or not part.local_path:
-                continue
-            prepared = prepare_agent_semantic_overview_local_path(
-                part.local_path,
-                output_dir=overview_cache_dir,
-                output_stem=f"prior-{part.sha256 or part.part_ref}",
-            )
-            transport_path = Path(prepared or part.local_path)
-            if not transport_path.is_file():
-                continue
-            image_paths.append(transport_path)
-            images.append(
-                {
-                    "part_ref": part.part_ref,
-                    "sha256": part.sha256,
-                    "role": part.role,
-                    "context_image_order": len(image_paths),
-                }
-            )
-        source_rows.append(
-            {
-                **source.to_payload(),
-                "source_sha256": manifest.source_sha256(source.source_ref),
-                "visible_text": [
-                    str(part.prompt_text)
-                    for part in source_parts
-                    if part.kind == "text" and part.prompt_text
-                ],
-                "images": images,
-                "omitted_available_image_count": max(
-                    0,
-                    sum(part.is_image for part in source_parts) - len(images),
-                ),
-            }
-        )
     context_hash = _digest(
         {
             "contract": PRIOR_CONTEXT_VERSION,
@@ -164,18 +125,13 @@ def build_prior_context(
                 source_ref: manifest.source_sha256(source_ref)
                 for source_ref in manifest.source_refs
             },
-            "selected_image_part_refs": [
-                image["part_ref"]
-                for row in source_rows
-                for image in row["images"]
-            ],
         }
     )
     return PriorContextV1(
         context_hash=context_hash,
         source_refs=manifest.source_refs,
         sources=tuple(source_rows),
-        image_paths=tuple(image_paths),
+        parts=manifest.parts,
     )
 
 
@@ -227,19 +183,19 @@ def _media_part(
 
 
 def _with_scanned_pages(raw: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """扫描件 PDF 抽不出字：页面图跟在原件后面一起给模型看，微信、邮件、直投都经过这里；取不出图的页如实写明，不让它当成没事。"""
-    from backend.modules.platform.evidence.public import render_scanned_pdf_pages
+    """没有文字的页：页面图跟在原件后面一起给模型看，微信、邮件、直投都经过这里；没看到的页如实写明，不让它当成没事。"""
+    from backend.modules.platform.evidence.public import scanned_page_images
 
     media, blocks = [], [dict(item) for item in raw.get("text_blocks") or [] if isinstance(item, dict)]
     for item in raw.get("media") or []:
         if not isinstance(item, dict):
             continue
         media.append(item)
-        if scanned := item.get("scanned_pages"):
-            pages = render_scanned_pdf_pages(Path(item["path"]), SEMANTIC_OVERVIEW_CACHE_DIR / "pdf" / item["sha256"], max_pages=10)
-            media += [{"kind": "image", "role": "source_image", "path": str(page)} for page in pages]
-            if missing := [n for n in scanned if f"page_{n}" not in {page.stem for page in pages}]:
-                blocks.append({"role": "attachment_preview:unread", "text": f"{item['filename']} 第 {missing} 页是图，没能取出来，内容没读到。"})
+        if item.get("scanned_pages") or item.get("textless"):
+            pages, unseen = scanned_page_images(Path(item["path"]), SEMANTIC_OVERVIEW_CACHE_DIR / "pdf" / item["sha256"], meta=item)
+            media += [{"kind": "image", "role": "source_image", "path": str(image)} for _, image in pages]
+            if unseen:
+                blocks.append({"role": "attachment_preview:unread", "text": f"{item['filename']} 第 {unseen} 页是图，这次没看到，内容没读到。"})
     return media, blocks
 
 

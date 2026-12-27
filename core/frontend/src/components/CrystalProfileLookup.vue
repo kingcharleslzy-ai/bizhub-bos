@@ -27,6 +27,6 @@ const batch = computed(() => matches.value.find((row) => row.name === props.sele
         </option>
       </select>
     </label>
-    <CrystalProfileContent v-if="batch" :key="JSON.stringify([batch.name, matches.length === 1])" :batch="batch" :step="step" :readonly="readonly" @batch-saved="batches.reload()" :unique-crystal="matches.length === 1" />
+    <CrystalProfileContent v-if="batch" :key="batch.name" :batch="batch" :step="step" :readonly="readonly" @batch-saved="batches.reload()" />
   </ReadBlock>
 </template>

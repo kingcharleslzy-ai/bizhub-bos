@@ -100,9 +100,9 @@ function parseReadChannel(raw?: unknown): string {
   if (typeof raw !== 'string' || !raw.trim().startsWith('{')) return ''
   try {
     const parsed = JSON.parse(raw) as { channel?: unknown; source?: { channel?: unknown } }
-    // 网页投的、企微飞书钉钉收的，渠道写在来源那一层。
+    // 网页投的、企微飞书钉钉和邮箱收的，渠道写在来源那一层。
     const source = String(parsed?.source?.channel || '')
-    if (['direct', 'wecom', 'feishu', 'dingtalk'].includes(source)) return source
+    if (['direct', 'wecom', 'feishu', 'dingtalk', 'imap'].includes(source)) return source
     return typeof parsed?.channel === 'string' ? parsed.channel.trim().toLowerCase() : ''
   } catch {
     return ''
@@ -209,7 +209,7 @@ function classifySingleKey(rawKey: string, owner: string): ResolvedSourceOrigin 
   if (mailMatch?.[1]) {
     return makeOrigin('mail', SOURCE_ORIGIN_LABELS.mail, null, { type: 'mailKey', value: `${MAIL_PREFIX}${mailMatch[1]}` })
   }
-  if (/(?:^|:)(?:mail|mail_message|mail_messages|mail-review|mail_review_decisions):/i.test(key) || lower.includes(':mail%3a')) {
+  if (/(?:^|:)(?:mail|mail_message|mail_messages|mail-review|mail-lost|mail_review_decisions):/i.test(key) || lower.includes(':mail%3a')) {
     return makeOrigin('mail')
   }
 

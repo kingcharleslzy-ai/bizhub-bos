@@ -121,6 +121,8 @@ GENERIC_FIELD_LABELS_ZH: dict[str, str] = {
     "due_date": "交期",
     "goods_received": "货退回来了没有",
     "allowance_total": "一共少收多少",
+    "received_amount": "当场收了多少",
+    "paid_by": "谁先垫的钱（公司付的空着）",
     "payment_date": "付款日期",
     "payment_method": "付款方式",
     "ship_date": "发货日期",

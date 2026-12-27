@@ -20,6 +20,7 @@ import json
 import logging
 from pathlib import Path
 import re
+from decimal import Decimal
 import time
 from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from urllib.parse import quote
@@ -64,8 +65,8 @@ CONFIRM_ADVICE_MAX = 120
 
 
 def _card_advice(advice: Any) -> dict[str, str]:
-    """出卡助手给的一句建议与理由：去首尾空白、截到上限；没写就不放这一栏。"""
-    text = " ".join(str(advice or "").split())[:CONFIRM_ADVICE_MAX]
+    """出卡助手给的一句提醒：去首尾空白和仓库后面的公司代号、截到上限；没写就不放这一栏。"""
+    text = re.sub(r" - [A-Z0-9]{1,10}(?![A-Za-z0-9-])", "", " ".join(str(advice or "").split()))[:CONFIRM_ADVICE_MAX]
     return {"advice": text} if text else {}
 # 近几轮连工具调用一起原样带给模型，不许只裁工具：裁掉后旧轮次只剩“我先查现值，再出确认卡”这半句，
 # 模型照着学，说完就停（12-24 样板公司；同一句真模型各问 30 次，裁到最近 4 次工具有 7～9 次只说不做，不裁 0 次）。
@@ -2790,14 +2791,20 @@ def _card_numbers(cards: Sequence[Mapping[str, Any]]) -> set[str]:
         for text in [card.get("headline_text") or ""] + [
                 str(cell) for row in card.get("rows") or [] for cell in row if cell is not None] + [
                 str(item.get("value_text") or "") for item in card.get("items") or []]:
-            found.update(match.replace(",", "") for match in re.findall(r"\d[\d,]*(?:\.\d+)?", text))
+            found.update(_same_number(match) for match in re.findall(r"\d[\d,]*(?:\.\d+)?", text))
     return found
+
+
+def _same_number(text: str, times: int = 1) -> str:
+    """同一个数的不同写法认成一个：3200、3,200.00；“3.2 万”乘回去是 32000。"""
+    return f"{(Decimal(text.replace(',', '')) * times).normalize():f}"
 
 
 def _text_card_mismatch(text: str, cards: Sequence[Mapping[str, Any]]) -> list[str]:
     """正文里带“元／万元”或带小数的金额片段，在卡片上找不到的（确定性比对，不替模型认定哪个对）。"""
     on_cards = _card_numbers(cards)
-    return sorted({match.replace(",", "") for match in _CARD_NUMBER_RE.findall(text or "")} - on_cards)
+    return sorted({found[0].replace(",", "") for found in _CARD_NUMBER_RE.finditer(text or "") if not on_cards & {
+        _same_number(found[0]), _same_number(found[0], 10000 if re.match(r"\s*万", text[found.end():]) else 1)}})
 
 
 # 一句话结论里不许有内部格式碎片（JSON、代码块）。为什么：结论原样进正文、也进对话记录。
@@ -2893,7 +2900,7 @@ _PROJECTION_KEYS = {
     "navigate": ("kind", "view_id", "path", "query", "label"),
     "open_doc": ("kind", "doctype", "name", "label"),
     "show_evidence": ("kind", "doctype", "name", "title", "file_count"),
-    "setup_card": ("kind", "name", "label"),
+    "setup_card": ("kind", "name", "label", "fill"),
 }
 
 
@@ -3115,7 +3122,7 @@ async def _invoke_preview_business_edit_card(
     """
     from backend.modules.platform.evidence.public import BusinessEditError, edit_dataset_specs
     from backend.modules.platform.operations.public import (
-        LedgerError, LedgerUnavailable, page_apply,
+        LedgerError, LedgerUnavailable, document_label, page_apply,
     )
 
     def rejected(reason: str, hint: str = "") -> dict[str, Any]:
@@ -3140,8 +3147,8 @@ async def _invoke_preview_business_edit_card(
     reason = f"本人在总管对话里确认，原话：{clean_quote}"[:500]
     clean_patch = {str(key): value for key, value in patch.items()}
     is_document = clean_dataset == "erpnext.document"
-    combined = create and "steps" in clean_patch
-    warnings: list[str] = []
+    combined, void = create and "steps" in clean_patch, clean_patch == {"void": True}
+    warnings, did = [], []
     try:
         erp = await verified_session_client(ctx.claims)
     except PermissionError:
@@ -3149,17 +3156,19 @@ async def _invoke_preview_business_edit_card(
     try:
         if is_document:
             steps, denied = await verified_document_steps(ctx, clean_patch if combined else {"steps": [
-                {"patch": clean_patch} if create else {"row_key": clean_row, "patch": clean_patch}]})
+                {"patch": clean_patch} if create else {"row_key": clean_row, **(clean_patch if void else {"patch": clean_patch})}]})
             if not steps:
                 return rejected("permission_denied", denied)
             actions = [{"op": "change", **step} for step in steps]
             if combined:
-                edits = sum("row_key" in step for step in steps)
-                title, row_label = f"多步合办（共 {len(steps)} 步）", f"新建 {len(steps) - edits} 张，修改 {edits} 张"
+                did = ["作废" if step.get("void") else "修改" if "row_key" in step else "新建" for step in steps]
+                void = "作废" in did
+                title, row_label = f"多步合办（共 {len(steps)} 步）", "，".join(f"{one} {did.count(one)} 张" for one in dict.fromkeys(did))
             elif create:
-                title, row_label = f"新建记录：{clean_patch['doctype']}", f"{clean_patch['doctype']}（新建）"
+                back = (clean_patch.get("fields") or {}).get("is_return") or (clean_patch.get("from") or {}).get("doctype") == clean_patch["doctype"]
+                title, row_label = f"新建{document_label(clean_patch['doctype'])}{'（退货）' if back else ''}", ""
             else:
-                title, row_label = "改已入账记录", steps[0]["row_key"].replace(":", " ", 1)
+                title, row_label = "作废记错的单" if void else "改已入账记录", ""
         elif clean_dataset == "owner_thresholds" and not create:
             if not await can_preview_target(ctx, PREVIEW_EDIT_TOOL, "System Settings", "System Settings", "write"):
                 return rejected("permission_denied")
@@ -3178,7 +3187,12 @@ async def _invoke_preview_business_edit_card(
         request = {"key": uuid.uuid4().hex, "actions": actions, "reason": reason}
         result = await page_apply(erp, request, preview=True)
         if is_document:
-            changes, request["expect"] = result.get("changes") or [], result.get("expect")
+            changes, row_label, moved = result.get("changes") or [], row_label or result.get("about") or "", result.get("moved") or []
+            if void or create and set(did) != {"修改"}:
+                changes += moved
+            elif moved:  # 改旧单的，库存、欠款跟着变才提醒、才要勾
+                warnings.append("会跟着变：" + "；".join(f"{row['label']}{row['after']}" for row in moved))
+            request["expect"] = result.get("expect")
     except (BusinessEditError, LedgerError) as exc:
         return rejected("create_blocked" if create else "edit_blocked", str(exc))
     except LedgerUnavailable:
@@ -3189,8 +3203,8 @@ async def _invoke_preview_business_edit_card(
         existing = "、".join(str(name) for name in (result.get("created") or {}).values())
         return rejected("create_blocked" if create else "edit_blocked",
                         f"这份已经办过了（{existing}），没有重复创建" if existing else "账上已经是这个样子，没有要改的。")
-    if not create:
-        warnings.append(edit_dataset_specs()[clean_dataset].risk_label)
+    if void or not is_document:
+        warnings.append("作废以后不能恢复，要用就重新记一张。" if void else edit_dataset_specs()[clean_dataset].risk_label)
     card = {
         "card_version": 1,
         "kind": "business_edit",
@@ -3216,22 +3230,30 @@ async def _invoke_preview_business_edit_card(
         "can_confirm": True,
         "create": create,
         "card": card,
-        "message": f"已在账本里试办一遍并撤回，{'新建' if create else '改账'}确认卡已生成，等登录人点确认才写入账本。",
+        "message": f"已在账本里试办一遍并撤回，{'新建' if create else '改账'}确认卡已生成，等登录人点了才写入账本。"
+                   + _button_note(f"一次确认 {len(steps)} 步" if combined else "确认新建" if create else "确认修改", warnings and "我知道了"),
     }
 
 
+def _button_note(button: str, tick: Any = "") -> str:
+    """助手提到按钮，得和卡上的字一样，不然老板照着话找不到。卡上的字在 ``DirectorConfirmCard.vue``，那边改这里跟着改。"""
+    return f"卡上的按钮叫“{button}”{f'，要先勾“{tick}”' if tick else ''}；提到按钮就照这几个字说，别换说法。"
+
+
 def _setup_cards() -> dict[str, str]:
-    """能弹流程卡的几家：填得了钥匙的（见 ``saved_keys``），加上邮箱，再加插件页里点一下就能开关的。"""
+    """能弹流程卡的几家：填得了钥匙的（见 ``saved_keys``），加上邮箱，插件页里点一下就能开关的，再加登记成办事卡的。"""
     from backend.kernel.runtime.saved_keys import KEY_PROVIDERS
-    from backend.modules.platform.message_operations.public import plugins
+    from backend.modules.platform.message_operations.public import plugins, registered
 
     return {**{key: provider.label for key, provider in KEY_PROVIDERS.items()}, "mail": "邮箱",
-            **{one["key"]: one["name"] for one in plugins() if one["block"] == "pack"}}
+            **{one["key"]: one["name"] for one in plugins() if one["block"] == "pack"},
+            **{one["key"]: one["name"] for one in registered() if one["block"] == "guide" or one.get("tool")}}
 
 
-async def _invoke_show_setup_card(ctx: BotTurnContext, connector: str) -> dict[str, Any]:
+async def _invoke_show_setup_card(ctx: BotTurnContext, connector: str, fill: Any = None) -> dict[str, Any]:
     """只告诉网页弹哪一张。谁能办和连接器页填钥匙同一条线（老板、管理员本人，且改得了本公司）；真存钥匙时那边会再判一次。"""
     from backend.config import settings
+    from backend.modules.platform.message_operations.public import registered
     from backend.routers.auth import permits_target
 
     key, cards = str(connector or "").strip(), _setup_cards()
@@ -3241,9 +3263,15 @@ async def _invoke_show_setup_card(ctx: BotTurnContext, connector: str) -> dict[s
         return {"status": "rejected", "hint": f"这个账号改不了设置。请告诉他：{cards[key]}要老板（管理员）的账号来办，他在这里说同一句话就行"}
     if SETUP_CARD_CAP not in ctx.client_caps:
         return {"status": "rejected", "hint": "这里弹不出流程卡。请他在网页或手机上问总管同一句话；网页开了很久的，先刷新一下"}
-    _append_ui_action(ctx, {"kind": "setup_card", "name": key, "label": cards[key]})
+    fill = {name: value for name, value in fill.items() if name in ("full_name", "username", "posts", "what", "rows")} if isinstance(fill, Mapping) else {}
+    if len(json.dumps(fill, ensure_ascii=False)) > 4000:
+        return {"status": "rejected", "hint": "太长了，请他把表格或照片从输入框的回形针发过来，卡会自己认"}
+    _append_ui_action(ctx, {"kind": "setup_card", "name": key, "label": cards[key], **({"fill": fill} if fill else {})})
     ctx.tool_calls.append({"tool": SHOW_SETUP_CARD_TOOL, "status": "ok", "sources": ["connectors"]})
-    return {"status": "ok", "message": "流程卡已经弹在这条回复下面，上次办到一半的会接着办。只回一句“照卡上做就行”，步骤在卡上，不用复述。"}
+    gain = next((one["gain"] for one in registered() if one["key"] == key), "")
+    return {"status": "ok", "message": "流程卡已经弹在这条回复下面，上次办到一半的会接着办。只回一句“照卡上做就行”，步骤在卡上，不用复述。"
+            f"{gain and f'卡上写着：{gain}'}要提按钮，只照这里引号里的字说；这里没有的，说“照卡上点”，别自己起名。他带了文件来的，卡已经在认那一份，别再叫他选。"
+            "没写、没看清的格子卡上留着空：他接着在话里补一个数，就请他填进那个空，不要再弹一张，新的一张没有别的几格。"}
 
 
 async def _invoke_preview_customize_card(ctx: BotTurnContext, *, changes: Any, advice: str = "") -> dict[str, Any]:
@@ -3281,7 +3309,8 @@ async def _invoke_preview_customize_card(ctx: BotTurnContext, *, changes: Any, a
     ctx.tool_calls.append({"tool": PREVIEW_CUSTOMIZE_TOOL, "status": "ok", "sources": ["customize"]})
     return {"status": "preview_ready", "action_id": envelope["action_id"], "can_confirm": True,
             "changes": plan["changes"], "warnings": plan["warnings"],
-            "message": "确认卡已生成，还没改；等登录人点确认才会存进账本。"}
+            "message": "确认卡已生成，还没改；等登录人点了才会存进账本。" + _button_note(
+                "确认新建" if all(step["op"] == "create" for step in plan["steps"]) else "确认修改", plan["warnings"] and "我知道了")}
 
 
 async def _invoke_preview_work_item_action_card(
@@ -3406,6 +3435,7 @@ async def _invoke_preview_work_item_action_card(
         "kind": "work_item_action",
         "title": f"待办处理：{action_label}",
         "item_key": final_key,
+        "about": str(preview.get("about") or ""),
         "note": clean_note,
         "preview_hash": preview_hash,
         "action": {
@@ -3427,7 +3457,7 @@ async def _invoke_preview_work_item_action_card(
         "can_confirm": can_confirm,
         "card": card,
         "message": (
-            f"已生成「{action_label}」待办确认卡，等待登录人点击确认后写入账本时间线。"
+            f"已生成「{action_label}」待办确认卡，等登录人点了才写入账本时间线。" + _button_note(f"确认：{action_label}")
             if can_confirm
             else f"已生成「{action_label}」只读预览确认卡（当前账号无处理权限），未写入任何数据。"
         ),
@@ -3450,9 +3480,9 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         return await _invoke_erp_read(turn_ctx, "erp_get_doctype_schema", {"doctype": doctype})
 
     async def erp_list_documents(
-        doctype: str, filters_json: str = "{}", fields_json: str = "[]", limit: int = 20, order_by: str = "",
+        doctype: str, filters_json: str = "{}", fields_json: str = "[]", limit: int = 20, order_by: str = "", start: int = 0,
     ) -> str:
-        """只读：按筛选条件分页列出 ERPNext 单据。"""
+        """只读：按筛选条件分页列出 ERPNext 单据，一次最多 100 张；has_next_page 为真就把 start 加上本页张数接着翻。"""
         try:
             filters = _parse_json_arg(filters_json, expected_type=(dict, list), field_name="filters_json")
             fields = _parse_json_arg(fields_json, expected_type=list, field_name="fields_json")
@@ -3465,6 +3495,8 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
             params["fields"] = fields
         if order_by:
             params["order_by"] = order_by
+        if int(start or 0) > 0:
+            params["start"] = int(start)
         return await _invoke_erp_read(turn_ctx, "erp_list_documents", params)
 
     async def erp_get_document(doctype: str, name: str) -> str:
@@ -3601,27 +3633,32 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         row_key: str,
         patch_json: str,
         create: bool = False,
-        advice: str = "",
+        caution: str = "",
     ) -> str:
         """受控改账与新建预演：走通用单据（erpnext.document）保存点真预演并生成确认卡（绝不静默落账）。
 
-        - advice：一句话写你建议批不批、为什么（120 字内，只显示在卡上给本人看，不影响执行）。
+        - caution：平时留空。只有卡上看不出、要他当心的才写一句（库存不够、像是记重了），不复述卡上的数。
 
         - 修改已有单据：传 create=false，row_key 写「单据类型:单号」，patch_json 写 {"fields": {栏名: 新值}, "rows": [{"row": "明细行号", 栏名: 新值}]}。
           改明细每一行都要用 row 指明，填 erp_get_document 读到的那一行的 name，不是第几行。
           收发货单和它的发票一起记的，改数量、货品、往来方只改收发货那张，发票自己跟着改，别写成两步。
+        - 记错了要撤、草稿不要了：传 create=false，row_key 写那张单，patch_json 写 {"void": true}。一起记的货单和欠款会一起撤，卡上写着库存和欠款各变多少，正文不用再抄。卡上写着“库存不动”的，是货单另记了一张：他说货也没发、要一起撤，就改用下面的 steps，先撤发票、再撤货单。
+          账本不让撤的（已经收过款、后面又开了单）会回原因：用平常话说清卡在哪张、先撤哪张，问要不要先撤那张。
         - 新建单据/价目表/三主档/收付款：传 create=true，row_key 可留空，dataset_key="erpnext.document"，patch_json 写 {"doctype": "...", "fields": {...}, "tables": {...}, "submit": true/false}。
         - 新建时只填业务栏位，切勿传入 name、docstatus、bizhub_source_key 等系统栏位，即使表定义标为必填，系统也会在提交时自动生成。
         - 一次新建或修改 2～6 张关联单据，先查清每张所需字段，再合为一卡预演。create=true，dataset_key="erpnext.document"，row_key=""，
-          patch_json='{"steps":[{"patch":{"doctype":"...","fields":{...}}},{"row_key":"单据类型:单号","patch":{"fields":{...}}}]}'。不含作废或附件操作。
+          patch_json='{"steps":[{"patch":{"doctype":"...","fields":{...}}},{"row_key":"单据类型:单号","patch":{"fields":{...}}}]}'。作废那步写 {"row_key":"单据类型:单号","void":true}。不含附件操作。
         - 新建 Payment Entry 前必须先查明真实往来方与收付款科目（paid_from/paid_to），严禁填 clearance_date。
+        - 发了货的开票（Sales Invoice）、收了货的记应付（Purchase Invoice）都从货单生成，不自己抄明细：patch 写 {"doctype":"Sales Invoice","from":{"doctype":"Delivery Note","name":"$1"},"fields":{"posting_date":"同货单那天"}}，
+          $1 是同一张卡里货单那步的序号；说的是以前那批，写以前那张货单的单号；进货用 Purchase Receipt。各记各的，首页会一直说那批货还没开单。
+          他说只开一部分，加 "tables":{"items":[{"row":"货品编码","qty":这次开几个}]}，不开的行写 "_delete":true，剩下的以后再开。认不准是哪一批，先问一句，不替他定。
         """
         try:
             patch = _parse_json_arg(patch_json, expected_type=dict, field_name="patch_json")
         except (ValueError, json.JSONDecodeError) as exc:
             return json.dumps({"status": "rejected", "reason": "invalid_patch_json", "hint": str(exc)}, ensure_ascii=False)
         payload = await _invoke_preview_business_edit_card(
-            turn_ctx, dataset_key=dataset_key, row_key=row_key, patch=patch, create=create, advice=advice,
+            turn_ctx, dataset_key=dataset_key, row_key=row_key, patch=patch, create=create, advice=caution,
         )
         return json.dumps(payload, ensure_ascii=False, default=str)
 
@@ -3667,40 +3704,51 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         })
         return json.dumps(payload, ensure_ascii=False, default=str)
 
-    async def preview_customize_card(changes_json: str, advice: str = "") -> str:
+    async def preview_customize_card(changes_json: str, caution: str = "") -> str:
         try:
             changes = _parse_json_arg(changes_json, expected_type=list, field_name="changes_json")
         except (ValueError, json.JSONDecodeError) as exc:
             return json.dumps({"status": "rejected", "reason": "invalid_changes_json", "hint": str(exc)}, ensure_ascii=False)
-        return json.dumps(await _invoke_preview_customize_card(turn_ctx, changes=changes, advice=advice), ensure_ascii=False, default=str)
+        return json.dumps(await _invoke_preview_customize_card(turn_ctx, changes=changes, advice=caution), ensure_ascii=False, default=str)
 
     from backend.modules.platform.operations.public import catalog_hint
 
     preview_customize_card.__doc__ = f"""改“定制”里的东西：账本怎么管的开关、左边菜单、写给助手的规矩、加一位或改一位助手。读官方现值，出改前改后的确认卡，绝不直接改。
 
+        - 要在送货单上印公司名、地址、电话，出 letterhead 那张；账上和他说过的先填上，缺哪样问哪样。
         - 用户说“库存不够也让出库”“没有订单也能发货”“把采购藏起来”“以后送货单没写单价先问我”“加一个财务总管”这类话，用这个，不要用 preview_business_edit_card。
         - 只有“老王就是王氏五金”这种说某个客户、供方、货品另有叫法的，不写成规矩：先查清是哪一个，再用 preview_business_edit_card 给它加别名。
         - 加助手直接出卡，不先反问：没说的栏照“现成的”或默认填，本人在卡上看了再定。
         - changes_json 是一串改动，按顺序存，最多 6 步。开关写 [{{"item": "allow_negative_stock", "value": "开"}}]。
         - 一张单一条的写 {{"item": "键", "action": "create|update|delete", "record": "单号，新建不填", "fields": {{"栏": 值}}}}。
         - 以前出过的卡换一轮、刷新页面就作废了。同一件事本人又说一遍，就照样再出一张，不要叫人去找上面那张。
-        - advice：一句话写你建议改不改、为什么（120 字内，只显示在卡上）。
+        - caution：平时留空。只有卡上看不出、要他当心的才写一句。
         - 不在下面清单里的改不了，照实说；有事发邮件提醒现在没有（接邮箱只是收单子），直说，不出规矩卡；不替用户收钥匙、密码。
         能改的：
 {catalog_hint()}"""
 
-    async def show_setup_card(connector: str) -> str:
-        return json.dumps(await _invoke_show_setup_card(turn_ctx, connector), ensure_ascii=False)
+    from backend.modules.platform.operations.public import TEAM_POSTS
+
+    async def show_setup_card(connector: str, fill_json: str = "{}") -> str:
+        try:
+            fill = json.loads(fill_json or "{}")
+        except ValueError:
+            fill = {}
+        return json.dumps(await _invoke_show_setup_card(turn_ctx, connector, fill), ensure_ascii=False)
 
     show_setup_card.__doc__ = f"""用户说“帮我连接一下飞书”“接上邮箱收单子”“换一把大模型的钥匙”“飞书怎么停用”，或者要打开、停用下面哪个插件管的功能，就弹出那一家的流程卡，一步步带他办完。
 
         - connector 填英文那一半：{'、'.join(f'{key}={label}' for key, label in _setup_cards().items())}。没说清是哪一家的，先问一句。
+        - 给员工开账号弹 member，一次一位。fill_json 先替他填：{{"full_name": "姓名", "username": "姓名的拼音小写", "posts": ["岗位"]}}，没说管什么就不填岗位。岗位：{'；'.join(f'{key}＝{label}（{what}）' for key, (label, _roles, what) in TEAM_POSTS.items())}。初始密码在卡上，你看不到，也别问。
+        - 开始用系统之前就有的库存、别人欠我的、我欠别人的、客户名单，弹 opening，fill_json 写 {{"what": "stock|receivable|payable|customer"}}。这些绝不带去盘点页，也不用收货、开单来补：从那边录，当月利润就不对了。他嘴上报的几笔写进 "rows"，一行一个数组，全写成字：库存依次是货品名称、数量、成本单价、单位、仓库；欠款是名称、欠多少、哪天欠的；客户是名称、联系人、电话、地址；没说的写空字符串。
+        - 话后面写着“带了几个文件”的，文件已经在他手边：开业前的底子弹 opening，要读的单子、发票弹 direct；看不出是哪一种，先问一句。
         - 直接弹，别先说“我来打开”：有的账号弹不出，看了结果再开口。
-        - 半路关掉、刷新过、说“接着弄”的，照样再弹一次，会接着上次那一步。
+        - 半路关掉、刷新过、说“接着弄”的，照样再弹一次，会接着上次那一步。隔一会儿又问同一件事也一样：再弹一张，不用文字讲步骤。
         - 绝不在聊天里要钥匙、密码、授权码、编号。用户自己贴过来的，不复述、不使用，请他填进卡里；贴的是钥匙就提醒他换一把新的，那把已经留在聊天里了。"""
 
     async def read_team_board() -> str:
         """只读：读单员和值班台（对人都叫记账员，两个账号记的都算它记的）现在怎样——上次成功、最后回报、积压几件、手上哪件、为什么停、今天用量和上限。
+        问备份做没做、几时做的也读这里的 backup，和“设置 → 备份和版本”是同一份：local_backup 是本机、offsite_backup 是异地，last_ok_at 是最近一次成功；空的＝还没备份过。没有 backup 这一栏就说这里读不到。
 
         过期的会标出来，没回报的写“尚无回报”，读不到的栏是空（不是零）。要暂停或恢复值班、交值班台查、
         带提示重读某件，用 preview_work_item_action_card 出确认卡（值班开关的 item_key 是 control:duty-desk）。"""

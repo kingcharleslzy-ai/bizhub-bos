@@ -48,10 +48,7 @@ const related = invoice && record ? {
   payments: usePurchaseRelations<PaymentRow>('Payment Entry', record.name, 'supplier'),
   vats: usePurchaseRelations<VatInvoiceRow>('VAT Invoice', record.name, 'supplier'),
 } : null
-const externalReference = computed(() => {
-  const value = payment?.doc?.reference_no || purchase?.doc?.bill_no || ''
-  return /^(?:bizhub|bos):/i.test(value) ? '' : value
-})
+const externalReference = computed(() => payment?.doc?.reference_no || purchase?.doc?.bill_no || '')
 </script>
 
 <template>

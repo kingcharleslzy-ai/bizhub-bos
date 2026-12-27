@@ -163,10 +163,9 @@ def per_use_spend_usd(day: str | None = None) -> float:
 
 
 def server_per_use_cap_usd() -> float:
-    """正式机这边每天能花的按量美元：总上限减去划给本机值班台的份额（值班台在本机自己记账）。"""
+    """每天能花的按量美元上限（所有者 12-08 定的 5 美元，读单和值班台合在一起算）。"""
 
-    return max(0.0, float(settings.agent_per_use_fallback_daily_cap_usd)
-               - float(settings.agent_per_use_duty_desk_share_usd))
+    return float(settings.agent_per_use_fallback_daily_cap_usd)
 
 
 def per_use_cap_reached(day: str | None = None) -> tuple[bool, float]:
@@ -296,7 +295,8 @@ ASSISTANT_ID = "assistant:"  # 老板自己加的助手（账本里的官方助�
 AGENT_ROUTES: tuple[AgentRouteSpec, ...] = (
     AgentRouteSpec("supervisor", "总管", False, True, _ALL_CHANNELS),
     # 走外部命令行工具时，模型由那个工具自己的配置定，在页面上换了不起作用，所以不给换。
-    AgentRouteSpec("duty-desk", "值班台", False, True, _ALL_CHANNELS, switchable=settings.duty_desk_track != "acp_cli"),
+    # 值班台要自己对原图，只给会看图的型号；DeepSeek 看不了图，单子停着也没人看得出为什么（#4823）。
+    AgentRouteSpec("duty-desk", "值班台", True, True, _ALL_CHANNELS, switchable=settings.duty_desk_track != "acp_cli"),
     AgentRouteSpec("director", "值班总监问答助手", False, True, _ALL_CHANNELS),
     AgentRouteSpec("director-brief", "简报", False, False, ("us_gateway", "gemini", "deepseek")),
     *(AgentRouteSpec(reader["agent_id"], reader["name"], True, True, _ALL_CHANNELS)
@@ -325,8 +325,7 @@ def _emergency_gateway_fallback(primary_model: str | None) -> str | None:
 def default_route(agent_id: str) -> tuple[str, str | None]:
     """没改过时的主备：主通道优先，未显式配置其他后备的助手默认以官方按量通道应急兜底（所有者 12-07）。"""
 
-    # 通用版值班台要自己对原图，和读单用同一个型号：DeepSeek 看不了图，两家钥匙都填时不能先用它（#4823）。
-    if agent_id in {"director", "supervisor", "duty-desk"} and not (agent_id == "duty-desk" and settings.generic_runtime):
+    if agent_id in {"director", "supervisor"}:  # 值班台和读单用同一个会看图的型号，走下面的默认
         deepseek_ready = bool(str(settings.deepseek_api_key or "").strip())
         gateway_ready = channel_configured("us_gateway")
         fallback_enabled = bool(settings.supervisor_deepseek_fallback_enabled)
@@ -394,7 +393,7 @@ def default_effort(agent_id: str) -> str | None:
     """没改过时的思考等级：和改造前各助手实际发给模型的一致。"""
 
     if agent_id in {"director", "supervisor", "duty-desk"}:
-        if bool(str(settings.deepseek_api_key or "").strip()) or settings.supervisor_tool_planner_provider == "deepseek":
+        if agent_id != "duty-desk" and (bool(str(settings.deepseek_api_key or "").strip()) or settings.supervisor_tool_planner_provider == "deepseek"):
             return str(settings.supervisor_deepseek_reasoning_effort or "low").strip().lower() or "low"
         return str(settings.supervisor_agent_reasoning_effort or "high").strip().lower()
     if agent_id == "director-brief":
@@ -590,7 +589,7 @@ def _cap_per_use_fallback(route: dict[str, Any]) -> dict[str, Any]:
         reached, spent = per_use_cap_reached()
         if reached:
             route["fallback_paused"] = (f"按量兜底今天已花约 {spent:.2f} 美元，到了每天 "
-                                        f"{server_per_use_cap_usd():g} 美元上限（另 {float(settings.agent_per_use_duty_desk_share_usd):g} 美元归值班台），明天恢复")
+                                        f"{server_per_use_cap_usd():g} 美元上限，明天恢复")
             route["fallback_model"] = None
     return route
 

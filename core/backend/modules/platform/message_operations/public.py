@@ -48,6 +48,10 @@ def __getattr__(name: str):
         "duty_board_open_tasks",
         "duty_board_finished_tasks",
         "settle_read_failure",
+        "card_answers",
+        "may_open_separately",
+        "open_wechat_reviews",
+        "require_recorded",
     }:
         # 值班任务板：MCP 值班台面的 duty_board 工具、待办清单的等回答问题读这里。
         from . import duty_board as _duty_board
@@ -59,6 +63,10 @@ def __getattr__(name: str):
             "duty_board_open_tasks": _duty_board.open_tasks,
             "duty_board_finished_tasks": _duty_board.finished_tasks,
             "settle_read_failure": _duty_board.settle_read_failure,
+            "card_answers": _duty_board.card_answers,
+            "may_open_separately": _duty_board.may_open_separately,
+            "open_wechat_reviews": _duty_board.open_wechat_reviews,
+            "require_recorded": _duty_board.require_recorded,
         }[name]
     if name in _AI_PATROL_EXPORTS:
         from . import ai_patrol_service as _ai_patrol_service
@@ -69,10 +77,14 @@ def __getattr__(name: str):
 
         return getattr(_message_platform_service, name)
     if name in {"INBOUND_SWITCH_KEYS", "OUTBOUND_SWITCH_KEYS", "SWITCH_KEYS", "connector_switch_enabled",
-                "closed_by_plugins", "load_ai_patrol_push_state", "plugins", "set_connector_switch"}:
+                "closed_by_plugins", "load_ai_patrol_push_state", "plugins", "registered", "set_connector_switch"}:
         from . import ai_patrol_push_switch as _switch
 
         return getattr(_switch, name)
+    if name == "plain":
+        from .duty_todo_store import plain
+
+        return plain
     raise AttributeError(name)
 
 

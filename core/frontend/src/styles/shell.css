@@ -299,8 +299,9 @@ body {
 /* ---------- 主区 ---------- */
 .main-content {
   position: relative;
-  display: grid;
-  grid-template-rows: minmax(0, 1fr);
+  /* 只有正文撑满剩下的高度；上面提示条出不出、出几条都只占自己那点高。 */
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   height: 100dvh;
   overflow: hidden;
@@ -309,8 +310,6 @@ body {
   container-type: inline-size;
   container-name: main-content;
 }
-
-.main-content--with-section-nav { grid-template-rows: auto minmax(0, 1fr); }
 
 /* 去服务器读数时顶上扫过的绿色读数指示光 */
 .main-content::before {
@@ -331,6 +330,7 @@ body {
 @keyframes ds-beam-sweep { to { transform: translateX(260%); } }
 
 .route-viewport {
+  flex: 1 1 0;
   min-width: 0;
   min-height: 0;
   padding: 22px 28px 32px;

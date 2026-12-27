@@ -71,18 +71,15 @@ _CRYSTAL_SOURCES = (
                   {"stages": ["stage", "stage_date", "idx", "operator", "remarks", "voided"]}),
           filters={"crystal_batch": "$param.batch", "docstatus": ["<", 2]}, order_by="start_date asc, name asc", limit=100,
           params=(_sparam("batch", "string", "批次号", required=True),)),
-    # 加工凭证的产出行在关联键 # 后带实物编号（~ 后是同一实物的行后缀），搬迁带来的产出行没有编号就按投入行的批次认。
-    _list("output_entries", "这件实物的出片或成品入库凭证", "Stock Entry",
-          fields=("name", "posting_date", "stock_entry_type", "remarks", "bizhub_stock_operator",
+    # 第一次切是这批库存流水里的重新包装单，不用另查。限期内再切不再扣原料，只记一张收片单挂在原领料单上，流水里没有，
+    # 要按领料单找；一张领料单常领好几件，产出行在关联键 # 后带实物编号（~ 后是同一实物的行后缀），按它分到各件。
+    _list("output_entries", "挂在这几张领料单上的再切收片单（同一张领料单领了几件的，看产出行关联键 # 后的实物编号）", "Stock Entry",
+          fields=("name", "posting_date", "bizhub_stock_operator",
                   {"items": ["name", "item_name", "qty", "uom", "t_warehouse", "s_warehouse", "batch_no", "bizhub_line_key"]}),
-          filters={"company": "$company", "docstatus": 1, "bizhub_source": ["like", "$param.kind:%"]},
-          or_filters=(("Stock Entry Detail", "bizhub_line_key", "like", "%#$param.label"),
-                      ("Stock Entry Detail", "bizhub_line_key", "like", "%#$param.label~%"),
-                      ("Stock Entry Detail", "batch_no", "=", "$param.batch")),
+          filters={"company": "$company", "docstatus": 1, "purpose": "Material Receipt",
+                   "bizhub_input_stock_entry": ["in", "$param.pickups"]},
           order_by="posting_date asc, name asc", limit=1000,
-          params=(_sparam("kind", "enum", "出片或成品", required=True, values=("processing_slice_count", "finished_product")),
-                  _sparam("label", "string", "实物编号（大写）", required=True),
-                  _sparam("batch", "string", "批次号", required=True))),
+          params=(_sparam("pickups", "list", "这件实物的领料单号", required=True),)),
 )
 
 VIEW_CATALOG_ENTRIES: tuple[dict[str, Any], ...] = (

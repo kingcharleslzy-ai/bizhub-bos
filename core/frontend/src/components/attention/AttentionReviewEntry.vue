@@ -7,6 +7,7 @@ import UiButton from '@/components/ui/UiButton.vue'
 import UiDateField from '@/components/ui/UiDateField.vue'
 import UiLinkPicker from '@/components/ui/UiLinkPicker.vue'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
+import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import AttentionMessageEvidence from './AttentionMessageEvidence.vue'
 import { linkTargets, type LinkTarget } from '@/erpnext/entry'
 import { actionError, executeAttentionAction, readReviewEntry, type ReviewEntry } from '@/erpnext/attention'
@@ -64,7 +65,7 @@ async function settle(action: 'apply_as_is' | 'edit' | 'create_party' | 'ignore_
       await load(true)
       return
     }
-    toast.success(action === 'reread' ? '已排上重读，一两分钟后再回来看。' : action === 'ignore_source' ? '好，这张不入账。' : entry.value?.confirm && !entry.value.todo ? '已归档，账没有动。' : '已入账，已核对正式记录。')
+    toast.success(action === 'reread' ? '已排上重读，一两分钟后再回来看。' : action === 'ignore_source' ? (entry.value?.documents ? '好，收掉了。' : '好，这张不入账。') : entry.value?.confirm && !entry.value.todo ? '已归档，账没有动。' : '已入账，已核对正式记录。')
     emit('settled')
   } catch (reason) {
     error.value = actionError(reason) || '这次没办成，请刷新后再试。'
@@ -80,6 +81,7 @@ async function settle(action: 'apply_as_is' | 'edit' | 'create_party' | 'ignore_
       <AttentionMessageEvidence v-for="id in entry.messages" :key="id" :source="{ messageId: id }" />
       <ErpnextOriginals v-if="entry.todo" doctype="ToDo" :name="entry.todo" />
       <p v-for="reason in entry.reasons" :key="reason" class="review-entry__reason">{{ reason }}</p>
+      <NativeDocEditPanel v-for="[doctype, name] in entry.documents" :key="name" :doctype="doctype" :name="name" :label="`更正或作废 ${name}`" />
       <div v-if="entry.fields.length" class="review-entry__fields">
         <label v-for="row in creating" :key="row.name_path" class="review-entry__field">
           <span>{{ row.label }}</span>
@@ -87,7 +89,7 @@ async function settle(action: 'apply_as_is' | 'edit' | 'create_party' | 'ignore_
         </label>
         <component :is="field.type === 'date' ? 'div' : 'label'" v-for="field in entry.fields" :key="field.path" class="review-entry__field">
           <span>{{ field.label }}</span>
-          <UiLinkPicker v-if="isPick(field.type)" v-model="codes[field.path]!" :doctype="field.type" :company="field.company" :party="values['/customer_name'] || values['/supplier_name']"
+          <UiLinkPicker v-if="isPick(field.type)" v-model="codes[field.path]!" :doctype="field.type" include-services :company="field.company" :party="values['/customer_name'] || values['/supplier_name']"
             :label="values[field.path]" :placeholder="creating.some((row) => row.name_path === field.path) ? `账上已有的，在这里挑` : !isCode(field) && values[field.path] || `搜账上的${field.label}`" :aria-label="field.label"
             @picked="values[field.path] = $event.label" />
           <UiDateField v-else-if="field.type === 'date'" v-model="values[field.path]" :size="36" :aria-label="field.label" />
@@ -106,7 +108,7 @@ async function settle(action: 'apply_as_is' | 'edit' | 'create_party' | 'ignore_
         <UiButton v-else-if="!entry.nothing_to_record" variant="primary" :disabled="Boolean(busy) || invalid" @click="settle(changed || entry.todo ? 'edit' : 'apply_as_is')">
           {{ busy && busy !== 'ignore_source' ? '正在办…' : entry.confirm ? entry.confirm : changed ? '按改过的入账' : '按原样入账' }}
         </UiButton>
-        <UiButton v-if="entry.confirm !== '归档'" :disabled="Boolean(busy)" @click="settle('ignore_source')">{{ entry.nothing_to_record ? '知道了，不用记' : entry.todo ? '不同意' : '不入账' }}</UiButton>
+        <UiButton v-if="entry.confirm !== '归档'" :disabled="Boolean(busy)" @click="settle('ignore_source')">{{ entry.documents ? '看过了，收掉' : entry.nothing_to_record ? '知道了，不用记' : entry.todo ? '不同意' : '不入账' }}</UiButton>
         <UiButton v-if="changed && !entry.todo" variant="link" :disabled="Boolean(busy)" @click="load()">改回原样</UiButton>
       </div>
     </template>

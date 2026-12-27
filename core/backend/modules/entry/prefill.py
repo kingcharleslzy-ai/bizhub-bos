@@ -149,7 +149,8 @@ def _instructions(doctype: str) -> str:
             "不要输出解释。")
 
 
-def _call_model(doctype: str, text: str, image: Path | None, *, asked: str = "", schema: dict = _SCHEMA) -> dict:
+def _call_model(doctype: str, text: str, image: Path | None, *, asked: str = "", schema: dict = _SCHEMA,
+                seconds: int = MODEL_TIMEOUT_SECONDS) -> dict:
     from backend.modules.platform.agent_runtime.public import agent_model_routing as routing
     from backend.modules.platform.agent_runtime.public import model_request_metadata
 
@@ -162,7 +163,7 @@ def _call_model(doctype: str, text: str, image: Path | None, *, asked: str = "",
         reasoning_effort=routing.default_effort(PREFILL_AGENT),
         instructions=asked or _instructions(doctype), prompt=prompt, image_paths=[image] if image else None,
         text_format={"type": "json_schema", "name": "entry_prefill", "strict": True, "schema": schema},
-        timeout_seconds=MODEL_TIMEOUT_SECONDS, gateway_only=False, transport_max_attempts=1,
+        timeout_seconds=seconds, gateway_only=False, transport_max_attempts=1,
         metadata=model_request_metadata(agent_id=PREFILL_AGENT, agent_role="entry_prefill", run_mode="live"),
         purpose="entry_prefill",
     )
@@ -187,14 +188,44 @@ def suggest_account(reason: str, accounts: tuple[str, ...]) -> str:
     return found if found in accounts else ""
 
 
-async def _model_draft(doctype: str, text: str, image: bytes | None, media_type: str) -> dict:
+async def _model_draft(doctype: str, text: str, image: bytes | None, media_type: str, **ask) -> dict:
     with tempfile.TemporaryDirectory(prefix="entry-prefill-") as folder:
         path = None
         if image is not None:
             path = Path(folder) / f"photo{_IMAGE_SUFFIX[media_type]}"
             path.write_bytes(image)
         # 线程里发请求，外面再卡一道 8 秒硬超时：网关迟迟不回也不让员工等（线程按请求自带的 8 秒期限自己结束）。
-        return await asyncio.wait_for(asyncio.to_thread(_call_model, doctype, text, path), MODEL_TIMEOUT_SECONDS)
+        return await asyncio.wait_for(asyncio.to_thread(_call_model, doctype, text, path, **ask), ask.get("seconds", MODEL_TIMEOUT_SECONDS))
+
+
+async def read_list(columns: dict[str, str], *, content: bytes, media_type: str) -> list[dict[str, str]]:
+    """一份名单、库存表或欠款表 → 一行行字面（头一天录老底子，#5068）。照片也抄成同样的表。
+    表头和要的栏目对得上就不问模型；对不上只问模型哪一栏是哪样，数还是从表里取，不让模型抄。"""
+    from backend.modules.platform.operations.public import TableRejected, read_table
+
+    names = {field: label.rstrip("*") for field, label in columns.items()}
+    cells = {"type": "array", "items": {"type": "string"}}
+    places = {"type": "object", "additionalProperties": False, "required": ["start", *names], "properties": dict.fromkeys(["start", *names], {"type": "integer"})}
+    try:
+        if media_type in _IMAGE_SUFFIX:
+            table = (await _model_draft("", "", content, media_type, seconds=90, asked=(
+                f"把照片上的清单一行一行照抄成表。每行依次是：{'、'.join(names.values())}。只抄看得见的，看不清、没写的给空字符串，不补不算；"
+                "数量和钱只写阿拉伯数字，日期写成 YYYY-MM-DD，有合计行也照抄，“合计”写在第一格。"), schema={
+                "type": "object", "additionalProperties": False, "required": ["rows"], "properties": {"rows": {"type": "array", "items": cells}}}))["rows"]
+            table.insert(0, list(names.values()))
+        else:
+            table = read_table(content)
+        heads = [[_norm(cell).rstrip("*") for cell in row] for row in table[:10]]
+        start = next((at for at, row in enumerate(heads) if names["name"] in row), -1) + 1
+        found = {field: heads[start - 1].index(label) if label in heads[start - 1] else -1 for field, label in names.items()} if start else (
+            await _model_draft("", json.dumps(table[:12], ensure_ascii=False), None, "", seconds=30, schema=places, asked=(
+                f"给的是一张表的头几行。说出每一样在第几栏、正文从第几行开始（start），都从 0 数；没有或拿不准的给 -1：{names}")))
+    except (PrefillRefused, TableRejected) as exc:
+        raise PrefillRefused(str(exc)) from exc
+    except Exception as exc:
+        raise PrefillRefused(f"没认出来。把表头写成“{'、'.join(names.values())}”再发一次") from exc
+    start, head = start or max(found["start"], 0), int(media_type not in _IMAGE_SUFFIX)  # 行号照老板那份说：表格连表头数，照片从第一条数
+    return [{"line": str(at + head), **{field: row[found[field]] if 0 <= found[field] < len(row) else "" for field in names}} for at, row in enumerate(table) if at >= start]
 
 
 # —— 对齐主档（本人会话） ——
@@ -225,12 +256,12 @@ def _labels(option: dict) -> tuple[str, list[str]]:
     return value, [_norm(part) for part in parts if part.strip()]
 
 
-async def match_master(erp, doctype: str, text: str) -> dict:
-    """往来方或货品：唯一且字面对得上=绿；有候选=黄（给下拉）；搜不到或没原文=红。"""
+async def match_master(erp, doctype: str, text: str, *, stocked: bool = False) -> dict:
+    """往来方或货品：唯一且字面对得上=绿；有候选=黄（给下拉）；搜不到或没原文=红。``stocked`` 只要管库存的货（手工开单那页不收人工、运费）。"""
     text = str(text or "").strip()
     if not text:
         return {"text": "", "value": "", "label": "", "state": "red", "candidates": []}
-    filters = ({"disabled": 0, "is_stock_item": 1, "has_variants": 0} if doctype == "Item" else {"disabled": 0})
+    filters = {"disabled": 0, **({"has_variants": 0, **({"is_stock_item": 1} if stocked else {"is_fixed_asset": 0})} if doctype == "Item" else {})}
     try:
         rows = await erp.read_method_get("frappe.desk.search.search_link", doctype=doctype, txt=text[:140],
                                          filters=json.dumps(filters), page_length=6)
@@ -270,7 +301,7 @@ async def align(erp, *, company: str, doctype: str, draft: dict) -> dict:
 
     async def line(raw: dict) -> dict:
         async with gate:
-            hit = await match_master(erp, "Item", raw.get("item_text"))
+            hit = await match_master(erp, "Item", raw.get("item_text"), stocked=True)
             qty, rate = _number(raw.get("qty")), _number(raw.get("rate"))
             out = {**hit, "qty": qty if qty else None, "rate": rate, "rate_source": "document" if rate is not None else "",
                    "uom": "", "unit_text": str(raw.get("unit") or "").strip(), "doubt": _line_doubt(raw, qty, rate)}

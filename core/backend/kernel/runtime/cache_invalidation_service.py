@@ -12,6 +12,7 @@ from weakref import WeakKeyDictionary
 
 from sqlalchemy.orm import Session
 
+from .acting_agent import acting_program
 from .runtime_path_service import repository_root
 
 
@@ -92,6 +93,12 @@ class PublishedSnapshotRefreshError(RuntimeError):
     """A committed-revision rebuild failed: the entry must not resolve with a known-stale snapshot."""
 
 
+async def _refresh_snapshot(name: str) -> Any:
+    # 词表全进程共用一份：不管哪个人的请求碰上刷新，都用程序的账号读，不把某个人权限内看到的发给所有人。
+    with acting_program():
+        return await _PUBLISHED_SNAPSHOT_REFRESHERS[name](None)
+
+
 def register_published_snapshot_refresher(name: str, refresh: Callable[[Any], Awaitable[None]],
                                           *, external_revision: Callable[[], Any] | None = None) -> None:
     """Register a module's committed-view snapshot rebuild (its startup warmup) without reversing into it."""
@@ -126,7 +133,7 @@ async def refresh_published_snapshots(db: Any | None = None) -> None:
         key, version = (scope, name), marker()
         if key in _EXTERNAL_SNAPSHOT_VERSIONS and _EXTERNAL_SNAPSHOT_VERSIONS[key] == version:
             continue
-        if await _PUBLISHED_SNAPSHOT_REFRESHERS[name](None) is False:
+        if await _refresh_snapshot(name) is False:
             raise PublishedSnapshotRefreshError("external_snapshot_refresh_failed")
         _EXTERNAL_SNAPSHOT_VERSIONS[key] = version
 
@@ -159,7 +166,7 @@ async def _refresh_native_snapshots(scope: str, names: tuple[str, ...]) -> None:
         return
     if failed is not None and now - failed < NATIVE_SNAPSHOT_RETRY_SECONDS:
         return
-    results = [await _PUBLISHED_SNAPSHOT_REFRESHERS[name](None) for name in names]
+    results = [await _refresh_snapshot(name) for name in names]
     if any(result is False for result in results):
         # 不拦业务入口（各词表读失败时保留上一份），只是不记成功，稍后再试。
         _NATIVE_SNAPSHOT_FAILED_AT[scope] = monotonic()

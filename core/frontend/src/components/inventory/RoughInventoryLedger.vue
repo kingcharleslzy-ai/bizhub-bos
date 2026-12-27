@@ -116,9 +116,6 @@ const rows = computed(() => {
 })
 const groups = computed(() => groupByMonth(rows.value, (row) => row.date))
 const selected = computed(() => batchList.value.find((batch) => batch.name === current('sel') || batchLabel(batch) === current('sel')))
-const hasUniqueLabel = (batch: NonNullable<typeof selected.value>) => batchList.value.filter(
-  row => batchLabel(row).toUpperCase() === batchLabel(batch).toUpperCase(),
-).length === 1
 const reads = computed(() => [
   items, batches,
   ...(search.value ? [] : [warehouses]),
@@ -199,7 +196,6 @@ const showCount = computed(() => current('count') === '1')
       <ReadBlock v-if="search && (balances.error || warehouses.error)" :reads="[warehouses, balances]" label="搜索结果的结存" />
       <UiDetailPanel :open="Boolean(selected)" :title="`${OBJECT_PROFILE_LABELS.object}档案 · ${selected ? batchLabel(selected) : ''}`" @close="update({ sel: undefined })">
         <CrystalProfileContent v-if="selected" :key="JSON.stringify([selected.name, date])" :batch="selected" step="" :as-of="date"
-          :unique-crystal="hasUniqueLabel(selected)"
           @batch-saved="batches.reload()" @movement-saved="balances.reload()" />
       </UiDetailPanel>
     </template>

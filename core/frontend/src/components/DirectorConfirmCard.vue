@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { CARD_CHIPS, type CardChip, type ConfirmCardView } from '../directorSession'
+import UiFold from './ui/UiFold.vue'
 
 // 总监对话里的“请所有者确认”卡片。卡片本身不写库：确认后由父组件用当前登录身份
 // 调现有待办处理/保存入口，结果写回 state/message。
@@ -16,13 +17,14 @@ const needsAck = computed(() => card.value.kind !== 'work_item_action' && card.v
 const isCreate = computed(() => card.value.kind === 'business_edit' ? Boolean(card.value.create)
   : card.value.kind === 'customize' && card.value.steps.every(step => step.op === 'create'))
 const stepCount = computed(() => card.value.kind === 'business_edit' ? card.value.steps || 0 : 0)
+const plain = computed(() => (isCreate.value && !stepCount.value) || card.value.changes?.every(row => row.before == null)) // 没有“改之前”的，只列项目和内容
 const chip = computed<CardChip>(() => {
   if (!card.value.can_confirm && state.value === 'pending') return { text: '只读', tone: '' }
   if (state.value === 'done' && stepCount.value) return { text: '已办妥', tone: 'ok' }
   if (state.value === 'done' && isCreate.value) return { text: '已新建', tone: 'ok' }
   return CARD_CHIPS[state.value]
 })
-const reference = computed(() => (card.value.kind === 'work_item_action' ? card.value.item_key : card.value.kind === 'business_edit' ? card.value.row_label : ''))
+const reference = computed(() => card.value.kind === 'business_edit' ? card.value.row_label : '')
 const confirmLabel = computed(() => (
   card.value.kind === 'work_item_action'
     ? `确认：${card.value.action.label}`
@@ -63,10 +65,11 @@ function display(value: unknown): string {
       <span class="confirm-card__chip" :class="chip.tone && `confirm-card__chip--${chip.tone}`">{{ chip.text }}</span>
       <span class="confirm-card__ref">{{ reference }}</span>
     </div>
-    <p v-if="card.advice" class="confirm-card__who">建议：{{ card.advice }}</p>
+    <p v-if="card.advice" class="confirm-card__who">{{ card.advice }}</p>
 
     <template v-if="card.kind === 'work_item_action'">
       <dl class="confirm-card__answer">
+        <template v-if="card.about"><dt>哪件事</dt><dd>{{ card.about }}</dd></template>
         <dt>怎么处理</dt><dd>{{ card.action.label }}</dd>
         <template v-if="card.note"><dt>补充的话</dt><dd>{{ card.note }}</dd></template>
         <template v-for="change in card.changes || []" :key="change.label"><dt>{{ change.label }}</dt><dd>{{ display(change.before) }} → {{ display(change.after) }}</dd></template>
@@ -77,22 +80,26 @@ function display(value: unknown): string {
       <div class="confirm-card__diff">
         <table :class="{ 'confirm-card__steps': stepCount }">
           <thead>
-            <tr v-if="stepCount"><th>步骤</th><th>操作内容</th></tr>
-            <tr v-else-if="isCreate"><th>字段</th><th>新建内容</th></tr>
-            <tr v-else><th>字段</th><th>现在</th><th>改成</th></tr>
+            <tr v-if="plain"><th>项目</th><th>内容</th></tr>
+            <tr v-else><th>项目</th><th>现在</th><th>改成</th></tr>
           </thead>
           <tbody>
-            <tr v-for="change in card.changes" :key="change.field">
+            <tr v-for="(change, index) in card.changes.filter(row => !row.more)" :key="index">
               <td>{{ change.label }}</td>
-              <td v-if="!isCreate" class="confirm-card__before">{{ display(change.before) }}</td>
-              <td class="confirm-card__after">{{ display(change.after) }}</td>
+              <td v-if="!plain && change.before != null" class="confirm-card__before">{{ display(change.before) }}</td>
+              <td class="confirm-card__after" :colspan="plain || change.before != null ? 1 : 2">{{ display(change.after) }}</td>
             </tr>
           </tbody>
         </table>
       </div>
+      <UiFold v-if="card.changes.some(row => row.more)" title="看明细">
+        <dl class="confirm-card__answer confirm-card__more">
+          <template v-for="(change, index) in card.changes.filter(row => row.more)" :key="index"><dt>{{ change.label }}</dt><dd>{{ display(change.after) }}</dd></template>
+        </dl>
+      </UiFold>
       <div v-if="needsAck && open" class="confirm-card__impact">
-        <span v-for="warning in card.warnings" :key="warning">{{ card.kind === 'customize' ? warning : `会跟着变：${warning}` }}</span>
-        <label v-if="card.can_confirm"><input v-model="acknowledged" type="checkbox"> {{ card.kind === 'customize' ? '我知道了' : '我知道会跟着变' }}</label>
+        <span v-for="warning in card.warnings" :key="warning">{{ warning }}</span>
+        <label v-if="card.can_confirm"><input v-model="acknowledged" type="checkbox"> 我知道了</label>
       </div>
       <p class="confirm-card__who">你的原话：“{{ card.owner_quote }}”</p>
     </template>
@@ -156,19 +163,22 @@ function display(value: unknown): string {
 .confirm-card__chip--danger { background: var(--wb-red-soft); color: var(--wb-red); }
 .confirm-card__ref { margin-left: auto; color: var(--wb-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .confirm-card__answer { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 4px 10px; margin: 0; }
+.confirm-card__more { grid-template-columns: 38% minmax(0, 1fr); }
 .confirm-card__answer dt { color: var(--wb-muted); }
 .confirm-card__answer dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .confirm-card__diff { overflow-x: auto; border: 1px solid var(--wb-line-soft); border-radius: 6px; }
 /* 手机上全站表格最窄 500（App.vue），卡里不跟：不然“改成”那一栏被挤到屏幕外，点确认时看不见。 */
 .confirm-card__diff table { width: 100%; min-width: 0; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .confirm-card__steps { table-layout: fixed; }
-.confirm-card__steps th:first-child { width: 62px; }
+.confirm-card__steps th:first-child { width: 38%; }
 .confirm-card__steps td { vertical-align: top; line-height: 1.6; }
-.confirm-card__diff th, .confirm-card__diff td { padding: 6px 9px; border-bottom: 1px solid var(--wb-line-soft); text-align: left; word-break: break-all; overflow-wrap: anywhere; }
-.confirm-card__diff th { background: var(--wb-panel-soft); color: var(--wb-muted); font-size: 11px; }
+.confirm-card__diff th, .confirm-card__diff td { padding: 6px 9px; border-bottom: 1px solid var(--wb-line-soft); text-align: left; overflow-wrap: anywhere; }
+.confirm-card__diff th { background: var(--wb-panel-soft); color: var(--wb-muted); font-size: 11px; white-space: nowrap; }
+/* 后两栏字多时头一栏会被挤成一行一个字，留够四个字。 */
+.confirm-card__diff td:first-child { min-width: 6em; }
 .confirm-card__diff tr:last-child td { border-bottom: 0; }
-.confirm-card__before { color: var(--wb-muted); text-decoration: line-through; }
-.confirm-card__after { font-weight: 700; }
+.confirm-card__before { color: var(--wb-muted); text-decoration: line-through; white-space: pre-line; }
+.confirm-card__after { font-weight: 700; white-space: pre-line; }
 .confirm-card__impact {
   display: grid;
   gap: 6px;

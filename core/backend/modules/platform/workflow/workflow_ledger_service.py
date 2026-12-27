@@ -167,7 +167,7 @@ async def _erp():
     try:
         # 流程任务账是平台自己的账：钥匙取平台写账账号，不跟着调用方的助手走（总监是只读账号，写不进）。
         with acting_agent(None):
-            erp = _operations("ErpClient").from_settings()
+            erp = _operations("ErpClient").for_platform_records()
     except _ledger_errors() as exc:
         raise WorkflowLedgerUnavailable(f"ERPNext 流程任务连不上：{exc}") from exc
     try:

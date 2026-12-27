@@ -41,7 +41,7 @@ _PERIOD = ["between", ["$param.from_date", "$param.to_date"]]
 _ITEM_FIELDS = ["item_code", "item_name", "description", "qty", "uom", "rate", "amount"]
 _ALLOCATIONS = ["reference_doctype", "reference_name", "allocated_amount"]
 _INVOICE_FIELDS = ("name", "posting_date", "due_date", "customer", "customer_name", "grand_total", "outstanding_amount",
-                   "is_return", "return_against", "bizhub_deduction_credit", "po_no", "bizhub_source_key",
+                   "is_return", "return_against", "po_no", "bizhub_source_key",
                    "bizhub_source_message", "remarks", "payer_entity", "bizhub_tax_invoice_no",
                    {"items": [*_ITEM_FIELDS, "delivery_note", "batch_no", "base_net_amount", "stock_qty", "stock_uom"]})
 _SALES = {"company": "$company", "docstatus": 1, "is_opening": "No", "posting_date": _PERIOD}

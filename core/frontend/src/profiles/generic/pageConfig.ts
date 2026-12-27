@@ -126,7 +126,7 @@ export const STOCK_SPEC_FAMILY = { primary: '', primaryLabel: '', related: '', r
 
 export const SALES_BATCH_CONFIG = {
   itemNameOmission: undefined as RegExp | undefined,
-  weightUnits: ['Gram', 'g'],
+  weightUnits: ['克', 'Gram', 'g'],
   waybillPattern: undefined as RegExp | undefined,
 }
 

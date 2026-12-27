@@ -48,6 +48,7 @@ async def duty_board(
     claim_token: str | None = None,
     note: str | None = None,
     release: bool | None = None,
+    after: Annotated[str | None, Field(description="action=note release=true: task_id of the other task this one waits for; it is offered again once that one is done.")] = None,
     question: Annotated[str | None, Field(description="Plain Chinese for the owner in three short lines (what you verified / where it is stuck / your recommendation with a short reason), under 200 characters; no document numbers, account codes, row numbers, field names or English codes (keep those in your note).")] = None,
     suggestions: Annotated[list[str] | None, Field(description="At most 3 short decisions (15-25 characters each: the business choice and its direct effect, no accounting steps), the recommended one first; 先挂着 is added automatically.")] = None,
     hint: Annotated[str | None, Field(description="Clarification the employee agent reads on rerun.")] = None,

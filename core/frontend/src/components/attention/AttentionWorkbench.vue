@@ -18,7 +18,7 @@ import AttentionMessageEvidence from './AttentionMessageEvidence.vue'
 import AttentionReference from './AttentionReference.vue'
 import AttentionReviewEntry from './AttentionReviewEntry.vue'
 import HandOver from './HandOver.vue'
-import { bookable, dutyReceiver, holderOf, NOTED, tellDuty } from '@/erpnext/handover'
+import { bookable, dutyReceiver, holderOf, tellDuty } from '@/erpnext/handover'
 import { DIRECT_INTAKE_DECLARED } from '@/erpnext/directIntake'
 import { recordTypeName } from '../wechat-workbench/workbenchUtils'
 import EventCard from '../event/EventCard.vue'
@@ -35,10 +35,10 @@ import UiTag from '../ui/UiTag.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { ensureErpnextSession } from '@/erpnext/session'
 import { hasPermission } from '@/stores/auth'
-import { markedJson, usePeople } from '@/erpnext/documents'
+import { markedJson, siteToday, usePeople } from '@/erpnext/documents'
 import {
   DUTY_STALL_LIMIT, OTHER_MODULE, actionError, attentionModules, devHandoffLabel, executeAttentionAction, groupTodos, isCrystalId, isMissingWaybill, linkedDocumentsOf,
-  attentionLine, messageSourceOf, moduleLabel, modulesOf, nativeActionKey, readable, reviewActionOf, useAttentionTimeline, useDutyReview, useHistoryTodos,
+  attentionLine, messageSourceOf, moduleLabel, modulesOf, nativeActionKey, readable, reviewActionOf, useAttentionTimeline, useDutyReview, useHistoryTodos, useSelfChanges,
   ATTENTION_LABELS, useSharedAttentionBoard, type AttentionItem, type AttentionTab, type Asking, type DutyWork,
 } from '@/erpnext/attention'
 
@@ -69,7 +69,7 @@ function readNow() {
     if (state !== 'ready') return
     void board.reload().catch(() => {})
     board.failures.refresh()
-    if (historyMode.value) void closed.reload()
+    if (historyMode.value) { void closed.reload(); void selfChanges.reload() }
   })
 }
 
@@ -123,6 +123,10 @@ const closed = useHistoryTodos({
   rule: () => rule.value,
   limit: historyLimit,
 })
+
+const selfChanges = useSelfChanges()
+const selfChanged = computed(() => new Set((selfChanges.data || []).map((row) => row.reference_name)))
+const selfToday = computed(() => (selfChanges.data || []).filter((row) => row.creation.startsWith(siteToday())).length)
 
 watch(historyMode, (on) => {
   if (on && !closed.data) readNow()
@@ -216,12 +220,13 @@ function attentionRow(item: AttentionItem): Row {
   const queued = historyMode.value || asking ? undefined : dutyWorks.value.get(item.key)
   const work = queued
   const tag: Row['tag'] = historyMode.value
-    ? { meaning: 'done', text: item.status === 'Cancelled' ? '已撤' : '已关' }
+    ? item.rows.some((row) => selfChanged.value.has(row.name)) ? { meaning: 'notice', text: '记账员自己改的' }
+      : { meaning: 'done', text: item.status === 'Cancelled' ? '已撤' : '已关' }
     : asking ? { meaning: 'notice', text: ATTENTION_LABELS.todo }
       : work ? dutyTag(work)
         : isWatch(item) ? { meaning: 'watch', text: '关注' }
           : item.review ? item.waiting ? { meaning: 'notice', text: ATTENTION_LABELS.todo } : { meaning: 'plan', text: ATTENTION_LABELS.duty }
-            : { meaning: item.rows.some((row) => row.priority === 'High') ? 'error' : 'notice', text: ATTENTION_LABELS.anomaly }
+            : { meaning: item.rows.some((row) => row.priority === 'High') ? 'error' : 'notice', text: ATTENTION_LABELS[tabOf(item) || 'anomaly'] }
   const holder = historyMode.value || asking || work ? undefined : holderOf(item)
   if (holder && !holder.duty) { tag.meaning = 'plan'; tag.text = `在${holder.label}手上` }
   return {
@@ -370,9 +375,7 @@ function onComposeEnter(event: KeyboardEvent, item: AttentionItem, asking?: Aski
 }
 function pickSuggestion(option: string) {
   reply.value = option
-  // 值班台改完账只是告诉一声的，点那一句就收掉，不用再点一次“回答”。
-  if (selected.value && current.value?.asking && (dutyReceiver.value && option === NOTED
-    || isMissingWaybill(selected.value) && option === '确认无需快递单号（客户自提或专车，结案）')) {
+  if (selected.value && current.value?.asking && isMissingWaybill(selected.value) && option === '确认无需快递单号（客户自提或专车，结案）') {
     sendInstruction(selected.value, current.value.asking)
     return
   }
@@ -578,6 +581,7 @@ onBeforeUnmount(() => {
         <ReadBlock :reads="historyMode ? closed : open" :label="historyMode ? '历史' : tab === 'todo' ? '要你处理的事' : '待办'">
           <!-- 空了只在右边说一次结果和一个能办的动作（审计 P2-5），左边不再重复。 -->
         </ReadBlock>
+        <p v-if="historyMode && selfToday" class="attention-workbench__mute">今天记账员自己改了 {{ selfToday }} 笔账</p>
         <button
           v-for="row in visible"
           :key="row.key"

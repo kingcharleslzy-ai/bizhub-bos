@@ -187,11 +187,6 @@ class Settings(BaseSettings):
     # （每百万字输入 2 美元、输出 10 美元），官方调价时改这里的环境变量，不改代码。
     agent_per_use_fallback_daily_cap_usd: float = Field(
         default=5.0, ge=0, validation_alias="BIZHUB_AGENT_PER_USE_FALLBACK_DAILY_CAP_USD")
-    # 上面 5 美元里划给本机值班台的份额：值班台是 Mac 上的 Codex，直连 OpenAI、花费正式机记不到，所以它在本机单独记、
-    # 到份额就停（backend/modules/platform/agent_runtime/duty_desk_codex.py）；正式机这边只用剩下的。为什么：所有者 12-08“所有用 gpt 模型的地方
-    # 都可以用备用 key 作为后备”，又定了每天 5 美元，分份额不用另开报账口子也守住总数。
-    agent_per_use_duty_desk_share_usd: float = Field(
-        default=1.0, ge=0, validation_alias="BIZHUB_AGENT_PER_USE_DUTY_DESK_SHARE_USD")
     # 旧单回放进程由外壳（deploy/replay/replay-wrap.sh）打开：它问模型的用量另记一行“旧单回放”，不算成真助手今天干的活。
     agent_usage_replay: bool = Field(default=False, validation_alias="BIZHUB_AGENT_USAGE_REPLAY")
     agent_per_use_input_usd_per_million: float = Field(
@@ -470,12 +465,6 @@ class Settings(BaseSettings):
         le=3600,
         validation_alias="BIZHUB_CLOUD_DUTY_INTERVAL_SECONDS",
     )
-    cloud_duty_idle_patrol_seconds: int = Field(
-        default=1800,
-        ge=300,
-        le=86400,
-        validation_alias="BIZHUB_CLOUD_DUTY_IDLE_PATROL_SECONDS",
-    )
     cloud_duty_workspace_dir: str = Field(
         default="/tmp/bizhub-cloud-duty-sandbox",
         validation_alias="BIZHUB_CLOUD_DUTY_WORKSPACE_DIR",
@@ -503,10 +492,6 @@ class Settings(BaseSettings):
         ge=30,
         le=1800,
         validation_alias="BIZHUB_CLOUD_DUTY_ACP_TIMEOUT_SECONDS",
-    )
-    cloud_duty_level2_auto_fix_enabled: bool = Field(
-        default=False,
-        validation_alias="BIZHUB_CLOUD_DUTY_LEVEL2_AUTO_FIX_ENABLED",
     )
     # Server
     run_background_loops: bool = Field(default=True, validation_alias="BIZHUB_RUN_BACKGROUND_LOOPS")
@@ -606,7 +591,6 @@ class Settings(BaseSettings):
         "run_background_loops",
         "supervisor_deepseek_fallback_enabled",
         "cloud_duty_desk_enabled",
-        "cloud_duty_level2_auto_fix_enabled",
         mode="before",
     )
     @classmethod

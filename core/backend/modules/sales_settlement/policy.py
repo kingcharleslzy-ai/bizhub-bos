@@ -43,7 +43,7 @@ def _plan_entry_rate(entry, quantity, unit, rate, supplement):
 
 _DEFAULT_THRESHOLDS = {
     "default_vat_rate": Decimal("0.13"),
-    "payment_duplicate_window_days": 1,
+    "payment_duplicate_window_days": 3,
     "statement_amount_tolerance": Decimal("0"),
 }
 
@@ -82,6 +82,8 @@ def _shipment_rules_missing(*_args: Any, **_kwargs: Any) -> Any:
 class SalesSettlementPolicy:
     # 按键名读这家客户的结算阈值（容差、默认税率、重复收款窗口等）。
     threshold: Callable[[str], Any] = _DEFAULT_THRESHOLDS.__getitem__
+    # 原件没写付款方式的收款要不要停下来问；不问的付款方式留空照记，备注写明没核实。
+    ask_unstated_payment_method: bool = True
     # 单笔金额的精度与上限。
     money_spec: Callable[[], Any] = _money_spec
     # 本公司是谁：(税号, 名称) → 带 canonical_name、tax_id 的主体，不是本公司回 None。

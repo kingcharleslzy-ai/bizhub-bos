@@ -126,6 +126,9 @@ async def execute_semantic_business_agent_batch(
     # preparation after all their prerequisites have verified Owner effects.
     ordered = [c for c in compiled.candidates if c.candidate_ref not in dependencies]
     ordered.extend(c for c in compiled.candidates if c.candidate_ref in dependencies)
+    # 付款说付的是同一批里那张单的（原单号写的是来源号，漏写前缀的也认），等那张先写，写好了才有应付可挂（#5041）。
+    refs = {said for c in ordered for ref in c.source_refs for said in (ref, ref.removeprefix("wechat:"))}
+    ordered.sort(key=lambda c: (c.command.get("payload") or {}).get("original") in refs)
     READ_TOGETHER.set(tuple(ordered))
     settled_meanwhile = await _sources_settled_while_reading(db, scoped_sources)
     for candidate in ordered:

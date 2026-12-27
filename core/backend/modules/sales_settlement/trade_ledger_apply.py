@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date as date_type
 from decimal import Decimal
 from typing import Any
@@ -137,6 +137,7 @@ class SalesPaymentInput:
     notes: str
     entity: str = ""
     paid_earlier: bool = False
+    original: str = ""
 
 
 async def apply_sales_payment_command(
@@ -185,6 +186,7 @@ async def apply_sales_payment_command(
             notes=str(payload.get("notes") or ""),
             entity=entity,
             paid_earlier=payload.get("paid_earlier") is True,
+            original=str(payload.get("original") or "").strip(),
         )
         result = await _receive_payment_direct(db, command=command, reference=reference, message=message, dry_run=dry_run,
                                                confirmed_correction=confirmed_correction)
@@ -214,10 +216,12 @@ async def apply_sales_payment_command(
     return response
 
 
-async def _earlier_receipt(ledger, *, customer: str, day: date_type, amount: Decimal) -> str:
+async def _earlier_receipt(ledger, *, customer: str, day: date_type, amount: Decimal, answered: set[str] | None) -> str | dict[str, Any]:
     """单据写“已预付”、没写哪天到账：说的是以前的钱，账上早该有，新单由账本自带的预收自动抵，这里不新记也不另挂。
     没挂完的预收加上这天起新开的单已抵掉的预收，够这个数就回那笔收款；不够就停下，把这家已有的收款、退货、对账表摆给值班台。
     自动抵是账本自带的开关，有的公司有意留着预收不抵、没打开：够数同样不新记，挂哪张由人定。
+    ``answered``：人点过入账的，答过不是哪几笔收款；看过这几笔、说都不是的才回空，照新收的记。只认“人点过”会多记：他点的可能是
+    “建客户”“用微信付的”，早先那笔定金没给他看过（完工单写“已收定金 1000”，1000 记了两遍，#5072）。
     为什么：有张装箱单的“已预付”其实是退货抵的，被按消息日又记成一笔收款，这家全年收款多出一截（12-24，#4869）。"""
     mine = [["docstatus", "=", 1], ["company", "=", ledger.config.company]]
     paid = await ledger.erp.list("Payment Entry", live=True, order_by="posting_date desc", filters=[
@@ -233,13 +237,14 @@ async def _earlier_receipt(ledger, *, customer: str, day: date_type, amount: Dec
     sheets = await ledger.erp.list("File", live=True, order_by="creation desc", limit_page_length=1, fields=["file_name"], filters=[
         ["attached_to_doctype", "=", "Customer"], ["attached_to_name", "=", customer], ["file_name", "like", "%对账%"]])
     told = lambda rows, field: "、".join(f"{str(row['posting_date'])[:10]} {abs(row[field]):,.2f} 元" for row in rows[:8]) or "没有"  # noqa: E731
-    error = SalesPaymentError(
+    names = [row["name"] for row in paid[:8]]
+    if answered is not None and {*names} <= answered:
+        return ""
+    return {"status": "ask", "kind": "alike", "names": names, "other": True, "numbered": False, "fact": (
         f"单据写以前已付 {amount:,.2f} 元，没写哪天到账。账上{customer}没用掉的预收只有 {there:,.2f} 元，对不上，先不新记收款。"
         f"已有收款：{told(paid, 'paid_amount')}；退货：{told([row for row in bills if row['is_return']], 'grand_total')}；"
-        f"最近一份对账表：{sheets[0]['file_name'] if sheets else '客户档案里没存'}。"
-        "请核这笔是哪次付的，还是退货抵的；确实是一笔还没记过的收款，再按原样入账。")
-    error.field, error.risk_code, error.observed_value = "amount", "formal_relation_ambiguous", {"say": str(error)}
-    raise error
+        f"最近一份对账表：{sheets[0]['file_name'] if sheets else '客户档案里没存'}。"),
+        "then": "请核这笔是哪次付的，还是退货抵的：是就点“不入账”；确实是一笔还没记过的收款，再点“按原样入账”。"}
 
 
 async def _receive_payment_direct(
@@ -253,35 +258,53 @@ async def _receive_payment_direct(
 
     from contextlib import nullcontext
 
-    from backend.config import settings
     from backend.kernel.runtime.public import preview_only
-    from backend.modules.platform.operations.public import chosen_payment_mode, payment_together, recorded_question
+    from backend.modules.platform.operations.public import (
+        chosen_payment_mode, payment_mode_name, payment_together, recorded_question, unverified_mode_note)
     from . import sales_money
     from .erpnext_ledger import Ledger, payment_identity
     from .ledger_documents import party_name
 
-    customer = await party_name(db, command.customer_party_id)
+    customer, policy = await party_name(db, command.customer_party_id), settlement_policy()
+    together = await payment_together(message, record_type="sales_payment", role="customer", own={
+        "party": customer, "amount": str(command.amount), "day": command.business_date.isoformat(), "number": reference})
+    # 没写付款方式的先看客户档：勾了“现结”的就是现金，不留空、不问。为什么：现结客户的一笔现金记进了银行户，挂了八天（12-18，#5041）。
+    # 更正已记的那笔不套：这次没写，照旧用原来那笔的方式，不把核实过的转账改成现金。
+    in_cash = False
+    if not payment_mode_name(command.payment_method) and "payment_entry" not in together:
+        ledger = Ledger.open()
+        try:
+            in_cash = await ledger.settles_in_cash(customer)
+        finally:
+            await ledger.close()
+    look_first = command.paid_earlier and not reference
+    mode = await chosen_payment_mode("cash" if in_cash else command.payment_method, ask_unstated=policy.ask_unstated_payment_method and not look_first)
     request = {
         "customer": customer, "posting_date": command.business_date.isoformat(), "amount": str(command.amount),
-        "mode_of_payment": await chosen_payment_mode(command.payment_method), "reference_no": reference,
+        "mode_of_payment": mode, "reference_no": reference,
         **({"entity": command.entity} if command.entity else {}),
-        "allocations": [], "auto_allocate": True, "source_key": payment_identity("msg", f"{int(message.id)}:{reference}" if reference else str(int(message.id))),
-        "source_message": str(int(message.id)), "basis": command.notes, "evidence_message_ids": list(command.evidence_message_ids),
-        "days": 3 if settings.generic_runtime else int(settlement_policy().threshold("payment_duplicate_window_days")),
-        **await payment_together(message, record_type="sales_payment", role="customer", own={
-            "party": customer, "amount": str(command.amount), "day": command.business_date.isoformat(), "number": reference}),
+        "original": command.original, "auto_allocate": True, "source_key": payment_identity("msg", f"{int(message.id)}:{reference}" if reference else str(int(message.id))),
+        "source_message": str(int(message.id)), "evidence_message_ids": list(command.evidence_message_ids),
+        "days": int(policy.threshold("payment_duplicate_window_days")),
+        **together,
     }
-    look_first = command.paid_earlier and not reference and not confirmed_correction
+    request["basis"] = "；".join(filter(None, (command.notes, "现结客户，按现金记" if in_cash else "", unverified_mode_note(mode, command.notes, request))))
     with preview_only() if dry_run or look_first else nullcontext():
         result = await sales_money.receive_payment(request, db=db)
     if look_first and result.get("status") != "already_done":
         ledger = Ledger.open()
         try:  # 同一张单上另一笔（这次新付的）已记过，不等于“以前付的”那笔也记过：没记过就先对账上早先的，不新记。
-            name = await _earlier_receipt(ledger, customer=customer, day=command.business_date, amount=Decimal(str(command.amount)))
+            found = await _earlier_receipt(ledger, customer=customer, day=command.business_date, amount=Decimal(str(command.amount)),
+                                           answered={*together["distinct_from"]} if confirmed_correction else None)
         finally:
             await ledger.close()
-        return {"created": 0, "updated": 0, "payment_ref": name, "deduplicated": True,
-                "reason": "payment_already_in_ledger", "allocated_amount": Decimal(0)}
+        if not found:
+            return await _receive_payment_direct(db, command=replace(command, paid_earlier=False), reference=reference, message=message, dry_run=dry_run,
+                                                 confirmed_correction=confirmed_correction)
+        if isinstance(found, str):
+            return {"created": 0, "updated": 0, "payment_ref": found, "deduplicated": True,
+                    "reason": "payment_already_in_ledger", "allocated_amount": Decimal(0)}
+        result = found
     if result.get("status") == "ask":
         question = recorded_question(result, amount=canonical_decimal_text(Decimal(str(command.amount))))
         error = SalesPaymentError(question["say"])

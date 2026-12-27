@@ -1,9 +1,12 @@
 """Fill missing identifiers on one submitted ERPNext sales delivery."""
 
-from backend.kernel.runtime.public import is_preview_only
+import re
+from unicodedata import normalize
+
+from backend.kernel.runtime.public import find_waybills, fold_waybill_text, is_preview_only
 from backend.modules.inventory.public.erpnext import DELIVERY_LOGISTICS_PREFIX, delivery_instructions, waybill_numbers
 from backend.modules.platform.evidence.public import BusinessEditError, DatasetSpec
-from backend.modules.platform.operations.public import LedgerError, resolve_prior_name
+from backend.modules.platform.operations.public import ErpClient, LedgerError, resolve_prior_name
 from backend.schemas.source_trace import BusinessEditImpactOut
 
 from .erpnext_ledger import Ledger
@@ -55,6 +58,82 @@ def delivery_logistics_requirement(instructions) -> str:
 def delivery_note_needs_no_waybill(note) -> bool:
     """这张发货单本来就不该有运单号：记了承运方（别家快递），或说明栏记了配置的免运单物流要求。"""
     return bool(note.get("transporter") or delivery_logistics_requirement(note.get("instructions")))
+
+
+# 快递单号记在哪一栏：发货单自带一栏，库存单是扩展包加的一栏。
+WAYBILL_FIELDS = {DOCTYPE: "lr_no", "Stock Entry": "bizhub_stock_waybill"}
+
+
+def _waybills(value):
+    """一段文字里的快递单号。空格两边都够 8 位才算两个号，不够的是一个号中间排了空格（没有短过 8 位的快递单号）；横杠是号的一部分，照写。
+    为什么：整串去掉空格横杠，两个号会粘成一个不存在的号（#5041 审查）。"""
+    numbers = []
+    for part in re.split(r"[,，;；、/\r\n]+", normalize("NFKC", str(value or "")).upper()):
+        words, known = part.split(), find_waybills(part)
+        if fold_waybill_text("".join(known)) != fold_waybill_text(part) and all(len(word) >= 8 for word in words):
+            known = words
+        numbers += known or ["".join(words)]
+    return list(dict.fromkeys(filter(None, numbers)))
+
+
+async def late_waybill_actions(rows, *, tracking_no, logistics_requirement):
+    """后到的快递单号，或后到的消息里写的自提、走别家快递，补到已经记好的那几张单（``rows``：单据类型＋原单）上：只补空栏，不覆盖。
+    回（要写的动作, 为什么没补）；两样都空就是早已补过或本来不用补。没补的原因由调用方决定问人还是照旧报缺号。
+    为什么：同一票货先报装箱单、后发下单截图，原单当时没号，后到的号没人写回，还反过来报缺单号（#4791）；写着自提的也一样（#4861）。
+    原来两家各写一份，“自提”只补了一家（#5041）。"""
+    numbers = _waybills(tracking_no)
+    wanted = {fold_waybill_text(number) for number in numbers}  # 比的时候不看空格和横杠：以前记的写法不一定一样
+    # 没有单号才看物流要求；它只记在发货单的说明栏。
+    requirement = "" if numbers else requirement_labels().get(str(logistics_requirement or ""), "")
+    if kept := list(dict.fromkeys(number for doctype, row in rows for number in _waybills(row.get(WAYBILL_FIELDS[doctype])))):
+        same = numbers and wanted <= {fold_waybill_text(number) for number in kept}
+        return [], "" if same else f"已经有快递单号 {'、'.join(kept)}"
+
+    def whose(doctype, row):
+        return doctype, bool(row.get("is_return")), row.get("supplier" if doctype == "Stock Entry" else "customer") or None
+
+    # 一个包裹装几张单的货很平常：同一家的同类单上有这个号照补，记在别家、别种单（收货、退货）上才停。
+    ours = {seat for doctype, row in rows if (seat := whose(doctype, row))[-1]}
+    books = ErpClient.for_reader_records()  # 点确认的人不一定看得到库存单、收货单，号记没记过要查全
+    for doctype, field in (*WAYBILL_FIELDS.items(), ("Purchase Receipt", "lr_no")) if numbers else ():
+        party = {DOCTYPE: ("customer", "is_return"), "Stock Entry": ("supplier",)}.get(doctype, ())
+        for row in await books.list(doctype, fields=["name", field, *party], filters=[["docstatus", "=", 1]], live=True,
+                                    or_filters=[[field, "like", f"%{'%'.join(number)}%"] for number in sorted(wanted)]):
+            if wanted & {fold_waybill_text(number) for number in _waybills(row[field])} and whose(doctype, row) not in ours:
+                return [], f"这个快递单号已经记在 {row['name']} 上"
+    actions, written = [], ", ".join(numbers)
+    for doctype, row in rows:
+        if numbers:
+            values, note = {WAYBILL_FIELDS[doctype]: written}, f"后到的快递单补运单号 {written}"
+        elif requirement and doctype == DOCTYPE and not delivery_note_needs_no_waybill(row):
+            values, note = {"instructions": delivery_instructions(row.get("instructions"), requirement)}, f"后到的消息补物流要求 {requirement}"
+        else:
+            continue
+        actions += [{"op": "edit", "doctype": doctype, "name": row["name"], "expected_modified": row["modified"], "values": values},
+                    {"op": "comment", "doctype": doctype, "name": row["name"], "note": note}]
+    return actions, ""
+
+
+async def fill_missing_waybill(*, tracking_no, record_type, documents, logistics_requirement=None):
+    """只当补充凭据的消息（快递单、写着自提的装箱单）：补到读单核到的原单和同一条来源记的那几张上。
+    核到的单据须是同一种业务、出自同一条来源，防止退货的运单写进原发货单；补不了的不动，缺号照旧报。"""
+    erp = ErpClient.from_settings()
+    try:
+        sources = set()
+        for doctype in WAYBILL_FIELDS:
+            if names := [name for kind, name in documents if kind == doctype]:
+                found = await erp.list(doctype, fields=["bizhub_source"], filters=[["name", "in", names]], live=True)
+                sources.update(row["bizhub_source"] for row in found if str(row.get("bizhub_source") or "").startswith(f"{record_type}:"))
+        if len(sources) != 1:
+            return
+        rows = [(doctype, row) for doctype, field in WAYBILL_FIELDS.items() for row in await erp.list(
+            doctype, fields=["name", "modified", field, *(("instructions", "transporter", "customer", "is_return") if doctype == DOCTYPE else ("supplier",))],
+            filters=[["docstatus", "=", 1], ["bizhub_source", "=", *sources]], live=True)]
+        actions, _kept = await late_waybill_actions(rows, tracking_no=tracking_no, logistics_requirement=logistics_requirement)
+        if actions:
+            await erp.apply(actions)
+    finally:
+        await erp.close()
 
 
 def normalize_logistics_requirement(value):

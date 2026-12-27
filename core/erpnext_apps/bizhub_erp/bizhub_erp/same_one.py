@@ -34,9 +34,8 @@ MESSAGE = "opening:wechat_messages:"  # 群消息在往来记录上的来源键
 
 
 def plain(number) -> str:
-	"""原件的号去掉标点、大小写再比：同一张纸再拍一次，多半只差在写法。账本自己编的不算号。"""
-	text = str(number or "").strip()
-	return "" if text.startswith(("bizhub:", "bos:", "opening:", "bank_transactions:")) else "".join(filter(str.isalnum, text)).casefold()
+	"""原件的号去掉标点、大小写再比：同一张纸再拍一次，多半只差在写法。"""
+	return "".join(filter(str.isalnum, str(number or ""))).casefold()
 
 
 def _goods(rows) -> list:
@@ -123,6 +122,7 @@ def _ask(kind, me, docs, pay) -> dict:
 		"voided": (f"这一{unit}记过 {names}，后来作废了。", f"要重新记，点“按原样入账”；这{unit}不做了，点“不入账”。"),
 		"number": (f"同一个号已经记在 {names}，这次的不一样（{differs}）。", f"就是那一{unit}，点“不入账”，{mend}；不是同一{unit}，把号改对再入账。"),
 		"paper": (f"同一份原件已经记过 {names}，像是同一{unit}。", f"就是同一{unit}，点“不入账”；{other}"),
+		"beside": (f"一起发来的另一处也写着收了这么多，已经记成 {names}，这两处说的是不是同一笔？", f"是同一笔，点“不入账”；{other}"),
 		"alike": (f"账上已经记过同一家、{'同金额' if money else '同样的货'}、日期相近的一{unit}（{names}），像是同一{unit}。", f"就是同一{unit}，点“不入账”；{other}"),
 	}[kind]
 	return {"status": "ask", "kind": kind, "names": [row.name for row in docs], "fact": fact, "then": then, "other": kind != "number",
@@ -186,9 +186,10 @@ def same_one(request: dict, *, lock=False) -> dict:
 		return _ask("voided", me, numbered, books.pay)
 	if days is not None:
 		again = {doc.name for doc in others if {*twins.values()} & {doc.message, *books.hung.get(doc.name, ())}}  # 几条消息记成一张的，登记的是打头那条
-		near = books.fill([doc for doc in others if doc.docstatus != 2 and not clash(me, doc) and (doc.name in again or abs(date_diff(me.day, doc.day)) <= days)])
-		if alike := sorted((doc for doc in near if doc.name in again or doc.what == me.what), key=lambda doc: doc.name not in again):
-			return _ask("paper" if alike[0].name in again else "alike", me, alike, books.pay)
+		beside = {row.get("doc") for row in request["rows"] if row.get("beside")}  # 一起发来的另一处写的钱，不看日期
+		near = books.fill([doc for doc in others if doc.docstatus != 2 and not clash(me, doc) and (doc.name in again or doc.name in beside or abs(date_diff(me.day, doc.day)) <= days)])
+		if alike := sorted((doc for doc in near if doc.name in again or doc.what == me.what), key=lambda doc: (doc.name not in again, doc.name not in beside)):
+			return _ask("paper" if alike[0].name in again else "beside" if alike[0].name in beside else "alike", me, alike, books.pay)
 	# 键只管不重样，认是不是同一笔不看它。页面上录的没有消息，同一次请求再交一遍键不变，写账口认得出是同一次。
 	key = fresh = str(request.get("source_key") or "")
 	bill, serial = {"Delivery Note": "Sales Invoice", "Purchase Receipt": "Purchase Invoice"}.get(doctype), 1  # 货单和一起开的应收应付同一个键

@@ -36,7 +36,7 @@ const from = computed(() => (DATE.test(text(route.query.from)) ? text(route.quer
 const warehouse = computed(() => text(route.query.warehouse))
 const item = computed(() => text(route.query.item))
 const filters = computed(() => ({ from: from.value, to: to.value, warehouse: warehouse.value, item: item.value }))
-const stock = useNativeStock(tab, filters, () => Boolean(erpnextBoot.value?.default_company))
+const stock = useNativeStock(tab, filters, () => Boolean(erpnextBoot.value?.default_company) && !inventoryPages.value.length)
 const stateText = computed(() => nativeStockStateText(stock.state.value, tab.value))
 
 const company = computed(() => erpnextBoot.value?.default_company || '')

@@ -24,16 +24,13 @@ from zoneinfo import ZoneInfo
 import frappe
 from erpnext import get_default_company
 
+from bizhub_erp.production_attention import run_crystal_id
 from bizhub_erp.stock_batch_rules import batch_label
 
 SALES = "erpnext_sales_activity"
 PROCUREMENT = "erpnext_procurement_activity"
 STOCK = "erpnext_inventory"
-RECEIPTS = "erpnext_sales_receipts"  # 企业自己接了“客户回款”这个来源的，用它的说法；没接的这里一笔一件列
-# 统一更正入口新建的单据（如盘点更正单）在来源栏写这个值：它更正的是以前记错的账，不是记账那天发生的业务。
-# 为什么：12-07 更正搬迁旧账建的贵金属盘点单按记账日进了“今天”，被当成当天真盘点（所有者 12-07：
-# “那明明是我们修复 bug 又没真的盘点，你应该记到补记里才对吧”）。据此放进“补记”。
-CORRECTION_SOURCE = "unified_correction"
+CHANGES = "erpnext_changes"
 MAX_DAYS = 31
 
 _DOC_FIELDS = (
@@ -43,19 +40,22 @@ _DOC_FIELDS = (
 	"party", "party_name", "grand_total", "outstanding_amount", "paid_amount", "unallocated_amount",
 	"payment_type", "mode_of_payment", "due_date", "payer_entity", "po_no", "lr_no", "lr_date",
 	"bill_no", "bill_date", "invoice_no", "direction", "is_return", "update_stock", "per_billed", "per_received",
-	"operation", "operator",
+	"operation", "operator", "purpose", "stock_entry_type", "voucher_type", "total_debit",
 )
 _PAIR_FIELDS = {
 	"Sales Invoice": ("Delivery Note", "delivery_note", "dn_detail", "against_sales_invoice", "si_detail", "customer"),
 	"Purchase Invoice": ("Purchase Receipt", "purchase_receipt", "pr_detail", "purchase_invoice", "purchase_invoice_item", "supplier"),
 }
 _DOCTYPES = {
-	SALES: {"Sales Invoice": "posting_date", "Delivery Note": "posting_date", "VAT Invoice": "posting_date"},
-	PROCUREMENT: {"Purchase Invoice": "posting_date", "Purchase Receipt": "posting_date",
-				  "Purchase Order": "transaction_date", "Payment Entry": "posting_date", "VAT Invoice": "posting_date"},
+	SALES: {"Sales Invoice": "posting_date", "Delivery Note": "posting_date", "Sales Order": "transaction_date",
+			"Payment Entry": "posting_date", "VAT Invoice": "posting_date"},
+	PROCUREMENT: {"Purchase Invoice": "posting_date", "Purchase Receipt": "posting_date", "Purchase Order": "transaction_date",
+				  "Payment Entry": "posting_date", "VAT Invoice": "posting_date", "Journal Entry": "posting_date"},
 	STOCK: {"Stock Entry": "posting_date", "Stock Reconciliation": "posting_date",
 			"Subcontracting Order": "transaction_date", "Subcontracting Receipt": "posting_date"},
 }
+# 自己没有“登记”那一行、但改了要让人看见的。
+_EDITED_IN_PLACE = ("Production Run", "Work Order", "Customer", "Supplier", "Item", "Item Price")
 _NATIVE_MODULES = {STOCK: "inventory", SALES: "sales", PROCUREMENT: "procurement"}
 _TABLE_FIELDS = ("items", "service_items")
 
@@ -75,9 +75,8 @@ class Window:
 
 @dataclass
 class Hooks:
-	"""企业钩子给的：库存单来源、分类、明细补充、数量说法、退货归并。都不给就只按通用说法。"""
+	"""企业钩子给的：分类、明细补充、数量说法、退货归并。都不给就只按通用说法。"""
 
-	stock_source: Callable[[dict], str] | None = None
 	classify: Callable[[str, dict, tuple | None], tuple | None] | None = None
 	prepare_line_facts: Callable[[list], Callable | None] | None = None
 	child_rows: Callable[[str, dict, list], list] | None = None
@@ -262,7 +261,11 @@ def _activity_group(doctype, doc, scope, hooks):
 			"Purchase Receipt": ("procurement_batch", "采购退货" if returning else "采购到货", ""),
 			"Purchase Order": ("purchase_order", "采购下单", ""),
 			"Payment Entry": ("sales_payment", "收款", "") if scope == SALES else ("purchase_payment", "付供应商", ""),
-			"Stock Reconciliation": ("Stock Reconciliation", "库存盘点", ""),
+			"Sales Order": ("sales_order", "客户下单", ""),
+			"Journal Entry": ("journal_entry", frappe._(doc.get("voucher_type"), lang="zh"), ""),
+			# 仓库之间挪货不列（所有者 12-01：内部调拨隐藏）；委外发料和它挂的委外订单说的是同一次实物移动，只列订单。
+			"Stock Entry": None if doc.get("purpose") == "Material Transfer" or doc.get("subcontracting_order") else ("Stock Entry", frappe._(doc.get("stock_entry_type"), lang="zh"), ""),
+			"Stock Reconciliation": ("Stock Reconciliation", "库存调账", ""),
 			"Subcontracting Order": ("subcontracting_order", "委外发出", ""),
 			"Subcontracting Receipt": ("subcontracting_receipt", "转下一家" if passed_on else "委外回库", ""),
 		}.get(doctype)
@@ -282,8 +285,6 @@ def _read_activity_documents(company, scope, doctypes, draft_filters, hooks, win
 	for doctype, day_field in doctypes.items():
 		if target and target[0] != doctype:
 			continue
-		if doctype == "Stock Entry" and not hooks.stock_source:
-			continue
 		if not can_read(doctype):
 			# 本人没有这类单据的读权限：整类不看，不算没读全。
 			continue
@@ -295,9 +296,11 @@ def _read_activity_documents(company, scope, doctypes, draft_filters, hooks, win
 						   else [["party_type", "=", "Supplier"], ["payment_type", "=", "Pay"]])
 		if doctype == "Purchase Order":
 			filters.append(["is_subcontracted", "=", 0])
-		if doctype in _PAIR_FIELDS:
+		if doctype in _PAIR_FIELDS or doctype == "Journal Entry":
 			# 期初应收应付是开账前的旧账，不算当天买卖（所有者 12-23 定，和账本自带销售分析、采购分析同一口径）。
 			filters.append(["is_opening", "=", "No"])
+		if doctype == "Stock Reconciliation":
+			filters.append(["purpose", "!=", "Opening Stock"])
 		visible = [["docstatus", "=", 0 if draft_filters else 1]]
 		if target:
 			selections = [filters + [["name", "=", target[1]], ["docstatus", "in", [0, 1, 2] if draft_filters else [1, 2]]]]
@@ -306,18 +309,16 @@ def _read_activity_documents(company, scope, doctypes, draft_filters, hooks, win
 			statuses = visible if draft_filters else [["docstatus", "in", [1, 2]]]
 			for day in ([] if window.by_registration else [day_field, "bill_date"] if doctype == "Purchase Invoice" else [day_field]):
 				selections.append(filters + statuses + [[day, "between", [day_start, day_end]]])
-			if not draft_filters:
-				selections.append(filters + [["docstatus", "=", 2], *stamp_range("modified")])
-		fields = ["name", "bizhub_source_key", "bizhub_source"] if doctype == "Stock Entry" else ["name"]
-		names = {}
-		for selection in selections:
-			for row in read_list(doctype, fields=fields, filters=selection):
-				if doctype == "Stock Entry" and not _activity_group(doctype, row, scope, hooks):
-					continue
-				names[row["name"]] = None
+			selections.append(filters + [["voided", "=", 1] if draft_filters else ["docstatus", "=", 2], *stamp_range("modified")])
+		names = dict.fromkeys(row["name"] for selection in selections for row in read_list(doctype, fields=["name"], filters=selection))
 		docs = read_documents(doctype, names)
-		entries.update({(doctype, name): docs[name] for name in names if name in docs})
-	return entries
+		entries.update({(doctype, name): docs[name] for name in names if name in docs and _activity_group(doctype, docs[name], scope, hooks)})
+	# 从没入过账、只是丢弃的草稿不算一件事：自带的“丢弃”和作废落在同一个状态，真作废的才有“从已提交到已作废”那条自带修改记录（#5098）。
+	gone = {name for (_doctype, name), doc in entries.items() if doc["docstatus"] == 2}
+	booked = gone and {*frappe.get_all("Version", filters={"ref_doctype": ["in", list(doctypes)], "docname": ["in", gone],
+		"data": ["like", '%["docstatus",1,2]%']}, pluck="docname"),  # 盘点单的修改记录是后来才打开的，早先作废的看冲掉的库存流水
+		*frappe.get_all("Stock Ledger Entry", filters={"voucher_no": ["in", gone], "is_cancelled": 1}, pluck="voucher_no")}
+	return {key: doc for key, doc in entries.items() if key[1] not in gone or key[1] in booked}
 
 
 def _child_values(doc, fieldname):
@@ -413,24 +414,20 @@ def _received(row):
 def _shown_rows(doctype, doc, rows):
 	"""一件货在单据里只列一次。
 
-	ERPNext 的“重新包装”（Repack）库存单把同一批货记成一行出（源仓）、一行进（目标仓）：换批次的移库只能这样记。
-	两行是同一件货，动态只列进的那一行（变成了什么、去了哪）。为什么：12-07 委外外发每件列了两遍，标题克数也翻倍，
+	ERPNext 的“重新包装”（Repack）、组装完工（Manufacture）把用掉的记一行出、做成的记一行进：换批次的移库也只能这样记。
+	动态只列进的那一行（变成了什么、去了哪）。为什么：12-07 委外外发每件列了两遍，标题克数也翻倍，
 	所有者以为账重复记了两遍；账本身没重复。"""
-	if doctype == "Stock Entry" and doc.get("purpose") == "Repack":
+	if doctype == "Stock Entry" and doc.get("purpose") in ("Repack", "Manufacture"):
 		return [row for row in rows if row.get("t_warehouse")]
 	return rows
-
-
-def _is_stocktake_correction(doctype, doc):
-	return doctype == "Stock Reconciliation" and doc.get("bizhub_source") == CORRECTION_SOURCE
 
 
 def _stocktake_change(row):
 	return Decimal(str(row.get("current_qty") or 0)), Decimal(str(row.get("qty") or 0))
 
 
-def _correction_summary(doc, uom_of):
-	"""更正入口建的盘点更正单：标题只说账面差额，不说盘后总数；明细逐行写“账面 现在 → 改成”。
+def _stocktake_summary(doc, uom_of):
+	"""盘点单：标题只说账面差额，不说盘后总数；明细逐行写“账面 现在 → 改成”。
 
 	为什么：盘点单每行记的是盘后数量，合计是这些货的全部账面（如贵金属盘点更正单账面总重数千克），
 	真正改动的只是差额（如几十克）；把盘后总数当成当天的量会被误看成当天新盘入几千克。"""
@@ -458,6 +455,14 @@ def _rejected_summary(lines):
 	good = _quantity_summary([line for line in lines if line["uom"] in units])
 	bad = _quantity_summary([{**line, "qty": line.get("rejected_qty")} for line in lines])
 	return "（" + "，".join(f"{word} {text}" for word, text in (("良品", good), ("次品", bad)) if text) + "）"
+
+
+def accounts_of(*roles):
+	return frappe.get_all("Has Role", filters={"role": ["in", roles], "parenttype": "User"}, pluck="parent")
+
+
+def _is_void(doc):
+	return doc["docstatus"] == 2 or bool(doc.get("voided"))
 
 
 def _message_source(doc):
@@ -506,7 +511,7 @@ def _project_native(scope, module, records, hooks, vat, enhance_line, agent_kind
 		facts = []
 		for row in child_rows:
 			line = line_facts(row)
-			if _is_stocktake_correction(dt, record):
+			if dt == "Stock Reconciliation":
 				before, after = _stocktake_change(row)
 				line["spec"] = " ".join(filter(None, (line["spec"], f"账面 {plain_number(before)} → {plain_number(after)}")))
 			if dt == "Purchase Invoice" and row.get("pr_detail") in receipt_lines:   # 应付单只记良品，实收和次品在收货单上
@@ -556,21 +561,22 @@ def _project_native(scope, module, records, hooks, vat, enhance_line, agent_kind
 								   for dt, record in records if dt == "Sales Invoice") else "部分开票")
 	if kind == "procurement_batch" and {dt for dt, _ in records} >= {"Purchase Invoice", "Purchase Receipt"}:
 		tags.extend(("已到货", "已记应付"))
-	cancelled = doc["docstatus"] == 2
+	cancelled = _is_void(doc)
 	action = "cancelled" if cancelled else "amended" if doc.get("amended_from") else "submitted"
-	correction = doc.get("bizhub_source") == CORRECTION_SOURCE
-	if correction:
-		label = "盘点更正" if doctype == "Stock Reconciliation" else "更正旧账"
+	# 总管、值班代记、又没有原消息的盘点单是改以前记错的账，没有真去盘，进改账那天的“补记”，不算那天的业务（所有者 12-07：
+	# “那明明是我们修复 bug 又没真的盘点，你应该记到补记里才对吧”）。
+	correction = doctype == "Stock Reconciliation" and not sources and doc["owner"] in accounts_of("BizHub 值班台", "BizHub 任务服务")
 	arrived = [{**line, "qty": line.get("received_qty") or line["qty"]} for line in lines]
-	quantity = ("" if allowance else _correction_summary(doc, lambda row: line_facts(row)["uom"]) if _is_stocktake_correction(doctype, doc)
+	quantity = ("" if allowance else frappe.get_cached_value("Account", doc.get("title"), "account_name") or doc.get("title") if doctype == "Journal Entry"
+				else _stocktake_summary(doc, lambda row: line_facts(row)["uom"]) if doctype == "Stock Reconciliation"
 				else (hooks.quantity_summary(arrived, service) if hooks.quantity_summary
 					  else _quantity_summary([line for line in arrived if line not in amount_only])) + _rejected_summary(lines))
 	screen_label = hooks.screen_label(doctype, label) if hooks.screen_label else label
-	screen = " · ".join(filter(None, (screen_label, quantity, *tags)))
+	screen = " · ".join(filter(None, (screen_label, quantity or (doc.get("party_name") if doctype == "Payment Entry" else ""), *tags)))
 	headline = " · ".join(filter(None, (label, quantity)))
 	amounts = [record["grand_total"] for dt, record in records
 			   if dt == doctype and record.get("grand_total") is not None]
-	amount = doc.get("paid_amount") if doctype == "Payment Entry" else sum(amounts) if amounts else None
+	amount = doc.get("paid_amount") if doctype == "Payment Entry" else sum(amounts) if amounts else doc.get("total_debit")
 	recorded_at = _stamp(doc["modified"] if cancelled else doc["creation"])
 	if not cancelled:
 		recorded_at = max(_stamp(record["creation"]) for _, record in records)
@@ -591,7 +597,6 @@ def _project_native(scope, module, records, hooks, vat, enhance_line, agent_kind
 		headline=headline, screen_text=screen, belt_amount=amount, source_keys=sorted(sources),
 		native_document=_public_document(doctype, doc, lines), related_documents=related[1:], activity_tags=tags,
 		content={"title": label, "business_summary": headline, "details": [], "subjects": [], "content_status": "expanded"},
-		# 更正旧账的单在改账那天进“补记”一组（见 CORRECTION_SOURCE），不算那天的业务。
 		**({"correction": True, "is_late_entry": True} if correction else {}),
 	)
 
@@ -685,6 +690,11 @@ def _read_native_events(company, scope, module, doctypes, draft_filters, hooks, 
 				groups[parent] = records
 			claimed_by.update({record[1]["name"]: parent for record in records})
 			hidden.update((movement_type, row["name"]) for row in linked)
+		# 下单当天就发了货、开了单的，一笔买卖只列发货那一行。
+		for (dt, _), doc in documents.items():
+			if dt in ("Sales Invoice", "Delivery Note") and doc["docstatus"] == 1:
+				orders = {("Sales Order", row.get("against_sales_order") or row.get("sales_order")) for row in doc.get("items") or ()}
+				hidden.update(key for key in orders & documents.keys() if documents[key].get("transaction_date") == doc.get("posting_date"))
 		if scope == SALES and hooks.return_group:
 			# 一次实物退货跨几张原销售单时会开几张红字发票，按同一次退货并成一件。
 			cases = {}
@@ -704,22 +714,17 @@ def _read_native_events(company, scope, module, doctypes, draft_filters, hooks, 
 	else:
 		vat = {}
 		business_keys = {}
-		for key, doc in sorted(documents.items(), key=lambda item: item[0][0] == "Stock Entry"):
+		for key, doc in documents.items():
 			dt, _ = key
 			kind, label, _ = _activity_group(dt, doc, scope, hooks)
-			source = (hooks.stock_source(doc) if dt == "Stock Entry"
-					  else doc.get("bizhub_source") or doc.get("source_detail") or doc.get("bizhub_source_key"))
-			# 更正入口建的单一张一件：所有更正单的来源都写同一个值，按来源并会把同一天不相干的更正硬并成一件，
-			# 标题还只算第一张的差额。
-			if not source or doc["docstatus"] == 2 or doc.get("bizhub_source") == CORRECTION_SOURCE:
+			source = doc.get("bizhub_source") or doc.get("source_detail") or doc.get("bizhub_source_key")
+			# 盘点单一张一件：按来源并，标题只算第一张的差额。
+			if not source or _is_void(doc) or dt == "Stock Reconciliation":
 				continue
 			day = doc.get("posting_date") or doc.get("transaction_date") or doc.get("business_date")
 			identity = (kind, label, day, source)
 			if identity in business_keys:
-				parent = business_keys[identity]
-				# 委外原生单据和库存单说的是同一次实物移动。
-				if parent[0] == dt:
-					groups.setdefault(parent, []).append((dt, doc))
+				groups.setdefault(business_keys[identity], []).append((dt, doc))
 				hidden.add(key)
 			else:
 				business_keys[identity] = key
@@ -753,6 +758,108 @@ def native_source(scope, module, doctypes, draft_filters=()):
 	return read
 
 
+def _said_changes(doc, versions):
+	"""自带修改记录说成人话：只说人填的栏，跟着重算的不说（订单改明细，账本只记下合计，就说合计；原单修订后税票、核销跟着换单号的也不说）；
+	一天改几次并成从头到尾。"""
+	cells, rows = {}, defaultdict(int)
+
+	def note(where, meta, changes):
+		for key, before, after in changes:
+			cell = meta.get_field(key)
+			if cell and not cell.hidden and key != "reference_name" and not key.startswith("base_") and (not cell.read_only or key in ("total_qty", "grand_total")) and doc.has_permlevel_access_to(key, cell):
+				cells[where, key] = (cell, cells.get((where, key), (cell, before))[1], after)
+
+	def value(cell, raw):
+		if cell.fieldtype == "Check":
+			return "是" if frappe.utils.cint(raw) else "否"
+		if raw in (None, ""):
+			return "空"
+		return frappe._(raw, lang="zh") if cell.fieldtype == "Select" else batch_label(raw).partition("@")[0] if cell.options == "Batch" else plain_number(raw) or str(raw)
+
+	for version in versions:
+		note("", doc.meta, version.get("changed") or ())
+		if doc.doctype in _EDITED_IN_PLACE and doc.doctype != "Production Run":
+			continue  # 往来方、货品的明细行多是读单认名字时自己学的别名
+		for table, index, _name, changes in version.get("row_changed") or ():
+			if (field := doc.meta.get_field(table)) and not field.hidden:
+				note(f"{frappe._(field.label, lang='zh')}第 {index + 1} 行", frappe.get_meta(field.options), changes)
+		for word, count in (("added", 1), ("removed", -1)):
+			for table, _row in version.get(word) or ():
+				if (field := doc.meta.get_field(table)) and not field.hidden:
+					rows[field.label] += count
+	return [where + frappe._(cell.label, lang="zh") + ("" if cell.fieldtype in ("Small Text", "Text", "Long Text", "Text Editor", "Dynamic Link")
+			or cell.fieldtype == "Link" and frappe.get_meta(cell.options).is_submittable  # 不摆内部单号
+			else f" {value(cell, before)}→{value(cell, after)}") for (where, _key), (cell, before, after) in cells.items() if value(cell, before) != value(cell, after)] + [
+		f"{frappe._(label, lang='zh')}{'加' if count > 0 else '减'} {abs(count)} 行"
+		for label, count in rows.items() if count and doc.doctype != "Production Run"]  # 炉次加工序有生长日报那一行
+
+
+def note_stop(doc, _method=None):
+	"""生产工单停下、关闭、重开时，照账本关订单的写法在时间线留一条；账本自己只改状态、不留痕，从哪个口停的都看不出是哪天、谁停的。"""
+	before = doc.get_doc_before_save()
+	if before and before.status != doc.status and doc.docstatus == 1 and {"Stopped", "Closed"} & {before.status, doc.status}:
+		doc.add_comment("Label", frappe._(doc.status))
+		before.status = doc.status  # 同一次办理里后面还会存别的栏，只留一条
+
+
+def changed_source(modules):
+	"""改了已有的记录（没作废重开的），一张单一天一行：改了什么读账本自带的修改记录，关闭、停下、重开读单据自己的状态（#5090）。
+
+	从总管、网页、账本后台哪个口改都一样。提交、作废的那一次有自己的一行，不算。
+	读单每天照日报给炉次添工序、推预计日，日报那一行已经说了，也不算；它把一炉记成“失败”（群里发的 0 克）照列。
+	为什么要有：老板记了一炉提炉报废，账上改了状态，动态里却是空的（12-27）。"""
+	def read(window, _hooks, _agent_kinds):
+		first, last, doctypes, only = window.first, window.last, list(modules), {}
+		if window.activity_ref:
+			scope, _, rest = window.activity_ref.partition(":")
+			day, _, target = rest.partition(":")
+			doctype, _, name = target.partition(":")
+			if scope != CHANGES or not name:
+				return []
+			first = datetime.combine(date.fromisoformat(day), time.min, local_zone())
+			last, doctypes, only = first + timedelta(days=1), [doctype], {"name": name}
+		programs = accounts_of("BizHub 读单服务")
+		span = [["creation", ">=", first.replace(tzinfo=None)], ["creation", "<", last.replace(tzinfo=None)]]
+		closed = {word for status in ("Closed", "Stopped") for word in (status, frappe._(status), frappe._(status, lang="zh"))}
+		edits, states, stamps, writers = defaultdict(list), {}, {}, {}
+		for row in frappe.get_all("Version", fields=["ref_doctype", "docname", "creation", "owner", "data"], order_by="creation asc", filters=[
+				["ref_doctype", "in", doctypes], *([["docname", "=", only["name"]]] if only else ()), *span]):
+			data, key = frappe.parse_json(row.data), (row.ref_doctype, row.docname, row.creation.date())
+			changed = {change[0]: change[2] for change in data.get("changed") or ()}
+			daily = row.ref_doctype == "Production Run" and row.owner in programs and changed.get("status") != "失败"
+			if not daily and not changed.keys() & {"docstatus", "amended_from"}:
+				edits[key].append(data)
+				stamps[key], writers[key] = row.creation, row.owner
+		for row in frappe.get_all("Comment", fields=["reference_doctype", "reference_name", "creation", "content"], order_by="creation asc", filters=[
+				["comment_type", "=", "Label"], ["reference_doctype", "in", doctypes], *([["reference_name", "=", only["name"]]] if only else ()), *span]):
+			before = {"comment_type": "Label", "reference_doctype": row.reference_doctype, "reference_name": row.reference_name, "creation": ["<", row.creation]}
+			if row.content in closed or frappe.db.get_value("Comment", before, "content", order_by="creation desc") in closed:
+				key = row.reference_doctype, row.reference_name, row.creation.date()
+				states[key], stamps[key] = frappe._(row.content, lang="zh") if row.content in closed else "重新打开", row.creation
+		items = []
+		for (doctype, name, day), stamp in stamps.items():
+			if not frappe.db.exists(doctype, name) or not frappe.has_permission(doctype, "read", name):
+				continue
+			doc, state = frappe.get_doc(doctype, name), states.get((doctype, name, day))
+			if doc.get("company") and doc.company != get_default_company():
+				continue
+			said = ([frappe._(doctype, lang="zh") + state] if state else []) + _said_changes(doc, edits[doctype, name, day])
+			if not said or doc.docstatus == 2 or (not doc.docstatus and any(doctype in kinds for kinds in _DOCTYPES.values())):
+				continue
+			who = run_crystal_id(doc) if doc.get("run_no") else doc.get("party_name") or frappe._(doc.get_title() or name, lang="zh")
+			if doctype != "Production Run" and doc.get("batch"):  # 加工任务：先说是哪根
+				who = f"{batch_label(doc.batch).partition('@')[0]} {who}"
+			title = f"{who}：{'；'.join(said[:4])}" + (f"，另改 {len(said) - 4} 处" if len(said) > 4 else "")
+			items.append(activity_item(
+				key=f"{CHANGES}:{day}:{doctype}:{name}", module=modules[doctype], action="field_changed", business_date=day,
+				recorded_at=_stamp(stamp), source_ref=f"erpnext:{doctype}:{name}", evidence_refs=[f"erpnext:{doctype}:{name}"],
+				registered_by="ai" if writers.get((doctype, name, day)) in programs else "human", headline=title, screen_text=title, closed=bool(state),
+				native_document=_public_document(doctype, _document(doc.as_dict()), []),
+				content={"title": frappe._(doctype, lang="zh"), "business_summary": title, "details": [], "subjects": [], "content_status": "expanded"}))
+		return items
+	return read
+
+
 @dataclass(frozen=True)
 class _Targeted:
 	window: Window
@@ -774,8 +881,8 @@ class _Targeted:
 # ---- 汇总：各来源读一遍，按登记时间排，分出补记 ----
 
 def project_calendar(items, *, first, last):
-	"""“补记”一组：这几天补录、业务日期在前的单，和这几天用更正入口改旧账的单（``correction``，见
-	``CORRECTION_SOURCE``）。更正单的记账日就是改账那天，但它不是那天的业务，不算进当天。"""
+	"""“补记”一组：这几天补录、业务日期在前的单，和这几天代改旧账的盘点单（``correction``）：
+	它的记账日就是改账那天，但不是那天的业务，不算进当天。"""
 	late, regular = [], []
 	for item in items:
 		bucket = late if (item.get("is_late_entry") and item.get("business_date")
@@ -804,11 +911,12 @@ def read_activity(*, from_date: date, to_date: date, activity_ref: str | None = 
 	agent_kinds = frozenset(part.agent_source_kinds)
 	sources = [*part.sources]
 	modules = {**_NATIVE_MODULES, **part.native_modules}
-	# 企业自己没接收款来源的，公司动态里原来只见付款、不见收款，直接记进来的一笔都看不到（#4795 走查）。
-	doctypes = {**_DOCTYPES, SALES: {**_DOCTYPES[SALES], "Payment Entry": "posting_date"}} if RECEIPTS not in dict(part.sources) else _DOCTYPES
-	sources.extend((scope, native_source(scope, modules[scope], doctypes[scope])) for scope in (STOCK, SALES, PROCUREMENT))
+	sources.extend((scope, native_source(scope, modules[scope], _DOCTYPES[scope])) for scope in (STOCK, SALES, PROCUREMENT))
 	sources.extend((source["key"], native_source(source["key"], source["module"], source["doctypes"], source.get("draft_filters") or ()))
 				   for source in part.draft_sources)
+	sources.append((CHANGES, changed_source({
+		**dict.fromkeys(_EDITED_IN_PLACE, "changes"), **{doctype: modules[scope] for scope in _DOCTYPES for doctype in _DOCTYPES[scope]},
+		**{doctype: source["module"] for source in part.draft_sources for doctype in source["doctypes"]}})))
 	items, states = [], {}
 	for key, read in sources:
 		try:
@@ -817,6 +925,9 @@ def read_activity(*, from_date: date, to_date: date, activity_ref: str | None = 
 			frappe.log_error(title="公司动态来源没读到", message=f"{key}: {frappe.get_traceback()}")
 			states[key] = {"status": "unknown", "count": None, "error": type(exc).__name__}
 			continue
+		if key == CHANGES:  # 当天新开、作废重开的已经有自己那一行；关闭那一下照列
+			shown = {ref for item in items for ref in item["evidence_refs"]}
+			rows = [row for row in rows if row.pop("closed") or row["source_ref"] not in shown]
 		items.extend(rows)
 		states[key] = {"status": "ok", "count": len(rows), "error": None}
 	for item in items:

@@ -47,7 +47,7 @@ class DatasetSpec:
     # 逐行补丁的另一种写法：值是“只列要改的那几行”的行清单，{栏: 每行里指行号的键}；回读只核对列了的行、列了的栏。
     patch_row_fields: Mapping[str, str] = MappingProxyType({})
     # 保存交负责方更正，它自己写改前改后留痕：``async (db, row_id, patch, *, reason, actor)``。
-    owner_edit: Callable[..., Awaitable[BusinessEditImpactOut | None]] | None = None
+    owner_edit: Callable[..., Awaitable[BusinessEditImpactOut | RowNow | None]] | None = None
     # 交给 Owner 更正的数据要作废时，同样交给它自己作废并留痕：``async (db, row_id, *, reason, actor)``；
     # None 表示这类数据的负责方还不支持作废，预览阶段就拦住。
     owner_void: Callable[..., Awaitable[None]] | None = None
@@ -84,6 +84,17 @@ class DatasetSpec:
     @property
     def comparison_kinds(self) -> dict[str, str | Mapping[str, str]]:
         return {**self.field_kinds, **self.row_field_kinds}
+
+
+@dataclass(frozen=True)
+class RowNow:
+    """``owner_edit`` 办完、原来的行号就认不到了时返回它：现在的行号，和按现在那一行该核对的栏；行号空着＝这一行已经撤掉。
+
+    为什么要有：税号的号由“归哪一家”算出，没正式编号的往来方由档名算出，改归属、改名、合并以后原号就没了；
+    照原号去读必然读不到，写对了也报“写后回读不一致”（12-27 合并两家往来方，两步都这样）。"""
+
+    row_id: int | str | None = None
+    fields: Mapping[str, Any] = MappingProxyType({})
 
 
 @dataclass(frozen=True)
@@ -425,7 +436,9 @@ def _patch_field_value(spec: DatasetSpec, field: str, values: Mapping[str, Any],
                         for item in (value, patch.get(field)))
         if isinstance(rows, list) and isinstance(wanted, list):
             # 只列要改的那几行：按行号挑出这几行、只留列了的栏，跟这次要写的同样形状再比。
-            by_key = {str(row.get(key)): row for row in rows if isinstance(row, Mapping)}
+            # 看到的原值常照通用更正把行号写成 row、照账本写成 name，也认：不认就成了“记录已经被改过”，越改越偏（#5043）。
+            lines = [(row.get(key) or row.get("row") or row.get("name"), row) for row in rows if isinstance(row, Mapping)]
+            by_key = {str(line): {**row, key: line} for line, row in lines}
             return [{name: (by_key.get(str(row.get(key))) or {}).get(name) for name in row}
                     if isinstance(row, Mapping) else row for row in wanted]
     return value
@@ -593,7 +606,7 @@ async def _relay_edit(
     if normalized and spec.check:
         impacts += await spec.check(db, row_id, original, normalized)
     if not any(item.level == "block" for item in impacts):
-        impacts += await _rehearse(lambda: run("preview", "preview"))
+        impacts += await _rehearse(lambda: run("preview", editor))  # 谁办的照实带：老板定过的数，凭原件改在预览就拦下
     block = next((item for item in impacts if item.level == "block"), None)
     kinds = spec.comparison_kinds
     preview_hash = _fingerprint({
@@ -610,13 +623,15 @@ async def _relay_edit(
         raise BusinessEditError(block.message, code=block.code)
     _confirm(expected_preview_hash, preview_hash)
     _check_seen(spec, fields, await _row_values(db, spec, row_id, fresh=True) or {}, seen)  # 试办这几秒里没被别人改过
-    await _owner(lambda: run(reason, editor, **({"expected_digest": seen["content_digest"]}
-                                               if spec.requires_content_digest and not void else {})))
-    if void:
+    done = await _owner(lambda: run(reason, editor, **({"expected_digest": seen["content_digest"]}
+                                                      if spec.requires_content_digest and not void else {})))
+    now = done if isinstance(done, RowNow) and not void else None
+    if void or now and now.row_id is None:
         await db.commit()
         return {**ref, "mode": "apply", "row_key": row_key, "readback": {"voided": True}, "readback_verified": True}
     # 作废＋修订过一次，这一行的号跟着变：照同一个翻号认到现在的号再比。
-    read_key, expected = await _own_refs(db, spec, row_key, normalized)
+    read_key, expected = ((row_key_for(spec, now.row_id), dict(now.fields)) if now
+                          else await _own_refs(db, spec, row_key, normalized))
     persisted = await _row_values(db, spec, _row_id(spec, read_key), fresh=True)
     if persisted is None or (wrong := _different(spec, expected, persisted, expected)):
         raise _mismatch("目标行不存在" if persisted is None else "、".join(_label(spec, field) for field in wrong))
@@ -687,6 +702,7 @@ async def run_owner_correction_relay(
     owner_quote: str,
     relay_agent: str = "",
     relay_session_ref: str | None = None,
+    owner_words: str = "",
     mode: str = "preview",
     expected_preview_hash: str | None = None,
     void: bool = False,
@@ -699,6 +715,7 @@ async def run_owner_correction_relay(
     """改、作废、补记已入账数据的唯一入口（外部工具与云端值班台共用）：先署名，再预览或执行。
 
     执行必须带预览给的 ``preview_hash``：原值、要改的内容、影响任何一样变了就拒收。
+    ``owner_words``：老板那句话的评论号，跟在署名后面，账本把修改记录指到那条待办（``document_change.said_by``）。
     ``use_current_names``：给的单号是从现站读的，原样用；不给按换站前的原单号认（值班续办老单）。
     """
 
@@ -712,12 +729,13 @@ async def run_owner_correction_relay(
     editor, basis = await relay_attribution(
         None, relay_agent=relay_agent, owner_quote=owner_quote, evidence_message_ids=evidence_message_ids,
         action="补记" if create else "作废" if void else "更正", evidence_mail_ids=evidence_mail_ids, requested_by=requested_by)
+    editor = f"{editor}:{owner_words}" if owner_words else editor
     session_note = str(relay_session_ref or "").strip()[:160]
     reason = f"{basis}；会话 {session_note}" if session_note else basis
     if spec.change_documents is not None:
         change = {"void": True} if void else {"patch": patch}
         steps = patch["steps"] if create and set(patch) == {"steps"} else [change if create else {"row_key": row_key, **change}]
-        # 单据时间线是给老板看的，只写为什么；谁代办、凭哪几条来源、哪个会话随署名交过去，账本藏进那条留言的标签里（#4863）。
+        # 单据时间线是给老板看的，只写为什么；谁代办、凭哪几条来源、哪个会话随署名交过去，记在账本自带的修改记录里（#4863）。
         said = ("看了原件" if evidence_message_ids or evidence_mail_ids
                 else "老板说" if str(requested_by).strip().lower() == OWNER_REQUESTER else f"{str(requested_by).strip()}提的")
         return await spec.change_documents(steps, actor=f"{editor}；{reason}", reason=f"{said}：{owner_quote.strip()}",

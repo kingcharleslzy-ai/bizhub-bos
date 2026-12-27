@@ -246,28 +246,37 @@ def _latest_file_time(paths: list[Path]) -> datetime | None:
 
 def _office_sync_result(logs: Path) -> tuple[str, str, datetime | None]:
     # 唯一定时入口分别追加轮次摘要和失败记录，手投也会改索引，不能用文件时间证明同步成功。
-    def last(stream: str) -> dict:
+    def last(stream: str, key: str) -> dict:
         try:
             with (logs / f"sync.{stream}.log").open("rb") as file:
                 file.seek(max(0, file.seek(0, 2) - 65536))
-                row = json.loads(file.read().splitlines()[-1])
-                return row if isinstance(row, dict) else {}
-        except (OSError, ValueError, IndexError):
+                return next((row for line in reversed(file.read().splitlines()) if (row := json.loads(line)).get(key)), {})
+        except (OSError, ValueError, AttributeError):
             return {}
 
-    summary, error = last("stdout"), last("stderr")
+    # 只重读指定几份的那种不去员工电脑，小结里没有来源，不算一趟；算进去页面上这一行会整个不见。
+    summary, error = last("stdout", "sources"), last("stderr", "started")
     finished = _parse_datetime(summary.get("finished"))
+    sources = [r for r in summary.get("sources") or [] if isinstance(r, dict)]
+    states = {r.get("status") for r in sources}
+    # 少读了要说：哪几份、为什么、怎么办，跟着这一行走，不另开提醒（#5037）。
+    names = [name for r in sources for name in r.get("too_large") or ()]
+    large = (f"有 {len(names)} 份太大没读：{'、'.join(names[:5])}{' 等' if len(names) > 5 else ''}。"
+             f"一份最多 {max(r.get('limit_mb') or 0 for r in sources)} MB，拆小了放回原处，下一趟自动补上") if names else ""
+
+    def say(result: str) -> str:
+        return f"{result}。{large}" if large else result
+
     if error.get("started") and error["started"] >= str(summary.get("started") or ""):
-        return ("部分失败" if error.get("failures") else "同步失败", "error",
+        return (say("部分失败" if error.get("failures") else "同步失败"), "error",
                 _parse_datetime(error.get("finished") or error["started"]))
-    states = {r.get("status") for r in summary.get("sources") or [] if isinstance(r, dict)}
     if not states or not finished:
         return "暂无定时结果", "info", None
     if "offline_skipped" in states:
-        return "来源离线", "notice", finished
+        return say("来源离线"), "notice", finished
     if states != {"synced"} or any((summary.get("counts") or {}).get(k) for k in ("batch_failed", "item_failed")):
-        return "部分失败", "error", finished
-    return "上轮成功", "done", finished
+        return say("部分失败"), "error", finished
+    return large, "done", finished
 
 
 def _overall_status(sources: list[dict[str, Any]]) -> str:
@@ -436,13 +445,13 @@ def build_connector_hub_payload(*, sources: list[dict[str, Any]], local_health_d
     rows = _intake_rows(sw)
 
     office = settings.deploy_path("data", "office-sync")
-    status, meaning, finished = _office_sync_result(office / "logs")
+    note, meaning, finished = _office_sync_result(office / "logs")
     if finished or meaning != "info":  # 从来没同步过的不摆出来
         on = connector_switch_enabled("office_folder_sync", sw)
         activity = _latest_file_time([health_dir / "office_folder_sync.json", office / "index/office_sync_v2_state.sqlite",
                                       office / "index/office_folder_inbox.sqlite"])
         rows.append(_hub_row("office_folder", "办公文件夹", {"done": "ok"}.get(meaning, meaning) if on else "off",
-                             "" if meaning == "done" else status, last_success_at=_iso(finished) if meaning == "done" else None,
+                             note, last_success_at=_iso(finished) if meaning == "done" else None,
                              last_message_at=_iso(activity), switch="office_folder_sync"))
     packs = {one["key"]: one for one in plugins()}
     for src in sources:

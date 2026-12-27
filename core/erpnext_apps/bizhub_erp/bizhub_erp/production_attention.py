@@ -16,7 +16,6 @@ from bizhub_erp.stock_attention import batch_label, batches, stock_for_batch
 from bizhub_erp.stock_batch_rules import batch_label as display_batch_label
 
 RUN = "Production Run"
-LATE_BASIS = re.compile(r"(?:^|；)延后日：(\d{4}-\d{2}-\d{2})(?:；|$)")
 
 
 def run_crystal_id(run: dict) -> str:
@@ -43,9 +42,11 @@ def forecast_due_date(run, config):
     if not expected or system not in (cfg.get("systems") or ()):
         return None
     if cfg.get("secondarySystem") and system == cfg["secondarySystem"]:
-        basis = LATE_BASIS.search(run.get("forecast_basis") or "")
+        # 到期日就存在这一栏：按样本推算时一并写下，人改了预计日跟着挪（production_runs）；没推算过的才按开始日加固定天数。
+        if due := day(run.get("bizhub_forecast_attention_date")):
+            return due
         start = day(run.get("start_date"))
-        deadline = day(basis[1]) if basis else start + timedelta(days=cfg["secondaryForecastDays"]) if start else None
+        deadline = start + timedelta(days=cfg["secondaryForecastDays"]) if start else None
     else:
         deadline = expected + timedelta(days=cfg["primaryForecastWindowDays"] + cfg["primaryForecastGraceDays"])
     return deadline + timedelta(days=1) if deadline else None

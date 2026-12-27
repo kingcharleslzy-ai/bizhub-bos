@@ -1251,76 +1251,6 @@ def _enrich_facts_from_formal_context(
                     facts.get("notes"),
                     f"来源未写规格；按客户订单 PO {po_number} 唯一规格闭合",
                 )
-    if (
-        spec.compiler_key == "procurement_payment"
-        and facts.get("business_classification") != "expense"
-    ):
-        procurement_rows = [
-            row
-            for result in formal_context
-            if isinstance(result, dict)
-            for row in result.get("rows") or []
-            if isinstance(row, dict)
-            and row.get("line_ref")
-        ]
-        numeric_closed_rows = [
-            row
-            for row in procurement_rows
-            if isinstance(row.get("payment_numeric_closure"), dict)
-            and row["payment_numeric_closure"].get("basis")
-            == "supplier_date_payment_percentage_amount"
-        ]
-        numeric_closed_row = (
-            numeric_closed_rows[0]
-            if len(procurement_rows) == 1 and len(numeric_closed_rows) == 1
-            else None
-        )
-        supplier_name, supplier_count, _ = _unique_formal_default(
-            formal_context,
-            "supplier",
-        )
-        supplier_party_id, party_count, _ = _unique_formal_default(
-            formal_context,
-            "supplier_party_id",
-        )
-        procurement_id, procurement_count, _ = _unique_formal_default(
-            formal_context,
-            "procurement_id",
-        )
-        line_ref, line_ref_count, _ = _unique_formal_default(
-            formal_context,
-            "line_ref",
-        )
-        if supplier_count == 1 and supplier_name not in (None, ""):
-            facts["supplier_name"] = str(supplier_name)
-        if party_count == 1 and supplier_party_id is not None and facts.get("supplier_party_id") is None:
-            facts["supplier_party_id"] = int(supplier_party_id)
-        if procurement_count == 1 and procurement_id is not None:
-            # This is a server-selected formal relation, not a model fact.
-            # Carrying its exact ID keeps Owner preview bound to the unique
-            # procurement selected by the deterministic context query instead
-            # of reopening a broad supplier/material search.
-            facts["procurement_id"] = int(procurement_id)
-        if line_ref_count == 1 and line_ref:
-            # 通用单据行引用：切换后新采购行只有它（没有整数号），老行两样都有。
-            facts["purchase_line_ref"] = str(line_ref)
-        if numeric_closed_row is not None:
-            # The image material wording may contain a one-character OCR
-            # error.  Only the exact supplier + business date + percentage ×
-            # formal total arithmetic is allowed to replace it, and only when
-            # that arithmetic returns one formal procurement row.
-            facts["purchase_line_ref"] = str(numeric_closed_row["line_ref"])
-            if str(numeric_closed_row.get("procurement_id") or "").isdigit():
-                facts["procurement_id"] = int(numeric_closed_row["procurement_id"])
-            # 模型已选定物料时以它为准，不按算式命中的那行改名换物料。
-            if str(numeric_closed_row.get("item_name") or "").strip() and facts.get("material_item_id") is None:
-                facts["item_name"] = str(numeric_closed_row["item_name"])
-            if str(
-                numeric_closed_row.get("material_item_id") or ""
-            ).isdigit() and facts.get("material_item_id") is None:
-                facts["material_item_id"] = int(
-                    numeric_closed_row["material_item_id"]
-                )
     if spec.record_type in warehouse_event_record_types():
         compiler_policy().typed.fill_warehouse_event_formal_semantic(facts, formal_context=formal_context)
     if spec.compiler_key in {
@@ -1962,18 +1892,6 @@ def _semantic_business_risks(
             }
         )
     if record_type == "procurement_payment_evidence":
-        if payload.get("business_classification") == "unknown":
-            risks.append(
-                {
-                    "code": "source_required_field_missing",
-                    "field": "business_classification",
-                    "source_refs": list(source_refs),
-                    "observed_value": "unknown",
-                    "formal_context_summary": "来源尚不能区分实际采购货款与经营费用。",
-                    "message_zh": "付款用途尚未闭合。",
-                    "human_action_zh": "请确认这笔付款的实际用途。",
-                }
-            )
         currency = str(payload.get("currency") or "").strip().upper()
         if currency and currency != "CNY":
             risks.append(

@@ -236,10 +236,15 @@ def run(action, created, created_docs) -> None:
 		_rename(action, execute=True)
 
 
+def numbered_here(doctype) -> bool:
+	"""这个站上，这种主档是不是只能经主档入口带编号建。"""
+	return doctype in NUMBERED_ON_FULL_SITE and full_history_site()
+
+
 def guard_unnumbered_ensure(action) -> None:
 	"""全量历史站上不许绕开取号建客户、供应商、单位。"""
 	doctype = action.get("doctype")
-	if doctype not in NUMBERED_ON_FULL_SITE or not full_history_site():
+	if not numbered_here(doctype):
 		return
 	if not (action.get("doc") or {}).get(ID_FIELDS[doctype]):
 		frappe.throw(f"全量历史站上{doctype} {action.get('name')} 要经主档入口建（带编号），不能顺手建")
