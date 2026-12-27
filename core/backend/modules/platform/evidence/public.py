@@ -50,7 +50,7 @@ def __getattr__(name: str):
         from . import office_archive_sync
 
         return getattr(office_archive_sync, name)
-    if name in {"OFFICE_SYNC_ATTENTION_ROWS", "OFFICE_SYNC_SCOPE", "UNREAD_PARTY", "name_office_party", "statement_wording", "office_sync_attention_behavior", "office_sync_duty_resolved"}:
+    if name in {"OFFICE_SYNC_ATTENTION_ROWS", "OFFICE_SYNC_SCOPE", "name_office_party", "office_sync_attention_behavior", "office_sync_duty_resolved"}:
         from . import office_archive_classification
 
         return getattr(office_archive_classification, name)
@@ -160,9 +160,7 @@ __all__ = [
     "store_cached_preview",
     "OFFICE_SYNC_ATTENTION_ROWS",
     "OFFICE_SYNC_SCOPE",
-    "UNREAD_PARTY",
     "name_office_party",
-    "statement_wording",
     "office_sync_attention_behavior",
     "office_sync_duty_resolved",
     "FolderInboxTransport",

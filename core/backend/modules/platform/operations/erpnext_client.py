@@ -1256,25 +1256,29 @@ def unverified_mode_note(mode: str, notes: str, request: dict[str, Any]) -> str:
 
 def recorded_question(seen: dict[str, Any], **content: Any) -> dict[str, Any]:
     """账本说像是记过（扩展包 ``same_one``，认单只在那一处）：停下来问的那一问，话照它的说。``content`` 是问的时候这一笔的数，数变了那句答复就不算。
-    值班台能照抄的两句都要老板说过话才给；两边都写着号、对上的，“已经记过”它自己就能认。
+    值班台能照抄的两句都要老板说过话才给；两边都写着号、对上的，“已经记过”它自己就能认；这一问自己带了 ``answers`` 的，那几句它也能自己挑。
     为什么：手册写了“没号的问老板”，它还是把同一天同金额的第二笔真付款当重复件点掉了，漏记一笔（样板机 12-26）。"""
     skip = {"已经记过或不用记：不入账": {"disposition": "ignore_source"}}
     other = {f"是另一笔{'，不是已记的 ' if seen['names'] else ''}{'、'.join(seen['names'])}：照记": {"occurrence_decision": "distinct"}} if seen["other"] else {}
-    return {"say": seen["fact"] + seen["then"], "answers": skip if seen["numbered"] else {}, "owner_answers": other if seen["numbered"] else {**skip, **other},
+    return {"say": seen["fact"] + seen["then"], "answers": seen.get("answers") or (skip if seen["numbered"] else {}), "owner_answers": other if seen["numbered"] else {**skip, **other},
             "occurrence_identity": {"voided" if seen["kind"] == "voided" else "recorded": seen["names"], **content}}
 
 
-async def payment_together(message: Any, *, record_type: str, role: str, own: dict[str, Any]) -> dict[str, Any]:
-    """收款、付款交给账本认单时要带的那一份（见 ``read_together``）；``role`` 是往来方在读数里的栏名。"""
+async def payment_together(message: Any, *, record_type: str, role: str, own: dict[str, Any], original: Any = "") -> dict[str, Any]:
+    """收款、付款交给账本认单时要带的那一份（见 ``read_together``）；``role`` 是往来方在读数里的栏名。
+    原单号写的是同一批里那张单的来源号，认准了才当来源号给账本；不在这一批里的数字当单号给，账本找不到会停下问（付款 #5041，收款 #5142）。"""
     from backend.kernel.runtime.public import canonical_decimal_text, finite_decimal
-    from backend.modules.platform.agent_runtime.public import read_together
+    from backend.modules.platform.agent_runtime.public import read_in_one_batch, read_together
 
+    named = str(original or "").strip()
+    number = named.removeprefix("wechat:")
+    batch_mate = await read_in_one_batch(message, f"wechat:{number}", record_type) if number.isdigit() else ""
     known = await read_together(message, record_type=record_type, own=own, amount=canonical_decimal_text(finite_decimal(own["amount"])), beside={"sales_payment": "delivery", "delivery": "sales_payment"}.get(record_type, ""), shape=lambda said: None if "lines" in said and not said.get("received_amount") else {
         "party": said.get(f"{role}_canonical_name") or said.get(f"{role}_code") or "", "amount": str(finite_decimal(said.get("received_amount") or said.get("amount")) or 0),
         "day": str(said.get("payment_date") or said.get("business_date") or "")[:10],
         "number": next((said[key] for key in ("transaction_no", "voucher_no", "bank_reference_no", "reference_no") if said.get(key)), "")})
     correct = known.pop("correct")
-    return {**known, **({"payment_entry": correct} if correct else {})}
+    return {**known, "original": "" if batch_mate else named, "original_message": batch_mate, **({"payment_entry": correct} if correct else {})}
 
 
 def free_line_fields(rate: Any) -> dict[str, Any]:

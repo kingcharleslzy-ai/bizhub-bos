@@ -12,6 +12,7 @@
 import json
 from collections import defaultdict
 from types import SimpleNamespace
+from unicodedata import normalize
 
 import frappe
 from frappe.utils import date_diff, flt
@@ -34,8 +35,8 @@ MESSAGE = "opening:wechat_messages:"  # 群消息在往来记录上的来源键
 
 
 def plain(number) -> str:
-	"""原件的号去掉标点、大小写再比：同一张纸再拍一次，多半只差在写法。"""
-	return "".join(filter(str.isalnum, str(number or ""))).casefold()
+	"""原件的号去掉标点、空格、全半角、大小写再比：同一张纸再拍一次，多半只差在写法。票面上的往来方名称也这么比。"""
+	return "".join(filter(str.isalnum, normalize("NFKC", str(number or "")))).casefold()
 
 
 def _goods(rows) -> list:
@@ -126,7 +127,7 @@ def _ask(kind, me, docs, pay) -> dict:
 		"alike": (f"账上已经记过同一家、{'同金额' if money else '同样的货'}、日期相近的一{unit}（{names}），像是同一{unit}。", f"就是同一{unit}，点“不入账”；{other}"),
 	}[kind]
 	return {"status": "ask", "kind": kind, "names": [row.name for row in docs], "fact": fact, "then": then, "other": kind != "number",
-		"numbered": bool(me.number) and all(row.number for row in docs)}
+		"numbered": kind in ("number", "changed", "voided") and bool(me.number) and all(row.number for row in docs)}
 
 
 def same_one(request: dict, *, lock=False) -> dict:
@@ -187,7 +188,8 @@ def same_one(request: dict, *, lock=False) -> dict:
 	if days is not None:
 		again = {doc.name for doc in others if {*twins.values()} & {doc.message, *books.hung.get(doc.name, ())}}  # 几条消息记成一张的，登记的是打头那条
 		beside = {row.get("doc") for row in request["rows"] if row.get("beside")}  # 一起发来的另一处写的钱，不看日期
-		near = books.fill([doc for doc in others if doc.docstatus != 2 and not clash(me, doc) and (doc.name in again or doc.name in beside or abs(date_diff(me.day, doc.day)) <= days)])
+		# 从流水记的那笔写的是流水号，回单印的是回单号，两套号本来不同：同一天、还没有回单的，停下来看原图定（所有者 12-07，#5134）。
+		near = books.fill([doc for doc in others if doc.docstatus != 2 and (not clash(me, doc) or books.pay and me.messages and not doc.message and me.day == doc.day) and (doc.name in again or doc.name in beside or abs(date_diff(me.day, doc.day)) <= days)])
 		if alike := sorted((doc for doc in near if doc.name in again or doc.what == me.what), key=lambda doc: (doc.name not in again, doc.name not in beside)):
 			return _ask("paper" if alike[0].name in again else "beside" if alike[0].name in beside else "alike", me, alike, books.pay)
 	# 键只管不重样，认是不是同一笔不看它。页面上录的没有消息，同一次请求再交一遍键不变，写账口认得出是同一次。

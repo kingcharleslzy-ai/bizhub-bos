@@ -869,6 +869,8 @@ def _preserve_unchanged_case_explanation(previous_raw: str | None, payload: dict
         previous = json.loads(previous_raw or "{}")
     except (TypeError, ValueError):
         return
+    if answered := previous.get("confirmed_distinct_occurrence"):  # 答过“是另一笔”的带着，不然又冒出别的问题时，再答就弹回第一题（#5152）
+        payload.setdefault("confirmed_distinct_occurrence", answered)
     explanation = previous.get("case_explanation")
     if explanation and review_explanation_material_digest(previous) == review_explanation_material_digest(payload):
         payload["case_explanation"] = explanation

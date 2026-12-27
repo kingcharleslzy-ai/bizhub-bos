@@ -31,10 +31,10 @@ MAX_STEPS = 6  # 防一次请求失控批量改账
 _EDIT_KEYS = frozenset({"fields", "rows", "status", "docstatus", "rename_to", "merge_into", "files"})
 _CREATE_KEYS = frozenset({"doctype", "fields", "tables", "submit", "from", "offset", "split_batch"})
 _SHAPES = {"fields": dict, "tables": dict, "from": dict, "offset": dict, "split_batch": dict, "rows": list, "files": list}
-# 账号、权限、脚本、工作流、邮件、网站，以及公司、科目、底层流水、值班待办：要改由所有者在运维会话亲口说，不在改单口里办。
-_DENIED_MODULES = frozenset({"Core", "Custom", "Integrations", "Desk", "Workflow", "Email", "Website"})
+# 账号、权限、脚本、工作流、邮件、网站、人事、工资，以及公司、科目、底层流水、值班待办：要改由所有者在运维会话亲口说，不在改单口里办。
+_DENIED_MODULES = frozenset({"Core", "Custom", "Integrations", "Desk", "Workflow", "Email", "Website", "HR", "Payroll"})
 _DENIED_DOCTYPES = frozenset({
-	"Company", "ToDo", "Email Account", "Email Domain", "GL Entry", "Stock Ledger Entry", "Payment Ledger Entry",
+	"Company", "Employee", "ToDo", "Email Account", "Email Domain", "GL Entry", "Stock Ledger Entry", "Payment Ledger Entry",
 	"Account", "Fiscal Year", "Accounting Period", "Currency Exchange", "Version", "Access Log", "Activity Log",
 	"Repost Item Valuation",
 })
@@ -345,7 +345,7 @@ def _allowed(meta, doc=None):
 	if (meta.name in _DENIED_DOCTYPES or meta.module in _DENIED_MODULES and meta.name not in ("Notification", "Note")
 			or meta.name == "Notification" and doc is None
 			or doc and meta.name == "Note" and not doc.public and str(doc.get("bizhub_source_key") or "").startswith("bizhub:")):
-		frappe.throw(f"{_(meta.name)}属账号权限、系统配置、底层流水或值班待办，不在改单口里办")
+		frappe.throw(f"{_(meta.name)}属账号权限、系统配置、人事工资、底层流水或值班待办，不在改单口里办")
 
 
 def _value(meta, key, value, *, creating=False):

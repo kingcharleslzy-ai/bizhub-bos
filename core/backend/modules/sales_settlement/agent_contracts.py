@@ -60,13 +60,13 @@ def agent_contracts(*, identifier_grammar) -> AgentContribution:
                 "payment_date": _TEXT,
                 # 付的是哪张由读单认（和付款的 item_name 一个道理）；没说的才由账本按先后挂。客户说了付哪张、却挂到最早那张，对账就对不上（#5047）。
                 "original": {**_TEXT, "description": (
-                    "这笔钱付的是哪张单：只在客户说了、回单摘要或同组消息写了是哪张（送货单号、订单号、“那批某某的尾款”）时填。"
-                    "在这家没收清的销售发票（Sales Invoice，docstatus=1、outstanding_amount>0，明细行带 delivery_note、sales_order）里对上唯一一张，"
+                    "这笔钱付的是哪张单：只在客户说了、回单摘要或同组消息写了是哪张（送货单号、订单号、“那批某某的尾款”、装箱单上写明付本票）时填。"
+                    "同一批里的那张还没有单号，写它的来源号（照 source_refs 里的写法，一张单占几条来源的写第一条）；以前记过的，在这家没收清的销售发票（Sales Invoice，docstatus=1、outstanding_amount>0，明细行带 delivery_note、sales_order）里对上唯一一张，"
                     "写它的 name；说的是还没发货的订单的定金，写那张销售订单（Sales Order）的 name；notes 写对上的依据。"
                     "没说是哪张、对不上、有几张都可能就留空，不要按金额自己挑，程序会按先后挂")},
                 "paid_earlier": {"type": ["boolean", "null"], "description": (
                     "原件把这笔钱写成以前就付过的（“已预付”“此前已付”），又没写哪天到账，填 true，照常 write，不用自己停下问："
-                    "账本会拿这家的预收、收款、退货去核，对不上由它转人核，不会多记。"
+                    "这家有收款、退货的，先摆给值班台认是哪一笔，不会多记；一笔都没有的照记。"
                     "这次新付的、写明到账日的、内部对账表上的已收款、群里说的已收款，都填 null")},
                 "notes": _TEXT,
             }),

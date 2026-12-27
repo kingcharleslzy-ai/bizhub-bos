@@ -626,7 +626,7 @@ async def _line_differences(erp, lines: list[Line], party_type: str, tolerance) 
         groups[(line.party, _parse_any_date(line.date))].append(line)
     used: set[str] = set()
     parties = {wording: await office_party(erp, wording, party_type) for wording, _ in groups}
-    # 先配认得出名字的；剩下的只剩叫法没登记，那不是账有差错：前后 3 天同金额还没配过的单刚好一张就算对上，不替人往档案写叫法。
+    # 先配认得出名字的；叫法没登记的不算对上，摆出前后 3 天同金额、还没配过的单，是哪家由值班台认：同额的可能是别家的单，漏记的那张就没人知道了。
     for (wording, day), rows in sorted(groups.items(), key=lambda group: parties[group[0][0]] is None):
         party, amounts = parties[wording], [_parse_decimal(row.amount) for row in rows]
         if not (day and all(a is not None for a in amounts)):
@@ -642,8 +642,8 @@ async def _line_differences(erp, lines: list[Line], party_type: str, tolerance) 
         # 同一天几行多半在一张单上：先按合计找，找不到再逐行找。
         for part, want in ([(rows, sum(amounts))] if find(sum(amounts)) else [([row], a) for row, a in zip(rows, amounts)]):
             hits, paid = find(want), all(row.paid for row in part)
-            if not hits or (not party and len(hits) > 1):
-                out.append(f"{wording} {day} 表列 {want}，账上{'前后几天同样金额的有 ' + '、'.join(sorted({str(d[field]) for d in hits})) + '，分不清是哪一张' if hits else '没有对应的单'}"
+            if not hits or not party:
+                out.append(f"{wording} {day} 表列 {want}，账上{'前后几天同样金额的有 ' + '、'.join(sorted({str(d[field]) for d in hits})) + '，请对着原表认是哪一张' if hits else '没有对应的单'}"
                            + ("" if party else f"（{'客户' if party_type == 'Customer' else '供应商'}档案里没有“{wording}”这个叫法）"))
                 continue
             hit = hits[0]
@@ -663,7 +663,6 @@ async def reconcile(erp, decision, item, tolerance, apply, history_from=""):
         # 整张对账单都在起算日以前：老数据只作历史，不比对、不开待办（所有者第二节“老数据只指 2026 年以前”）。
         await close_todo(erp, item, apply, f"整份都在 {history_from} 以前，老记录只作历史，不核")
         return {"status": "before_history_from", "history_from": history_from, "baseline_verified": True}
-    # 开头这句的写法值班台要认往来方（``duty_board._review_documents``），没写的只换成“没写”，不改结构。
     note = (f"{decision.party or '往来方待核'}，{decision.start or '起始日没写'} 至 {decision.end or '截止日没写'}，"
             f"声明金额 {decision.amount or '没写'}，数量 {decision.quantity or '没写'}。{decision.evidence.rstrip('。')}。来源：{source_label(item)}。{_history_note(history_from)}")
     spec = STATEMENTS.get(decision.doctype)
@@ -963,7 +962,7 @@ async def _fallback_voucher_match(erp, decision: Decision, profile, raw_refs: li
         for val, fld in ((qty_v, "total_qty"), (amt_v, "grand_total")):
             if val is not None and len(hits := [d for d in dns if abs(Decimal(str(d.get(fld) or 0)) - val) <= profile.tolerance]) == 1:
                 return "Delivery Note", [{"name": hits[0]["name"]}]
-    if party and amt_v and amt_v > 0 and doc_date and kind in {"VAT Invoice", "Sales Invoice", "Purchase Invoice"}:
+    if party and amt_v and amt_v > 0 and doc_date and kind in {"Sales Invoice", "Purchase Invoice"}:
         inv_dt, p_fld = ("Sales Invoice", "customer") if party[0] == "Customer" else ("Purchase Invoice", "supplier")
         if inv_dt in profile.folders:
             invs = await erp.list(inv_dt, fields=["name", "grand_total", "currency"], live=True,
@@ -1015,7 +1014,14 @@ async def apply_decision(erp, decision, item, profile, apply, services):
     # 单号须在抽出的文字里找得到；看图读出来的没有文字可比，由下面按账上唯一有效单据核。
     refs = list(dict.fromkeys(r for r in raw_refs if textless(str(summary["excerpt"])) or r in evidence or (_clean_ref_token(r) and _clean_ref_token(r) in compact_ev)))
     docs: list[dict[str, Any]] = []
-    if kind in profile.folders and kind != "Batch" and refs and decision.evidence:
+    if kind == "VAT Invoice" and kind in profile.folders:
+        try:
+            docs = await services.record_original(erp, original_name, item["path"].read_bytes(), since=profile.history_from, preview=not apply)
+        except ValueError as exc:
+            return await _open(erp, item, f"{original_name} {exc}。来源：{source_label(item)}", apply=apply)
+        if docs:
+            return await _attach(erp, item, kind, docs, profile, apply, services)
+    if not docs and kind in profile.folders and kind != "Batch" and refs and decision.evidence:
         kind, docs = await _waybill_voucher_match(erp, kind, refs, profile.folders)
         all_matched = [] if docs else [await _resolve_voucher_ref(erp, kind, cref) for cref in refs]
         if all_matched and all(len(m) == 1 for m in all_matched):
@@ -1026,12 +1032,9 @@ async def apply_decision(erp, decision, item, profile, apply, services):
             kind, docs = fb_kind, fb_docs
     if kind == "VAT Invoice" and len(docs) == 1 and (wrong := await _tax_invoice_mismatch(erp, decision, docs[0]["name"], profile.tolerance)):
         return await _open(erp, item, f"{original_name} {wrong}，请核对。来源：{source_label(item)}", apply=apply)
-    if not docs and kind == "VAT Invoice" and refs and _parse_decimal(decision.amount) is not None:
-        # 票号还没登记、账上也没有能挂的单：等发票导入，由导入那一关核，不开待办。为什么：发票和银行流水是所有者分批
-        # 手动导入的（12-23：“发票现在就是我手动同步的 所以 确实会停”），没导到不是差错，也没有该到的日子，每张新票都报一遍只是空等。
-        return await _wait(erp, item, apply, f"发票 {'、'.join(refs)} 还没导入")
     if not docs:
-        return await _open(erp, item, f"{original_name} 未确认唯一有效单据。{decision.evidence}。来源：{source_label(item)}", apply=apply)
+        why = "这张发票账上没有，又没法照票面直接记（读不准、不是本公司的、红字没写原票号，或是起算日以前的老票），请看原件办" if kind == "VAT Invoice" else "未确认唯一有效单据"
+        return await _open(erp, item, f"{original_name} {why}。{decision.evidence}。来源：{source_label(item)}", apply=apply)
     return await _attach(erp, item, kind, docs, profile, apply, services)
 
 
@@ -1111,8 +1114,8 @@ _OFFICE_DUTY_HINT = (
     "5) 常规社保/个税完税证明、工会回单、宣传画册、证照扫描件等一般办公参考：在 readback 中带 'reference_only': True 并 finish(done)；"
     f"整份看清、确定是员工个人私事的，带 'unrelated': True，summary 只写“{UNRELATED}”，进度和结论都不转述内容，待办算取消，下一轮同步会删掉附件和归档副本；拿不准的不算；"
     "6) 读完原件确有未解释账差或往来方冲突：用 duty_board(action='ask') 一句大白话问清所有者；核清和另一条还开着的待办是同一件事（同一批货、同一笔差额），就把后来的这条 finish(outcome='not_needed', readback={'same_as': '<另一条待办编号>'})，summary 写“和 <另一条编号> 是同一件事，在那边跟”，不转关注；"
-    "7) 说明写着“往来方无法唯一确认”的对账表：按货品、日期、金额和账上的单核清是哪一家，用 duty_board(action='note', party='Customer:<账上的客户名>' 或 'Supplier:<供方名>', note='<凭什么认定>') 登记这个叫法并挂到那一家，再接着核；核不清才问所有者；"
-    "8) 所有者已答复同意改账、更正预览却报 target_out_of_scope 或 answer_basis_invalid 这类程序限制：先排除自己传错单号或答复编号，"
+    "7) 说明写着“往来方无法唯一确认”的对账表：按货品、日期、金额和账上的单核清是哪一家，用 duty_board(action='note', party='Customer:<账上的客户名>' 或 'Supplier:<供方名>', note='<凭什么认定>') 登记这个叫法并挂到那一家，再接着核；表里逐行的叫法认不出的，party 后面加上“=表里的叫法”，一个一个登记；核不清才问所有者；"
+    "8) 所有者已答复同意改账、更正预览却报 answer_basis_invalid 这类程序限制：先排除自己传错答复编号，"
     "仍不通就 finish(outcome='dev') 交开发。严禁再 ask 所有者，严禁让所有者在回复里粘贴单号。"
 )
 
@@ -1146,17 +1149,21 @@ def statement_wording(description: Any) -> str:
 
 
 async def name_office_party(db, erp, row: Mapping[str, Any], party: str, *, reason: str) -> None:
-    """值班台核清对账表是哪一家以后：登记表上的叫法，待办挂到那一家。以后同步、改账都按这一家认，不用再问（#4875）。"""
+    """值班台核清对账表是哪一家以后：登记表上的叫法，待办挂到那一家。以后同步、改账都按这一家认，不用再问（#4875）。
+    一份表列了好几家的，写 ``Customer:<客户名>=<表里的叫法>`` 只登记那一行的叫法，待办不挂。"""
     kind, _, name = str(party).strip().partition(":")
-    wording = statement_wording(row["description"])
-    if not wording or kind not in {"Customer", "Supplier"}:
+    name, _, line = name.partition("=")
+    title = statement_wording(row["description"])
+    wording = line or title
+    if not title or kind not in {"Customer", "Supplier"}:
         raise ValueError("只有对账表能挂往来方；party 写 Customer:<账上的客户名> 或 Supplier:<供方名>")
     if wording != UNREAD_PARTY and await office_party(erp, wording, kind) != (kind, name):
         await get_runtime_registry().resolve_capability("master_data_entry.owner-delegation", "add_party_alias")(
             db, doctype=kind, name=name, wording=wording, reason=reason, actor="值班台")
         if await office_party(erp, wording, kind) != (kind, name):
             raise ValueError(f"登记了“{wording}”还是认不出唯一的 {name}，先查这个叫法是不是也登记在别家")
-    await erp.update("ToDo", row["name"], {"reference_type": kind, "reference_name": name})
+    if not line:
+        await erp.update("ToDo", row["name"], {"reference_type": kind, "reference_name": name})
 
 
 async def _resolve_party_name(erp, pt: str, pn: str) -> str | None:

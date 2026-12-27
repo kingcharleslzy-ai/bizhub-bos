@@ -1597,9 +1597,6 @@ def _compile_one_candidate(
         )
 
     effect = _server_effect_for_payload(spec=spec, payload=owner_payload)
-    if record_type == "procurement_invoice" and effect == "context":
-        # 记不记由这里定，读单员不知道，它写的“按票面记”会让人以为账上有了（240 元维修费，12-26，#4791）。
-        evidence_payload["business_purpose"] = policy.procurement_invoice_context_reason_zh
     command_payload = owner_payload
     if record_type == "growth_daily_log" and effect == "write":
         # Visual verification and source-risk rules keep the original row

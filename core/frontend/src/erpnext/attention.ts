@@ -996,8 +996,8 @@ export function attentionTabOf(item: AttentionItem, work: DutyWork | undefined, 
   handledReview: boolean, withTodo = true): AttentionTab | null {
   if (handledReview) return null
   if (asking) return withTodo ? 'todo' : null
-  // 本身是关注的，值班台交了开发仍留在关注（和报表 Attention Board 的 tab_of 同一条；所有者第十节“关注挂着不问不催”）。
-  if (item.technical || work?.state === 'paused' || (work?.state === 'dev' && !item.watched)) return 'anomaly'
+  // 交开发的不管原来是不是关注都进异常，修好为止（和报表 Attention Board 的 tab_of 同一条；所有者 12-27）。
+  if (item.technical || work?.state === 'paused' || work?.state === 'dev') return 'anomaly'
   if (work?.state === 'working') return withTodo ? 'duty' : null
   if (item.watched) return 'watch'
   if (item.review) return withTodo ? (item.waiting ? 'todo' : 'duty') : null

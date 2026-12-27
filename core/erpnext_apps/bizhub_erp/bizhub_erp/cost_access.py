@@ -12,6 +12,7 @@ import frappe
 from erpnext.stock import get_item_details as pricing
 from erpnext.stock import utils
 from erpnext.stock.doctype.quick_stock_balance import quick_stock_balance
+from frappe.desk.form import load, save
 
 _COST = {"valuation_rate", "last_purchase_rate", "gross_profit", "value"}
 
@@ -35,6 +36,25 @@ def _without_cost(official):
 	return answer
 
 
+def _without_history(official):
+	"""打开、存单子时官方一并带回修改记录原文，不认字段级别：改一次订单数量，毛利前后的数就在里面。
+	页面显示的时间线是另一个口，官方已经按级别挡了，所以这里整份不带。官方下一个大版也挡了，升上去就撤。"""
+	@frappe.whitelist(methods=frappe.allowed_http_methods_for_whitelisted_func[official])
+	@wraps(official)
+	def answer(*args, **kwargs):
+		found = official(*args, **kwargs)
+		if frappe.response.get("docinfo") and _hidden():
+			frappe.response["docinfo"]["versions"] = []
+		return found
+
+	return answer
+
+
+getdoc = _without_history(load.getdoc)
+get_docinfo = _without_history(load.get_docinfo)
+savedocs = _without_history(save.savedocs)
+cancel = _without_history(save.cancel)
+discard = _without_history(save.discard)
 get_item_details = _without_cost(pricing.get_item_details)
 get_valuation_rate = _without_cost(pricing.get_valuation_rate)
 get_incoming_rate = _without_cost(utils.get_incoming_rate)

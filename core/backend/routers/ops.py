@@ -73,6 +73,7 @@ async def upload_office_drop_batch(
     claims: dict = Depends(__import__("backend.routers.auth", fromlist=["require_auth"]).require_auth),
 ) -> dict[str, Any]:
     from backend.config import settings
+    from backend.modules.finance_evidence.public import einvoice_intake
     from backend.modules.platform.agent_runtime.public import agent_model_routing, company_rules
     from backend.modules.platform.evidence.public import FolderInboxTransport
     from backend.modules.platform.message_operations.public import connector_switch_enabled
@@ -98,7 +99,8 @@ async def upload_office_drop_batch(
             "office-archive", base_url=settings.supervisor_cliproxy_base_url, api_key=settings.supervisor_cliproxy_api_key,
             model=settings.agent_model, metadata={"agent_id": "office-archive"}, **kw),
         company_rules=lambda: company_rules("office-archive"),
-        attachment_classification=attachment_classification, apply_attachment_classifications=apply_attachment_classifications)
+        attachment_classification=attachment_classification, apply_attachment_classifications=apply_attachment_classifications,
+        record_original=einvoice_intake.record_original)
     try:
         erp = await verified_session_client(claims)
     except PermissionError as exc:
