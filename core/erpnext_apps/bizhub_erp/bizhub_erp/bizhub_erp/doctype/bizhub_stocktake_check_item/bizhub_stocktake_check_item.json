@@ -53,7 +53,7 @@
   },
   {
    "fieldname": "furnace_actual",
-   "label": "炉内实盘",
+   "label": "在用实盘",
    "fieldtype": "Float"
   },
   {

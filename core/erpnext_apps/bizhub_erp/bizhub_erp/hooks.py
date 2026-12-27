@@ -29,6 +29,7 @@ after_migrate = [
     "bizhub_erp.production_permissions.allow_stock_balance_report",
     "bizhub_erp.attention_patrol.keep_run_logs",
     "bizhub_erp.money_common.seed_company_basics",
+    "bizhub_erp.stock_attention.link_metric_units",
     "bizhub_erp.assistants.prepare",
 ]
 # 新装时 fixtures 在 after_install 之后才载入；本应用角色由 seed_missing_records 建好后再补报表角色。
@@ -38,6 +39,7 @@ after_sync = [
     "bizhub_erp.production_permissions.allow_stock_balance_report",
     "bizhub_erp.attention_patrol.keep_run_logs",
     "bizhub_erp.money_common.seed_company_basics",
+    "bizhub_erp.stock_attention.link_metric_units",
     "bizhub_erp.assistants.prepare",
 ]
 
@@ -136,9 +138,10 @@ override_whitelisted_methods = {
 doc_events = {
     "*": {"on_cancel": "bizhub_erp.native_attention.close_cancelled_document_todos",
           "before_insert": "bizhub_erp.ledger_apply.require_assistant_source_key"},
-    "Payment Entry": {"validate": "bizhub_erp.money_common.check_duplicate_payment",
-                      "before_print": "bizhub_erp.bank_proof_attention.print_plain_reference"},
+    "Payment Entry": {"validate": "bizhub_erp.money_common.check_duplicate_payment", "on_cancel": "bizhub_erp.ledger_apply.cancel_expense"},
     "Company": {"on_update": "bizhub_erp.money_common.ensure_company_basics"},
+    "Version": {"before_insert": "bizhub_erp.document_change.tell_why"},
+    "Unreconcile Payment": {"on_submit": "bizhub_erp.document_change.note_unlinked"},
     # 助手改名：写给它的规矩“（只给某某）”在这里跟着改，页面、总管、外面的 AI 改名都走到（#4835）。
     "Flow Agent": {"after_rename": "bizhub_erp.assistants.follow_rename"},
     # 外面的 AI 用本人账号登录：登记时只收跳回本人电脑的地址，原因写在函数里（所有者 12-24，#4834）。
@@ -146,10 +149,21 @@ doc_events = {
     "File": {"after_insert": "bizhub_erp.files.queue_thumbnail",
              "on_trash": "bizhub_erp.files.remove_thumbnail"},
     "Shipment": {"on_update": "bizhub_erp.shipment.record_manual_event"},
+    # 管库存的货单位折算查不到就停，不当一比一（买卖、库存、配方各单据同一道）；中文单位一建就接上自带的换算表（#5087）。
+    "UOM": {"after_insert": "bizhub_erp.stock_attention.link_metric_units"},
+    "Quotation": {"before_validate": "bizhub_erp.stock_attention.settle_unit_factor"},
+    "Supplier Quotation": {"before_validate": "bizhub_erp.stock_attention.settle_unit_factor"},
+    "Material Request": {"before_validate": "bizhub_erp.stock_attention.settle_unit_factor"},
+    "Purchase Order": {"before_validate": "bizhub_erp.stock_attention.settle_unit_factor"},
+    "Purchase Receipt": {"before_validate": "bizhub_erp.stock_attention.settle_unit_factor"},
+    "BOM": {"before_validate": "bizhub_erp.stock_attention.settle_unit_factor"},
+    # 附件坏了的信账本收不下，只存进这里，没人会去翻：给老板列一条待办（#5070）。
+    "Unhandled Email": {"after_insert": "bizhub_erp.native_attention.queue_lost_mail"},
     # 批次打开了改名（属性设置 Batch-main-allow_rename）：改名前挡合并和老式流水引用（#4590）。
     "Batch": {"before_rename": "bizhub_erp.stock_batch_rules.guard_batch_rename"},
     # 只在库存单“作废＋修订”提交时生效：同一时刻的流水保持原单的先后（#4698）。
     "Stock Ledger Entry": {"before_insert": "bizhub_erp.stock_batch_rules.restore_ledger_position"},
+    "Work Order": {"on_change": "bizhub_erp.company_activity.note_stop"},
     "Production Run": {
         "validate": [
             "bizhub_erp.production_runs.validate_production_run",
@@ -166,13 +180,20 @@ doc_events = {
         "on_update": "bizhub_erp.processing_attention.reconcile_seed_rough",
     },
     "Sales Invoice": {
+        "before_validate": "bizhub_erp.stock_attention.settle_unit_factor",
         "before_cancel": "bizhub_erp.ledger_apply.guard_invoice_cancel_vat_allocations",
+        "on_submit": "bizhub_erp.return_claims.credit_changed",
+        "on_cancel": "bizhub_erp.return_claims.credit_changed",
     },
     "Purchase Invoice": {
+        "before_validate": ["bizhub_erp.stock_attention.settle_unit_factor", "bizhub_erp.native_attention.follow_lent_bill"],
+        "on_submit": "bizhub_erp.native_attention.follow_lent_bill",
+        "on_cancel": "bizhub_erp.native_attention.follow_lent_bill",
         "before_submit": "bizhub_erp.subcontract_attention.validate_invoice",
         "before_cancel": "bizhub_erp.ledger_apply.guard_invoice_cancel_vat_allocations",
     },
     "Stock Entry": {
+        "before_validate": "bizhub_erp.stock_attention.settle_unit_factor",
         "validate": "bizhub_erp.stock_attention.validate_receipt",
         "before_submit": [
             "bizhub_erp.ledger_apply.validate_stock_entry_opening",
@@ -185,15 +206,19 @@ doc_events = {
     # 期初货放在哪个仓，以后到货、发货就默认走哪个仓（#4795）。
     "Stock Reconciliation": {"on_submit": "bizhub_erp.stock_attention.keep_opening_warehouse"},
     "Delivery Note": {
+        "before_validate": "bizhub_erp.stock_attention.settle_unit_factor",
         "before_submit": "bizhub_erp.stock_attention.validate_delivery",
-        "on_submit": ["bizhub_erp.return_claims.delivery_changed", "bizhub_erp.subcontract_attention.bill_good_pieces"],
-        "on_cancel": ["bizhub_erp.return_claims.delivery_changed", "bizhub_erp.subcontract_attention.cancel_good_piece_bills"],
-        "on_update_after_submit": "bizhub_erp.return_claims.delivery_changed",
+        "on_submit": "bizhub_erp.subcontract_attention.bill_good_pieces",
+        "on_cancel": "bizhub_erp.subcontract_attention.cancel_good_piece_bills",
+        "on_change": "bizhub_erp.return_claims.delivery_changed",
     },
     "Subcontracting Receipt": {"on_submit": "bizhub_erp.subcontract_attention.bill_good_pieces", "on_cancel": "bizhub_erp.subcontract_attention.cancel_good_piece_bills"},
     "Notification Log": {"after_insert": "bizhub_erp.ledger_apply.remind_from_notification"},
     # 发货单提交／作废、关闭、少发结清都经原生 set_status 落到订单 on_change：当场关掉已发完行的交期关注（所有者 12-07）。
-    "Sales Order": {"on_change": "bizhub_erp.ledger_apply.sales_order_delivery_changed"},
+    "Sales Order": {"before_validate": "bizhub_erp.stock_attention.settle_unit_factor",
+                    "on_change": "bizhub_erp.ledger_apply.sales_order_delivery_changed"},
     # on_update 同时覆盖插入和重开，在提交前核验编号、经办人和原生分类标签。
-    "ToDo": {"on_update": "bizhub_erp.native_attention.tag_todo"},
+    "ToDo": {"validate": "bizhub_erp.native_attention.note_assigner",
+             "on_update": ["bizhub_erp.native_attention.tag_todo", "bizhub_erp.native_attention.hold_lent_bill"],
+             "on_trash": "bizhub_erp.native_attention.hold_lent_bill"},
 }

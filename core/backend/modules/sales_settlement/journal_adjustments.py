@@ -50,7 +50,7 @@ def normalize_journal_lines(value: Any) -> list[dict[str, Any]]:
     out, debit_total, credit_total = [], Decimal(0), Decimal(0)
     for row in value:
         if not isinstance(row, dict) or not str(row.get("account") or "").strip():
-            raise BusinessEditError("每一行都要写科目")
+            raise BusinessEditError("每一行都要写科目（account）")
         debit, credit = _amount(row.get("debit")), _amount(row.get("credit"))
         if (debit > 0) == (credit > 0):
             raise BusinessEditError("每一行只写借方或贷方其中一边，且大于 0")

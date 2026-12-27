@@ -137,7 +137,7 @@ const isLast = (message: SupervisorMessage) => messages.value[messages.value.len
           </template>
           <template v-for="(action, idx) in message.uiActions" :key="`setup-${idx}`">
             <template v-if="action.kind === 'setup_card'">
-              <SetupCard v-if="liveSetup.get(action.name) === message.key" :name="action.name" :label="action.label" />
+              <SetupCard v-if="liveSetup.get(action.name) === message.key" :key="JSON.stringify(action.fill)" :name="action.name" :label="action.label" :fill="action.fill" />
               <p v-else class="sv-feed__muted">{{ action.label }}的卡在下面，接着那张办</p>
             </template>
           </template>

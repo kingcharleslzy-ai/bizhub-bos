@@ -116,16 +116,6 @@ __all__.append("read_waybill_owner_matches")
 __read_api__ += ("read_waybill_owner_matches",)
 
 
-async def fill_missing_waybill(*, tracking_no, record_type, documents, logistics_requirement=None):
-    from .erpnext_shipments import fill_missing_waybill as fill
-
-    return await fill(tracking_no=tracking_no, record_type=record_type, documents=documents,
-                      logistics_requirement=logistics_requirement)
-
-
-__all__.append("fill_missing_waybill")
-
-
 async def shipment_references(db, *, waybills=None, recipient=None):
     from .logistics_service import shipment_references as read
 

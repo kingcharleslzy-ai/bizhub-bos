@@ -135,9 +135,9 @@ export async function followingDocs({ doctype, name }: NativeDoc): Promise<Nativ
   return Promise.all(docs.map(row => readDoc(row.doctype, row.name)))
 }
 // 收货、发货、退货由系统连应收应付一次记成的，几张的来源键都是这个开头（后端 native_fulfillment 的 key）。
-// 为什么要一起认：单独作废应收，货不回库存。改数量时账本自己会带着应收应付一起改（ledger_apply 的 bills_to_redo）。
+// 付款也认：没发票的费用付款时一起记了费用，单独作废付款，费用还在。为什么要一起认：单独作废应收，货不回库存。改数量时账本自己会带着应收应付一起改（ledger_apply 的 bills_to_redo）。
 export const bookedAsPair = (doc: object | null | undefined) => String((doc as Row | null)?.bizhub_source_key || '').startsWith('bos:fulfillment:')
-export const bookedTogether = async ({ doctype, name, ...doc }: NativeDoc): Promise<NativeDoc[]> => bookedAsPair(doc) ? Promise.all(
+export const bookedTogether = async ({ doctype, name, ...doc }: NativeDoc): Promise<NativeDoc[]> => bookedAsPair(doc) || doctype === 'Payment Entry' ? Promise.all(
   (await call<{ doctype: string; name: string }[]>('bizhub_erp.ledger_apply.booked_with', { doctype, name })).map(row => readDoc(row.doctype, row.name))) : []
 export const blockedByFollowing = (error: unknown) => {
   const e = error as { messages?: string[]; message?: string; exc_type?: string }
@@ -318,8 +318,8 @@ export async function execute(original: NativeDoc, mode: Mode, changes: Change[]
       })
       step.written = saved.name
     } else if (mode === 'cancel' && current?.docstatus === 1) {
-      // 账本自带的“连着作废”：先后由它排，一张不成就都不动。
-      if (together.length) await call('frappe.desk.form.linked_with.cancel_all_linked_docs', {
+      // 账本自带的“连着作废”：先后由它排，一张不成就都不动。它跳过收付款，付款带着的费用由账本的作废钩子带走。
+      if (together.length && doctype !== 'Payment Entry') await call('frappe.desk.form.linked_with.cancel_all_linked_docs', {
         docs: [original, ...together].map(row => ({ doctype: row.doctype, name: row.name, docstatus: 1 })) })
       else await call('frappe.client.cancel', { doctype, name })
       step.written = name

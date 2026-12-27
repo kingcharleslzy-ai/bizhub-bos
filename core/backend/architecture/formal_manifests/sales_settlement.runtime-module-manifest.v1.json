@@ -69,6 +69,7 @@
       "sales_settlement.allocations",
       "business.edit_datasets.sales_settlement",
       "document.catalog.sales_settlement",
+      "sales_settlement.waybill-backfill",
       "agent.contracts.sales_settlement"
     ]
   },

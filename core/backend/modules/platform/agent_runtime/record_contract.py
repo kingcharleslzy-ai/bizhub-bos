@@ -319,10 +319,15 @@ _MOVEMENT_FIELDS = {
                "description": "new 新订单；change 改已有的订单（改数量、单价、交期，加一样，去掉一样）；cancel 整张不要了"},
     "goods_received": {**_TEXT, "enum": ["yes", "no", None], "description": "退的货到我们手上了没有：到了 yes，还没到 no，看不出留空"},
     "not_receipt": {**_TEXT, "enum": ["return_to_supplier", "subcontract", None],
-                    "description": "是收货就留空。我们退给供应商的货写 return_to_supplier；委外加工的货或加工费写 subcontract"},
+                    "description": "是收货就留空。我们退给供应商的货写 return_to_supplier；我们出料、送出去给别家加工的货或加工费写 subcontract；师傅、临时工来干活的工钱不是，留空"},
     "allowance_total": {**_NUMBER, "description": "整单一共少收多少钱；按件让的留空，写在行里"},
+    "received_amount": {**_NUMBER, "description": "这张单上的货或活，当场就收了多少钱；填了就不要另交一条收款。赊着、月结、以前付的定金留空"},
+    "paid_by": {**_TEXT, "description": "自己人先掏钱买的（“小陈垫的”），写垫钱的是谁；自己说“我垫的”就写发消息的人。公司付的、赊着的、没说的留空"},
+    "reference_no": {**_TEXT, "description": "当场收的那笔钱的转账流水号；没写留空"},
 }
 _MOVEMENT_LINE_FIELDS = {
+    # 为什么：人工、安装建成了要管库存的货，干完活记不上，一律报“库存不够”（水电队头一个月 25 张，收入是 0，#5072）。
+    "kind": {**_TEXT, "enum": ["goods", "service", None], "description": "能放进仓库、数得出还剩几件的写 goods；人工、安装、维修、运费、包工包料这类干活收的钱写 service；看不出留空，程序会问"},
     "rate": {**_NUMBER, "description": "原件写了单价才填，白送写 0；没写留空，不要自己找价补"},
     "due_date": {**_TEXT, "description": f"这一行另写了交期才填，{_DAY}"},
     "allowance_rate": {**_NUMBER, "description": "每件让多少钱"},
@@ -337,7 +342,8 @@ def payment_method_field(coded: dict[str, Any]) -> dict[str, Any]:
     """收付款的付款方式：通用版照账本里的名字写，企业版照它自己说明里的 ``coded``。"""
     return coded if not settings.generic_runtime else {**_TEXT, "description": (
         "用什么付的：用 list_documents 查 Mode of Payment（enabled=1），照抄对得上的那个 name。微信里转的写微信，支付宝里转的写支付宝，"
-        "银行转的才写转账，付现钱的写现金，不要互相代替、也不要拿“其他”凑；原件看不出是用什么付的写 null，不要猜，程序会停下来问")}
+        "银行转的才写转账，付现钱的写现金，不要互相代替、也不要拿“其他”凑；公司有几个银行户、各有一种付款方式的（名字里带银行或账号尾号），"
+        "回单上本公司那一方的账号对得上哪种就写哪种，对不上的写转账；原件看不出是用什么付的写 null，不要猜，程序会停下来问")}
 
 
 def movement_record_specs(kinds: dict[str, str], *, party: str, fields: tuple[str, ...] = (), line_fields: tuple[str, ...] = (),
@@ -361,7 +367,7 @@ def movement_record_specs(kinds: dict[str, str], *, party: str, fields: tuple[st
         "original": {**_TEXT, "description": "要改、不要了的那张已入账订单的单号；新订单留空；改订单但没找到是哪张也留空" if ordering else "原单号；原件没写、认不准留空，不要自己挑"},
         **({} if ordering else {"original_quoted": {**_TEXT, "description": "原件上写明的原单号（订单号；退货、折让是当初的送货单号或应收单号），照原件抄；没写留空，不要拿查到的单号填"}}),
         "voucher": {**_TEXT, "description": ("订单号，照原件写；改订单时原话提到的订单号也写这里；没有留空" if ordering else "原件上独立的真实凭证号（送货单号、退货单号等）；没有留空")},
-        **{name: _MOVEMENT_FIELDS[name] for name in fields},
+        **{name: payment_method_field(_TEXT) if name == "payment_method" else _MOVEMENT_FIELDS[name] for name in fields},
         "lines": {"type": "array", "items": {
             "type": "object", "additionalProperties": False, "properties": line, "required": list(line)}},
     }

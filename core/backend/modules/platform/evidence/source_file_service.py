@@ -27,6 +27,7 @@ stable_json = partial(json.dumps, ensure_ascii=False, sort_keys=True, separators
 TEXT_EXTENSIONS = {".csv", ".htm", ".html", ".json", ".txt", ".xml"}
 IMAGE_EXTENSIONS = {".bmp", ".gif", ".heic", ".jpeg", ".jpg", ".png", ".tif", ".tiff", ".webp"}
 DOCUMENT_EXTENSIONS = TEXT_EXTENSIONS | {".doc", ".docx", ".xls", ".xlsm", ".xlsx", ".pdf", ".ppt", ".pptx", ".rtf", ".wps", ".ofd"}
+_PDF_LOCKED = 3  # 解析子进程只回退出码：这份 PDF 要密码
 SUPPORTED_EXTENSIONS = IMAGE_EXTENSIONS | DOCUMENT_EXTENSIONS | {".wav"}
 
 
@@ -152,6 +153,8 @@ MAX_TEXT_ATTACHMENT_BYTES = 5 * 1024 * 1024
 # never widen past these, and windowed workbooks additionally pass the ZIP
 # expansion pre-check before openpyxl materializes shared strings/styles.
 PDF_WINDOW_MAX_PAGES = 10
+# 一页（或一份 Word）抽出来的字不到这么多，就当没有文字、看页面图。为什么不是零：扫描软件爱在每页垫一行自己的名字，印章也会抽出几个字。
+SCANNED_TEXT_MIN_CHARS = 30
 WORKBOOK_WINDOW_MAX_ROWS, WORKBOOK_WINDOW_MAX_COLUMNS = 200, 64
 WORKBOOK_WINDOW_MEMBER_COUNT_MAX = 4096
 WORKBOOK_WINDOW_MEMBER_UNCOMPRESSED_MAX = 128 * 1024 * 1024
@@ -294,6 +297,10 @@ def _render_workbook_text(path: Path, *, filename: str, sheet: str | None = None
     return "\n".join(lines), {"preview_status": "workbook_complete_rows", "preview_truncated": folded, "source_sheet_count": len(shapes),
                               "sheets": shapes, "source_row_count": total_rows, "source_cell_capacity": total_cells, "excel_datemode": datemode, "parser": parser}
 
+def textless(body: str) -> bool:
+    return len(re.sub(r"\s+", "", re.sub(r"\[page \d+\]", "", body or ""))) < SCANNED_TEXT_MIN_CHARS
+
+
 def read_pdf_text(
     path: Path,
     *,
@@ -319,6 +326,7 @@ def read_pdf_text(
     pages_with_text: list[int] = []
     pages_without_text: list[int] = []
     blank_pages: list[int] = []
+    scanned_pages: list[int] = []
     for index, page in enumerate(reader.pages, start=1):
         if index < window_start or index > window_end:
             continue
@@ -331,6 +339,8 @@ def read_pdf_text(
                 contents = page.get_contents()
                 if not page.get("/Annots") and (contents is None or not contents.operations):
                     blank_pages.append(index)
+            if textless(extracted) and index not in blank_pages:
+                scanned_pages.append(index)
             pages.append(f"[page {index}]\n{extracted}" if page_markers else extracted)
         except Exception:
             errors.append(index)
@@ -343,6 +353,8 @@ def read_pdf_text(
         "pages_with_text": pages_with_text,
         "pages_without_text": pages_without_text,
         "blank_pages": blank_pages,
+        # 扫描件（整页是图、抽不出字）照收，这几页交给模型时附页面图（``scanned_page_images``）：供应商寄来的扫描发票没法叫人重发（#4795）。
+        **({"scanned_pages": scanned_pages} if scanned_pages else {}),
         **({"page_window": {"start": window_start, "end": window_end}} if page_window is not None else {}),
     }
 
@@ -366,15 +378,25 @@ def extract_docx(path: Path) -> str:
     return "\n".join(lines)
 
 def extract_pptx(path: Path) -> str:
-    from pptx import Presentation
+    """幻灯里的字：按页取段落，表格一行一条。用标准库直接取，和 OFD 同一做法；原来靠的 python-pptx 从没装过，一直读不出（#5032）。"""
+    import zipfile
+    from defusedxml import ElementTree
 
-    presentation = Presentation(str(path))
     lines: list[str] = []
-    for index, slide in enumerate(presentation.slides, 1):
-        lines.append(f"## 幻灯片 {index}")
-        for shape in slide.shapes:
-            if hasattr(shape, "text") and str(shape.text).strip():
-                lines.append(str(shape.text).strip())
+    with zipfile.ZipFile(path) as archive:
+        slides = {int(m[1]): m[0] for m in (re.fullmatch(r"ppt/slides/slide(\d+)\.xml", n) for n in archive.namelist()) if m}
+        for index in sorted(slides):
+            root = ElementTree.fromstring(archive.read(slides[index]), forbid_dtd=True, forbid_entities=True, forbid_external=True)
+            said, in_table = [], set()
+            words = lambda node: "".join(str(t.text or "") for t in node.iter() if t.tag.endswith("}t")).strip()  # noqa: E731
+            for node in root.iter():
+                if node.tag.endswith("}tr"):
+                    in_table.update(id(child) for child in node.iter())
+                    said.append(" | ".join(words(cell) for cell in node if cell.tag.endswith("}tc")))
+                elif node.tag.endswith("}p") and id(node) not in in_table:
+                    said.append(words(node))
+            if any(said):
+                lines += [f"## 幻灯片 {index}", *filter(None, said)]
     return "\n".join(lines)
 
 def _find_soffice(explicit: str | None = None) -> str | None:
@@ -573,8 +595,11 @@ def _check_original(path: Path) -> None:
         if not magic.startswith(b"%PDF-"):
             raise SourceFileReadError("文件类型不符")
         reader = PdfReader(path)
-        if reader.is_encrypted or len(reader.pages) > 100:
-            raise SourceFileReadError("PDF 加密或页数超限")
+        # 银行回单、对账单常只限制打印，不用密码就能打开，照常读（#5070）。
+        if reader.is_encrypted and not reader.decrypt(""):
+            sys.exit(_PDF_LOCKED)
+        if len(reader.pages) > 100:
+            raise SourceFileReadError("PDF 页数超限")
         if _pdf_has_active_content(reader):
             raise SourceFileReadError("PDF 含活动内容")
         for page in reader.pages:
@@ -651,6 +676,8 @@ def read_source_file(path: Path | bytes, *, filename: str | None = None, **optio
                         **({"converted_via": converted_via} if converted_via else {}))
             return text, meta
     except (subprocess.SubprocessError, OSError, ValueError, RuntimeError) as exc:
+        if getattr(exc, "returncode", None) == _PDF_LOCKED:
+            raise SourceFileReadError("这份 PDF 要密码才能打开，请去掉密码另存一份再发") from exc
         raise SourceFileReadError("文件格式、活动内容或解析资源超出限制，请补交安全原件") from exc
     finally:
         _PARSERS.release()
@@ -703,9 +730,6 @@ def _read_snapshot(
         text, info = read_pdf_text(path, page_window=window, page_markers=pdf_page_markers)
         if window is None and (info.get("preview_error") or info.get("unavailable_pages")):
             raise SourceFileReadError("source_file_pdf_unreadable")
-        # 扫描件（整页是图、抽不出字）照收，没字的页记下来，交读单时把页面图附上：供应商邮件寄来的扫描发票没法叫人重发（#4795）。
-        if scanned := sorted(set(info.get("pages_without_text", [])) - set(info.get("blank_pages", []))):
-            info["scanned_pages"] = scanned
         return text, {**metadata, **info, "preview_status": "pdf_text", "parser": "pypdf"}
     if extension in TEXT_EXTENSIONS:
         if path.stat().st_size > MAX_TEXT_ATTACHMENT_BYTES:
@@ -713,10 +737,10 @@ def _read_snapshot(
         return decode_text(path), {**metadata, "preview_status": "text_attachment", "parser": "plain_text"}
     if extension in {".docx", ".pptx"}:
         _workbook_zip_window_budget_error(path)
-    if extension == ".docx":
-        return extract_docx(path), {**metadata, "preview_status": "document_text", "parser": "python_docx"}
-    if extension == ".pptx":
-        return extract_pptx(path), {**metadata, "preview_status": "document_text", "parser": "python_pptx"}
+    if extension in {".docx", ".pptx"}:
+        text, parser = (extract_docx(path), "python_docx") if extension == ".docx" else (extract_pptx(path), "python_pptx")
+        # 内容整个画在图里的文档（12-22 装箱单）抽不出字，和扫描件一样看页面图。
+        return text, {**metadata, "preview_status": "document_text", "parser": parser, **({"textless": True} if textless(text) else {})}
     raise SourceFileReadError(f"source_file_format_unavailable:{extension}")
 
 

@@ -10,7 +10,7 @@ from bizhub_erp.ledger_apply import BusinessRuleRejected, _active_by_key, _is_fr
 from bizhub_erp.native_attention import attention_paused, day, settings_for
 from bizhub_erp.procurement_money import AUTO_BILL
 from bizhub_erp.stock_attention import quantity
-from bizhub_erp.subcontracting import DIRECT_SHIP_OFFSET, HANDOVER, RECEIPT, coating_transit, is_handover_order
+from bizhub_erp.subcontracting import DIRECT_SHIP_OFFSET, HANDOVER, RECEIPT, came_from_last_shop, coating_transit
 
 ORDER = "Subcontracting Order"
 RECEIPT_ITEM = "Subcontracting Receipt Item"
@@ -25,7 +25,7 @@ def billable_quantity(order, row, received, ordered, billed=None):
     - 做完没送回、直接转给下一家的，收货收进外协仓，这家的活也做完了，要算（#4791）。
     - 上一家直接转来的单，收货时已按做了的片数开采购行（直接发客户的算，没做的不算），按采购行的数。
     """
-    if is_handover_order(order.get("bizhub_source_key")):
+    if came_from_last_shop(order.name):
         return quantity(ordered) if any(received.values()) else quantity(0)
     extras = settings_for("procurement").get("extraBillableWarehouseNames", {}).get(order.supplier, ())
     abbr = frappe.get_cached_value("Company", order.company, "abbr")

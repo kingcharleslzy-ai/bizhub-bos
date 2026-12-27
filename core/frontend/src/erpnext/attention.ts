@@ -164,6 +164,20 @@ export function useHistoryTodos(options: { scopes: () => string[]; needle: () =>
   })
 }
 
+/** 记账员没问过老板、自己按凭据改过账的那几件（它收尾时在待办下留的记号）：历史里标出来，数出今天有几笔。 */
+export function useSelfChanges() {
+  return useCall<{ reference_name: string; creation: string }[], Record<string, string | number>>({
+    url: '/api/v2/method/frappe.client.get_list',
+    method: 'GET',
+    params: () => ({
+      doctype: 'Comment', fields: JSON.stringify(['reference_name', 'creation']),
+      filters: JSON.stringify([['reference_doctype', '=', 'ToDo'], ['content', 'like', '%by_itself%']]),
+      order_by: 'creation desc', limit_page_length: 500,
+    }),
+    immediate: false,
+  })
+}
+
 export interface AttentionItem {
   key: string
   scope: string
@@ -280,6 +294,8 @@ export interface ReviewEntry {
   todo?: string
   /** 认不出是什么，或者不归这里记的单：没有能入账的东西，看过就了结 */
   nothing_to_record?: boolean
+  /** 消息撤回了、还在账上的单（类型、单号）：在卡上看、当场作废 */
+  documents?: [string, string][]
   fields: { path: string; label: string; value: string | number | null; type: LinkTarget | 'number' | 'date' | 'text' | 'select'; suggested?: string; code_path?: string; company?: string; options?: { value: string; label: string }[] }[]
 }
 export async function readReviewEntry(itemKey: string): Promise<ReviewEntry> {
@@ -391,7 +407,7 @@ function describe(first: TodoRow, scope: string, subject: string, kind: string, 
   // 编号里的对象是纯数字或散列的，是系统内部编号（待审单号、退货案号、早年关注的散列），说明里和对象栏都不露。
   const internalId = /^(?:\d+|[0-9a-f]{12,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(subject)
   let text = readable(plainText(first.description))
-    .replace(/^(对象|事项|原因|说明|处理意见|结果|来源|关闭原因|原备注) *: */gm, '$1：')
+    .replace(/^(对象|事项|原因|说明|处理意见|结果|来源|原备注) *: */gm, '$1：')
   if (internalId) text = text.replace(new RegExp(`[ \\t\\u3000]*\\b${subject}\\b`, 'g'), '')
   const fields = fieldsOf(text)
   if (eventInfo) {
@@ -410,7 +426,8 @@ function describe(first: TodoRow, scope: string, subject: string, kind: string, 
   const returnReason = scope === 'sales-return-case' ? fields['待办事项'] : undefined
   if (returnReason) fields['原因'] = returnReason
   const intake = intakeReview(first)
-  const label = eventInfo?.[0] || intake?.label || ruleLabel || headline(text, fields)
+  // 退货案的第一行就写着“退货案　哪家”；照旧拿原因当标题，一排退货看不出谁的（#5043）。
+  const label = eventInfo?.[0] || intake?.label || ruleLabel || (returnReason ? text.split('\n')[0]!.trim() : headline(text, fields))
   // 说明的写法是“规则名：原因”，或几行“名：值”；原因优先取“原因”那一行，否则取第一行（去掉开头重复的规则名）
   // 和后面不是“名：值”的几行——“名：值”那几行在详情里一项一项列着，不再重复。
   const [head = '', ...rest] = text.split('\n')
@@ -697,7 +714,7 @@ export function isCrystalId(value: string): boolean {
 export interface TodoComment {
   name: string
   content: string | null
-  comment_email: string | null
+  owner: string
   creation: string
   reference_name: string
 }
@@ -720,7 +737,7 @@ export function dutyCommentMeta(content: string): Record<string, any> | null {
 export function parseDutyComment(row: TodoComment, owner: string): DutyComment | null {
   const content = String(row.content || '')
   const text = plainText(content)
-  const author = String(row.comment_email || '')
+  const author = String(row.owner || '')  // 认建这条评论的账号，署名栏能随便填；和后台认老板同一条
   const base = { todo: row.reference_name, at: row.creation, author }
   if (DUTY_MARK.test(content)) {
     const meta = dutyCommentMeta(content)
@@ -736,7 +753,7 @@ export function parseDutyComment(row: TodoComment, owner: string): DutyComment |
 export function useTodoComments(names: () => string[], selected = false, requireReference = false) {
   return useList<TodoComment>({
     doctype: 'Comment',
-    fields: ['name', 'content', 'comment_email', 'creation', 'reference_name'],
+    fields: ['name', 'content', 'owner', 'creation', 'reference_name'],
     filters: () => ({ reference_doctype: 'ToDo', comment_type: 'Comment', reference_name: ['in', names()] }) as never,
     orderBy: 'creation desc, name desc',
     limit: selected ? 200 : 2000,
@@ -749,7 +766,7 @@ export function useTodoComments(names: () => string[], selected = false, require
 /** 回话写进去以后的现场回读（办事后核对，实时例外）：这一份待办下最新的评论。 */
 export function readTodoComments(todo: string): Promise<TodoComment[]> {
   return call('frappe.client.get_list', {
-    doctype: 'Comment', fields: ['name', 'content', 'comment_email', 'creation', 'reference_name'],
+    doctype: 'Comment', fields: ['name', 'content', 'owner', 'creation', 'reference_name'],
     filters: { reference_doctype: 'ToDo', comment_type: 'Comment', reference_name: todo },
     order_by: 'creation desc, name desc', limit_page_length: 200,
   })
@@ -984,6 +1001,8 @@ export function attentionTabOf(item: AttentionItem, work: DutyWork | undefined, 
   if (work?.state === 'working') return withTodo ? 'duty' : null
   if (item.watched) return 'watch'
   if (item.review) return withTodo ? (item.waiting ? 'todo' : 'duty') : null
+  // 老板自己交办、又改派给财务或收回自己办的，是等人办，不是异常（和报表 tab_of 同一条，#5043）。
+  if (item.scope === 'handover') return withTodo ? 'todo' : null
   return 'anomaly'
 }
 

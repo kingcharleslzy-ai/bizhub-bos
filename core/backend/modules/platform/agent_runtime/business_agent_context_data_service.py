@@ -8,7 +8,7 @@ database handle, arbitrary SQL, shell, files, protected media, or a writer.
 from __future__ import annotations
 
 from datetime import date
-from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
+from decimal import Decimal, InvalidOperation
 import re
 from typing import Any
 
@@ -21,10 +21,6 @@ from backend.modules.trade_core.public import TradeRuleError
 from .agent_host import get_business_write_owner
 from .business_agent_registry import formal_relation_types_by_agent
 from .compiler_policy import compiler_policy
-
-from backend.kernel.runtime.public import DecimalSpec, quantize_decimal
-
-_NUMERIC_SCALE_2_EVEN = DecimalSpec("scale_2", 2, rounding=ROUND_HALF_EVEN, signed_zero=True)
 
 
 MAX_RESULT_ROWS = 10
@@ -289,8 +285,6 @@ async def _formal_relation_candidates(
             "source_wechat_message_id",
             "source_wechat_message_ids",
             "po_number",
-            "payment_amount",
-            "payment_percentage",
             "activity_window_days",
             "batch_no",
             "bizhub_source_key",
@@ -669,7 +663,6 @@ async def _procurement_candidates(
         except ValueError as exc:
             raise BusinessAgentContextToolError("context_request_invalid:latest_on_or_before_date") from exc
     anchors = 0
-    numeric_closure: dict[str, Any] | None = None
     for key in ("procurement_id", "supplier_party_id", "material_item_id"):
         if arguments.get(key) is not None:
             filters[key] = _bounded_int(arguments.get(key), field=key)
@@ -693,46 +686,6 @@ async def _procurement_candidates(
                 arguments.get("activity_window_days"),
                 field="activity_window_days",
             )
-    payment_amount_raw = arguments.get("payment_amount")
-    payment_percentage_raw = arguments.get("payment_percentage")
-    if (payment_amount_raw is None) != (payment_percentage_raw is None):
-        raise BusinessAgentContextToolError(
-            "procurement_payment_numeric_closure_incomplete"
-        )
-    if payment_amount_raw is not None:
-        if (
-            arguments.get("supplier_party_id") is None
-            or arguments.get("business_date") in (None, "")
-        ):
-            raise BusinessAgentContextToolError(
-                "procurement_payment_numeric_closure_requires_supplier_date"
-            )
-        try:
-            payment_amount = Decimal(str(payment_amount_raw))
-            payment_percentage = Decimal(str(payment_percentage_raw))
-        except InvalidOperation as exc:
-            raise BusinessAgentContextToolError(
-                "procurement_payment_numeric_closure_invalid"
-            ) from exc
-        if (
-            not payment_amount.is_finite()
-            or not payment_percentage.is_finite()
-            or payment_amount <= 0
-            or payment_percentage <= 0
-            or payment_percentage > 100
-        ):
-            raise BusinessAgentContextToolError(
-                "procurement_payment_numeric_closure_invalid"
-            )
-        expected_total = quantize_decimal(payment_amount * Decimal("100") / payment_percentage, _NUMERIC_SCALE_2_EVEN)
-        tolerance = Decimal("0.01")
-        filters["total_amount_between"] = (expected_total - tolerance, expected_total + tolerance)
-        numeric_closure = {
-            "basis": "supplier_date_payment_percentage_amount",
-            "payment_amount": payment_amount,
-            "payment_percentage": payment_percentage,
-            "expected_total_amount": expected_total,
-        }
     if anchors == 0:
         raise BusinessAgentContextToolError(
             "procurement_relation_requires_exact_id_or_master_data_anchor"
@@ -740,13 +693,10 @@ async def _procurement_candidates(
     # 采购的钱记在账本（ERPNext）里：候选从账本的有效应付单里找，带通用单据行引用 ``line_ref``；
     # 切换前的老行另带原来的整数号。按号往前翻页不再需要（账本按日期倒序，一页取满）。
     filters.pop("before_procurement_id", None)
-    result = await _generic_read(
+    return await _generic_read(
         "procurement_settlement.payments", "read_ledger_line_candidates", db, filters=filters,
         limit=MAX_RESULT_ROWS,
     )
-    for candidate in result["candidates"]:
-        candidate["payment_numeric_closure"] = dict(numeric_closure) if numeric_closure is not None else None
-    return result
 
 
 async def _growth_furnace_candidates(

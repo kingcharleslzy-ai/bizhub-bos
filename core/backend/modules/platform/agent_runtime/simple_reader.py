@@ -86,7 +86,7 @@ SUBMIT_SCHEMA = {"type": "object", "properties": {"records": {"type": "array", "
                                                   "not_recorded": {"type": "array", "items": {"type": "object"}},
                                                   "confirm_unchanged": {"type": "boolean"}},
                  "required": ["records"], "additionalProperties": False}
-VIEW_SOURCE_DESCRIPTION = "看本批某个来源部件：图片返回原图（高清），文字或附件返回全文；折叠的超长工作簿可加传 sheet、row_start、row_end（单次最多 200 行）按行翻看。part_ref 见输入里的来源清单。"
+VIEW_SOURCE_DESCRIPTION = "看本批或同群前文的某个来源部件：图片返回原图（高清），文字或附件返回全文；折叠的超长工作簿可加传 sheet、row_start、row_end（单次最多 200 行）按行翻看。part_ref 见输入里的来源清单和同群前文。"
 VIEW_SOURCE_SCHEMA = {"type": "object", "properties": {"part_ref": {"type": "string"}, "sheet": {"type": "string"},
                       "row_start": {"type": "integer"}, "row_end": {"type": "integer"}},
                       "required": ["part_ref"], "additionalProperties": False}
@@ -303,7 +303,7 @@ class _Batch:
     """一批来源的工具状态：查账次数、交上来的命令、是否已自查。"""
 
     def __init__(self, *, agent_name: str, manifest: Any, erp_session: Any, view_dir: Path,
-                 wrap_up_at: float | None = None, check_candidates: Any = None):
+                 wrap_up_at: float | None = None, check_candidates: Any = None, prior_context: Any = None):
         self.agent_name, self.manifest, self.erp_session, self.view_dir = agent_name, manifest, erp_session, view_dir
         self.wrap_up_at = wrap_up_at
         # 交单时按正式整理同一套代码试整理（调用方给；没给就不试）：只用来把错因退回模型，不改写账判断。
@@ -311,7 +311,7 @@ class _Batch:
         self.content_feedback_rounds = 0
         self.owner_fed_back: set[str] = set()  # 已退过的负责方预览错因（#3992）
         self.specs = _specs(agent_name)
-        self.parts = {part.part_ref: part for part in manifest.parts}
+        self.parts = {part.part_ref: part for part in (*getattr(prior_context, "parts", ()), *manifest.parts)}
         self.opened_emails: set[str] = set()
         self.erp_calls = 0
         self.self_checked = False
@@ -385,7 +385,7 @@ class _Batch:
     def view_source(self, part_ref: str, *, sheet: str | None = None, row_start: int | None = None, row_end: int | None = None) -> Any:
         part = self.parts.get(part_ref)
         if part is None:
-            return {"error": "只能看本批来源的部件"}
+            return {"error": "只能看本批来源和同群前文的部件"}
         if part.is_image:
             # 看原图：跟现有读原图一样只做格式转换（微信、苹果格式转成 JPEG），不压小。
             # 为什么不压：12-07 本机对照，同一张晶体标签照按原尺寸压到约 1.2 MB，十来遍里读对的比原图少（原图 10 遍对 7 遍，
@@ -396,7 +396,7 @@ class _Batch:
         windowed = sheet is not None or row_start is not None or row_end is not None
         if windowed or (part.kind == "attachment" and part.local_path and not part.prompt_text):
             is_wb = lambda p: bool(p.local_path and Path(str(p.metadata.get("filename") or p.local_path)).suffix.casefold() in {".xls", ".xlsx", ".xlsm"})
-            cands = [p for p in self.manifest.parts if p.source_ref == part.source_ref and is_wb(p)]
+            cands = [p for p in self.parts.values() if p.source_ref == part.source_ref and is_wb(p)]
             att = part if (part.local_path and (not windowed or is_wb(part))) else next((p for p in cands if p.role == str(part.role or "").removeprefix("attachment_preview:")), cands[0] if len(cands) == 1 else None)
             if att is None or not Path(att.local_path).is_file():
                 return {"error": "该来源没有可按行翻看的工作簿原件"}
@@ -748,7 +748,7 @@ def _input(*, manifest: Any, prior_context: Any, knowledge: Any, view_dir: Path,
                                    "image": part.is_image} for part in parts]})
     payload: dict[str, Any] = {"业务日": manifest.business_date, "本批来源": sources}
     if prior_context is not None and getattr(prior_context, "source_refs", None):
-        payload["同群前文（只作参考）"] = prior_context.with_image_limit(0).prompt_payload()
+        payload["同群前文（只作参考）"] = prior_context.prompt_payload()
     if knowledge is not None and getattr(knowledge, "clarifications", None):
         payload["所有者对这批说过的话"] = list(knowledge.clarifications)
     if group_title:
@@ -816,7 +816,7 @@ async def run_simple_reader(*, db: Any, manifest: Any, windows: Any, model_confi
         effective_seconds = min(deadline_seconds, budget.remaining()) if budget is not None else deadline_seconds
         batch = _Batch(agent_name=agent_name, manifest=manifest, erp_session=server, view_dir=view_dir,
                        wrap_up_at=started + max(0.0, effective_seconds - WRAP_UP_RESERVE_SECONDS),
-                       check_candidates=check_candidates)
+                       check_candidates=check_candidates, prior_context=prior_context)
 
         def erp_tool(tool: Any) -> Any:
             async def invoke(_ctx: _Batch, raw: str) -> str:

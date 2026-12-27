@@ -69,7 +69,7 @@ async def record_owner_words(
             earlier = _decision_receipt(timeline, decision_id, key)
             if earlier is not None:
                 # 上次话记上了、改派没成：这次补上改派再回原回执，不谎报“已交值班台”。
-                if not native and store.holder_role(rows) == store.owner_role() != store.duty_role():
+                if not native and store.holder_role(rows):
                     await ensure_duty_todo(event or store.stored_event(rows[0]) or {"event_key": key}, task_key=todo_key)
                 return earlier
             if request == "rerun_hint" and _rerun_pending(timeline):
@@ -90,7 +90,9 @@ async def record_owner_words(
             meta["owner_relay"] = {name: _clean_text(owner_relay.get(name), limit=500) or None
                                    for name in ("agent", "owner_quote", "session_ref")}
         comment = await store.add_comment(str(rows[0]["name"]), store.OWNER, text, **meta)
-        if not native and store.holder_role(rows) == store.owner_role() != store.duty_role():
+        # 收回过、交给过别人的，他又让值班台办，就是交回来了：连它管着的几张待审一起派回，不然它还当在别人手上，不领。
+        await store.take_back(await store.read_todos([todo_key, *((event or {}).get("owner_todo_keys") or ())]))
+        if not native and store.holder_role(rows):
             await ensure_duty_todo(event or store.stored_event(rows[0]) or {"event_key": key}, task_key=todo_key)
     if commit and db is not None:
         await db.commit()
@@ -171,8 +173,6 @@ async def lookup_owner_words(db: AsyncSession, answer_id: Any) -> dict[str, Any]
     raw = str(answer_id or "").strip()
     if not raw:
         return None
-    if settings.generic_runtime:
-        return await store.assigned_words(raw)
     if not raw.isdigit():
         words = await _comment_words(db, raw)
         if words is not None:
@@ -200,7 +200,7 @@ async def lookup_owner_words(db: AsyncSession, answer_id: Any) -> dict[str, Any]
 async def _comment_words(db: AsyncSession, comment_id: str) -> dict[str, Any] | None:
     from .duty_board import event_key_for_todo, event_members_for_todo
 
-    rows = await store._list("Comment", fields=["name", "content", "comment_email", "creation", "reference_name"],
+    rows = await store._list("Comment", fields=store._COMMENT_FIELDS,
                              filters=[["name", "=", comment_id], ["reference_doctype", "=", "ToDo"]],
                              order_by="creation asc")
     comment = next(iter(await store.parse_comments(rows)), None)

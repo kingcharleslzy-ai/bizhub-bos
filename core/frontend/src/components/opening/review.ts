@@ -27,7 +27,7 @@ export function failure(error: unknown, applying = false) {
 }
 
 // 表单一动即废弃整份预览。在途结果也只属于发起时的账号、公司、文件和条件。
-export function useReview<P, R>(input: WatchSource, request: () => { action: FinanceReview; data: FormData | Record<string, unknown> }) {
+export function useReview<P, R>(input: WatchSource, request: () => { action: FinanceReview; data: FormData | Record<string, unknown> }, ready = writeReady) {
   const preview = shallowRef<P & { preview_hash: string }>()
   const result = shallowRef<R>()
   const error = ref('')
@@ -39,10 +39,10 @@ export function useReview<P, R>(input: WatchSource, request: () => { action: Fin
     result.value = undefined
     error.value = ''
   }
-  watch([input, () => scope(), writeReady, privacyLocked], reset, { deep: true, flush: 'sync' })
+  watch([input, () => scope(), ready, privacyLocked], reset, { deep: true, flush: 'sync' })
   onScopeDispose(reset)
   async function submit(apply = false) {
-    if (busy.value || !writeReady.value || privacyLocked.value) return
+    if (busy.value || !ready.value || privacyLocked.value) return
     const hash = apply ? preview.value?.preview_hash : undefined
     if (apply && (!hash || result.value)) return
     const current = version

@@ -233,8 +233,7 @@ async def entry_assign(payload: AssignIn, claims=Depends(require_auth)):
 @router.post("/discard")
 async def entry_discard(payload: DocRefIn, claims=Depends(require_auth)):
     async with _session(claims) as erp:
-        return await service.discard_draft(erp, doctype=payload.doctype, name=payload.name,
-                                           actor=claims["erpnext_user"])
+        return await service.discard_draft(erp, doctype=payload.doctype, name=payload.name)
 
 
 @router.post("/order/preview")

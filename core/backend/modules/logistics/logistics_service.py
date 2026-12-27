@@ -108,6 +108,7 @@ WAYBILL_AGENT_WORKFLOW_STATUSES = frozenset(
 )
 IGNORED_WAYBILL_PARSE_STATUSES = {"skipped", "ignored"}
 BUSINESS_SHIPMENT_MISSING_WAYBILL = "business_shipment_missing_waybill"
+PROCESSOR_SENT_NO_ROUTE = "processor_sent_no_route"
 NON_BUSINESS_SHIPMENT_MARKERS = (
     "non_business_shipment=true",
     "shipment_scope=non_business",
@@ -1880,12 +1881,29 @@ def _external_route_attempt_evidence(attempt: dict[str, Any] | None) -> dict[str
     }
 
 
+async def _processor_sent_waybills(erp, index):
+    """号在自家快递账号里查不到、货又是从加工方仓库直接发给客户的：对方寄的。加工方仓库照委外订单自带的那一栏认，不看仓名。
+
+    为什么：加工方用自己的快递寄，自家账号里永远没有，报出来谁也办不了，关掉还会再冒（#5041）。"""
+    notes = {number: {match["evidence"].get("delivery_note") for match in matches} for number, matches in index.items()}
+    notes = {number: names for number, names in notes.items() if None not in names}
+    if not notes:
+        return set()
+    outside = {row["supplier_warehouse"] for row in await erp.list(
+        "Subcontracting Order", fields=["supplier_warehouse"], filters=[["docstatus", "=", 1]])}
+    rows = await erp.list("Delivery Note Item", parent="Delivery Note", fields=["parent", "warehouse"],
+                          filters=[["parent", "in", sorted(set().union(*notes.values()))]])
+    ours = {row["parent"] for row in rows if row["warehouse"] and row["warehouse"] not in outside}
+    return {number for number, names in notes.items() if not names & ours}
+
+
 async def build_logistics_anomalies(
     db: AsyncSession,
     *,
     days: int = 7,
     match_window_hours: int = 24,
     include_wechat_missing_sf: bool = True,
+    include_processor_sent: bool = False,
     now: datetime | None = None,
     external_routes_only: bool = False,
 ) -> list[dict[str, Any]]:
@@ -2065,6 +2083,8 @@ async def build_logistics_anomalies(
             for case in await collect_sales_return_route_candidates(db)
         }
         known_shipment_waybills: set[str] = set(shipment_by_waybill) | set(native_docs)
+        processor_sent = await _processor_sent_waybills(
+            erp, {number: matches for number, matches in business_index.items() if number not in known_shipment_waybills})
         for waybill_no, matches in match_index.items():
             recent_matches = [
                 match
@@ -2147,9 +2167,11 @@ async def build_logistics_anomalies(
                 first = sorted(business_matches, key=lambda item: item.get("message_time") or datetime.min)[0]
                 if not _waybill_missing_is_due(first.get("message_time"), now=now):
                     continue
+                if waybill_no in processor_sent and not include_processor_sent:
+                    continue
                 anomalies.append(
                     {
-                        "type": "business_waybill_missing_sf_receipt",
+                        "type": PROCESSOR_SENT_NO_ROUTE if waybill_no in processor_sent else "business_waybill_missing_sf_receipt",
                         "severity": "info",
                         "label": f"业务单号尚未入物流表 · {waybill_no}",
                         "detail": "正式销售或外加工记录里已有该顺丰单号，且已到补查时点；物流表还没有对应顺丰页面采集、导入或外部路由补录记录。",
@@ -2332,16 +2354,20 @@ async def sync_logistics_todos(db: AsyncSession) -> None:
         return
     start = datetime.fromisoformat(config["from"])
     async with read_request_scope():
-        anomalies = await build_logistics_anomalies(db)
+        anomalies = await build_logistics_anomalies(db, include_processor_sent=True)
     erp = ErpClient.from_settings()
     try:
         opened = await erp.list("ToDo", fields=["bizhub_todo_key"], filters=[
             ["status", "=", "Open"], ["bizhub_todo_key", "like", "logistics:%"],
         ], live=True)
         open_keys = {row["bizhub_todo_key"] for row in opened}
-        items = {}
+        items, notes = {}, []
         for anomaly in anomalies:
             rule = anomaly["type"]
+            if rule == PROCESSOR_SENT_NO_ROUTE:
+                # 不进待办，只在发货单的时间线写一句；同样的话账本只记一次。
+                notes.append({"op": "comment", "doctype": "Delivery Note", "note": f"{anomaly['waybill_no']} 查不到路线：可能是对方寄的，也可能单号有误",
+                              "name": anomaly["evidence"]["source_evidence"]["delivery_note"]})
             if rule not in NATIVE_LOGISTICS_ATTENTION:
                 continue
             # 缺运单号时继续按报表原有的业务行键登记。
@@ -2371,7 +2397,7 @@ async def sync_logistics_todos(db: AsyncSession) -> None:
         await erp.apply([{
             "op": "sync_todos", "scope": "logistics", "roles": config["roles"], "items": list(items.values()),
             "preferred_recipient": settings.erpnext_reminder_user,
-        }])
+        }, *notes])
     finally:
         await erp.close()
 

@@ -31,7 +31,6 @@ export function useCrystalBatches(crystal: string) {
 
 interface CrystalProfilePack {
   inventoryPages?: { key: string; lifecycle?: LifecycleConfig }[]
-  productionStatistics?: { processing?: { finishedWarehouse?: string } }
 }
 
 export function crystalInventoryConfig() {
@@ -42,7 +41,6 @@ export function crystalInventoryConfig() {
     picked: lifecycle?.picked || [],
     sold: lifecycle?.sold || [],
     scrapped: lifecycle?.scrapped || [],
-    finishedWarehouse: pack?.productionStatistics?.processing?.finishedWarehouse,
   }
 }
 
@@ -64,7 +62,6 @@ export interface StockVoucher {
     t_warehouse?: string
     s_warehouse?: string
     batch_no?: string
-    is_finished_item?: number
     bizhub_line_key?: string
   }[]
 }
@@ -119,60 +116,26 @@ export interface CrystalRun {
   crystal_weight_g?: number | null
   grade?: string
   historical_inbound_date?: string | null
-  historical_inbound_source?: string | null
   stages?: CrystalRunStage[]
 }
 
-export interface ZeroWeightLiftScrap {
-  runName: string
-  date: string
-  reason: string
-}
-
-/** #4092/#4158：提炉即报废（明确 0 克废晶）不造假库存流水，只按唯一已确认结案炉次＋停用且严零结存、无任何有效库存流水的批次展示。 */
-export function zeroWeightLiftScrap(
-  batch: Pick<BatchInfo, 'disabled' | 'batch_qty'>,
-  runs: readonly CrystalRun[] | null | undefined,
-  moves: readonly BatchMove[] | null | undefined,
-): ZeroWeightLiftScrap | null {
-  if (Number(batch.disabled) !== 1 || batch.batch_qty == null || Number(batch.batch_qty) !== 0) return null
-  if (!moves || moves.length > 0 || !runs || runs.length !== 1) return null
-  const run = runs[0]!
-  if (
-    run.status !== '已提炉'
-    || run.crystal_weight_g === null
-    || run.crystal_weight_g === undefined
-    || String(run.crystal_weight_g).trim() === ''
-    || Number(run.crystal_weight_g) !== 0
-    || !run.historical_inbound_source?.trim()
-    || !run.historical_inbound_date?.trim()
-  ) {
-    return null
-  }
-  return {
-    runName: run.name,
-    date: run.historical_inbound_date.trim(),
-    reason: '提炉即报废，入库重量 0 克',
-  }
+/** 提炉报废只认炉次自己的状态“失败”（#5090）：没有东西入库，也就没有库存流水。 */
+export function liftScrap(runs: readonly CrystalRun[] | null | undefined) {
+  const run = runs?.length === 1 ? runs[0]! : null
+  return run?.status === '失败' && run.end_date ? { date: run.end_date, reason: '提炉报废，没有晶体入库' } : null
 }
 
 export function useCrystalRuns(batch: string) {
   return useViewList<CrystalRun>(PROFILE, 'runs', () => ({ batch }), { cacheKey: ['desktop-crystal-runs', batch] })
 }
 
-/** 加工凭证的产出行带正式实物编号，独立成品入库和续报未必经过原料批次流水；
- *  搬迁带过来的出片凭证产出行没有实物编号，按原料投入行的批次认。 */
-export function useCrystalOutputEntries(batch: BatchInfo, kind: 'processing_slice_count' | 'finished_product', enabled: boolean) {
-  const label = batchLabel(batch).toUpperCase()
-  return useCall<StockVoucher[], Record<string, unknown>>({
-    url: '/api/v2/method/frappe.client.get_list', method: 'GET',
-    params: getListParams('output_entries', { kind, label, batch: batch.name }),
-    cacheKey: ['desktop-crystal-output', batch.name, kind],
-    immediate: enabled,
-  })
+/** 再切的收片单不扣原料，不在这批的库存流水里，按它挂的领料单找；流水读回来有了单号才去读。 */
+export function useCrystalRecuts(batch: string, pickups: () => string[]) {
+  return useViewList<StockVoucher>(PROFILE, 'output_entries', () => ({ pickups: pickups() }),
+    { cacheKey: ['desktop-crystal-recuts', batch], immediate: false })
 }
 
-/** 正式出片、成品行的关联键在 # 后存实物编号，~ 后是同一实物的行后缀；
+/** 出片行的关联键在 # 后存实物编号，~ 后是同一实物的行后缀；
  *  产出行没带实物编号时，整张凭证只投入这一件物料的原料，产出就都是这块的。 */
 export function crystalOutputLines(entry: StockVoucher, batch: BatchInfo) {
   const crystal = batchLabel(batch).toUpperCase()

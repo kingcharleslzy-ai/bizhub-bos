@@ -117,7 +117,6 @@ async def atomic_stock_entry_plan(db, *, preview=False, transaction=None, defer=
     final = {plan['prefix']: plan for plan in plans}
     wanted = {key: deepcopy(spec) for plan in final.values() for key, spec in plan['wanted'].items()}
     rows = [deepcopy(row) for plan in final.values() for row in plan['rows']]
-    closures = [deepcopy(closure) for plan in final.values() for closure in plan.get('closures', ())]
     follows = [plan['follow'] for plan in final.values() if plan.get('follow')]
 
     async def follow(submitted, cancelled):
@@ -134,7 +133,7 @@ async def atomic_stock_entry_plan(db, *, preview=False, transaction=None, defer=
             review_actions = {action.get("key") or action["keys"][0]: action
                               for plan in final.values() for action in plan.get("reviews", ())}
             await ledger.replace_plan(tuple(final), wanted, rows, preview=preview, follow=follow if follows else None,
-                                      reviews=review_actions.values(), closures=closures)
+                                      reviews=review_actions.values())
         finally:
             await ledger.close()
     if preview or not defer:
@@ -342,32 +341,10 @@ def unreadable(*reads):
     return {row.get('identity') or row['kind'] for read in reads for row in read.get('skipped') or [] if 'balance' in row}
 
 
-def zero_weight_closure_source(source, line_key):
-    """明确 0 克生产报废闭环的稳定幂等来源键（不含随机串，写进 Production Run.historical_inbound_source）。"""
-    ref = str(line_key or '').strip()
-    prefix = f'{NAMESPACE}:zero-scrap:{source}:'
-    if not ref or len(prefix) + len(ref) > 140:
-        ref = fingerprint({'zero_scrap': ref})
-    return prefix + ref
-
-
-def _closure_summary(closure):
-    return {
-        'production_run': closure['production_run'],
-        'batch_no': closure['batch_no'],
-        'item_code': closure['item_code'],
-        'inbound_date': closure['inbound_date'],
-        'historical_inbound_source': closure['historical_inbound_source'],
-        'weight_g': 0,
-        'disabled': 1,
-        'batch_qty': 0,
-    }
-
-
 def build_plan(ours, opening, config, settings):
     valued_kinds = settings.get('valued_kinds', ())
     native_opening_kinds = settings.get('native_opening_kinds', ())
-    documents, skipped, closures = {}, list(ours.get('skipped') or []), []
+    documents, skipped = {}, list(ours.get('skipped') or [])
     skipped += [row for row in opening.get('skipped') or [] if row not in skipped]
     stopped = unreadable(ours, opening)
     # 读不出的那部分：期初和流水原单都保留不动，其余照常。期初按库存种类分组。
@@ -445,44 +422,6 @@ def build_plan(ours, opening, config, settings):
             if native_batch := raw.get('native_batch_no'):
                 origin_batch = target_batch = native_batch
             day = str(raw['date'])
-            if raw.get('_zero_weight_closure'):
-                # 明确 0 克生产报废闭环（所有者 12-10 批复）：绝不建有重量的库存流水，
-                # 只原子确保并停用空批次（disabled=1, batch_qty=0）并回挂 Production Run 四栏。
-                move = raw.get('_move') or {}
-                refs = move.get('refs') or {}
-                run = refs.get('production_run')
-                if not run or not target_batch:
-                    raise LedgerError(f'0 克报废闭环缺少生产轮次或批次：{source}')
-                if quantity(raw['quantity']) != 0:
-                    raise LedgerError(f'0 克报废闭环数量必须为 0：{source}')
-                closure_source = zero_weight_closure_source(source, move.get('line_key') or target_batch)
-                batch_masters = masters({**target_row, 'batch_no': target_batch, 'batch_date': raw.get('batch_date') or day}, config, settings)
-                for action in batch_masters:
-                    if action['op'] == 'ensure' and action['doctype'] == 'Batch' and action['name'] == target_batch:
-                        action['doc']['disabled'] = 1
-                closure_actions = [
-                    *batch_masters,
-                    {'op': 'set', 'doctype': 'Batch', 'name': target_batch, 'values': {'disabled': 1}},
-                    {'op': 'set', 'doctype': 'Production Run', 'name': run,
-                     'expected_modified': refs.get('production_run_modified'),
-                     'values': {
-                         'crystal_batch': target_batch,
-                         'historical_inbound_date': day,
-                         'historical_inbound_source': closure_source,
-                         'crystal_weight_g': 0,
-                     }},
-                ]
-                closures.append({
-                    'source': source,
-                    'production_run': run,
-                    'batch_no': target_batch,
-                    'item_code': target_row['item_code'],
-                    'inbound_date': day,
-                    'historical_inbound_source': closure_source,
-                    'weight_g': 0,
-                    'actions': closure_actions,
-                })
-                continue
             if 'count' in raw:
                 if not target:
                     raise LedgerError(f'盘点缺目标仓库：{source}')
@@ -731,7 +670,7 @@ def build_plan(ours, opening, config, settings):
                     **({'repack_output_grams': repack_output_grams[day, typ]}
                        if repack_output_grams[day, typ] else {}),
                     **({'return_invoices': return_invoices[day, typ]} if (day, typ) in return_invoices else {})}
-    return {'documents': documents, 'skipped': skipped, 'preserve': preserve, 'closures': closures}
+    return {'documents': documents, 'skipped': skipped, 'preserve': preserve}
 
 
 
@@ -1208,11 +1147,11 @@ class InventoryLedger:
                                 for row in rows]
 
         async def source_plan(source_rows):
-            planned_rows, wanted, closures = await self._build_source_plan(source_rows, existing, prepare)
+            planned_rows, wanted = await self._source_plan(source_rows, existing, prepare)
             if wanted and master_updates:
                 first = next(iter(wanted.values()))
                 first['masters'] = [*first['masters'], *master_updates]
-            return planned_rows, wanted, closures
+            return planned_rows, wanted
 
         before_floor = None
         source_dates = {str(row['date']) for row in rows}
@@ -1222,12 +1161,12 @@ class InventoryLedger:
             async def before_floor():
                 return await source_plan(source_rows)
 
-        rows, wanted, closures = await source_plan(posting_rows)
+        rows, wanted = await source_plan(posting_rows)
         if stock_correction and originals:
             for spec in wanted.values():
                 if spec['doctype'] == 'Stock Entry':
                     spec['stock_correction'] = stock_correction
-        if aliases and existing and not match_only and not closures:
+        if aliases and existing and not match_only:
             # 历史强认领只改正式归属；物理内容不变时保留原来源凭证。
             def shape(dt, doc):
                 fields = ('company', 'posting_date', 'posting_time', 'purpose')
@@ -1240,7 +1179,7 @@ class InventoryLedger:
                 return {'created': 0, 'cancelled': 0, 'unchanged': len(existing), 'requests': 0}
         return await self.replace_plan(prefix, wanted, rows, preview=preview, before_apply=before_apply, follow=follow,
                                        before_floor=before_floor, review_actions=review_actions, validate_plan=validate_plan,
-                                       match_only=match_only, closures=closures)
+                                       match_only=match_only)
 
     async def review_stocktake(self, label, rows, review, *, frozen=None, content=None, preview=None):
         """登记切换前的实盘待办，不改库存。"""
@@ -1254,7 +1193,7 @@ class InventoryLedger:
         await review(identity, points, frozen, preview=is_preview_only() if preview is None else preview)
         return {'created': 0, 'cancelled': 0, 'unchanged': 0, 'requests': 0, 'stocktake_required': True}
 
-    async def _build_source_plan(self, rows, existing, prepare):
+    async def _source_plan(self, rows, existing, prepare):
         if prepare is not None:
             rows = await prepare(rows)
         if any('count' in row for row in rows):
@@ -1284,16 +1223,12 @@ class InventoryLedger:
         plan = build_plan({'moves': rows}, {'balances': []}, config, self.settings)
         if plan['skipped'] or plan['preserve']:
             raise LedgerError(str(plan['skipped'] or plan['preserve']))
-        return rows, plan['documents'], plan['closures']
-
-    async def _source_plan(self, rows, existing, prepare):
-        planned_rows, documents, _closures = await self._build_source_plan(rows, existing, prepare)
-        return planned_rows, documents
+        return rows, plan['documents']
 
     async def after_cutover(self, rows):
-        """盘点、0 克报废闭环及 ERPNext 自行检查开账的品类保持业务时刻，其余沿用切换期初下限。"""
+        """盘点及 ERPNext 自行检查开账的品类保持业务时刻，其余沿用切换期初下限。"""
         native_opening_kinds = self.settings.get('native_opening_kinds', ())
-        if all('count' in row or row.get('_zero_weight_closure') or row['kind'] in native_opening_kinds for row in rows):
+        if all('count' in row or row['kind'] in native_opening_kinds for row in rows):
             return rows
         opening = await self.latest_opening_at()
         if opening is None:
@@ -1301,7 +1236,7 @@ class InventoryLedger:
         floor = opening + timedelta(seconds=1)
         moved = []
         for row in rows:
-            if 'count' in row or row.get('_zero_weight_closure') or row['kind'] in native_opening_kinds:
+            if 'count' in row or row['kind'] in native_opening_kinds:
                 moved.append(row)
                 continue
             when = datetime.fromisoformat(str(row['date']) + ' ' + clock_text(row.get('time') or '00:00:00'))
@@ -1482,52 +1417,8 @@ class InventoryLedger:
             exc.detail = detail
             raise
 
-    async def _closure_matches(self, closure):
-        """检查单条 0 克生产报废闭环在 ERPNext 正式库里是否已完全落定（Batch 已停用且结存 0，Production Run 四栏一致）。"""
-        runs = await self.erp.list(
-            'Production Run',
-            fields=['name', 'crystal_batch', 'historical_inbound_date', 'historical_inbound_source', 'crystal_weight_g'],
-            filters=[['name', '=', closure['production_run']], ['docstatus', '<', 2]],
-            live=True,
-        )
-        if len(runs) != 1:
-            return False
-        run = runs[0]
-        if (run.get('crystal_batch') != closure['batch_no']
-                or str(run.get('historical_inbound_date') or '')[:10] != str(closure['inbound_date'])
-                or str(run.get('historical_inbound_source') or '') != str(closure['historical_inbound_source'])
-                or quantity(run.get('crystal_weight_g') or 0) != Decimal(0)):
-            return False
-        batches = await self.erp.list(
-            'Batch',
-            fields=['name', 'item', 'disabled', 'batch_qty'],
-            filters=[['name', '=', closure['batch_no']]],
-            live=True,
-        )
-        if len(batches) != 1:
-            return False
-        batch = batches[0]
-        return (batch.get('item') == closure['item_code']
-                and int(batch.get('disabled') or 0) == 1
-                and quantity(batch.get('batch_qty') or 0) == Decimal(0))
-
-    async def _verify_zero_weight_closures(self, closures):
-        """0 克生产报废闭环正式回读：核对 Batch 停用且结存 0、无有效库存流水、且 Production Run 四栏一致。"""
-        for closure in closures:
-            if not await self._closure_matches(closure):
-                raise LedgerError(f"0 克报废闭环回读不一致：{closure['production_run']} / {closure['batch_no']}")
-            bundles = await self.erp.list(
-                'Serial and Batch Bundle',
-                fields=['name'],
-                filters=[['docstatus', '=', 1], ['is_cancelled', '=', 0],
-                         ['Serial and Batch Entry', 'batch_no', '=', closure['batch_no']]],
-                live=True,
-            )
-            if bundles:
-                raise LedgerError(f"0 克报废闭环回读异常：批次 {closure['batch_no']} 存在有效库存流水")
-
     async def replace_plan(self, prefix, wanted, rows, *, preview=None, before_apply=None, follow=None, before_floor=None,
-                           review_actions=None, reviews=(), match_only=False, closures=(), validate_plan=None):
+                           review_actions=None, reviews=(), match_only=False, validate_plan=None):
         from copy import deepcopy
         from backend.kernel.runtime.public import is_preview_only
         from backend.modules.platform.operations.public import identity_of, fresh_key
@@ -1567,20 +1458,12 @@ class InventoryLedger:
 
         unchanged = matches(wanted)
         if have and not unchanged and before_floor is not None:
-            original_rows, original_plan, original_closures = await before_floor()
+            original_rows, original_plan = await before_floor()
             if matches(original_plan):
-                rows, wanted, closures = original_rows, original_plan, original_closures
+                rows, wanted = original_rows, original_plan
                 unchanged = True
-        matched_closures, pending_closures = [], []
-        for closure in closures:
-            if await self._closure_matches(closure):
-                matched_closures.append(closure)
-            else:
-                pending_closures.append(closure)
-        closures_unchanged = not pending_closures
-        closure_summaries = [_closure_summary(c) for c in closures]
         if match_only:
-            return bool(have or closures) and unchanged and closures_unchanged
+            return bool(have) and unchanged
         # 预览、执行都在计划时刻已定、尚未排入写入队列时核对。相同单据重送不产生新出库。
         if validate_plan is not None and not unchanged:
             await validate_plan(wanted)
@@ -1597,70 +1480,38 @@ class InventoryLedger:
             # 整笔一起记（原子计划）时也先比内容：和现有原生单一样、本笔里也没排过同一来源的，就是零写入，不排进计划。
             # 带着要改的货品设置（如换单位时一并设的比例）不算零写入，照排进去由整笔请求改设置。
             changes_masters = any(action.get('op') == 'set' for spec in wanted.values() for action in spec.get('masters', ()))
-            if (unchanged and closures_unchanged and not reviews and not changes_masters and not waybill_updates(have, wanted)
+            if (unchanged and not reviews and not changes_masters and not waybill_updates(have, wanted)
                     and not any(plan['prefix'] == prefix for plan in pending)):
                 getattr(pending, 'settled', set()).add(prefix if isinstance(prefix, str) else prefix[0])
-                return {'created': 0, 'cancelled': 0, 'unchanged': len(have) + len(matched_closures), 'requests': 0,
-                        **({'zero_weight_closures': closure_summaries} if closures else {})}
+                return {'created': 0, 'cancelled': 0, 'unchanged': len(have), 'requests': 0}
             if before_apply is not None:
                 await before_apply()
             pending.append({'config': self.config, 'settings': deepcopy(self.settings),
                             'prefix': prefix, 'wanted': deepcopy(wanted), 'rows': deepcopy(rows),
-                            'closures': deepcopy(closures),
                             'follow': follow or _FOLLOW.get(), 'reviews': list(reviews)})
-            return {'created': (0 if unchanged else len(wanted)) + len(pending_closures), 'cancelled': 0,
-                    'unchanged': (len(have) if unchanged else 0) + len(matched_closures), 'requests': 0,
-                    **({'zero_weight_closures': closure_summaries} if closures else {})}
+            return {'created': 0 if unchanged else len(wanted), 'cancelled': 0,
+                    'unchanged': len(have) if unchanged else 0, 'requests': 0}
         masters_needed = {}
         for spec in wanted.values():
             for action in spec['masters']:
                 # 按“动作＋单据＋名字”去重：同一个货品的“缺了就建”和“改设置”（如换单位一并设的比例）两样都要，别互相盖掉。
                 masters_needed[action['op'], action['doctype'], action['name']] = action
-        closure_set_actions = {}
-        for closure in pending_closures:
-            for action in closure['actions']:
-                if action['op'] == 'set':
-                    closure_set_actions[action['doctype'], action['name']] = action
-                else:
-                    masters_needed[action['op'], action['doctype'], action['name']] = action
         # 仓库同样“缺了就建”。货品已有的设置（如允许负库存）照 ERPNext 里的，写库存不去改它。
         for row in rows:
-            if row.get('_zero_weight_closure'):
-                continue
             for location in (row['from'], row['to']):
                 for action in warehouse_masters(self.settings, row['kind'], location, self.config.company):
                     masters_needed[action['op'], 'Warehouse', action['name']] = action
         settings_changes = [action for action in masters_needed.values() if action['op'] == 'set']
-        closure_sets = list(closure_set_actions.values())
         waybill_actions = waybill_updates(have, wanted) if unchanged else []
-        if unchanged and closures_unchanged and not reviews and not waybill_actions and not settings_changes:
-            return {
-                'created': 0, 'cancelled': 0, 'unchanged': len(have) + len(matched_closures), 'requests': 0,
-                **({'zero_weight_closures': closure_summaries,
-                    'stock_entries_created': 0,
-                    'readback': {'verified': True, 'stock_entry_count': len(have),
-                                 'zero_weight_closures': closure_summaries}} if closures else {}),
-            }
+        if unchanged and not reviews and not waybill_actions and not settings_changes:
+            return {'created': 0, 'cancelled': 0, 'unchanged': len(have), 'requests': 0}
         # 先建再改：“缺了就建”排在“改设置”前面。
         actions = [action for action in masters_needed.values() if action['op'] != 'set'] + settings_changes + waybill_actions
-        preview_mode = is_preview_only() if preview is None else preview
         if unchanged:
-            if pending_closures and before_apply is not None:
-                await before_apply()
-            result = await self._apply([*actions, *closure_sets, *reviews], rows=rows, preview=preview_mode)
-            if pending_closures and not preview_mode:
-                await self._verify_zero_weight_closures(closures)
-            if reviews and not waybill_actions and not settings_changes and not closure_sets and result.get('status') == 'already_done':
+            result = await self._apply([*actions, *reviews], rows=rows, preview=is_preview_only() if preview is None else preview)
+            if reviews and not waybill_actions and not settings_changes and result.get('status') == 'already_done':
                 return {'created': 0, 'cancelled': 0, 'unchanged': len(have), 'requests': 0}
-            return {
-                'created': len(pending_closures), 'cancelled': 0,
-                'unchanged': len(have) + len(matched_closures), 'requests': 1,
-                **({'zero_weight_closures': closure_summaries,
-                    'stock_entries_created': 0,
-                    **({'readback': {'verified': True, 'stock_entry_count': len(have),
-                                     'zero_weight_closures': closure_summaries}} if not preview_mode else {})}
-                   if closures else {}),
-            }
+            return {'created': 0, 'cancelled': 0, 'unchanged': len(have), 'requests': 1}
         if before_apply is not None:
             await before_apply()
         # 只作废重交本来源自己的单（总管 11-18）：补记日期在前的单不再连带作废重开后面别家的单，ERPNext 原生倒填会自己重排后面的
@@ -1769,10 +1620,10 @@ class InventoryLedger:
                 extra = await follow(submitted, cancelled_deliveries) or {}
                 actions[cancel_at:cancel_at] = list(extra.get('before') or ())
                 actions.extend(extra.get('after') or ())
-        # 主数据和库存凭证同一请求，预览标记一路带到 ERPNext 保存点；0 克闭环改批次停用与轮次字段排在作废之后。
-        actions.extend(closure_sets)
+        # 主数据和库存凭证同一请求，预览标记一路带到 ERPNext 保存点。
         actions.extend(reviews)
         if actions:
+            preview_mode = is_preview_only() if preview is None else preview
             await self._apply(actions, rows=rows, preview=preview_mode)
             if not preview_mode and any(spec.get("delivery_reviews") for spec in wanted.values()):
                 # 待办与发货单同事务建，正式单号提交后才有。只复核这一批，不等人工处理。
@@ -1781,17 +1632,7 @@ class InventoryLedger:
                         if ":delivery_order_line_review:" in item.get("key", "")]
                 if keys:
                     await sync_inventory_review_todos(None, keys=keys)
-            if closures and not preview_mode:
-                await self._verify_zero_weight_closures(closures)
-        return {
-            'created': len(wanted) + len(pending_closures), 'cancelled': len(have),
-            'unchanged': len(matched_closures), 'requests': int(bool(actions)),
-            **({'zero_weight_closures': closure_summaries,
-                'stock_entries_created': len(wanted),
-                **({'readback': {'verified': True, 'stock_entry_count': len(wanted),
-                                 'zero_weight_closures': closure_summaries}} if not preview_mode else {})}
-               if closures else {}),
-        }
+        return {'created': len(wanted), 'cancelled': len(have), 'unchanged': 0, 'requests': int(bool(actions))}
 
     @staticmethod
     def stock_remarks_note(remarks, *, source, actor, reason):

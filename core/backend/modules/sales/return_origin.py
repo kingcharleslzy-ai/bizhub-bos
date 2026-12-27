@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from collections import defaultdict
-from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -336,16 +335,4 @@ def case_claim_conflict(candidates, *, switching_to_physical):
     return None
 
 
-@dataclass(frozen=True)
-class ReceivedReturn:
-    """一张已收到的退货单：单头、原销售明细、退回日（“已签收待检验”事件的日子）、明细、来源、检验结论。"""
-
-    case: Any
-    sales_order_id: int | None
-    received_on: date
-    item: Any
-    source: Any
-    outcomes: tuple[Any, ...]
-
-
-__all__ = ["ReceivedReturn", "read_origins", "returned_quantity"]
+__all__ = ["read_origins", "returned_quantity"]

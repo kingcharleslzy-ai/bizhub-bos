@@ -104,6 +104,10 @@ class ProcurementSettlementPolicy:
     structure_invoice: Callable[..., Any] = _purchase_rules_missing
     payment_currencies: tuple[str, ...] = ("CNY",)
     cash_payment_note: str = "现金已付"
+    # 原件没写付款方式的付款要不要停下来问；不问的付款方式留空照记，备注写明没核实。
+    ask_unstated_payment_method: bool = True
+    # 两笔付款日子差几天以内，要核是不是同一笔。
+    payment_duplicate_window_days: int = 3
     subcontract_fee_link_start_date: date = date.min
     fee_outbounds: Callable[..., Any] = _no_fee_outbounds
     fee_agreement: Callable[..., Any] = _purchase_rules_missing

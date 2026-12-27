@@ -20,9 +20,10 @@ DIRECT_SHIP_OFFSET = "bizhub_direct_ship_offset_qty"
 HANDOVER = ":handover"
 
 
-def is_handover_order(source_key):
-    """这张委外订单是不是上一家做完直接转来、收货时一并开出的。"""
-    return str(source_key or "").split("~", 1)[0].endswith(f"{HANDOVER}:order")
+def came_from_last_shop(order):
+    """这张委外订单的货是不是上一家做完直接转来的：我们没给它发过料，货却收齐了。"""
+    return bool(frappe.db.exists(ORDER, {"name": order, "per_received": [">=", 100]})
+                and not frappe.db.exists(f"{ORDER} Supplied Item", {"parent": order, "supplied_qty": [">", 0]}))
 
 
 def _submit(doc, key, *, draft=False):

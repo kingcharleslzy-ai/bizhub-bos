@@ -37,6 +37,7 @@ class ClaimRequest:
     posting_date: str = ""
     purpose: str = ""              # expense / supplier_prepayment
     cost_center: str = ""
+    invoice: str = ""              # 垫钱向店家买的、已经记了应付的那张：批准只把欠店家的转成欠员工，不再记一次费用
 
 
 def claim_key(company: str, claim_ref: str) -> str:
@@ -109,9 +110,9 @@ async def expense_preview(erp, *, company: str, request: ClaimRequest, today: da
         raise FundsRefused("报销阶段只认 approved、paid")
     amount = request.amount.quantize(_CENT)
     if amount <= 0:
-        raise FundsRefused("报销金额须大于 0")
+        raise FundsRefused("店家那张应付已经付清或抵掉了，没有钱要转给他。先核对是谁付的；不用报的点“不同意”" if request.invoice else "报销金额须大于 0")
     # 只按条件筛、不读栏位：财务和值班台对职工档案只有“能选”的权，栏位读回来是空的。
-    if not await _get_list(erp, "Employee", fields=["name"], limit=1, filters=[
+    if request.employee != "$employee" and not await _get_list(erp, "Employee", fields=["name"], limit=1, filters=[  # 批准时一起建的还没有档案
             ["name", "=", request.employee], ["company", "=", company], ["status", "=", "Active"]]):
         raise FundsRefused("报销人须是本公司在职职工档案，请先在职工档案里建好，不凭登录名编造")
     accrual_key, payment_key = f"{key}:approved", f"{key}:paid"
@@ -122,9 +123,16 @@ async def expense_preview(erp, *, company: str, request: ClaimRequest, today: da
     await _leaf(erp, request.payable_account, company, root="Liability", types={"Payable"})
     entries = []
     if not accrual:
-        await _leaf(erp, request.expense_account, company, root="Expense")
+        spent = {"account": request.expense_account}
+        if request.invoice:
+            bill = await erp.get("Purchase Invoice", request.invoice, live=True)
+            if bill["docstatus"] != 1 or money(bill["outstanding_amount"]) < amount:  # 已经付过的再转，钱就付两遍
+                raise FundsRefused(f"{bill['supplier_name']}那张应付 {bill['name']} 只剩 {money(bill['outstanding_amount'])} 元没付，不够转 {amount} 元。先核对这笔钱到底是谁付的")
+            spent = {"account": bill["credit_to"], "party_type": "Supplier", "party": bill["supplier"], "reference_type": "Purchase Invoice", "reference_name": bill["name"]}
+        else:
+            await _leaf(erp, request.expense_account, company, root="Expense")
         entries.append({"kind": "accrual", "source_key": accrual_key, "voucher_type": "Journal Entry", "lines": [
-            {"account": request.expense_account, "debit": str(amount), "credit": "0",
+            {**spent, "debit": str(amount), "credit": "0",
              **({"cost_center": request.cost_center} if request.cost_center else {})},
             {"account": request.payable_account, "debit": "0", "credit": str(amount), "party_type": "Employee",
              "party": request.employee}]})
@@ -143,47 +151,38 @@ async def expense_preview(erp, *, company: str, request: ClaimRequest, today: da
                         "cheque_no": request.payment_reference[:140], "lines": [
                             {"account": request.payable_account, "debit": str(amount), "credit": "0",
                              "party_type": "Employee", "party": request.employee, "reference_type": "Journal Entry",
-                             "reference_name": accrual["name"] if accrual else f"${accrual_key}"},
+                             "reference_name": accrual["name"] if accrual else "$accrual"},
                             {"account": request.paid_from, "debit": "0", "credit": str(amount)}]})
     elif accrual:
         return {**base, "status": "already_approved", "entries": [], "reason": "已批准记过往来，未付不记已付"}
     return {**base, "status": "ready", "entries": entries}
 
 
-async def expense_apply(erp, preview: dict, *, user: str) -> dict:
-    """按预览逐张提交；每张提交前按来源键再查一次，已有就不再记（重投不重付）。"""
+async def expense_apply(erp, preview: dict, *, user: str, hire: dict | None = None, closes: dict | None = None) -> dict:
+    """按预览一次记完：关那条待办（``closes``）、补建职工（``hire``）、批准、付款，都成或都不成，不剩半截（#5072）。
+    来源键已记过的预览里就没有了，账本也不收第二张（重投不重付）。"""
+    from backend.modules.trade_core.public import carry_out
+
     key = preview["claim_key"]
     if preview["status"] != "ready":
         return {"status": preview["status"], "documents": []}
     await _need(erp, "Journal Entry", "create", "submit")
-    documents, accrual_name = [], preview.get("accrual")
+    # 先关待办：它关了，店家那张应付的“暂缓付款”才放开，账本才许转。
+    actions = [{"op": "resolve_todo", "outcome": "close", **closes}] if closes else []
+    if hire:
+        actions.append({"ref": "employee", "op": "create", "doctype": "Employee", "key": f"{key}:employee", "doc": hire})
     for entry in preview["entries"]:
-        existing = await _journal(erp, entry["source_key"])
-        if existing:
-            documents.append(existing["name"])
-            accrual_name = existing["name"] if entry["kind"] == "accrual" else accrual_name
-            continue
-        accounts = []
-        for line in entry["lines"]:
-            row = {"account": line["account"], "debit_in_account_currency": float(Decimal(line["debit"])),
-                   "credit_in_account_currency": float(Decimal(line["credit"]))}
-            for name in ("party_type", "party", "reference_type", "cost_center"):
-                if line.get(name):
-                    row[name] = line[name]
-            if line.get("reference_name"):
-                row["reference_name"] = accrual_name if str(line["reference_name"]).startswith("$") else line["reference_name"]
-                if not row["reference_name"]:
-                    raise FundsRefused("批准分录没记成，不能付款")
-            accounts.append(row)
-        doc = await erp.insert("Journal Entry", {
+        accounts = [{"account": line["account"], "debit_in_account_currency": float(Decimal(line["debit"])),
+                     "credit_in_account_currency": float(Decimal(line["credit"])),
+                     **{name: line[name] for name in ("party_type", "party", "reference_type", "reference_name", "cost_center") if line.get(name)}}
+                    for line in entry["lines"]]
+        actions += [{"ref": entry["kind"], "op": "create", "doctype": "Journal Entry", "key": entry["source_key"], "doc": {
             "voucher_type": entry["voucher_type"], "company": preview["company"], "posting_date": preview["posting_date"],
             "user_remark": f"费用报销 {key}", "bizhub_source_key": entry["source_key"], "accounts": accounts,
-            **({"cheque_no": entry["cheque_no"], "cheque_date": preview["posting_date"]} if entry.get("cheque_no") else {}),
-            "docstatus": 1})
-        documents.append(doc["name"])
-        if entry["kind"] == "accrual":
-            accrual_name = doc["name"]
-    return {"status": "recorded", "documents": documents}
+            **({"cheque_no": entry["cheque_no"], "cheque_date": preview["posting_date"]} if entry.get("cheque_no") else {})}},
+            {"op": "comment", "doctype": "Journal Entry", "name": f"${entry['kind']}", "note": "批准报销" if entry["kind"] == "accrual" else "报销的钱付了"}]
+    done = await carry_out(erp, [key, preview["stage"]], actions, preview=False)
+    return {"status": "recorded", "documents": [done["created"][entry["kind"]] for entry in preview["entries"]]}
 
 
 def request_from_payload(payload: Any) -> ClaimRequest:

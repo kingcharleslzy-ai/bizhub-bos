@@ -79,6 +79,8 @@ const valid = computed(() => !guard.invalid && !problem.value)
 const root = ref<HTMLElement>()
 const problemLine = ref<HTMLElement>()
 const together = ref<NativeDoc[]>([])
+const stillOwed = computed(() => props.doctype !== 'Payment Entry' ? [] : ((doc.value?.references || []) as Record<string, unknown>[])
+  .filter(row => row.reference_doctype === 'Purchase Invoice' && !together.value.some(other => other.name === row.reference_name)).map(row => fmtMoney(Number(row.total_amount))))
 const say = (rows: NativeDoc[]) => [...new Set(rows.map(row => `${Number(row.is_return) ? '退货的' : ''}${DOCUMENT_LABELS[row.doctype] || '单据'}${
   row.grand_total == null ? '' : ` ${fmtMoney(Math.abs(Number(row.grand_total)))}`}`))].join('、')
 async function attempt() {
@@ -233,7 +235,8 @@ function finished() { open.value = false; emit('saved', props.name || '') }
             <FieldError :guard="guard" name="reason" /></label>
         </fieldset>
         <template v-else>
-          <p v-if="mode === 'cancel'">确认后原单作废，相应库存或往来账由系统冲回。<template v-if="together.length">一起记的{{ say(together) }}也一起作废，已经收付的款留作预收预付。</template></p>
+          <p v-if="mode === 'cancel'">确认后原单作废，相应库存或往来账由系统冲回。<template v-if="together.length">一起记的{{ say(together) }}也一起作废{{ doctype === 'Payment Entry' ? '' : '，已经收付的款留作预收预付' }}。</template><template
+            v-if="stillOwed.length">这笔钱付的应付 {{ stillOwed.join('、') }} 还留着、变回没付；那笔账也不要了，请再去作废那张。</template></p>
           <p v-else-if="mode === 'duty'">确认后交给记账员：它对着原图查清、改好，再告诉你一声。</p>
           <p v-else-if="revision">确认后将在同一笔操作内作废原单并提交修订版。若库存或关联校验未通过，原单保持不变。<template
             v-if="bookedAsPair(doc) && !Number(doc.is_return) && ['Delivery Note', 'Purchase Receipt'].includes(doctype)">一起记的应收应付会跟着改，已经收付的款挂回来。</template></p>

@@ -13,11 +13,12 @@ export type Link = [label: string, address: string]
 export type Step = { t: string; d?: string; link?: Link; go?: Link; copy?: string; form?: boolean; register?: boolean; scan?: boolean }
 export type Field = { key: string; label: string; hint?: string; secret?: boolean; optional?: boolean }
 export type Connector = {
-  key: string; name: string; badge: string; by?: string; block: 'model' | 'in' | 'out' | 'plugin' | 'pack'; line: string; gain: string; need?: string
+  key: string; name: string; badge: string; by?: string; block: 'model' | 'in' | 'out' | 'plugin' | 'pack' | 'guide'; line: string; gain: string; need?: string
   cost?: { t: string; link?: Link }; ways_title?: string; ways?: { name: string; server?: string; fill?: Record<string, string>; steps: Step[]; note?: { t: string; link?: Link } }[]
   steps?: Step[]; form?: string; hints?: Record<string, string>; fields?: Field[]; try?: string
   broken?: Step[]; use?: Step[]; lost?: string; faq?: [string, string][]; off?: string; built_in?: boolean; only_when_present?: boolean
   pages?: string[]; agents?: string[]
+  tool?: 'member' | 'opening' | 'intake'  // 办事卡里要填的那一块；只有步骤的不写
 }
 export type Group = { id: string; name: string; sender: string; at: string | null; on_server: boolean; enabled: boolean }
 export type Row = {
@@ -88,6 +89,7 @@ export function useConnectors() {
 export type Connectors = ReturnType<typeof useConnectors>
 
 export const errorText = (error: unknown, fallback: string) => {
-  const { response, message } = error as { response?: { data?: { detail?: unknown } }; message?: string }
-  return String(response?.data?.detail || message || fallback)
+  const { response, message } = error as { response?: { data?: { detail?: string | { message?: string } } }; message?: string }
+  const detail = response?.data?.detail
+  return String((typeof detail === 'object' ? detail.message : detail) || message || fallback)
 }

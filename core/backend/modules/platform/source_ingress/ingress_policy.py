@@ -32,7 +32,9 @@ def intake_as_person():
 
 def ingress_client(client):
     from backend.config import settings
-    if settings.generic_runtime and not _PERSON_ACTING.get():
+    if _PERSON_ACTING.get():
+        return client.from_settings()
+    if settings.generic_runtime:
         token = settings.erpnext_ingress_api_token.strip()
         if (not token or not settings.erpnext_ingress_user or settings.erpnext_ingress_user in {"Administrator", "Guest"}
                 or token.split(":")[0] in {t.strip().split(":")[0] for t in (
@@ -40,7 +42,7 @@ def ingress_client(client):
                     settings.erpnext_director_agent_api_token, settings.erpnext_duty_task_api_token)}):
             raise PermissionError("请配置独立收件身份")
         return client(base_url=settings.erpnext_base_url, site=settings.erpnext_site, token=token)
-    return client.from_settings()
+    return client.for_platform_records()
 
 
 @dataclass(frozen=True)

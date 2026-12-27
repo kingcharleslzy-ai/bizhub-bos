@@ -2,7 +2,8 @@
 
 只做转一手，账号还是 ERPNext 自带的 User 单据（FINAL-PLAN 3.5）：
 - 一律用当前登录管理员本人的账本会话（``verified_session_client``），绝不借后端程序钥匙；本人要原生持有
-  System Manager，且只认电脑端（请求头 ``X-BizHub-Surface: desktop``），手机打开设置页只读。
+  System Manager，且只认电脑端（请求头 ``X-BizHub-Surface: desktop``），手机打开设置页只读。新建例外：总管弹的卡
+  本人在手机上也能点（所有者 12-11），小老板多半只拿着手机。
 - 定位是“防误操作护栏”，不是防提权：持有 System Manager 的人本来就能进账本后台。护栏防的是手滑——
   动了带接口钥匙的程序账号（整单保存会清掉搬迁直写的钥匙密文，11-26 掉钥匙断连）、给员工发了老板权限、
   建出用户名被清空的半成品号、把自己或别的管理员停掉。
@@ -46,13 +47,14 @@ _AUTOMATIC_ROLES = frozenset({"All", "Guest", "Desk User", "Employee"})
 # 财务（#4795）：网页门口认“BizHub 财务”，能记哪些账用 ERPNext 自带的“会计”，点得动入账按钮靠“页面写账”。
 # 不用“会计经理”：它能进账本后台、改公司和账务设置，那是老板的事。
 # 电视号必须单角色“BizHub 只读查看”：后端只在角色恰好等于它时才当大屏账号（auth.py dashboard_only）。
-POSTS: dict[str, tuple[str, frozenset[str]]] = {
-    "sales_entry": ("销售录单员", frozenset({"BizHub 销售录单"})),
-    "warehouse_entry": ("仓管收发货员", frozenset({"BizHub 仓管录单"})),
-    "purchase_entry": ("采购录单员", frozenset({"BizHub 采购录单"})),
-    "finance": ("财务", frozenset({FINANCE_ROLE, "Accounts User", PAGE_WRITE_ROLE})),
-    "viewer": ("只读查看员", frozenset({QUERY_VIEWER_ROLE})),
-    "screen_viewer": ("电视大屏只读号", frozenset({ERPNEXT_VIEWER_ROLE})),
+# 第三格是给老板看的一句人话，设置页、开号卡、总管都用这一句。
+POSTS: dict[str, tuple[str, frozenset[str], str]] = {
+    "sales_entry": ("销售录单员", frozenset({"BizHub 销售录单"}), "开销售订单，存着等您入账，看不到成本和毛利"),
+    "warehouse_entry": ("仓管收发货员", frozenset({"BizHub 仓管录单"}), "收货、发货，存着等您入账，看不到成本和毛利"),
+    "purchase_entry": ("采购录单员", frozenset({"BizHub 采购录单"}), "开采购订单，存着等您入账，看不到成本和毛利"),
+    "finance": ("财务", frozenset({FINANCE_ROLE, "Accounts User", PAGE_WRITE_ROLE}), "记收款、付款、发票，点了就入账；改不了公司设置"),
+    "viewer": ("只读查看员", frozenset({QUERY_VIEWER_ROLE}), "什么都能看，连进价也看得到，什么都改不了"),
+    "screen_viewer": ("电视大屏只读号", frozenset({ERPNEXT_VIEWER_ROLE}), "挂在墙上的电视用，只放大屏"),
 }
 _ENTRY_POSTS = ("sales_entry", "warehouse_entry", "purchase_entry")
 _COMBINABLE_POSTS = (*_ENTRY_POSTS, "finance")
@@ -85,7 +87,7 @@ def post_for_roles(roles: frozenset[str]) -> list[str] | None:
     """角色集合正好是某个普通岗位（或能兼任的几个岗）时回岗位键，否则 None（自定义权限，只读展示）。"""
     if not roles:
         return None
-    for key, (_label, wanted) in POSTS.items():
+    for key, (_label, wanted, _what) in POSTS.items():
         if key not in _COMBINABLE_POSTS and roles == wanted:
             return [key]
     held = [key for key in _COMBINABLE_POSTS if POSTS[key][1] <= roles]
@@ -151,13 +153,13 @@ def _surface_is_desktop(request: Request) -> bool:
 
 
 @asynccontextmanager
-async def _admin_session(claims, request: Request, *, write: bool):
-    """本人会话，且本人现在仍原生持有 System Manager；写操作还要电脑端。"""
+async def _admin_session(claims, request: Request, *, write: bool, phone: bool = False):
+    """本人会话，且本人现在仍原生持有 System Manager；写操作还要电脑端，``phone`` 的除外。"""
     from .public import LedgerError, LedgerUnavailable
 
     if claims.get("role") != "admin" or claims.get("credential_kind") != "session":
         raise HTTPException(403, "只有系统管理员本人登录才能管理团队成员")
-    if write and not _surface_is_desktop(request):
+    if write and not phone and not _surface_is_desktop(request):
         raise HTTPException(403, "手机上只能查看团队成员，请到电脑上办理")
     try:
         erp = await verified_session_client(claims, read_only=not write)
@@ -313,11 +315,11 @@ async def team_context(request: Request, claims=Depends(require_auth)):
         "can_create": self_service,
         "can_change_post": self_service,
         "editable_on_this_surface": _surface_is_desktop(request),
-        "posts": [{"key": key, "label": label, "roles": sorted(roles),
+        "posts": [{"key": key, "label": label, "what": what, "roles": sorted(roles),
                    "available": (entry_roles["status"] == "already_done" if key in _ENTRY_POSTS
                                  else True if key == "finance"  # 选了就当场开通，见 _open_posts
                                  else screen_role if key == "screen_viewer" else viewer_role)}
-                  for key, (label, roles) in POSTS.items()],
+                  for key, (label, roles, what) in POSTS.items()],
         "members": members,
     }
 
@@ -350,7 +352,7 @@ class EntryRolesApplyIn(EntryRolesScope):
 async def team_entry_roles_apply(payload: EntryRolesApplyIn, request: Request, claims=Depends(require_auth)):
     from .public import opening_setup
 
-    async with _admin_session(claims, request, write=True) as erp:
+    async with _admin_session(claims, request, write=True, phone=True) as erp:
         preview = await opening_setup.entry_roles_preview(erp, cost_only=payload.cost_only)
         if not hmac.compare_digest(payload.expected_preview_hash, _proof(claims, preview)):
             raise HTTPException(409, detail={"message": "权限在预览之后有变化，请重新预览", "current": preview})
@@ -380,7 +382,7 @@ async def team_create_member(payload: CreateMemberIn, request: Request, claims=D
     email = payload.email.lower()
     if email and not _EMAIL_PATTERN.fullmatch(email):
         raise HTTPException(422, "邮箱格式不对")
-    async with _admin_session(claims, request, write=True) as erp:
+    async with _admin_session(claims, request, write=True, phone=True) as erp:
         username = _check_username(payload.username.lower())
         roles = roles_for_posts(payload.posts)
         site = str(settings.erpnext_site or "").strip()

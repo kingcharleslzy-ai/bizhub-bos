@@ -4,7 +4,7 @@
 页面和总管按同一份登记取数（页面取数合同，所有者 12-12）。每个档案都登记、靠录入权门控：录入开关默认关，关着谁都没有
 录入权，页面和侧栏都不出（所有者 12-13 拍板一）；企业档案想开时只改站点环境、不改代码。
 订单草稿认录入页的来源键 ``page:entry:``；发货、收货草稿认现成负责方的凭证键 ``bos:fulfillment:``（和读单同一把键，
-手录和读单同一凭证号天然是同一张）。丢弃不删单，打“已弃用”标签，列表按标签排除（所有者 12-10 草稿严禁物理删除）。
+手录和读单同一凭证号天然是同一张）。丢弃走账本自带的“丢弃”，单子留着、状态成已作废，不在草稿里（所有者 12-10 草稿严禁物理删除）。
 """
 
 from __future__ import annotations
@@ -13,7 +13,6 @@ from typing import Any
 
 from scripts.architecture.view_catalog import list_source, report_source, source_param, view_entry, view_nav
 
-DISCARD_FILTER = ["not like", "%已弃用%"]
 _SCENES = (
     ("sales_order", "接客户订单", "Sales Order", "customer", "transaction_date", "page:entry:%"),
     ("purchase_order", "采购下单", "Purchase Order", "supplier", "transaction_date", "page:entry:%"),
@@ -26,7 +25,7 @@ def _sources() -> tuple[dict[str, Any], ...]:
     out = []
     for key, label, doctype, party, day, prefix in _SCENES:
         fields = ("name", party, f"{party}_name", day, "grand_total", "currency", "owner", "modified")
-        base = {"company": "$company", "docstatus": 0, "bizhub_source_key": ["like", prefix], "_user_tags": DISCARD_FILTER}
+        base = {"company": "$company", "docstatus": 0, "bizhub_source_key": ["like", prefix]}
         out.append(list_source(f"mine_{key}", f"我的{label}草稿（本人建的、没入账、没丢弃）", doctype, fields=fields,
                                filters={**base, "owner": "$user"}, order_by="modified desc", limit=50))
         out.append(list_source(f"pending_{key}", f"待入账的{label}草稿（全部录入草稿）", doctype, fields=fields,

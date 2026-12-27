@@ -57,7 +57,8 @@ async def _events():
             "subject": todo["label"], "status": "active", "occurred_at": todo["opened_at"],
             "fingerprint": fingerprint, "incident_key": event_key,
             "todo_key": todo["key"], "item_key": f"{todo['kind']}:erpnext:{todo['key']}",
-            "owner_reply_only": todo["kind"] not in {"anomaly", "todo"} and not hint,
+            # 员工报销批不批只有老板能说；早先建的那几条还标着“异常”，也等他开口。
+            "owner_reply_only": todo["key"].startswith("expense-claim:") or todo["kind"] not in {"anomaly", "todo"} and not hint,
             "reference_doctype": todo["rows"][0].get("reference_type"),
             "reference_name": todo["rows"][0].get("reference_name"),
             **({"case_hint": hint, "case_suggestions": list(rule.duty_suggestions), "owner_resolves_todo": bool(rule.duty_resolved),

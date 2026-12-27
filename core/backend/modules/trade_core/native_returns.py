@@ -92,7 +92,10 @@ async def _find(erp, request, known: bool, *, source: str, company: str, party: 
     names = "、".join(dict.fromkeys(line.item_name or line.item_code or "" for line in request.lines))
     remains = "、".join(f"{row['name']} 的“{row['item_code']}”还剩 {left(row).normalize():f} {row['uom']}" for row in rows[:6] if left(row) > 0)
     raise NeedsAnswer((f"没有一张{what}一次接得住这些：{remains}。核对数量和单位；分在几张上发的，就分几张退" if remains and not allowance else
-                       f"账上没有给这家开过{what}" + (f"、上面有“{names}”的" if names else "") + "，核对客户和货品；当时没记的先补记"),
+                       f"账上没有给这家开过{what}" + (f"、上面有“{names}”的" if names else "") + "，核对客户和货品；开账以后发的、当时没记的先补记。"
+                       # 为什么：开账只带进来一笔欠款和库存，没有发货单；照原来的话补一张发货再退，两样都冲回去，等于没退（#5047）。
+                       + ("开账以前的应收没登记货品：只写一共少收多少元、不写货品，再发一次" if allowance else
+                          f"开账以前发的别补记：发一句“给{party}少收多少元”，只写钱、不写货品，减在开账那笔应收上；货在“库存”页点“盘点”加回去；都办完，这张点“不入账”")),
                       code="formal_relation_ambiguous")
 
 
@@ -113,8 +116,8 @@ async def overpaid(erp, invoice: dict[str, Any], amount: Decimal) -> list[tuple[
     return [row for row in moved if row[2]]
 
 
-async def credit_for(erp, request, original: dict[str, Any], total: Decimal) -> tuple[dict[str, Any] | None, bool]:
-    """退货要减的红字单：从原应收单生成、记在原单上。回（红字单，货是不是都到齐了）；没开过应收、上次已经先减过的不再开。
+async def credit_for(erp, request, original: dict[str, Any], total: Decimal) -> dict[str, Any] | None:
+    """退货要减的红字单：从原应收单生成、记在原单上。没开过应收、上次已经先减过的不再开。
 
     说要退、货没到时先减过的，从原应收单的红字行上现算：到货时只补还没减的那一截。"""
     ahead, child = request.goods_received == "no", "`tabSales Invoice Item`"
@@ -132,12 +135,12 @@ async def credit_for(erp, request, original: dict[str, Any], total: Decimal) -> 
     hits = [(line, row) for line in request.lines for row in rows
             if row.get("dn_detail") == line.line or not row.get("dn_detail") and row["so_detail"] == sold[line.line].get("so_detail")]
     if not hits:
-        return None, True
+        return None
     invoices = sorted({row["name"] for _, row in hits})
     if len(invoices) > 1 or len(hits) > len(request.lines):
         raise NeedsAnswer(f"这次退的货开在 {'、'.join(invoices)} 上，不止一处，分不清各减多少，没有记。请到账本的原应收单上办退货，办完回来点“不入账”")
     credits = await lines_of("sales_invoice_item", sorted({row["line"] for _, row in hits}), credit=1)
-    back, complete = {}, True
+    back = {}
     for line, row in hits:
         credited = -sum((Decimal(str(credit["qty"])) for credit in credits if credit["against"] == row["line"]), Decimal(0))
         returned = Decimal(str(sold[line.line].get("returned_qty") or 0)) / Decimal(str(sold[line.line].get("conversion_factor") or 1))
@@ -145,20 +148,19 @@ async def credit_for(erp, request, original: dict[str, Any], total: Decimal) -> 
             raise NeedsAnswer(f"“{line.item_name or sold[line.line]['item_code']}”在应收 {row['name']} 上已经减过 {credited.normalize():f}，"
                               f"只剩 {(Decimal(str(row['qty'])) - credited).normalize():f} 没减，核对这次的数量；是同一次退货就点“不入账”")
         back[row["line"]] = line.qty if ahead else max(Decimal(0), min(line.qty, returned + line.qty - credited))
-        complete = complete and (not ahead and credited <= returned + line.qty)
     invoice = await erp.get("Sales Invoice", invoices[0], live=True)
     rates = {line.line: Decimal(str(sold[line.line].get("rate") or 0)) for line in request.lines}
     worth = sum(line.qty * rates[line.line] for line in request.lines) or Decimal(1)
     amount = abs(total) / worth * sum(back[row["line"]] * rates[line.line] for line, row in hits)
     if not amount:
-        return None, complete
+        return None
     return {"doctype": "Sales Invoice", "from": {"doctype": "Sales Invoice", "name": invoice["name"]},
             # 旧合计要清掉：账本重算之前先拿它比原单没收的数，照整张退的合计比，会把这张改成另挂、原单不减。
             "doc": {"update_outstanding_for_self": 0, "grand_total": 0, "rounded_total": 0},
             # 账本默认把整张应收都带进红字，这里只留这次退的那几行。
             "rows": [{"table": "items", "row": row["name"], **({"values": {"qty": -float(back[row["name"]])}} if back.get(row["name"]) else {"delete": True})}
                      for row in invoice["items"] if row["qty"]],
-            "against": invoice["name"], "amount": amount, "moved": await overpaid(erp, invoice, amount)}, complete
+            "against": invoice["name"], "amount": amount, "moved": await overpaid(erp, invoice, amount)}
 
 
 async def allowance_for(erp, request, invoice: dict[str, Any]) -> dict[str, Any]:
@@ -170,6 +172,10 @@ async def allowance_for(erp, request, invoice: dict[str, Any]) -> dict[str, Any]
         raise NeedsAnswer(f"应收 {invoice['name']} 一共才 {float(invoice['grand_total']):g} 元，不能少收 {float(amount):g} 元，请核对")
     if any(row["charge_type"] not in ("On Net Total", "Actual") for row in invoice.get("taxes") or []):
         raise NeedsAnswer(f"应收 {invoice['name']} 上的税费是分层算的，少收多少税要人看，没有记。请到账本的这张应收单上办，办完回来点“不入账”")
+    income = invoice["items"][0]["income_account"]
+    if invoice.get("is_opening") == "Yes" and (await erp.get("Account", income, live=True)).get("account_type") == "Temporary":
+        # 开账那笔应收的对方是“临时开账”，开完账该是零；现在少收的是今年的收入，照公司默认收入科目减（#5047）。
+        income = (await erp.get("Company", invoice["company"], live=True)).get("default_income_account") or income
     first, each = invoice["items"][0], "、".join(
         f"{line.item_name or line.item_code or '货'} {line.qty.normalize():f} 件每件让 {line.allowance_rate.normalize():f}"
         for line in request.lines if line.qty and line.allowance_rate)
@@ -177,7 +183,7 @@ async def allowance_for(erp, request, invoice: dict[str, Any]) -> dict[str, Any]
         "company": invoice["company"], "customer": invoice["customer"], "currency": invoice["currency"], "debit_to": invoice["debit_to"],
         "is_return": 1, "return_against": invoice["name"], "update_outstanding_for_self": 0, "update_stock": 0, "ignore_pricing_rule": 1,
         "items": [{"item_name": "折让", "description": each or "整单少收", "qty": -1, "rate": float(amount), "uom": first["uom"],
-                   "conversion_factor": 1, "income_account": first["income_account"], "cost_center": first["cost_center"]}],
+                   "conversion_factor": 1, "income_account": income, "cost_center": first["cost_center"]}],
         # 说少收多少，说的是连税一共少收多少。
         "taxes": [{**{key: row.get(key) for key in ("charge_type", "account_head", "description", "rate", "cost_center")}, "included_in_print_rate": 1}
                   for row in invoice.get("taxes") or [] if row["charge_type"] == "On Net Total"]}}
@@ -191,7 +197,7 @@ async def credit_only(erp, request, original: dict[str, Any]) -> tuple[dict[str,
     else:
         rates = {row["name"]: Decimal(str(row["rate"])) for row in original["items"]}
         taxed = Decimal(str(original["grand_total"])) / Decimal(str(original["net_total"] or 1))
-        money, _ = await credit_for(erp, request, original, taxed * sum(line.qty * rates[line.line] for line in request.lines))
+        money = await credit_for(erp, request, original, taxed * sum(line.qty * rates[line.line] for line in request.lines))
         if not money:
             raise NeedsAnswer("原来那次发货没开过应收，没有可以先减的。等货到了，选“到了”再入账")
         rows = [{"item_code": line.item_code, "qty": -float(line.qty)} for line in request.lines]
@@ -207,18 +213,13 @@ def credit_text(request, money: dict[str, Any] | None) -> str:
         f"；这张收过款，多出来的 {float(back):g} 元留作这家客户的预收，下一张应收自动抵" if back else "")
 
 
-async def follow_up(records, original: dict[str, Any], request, *, key: str, complete: bool) -> None:
-    """说要退、货没到的挂一条待办；货到齐了把它关掉。用读单账号存取：谁来点都关得掉。"""
+async def await_goods(records, original: dict[str, Any], request, *, key: str) -> None:
+    """客户说要退、应收先减了：挂一条“货还没到”的待办。货到齐了由账本自己关（扩展包 return_claims），从哪条路记的退货都算。"""
     from backend.config import settings
 
-    mine = [["bizhub_todo_key", "like", f"{DUE}:{original['name']}:%"]]
-    if request.goods_received == "no":
-        number = f"{DUE}:{original['name']}:{key[-12:]}"
-        if not await records.list("ToDo", fields=["name"], live=True, filters=[["bizhub_todo_key", "=", number]]):
-            goods = "、".join(f"{line.item_name or line.item_code} {line.qty.normalize():f}" for line in request.lines)
-            await records.insert("ToDo", {  # 和待审单一样派给老板
-                "bizhub_todo_key": number, "allocated_to": await records._todo_recipient(roles=[settings.erpnext_owner_role]), "reference_type": "Delivery Note", "reference_name": original["name"], "description":
-                f"对象：{original.get('customer_name') or original['customer']} {goods}\n原因：客户说要退，应收已经先减了，货还没到。到货后把退货单或照片发进来，就记退货入库，应收不会再减。"})
-    elif complete:
-        for row in await records.list("ToDo", fields=["name"], live=True, filters=[*mine, ["status", "=", "Open"]]):
-            await records.update("ToDo", row["name"], {"status": "Closed"})
+    number = f"{DUE}:{original['name']}:{key[-12:]}"
+    if not await records.list("ToDo", fields=["name"], live=True, filters=[["bizhub_todo_key", "=", number]]):
+        goods = "、".join(f"{line.item_name or line.item_code} {line.qty.normalize():f}" for line in request.lines)
+        await records.insert("ToDo", {  # 和待审单一样派给老板
+            "bizhub_todo_key": number, "allocated_to": await records._todo_recipient(roles=[settings.erpnext_owner_role]), "reference_type": "Delivery Note", "reference_name": original["name"], "description":
+            f"对象：{original.get('customer_name') or original['customer']} {goods}\n原因：客户说要退，应收已经先减了，货还没到。到货后把退货单或照片发进来，就记退货入库，应收不会再减。"})

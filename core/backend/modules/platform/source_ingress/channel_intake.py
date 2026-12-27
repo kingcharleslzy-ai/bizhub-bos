@@ -15,19 +15,23 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import importlib.util
 import io
 import json
 import logging
+import re
 import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from html import unescape
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from backend.config import settings
+from backend.kernel.runtime.public import utc_time
 
 from . import intake_groups, message_store as store
 
@@ -208,13 +212,16 @@ def _check_group(channel: str, single: bool, conversation: str, *, name: str = "
                        f"3. 回到这个群，@我 再发一次。\n{hint}，点我的头像，选“发消息”，单独发给我，不用开群。")
 
 
-def originals_or_text(refs: list[dict[str, Any]], text: str, *, single: bool) -> list[dict[str, Any]]:
-    """这条消息交什么原件：有图片、文件就交它们；群里只有文字的交原话。单聊文字不收；“收到、好的”用读单那边同一个判法跳过。"""
+def originals_or_text(refs: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+    """这条消息交什么原件：有图片、文件就交它们；只有文字的交原话，“收到、好的”用读单那边同一个判法跳过。
+
+    单独发给飞书、钉钉机器人的文字也收：手机上图和话只能分两条发，以前那句话不收也不回，客户、付款方式就丢了（#5050）。
+    企业微信机器人单独发的文字走问答，不经这里。"""
     from backend.modules.platform.agent_runtime.public import is_trivial_acknowledgement_message
 
     if refs:
         return _within_limit(refs)
-    if single or not text or is_trivial_acknowledgement_message(content=text, image_paths_json=None):
+    if not text or is_trivial_acknowledgement_message(content=text, image_paths_json=None):
         raise Ignored("没有要读的内容")
     return [dict(kind="text", text=text)]
 
@@ -272,7 +279,7 @@ def parse_feishu(payload: dict[str, Any]) -> ChannelItem:
     text = text.strip()
     return ChannelItem(channel="feishu", org=tenant, app=settings.feishu_app_id,
                        conversation=chat_id, sender=open_id, external_id=str(message["message_id"]),
-                       refs=originals_or_text(refs, text, single=single), note=text[:4000], single=single,
+                       refs=originals_or_text(refs, text), note=text[:4000], single=single,
                        evidence=dict(event_id=header.get("event_id"), chat_type=message.get("chat_type"),
                                      message_type=kind, create_time=message.get("create_time")))
 
@@ -315,7 +322,7 @@ def parse_dingtalk(data: dict[str, Any], frame_id: str | None) -> ChannelItem:
     text = " ".join(texts).strip()
     return ChannelItem(channel="dingtalk", org=corp, app=settings.dingtalk_client_id,
                        conversation=conversation, sender=sender, external_id=str(data["msgId"]),
-                       refs=originals_or_text(refs, text, single=single), note=text[:4000], close_reason=close,
+                       refs=originals_or_text(refs, text), note=text[:4000], close_reason=close,
                        single=single, sender_name=str(data.get("senderNick") or "").strip(),
                        evidence=dict(frame_id=frame_id, conversation_type=data.get("conversationType"),
                                      message_type=kind, create_at=data.get("createAt")))
@@ -409,7 +416,7 @@ async def finish(message: store.SourceMessage, fetch: Fetcher, *, close_reason: 
         if resumed := await _resume_attached(message):
             return resumed
         try:
-            files = [("群里的文字.txt", ref["text"].encode()) if ref.get("kind") == "text" else await fetch(ref, index)
+            files = [("发来的文字.txt", ref["text"].encode()) if ref.get("kind") == "text" else await fetch(ref, index)
                      for index, ref in enumerate(message.source.get("refs") or [], 1)]
         except MediaGone as exc:
             return await store.close_channel_media(message.id, external, "expired", str(exc))
@@ -462,11 +469,16 @@ def _file_limit() -> int:
     return int(store._operations("MAX_FILE_BYTES"))
 
 
+def too_big(size: int, name: str = "") -> str:
+    # 网页上一份也只收这么大，所以不叫人改到网页上交。
+    return f"{f'“{name}”' if name else '这份'}有 {size / 1048576:.1f} MB，一份最多收 {_file_limit() // 1048576} MB，请拆成几份或拍成照片再发"
+
+
 def _checked(raw: bytes | None) -> bytes:
     if not raw:
         raise MediaGone("原件为空或已失效，请重新发送")
     if len(raw) > _file_limit():
-        raise MediaRefused("原件超过单件上限")
+        raise MediaRefused(too_big(len(raw)))
     return raw
 
 
@@ -517,6 +529,9 @@ async def sweep(channel: str, fetcher_for: Callable[[store.SourceMessage], Fetch
         return
     for message in pending:
         await _guarded(recover_one(message, fetcher_for(message)), channel)
+    from .source_recall import settle_recalls
+
+    await _guarded(settle_recalls(), channel)
 
 
 async def _sweep_forever(channel: str, fetcher_for: Callable[[store.SourceMessage], Fetcher | None]) -> None:
@@ -574,6 +589,7 @@ def _feishu_fetcher(message: store.SourceMessage) -> Fetcher:
 
 
 _feishu_asked: set[str] = set()
+_feishu_in_order = asyncio.Lock()
 
 
 async def _feishu_group_name(message: dict[str, Any]) -> None:
@@ -590,9 +606,17 @@ async def _feishu_group_name(message: dict[str, Any]) -> None:
 
 
 async def _feishu_receive(payload: dict[str, Any]) -> None:
+    if (payload.get("header") or {}).get("event_type") == "im.message.recalled_v1":
+        from .wecom_archive_receiver import wecom_time_to_beijing  # 两家的时间都是毫秒
+
+        event = payload["event"]  # 没办成就报错，飞书会再推；已经撤过的再来一次不动
+        async with _feishu_in_order:  # 原消息可能还在问群名、没落账：排在它后面，不然当成没收过
+            await store.recall_channel_message("feishu", event["message_id"], at=wecom_time_to_beijing(event["recall_time"]))
+        return
     event = (payload.get("event") or {}).get("message") or {}
-    await _guarded(_feishu_group_name(event), "feishu")  # 先问到群名，下面回话要用；每个群只问一次
-    message = await admit(item := parse_feishu(payload))
+    async with _feishu_in_order:
+        await _guarded(_feishu_group_name(event), "feishu")  # 先问到群名，下面回话要用；每个群只问一次
+        message = await admit(item := parse_feishu(payload))
     report("feishu", "ready")
     # 先应答（本协程返回后官方客户端才回 200），原件另起任务取，慢下载不触发超时重推。
     # 飞书群里没 @ 它的也推来：那些收到了不出声，没收成的才说。
@@ -672,7 +696,8 @@ def build_feishu(main_loop: asyncio.AbstractEventLoop) -> Any:
             _seen_events.pop(event_id, None)
             raise
 
-    handler = lark.EventDispatcherHandler.builder("", "").register_p2_im_message_receive_v1(on_message).register_p2_im_chat_member_bot_added_v1(
+    handler = lark.EventDispatcherHandler.builder("", "").register_p2_im_message_receive_v1(on_message).register_p2_im_message_recalled_v1(
+        on_message).register_p2_im_chat_member_bot_added_v1(
         lambda _data: None).build()  # 被拉进群的通知用不上，不接官方客户端每次报错
 
     class _Client(lark.ws.Client):
@@ -791,7 +816,7 @@ async def _dingtalk_fetch(_handler: Any, ref: dict[str, Any], index: int) -> tup
                 async for chunk in response.aiter_bytes():
                     size += len(chunk)
                     if size > limit:
-                        raise MediaRefused("原件超过单件上限")
+                        raise MediaRefused(f"这份超过 {limit // 1048576} MB，请拆成几份或拍成照片再发")
                     chunks.append(chunk)
     except httpx.HTTPError as exc:  # 网络库异常的文字里带完整签名地址：只留类别
         raise RuntimeError(f"钉钉下载失败（{exc.__class__.__name__}）") from None
@@ -939,8 +964,6 @@ async def _check_mail_reader(erp: Any) -> None:
 
 
 _MAIL_LAG = timedelta(hours=1)          # 往前多看一小时：先建后提交的信晚一点才看得见
-_MAIL_RETRY = timedelta(minutes=5)      # 一时读不到原件、额度不够的信，隔几分钟再试
-_MAIL_GIVE_UP = timedelta(hours=24)     # 连着一天都收不进来才放弃（额度按天重置，跨天还能进）
 
 
 def _stamp(value: datetime) -> str:
@@ -962,14 +985,14 @@ async def _mailboxes(erp: Any, known: dict[str, str]) -> dict[str, str]:
 
 
 async def imap_round(limit: int = 50) -> int:
-    """读获准邮箱里起收时间之后、还没纳入的原生收信，逐封纳入通用收件。
+    """读获准邮箱里起收时间之后、还没收过的信，带附件的逐封另记一条收件（``_take_mail``）。
 
     收哪些邮箱见 ``_mailboxes``；收哪些文件夹沿用该邮箱账号自带的 IMAP 文件夹表（ERPNext 只拉那里勾选的，
     往来记录上也不记文件夹）。起收时间之前的旧信一律不补读。
 
     为什么不按创建时间游标往前推：几个邮箱同时收信时，先建记录的信可能后提交，游标越过去就永远漏掉。
-    这里每轮只查“还没收件号”的信，看过的最新创建时间往前留一小时余量；不收的信记进本机跳过名单（只留余量内的），
-    一时收不进的（原件读不到、额度不够）过几分钟再试，连着一天不行才放弃。单封失败不挡后面的信。"""
+    这里看过的最新创建时间往前留一小时余量，看过的信记进本机名单（只留余量内的）。
+    一时收不进的，进度停在它前面，下一轮再试；后面的信照收。"""
     state_path = _data_dir() / IMAP_CURSOR_FILE
     state = _read_json(state_path)
     now = datetime.now(timezone.utc)
@@ -983,21 +1006,18 @@ async def imap_round(limit: int = 50) -> int:
         accounts, since = sorted(mailboxes), min(mailboxes.values())
         # 新加了邮箱就从起收时间重扫一遍（已收的、已跳过的照样排除），免得新邮箱起收后的信落在旧进度之前漏掉。
         high = str(state.get("high") or "") if state.get("accounts") == accounts else ""
-        # 待重试的信一直留在查询范围里，直到收进或满一天放弃（再多留一小时余量后清出名单）。
-        failing = {name: entry for name, entry in (state.get("failing") or {}).items()
-                   if now - datetime.fromisoformat(entry["first"]) <= _MAIL_GIVE_UP + _MAIL_LAG}
-        floor = since
-        if high:
-            floor = max(since, min([_stamp(datetime.fromisoformat(high) - _MAIL_LAG)]
-                                   + [str(entry["at"]) for entry in failing.values()]))
+        for entry in (state.get("failing") or {}).values():  # 升级前记着要重试的信，接着试
+            high = min(high, str(entry["at"])) if high else high
+        floor = max(since, _stamp(datetime.fromisoformat(high) - _MAIL_LAG)) if high else since
         skipped = {name: at for name, at in (state.get("skipped") or {}).items() if str(at) >= floor}
 
         def save() -> None:
-            _write_json(state_path, {"high": high, "skipped": skipped, "failing": failing, "accounts": accounts,
+            _write_json(state_path, {"high": high, "skipped": skipped, "accounts": accounts,
                                      "since": mailboxes})
 
         if state.get("since") != mailboxes:
             save()
+        await store.verify_ingress_user()  # 收件账号不对就整轮不收，进度不动：逐封当“不收”会把好信跳过去
         await _check_mail_reader(erp)
         filters = [["communication_medium", "=", "Email"], ["sent_or_received", "=", "Received"],
                    ["email_account", "in", accounts], ["creation", ">=", floor], ["bizhub_source_key", "is", "not set"]]
@@ -1008,65 +1028,99 @@ async def imap_round(limit: int = 50) -> int:
             "communication_date"], filters=filters, order_by="creation asc, name asc", limit_page_length=limit)
         if not isinstance(rows, list):
             raise store.MessageStoreUnavailable("收信列表未读全")
+        held = False
         for row in rows:
             name, created = str(row["name"]), str(row["creation"])
-            high = max(high, created)
-            entry = failing.get(name) or {}
-            if entry and now - datetime.fromisoformat(entry["last"]) < _MAIL_RETRY:
-                continue
             try:
                 if str(row.get("communication_date") or created) < mailboxes[str(row["email_account"])]:
                     raise Ignored("起收时间之前的旧信")  # 账本第一次收信会把没读过的旧信一起拉进来
-                if await _adopt_one(erp, row):
+                if await _take_mail(erp, row):
                     taken += 1
                     heard("imap")
-                else:
-                    skipped[name] = created  # 已收过、同件重抓或账号对不上
-                failing.pop(name, None)
-            except _not_taken() as exc:
-                if _local_fault(exc):
-                    raise
+            except Ignored as exc:
                 logger.warning("imap mail %s not taken: %s", name, exc)
-                skipped[name] = created
-                failing.pop(name, None)
-            except Exception as exc:  # noqa: BLE001  # 一时收不进：记下，过几分钟再试
-                first = entry.get("first") or now.isoformat()
-                if now - datetime.fromisoformat(first) > _MAIL_GIVE_UP:
-                    logger.warning("imap mail %s given up after a day: %s", name, _redact(str(exc)))
-                    skipped[name] = created
-                    failing.pop(name, None)
-                else:
-                    logger.info("imap mail %s retry later: %s", name, _redact(str(exc)))
-                    failing[name] = {"first": first, "last": now.isoformat(), "at": created}
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("imap mail %s retry later: %s", name, _redact(str(exc)))
+                held = True
+                continue
+            skipped[name] = created
+            high = high if held else max(high, created)
             save()
     finally:
         await erp.close()
     report("imap", "ready")
+    await sweep("imap", lambda _message: _mail_fetch)
     return taken
 
 
-async def _adopt_one(erp: Any, row: dict[str, Any]) -> bool:
-    files = await erp.read_method("frappe.client.get_list", doctype="File", fields=[
-        "name", "file_name", "file_url", "file_size", "is_private"], filters=[
-        ["attached_to_doctype", "=", "Communication"], ["attached_to_name", "=", row["name"]]],
-        order_by="creation asc", limit_page_length=_MAX_REFS + 1)
-    if not isinstance(files, list):
-        raise store.MessageStoreUnavailable("收信附件未读全")
+def _mail_text(row: dict[str, Any]) -> str:
+    return " ".join(unescape(re.sub(r"<[^>]*>", " ", str(row.get("content") or ""))).split())
+
+
+def _mail_key(row: dict[str, Any], files: list[dict[str, Any]]) -> str:
+    """同一封信账本可能重抓一遍，连内容一起认：只认消息号不行，有的扫描仪每封信的消息号都一样。
+    链接不同就是不同的信；附件地址和账本补上的日期重抓会变，不算。"""
+    links = [link for _quote, link in re.findall(r"""href\s*=\s*(["'])(.*?)\1""", str(row.get("content") or ""), re.IGNORECASE)
+             if not link.startswith(("/private/files/", "/files/", "cid:"))]
+    mail_id, subject, sender = (str(row.get(key) or "").strip() for key in ("message_id", "subject", "sender"))
+    return hashlib.sha256(json.dumps([mail_id, subject, sender.casefold(), _mail_text(row), links, sorted(str(item["content_hash"]) for item in files)]).encode()).hexdigest()
+
+
+async def _take_mail(erp: Any, row: dict[str, Any]) -> bool:
+    """一封带附件的信另记一条收件，附件挂在这条上，和飞书、钉钉同一条路；原信不动。
+
+    为什么不标在原信上：账本里的邮件只有收件账号看得到，网页和读单列不出来，没读成也没人知道（#5058）。"""
+    async def read(doctype: str, fields: list[str], filters: list) -> list[dict[str, Any]]:
+        found = await erp.read_method("frappe.client.get_list", doctype=doctype, fields=fields, filters=filters,
+                                      order_by="creation asc", limit_page_length=0)
+        if not isinstance(found, list):
+            raise store.MessageStoreUnavailable("收信和附件未读全")
+        return found
+
+    async def attached(names: list[str]) -> list[dict[str, Any]]:
+        return await read("File", ["file_name", "file_url", "file_size", "is_private", "content_hash", "attached_to_name"],
+                          [["attached_to_doctype", "=", "Communication"], ["attached_to_name", "in", names]])
+
+    files = await attached([row["name"]])
     if not files:
-        raise Ignored("没有附件")
-    limit = _file_limit()
+        raise Ignored("没有附件")  # 通知、广告、往来回信多半没附件，每封都算没读成，待办会被淹掉
+    key, mail_id, account = _mail_key(row, files), str(row.get("message_id") or ""), str(row["email_account"])
+    # 升级前的信收件号标在原信上：同一封重抓来的不再记。
+    before = await read("Communication", ["name", "message_id", "sender", "subject", "content"], [
+        ["communication_medium", "=", "Email"], ["email_account", "=", account], ["bizhub_source_key", "is", "set"],
+        ["message_id", "=", mail_id] if mail_id else ["message_id", "is", "not set"]])
+    theirs = await attached([old["name"] for old in before]) if before else []
+    if any(_mail_key(old, [item for item in theirs if item["attached_to_name"] == old["name"]]) == key for old in before):
+        raise Ignored("已经收过")
+    sender, subject = str(row.get("sender") or "没写发件人").strip().casefold(), str(row.get("subject") or "没写").strip()
     # 一封信要么整封收，要么整封不收：只交一部分附件，下游会以为整批收妥。
-    if (len(files) > _MAX_REFS or any(item.get("is_private") != 1 or not 0 < int(item.get("file_size") or 0) <= limit
-                                      or not str(item.get("file_url") or "").startswith("/private/files/")
-                                      for item in files)):
-        raise ValueError("附件超过十个、超过单件上限或不是私有附件，整封不收")
-    originals = []
-    for item in files:
-        raw = await erp.read_private_file(item["file_url"])
-        if not raw:  # 文件一时读不到（如 404）：不当坏信跳过，留着过几分钟再试，满一天才放弃
-            raise RuntimeError("附件原件暂时读不到")
-        originals.append((item["name"], str(item.get("file_name") or "")[:140], raw))
-    return await store.adopt_native_mail(row, account=str(row["email_account"]), files=originals) is not None
+    refs = [dict(kind="mail", many=True)] if len(files) > _MAX_REFS else [
+        dict(kind="mail", url=str(item.get("file_url") or ""), name=str(item.get("file_name") or "")[:140],
+             bytes=int(item.get("file_size") or 0) if item.get("is_private") == 1 else 0) for item in files]
+    message, new = await store.admit_channel_message(
+        channel="imap", org="mail", app="mail", conversation=account, sender=sender, external_id=key, refs=refs,
+        note=f"邮件标题：{subject}\n{_mail_text(row)}"[:4000], shown=f"{sender} · 邮件",
+        evidence=dict(mail=row["name"], message_id=mail_id, uid=row.get("uid")),
+        sent_at=utc_time(datetime.fromisoformat(str(row.get("communication_date") or row["creation"]))))
+    await _guarded(finish(message, _mail_fetch), "imap")
+    return new
+
+
+async def _mail_fetch(ref: dict[str, Any], _index: int) -> tuple[str, bytes]:
+    if ref.get("many"):
+        raise MediaRefused(f"附件超过 {_MAX_REFS} 个，整封都没收下，请让对方分几封发")
+    if ref["bytes"] > _file_limit():
+        raise MediaRefused(too_big(ref["bytes"], ref["name"]))
+    if not ref["bytes"] or not ref["url"].startswith("/private/files/"):
+        raise MediaRefused(f"附件“{ref['name']}”是空的或没存成私有文件，整封都没收下，请让对方重发一次")
+    erp = store._ledger()
+    try:
+        raw = await erp.read_private_file(ref["url"])
+    finally:
+        await erp.close()
+    if not raw:
+        raise FetchFailed("附件暂时读不到")
+    return ref["name"], raw
 
 
 async def run_imap(interval_seconds: int = 60) -> None:

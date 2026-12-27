@@ -27,14 +27,14 @@ from backend.config import settings
 
 from .bot_cluster_catalog import (
     READONLY_COMPUTE_TOOL,
+    READONLY_ERP_TOOLS,
     TRACE_DOCUMENT_CHAIN_TOOL,
 )
 from .bot_cluster_team import (
     BotTurnContext,
     _extract_upstream_refs,
-    _invoke_readonly_compute,
-    _invoke_trace_document_chain,
     _parse_json_arg,
+    build_agno_tools,
 )
 
 logger = logging.getLogger(__name__)
@@ -116,6 +116,11 @@ def correction_dataset_rows(dataset_key: str = "") -> list[dict[str, Any]]:
     wanted = str(dataset_key or "").strip()
     keys = [resolve_edit_dataset_key(wanted)] if wanted else sorted(specs)
     return [_format_correction_dataset_row(specs[key]) for key in keys if key in specs]
+
+
+def _images_unseen(count: int) -> dict[str, str]:
+    """型号看不了图时照实说：两把看原件的工具同一句。"""
+    return {"note": f"有 {count} 张原图，现在用的型号看不了图片：别猜图上写了什么，要对原图就请老板看。"} if count else {}
 
 
 def separate_source_images(batch: dict[str, Any]) -> list[dict[str, Any]]:
@@ -203,26 +208,27 @@ async def _link_correction_to_sources(
     """
     if str(getattr(spec, "key", "") or "") != "erpnext.document":
         return {}  # 专门数据集按各自负责方挂（如生产轮次补阶段按“依据消息号”挂回）
-    if set(patch) & {"steps", "offset", "split_batch", "rename_to", "merge_into"}:
-        return {}  # 几步一次办、对冲、拆批、改名合并不是“一张单记下这笔”，回的单号也不一定是入账那张，不挂
+    steps = patch.get("steps") or [{"patch": patch}]
+    # 对冲、拆批、改名合并不是“一张单记下这笔”，回的单号也不一定是入账那张，不挂；一次交几张的，每张都挂（#5043）。
+    booked = [not step.get("void") and not {"offset", "split_batch", "rename_to", "merge_into"} & set(step.get("patch") or {}) for step in steps]
     from backend.modules.platform.source_ingress.public import message_store
 
     _todos, _todo_names, sources = _own_record_keys(event, task_key)
     numbers = [number for number in evidence_ids if message_store.source_key(number) in sources]
     if not numbers:
         return {}
-    ref = str(result.get("row_key") or row_key or "")  # 作废＋修订过的，结果里是现单
-    ref = ref.removeprefix("erpnext.document:")
+    refs = (result.get("documents") or ()) if "steps" in patch else [str(result.get("row_key") or row_key or "")]  # 作废＋修订过的，结果里是现单
+    refs = [ref.removeprefix("erpnext.document:") for ref, wanted in zip(refs, booked) if wanted]
+    links = [(doctype, name, numbers) for doctype, _sep, name in (ref.partition(":") for ref in refs) if doctype and name and not name.startswith("$")]
     try:
-        doctype, _sep, name = ref.partition(":")
-        if not doctype or not name or name.startswith("$"):
+        if not links:
             return {}
-        await message_store.link_documents([(doctype, name, numbers)])
+        await message_store.link_documents(links)
     except Exception as exc:  # noqa: BLE001 - 单已写成，挂不上照实报给值班台
         logger.warning("correction source link failed: %s", exc)
         return {"linked": False, "message_ids": numbers,
                 "message": f"单已写成，挂回来源消息没成功：{exc}；不要重写这张单，按程序故障交开发。"}
-    return {"linked": True, "document": f"{doctype}:{name}", "message_ids": numbers}
+    return {"linked": True, "document": "、".join(f"{doctype}:{name}" for doctype, name, _numbers in links), "message_ids": numbers}
 
 
 class _RelayRefused(Exception):
@@ -266,6 +272,10 @@ async def _claimed_basis(session: Any, task_id: str, claim_token: str, answer_id
         raise _RelayRefused("answer_basis_invalid", str(exc) or "本人答复或来源证据核不上") from exc
 
 
+# 续办报这几种错，是程序写不进去或自己矛盾；填错参数、依据不成立、待审不在了的不算。
+_PROGRAM_GAPS = frozenset(f"answered_review_{code}" for code in (
+    "owner_rejected", "json_pointer_missing", "owner_payload_missing", "contract_required", "business_action_rejected", "source_rejected"))
+_MASTERS = frozenset({"Supplier", "Customer", "Item", "material_items"})
 _SYSTEM_DOCTYPE_DENIED = "账号、权限、设置这类系统单据不在值班更正范围，要改先问所有者。"
 _BAD_ROW_KEY = "row_key 写法不对：通用更正填“单据类型:单号”，专门数据集按 agent_list_correction_datasets 给的行号格式填。"
 _TARGET_OUT_OF_SCOPE = "目标单据没有关联这件待办、原始消息或本批读单选定的正式单据，请先核对原单。"
@@ -273,18 +283,16 @@ _TARGET_OUT_OF_SCOPE = "目标单据没有关联这件待办、原始消息或�
 
 async def _require_correction_target_in_scope(
     *, event: Mapping[str, Any], spec: Any, row_key: str, documents: set[tuple[str, str]],
-    patch: Mapping[str, Any], task_key: str, create: bool = False, owner_answer: bool = False,
+    patch: Mapping[str, Any], task_key: str, create: bool = False, owner_answer: bool = False, for_review: bool = False,
 ) -> None:
-    """只按正式类型和单号核对。凭证属于同群，不等于该群的每张单都能改。"""
+    """只按正式类型和单号核对。凭证属于同群，不等于该群的每张单都能改。
+
+    ``for_review``：顶替本件卡住的那张待审另开的，前面已核过是这件的，新单本身就算有关联。为什么：厂内调拨、入库
+    没有往来方也没有上游单，续办叫它另开、这里又拒，账一直记不上（#5043）。单上写了往来方、上游单的照旧逐张核。"""
     from backend.modules.platform.agent_runtime.public import LINKED_DOCS_METHOD
     from backend.modules.platform.evidence.public import edit_field_validators
     from backend.modules.platform.operations.public import ErpClient
 
-    if settings.generic_runtime and create and event.get("event_kind") == "wechat":
-        # 为什么挡：企业站开完单会按已入账结掉那条待审，通用站没有这一步。单开了卡还在，老板再点一次就记两遍（#4823）。
-        raise _RelayRefused("review_still_open", (
-            "这份原件还在待审，不能另开新单：卡还开着，老板再点一次就记两遍。读对了用 agent_continue_answered_review 续办这一张；"
-            "读错了或老板补了话，用 duty_board(action='rerun') 带提示重读；定不了用 ask 请老板在这张卡上点。"))
     validators = edit_field_validators()
     targets, parties, files = set(), set(), []
     own_kinds: dict[tuple[str, str], tuple[str, ...]] = {}
@@ -335,7 +343,7 @@ async def _require_correction_target_in_scope(
                 bound = new_links(change.get("fields") or {}, change.get("tables") or {}, kind)
                 if in_house and not key and kind and not change.get("from") and not (change.get("fields") or {}).get("company"):
                     unstated.add(kind)
-                if not in_house and not key and kind and not bound and not change.get("from") and not (event.get("scope") == spec.key and event.get("reference_type") == kind):
+                if not in_house and not key and kind and not bound and not for_review and not change.get("from") and not (event.get("scope") == spec.key and event.get("reference_type") == kind):
                     raise _RelayRefused("target_out_of_scope", _TARGET_OUT_OF_SCOPE)
             for ref in refs:
                 dt, _, name = str(ref).strip().removeprefix("erpnext.document:").partition(":")
@@ -357,7 +365,7 @@ async def _require_correction_target_in_scope(
                   if field in validators}
         if office or (create and not parent):
             bound = new_links(patch, tables if office else {}, kind)
-            if not in_house and create and not parent and not bound and event.get("scope") != spec.key:
+            if not in_house and create and not parent and not bound and not for_review and event.get("scope") != spec.key:
                 raise _RelayRefused("target_out_of_scope", _TARGET_OUT_OF_SCOPE)
         if not create or parent:
             if not (spec.key == event.get("scope") and key and key == str(event.get("object_id") or "")):
@@ -401,10 +409,13 @@ async def _require_correction_target_in_scope(
                     meta, *_children = await erp.doctype_meta_bundle(kind)
                     if any(field.get("fieldname") == "company" for field in meta.get("fields") or ()):
                         raise _RelayRefused("invalid_arguments", "办公文件待办里新建单据，要在 fields 写明 company（本公司）。")
-            for kind, name in documents:
+            for kind, name in (queue := list(documents)):
                 if kind in {"Customer", "Supplier"}:
                     continue  # 往来方本身不能授权改它的全部历史单。
                 original = await erp.get(kind, name, live=True)
+                if original.get("docstatus") == 2:  # 本件里先改过这张：收付款、税票已跟到修订后那张上，照那张接着核（#5043）
+                    queue += [(kind, row["name"]) for row in await erp.list(
+                        kind, fields=["name"], filters=[["amended_from", "=", name]], live=True)]
                 missing.difference_update(_extract_upstream_refs(kind, original)[0])
                 missing.difference_update({("Customer", original.get("customer")), ("Supplier", original.get("supplier")),
                                            (original.get("party_type"), original.get("party"))} & parties)
@@ -429,14 +440,12 @@ def _build_duty_desk_handlers(
     *,
     native_images: bool = False,
     session_factory: Any | None = None,
-    erp_read_fn: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
-    readonly_sql_fn: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
     duty_board_fn: Callable[..., Awaitable[dict[str, Any]]] | None = None,
     fact_query_fn: Callable[..., Awaitable[dict[str, Any]]] | None = None,
 ) -> dict[str, Callable[..., Awaitable[Any]]]:
     """构造云端值班台唯一受控一级工具集（仅只读深查＋既有 Owner 入口，严禁 shell/改代码/裸写库）。"""
     sf = session_factory or _default_session_factory()
-    internal_claims = {"auth_source": "internal_duty_desk", "read_only": True, "permissions": []}
+    program_stuck: set[tuple[str, int]] = set()  # （领件凭据，待审号）：续办卡在程序自己的矛盾或缺口上，这一张可以另开新单记
 
     async def duty_board(
         action: str,
@@ -458,17 +467,18 @@ def _build_duty_desk_handlers(
         review_id: int | None = None,
         source_message_ids_json: str = "[]",
         party: str = "",
+        after: str = "",
     ) -> str:
-        """值班任务板：领一件待办（next）、记进度/释放（note；对账表核清是哪一家时带 party='Customer:账上的客户名' 登记叫法并挂上）、问所有者（ask）、让员工带提示重做（rerun）或结单/交开发（finish）。"""
+        """值班任务板：领一件待办（next）、记进度/释放（note；对账表核清是哪一家时带 party='Customer:账上的客户名' 登记叫法并挂上；要等另一件先办完的，release=true 时带 after='那件的 task_id'）、问所有者（ask）、让员工带提示重做（rerun）或结单/交开发（finish）。"""
         fn = duty_board_fn
         if fn is None:
             from backend.modules.platform.message_operations.public import call_duty_board
 
             fn = call_duty_board
         clean_action = str(action or "").strip()
-        if clean_action not in {"next", "note", "ask", "finish", "rerun", "escalate"}:
+        if clean_action not in {"next", "note", "ask", "finish", "rerun"}:
             return json.dumps(
-                {"status": "error", "error_code": "duty_board_action_invalid", "message": "仅允许 next/note/ask/finish/rerun/escalate"},
+                {"status": "error", "error_code": "duty_board_action_invalid", "message": "仅允许 next/note/ask/finish/rerun"},
                 ensure_ascii=False,
             )
         kwargs: dict[str, Any] = {}
@@ -482,6 +492,8 @@ def _build_duty_desk_handlers(
             kwargs["release"] = bool(release)
             if str(party or "").strip():
                 kwargs["party"] = str(party).strip()
+            if str(after or "").strip():
+                kwargs["after"] = str(after).strip()
         elif clean_action == "ask":
             kwargs["question"] = str(question or "")
             try:
@@ -515,13 +527,6 @@ def _build_duty_desk_handlers(
                     )
                 except (ValueError, json.JSONDecodeError) as exc:
                     return json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False)
-        elif clean_action == "escalate":
-            kwargs["task_key"] = str(task_id or "").strip()
-            kwargs["question"] = str(question or "")
-            try:
-                kwargs["suggestions"] = _parse_json_arg(suggestions_json, expected_type=list, field_name="suggestions_json")
-            except (ValueError, json.JSONDecodeError) as exc:
-                return json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False)
         try:
             async with sf() as session:
                 result = await fn(session, action=clean_action, **kwargs)
@@ -543,16 +548,6 @@ def _build_duty_desk_handlers(
             return json.dumps(result, ensure_ascii=False, default=str)
         except Exception as exc:  # noqa: BLE001
             return json.dumps({"status": "error", "error_code": "fact_query_failed", "message": str(exc)}, ensure_ascii=False)
-
-    async def trace_document_chain(doctype: str, name: str, max_depth: int = 2) -> str:
-        """只读：追踪任意 ERPNext 单据的上下游单据链、真实附件与时间线。"""
-        ctx = BotTurnContext(claims=internal_claims, erp_read_fn=erp_read_fn)
-        return await _invoke_trace_document_chain(ctx, doctype=doctype, name=name, max_depth=max_depth)
-
-    async def readonly_compute(code: str, data_json: str = "") -> str:
-        """隔离只读精确计算器。"""
-        ctx = BotTurnContext(claims=internal_claims)
-        return await _invoke_readonly_compute(ctx, code=code, input_result_indexes_json="[]", data_json=data_json)
 
     async def agent_view_source_images(message_id: int, before: int = 8, after: int = 8) -> Any:
         """只读：读取指定来源消息及其前后相邻消息的原图元数据与受控图像证据。"""
@@ -578,8 +573,7 @@ def _build_duty_desk_handlers(
                     content.append(ImageContent(type="image", mimeType=image["mime_type"], data=image["data"]))
                 return CallToolResult(content=content)
             unseen = len(separate_source_images(batch))
-            return json.dumps({"status": "ok", "read_only": True, **batch, **({
-                "note": f"有 {unseen} 张原图，现在用的型号看不了图片：别猜图上写了什么，要对原图就请老板看。"} if unseen else {})}, ensure_ascii=False, default=str)
+            return json.dumps({"status": "ok", "read_only": True, **batch, **_images_unseen(unseen)}, ensure_ascii=False, default=str)
         except Exception as exc:  # noqa: BLE001
             return json.dumps({"status": "error", "error_code": "source_images_read_failed", "message": str(exc)}, ensure_ascii=False)
 
@@ -588,7 +582,7 @@ def _build_duty_desk_handlers(
         page: int | None = None, page_start: int | None = None, page_end: int | None = None,
         sheet: str = "", start_row: int | None = None, row_start: int | None = None, row_end: int | None = None,
     ) -> Any:
-        """只读：按页/按表行窗口精读待办挂载的私有原件（todo_attachment 支持 .xls/.xlsx/.doc/.docx/.pdf/.ofd/图片）；source_id 写“单据类型:编号”（如 Batch:<完整批号>）就看那张单、那块货名下的附件和照片，file_index 从最新一份 0 数起。"""
+        """只读：按页/按表行窗口精读待办挂载的私有原件（todo_attachment 支持 .xls/.xlsx/.doc/.docx/.pdf/.ofd/图片；扫描页附页面图）；source_id 写“单据类型:编号”（如 Batch:<完整批号>）就看那张单、那块货名下的附件和照片，file_index 从最新一份 0 数起。"""
         from backend.modules.platform.agent_runtime.public import read_original_source
 
         images: list[dict[str, Any]] = []
@@ -616,7 +610,7 @@ def _build_duty_desk_handlers(
                         type="image", mimeType=img["mime_type"], data=img["data_url"].partition(";base64,")[2],
                     ))
                 return CallToolResult(content=content)
-            return json.dumps(payload, ensure_ascii=False, default=str)
+            return json.dumps({**payload, **_images_unseen(len(images))}, ensure_ascii=False, default=str)
         except Exception as exc:  # noqa: BLE001
             return json.dumps({"status": "error", "error_code": "original_source_read_failed", "message": str(exc)}, ensure_ascii=False)
 
@@ -669,6 +663,7 @@ def _build_duty_desk_handlers(
             create_new_resolution,
             run_answered_wechat_review_transaction, run_owner_work_item_action_relay,
         )
+        from backend.modules.platform.message_operations.public import card_answers, may_open_separately, require_recorded
         from backend.modules.platform.source_ingress.public import refresh_wechat_presentations_for_sources_safely
         from .mcp_capabilities import answered_review_inventory
 
@@ -706,26 +701,30 @@ def _build_duty_desk_handlers(
                 allowed_sources = _event_allowed_wechat_source_ids(event)
                 if allowed_sources and str(clean_source_message_id) not in allowed_sources:
                     raise _RelayRefused("target_out_of_scope", "source_message_id 不是本件的来源消息（event.batch 和各待审的 source_id）。")
-            if (answers := event.get("answers")) is not None:  # 问的是“是不是同一笔、是哪张的”：只认这一问自带的几句
+            by_owner = canonical_answer_id.startswith("owner-words:")
+            updates = resolution.get("field_updates") or {}
+            if (answers := await card_answers(clean_review_id, by_owner)) is not None and resolution:  # 问的是“是不是同一笔、是哪张的”：只认这一问自带的几句
                 if list(resolution) != ["answer"] or resolution["answer"] not in answers:
                     raise _RelayRefused("invalid_arguments", f"这一问只能照抄一句，写成 {{\"answer\": \"那一句\"}}：{'；'.join(answers) or '没有你能替老板答的'}。都不对就 rerun 或 ask。")
                 resolution = answers[resolution["answer"]]
-            elif settings.generic_runtime and resolution.get("disposition") == "ignore_source" and canonical_answer_id.startswith("source-evidence:"):
-                # 为什么：委外送回的货“这里记不了，请到账本办”，它看完图写一段理由就替老板关了，账上没有、也没人知道（#4795，12-26 收件 175）。
-                raise _RelayRefused("review_still_open", "这张还没入账，老板没说过不用记，你不能替他关：ask 一句；像是记过的，照原样交上去，卡上问到了再照抄一句。")
-            elif settings.generic_runtime and (resolution.get("create_new") or resolution.get("master_data")
-                                               or any(str(path).endswith("/new_item") for path in resolution.get("field_updates") or {})):
-                # 建档只认老板的话，照他自己点“建档并记这张单”办。为什么：以前它办不了，只会叫老板去找按钮，来回两趟（#4795，12-26）。
-                if not canonical_answer_id.startswith("owner-words:"):
-                    raise _RelayRefused("review_still_open", "建档要老板说了是新的才行。ask 一句：是新客户（新供应商、新货品）吗，建档并记这张单？还缺别的一起问。")
+            elif resolution.get("disposition") == "ignore_source" and not by_owner:
+                recorded = resolution.pop("recorded_in", None)
+                await require_recorded(event, clean_review_id, recorded)
+                reply = f"{reply}（已记在 {'、'.join(recorded) if isinstance(recorded, list) else recorded}）"
+            elif resolution.get("create_new") or any(str(path).endswith("/new_item") for path in updates):
+                # 照老板自己点“建档并记这张单”拼答复。为什么：以前它办不了，只会叫老板去找按钮，来回两趟（#4795，12-26）。
                 async with sf() as session:
-                    resolution = await create_new_resolution(session, clean_review_id, resolution.get("field_updates") or {})
+                    resolution = await create_new_resolution(session, clean_review_id, updates)
+                if not by_owner and any(str(path).endswith("/new_item") for path in resolution["field_updates"]):  # 新客户由建档那一步自己拦
+                    raise _RelayRefused("review_still_open", "建档要老板说了是新的才行。ask 一句：是新货品吗，建档并记这张单？还缺别的一起问。")
                 if clean_mode == "preview" and resolution.get("master_data"):  # 那家还没建，单子没法先试算；老板自己点也是直接办
                     return json.dumps({"status": "preview", "resolution": resolution, "message": "核对没错就直接 mode='apply'：先建档再记这张；单没记上会写明还缺什么。"}, ensure_ascii=False)
-            elif settings.generic_runtime and {"/billed", "/payable"} & set(resolution.get("field_updates") or {}):
+            elif {"/billed", "/payable"} & set(updates):
                 raise _RelayRefused("invalid_arguments", "先来的票、票挂到哪，卡上还没问到，别先答：把别的补好交上去，问到了再照抄一句。")
         except _RelayRefused as exc:
             return _refused_json("agent_continue_answered_review", exc)
+        except PermissionError as exc:
+            return _refused_json("agent_continue_answered_review", _RelayRefused("review_still_open", str(exc)))
         except Exception as exc:  # noqa: BLE001
             logger.warning("agent_continue_answered_review verify failed: %s", exc)
             return json.dumps(
@@ -746,18 +745,48 @@ def _build_duty_desk_handlers(
                 inventory_provider=answered_review_inventory(),
                 refresh_presentations=refresh_wechat_presentations_for_sources_safely,
             )
-            return json.dumps(result, ensure_ascii=False, default=str)
+            stuck = result.get("status") in {"blocked", "still_blocked", "partial_resolution_recorded"}
         except AnsweredReviewExecutionError as exc:
-            return json.dumps(
-                {"status": "error", "error_code": exc.code, "message": exc.message},
-                ensure_ascii=False,
-            )
+            result = {"status": "error", "error_code": exc.code, "message": exc.message}
+            stuck = exc.code in _PROGRAM_GAPS
+        except Exception as exc:  # noqa: BLE001 - 没登记过的错也照实带回去
+            logger.warning("agent_continue_answered_review failed: %s", exc, exc_info=True)
+            result = {"status": "error", "error_code": "answered_review_failed", "message": str(exc)}
+            # 试算时程序自己崩了，也是程序卡住：不算的话，补得再对也只能交开发，货一直记不上（#5043）。
+            # 账本断线、超时等一会儿就好，不算；真执行到一半崩的，单可能已经写了，也不算。
+            stuck = clean_mode == "preview" and isinstance(exc, (ArithmeticError, AttributeError, LookupError, TypeError, ValueError))
+        try:
+            # 能不能另开由这里在回话里带出来，更正入口只认它。没卡住的、等老板定的都不带。
+            if stuck and await may_open_separately(clean_review_id):
+                program_stuck.add((str(claim_token).strip(), clean_review_id))
+                result = {**result, "may_open_separately": "补的都对、还是这样，就是程序自己卡住：用 agent_relay_owner_correction 的 create=true "
+                          f"把这笔记上，review_id 填 {clean_review_id}，记成会自动挂回原消息、关掉这张待审。补得不对的先改对再交。"}
+            return json.dumps(result, ensure_ascii=False, default=str)
         except Exception as exc:  # noqa: BLE001
             logger.warning("agent_continue_answered_review failed: %s", exc)
             return json.dumps(
                 {"status": "error", "error_code": "answered_review_failed", "message": str(exc)},
                 ensure_ascii=False,
             )
+
+    async def close_replaced_review(review_id: int, answer_id: str, reason: str) -> dict[str, Any]:
+        """新单记上了，把它顶掉的那张待审当场关掉；关不掉照实说，不算办完。"""
+        from backend.modules.platform.agent_runtime.public import run_answered_wechat_review_transaction
+        from backend.modules.platform.source_ingress.public import refresh_wechat_presentations_for_sources_safely
+        from .mcp_capabilities import answered_review_inventory
+
+        try:
+            closed = await run_answered_wechat_review_transaction(
+                sf, event_key=f"wechat-review:{review_id}", review_id=review_id, source_message_id=0, answer_id=answer_id, answer_text=reason,
+                resolution={"disposition": "ignore_source"}, mode="apply", inventory_provider=answered_review_inventory(),
+                refresh_presentations=refresh_wechat_presentations_for_sources_safely)
+            if closed.get("status") == "applied":
+                return {"review_closed": review_id}
+            why = str(closed.get("status"))
+        except Exception as exc:  # noqa: BLE001 - 单已写成，关不掉照实报
+            logger.warning("replaced review not closed: %s", exc)
+            why = str(exc)
+        return {"review_closed": None, "message": f"单已记上，但待审 {review_id} 没关掉（{why}），这件不算办完：别再开第二张，note 写明后 ask 或交开发。"}
 
     async def agent_relay_owner_correction(
         answer_id: str,
@@ -774,15 +803,17 @@ def _build_duty_desk_handlers(
         create: bool = False,
         use_current_names: bool = False,
         answer_text: str = "",
+        review_id: int = 0,
     ) -> str:
         """按已领任务的本人答复或来源证据更正、补记。source-evidence:消息号用 answer_text 写核对结论。执行须传预览指纹和 allow_business_write=true。
         answer_text 和单据备注（remarks）老板都看得到：各写一两句大白话，说来了多少、好的坏的各多少、还差什么；推理、消息号、图号用 duty_board 的 note 记在待办下。
-        待审续办被校验卡住、事实已查清的，也用这里把账写进原生单（凭本件来源消息写成的单自动挂回该消息），再按已入账结掉待审。"""
+        待审还开着不能另开新单；只有续办的回话带了 may_open_separately 才行，review_id 填那张，记成自动挂回原消息、关掉那张待审。"""
         from backend.modules.platform.evidence.public import (
             BusinessEditError,
             edit_dataset_specs,
             run_owner_correction_relay, VerifiedMessageIds, resolve_edit_dataset_key,
         )
+        from backend.modules.platform.message_operations.public import open_wechat_reviews
 
         clean_mode = str(mode or "preview").strip()
         clean_dataset_key = str(dataset_key or "").strip()
@@ -810,10 +841,21 @@ def _build_duty_desk_handlers(
                     evidence_ids = VerifiedMessageIds(int(mid) for mid in canonical_answer_id.partition(":")[2].split(",") if mid.isdigit())
                     if not reply:
                         raise _RelayRefused("invalid_arguments", "凭来源证据办要在 answer_text 写一句来源核对结论。")
+                opening = str(patch.get("doctype") or clean_dataset_key)
+                master = create and opening in _MASTERS
+                if master and evidence_ids and opening != "Supplier":  # 供应商例外：原件上有全称就能建（所有者 09-01）
+                    raise _RelayRefused("answer_basis_invalid", "建新客户、新货品要老板说了是新的才行：先查是不是已有那家的别的写法，不是就 ask。")
+                waiting = await open_wechat_reviews(event, opening) if create and not master else {}
+                replaced = int(review_id or 0) or next((number for number in waiting if (str(claim_token).strip(), number) in program_stuck), 0)
+                if waiting and (replaced not in waiting or (str(claim_token).strip(), replaced) not in program_stuck):
+                    # 为什么挡：单另开了、待审还停着，老板再点一次就记两遍（#4823）。
+                    raise _RelayRefused("review_still_open", (
+                        "这份原件还在待审，不能另开新单。读对了用 agent_continue_answered_review 续办这一张；"
+                        "读错了或老板补了话，用 duty_board(action='rerun') 带提示重读；定不了就 ask。"))
                 if spec is not None:
                     await _require_correction_target_in_scope(
                         event=event, spec=spec, row_key=clean_row_key, documents=documents, create=create,
-                        patch=patch, task_key=str(task_id or "").strip(),
+                        patch=patch, task_key=str(task_id or "").strip(), for_review=bool(waiting),
                         owner_answer=canonical_answer_id.startswith("owner-words:") and bool(reply.strip()),
                     )
         except BusinessEditError as exc:
@@ -837,6 +879,7 @@ def _build_duty_desk_handlers(
                 owner_quote=reply,
                 relay_agent="cloud-duty-desk",
                 relay_session_ref=f"{str(task_id or '').strip()}:{canonical_answer_id}",
+                owner_words=canonical_answer_id.partition("owner-words:")[2],
                 mode=clean_mode,
                 expected_preview_hash=str(expected_preview_hash or "").strip() or None,
                 void=bool(void),
@@ -845,7 +888,7 @@ def _build_duty_desk_handlers(
                 requested_by="owner" if evidence_ids is None else "值班台",
                 evidence_message_ids=evidence_ids,
             )
-            if clean_mode == "apply" and result.get("readback_verified") and not settings.generic_runtime:
+            if clean_mode == "apply" and result.get("readback_verified"):
                 from backend.modules.platform.message_operations.public import add_note
 
                 # 有些负责方已同步关单。留痕失败不能把已落账误报成失败，诱发重复写入。
@@ -855,12 +898,17 @@ def _build_duty_desk_handlers(
                                        note=f"更正已写入并回读：{result.get('row_key') or clean_row_key}")
                 except Exception:
                     logger.warning("更正已回读，待办已关闭或进度未写入", exc_info=True)
-            if clean_mode == "apply" and evidence_ids and not void and isinstance(result, dict) \
-                    and result.get("mode") == "apply":
+            applied = clean_mode == "apply" and isinstance(result, dict) and result.get("mode") == "apply"
+            if applied and (evidence_ids or waiting) and not void:
                 if linked := await _link_correction_to_sources(
-                        spec, clean_row_key, result, patch=patch, event=event, evidence_ids=evidence_ids,
+                        spec, clean_row_key, result, patch=patch, event=event,
+                        evidence_ids=tuple({*(evidence_ids or ()), *([waiting[replaced]] if waiting else ())}),
                         task_key=str(task_id or "").strip(), create=bool(create)):
                     result = {**result, "source_link": linked}
+            if applied and waiting:
+                # 凭老板的话办的，关待审要一字不差照他的原话，多一句就不认；记在哪张，上面那条进度里已写。
+                reason = reply if evidence_ids is None else f"{reply}（已记在 {result.get('row_key') or clean_dataset_key}）"
+                result = {**result, **await close_replaced_review(replaced, canonical_answer_id, reason)}
             return json.dumps(result, ensure_ascii=False, default=str)
         except BusinessEditError as exc:
             return json.dumps(
@@ -959,8 +1007,6 @@ def _build_duty_desk_handlers(
         "agent_view_source_images": agent_view_source_images,
         "original_source_read": original_source_read,
         "agent_list_correction_datasets": agent_list_correction_datasets,
-        TRACE_DOCUMENT_CHAIN_TOOL: trace_document_chain,
-        READONLY_COMPUTE_TOOL: readonly_compute,
     }
 
 
@@ -983,46 +1029,48 @@ def _with_agno_images(handler: Callable[..., Awaitable[Any]]) -> Callable[..., A
     return call
 
 
-def build_duty_desk_inprocess_tools(
+def _duty_tools(
     *,
-    see_images: bool = False,
+    native_images: bool,
     session_factory: Any | None = None,
     erp_read_fn: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
     readonly_sql_fn: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
     duty_board_fn: Callable[..., Awaitable[dict[str, Any]]] | None = None,
     fact_query_fn: Callable[..., Awaitable[dict[str, Any]]] | None = None,
-) -> list[Callable[..., Any]]:
-    """为云端值班台 ``agno_api`` 轨构造进程内工具列表（ERPNext 只读工具＋一级受控值班工具）。"""
-    from .bot_cluster_catalog import READONLY_ERP_TOOLS
-    from .bot_cluster_team import build_agno_tools
+) -> dict[str, Callable[..., Any]]:
+    """值班台一轮用的全部工具，两条轨道拿的是同一份。
 
+    查账和计算器共用一份本轮结果。为什么：几百行的查账只给模型看前 50 行，提示它拿整份去算，以前计算器却收不到
+    整份，算出来是 0（#5043，真对账 400 行试过）。"""
     turn_ctx = BotTurnContext(
         claims={"auth_source": "internal_duty_desk", "read_only": True, "permissions": []},
-        erp_read_fn=erp_read_fn,
-        readonly_sql_fn=readonly_sql_fn,
+        erp_read_fn=erp_read_fn, readonly_sql_fn=readonly_sql_fn,
     )
-    erp_tools = build_agno_tools(READONLY_ERP_TOOLS, turn_ctx)
+
+    def fresh_reads(handler: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        @wraps(handler)
+        async def call(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await handler(*args, **kwargs)
+            finally:
+                turn_ctx.seen_readonly_calls.clear()  # 可能刚改过账：再查同一张单要真去查，不回“刚查过”
+        return call
+
     handlers = _build_duty_desk_handlers(
-        native_images=see_images,
-        session_factory=session_factory,
-        erp_read_fn=erp_read_fn,
-        readonly_sql_fn=readonly_sql_fn,
-        duty_board_fn=duty_board_fn,
-        fact_query_fn=fact_query_fn,
+        native_images=native_images, session_factory=session_factory, duty_board_fn=duty_board_fn, fact_query_fn=fact_query_fn,
     )
-    tools = [_with_agno_images(handler) for handler in handlers.values()] if see_images else handlers.values()
-    return [*erp_tools, *tools]
+    reads = build_agno_tools((*READONLY_ERP_TOOLS, READONLY_COMPUTE_TOOL, TRACE_DOCUMENT_CHAIN_TOOL), turn_ctx)
+    return {**{tool.__name__: tool for tool in reads}, **{name: fresh_reads(fn) for name, fn in handlers.items()}}
 
 
-def build_internal_duty_mcp_server(
-    *,
-    session_factory: Any | None = None,
-    erp_read_fn: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
-    readonly_sql_fn: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
-    duty_board_fn: Callable[..., Awaitable[dict[str, Any]]] | None = None,
-    fact_query_fn: Callable[..., Awaitable[dict[str, Any]]] | None = None,
-) -> FastMCP:
-    """构建仅限本机回环访问的值班台内部 MCP 服务器（严禁挂载到公网路由）。"""
+def build_duty_desk_inprocess_tools(*, see_images: bool = False, **sources: Any) -> list[Callable[..., Any]]:
+    """在线模型那条轨：进程内直接调。"""
+    tools = _duty_tools(native_images=see_images, **sources)
+    return [_with_agno_images(tool) for tool in tools.values()] if see_images else list(tools.values())
+
+
+def build_internal_duty_mcp_server(**sources: Any) -> tuple[FastMCP, frozenset[str]]:
+    """外部助手那条轨：只绑本机回环的标准口（严禁挂到公网路由）；连同挂上去的工具名一起给，准不准用按它认。"""
 
     mcp = FastMCP(
         name="bizhub-duty-internal",
@@ -1036,17 +1084,10 @@ def build_internal_duty_mcp_server(
             allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
         ),
     )
-    handlers = _build_duty_desk_handlers(
-        native_images=True,
-        session_factory=session_factory,
-        erp_read_fn=erp_read_fn,
-        readonly_sql_fn=readonly_sql_fn,
-        duty_board_fn=duty_board_fn,
-        fact_query_fn=fact_query_fn,
-    )
-    for name, fn in handlers.items():
+    tools = _duty_tools(native_images=True, **sources)
+    for name, fn in tools.items():
         mcp.tool(name=name)(fn)
-    return mcp
+    return mcp, frozenset(tools)
 
 
 class _LoopbackBearerGuardASGI:
@@ -1107,20 +1148,10 @@ class LoopbackDutyMcpServer:
         self,
         *,
         token: str | None = None,
-        session_factory: Any | None = None,
-        erp_read_fn: Callable[[str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
-        readonly_sql_fn: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
-        duty_board_fn: Callable[..., Awaitable[dict[str, Any]]] | None = None,
-        fact_query_fn: Callable[..., Awaitable[dict[str, Any]]] | None = None,
+        **sources: Any,
     ) -> None:
         self.token = str(token or secrets.token_urlsafe(32))
-        self._mcp = build_internal_duty_mcp_server(
-            session_factory=session_factory,
-            erp_read_fn=erp_read_fn,
-            readonly_sql_fn=readonly_sql_fn,
-            duty_board_fn=duty_board_fn,
-            fact_query_fn=fact_query_fn,
-        )
+        self._mcp, self.tool_names = build_internal_duty_mcp_server(**sources)
         self._inner_starlette = self._mcp.streamable_http_app()
         self.asgi_app = _LoopbackBearerGuardASGI(self._inner_starlette, token=self.token)
         self._sock: socket.socket | None = None

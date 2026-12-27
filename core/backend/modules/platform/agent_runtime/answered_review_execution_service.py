@@ -6,7 +6,7 @@ from copy import deepcopy
 from typing import Any
 
 from backend.architecture.profile_registry import get_runtime_registry
-from backend.config import settings
+from backend.modules.platform.agent_attention.public import attention_policy
 
 from jsonschema import Draft202012Validator
 from sqlalchemy.exc import IntegrityError
@@ -43,6 +43,9 @@ from .public import (
     compiler_policy,
 )
 from .semantic_fact_helpers import MASTER_ID_FIELD_NAME_FIELDS, MODEL_FORMAL_REF_RE, PARTY_ROLE_BY_FIELD_TOKEN
+from .business_agent_wechat_review_experience import (
+    close_wechat_review_for_source_recall, is_source_recall_review_payload, source_recall_review_message_ids,
+)
 from .review_todo_store import AnsweredReviewOperation, WechatReview, get_wechat_review, list_reviews, save_review
 
 
@@ -917,6 +920,12 @@ async def _bind_answered_master_data(
                     attributes=attributes,
                 ),
             }
+        if actor.startswith(f"ai-duty-desk:{SOURCE_EVIDENCE_ANSWER_PREFIX}") and existing_party is None and attributes.get("roles") != ["supplier"] and (
+                domain == "party" or (await compiler_policy().context_data.resolve_master_data(db, domain, canonical_name)).label != canonical_name):
+            # 真新建只认老板的话，挂到账上已有的不算新建。为什么：值班台自己建过新客户（#4795）。只有供应商例外，原件上印着
+            # 全称就照原件建，所有者 09-01 原话：“ai 值班台应该有权限自己加供应商才对”。
+            raise AnsweredReviewExecutionError("answered_review_creation_needs_owner",
+                f"账上没有“{canonical_name}”，新建要老板说了是新的才行：先查是不是已有那一家的别的写法，不是就 ask 一句。")
         targets = []
         for pointer in bind_paths:
             try:
@@ -1194,6 +1203,22 @@ async def execute_answered_wechat_review(
         review.suggested_data_json,
         code="answered_review_payload_invalid",
     )
+    if is_source_recall_review_payload(review_payload):
+        # 撤回复核没有要入账的内容，只有“看过了”一种答复：要作废的先在单上作废，再来收。
+        if resolution.get("disposition") != "ignore_source":
+            raise AnsweredReviewExecutionError("answered_review_recall_disposition_invalid",
+                "这是撤回复核：单子要作废就先去单上作废；作废好了、或者决定留着，再选不入账（ignore_source）把它收掉")
+        if not preview_only:
+            # 先写消息再关复核：反过来写到一半断了，复核已经没了，消息就一直停在“撤回待核”。
+            for number in source_recall_review_message_ids(source_message_id, review_payload)[0]:
+                await save_parse_state(await load_source_message(db, number), "recalled")
+            await close_wechat_review_for_source_recall(
+                db, review_id=review_id, review_status="superseded", reviewer=actor, reason_code="source_recall_reviewed",
+                final_type="source_recall", final_data={"resolution": "reviewed", "answer": normalized_answer}, expected_review=review)
+        return {"schema_version": "answered_review_execution.v1", "status": "preview" if preview_only else "applied",
+                "event_key": event_key, "review_id": review_id, "source_message_id": source_message_id, "disposition": "ignore_source",
+                "review_status": review.review_status if preview_only else "superseded", "answer_id": normalized_answer_id,
+                "answer_authority": answer_authority, "transaction_committed": False, "formal_readback_verified": not preview_only}
     if review_payload.get("schema_version") != REVIEW_VERSION:
         raise AnsweredReviewExecutionError(
             "answered_review_contract_required",
@@ -1259,7 +1284,7 @@ async def execute_answered_wechat_review(
                 or resolution.get("customer_sales_policy")):
             raise AnsweredReviewExecutionError("answered_review_occurrence_confirmation_invalid",
                 "确认另一笔须在这张单只剩重复这一条疑点时单独提交：其余疑点请先答复，且不得同时修改业务身份")
-        if owner_action is not None or preview_only and settings.generic_runtime:  # 只预览时没存下，读不回来
+        if owner_action is not None or preview_only:  # 只预览时没存下，读不回来
             _CLICKED_DISTINCT.set(deepcopy(identity))
         review_payload["confirmed_distinct_occurrence"] = {
             "identity": deepcopy(identity), "answer_id": normalized_answer_id, "answer_text": normalized_answer}
@@ -1395,9 +1420,9 @@ async def execute_answered_wechat_review(
     # 所有者明确选了“按原样入账”（统一处理入口的 apply_as_is）：不改任何字段，按待审单内容
     # 原样走 Owner，与网页审核页直接“通过”同一口径；其余答复仍须至少改一个正式字段。
     confirm_as_is = resolution.get("confirm_as_is") is True
-    # 本人在待办卡上改几栏再点（带登录身份）的，意思是“改了这几栏，其余照原样”，可以和改动一起交；通用版值班台照抄卡上的答法也是。
+    # 本人在待办卡上改几栏再点（带登录身份）的，意思是“改了这几栏，其余照原样”，可以和改动一起交；值班台照抄卡上的答法也是。
     if confirm_as_is and (
-        disposition != "apply" or (field_updates and owner_action is None and not settings.generic_runtime) or master_data_resolutions
+        disposition != "apply" or master_data_resolutions
         or resolution.get("customer_sales_policy") or occurrence_decision is not None
     ):
         raise AnsweredReviewExecutionError(
@@ -1423,7 +1448,7 @@ async def execute_answered_wechat_review(
         deepcopy(owner_payload) if disposition == "apply" else None
     )
     _apply_answered_field_updates(owner_payload, record_type, field_updates)
-    if settings.generic_runtime and actor.startswith("ai-duty-desk:source-evidence:") and field_updates and any(was.get("rate") is None and now.get("rate") is not None for was, now in zip(
+    if not attention_policy().desk_settles_price and actor.startswith("ai-duty-desk:source-evidence:") and field_updates and any(was.get("rate") is None and now.get("rate") is not None for was, now in zip(
             alias_original_payload.get("lines") or [], owner_payload.get("lines") or [])):  # 填上就不算“用账上的价”，也就不停下来给人看了（#4945）
         raise AnsweredReviewExecutionError("answered_review_field_value_invalid", "原件没写的单价你不能替它填。老板说过价的，answer_id 换成领到的那个再填；没说过的，别的补好就交，价会停给老板看")
     action_evidence = None

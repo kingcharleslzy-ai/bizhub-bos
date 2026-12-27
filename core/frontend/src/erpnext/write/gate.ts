@@ -13,7 +13,9 @@ const onMobilePage = computed(() => {
   return path === '/mobile' || path.startsWith('/mobile/') || String(current.name || '').startsWith('mobile-')
 })
 
-export const writeReady = computed(() => Boolean(erpnextBoot.value?.bizhub_page_write) && !onMobilePage.value)
+// 总管弹给他、他本人点的那张卡不分手机电脑（所有者 12-11：本人可以在手机上直接点确认），认 pageWrite。
+export const pageWrite = computed(() => Boolean(erpnextBoot.value?.bizhub_page_write))
+export const writeReady = computed(() => pageWrite.value && !onMobilePage.value)
 
 type SalesMethod = 'receive_payment' | 'set_payment_allocations' | 'amend_sales_invoice'
   | 'set_vat_allocations' | 'put_vat_invoice' | 'create_sales_invoice'
@@ -42,14 +44,15 @@ export function salesInvoiceAmounts(lines?: Allocation[], amountOf: (amount: num
 }
 
 // 站内确认口（总管确认卡、籽晶完结共用）：预览和确认交同一份内容，权限、版本冲突、重复提交都由站内按本人判。
-export interface PageRequest { key: string; actions: Record<string, unknown>[] }
+export interface PageRequest { key: string; actions: Record<string, unknown>[]; reason?: string; expect?: string }
 export const newConfirmKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
   (byte) => byte.toString(16).padStart(2, '0')).join('')
 
 export async function pageApply(request: PageRequest, preview: boolean) {
-  const result = await call<{ status: 'preview' | 'applied' | 'already_done' }>('bizhub_erp.ledger_apply.page_apply',
+  const result = await call<{ status: 'preview' | 'applied' | 'already_done'; expect?: string }>('bizhub_erp.ledger_apply.page_apply',
     { payload: JSON.stringify({ ...request, preview }) })
-  if (!preview) publishPageWrite()
+  if (preview) request.expect ??= result.expect
+  else publishPageWrite()
   return result.status
 }
 

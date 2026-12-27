@@ -8,9 +8,6 @@
 
 from __future__ import annotations
 
-import re
-from html import unescape
-
 from backend.kernel.runtime.public import is_preview_only
 from backend.modules.platform.evidence.public import BusinessEditError, DatasetSpec
 from backend.schemas.source_trace import BusinessEditImpactOut
@@ -30,17 +27,6 @@ async def _attention_todo(erp, ref):
 
 def _note(reason, actor, *, description=False):
     return f"{actor} {'改关注说明' if description else '重开关注'}：{reason}"
-
-
-# 关掉时（扩展包 ledger_apply._todo_closure、native_attention）在说明末尾追加“<br>关闭原因：……”。
-# 重开后这行还留着，看着像“写了原因却没关”（11-29 总管）：重开时把它去掉，原话挪进重开那条评论留痕。
-_CLOSURE = re.compile(r"<br\s*/?>\s*关闭原因：((?:(?!<br\s*/?>).)*)", re.S)
-
-
-def _without_closure(description):
-    text = str(description or "")
-    reasons = [unescape(re.sub(r"<[^>]+>", "", reason)).strip() for reason in _CLOSURE.findall(text)]
-    return _CLOSURE.sub("", text), [reason for reason in reasons if reason]
 
 
 class AttentionTodoReader:
@@ -64,7 +50,7 @@ async def _edit(db, ref, patch, *, reason, actor):
                                 code="attention_reopen_open_only")
     if not str(reason or "").strip():
         raise BusinessEditError("重开要写原因（所有者原话）", code="attention_reopen_reason_required")
-    erp = _ledger()
+    erp = _ledger(write=True)
     try:
         todo = await _attention_todo(erp, ref)
         if todo is None:
@@ -73,16 +59,11 @@ async def _edit(db, ref, patch, *, reason, actor):
             return BusinessEditImpactOut(level="info", code="attention_reopen_already_open", message="这条关注已经是打开的")
         if todo["status"] != CLOSED:
             raise BusinessEditError(f"这条关注是“{todo['status']}”，只有已关闭的能重开", code="attention_reopen_not_closed")
-        description, old_reasons = _without_closure(todo.get("description"))
         if is_preview_only():
             return BusinessEditImpactOut(level="info", code="attention_reopen",
-                                         message="将把这条关注改回打开，去掉说明里的旧关闭原因，并在待办上留评论写明重开原因")
-        patch = {"status": OPEN, "modified": todo["modified"]}
-        if old_reasons:
-            patch["description"] = description
-        await erp.update(DOCTYPE, todo["name"], patch)
-        note = _note(reason, actor) + (f"（原关闭原因：{'；'.join(old_reasons)}）" if old_reasons else "")
-        await erp.production_reason(DOCTYPE, todo["name"], note, preview=False)
+                                         message="将把这条关注改回打开，并在待办上留评论写明重开原因")
+        await erp.update(DOCTYPE, todo["name"], {"status": OPEN, "modified": todo["modified"]})
+        await erp.production_reason(DOCTYPE, todo["name"], _note(reason, actor), preview=False)
         current = await _attention_todo(erp, ref)
         if current is None or current["status"] != OPEN:
             raise BusinessEditError("重开后回读不是打开状态，请核对待办", code="attention_reopen_readback_mismatch")
@@ -95,7 +76,7 @@ async def _edit_description(ref, description, *, reason, actor):
         raise BusinessEditError("改说明要写原因", code="attention_reopen_reason_required")
     if not description.strip():
         raise BusinessEditError("说明不能改成空的", code="attention_description_empty")
-    erp = _ledger()
+    erp = _ledger(write=True)
     try:
         todo = await _attention_todo(erp, ref)
         if todo is None:

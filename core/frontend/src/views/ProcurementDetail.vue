@@ -69,10 +69,7 @@ async function openForm(action: Action) {
 }
 const toVat = computed(() => ({ path: '/procurement/invoices', query: { supplier: supplier.value } }))
 const toPayments = computed(() => ({ path: '/procurement', query: { section: 'payments', supplier: supplier.value } }))
-const externalReference = computed(() => {
-  const reference = payment.value?.reference_no || purchase.value?.bill_no
-  return reference && !/^(?:bizhub|bos)[:\-]/i.test(reference) ? reference : ''
-})
+const externalReference = computed(() => payment.value?.reference_no || purchase.value?.bill_no || '')
 
 function receivingLinks() {
   return [...new Set((purchase.value?.items || []).map((item) => item.purchase_receipt).filter(Boolean))]

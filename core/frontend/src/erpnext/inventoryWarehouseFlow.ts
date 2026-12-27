@@ -26,7 +26,6 @@ export interface WarehouseFlowRow extends FlowRow {
 export interface FlowEntry {
   purpose: string
   bizhub_source_key?: string
-  bizhub_source?: string
 }
 
 export const hasFlow = (qty: number) => Math.abs(qty) > 0.0005
@@ -52,7 +51,7 @@ export function netWarehouseFlow(
     const places = repackWarehouses.get(row.voucher_no) || new Set<string>()
     places.add(row.warehouse)
     repackWarehouses.set(row.voucher_no, places)
-    if (row.qty < 0 && entry.bizhub_source?.startsWith('platinum_inbound:')) {
+    if (row.qty < 0) {
       const inputs = inputWarehouses.get(row.voucher_no) || new Set<string>()
       inputs.add(row.warehouse)
       inputWarehouses.set(row.voucher_no, inputs)
@@ -80,9 +79,10 @@ export function netWarehouseFlow(
       continue
     }
 
-    // 回库重新包装中，产出落回投入仓的是留存余料，独立记一笔进。
+    // 重新包装只从一个仓投料，产出又落回这个仓的是留存余料，独立记一笔进；几个仓一起投的照净移动说。
     // 其余先在该页全部货品上认净移动，再用所选品类收窄显示。
-    const retained = entry?.purpose === 'Repack' && row.qty > 0 && inputWarehouses.get(row.voucher_no)?.has(row.warehouse)
+    const inputs = inputWarehouses.get(row.voucher_no)
+    const retained = entry?.purpose === 'Repack' && row.qty > 0 && inputs?.size === 1 && inputs.has(row.warehouse)
     const moveKey = retained ? `${key}|retained` : key
     if (!groups.has(moveKey)) groups.set(moveKey, {
       row: { ...row, key: moveKey, qty: 0, itemCodes: [], pieces: 0 }, qty: 0, pieces: 0, balance: false,

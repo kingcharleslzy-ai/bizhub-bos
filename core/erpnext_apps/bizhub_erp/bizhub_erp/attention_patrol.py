@@ -113,7 +113,7 @@ class Patrol:
     def _was_closed(self, scope, key):
         if scope not in self.closed:
             self.closed[scope] = set(frappe.get_all(
-                "ToDo", filters={"status": "Closed", "bizhub_todo_key": ["like", f"{scope}:%"]}, pluck="bizhub_todo_key"))
+                "ToDo", filters={"status": ["!=", "Open"], "bizhub_todo_key": ["like", f"{scope}:%"]}, pluck="bizhub_todo_key"))
         return key in self.closed[scope]
 
     def sync(self, scope, doctype, name, event_day, assessed, *, subject=None, dates=None, due_dates=None,
@@ -197,8 +197,7 @@ def _subcontracting(patrol, company):
             "company": company, "docstatus": 1, "transaction_date": ["between", [low, high]]},
             pluck="name")) if low <= high else set()
     orders = rows(SUBCONTRACT, {"company": company, "name": ["in", sorted(known | matured)]},
-                  ["name", "company", "docstatus", "supplier", "transaction_date", "purchase_order", "supplier_warehouse",
-                   "bizhub_source_key"]) if known | matured else []
+                  ["name", "company", "docstatus", "supplier", "transaction_date", "purchase_order", "supplier_warehouse"]) if known | matured else []
     if not orders:
         return
     items = grouped(rows("Subcontracting Order Item", {"parent": ["in", [row.name for row in orders]]},

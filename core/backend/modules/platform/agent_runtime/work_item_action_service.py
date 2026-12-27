@@ -37,6 +37,7 @@ from backend.modules.platform.agent_attention.public import (
     resolve_native_todo,
     sync_attention_todos,
 )
+from .business_agent_wechat_review_experience import is_source_recall_review_payload
 from .review_todo_store import WechatReview, get_wechat_review
 
 WORK_ITEM_ACTION_SCHEMA_VERSION = "work_item_action.v2"
@@ -72,9 +73,9 @@ _ENTRY_FIELDS = {"own_name": ("text", ""), "customer_name": ("Customer", "payer_
                  "invoice_number": ("text", ""), "invoice_type": ("select", ""), "original_invoice_number": ("text", ""),
                  "original": ("text", ""), "tracking_no": ("text", ""), "amount": ("number", ""), "payment_method": ("select", ""), "payment_date": ("date", "business_date"), "business_date": ("date", ""), "due_date": ("date", ""),
                  "net_total": ("number", ""), "tax_amount": ("number", ""), "grand_total": ("number", ""), "payable": ("select", ""), "expense_account": ("Account", ""),
-                 "goods_received": ("select", ""), "billed": ("select", ""), "allowance_total": ("number", ""), "reference_no": ("text", ""), "voucher": ("text", ""), "notes": ("text", "")}
+                 "goods_received": ("select", ""), "billed": ("select", ""), "allowance_total": ("number", ""), "received_amount": ("number", ""), "paid_by": ("text", ""), "reference_no": ("text", ""), "voucher": ("text", ""), "notes": ("text", "")}
 _ENTRY_OPTIONS = {"goods_received": (("yes", "到了"), ("no", "还没到")), "billed": (("swap", "就是这批货的票，只留一笔应付"), ("keep", "是另外一笔，两笔都留")),
-                  "payable": (("existing", "挂到已有的应付"), ("new", "按票面补记一张应付"))}
+                  "payable": (("existing", "挂到已有的应付"), ("new", "按票面补记一张应付")), "kind": (("goods", "货，要管库存"), ("service", "人工、运费这类，不管库存"))}
 _ENTRY_LINE_FIELDS = {"qty": ("数量", "number"), "uom": ("单位", "text"), "rate": ("单价", "number"),
                       "due_date": ("交期", "date"), "rejected_qty": ("拒收数量", "number"), "allowance_rate": ("每件让多少", "number")}
 # 每种单的“原单”是账上哪种单、卡上怎么问。
@@ -84,8 +85,10 @@ _ENTRY_ORIGINALS = {"delivery": ("Sales Order", "订单（没有就空着）"), 
 
 
 def _repeated_payment(risks: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """只剩“像是已记过的那一笔（那一张）”这一条时，回它的身份（往来方、日期、金额、已记的单号）。"""
-    return (risks[0].get("observed_value") or {}).get("occurrence_identity") if len(risks) == 1 else None
+    """只剩“像是已记过的那一笔（那一张）”这一条时，回它的身份（往来方、日期、金额、已记的单号）。
+    别的疑点这一栏可能只是一个字（没写是货款还是费用的写着 unknown），不当身份：以前当成身份去读，整张卡打不开、点不了入账（样板机 12-26）。"""
+    seen = risks[0].get("observed_value") if len(risks) == 1 else None
+    return seen.get("occurrence_identity") if isinstance(seen, dict) else None
 
 
 async def _review_entry(db: AsyncSession, review: WechatReview) -> dict[str, Any]:
@@ -99,9 +102,10 @@ async def _review_entry(db: AsyncSession, review: WechatReview) -> dict[str, Any
     from .semantic_fact_helpers import MASTER_ID_FIELD_NAME_FIELDS, PARTY_ROLE_BY_FIELD_TOKEN
 
     stored = json.loads(review.suggested_data_json or "{}")
+    recalled = is_source_recall_review_payload(stored)
     payload = (stored.get("editable_owner_command") or {}).get("payload") or {}
     record_type = str(stored.get("record_type") or review.suggested_type or "")
-    known = _answered_review_payload_schema(record_type)["properties"]
+    known = {} if recalled else _answered_review_payload_schema(record_type)["properties"]
     columns = ((known.get("lines") or {}).get("items") or {}).get("properties", {})
     goods, creatable = record_type in _ENTRY_ORIGINALS and "item_name" in columns, "rate" in columns  # 退货、折让的货账上一定有，不建新的
     unknown, reasons = [], []
@@ -120,6 +124,8 @@ async def _review_entry(db: AsyncSession, review: WechatReview) -> dict[str, Any
         raise WorkItemActionError("work_item_not_yours", "这条待办没派给你，请派给你的人或管理员来点") from exc
     finally:
         await erp.close()
+    if recalled:  # 撤回复核没有要入账的：写清哪张单还在账上，要作废就在卡上当场作废，看过就收
+        return {"fields": [], "unknown": [], "reasons": [stored["_review_reason"]], "nothing_to_record": True, "documents": stored.get("documents") or []}
     # 只核对不记账的（对账单）：核过的只剩归档，没核成的（没认出是哪一家）改好再核一遍。
     confirm = ("再核一遍" if (payload.get("owner_context") or {}).get("recheck") else "归档") if (
         (spec := get_runtime_record_spec(record_type)) and spec.effect == "context" and spec.owner_case_context_reader) else None
@@ -131,15 +137,20 @@ async def _review_entry(db: AsyncSession, review: WechatReview) -> dict[str, Any
                **({"code_path": f"/{name}", "company": settings.erpnext_company} if kind == "Account" else {}),
                **({"options": [{"value": value, "label": label} for value, label in _ENTRY_OPTIONS.get(name) or [(row, row) for row in (modes if name == "payment_method" else known[name]["enum"]) if row]]} if kind == "select" else {})}
               for name, (kind, fallback) in _ENTRY_FIELDS.items() if name in known
+              and not (name in ("received_amount", "payment_method", "reference_no") and "received_amount" in known and not payload.get("received_amount") or name == "paid_by" and not payload.get(name))
               and not (name == "business_date" and "payment_date" in known or name == "original" and goods or name in ("billed", "invoice_type") and f"/{name}" not in defaults)
               and (confirm is None or confirm == "再核一遍" and kind in ("Customer", "Supplier") and name in (parties or (name,)))]
     if goods:
         fields.insert(1, {"path": "/original", "code_path": "/original", "value": payload.get("original"),
                           **dict(zip(("type", "label"), _ENTRY_ORIGINALS[record_type], strict=True))})
+    unmoved = [index for risk in stored.get("risks") or [] if isinstance(risk.get("observed_value"), dict) for index in risk["observed_value"].get("unmoved") or ()]
     for index, line in enumerate(payload.get("lines") or []):
         if goods:
             fields.append({"path": f"/lines/{index}/item_name", "code_path": f"/lines/{index}/item_code", "label": f"第 {index + 1} 行货品",
                            "value": line.get("item_name") or line.get("item_code"), "type": "Item"})
+        # 新货、当成人工的、库存不够又从来没进过库的，摆出来看一眼、能改；平常的货不多摆一栏。
+        if "kind" in columns and (line.get("kind") == "service" or index in unmoved or any(row["name_path"] == f"/lines/{index}/item_name" for row in unknown)):
+            fields.append({"path": f"/lines/{index}/kind", "label": f"第 {index + 1} 行算哪种", "value": line.get("kind"), "type": "select", "options": [{"value": value, "label": label} for value, label in _ENTRY_OPTIONS["kind"]]})
         fields += [{"path": f"/lines/{index}/{name}", "label": f"第 {index + 1} 行{label}", "value": line.get(name), "type": kind}
                    for name, (label, kind) in _ENTRY_LINE_FIELDS.items()
                    if name in columns and (line.get(name) is not None or goods and name in ("qty", "uom", "rate", "allowance_rate"))]
@@ -206,13 +217,14 @@ def _entry_resolution(entry: dict[str, Any], action_id: str, edits: dict[str, An
     # 换了订单或货品，原来认的订单行一起清掉，由写账口按新的重认。
     for stem in [row["path"].removesuffix("item_name") for row in entry["fields"] if row["path"].endswith("/item_name")]:
         if "/original" in updates or f"{stem}item_code" in updates:
-            updates = {f"{stem}line": None, **updates}
+            # 上回点过“建档并记”没记成的，这回挑了账上已有的，就不再当新货去建（不去掉这个勾，永远报“已经存在”，#5072）。
+            updates = {f"{stem}line": None, **({f"{stem}new_item": False} if updates.get(f"{stem}item_code") else {}), **updates}
     for name_path in [path for path in updates if path in ("/customer_name", "/supplier_name")]:
         stem = name_path.removesuffix("_name")
         updates = {f"{stem}_code": None, f"{stem}_party_id": None, **updates}
     if party := next((row for row in creating if row["kind"] == "party"), None):
-        if any(row["path"] == "/payable" for row in entry["fields"]):  # 新供应商账上不会有应付，卡上已写明建好就补记
-            updates.setdefault("/payable", "new")
+        if any(row["path"] == "/payable" for row in entry["fields"]):  # 新供应商账上不会有应付，卡上已写明建好就补记；钱付给了它的分公司的，记票那头会再问一句
+            updates.setdefault("/payable", "new_party")
         return {"field_updates": updates, "master_data": [
             {"domain": "party", "canonical_name": updates[party["name_path"]], "bind_paths": [party["id_path"]]}]}
     return {"field_updates": updates, "confirm_as_is": True}
@@ -220,8 +232,8 @@ def _entry_resolution(entry: dict[str, Any], action_id: str, edits: dict[str, An
 
 async def create_new_resolution(db: AsyncSession, review_id: int, edits: dict[str, Any]) -> dict[str, Any]:
     """老板对值班台说了“是新的”：照他自己点“建档并记这张单”拼答复，两处同一套；上一趟已经建好的，这趟就照原样记（#4795）。"""
-    item = await _wechat_item(db, f"review:wechat:{review_id}")
-    return {"disposition": "apply", **_entry_resolution(item["entry"], "create_party", edits)}
+    review = (await _wechat_item(db, f"review:wechat:{review_id}"))["_review"]
+    return {"disposition": "apply", **_entry_resolution(await _review_entry(db, review), "create_party", edits)}
 
 
 async def _expense_claim(item: dict[str, Any], step: str, **given: Any) -> Any:
@@ -335,7 +347,7 @@ async def _resolve_item(db: AsyncSession, item_key: str) -> dict[str, Any]:
     if key.startswith("control:"):
         from backend.modules.platform.agent_attention.public import DUTY_CONTROL_ITEM_KEY
 
-        if key != DUTY_CONTROL_ITEM_KEY or not settings.generic_runtime:
+        if key != DUTY_CONTROL_ITEM_KEY:
             raise WorkItemActionError("work_item_kind_unsupported", "这类待办还不能在这里处理")
         return await _duty_control_item()
     if ":erpnext:" in key:
@@ -361,7 +373,8 @@ async def _resolve_item(db: AsyncSession, item_key: str) -> dict[str, Any]:
         if item is None and read_failed:
             raise WorkItemActionError("work_item_not_open", "这条已经处理过了，请刷新")
         if item is not None and read_failed:
-            item["entry"] = {"fields": [], "unknown": [], "reasons": [], "read_failed": True}
+            untaken = bool(item["source_identity"].get("untaken"))  # 没有原件的重读不了，只有看过
+            item["entry"] = {"fields": [], "unknown": [], "reasons": [], "read_failed": not untaken, "nothing_to_record": untaken}
         if item is not None:
             return {**item, "state_version": _digest(item["source_identity"])}
     raise WorkItemActionError("work_item_kind_unsupported", "这类待办还不能在这里处理")
@@ -439,14 +452,16 @@ async def preview_work_item_action(
     """只读：这条待办现在能不能做这个处理、做了会怎样，以及执行时要带回的指纹。"""
 
     prepared = await _prepare(db, item_key=item_key, action_id=action_id, note=note, edits=edits)
-    spec = prepared["spec"]
+    spec, item = prepared["spec"], prepared["item"]
+    linked = (item.get("retained_context") or {}).get("evidence") or {}
     return {
         "schema_version": WORK_ITEM_ACTION_SCHEMA_VERSION,
-        "item_key": prepared["item"]["item_key"],
+        "item_key": item["item_key"],
+        "about": item.get("reason" if linked.get("name") and item.get("subject_label") == linked["name"] else "title") or "",  # 主体只是个单号的，不写给人看
         "action": {key: spec[key] for key in ("action_id", "label", "kind", "writes", "target")},
         "changes": prepared["changes"],
-        **({"todo": _todo_name(prepared["item"])} if settings.generic_runtime else {}),
-        **({"entry": prepared["item"]["entry"]} if prepared["item"].get("entry") else {}),
+        **({"todo": _todo_name(item)} if settings.generic_runtime else {}),
+        **({"entry": item["entry"]} if item.get("entry") else {}),
         "preview_hash": prepared["preview_hash"],
     }
 
@@ -572,8 +587,10 @@ async def _apply_native_todo(db, *, prepared, actor, source, relay):
         )
         return {"status": "handed_off", "readback": {"owner_words": recorded}}
     outcome = {"as_is": "watch", "restore": "restore"}.get(spec["action_id"], "close")
-    if spec["action_id"] == "edit":  # 批准报销：账记成了才关这条待办，记不成就报原因、留着
-        note = f"已批准，记在 {await _expense_claim(item, 'settle_claim', card=item['entry'], edits=prepared['edits'])}{note}"
+    if spec["action_id"] == "edit":  # 批准报销：建职工、记账、关待办一次办完，哪步不成都退回；账早就记过的，下面只关待办
+        if not (booked := await _expense_claim(item, 'settle_claim', card=item['entry'], edits=prepared['edits'], note=note)):
+            return {"status": "applied", "readback": {"verified": True, "formal_readback_verified": True}}
+        note = f"已批准，记在 {booked}{note}"
     elif spec["action_id"] == "ignore_source":
         note = f"不同意，没有记账{note}"
     if outcome == "restore" and not note:

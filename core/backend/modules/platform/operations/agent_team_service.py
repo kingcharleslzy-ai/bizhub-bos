@@ -64,7 +64,7 @@ _TOOLS_ZH = {
     "list_documents": "按条件列出正式单据",
     "get_document": "打开一张正式单据看全文",
     "count_documents": "数一类单据有几张",
-    "view_source": "看本批来源的原图或原文",
+    "view_source": "看本批和同群前文的原图或原文",
     "erp_search_doctypes": "按名称找 ERPNext 里有哪些单据类型",
     "erp_get_doctype_schema": "看一种单据有哪些栏目",
     "erp_list_documents": "按条件列出正式单据",
@@ -767,10 +767,12 @@ STALE_AFTER_SECONDS = 600
 _BLOCKED_ZH = {
     "budget": "额度未核实或已用完，没调用模型",
     "task_permission": "值班台的账号没有权限，正在退避重试",
-    "configuration": "通道或任务配置待核对",
-    "no_progress": "同一件三次没推进，等人核实",
     "probe_failed": "任务服务暂时不通，正在退避重试",
-    "control_unreadable": "值班开关读不到，先停领新件",
+    "no_vision": "选的模型看不了图，请换一个能看图的",
+    "cli_auth_expired": "外部助手的登录过期了，请重新登录",
+    "acp_cli_failed": "外部助手没接上，请看它的登录和网络",
+    "api_auth_expired": "大模型的钥匙被拒了，请换一把",
+    "agno_api_failed": "大模型那头出错，过几分钟自动再试",
     "no_model_key": "还没填大模型钥匙",
     "model_unavailable": "大模型暂时用不了，请看钥匙和余额，过几分钟自动再试",
     "reader_failed": "上一轮读单没成功",
@@ -853,19 +855,13 @@ async def team_job_board(db: Any, claims: Any) -> dict[str, Any]:
         })
     beat = beats.get("duty_desk_consumer")
     status = await _quiet("值班状态", read_cloud_duty_status, unreadable) or {}
-    if settings.generic_runtime:
-        # 通用版值班台不往账本记心跳：几时来过看它自己的状态文件，不然它刚办完一件，页面还写“尚无回报”。
-        if seen := status.get("last_probe_at"):
-            beat = {"updated_at": datetime.fromisoformat(seen), "last_success_at": status.get("last_success_at")}
     open_count = await _quiet("值班在办", _duty_open_count, unreadable)
     reason = _BLOCKED_ZH.get(str(status.get("failure_category") or ""))
-    control = None
-    if settings.generic_runtime:
-        control = await _quiet("值班开关", read_duty_control, unreadable)
-        if control is None:
-            reason = _BLOCKED_ZH["control_unreadable"]
-        elif control["state"] == "paused":
-            reason = f"已暂停领新件（{control.get('signer') or '签发人未记'}）"
+    control = await _quiet("值班开关", read_duty_control, unreadable)
+    if control is None:
+        reason = "值班开关读不到，先停领新件"
+    elif control["state"] == "paused":
+        reason = f"已暂停领新件（{control.get('signer') or '签发人未记'}）"
     if beat is None and not reason and "心跳" not in unreadable:
         reason = "尚无回报"
     assignment = status.get("assignment") if status.get("status") == "running" else None
@@ -888,6 +884,8 @@ async def team_job_board(db: Any, claims: Any) -> dict[str, Any]:
         "channels": statuses,
         "connector_hub": (ext_payload or {}).get("connector_hub"),
     }
+    with suppress(OSError, ValueError):  # 安装器写的备份情况，和“设置 → 备份和版本”同一份；不是安装器装的站点没有这个文件
+        extra["backup"] = json.loads(Path("/run/bizhub/backup.json").read_bytes())
     return {"as_of": as_of, "jobs": jobs, "company_requests_today": used, "unreadable": unreadable, **extra}
 
 

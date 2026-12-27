@@ -26,6 +26,9 @@ HEAD_FIELDS = {
         ("actual_received_weight_g", "actual_received_weight_g"), ("original_shipped_weight_g", "original_shipped_weight_g"),
     )
 }
+# 货到了以后，到货、冲红、办结和实收都由正式单据推（扩展包 return_claims），案子写完当场就可能往前走，回读不拿写入值比（#5027）。
+_FROM_DOCUMENTS = {"actual_weight_g", *(HEAD_FIELDS[field] for field in (
+    "lifecycle_status", "inventory_resolution_status", "financial_adjustment_status", "actual_received_weight_g"))}
 ATTENTION_FIELDS = ("_user_tags", "description")
 ITEM_FIELDS = (
     "item_index", "crystal_id", "item_name", "spec", "original_delivery", "original_delivery_item",
@@ -500,27 +503,28 @@ class ReturnTodoBatch:
             if not name:
                 raise LedgerError("退货待办没有返回正式单号")
             doc = await self.erp.get("ToDo", name, live=True)
+            got = await self.read_doc(row.id, doc)
             if doc.get("bizhub_todo_key") != key or doc.get("status") != (
-                "Closed" if row.lifecycle_status == "closed" else "Open"
+                "Closed" if got.lifecycle_status == "closed" else "Open"
             ):
                 raise LedgerError("退货待办编号或状态回读不一致")
-            got = await self.read_doc(row.id, doc)
             got_doc = self.snapshot(got)[0]
-            if _normalize_doc(got_doc) != _normalize_doc(wanted) or (
+            skip = _FROM_DOCUMENTS if got.inventory_resolution_status == "applied" else ()
+            if _normalize_doc(got_doc, skip) != _normalize_doc(wanted, skip) or (
                 [event.idempotency_key for event in got.events] != [event.idempotency_key for event in row.events]
                 or [_source_identity(source) for source in got.sources] != [_source_identity(source) for source in row.sources]
             ):
                 raise LedgerError("退货待办字段、明细或时间线回读不一致")
 
 
-def _normalize_doc(doc):
+def _normalize_doc(doc, skip=()):
     def empty(value):
         return None if value == "" else value
 
     return {key: (
-        [{field: empty(value) for field, value in item.items()} for item in values]
+        [{field: empty(value) for field, value in item.items() if field not in skip} for item in values]
         if key == "bizhub_return_items" else empty(values)
-    ) for key, values in doc.items()}
+    ) for key, values in doc.items() if key not in skip}
 
 
 def current_batch():

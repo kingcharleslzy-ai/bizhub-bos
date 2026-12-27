@@ -157,6 +157,15 @@ class ReceiptClaimIn(BaseModel):
     record_todo: bool = False
 
 
+class OpeningImportIn(BaseModel):
+    """头一天录老底子：读出来的那几行，和核过的凭据。"""
+    model_config = {"extra": "forbid"}
+    kind: Literal["stock", "receivable", "payable", "customer"]
+    day: str = Field("", pattern=r"^(\d{4}-\d\d-\d\d)?$")
+    rows: list[dict[str, str]] = Field(min_length=1, max_length=20000)
+    expected_preview_hash: str = Field(min_length=64, max_length=64)
+
+
 class ExpenseClaimIn(BaseModel):
     """不装人事模块的费用报销一步：待审批、批准、已付；无金额的办公资料只留记录。"""
     model_config = {"extra": "forbid"}

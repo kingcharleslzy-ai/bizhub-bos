@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
+from contextlib import nullcontext, suppress
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -93,7 +95,7 @@ def same_party(said: str | None, doc: dict[str, Any], role: str) -> None:
 async def settle_items(erp, request, original: dict[str, Any] | None = None, *, creatable: bool = True):
     """每行先认准账上的货品（指明了原单哪一行的，就是那一行的货）。认不准的一次说全。退货、折让的货账上一定有，不许建新的（``creatable``）。"""
     match, lines, unknown = _entry("match_master"), [], []
-    sold = {row["name"]: row["item_code"] for row in (original or {}).get("items") or []}
+    sold = {row["name"]: row.get("item_code") for row in (original or {}).get("items") or []}
     for index, line in enumerate(request.lines, 1):
         if line.line in sold:
             line = line.model_copy(update={"item_code": sold[line.line]})
@@ -103,7 +105,7 @@ async def settle_items(erp, request, original: dict[str, Any] | None = None, *, 
                 like = "、".join(dict.fromkeys(row["label"].split(",")[0].strip() for row in hit["candidates"]))
                 unknown.append(f"第 {index} 行“{line.item_name or line.item_code or '没写是什么货'}”账上没认出来"
                                + (f"，像的有 {like}：是其中一个就在下面挑" if like else "")
-                               + ("；是新货品，点“建档并记这张单”" if creatable else "" if like else "，在下面挑一件账上的"))
+                               + (("；是新货品，点“建档并记这张单”" if line.kind else "；是新的，先选好它是货还是人工，再点“建档并记这张单”") if creatable else "" if like else "，在下面挑一件账上的"))
                 continue
             line = line.model_copy(update={"item_code": hit["value"]})
         lines.append(line)
@@ -144,7 +146,7 @@ async def settle_rejects(erp, request, company: str):
         for line in request.lines]})
 
 
-def settle_rows(request, order: dict[str, Any], link: str):
+async def settle_rows(erp, request, order: dict[str, Any], link: str):
     """有订单的，每行认到订单的哪一行；单价、单位和订单不一样就停下来。"""
     lines = []
     for index, line in enumerate(request.lines, 1):
@@ -152,12 +154,14 @@ def settle_rows(request, order: dict[str, Any], link: str):
         rows = [row for row in order.get("items") or [] if (row["name"] == line.line if line.line else
                 row.get("item_code") == (line.item_code or line.item_name)
                 and Decimal(str(row.get("qty") or 0)) > Decimal(str(row.get(link) or 0)))]
+        if len(rows) > 1 and line.rate is not None:  # 同一样货有要钱的、有白送的（买 10 送 1）：原件写了单价就按单价认
+            rows = [row for row in rows if Decimal(str(row.get("rate") or 0)) == line.rate] or rows
         if len(rows) != 1:
             raise NeedsAnswer(f"订单 {order['name']} 上“{what}”"
                               + ("有好几行，分不清是哪一行，请到“录入”里照原件记" if rows else "没有，或者已经办完了，请核对订单"))
         line = line.model_copy(update={"line": rows[0]["name"]})
         if (line.rate is not None and line.rate != Decimal(str(rows[0].get("rate") or 0))
-                or line.uom and line.uom != rows[0].get("uom")):
+                or line.uom and line.uom != rows[0].get("uom") and (line.rate is None or (await erp.get("Item", rows[0]["item_code"], live=True)).get("is_stock_item"))):
             raise NeedsAnswer(f"第 {index} 行“{what}”和订单 {order['name']} 对不上：订单上按“{rows[0].get('uom')}”算、"
                               f"单价 {rows[0].get('rate')}。照订单记，把单位和单价改成订单上的；订单错了，先改订单")
         lines.append(line)
@@ -177,28 +181,38 @@ async def draft(erp, request, *, target: str, company: str, party: str, day: str
     rows, masters, missing = [], [], []
     for index, line in enumerate(request.lines, 1):
         name = line.item_name or line.item_code
+        if line.new_item and not line.kind:
+            missing.append(f"第 {index} 行“{name}”是新的，看不出是货还是人工、运费这类，在下面选好再入账")
+            continue
         if line.new_item:
             stock = await erp.read_method_get("frappe.client.get_value", doctype="Stock Settings", fieldname='["stock_uom", "item_group"]') or {}
             unit = line.uom or stock.get("stock_uom") or "Nos"
             group = stock.get("item_group") or (await erp.list(
                 "Item Group", fields=["name"], filters=[["is_group", "=", 0]], order_by="lft asc", live=True))[0]["name"]
-            if not await erp.list("UOM", fields=["name"], filters=[["name", "=", unit]], live=True):
-                masters.append({"doctype": "UOM", "doc": {"uom_name": unit}})
-            masters.append({"doctype": "Item", "doc": {"item_code": name, "item_name": name, "item_group": group, "stock_uom": unit, "is_stock_item": 1}})
+            masters.append({"doctype": "Item", "doc": {"item_code": name, "item_name": name, "item_group": group, "stock_uom": unit, "is_stock_item": int(line.kind == "goods")}})
             detail = {"item_code": name, "uom": unit, "conversion_factor": 1}
         else:
             item = await erp.get("Item", line.item_code, live=True)
             units = {item["stock_uom"], *(row["uom"] for row in item.get("uoms") or [])}
-            if line.uom and line.uom not in units:
+            # 斤和千克这种换算固定的，账本自带的表里有，直接折（所有者 12-27：“不应该是自动的吗”）；袋、箱各货不同，查不到才问。
+            # 折算数由扩展包 settle_unit_factor 一处填，这里只看查不查得到。
+            unit = line.uom if line.uom and line.uom not in units and not await erp.read_method_get(
+                "erpnext.stock.doctype.item.item.get_uom_conv_factor", uom=line.uom, stock_uom=item["stock_uom"]) else ""
+            if unit and item.get("is_stock_item"):
                 missing.append(f"第 {index} 行“{name}”原件按“{line.uom}”算，账上按“{'、'.join(sorted(units))}”算，把数量和单位改成账上的再入账")
                 continue
             detail = await _entry("item_details")(
                 erp, company=company, doctype=target, item_code=line.item_code, party=party, qty=line.qty or line.rejected_qty,
                 uom=line.uom or "", warehouse=line.warehouse or "", transaction_date=day,
                 price_list=str((head or {}).get(prices) or ""), currency=str((head or {}).get("currency") or ""))
+            if unit:  # 人工、运费这类没有库存要对：账上按“个”、单子写“次”，照单子的单位记，不停下来问（#5072）；账上的价是“个”的，不拿来用。
+                detail = {**detail, "uom": unit, "rate": 0, "price_list_rate": 0}
+        fresh = {"doctype": "UOM", "doc": {"uom_name": unit}}
+        if unit and fresh not in masters and not await erp.list("UOM", fields=["name"], filters=[["name", "=", unit]], live=True):
+            masters.insert(0, fresh)
         rate = line.rate if line.rate is not None else Decimal(str(detail.get("rate") or detail.get("price_list_rate") or 0)) or None
         if rate is None:
-            missing.append(f"第 {index} 行“{name}”原件没写单价，账上也没有价，填上单价再入账；白送的填 0")
+            missing.append(f"第 {index} 行“{name}”原件没写单价，账上也没有这个单位的价，填上单价再入账；白送的填 0")
         if line.rejected_qty and not line.rejected_warehouse:
             missing.append(f"第 {index} 行“{name}”有拒收，选好放拒收货的不良品仓再入账；货当场退回去了的，把拒收改成 0")
         rows.append({
@@ -334,10 +348,93 @@ def invoice_for(request, doc: dict[str, Any], *, target: str, invoiced: bool) ->
     if invoiced or not DIRECT[request.record_type][4] or not any(row["qty"] * row["rate"] for row in doc["items"]):
         return None
     return {"doctype": DIRECT[request.record_type][4], "from": {"doctype": target, "name": "$goods"},
-            "doc": {"due_date": None, "payment_schedule": [], "allocate_advances_automatically": 1},
+            "doc": {"due_date": None, "payment_schedule": [], "allocate_advances_automatically": int(not request.paid_by)},  # 自己人垫的，不拿这家的预付抵（#5072）
             # 拒收的不付钱：账本默认按到货总数开应付，这里只留合格数。
             "rows": [{"table": "items", "row": row["item_code"], **({"values": {"qty": row["qty"]}} if row["qty"] else {"delete": True})}
                      for row in doc["items"] if row.get("rejected_qty")]}
+
+
+async def never_stocked(erp, request) -> list[int]:
+    """账上当库存货、却从来没进出过库的是哪几行（从 0 数）。"""
+    return [index for index, line in enumerate(request.lines)
+            if (line.kind != "service" if line.new_item else await erp.list("Item", fields=["name"], live=True, filters=[["name", "=", line.item_code], ["is_stock_item", "=", 1]]))
+            and not await erp.list("Stock Ledger Entry", fields=["name"], live=True, limit_page_length=1, filters=[["item_code", "=", line.item_code or line.item_name], ["is_cancelled", "=", 0]])]
+
+
+async def unstock(erp, code: str) -> str:
+    """把当初建成了库存货的人工、运费改成不管库存，回现在的编码。单上用过的账本不许改这一格，照账本的说法另建一个不管库存的，
+    没办完的订单一起换过去，旧的停用：不停用，下回又挑到它，又报库存不够。"""
+    from backend.modules.platform.operations.public import LedgerError
+
+    item, note = await erp.get("Item", code, live=True), "这是人工、运费这类，改成不管库存"
+    edit = {"op": "edit", "doctype": "Item", "name": code, "expected_modified": str(item["modified"])}
+    said = {"op": "comment", "doctype": "Item", "name": code, "note": note}
+    with suppress(LedgerError):  # 单上用过的改不动
+        await carry_out(erp, [code, "unstock", str(item["modified"])], [{**edit, "values": {"is_stock_item": 0}}, said], preview=False)
+        return code
+    new = f"{code}（不管库存）"
+    actions = new_masters(f"unstock:{code}", [{"doctype": "Item", "doc": {
+        **{field: item[field] for field in ("item_name", "item_group", "stock_uom")}, "item_code": new, "is_stock_item": 0}}])
+    for order, progress, due in (("Sales Order", "per_delivered", "delivery_date"), ("Purchase Order", "per_received", "schedule_date")):
+        for name in {row["name"] for row in await erp.list(order, fields=["name"], live=True, filters=[
+                ["docstatus", "=", 1], ["status", "not in", ["Closed", "On Hold"]], [progress, "<", 100], [f"{order} Item", "item_code", "=", code]])}:
+            doc = await erp.get(order, name, live=True)
+            actions += [{"op": "order_items", "doctype": order, "name": name, "allow_structural": True, "expected_modified": str(doc["modified"]), "items": [
+                {"docname": row["name"]} if row["item_code"] != code else
+                {"item_code": new, **{field: row[field] for field in ("qty", "rate", "uom", "conversion_factor", due)}} for row in doc["items"]]},
+                {"op": "comment", "doctype": order, "name": name, "note": f"“{code}”{note}"}]
+    await carry_out(erp, [code, "replace", str(item["modified"])], [*actions, {**edit, "values": {"disabled": 1}}, {**said, "note": f"{note}，换成 {new}"}], preview=False)
+    return new
+
+
+async def claim_for(records, request, *, supplier: str, day: str) -> dict[str, Any]:
+    """自己人垫钱的那条报销待办，指着店家那张应付，等老板批。它开着，应付就暂缓付款（扩展包 hold_lent_bill）；多少钱看应付，这里不写（#5072）。"""
+    from backend.config import settings
+
+    goods = "、".join(dict.fromkeys(line.item_name or line.item_code for line in request.lines))
+    return {"bizhub_todo_key": f"expense-claim:entry:{uuid.uuid4()}", "allocated_to": await records._todo_recipient(roles=[settings.erpnext_owner_role]),
+            "date": day, "reference_type": "Purchase Invoice", "description": f"原因：{request.paid_by}垫钱向{supplier}买 {goods[:80]}，批准后转成欠{request.paid_by}"}
+
+
+async def lent_claim(erp, records, request, receipt: str, *, preview: bool) -> str:
+    """员工垫钱的那张收货，替他开的那条报销待办：和应付一起开的（``book``）。记的时候没说、后来才说是谁垫的，这时补开。"""
+    bills = await records.list("Purchase Invoice", live=True, fields=["name", "supplier_name", "posting_date", "grand_total", "rounded_total", "outstanding_amount"], filters=[
+        ["docstatus", "=", 1], ["is_return", "=", 0], ["Purchase Invoice Item", "purchase_receipt", "=", receipt]])
+    if found := bills and await records.list("ToDo", fields=["name"], live=True, filters=[
+            ["bizhub_todo_key", "like", "expense-claim:entry:%"], ["reference_type", "=", "Purchase Invoice"], ["reference_name", "in", [bill["name"] for bill in bills]]]):
+        return found[0]["name"]
+    if not bills or bills[0]["outstanding_amount"] < (bills[0]["rounded_total"] or bills[0]["grand_total"]):
+        raise NeedsAnswer(f"{receipt} 早就记过了，它的应付已经付过或抵掉了，没有替{request.paid_by}交报销。先核对是谁付的：不是自己人垫的，把“谁先垫的钱”清空；真是垫的，先到账本里把挂上的付款撤下来，再点一次")
+    claim = await claim_for(records, request, supplier=bills[0]["supplier_name"], day=str(bills[0]["posting_date"]))
+    return (await carry_out(erp, claim["bizhub_todo_key"], [
+        {"ref": "claim", "op": "create", "doctype": "ToDo", "key": claim["bizhub_todo_key"], "doc": {**claim, "reference_name": bills[0]["name"]}},
+        {"op": "comment", "doctype": "Purchase Invoice", "name": bills[0]["name"], "note": f"{request.paid_by}垫的钱，先暂缓付款，等老板批"}], preview=preview))["created"]["claim"]
+
+
+async def take_cash(erp, request, message: Any, *, db: Any, party: str, day: str, key: str, seen: dict[str, Any], delivery: str = "", preview: bool) -> tuple[str, str]:
+    """当场收的钱跟着这张单记一笔收款（账本自带的“现结”），走收款唯一的那个写入口，先挂这张单的应收。回给人看的一句（早就记过的回空）和收款单号。
+    为什么（#5072）：“通下水道，收现金 200”只记了收款，成了客户预付，这笔活不算收入。销售单上点“当场收款”账本也行，可是收款单里看不到它，同一笔再发来会收两遍。"""
+    from backend.architecture.profile_registry import get_runtime_registry
+    from backend.kernel.runtime.public import preview_only
+    from backend.modules.platform.operations.public import chosen_payment_mode, payment_together
+
+    # 这张单自己收过的那笔认来源键：没写日期的隔几天重拍，日子对不上，会再收一遍。
+    mine, amount = await erp.list("Payment Entry", fields=["name"], live=True, filters=[["docstatus", "=", 1], ["bizhub_source_key", "like", f"{key}:cash%"]]), str(request.received_amount)
+    together = await payment_together(message, record_type=request.record_type, role="customer", own={
+        "party": party, "amount": amount, "day": day, "number": request.reference_no, **({"doc": mine[0]["name"]} if mine else {})})
+    mode = await chosen_payment_mode(request.payment_method, ask_unstated=not mine)
+    owed = delivery and await erp.list("Sales Invoice", fields=["name"], live=True, filters=[["docstatus", "=", 1], ["outstanding_amount", ">", 0], ["Sales Invoice Item", "delivery_note", "=", delivery]])
+    with preview_only() if preview else nullcontext():
+        paid = await get_runtime_registry().resolve_capability("sales_settlement.receipts", "sales_money").receive_payment({
+            "customer": party, "posting_date": day, "amount": amount, "mode_of_payment": mode, "reference_no": request.reference_no,
+            "allocations": [], "original": delivery if owed else "", "auto_allocate": True, "source_key": f"{key}:cash", "source_message": str(int(message.id)),
+            "evidence_message_ids": [int(message.id)], "days": 3, "redo": bool(erp.replica_identity), **{field: together[field] for field in ("rows", "index", "distinct_from")}}, db=db)
+    said = f"当场收 {float(request.received_amount):g} 元（{mode}）"
+    if paid["status"] != "ask":
+        return "" if paid["status"] == "already_done" else f"{said}，一起记收款", paid.get("name") or ""
+    raise NeedsAnswer(f"{said}。{paid['fact']}就是那一笔，把“当场收了多少”清空再入账；是另外一笔，点“按原样入账”。", code="formal_relation_ambiguous",
+                      identity={"recorded": [*paid["names"], *seen["denied"]], "goods": seen["goods"]},  # 答过不是哪几张货单的也带上：一张卡只存得下最后一句答复，不带就两头来回问
+                      answers={"就是那一笔：这张照记，收款不再记": filled(received_amount=None)}, owner_answers={"是另外一笔：都记": AS_ASKED})
 
 
 async def carry_out(erp, key: Any, actions: list[dict[str, Any]], *, preview: bool) -> dict[str, Any]:
@@ -352,10 +449,11 @@ def new_masters(key: str, masters: list[dict[str, Any]]) -> list[dict[str, Any]]
 
 
 async def book(erp, doc: dict[str, Any] | None, *, target: str, key: str, note: str, message_id: int, day: str,
-               masters: list[dict[str, Any]], money: dict[str, Any] | None, preview: bool) -> dict[str, str]:
+               masters: list[dict[str, Any]], money: dict[str, Any] | None, preview: bool, claim: dict[str, Any] | None = None) -> dict[str, str]:
     """单据和应收应付（退货、折让是红字单）一次办完。先收先付的款由账本自带的自动核销挂上。
 
-    ``doc`` 是货单或订单，只减应收、不动货的没有；``money`` 是跟着开的那张，``moved`` 是要先从原单撤下来的收款。"""
+    ``doc`` 是货单或订单，只减应收、不动货的没有；``money`` 是跟着开的那张，``moved`` 是要先从原单撤下来的收款；
+    ``claim`` 是自己人垫钱的报销待办，指着跟着开的那张应付。"""
     moved, against = (money or {}).get("moved", []), {"reference_doctype": "Sales Invoice", "reference_name": (money or {}).get("against")}
     money = {name: value for name, value in (money or {}).items() if name not in ("amount", "moved", "against")}
     source = {"bizhub_source_key": key, "bizhub_source_message": str(message_id), "posting_date": day, "set_posting_time": 1}
@@ -372,6 +470,8 @@ async def book(erp, doc: dict[str, Any] | None, *, target: str, key: str, note: 
                     *([{"op": "verify", "doctype": money["doctype"], "name": "$money", "fields": {"update_outstanding_for_self": 0}}]
                       if "update_outstanding_for_self" in money["doc"] else []),  # 红字真挂在原单上才算数，不是就整笔退回
                     {"op": "comment", "doctype": money["doctype"], "name": "$money", "note": note}]
+    if claim:
+        actions.append({"ref": "claim", "op": "create", "doctype": "ToDo", "key": claim["bizhub_todo_key"], "doc": {**claim, "reference_name": "$money"}})
     actions += [{"op": "reconcile", "doctype": "Payment Entry", "name": name, "allocations": [{**against, "allocated_amount": float(paid - back)}]}
                 for name, paid, back in moved if paid > back]
     created = (await carry_out(erp, [key, "book"], actions, preview=preview))["created"]
@@ -398,28 +498,31 @@ def business_day(payload: dict[str, Any], message: Any, original: dict[str, Any]
 
 async def record_waybill(*, record_type: str, payload: dict[str, Any], message: Any, db: Any = None,
                          source_kind: str = "", dry_run: bool = False) -> dict[str, Any]:
-    """后到的快递单号补到原发货单的空栏（账本原生改，提交后可改的栏）；已有别的单号就停下来问，不另记一张发货。"""
+    """后到的快递单号、自提或别家快递补到原发货单的空栏（账本原生改，提交后可改的栏）；补不了就停下来问，不另记一张发货。
+    怎么补、什么时候不补和别的读单口子同一份（``late_waybill_actions``）。"""
     from backend.architecture.profile_registry import get_runtime_registry
     from backend.config import settings
 
     resolve = get_runtime_registry().resolve_capability
-    target, name, number = "Delivery Note", str(payload.get("original") or ""), str(payload.get("tracking_no") or "").strip()
+    target, name, asked = "Delivery Note", str(payload.get("original") or ""), "original"
+    said = {field: payload.get(field) for field in ("tracking_no", "logistics_requirement")}
     result = {"type": record_type, "created": 0, "erp_doctype": target, "erp_docname": name}
     erp = resolve("platform.operations.composition", "ErpClient").from_settings()
     try:
         doc = await erp.get(target, name, live=True)
         if doc.get("company") != settings.erpnext_company or doc.get("docstatus") != 1 or doc.get("is_return"):
             raise NeedsAnswer(f"{name} 不是本公司已入账的发货单，请核对是哪一张")
-        current = str(doc.get("lr_no") or "").strip()
-        if current.upper() == number.upper():
+        if not any(said.values()):
+            asked = "tracking_no"
+            raise NeedsAnswer("看不出快递单号，也没说是自提还是走别家快递")
+        actions, kept = await resolve("sales_settlement.waybill-backfill", "late_waybill_actions")([(target, doc)], **said)
+        if kept:
+            raise NeedsAnswer(f"发货单 {name} {kept}，这次的 {said['tracking_no'] or '物流要求'} 没有补上。确实要补，到账本的发货单上改，改完回来点“不入账”")
+        if not actions:
             return {**result, "deduplicated": True}
-        if current:
-            raise NeedsAnswer(f"发货单 {name} 已经有快递单号 {current}，和这次的 {number} 不一样，没有改。要两个都留，到账本的发货单上改，改完回来点“不入账”")
-        await carry_out(erp, [name, number], [
-            {"op": "edit", "doctype": target, "name": name, "expected_modified": doc["modified"], "values": {"lr_no": number}},
-            {"op": "comment", "doctype": target, "name": name, "note": f"补快递单号 {number}（来自后到的消息）"}], preview=dry_run)
+        await carry_out(erp, [name, said], actions, preview=dry_run)
     except (PermissionError, ValueError, resolve("platform.operations.composition", "LedgerError")) as exc:
-        return refused(result, exc, field="original")
+        return refused(result, exc, field=asked)
     finally:
         await erp.close()
     if not dry_run:

@@ -11,7 +11,7 @@
 - 订单幂等键 ``page:entry:<请求号>:<12 位内容摘要>``：首段 ``page`` 让公司动态记成“人工”（核对 4.2）；身份按“去掉
   最后一段”算，所以末尾必须是摘要，否则同一个人的单会被当成同一件；不把账号写进键（建单人在 owner 栏）。
 - 取价经这里转一手只回页面要用的栏，不回进价、估价、毛利（拍板三）；员工直接叫官方方法由账本拦（扩展包 cost_access）。
-- 丢弃草稿不物理删除：打“已弃用”标签并在时间线留一句（所有者 12-10 草稿严禁物理删除）。
+- 丢弃草稿走账本自带的“丢弃”：单子留着、状态成已作废（所有者 12-10 草稿严禁物理删除）。
 """
 
 from __future__ import annotations
@@ -37,7 +37,6 @@ ORDER_PARTY = {"Sales Order": "customer", "Purchase Order": "supplier"}
 ORDER_DATE = {"Sales Order": "delivery_date", "Purchase Order": "schedule_date"}
 _ORDER_CHILD = {"Sales Order": "Sales Order Item", "Purchase Order": "Purchase Order Item"}
 FULFILLMENT_TARGET = {"delivery": "Delivery Note", "purchase_receipt": "Purchase Receipt"}
-DISCARD_TAG = "已弃用"
 _KEY_PREFIX = "page:entry:"
 # 取价回给页面的栏（白名单）。不回估价、进价、毛利类。
 _ITEM_FIELDS = (
@@ -272,8 +271,6 @@ async def save_order_draft(erp, *, company: str, doctype: str, doc: Mapping[str,
         raise EntryRefused("这张单已入账或作废，不能再改")
     if expected_modified and str(current.get("modified")) != str(expected_modified):
         raise PermissionError("这张草稿刚被别人改过，请刷新后再改")
-    if DISCARD_TAG in str(current.get("_user_tags") or ""):
-        raise EntryRefused("这张草稿已丢弃")
     # 抬头只覆盖这次带来的栏：页面空栏不传、下单日期从不传（ERPNext 建单时取当天）。没带的照原样，否则必填栏被写空，
     # 第二次保存就被拒（空白机实测“Value missing: Date / Price List”，手机 1.2 秒自动存必撞）。
     merged = {**current, **{field: clean[field] for field in _ORDER_HEADER_FIELDS[doctype] if field in clean}}
@@ -300,18 +297,15 @@ async def assign_draft(erp, *, doctype: str, name: str, assign_to: str, allowed:
     return {"status": "assigned", "assign_to": assign_to}
 
 
-async def discard_draft(erp, *, doctype: str, name: str, actor: str) -> dict:
-    """丢弃＝打“已弃用”标签＋时间线留一句；不物理删除（所有者 12-10）。"""
+async def discard_draft(erp, *, doctype: str, name: str) -> dict:
+    """账本自带的“丢弃”：单子留着、状态成已作废，谁丢的看最后修改人；不物理删除（所有者 12-10）。
+    为什么不另打标签：盘点页、账本后台、总管都不认那个标签，丢了还挂着；同一张送货单也录不了第二次（#5098）。"""
     if doctype not in (*ORDER_PARTY, *FULFILLMENT_TARGET.values()):
         raise EntryRefused("不认这类单据")
     current = await erp.get(doctype, name, live=True)
     if int(current.get("docstatus") or 0) != 0:
         raise EntryRefused("只有草稿能丢弃")
-    if DISCARD_TAG in str(current.get("_user_tags") or ""):
-        return {"status": "already_discarded"}
-    await erp.call("frappe.desk.doctype.tag.tag.add_tag", tag=DISCARD_TAG, dt=doctype, dn=name)
-    await erp.call("frappe.desk.form.utils.add_comment", reference_doctype=doctype, reference_name=name,
-                   content=f"【已弃用】{actor} 在录入页丢弃了这张草稿", comment_email=actor, comment_by=actor)
+    await erp.call("frappe.desk.form.save.discard", doctype=doctype, name=name)
     return {"status": "discarded"}
 
 
@@ -360,8 +354,6 @@ async def order_preview(erp, *, company: str, doctype: str, name: str) -> dict:
         raise EntryRefused("这张单不属于本公司")
     if int(doc.get("docstatus") or 0) != 0:
         raise EntryRefused("这张单已入账或作废")
-    if DISCARD_TAG in str(doc.get("_user_tags") or ""):
-        raise EntryRefused("这张草稿已丢弃")
     party_field = ORDER_PARTY[doctype]
     blockers: list[str] = []
     items = list(doc.get("items") or [])

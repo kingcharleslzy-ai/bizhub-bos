@@ -596,8 +596,14 @@ async def verified_document_steps(chat, patch) -> tuple[list[dict], str]:
     clean = []
     for number, step in enumerate(steps, 1):
         where = f"第 {number} 步：" if len(steps) > 1 else ""
+        if isinstance(step, dict) and step.get("row_key") and step.get("void") is True and not step.get("patch"):
+            dt, _sep, name = str(step["row_key"]).removeprefix("erpnext.document:").partition(":")
+            if not await can_preview_target(chat, PREVIEW_EDIT_TOOL, dt, name, "cancel"):
+                return [], f"{where}当前账号不能作废这张单，请老板的账号来办"
+            clean.append({"row_key": f"{dt}:{name}", "void": True})
+            continue
         if not isinstance(step, dict) or not isinstance(step.get("patch"), dict) or not step["patch"]:
-            return [], f"{where}改单写 row_key 和 patch，新建只写 patch；总管对话不办作废"
+            return [], f"{where}改单写 row_key 和 patch，作废写 row_key 和 void: true，新建只写 patch"
         changes, create = step["patch"], not step.get("row_key")
         denied = f"{where}{document_step_denial(create)}"
         dt, _sep, name = (str(changes.get("doctype") or ""), "", "") if create else (
@@ -754,16 +760,8 @@ def authorize_management_permissions(
 # One policy per management router key (``management:<key>`` in the Profile's
 # router bindings); the route catalog in the Runtime Registry is projected from it.
 MANAGEMENT_ROUTER_POLICIES = {
-    "growth": ManagementRoutePolicy(("growth.read",), ("growth.write",)),
-    "processing": ManagementRoutePolicy(("processing.read",), ("processing.write",)),
-    "procurement": ManagementRoutePolicy(("procurement.read",), ("procurement.write",)),
-    "inventory": ManagementRoutePolicy(("inventory.read",), ("inventory.write",)),
-    "materials": ManagementRoutePolicy(("inventory.read",), ("inventory.write",)),
     "master_data": ManagementRoutePolicy(("operations.read",), ("operations.write",)),
-    "attendance": ManagementRoutePolicy(("operations.read",), ("operations.write",)),
-    "sales": ManagementRoutePolicy(("sales.read",), ("sales.write",)),
     "messages": ManagementRoutePolicy(("messages.review",), ("messages.review",)),
-    "office": ManagementRoutePolicy(("operations.read",), ("operations.write",)),
     "operations": ManagementRoutePolicy(("operations.read",), ("operations.write",), READ_ONLY_POST_OPERATIONS),
     "dashboard": ManagementRoutePolicy(("dashboard.read",), ("dashboard.write",)),
     "logistics": ManagementRoutePolicy(("operations.read",), ("operations.write",)),
@@ -789,7 +787,7 @@ def require_management_route_access(policy: ManagementRoutePolicy):
             authorize_management_permissions(claims, *required)
         actor_token = _AUTHENTICATED_ACTOR.set(_actor_from_dashboard_claims(claims))
         claims_token = _AUTHENTICATED_CLAIMS.set(claims)
-        # 和 require_auth 一样记下本次请求：通用档案的账本读写按本人带来的凭证走（见 current_person_erpnext_headers）。
+        # 和 require_auth 一样记下本次请求：账本读写按本人带来的凭证走（见 current_person_erpnext_headers）。
         request_token = _ACTIVE_REQUEST.set(request)
         try:
             yield claims

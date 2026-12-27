@@ -10,7 +10,6 @@ from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.config import settings
 from backend.kernel.runtime.public import SourceKey, canonical_bank_reference, ref_source
 from backend.modules.master_data.public import chosen_party, resolve_reference
 from backend.modules.platform.operations.public import document_write_date, resolve_write_time
@@ -64,16 +63,6 @@ async def structure_sales_payment_payload(
     )
     payload["customer_party_id"] = customer.entity_id
     payload["customer_canonical_name"] = customer.label
-    raw_method = _text(payload.get("payment_method")).casefold()
-    if not settings.generic_runtime and raw_method not in {"bank_transfer", "bank_acceptance", "cash", "other", "unknown"}:
-        if any(token in raw_method for token in ("承兑", "汇票", "draft", "acceptance")):
-            payload["payment_method"] = "bank_acceptance"
-        elif any(token in raw_method for token in ("转账", "回单", "bank transfer", "wire")):
-            payload["payment_method"] = "bank_transfer"
-        elif any(token in raw_method for token in ("现金", "cash")):
-            payload["payment_method"] = "cash"
-        else:
-            payload["payment_method"] = "other"
     method = _text(payload.get("payment_method")).casefold()
     if not _text(payload.get("reference_no")):
         reference_keys = (

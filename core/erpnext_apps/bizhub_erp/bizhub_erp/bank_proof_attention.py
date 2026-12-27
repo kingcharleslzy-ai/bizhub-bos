@@ -23,12 +23,15 @@ from bizhub_erp.stock_attention import quantity
 
 RULE = "bank_payment_proof_overdue"
 ROLES = {"sales": ["Sales Manager"], "procurement": ["Purchase Manager"]}
-# 系统自己填的占位参考号，不是银行回单号。
-PLACEHOLDERS = ("bos:", "bizhub:", "opening:", "msg:", "wechat:", "mail:", "acc-", "sales_payments:",
-                "procurement_payments:", "bank_transactions:", "payment_entry:")
 THRESHOLD_NOTE = "owner-thresholds:v1"  # 所有者改过的阈值，后端 owner_threshold_service 写的私有便笺
 DEFAULT_DAYS = 90
 THRESHOLD = "finance_evidence/bank_payment_proof_attention_days"
+
+
+def owner_overrides():
+    """所有者改过的阈值和开关：``模块/键`` → 值；没改过的不在里面。"""
+    content = frappe.db.get_value("Note", {"bizhub_source_key": THRESHOLD_NOTE, "public": 0}, "content")
+    return json.loads(base64.b64decode(content, validate=True)).get("overrides", {}) if content else {}
 
 
 def _settings():
@@ -37,9 +40,7 @@ def _settings():
     config = (native or {}).get("bank-proof")
     if native and not config:
         return 0, None
-    content = frappe.db.get_value("Note", {"bizhub_source_key": THRESHOLD_NOTE, "public": 0}, "content")
-    stored = json.loads(base64.b64decode(content, validate=True)).get("overrides", {}) if content else {}
-    return max(0, int(float(stored.get(THRESHOLD, DEFAULT_DAYS)))), day((config or {}).get("from"))
+    return max(0, int(float(owner_overrides().get(THRESHOLD, DEFAULT_DAYS)))), day((config or {}).get("from"))
 
 
 def _missing_proof(days, start, **filters):
@@ -54,12 +55,12 @@ def _missing_proof(days, start, **filters):
         "name", "modified", "posting_date", "payment_type", "party", "party_name", "paid_amount", "received_amount",
         "paid_from_account_currency", "paid_to_account_currency", "mode_of_payment", "reference_no",
     ], order_by="posting_date asc, name asc", limit_page_length=0) if not _is_cash(row.mode_of_payment)]
-    references = {ref for row in payments if (ref := _reference(row))}
+    references = {row.reference_no for row in payments if row.reference_no}
     # 参考号填的其实是发票号，也不算回单号。
     invoices = {number for doctype, field in (("VAT Invoice", "invoice_no"), ("Purchase Invoice", "bill_no"))
                 for number in frappe.get_all(doctype, filters={field: ["in", sorted(references)]}, pluck=field)
                 } if references else set()
-    waiting = {row.name: row for row in payments if (ref := _reference(row)) is None or ref in invoices}
+    waiting = {row.name: row for row in payments if not row.reference_no or row.reference_no in invoices}
     linked = frappe.get_all("Bank Transaction Payments", filters={
         "docstatus": 1, "payment_document": "Payment Entry", "payment_entry": ["in", sorted(waiting)],
     }, pluck="payment_entry") if waiting else ()
@@ -71,22 +72,6 @@ def _missing_proof(days, start, **filters):
 def _is_cash(mode):
     mode = str(mode or "").strip()
     return mode.casefold() == "cash" or "现金" in mode
-
-
-def _reference(row):
-    text = str(row.reference_no or "").strip()
-    return None if not text or text.casefold().startswith(PLACEHOLDERS) else text
-
-
-def print_plain_reference(doc, method=None, settings=None):
-    """收付款没有真流水号时，纸上印“微信 12-25”，不印内部编码：那串字会交到客户、供应商手上（#4795）。
-
-    只换打印的这一份，不写回：查重、补流水、催凭证都靠账里那串内部编码认出“还没有真流水号”。
-    """
-    if doc.reference_no and not _reference(doc):
-        plain = " ".join(filter(None, (doc.mode_of_payment, f"{day(doc.posting_date):%m-%d}")))
-        doc.remarks = str(doc.remarks or "").replace(doc.reference_no, plain)   # 账本自动写的备注也抄了一遍这串字
-        doc.reference_no = plain
 
 
 def _amount(row):

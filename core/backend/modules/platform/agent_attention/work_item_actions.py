@@ -90,7 +90,7 @@ def work_item_target(item: Mapping[str, Any]) -> str:
 
     kind = str(item.get("kind") or "")
     key = str(item.get("item_key") or "")
-    if key == DUTY_CONTROL_ITEM_KEY and kind == "control" and settings.generic_runtime:
+    if key == DUTY_CONTROL_ITEM_KEY and kind == "control":
         return "duty_control"
     if (item.get("source_identity") or {}).get("todo_key"):
         return "native_todo"

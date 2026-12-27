@@ -783,7 +783,7 @@ onBeforeUnmount(() => {
         @keydown.right.prevent="nudgeSidebar(8)"
       ></div>
     </aside>
-    <main class="main-content main-content--with-section-nav">
+    <main class="main-content">
       <RestoredDataNotice />
       <p v-if="siteBackupWarning" class="site-backup-banner" role="alert">
         备份没有按时成功（本机每晚备份或异地备份）。记账照常可用，请尽快在服务器修好备份。

@@ -28,7 +28,7 @@ from backend.kernel.runtime.public import canonical_decimal_text, is_preview_onl
 from backend.modules.inventory.public.erpnext import InventoryLedger, batch_number, map_row, masters
 from backend.modules.inventory.public.erpnext import warehouse as ledger_warehouse
 from backend.modules.platform.evidence.public import BusinessEditError, DatasetSpec
-from backend.modules.platform.operations.public import CORRECTION_SOURCE, LedgerError
+from backend.modules.platform.operations.public import LedgerError
 
 from .policy import material_policy
 
@@ -465,8 +465,6 @@ async def _create_reconciliation(db: Any, values: dict[str, Any], *, reason: str
             "posting_date": posting,
             "posting_time": _POSTING_TIME,
             "set_posting_time": 1,
-            # 来源写“更正”：公司动态据此把它放进补记，不当成盘点那天的真盘点。
-            "bizhub_source": CORRECTION_SOURCE,
             "bizhub_source_key": key,
             "items": item_docs,
         }

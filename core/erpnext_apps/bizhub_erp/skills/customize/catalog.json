@@ -39,6 +39,12 @@
     "begin": "<!-- 以下由企业负责人经 BizHub 维护（自定义厂规）；系统自动刷新不会覆盖 -->", "end": "<!-- 企业自定义厂规结束 -->",
     "map_begin": "<!-- 以下由 BizHub 按本站 ERPNext 自动生成，会整段覆盖；人工内容写在这段之外 -->", "map_end": "<!-- 自动生成段结束 -->"},
   "records": [
+  {"key": "letterhead", "label": "抬头", "doctype": "Letter Head", "title_field": "letter_head_name",
+   "note": "送货单最上面印的公司名、地址、电话。只有一份，已经加过的用 update 改它，record 写“送货单抬头”。",
+   "fields": {
+     "letter_head_name": {"label": "名字", "default": "送货单抬头", "note": "照默认，不改"},
+     "content": {"label": "印什么", "type": "lines", "note": "公司名、地址、电话，各占一行"}
+   }},
     {"key": "assistant", "label": "助手", "doctype": "Flow Agent", "title_field": "title",
      "note": "加一位助手，就是同一个总管换一份“管什么”来答话。",
      "fields": {

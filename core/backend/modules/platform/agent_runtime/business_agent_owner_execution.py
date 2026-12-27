@@ -927,11 +927,11 @@ async def _filter_submitted_source_reference_documents(
 
 
 async def _fill_missing_waybill(facts: dict[str, Any], documents: list[tuple[str, str]]) -> None:
-    """后到的运单号或“自提”交物流模块补回原单的空栏；本企业没装物流模块就只挂单。"""
+    """后到的运单号或“自提”补回原单的空栏；本企业没装销售结算模块就只挂单。"""
     from .agent_host import installed_agent_host
 
     registry = installed_agent_host().registry
-    capability = "logistics.waybill-backfill"
+    capability = "sales_settlement.waybill-backfill"
     if documents and any(capability in (module.get("capabilities") or {}).get("provides", [])
                          for module in registry.payload.get("modules", [])):
         await registry.resolve_capability(capability, "fill_missing_waybill")(

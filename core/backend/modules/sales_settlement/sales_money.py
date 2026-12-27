@@ -422,11 +422,6 @@ def delivery_follow(*, basis: str = "", cash: Mapping[str, Mapping[str, Any]] | 
             for index, entry in enumerate(submitted):
                 doc = entry["doc"]
                 customer = str(doc.get("customer") or "")
-                # 新客户随发货单同一次提交创建，预读时可能还没有客户档案。
-                profiles = await ledger.erp.list("Customer", fields=[
-                    "bizhub_cash_settlement"],
-                    filters=[["name", "=", customer]])
-                profile = profiles[0] if profiles else {}
                 origins = entry.get("return_invoices")
                 ref = f"inv{index}"
                 origin = doc.get("amended_from") or (cancelled[0] if len(cancelled) == len(submitted) == 1 else None)
@@ -495,7 +490,8 @@ def delivery_follow(*, basis: str = "", cash: Mapping[str, Mapping[str, Any]] | 
                         float(item.get("qty") or 0) * float(item.get("rate") or 0) for item, _ in rows), 2)
                 if not balances:
                     continue
-                for payment, amount in moved.pop(customer, {}).items():
+                held = moved[customer]      # 作废旧单摘下来的收款，没挂完的留给同一位客户的下一张新单
+                for payment, amount in held.items():
                     allocations = []
                     for invoice_ref, balance in balances.items():
                         applied = round(min(amount, balance), 2)
@@ -503,15 +499,33 @@ def delivery_follow(*, basis: str = "", cash: Mapping[str, Mapping[str, Any]] | 
                             allocations.append({"reference_doctype": "Sales Invoice", "reference_name": invoice_ref,
                                                 "allocated_amount": applied})
                             balances[invoice_ref] = round(balance - applied, 2)
-                            amount = round(amount - applied, 2)
+                            amount = held[payment] = round(amount - applied, 2)
                     if allocations:
                         after.append({"op": "reconcile", "doctype": "Payment Entry", "name": payment,
                                       "allocations": allocations})
                 # 现结：调用方给了名单按名单；没给就读客户栏“现结”（第 3 步 #2507，勾了的按现金同一请求建收款）；
                 # 发货行单价留空靠价目表自动带价时，直接引用新销售单的实时未付额（$ref.outstanding_amount）。
-                mode = dict((cash or {}).get(customer) or ({"mode_of_payment": "现金"}
-                                                         if int(profile.get("bizhub_cash_settlement") or 0) else {}))
+                mode = dict((cash or {}).get(customer) or ({"mode_of_payment": "现金"} if await ledger.settles_in_cash(customer) else {}))
                 if mode and not doc.get("is_return"):
+                    # 现结是账上两清、发一票收一票。还有没挂完的收款（钱先到，或先付了定金），或还有没收清的应收，就不是当场付清：
+                    # 只把已经收的按先后挂上，差的留作应收，不替客户记现金。为什么：群里先说“已收款”记了一张，发货又记一张，同一笔钱
+                    # 两张，值班台还把对的那张作废了（12-18，#5041）；定金分几次发货的，自动补差额会造出没收过的钱，余款来了又记重。
+                    # 更正时要作废的旧单也看：它没收清就是没当场付清。退过货、欠款成了负数的同样不算两清。
+                    theirs = [["docstatus", "=", 1], ["company", "=", ledger.config.company]]
+                    early = await ledger.erp.list("Payment Entry", fields=["name"], order_by="posting_date asc, name asc", live=True, filters=[
+                        *theirs, ["payment_type", "=", "Receive"], ["party_type", "=", "Customer"], ["party", "=", customer], ["unallocated_amount", ">", 0]])
+                    owed = await ledger.erp.list("Sales Invoice", fields=["name"], live=True, filters=[
+                        *theirs, ["customer", "=", customer], ["outstanding_amount", "!=", 0]])
+                    # 更正摘下来的收款也一起挂：靠价目表带价的新单，上面还不知道要挂多少，不挂就会照全额再记一张现金。
+                    after.extend({"op": "allocate_by_date", "doctype": "Payment Entry", "name": name, "note": "发货时先用已经收的钱"}
+                                 for name in dict.fromkeys([*(row["name"] for row in early), *held]))
+                    if held:
+                        unpriced_refs.update(balances)      # 挂完还差多少，以新单的实时未付额为准
+                        moved[customer] = dict.fromkeys(held, 0.0)
+                    if early or owed:
+                        after.append({"op": "comment", "doctype": "Sales Invoice", "name": next(iter(balances)),
+                                      "note": "现结客户，但发货前账上有没挂完的收款或没收清的应收：先用已经收的，差额留作应收，没自动记现金"})
+                        continue
                     cash_refs = [
                         {"reference_doctype": "Sales Invoice", "reference_name": invoice_ref,
                          "allocated_amount": f"{invoice_ref}.outstanding_amount" if invoice_ref in unpriced_refs else balance}
@@ -529,7 +543,7 @@ def delivery_follow(*, basis: str = "", cash: Mapping[str, Mapping[str, Any]] | 
                             "party": customer, "posting_date": doc.get("posting_date"), "set_posting_time": 1,
                             "paid_from": accounts["receivable"], "paid_amount": left,
                             "received_amount": left, "mode_of_payment": mode.get("mode_of_payment") or None,
-                            "reference_no": mode.get("reference_no") or f"{doc['bizhub_source_key']}:cash",
+                            "reference_no": mode.get("reference_no") or None,
                             "reference_date": doc.get("posting_date"),
                             **({"custom_remarks": 1, "remarks": basis} if basis else {}),
                             "bizhub_source_key": f"{doc['bizhub_source_key']}:cash",

@@ -10,6 +10,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 BIZHUB_RUNTIME_PROFILE_ID=gener
 WORKDIR /opt/bizhub
 ADD --checksum=sha256:108fe67957ca7cf9ba51d801118a1b37d404bea7b6e365025cd00779e9eca38d https://deb.debian.org/debian/pool/main/libs/libseccomp/libseccomp2_2.5.4-1+deb12u1_amd64.deb /tmp/libseccomp.deb
 RUN dpkg -i /tmp/libseccomp.deb && rm /tmp/libseccomp.deb
+# 看原件要用的系统组件：pdftoppm 把扫描页画成图，LibreOffice 转 Word、表格、幻灯和 WPS，
+# 字体缺了中文会画成方块。放在依赖和代码前面，平常升级不用重新下载这一层（#5032）。
+RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils \
+      libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui fonts-noto-cjk \
+    && rm -rf /var/lib/apt/lists/*
 COPY ${RUNTIME_LOCK} ./
 RUN python -m pip install --no-cache-dir --disable-pip-version-check --no-deps -r ${RUNTIME_LOCK} && python -m pip check
 COPY backend/ backend/

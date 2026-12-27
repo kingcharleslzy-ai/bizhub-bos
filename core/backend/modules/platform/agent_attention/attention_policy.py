@@ -154,6 +154,9 @@ class AttentionPolicyContribution:
     read_module_permissions: Mapping[str, str] | None = None
     # Modules the platform does not know (name, anomaly page, host views).
     attention_modules: tuple[AttentionModule, ...] = ()
+    # 原件没写价、付过没付过这类，值班台自己核清以后能不能直接记。不填就停给老板看过再记。
+    # 为什么：客户认不出的单它补上客户，没写的价没人看过就记了（#4945）；规矩里写明了价怎么取的公司才填 True。
+    desk_settles_price: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -188,6 +191,7 @@ class AttentionPolicy:
     nav_badges: NavBadgePolicy | None = None
     read_module_permissions: Mapping[str, str] | None = None
     module_vocabulary: dict[str, ModuleVocabulary] = field(default_factory=dict)
+    desk_settles_price: bool | None = None
 
 
 _MERGE_SLOTS = ("module_vocabulary", "rules", "write_guard_types", "sync_attention_todos")
@@ -201,6 +205,7 @@ _OPTIONAL_SLOTS = frozenset(
         "settle_mail_review",
         "communication_followups",
         "close_communication_followup",
+        "desk_settles_price",
     }
 )
 

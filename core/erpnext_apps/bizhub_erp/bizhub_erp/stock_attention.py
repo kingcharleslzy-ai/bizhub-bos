@@ -43,6 +43,79 @@ def keep_opening_warehouse(doc, method=None):
         frappe.clear_document_cache("Item", item)
 
 
+def settle_unit_factor(doc, method=None):
+    """单子写的单位和货品自己的不同，又没给折算（或给的是 1）：账本登记过的照着折；查不到的，管库存的停下问。
+
+    为什么（#5087）：账本自带的查法查不到就给 1，库存单不出声，单子自带 1 的也放过，200 千克就记成了 200 吨。
+    人工、运费这类不管库存的查不到照纸上记，折算没有后果。实称的（一块 249.7 克）照带的记；
+    按块下的销售订单当时不知道多重，先记 1，发货时按实发改。"""
+    from erpnext.stock.get_item_details import get_conversion_factor
+
+    for row in doc.items:
+        if not row.item_code or not row.uom or quantity(row.conversion_factor) not in (0, 1):
+            continue
+        try:
+            row.conversion_factor = get_conversion_factor(row.item_code, row.uom, throw_if_missing=True)["conversion_factor"]
+        except frappe.ValidationError:
+            frappe.clear_last_message()
+            if doc.doctype != "Sales Order" or row.uom != "块":
+                unit = frappe.get_cached_value("Item", row.item_code, "stock_uom")
+                frappe.throw(f"第 {row.idx} 行“{row.item_name or row.item_code}”写的是“{row.uom}”，账上按“{unit}”管，不知道 1 {row.uom}等于多少{unit}。"
+                             f"请把数量改成按“{unit}”算，或在这件货品的单位表里填上", BusinessRuleRejected)
+
+
+# 账本自带、底下是英文名的单位，中文该叫什么。Nos、Meter 账本程序里写死了，留着不改，另补“个”“米”。
+CHINESE_UNITS = {"Box": "箱", "Set": "套", "Kg": "公斤", "Gram": "克", "Tonne": "吨", "Litre": "升",
+                 "Square Meter": "平方米", "Cubic Meter": "立方米"}
+
+
+def link_metric_units(doc=None, method=None):
+    """常用单位用中文名，重量、长度、容积的接上账本自带的换算表（#5087）。
+
+    自带的只认 Box、Kg 这些英文名，写“2 箱”“3 斤”就说没有这个单位。自带有的改名，旧单跟着改，不另建，免得同一种单位两份；
+    没有的补上。新公司开张由安装那头叫一次，已经开张的升级时走一遍，是同一段；还没开张的不动。
+    中英文两个都有单在用的不替人合并，升级结果里说一声；有一个没人用的，并成中文那个。
+    已经是别的单位别名的（“公斤”记在“千克”名下）不建也不改，不然会冒出两个。
+    单位要经主档入口带编号建的站（master_apply.numbered_here），这里只接换算。"""
+    from erpnext.stock.doctype.item.item import get_uom_conv_factor
+    from frappe.model.delete_doc import get_linked_docs
+
+    from bizhub_erp.master_apply import numbered_here
+
+    def add(unit, category=None):
+        if not frappe.db.exists("UOM", unit) and not frappe.db.exists("BizHub Alias", {"parenttype": "UOM", "alias": unit}):
+            frappe.get_doc({"doctype": "UOM", "uom_name": unit, "category": category}).insert(ignore_permissions=True)
+
+    def used(unit):
+        return any(row["reference_doctype"] != "UOM Conversion Factor" for row in get_linked_docs(frappe.get_doc("UOM", unit)))
+
+    opened = doc is None and not numbered_here("UOM") and frappe.db.count("Company")
+    if opened:
+        for old, new in CHINESE_UNITS.items():
+            both = frappe.db.exists("UOM", new)
+            if not frappe.db.exists("UOM", old) or not both and frappe.db.exists("BizHub Alias", {"parenttype": "UOM", "alias": new}):
+                continue
+            if both and used(old) and used(new):
+                print(f"升级说明：单位“{new}”和“{old}”是同一种，两个都有单在用，没有合并，都留着")
+                continue
+            frappe.rename_doc("UOM", old, new, force=1, merge=bool(both), show_alert=False, rebuild_search=False)
+        for unit in "个 件 包 桶 袋 瓶 盒 卷 张 条 支 台 双 方".split():
+            add(unit)
+    for category, base, units in (
+            ("Mass", "Kg", {"千克": 1, "公斤": 1, "斤": 2, "两": 20, "吨": 0.001, "克": 1000, "毫克": 1000000}),
+            ("Length", "Meter", {"米": 1, "分米": 10, "厘米": 100, "毫米": 1000, "微米": 1000000, "千米": 0.001, "公里": 0.001}),
+            ("Volume", "Litre", {"升": 1, "毫升": 1000})):
+        base = frappe.db.exists("UOM", base) or frappe.db.exists("UOM", CHINESE_UNITS.get(base))
+        if not base:
+            continue
+        for unit, value in units.items():
+            if opened:
+                add(unit, category)
+            if (doc is None or doc.name == unit) and frappe.db.exists("UOM", unit) and not get_uom_conv_factor(base, unit):
+                frappe.get_doc({"doctype": "UOM Conversion Factor", "category": category, "from_uom": base, "to_uom": unit,
+                                "value": value}).insert(ignore_permissions=True)
+
+
 def batches(row):
     if row.get("batch_no"):
         return [row.get("batch_no")]

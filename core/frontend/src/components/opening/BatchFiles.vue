@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import FileDrop from '@/components/intake/FileDrop.vue'
-import { INTAKE_MAX_TOTAL_BYTES } from '@/erpnext/directIntake'
 
 const files = defineModel<File[]>({ required: true })
 const props = defineProps<{ invoices?: boolean; disabled?: boolean }>()
@@ -10,7 +9,7 @@ function pick(batch: File[]) {
   const valid = props.invoices ? /\.(xml|pdf|ofd)$/i : /\.(csv|xlsx)$/i
   problem.value = batch.length > (props.invoices ? 20 : 1) ? (props.invoices ? '一次最多 20 份原件' : '一次只选一张表')
     : batch.some(file => !valid.test(file.name) || !file.size) ? '文件为空或格式不支持'
-    : batch.reduce((n, file) => n + file.size, 0) > INTAKE_MAX_TOTAL_BYTES ? '整批不能超过 12 MB' : ''
+    : batch.reduce((n, file) => n + file.size, 0) > 12 * 1024 * 1024 ? '整批不能超过 12 MB' : ''
   files.value = problem.value ? [] : batch
 }
 </script>

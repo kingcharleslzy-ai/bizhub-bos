@@ -131,7 +131,7 @@
   "hidden": 0,
   "print_hide": 0,
   "translatable": 0,
-  "description": "勾上：读单出货开销售单时同一请求记一笔等额收款挂上它（现结客户）。",
+  "description": "勾上：读单出货开销售单时同一请求记一笔等额现金收款挂上它；发货前账上有没挂完的收款或没收清的应收时不自动记，只挂已收的；群里说收了钱、没写方式的也按现金记（现结客户）。",
   "module": "BizHub ERP"
  },
  {
@@ -1153,6 +1153,7 @@
   "fieldname": "bizhub_deduction_credit",
   "fieldtype": "Check",
   "label": "只冲账扣重",
+  "hidden": 1,
   "print_hide": 1,
   "insert_after": "bizhub_tax_invoice_no",
   "read_only": 1,

@@ -336,7 +336,7 @@ export interface TeamMember {
   modified: string; roles: string[]; program_account: boolean; is_me: boolean; lock_reason: string | null
   posts: string[] | null
 }
-export interface TeamPost { key: string; label: string; roles: string[]; available: boolean }
+export interface TeamPost { key: string; label: string; what: string; roles: string[]; available: boolean }
 export interface TeamContext {
   manual_entry_enabled: boolean; manual_entry_source: string
   entry_roles: { status: string; blockers: string[]; cost_pending?: boolean }
@@ -382,7 +382,7 @@ export interface SubmissionDetail {
   ahead?: number | null
   source: { media?: { index: number; filename: string; bytes: number }[]; media_status?: string; note?: string; received_at?: string } | null
 }
-const SUBMISSION_TIMEOUT_MS = 120000
+const SUBMISSION_TIMEOUT_MS = 300000 // 一次最多 40 MB，手机信号差时两分钟交不完
 export const submitOriginals = (form: FormData) =>
   api.post<SubmissionReceipt>('/api/message-platform/submissions', form, { timeout: SUBMISSION_TIMEOUT_MS })
     .then(invalidatedAfterWrite)
@@ -405,7 +405,7 @@ export const previewFunds = (action: FundsAction, body: Record<string, unknown>)
 export const applyFunds = (action: FundsAction, body: Record<string, unknown>) =>
   api.post(`/api/message-platform/funds/${action}/apply`, body).then(invalidatedAfterWrite)
 // 开箱与财务。解析原件和回单核对都是只读，回单接口另有显式留待办选项。
-export type FinanceReview = 'opening/zero' | 'einvoice/attach' | 'funds/statement' | 'expense'
+export type FinanceReview = 'opening/zero' | 'opening/import' | 'einvoice/attach' | 'funds/statement' | 'expense'
 export type TaxDirection = 'issued' | 'received'
 // 老板能把一件事交给谁（财务、值班台）；一个都没有就是空的，页面不出按钮。
 export interface Receiver { user: string; label: string; gap: string; duty?: boolean }

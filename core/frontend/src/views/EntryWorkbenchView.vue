@@ -72,7 +72,7 @@ async function loadBoot() {
 function draftList(tab: 'mine' | 'pending') {
   return useScopedRead(() => (scene.value && boot.value && (tab === 'mine' || supervisor.value) ? `${scene.value.key}:${tab}:${boot.value.user}` : ''), () => {
     if (!scene.value || !boot.value) return null
-    // 用官方 get_list：没打过标签的草稿这一栏是空值，新版列表口（useList）按“不含已弃用”筛会把它们全漏掉。总管读的也是这个口。
+    // 用官方 get_list，总管读的也是这个口。
     const { doctype, fields, filters, orderBy, limit } = viewListCall('entry.workbench', `${tab}_${scene.value.key}`)
     return useCall<DraftRow[], Record<string, unknown>>({
       url: '/api/v2/method/frappe.client.get_list', method: 'GET',

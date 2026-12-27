@@ -7,8 +7,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.config import settings
-from backend.modules.master_data.public import TradeMasterDataError, chosen_party, resolve_reference
+from backend.modules.master_data.public import chosen_party, resolve_reference
 
 
 def _text(value: Any) -> str:
@@ -16,15 +15,15 @@ def _text(value: Any) -> str:
 
 
 def payment_evidence_requirements(payment_method: object) -> tuple[str, bool]:
-    """Return the Agent payment method and whether it is a bank transfer."""
-    if payment_method == "cash" or settings.generic_runtime and payment_method == "现金":
+    """付款方式，和这笔钱是不是走账户付的（走账户的才核流水号）。"""
+    if payment_method in ("cash", "现金"):
         return "cash", False
     if payment_method in (None, "", "unknown"):
         # A supplier's receipt confirmation proves payment without asserting
         # a bank transfer or inventing a bank transaction reference.
         return "unknown", False
-    # 通用版写的是账本“付款方式”的名字，原样记；以前除了现金一律当转账，微信付的也从银行户出（#4795）。
-    return str(payment_method) if settings.generic_runtime else "bank_transfer", True
+    # 写的是哪种就记哪种；以前除了现金一律当转账，微信付的也从银行户出（#4795），开承兑付的也写成转账。
+    return str(payment_method), True
 
 
 def payment_evidence_fields(
@@ -34,12 +33,11 @@ def payment_evidence_fields(
     # 凭证号从不必填：微信、支付宝的转账截图多半没有流水号，没有就由账本按凭证自动填一个，
     # 防重靠“同供应方、同金额、日子挨着”那道核对（#4795；没回单号也照记是所有者 12-10 定的）。
     # A stated cash method must be evidenced; an unstated method stays unknown.
+    # 没印付款方的到写账时再认：一家公司一本账就是本公司付的，认不出是哪家的那里停下问。
     return tuple(
-        "payment_method" if field == "reference_no" and payment_method == "cash" else field
-        for field in required_fields if (field != "reference_no" or payment_method == "cash") and not (field == "payer_name" and settings.generic_runtime)
+        "payment_method" if field == "reference_no" else field
+        for field in required_fields if field != "payer_name" and (field != "reference_no" or payment_method == "cash")
     )
-
-
 
 
 async def payment_source_day(message_id):
@@ -81,46 +79,10 @@ async def structure_payment_evidence(
         source_scope=source_scope,
         risk_field="supplier_name",
     )
-    material = None
-    if _text(payload.get("item_name")) or payload.get(
-        "material_item_id"
-    ) not in (None, ""):
-        try:
-            material = await resolve_reference(
-                db,
-                payload=payload,
-                domain="material",
-                raw_text=_text(payload.get("item_name")),
-                explicit_id=payload.get("material_item_id"),
-                source_scope=source_scope,
-            )
-        except TradeMasterDataError:
-            # A bank receipt proves the supplier payment independently of its
-            # later allocation to a purchase.  Preserve the visible material
-            # wording, but do not turn an absent/ambiguous material master into
-            # a blocker for recording the payment itself.
-            pass
-    unit = None
-    if _text(payload.get("unit")) or payload.get("quantity_unit_id") not in (
-        None,
-        "",
-    ):
-        unit = await resolve_reference(
-            db,
-            payload=payload,
-            domain="unit",
-            raw_text=_text(payload.get("unit")),
-            explicit_id=payload.get("quantity_unit_id"),
-            source_scope=source_scope,
-        )
     payload.update(
         {
             "supplier_party_id": supplier.entity_id,
             "supplier_canonical_name": supplier.label,
-            "material_item_id": material.entity_id if material else None,
-            "material_canonical_name": material.label if material else None,
-            "quantity_unit_id": unit.entity_id if unit else None,
-            "quantity_unit_code": unit.label if unit else None,
             "master_data_status": "resolved",
         }
     )
@@ -136,10 +98,8 @@ def payment_uncertainties_without_purchase_questions(
 
     Expense payees are source literals, not supplier master identities, so
     their relation_ambiguous supplier/item questions are dropped; for every
-    payment evidence, item_name/material_item_id/related_procurement
-    uncertainties are dropped outright because this evidence never writes
-    those fields.  Unique formal supplier/procurement closure of ``notes``
-    lives in the generic relation-resolution registry.
+    payment evidence, item_name/material_item_id/related_procurement/original
+    uncertainties are dropped outright: an unknown bill is hung by date, not asked.
     """
 
     if candidate.record_type != "procurement_payment_evidence":
@@ -161,7 +121,7 @@ def payment_uncertainties_without_purchase_questions(
             if not (
                 str(uncertainty.get("field") or "")
                 in {"supplier_name", "supplier_party_id", "item_name",
-                    "material_item_id", "related_procurement"}
+                    "material_item_id", "related_procurement", "original"}
                 and str(uncertainty.get("kind") or "")
                 == "relation_ambiguous"
             )
@@ -170,5 +130,5 @@ def payment_uncertainties_without_purchase_questions(
         uncertainty
         for uncertainty in uncertainties
         if str(uncertainty.get("field") or "")
-        not in {"item_name", "material_item_id", "related_procurement"}
+        not in {"item_name", "material_item_id", "related_procurement", "original"}
     )

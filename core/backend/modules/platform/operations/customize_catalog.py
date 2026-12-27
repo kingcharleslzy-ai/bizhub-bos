@@ -66,6 +66,10 @@ def value_text(spec: Mapping[str, Any], raw: Any) -> str:
     if raw in (None, "", []):
         return "没设" if spec.get("type") else "空"
     kind = spec.get("type")
+    if kind == "lines":  # 账本里可能带着排版标签，给人看的只留字
+        from backend.modules.platform.message_operations.public import plain
+
+        return plain(raw)
     if kind == "check":
         return "开" if int(raw) else "关"
     if kind == "yesno":
@@ -300,7 +304,7 @@ async def _stored(erp: Any, spec: Mapping[str, Any], value: Any) -> Any:
         return [{row_field: _setting_raw(spec, row.get(row_field) if isinstance(row, Mapping) else row)} for row in rows if row]
     if spec.get("type") == "check":
         return _setting_raw(spec, value)
-    text = str(value or "").strip()
+    text = value_text(spec, value) if value and spec.get("type") == "lines" else str(value or "").strip()
     if not text:
         raise CustomizeRefused(f"“{spec['label']}”不能空着")
     if spec.get("link"):

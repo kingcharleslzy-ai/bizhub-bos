@@ -12,7 +12,7 @@ export const DOCK_STORAGE_PREFIX = 'bizhub_director_dock:'
 
 // 总管出的“请所有者确认”卡片：只展示要提交的内容；所有者本人点确认后，改账拿卡上的 request 用当前登录身份
 // 直接调站内确认口（和籽晶完结同一个），待办处理调现有待办入口。
-export type ConfirmChange = { field: string; label: string; before: unknown; after: unknown }
+export type ConfirmChange = { field: string; label: string; before?: unknown; after: unknown; more?: boolean }
 export type ConfirmCard = {
   card_version: 1
   title: string
@@ -28,7 +28,7 @@ export type ConfirmCard = {
     create?: boolean; steps?: number
   }
   | {
-    kind: 'work_item_action'; item_key: string; note: string; preview_hash: string
+    kind: 'work_item_action'; item_key: string; about?: string; note: string; preview_hash: string
     action: { action_id: string; label: string; writes: boolean }
     changes?: { label: string; before: string; after: string }[]
   }

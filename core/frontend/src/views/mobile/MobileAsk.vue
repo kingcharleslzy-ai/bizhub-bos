@@ -12,6 +12,7 @@ import MobileHoldToTalk from '@/components/mobile/MobileHoldToTalk.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import { useRouter } from 'vue-router'
 import BosMark from '@/components/BosMark.vue'
+import AskFiles from '@/components/intake/AskFiles.vue'
 import AssistantPicker from '@/components/supervisor/AssistantPicker.vue'
 import SupervisorAsks from '@/components/supervisor/SupervisorAsks.vue'
 import SupervisorFeed from '@/components/supervisor/SupervisorFeed.vue'
@@ -59,6 +60,7 @@ const voiceReady = computed(() => voiceEnabled.value && canAsk.value)
 watch([busy, () => voice.state.value], ([turnBusy, state]) => setPwaUpdateHold('mobile-ask', turnBusy || state !== 'idle'), { immediate: true })
 const typing = ref(false)
 const input = ref<HTMLTextAreaElement | null>(null)
+const clip = ref<InstanceType<typeof AskFiles>>()
 const notice = ref('')
 let noticeTimer: number | undefined
 function showNotice(text: string) {
@@ -84,8 +86,9 @@ function toTyping() {
 }
 
 async function send() {
-  const text = draft.value.trim()
-  if (!text || !canAsk.value || busy.value) return
+  if (!canAsk.value || busy.value) return
+  const text = clip.value?.say(draft.value.trim()) ?? draft.value.trim()
+  if (!text) return
   draft.value = ''
   await store.send(text)
 }
@@ -163,7 +166,9 @@ onBeforeUnmount(() => {
           <button v-if="busy" type="button" class="m-ask__side m-glass" aria-label="停下" @click="store.cancel()"><Square :size="18" /></button>
           <button v-else type="button" class="m-ask__side m-glass" aria-label="打字" @click="toTyping"><Keyboard :size="23" /></button>
         </div>
-        <div v-else class="m-ask__row">
+        <div v-else data-ask-files></div>
+        <div v-if="!voiceReady || typing" class="m-ask__row">
+          <AskFiles v-if="!assistant" ref="clip" big :disabled="busy" />
           <button type="button" class="m-ask__btn" aria-label="返回" @click="back"><ChevronLeft :size="24" /></button>
           <button v-if="voiceReady" type="button" class="m-ask__btn" aria-label="切换语音" @click="typing = false"><Mic :size="22" /></button>
           <textarea ref="input" v-model="draft" class="m-ask__input" rows="1" :placeholder="`问${who}…`" aria-label="输入问题"
@@ -171,7 +176,7 @@ onBeforeUnmount(() => {
           <!-- 换模型只在打字栏里（12-13 微调）：默认语音态一颗按钮都不加；没有可选单（非老板、管理员）就不画。 -->
           <SupervisorModelPicker v-if="store.modelSwitch.value" variant="mobile" />
           <button v-if="busy" type="button" class="m-ask__btn" aria-label="停下" @click="store.cancel()"><Square :size="18" /></button>
-          <button v-else type="button" class="m-ask__btn send" aria-label="发送" :disabled="!canAsk || !draft.trim()" @click="send"><ArrowUp :size="22" /></button>
+          <button v-else type="button" class="m-ask__btn send" aria-label="发送" :disabled="!canAsk || !draft.trim() && !clip?.held" @click="send"><ArrowUp :size="22" /></button>
         </div>
       </div>
     </Teleport>

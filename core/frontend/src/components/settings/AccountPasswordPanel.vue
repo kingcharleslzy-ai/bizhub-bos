@@ -3,7 +3,6 @@
 // 页面只显示、收输入、弹确认；哪个账号能动、能不能换岗由后端回的 lock_reason / posts 定，这里不另判。
 import { Avatar, Password, SettingsBody, SettingsHeader, TextInput, Tooltip } from 'frappe-ui'
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
 import { DESKTOP_ROLE_LANDINGS } from '@bizhub-desktop-profile/routes'
 import { getTeamContext, teamAccountsAction, type TeamContext, type TeamMember } from '../../api'
 import { requestCardAction } from '../../composables/useCardActions'
@@ -11,11 +10,11 @@ import UiButton from '../ui/UiButton.vue'
 import UiCard from '../ui/UiCard.vue'
 import UiDetailPanel from '../ui/UiDetailPanel.vue'
 import UiTag from '../ui/UiTag.vue'
+import MemberForm from './MemberForm.vue'
 import { accountDate, accountRoleLabel, shownRoles, systemAccountUse } from './accountPresentation'
 import { settingsSurface } from './settingsSurface'
 
 const props = defineProps<{ readOnly?: boolean }>()
-const router = useRouter()
 const surface = settingsSurface()
 const context = ref<TeamContext>()
 const loading = ref(true)
@@ -216,80 +215,9 @@ function resetPassword() {
 
 // —— 新建成员 ——
 const creating = ref(false)
-const draft = reactive({ fullName: '', username: '', email: '', posts: [] as string[], password: '', busy: false, error: '' })
-const created = ref<{ name: string; login: string; password: string; url: string } | null>(null)
-const copied = ref(false)
-
-function openCreate() {
-  if (!editable.value || !context.value?.can_create) return
-  Object.assign(draft, { fullName: '', username: '', email: '', posts: [], password: '', busy: false, error: '' })
-  created.value = null
-  copied.value = false
-  creating.value = true
-}
-
-function closeCreate() {
-  if (draft.busy) return
-  creating.value = false
-  created.value = null
-  draft.password = ''
-}
-
-function generatePassword() {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'
-  const bytes = crypto.getRandomValues(new Uint8Array(12))
-  draft.password = Array.from(bytes, (value) => alphabet[value % alphabet.length]).join('')
-}
-
-async function submitCreate() {
-  if (draft.busy) return
-  draft.error = ''
-  const username = draft.username.trim().toLowerCase()
-  if (!draft.fullName.trim() || !username || !draft.posts.length || !draft.password) {
-    draft.error = '请填写员工姓名、登录用户名、岗位和初始密码。'
-    return
-  }
-  if (!/^[a-z0-9][a-z0-9._-]{1,30}$/.test(username)) {
-    draft.error = '登录用户名只能用小写字母、数字和 . _ -，2 到 31 位。'
-    return
-  }
-  const password = draft.password
-  await requestCardAction({
-    title: '新建团队成员',
-    description: `为「${draft.fullName.trim()}」新建「${postLabel(draft.posts)}」账号，登录用户名「${username}」。`,
-    fields: [],
-    confirmLabel: '确认新建',
-    run: async () => {
-      draft.busy = true
-      try {
-        const result = await teamAccountsAction<{ member: TeamMember; login_name: string }>(surface, 'create', {
-          full_name: draft.fullName.trim(), username, email: draft.email.trim(), posts: draft.posts, password,
-        })
-        replaceMember(result.member)
-        created.value = {
-          name: result.member.full_name, login: result.login_name, password,
-          url: new URL(router.resolve('/login').href, window.location.origin).href,
-        }
-        draft.password = ''
-      } catch (error) {
-        draft.error = errorText(error, '新建没能完成，请刷新列表核对。')
-        void load()
-      } finally {
-        draft.busy = false
-      }
-    },
-  })
-}
-
-async function copyCreated() {
-  const info = created.value
-  if (!info) return
-  try {
-    await navigator.clipboard.writeText(`登录网址：${info.url}\n登录用户名：${info.login}\n初始密码：${info.password}\n登录后请在“我的账号”里改成自己的密码。`)
-    copied.value = true
-  } catch {
-    draft.error = '没能复制，请直接选中文字复制。'
-  }
+function memberCreated(member: TeamMember) {
+  replaceMember(member)
+  void load()
 }
 
 onMounted(() => void load())
@@ -298,7 +226,7 @@ onMounted(() => void load())
 <template>
   <SettingsHeader class="settings-heading" title="成员和权限">
     <template v-if="editable && context?.can_create" #actions>
-      <UiButton variant="primary" @click="openCreate">新建成员</UiButton>
+      <UiButton variant="primary" @click="creating = true">新建成员</UiButton>
     </template>
   </SettingsHeader>
   <SettingsBody class="settings-body">
@@ -416,45 +344,8 @@ onMounted(() => void load())
     </template>
   </UiDetailPanel>
 
-  <UiDetailPanel :open="creating" title="新建团队成员" @close="closeCreate">
-    <section v-if="created" class="account-form" aria-label="登录信息">
-      <h3>「{{ created.name }}」的账号已建好</h3>
-      <dl class="created-info">
-        <dt>登录网址</dt><dd>{{ created.url }}</dd>
-        <dt>登录用户名</dt><dd>{{ created.login }}</dd>
-        <dt>初始密码</dt><dd>{{ created.password }}</dd>
-      </dl>
-      <p class="account-note">关掉这里后不再显示初始密码。请员工登录后在“我的账号”改成自己的密码。</p>
-      <div class="account-actions">
-        <UiButton variant="primary" @click="copyCreated">{{ copied ? '已复制' : '复制登录信息' }}</UiButton>
-        <UiButton @click="closeCreate">完成</UiButton>
-      </div>
-    </section>
-    <form v-else class="account-form" @submit.prevent="submitCreate">
-      <TextInput v-model="draft.fullName" label="员工姓名" size="md" :disabled="draft.busy" />
-      <TextInput v-model="draft.username" label="登录用户名（小写字母、数字）" size="md" autocomplete="off" :disabled="draft.busy" />
-      <TextInput v-model="draft.email" label="邮箱（选填）" type="email" size="md" autocomplete="off" :disabled="draft.busy" />
-      <fieldset class="post-fieldset" :disabled="draft.busy">
-        <legend>岗位</legend>
-        <div class="post-options">
-          <label v-for="post in postOptions" :key="post.key" class="post-option">
-            <input type="checkbox" :checked="draft.posts.includes(post.key)" :disabled="postDisabled(post.key)"
-              @change="togglePost(draft.posts, post.key)" />
-            {{ post.label }}
-          </label>
-        </div>
-        <p v-if="context?.manual_entry_enabled && !entryRolesReady" class="account-note">录单的三种岗位要先点“准备录单岗位”。</p>
-      </fieldset>
-      <div class="password-row">
-        <Password v-model="draft.password" label="初始密码" autocomplete="new-password" size="md" :disabled="draft.busy" />
-        <UiButton :disabled="draft.busy" @click="generatePassword">随机生成</UiButton>
-      </div>
-      <p class="account-note">要给最高权限的系统管理员，请到底层账本管理后台办理。</p>
-      <div class="account-actions">
-        <UiButton type="submit" variant="primary" :disabled="draft.busy">{{ draft.busy ? '正在新建…' : '新建' }}</UiButton>
-      </div>
-    </form>
-    <p v-if="draft.error" class="account-error" role="alert">{{ draft.error }}</p>
+  <UiDetailPanel :open="creating" title="新建团队成员" @close="creating = false">
+    <MemberForm v-if="context" :context="context" @created="memberCreated" @stale="load" @close="creating = false" />
   </UiDetailPanel>
 </template>
 
@@ -476,14 +367,8 @@ h3 { margin: 0; font-size: var(--ds-fs-card); font-weight: var(--ds-weight-mediu
 .account-done { color: var(--ds-success); }
 .account-form { display: grid; gap: var(--ds-space-3); }
 .section-form { padding-block-start: var(--ds-space-4); border-top: 1px solid var(--ds-line); }
-.post-fieldset { display: grid; gap: var(--ds-space-2); margin: 0; padding: 0; border: 0; }
-.post-fieldset legend { margin-bottom: var(--ds-space-1); color: var(--ds-secondary); font-size: var(--ds-fs-caption); }
 .post-options { display: flex; flex-wrap: wrap; gap: var(--ds-space-2) var(--ds-space-4); }
 .post-option { display: inline-flex; align-items: center; gap: var(--ds-space-2); font-size: var(--ds-fs-caption); }
-.password-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--ds-space-2); }
-.created-info { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--ds-space-2) var(--ds-space-4); margin: 0; font-size: var(--ds-fs-caption); }
-.created-info dt { color: var(--ds-muted); }
-.created-info dd { margin: 0; overflow-wrap: anywhere; user-select: all; }
 @media (max-width: 480px) {
   .member-row { grid-template-columns: auto minmax(0, 1fr); }
   .member-action { grid-column: 2; justify-self: start; }

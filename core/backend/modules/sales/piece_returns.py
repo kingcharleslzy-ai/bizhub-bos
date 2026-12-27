@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation
-import json
-from types import SimpleNamespace
 from typing import Any, Iterable, Mapping
 
 from . import migrated_piece_returns, return_origin
@@ -158,58 +156,6 @@ async def available_origins(ledger, *, customer, customer_known, codes, unit, re
     return rows, None if len(rows) == 1 else ("return_origin_ambiguous" if rows else "return_origin_missing")
 
 
-def received_rows(native, *, case_kind, order_ids, start, end):
-    orders = {int(value) for value in order_ids} if order_ids is not None else None
-    found = []
-    for case in native:
-        if case.case_kind != case_kind or case.lifecycle_status == "closed" or not case.items or not case.sources:
-            continue
-        received = [event.event_at.date() for event in case.events if event.event_type == "received_pending_weigh"]
-        if not received:
-            continue
-        day = received[-1]
-        order_id = case.order_links[0].sales_order_id if case.order_links else None
-        if (start and day < start) or (end and day > end) or (orders is not None and order_id not in orders):
-            continue
-        source = case.sources[0]
-        facts = json.loads(source.payload_json or "{}")
-        outcomes = tuple(SimpleNamespace(outcome_kind=kind, quantity=Decimal(quantity))
-                         for kind, quantity in sorted((facts.get("outcomes") or {}).items()))
-        found.append(return_origin.ReceivedReturn(
-            case=case, sales_order_id=order_id, received_on=day, item=case.items[0], source=source, outcomes=outcomes,
-        ))
-    found.sort(key=lambda row: (row.received_on, row.case.id))
-    return found
-
-
-def present_rows(found, *, source_fields):
-    output = []
-    for row in found:
-        case, facts = row.case, json.loads(row.source.payload_json or "{}")
-        details = facts.get("outcome_details") or {}
-        returned = int(row.item.claimed_quantity)
-
-        def outcome(kind: str, quantity: int) -> SimpleNamespace:
-            detail = details.get(kind) or {}
-            return SimpleNamespace(outcome_kind=kind, quantity=quantity, notes=str(detail.get("notes") or ""),
-                                   inventory_event_ref=str(detail.get("inventory_event_ref") or ""))
-
-        output.append(SimpleNamespace(
-            id=int(case.id), sales_order_id=row.sales_order_id, return_date=row.received_on, returned_quantity=returned,
-            return_origin=facts.get("return_origin"), customer_party_id=facts.get("customer_party_id"), spec=row.item.spec,
-            status="pending_inspection" if case.lifecycle_status == "received_pending_weigh" else "resolved",
-            receivable_adjustment=case.financial_adjustment_amount,
-            receivable_adjustment_status=case.financial_adjustment_status,
-            source_kind=row.source.source_role, source_ref=str(facts.get("source_ref") or ""),
-            **source_fields(row.source),
-            source_document_id=facts.get("source_document_id"), notes=case.notes, confirmed_by=case.created_by,
-            confirmed_at=case.created_at, created_at=case.created_at,
-            outcomes=[outcome(result.outcome_kind, int(result.quantity)) for result in row.outcomes]
-            or [outcome("pending_inspection", returned)],
-        ))
-    return output
-
-
 def as_dict(row: Any, *, source_fields) -> dict[str, Any]:
     return {
         "id": int(row.id),
@@ -277,7 +223,6 @@ def write_received(connection, *, line, header, source, unit, identity, prior, r
     from . import return_writes as returns
 
     view = line["order_view"]
-    confirmed = header["receivable_adjustment_status"] == "confirmed" and header.get("receivable_adjustment")
     outcomes = {kind: Decimal(quantity) for kind, quantity in line["outcomes"] if kind != PENDING}
     actor = header.get("confirmed_by") or "document-kernel"
     return returns.write_received_return(
@@ -286,8 +231,6 @@ def write_received(connection, *, line, header, source, unit, identity, prior, r
                 "product_name": str(view.get("product_name") or ""), "physical_return_mode": "required",
                 # 片退货退回当天就按原桶过账（台账移动由单据内核记），库存口径一开始就是已处理。
                 "inventory_resolution_status": "applied",
-                "financial_adjustment_status": header["receivable_adjustment_status"],
-                "financial_adjustment_amount": Decimal(str(header["receivable_adjustment"])) if confirmed else None,
                 "notes": header["notes"], "created_by": actor},
         sales_order_id=line["sales_order_id"],
         source=source,

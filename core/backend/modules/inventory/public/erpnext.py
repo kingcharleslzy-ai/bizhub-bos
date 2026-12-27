@@ -8,7 +8,7 @@ from ..erpnext_ledger import (
     masters, movement_reference, pending_plans, opening_quantities, posting_instant, quantity, reconciliation_parts,
     source_content, source_identity, stock_identity, stock_slots, unreadable, warehouse, DELIVERY_PRICES, item_registration,
     registration_code_problem, delivery_source, delivery_hint, source_prefix, waybill_numbers, waybill_fields,
-    DELIVERY_LOGISTICS_PREFIX, delivery_instructions, zero_weight_closure_source,
+    DELIVERY_LOGISTICS_PREFIX, delivery_instructions,
 )
 from ..review_todos import (
     close_inventory_todo_action, defer_inventory_review, inventory_review_action,
@@ -21,7 +21,7 @@ __all__ = [
     'masters', 'movement_reference', 'pending_plans', 'opening_quantities', 'posting_instant', 'quantity', 'reconciliation_parts',
     'source_content', 'source_identity', 'stock_identity', 'stock_slots', 'unreadable', 'warehouse', 'DELIVERY_PRICES', 'item_registration',
     'registration_code_problem', 'delivery_source', 'delivery_hint', 'source_prefix', 'waybill_numbers', 'waybill_fields',
-    'DELIVERY_LOGISTICS_PREFIX', 'delivery_instructions', 'zero_weight_closure_source',
+    'DELIVERY_LOGISTICS_PREFIX', 'delivery_instructions',
     'linked_inventory_todo_action', 'close_inventory_todo_action',
     'defer_inventory_review', 'inventory_review_action', 'stocktake_review_proof', 'sync_inventory_review_todos',
 ]

@@ -24,7 +24,7 @@ from zoneinfo import ZoneInfo
 
 from backend.config import settings
 from backend.modules.finance_evidence.public import expense_claims as owner
-from backend.modules.platform.operations.public import LedgerError
+from backend.modules.platform.operations.public import LedgerError, refusal_text
 
 from .prefill import suggest_account
 from .service import EntryRefused, _decimal
@@ -102,36 +102,55 @@ async def claim_card(erp, *, company: str, todo: dict) -> dict:
         return [row["name"] for row in await erp.list("Account", fields=["name"], live=True, filters=[
             [field, "in", list(wanted)], ["company", "=", company], ["is_group", "=", 0], ["disabled", "=", 0]])]
 
-    amount, reason = re.search(  # 老板看见多少，记的就是多少；带“（日期），名字”的是 0.9.5 以前开的
-        r"([\d.]+) 元(?:（[^）]*），[^：]*)?：(.*?)(?:；收款方|。报销编号|<br>|$)", todo["description"]).groups()
-    guess = await asyncio.to_thread(suggest_account, reason, tuple(await accounts("root_type", "Expense")))
-    fields = [{"path": "/expense_account", "code_path": "/expense_account", "label": "费用科目", "type": "Account", "company": company, "suggested": guess},
-              {"path": "/paid_from", "label": "钱已经给他了，从哪付的（没给就空着）", "type": "select",
-               "options": [{"value": name, "label": name.rpartition(" - ")[0]} for name in await accounts("account_type", "Bank", "Cash")]},
-              {"path": "/payment_reference", "label": "付款流水号（给现金就写现金）", "type": "text"}]
-    employee = await _employee(erp, todo["owner"])
-    person = {} if employee else (await erp.list("User", fields=["full_name", "creation"], live=True, filters=[["name", "=", todo["owner"]]]))[0]
-    fields += [] if employee else [{"path": "/date_of_joining", "label": "他是哪天入职的", "type": "date", "value": str(person["creation"])[:10]}]
-    return {"confirm": "批准", "todo": todo["name"], "amount": amount, "employee": employee, "full_name": person.get("full_name"),
-            "unknown": [], "reasons": [], "fields": [{"value": "", **row} for row in fields]}
+    paid = {"path": "/paid_from", "label": "钱已经给他了，从哪付的（没给就空着）", "type": "select",
+            "options": [{"value": name, "label": name.rpartition(" - ")[0]} for name in await accounts("account_type", "Bank", "Cash")]}
+    joined = {"path": "/date_of_joining", "label": "他是哪天入职的", "type": "date"}
+    if todo.get("reference_type") == "Purchase Invoice":  # 自己人垫钱买的：店家那张已经记了应付，批准只是转成欠他，不问科目；转多少看应付还欠多少（#5072）
+        bill = await erp.get("Purchase Invoice", todo["reference_name"], live=True)
+        name = (re.search("原因：(.*?)垫钱", todo["description"]) or ["", ""])[1]  # 只替老板先填上，记谁以他选的为准
+        amount, employee, invoice = str(bill["outstanding_amount"]), "", bill["name"]
+        staff = await erp.list("Employee", fields=["name", "employee_name"], live=True, filters=[["status", "=", "Active"], ["company", "=", company]])
+        same = [row["name"] for row in staff if row.get("employee_name") == name]  # 有同名的不补建；两个以上同名，留给老板选
+        fields = [{"path": "/employee", "label": "谁垫的", "type": "select", "value": same[0] if len(same) == 1 else "", "options": [
+                      {"value": row["name"], "label": f"{name}（{row['name']}）" if row["name"] in same and len(same) > 1 else row.get("employee_name") or row["name"]} for row in staff]},
+                  *([] if same or not name else [{**joined, "label": f"{name}还没有职工档案的，填上哪天入职的，批准时一起建好"}])]
+        reasons = [f"{bill['supplier_name']}这张还欠 {bill['outstanding_amount']:g} 元，批准后转成欠垫钱的人" + ("" if bill["on_hold"] else "。有人在账本里放开了“暂缓付款”，先核对公司是不是已经付过")]
+    else:
+        amount, reason = re.search(  # 老板看见多少，记的就是多少；带“（日期），名字”的是 0.9.5 以前开的
+            r"([\d.]+) 元(?:（[^）]*），[^：]*)?：(.*?)(?:；收款方|。报销编号|<br>|$)", todo["description"]).groups()
+        guess = await asyncio.to_thread(suggest_account, reason, tuple(await accounts("root_type", "Expense")))
+        employee, invoice, reasons = await _employee(erp, todo["owner"]), "", []
+        person = {} if employee else (await erp.list("User", fields=["full_name", "creation"], live=True, filters=[["name", "=", todo["owner"]]]))[0]
+        name = person.get("full_name")
+        fields = [{"path": "/expense_account", "code_path": "/expense_account", "label": "费用科目", "type": "Account", "company": company, "suggested": guess},
+                  *([] if employee else [{**joined, "value": str(person["creation"])[:10]}])]
+    fields += [paid, {"path": "/payment_reference", "label": "付款流水号（给现金就写现金）", "type": "text"}]
+    return {"confirm": "批准", "todo": todo["name"], "amount": amount, "employee": employee, "full_name": name, "invoice": invoice,
+            "unknown": [], "reasons": reasons, "fields": [{"value": "", **row} for row in fields]}
 
 
-async def settle_claim(erp, *, company: str, todo: dict, card: dict, edits: dict) -> str:
-    """批准：照负责方现成的“批”记一张凭证，钱已经给了的接着“付”；按报销编号认，再点一次认回同一张。回记在哪几张上。"""
+async def settle_claim(erp, *, company: str, todo: dict, card: dict, edits: dict, note: str) -> str:
+    """批准：照负责方现成的“批”记一张凭证，钱已经给了的接着“付”，连这条待办一起关，一次办完。早就记过、只剩关待办的，回记在哪几张上。"""
     chosen = {**{row["path"]: row["value"] for row in card["fields"]}, **edits}
-    if not chosen["/expense_account"]:
+    if not card["invoice"] and not chosen["/expense_account"]:
         raise EntryRefused("先选好这笔记到哪个费用科目")
+    known = card["employee"] or chosen.get("/employee")
+    if not known and not chosen.get("/date_of_joining"):
+        raise EntryRefused("先选好是谁垫的；他还没有职工档案的，填上哪天入职的，批准时一起建好")
     # 没有职工档案记不了“欠谁的钱”，批准时补建：名字用开账号时的，入职日期是卡上老板看过的，生日这类没人说过的不填。
-    try:
-        employee = card["employee"] or (await erp.insert("Employee", {
-            "first_name": card["full_name"], "user_id": todo["owner"], "company": company, "status": "Active",
-            "date_of_joining": chosen["/date_of_joining"], "create_user_permission": 0}))["name"]
-    except LedgerError as exc:
-        raise EntryRefused("他还没有职工档案，只有老板的账号能建，请老板来点批准" if exc.status_code == 403 else str(exc)) from exc
+    hire = None if known else {
+        "first_name": card["full_name"], "user_id": None if card["invoice"] else todo["owner"], "company": company, "status": "Active",
+        "date_of_joining": chosen["/date_of_joining"], "create_user_permission": 0}
     plan = await owner.expense_preview(erp, company=company, today=datetime.now(ZoneInfo(settings.business_timezone)).date(), request=owner.ClaimRequest(
-        claim_ref=todo["bizhub_todo_key"].partition(":")[2], employee=employee, amount=Decimal(card["amount"]),
-        stage="paid" if chosen["/paid_from"] else "approved", expense_account=chosen["/expense_account"],
-        payable_account=await erp.read_method("erpnext.accounts.party.get_party_account", party_type="Employee", party=employee, company=company),
+        claim_ref=todo["bizhub_todo_key"].partition(":")[2], employee=known or "$employee", amount=Decimal(card["amount"]),
+        stage="paid" if chosen["/paid_from"] else "approved", expense_account=chosen.get("/expense_account") or "", invoice=card["invoice"],
+        payable_account=await erp.read_method("erpnext.accounts.party.get_party_account", party_type="Employee", party=known or "", company=company),
         paid_from=chosen["/paid_from"] or "", payment_reference=chosen["/payment_reference"] or ""))
-    done = await owner.expense_apply(erp, plan, user=todo["owner"])
-    return "、".join(dict.fromkeys(filter(None, (plan["accrual"], plan["payment"], *done["documents"]))))
+    if plan["status"] != "ready":
+        return "、".join(filter(None, (plan["accrual"], plan["payment"])))
+    try:
+        await owner.expense_apply(erp, plan, user=todo["owner"], hire=hire, closes={
+            "key": todo["bizhub_todo_key"], "note": f"已批准{note}", "expected": {todo["name"]: todo["modified"]}})
+    except LedgerError as exc:
+        raise EntryRefused("他还没有职工档案，只有老板的账号能建，请老板来点批准" if hire and exc.status_code == 403 else refusal_text(exc) or str(exc)) from exc
+    return ""

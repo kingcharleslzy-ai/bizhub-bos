@@ -7,8 +7,8 @@ from html import escape
 import frappe
 from frappe.utils import sanitize_html
 
-from bizhub_erp.attention_keys import todo_key
-from bizhub_erp.ledger_apply import _sync_todos
+from bizhub_erp.attention_keys import fingerprint, todo_key
+from bizhub_erp.ledger_apply import BusinessRuleRejected, _sync_todos
 
 
 class SalesOrderLine:
@@ -62,7 +62,7 @@ def close_cancelled_document_todos(doc, method=None):
         subject = (todo.bizhub_todo_key or "").split(":", 2)[-1]
         if todo.status == "Open" and (subject == doc.name or subject.startswith(doc.name + ":")):
             todo.status = "Closed"
-            todo.description = f"{todo.description or ''}<br>关闭原因：单据已作废。"
+            todo.flags.bizhub_close_reason = "单据已作废"
             todo.save(ignore_permissions=True)
 
 
@@ -159,7 +159,7 @@ def todo_kind(key, watch_reason=None):
         code = "resident_attention"
     # 群消息、邮件读出来等人点的单，和办公文件等值班台核的，在哪家都是“待审”；没有企业包的通用站也要认得，不然进“异常”栏。
     return kinds.get(f"{scope}:{code}") or kinds.get(scope) or (
-        "待审" if f"{scope}:{code}" in ("wechat-review:pending", "mail-review:pending", "office-sync:voucher-review", "expense-claim:entry") else "异常")
+        "待审" if f"{scope}:{code}" in ("wechat-review:pending", "mail-review:pending", "office-sync:voucher-review", "expense-claim:entry", "mail-lost:broken") else "异常")
 
 
 class _TagLinkTitle:
@@ -189,14 +189,14 @@ def validate_todo_assignment(key, user, *, for_update=True):
 
 
 def _note_why_closed(doc):
-    """编号待办关掉时没写理由的，在它的时间线补一句为什么关、看的是哪张单；说明里已写“关闭原因”、值班台已交结果的不重复写。
+    """编号待办关掉、取消时，在它的时间线写一句为什么、看的是哪张单；值班台已交结果的不重复写。
 
     为什么：所有者 12-06“关闭异常必须写合理理由进备注”，12-10 至 12-24 关掉的 225 条里 82 条没写，多半是程序自动关的（#4875）。
-    哪条路关的都经待办自己的保存，所以只写在这里。"""
+    哪条路关的都经待办自己的保存，所以只写在这里，说明不动；关没关只看状态，谁都不去认这句话（所有者 12-27，#5098）。"""
     before = doc.get_doc_before_save()
-    if doc.status != "Closed" or not before or before.status != "Open" or not doc.get("bizhub_todo_key"):
+    if doc.status == "Open" or not before or before.status != "Open" or not doc.get("bizhub_todo_key"):
         return
-    if ("关闭原因：" in (doc.description or "") and doc.description != before.description) or frappe.db.exists("Comment", {
+    if frappe.db.exists("Comment", {
             "reference_doctype": "ToDo", "reference_name": doc.name, "content": ["like", '%data-bizhub-duty-tag="result"%'],
             "creation": [">", before.modified]}):
         return
@@ -206,7 +206,44 @@ def _note_why_closed(doc):
     names = "、".join(f"{frappe._(kind)} {name}" for kind, name in refs[:5])
     why = doc.flags.get("bizhub_close_reason") or (
         "这条待审已经处理完" if todo_kind(doc.bizhub_todo_key) == "待审" else f"{frappe.utils.get_fullname()} 关的，没写原因")
-    doc.add_comment("Comment", escape(f"关闭原因：{why}" + (f"（{names}）" if names else "") + "。"))
+    doc.add_comment("Comment", escape(f"关闭原因：{str(why).rstrip('。')}" + (f"（{names}）" if names else "") + "。"))
+
+
+def note_assigner(doc, method=None):
+    """改派给谁，就记是谁派的（待办自带的“分派人”）。
+
+    为什么：老板交给财务、收回自己办，只看派给谁、谁派的（attention_board.kept_by_person）；网页按钮、账本后台、值班台问老板
+    都经待办自己的保存，记在这一处，从哪改都一样算。以前网页另往留言里藏记号，在账本后台直接改的没有，值班台照样去办（#5098）。"""
+    before = doc.get_doc_before_save()
+    if before and before.allocated_to != doc.allocated_to:
+        doc.assigned_by, doc.assigned_by_full_name = frappe.session.user, frappe.utils.get_fullname()
+
+
+def hold_lent_bill(doc, method=None):
+    """自己人垫钱买的，报销待办指着店家那张应付：待办开着，应付就勾着账本自带的“暂缓付款”；批了、没批、删了都放开（#5072）。
+    为什么暂缓：不勾的话，等老板批的时候会被预付、别的付款先占掉。只在开、关那一下动：之后有人在账本后台自己放开的，照他的。"""
+    if doc.reference_type != "Purchase Invoice" or not str(doc.get("bizhub_todo_key")).startswith("expense-claim:entry:"):
+        return
+    before = doc if method == "on_trash" else doc.get_doc_before_save()
+    waiting = doc.status == "Open" and method != "on_trash"
+    if waiting and "hrms" in frappe.get_installed_apps():  # 记收货时就停，别等老板批了才说办不了
+        frappe.throw("本站装了人事模块，员工垫的钱请到账本的报销单里报。把“谁先垫的钱”清空再入账", BusinessRuleRejected)
+    if waiting != bool(before and before.status == "Open"):
+        frappe.db.set_value(doc.reference_type, {"name": doc.reference_name, "docstatus": 1}, {
+            "on_hold": int(waiting), "hold_comment": frappe.utils.strip_html(doc.description) if waiting else ""})
+
+
+def follow_lent_bill(doc, method=None):
+    """自己人垫钱的那张应付作废，报销待办跟着作废；改单重开的，还是那一条，接到新的那张上（#5072）。"""
+    gone = doc.docstatus == 2
+    todo = (gone or doc.amended_from) and frappe.db.get_value("ToDo", {
+        "bizhub_todo_key": ["like", "expense-claim:entry:%"], "status": "Open" if gone else "Cancelled",
+        "reference_type": doc.doctype, "reference_name": doc.name if gone else doc.amended_from})
+    if method == "before_validate":
+        if todo or doc.is_return:
+            doc.on_hold = 0  # 账本不许草稿、退货单带着抄来的暂缓；重开的那张，提交后待办接过来再勾上
+    elif todo:
+        frappe.get_doc("ToDo", todo).update({"status": "Cancelled" if gone else "Open", "reference_name": doc.name}).save(ignore_permissions=True)
 
 
 def tag_todo(doc, method=None):
@@ -270,3 +307,27 @@ def write_todo_kind(doc, want):
             frappe.throw("待办分类未完整保存，请重试")
     finally:
         doc.flags.bizhub_tagging = False
+
+
+def queue_lost_mail(doc, method=None):
+    """等这封信存好再另起一步：在这里出错，账本会把信的记录一起撤掉。"""
+    frappe.enqueue("bizhub_erp.native_attention.report_lost_mail", name=doc.name, enqueue_after_commit=True)
+
+
+def report_lost_mail(name):
+    """没收下的信给老板列一条待办，请对方重发。同一封重抓不再报；没附件的、开始收信以前的旧信不报，和正常收信同一条线。"""
+    from email import message_from_string, policy
+    from email.utils import parseaddr
+
+    from bizhub_erp.attention_board import OWNER_ROLE
+
+    account, raw = frappe.db.get_value("Unhandled Email", name, ["email_account", "raw"])
+    mail = message_from_string(raw or "", policy=policy.default)
+    sent, opened = getattr(mail["Date"], "datetime", None), frappe.db.get_value("Email Account", account, "creation")
+    if not any(part.get_filename() for part in mail.walk()) or sent and frappe.utils.date_diff(opened, sent.date()) > 1:
+        return
+    key = todo_key("mail-lost", "broken", fingerprint(account, raw))
+    who = parseaddr(str(mail["From"] or ""))[1] or "没写发件人"
+    words = f"附件坏了没收下的邮件：{who} 来信，标题“{mail['Subject'] or '没写'}”，整封都没收下，请让对方重新存一份再发。"
+    _sync_todos({"scope": "mail-lost", "roles": [OWNER_ROLE], "keys": [key], "reopen_closed": False, "items": [{
+        "key": key, "description": escape(words)}]}, execute=True)

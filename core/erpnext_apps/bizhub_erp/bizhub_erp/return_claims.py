@@ -99,6 +99,10 @@ def task_links(doc, items, waybill, source):
 # 退货发货单，实物和重量就按它算；退货案只是把同一件退货的来件串起来，收货、回库、关案都看退货发货单（见 _received）。
 # 为什么：退货案原先自己记一套“待复称 → 已复称”，读单记退货发货单是另一条路，两边不联动，货早退回、关注还挂着。
 _RECEIVABLE = {"reported", "accepted", "in_transit", "received_pending_weigh", "weighed"}
+# 退货的钱减没减只看正式单据，案上不另记一份“待扣”（#5027）：退货发货单官方已是“已完成”（冲满，或原单开票时已扣掉退回的）、
+# 或有人在单上点了“关闭”（明说不再冲），就算了结；不是的再按数量对红字（见 _credits）。
+# 为什么：案上那份固定写“待处理”，红字出了没人改，退货早结清了待办还关不掉。
+_CREDITED = {"Completed", "Closed"}
 
 
 def follow_up(stage, physical, inventory, financial, received):
@@ -111,18 +115,22 @@ def follow_up(stage, physical, inventory, financial, received):
         return "待审", "实物已签收，待记退货入库。"
     if inventory == "review_required":
         return "待审", "退货已入库，待核对原销售单和入库记录。"
-    return "待审", "退货扣款或结算待核对。" if financial == "pending" else ""
+    if financial != "pending":
+        return "待审", ""
+    return "待审", "退货已入库，还没冲红减应收。" if inventory == "applied" else "退货扣款或结算待核对。"
 
 
 def _received(result):
-    """要实物退回的案件，每块都有挂原发货行的退货发货单入账，就是已到货回库，重量按退货单记；
-    财务也已定（不是待处理）就整案办完。状态全由正式退货单推出来，不再等人登记收货或复称。"""
-    items = [item for item in result["items"] if item.get("original_delivery_item")]
+    """要实物退回的案件，每块都有挂原发货行的退货发货单入账，就是已到货回库，重量按退货单记；红字也都冲够就整案办完。
+    状态全由正式单据推出来，不再等人登记收货、复称或扣款。还有没认到原发货行的块，就是还没到齐。"""
+    items = result["items"]
     if (result.get("physical_return_mode") != "required" or result.get("lifecycle_status") not in _RECEIVABLE
             or not items or not all(item.get("receipts") for item in items)):
         return
+    credited = all(item["credited"] for item in items)
     result["inventory_resolution_status"] = "applied"
-    result["lifecycle_status"] = "closed" if result.get("financial_adjustment_status") != "pending" else "weighed"
+    result["financial_adjustment_status"] = "confirmed" if credited else "pending"
+    result["lifecycle_status"] = "closed" if credited else "weighed"
 
 
 @frappe.whitelist(methods=["GET"])
@@ -144,7 +152,7 @@ def case_detail(name: str, with_history: bool = False):
     result = _review(task, by_source, by_line, archive, decisions)
     if with_history:
         result.update(archive=archive, decisions=decisions)
-    _read_receipts(result, task.bizhub_todo_key.split(":", 1)[1])
+    _read_receipts(result, task.bizhub_todo_key.split(":", 1)[1], decisions)
     if result.get("actual_received_weight_g") in (None, ""):
         received = [item["actual_weight_g"] for item in result["items"]
                     if item.get("receipts") and item.get("actual_weight_g") not in (None, "")]
@@ -179,7 +187,7 @@ def case_detail(name: str, with_history: bool = False):
         result["inventory_resolution_status"] = "pending"
     item_fields = ("name", "source_key", "item_index", "crystal_id", "item_name", "spec", "original_weight_g",
                    "claimed_weight_g", "actual_weight_g", "original_delivery", "original_delivery_item",
-                   "original_line_key", "receipts", "inspections")
+                   "original_line_key", "receipts", "credits", "inspections")
     result["items"] = [{key: item[key] for key in item_fields if key in item} for item in result["items"]]
     return {**result, "date": task.date, "status": task.status}
 
@@ -329,7 +337,7 @@ def _review(task, by_source, by_line_key, archive, decisions):
             "case_no": str(header.get("case_no") or case_id), "items": items}
 
 
-def _read_receipts(case, case_id):
+def _read_receipts(case, case_id, decisions):
     """Use the posted return quantity. A receipt can exist without an inspection."""
     items = case["items"]
     # 退货单行上的行号是案件明细号，或读单直接记的批次编号（退货按批次编号认，所有者 11-27）。
@@ -337,11 +345,15 @@ def _read_receipts(case, case_id):
     if not keys or not frappe.has_permission("Delivery Note", "read"):
         return
     source = f"sales_return_inbound:return_case:{case_id}"
-    fields = ["name", "bizhub_source", "return_against", "items.name as receipt_line", "items.bizhub_line_key",
-              "items.dn_detail", "items.stock_qty", "items.stock_uom", "items.item_code", "items.batch_no",
+    # 按片退的货没有编号，退货单和案子是同一条群消息记的，按来源消息加原发货行认（#5027）。
+    messages = {str(row["source_id"]) for decision in decisions for row in decision.get("sources", ())
+                if row.get("source_channel") == "wechat"}
+    fields = ["name", "status", "bizhub_source", "bizhub_source_message", "return_against",
+              "items.name as receipt_line", "items.bizhub_line_key", "items.dn_detail", "items.stock_qty", "items.stock_uom", "items.item_code", "items.batch_no",
               "items.quality_inspection"]
     receipts = {}
-    for filters in ({"items.bizhub_line_key": ["in", sorted(keys)]}, {"bizhub_source": source}):
+    for filters in ({"items.bizhub_line_key": ["in", sorted(keys)]}, {"bizhub_source": source},
+                    *([{"bizhub_source_message": ["in", sorted(messages)]}] if messages else [])):
         rows = frappe.qb.get_query("Delivery Note", ignore_permissions=False, fields=fields,
                                    filters={"docstatus": 1, "is_return": 1, **filters}).run(as_dict=True)
         receipts.update((r.receipt_line, r) for r in rows)
@@ -362,14 +374,20 @@ def _read_receipts(case, case_id):
             item_counts = Counter((r.name, r.item_code) for r in all_items)
             batch_counts = Counter((r.name, r.item_code, r.batch_no) for r in all_items)
     origins = Counter((i.get("original_delivery"), i.get("original_delivery_item")) for i in items)
+    moves = _moves(sorted({r.dn_detail for r in receipts if r.dn_detail}))
     for item in items:
         origin = item.get("original_delivery"), item.get("original_delivery_item")
         rows = [r for r in receipts if (r.return_against, r.dn_detail) == origin and all(origin)
                 and (r.bizhub_line_key in {item.get("source_key"), item.get("crystal_id")}
-                     or (r.bizhub_source == source and origins[origin] == 1))]
+                     or ((r.bizhub_source == source or r.bizhub_source_message in messages) and origins[origin] == 1))]
         if not rows:
             continue
         item["receipts"] = sorted({r.name for r in rows})
+        line = [move for move in moves if move.line == item["original_delivery_item"]]
+        reds = [move for move in line if move.stock_qty < 0]
+        own = {red.parent for red in reds if red.dn_detail in {r.receipt_line for r in rows}}
+        item["credits"] = sorted(own or {red.parent for red in reds})
+        item["credited"] = sum(move.stock_qty for move in line) <= 0 or all(r.status in _CREDITED for r in rows)
         item["inspections"] = [q for q in inspections if any(q.reference_name == r.name and q.item_code == r.item_code
                                   and (q.name == r.quality_inspection or (q.batch_no and q.batch_no == r.batch_no
                                        and batch_counts[(r.name, r.item_code, r.batch_no)] == 1)
@@ -379,48 +397,131 @@ def _read_receipts(case, case_id):
             item["actual_weight_g"] = sum(-Decimal(str(r.stock_qty)) for r in rows)
 
 
+def _moves(lines, named=()):
+    """这几行原发货退回来的货（正数）和冲它的红字（负数），按记账先后排，``line`` 是冲在哪行原发货。两种退货待办都只看这一份。
+
+    按数量对，不按官方的已开票百分比：到货前先冲在原应收上的红字不动发货单的已开票（ledger_apply._prepare_voucher），
+    发货价和销售价不一样的按金额也冲不满，光看状态会货和红字都齐了还关不掉（#5027）。
+    ``named`` 是已知为这次发货退的单：手工做的退货单、照订单先开的应收，行上没有原发货行，要点名才算得进来。"""
+    if not lines:
+        return []
+    known = ["parent", "in", list(named) or ["-"]]
+    goods = frappe.get_all("Delivery Note Item", fields=["creation", "parent", "name", "dn_detail as line", "item_code", "stock_qty"],
+                           filters={"docstatus": 1, "stock_qty": ["<", 0]}, or_filters=[["dn_detail", "in", lines], known])
+    origin = {line: line for line in lines} | {row.name: row.line for row in goods}
+    sold = {row.name: row.dn_detail for row in frappe.get_all("Sales Invoice Item", fields=["name", "dn_detail"],
+            filters={"docstatus": 1, "stock_qty": [">", 0], "dn_detail": ["in", lines]})}
+    credits = frappe.get_all("Sales Invoice Item", fields=["creation", "parent", "dn_detail", "sales_invoice_item", "item_code", "stock_qty"],
+                             filters={"docstatus": 1, "stock_qty": ["<", 0]}, or_filters=[
+                                 ["dn_detail", "in", list(origin)], ["sales_invoice_item", "in", list(sold) or ["-"]], known])
+    for row in goods:
+        row.stock_qty = -Decimal(str(row.stock_qty))
+    for row in credits:
+        row.stock_qty, row.line = Decimal(str(row.stock_qty)), origin.get(row.dn_detail) or sold.get(row.sales_invoice_item)
+    return sorted([*goods, *credits], key=lambda row: row.creation)
+
+
 def delivery_changed(doc, method=None):
-    """发货单（含退货发货单）入账或作废后，在事务提交后重算挂着它的退货案，不阻断原单提交授权边界。"""
-    if frappe.flags.in_import or (not doc.get("is_return") and doc.docstatus != 1):
+    """发货单（含退货发货单）一变，就在事务提交后重算挂着它的退货案，不阻断原单提交授权边界。
+
+    入账、作废、开票进度变了、点“关闭”都会落到原生 on_change。"""
+    if frappe.flags.in_import or not doc.docstatus or (not doc.get("is_return") and doc.docstatus != 1):
         return
-    original = doc.get("return_against") if doc.get("is_return") else doc.name
-    if not original:
+    _settle_later(doc.get("return_against") if doc.get("is_return") else doc.name)
+
+
+def credit_changed(doc, method=None):
+    """红字提交或作废后重算退货案。冲在原应收上的红字不动退货发货单，光靠发货单变动等不到它（#5027）。"""
+    if frappe.flags.in_import or not doc.get("is_return"):
         return
-    frappe.enqueue(
-        "bizhub_erp.return_claims._reconcile_delivery_return_cases",
-        enqueue_after_commit=True,
-        original=original,
-    )
+    names = {row.delivery_note for row in doc.items if row.delivery_note}
+    lines = [row.sales_invoice_item for row in doc.items if row.sales_invoice_item]
+    if lines:
+        names.update(frappe.get_all("Sales Invoice Item", filters={"name": ["in", lines]}, pluck="delivery_note"))
+    for original in {frappe.db.get_value("Delivery Note", name, "return_against") or name for name in names if name}:
+        _settle_later(original)
 
 
-def _reconcile_delivery_return_cases(original):
-    """退货单都到了、财务也定了，退货案当场关（在提交后异步执行，与原单权限和锁隔离）。"""
-    href = f"/app/delivery-note/{quote(original, safe='')}"
-    filters = {"status": "Open", "bizhub_todo_key": ["like", "sales-return-case:%"]}
-    names = set(frappe.get_all("ToDo", filters={**filters, "reference_type": "Delivery Note",
-                                                "reference_name": original}, pluck="name"))
-    names.update(frappe.get_all("ToDo", filters={**filters, "description": ["like", f"%{href}%"]}, pluck="name"))
-    for name in sorted(names):
-        detail = case_detail(name)
-        if not any(item.get("original_delivery") == original for item in detail["items"]):
-            continue
-        todo = frappe.get_doc("ToDo", name, for_update=True)
-        receipts = sorted({receipt for item in detail["items"] for receipt in item.get("receipts") or ()})
-        if detail["lifecycle_status"] == "closed":
-            weight = detail.get("actual_received_weight_g")
-            todo.status = "Closed"
-            todo.description = (f"{todo.description or ''}<br>关闭原因：退货发货单 {escape('、'.join(receipts))} 已入账"
-                                + (f"（实收 {escape(str(weight))} 克）" if weight not in (None, "") else "") + "。")
-            todo.save(ignore_permissions=True)
-            continue
-        from .native_attention import todo_kind_tag, write_todo_kind
+def _settle_later(original):
+    if original and _open_todos(original):
+        frappe.enqueue("bizhub_erp.return_claims.settle_open_cases", enqueue_after_commit=True, original=original)
 
-        kind, reason = follow_up(detail["lifecycle_status"], detail["physical_return_mode"],
-                                 detail["inventory_resolution_status"], detail["financial_adjustment_status"],
-                                 detail.get("actual_received_weight_g"))
-        description = re.sub(r"待办事项：[^<]*", f"待办事项：{escape(reason)}" if reason else "", todo.description or "")
-        if description != (todo.description or ""):
-            todo.description = description
-            todo.save(ignore_permissions=True)
-        if not todo.get("bizhub_watch_reason") and todo_kind_tag(todo.get("_user_tags")) != kind:
-            write_todo_kind(todo, kind)
+
+# 客户说要退、应收先减了，读单建的“等货回来”待办：挂在原发货单上，没有退货案那些明细。
+GOODS_DUE = "sales-watch:return_goods_due:"
+
+
+def _open_todos(original=None):
+    """还开着的退货待办，退货案和“等货回来”都在内；给了原发货单就只要挂着它的。"""
+    href = f"/app/delivery-note/{quote(original or '', safe='')}"
+    return [todo for todo in frappe.get_all("ToDo", fields=["name", "bizhub_todo_key", "reference_name", "description"], order_by="name",
+            filters={"status": "Open"}, or_filters=[["bizhub_todo_key", "like", f"{prefix}%"] for prefix in ("sales-return-case:", GOODS_DUE)])
+            if not original or todo.reference_name == original or href in (todo.description or "")]
+
+
+def settle_open_cases(original=None):
+    """核挂着这张原发货单的退货待办；不给原发货单就核全部开着的（换版本时跑一次）。
+
+    以系统身份核：开红字的人不一定看得到这条待办，按他的权限核会读不全、关不掉。"""
+    frappe.set_user("Administrator")
+    for todo in _open_todos(original):
+        if todo.bizhub_todo_key.startswith(GOODS_DUE):
+            _settle_goods_due(todo.name, todo.reference_name)
+        else:
+            settle_case(todo.name, original)
+
+
+def _settle_goods_due(name, original):
+    """先减应收的红字上有什么货，就等什么货回来：它之后入账的退货按先后抵，一样不差才关，只到一部分的留着。
+
+    货从哪条路记进来都认。为什么：原来只有读单记的退货会关它，老板自己在账本页面上办的退货，这条一直挂着（#5041）。"""
+    prefix, customer = f"{GOODS_DUE}{original}:", frappe.db.get_value("Delivery Note", original, "customer")
+    # 关掉的也要算：先到的货已经抵给它了，不能再抵一次。待办编号末段就是那张红字来源键的末段。
+    reds = {red: todo.name for todo in frappe.get_all("ToDo", fields=["name", "bizhub_todo_key"], filters={"bizhub_todo_key": ["like", f"{prefix}%"]})
+            for red in frappe.get_all("Sales Invoice", pluck="name", filters={"docstatus": 1, "is_return": 1, "customer": customer,
+                                      "bizhub_source_key": ["like", f"%{todo.bizhub_todo_key.removeprefix(prefix)}%"]})}
+    returns = frappe.get_all("Delivery Note", filters={"docstatus": 1, "is_return": 1, "return_against": original}, pluck="name")
+    waiting, receipts = [], []
+    for move in _moves(frappe.get_all("Delivery Note Item", filters={"parent": original}, pluck="name"), [*reds, *returns]):
+        if move.parent in reds:
+            waiting.append(move)
+        for red in waiting:
+            if red.item_code == move.item_code and (used := min(-red.stock_qty, move.stock_qty)) > 0:
+                red.stock_qty, move.stock_qty = red.stock_qty + used, move.stock_qty - used
+                receipts += [move.parent] if reds[red.parent] == name else []
+    if receipts and not any(red.stock_qty for red in waiting if reds[red.parent] == name):
+        _close(frappe.get_doc("ToDo", name, for_update=True), receipts)
+
+
+def _close(todo, receipts, more=""):
+    todo.status = "Closed"
+    todo.flags.bizhub_close_reason = f"退货发货单 {'、'.join(dict.fromkeys(receipts))} 已入账{more}"
+    todo.save(ignore_permissions=True)
+
+
+def settle_case(name, original=None):
+    """货和钱都有正式单据的退货案当场关，写明凭哪几张单；只有一样的留着，待办事项写还差哪样。"""
+    detail = case_detail(name)
+    items = detail["items"]
+    if original and not any(item.get("original_delivery") == original for item in items):
+        return
+    todo = frappe.get_doc("ToDo", name, for_update=True)
+    if todo.status != "Open":
+        return
+    if detail["lifecycle_status"] == "closed":
+        receipts = sorted({receipt for item in items for receipt in item.get("receipts") or ()})
+        credits = sorted({credit for item in items for credit in item.get("credits") or ()})
+        weight = detail.get("actual_received_weight_g")
+        return _close(todo, receipts, (f"（实收 {weight} 克）" if weight not in (None, "") else "")
+                      + (f"，红字 {'、'.join(credits)} 已减应收" if credits else ""))
+    from .native_attention import todo_kind_tag, write_todo_kind
+
+    kind, reason = follow_up(detail["lifecycle_status"], detail["physical_return_mode"],
+                             detail["inventory_resolution_status"], detail["financial_adjustment_status"],
+                             detail.get("actual_received_weight_g"))
+    description = re.sub(r"待办事项：[^<]*", f"待办事项：{escape(reason)}" if reason else "", todo.description or "")
+    if description != (todo.description or ""):
+        todo.description = description
+        todo.save(ignore_permissions=True)
+    if not todo.get("bizhub_watch_reason") and todo_kind_tag(todo.get("_user_tags")) != kind:
+        write_todo_kind(todo, kind)

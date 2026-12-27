@@ -18,15 +18,11 @@ export async function loadReceivers() {
 /** 这件事现在在谁手上（只说财务、值班台；在老板自己手上的不说）。 */
 export const holderOf = (item: AttentionItem) => receivers.value.find((row) => item.assignees.includes(row.user))
 
-/** 待审单在等您定：在您手上，或值班台正拿着问您——两种都摆“按原样入账”那张卡（通用版才有这张卡）。 */
-export const bookable = (item: AttentionItem, asking?: Asking | null) => item.waiting || Boolean(DIRECT_INTAKE_DECLARED && asking && reviewActionOf(item))
+/** 待审单在等您定：在您手上，或值班台正拿着问您——两种都摆“按原样入账”那张卡（通用版才有这张卡，企业版用原来那两个按钮）。 */
+export const bookable = (item: AttentionItem, asking?: Asking | null) => Boolean(DIRECT_INTAKE_DECLARED && (item.waiting || asking && reviewActionOf(item)))
 
 /** 交出去（收回来就是交给自己）：共享来件、记话、改派由账本一次办完，总管出的确认卡走同一处。 */
-const give = (todo: string, to: string, words: string, held = false) =>
-  call('bizhub_erp.attention_board.hand_over', { todo, to, words, held })
-
-/** 值班台改完账只是告诉一声时给的那一句，和后端 duty_todo_store.NOTED 一字不差；写明不用再记，点的人才知道选了会怎样（#4795）。 */
-export const NOTED = '知道了，不用再记'
+const give = (todo: string, to: string, words: string) => call('bizhub_erp.attention_board.hand_over', { todo, to, words })
 
 /** 交出去之前当场再问一次值班台接不接得了活：没人接就不交，免得事情石沉大海。 */
 async function ready(to: Receiver) {
@@ -42,8 +38,7 @@ export async function handOver(item: AttentionItem, to: Receiver | undefined, wo
   if (!todo) throw new Error('这件事没有待办可以交，请刷新后再试')
   if (to) await ready(to)
   if (to?.duty) await give(todo, to.user, words || '这件交给你办')
-  // 带标记的不是说给值班台的话：交给人、收回以后，账本的工作台不再把它算成值班台在办。
-  else await give(todo, to?.user || book.value.me, `${to ? `交给${to.label}` : '收回来自己办'}${words ? `：${words}` : ''}`, true)
+  else await give(todo, to?.user || book.value.me, `${to ? `交给${to.label}` : '收回来自己办'}${words ? `：${words}` : ''}`)
 }
 
 /** 对一件事说一句（在问你时就是回答它），该走哪条路只在这里判：工作台和总管聊天里“等您回”共用。 */
@@ -51,11 +46,9 @@ export async function tellDuty(item: AttentionItem, owner: string, text: string,
   if (!dutyReceiver.value) await loadReceivers() // 没开过工作台的也先问清有没有值班台、接不接得了活，两边才走同一条路
   const actionKey = reviewActionOf(item)?.key || item.actionKey || nativeActionKey(item, true)
   if (dutyReceiver.value && holderOf(item)?.duty) {
-    // 本来就在值班台手上：先问它接不接得了，再记一句，它接着办。它改完账只是告诉一声的（现成答案只有 NOTED 那一句），点了就把这件关掉。
-    const todo = asking?.todo || replyTodoOf(item, owner), notice = asking?.suggestions.join() === NOTED && text.trim() === NOTED
-    if (!notice) await ready(dutyReceiver.value)
-    await answerDuty(todo, text)
-    if (notice) await call('frappe.client.set_value', { doctype: 'ToDo', name: todo, fieldname: 'status', value: 'Closed' })
+    // 本来就在值班台手上：先问它接不接得了，再记一句，它接着办。
+    await ready(dutyReceiver.value)
+    await answerDuty(asking?.todo || replyTodoOf(item, owner), text)
   } else if (dutyReceiver.value && item.rows.length) {
     await handOver(item, dutyReceiver.value, text)
   } else if (actionKey) {

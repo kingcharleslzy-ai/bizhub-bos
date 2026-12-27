@@ -193,7 +193,7 @@ const invoicesBySale = computed(() => {
 function display(type: SalesDocType, row: SalesDocument) {
   const lines = (row.items || []).filter((line) => (!category.value || itemCodes.value.has(line.item_code))
     && (!route.query.variant || itemLabel(line) === route.query.variant))
-  const label = row.is_return ? (type === 'Delivery Note' ? '退回发货' : row.bizhub_deduction_credit ? '扣重红字' : '红字退货') : salesDocLabel[type]
+  const label = row.is_return ? (type === 'Delivery Note' ? '退回发货' : '红字退货') : salesDocLabel[type]
   const amount = category.value && type === 'Sales Invoice' ? lines.reduce((sum, line) => sum + Number(line.base_net_amount || 0), 0)
     : Number(type === 'Payment Entry' ? row.paid_amount : row.grand_total)
   return {

@@ -1,7 +1,7 @@
 """当前是哪个助手在办事（读单员工、总监……）：在助手的共用入口设一次，往下的调用和子任务自动带上。
 
 内核只记“是谁”“替哪几条来源办”，不管拿它做什么；用到的平台模块各自按它取对应的账号（比如 ERPNext 客户端按它取钥匙）。
-没设就是 None：值班台、页面、定时任务照旧用各自原来的账号。
+没设就是 None：页面用点的那个人自己的账号，值班台、定时任务照旧用各自原来的账号。
 """
 
 from __future__ import annotations
@@ -23,6 +23,14 @@ def acting_agent(name: str | None) -> Iterator[None]:
         yield
     finally:
         _ACTING_AGENT.reset(token)
+
+
+@contextmanager
+def acting_program() -> Iterator[None]:
+    """程序自己的事：网页上有人在点也不借他的账号。已经在替哪个助手办的，照旧算那个助手。"""
+
+    with acting_agent(_ACTING_AGENT.get() or "program"):
+        yield
 
 
 def current_acting_agent() -> str | None:

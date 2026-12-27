@@ -1489,10 +1489,8 @@ def _canon_batch_crystal(value: Any) -> str:
 	return text
 
 
-def _find_unique_pickup(
-	company: str, in_process_wh: str, crystal: str, day_iso: str, *, pickup_prefix: str,
-) -> str | None:
-	"""这块晶体到报送当天为止唯一的一张领料单；没领过或领过不止一次都不猜，返回空。
+def _find_unique_pickup(company: str, in_process_wh: str, crystal: str, day_iso: str) -> str | None:
+	"""这块晶体到报送当天为止唯一的一张领料单（从别的仓进加工中仓的就是）；没领过或领过不止一次都不猜，返回空。
 
 	为什么不再看出片单判断“领料用没用完”：晶体还在不在加工由调用方先核过（当天出片的，当天工序照收），
 	这里再按出片单排除，会把同一天既报工序又报出片的整条丢掉（#4761）。
@@ -1505,7 +1503,7 @@ def _find_unique_pickup(
 	sed = frappe.qb.DocType("Stock Entry Detail")
 	rows = (
 		frappe.qb.from_(se).join(sed).on(sed.parent == se.name)
-		.select(se.name, se.bizhub_source, se.bizhub_source_key, sed.batch_no, sed.item_code)
+		.select(se.name, sed.batch_no, sed.item_code)
 		.where(
 			(se.company == company) & (se.docstatus == 1) & (se.posting_date <= day_iso)
 			& (sed.t_warehouse == in_process_wh) & (sed.s_warehouse.isnotnull()) & (sed.s_warehouse != "")
@@ -1515,12 +1513,7 @@ def _find_unique_pickup(
 	)
 	pickups = {
 		row.name for row in rows
-		if str(row.bizhub_source or "").startswith(pickup_prefix)
-		# 来源栏要和来源键对得上（和库存写入同一套摘要）；整库搬迁来的单据照认。
-		and str(row.bizhub_source_key or "").startswith((
-			f"bos:inventory:move:{_key_fingerprint({'source': row.bizhub_source})}:", "opening:",
-		))
-		and _canon_batch_crystal(batch_label(row.batch_no, row.item_code).partition("@")[0]) == crystal
+		if _canon_batch_crystal(batch_label(row.batch_no, row.item_code).partition("@")[0]) == crystal
 	}
 	return next(iter(pickups)) if len(pickups) == 1 else None
 
@@ -1605,7 +1598,6 @@ def _run_processing_tasks(
 	header_operator = action.get("header_operator")
 	source_kind = action.get("source_kind")
 	source_detail = str(action.get("source_detail") or "")
-	pickup_prefix = str(action.get("pickup_source_prefix") or "processing_pickup:")
 	spec_rules = action.get("spec_rules") or {}
 	skipped: list[dict[str, Any]] = list(action.get("initial_skipped") or ())
 
@@ -1674,9 +1666,7 @@ def _run_processing_tasks(
 			inferred = not pickup
 			if inferred:
 				if crystal not in inferred_pickups:
-					inferred_pickups[crystal] = _find_unique_pickup(
-						company, in_process_wh, crystal, day_iso, pickup_prefix=pickup_prefix,
-					)
+					inferred_pickups[crystal] = _find_unique_pickup(company, in_process_wh, crystal, day_iso)
 				pickup = inferred_pickups[crystal]
 			try:
 				_, detail_row, stock_doc = _check_task_pickup(

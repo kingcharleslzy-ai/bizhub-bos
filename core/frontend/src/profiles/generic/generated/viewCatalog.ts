@@ -2,7 +2,7 @@
 // Source entries: backend/modules/*/view_catalog_entries.py
 import type { FactoryMenu, ViewCatalogEntry } from '@/profileContract'
 
-export const VIEW_CATALOG_VERSION = "de8d39faddae7a50"
+export const VIEW_CATALOG_VERSION = "949b42ac2ff19df8"
 
 // The left menu this profile's ERPNext app ships (erpnext_apps/<app>/<app>/sidebar/).
 export const FACTORY_MENU: FactoryMenu = {
@@ -1186,10 +1186,6 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "modified"
         ],
         "filters": {
-          "_user_tags": [
-            "not like",
-            "%已弃用%"
-          ],
           "bizhub_source_key": [
             "like",
             "page:entry:%"
@@ -1218,10 +1214,6 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "modified"
         ],
         "filters": {
-          "_user_tags": [
-            "not like",
-            "%已弃用%"
-          ],
           "bizhub_source_key": [
             "like",
             "page:entry:%"
@@ -1249,10 +1241,6 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "modified"
         ],
         "filters": {
-          "_user_tags": [
-            "not like",
-            "%已弃用%"
-          ],
           "bizhub_source_key": [
             "like",
             "page:entry:%"
@@ -1281,10 +1269,6 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "modified"
         ],
         "filters": {
-          "_user_tags": [
-            "not like",
-            "%已弃用%"
-          ],
           "bizhub_source_key": [
             "like",
             "page:entry:%"
@@ -1312,10 +1296,6 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "modified"
         ],
         "filters": {
-          "_user_tags": [
-            "not like",
-            "%已弃用%"
-          ],
           "bizhub_source_key": [
             "like",
             "bos:fulfillment:%"
@@ -1344,10 +1324,6 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "modified"
         ],
         "filters": {
-          "_user_tags": [
-            "not like",
-            "%已弃用%"
-          ],
           "bizhub_source_key": [
             "like",
             "bos:fulfillment:%"
@@ -1375,10 +1351,6 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "modified"
         ],
         "filters": {
-          "_user_tags": [
-            "not like",
-            "%已弃用%"
-          ],
           "bizhub_source_key": [
             "like",
             "bos:fulfillment:%"
@@ -1407,10 +1379,6 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "modified"
         ],
         "filters": {
-          "_user_tags": [
-            "not like",
-            "%已弃用%"
-          ],
           "bizhub_source_key": [
             "like",
             "bos:fulfillment:%"
@@ -2542,8 +2510,6 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         "fields": [
           "name",
           "posting_date",
-          "stock_entry_type",
-          "remarks",
           "bizhub_stock_operator",
           {
             "items": [
@@ -2559,62 +2525,27 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           }
         ],
         "filters": {
-          "bizhub_source": [
-            "like",
-            "$param.kind:%"
+          "bizhub_input_stock_entry": [
+            "in",
+            "$param.pickups"
           ],
           "company": "$company",
-          "docstatus": 1
+          "docstatus": 1,
+          "purpose": "Material Receipt"
         },
         "id": "output_entries",
         "kind": "list",
         "limit": 1000,
-        "or_filters": [
-          [
-            "Stock Entry Detail",
-            "bizhub_line_key",
-            "like",
-            "%#$param.label"
-          ],
-          [
-            "Stock Entry Detail",
-            "bizhub_line_key",
-            "like",
-            "%#$param.label~%"
-          ],
-          [
-            "Stock Entry Detail",
-            "batch_no",
-            "=",
-            "$param.batch"
-          ]
-        ],
         "order_by": "posting_date asc, name asc",
         "params": [
           {
-            "label": "出片或成品",
-            "name": "kind",
+            "label": "这件实物的领料单号",
+            "name": "pickups",
             "required": true,
-            "type": "enum",
-            "values": [
-              "processing_slice_count",
-              "finished_product"
-            ]
-          },
-          {
-            "label": "实物编号（大写）",
-            "name": "label",
-            "required": true,
-            "type": "string"
-          },
-          {
-            "label": "批次号",
-            "name": "batch",
-            "required": true,
-            "type": "string"
+            "type": "list"
           }
         ],
-        "title": "这件实物的出片或成品入库凭证"
+        "title": "挂在这几张领料单上的再切收片单（同一张领料单领了几件的，看产出行关联键 # 后的实物编号）"
       }
     ],
     "surface": {
@@ -6815,7 +6746,6 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "outstanding_amount",
           "is_return",
           "return_against",
-          "bizhub_deduction_credit",
           "po_no",
           "bizhub_source_key",
           "bizhub_source_message",
@@ -6890,7 +6820,6 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "outstanding_amount",
           "is_return",
           "return_against",
-          "bizhub_deduction_credit",
           "po_no",
           "bizhub_source_key",
           "bizhub_source_message",

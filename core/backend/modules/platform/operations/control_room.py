@@ -504,7 +504,7 @@ def _control_room_now(activity, previous, queue, board, *, dashboard_only=False)
 
 _SCREEN_EVENT_LABELS = {
     "sales_payment": "收款", "sales_return_inbound": "销售退货", "sales_batch": "销售发货",
-    "procurement_batch": "采购到货", "Stock Reconciliation": "库存盘点",
+    "procurement_batch": "采购到货", "Stock Reconciliation": "库存调账",
 }
 
 # 控制室（大屏）按统一口径（所有者 12-05 同意大屏可晚一两分钟）：先给最近算好的一份，ERPNext 有变动、有人看且离上次算

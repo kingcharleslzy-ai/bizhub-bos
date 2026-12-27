@@ -696,6 +696,7 @@ def __getattr__(name: str):
         "_result_is_duplicate",
         "_risk",
         "_wechat_message",
+        "read_in_one_batch",
         "read_together",
     }:
         from . import business_agent_owner as _owner_contract
@@ -1171,7 +1172,7 @@ __all__.extend([
     "compile_human_review_edit", "SemanticCorrectionCompileResult", "_merge_correction_source_evidence",
 ])
 
-__all__.extend(["distinct_answers", "read_together", "answer_case_event_keys"])
+__all__.extend(["distinct_answers", "read_in_one_batch", "read_together", "answer_case_event_keys"])
 __all__.extend(["SourceTimeRule", "source_time_for", "apply_message_time", "is_message_time_field"])
 __all__.extend([
     "FieldDefaultRule", "field_default_for", "ReportHeaderScope", "ReportQuantityRule",

@@ -8,13 +8,15 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 import hashlib
 import json
+import logging
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.config import settings
-from backend.kernel.runtime.public import MASTER_DATA_AUTO_ALIASES_KEY, DocumentKernelError, TradeMasterDataError
+from backend.kernel.runtime.public import MASTER_DATA_AUTO_ALIASES_KEY, DocumentKernelError, TradeMasterDataError, acting_agent
+from backend.modules.platform.agent_attention.public import attention_policy
 from .original_source_read import SourceMessage, load_source_message
 from .public import compiler_policy
 from .compiler_policy import warehouse_event_record_types
@@ -473,13 +475,13 @@ def _overridden(command: dict[str, Any], *kinds: str) -> bool:
 
 
 def _by_duty_desk(command: dict[str, Any], basis: str = "") -> bool:
-    """通用版值班台续办的；``basis`` 是凭什么：source-evidence: 它自己核的，owner-words: 老板的原话。"""
+    """值班台续办、又没让它自己定价的（``desk_settles_price``）；``basis`` 是凭什么：source-evidence: 它自己核的，owner-words: 老板的原话。"""
     actor = str(((command.get("evidence") or {}).get("human_override") or {}).get("actor") or "")
-    return settings.generic_runtime and actor.startswith(f"ai-duty-desk:{basis}")
+    return actor.startswith(f"ai-duty-desk:{basis}") and not attention_policy().desk_settles_price
 
 
 def _human_confirmed(command: dict[str, Any]) -> bool:
-    """命令带人工确认（复核回答覆盖或来源更正）。通用版值班台自己核的不算，凭老板原话办的算：要人看过、要人答的几道（没写单价、先给我看、
+    """命令带人工确认（复核回答覆盖或来源更正）。没让值班台定价的公司，它自己核的不算，凭老板原话办的算：要人看过、要人答的几道（没写单价、先给我看、
     以前已付、个人代付），它补完别的照样停给老板。为什么：客户认不出的单它补上客户，没写的价没人看过就记了（#4945）。"""
 
     return not _by_duty_desk(command, "source-evidence:") and _overridden(command, "human_override", "source_correction")
@@ -914,15 +916,15 @@ def _result_blocking_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
 # 走贸易台账写入分派、写入入口接受 ``confirmed_correction`` 的类型（批次 2B 切内核）。
 
 
-# 同一次读出来的几笔、正在办的那一笔、这一轮刚写成的单（{来源键: 单号}）。写入口只拿到自己那一笔，“账上记过没有”要几笔一起对（#4985）。
+# 同一次读出来的几笔、正在办的那一笔、这一轮刚写成的（{来源键: 回执}）。写入口只拿到自己那一笔，“账上记过没有”要几笔一起对（#4985）。
 READ_TOGETHER: ContextVar[tuple[CompiledCandidateV1, ...]] = ContextVar("read_together", default=())
 _BOOKING: ContextVar[tuple[Any, CompiledCandidateV1, dict[str, Any]] | None] = ContextVar("booking", default=None)
 _JUST_BOOKED: ContextVar[dict[str, Any]] = ContextVar("just_booked", default={})
 
 
-async def read_together(message: Any, *, record_type: str, own: dict[str, Any], shape: Any, **content: Any) -> dict[str, Any]:
+async def read_together(message: Any, *, record_type: str, own: dict[str, Any], shape: Any, beside: str = "", **content: Any) -> dict[str, Any]:
     """问账本“这笔记过没有”（扩展包 ``same_one``）时要带的：``rows`` 同一次读出来的同类几笔、``index`` 是哪一笔；``distinct_from`` 有人答过不是哪几张
-    （答的时候数不一样的不算，``content``）；``redo`` 有人叫它重记；``correct`` 人要更正的那张。``own`` 是这一笔，别的几笔用 ``shape`` 从读数里取。"""
+    （答的时候数不一样的不算，``content``）；``redo`` 有人叫它重记；``correct`` 人要更正的那张。``own`` 是这一笔，别的几笔用 ``shape`` 从读数里取，回 None 的不算。``beside`` 一起摆的另一种：钱有单独一条收款的、有写在货单上当场收的。两张货单各收各的，都记；一条收款、一张当场收钱的单，多半是拍了单子又跟一句“收现金 200”，标出来由账本去问（#5072）。"""
     from .answered_review_execution_service import distinct_answers
     from .business_agent_decision_v2_service import decision_row_payload
     from .source_cluster_store import source_history
@@ -934,24 +936,25 @@ async def read_together(message: Any, *, record_type: str, own: dict[str, Any], 
         return {"rows": [{**own, "messages": [str(message.id)]}], "index": 0, "distinct_from": sorted(denied), "redo": False, "correct": None}
     db, candidate, command = booking
     batch = [(candidate.source_key if item.candidate_ref == candidate.candidate_ref else item.source_key, item.command) for item in READ_TOGETHER.get()
-             if item.record_type == record_type and item.effect == "write" and {*item.source_refs} & {*candidate.source_refs}]
+             if item.effect == "write" and (item.record_type == beside or item.record_type == record_type and {*item.source_refs} & {*candidate.source_refs})]
     for _member, cluster in [] if candidate.source_key in dict(batch) else await source_history(
             source_refs=[f"wechat:{message.id}"], blobs=("result_json",)):  # 人在卡上点的只有这一笔：同批的几笔从读完存下的那份里取
         batch = [(item["source_key"], item["command"]) for item in json.loads(cluster.result_json or "{}").get("compiled") or ()
-                 if item["record_type"] == record_type and item["effect"] == "write"]
+                 if item["record_type"] in (record_type, beside) and item["effect"] == "write"]
         if candidate.source_key in dict(batch):
             break
-    booked = {}
-    for row in await list_decisions(source_kind="wechat", source_id=int(message.id), record_type=record_type, state="consumed"):
-        written = (decision_row_payload(row).get("readback") or {}).get("owner_result") or {}
-        booked[row.source_key] = written.get("payment_ref") or written.get("erp_docname") or booked.get(row.source_key)
+    booked, earlier = {}, await list_decisions(source_keys={candidate.source_key, *dict(batch)}, record_types=[record_type, beside], state="consumed")
+    for key, written in [*((row.source_key, (decision_row_payload(row).get("readback") or {}).get("owner_result") or {}) for row in earlier), *_JUST_BOOKED.get().items()]:
+        booked[key] = written.get("payment_ref") or written.get("cash_ref" if beside else "erp_docname") or booked.get(key)
     rows, mine = [], {*map(str, command["source_message_ids"])}
     for key, said in batch if candidate.source_key in dict(batch) else [(candidate.source_key, command)]:
-        if mine & {*map(str, said["source_message_ids"])}:
+        other = bool(beside) and ("lines" in said["payload"]) != ("lines" in command["payload"])
+        if (other or mine & {*map(str, said["source_message_ids"])}) and (line := own if key == candidate.source_key else shape(said["payload"])) is not None:
             if key == candidate.source_key:
                 index = len(rows)
-            rows.append({**(own if key == candidate.source_key else shape(said["payload"])), "doc": _JUST_BOOKED.get().get(key) or booked.get(key),
-                         "messages": [*map(str, said["source_message_ids"])]})
+            elif not other and beside and booked.get(key) and "lines" in command["payload"]:
+                denied.add(booked[key])
+            rows.append({"doc": booked.get(key), "beside": other, **line, "messages": [*map(str, said["source_message_ids"])]})
     clicked = await _fresh_human_confirmation(db, candidate=candidate, command=command, confirmed=_overridden(command, "human_override", "source_correction"))
     try:
         hinted = (json.loads(message.parsed_data_json or "{}").get("reprocess_audit") or {}).get("owner_hint")
@@ -959,6 +962,16 @@ async def read_together(message: Any, *, record_type: str, own: dict[str, Any], 
         hinted = None
     return {"rows": rows, "index": index, "distinct_from": sorted(denied), "redo": bool(clicked or hinted),
             "correct": await _corrected_ledger_document(db, candidate=candidate, command=command) if clicked else None}
+
+
+async def read_in_one_batch(message: Any, source_ref: str) -> bool:
+    """``source_ref`` 是不是和这条消息同一批读的。人在卡上点一笔、读单整批写，都从账本存着的批次成员里认。"""
+    from .source_cluster_store import list_members
+
+    batches: dict[str, set[int]] = {f"wechat:{message.id}": set(), source_ref: set()}
+    for member in await list_members(source_refs=batches):
+        batches[member.source_ref].add(member.cluster_id)
+    return bool(set.intersection(*batches.values()))
 
 
 async def _invoke_writer(
@@ -2187,6 +2200,21 @@ async def _remember_auto_aliases(
     )
 
 
+async def _resend_waiting(db: AsyncSession, candidate: CompiledCandidateV1) -> None:
+    """这张单刚记上：早先说了付的是它、只能先留作预付的付款，拿存着的原话再送一次，由账本补挂过来（#5041）。为什么：合同在卡上答完才记上，
+    没有别处会再送那笔付款，应付就一直显示没付。先试算，认回的是原来那笔才送：作废过的不能又记出一笔。付款是记账员记的，答卡的人不一定有付款权限。"""
+    from .business_agent_owner_execution import _candidate_from_persisted_decision
+    for named in (*candidate.source_refs, *(ref.rpartition(":")[2] for ref in candidate.source_refs)):  # 读单写消息号，带不带前缀都有
+        for row in await list_decisions(record_type="procurement_payment_evidence", state="consumed", action="write", json_contains=f'"original":"{named}"'):
+            waiting, result = _candidate_from_persisted_decision(row), (json.loads(row.decision_json).get("readback") or {}).get("owner_result") or {}
+            with acting_agent("reader_agent"):
+                sent = await _simulate_writer(db, candidate=waiting, command=waiting.command)
+                if sent.get("payment_ref") == (result.get("payment_ref") or ""):
+                    sent = await _invoke_writer(db, candidate=waiting, command=waiting.command)
+            if error := _result_error(sent):
+                logging.getLogger(__name__).warning("早先留作预付的付款没补挂上 %s：%s", waiting.source_refs, error)
+
+
 async def apply_owner_command(
     db: AsyncSession,
     *,
@@ -2230,7 +2258,7 @@ async def apply_owner_command(
             candidate=candidate,
             command=current.normalized_command,
         )
-        _JUST_BOOKED.set({**_JUST_BOOKED.get(), candidate.source_key: result.get("payment_ref") or result.get("erp_docname")})
+        _JUST_BOOKED.set({**_JUST_BOOKED.get(), candidate.source_key: result})
         await db.flush()
         error = _result_error(result)
         if error:
@@ -2295,6 +2323,10 @@ async def apply_owner_command(
         if nested.is_active:
             await nested.rollback()
         raise
+    try:
+        await _resend_waiting(db, candidate)
+    except Exception:  # 单子已经记上了，补挂没成只记日志：卡上显示失败，老板会再报一遍
+        logging.getLogger(__name__).exception("早先留作预付的付款没补挂上，刚记上的是 %s", candidate.source_refs)
     return OwnerApplyResultV1(
         schema_version="owner_apply_result.v1",
         status="applied",

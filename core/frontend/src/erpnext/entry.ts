@@ -292,7 +292,7 @@ export async function orderLines(scene: EntryScene, name: string): Promise<Order
   }).filter((row: OrderLine) => row.left > 0)
 }
 
-/** 拍照：超过 4MB 或长边超过 2400 像素，用浏览器自带画布缩到长边 2400 像素再传（JPEG），不引第三方压缩库。 */
+/** 拍照：超过 4MB、长边超过 2400 像素，或是苹果手机的 HEIC，用浏览器自带画布缩到长边 2400 像素再传（JPEG），不引第三方压缩库。 */
 export async function downscaleImage(file: File, limitBytes = 4 * 1024 * 1024, edge = 2400): Promise<Blob> {
   if (!file.type.startsWith('image/')) return file
   let bitmap: ImageBitmap
@@ -301,7 +301,7 @@ export async function downscaleImage(file: File, limitBytes = 4 * 1024 * 1024, e
   } catch {
     return file
   }
-  if (file.size <= limitBytes && Math.max(bitmap.width, bitmap.height) <= edge) {
+  if (file.size <= limitBytes && Math.max(bitmap.width, bitmap.height) <= edge && !/hei[cf]/.test(file.type)) {
     bitmap.close()
     return file
   }

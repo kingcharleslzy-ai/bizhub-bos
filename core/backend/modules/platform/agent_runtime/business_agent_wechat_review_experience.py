@@ -481,11 +481,15 @@ def source_recall_review_message_ids(
 
 def _source_recall_scope_payload(
     payload: Mapping[str, Any],
-    *,
+    *merged: Mapping[str, Any],
     recalled_ids: Iterable[int],
     involved_ids: Iterable[int],
 ) -> dict[str, Any]:
     scoped = dict(payload)
+    # 并进来的那几条记的可能是别的单：单子和原因都带上，不然那几张没人看。
+    scoped["documents"] = [list(ref) for ref in dict.fromkeys(
+        tuple(ref) for one in (payload, *merged) for ref in one.get("documents") or ())]
+    scoped["_review_reason"] = "\n".join(dict.fromkeys(filter(None, (one.get("_review_reason") for one in (payload, *merged)))))
     scoped["_review_reason_code"] = (
         payload.get("_review_reason_code") or SOURCE_RECALL_REVIEW_REASON_CODE
     )
@@ -536,6 +540,7 @@ async def open_source_recall_review(
             continue
         merged = _source_recall_scope_payload(
             existing_payload,
+            payload,
             recalled_ids={*existing_recalled, *recalled},
             involved_ids=existing_involved | involved,
         )
@@ -561,6 +566,7 @@ async def rescope_pending_source_recall_review(
     review_id: int,
     recalled_ids: Iterable[int],
     involved_ids: Iterable[int],
+    merged: Iterable[Mapping[str, Any]] = (),
 ) -> None:
     """Rewrite an open recall Review to cover a whole merged incident."""
 
@@ -574,7 +580,7 @@ async def rescope_pending_source_recall_review(
         raise ValueError(f"source_recall_review_not_open:{int(review_id)}")
     review.suggested_data_json = _source_recall_json(
         _source_recall_scope_payload(
-            payload, recalled_ids=recalled_ids, involved_ids=involved_ids
+            payload, *merged, recalled_ids=recalled_ids, involved_ids=involved_ids
         )
     )
     await save_review(review)

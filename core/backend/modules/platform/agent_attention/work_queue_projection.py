@@ -396,7 +396,7 @@ async def collect_work_queue_duty_history(
                                          if part), limit=80),
             # 值班台替所有者改了账（第 1 级）：处理记录里说它替你改了什么（所有者 12-06“动账的事后通知”）。
             reason=task.get("owner_notice") or task.get("summary") or labels.get(str(task.get("outcome")), "已结束"),
-            close_rule="已替你改" if task.get("owner_notice") else labels.get(str(task.get("outcome")), ""),
+            close_rule="没问过你，自己按凭据改的" if task.get("by_itself") else "已替你改" if task.get("owner_notice") else labels.get(str(task.get("outcome")), ""),
             evidence_refs=[str(task["task_id"])],
             source_updated_at=str(task.get("at") or ""), observed_at=observed_at,
         )
@@ -731,7 +731,8 @@ def _standalone_duty_questions(board: Mapping[str, dict[str, Any]], items: list[
             # 所有者结掉的是“这一问”：值班台再问一句（时刻变了）才重新出现。
             source_identity={"status": "known", "source_ref": str(event.get("event_key") or ""),
                              "source_hash": str(event.get("fingerprint") or task.get("at") or ""),
-                             "duty_event_key": event["event_key"], "source_id": event.get("source_id")},
+                             "duty_event_key": event["event_key"], "source_id": event.get("source_id"),
+                             **({"untaken": True} if event.get("untaken") else {})},
             answer_binding={"requires_judgment": True},
         )
         if task["state"] in ("dev", "paused", "technical"):
@@ -907,8 +908,8 @@ async def _native_work_items(observed_at: str) -> list[dict[str, Any]]:
 
     from backend.routers.auth import current_authenticated_actor
 
-    # 通用档案按本人凭证读待办（ToDo 自带权限按人分）：各人读到的各算各的，不合并给别人。
-    reader = current_authenticated_actor() if settings.generic_runtime else None
+    # 按本人凭证读待办（ToDo 自带权限按人分）：各人读到的各算各的，不合并给别人。
+    reader = current_authenticated_actor()
     items = []
     for todo in await _QUEUE_SCANS.run(
         ("todos", current_acting_agent(), _QUEUE_SCANS.generation, *((reader,) if reader else ())),

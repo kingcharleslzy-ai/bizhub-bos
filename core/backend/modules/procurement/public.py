@@ -23,11 +23,11 @@ def agent_contracts(*, identifier_grammar):
     from backend.modules.trade_core.public import structure_movement_party
 
     return AgentContribution(module_id="procurement", records=(
-        *movement_record_specs({"purchase_receipt": "采购收货，有采购订单的对订单，没有订单照送货单记；退给供应商的货、委外加工也先用这一种，写明不是收货"}, party="supplier",
-                               owner_master_data=structure_movement_party, fields=("tracking_no", "not_receipt"),
-                               line_fields=("rate", "warehouse", "rejected_qty", "rejected_warehouse", "batch_no", "serial_nos")),
+        *movement_record_specs({"purchase_receipt": "采购收货，有采购订单的对订单，没有订单照送货单记；外包师傅、临时工的工钱也是这一种；退给供应商的货、委外加工也先用这一种，写明不是收货"}, party="supplier",
+                               owner_master_data=structure_movement_party, fields=("tracking_no", "not_receipt", "paid_by"),
+                               line_fields=("kind", "rate", "warehouse", "rejected_qty", "rejected_warehouse", "batch_no", "serial_nos")),
         *movement_record_specs({"purchase_order": "采购订单：我们下给供应商的单。新订单、改原来那张、整张不要了都用这一种"}, party="supplier",
-                               owner_master_data=structure_movement_party, fields=("action", "due_date"), line_fields=("rate", "due_date"))))
+                               owner_master_data=structure_movement_party, fields=("action", "due_date"), line_fields=("kind", "rate", "due_date"))))
 
 
 __all__.append("agent_contracts")

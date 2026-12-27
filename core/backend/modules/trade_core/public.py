@@ -386,10 +386,10 @@ def __getattr__(name):
     if name in {"Movement", "NativeAction", "record_movement"}:
         from . import native_fulfillment
         return getattr(native_fulfillment, name)
-    if name in {"AS_ASKED", "NOT_BOOKED", "NeedsAnswer", "ROUNDING_TAIL", "book", "filled", "ledger_party", "record_waybill", "refused", "structure_movement_party"}:
+    if name in {"AS_ASKED", "NOT_BOOKED", "NeedsAnswer", "ROUNDING_TAIL", "book", "carry_out", "filled", "ledger_party", "record_waybill", "refused", "structure_movement_party"}:
         from . import native_direct
         return getattr(native_direct, name)
     raise AttributeError(name)
 
 
-__all__ += ["AS_ASKED", "Movement", "NOT_BOOKED", "NativeAction", "NeedsAnswer", "ROUNDING_TAIL", "book", "filled", "ledger_party", "refused", "record_movement", "record_waybill", "structure_movement_party", "tax_invoice_is_effective"]
+__all__ += ["AS_ASKED", "Movement", "NOT_BOOKED", "NativeAction", "NeedsAnswer", "ROUNDING_TAIL", "book", "carry_out", "filled", "ledger_party", "refused", "record_movement", "record_waybill", "structure_movement_party", "tax_invoice_is_effective"]

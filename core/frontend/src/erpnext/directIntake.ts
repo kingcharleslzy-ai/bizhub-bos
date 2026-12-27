@@ -21,12 +21,12 @@ export const DIRECT_INTAKE_DECLARED = declared?.enabled === true
 export const canDirectIntake = computed(() => DIRECT_INTAKE_DECLARED && isAuthenticated()
   && Boolean(erpnextBoot.value?.default_company) && Boolean(erpnextBoot.value?.bizhub_page_write))
 
-// 和后端收件口同一份限额与格式（message_store.submit_originals、erpnext_attachments.MAX_*）。
+// 和后端收件口同一份限额与格式（message_store.submit_originals、MAX_SUBMISSION_BYTES）。
 export const INTAKE_MAX_FILES = 10
 export const INTAKE_MAX_FILE_BYTES = 10 * 1024 * 1024
-export const INTAKE_MAX_TOTAL_BYTES = 12 * 1024 * 1024
+export const INTAKE_MAX_TOTAL_BYTES = 40 * 1024 * 1024
 export const INTAKE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.heic', '.gif', '.bmp', '.tif', '.tiff',
-  '.pdf', '.xml', '.ofd', '.xls', '.xlsx', '.csv', '.wav'] as const
+  '.pdf', '.xml', '.ofd', '.xls', '.xlsx', '.csv', '.wav', '.doc', '.docx', '.wps', '.rtf', '.ppt', '.pptx'] as const
 export const INTAKE_ACCEPT = ['image/*', ...INTAKE_EXTENSIONS].join(',')
 
 function newRequestId(): string {
@@ -46,7 +46,7 @@ export function intakeProblem(files: File[]): string {
   const big = files.find((file) => file.size > INTAKE_MAX_FILE_BYTES || !file.size)
   if (big) return big.size ? `“${big.name}”超过 10 MB` : `“${big.name}”是空文件`
   const total = files.reduce((sum, file) => sum + file.size, 0)
-  if (total > INTAKE_MAX_TOTAL_BYTES) return '这一批合计超过 12 MB，请分两次投'
+  if (total > INTAKE_MAX_TOTAL_BYTES) return '这一批合计超过 40 MB，请分两次投'
   return ''
 }
 

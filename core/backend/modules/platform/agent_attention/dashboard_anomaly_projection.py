@@ -135,8 +135,11 @@ class ModuleAnomalyHistoryItem(ControlRoomAttentionBrief):
 async def get_module_anomaly_history(db, *, module: str | None, offset: int = 0, limit: int = 26):
     """模块已结束的异常和关注：只读 ERPNext 已关闭、已取消的编号待办（旧 SQLite 观察历史表已封存，不再读）。"""
     _ = db
-    rows = sorted(await read_native_anomaly_history(module), key=lambda row: str(row.get("resolved_at") or ""), reverse=True)
-    return rows[offset:offset + limit]
+    from .native_todo_reader import close_reasons
+
+    rows = sorted(await read_native_anomaly_history(module), key=lambda row: str(row.get("resolved_at") or ""), reverse=True)[offset:offset + limit]
+    why = await close_reasons([row["evidence"]["todo"] for row in rows])
+    return [{**row, "resolution_reason": why.get(row["evidence"]["todo"], "")} for row in rows]
 
 async def read_native_anomaly_history(module: str | None) -> list[dict[str, Any]]:
 
@@ -165,8 +168,6 @@ async def read_native_anomaly_history(module: str | None) -> list[dict[str, Any]
             "status": "resolved", "lifecycle_status": "resolved",
             "lifecycle_label": "待办已取消" if cancelled else "待办已关闭",
             "title": item["label"], "body": item["reason"], "anomaly_reason": item["reason"],
-            "resolution_reason": next((line for line in item["reason"].splitlines()
-                                       if line.startswith(("关闭依据：", "关闭原因："))), ""),
             "route": module_route(owner) or "/desk/todo", "first_seen_at": item["opened_at"],
             "incident_started_at": item["opened_at"], "resolved_at": item["modified"],
             "close_evidence_type": "erpnext_todo_cancelled" if cancelled else "erpnext_todo_closed",

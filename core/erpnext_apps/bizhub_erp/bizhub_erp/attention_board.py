@@ -19,16 +19,18 @@ import re
 
 import frappe
 
+from bizhub_erp.bank_proof_attention import owner_overrides
+
 TODO_FIELDS = [
     "name", "bizhub_todo_key", "status", "description", "priority", "reference_type", "reference_name",
-    "allocated_to", "date", "creation", "modified", "bizhub_attention_since", "bizhub_watch_reason", "_user_tags",
+    "allocated_to", "assigned_by", "date", "creation", "modified", "bizhub_attention_since", "bizhub_watch_reason", "_user_tags",
 ]
 OPEN_LIMIT = 5000
 COMMENT_LIMIT = 2000
 KINDS = ("异常", "关注", "待审")
 TAB_LABELS = {"todo": "要你处理", "duty": "值班台在办", "anomaly": "异常", "watch": "关注"}
 OTHER_MODULE = "__other__"
-# 和值班台同一口径：领取后 30 分钟内有进展才算还在办；同一份待办在最近一次实质进展之后领了 3 次没推进就算停住。
+# 和值班台同一口径：领取后 30 分钟内有进展才算还在办。停没停手由值班台自己数、自己记，这里只认它的记号。
 DUTY_LEASE = timedelta(minutes=30)
 DUTY_STALL_LIMIT = 3
 DUTY_EVENT_KINDS = {"wechat_review", "mail_review", "wechat_technical_failure", "mail_technical_failure"}
@@ -36,7 +38,7 @@ DUTY_EVENT_KINDS = {"wechat_review", "mail_review", "wechat_technical_failure", 
 # 网页里的正则 \b 只认英文字母数字，Python 默认连汉字也算字，所以一律带 re.ASCII。
 _EVENT_MARK = re.compile(r'data-bizhub-duty-event="([^"]*)"')
 _DUTY_MARK = re.compile(r'data-bizhub-duty="([^"]*)"')
-_HELD_MARK = re.compile(r"data-bizhub-held")  # 老板把这件交给某个人、或收回自己办（下面的 hand_over 记的）
+_REVIEW_MARK = re.compile(r'data-bizhub-review="([^"]*)"')  # 待审自己的那几栏（后台 review_todo_store 存的）
 _BREAK = re.compile(r"<br\s*/?>", re.I)
 _BLOCK_END = re.compile(r"</(p|div|li)>", re.I)
 _TAG = re.compile(r"<[^>]*>")
@@ -44,9 +46,9 @@ _UNESCAPE_MD = re.compile(r"\\([\\`*_])")
 _DUTY_SOURCE_KEY = re.compile(r"^duty:(wechat|mail):\d+$", re.A)
 _REVIEW_REF = re.compile(r"\b(wechat|mail)-review:((?:\d+:)*\d+)\b", re.A)
 _MAIL_ROUND = re.compile(r"^mail-review:\d+:(\d+)$", re.A)
-_REVIEW_SOURCE = re.compile(r"^(?:(?:wechat|mail)-review|expense-claim):", re.A)
+_REVIEW_SOURCE = re.compile(r"^(?:(?:wechat|mail)-review|expense-claim|mail-lost):", re.A)
 _SOURCE_NUMBER = re.compile(r"^[1-9]\d*$", re.A)
-_FIELD_PREFIX = re.compile(r"^(对象|事项|原因|说明|处理意见|结果|来源|关闭原因|原备注) *: *", re.M)
+_FIELD_PREFIX = re.compile(r"^(对象|事项|原因|说明|处理意见|结果|来源|原备注) *: *", re.M)
 _OWNER_PREFIX = re.compile(r"^[^：]{1,12}：")
 _TZ_SUFFIX = re.compile(r"(?:Z|[+-]\d\d:\d\d)$")
 
@@ -201,7 +203,7 @@ def related_todo_keys(item):
 def parse_comment(row, owner):
 	content = str(row.get("content") or "")
 	text = plain_text(content)
-	author = str(row.get("comment_email") or "")
+	author = str(row.get("owner") or "")  # 谁说的看评论真正是哪个账号建的，署名（comment_email）能随便填
 	base = {"todo": row["reference_name"], "at": _str(row["creation"]), "author": author}
 	if _DUTY_MARK.search(content):
 		meta = marked_json(content, _DUTY_MARK)
@@ -209,14 +211,25 @@ def parse_comment(row, owner):
 			return None
 		body = meta["text"] if isinstance(meta.get("text"), str) else _OWNER_PREFIX.sub("", text, count=1)
 		return {**base, "tag": _str(meta.get("t")), "meta": meta, "text": body}
-	if author in owner and _HELD_MARK.search(content):
-		return {**base, "tag": "held", "meta": {}, "text": text}
 	if author in owner and text:
 		return {**base, "tag": "owner", "meta": {"t": "owner"}, "text": text}
 	return None
 
 
+def kept_by_person(rows, owner, desk) -> bool:
+	"""老板收回自己办、或交给了某个人：只看待办派给谁、谁派的（谁改派就记谁，native_attention.note_assigner）。
+	和后台 duty_todo_store.kept_by_person 同一条，改一处要一起改。
+
+	为什么：以前网页往留言里藏记号，在账本后台直接改派的没有，同一件事两边说法不一（所有者 12-27“一件事只有一份数据”，#5098）。
+	待审、交办这几种只在老板和值班台之间来回，派在别人名下就是交出去了；各模块自己的提醒本来就派给车间、仓库的人，值班台照旧去核。"""
+	return any(row["status"] == "Open" and row.get("allocated_to") and row["allocated_to"] not in desk and (
+		row.get("assigned_by") in owner or row["allocated_to"] not in owner and (
+			_REVIEW_SOURCE.match(row["bizhub_todo_key"]) or row["bizhub_todo_key"].startswith(("handover:", "duty:")))) for row in rows)
+
+
 def _timeline(item, comments, sources):
+	if item.get("kept"):
+		return []  # 交给人、收回自己办的，值班台前面问的、办的都翻篇，按“等这个人点”算，不再说值班台在办
 	names = {row["name"] for row in item["rows"]}
 	since = item["since"].replace("T", " ")[:19]
 	picked = []
@@ -230,28 +243,13 @@ def _timeline(item, comments, sources):
 			comment["tag"] == "owner" and comment["todo"] in (sources or ())
 		):
 			picked.append(comment)
-	picked.sort(key=lambda comment: comment["at"])
-	# 老板交给了某个人、或收回自己办：值班台前面问的、他前面答的都翻篇，按“等这个人点”重新算，不再说值班台在办。
-	return picked[max((index + 1 for index, comment in enumerate(picked) if comment["tag"] == "held"), default=0):]
+	return sorted(picked, key=lambda comment: comment["at"])
 
 
-def _stall(timeline):
-	attempts: dict[str, dict] = {}
-	count, paused_at = 0, ""
-	for comment in reversed(timeline):
-		if comment["meta"].get("stalled") is True:
-			count = max(count, DUTY_STALL_LIMIT)
-			paused_at = paused_at or comment["at"]
-		if comment["tag"] in ("note", "ask", "result", "owner"):
-			break
-		if comment["tag"] != "claim":
-			continue
-		run = attempts.setdefault(comment["todo"], {"count": 0, "latest": comment["at"]})
-		run["count"] += 1
-		count = max(count, run["count"])
-		if run["count"] == DUTY_STALL_LIMIT and not paused_at:
-			paused_at = run["latest"]
-	return count, paused_at
+def _stall(timeline) -> str:
+	"""停手的时刻，没停是空。以前这里照留言再数一遍，和值班台数的不一样：页面说停了，它还在领。"""
+	last = next((comment for comment in reversed(timeline) if comment["tag"] in ("claim", "release", "ask", "result", "owner")), None)
+	return last["at"] if last and last["meta"].get("stalled") is True else ""
 
 
 def reply_todo(item, owner) -> str:
@@ -292,8 +290,7 @@ def duty_work_of(item, comments, sources, now):
 	if item["status"] != "Open":
 		return None
 	timeline = _timeline(item, comments, sources)
-	_, paused_at = _stall(timeline)
-	if paused_at:
+	if paused_at := _stall(timeline):
 		return {"state": "paused", "text": "值班台连续尝试未推进，已暂停重领。", "at": paused_at}
 	latest = list(reversed(timeline))
 	result = next((comment for comment in latest if comment["tag"] == "result"), None)
@@ -314,8 +311,11 @@ def duty_work_of(item, comments, sources, now):
 	if item["technical"]:
 		return technical
 	last_claim = next((comment for comment in latest if comment["tag"] == "claim"), None)
-	after = {"state": "working", "text": "已提交，等待值班台接手", "at": reply["at"]} if (
-		reply and instructed and (not last_claim or reply["at"] > last_claim["at"])
+	fresh = reply and instructed and (not last_claim or reply["at"] > last_claim["at"])
+	# 交办的件从交出去到办完都算值班台在办：还没领的、领过没办完时限过了等着再领的都一样。为什么：以前落到最后一律算异常，
+	# 老板每交办一件，大屏就先多一个红点，排队多久挂多久（样板机 12-27，#5043）。
+	after = {"state": "working", "text": "已提交，等待值班台接手", "at": reply["at"] if fresh else item["since"]} if (
+		fresh or item["key"].startswith("handover:") and not item.get("kept")
 	) else None
 	mark = next((comment for comment in latest if comment["tag"] in ("claim", "release", "ask", "result")), None)
 	if mark and mark["tag"] == "claim":
@@ -347,6 +347,10 @@ def tab_of(item, work, asking, handled, with_todo=True):
 		return "watch"
 	if item["review"]:
 		return ("todo" if item.get("waiting") else "duty") if with_todo else None
+	# 老板自己交办的事不是系统查出来的异常：改派给财务、收回自己办的，就是等人办，和待审单改派以后摆在同一栏。
+	# 为什么：以前落到最后一律算异常，他每改派一件，大屏就多一个红点（样板机 12-27，#5043）。
+	if item["scope"] == "handover":
+		return "todo" if with_todo else None
 	return "anomaly"
 
 
@@ -376,19 +380,48 @@ def owner_users():
 _DUTY_ROLES = ("BizHub 值班台", "BizHub 任务服务")
 
 
-def _assigned_to_person(rows, owner):
-	"""这件待审派给了人，不是派给值班台。先认所有者：老板本人也可能兼着值班角色。"""
-	users = {row["allocated_to"] for row in rows if row["status"] == "Open" and row.get("allocated_to")}
-	return bool(users & owner) or bool(users - set(frappe.get_all("Has Role", filters={
-		"parent": ["in", sorted(users)], "parenttype": "User", "role": ["in", _DUTY_ROLES]}, pluck="parent")))
+def _duty_users() -> set:
+	return set(frappe.get_all("Has Role", filters={"parenttype": "User", "role": ["in", _DUTY_ROLES]}, pluck="parent"))
+
+
+# 值班台自己记的这几种毛病，隔几分钟再试也好不了，要人来换钥匙、补权限。
+_AWAY_CAUSES = {"no_model_key", "no_vision", "cli_auth_expired", "api_auth_expired", "task_permission"}
+
+
+def _awaits_click(row, chosen) -> bool:
+	"""这张只等人点一下，值班台不领：老板选了“每张都先给我看”的那类（``chosen`` 是他改过的开关），或单上写着要人看过、
+	不是收货。照单上本来就有的几栏和现在的开关判，不另记记号：另记的，换版前就停着的、他后来才改开关的都没有，就没人管了。
+	和后台 review_todo_store.awaits_click 是同一条，改一处要一起改。"""
+	stored = marked_json(row.get("description"), _REVIEW_MARK) or {}
+	if float(chosen.get(f"agent_runtime/confirm_first:{stored.get('suggested_type') or stored.get('decision_type')}") or 0):
+		return True
+	try:
+		payload = json.loads(stored.get("suggested_data_json") or stored.get("final_data_json") or "{}")
+	except ValueError:
+		return False
+	return isinstance(payload, dict) and (bool(((payload.get("editable_owner_command") or {}).get("payload") or {}).get("not_receipt")) or any(
+		isinstance(risk, dict) and risk.get("code") == "confirm_before_write" for risk in payload.get("risks") or ()))
+
+
+def desk_away(now, owner, desk) -> bool:
+	"""值班台这会儿不在办：老板按了暂停、30 分钟没有正常心跳、钥匙失效、模型看不了图。待审一律挂老板名下，在办时它先去查，
+	不在办就得摆给老板，不能停着没人管。记号就是它留在心跳待办下的评论，这里直接读，不另存。"""
+	todos = frappe.get_all("ToDo", filters={"bizhub_todo_key": "duty:desk:consumer-heartbeat"}, pluck="name")
+	rows = frappe.get_all("Comment", filters={"reference_doctype": "ToDo", "reference_name": ["in", todos], "comment_type": "Comment",
+		"owner": ["in", sorted(owner | desk)]}, fields=["content"], order_by="creation desc, name desc", limit=50) if todos else []
+	marks = [mark for row in rows if (mark := marked_json(row.content, _DUTY_MARK))]
+	beat = next((mark for mark in marks if mark.get("t") == "consumer_heartbeat" and not mark.get("job")), {})
+	control = next((mark for mark in marks if mark.get("t") == "duty_control"), {})
+	last = _instant(beat.get("last_success_at"))
+	return control.get("state") == "paused" or beat.get("failure_category") in _AWAY_CAUSES or not last or now - last > DUTY_LEASE
 
 
 @frappe.whitelist()
-def hand_over(todo: str, to: str, words: str, held: bool = False) -> str:
+def hand_over(todo: str, to: str, words: str) -> str:
 	"""老板把一件待办连同他的话交给 ``to``（收回来就是交给他自己），按点的人本人的权限一次办完；网页按钮、总管确认卡同一处。
 
 	官方“分派”会另开一条待办，这里要改派原来那条（来回说的话都挂在上面），它顺手共享来件那一步就得自己补：邮件只有
-	绑了那个邮箱的人看得到，不共享，接手的人连是哪封都不知道（#4823）。``held``：不是说给值班台的话，只记交给了谁。"""
+	绑了那个邮箱的人看得到，不共享，接手的人连是哪封都不知道（#4823）。"""
 	from frappe.desk.form.utils import add_comment
 	from frappe.share import add as share
 
@@ -406,10 +439,18 @@ def hand_over(todo: str, to: str, words: str, held: bool = False) -> str:
 	if to != user and doc.reference_type == "Communication" and frappe.db.get_value(
 			"Communication", doc.reference_name, "communication_medium") == "Email":
 		share("Communication", doc.reference_name, to, read=1, write=1)
-	said = add_comment("ToDo", todo, f'<p data-bizhub-held="1">{content}</p>' if held else content, user, user)
-	if doc.allocated_to != to:
-		doc.allocated_to = to
-		doc.save()
+	said = add_comment("ToDo", todo, content, user, user)
+	# 值班台那件管着几张单的，连单一起派过去：单还挂在老板名下，接手的人看不到、也点不了；收回过的单还挂在他名下，值班台也不敢碰。
+	# 本来就在他名下的收回自己办，派给谁没变，所以“谁派的”在这里写明。
+	for name in frappe.get_all("ToDo", pluck="name", filters={"status": "Open", "name": ["!=", todo], "bizhub_todo_key": [
+			"in", [key for key in related_todo_keys({"rows": [doc.as_dict()]}) if _REVIEW_SOURCE.match(key)]]}):
+		review = frappe.get_doc("ToDo", name)
+		if to != user and review.reference_type == "Communication":
+			share("Communication", review.reference_name, to, read=1, write=1)
+		review.allocated_to, review.assigned_by = to, user
+		review.save()
+	doc.allocated_to, doc.assigned_by = to, user
+	doc.save()
 	return said.name
 
 
@@ -426,7 +467,7 @@ def board(require_reference=False, *, owner=None, now=None):
 				   None, OPEN_LIMIT) if task_keys else []
 	names = list(dict.fromkeys(row["name"] for row in [*opened, *closed]))
 	comment_rows = list(reversed(_rows(
-		"Comment", ["name", "content", "comment_email", "creation", "reference_name"],
+		"Comment", ["name", "content", "owner", "creation", "reference_name"],
 		{"reference_doctype": "ToDo", "comment_type": "Comment", "reference_name": ["in", names]},
 		"creation desc, name desc", COMMENT_LIMIT,
 	))) if names else []
@@ -447,9 +488,26 @@ def board(require_reference=False, *, owner=None, now=None):
 	by_key = {item["key"]: item for item in items}
 	review_sources = {item["key"]: [key for key in related_todo_keys(item) if _REVIEW_SOURCE.match(key)]
 					  for item in items if item["scope"] == "duty"}
-	source_names = {key: {row["name"] for source in sources for row in (by_key.get(source) or {}).get("rows", [])}
-					for key, sources in review_sources.items()}
+	source_rows = {key: [row for source in sources for row in (by_key.get(source) or {}).get("rows", [])]
+				   for key, sources in review_sources.items()}
+	source_names = {key: {row["name"] for row in rows} for key, rows in source_rows.items()}
 	handled = {key for sources in review_sources.values() for key in sources}
+	desk = _duty_users()
+	away, chosen = desk_away(now, owner, desk), owner_overrides()
+	for item in items:
+		item["kept"] = kept_by_person([*item["rows"], *source_rows.get(item["key"], [])], owner, desk)
+	freed: set[str] = set()  # 值班台领过、现在没在办的单：不再并在它那件里，一张张摆回给人点
+	stalled: set[str] = set()
+	for item in items:
+		reviews = [key for key in review_sources.get(item["key"], []) if key in by_key]
+		timeline = _timeline(item, comments, source_names.get(item["key"]))
+		working = duty_work_of(item, comments, source_names.get(item["key"]), now) or {}
+		if reviews and item["review"] and not working.get("until") and working.get("state") != "dev" and not asking_of(
+				item, comments, owner, source_names.get(item["key"])) and (away or _stall(timeline) or item["kept"]):
+			freed.update(reviews)
+			stalled.update(reviews if _stall(timeline) else ())
+			handled.add(item["key"])
+	handled -= freed
 	for item in items:
 		sources = source_names.get(item["key"])
 		asking = asking_of(item, comments, owner, sources)
@@ -459,16 +517,18 @@ def board(require_reference=False, *, owner=None, now=None):
 		))):
 			asking = None
 		work = None if asking else duty_work_of(item, comments, sources, now)
-		# 员工交的报销，和消息、邮件读出来派给人点的单（通用版派给老板，老板可以改派给财务），值班台没正领着的，直接进“要你处理”：问过他的、
-		# 他在手机上答过还没人接的、值班台停住的都能直接点，不用等值班台（#4945）。
-		# 只认这一种：库存核对这类待审是值班台去核的，派在谁名下都不算等人点。
-		# 报销还多认两种：值班台记不了、回头请他点批准的（这时挂在值班台名下），和早先开成“异常”的。
-		claim = item["key"].startswith("expense-claim:")
-		item["waiting"] = bool((claim or item["review"]) and _REVIEW_SOURCE.match(item["key"]) and not item["technical"] and not (work or {}).get("until")
-			and not any(comment["tag"] == "result" for comment in _timeline(item, comments, sources)) and (claim and asking or _assigned_to_person(item["rows"], owner)))
+		# 消息、邮件读出来停着的单一律挂在老板名下，摆不摆给人看值班台现在在不在办：在办的先由它去查，查不清会问；只等人点的、
+		# 它停了手的、不在办的、老板交给财务或收回自己办的，进“要你处理”，都能直接点（#4945、#5043）。
+		# 只认这几种编号：库存核对这类待审是值班台去核的，派在谁名下都不算等人点。员工报销、没收下的信从来就等老板看，他交给值班台的才先不摆。
+		timeline = _timeline(item, comments, sources)
+		holders = {row["allocated_to"] for row in item["rows"] if row["status"] == "Open" and row.get("allocated_to")}
+		claim = item["key"].startswith(("expense-claim:", "mail-lost:"))
+		item["waiting"] = bool((claim or item["review"]) and _REVIEW_SOURCE.match(item["key"]) and not item["technical"] and not (work or {}).get("until") and (
+			away or item["kept"] or item["key"] in freed or _awaits_click(item["rows"][0], chosen)
+			or claim and not any(comment["tag"] == "result" for comment in timeline) and (asking or holders & owner)))
 		work = None if item["waiting"] else work
 		item.update({
-			"asking": asking, "work": work, "stall": _stall(_timeline(item, comments, sources))[0],
+			"asking": asking, "work": work, "stall": DUTY_STALL_LIMIT if item["key"] in stalled or _stall(timeline) else 0,
 			"handled": item["key"] in handled, "review_sources": review_sources.get(item["key"], []),
 			"reply_todo": reply_todo(item, owner),
 			"tab": tab_of(item, work, asking, item["key"] in handled),

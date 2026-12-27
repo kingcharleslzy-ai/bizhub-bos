@@ -13,7 +13,7 @@ import json
 import os
 import re
 import sqlite3
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import plistlib
 import subprocess
 
@@ -379,7 +379,8 @@ async def run_office_archive_sync(profile, transport, erp, *, services, apply=Fa
                 await todo(erp, ["office-sync:offline:" + source.code], "", close="设备恢复同步了", apply=apply)
                 state.execute("INSERT OR REPLACE INTO heartbeat VALUES (?,?)", (source.code, date.today().isoformat()))
                 state.commit()
-                results.append({"source": source.code, "status": "synced", "changed": len(fresh)})
+                results.append({"source": source.code, "status": "synced", "changed": len(fresh), "limit_mb": transport.max_file_bytes >> 20,
+                                "too_large": [f"{source.label}的 {PureWindowsPath(row['windows_path']).name}（{int(row['size_bytes']) >> 20} MB）" for row in transport.too_large]})
             if apply:
                 try:
                     from .archive_search_service import refresh_archive_search_index

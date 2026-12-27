@@ -10,3 +10,7 @@ execute:from bizhub_erp.prepared_reports import REPORTS; frappe.db.set_value("Re
 execute:frappe.db.set_value("Report", "Customer Totals Reconciliation", "prepared_report", 0)
 # 已有站点补关官方 AI 助手（#4825）；新装的站点在 hooks 的 after_sync 里关。
 execute:from bizhub_erp.production_permissions import close_builtin_assistant; close_builtin_assistant()
+# 已经开着的退货案按正式单据核一遍（#5027）：货和红字都齐的当场关。末尾的号加一就再核一次；#2 起“等货回来”的待办也核（#5041）。
+execute:from bizhub_erp.return_claims import settle_open_cases; settle_open_cases() #2
+# 收付款的流水号栏只放真的流水号（#5090）：以前没号就塞内部编号，新程序不再认那些开头，老的一次清空。只清带冒号、又是照这张单自己的来源键抄的；账本自动写的备注里抄着它的那一行也去掉。
+execute:frappe.db.sql("update `tabPayment Entry` set remarks = if(custom_remarks, remarks, regexp_replace(remarks, concat('\\n[^\\n]*\\\\Q', reference_no, '\\\\E[^\\n]*'), '')), reference_no = null where reference_no like '%:%' and (locate(reference_no, bizhub_source_key) or reference_no like 'bizhub:%')")

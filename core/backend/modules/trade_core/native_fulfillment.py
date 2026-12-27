@@ -15,6 +15,11 @@ Identifier = Annotated[str, Field(min_length=1, max_length=140, pattern=r"^[^/?#
 Quantity = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=6, allow_inf_nan=False)]
 
 
+def given_free(row: dict[str, Any]) -> bool:
+    """单价 0 是白送，不是没填：账本勾的“免费”，或全额折扣（我们自己记白送就这么写，见 ``free_line_fields``）。"""
+    return bool(row.get("is_free_item")) or not row.get("rate") and float(row.get("discount_percentage") or 0) == 100
+
+
 class Line(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     line: Identifier | None = None
@@ -22,6 +27,7 @@ class Line(BaseModel):
     item_code: Annotated[str, Field(min_length=1, max_length=140)] | None = None
     item_name: Annotated[str, Field(min_length=1, max_length=140)] | None = None
     new_item: bool = False
+    kind: Literal["goods", "service"] | None = None  # 要管库存的货，还是人工、运费这类；看不出是空的，建新的那一刻问
     uom: Annotated[str, Field(min_length=1, max_length=140)] | None = None
     rate: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=6)
     qty: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=6)
@@ -51,6 +57,10 @@ class Movement(BaseModel):
     not_receipt: Literal["return_to_supplier", "subcontract"] | None = None
     billed: Literal["swap", "keep"] | None = None  # 收货：发票先来、按票面补记过应付的，换成这张收货单的，还是另外一笔
     allowance_total: Quantity | None = None
+    received_amount: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)  # 这张单上的，当场就收了的钱
+    paid_by: str | None = None  # 收货：自己人先垫的钱，垫的是谁
+    payment_method: str | None = None
+    reference_no: str | None = None
     action: Literal["new", "change", "cancel"] = "new"  # 订单：新的、改原来那张、整张不要了
     due_date: date | None = None
     lines: list[Line] = Field(default_factory=list, max_length=100)
@@ -235,7 +245,7 @@ class NativeAction:
             if line.line not in originals:
                 raise ValueError(f"原单 {request.original} 缺少所选行")
             source = originals[line.line]
-            if source.get("rate") is None or (not source["rate"] and not source.get("is_free_item")):
+            if source.get("rate") is None or (not source["rate"] and not given_free(source)):
                 raise ValueError(f"原单 {request.original} 上的 {source.get('item_name') or source.get('item_code') or '这一行'} 缺单价")
         return originals
 
@@ -293,7 +303,7 @@ class NativeAction:
                 available = min(available, ordered - quantity_decimal(source.get(self.progress) or 0, allow_zero=True))
             if available > ordered or line.qty + line.rejected_qty > available:
                 raise ValueError(self.short_of(row, request.original, available, line))
-            rate = quantity_decimal(source.get("rate"), allow_zero=bool(source.get("is_free_item")))
+            rate = quantity_decimal(source.get("rate"), allow_zero=given_free(source))
             if rate != quantity_decimal(row.get("rate"), allow_zero=True):
                 raise ValueError(f"{what} 单价发生变化")
             qty = -line.qty if self.is_return else line.qty
@@ -459,6 +469,7 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
 
     from backend.architecture.profile_registry import get_runtime_registry
     from backend.config import settings
+    from backend.kernel.runtime.public import current_acting_agent
     from . import native_direct as direct, native_orders as orders, native_returns as returns
 
     resolve = get_runtime_registry().resolve_capability
@@ -483,10 +494,11 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
     # 照片和后补的一句话是同一批里的几条消息，都挂到单上。记账前先取好：记成以后再取，取不到会把已记成的单报成没记上。
     numbers = sorted({int(message.id), *(int(value) for value in payload.get("source_message_ids") or [])})
     sources = {} if dry_run else await store.get_messages(numbers)
+    photos = [source for source in sources.values() if (source.source or {}).get("media")]
     erp, evidence, company = resolve(ledger, "ErpClient").from_settings(), [], settings.erpnext_company
     party_role = direct.DIRECT.get(record_type, ("customer",))[0]
     ordering, crediting = action.target in orders.ORDERS, action.target == "Sales Invoice"  # 后者只减应收、不动货：折让，或货还没到的退货
-    name, recorded, booked, told, original, guessed = None, False, {}, "", None, []
+    name, recorded, booked, told, original, guessed, cash, receipt = None, False, {}, "", None, [], "", ""
     try:
         grant = not dry_run or (await erp.read_method_get(
             "frappe.client.has_permission", doctype=action.target, docname="", perm_type="create")).get("has_permission")
@@ -507,10 +519,11 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
             request.occurrence = f"wechat:{message.id}:" + digest_json(sorted(
                 [line.item_code or line.item_name or line.line, str(line.qty and line.qty.normalize())] for line in request.lines))
             key = action.key(company, party, request) + (":ahead" if crediting and record_type == "sales_return" else "")
-            masters, money, doc, complete = [], None, None, False
+            masters, money, doc, claim = [], None, None, None
             # 先认这次是不是记过，没记过才去找原单：刚好发完、退完以后再回头找，原单上已经没有余量，会认不出来。
             seen = await direct.seen_before(erp, request, message, target=action.target, company=company, party=party,
                                             day=direct.business_day(payload, message, original), key=key)
+            collect = partial(direct.take_cash, erp, request, message, db=db, party=party, key=key, seen=seen)
             changed = ordering and seen.get("kind") == "number"  # 同一个订单号、写的不一样：说清哪里不一样，下面选上那张就能改
             if seen["status"] == "ask" and not changed and seen["kind"] not in ("paper", "alike"):
                 raise direct.likely_recorded(seen, action.target)
@@ -522,7 +535,7 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
                 if record_type not in direct.DIRECT:
                     request, original, told = await returns.settle(erp, request, original, source=action.source, company=company, party=party)
                 elif original:
-                    request = direct.settle_rows(request, original, action.progress)
+                    request = await direct.settle_rows(erp, request, original, action.progress)
                 day = direct.business_day(payload, message, original)
             if recorded_doc:
                 name, recorded, preview = recorded_doc["name"], True, {"status": "recorded", "document": recorded_doc["name"]}
@@ -531,6 +544,8 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
                                              "要照这次的改，在下面选上那张订单；是另一张，把订单号改对再入账")
                 if changed:
                     raise direct.likely_recorded(seen, action.target)
+                if request.received_amount and grant:  # 上回单子记成了、收款没跟上，或者后来才说是当场收的，补上
+                    cash, receipt = await collect(day=direct.business_day(payload, message, original), delivery=name, preview=dry_run)
             elif crediting:
                 money, doc = await returns.credit_only(erp, request, original)
             elif ordering or not original:
@@ -551,19 +566,24 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
                 if crediting:
                     told, doc = told + returns.credit_text(request, money), None
                 elif record_type == "sales_return":
-                    money, complete = await returns.credit_for(erp, request, original, Decimal(str(doc.get("grand_total") or 0)) or sum(
+                    money = await returns.credit_for(erp, request, original, Decimal(str(doc.get("grand_total") or 0)) or sum(
                         Decimal(str(row["qty"])) * Decimal(str(row["rate"])) for row in doc["items"]))
                     told += "货退回仓库，" + returns.credit_text(request, money)
                 else:
                     money = direct.invoice_for(request, doc, target=action.target,
                                                invoiced=Decimal(str((original or {}).get("per_billed") or 0)) >= 100)
-                    told = "；".join(filter(None, [direct.ready_text(request, doc["items"]), f"先记的应付 {'、'.join(replaced)} 撤掉，只留这一笔" if replaced else "", told]))
+                    if request.paid_by and not money:
+                        raise direct.NeedsAnswer(f"这张没有新开的应付可以转成欠{request.paid_by}：订单的应付早就开过了，或者没有金额。把“谁先垫的钱”清空再入账，垫的那笔请会计另转")
+                    claim = request.paid_by and await direct.claim_for(
+                        resolve(ledger, "ErpClient").for_reader_records(), request, supplier=payload.get("supplier_name") or party, day=day)
+                    cash = (await collect(day=day, preview=True))[0] if request.received_amount and grant else ""  # 收款有话要问，在货单记进去之前问
+                    told = "；".join(filter(None, [direct.ready_text(request, doc["items"]), cash, request.paid_by and f"{request.paid_by}垫的钱，记完再请老板批准，转成欠他的", f"先记的应付 {'、'.join(replaced)} 撤掉，只留这一笔" if replaced else "", told]))
                 voucher = f"{'客户订单号' if record_type == 'sales_order' else '凭证'} {request.voucher}" if request.voucher else ""
                 if doc and not ordering:
                     doc.update({"lr_no": payload.get("tracking_no") or None, **(
                         {"instructions": voucher} if action.target == "Delivery Note" else {"supplier_delivery_note": request.voucher, "remarks": voucher})})
                 if grant:
-                    book = partial(direct.book, erp, doc, target=action.target, key=key, message_id=int(message.id), day=day, masters=masters, money=money,
+                    book = partial(direct.book, erp, doc, target=action.target, key=key, message_id=int(message.id), day=day, masters=masters, money=money, claim=claim,
                                    note="读单记入，" + (voucher or "原件没有凭证号") + (f"，{told}" if ordering and "没写交期" in told else ""))
                     if replaced and not dry_run:  # 先试算通过，再撤票面补记的那笔应付：撤了记不进，应付就丢了
                         await book(preview=True)
@@ -572,26 +592,48 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
                     if not dry_run:
                         await direct.hang_ticket(erp, booked, party)
                 name = None if dry_run else booked.get(action.target) or (await action.existing(erp, key))["name"]
-            if record_type == "sales_return" and not dry_run and (crediting or complete):
+                if name and cash:
+                    _, receipt = await collect(day=day, delivery=name, preview=False)
+            if not dry_run and record_type == "sales_return" and crediting or request.paid_by and (recorded or not dry_run):
                 records = resolve(ledger, "ErpClient").for_reader_records()
                 try:
-                    await returns.follow_up(records, original, request, key=key, complete=complete)
+                    if not request.paid_by:
+                        await returns.await_goods(records, original, request, key=key)
+                    elif (todo := await direct.lent_claim(erp, records, request, name, preview=dry_run)) and not dry_run:
+                        for source in photos:  # 小票也挂到待办上，老板对着它批
+                            await store.attach_receipt(records, source, "ToDo", todo)
                 finally:
                     await records.close()
         if name and not dry_run:
-            evidence = [await store.attach_receipt(erp, source, action.target, name)
-                        for source in sources.values() if (source.source or {}).get("media")]
+            evidence = [await store.attach_receipt(erp, source, action.target, name) for source in photos]
     except resolve(ledger, "LedgerStockShortage") as exc:
+        # 当初把人工、运费建成了要管库存的货：从来没进出过库、有人认了是人工的，改成不管库存，接着记（#5072）。读单自己不改。
+        records = resolve(ledger, "ErpClient").for_reader_records()  # 点的人多半看不了库存流水
+        try:
+            unmoved = await direct.never_stocked(records, request)
+            work = {index: request.lines[index].item_code for index in unmoved if request.lines[index].kind == "service"}
+            if work and (erp.replica_identity or current_acting_agent() == "duty_desk"):
+                if dry_run:
+                    return {**result, "created": 1, "look_first": guessed, "observed_value": {"say": f"先把{'、'.join(work.values())}改成不管库存，再照原样记"}}
+                now = {code: await direct.unstock(erp, code) for code in dict.fromkeys(work.values())}
+                return await record_movement(record_type=record_type, message=message, db=db, source_kind=source_kind, payload={**payload, "lines": [
+                    {**row, "item_code": now[work[index]], "line": None} if index in work else row for index, row in enumerate(payload["lines"])]})
+        except resolve(ledger, "LedgerError") as refusal:
+            return direct.refused(result, refusal, field="lines")
+        finally:
+            await records.close()
         # 不走“等库存”那条：小公司多半是入库还没补记，直接停成一张写明缺多少的卡，补完再点一下就记。
+        named = "、".join(f"第 {index + 1} 行“{request.lines[index].item_name or request.lines[index].item_code}”" for index in unmoved)
         return {**result, "error": str(exc), "risk_code": "owner_lifecycle_conflict", "error_field": "lines",
-                "observed_value": {"say": f"库存不够，这张没记：{resolve(ledger, 'refusal_text')(exc).rstrip('。.')}。货在别的仓，先到“库存”里调拨过来；还没入库的，先补记入库；数量写错了就改。弄好再点。"}}
+                "observed_value": {"unmoved": unmoved, "say": f"库存不够，这张没记：{resolve(ledger, 'refusal_text')(exc).rstrip('。.')}。货在别的仓，先到“库存”里调拨过来；还没入库的，先补记入库；数量写错了就改。弄好再点。"
+                                   + (f"{named}从来没进过库：要是人工、安装、运费这类，在下面选成“人工、运费这类”再点，以后都不管它的库存，这张接着记。" if unmoved else "")}}
     except (PermissionError, ValueError, resolve(ledger, "LedgerError")) as exc:
-        return direct.refused(result, exc, field="lines" if isinstance(exc, direct.NeedsAnswer) else "original")
+        return direct.refused(result, exc, field=getattr(exc, "field", None) or ("lines" if isinstance(exc, direct.NeedsAnswer) else "original"))
     finally:
         await erp.close()
     if name and not dry_run:
         await store.link_documents([(doctype, document, numbers) for doctype, document in {action.target: name, **booked}.items()])
-    return {**result, "created": int(not recorded), "deduplicated": recorded, "erp_docname": name, "movement_preview": preview,
+    return {**result, "created": int(not recorded or bool(cash)), "deduplicated": recorded and not cash, "erp_docname": name, "cash_ref": receipt, "movement_preview": preview,
             "no_write_right": not grant and not recorded, "look_first": not recorded and guessed,
             **({"observed_value": {"say": f"读好了，还没记。{told}。对着原图看一眼：对就按原样入账，不对就改了再入账。"}} if dry_run and not recorded else {}),
             **({"evidence": "attached" if set(evidence) == {"attached"} else "pending_evidence"} if evidence else {})}

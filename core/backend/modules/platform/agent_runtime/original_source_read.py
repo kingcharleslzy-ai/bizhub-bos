@@ -111,7 +111,7 @@ async def load_source_messages(db: AsyncSession, message_ids: Iterable[int]) -> 
 
 async def list_source_messages(
     db: AsyncSession, *, groups: Iterable[str] | None = None, states: Iterable[str] | None = None,
-    since: datetime | None = None, until: datetime | None = None,
+    since: datetime | None = None, until: datetime | None = None, with_links: bool = False,
 ) -> list[SourceMessage]:
     """按群、读单状态、消息时间（含 since、不含 until）查群消息，按消息时间、消息号排。"""
     groups = None if groups is None else tuple(groups)
@@ -119,7 +119,7 @@ async def list_source_messages(
     found = {
         int(message.id): message
         for message in await source_message_store().list_messages(
-            groups=groups, states=states, since=since, until=until,
+            groups=groups, states=states, since=since, until=until, with_links=with_links,
         )
     }
 
@@ -478,6 +478,7 @@ async def read_document_window(
     source_ref: str,
     kind: str,
     sources: list[str],
+    sink: Any,
 ) -> dict[str, Any]:
     """Parse the already-hashed bounded snapshot, never the mutable source.
 
@@ -494,18 +495,29 @@ async def read_document_window(
         real_suffix = (Path(raw_name).suffix.casefold() if raw_name else "") or (".pdf" if kind == "pdf" else (".xlsx" if kind == "excel" else ".txt"))
         temp_path = Path(tmp_dir) / f"source{real_suffix}"
         temp_path.write_bytes(data)
-        from backend.modules.platform.evidence.public import read_source_file
+        from backend.modules.platform.evidence.public import read_source_file, scanned_page_images
 
-        if kind == "pdf":
+        if kind in {"pdf", "document"}:
             p_start, p_end = params.get("page_start"), params.get("page_end")
             if p_start is None and p_end is None and params.get("page") is not None:
                 p_start = p_end = params.get("page")
             bounds = _resolve_window_bounds(p_start, p_end, limit=ORIGINAL_SOURCE_PDF_PAGE_WINDOW_MAX, unit="页", params=params)
             if isinstance(bounds, dict):
                 return bounds
-            text, metadata = await asyncio.to_thread(read_source_file, temp_path, filename=temp_path.name, page_start=bounds[0], page_end=bounds[1])
-        elif kind == "document":
-            text, metadata = await asyncio.to_thread(read_source_file, temp_path, filename=temp_path.name)
+            window = {"page_start": bounds[0], "page_end": bounds[1]} if kind == "pdf" else {}
+            text, metadata = await asyncio.to_thread(read_source_file, temp_path, filename=temp_path.name, **window)
+            # 没有文字的页交页面图，和照片一样自己看：原来只回一句“要人工看图”，整页扫描的合同等于没看到（#5028）。
+            pages, unseen = await asyncio.to_thread(scanned_page_images, temp_path, Path(tmp_dir) / "pages", meta=metadata,
+                                                    first_page=bounds[0], max_pages=bounds[1] - bounds[0] + 1)
+            for number, image in pages:
+                await emit_original_image(sink, data=image.read_bytes(), mime_type="image/png" if image.suffix == ".png" else "image/jpeg",
+                                          source_ref=f"{source_ref}/page/{number}", hash_fields=summary, source_suffix=image.suffix)
+            if pages or unseen:
+                summary.update(page_images=[number for number, _ in pages], pages_not_seen=unseen)
+            picture_note = "".join((
+                f"第 {[number for number, _ in pages]} 页是图（没有或只有几个字），页面图按页附上了，请直接看图。" if pages else "",
+                f"第 {unseen} 页是图、这次没看到，别当看过；页数多用 page_start 接着看。" if unseen else "",
+            ))
         else:
             r_start, r_end = params.get("row_start"), params.get("row_end")
             if r_start is None and params.get("start_row") is not None:
@@ -523,14 +535,15 @@ async def read_document_window(
                        **({"converted_via": metadata["converted_via"]} if metadata.get("converted_via") else {}))
         return _tool_payload(tool="original_source_read", params=params, summary=summary,
                              rows=[{"source_ref": source_ref, "text": text[:ORIGINAL_SOURCE_TEXT_CHAR_BUDGET]}],
-                             sources=sources, status="ok" if has_text else "empty",
-                             message="已返回原件正文摘录。" if has_text else "原件未提取到可见文字。")
+                             sources=sources, status="ok" if has_text or pages else "empty",
+                             message=("已返回原件正文摘录。" if has_text else "原件未提取到可见文字。") + picture_note)
     if kind == "pdf":
         # Structured page outcomes decide evidence: page markers and headers
         # surviving in the joined text are never counted as content.
         pages_with_text = [int(item) for item in metadata.get("pages_with_text") or []]
         unavailable_pages = [int(item) for item in metadata.get("unavailable_pages") or []]
-        has_text = bool(pages_with_text)
+        # 扫描页上垫的那几个字不算读到了正文，那几页看页面图。
+        has_text = bool(set(pages_with_text) - {int(item) for item in metadata.get("scanned_pages") or []})
         summary.update({
             "page_count": int(metadata.get("page_count") or 0),
             "page_window": metadata.get("page_window") or {},
@@ -539,23 +552,20 @@ async def read_document_window(
             "unavailable_pages": unavailable_pages,
             "text_truncated": len(text) > ORIGINAL_SOURCE_TEXT_CHAR_BUDGET,
             **({"preview_error": metadata["preview_error"]} if metadata.get("preview_error") else {}),
-            **({"requires_visual": True} if not has_text else {}),
         })
-        message = "已按页窗口返回 PDF 文本；文字窗口本身就是证据。"
-        if not has_text:
-            message = (
-                "该 PDF 窗口内没有成功提取到文字页（可能是扫描件或全部提取失败）；"
-                "这是需要人工看图的缺口，不是空内容核实。"
-            )
-        elif unavailable_pages:
-            message += f" 第 {unavailable_pages} 页提取失败，是未读缺口。"
+        message = "已按页窗口返回 PDF 文本；文字窗口本身就是证据。" if has_text else "这几页没有抽出正文。"
+        message += picture_note
+        if unavailable_pages:
+            message += f"第 {unavailable_pages} 页提取失败，是未读缺口。"
+        if summary["page_count"] > bounds[1]:
+            message += f"共 {summary['page_count']} 页，这次只看到第 {bounds[1]} 页，后面的用 page_start 接着看。"
         return _tool_payload(
             tool="original_source_read",
             params=params,
             summary=summary,
             rows=[{"source_ref": source_ref, "text": text[:ORIGINAL_SOURCE_TEXT_CHAR_BUDGET]}],
             sources=sources,
-            status="ok" if has_text else "empty",
+            status="ok" if pages_with_text or pages else "empty",
             message=message,
         )
     nonempty_rows = int(metadata.get("returned_nonempty_row_count") or 0)
@@ -676,7 +686,7 @@ async def _read_todo_attachment(
         return _tool_payload(tool="original_source_read", params=params, summary=base_summary, sources=["ERPNext File"], status="ok",
                              rows=[{k: v for k, v in base_summary.items() if k != "hash_note"}], message=f"已交出 {todo_name} 图片附件。")
     doc_kind = "pdf" if suffix == ".pdf" else ("excel" if suffix in {".xls", ".xlsx", ".xlsm"} else "document")
-    return await read_document_window(data, params=params, summary=base_summary, source_ref=source_ref, kind=doc_kind, sources=["ERPNext File"])
+    return await read_document_window(data, params=params, summary=base_summary, source_ref=source_ref, kind=doc_kind, sources=["ERPNext File"], sink=sink)
 
 
 PLATFORM_ORIGINAL_SOURCE_READERS: Mapping[str, OriginalSourceReader] = {

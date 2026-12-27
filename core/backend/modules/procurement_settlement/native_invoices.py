@@ -17,6 +17,10 @@ from backend.modules.trade_core.public import ROUNDING_TAIL
 
 _CENT, _TEXT, _NUMBER = Decimal("0.01"), {"type": ["string", "null"]}, {"type": ["number", "null"]}
 
+EXPENSE = ":expense:"  # 付费用时当场补记的应付，来源键里带这一段（账本 procurement_money.pay_supplier）
+EXPENSE_ACCOUNT_FIELD = {**_TEXT, "description": (  # 收票、付款共用一句
+    "是什么费用：在账上科目（Account，root_type=Expense、is_group=0）里选一个最贴切的，写它的 name；买来入库的货、分不出的留空")}
+
 
 @dataclass(frozen=True)
 class Side:
@@ -70,9 +74,8 @@ def invoice_record_specs(party_hook) -> tuple[Any, ...]:
     return (
         spec("issued_invoice", "开出去的发票；销售方是本公司，只归档、对应收，不当销售单", {}, {}),
         spec("received_invoice", "收到的发票；购买方是本公司，挂到应付上", {
-            "expense_account": {**_TEXT, "description": "这张票是什么费用：在账上科目（Account，root_type=Expense、is_group=0）里"
-                                                         "选一个最贴切的，写它的 name；买来入库的货、分不出的留空"}},
-             {"payable": {"type": ["string", "null"], "enum": ["existing", "new", None]}}),
+            "expense_account": EXPENSE_ACCOUNT_FIELD},
+             {"payable": {"type": ["string", "null"], "enum": ["existing", "new", "new_party", None]}}),  # new_party：点了“建档并记”，供应商刚建
     )
 
 
@@ -206,20 +209,42 @@ async def record_invoice(*, record_type: str, payload: dict[str, Any], message: 
                 allocations = spread(matching(rows, total), total)
             if not allocations and not correction and side.role == "supplier" and total > 0:
                 account, account_said = await _expense_account(erp, company, payload.get("expense_account"))
+                # 付款时已经按付款记过费用的：票多半就是它的，差几毛、一张票对几笔付款，默认都挂上去，不另补一张，免得一笔费用记两遍（#5047）。
+                booked_paid = lambda row: EXPENSE in str(row.get("bizhub_source_key") or "")
+                rows.sort(key=lambda row: not booked_paid(row))
                 choice = payload.get("payable")
-                if not choice:
-                    enough = sum(row["left"] for row in rows) >= total
-                    choice = "existing" if enough else "new"
-                    listed = "、".join(f"{row['name']}（还差票 {row['left']:,}）" for row in rows[:6]) + ("等" if len(rows) > 6 else "")
+                if choice in (None, "", "new_party"):
+                    fresh = choice == "new_party" and not rows
+                    paid, over = [row for row in rows if booked_paid(row)], total - sum(row["left"] for row in rows)
+                    enough = bool(paid) or over <= 0
+                    listed = "、".join(f"{row['name']}（{'付款时记的费用，' if row in paid else ''}还差票 {row['left']:,}）" for row in rows[:6]) + ("等" if len(rows) > 6 else "")
+                    # 收款的和开票的不是同一个名字（顺丰分公司收几笔、总公司合开一张）：按票面补记前先把别家对得上金额的那几笔摆出来。
+                    others: dict[str, list[dict[str, Any]]] = {}
+                    for row in () if paid else await ticket_gaps(erp, side.invoice, company):
+                        if booked_paid(row) and row["supplier"] != party:
+                            others.setdefault(row["supplier"], []).append(row)
+                    twins = {seller: hit for seller, group in others.items()
+                             if (hit := matching(group, total) or [row for row in group if abs(row["left"] - total) < 1])}
+                    twin = "、".join(f"{row['name']}（付给 {seller}，{row['left']:,}）" for seller, hit in twins.items() for row in hit)
+                    # 开票的头一次见、刚建了档的也要过这一问：没问就补记，付给分公司那几笔的费用会再记一遍（样板机 12-27，两笔快递 202 元）。
+                    # 别家有同数的，点“按原样入账”不算答过：换供应商还是另记，要说清一样。
+                    elsewhere = bool(twins) and not enough
+                    choice = "existing" if enough or elsewhere else "new"
                     identity = {"doctype": "Purchase Invoice", "party": party, "invoice_number": number, "open": [row["name"] for row in rows],
-                                "defaults": {"/payable": choice}}
-                    if not await confirmed(identity):
+                                "defaults": {"/payable": choice}, **({"twin": twin} if twin else {})}
+                    if elsewhere or not (fresh or await confirmed(identity)):
                         raise NeedsAnswer("".join((
                             f"这张票 {total:,} 元，" + (f"{party} 还没配票的应付是 {listed}，没有正好对得上的。" if rows else f"{party} 没有还没配票的应付。"),
+                            f"付款时已经记过差不多的费用：{twin}，是它的票，就把供应商换成那一家再入账，不要另记。" if twin else "",
+                            f"票比付款时记的多 {over:,} 元，挂上以后，多的那部分是另外买的，要另记一笔。" if paid and over >= 1 else "",
                             "就是这几张的，点“按原样入账”，从早到晚挂上去；是另外买的，把“这张票记到哪”选成“按票面补记一张应付”再入账。" if enough else
+                            f"碰巧同数、是另外一笔的，把“这张票记到哪”选成“按票面补记一张应付”再入账，{account_said}。" if elsewhere else
                             f"货还没记的，先把送货单发进来，记完再点这张；没有别的单（比如买办公用品），点“按原样入账”，按票面补记一张应付，{account_said}。"
                             + ("有几张就是这张票的，把“这张票记到哪”选成“挂到已有的应付”再入账。" if rows else ""))),
                             code="formal_state_conflict", identity=identity, answers={
+                                # 值班台只能照抄一句：没有这句，它照着点就成了另补一张，快递费记两遍（顺丰：钱付给分公司，票是总公司开的）。
+                                **{f"就是付给 {seller} 那几笔的票：供应商换成这一家，挂上去": filled(
+                                    supplier_name=seller, supplier_code=seller, supplier_party_id=None, payable="existing") for seller in twins},
                                 **({"就是这几张应付的票：从早到晚挂上去": filled(payable="existing")} if rows else {}),
                                 "没有别的单（如办公用品）：按票面补记一张应付": filled(payable="new")})
                 if choice == "existing" and not rows:
@@ -273,5 +298,5 @@ async def _expense_account(erp, company: str, wanted: str | None) -> tuple[str, 
         return wanted, f"费用记到“{wanted}”，不对就在下面换一个"
     default = (await erp.get("Company", company, live=True)).get("default_expense_account")
     if not default:
-        raise NeedsAnswer("要按票面补记应付，还缺费用科目，在下面选一个再入账")
+        raise NeedsAnswer("要记这笔费用，还缺费用科目，在下面选一个再入账")
     return default, f"没看出是哪种费用，先记到“{default}”，可以在下面换一个"
