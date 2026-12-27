@@ -87,7 +87,6 @@ CHANNEL_INTAKE_ENV_VARS = (
     "FEISHU_INTAKE_ENABLED", "FEISHU_APP_ID", "FEISHU_APP_SECRET", "FEISHU_TENANT_KEY", "FEISHU_INTAKE_CHATS",
     "DINGTALK_INTAKE_ENABLED", "DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET", "DINGTALK_CORP_ID", "DINGTALK_INTAKE_CONVERSATIONS",
 )
-BACKUP_LEASE_SECONDS = 259200
 # Business access opened by explicit approval never expires on backup age (owner decision 2026-12-18).
 # Readers still compare "expires" with the clock, so a live record carries the largest ISO date.
 LIVE_ACCESS_EXPIRES = 253402300799
@@ -2592,10 +2591,14 @@ def restic_env(rehearsal):
 
 
 def restic(env, *args, cwd=None):
+    if not shutil.which("restic"):
+        raise RuntimeError("这台机器还没装 restic。先运行 sudo apt-get install -y restic，再把刚才的命令重来一次")
     result = subprocess.run(["restic", "--json", *args], cwd=cwd, env=env, capture_output=True,
                             timeout=3600, text=True)
     if result.returncode:
-        raise RuntimeError(f"restic {args[0]} failed; previous recovery points retained")
+        why = "；".join(line.strip() for line in result.stderr.splitlines() if line.strip())[-400:] or f"退出码 {result.returncode}"
+        raise RuntimeError(f"异地备份仓库这一步没成（restic {args[0]}），以前的备份都还在。它报的原因：{why}。"
+                           "单独试连：sudo sh -c 'set -a; . /etc/bizhub/restic.env; restic snapshots'")
     return result.stdout
 
 
@@ -2796,6 +2799,10 @@ def backup_instance(args):
     return result
 
 
+def site_time(state, stamp):
+    return datetime.fromisoformat(stamp).astimezone(ZoneInfo(state["company_profile"]["timezone"])).strftime("%Y-%m-%d %H:%M")
+
+
 def restore_instance(args):
     plan = load_plan(args.plan)
     require_apply_environment(plan, operation="restore" if args.rehearsal else "disaster")
@@ -2866,7 +2873,9 @@ def restore_instance(args):
             proof_id = upload(env, proof, "bizhub-restore-drill")
         state["recovery_proof"] = proof_id
         write_state(state)
-    return {"status": "recovered_paused", "gap": "unknown", "receipt": proof_id}
+    return {"status": "recovered_paused", "gap": "unknown", "receipt": proof_id, "next_steps": [
+        f"账已恢复到 {site_time(state, meta['created_at'])} 的样子，还没开门。先停掉旧机器，两台同时开着会抢消息、各记各的账",
+        f"再运行：sudo ./bizhubctl restart --promote-recovery --approve promote-fenced-reconciled:{plan['plan_hash']}:{args.snapshot}"]}
 
 
 def verify_drill(env, proof_id, state, snapshot_id, source_plan, origin, *, target=None, allow_same_host_isolated=False):
@@ -2936,14 +2945,11 @@ def promote_recovery(args):
     ensure_backup_timer()
     run(["systemctl", "is-active", "--quiet", "bizhub-backup.timer"])
     run(["systemctl", "is-enabled", "--quiet", "bizhub-backup.timer"])
-    expires = datetime.fromisoformat(state["recovery_point"]).timestamp() + BACKUP_LEASE_SECONDS
-    if expires <= time.time():
-        raise RuntimeError("recovery point expired; review the gap before resuming")
     evidence(state)
     credentials = read_env_file(ETC / "secrets.env")
     if not credentials.get("ERPNEXT_INGRESS_API_TOKEN") or not credentials.get("ERPNEXT_DIRECT_API_TOKEN"):
         provision(state)
-    state.update(status="installed", mode="live", ever_live=True, expires=expires, gap="operator reconciled")
+    state.update(status="installed", mode="live", ever_live=True, gap="operator reconciled")
     if proof:  # Older recoveries have no saved receipt and stay unverified.
         state.update(receipt=proof, backup={"snapshot": state["restored_from"], "repository": state["repository"],
                      "status": "ok", "rehearsal": False, "recovery_point": state["recovery_point"]})
@@ -2959,7 +2965,8 @@ def promote_recovery(args):
     publish_access(state)
     start_worker(state["instance"])  # 恢复期间一直没启动，接管以后才开
     return {"status": "promoted", "mode": "live", "outbound_connectors": "paused", "next_steps": [
-        "定时任务和发信还停着，网页上填的钥匙也没带过来：照运维手册“换机器恢复以后，还要做两件事”打开、重填"]}
+        f"{site_time(state, state['recovery_point'])} 以后在旧机器上录的单不在这里，要补录",
+        "定时任务和发信还停着：照运维手册“搬到新机器”最后两步打开，再到“定制 → 连接器”看一眼连上没有"]}
 
 
 def restart_instance(args):

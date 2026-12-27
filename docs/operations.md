@@ -47,7 +47,17 @@ FAILURE_DOMAIN=independent-vault
 RETENTION=30-days
 ```
 
-（若使用 S3 对象存储，填写 `s3:https://objects.example.org/bucket/site` 并在同文件配置 `AWS_ACCESS_KEY_ID` 与 `AWS_SECRET_ACCESS_KEY`。）初始化新仓库一次（`restic init`）后，下一次备份就会把同一份本机备份集再加密上传到异地。手动跑一次看结果：
+（若使用 S3 对象存储，填写 `s3:https://objects.example.org/bucket/site` 并在同文件配置 `AWS_ACCESS_KEY_ID` 与 `AWS_SECRET_ACCESS_KEY`。）
+
+用 SFTP 的，先让服务器的 `root` 能不输密码登上那台备份机：`sudo ssh-keygen -t ed25519` 生成钥匙，把 `/root/.ssh/id_ed25519.pub` 那一行加到备份机，再运行一次 `sudo sftp backup@vault.example.org`，问认不认这台机器时回 `yes`。
+
+新仓库要初始化一次，以后每次备份都会再加密上传一份到异地：
+
+```bash
+sudo sh -c 'set -a; . /etc/bizhub/restic.env; restic init'
+```
+
+`restic.env` 和密码文件另抄一份放在别处，搬机器要用；密码丢了，异地备份谁也打不开。手动跑一次看结果：
 
 ```bash
 sudo ./bizhubctl backup
@@ -100,7 +110,7 @@ sudo ./bizhubctl status
 ### 5. 只有本机备份时怎么恢复
 
 误删数据、账被弄乱，但机器还在，用每晚的本机备份就能回到备份那一刻。**备份之后录的单子会没有**，先把它们记下来，恢复后补录。
-整台机器坏了用不了这一节，要靠异地备份（上面第 2、4 节）。
+整台机器坏了用不了这一节，要靠异地备份，照下面第 6 节。
 
 在服务器上按顺序运行，约一分钟：
 
@@ -137,22 +147,36 @@ sudo ./bizhubctl backup
 
 <a id="keys-after-restore"></a>
 
-### 6. 换机器恢复以后，还要做两件事
+### 6. 搬到新机器，照着做
 
-**第一件：把定时任务和发信打开。** 接管以后这两样还是停着的，免得旧机器没关干净时两边同时收信、发信。确认旧机器已经停了，再运行：
+旧机器坏了，或者想换一台，都是这几步。前提是配过异地备份；备份放了多久都能用，只是那以后录的单要补录。
 
-```bash
-SITE=$(sudo sed -n 's/^ERPNEXT_SITE=//p' /etc/bizhub/compose.env)
-sudo docker exec bizhub-erp-backend bash -c "cd /home/frappe/frappe-bench && bench --site $SITE scheduler resume && bench --site $SITE enable-scheduler && bench --site $SITE set-config -p mute_emails 0"
-sudo docker restart bizhub-erp-scheduler bizhub-erp-worker
-```
+1. **旧机器还能开的**：先运行一次 `sudo ./bizhubctl backup`，记下最后打印的 `snapshot`（64 位备份编号），再用[升级第 2 步](#generic-upgrade)那段把装机参数打印出来抄下。然后把旧机器关掉。
+2. **新机器装 Docker 和 `restic`**（`sudo apt-get install -y docker.io docker-compose-v2 restic`），取**和旧机器同一版**的安装目录，不要先装系统。
+3. **放好异地备份的两个文件**：把另存的 `restic.env` 和密码文件放回 `/etc/bizhub/`，都归 `root`、权限 `0600`。用 SFTP 的，照第 2 节让新机器的 `root` 也能登上备份机。试连并看备份编号，旧机器坏了的在这里找，标着 `bizhub`、日期最近的那份：
 
-没做这一步，邮箱不收信，每天的提醒和核对也不跑。
+   ```bash
+   sudo sh -c 'set -a; . /etc/bizhub/restic.env; restic snapshots --json --tag bizhub' \
+     | python3 -c 'import json,sys; [print(s["time"][:16], s["id"]) for s in json.load(sys.stdin)]'
+   ```
 
-**第二件：核对连接，微信群改登记地址。**
+4. **出计划，恢复**。参数照**第一次装的时候**那样填：公司全称、代号、管理员登录名都要一样；当时没域名就先不填域名。填错了会停下来写明哪里不一样，改了重来就行。
 
-网页上填的钥匙跟着账本回来了，不用重填，勾过的群也还在。**接管以前一定先停掉旧机器**：新机器一接管就会用同一把钥匙去连，两台同时连会抢消息。
-到“定制 → 连接器”看每一行连上没有。网页上从没填过、写在旧机器配置文件里的钥匙不在备份里，要重新填。
+   ```bash
+   sudo ./bizhubctl plan （装机时的那些参数） --output /tmp/recovery.json
+   sudo ./bizhubctl restore --plan /tmp/recovery.json --snapshot 备份编号 --approve restore:计划校验码:备份编号
+   ```
+
+5. **接管**。确认旧机器已经停了：新机器一接管就会用同一把钥匙去连，两台同时连会抢消息。再把恢复完打印的那一行 `sudo ./bizhubctl restart --promote-recovery …` 照抄运行。每晚备份会一起配好。
+6. **打开定时任务和发信**。接管以后这两样还是停着的，没做这一步，邮箱不收信，每天的提醒和核对也不跑：
+
+   ```bash
+   SITE=$(sudo sed -n 's/^ERPNEXT_SITE=//p' /etc/bizhub/compose.env)
+   sudo docker exec bizhub-erp-backend bash -c "cd /home/frappe/frappe-bench && bench --site $SITE scheduler resume && bench --site $SITE enable-scheduler && bench --site $SITE set-config -p mute_emails 0"
+   sudo docker restart bizhub-erp-scheduler bizhub-erp-worker
+   ```
+
+7. **核对**。原来的账号密码照用；换过网址的，照[换成有域名](#add-domain)再换一次。网页上填的钥匙跟着账本回来了，不用重填，勾过的群也还在；到“定制 → 连接器”看每一行连上没有。写在旧机器配置文件里的钥匙不在备份里，要重新填。
 
 接了微信群的多一步：企业微信只认登记过的服务器地址。点“更换”，把新的服务器地址登记到企业微信后台，公钥不用换。
 
@@ -267,7 +291,7 @@ sudo ./bizhubctl custom rollback
 
 ### 1. 升级与回退（四档真实边界与持久冻结快照）
 
-**照着做**（在装系统的那台机器上；停站约一分钟，账、附件、账号、钥匙都留着）：
+**照着做**（在装系统的那台机器上；停站一到两分钟，账、附件、账号、钥匙都留着）：
 
 1. 新版放进新目录，和旧目录并排，旧的先别动。核对校验和：
 

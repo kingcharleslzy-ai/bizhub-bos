@@ -164,7 +164,7 @@ Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入
 4. **开公司**：先问“从零开始记，还是把老账搬进来”。从零开始的，由你调 `POST /api/message-platform/opening/zero/preview`，把公司名和“不搬老账”念给老板，
    他说“同意”后带同一个 `expected_preview_hash` 调 `/zero/apply`，再回读。税率这时不问、不改，等他要开票再说。搬老账的照技能第 5 步。
 5. **录第一张进货单**：问齐供应商、货品、数量、单位、含税总额、日期、付没付，**再问一句“这批货要不要算进库存”**。
-   新货品默认不算库存，记了账就改不回来，只能作废重开。要算的，先用 `create_document` 建 `Item`：`item_code`、`item_name`、`stock_uom` 照老板说的，`item_group` 填 `Products`，`is_stock_item` 填 `1`；建完看返回里没有报错再往下，没建成也能记账，但库存不会加。
+   新货品默认不算库存，记了账就改不回来，只能作废重开。要算的，先用 `create_document` 建 `Item`：`item_code`、`item_name`、`stock_uom` 照老板说的（账本里没有这个单位，比如“箱”，就先建一个 `UOM`，再建货品），`item_group` 填 `Products`，`is_stock_item` 填 `1`；建完看返回里没有报错再往下，没建成也能记账，但库存不会加。
    然后调 `POST /api/v2/method/bizhub_erp.procurement_money.put_purchase_lines`，先预览、念给老板听，他说“同意”后把 `preview` 改成 `false` 再调一次，最后把欠款和库存数（`Bin`）都回读给他：
    ```json
    {"payload": {"preview": true, "basis": "今天进货，货款未付", "lines": [{
