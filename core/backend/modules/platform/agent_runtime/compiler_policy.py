@@ -262,9 +262,6 @@ class ContextDataPolicy(_PolicyGroup):
     # 读单认晶体号时“同一块”的称重容差（克）；没登记的企业按重量完全相等。
     ledger_weight_tolerance_g: Callable[[], Any] | None = _slot(_INVENTORY)
     resolve_master_data: Callable[..., Awaitable[Any]] | None = _slot(_MASTER_DATA, absent=_master_data("resolve"))
-    remember_master_data_resolutions: Callable[..., Awaitable[Any]] | None = _slot(
-        _MASTER_DATA, absent=_master_data("remember_resolutions")
-    )
 
 
 @dataclass(frozen=True, repr=False)

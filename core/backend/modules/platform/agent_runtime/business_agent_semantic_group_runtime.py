@@ -22,6 +22,7 @@ from .original_source_read import (
     carries_files,
     list_source_messages,
     load_source_message,
+    load_source_messages,
     message_conversation,
     source_conversation_title,
     save_parse_state,
@@ -60,6 +61,7 @@ from .simple_reader import owner_preview_feedback, run_simple_reader, simple_rea
 from .business_agent_typed_command_compiler import CompiledBatchV1
 from .business_agent_owner_execution import (
     _execution_partition_payload,
+    _is_recalled_wechat_message,
     _reconcile_execution_sources,
     promote_source_cluster_owner_effects,
     refresh_promotion_presentations_after_commit,
@@ -1781,6 +1783,8 @@ async def run_group_business_agent_semantic_for_date(
         isolated_message_ids=single_source_retry_ids,
     )
     for cluster_index, rows in enumerate(clusters, start=1):
+        if any(map(_is_recalled_wechat_message, (await load_source_messages(db, [item.id for item in rows])).values())):
+            continue  # 一次取了几批排队读，轮到这批时有撤回的：先不读，没撤的还在队里，下一轮重新分批（#5157）。
         artifact_dir = _artifact_dir(
             bundle_name=safe_bundle,
             cluster_index=cluster_index,

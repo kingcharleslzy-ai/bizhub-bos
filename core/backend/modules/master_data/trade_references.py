@@ -1,7 +1,7 @@
 """单据认主档：读单选定的档名、答复给的编号或原文名称 → 唯一一张正式主档。
 
 各企业共用；认不出、认出多个、角色对不上都报 ``TradeMasterDataError``，由读单或待审单交人。
-名称归一、错字容忍和角色叫法取本企业已装的主数据规则。
+名称归一和角色叫法取本企业已装的主数据规则。
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.kernel.runtime.public import MASTER_DATA_AUTO_ALIASES_KEY, TradeMasterDataError
+from backend.kernel.runtime.public import TradeMasterDataError
 
 from . import lookup
 from .installed import installed_master_data_policy
@@ -198,8 +198,6 @@ async def resolve_reference(
                 risk_code="master_data_ambiguous",
                 field=owner_field,
             )
-        if resolution.entity_id == entity_id:
-            note_auto_alias(payload, resolution)
         return await assert_explicit_reference(
             db,
             domain=domain,
@@ -215,18 +213,7 @@ async def resolve_reference(
     return None
 
 
-def note_auto_alias(payload: Any, resolution: lookup.Resolution) -> None:
-    """Carry a near-name resolution to the Owner that remembers it after writing."""
-
-    entry = resolution.remember_entry()
-    if entry is None or not isinstance(payload, dict):
-        return
-    entries = payload.setdefault(MASTER_DATA_AUTO_ALIASES_KEY, [])
-    if isinstance(entries, list) and entry not in entries:
-        entries.append(entry)
-
-
 __all__ = [
-    "FormalReference", "MASTER_DATA_AUTO_ALIASES_KEY", "TradeMasterDataError", "assert_explicit_reference",
-    "chosen_party", "master_row", "note_auto_alias", "resolve_reference",
+    "FormalReference", "TradeMasterDataError", "assert_explicit_reference",
+    "chosen_party", "master_row", "resolve_reference",
 ]

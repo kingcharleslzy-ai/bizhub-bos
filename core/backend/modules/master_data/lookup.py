@@ -8,7 +8,7 @@
 2. 名称归一（客户策略）；
 3. 正式名 / 全称 / 已确认别名 / 组合写法完全一致（可选：联系人）；多个时只按角色收窄；
 4. 唯一一个安全的“包含”匹配；
-5. 唯一一个错字容忍范围内的近似核心名（不按角色收窄），并请调用方在业务写成功后记住这个写法。
+名字只是相近的一律不认：分公司只差两个字，记错家没人知道（#5155）。
 
 角色在身份之后检查：往来方没有要求的角色时结论为 ``role_missing``。这里不写库。
 """
@@ -420,17 +420,10 @@ class Resolution:
     candidate_ids: tuple[int | str, ...] = ()
     candidates: tuple[dict[str, Any], ...] = ()
     evidence: dict[str, Any] = field(default_factory=dict)
-    remember_alias: bool = False
 
     @property
     def resolved(self) -> bool:
         return self.status == "resolved"
-
-    def remember_entry(self) -> dict[str, Any] | None:
-        if not (self.resolved and self.remember_alias and self.entity_id):
-            return None
-        return {"domain": self.domain, "entity_id": int(self.entity_id), "raw_text": self.raw_text,
-                "evidence": dict(self.evidence)}
 
 
 def _role_set(role: Any) -> frozenset[str]:
@@ -443,7 +436,7 @@ def _role_set(role: Any) -> frozenset[str]:
 
 def _from_candidate(
     *, domain: str, raw_text: str, item: Mapping[str, Any], roles: frozenset[str], method: str | None = None,
-    evidence: dict[str, Any] | None = None, remember_alias: bool = False, candidates: tuple[dict[str, Any], ...] = (),
+    evidence: dict[str, Any] | None = None, candidates: tuple[dict[str, Any], ...] = (),
 ) -> Resolution:
     attributes = item.get("attributes") if isinstance(item.get("attributes"), dict) else {}
     entity_roles = tuple(sorted(str(value) for value in attributes.get("roles") or []))
@@ -454,13 +447,12 @@ def _from_candidate(
         label=str(item.get("canonicalLabel") or ""), method=method or str(item.get("matchMethod") or ""),
         roles=entity_roles, contact_id=int(contact_id) if str(contact_id or "").isdigit() else None,
         candidate_ids=(item["entityId"],), candidates=candidates, evidence=dict(evidence or {}),
-        remember_alias=remember_alias and status == "resolved",
     )
 
 
 def _party(
     connection: sqlite3.Connection, party_id: int, *, raw_text: str, roles: frozenset[str], method: str,
-    evidence: dict[str, Any] | None = None, remember_alias: bool = False, candidates: tuple[dict[str, Any], ...] = (),
+    evidence: dict[str, Any] | None = None, candidates: tuple[dict[str, Any], ...] = (),
 ) -> Resolution:
     source = master_source(connection)
     party = source.party_canonical_name(party_id)
@@ -468,22 +460,8 @@ def _party(
     return _from_candidate(
         domain="party", raw_text=raw_text,
         item={"entityId": party_id, "canonicalLabel": party[0] if party else "", "attributes": {"roles": entity_roles}},
-        roles=roles, method=method, evidence=evidence, remember_alias=remember_alias, candidates=candidates,
+        roles=roles, method=method, evidence=evidence, candidates=candidates,
     )
-
-
-def _fuzzy_names(connection: sqlite3.Connection, policy: MasterDataPolicy) -> dict[int, set[str]]:
-    """每个在用往来方的核心名：正式名、全称、已确认别名。"""
-
-    names: dict[int, set[str]] = {}
-    for party in master_source(connection).active_party_names():
-        for value in (party["canonical_name"], party["legal_name"]):
-            if str(value or "").strip():
-                names.setdefault(int(party["id"]), set()).add(policy.normalize_name("party", value))
-    for alias in aliases(connection, "party"):
-        if int(alias["entity_id"]) in names:
-            names[int(alias["entity_id"])].add(policy.normalize_name("party", alias["alias_name"]))
-    return {party_id: values - {""} for party_id, values in names.items()}
 
 
 def safe_containment(policy: MasterDataPolicy, raw_text: str, item: Mapping[str, Any]) -> bool:
@@ -594,21 +572,7 @@ def resolve(
     if contained:
         return Resolution(status="ambiguous", domain=domain, raw_text=raw_text, method="containment",
                           candidate_ids=tuple(sorted(contained)), candidates=candidates)
-    core = policy.normalize_name("party", raw_text)
-    status, entity_id, distance, tied = matching.unique_nearest_entity(
-        core, _fuzzy_names(connection, policy),
-        distance_by_length=policy.party_fuzzy_distance_by_length, min_gap=policy.party_fuzzy_min_gap,
-    )
-    evidence = {"origin": policy.fuzzy_alias_origin, "rawText": raw_text, "normalized": normalized,
-                "core": core, "distance": distance}
-    if status == "ambiguous":
-        return Resolution(status="ambiguous", domain=domain, raw_text=raw_text, method="fuzzy",
-                          candidate_ids=tuple(sorted(int(item) for item in tied)), candidates=candidates,
-                          evidence=evidence)
-    if status != "resolved":
-        return Resolution(status="new", domain=domain, raw_text=raw_text, candidates=candidates)
-    return _party(connection, int(entity_id), raw_text=raw_text, roles=roles, method="fuzzy", evidence=evidence,
-                  remember_alias=True, candidates=candidates)
+    return Resolution(status="new", domain=domain, raw_text=raw_text, candidates=candidates)
 
 
 def resolve_name(

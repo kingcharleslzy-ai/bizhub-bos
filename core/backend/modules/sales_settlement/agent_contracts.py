@@ -11,7 +11,7 @@ from pathlib import Path
 from backend.modules.platform.agent_runtime.public import (
     MASTER_DATA_ROOT_FIELDS,
     AgentContribution,
-    extend_object_schema, payment_method_field,
+    PAID_EARLIER_FIELD, extend_object_schema, payment_method_field,
     record_spec,
     strict_object_schema,
 )
@@ -64,10 +64,7 @@ def agent_contracts(*, identifier_grammar) -> AgentContribution:
                     "同一批里的那张还没有单号，写它的来源号（照 source_refs 里的写法，一张单占几条来源的写第一条）；以前记过的，在这家没收清的销售发票（Sales Invoice，docstatus=1、outstanding_amount>0，明细行带 delivery_note、sales_order）里对上唯一一张，"
                     "写它的 name；说的是还没发货的订单的定金，写那张销售订单（Sales Order）的 name；notes 写对上的依据。"
                     "没说是哪张、对不上、有几张都可能就留空，不要按金额自己挑，程序会按先后挂")},
-                "paid_earlier": {"type": ["boolean", "null"], "description": (
-                    "原件把这笔钱写成以前就付过的（“已预付”“此前已付”），又没写哪天到账，填 true，照常 write，不用自己停下问："
-                    "这家有收款、退货的，先摆给值班台认是哪一笔，不会多记；一笔都没有的照记。"
-                    "这次新付的、写明到账日的、内部对账表上的已收款、群里说的已收款，都填 null")},
+                "paid_earlier": PAID_EARLIER_FIELD,
                 "notes": _TEXT,
             }),
             identity=("customer_name", "amount", "reference_no"),

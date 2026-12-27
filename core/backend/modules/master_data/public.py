@@ -146,7 +146,6 @@ _SESSION_ENTRY_EXPORTS = frozenset({
     "party_formal_names_with_role",
     "party_roles_for_wording",
     "remember_confirmed_alias",
-    "remember_resolutions",
     "resolve",
     "run_standard_read",
     "run_standard_write",
@@ -164,8 +163,8 @@ _PARTY_PROFILE_EXPORTS = frozenset({
 
 
 _TRADE_REFERENCE_EXPORTS = frozenset({
-    "FormalReference", "MASTER_DATA_AUTO_ALIASES_KEY", "TradeMasterDataError", "assert_explicit_reference",
-    "chosen_party", "master_row", "note_auto_alias", "resolve_reference",
+    "FormalReference", "TradeMasterDataError", "assert_explicit_reference",
+    "chosen_party", "master_row", "resolve_reference",
 })
 
 

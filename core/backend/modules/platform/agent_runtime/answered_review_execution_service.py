@@ -633,9 +633,9 @@ async def _existing_answered_party(
     """Find the one formal party an answered name already identifies.
 
     ``canonical_name`` is unique, so an exact row (even inactive) wins.
-    Otherwise the unified resolver decides: a legal name, alias, identifier or
-    unique typing-slip near name of an existing party reuses that party, so a
-    real company never gets a second row; several candidates stay a question.
+    Otherwise the unified resolver decides: a legal name, alias or identifier
+    of an existing party reuses that party, so a real company never gets a
+    second row; several candidates stay a question.
     The party's standard fields come from the generic master-data read.
     """
 

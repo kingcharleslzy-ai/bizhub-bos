@@ -239,7 +239,7 @@ async def _require_new_masters(session: Any, patch: Mapping[str, Any], owner_sai
         name = str(said.get(f"{role}_name") or "").strip()
         found = await compiler_policy().context_data.resolve_master_data(
             session, "party", name, role=role, context={"identity_values": [said["tax_id"]] if said.get("tax_id") else []})
-        if found.status == "new" or owner_said and found.method in {"containment", "fuzzy"}:
+        if found.status == "new" or owner_said and found.method == "containment":
             continue
         if (found.status, found.label) == ("role_missing", name):  # 只做过客户（供应商）的补另一边：沿用它的往来方编号，不然同一家裂成两条
             said.update({} if unnumbered(found.entity_id) else {"bizhub_party_id": found.entity_id})

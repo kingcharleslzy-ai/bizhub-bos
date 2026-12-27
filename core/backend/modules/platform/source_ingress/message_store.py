@@ -1360,7 +1360,7 @@ def _receipt(message):
 
     status = message.source["media_status"]
     if status == "recalled":
-        action = "已撤回"
+        action = "没读的不再读；单独记的收款会作废，别的单在待办里问你"
     elif status != "ready":
         action = "请用原请求号补投"
     elif message.parse_status == "agent_pending":
@@ -1417,9 +1417,10 @@ async def submit_originals(*, sender: str, request_id: str, files: list[tuple[st
             if _is_recalled_message(message):
                 return _receipt(message)
             if recall:
-                from .source_recall import recall_message
-
-                await recall_message(message.id, at=business_time(utc_now()), original_id=request_id)
+                # 网页这把钥匙只看得到、改得动网页投的单，查账、作废、开复核都不行：这里只标撤回，马上不再读；其余由后台收件口照同一套规则办（settle_recalls）。
+                message.source["media_status"] = "recalled"
+                message.parse_status = "recalled" if message.parse_status in {"pending", "agent_pending"} else "recalled_review"
+                await save_message(message)
                 return _receipt(await get_message(message.id))
             if (message.source.get("note") != note or
                     [{k: v for k, v in item.items() if k != "file"} for item in message.source["media"]] != media):

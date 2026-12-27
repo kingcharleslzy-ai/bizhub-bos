@@ -321,7 +321,7 @@ _MOVEMENT_FIELDS = {
     "not_receipt": {**_TEXT, "enum": ["return_to_supplier", "subcontract", None],
                     "description": "是收货就留空。我们退给供应商的货写 return_to_supplier；我们出料、送出去给别家加工的货或加工费写 subcontract；师傅、临时工来干活的工钱不是，留空"},
     "allowance_total": {**_NUMBER, "description": "整单一共少收多少钱；按件让的留空，写在行里"},
-    "received_amount": {**_NUMBER, "description": "这张单上的货或活，当场就收了多少钱；填了就不要另交一条收款。赊着、月结、以前付的定金留空"},
+    "received_amount": {**_NUMBER, "description": "这张单上的货或活，当场收了多少钱；填了就别另交收款。赊着、月结留空；以前付的定金也留空，另交一条收款"},
     "paid_by": {**_TEXT, "description": "自己人先掏钱买的（“小陈垫的”），写垫钱的是谁；自己说“我垫的”就写发消息的人。公司付的、赊着的、没说的留空"},
     "reference_no": {**_TEXT, "description": "当场收的那笔钱的转账流水号；没写留空"},
 }
@@ -336,6 +336,13 @@ _MOVEMENT_LINE_FIELDS = {
     "rejected_qty": {**_NUMBER, "description": "采购收货里不合格、但货留在我们这儿的数量，另列；当场退回、对方拉走的不算拒收，只按实收填 qty"},
     "rejected_warehouse": _TEXT, "batch_no": _TEXT, "serial_nos": {"type": ["array", "null"], "items": {"type": "string"}},
 }
+
+
+# 收款、付款共用：账上早有的那一笔不再记第二遍。为什么：供货单写“已付定金 300”，账上十天前付过，又记了一笔（#5161）。
+PAID_EARLIER_FIELD = {"type": ["boolean", "null"], "description": (
+    "原件把这笔钱写成以前就付过的（“已预付”“此前已付”“已付定金”），又没写哪天付的，填 true，照常 write，不用自己停下问："
+    "这家账上有收付款、退货的，先摆给值班台认是哪一笔，不会多记；一笔都没有的照记。"
+    "这次新付的、写明哪天付的、内部对账表上的已收款已付款、群里说的已收款已付款，都填 null")}
 
 
 def payment_method_field(coded: dict[str, Any]) -> dict[str, Any]:

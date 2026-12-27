@@ -56,10 +56,6 @@ class DocumentKernelError(RuntimeError):
         self.risk_code = risk_code
 
 
-# 按近似名称认出的主体放在单据的这一栏，写成并回读后再记成叫法。
-MASTER_DATA_AUTO_ALIASES_KEY = "master_data_auto_aliases"
-
-
 class TradeMasterDataError(ValueError):
     """The business owner cannot close a standard reference safely."""
 

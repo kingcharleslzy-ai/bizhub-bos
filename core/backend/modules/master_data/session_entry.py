@@ -237,26 +237,6 @@ async def party_formal_names_with_role(db: AsyncSession, role_key: str) -> list[
     return sorted({str(label).strip() for label in labels if str(label).strip()})
 
 
-async def remember_resolutions(db: AsyncSession, entries: list[Mapping[str, Any]] | None, **_source: Any) -> None:
-    """业务写成功后，把错字容忍认到的往来方写法记成叫法（来源记成错字容忍）；撞了别家的只跳过这一条。"""
-
-    policy = installed_master_data_policy()
-
-    def work(connection) -> None:
-        native = required_writer()
-        for entry in entries or []:
-            if str(entry.get("domain") or "") != "party":
-                continue
-            mark = native.checkpoint()
-            try:
-                writes.record_alias(connection, domain="party", entity_id=int(entry["entity_id"]),
-                                    raw_text=str(entry.get("raw_text") or ""), origin=policy.fuzzy_alias_origin, policy=policy)
-            except MasterDataError:
-                native.rollback(mark)
-
-    await run_standard_write(db, work)
-
-
 async def remember_confirmed_alias(
     db: AsyncSession, *, domain: str, raw_text: str, entity_id: int, source_scope: str, **_source: Any,
 ) -> None:
@@ -450,7 +430,6 @@ __all__ = [
     "merge_unit_into",
     "party_formal_names_with_role",
     "party_roles_for_wording",
-    "remember_resolutions",
     "resolve",
     "run_standard_read",
     "run_standard_write",

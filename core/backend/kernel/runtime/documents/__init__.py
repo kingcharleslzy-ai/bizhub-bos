@@ -14,7 +14,6 @@ DOCUMENT_KERNEL_EXPORTS: dict[str, tuple[str, str]] = {
             "DOCSTATUS_CANCELLED",
             "DOCSTATUS_SUBMITTED",
             "LINK_KINDS",
-            "MASTER_DATA_AUTO_ALIASES_KEY",
             "ROW_REFS_KEY",
             "DocumentCatalogContribution",
             "DocumentCommand",
