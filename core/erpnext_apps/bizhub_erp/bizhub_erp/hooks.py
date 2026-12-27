@@ -133,6 +133,11 @@ override_whitelisted_methods = {
     "erpnext.stock.utils.get_stock_balance": "bizhub_erp.cost_access.get_stock_balance",
     "erpnext.stock.doctype.quick_stock_balance.quick_stock_balance.get_stock_item_details":
         "bizhub_erp.cost_access.get_stock_item_details",
+    "frappe.desk.form.load.getdoc": "bizhub_erp.cost_access.getdoc",
+    "frappe.desk.form.load.get_docinfo": "bizhub_erp.cost_access.get_docinfo",
+    "frappe.desk.form.save.savedocs": "bizhub_erp.cost_access.savedocs",
+    "frappe.desk.form.save.cancel": "bizhub_erp.cost_access.cancel",
+    "frappe.desk.form.save.discard": "bizhub_erp.cost_access.discard",
 }
 
 doc_events = {

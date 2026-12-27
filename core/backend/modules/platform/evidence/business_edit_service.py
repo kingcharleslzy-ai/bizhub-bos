@@ -515,7 +515,7 @@ async def relay_attribution(
     agent, quote = owner_relay_identity(relay_agent=relay_agent, owner_quote=owner_quote)
     ids = _evidence_ids(evidence_message_ids, "evidence_message_ids")
     mail_ids = _evidence_ids(evidence_mail_ids, "evidence_mail_ids")
-    if not ids and not mail_ids:
+    if not ids and not mail_ids and not isinstance(evidence_message_ids, VerifiedMessageIds):
         requester = str(requested_by or "").strip()
         if not requester or len(requester) > _REQUESTER_MAX_LENGTH:
             raise BusinessEditError(
@@ -541,7 +541,7 @@ async def relay_attribution(
         if missing:
             raise BusinessEditError(f"来源邮件不存在：{missing}", code="evidence_mail_missing")
         basis.append(f"来源邮件 {','.join(map(str, mail_ids))}")
-    return (f"{EVIDENCE_AGENT_EDITOR_PREFIX}:{agent}", f"{agent} 凭{'、'.join(basis)} 核对后{action}：{quote}")
+    return (f"{EVIDENCE_AGENT_EDITOR_PREFIX}:{agent}", f"{agent} 凭{'、'.join(basis) or '税票原件'} 核对后{action}：{quote}")
 
 
 def _fingerprint(payload: Mapping[str, Any]) -> str:
@@ -736,7 +736,7 @@ async def run_owner_correction_relay(
         change = {"void": True} if void else {"patch": patch}
         steps = patch["steps"] if create and set(patch) == {"steps"} else [change if create else {"row_key": row_key, **change}]
         # 单据时间线是给老板看的，只写为什么；谁代办、凭哪几条来源、哪个会话随署名交过去，记在账本自带的修改记录里（#4863）。
-        said = ("看了原件" if evidence_message_ids or evidence_mail_ids
+        said = ("看了原件" if editor.startswith(EVIDENCE_AGENT_EDITOR_PREFIX)
                 else "老板说" if str(requested_by).strip().lower() == OWNER_REQUESTER else f"{str(requested_by).strip()}提的")
         return await spec.change_documents(steps, actor=f"{editor}；{reason}", reason=f"{said}：{owner_quote.strip()}",
                                            expect=str(expected_preview_hash) if apply else "")

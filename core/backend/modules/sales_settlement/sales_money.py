@@ -71,7 +71,7 @@ def vat_original_number(notes: Any) -> str | None:
     originals = {
         value
         for listed in re.findall(
-            r"原票号\s*[:：=]\s*([A-Za-z0-9-]+(?:\s*[、,，/和及]\s*[A-Za-z0-9-]+)*)", str(notes or ""),
+            r"(?:原票号|蓝字[^\d:：=]{0,12}号码)\s*[:：=]\s*([A-Za-z0-9-]+(?:\s*[、,，/和及]\s*[A-Za-z0-9-]+)*)", str(notes or ""),
         )
         for value in re.split(r"\s*[、,，/和及]\s*", listed) if value
     }
@@ -111,6 +111,9 @@ async def put_vat_invoice(
         "party_name": buyer_name, "party_tax_id": buyer_tax_id,
         "net_total": str(net_total), "tax_amount": str(tax_amount), "grand_total": str(grand_total),
         "source_key": f"bizhub:vat_invoice:销项-{entity}-{number}", "basis": str(basis or ""),
+        # 票从哪来都一样挂：只挂到已有的销售单，不生成销售单；按月对总数的客户不挂。12-03 先停过（“发票是发票”，怕把发票当成销售），
+        # 同日更晚所有者定“我希望所有的发票都能匹配上”，以后面这句为准，别再改回去。
+        "auto_allocate": True,
     }
     if correction:
         payload["correction"] = True
@@ -395,6 +398,8 @@ def delivery_follow(*, basis: str = "", cash: Mapping[str, Mapping[str, Any]] | 
     async def follow(submitted, cancelled):
         from decimal import Decimal
 
+        from backend.modules.platform.agent_runtime.public import paid_in_batch
+
         from .erpnext_ledger import Ledger, LedgerError
 
         before: list[dict[str, Any]] = []
@@ -522,9 +527,9 @@ def delivery_follow(*, basis: str = "", cash: Mapping[str, Mapping[str, Any]] | 
                     if held:
                         unpriced_refs.update(balances)      # 挂完还差多少，以新单的实时未付额为准
                         moved[customer] = dict.fromkeys(held, 0.0)
-                    if early or owed:
+                    if early or owed or await paid_in_batch():
                         after.append({"op": "comment", "doctype": "Sales Invoice", "name": next(iter(balances)),
-                                      "note": "现结客户，但发货前账上有没挂完的收款或没收清的应收：先用已经收的，差额留作应收，没自动记现金"})
+                                      "note": "现结客户，但发货前账上有没挂完的收款或没收清的应收，或者一起发来的有这票的收款：先用已经收的，差额留作应收，没自动记现金"})
                         continue
                     cash_refs = [
                         {"reference_doctype": "Sales Invoice", "reference_name": invoice_ref,

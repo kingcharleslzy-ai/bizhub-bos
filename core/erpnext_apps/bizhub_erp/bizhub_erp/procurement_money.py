@@ -92,7 +92,7 @@ def _masters(supplier, entity, *, item="", item_name="", uom="", stock_uom="", p
 
 
 def _archive_masters(supplier, entity):
-	"""税局票包里第一次打交道的店：全称由税局给，不是认出来的，所以可以当场建；编号照主档规矩取，不然整张票存不进去。"""
+	"""发票上第一次打交道的店：按票面全称当场建；编号照主档规矩取，不然整张票存不进去。"""
 	actions = _masters(supplier, entity)
 	if full_history_site() and actions and actions[0]["doctype"] == "Supplier":
 		number = frappe.db.get_value("Customer", {"customer_name": supplier}, "bizhub_party_id")   # 同一家已是客户的沿用它的号
@@ -157,7 +157,7 @@ def _expense_bill(payment, expense, basis=""):
 	"""付款时还没有发票的费用：照这笔付款记一张应付，同一家、同一天、同样多。"""
 	return {"doctype": INVOICE, "supplier": payment["party"], "update_stock": 0, "ignore_pricing_rule": 1, "set_posting_time": 1,
 		**{key: payment.get(key) for key in ("company", "payer_entity", "posting_date", "bizhub_source_message")},
-		"remarks": f"付款时还没有发票，先按付款记的费用；发票来了挂到这张上{'。' + basis if basis else ''}",
+		"remarks": f"没有别的应付可挂，按付款记的费用；发票挂到这张上{'。' + basis if basis else ''}",
 		"items": [{"item_name": _text(expense.get("item_name"))[:140], "qty": 1, "uom": "Nos", "conversion_factor": 1,
 			"rate": payment["paid_amount"], "expense_account": expense["account"]}]}
 
@@ -167,12 +167,16 @@ def spent_on(bill):
 
 
 def expense_bill(payment, expense, content, keep=False):
-	"""付的是没有发票的费用，要不要当场记成应付给这笔付款挂；不记的，为什么写进付款备注。``keep``：更正时已经记过的一定重开，理由同 ``redo_expense``。"""
+	"""付的是没有发票的费用，要不要当场记成应付给这笔付款挂；不记的，为什么写进付款备注。``keep``：更正时已经记过的一定重开，理由同 ``redo_expense``。
+	票先到、同额的只有一张，费用一记就挂上去：不挂，值班台照“没有应付可分”去补应付，费用就记两遍（#5134）。"""
 	now, why = (True, "") if keep else _expense_now(payment["party"], payment["company"], payment["paid_to"], payment["posting_date"], payment["paid_amount"])
 	if why:
 		payment.update(custom_remarks=1, remarks="。".join(filter(None, (payment.get("remarks"), why))))
-	return now and {"ref": "expense", "op": "submit", "doctype": INVOICE, "doc": {**_expense_bill(payment, expense, payment.get("remarks") or ""),
-		"bizhub_source_key": _source_key({"source_key": payment["bizhub_source_key"] + EXPENSE[:-1]}, "", content)}}
+	papers = now and frappe.get_all("VAT Invoice", {"direction": "进项", "party": payment["party"], "docstatus": 1, "invoice_status": ["in", ["正常", ""]], "unallocated_amount": payment["paid_amount"]}, pluck="name", limit=2)
+	return now and [{"ref": "expense", "op": "submit", "doctype": INVOICE, "doc": {**_expense_bill(payment, expense, payment.get("remarks") or ""),
+		"bizhub_source_key": _source_key({"source_key": payment["bizhub_source_key"] + EXPENSE[:-1]}, "", content)}},
+		*({"op": "vat_allocations", "doctype": "VAT Invoice", "name": name, "merge": True, "allocations": [{"reference_doctype": INVOICE,
+			"reference_name": "$expense", "allocated_amount": payment["paid_amount"]}]} for name in papers if len(papers) == 1)]
 
 
 def redo_expense(old, doc):
@@ -913,8 +917,7 @@ def cancel(payload=None):
 @frappe.whitelist(methods=["POST"])
 def put_vat_invoice(payload=None):
 	request = _request(payload)
-	return _put_vat_invoice(request, "进项", PREFIX,
-		prepare_party=_archive_masters if request.get("archive_import") is True else _masters)
+	return _put_vat_invoice(request, "进项", PREFIX, prepare_party=_archive_masters)
 
 
 @frappe.whitelist(methods=["POST"])

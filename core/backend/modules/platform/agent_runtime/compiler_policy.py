@@ -271,8 +271,6 @@ class ContextDataPolicy(_PolicyGroup):
 class SemanticCompilePolicy(_PolicyGroup):
     same_batch_relation_dependencies: Callable[..., Any] | None = _slot(_SALES)
     same_batch_fee_dependencies: Callable[..., Any] | None = _slot(_PROCUREMENT)
-    # 收到的发票只留参考、不记账时，留给人看的理由。
-    procurement_invoice_context_reason_zh: str | None = _slot(_PROCUREMENT)
     prepare_office_daily_semantic_payload: Callable[..., Any] | None = _slot(_OFFICE_DAILY)
     _normalize_office_daily_semantics: Callable[..., Any] | None = _slot(_OFFICE_DAILY)
     _normalize_material_inventory_semantics: Callable[..., Any] | None = _slot(_INVENTORY)

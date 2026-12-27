@@ -315,14 +315,6 @@ class Task:
         return [{"at": item["at"], "text": item["text"]} for item in self._of(store.NOTE, store.RERUN)]
 
     @property
-    def written(self) -> set[tuple[str, str]]:
-        """这件办的时候已经写成、回读过的单。只认程序写成后留的那条记号，值班台自己记的进度带不上它。"""
-        marks = [(item["meta"].get("readback_verified"), item["text"]) for item in self._of(store.NOTE)]
-        # 12-28 换版前留的记号只写了“是”，单号在同一条里。
-        names = [name for mark, text in marks if mark for name in (mark if isinstance(mark, list) else [text.partition("：")[2]])]
-        return {(kind, number) for kind, _, number in (name.partition(":") for name in names) if kind and number}
-
-    @property
     def owner_words(self) -> list[dict[str, Any]]:
         return [{"id": item["id"], "at": item["at"], "channel": item["meta"].get("channel"), "text": item["text"],
                  "event_key": self.event.get("event_key")} for item in self._of(store.OWNER)]
@@ -1350,7 +1342,7 @@ async def may_open_separately(review_id: int) -> bool:
 _PAYMENTS = frozenset({"Payment Entry", "Journal Entry", "sales_money.payment", "sales_money.journal_entry", "procurement_money.payment"})
 
 
-async def open_wechat_reviews(event: Mapping[str, Any], opening: str) -> dict[int, int]:
+async def open_wechat_reviews(event: Mapping[str, Any], opening: set[str]) -> dict[int, int]:
     """这件里还停着、另开 ``opening`` 这种单会记重的群消息和网页待审：待审号对消息号。
 
     收付款只会和收付款记重，货和票只会和货、票记重；对账表本来不记账。为什么要分：付款停着是因为缺那张采购单，
@@ -1359,7 +1351,7 @@ async def open_wechat_reviews(event: Mapping[str, Any], opening: str) -> dict[in
     for review in await _open_reviews(event):
         spec = get_runtime_record_spec(review.record_type or "")
         pays = spec is not None and "payment_method" in (spec.facts_schema.get("properties") or {})
-        if review.kind == review_todo_store.WECHAT and pays == (opening in _PAYMENTS) and not (
+        if review.kind == review_todo_store.WECHAT and pays in {kind in _PAYMENTS for kind in opening} and not (
                 spec is not None and spec.effect == "context" and spec.owner_case_context_reader):
             waiting[review.id] = int(review.wechat_message_id)
     return waiting
@@ -1554,11 +1546,9 @@ async def _take(
         seen = list(plan["later"][event_key])
     else:
         seen = (await _later_recorded([task.event], seen_by_event={event_key: _later_seen(task)})).get(event_key, [])
-    if task.native and not task.event.get("reference_name"):
-        try:
-            docs = await _review_documents(task.key, task.rows[0])
-        except PermissionError:
-            docs = ()  # 还没认出是哪一家：照样领出去核
+    if task.native and not task.event.get("reference_name") and task.key.startswith("inventory-review:"):
+        resolve = get_runtime_registry().resolve_capability("inventory.movement", "inventory_review_documents")
+        docs = await store._with_ledger("要核的单读不到", lambda erp: resolve(erp, settings.erpnext_company, task.rows[0].get("description") or ""))
         if len(docs) == 1:
             kind, name = next(iter(docs))
             task.event.update(reference_doctype=kind, reference_name=name)
@@ -1572,7 +1562,6 @@ async def _take(
     return task, seen, related
 
 
-_REVIEW_KEYS = ("office-sync:reconcile:", "office-sync:voucher-review:", "inventory-review:")
 _OWNER_WORDS_PREFIX = "owner-words:"
 _SOURCE_EVIDENCE_PREFIX = "source-evidence:"
 
@@ -1606,7 +1595,7 @@ def _parse_source_evidence_ids(answer_id: str) -> list[int]:
     return ids
 
 
-def _event_wechat_source_ids(event: Mapping[str, Any], extra_text: str = "") -> set[int]:
+def _event_wechat_source_ids(event: Mapping[str, Any]) -> set[int]:
     """提取当前领办事件（含整批 batch 与多待审 members）关联的群消息编号集合。"""
     ids: set[int] = set()
     members = [m for m in (event.get("members") or ()) if isinstance(m, Mapping)]
@@ -1621,11 +1610,7 @@ def _event_wechat_source_ids(event: Mapping[str, Any], extra_text: str = "") -> 
             text = str(raw or "").strip()
             if text.isdigit() and int(text) > 0:
                 ids.add(int(text))
-    for text in (str(event.get("incident_key") or ""), extra_text):
-        if text:
-            for match in re.findall(r"\b(?:wechat|msg):(\d+)\b", text):
-                if int(match) > 0:
-                    ids.add(int(match))
+    ids.update(int(match) for match in re.findall(r"\b(?:wechat|msg):(\d+)\b", str(event.get("incident_key") or "")) if int(match) > 0)
     return ids
 
 
@@ -1654,75 +1639,6 @@ def _owner_reply_actionable(task: Task, reply: dict[str, Any]) -> bool:
     )
 
 
-async def _review_documents(key: str, row: Mapping[str, Any]) -> set[tuple[str, str]]:
-    """旧原生待办只读创建方留下的结构化字段，不从问答、进度或文件名找单。"""
-    if not key.startswith(_REVIEW_KEYS):
-        return set()
-    if row.get("reference_type") and row.get("reference_name"):
-        return {(row["reference_type"], row["reference_name"])}
-    description = row.get("description") or ""
-    if not key.startswith("inventory-review:"):
-        from backend.modules.platform.evidence.public import UNREAD_PARTY, statement_wording
-
-        # 对账表是哪一家只看待办挂着的关联：同步认出来的它挂，认不出的值班台核清后挂。没挂就不许改账，不当成没有往来方的厂内件。
-        if (wording := statement_wording(description)) and wording != UNREAD_PARTY:
-            raise PermissionError(f"还没登记“{wording}”是账上哪一家：核清后用 duty_board(action='note', party='Customer:<账上的客户名>'"
-                                  " 或 'Supplier:<供方名>', note='<凭什么认定>') 挂上，再改账")
-        return set()
-    erp = store._ledger()
-    try:
-        resolve = get_runtime_registry().resolve_capability("inventory.movement", "inventory_review_documents")
-        return await resolve(erp, settings.erpnext_company, description)
-    finally:
-        await erp.close()
-
-
-async def _event_documents(event: Mapping[str, Any], messages=None) -> set[tuple[str, str]]:
-    """只认领件原单、原消息正式挂接和本批读单选定的正式引用。后到的同群凭证不能扩大目标。"""
-    doctype = event.get("reference_doctype") or event.get("reference_type")
-    name = event.get("reference_name")
-    if doctype and name:
-        return {(doctype, name)}
-    ids = _event_wechat_source_ids(event)
-    if messages is None:
-        messages = (await message_store.get_messages(ids, with_links=True)).values()
-    docs = {link for msg in messages for link in msg.links}
-    if ids:
-        erp = store._ledger()
-        try:
-            targets = await store._operations("read_source_message_documents")(erp, ids)
-            for mid in ids:
-                targets += await erp.lookup_legacy_reference(source_kind="wechat", source_id=mid)
-            for member in event.get("members") or [event]:
-                if member.get("event_kind") == "wechat_review":
-                    targets += await erp.lookup_legacy_reference(table="wechat_parse_reviews", legacy_id=member["object_id"])
-            docs.update((row["doctype"], row["name"]) for row in targets if row["doctype"] not in {"Communication", "File", "ToDo"})
-        finally:
-            await erp.close()
-    sources = {f"wechat:{mid}" for mid in ids}
-    if str(event.get("event_kind")).startswith("mail") and event.get("source_id"):
-        sources.add(f"mail:{event['source_id']}")
-        mail = await mail_store.get_mail(int(event["source_id"]), with_body=False)
-        if mail:
-            docs.update((await message_store.communication_links([mail.name]))[mail.name])
-    # 一批只读一次，且只取本件来源对应记录里的结构化引用，不扫风险说明或查询候选。
-    history = await source_cluster_store.source_history(source_refs=sources, exclude_statuses=("superseded",),
-                                                        blobs=("result_json",)) if sources else ()
-    latest = {}
-    for member, batch in history:
-        latest.setdefault(member.source_ref, batch)
-    for batch in {item.id: item for item in latest.values()}.values():
-        result = json.loads(batch.result_json or "{}")
-        trace = result.get("inference_tool_trace") or result.get("tool_bundle") or {}
-        for record in (trace.get("simple_reader") or {}).get("records") or ():
-            if any(latest.get(ref) is batch for ref in record.get("source_refs") or ()):
-                for target in (record.get("formal_refs") or {}).values():
-                    kind, _, number = str(target).partition(":")
-                    if kind and number:
-                        docs.add((kind, number))
-    return docs
-
-
 async def claimed_owner_reply(
     db: AsyncSession,
     task_id: str,
@@ -1737,18 +1653,17 @@ async def claimed_owner_reply(
 
     - 默认仅接受尚未办结的最新本人答复，返回规范化的 ``owner-words:<编号>``；
     - 当 ``allow_source_evidence=True``（待审续办、原图工作台只读预览）时，同时允许值班台重读核实的
-      ``source-evidence:<id>[,<id>...]``，强校验租约有效、消息真实存在且属于本任务/同批或同一业务群。
+      ``source-evidence:<id>[,<id>...]``，核租约有效、消息真有；和本件有没有关系由值班台判断、写进核对说明（所有者 12-27，#5149）。
     """
     if not task_id or not claim_token or not answer_id:
         raise PermissionError("需要当前领件及本人答复")
     cleaned_answer_id = str(answer_id or "").strip()
     if for_correction and cleaned_answer_id == f"{_SOURCE_EVIDENCE_PREFIX}tax-invoice":
         # 税票是从税局同步来的，没有群消息；票面就是原件，只凭本件挂着的那一张办。
-        task = await _claimed(db, task_id, claim_token, whole=True)
-        documents, finding = await _event_documents(task.event), str(answer_text or "").strip()
-        if {kind for kind, _ in documents} != {"VAT Invoice"} or len(finding) > 4000:
+        event, finding = (await _claimed(db, task_id, claim_token, whole=True)).event, str(answer_text or "").strip()
+        if (event.get("reference_doctype") or event.get("reference_type")) != "VAT Invoice" or len(finding) > 4000:
             raise PermissionError("这件不是进项票补记，或核对说明超过 4000 字")
-        return task.event, finding, cleaned_answer_id, documents
+        return event, finding, cleaned_answer_id
     if allow_source_evidence and cleaned_answer_id.startswith(_SOURCE_EVIDENCE_PREFIX):
         evidence_ids = _parse_source_evidence_ids(cleaned_answer_id)
         canonical_id = f"{_SOURCE_EVIDENCE_PREFIX}{','.join(str(mid) for mid in evidence_ids)}"
@@ -1757,38 +1672,10 @@ async def claimed_owner_reply(
             raise PermissionError("来源核对说明不能超过 4000 字")
         task = await _claimed(db, task_id, claim_token, whole=True)
         event = task.event
-        extra_desc = "\n".join(store.plain(row.get("description")) for row in task.rows)
         if not event.get("event_key"):
             raise PermissionError("当前任务缺少有效事项")
-        task_source_ids = _event_wechat_source_ids(event, "" if for_correction else extra_desc)
-        doctype = event.get("reference_doctype") or event.get("reference_type")
-        if for_correction and doctype and event.get("reference_name"):
-            erp = store._ledger()
-            try:
-                task_source_ids.update(await store._operations("document_message_ids")(erp, doctype, event["reference_name"]))
-            finally:
-                await erp.close()
-        if not task_source_ids:
-            raise PermissionError("当前任务没有关联的群消息来源")
-        found_messages = await message_store.get_messages(task_source_ids | set(evidence_ids), with_links=for_correction and not doctype)
-        if any(mid not in found_messages for mid in evidence_ids):
+        if set(evidence_ids) - set(await message_store.get_messages(evidence_ids)):
             raise PermissionError("来源证据消息不存在")
-        anchor_messages = [found_messages[mid] for mid in task_source_ids if mid in found_messages]
-        if not anchor_messages:
-            raise PermissionError("当前任务来源消息不存在")
-        allowed_groups = {
-            str(getattr(msg, "group_name", "") or "").strip()
-            for msg in anchor_messages
-            if str(getattr(msg, "group_name", "") or "").strip()
-        }
-        for mid in evidence_ids:
-            if mid in task_source_ids:
-                continue
-            msg_group = str(getattr(found_messages[mid], "group_name", "") or "").strip()
-            if not allowed_groups or msg_group not in allowed_groups:
-                raise PermissionError("来源证据消息不属于当前领办任务或同一业务群")
-        if for_correction:
-            return event, finding, canonical_id, await _event_documents(event, anchor_messages)
         return event, finding, canonical_id
 
     raw_id = _normalize_owner_words_id(cleaned_answer_id)
@@ -1803,18 +1690,12 @@ async def claimed_owner_reply(
         raise PermissionError(f"answer_id 不是这件待办下最新一条所有者答复（最新一条是 owner-words:{replies[-1]['id']}）")
     if not _owner_reply_actionable(task, replies[-1]):
         raise PermissionError("这条所有者答复已经办结过，不能再凭它改账；还要改先问他")
-    if for_correction:
-        if task.key.startswith(_REVIEW_KEYS):
-            documents = await _review_documents(task.key, task.rows[0])
-        else:
-            documents = await _event_documents(task.event)
-        return task.event, replies[-1]["text"], canonical_id, documents
     return task.event, replies[-1]["text"], canonical_id
 
 
 async def _claimed(db: AsyncSession, task_id: str, claim_token: str, *, whole: bool = False) -> Task:
     """还在手上的这一件。已经自己办掉的那几张不再算进来，问老板、交结果、叫重读都照剩下的记，不然刚问完又当成“情况变了”
-    领回来重问；``whole`` 给核范围用：领到手的每一张都算，办掉的也要能回读，办的时候自己写成的单也带上。"""
+    领回来重问；``whole`` 给核依据用：领到手的每一张都算，办掉的也要能回读。"""
     key = str(task_id or "")
     rows = await store.read_todos([key]) or await store.read_todos([key], statuses=("Closed",))
     if not rows:
@@ -1835,7 +1716,7 @@ async def _claimed(db: AsyncSession, task_id: str, claim_token: str, *, whole: b
         if current is None and await _source_state(db, get_runtime_registry(), bound) == "active":
             raise ValueError("邮件审核已换轮或当前轮无法核实，请重新领取")
     task.now = (current or saved).get("fingerprint")
-    task.event = {**bound, "written": task.written} if whole else bound
+    task.event = bound
     if not whole and current and bound.get("members") and (closed := _member_keys(bound) - _member_keys(current)):
         task.event = _joined({**bound, "owner_todo_keys": current.get("owner_todo_keys") or []},
                              [item for item in bound["members"] if str(item["event_key"]) not in closed])
@@ -1852,7 +1733,7 @@ def _clean(value: Any, *, name: str, limit: int) -> str:
 
 
 async def add_note(db: AsyncSession, *, task_id: str, claim_token: str, note: str = "", release: bool = False,
-                   rerun: bool = False, readback_verified: bool | list[str] = False, party: str = "", after: str = "",
+                   rerun: bool = False, readback_verified: bool = False, party: str = "", after: str = "",
                    down: bool = False) -> dict[str, Any]:
     """记一笔；``release`` 放下这件事（下次再领），不交结果；``party`` 登记这张对账表是哪一家（``name_office_party``）。
     放下时 ``after`` 写在等哪一件（那件的 task_id），那件办完才再领；``down`` 是大模型断线、循环替它放下的，不占次数。"""

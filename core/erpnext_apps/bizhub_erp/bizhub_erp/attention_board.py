@@ -333,13 +333,13 @@ def tab_of(item, work, asking, handled, with_todo=True):
 	"""分到哪一栏（网页 ``attentionTabOf``）：在问你的进“要你处理”，读单故障、停住的进“异常”，交开发的异常进“异常”，
 	值班台领在手上的和待核对的单进“值班台在办”（所有者 12-09），其余按分类分关注、异常。
 
-	本身是关注的（标签“关注”或转过关注），值班台交了开发仍留在“关注”。"""
+	交开发的（不管原来是不是关注）都进“异常”，修好为止（所有者 12-27）：程序办不成就是异常，留在关注没人看见。"""
 	if handled:
 		return None
 	if asking:
 		return "todo" if with_todo else None
 	state = (work or {}).get("state")
-	if item["technical"] or state == "paused" or (state == "dev" and not item["watched"]):
+	if item["technical"] or state in ("paused", "dev"):
 		return "anomaly"
 	if (work or {}).get("state") == "working":
 		return "duty" if with_todo else None

@@ -10,11 +10,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from decimal import Decimal
 from typing import Any
 
 from backend.modules.procurement_settlement.public import ticket_gaps
-from backend.modules.platform.operations.public import Carrier, Ticket, face_dict, group_tickets, read_carrier
+from backend.modules.platform.operations.public import Carrier, LedgerError, Ticket, face_dict, group_tickets, invoice_type_option, read_carrier
+from backend.modules.sales_settlement.public import SalesSettlementError, resolve_own_company_identity
 
 DIRECTION_TEXT = {"issued": "销项", "received": "进项"}
 INVOICE_DOCTYPE = {"issued": "Sales Invoice", "received": "Purchase Invoice"}
@@ -165,6 +167,45 @@ async def attach_carriers_apply(erp, *, vat_invoice: str, files: list[tuple[str,
     return {"vat_invoice": vat_invoice, "attached": attached, "already_attached": skipped}
 
 
+async def record_original(erp, name: str, content: bytes, *, since: str = "", preview: bool) -> list[dict]:
+    """办公文件里的发票原件，直接按票面记，记票的还是那一个写口；已经记过的也交给它比票面，对不上由它派待审、不改原票。为什么：一件事可以有几个来源，
+    谁先到谁先入账，不等税票导入（所有者 12-27）。本公司在哪边就记哪边，自家两个主体互开的两边各记一张。票面读不准、不是本公司的、红字没写原票号的
+    回空，我方名称和税号都印着却对不上的报错，都交人看；``since`` 以前开的老票只作历史，不补记。"""
+    carrier = read_carrier(name, content)
+    face, sides, booked = carrier.face, [], []
+    if face is None or carrier.source == "pdf_text" or face.is_red and not face.original_number:
+        return []
+    for direction, own, other, money in (("received", "buyer", "seller", "procurement_money"), ("issued", "seller", "buyer", "sales_money")):
+        ours = set()
+        for printed in filter(None, (getattr(face, f"{own}_name"), getattr(face, f"{own}_tax_id"))):
+            try:
+                ours.add((await resolve_own_company_identity(printed))[0])
+            except SalesSettlementError:
+                ours.add("")
+        if len(ours) > 1:
+            raise ValueError("票面上我方的名称和税号对不上，没有记")
+        if any(ours):
+            sides.append((*ours, DIRECTION_TEXT[direction], other, money))
+    for entity, direction, other, money in sides:
+        found = await _list(erp, "VAT Invoice", ["name"], [["payer_entity", "=", entity], ["direction", "=", direction],
+                                                          ["invoice_no", "=", face.number], ["docstatus", "=", 1]])
+        if not found and face.date < since:
+            continue
+        if preview:
+            booked += found or [{"name": f"{entity}{direction}票 {face.number}"}]
+            continue
+        body = {"invoice_no": face.number, "payer_entity": entity, "posting_date": face.date, "party_name": getattr(face, f"{other}_name"),
+                "party_tax_id": getattr(face, f"{other}_tax_id"), "net_total": str(face.net), "tax_amount": str(face.tax),
+                "grand_total": str(face.total), "invoice_type": invoice_type_option(face.invoice_type), "basis": "按办公文件里的发票原件记",
+                **({"archive_import": True} if found else {"invoice_status": "正常", "auto_allocate": True,
+                   **({"return_against": face.original_number} if face.is_red else {})})}
+        try:
+            booked.append({"name": (await erp.call(f"bizhub_erp.{money}.put_vat_invoice", payload=json.dumps(body, ensure_ascii=False)))["name"]})
+        except LedgerError as exc:
+            raise ValueError(f"这张发票没记上：{exc}") from exc
+    return booked
+
+
 async def tax_match_status(erp, *, company: str, direction: str) -> dict:
     """票账配对三类：有票无账（有效税票还有未分配额）、有账未配票（要开票的发票还差税票）、已全额分配。
     应收应付余额按往来科目币种分别合计，不与税票互相推断。本人权限直读。"""
@@ -194,4 +235,4 @@ async def tax_match_status(erp, *, company: str, direction: str) -> dict:
             "party_outstanding_by_currency": {k: str(v) for k, v in outstanding.items()}}
 
 
-__all__ = ["Carrier", "attach_carriers_apply", "intake_preview", "own_identity", "tax_match_status"]
+__all__ = ["Carrier", "attach_carriers_apply", "intake_preview", "own_identity", "record_original", "tax_match_status"]

@@ -7,7 +7,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt
 
-from bizhub_erp.attention_keys import SALES_WATCH, VAT_ALLOCATION_REMAINDER, todo_key
+from bizhub_erp.attention_keys import PROCUREMENT_WATCH, SALES_WATCH, VAT_ALLOCATION_REMAINDER, todo_key
 
 invoice_replacement = ContextVar("invoice_replacement", default=None)
 
@@ -48,6 +48,11 @@ class VATInvoice(Document):
 
 	def on_update_after_submit(self):
 		self.watch_red_invoice(new=self.flags.price_cut)
+		# 票全挂上了，“没有应付可分”那条跟着关：留着，值班台照它去补应付，费用就记两遍（#5134）。
+		for name in [] if self.beyond_tolerance else frappe.get_all("ToDo", {"status": "Open", "bizhub_todo_key": todo_key(PROCUREMENT_WATCH, VAT_ALLOCATION_REMAINDER, self.name)}, pluck="name"):
+			todo = frappe.get_doc("ToDo", name).update({"status": "Closed"})
+			todo.flags.bizhub_close_reason = "票已经全部挂上"
+			todo.save(ignore_permissions=True)
 
 	def on_cancel(self):
 		self.watch_red_invoice(again=True)

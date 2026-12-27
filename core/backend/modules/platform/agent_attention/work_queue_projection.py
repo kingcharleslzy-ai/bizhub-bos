@@ -808,11 +808,9 @@ def _with_duty_board(items: list[dict[str, Any]], board: Mapping[str, dict[str, 
     rows = []
     for item in items:
         task = next((board[key] for key in item["subject_keys"] if key in board), None)
-        # 关注交了开发仍是关注。
-        if task is not None and item["kind"] == "attention" and task["state"] not in ("asking", "paused"):
-            task = None
         since, stamp = _duty_since(task["at"]) if task is not None else (None, "")
-        if task is not None and task["state"] == "working" and not (since and current - since >= limit):
+        # 值班台在办的关注仍是关注，办久了也不升；交了开发就进异常，和报表 Attention Board 的 ``tab_of`` 同一条（所有者 12-27，改掉 12-19 的“仍算关注”）。
+        if task is not None and task["state"] == "working" and (item["kind"] == "attention" or not (since and current - since >= limit)):
             task = None
         if task is None or (task["state"] == "asking" and not task["text"]):
             rows.append(item)
@@ -1000,7 +998,7 @@ def _recount_work_queue_items(
 
     categories = ("business_anomaly", "processing_blocked", "retained_attention", "progress")
     current_items = [item for item in items if item["lifecycle_status"] != "resolved"]
-    counts = {kind: sum(item["kind"] == kind for item in current_items)
+    counts = {kind: sum(("anomaly" if item.get("duty_handoff") and item["kind"] == "attention" else item["kind"]) == kind for item in current_items)
               if completeness.get(kind, {}).get("status") == "ok" else None
               for kind in WORK_QUEUE_KINDS}
     complete = all(state["status"] == "ok" for state in completeness.values())

@@ -1676,15 +1676,6 @@ def _server_effect_for_payload(
         ]
         if not any(item.get("furnace_nos") for item in entries):
             return "ignore"
-    if spec.record_type == "procurement_invoice" and payload.get(
-        "business_classification_resolved"
-    ) in {
-        "expense",
-        "platinum",
-        "processing",
-        "red_invoice",
-    }:
-        return "context"
     return effect
 
 

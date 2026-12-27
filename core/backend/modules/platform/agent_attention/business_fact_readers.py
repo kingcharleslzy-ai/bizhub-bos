@@ -79,7 +79,7 @@ async def read_current_attention(db, **params) -> dict[str, Any]:
 
     if params:
         raise ValueError("current_attention_summary accepts no params")
-    queue = await read_work_queue(db, include_operational=False)
+    queue = await read_work_queue(db)
     items = list(queue.get("items") or [])
     visible = [row for row in items if row.get("kind") in {"anomaly", "attention"}]
     returned = min(len(visible), FACT_MAX_ROWS)

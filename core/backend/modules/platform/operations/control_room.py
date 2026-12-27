@@ -335,7 +335,7 @@ async def build_director_brief_context(db: AsyncSession, policy: ControlRoomPoli
     company_activity = _control_room_activity(
         await read_company_activity(db, limit=CONTROL_ROOM_EVENT_LIMIT, date_basis="business_date"))
     modules, status = _build_cards(
-        policy, overview, await read_work_queue(db, category="retained_attention", include_operational=False))
+        policy, overview, await read_work_queue(db, category="retained_attention"))
     return _build_director_context(
         business_date=_business_date(overview), status=status, modules=modules, company_activity=company_activity)
 

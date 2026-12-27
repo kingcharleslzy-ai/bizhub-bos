@@ -59,7 +59,7 @@ def _by_date(request: dict, payment_ref: str) -> list:
 
 def _named_bills(request: dict, party_type: str, party: str, amount: float, booked=None) -> dict:
 	"""这笔收付款说了付的是哪张：``original`` 是应收应付单、收发货单或订单的单号；同一批里刚记的那张，读单时还没有单号，
-	后端认准了是同批的，给它的群消息号 ``original_message``。先挂那张，多出来的再按先后。只有订单、还没开应收应付的是定金，
+	后端认准了是同批的，给它的群消息号 ``original_message``（几条用逗号隔开）。先挂那张，多出来的再按先后。只有订单、还没开应收应付的是定金，
 	同一批那张没记成应收应付的也一样：先留着，不挂到别的单上。单号对不上就停下问，不悄悄按先后挂到最早那张
 	（收款 #5047；付款 #5041：合同和回单同一批来，钱挂到了年初的旧应付上）。
 	``booked``：这笔早就记过、又送来一次。没挂出去的那部分补挂到说的那张；钱已经挂在别的单上、不够挂的停下说。
@@ -70,11 +70,14 @@ def _named_bills(request: dict, party_type: str, party: str, amount: float, book
 	side, goods, act = ("Sales", "delivery_note", "收") if party_type == "Customer" else ("Purchase", "purchase_receipt", "付")
 	bill, order = f"{side} Invoice", f"{side} Order"
 	mine, out = {party_type.lower(): party, "company": _company(), "docstatus": 1}, {}
-	bills = frappe.get_all(bill, filters=mine, or_filters=[[bill, "bizhub_source_message", "=", message],
-		[bill, "bizhub_source_key", "like", f"%:src:msg%3A{message}:%"]] if message else [[bill, "name", "=", named],
+	bills = frappe.get_all(bill, filters=mine, or_filters=[[bill, "bizhub_source_message", "in", message.split(",")],
+		*([bill, "bizhub_source_key", "like", f"%:src:msg%3A{number}:%"] for number in message.split(","))] if message else [[bill, "name", "=", named],
 		[f"{bill} Item", goods, "=", named], [f"{bill} Item", frappe.scrub(order), "=", named]],
-		fields=["name", "outstanding_amount", "posting_date"], distinct=True)
+		fields=["name", "outstanding_amount", "posting_date", "bizhub_source_key"], distinct=True)
 	owed = [row for row in sorted(bills, key=lambda row: (row.posting_date, row.name)) if flt(row.outstanding_amount) > 0]
+	# 一条消息上有几票货，消息号分不出付的是哪票：照先后挂会挂到别的那票上（#5142）。一票货开成开票、不开票两张的算一票；一份采购合同本来就按行开几张应付，不这样问。
+	if side == "Sales" and message and not booked and len({(row.bizhub_source_key or row.name).split(":invoice")[0] for row in owed}) > 1 and cents(amount) < cents(sum(flt(row.outstanding_amount) for row in owed)):
+		frappe.throw(f"说的那条消息上有几张单（{'、'.join(row.name for row in owed)}），这笔不够付全部。在“原单号”里写上付的是哪张再入账；说不清是哪张就空着，按先后挂")
 	for row in owed:
 		if (left := flt((booked.unallocated_amount if booked else amount) - sum(out.values()), 2)) > 0:
 			out[row.name] = min(left, flt(row.outstanding_amount))
@@ -114,7 +117,9 @@ class AllocationReminder:
 
 	@property
 	def beyond_tolerance(self):
-		"""剩下没分的算不算数：客户按客户栏的尾差（没填按 10 元），供应方一分也算。"""
+		"""剩下没分的算不算数：客户按客户栏的尾差（没填按 10 元），供应方一分也算；自家两个主体互开的票本来就没有应收应付可分，不算。"""
+		if self.get("party_name") and frappe.db.exists("Payer Entity", self.party_name):
+			return False
 		left = abs(round(flt(self.unallocated_amount), 9))
 		if self.party_type == "Customer":
 			return left > flt(frappe.db.get_value("Customer", self.party, "bizhub_amount_tolerance") or 10)
@@ -133,7 +138,7 @@ def _vat_room(doctype: str, filters: dict, *, reserved=None, lock=False) -> list
 	if frappe.get_meta(doctype).has_field("bizhub_no_vat_invoice"):
 		filters["bizhub_no_vat_invoice"] = 0
 	party = "supplier" if doctype == "Purchase Invoice" else "customer"
-	targets = frappe.db.get_values(doctype, filters, ["name", party, "posting_date", "grand_total", "currency", "bizhub_source_key"], as_dict=True,
+	targets = frappe.db.get_values(doctype, filters, ["name", party, "posting_date", "grand_total", "currency", "bizhub_source_key", "return_against"], as_dict=True,
 		order_by="posting_date asc, name asc", for_update=lock)
 	used = {name: cents(amount) for name, amount in (reserved or {}).items()}
 	for row in frappe.db.get_values("VAT Invoice Allocation", {"reference_doctype": doctype,
@@ -142,6 +147,10 @@ def _vat_room(doctype: str, filters: dict, *, reserved=None, lock=False) -> list
 		used[row.reference_name] = used.get(row.reference_name, 0) + cents(row.allocated_amount)
 	for row in targets:
 		row.left = cents(row.grand_total) - used.get(row.name, 0)
+	rooms = {row.name: row for row in targets}
+	for row in targets:  # 退的先抵原单还没开票的，抵不完的才等红字票：不抵，后来的票会挂到退光了的单上（正式账上已有五张）
+		if (sold := rooms.get(row.return_against)) and (back := min(sold.left, -row.left)) > 0:
+			sold.left, row.left = sold.left - back, row.left + back
 	return targets
 
 
@@ -158,8 +167,7 @@ def vat_gaps(doctype: str, company: str, party: str = "") -> list:
 def _vat_rows_by_date(doc: dict, direction: str, amount: float, *, reserved=None, lock=False) -> list:
 	"""同一账本、同一往来方，按未开票余额分配；我方开票主体不限制候选。"""
 	_party_type, reference_doctype, party_field = DIRECTIONS[direction]
-	targets = _vat_room(reference_doctype, {"company": doc["company"], party_field: doc["party"], "is_return": 0},
-		reserved=reserved, lock=lock)
+	targets = _vat_room(reference_doctype, {"company": doc["company"], party_field: doc["party"]}, reserved=reserved, lock=lock)
 	left, rows = cents(amount), []
 	exact = [row for row in targets if row.left == left]
 	if len(exact) == 1:
@@ -417,7 +425,7 @@ def put_payment(request, party_type, party, links, masters=()) -> dict:
 		actions += [{"op": "cancel", "doctype": doctype, "name": name} for doctype, name in (("Payment Entry", old.name), *((bill, name) for name in spent))]
 	fee = expense and not links and request.get("auto_allocate") is not False and expense_bill(doc, expense, content(), keep=spent and old.party == party)
 	if fee:
-		actions.append(fee)
+		actions += fee
 		doc["references"] = refs({"$expense": amount})
 	actions.append({"ref": "payment", "op": "submit", "doctype": "Payment Entry", "doc": doc, "attachments": request.get("attachments")})
 	if old:
@@ -425,7 +433,7 @@ def put_payment(request, party_type, party, links, masters=()) -> dict:
 			booked=None if fee else doc["references"], header={key: doc[key] for key in ("party", "paid_amount", "posting_date", "mode_of_payment", "reference_no", "payer_entity")})
 	if named or not doc["references"]:
 		actions += _by_date(request, "$payment")
-	what = "没有发票，先记成费用" if fee else f"挂 {len(links)} 张{'销售单' if receive else '应付单'}"
+	what = "记成费用" if fee else f"挂 {len(links)} 张{'销售单' if receive else '应付单'}"
 	result = _run(request, actions, f"给{party}{'更正' if old else '记'}一笔{act}款 {amount:,.2f}，{what}", "payment")
 	return result | {"allocated_amount": flt(sum(row["allocated_amount"] for row in doc["references"]) + sum(flt(row[2]) for row in result.get("auto_allocated") or ()), 2)}
 
@@ -600,6 +608,9 @@ def _set_vat_face_lines(request, direction):
 
 
 def _archive_party(doc):
+	from bizhub_erp.procurement_money import _same_house
+	from bizhub_erp.same_one import plain
+
 	kind = DIRECTIONS[doc["direction"]][0]
 	tax_id, name = doc.get("party_tax_id"), doc.get("party_name")
 	if tax_id:
@@ -608,15 +619,24 @@ def _archive_party(doc):
 			return by_tax[0] if len(by_tax) == 1 else ""
 	if not name:
 		return ""
-	aliases = frappe.get_all("BizHub Alias", filters={"parenttype": kind, "parentfield": "bizhub_aliases",
-		"alias": name}, pluck="parent")
-	matches = frappe.get_all(kind, filters={"disabled": 0}, or_filters={f"{kind.lower()}_name": name,
-		"name": ["in", [name, *aliases]]}, fields=["name", "tax_id"])
+	aliases = {row.parent for row in frappe.get_all("BizHub Alias", filters={"parenttype": kind, "parentfield": "bizhub_aliases"},
+		fields=["parent", "alias"]) if plain(row.alias) == plain(name)}
+	matches = [row for row in frappe.get_all(kind, filters={"disabled": 0}, fields=["name", "tax_id", f"{kind.lower()}_name as title"])
+		if row.name in aliases or plain(name) in (plain(row.name), plain(row.title))]
 	if len(matches) == 1 and (not tax_id or not matches[0].tax_id or tax_id == matches[0].tax_id):
 		return matches[0].name
 	# 第一次打交道的供应方按税局全称建档：空着的话，值班台照这张票建不了应付（12-04 那批三张里有一张是新店）。自家公司互开的不建。
-	known = matches or frappe.db.exists("Supplier", name) or frappe.db.exists("Payer Entity", name)
+	# 票上没读出税号、账上又有像是同一家的（总公司和分公司、短名字），认不准，也空着等人认：另建一家，付款时记过的费用就对不上，会再记一遍。
+	known = matches or frappe.db.exists("Supplier", name) or frappe.db.exists("Payer Entity", name) or not tax_id and _same_house(name)
 	return name if kind == "Supplier" and not known else ""
+
+
+def _late_original(request, old) -> list:
+	"""票已在账上，后到的那份原件补挂上去；税局的 PDF 已经挂着的不再加。为什么：一件事可以有几个来源，账上只记一份（所有者 12-27）。"""
+	if not request.get("attachments") or frappe.db.exists("File", {"attached_to_doctype": "VAT Invoice", "attached_to_name": old.name,
+			"is_private": 1, "file_name": ["like", f"%{old.invoice_no}%.pdf"], "_user_tags": "发票回单"}):
+		return []
+	return [{"op": "attach", "doctype": "VAT Invoice", "name": old.name, "attachments": request["attachments"]}]
 
 
 def _supplement_archived_vat(request, direction, old, doc):
@@ -638,10 +658,7 @@ def _supplement_archived_vat(request, direction, old, doc):
 	labels = {key: doc[key] for key in LABEL_FIELDS if not old.get(key) and doc.get(key)}
 	if labels:
 		actions.append({"op": "set", "doctype": "VAT Invoice", "name": old.name, "values": labels})
-	if request.get("attachments") and not frappe.db.exists("File", {"attached_to_doctype": "VAT Invoice",
-		"attached_to_name": old.name, "is_private": 1, "file_name": ["like", f"%{old.invoice_no}%.pdf"],
-		"_user_tags": "发票回单"}):
-		actions.append({"op": "attach", "doctype": "VAT Invoice", "name": old.name, "attachments": request["attachments"]})
+	actions += _late_original(request, old)
 	if actions:
 		return _run(request, actions, f"补齐增值税发票 {old.invoice_no} 的原件或标签") | {"name": old.name}
 	return {"status": "already_done", "name": old.name}
@@ -692,6 +709,8 @@ def _put_vat_invoice(request, direction, kind, *, prepare_party=None):
 	faces, face_note = _vat_face_lines(request, doc.get("party"), sign)
 	actions = []
 	rows = []
+	given = None if request.get("allocations") is None else [{"reference_doctype": DIRECTIONS[direction][1], "reference_name": name,
+		"allocated_amount": sign * amount} for name, amount in sorted(_vat_amounts(request["allocations"], direction).items())]
 	current = frappe.db.get_value("VAT Invoice", {"payer_entity": entity, "direction": direction, "invoice_no": number,
 		"docstatus": 1}, ["name", "allocated_before_cutover"], as_dict=True, for_update=archive_import)
 	amends = str(request.get("amends") or "").strip()
@@ -727,7 +746,10 @@ def _put_vat_invoice(request, direction, kind, *, prepare_party=None):
 		if direction == "进项":
 			old.check_permission("read")
 			doc["company"] = old.company
-		rows = [{"reference_doctype": row.reference_doctype, "reference_name": row.reference_name,
+		if not request.get("correction"):
+			given = None
+		# 更正时交了整份分配的，按交的来；没交的沿用原票。为什么：开票日和挂接常一起改，只认日期会把新挂接悄悄丢掉（#5134）。
+		rows = given if given is not None else [{"reference_doctype": row.reference_doctype, "reference_name": row.reference_name,
 			"allocated_amount": row.allocated_amount, "bizhub_line_key": row.bizhub_line_key} for row in old.allocations]
 		if direction == "进项":
 			if old.get("invoice_status"):
@@ -740,11 +762,14 @@ def _put_vat_invoice(request, direction, kind, *, prepare_party=None):
 		facts = [key for key in VAT_KEY_FACTS if key in changed]
 		if facts and not request.get("correction"):
 			return _keep_recorded_vat(request, direction, old, doc, facts)
-		faces_same = vat_face_rows(faces) == vat_face_rows(old.face_lines)
-		if not changed and faces_same:
+		rest_same = vat_face_rows(faces) == vat_face_rows(old.face_lines) and {row["reference_name"]: cents(row["allocated_amount"])
+			for row in rows} == {row.reference_name: cents(row.allocated_amount) for row in old.allocations}
+		if not changed and rest_same:
+			if late := _late_original(request, old):
+				_run(request, late, f"增值税发票 {number} 补挂原件")
 			return {"status": "already_done", "docs": {"vat_invoice": current.name}, "cancelled": [], "name": current.name,
 				"summary": f"增值税发票 {number} 已经是这样", **_allocation_receipt(current.name)}
-		if faces_same and set(changed) <= set(LABEL_FIELDS):
+		if rest_same and set(changed) <= set(LABEL_FIELDS):
 			# 只改票种、票状态（提交后可改的两栏，票状态本来会变：正常→红冲→作废）：原地改、记时间线，
 			# 不为一个标签作废修订（总管 11-18）
 			labels = {key: doc.get(key) for key in changed}
@@ -756,14 +781,11 @@ def _put_vat_invoice(request, direction, kind, *, prepare_party=None):
 	auto = []
 	archive_exempt = False
 	if not current:
-		if request.get("allocations") is not None:
-			rows = [{"reference_doctype": DIRECTIONS[direction][1], "reference_name": name,
-				"allocated_amount": sign * amount}
-				for name, amount in sorted(_vat_amounts(request["allocations"], direction).items())]
-		if archive_import:
+		rows = given or []
+		if archive_import or request.get("auto_allocate"):   # 票从哪来都一样分：付款时先记的费用也是应付，票后来了就挂到它上面，不记第二遍
 			monthly = (frappe.conf.get("bizhub_profile_pack") or {}).get("salesMonthlyReconciliation") or {}
 			party = doc.get("party")
-			archive_exempt = (sign < 0 or doc.get("invoice_status") != "正常"
+			archive_exempt = (sign < 0 or doc.get("invoice_status", None if archive_import else "正常") != "正常"
 				or not party or held(doc["party_type"], party)
 				or direction == "销项" and party == monthly.get("customer")
 				or frappe.db.exists("Payer Entity", doc.get("party_name"))
@@ -774,7 +796,7 @@ def _put_vat_invoice(request, direction, kind, *, prepare_party=None):
 					reserved=request.get("preview_reserved") if preview else None, lock=not preview)
 				rows = auto
 			expected = [[r["reference_doctype"], r["reference_name"], cents(r["allocated_amount"])] for r in auto]
-			if not request.get("preview") and request.get("expected_allocations") != expected:
+			if archive_import and not request.get("preview") and request.get("expected_allocations") != expected:
 				frappe.throw("预览后可分配余额有变化，请重新预览")
 	doc["allocations"] = rows
 	doc["face_lines"] = faces or []
@@ -790,7 +812,7 @@ def _put_vat_invoice(request, direction, kind, *, prepare_party=None):
 		actions += prepare_party(doc.get("party"), entity)
 	actions.append({"ref": "vat", "op": "submit", "doctype": "VAT Invoice", "doc": doc,
 		"attachments": request.get("attachments")})
-	actions += _note("VAT Invoice", "$vat", request.get("basis"), "记票", actor=request.get("actor"), old=current and old, header={key: doc.get(key) for key in VAT_FIELDS})
+	actions += _note("VAT Invoice", "$vat", request.get("basis"), "记票", actor=request.get("actor"), old=current and old, header={key: doc.get(key) for key in VAT_FIELDS}, booked=given)
 	if auto:
 		actions += _note("VAT Invoice", "$vat", AUTO_NOTE, "；".join(
 			f'{r["reference_name"]} {r["allocated_amount"]:,.2f}' for r in auto))

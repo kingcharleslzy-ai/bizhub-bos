@@ -15,7 +15,7 @@ from backend.modules.platform.agent_runtime.public import (
 )
 from backend.modules.platform.operations.public import message_write_date, resolve_write_time
 from backend.modules.platform.source_ingress.public import SourceMessage, message_store
-from backend.modules.sales_settlement.public import SalesSettlementError, resolve_own_company_identity
+from backend.modules.sales_settlement.public import SalesSettlementError, resolve_own_company_identity, sales_money
 
 from . import procurement_money
 from .erpnext_ledger import LedgerError, LedgerUnavailable
@@ -400,7 +400,6 @@ async def _procurement_payment_direct(
     confirmed_correction=False,
 ):
     from backend.kernel.runtime.public import is_preview_only
-    from backend.modules.platform.agent_runtime.public import read_in_one_batch
     from backend.modules.platform.operations.public import chosen_payment_mode, payment_together, recorded_question, unverified_mode_note
     from backend.modules.procurement_settlement.public import Ledger, party_name, payment_identity
 
@@ -424,16 +423,12 @@ async def _procurement_payment_direct(
         supplier, reference = await party_name(db, int(payload["supplier_party_id"])), preflight["reference_no"]
         policy, notes = procurement_settlement_policy(), str(payload.get("notes") or "").strip()
         mode = await chosen_payment_mode(preflight["payment_method"], ask_unstated=policy.ask_unstated_payment_method)
-        together = await payment_together(message, record_type="procurement_payment_evidence", role="supplier", own={
+        together = await payment_together(message, record_type="procurement_payment_evidence", role="supplier", original=payload.get("original"), own={
             "party": supplier, "amount": str(amount), "day": preflight["payment_business_date"].isoformat(), "number": reference})
         basis = "；".join(part for part in (
             f"{preflight['on_behalf_payer_name']}个人代付" if preflight["on_behalf_payer_name"] else "",
             notes, policy.cash_payment_note if preflight["payment_method"] == "cash" else "", unverified_mode_note(mode, notes, together),
         ) if part)
-        # 原单号写的是同一批里那张单的来源号，认准了才当来源号给账本；不在这一批里的数字当单号给，账本找不到会停下问。
-        original = str(payload.get("original") or "").strip()
-        number = original.removeprefix("wechat:")
-        together_with = number if number.isdigit() and await read_in_one_batch(message, f"wechat:{number}") else ""
         result = await procurement_money.pay_supplier({
             "supplier": supplier,
             "posting_date": preflight["payment_business_date"].isoformat(), "amount": amount,
@@ -443,7 +438,7 @@ async def _procurement_payment_direct(
             "days": policy.payment_duplicate_window_days,
             **together,
             # 没说付的是哪张应付单：按应付单记账日期从早到晚自动挂、备注写明，挂不下的留作预付（所有者 11-19）。
-            "original": "" if together_with else original, "original_message": together_with, "auto_allocate": True, "expense": expense,
+            "auto_allocate": True, "expense": expense,
             "basis": basis, "evidence_message_ids": evidence,
         }, db=db)
         if result.get("status") == "ask":
@@ -493,13 +488,11 @@ async def _put_procurement_invoice_direct(*, payload, message, db, confirmed_cor
     try:
         await policy.structure_invoice(db, payload=payload, source_scope=str(message.group_name or ""))
         plan = payload.get("invoice_match_plan") or {}
-        if plan.get("route") != "ordinary_procurement":
-            return {**base, "skipped": 1, "route": str(plan.get("route") or "review"), "allocation_count": 0,
-                    "allocation_status": "not_applicable", "match_mode": "formal_route"}
         supplier_id = _to_int(payload.get("supplier_party_id"))
-        if supplier_id is None:
+        if supplier_id is None and plan.get("route") == "ordinary_procurement":
             raise ValueError("进项发票需要确认供应方")
-        supplier = await party_name(db, supplier_id)
+        # 不是普通采购的票（费用、加工、红字等）不先认往来方：空着交账本，按票面税号、全称认，没有的按全称建档，和好会计票包同一处。
+        supplier = await party_name(db, supplier_id) if supplier_id is not None else ""
         number = normalize_procurement_invoice_number(payload.get("invoice_number") or payload.get("invoice_no"))
         entity, _tax_id = await resolve_own_company_identity(
             payload.get("buyer_legal_name") or payload.get("buyer_name"), payload.get("buyer_tax_id"),
@@ -513,6 +506,9 @@ async def _put_procurement_invoice_direct(*, payload, message, db, confirmed_cor
         tax = total - net if tax is None else tax
         if quantize_decimal(net + tax, _NUMERIC_SCALE_2_EVEN) != quantize_decimal(total, _NUMERIC_SCALE_2_EVEN):
             raise ValueError("发票的不含税金额加税额与价税合计不一致，请核对原票")
+        original = sales_money.vat_original_number(payload.get("notes")) if total < 0 else None
+        if total < 0 and not original:
+            raise ValueError("红字票的原票号没写或不止一张，请认清是冲哪张再记")
         allocations = {}
         if proposed := plan.get("proposed_allocations"):
             ledger = Ledger.open()
@@ -532,7 +528,7 @@ async def _put_procurement_invoice_direct(*, payload, message, db, confirmed_cor
                 await ledger.close()
         result = await procurement_money.put_vat_invoice({
             "invoice_no": number, "payer_entity": entity, "party": supplier,
-            "party_name": payload.get("supplier_legal_name") or payload.get("seller_name") or supplier,
+            "party_name": payload.get("supplier_legal_name") or payload.get("seller_name") or supplier, "return_against": original,
             "party_tax_id": payload.get("supplier_tax_id") or payload.get("seller_tax_id"),
             "posting_date": invoice_date.isoformat(), "net_total": net, "tax_amount": tax, "grand_total": total,
             "invoice_type": invoice_type_option(payload.get("invoice_type")),

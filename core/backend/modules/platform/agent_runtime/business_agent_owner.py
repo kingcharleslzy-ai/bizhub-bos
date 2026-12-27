@@ -964,14 +964,34 @@ async def read_together(message: Any, *, record_type: str, own: dict[str, Any], 
             "correct": await _corrected_ledger_document(db, candidate=candidate, command=command) if clicked else None}
 
 
-async def read_in_one_batch(message: Any, source_ref: str) -> bool:
-    """``source_ref`` 是不是和这条消息同一批读的。人在卡上点一笔、读单整批写，都从账本存着的批次成员里认。"""
-    from .source_cluster_store import list_members
+async def paid_in_batch() -> bool:
+    """正在记的这张货单，一起读的另有一条收款写明付的就是它。那条等货单写好才记，发货时账上还看不到：不先知道，现结客户会自动记一笔现金，随后那条就重了（#5142）。
+    整批写的认手上这批，人在卡上点的认读完存着的那批；那条收款自己要停下问的也算，宁可先欠着，不多记一笔。"""
+    from .source_cluster_store import source_history
 
-    batches: dict[str, set[int]] = {f"wechat:{message.id}": set(), source_ref: set()}
-    for member in await list_members(source_refs=batches):
-        batches[member.source_ref].add(member.cluster_id)
-    return bool(set.intersection(*batches.values()))
+    if (booking := _BOOKING.get()) is None:
+        return False
+    refs = booking[1].source_refs
+    read = [(item.record_type, item.command) for item in READ_TOGETHER.get()] + [
+        (item["record_type"], item["command"]) for _member, cluster in await source_history(source_refs=refs, blobs=("result_json",))
+        for item in json.loads(cluster.result_json or "{}").get("compiled") or ()]
+    return any(kind == "sales_payment" and f"wechat:{str(command['payload'].get('original') or '').strip().removeprefix('wechat:')}" in refs for kind, command in read)
+
+
+async def read_in_one_batch(message: Any, source_ref: str, record_type: str) -> str:
+    """``source_ref`` 和这条消息是同一批读的，回同批别种单记账用的消息号（几个用逗号隔开）；不是同一批回空。人在卡上点一笔、读单整批写，都从账本存着的批次认。
+    为什么不只用 ``source_ref``：装箱单占两条消息、头一条上还写着这笔钱，头一条就归了这笔钱，货单记在它独占的那条上，照头一条找不到（#5142）。"""
+    from .source_cluster_store import source_history
+
+    batches: dict[str, dict[int, Any]] = {f"wechat:{message.id}": {}, source_ref: {}}
+    for member, cluster in await source_history(source_refs=batches, blobs=("result_json",)):
+        batches[member.source_ref][cluster.id] = cluster.result_json
+    if not (both := set.intersection(*map(set, batches.values()))):
+        return ""
+    read = [(item.record_type, item.effect, item.source_refs, item.command) for item in READ_TOGETHER.get()] + [
+        (item["record_type"], item["effect"], item["source_refs"], item["command"]) for key in both for item in json.loads(batches[source_ref][key] or "{}").get("compiled") or ()]
+    return ",".join(sorted({source_ref.removeprefix("wechat:"), *(
+        str(number) for kind, effect, refs, command in read if kind != record_type and effect == "write" and source_ref in refs for number in command["source_message_ids"][:1])}))
 
 
 async def _invoke_writer(
