@@ -19,7 +19,7 @@
 | 级别 | 适用场景 | 交付载体与生效方式 |
 | --- | --- | --- |
 | **第 0 级：标准开关与税率仓库** | 改默认价目表、超收超发容差、负库存开关、税率模板、仓库层级或中文词条 | 管理员/开发者钥匙调原生 `/api/v2/mcp` 更新官方单例设置或主档，正本在数据库 |
-| **第 1 级：自定义栏位与打印套打** | 单据加选填/必填业务栏位、送货单/订单打印模板、`fetch_from` 历史快照固化 | 原生 `/api/v2/mcp` 建 `Custom Field` / `Property Setter` / `Print Format`；选填栏通过 `bizhubctl set-profile` 登记 `customFormFields` 在 `/app/` 日常页显示 |
+| **第 1 级：自定义栏位与打印套打** | 单据加选填/必填业务栏位、送货单/订单打印模板、`fetch_from` 历史快照固化 | 原生 `/api/v2/mcp` 建 `Custom Field` / `Property Setter` / `Print Format`；选填栏通过 `bizhubctl set-profile` 登记 `customFormFields`，在 `/app/` 的资料和更正页显示（“录入”页开单时不显示） |
 | **第 2 级：主档与期初批量导入** | 导入几百条货品、客户、供应商、价目表及期初库存、未结应收应付 | 主档走官方 `Data Import` 异步逐单提交与错行导出续办；期初走唯一开账负责方预览核对总额后入账 |
 | **第 3 级：定制报表与 `/ext/` 专页** | 多表关联只读报表、轻量单据校验钩子、极少数全新自定义单据或 `/ext/<slug>` 同源行业专属看板 | 宿主机 `/etc/bizhub/customer-pack/`，经 `bizhubctl custom init -> test -> apply` 离线 `.pth` 派生镜像与三容器隔离真 SQL 烟测后班后切换 |
 

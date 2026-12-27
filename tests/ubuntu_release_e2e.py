@@ -1307,23 +1307,12 @@ def main() -> None:
     run(duty_command, cwd=args.repo)
     duty_hash = json.loads(duty_plan.read_text())["plan_hash"]
     duty_update = [str(args.repo / "bizhubctl"), "update", "--plan", str(duty_plan), "--approve", duty_hash]
-    if cli.REVIEWED_MANIFEST_SHA256:
-        # The native worker reads its pause switch with the task account, which the
-        # ledger only serves after the offsite drill activates access. A sample never
-        # activates, so the worker must stay blocked and never call a model.
-        try:
-            run(duty_update)
-        except RuntimeError as exc:
-            assert "cloud_duty_desk failed health verification" in str(exc), exc
-        else:
-            raise AssertionError("cloud duty reported healthy before access activation")
-        status = json.loads((cli.volume("cloud-duty-state") / "cloud_duty_worker_status.json").read_bytes())
-        assert (status["status"], status["failure_category"], status["model_invoked"]) == (
-            "blocked", "control_unreadable", False), status
-        assert cli.cloud_duty_status(cli.installed()["instance"])["status"] == "unhealthy"
-    else:
-        run(duty_update)
-        assert cli.cloud_duty_status(cli.installed()["instance"])["status"] == "healthy"
+    # Health only asks whether the worker is alive and probing: a key that does not work or a board it
+    # cannot read is reported as a failed probe, not as a broken install. With nothing assigned it never calls a model.
+    run(duty_update)
+    status = json.loads((cli.volume("cloud-duty-state") / "cloud_duty_worker_status.json").read_bytes())
+    assert status["model_invoked"] is False, status
+    assert cli.cloud_duty_status(cli.installed()["instance"])["status"] == "healthy", status
     duty_env = cli.inspect_container("bizhub-cloud-duty")["Config"]["Env"]
     assert not any("DB_URL" in item or "ROOT_PASSWORD" in item or "ACP_" in item for item in duty_env)
     env = dict(item.split("=", 1) for item in duty_env)
@@ -1342,17 +1331,19 @@ import asyncio, sys
 from backend import worker_main as worker
 async def exercise():
     worker.initialize_runtime()
-    from backend.modules.platform.message_operations.duty_todo_store import assigned_task
-    claim = await assigned_task("next", task_id=sys.argv[1])
-    assert claim["status"] == "claimed"
-    result = await assigned_task("note", task_id=sys.argv[1], claim_token=claim["claim_token"],
-                                 note="Synthetic comment from the duty process")
-    assert result["status"] == "noted" and result["comment"]
+    from backend.database import async_session
+    from backend.kernel.runtime.public import acting_agent
+    from backend.modules.platform.message_operations.public import call_duty_board
+    with acting_agent("duty_desk"):
+        async with async_session() as db:
+            claim = await call_duty_board(db, action="next")
+            assert (claim["status"], claim.get("task_id")) == ("claimed", "handover:" + sys.argv[1]), claim
+            result = await call_duty_board(db, action="note", task_id=claim["task_id"], claim_token=claim["claim_token"],
+                                           note="Synthetic comment from the duty process")
+            assert result["status"] == "noted", result
 asyncio.run(exercise())
 """, assigned])
-    print("API duty fail-closed before activation, assigned comment written and read back through a leased backend"
-          if cli.REVIEWED_MANIFEST_SHA256 else
-          "API duty healthy, assigned comment written and read back (no live provider call)", flush=True)
+    print("API duty healthy, assigned comment written and read back (no live provider call)", flush=True)
     # Without the key the worker is back to waiting, so the approved plan is healthy again.
     del config["DEEPSEEK_API_KEY"]
     cli.write_secure(cli.ETC / "secrets.env", cli.format_env_file(config))

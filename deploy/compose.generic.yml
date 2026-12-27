@@ -382,9 +382,9 @@ services:
           failures = int(d["consecutive_failures"])
           expired = bool(d["auth_expired"])
           print(json.dumps(dict(probe=probe, failures=failures, expired=expired, track=os.environ["BIZHUB_DUTY_DESK_TRACK"])))
+          # 只问活着没有、按时看任务板没有；没填钥匙、上一件没办成由页面和心跳报，不算没装好。
           ok = (d["enabled"] is True and d["track"] == os.environ["BIZHUB_DUTY_DESK_TRACK"]
-                and d["status"] in ("ok", "idle", "idle_patrol_checked", "running", "paused")
-                and not expired and failures == 0 and 0 <= time.time() - probe < 900)
+                and not expired and 0 <= time.time() - probe < 900)
           sys.exit(0 if ok else 1)
       interval: 30s
       timeout: 5s

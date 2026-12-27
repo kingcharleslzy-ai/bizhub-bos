@@ -62,7 +62,7 @@ def _load_toml(text: str) -> dict[str, Any]:
     return tomllib.loads(text)
 
 
-VERSION = "0.10.1"
+VERSION = "0.10.2"
 COMPOSE_PROJECT = "bizhub"
 RUNTIME_CONTAINER = "bizhub-runtime"
 EDGE_CONTAINER = "bizhub-edge"
@@ -76,7 +76,7 @@ INGRESS_ROLES = ("collector",)
 PUBLIC_REPOSITORY = "kingcharleslzy-ai/bizhub-bos"
 # The reviewed manifest bytes (including this repository's public image workflow,
 # run, attempt and SHA), pinned together with the three public image pins.
-REVIEWED_MANIFEST_SHA256 = "481386eabaa29b6145b2b074d0f55fcac8bf084f32f9845f8b5a1967bd794369"
+REVIEWED_MANIFEST_SHA256 = "781c2936ae7aac2cfa839b33a5c53603826b78740de87da00a9730d6b3e525ab"
 CLOUD_DUTY_TRACKS = ("off", "agno_api")
 MODEL_KEYS = ("DEEPSEEK_API_KEY", "KIMI_CODE_API_KEY", "DASHSCOPE_API_KEY", "SUPERVISOR_CLIPROXY_API_KEY")
 MODEL_ENV_VARS = (*MODEL_KEYS, "KIMI_CODE_BASE_URL", "SUPERVISOR_CLIPROXY_BASE_URL", "BIZHUB_AGENT_MODEL", "BIZHUB_AGENT_VISUAL_MODEL")
@@ -112,15 +112,15 @@ REQUIRED_SERVICES = (
 
 # Pinned immutable public container images (updated together with install/bootstrap.yaml).
 PINNED_IMAGES: dict[str, str] = {
-    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:8a0260562279765eab6d2dcc9cd076b2d3b09415b357a3b708dba747d72e0ea7",
-    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:eb496e6cbbb0e53edbfcb2b6e2bab2b68872fe06331e5ceb7955a7dff31e579e",
-    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:af1c251b885f92768f27312ccfbad87119f6ee922a03a6bc49491589af5e052f",
+    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:790eb2b60fb1d665b1aeb968f3a7bdd16ef04cc96ef6ec8d47310a68eefdc5fe",
+    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:99df0a648433dd870a106c63d6eb819fd414c71aa6c512fb639ae64447017169",
+    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:58970b8b8d030fc5a4e51689d848cbb285276959ea0b6d2aa2483b0e28bb5b30",
     "mariadb": "mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24",
     "redis": "redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881",
 }
 # Registry releases pull every image by digest; archive bundles stay empty.
 IMAGE_BUNDLES: dict[str, dict[str, str]] = {}
-CORE_SOURCE_COMMIT = "68dd8024883c7a8dd2d649b8b5b8bad0187b40f8"
+CORE_SOURCE_COMMIT = "1eddf6c108c857a9d57ceb10cfcb82e318ecea3c"
 # Registry-transport manifests may only name these repositories, each pinned by
 # "@" plus the manifest's own OCI digest; never a tag or another repository.
 REGISTRY_REPOSITORIES = {
@@ -1104,7 +1104,7 @@ def cloud_duty_status(instance: dict[str, Any]) -> dict[str, Any]:
         ok = (
             health["Status"] == "healthy" and last["ExitCode"] == 0 and data["track"] == track
             and started <= probe and 0 <= time.time() - probe.timestamp() < 900
-            and not expired and failures == 0
+            and not expired
         )
     except (KeyError, IndexError, TypeError, ValueError, OSError, OverflowError):
         return {**summary, "status": "starting" if health.get("Status") == "starting" else "unhealthy"}
@@ -2045,7 +2045,7 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
         "external_steps": plan["external_steps"],
         "next_steps": [
             f"开放业务（只做一次）：sudo ./bizhubctl restart --open-business --approve open-business:{plan['plan_hash']}",
-            f"用浏览器打开 {visitor_url(plan['instance'])}/app ，用户名 {operator_name(plan)}，密码是刚才设的那个",
+            f"用浏览器打开 {visitor_url(plan['instance'])}/app ，用户名 {plan['administrator']['username']}，密码是刚才设的那个",
         ],
     }
 
@@ -3201,7 +3201,7 @@ def update_instance(args):
                  custom_state=old_custom, update_snapshot_id=snap_id, update_snapshot_path=str(snap_dir))
     candidate = {**previous, **plan, "image_ids": ids, "deployment": deployment,
                  "rollback_point": None if legacy else point, "status": "installed"}
-    migration_attempted = False
+    migration_attempted, migrated = False, {}
     post_schema = str(meta["ledger"]["schema"])
 
     # 只换网址、没换程序时也要重写账本里那份网址，不然重设密码信还指向旧地址。
@@ -3248,11 +3248,11 @@ def update_instance(args):
             if needs_migration:
                 migration_attempted = True
                 if reoverlaid_custom is not None and reoverlaid_pack_info is not None:
-                    _run_erpnext_bootstrap({"action": "apply_custom_pack", "site": candidate["instance"]["erpnext_site"],
-                                            "profile_pack": reoverlaid_pack_info["profile_pack"]}, redact=[], timeout=600)
+                    migrated = _run_erpnext_bootstrap({"action": "apply_custom_pack", "site": candidate["instance"]["erpnext_site"],
+                                                       "profile_pack": reoverlaid_pack_info["profile_pack"]}, redact=[], timeout=600)
                 else:
-                    _run_erpnext_bootstrap({"action": "migrate_site_closed", "site": candidate["instance"]["erpnext_site"],
-                                            "expect_customer_pack": reoverlaid_custom is not None}, redact=[], timeout=600)
+                    migrated = _run_erpnext_bootstrap({"action": "migrate_site_closed", "site": candidate["instance"]["erpnext_site"],
+                                                       "expect_customer_pack": reoverlaid_custom is not None}, redact=[], timeout=600)
         provision(candidate)
         window = [*window[:3], file_digest(ETC / "secrets.env"), *window[4:]]
         candidate.pop("retire_legacy_gateway", None)
@@ -3304,7 +3304,7 @@ def update_instance(args):
         ensure_backup_timer()
     return {"status": "updated", "health": candidate["health"], "resources": candidate["resources"],
             "company_profile_transition": transition, "schema_migrated": schema_migrated,
-            "snapshot_id": snap_id, "snapshot_path": str(snap_dir)}
+            "snapshot_id": snap_id, "snapshot_path": str(snap_dir), "notes": migrated.get("notes") or []}
 
 
 def schema_digest(state: dict[str, Any]) -> str:

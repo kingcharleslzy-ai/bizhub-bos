@@ -16,7 +16,7 @@
 
 1. 确认管理员已显式开放业务，`GET /backup-status.json` 返回 `site_stage: "live"`；改重大配置或大批量导入前，建议先跑一次 `sudo ./bizhubctl backup`。
 2. 老板/管理员的外部智能助手凭开发者/管理员账号的 `0600` 原生钥匙直连账本原生 `POST /api/v2/mcp`（全部 13 个内置工具）、REST v2 与文件上传 `/api/method/upload_file`（员工账号连接同一入口则天然受 ERPNext 员工角色权限约束）。
-3. 需在日常 `/app/` 新建与编辑抽屉展示选填自定义栏时，通过 `sudo ./bizhubctl set-profile <file.json>` 在 Python 内校验纯数据非密钥结构后增量写入 `bizhub_profile_pack`。
+3. 需在日常 `/app/` 新建与编辑抽屉展示选填自定义栏时（“录入”页开单时不显示），通过 `sudo ./bizhubctl set-profile <file.json>` 在 Python 内校验纯数据非密钥结构后增量写入 `bizhub_profile_pack`，等一分钟再刷新网页。
 4. 配置完成后回读核对 6 个成本与毛利栏位的 `permlevel=1` 保护锁以及四类核心履约单据无阻断性审批流。
 
 ### 路径二：中重度定制报表与 `/ext/<slug>` 同源专页（`customer-pack` 离线 `.pth` 派生叠层）

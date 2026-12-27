@@ -375,18 +375,19 @@ def test_duty_render_and_health(duty_site, monkeypatch, tmp_path):
     env["BIZHUB_CLOUD_DUTY_STATUS_PATH"] = str(path)
     state = dict(enabled=True, track="agno_api", auth_expired=False, consecutive_failures=0,
                  status="idle", last_probe_at=cli.now(), last_error="private detail")
-    for change in ({}, {"auth_expired": True}, {"consecutive_failures": 1}, {"last_probe_at": "2020-01-01T00:00:00Z"}):
+    for change in ({}, {"auth_expired": True}, {"status": "error", "consecutive_failures": 1}, {"last_probe_at": "2020-01-01T00:00:00Z"}):
         path.write_text(json.dumps({**state, **change}))
+        bad = bool(change) and "consecutive_failures" not in change  # 没填钥匙、上一件没办成，不算没装好
         proc = subprocess.run([sys.executable, "-c", worker["healthcheck"]["test"][-1]],
                               env=env, text=True, capture_output=True)
-        assert proc.returncode == (1 if change else 0)
+        assert proc.returncode == (1 if bad else 0)
         assert "private detail" not in proc.stdout + proc.stderr
         docker_state = {"Running": True, "StartedAt": state["last_probe_at"], "Health": {
             "Status": "healthy", "Log": [{"Output": proc.stdout, "ExitCode": proc.returncode}],
         }}
         monkeypatch.setattr(cli, "run", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=json.dumps(docker_state)))
         summary = cli.cloud_duty_status(plan["instance"])
-        assert summary["status"] == ("unhealthy" if change else "healthy")
+        assert summary["status"] == ("unhealthy" if bad else "healthy")
         assert summary["auth_expired"] == bool(change.get("auth_expired"))
         docker_state["Paused"] = True
         assert cli.cloud_duty_status(plan["instance"])["status"] == "paused"
@@ -562,7 +563,7 @@ def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp
     public = cli.PUBLIC_REPOSITORY + "/.github/workflows/generic-images.yml@refs/"
     locks = {"package-lock.json": digest}
     for change in (dict(source_sha="b" * 40), dict(github_run_attempt=0), dict(workflow_ref="unverified"),
-                   dict(installer_min="v0.10.2-preview.1"), dict(workers=["health"]), dict(images=images[1:]),
+                   dict(installer_min="v0.10.3-preview.1"), dict(workers=["health"]), dict(images=images[1:]),
                    dict(images=[dict(images[0], config_id="sha256:" + "a" * 64), *images[1:]]),
                    dict(workflow_ref=cli.PUBLIC_REPOSITORY + "/.github/workflows/erpnext-image.yml@refs/heads/main"),
                    dict(workflow_ref=public + "heads/dev"), dict(workflow_ref=public + "tags/latest"),
@@ -572,7 +573,7 @@ def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp
         with pytest.raises(ValueError):
             cli.validate_manifest({**data, **change})
     # Both the reviewed legacy builder and this repository's public image workflow are accepted.
-    for change in (dict(), dict(workflow_ref=public + "heads/main"), dict(workflow_ref=public + "tags/v0.10.1"),
+    for change in (dict(), dict(workflow_ref=public + "heads/main"), dict(workflow_ref=public + "tags/v0.10.2"),
                    dict(workflow_ref=public + "tags/v1.0.0-preview.2"),
                    dict(lock_digests={**locks, "requirements-runtime.lock": digest})):
         cli.validate_manifest({**data, **change})
