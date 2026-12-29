@@ -52,7 +52,8 @@ DOCUMENT_KERNEL_EXPORTS: dict[str, tuple[str, str]] = {
     },
     **{
         name: ("preview", name)
-        for name in ("current_names", "is_current_names", "is_preview_only", "own_read_request_scope", "preview_only",
+        for name in ("current_names", "forget_ledger_round_reads", "is_current_names", "is_preview_only", "ledger_read_round",
+                     "ledger_round_reads", "own_read_request_scope", "past_ledger_read_round", "preview_only",
                      "read_request_cache", "read_request_scope")
     },
     **{

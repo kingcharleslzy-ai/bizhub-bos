@@ -11,6 +11,7 @@ from contextvars import ContextVar
 from copy import deepcopy
 from datetime import date, datetime
 from decimal import Decimal
+from functools import partial
 
 from backend.kernel.runtime.public import DocumentKernelError, PostedMove, business_aware
 from backend.modules.platform.operations.public import (
@@ -22,6 +23,8 @@ from .policy import material_policy
 from backend.modules.inventory.public.erpnext import batch_number, batch_label, source_content, inventory_wait_keys, native_virtual_location, counted, pending_plans
 from backend.modules.inventory.public.erpnext import document_group, entry_type, posting_instant
 
+# 来源键这样开头的是程序或搬迁写的；别的（空着的也算）是别的口记的：值班台手工补的、员工在账本自己记的。
+OUR_KEYS = ('bos:', 'opening:', 'subcontracting:', 'bizhub:', 'migration_backfill:')
 _SOURCE = ContextVar('inventory_intake_source', default=None)
 # 正在记账的单据（单据号 → 这次要记的库存翻译）：新单、改单的这一版还没存进本地时，回读按它认原生明细是哪一行。
 _INFLIGHT_LINES = ContextVar('inventory_inflight_lines', default=None)
@@ -86,6 +89,30 @@ async def recorded_stock_replay(db, command, *, carried_fields=(), provenance_fi
 def stock_replay_result(documents):
     return {'created': 0, 'cancelled': 0, 'unchanged': max(1, len(documents)), 'requests': 0,
             'documents': [doc['name'] for _, doc in documents]}
+
+
+async def recorded_on_message(ledger, command, asked, wanted):
+    """``wanted`` 里哪几张别的口已经记在这条消息名下，回 ``{键: 单号}``，不用再记；对不上就停。是不是同一件只在扩展包 ``same_one`` 一处认。
+    ``asked`` 是写入程序自己那一问的内容，一起写进这一问：卡上只存得下最后一个答复，不带上就来回问，永远记不上。
+    为什么：来源键只认自己写的那种，手工补过的看不见，重读会再记一遍（12-28，#5224）。"""
+    from backend.modules.platform.agent_runtime.public import distinct_answers
+    from backend.modules.platform.operations.public import recorded_question
+
+    parent = command.source.ref.partition(':')[0]
+    if command.source.kind != 'msg' or not parent.isdecimal():
+        return {}
+    rows = {key: spec['doc']['items'] for key, spec in wanted.items()}
+    # 答过“是另外的”只管问的时候那几样货：同一条里 b 答了，不等于 a 也不是那张单。
+    goods = [[row['item_code'], row.get('batch_no') or row.get(LINE_FIELD) or '', str(row['qty'])] for items in rows.values() for row in items]
+    seen = await ledger.erp.read_method('bizhub_erp.same_one.look', payload=json.dumps({
+        'doctypes': ['Stock Entry'], 'company': ledger.config.company, 'message': parent, 'rows': rows, 'ours': OUR_KEYS,
+        'distinct_from': [name for answer in await distinct_answers(command.doc_type, int(parent)) if answer.get('goods') == goods for name in answer['recorded']],
+    }, ensure_ascii=False, default=str))
+    if seen['status'] == 'ask':
+        error = DocumentKernelError('message_stock_recorded', seen['fact'] + seen['then'], risk_code='formal_relation_ambiguous')
+        error.observed_value = recorded_question(seen, goods=goods, **asked)
+        raise error
+    return seen.get('docs') or {}
 
 
 def move_number(value):
@@ -941,7 +968,7 @@ class ErpStockAdapter:
         a, b = re.fullmatch(row_key, left), re.fullmatch(row_key, right)
         return bool(a and b and a[1] != b[1] and max(int(a[1]), int(b[1])) <= len(text.splitlines()))
 
-    async def migrated_source_replay(self, db, ledger, preview):
+    async def migrated_source_replay(self, db, ledger, preview, siblings=(), asked=None):
         """A message can own several registrations. A parent-only match cannot authorize another movement."""
         from backend.kernel.runtime.public import document_catalog
         from backend.modules.platform.source_ingress.public import message_store
@@ -1012,12 +1039,16 @@ class ErpStockAdapter:
             archived = await self.archived_stock_source(ledger.erp, kind, doc)
             if archived and source and source != archived and not source.startswith('opening:'):
                 raise conflict
-            # 同一消息可报多种业务。只排除来源明确的已提交兄弟单，搬迁凭证仍逐笔核对。
+            # 同一消息可报多种业务。只排除来源明确的已提交兄弟单，搬迁凭证仍逐笔核对。同一种业务分几张记的，
+            # 哪几张是兄弟由写入程序按这次的读数说（siblings），没说的照旧停：后缀可能就是改过的那个号，放过去会记两遍。
             submitted = doc.get('docstatus') == 1 and doc.get('company') == ledger.config.company
+            if (asked is not None and cmd.source.kind == 'msg' and kind == 'Stock Entry' and doc.get('docstatus') in (1, 2) and doc.get('company') == ledger.config.company
+                    and doc.get('bizhub_source_message') == parent and not str(doc.get('bizhub_source_key') or '').startswith(OUR_KEYS)):
+                continue  # 别的口记的由 recorded_on_message 认，作废了的不算
             if (cmd.source.kind == 'msg' and submitted and source
                     and not str(doc.get('bizhub_source_key') or '').startswith('opening:')):
                 other, _, ref = source.partition(':')
-                if (other != cmd.doc_type and (ref == f'msg:{parent}' or ref.startswith(f'msg:{parent}:'))
+                if ((other != cmd.doc_type or source in siblings) and (ref == f'msg:{parent}' or ref.startswith(f'msg:{parent}:'))
                         and document_catalog().spec_for(other) is not None):
                     continue
             source = archived or source or ''
@@ -1050,8 +1081,8 @@ class ErpStockAdapter:
 
     async def apply_stock_command(self, db, preview, *, basis='', submitted_at=None, posting_time=None,
                                   dry_run=None, master_updates=(), before_apply=None, match_only=False, todo_actions=(),
-                                  verify_native_source=False, validate_plan=None):
-        """Post an already validated Owner plan without persisting a document version."""
+                                  verify_native_source=False, validate_plan=None, siblings=(), asked=None):
+        """Post an already validated Owner plan without persisting a document version. 给了 ``asked`` 的才去认别的口记的（只有晶片出片给）。"""
         command = preview.command
         label = f'{command.doc_type}:{command.source.kind}:{command.source.ref}'
         # 人工答复确认的一单，先在 ERPNext 上核同来源的历史库存单（同来源已有单、撤销或草稿单、搬迁凭证），
@@ -1095,7 +1126,7 @@ class ErpStockAdapter:
                     raise DocumentKernelError("native_stock_source_conflict", "同来源有已撤销或草稿库存单，请核实原单。",
                                               risk_code="formal_relation_ambiguous")
             if verify_native_source and not active:
-                migrated = await self.migrated_source_replay(db, ledger, preview)
+                migrated = await self.migrated_source_replay(db, ledger, preview, siblings, asked)
                 if migrated:
                     return migrated if match_only else stock_replay_result(migrated)
             if match_only and not active:
@@ -1146,11 +1177,11 @@ class ErpStockAdapter:
                     document=preview.document, basis=basis, direct=True,
                     evidence_sources=evidence, timeline_note=command.reason if active else '', preview=dry_run,
                     master_updates=master_updates, before_apply=before_apply, match_only=match_only, todo_actions=todo_actions,
-                    validate_plan=validate_plan)
+                    validate_plan=validate_plan, recorded=partial(recorded_on_message, ledger, command, asked) if asked is not None else None)
             if match_only:
                 return active if result is True else None
             if not dry_run and pending_plans() is None:
-                result['documents'] = [doc['name'] for _, doc in await ledger.source_documents(label)]
+                result['documents'] = [doc['name'] for _, doc in await ledger.source_documents(label)] or result.get('documents', [])
             return result
         finally:
             await ledger.close()

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 办事表单外壳（销售、客户主页、采购、供应商主页共用这一份）：填 → 预览 → 执行，样子和说法只有一种。
+// 办事表单外壳（销售、客户主页、采购、供应商主页共用这一份）：填 → 预览 → 确认，样子和说法只有一种。
 // view 只决定走哪条办理路线、依据要不要必填；页面放进来的只有要填的几栏（插槽）。
 // ready：页面自己的现场核对（候选单读完了没有）；closable：嵌在抽屉里、不需要“返回”的传 false。
 // guard：页面各栏的校验（useFormGuard）。按钮只在办理中、还没读完时不能点；点了才校验，错的栏就地标红写原因，
@@ -30,7 +30,7 @@ guard.extend(() => ({
 const root = ref<HTMLElement>()
 const problemLine = ref<HTMLElement>()
 const notice = ref('')
-// 点“预览 / 执行”：先逐栏校验，再看整张表的问题；都没有才真去办。
+// 点“预览 / 确认”：先逐栏校验，再看整张表的问题；都没有才真去办。
 function attempt(preview: boolean) {
   notice.value = ''
   if (!guard.check(root.value)) return
@@ -40,8 +40,8 @@ function attempt(preview: boolean) {
 }
 const previewText = computed(() => {
   if (!previewed.value) return ''
-  if (result.value?.status === 'already_done') return '这件已经办过，执行不会重复写。'
-  return (basisRequired && result.value?.summary) || '预览通过，可以执行。'
+  if (result.value?.status === 'already_done') return '这件已经办过，再确认也不会重复写。'
+  return (basisRequired && result.value?.summary) || '预览通过，可以确认。'
 })
 </script>
 
@@ -61,7 +61,7 @@ const previewText = computed(() => {
     <p v-if="completed" role="status">{{ result?.status === 'already_done' ? '这件已经办过。' : '已办理，正在重读。' }}</p>
     <div class="write-panel__actions">
       <template v-if="!completed">
-        <UiButton v-if="previewed" variant="primary" :disabled="busy || !writeReady || !ready" @click="attempt(false)">{{ confirmLabel || '执行' }}</UiButton>
+        <UiButton v-if="previewed" variant="primary" :disabled="busy || !writeReady || !ready" @click="attempt(false)">{{ confirmLabel || `确认${title}` }}</UiButton>
         <UiButton v-else variant="primary" :disabled="busy || !writeReady || !ready" @click="attempt(true)">预览</UiButton>
       </template>
       <UiButton v-if="closable" :disabled="busy" @click="emit('close')">{{ completed ? '关闭' : '返回' }}</UiButton>

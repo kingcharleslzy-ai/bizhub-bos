@@ -89,7 +89,7 @@ const kindOpen = ref('')
 const openKind = computed(() => kinds.value.find((kind) => kind.system === kindOpen.value) || null)
 const kindSheet = computed({ get: () => Boolean(openKind.value), set: (value) => { if (!value) kindOpen.value = '' } })
 
-const todayRuns = computed(() => (activity.value?.events.value || []).filter((event) => event.doctype === 'Production Run'))
+const todayRuns = computed(() => (activity.value?.events.value || []).flatMap((event) => event.parts || [event]).filter((event) => event.doctype === 'Production Run'))
 
 // 接下来七天每天预计完工几台（报表给的预计完工行，只算尚未完工的轮次）。
 const nextDays = computed(() => {
@@ -137,7 +137,7 @@ const stationFacts = computed<[string, string][]>(() => {
 })
 const thisMonth = computed(() => today.value.slice(0, 7))
 const lifted = computed(() => rows.value.filter((row) => row.row_kind === 'lift' && row.actual && row.display_month === thisMonth.value))
-const liftedWaiting = computed(() => lifted.value.filter((row) => !row.received).length)
+const liftedWaiting = computed(() => lifted.value.filter((row) => !row.received && !row.scrapped).length)
 
 // ---- 加工 ----
 const month = computed(() => (months.value?.data?.result || []).find((row) => row.month === thisMonth.value))
@@ -181,16 +181,14 @@ const batchSheet = computed({ get: () => Boolean(activeBatch.value), set: (value
         </ReadBlock>
       </MobileSection>
 
-      <MobileSection :label="`接下来七天预计${growthTerms.liftStage}`">
-        <MobileRow :title="`预计${growthTerms.liftStage}`" :sub="upcomingBySystem.map(([system, count]) => `${system} ${count} 台`).join(' · ')"
-          :right="`${upcoming.length} 台`" clickable @select="liftOpen = true" />
+      <MobileSection :label="`接下来七天预计${growthTerms.liftStage} ${upcoming.length} 台`">
         <button type="button" class="m-week" :aria-label="`看接下来七天预计${growthTerms.liftStage}的明细`" @click="liftOpen = true">
           <span v-for="day in nextDays" :key="day.key"><b :class="{ 'm-week__zero': !day.count }">{{ day.count || '—' }}</b><span>{{ day.label }}</span></span>
         </button>
       </MobileSection>
 
       <MobileSection :label="`这个月已${growthTerms.liftStage}`">
-        <MobileRow :title="`已${growthTerms.liftStage}`" :right="`${lifted.length} 台`" :sub="liftedWaiting ? `其中 ${liftedWaiting} 台还没入库` : '都已入库'" />
+        <MobileRow :title="`已${growthTerms.liftStage}`" :right="`${lifted.length} 台`" :sub="liftedWaiting ? `其中 ${liftedWaiting} 台还没入库` : '没有等入库的'" />
       </MobileSection>
     </template>
 

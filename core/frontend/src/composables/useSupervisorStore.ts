@@ -345,6 +345,7 @@ const storedWidth = Number(readLocal(WIDTH_KEY))
 const sidebarWidth = ref(storedWidth >= SUPERVISOR_WIDTH_MIN && storedWidth <= SUPERVISOR_WIDTH_MAX ? storedWidth : SUPERVISOR_WIDTH_DEFAULT)
 // 每次要输入框拿焦点就加一，边栏和手机页各自盯着它。
 const focusSignal = ref(0)
+const draft = ref('')  // 输入框里还没发的字：电脑边栏和手机“问”页共用一份，别的页也能把话先放进来
 
 let agent: HttpAgent | null = null
 let boundAccount: string | null = null
@@ -414,6 +415,7 @@ function ensureAccount() {
   modelChoice.value = null
   refreshAfterReply = false
   messages.value = []
+  draft.value = ''
   const boot = erpnextBoot.value
   if (boot?.user && canAsk.value) {
     pendingMarker = 'bizhub.pending-review:' + JSON.stringify([boot.user, boot.default_company])
@@ -757,6 +759,12 @@ function setSidebarWidth(width: number, save = true) {
   if (save) writeLocal(WIDTH_KEY, String(sidebarWidth.value))
 }
 
+/** “跟总管说”：把话先放进输入框，人接着写完自己发。 */
+function tell(text: string) {
+  draft.value = [draft.value.trim(), text].filter(Boolean).join('\n')
+  setSidebarOpen(true)
+}
+
 // 在线试用里点一句现成的问话：展开右边的总管替客人问。
 function askInSidebar(text: string) {
   setSidebarOpen(true)
@@ -783,6 +791,7 @@ export function useSupervisorStore() {
     sidebarOpen,
     sidebarWidth,
     focusSignal,
+    draft, tell,
     loadSession,
     refreshModelCapabilities,
     loadRuns,

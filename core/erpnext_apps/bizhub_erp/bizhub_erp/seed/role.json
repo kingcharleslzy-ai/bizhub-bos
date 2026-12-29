@@ -58,5 +58,11 @@
   "name": "BizHub 仓管录单",
   "role_name": "BizHub 仓管录单",
   "desk_access": 1
+ },
+ {
+  "doctype": "Role",
+  "name": "BizHub 所有者",
+  "role_name": "BizHub 所有者",
+  "desk_access": 1
  }
 ]

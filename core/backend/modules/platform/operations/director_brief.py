@@ -225,7 +225,6 @@ async def build_company_operations_context(db: AsyncSession, *, context: dict[st
         and scope.get("allowed_modules") == (sorted(allowed) if allowed is not None else "trusted_internal")
         and scope.get("offset") == 0
         and scope.get("business_date") is None
-        and scope.get("activity_ref") is None
         and scope.get("date_basis") == "business_date"
     )
     if not same_scope:

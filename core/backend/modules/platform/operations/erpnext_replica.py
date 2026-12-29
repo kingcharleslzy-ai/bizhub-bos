@@ -23,7 +23,7 @@ from copy import deepcopy
 from datetime import datetime
 from typing import Any, Callable
 
-from backend.kernel.runtime.public import SharedCompute
+from backend.kernel.runtime.public import SharedCompute, past_ledger_read_round
 
 logger = logging.getLogger(__name__)
 
@@ -286,6 +286,7 @@ def _with_filters(params: dict[str, Any], filters: list[Any]) -> dict[str, Any]:
     return base
 
 
+@past_ledger_read_round()
 async def read_list(client: Any, doctype: str, params: dict[str, Any],
                     load: Callable[[dict[str, Any]], Any]) -> list[dict[str, Any]] | None:
     """只读范围里的列表查询走副本；不在范围里返回 None（调用方直接问）。"""
@@ -335,6 +336,7 @@ async def read_list(client: Any, doctype: str, params: dict[str, Any],
     return deepcopy([rows[position] for position in chosen])
 
 
+@past_ledger_read_round()
 async def read_index(client: Any, doctype: str, params: dict[str, Any], load: Callable[[], Any], key: Callable[[dict[str, Any]], Any],
                      name: str) -> dict[Any, list[dict[str, Any]]] | None:
     """同一个查询按调用方给的键分好组（例如按来源身份）；结果只读、不复制，调用方不许改。"""
@@ -356,6 +358,7 @@ async def read_index(client: Any, doctype: str, params: dict[str, Any], load: Ca
     return replica.indexes[index_key]
 
 
+@past_ledger_read_round()
 async def read_doc(client: Any, doctype: str, name: str, load: Callable[[], Any]) -> dict[str, Any] | None:
     scope = _scope()
     if scope is None:
@@ -367,6 +370,7 @@ async def read_doc(client: Any, doctype: str, name: str, load: Callable[[], Any]
     return deepcopy(replica.gets[(doctype, name)])
 
 
+@past_ledger_read_round()
 async def read_report(client: Any, method: str, kwargs: dict[str, Any], load: Callable[[], Any]) -> Any:
     scope = _scope()
     if scope is None:

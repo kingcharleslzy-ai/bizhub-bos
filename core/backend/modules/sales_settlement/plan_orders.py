@@ -132,13 +132,13 @@ async def plan_order_links(db, ledger: Ledger, lines, *, label: str) -> dict[int
 
     policy = settlement_policy()
     plans = await policy.sales_plan_lines(db, lines)
-    # 读单没挑计划、也不按订单号认的出货（换货照旧不挂）。为什么：若同一客户此前刚记了按计划的订单，
+    # 读单没挑计划、也不按订单号认的出货。为什么：若同一客户此前刚记了按计划的订单，
     # 而发货读单没挑计划，代码直接整条跳过不挂也不报，结果订单一直显示逾期、挂着预留，总监照账答错。ERPNext 自带的“发货必须有销售订单”（Selling Settings so_required）
     # 是全局开关、发货单没有按客户的例外，会把换货、样品这类本就没订单的出货一起拦掉，所以不用它。
     # 这里只做防线：客户还有开着的、按计划记的订单行（没客户订单号的那种），就不挂、交值班台核是不是漏挑了计划；
     # 挑哪一行、挂不挂由值班台对着原单判断（所有者 12-04：代码列候选，判断交模型）。
     loose = {index: int(line["customer_party_id"]) for index, line in enumerate(lines)
-             if index not in plans and line.get("customer_party_id") and line.get("commercial_purpose") != "replacement"}
+             if index not in plans and line.get("customer_party_id")}
     if not plans and not loose:
         return {}
     customers = {party_id: await party_name(db, party_id)

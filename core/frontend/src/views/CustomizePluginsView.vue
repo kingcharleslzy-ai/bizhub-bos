@@ -109,7 +109,7 @@ async function resume(live: Live) {
     </UiCard>
     <UiCard v-if="steps.length" :title="opened.made ? '怎么开始' : '怎么装'" :subtitle="opened.made ? '' : '要装系统的人在服务器上动手，网页上没有点一下就装的办法。把这页发给他就行'">
       <ConnectorSteps :steps="steps" />
-      <UiButton v-if="opened.made && supervisor.canAsk.value" class="plugin__go" variant="primary" @click="supervisor.setSidebarOpen(true)">跟总管说</UiButton>
+      <UiButton v-if="opened.made && supervisor.canAsk.value" class="plugin__go" variant="primary" @click="supervisor.tell(`我想用“${opened.name}”：`)">跟总管说</UiButton>
     </UiCard>
   </div>
   <template v-else>

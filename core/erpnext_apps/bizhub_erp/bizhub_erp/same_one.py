@@ -18,6 +18,7 @@ import frappe
 from frappe.utils import date_diff, flt
 
 from bizhub_erp.bizhub_erp.doctype.vat_invoice.vat_invoice import cents
+from bizhub_erp.stock_batch_rules import batch_label
 
 # 往来方栏、日期栏、原件自己的号
 BOOKS = {
@@ -110,8 +111,8 @@ def _resent(own) -> dict:
 	return _messages(name=["in", twins]) if twins else {}
 
 
-def _ask(kind, me, docs, pay) -> dict:
-	unit, doc, money = "笔" if pay else "张", docs[0], isinstance(me.what, int)
+def _ask(kind, me, docs, doctype) -> dict:
+	unit, doc, money = "笔" if doctype == "Payment Entry" else "张", docs[0], isinstance(me.what, int)
 	names = "、".join(row.name + ("（草稿）" if row.docstatus == 0 else "") for row in docs)
 	differs = "；".join(filter(None, (
 		doc.party != me.party and f"往来方那张是 {doc.party}，这次是 {me.party}",
@@ -126,7 +127,7 @@ def _ask(kind, me, docs, pay) -> dict:
 		"beside": (f"一起发来的另一处也写着收了这么多，已经记成 {names}，这两处说的是不是同一笔？", f"是同一笔，点“不入账”；{other}"),
 		"alike": (f"账上已经记过同一家、{'同金额' if money else '同样的货'}、日期相近的一{unit}（{names}），像是同一{unit}。", f"就是同一{unit}，点“不入账”；{other}"),
 	}[kind]
-	return {"status": "ask", "kind": kind, "names": [row.name for row in docs], "fact": fact, "then": then, "other": kind != "number",
+	return {"status": "ask", "kind": kind, "doctype": doctype, "names": [row.name for row in docs], "fact": fact, "then": then, "other": kind != "number",
 		"numbered": kind in ("number", "changed", "voided") and bool(me.number) and all(row.number for row in docs)}
 
 
@@ -173,25 +174,25 @@ def same_one(request: dict, *, lock=False) -> dict:
 	if (chain := taken.get(id(me))) and any(same(me, doc) for doc in chain.versions):
 		return {"status": "recorded", "names": [chain.doc.name], "own": True}
 	if chain and not chain.names & denied:
-		return _ask("number" if any(equal(me, doc) for doc in chain.versions) else "changed", me, [chain.doc], books.pay)
+		return _ask("number" if any(equal(me, doc) for doc in chain.versions) else "changed", me, [chain.doc], doctype)
 	left = [chain.doc for chain in pool if chain not in taken.values() and (chain.message in me.messages[:1] or me.doc in chain.names) and not chain.names & denied]
 	for kind, docs in (("changed", [doc for doc in left if doc.docstatus == 1]), ("voided", [doc for doc in left if doc.docstatus == 2 and not redo])):
 		if docs:
-			return _ask(kind, me, docs, books.pay)
+			return _ask(kind, me, docs, doctype)
 	others = [doc for doc in books.read(**{books.party: me.party}) if doc.name != request.get("name") and doc.name not in denied]
 	numbered = books.fill([doc for doc in others if equal(me, doc)])
 	if here := [doc for doc in numbered if doc.docstatus != 2]:
 		doc = min(here, key=lambda doc: (doc.docstatus != 1, doc.what != me.what))
-		return {"status": "recorded", "names": [doc.name], "own": False} if doc.docstatus == 1 and doc.what == me.what else _ask("number", me, [doc], books.pay)
+		return {"status": "recorded", "names": [doc.name], "own": False} if doc.docstatus == 1 and doc.what == me.what else _ask("number", me, [doc], doctype)
 	if numbered and not redo:
-		return _ask("voided", me, numbered, books.pay)
+		return _ask("voided", me, numbered, doctype)
 	if days is not None:
 		again = {doc.name for doc in others if {*twins.values()} & {doc.message, *books.hung.get(doc.name, ())}}  # 几条消息记成一张的，登记的是打头那条
 		beside = {row.get("doc") for row in request["rows"] if row.get("beside")}  # 一起发来的另一处写的钱，不看日期
 		# 从流水记的那笔写的是流水号，回单印的是回单号，两套号本来不同：同一天、还没有回单的，停下来看原图定（所有者 12-07，#5134）。
 		near = books.fill([doc for doc in others if doc.docstatus != 2 and (not clash(me, doc) or books.pay and me.messages and not doc.message and me.day == doc.day) and (doc.name in again or doc.name in beside or abs(date_diff(me.day, doc.day)) <= days)])
 		if alike := sorted((doc for doc in near if doc.name in again or doc.what == me.what), key=lambda doc: (doc.name not in again, doc.name not in beside)):
-			return _ask("paper" if alike[0].name in again else "beside" if alike[0].name in beside else "alike", me, alike, books.pay)
+			return _ask("paper" if alike[0].name in again else "beside" if alike[0].name in beside else "alike", me, alike, doctype)
 	# 键只管不重样，认是不是同一笔不看它。页面上录的没有消息，同一次请求再交一遍键不变，写账口认得出是同一次。
 	key = fresh = str(request.get("source_key") or "")
 	bill, serial = {"Delivery Note": "Sales Invoice", "Purchase Receipt": "Purchase Invoice"}.get(doctype), 1  # 货单和一起开的应收应付同一个键
@@ -203,11 +204,44 @@ def same_one(request: dict, *, lock=False) -> dict:
 	return {"status": "new", "names": [], "key": fresh}
 
 
+def by_others(request: dict, *, lock=False) -> dict:
+	"""这条消息名下别的口记的有效单（人补的、从旧库搬来的），和这次要记的逐行比：一模一样、一行不多一行不少才算记过，其余停下来，看原文的人定。
+	为什么：那种单的来源键按键认不出，消息重读就再记一遍；合计一样就算记过，又会把真的那笔悄悄漏掉（#5224）。
+	``rows``：{要记的那张: [行]}，一张抵一张；``whole``：应付，连同自己记过的 ``own`` 合起来比，那几行带着单号 ``mine``，只对自己那张。``ours``：自己写的来源键怎么开头；``unsure``：一样也说不准是哪回的。
+	回 recorded（``docs`` 哪张记在哪张单上，不在里面的是新的；``lines`` 每行对着那张单的哪一行）、new、ask。"""
+	def said(row):   # 晶片没有批次，是哪块写在行键“#”后面；库存单的仓写在来去两栏，发货单写在“仓库”；读采购比原文的数和单位，不换算
+		piece = row.get("batch_no") or str(row.get("bizhub_line_key") or "").partition("#")[2].partition("~")[0]
+		rest = (row.get("uom") or frappe.db.get_value("Item", row.get("item_code"), "stock_uom"), row.get("supplier"), f"{flt(row.get('amount'), 2):,.2f} 元") if request.get("whole") else (piece, *map(row.get, ("warehouse", "s_warehouse", "t_warehouse")))
+		return (row.get("mine") or "", row.get("item_code") or "", f"{flt(row.get('qty')) * (not request.get('whole') and flt(row.get('conversion_factor')) or 1):.9g}", *(str(value or "") for value in rest))
+
+	docs = [frappe.get_doc(doctype, row.name) for doctype in request["doctypes"] for row in frappe.db.get_values(doctype, {"company": request["company"],
+		"docstatus": 1, "is_return": 0, "bizhub_source_message": str(request["message"])}, ["name", "bizhub_source_key"], as_dict=True, order_by="creation asc", for_update=lock)
+		if not str(row.bizhub_source_key or "").startswith(tuple(request["ours"])) and row.name not in (request.get("distinct_from") or ())]
+	left = [[(said({**row.as_dict(), "supplier": doc.get("supplier"), "mine": mine and doc.name}), row) for row in doc.items]
+		for mine, some in ((False, docs), (True, docs and request.get("own") or ())) for doc in some]
+	left, lines, new = [sum(left, [])] if request.get("whole") and left else left, {}, []
+	for key, rows in request["rows"].items():
+		want = [said(row) for row in rows]
+		if (same := next((there for there in left if sorted(one[0] for one in there) == sorted(want)), None)) and not request.get("unsure"):
+			left.remove(same)
+			lines[key] = [same.pop([one[0] for one in same].index(line))[1] for line in want]
+		else:
+			new += want
+	if not new or not left:
+		return {"status": "recorded" if lines else "new", "docs": {key: there[0].parent for key, there in lines.items()}, "lines": lines}
+	names = [*dict.fromkeys(row.parent for there in left for _said, row in there)]
+	there, now = ("；".join(" ".join(filter(None, (frappe.db.get_value("Item", item, "item_name") or item, *(batch_label(one, item).partition("@")[0] for one in rest)))) for _mine, item, *rest in rows) for rows in ([one[0] for one in sum(left, [])], new))
+	return {"status": "ask", "kind": "alike", "doctype": left[0][0][1].parenttype, "names": names, "other": False, "numbered": True,
+		"fact": f"这条消息已经记过 {'、'.join(names)}：{there}。这次读出来的是：{now}。", "then": "看原文和那几张单：都记全了，点“不入账”；缺哪行先补哪行，再点“不入账”；说的是另外的事，点“按原样入账”。",
+		"answers": {"已经记过或不用记：不入账": {"disposition": "ignore_source"}, f"是另外的，不是已记的 {'、'.join(names)}：照记": {"occurrence_decision": "distinct"}}}
+
+
 @frappe.whitelist(methods=["GET", "POST"])
 def look(payload=None) -> dict:
 	"""读单记货单、录入页先来问一声。只读，只看得到本人看得到的单。"""
 	request = json.loads(payload) if isinstance(payload, str) else payload
-	if request.get("doctype") not in BOOKS:
-		frappe.throw("这种单不在这里认")
-	frappe.has_permission(request["doctype"], "read", throw=True)
-	return same_one(request)
+	for doctype in request.get("doctypes") or [request.get("doctype")]:
+		if doctype not in (*BOOKS, "Stock Entry"):
+			frappe.throw("这种单不在这里认")
+		frappe.has_permission(doctype, "read", throw=True)
+	return by_others(request) if "doctypes" in request else same_one(request)

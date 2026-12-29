@@ -89,7 +89,7 @@ GENERIC_PAGE_CALIBER_RULES_ZH = (
     "- 「关注」＝ `ToDo`（`status = \"Open\"` 且带关注分类/标签，严禁用描述 `like \"%关注%\"`）；"
     "「异常」＝ 阻断或核对不平类未关闭 `ToDo`（`status = \"Open\"`）。\n"
     "- 销售/采购流水与金额以已提交销售单/采购单（`Sales Invoice` / `Purchase Invoice`，`docstatus = 1`、`is_opening = \"No\"`，期初不算当期买卖）为准；"
-    "应收应付以官方账龄汇总报表或未结清单据（`outstanding_amount != 0`）为准，"
+    "应收应付以官方账龄汇总报表或未结清单据（`outstanding_amount != 0`）为准；问某张单的钱收没收到、付没付，余额为零不等于收到：挂着的收付款日期早于这张单，就是以前的钱抵的，再查那笔款收付以后、这张单以前，这家退没退过已经付了钱的货，退过就第一句答“没有新收款，是退货的钱抵的”，没退过就答是哪天预收预付的钱抵的，"
     "当前库存以 `Bin`（`actual_qty != 0`）及有效 `Batch`（`batch_qty > 0`）为准。\n"
     "- 核页面数字时按同等筛选条件（`status = \"Open\"` / `docstatus = 1`）并写明口径与截至日；"
     "查概览优先用官方标准报表（`Stock Balance`、`Accounts Receivable Summary`、`Accounts Payable Summary`、`Stock Ledger`）。"

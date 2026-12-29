@@ -28,9 +28,8 @@ import {
 const emit = defineEmits<{ (event: 'resizing', value: boolean): void }>()
 const store = useSupervisorStore()
 const board = useSharedAttentionBoard()
-const { busy, tab, activeRunCount, chineseReasoning, displayMode, sidebarWidth, focusSignal, canAsk, assistant, who } = store
+const { busy, tab, activeRunCount, chineseReasoning, displayMode, sidebarWidth, focusSignal, draft, canAsk, assistant, who } = store
 
-const draft = ref('')
 const tabs = computed(() => [
   { key: 'chat', label: '对话' },
   { key: 'runs', label: '在办', count: activeRunCount.value || null },
@@ -184,7 +183,7 @@ function onWindowKeydown(event: KeyboardEvent) {
 watch([() => authEpoch.value, canAsk], () => { void refreshVoiceEnabled() })
 
 const scrollToEnd = useSupervisorScroll(() => body.value, () => feed.value)
-watch(focusSignal, () => void nextTick(() => input.value?.focus()))
+watch(focusSignal, () => void nextTick(() => { fitInput(); input.value?.focus() }))
 
 onMounted(() => {
   void refreshVoiceEnabled()

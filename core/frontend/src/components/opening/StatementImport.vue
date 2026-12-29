@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
-import { deskDocument, siteToday } from '@/erpnext/documents'
+import { siteToday } from '@/erpnext/documents'
+import { sayCurrency } from '@/utils/salesDisplay'
 import { bossFigureOpenable, bossFigureTarget, bossMonth, canSeeBossFigures, useBossFigures } from '@/erpnext/bossFigures'
 import { useBossFigureOrigin } from '@/erpnext/numberOrigin'
 import NumberOriginDrawer from '@/components/ui/NumberOriginDrawer.vue'
@@ -17,12 +18,12 @@ import { financeWrite, scope, upload, useReview, failure } from './review'
 
 interface Line {
   row: number; date?: string; direction?: 'in' | 'out'; amount?: string; reference?: string; counterparty?: string
-  reason?: string; text?: string; description?: string; bank_transaction?: string; preselected?: string; kind?: string
+  reason?: string; text?: string; description?: string; preselected?: string; kind?: string
 }
-const counts = { new: '可导入', already: '跳过', dropped: '剔除', pending: '暂不入账', bad: '坏行', review: '待办' }
-const groups = { new: '可导入', already: '已存在或重复，跳过', dropped: '汇总、说明等已剔除', pending: '处理中或状态待核，不入账', bad: '坏行', review: '异常转待办' }
+const counts = { new: '可导入', already: '跳过', dropped: '剔除', pending: '暂不入账' }
+const groups = { new: '可导入', already: '已经导过，跳过', dropped: '期初、汇总、说明等已剔除', pending: '处理中或状态待核，不入账' }
 type Statement = Record<keyof typeof groups, Line[]> & { bank_account: string; currency: string }
-interface Result { created: string[]; already: unknown[]; conflicts: { reference: string; reason: string }[]; todos: string[] }
+interface Result { created: string[] }
 const month = computed(() => bossMonth(siteToday()))
 const figures = useBossFigures(month)
 const funds = computed(() => figures.items.value.find(item => item.key === 'funds'))
@@ -74,7 +75,7 @@ async function check(todo = false) {
   <NumberOriginDrawer :origin="origin" @close="origin.close()" />
   <UiButton v-if="canSeeBossFigures && funds" :disabled="!bossFigureOpenable(funds)"
     @click="origin.open(bossFigureTarget(funds, month, figures.payload.value?.currency))">账上资金 {{ funds.text }} · 看来源</UiButton>
-  <UiCard title="银行、微信与支付宝商户明细">
+  <UiCard title="银行、微信与支付宝商户明细" subtitle="用带“余额”一栏的明细；有一行接不上，整份不导">
     <div class="flow">
       <div class="fields">
         <label>资金账户<select v-model="bank" :disabled="busy || checking">
@@ -82,12 +83,13 @@ async function check(todo = false) {
           <option v-for="row in accounts.data" :key="row.name" :value="row.name">{{ row.name }}</option>
         </select></label>
         <UiButton v-if="accounts.hasNextPage" :disabled="accounts.loading" @click="accounts.next()">更多账户</UiButton>
-        <label>币种<input :value="currency" maxlength="3" placeholder="如 CNY" :disabled="busy || checking"
-          @input="currency = ($event.target as HTMLInputElement).value.trim().toUpperCase()"></label>
+        <label>币种<input :value="sayCurrency(currency)" maxlength="3" placeholder="如 元、USD" :disabled="busy || checking"
+          @input="currency = ($event.target as HTMLInputElement).value.trim().toUpperCase().replace('元', 'CNY')"></label>
+        <NativeDocEditPanel v-if="financeWrite && bank" :key="bank" doctype="Bank Account" :name="bank" label="改账号" />
       </div>
       <p v-if="accounts.error" role="alert">资金账户没读到。<UiButton @click="accounts.reload()">重读</UiButton></p>
       <p v-else-if="!accounts.loading && !accounts.data?.length">暂无可用的公司资金账户。
-        <UiButton v-if="financeWrite" :href="deskDocument('Bank Account')" target="_blank" rel="noopener">新建银行账户</UiButton></p>
+        <NativeDocEditPanel v-if="financeWrite" doctype="Bank Account" label="新建银行账户" @saved="bank = $event; accounts.reload()" /></p>
       <template v-if="financeWrite && selected">
         <BatchFiles v-model="files" :disabled="busy || checking" />
         <div class="actions">
@@ -107,19 +109,15 @@ async function check(todo = false) {
                 <td>{{ line.direction === 'in' ? '收入' : line.direction === 'out' ? '支出' : '' }} {{ line.amount }}</td>
                 <td>{{ line.counterparty }} {{ line.description || line.text }}</td>
                 <td>{{ line.reason }}
-                  <NativeDocEditPanel v-if="line.bank_transaction" view readonly doctype="Bank Transaction" :name="line.bank_transaction" label="看已记流水" />
                   <NativeDocEditPanel v-if="line.preselected" view readonly doctype="Payment Entry" :name="line.preselected" label="预选付款单，未核销" />
                 </td>
               </tr></tbody>
             </table>
           </div>
-          <UiButton v-if="!result && (preview.new.length || preview.review.length)" variant="primary" :disabled="busy || checking"
-            @click="claim = undefined; submit(true)">确认导入 {{ preview.new.length }} 笔，留 {{ preview.review.length }} 笔待办</UiButton>
-          <p v-else-if="!result" role="status">本次没有需要新增的流水或待办。</p>
-          <template v-if="result">
-            <p role="status">已新增 {{ result.created.length }} 笔 · 提交时跳过 {{ result.already.length }} 笔 · 待办 {{ result.todos.length }} 笔</p>
-            <p v-for="row in result.conflicts" :key="row.reference" role="alert">{{ row.reference }} · {{ row.reason }}</p>
-          </template>
+          <UiButton v-if="!result && preview.new.length" variant="primary" :disabled="busy || checking"
+            @click="claim = undefined; submit(true)">确认导入 {{ preview.new.length }} 笔</UiButton>
+          <p v-else-if="!result" role="status">本次没有需要新增的流水。</p>
+          <p v-if="result" role="status">已新增 {{ result.created.length }} 笔</p>
         </template>
       </template>
     </div>

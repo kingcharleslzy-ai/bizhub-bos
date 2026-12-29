@@ -13,6 +13,7 @@ import ReadBlock from '@/erpnext/ReadBlock.vue'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import { deskSiteUrl, useViewList } from '@/erpnext/documents'
 import { erpnextBoot } from '@/erpnext/session'
+import { sayCurrency } from '@/utils/salesDisplay'
 
 type Tab = 'leave' | 'shift' | 'expense'
 interface HrRow {
@@ -48,7 +49,7 @@ const sections = computed(() => (tab.value === 'shift'
 function titleOf(key: keyof typeof lists, row: HrRow) {
   const who = row.employee_name || '员工'
   if (key === 'leave') return `${who} · ${row.leave_type || '请假'} ${row.total_leave_days ?? ''} 天`
-  if (key === 'expense') return `${who} · 报销 ${row.total_claimed_amount ?? 0} ${row.currency || ''}`.trim()
+  if (key === 'expense') return `${who} · 报销 ${row.total_claimed_amount ?? 0} ${sayCurrency(row.currency)}`.trim()
   return `${who} · ${row.shift_type || '班次'}`
 }
 function dayOf(key: keyof typeof lists, row: HrRow) {

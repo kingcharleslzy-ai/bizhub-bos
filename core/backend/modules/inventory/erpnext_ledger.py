@@ -1118,7 +1118,7 @@ class InventoryLedger:
 
     async def replace_source(self, label, moves, *, preview=None, before_apply=None,
                              prepare=None, claimed_sources=(), follow=None, master_updates=(), review_actions=None,
-                             stock_correction=None, match_only=False, validate_plan=None):
+                             stock_correction=None, match_only=False, validate_plan=None, recorded=None):
         from copy import deepcopy
 
         source = source_identity(label)
@@ -1179,7 +1179,7 @@ class InventoryLedger:
                 return {'created': 0, 'cancelled': 0, 'unchanged': len(existing), 'requests': 0}
         return await self.replace_plan(prefix, wanted, rows, preview=preview, before_apply=before_apply, follow=follow,
                                        before_floor=before_floor, review_actions=review_actions, validate_plan=validate_plan,
-                                       match_only=match_only)
+                                       match_only=match_only, recorded=recorded)
 
     async def review_stocktake(self, label, rows, review, *, frozen=None, content=None, preview=None):
         """登记切换前的实盘待办，不改库存。"""
@@ -1418,7 +1418,7 @@ class InventoryLedger:
             raise
 
     async def replace_plan(self, prefix, wanted, rows, *, preview=None, before_apply=None, follow=None, before_floor=None,
-                           review_actions=None, reviews=(), match_only=False, validate_plan=None):
+                           review_actions=None, reviews=(), match_only=False, validate_plan=None, recorded=None):
         from copy import deepcopy
         from backend.kernel.runtime.public import is_preview_only
         from backend.modules.platform.operations.public import identity_of, fresh_key
@@ -1464,6 +1464,13 @@ class InventoryLedger:
                 unchanged = True
         if match_only:
             return bool(have) and unchanged
+        if recorded is not None and not unchanged:
+            # 自己记好、没变的不送去认：送了，手工补过一块的消息每次重读都要停。
+            done = await recorded({key: spec for key, spec in wanted.items() if key not in have or not matches_document(have[key], spec)})
+            wanted = {key: spec for key, spec in wanted.items() if key not in done}
+            if done and not wanted and not have:
+                return {'created': 0, 'cancelled': 0, 'unchanged': len(done), 'requests': 0, 'documents': sorted(done.values())}
+            unchanged = matches(wanted)
         # 预览、执行都在计划时刻已定、尚未排入写入队列时核对。相同单据重送不产生新出库。
         if validate_plan is not None and not unchanged:
             await validate_plan(wanted)

@@ -14,6 +14,7 @@ import { canDirectIntake } from '@/erpnext/directIntake'
 import { siteToday, sayDay } from '@/erpnext/documents'
 import { erpnextBoot } from '@/erpnext/session'
 import { ownerMaskingOn, setOwnerMasking } from '@/privacyMask'
+import { sayCurrency } from '@/utils/salesDisplay'
 
 const route = useRoute()
 const router = useRouter()
@@ -31,7 +32,7 @@ const payload = figures.payload
 const meta = computed(() => {
   const data = payload.value
   const company = data?.company || erpnextBoot.value?.default_company || ''
-  return [month.value, company, data?.currency, data?.as_of ? `截至 ${sayDay(data.as_of)}` : ''].filter(Boolean).join(' · ')
+  return [month.value, company, data?.currency && `单位${sayCurrency(data.currency)}`, data?.as_of ? `截至 ${sayDay(data.as_of)}` : ''].filter(Boolean).join(' · ')
 })
 const intakeOpen = ref(false)
 </script>

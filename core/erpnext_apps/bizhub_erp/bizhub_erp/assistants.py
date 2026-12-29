@@ -25,12 +25,13 @@ def prepare():
 
 @frappe.whitelist(methods=["GET"])
 def mine():
-    """这个人能找的助手；系统管理员看到全部，连停用的。没勾岗位的，照官方的意思是谁都能找。"""
+    """这个人能找的助手；系统管理员看到全部。停用的只给能改助手单的看。没勾岗位的，照官方的意思是谁都能找。"""
     if frappe.db.get_value("User", frappe.session.user, "user_type") != "System User":
         return []
     roles = set(frappe.get_roles())
     boss = "System Manager" in roles
-    names = frappe.get_all("Flow Agent", {"is_system_generated": 0, **({} if boss else {"enabled": 1})},
+    edits = frappe.has_permission("Flow Agent", "write")
+    names = frappe.get_all("Flow Agent", {"is_system_generated": 0, **({} if edits else {"enabled": 1})},
                            pluck="name", order_by="creation asc")
     rows = [_assistant(name) for name in names]
     return [row for row in rows if boss or not row["roles"] or roles & set(row["roles"])]

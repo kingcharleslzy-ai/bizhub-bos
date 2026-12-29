@@ -20,7 +20,7 @@ import { humanRemarks, sayStatus, useScopedRead } from './documents'
 import { batchLabel, useErpTranslations } from './inventory'
 import { vatNumber } from './procurement'
 import './sales-ledger.css'
-import { formatDecimalMoney as money, fmtNumber, sayUom } from '@/utils/salesDisplay'
+import { formatDecimalMoney as money, fmtNumber, sayCurrency, sayUom } from '@/utils/salesDisplay'
 import { isWeightUnit, crystalIdOf } from './lineDetails'
 import { writeReady } from './write/gate'
 
@@ -163,7 +163,7 @@ const show = (value?: string) => value ? vatNumber(value) : value
               <tbody>
                 <tr v-for="item in doc.doc.items" :key="item.name">
                   <td>{{ item.item_name }}<small v-if="humanRemarks(item.description) && humanRemarks(item.description) !== item.item_name">{{ humanRemarks(item.description) }}</small></td>
-                  <td><span class="line-label">数量 </span>{{ fmtNumber(Number(item.qty), 3, 'NaN') }} {{ item.uom }}</td>
+                  <td><span class="line-label">数量 </span>{{ fmtNumber(Number(item.qty), 3, 'NaN') }} {{ sayUom(item.uom) }}</td>
                   <td><span class="line-label">单价 </span>{{ item.rate == null ? '—' : money(Number(item.rate)) }}</td>
                   <td>{{ item.amount == null ? '—' : money(Number(item.amount)) }}</td>
                 </tr>
@@ -174,21 +174,21 @@ const show = (value?: string) => value ? vatNumber(value) : value
             <dl>
               <dt>不含税金额</dt><dd>{{ amount(doc.doc.net_total) }}</dd>
               <dt>税额</dt><dd>{{ amount(doc.doc.total_taxes_and_charges) }}</dd>
-              <dt>含税合计</dt><dd><strong>{{ amount(doc.doc.grand_total) }}</strong> {{ doc.doc.currency }}</dd>
+              <dt>含税合计</dt><dd><strong>{{ amount(doc.doc.grand_total) }}</strong> {{ sayCurrency(doc.doc.currency) }}</dd>
               <template v-if="doc.doc.conversion_rate && doc.doc.conversion_rate !== 1">
                 <dt>本位币税额</dt><dd>{{ amount(doc.doc.base_total_taxes_and_charges) }}</dd>
                 <dt>本位币合计</dt><dd>{{ amount(doc.doc.base_grand_total) }}</dd>
               </template>
             </dl>
             <h3>收款与冲减</h3>
-            <dl><dt>未收金额</dt><dd><strong>{{ amount(doc.doc.outstanding_amount) }}</strong> {{ doc.doc.currency }}</dd></dl>
+            <dl><dt>未收金额</dt><dd><strong>{{ amount(doc.doc.outstanding_amount) }}</strong> {{ sayCurrency(doc.doc.currency) }}</dd></dl>
           </section>
           <ReadBlock v-if="batches" :reads="batches" :label="'逐块' + OBJECT_PROFILE_LABELS.object">
             <section>
               <h3>逐块{{ OBJECT_PROFILE_LABELS.object }}</h3>
               <ul><li v-for="item in batchLines" :key="item.batch_no">
                 <UiButton v-if="item.batch_no" @click="showBatch(item.batch_no)">{{ batchLabels.get(item.batch_no) || '查看批次' }}</UiButton>
-                · {{ fmtNumber(Number(item.qty), 3, 'NaN') }} {{ item.uom }}
+                · {{ fmtNumber(Number(item.qty), 3, 'NaN') }} {{ sayUom(item.uom) }}
                 <template v-if="item.bizhub_customer_shipment_no"> · 客户出货号 {{ item.bizhub_customer_shipment_no }}</template>
               </li></ul>
             </section>

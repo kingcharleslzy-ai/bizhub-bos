@@ -2,7 +2,7 @@
 // Source entries: backend/modules/*/view_catalog_entries.py
 import type { FactoryMenu, ViewCatalogEntry } from '@/profileContract'
 
-export const VIEW_CATALOG_VERSION = "949b42ac2ff19df8"
+export const VIEW_CATALOG_VERSION = "12f40bf41520720c"
 
 // The left menu this profile's ERPNext app ships (erpnext_apps/<app>/<app>/sidebar/).
 export const FACTORY_MENU: FactoryMenu = {
@@ -3080,7 +3080,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           }
         ],
         "report_name": "Company Activity",
-        "title": "某一天各业务单据办了什么事：当天一组、补记一组，一件业务一行，带原单、关联单、明细和来源消息"
+        "title": "某一天各业务单据办了什么事：当天一组、补记一组，一件业务一行，带原单、关联单、明细和来源消息；几张合成一条的，indent 0 那行说总的，下面 indent 1 是里面每一张，数件数、加金额只算一层"
       },
       {
         "doctype": "Comment",
@@ -6121,7 +6121,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         "fields": [
           "name",
           "supplier_name",
-          "disabled"
+          "disabled",
+          "creation"
         ],
         "filters": {
           "disabled": "$param.disabled",
@@ -7495,7 +7496,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "name",
           "customer_name",
           "disabled",
-          "is_internal_customer"
+          "is_internal_customer",
+          "creation"
         ],
         "filters": {
           "disabled": "$param.disabled",
@@ -7918,6 +7920,19 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           }
         ],
         "title": "某年开出的销项发票（含挂接和票面品名）"
+      },
+      {
+        "doctype": "Customer",
+        "fields": [
+          "name",
+          "bizhub_amount_tolerance"
+        ],
+        "filters": {},
+        "id": "customer_tails",
+        "kind": "list",
+        "limit": 2000,
+        "params": [],
+        "title": "客户的金额尾差：挂过的票差在这以内算挂完"
       }
     ],
     "surface": {

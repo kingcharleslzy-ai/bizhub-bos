@@ -16,6 +16,8 @@ from types import SimpleNamespace
 from time import monotonic
 from typing import Any, Mapping
 
+from backend.kernel.runtime.public import past_ledger_read_round
+
 PREFIX = "sales-return-case:"
 HEAD_FIELDS = {
     field: "bizhub_return_" + native for field, native in (
@@ -596,6 +598,7 @@ def _memo_for(erp):
     return _MEMOS.setdefault((erp.site_identity, current_acting_agent()), _CaseMemo())
 
 
+@past_ledger_read_round()
 async def _remembered_cases(erp, case_ids):
     """待办列表每次现读（一次请求）；只重读 modified 变了的案件。原单或退回入库一变就整批重读。"""
     from backend.modules.platform.operations.public import erpnext_change_marker

@@ -85,7 +85,7 @@ VIEW_CATALOG_ENTRIES: tuple[dict[str, Any], ...] = (
           # 页面取数合同（所有者 12-12，#4271）：“今天”读报表 Company Activity（通用扩展包，企业分类经钩子挂进），
           # 电脑公司动态、手机今天和生产两页、总管读同一份；单据评论、修改记录、原件照旧直读各自单据。
           sources=(
-              report_source("activity", "某一天各业务单据办了什么事：当天一组、补记一组，一件业务一行，带原单、关联单、明细和来源消息",
+              report_source("activity", "某一天各业务单据办了什么事：当天一组、补记一组，一件业务一行，带原单、关联单、明细和来源消息；几张合成一条的，indent 0 那行说总的，下面 indent 1 是里面每一张，数件数、加金额只算一层",
                             "Company Activity",
                             filters={"company": "$company", "from_date": "$param.day", "to_date": "$param.day"},
                             params=(source_param("day", "date", "业务日", required=True),)),

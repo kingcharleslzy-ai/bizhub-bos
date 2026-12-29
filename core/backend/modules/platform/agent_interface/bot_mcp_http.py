@@ -118,56 +118,6 @@ def separate_source_images(batch: dict[str, Any]) -> list[dict[str, Any]]:
     return images
 
 
-def _own_source_keys(event: Mapping[str, Any]) -> set[str]:
-    """本件自己的来源消息、邮件（按往来记录的来源键），取自领办事件快照，不另查。"""
-    from backend.modules.platform.source_ingress.public import mail_store, message_store
-
-    sources: set[str] = set()
-    for member in (event, *(item for item in event.get("members") or () if isinstance(item, Mapping))):
-        kind = str(member.get("event_kind") or "")
-        store = message_store if kind.startswith("wechat") else mail_store if kind.startswith("mail") else None
-        for number in (member.get("source_id"), *(member.get("batch") or ())):
-            if store is not None and str(number or "").strip().isdecimal():
-                sources.add(store.source_key(int(str(number).strip())))
-    return sources
-
-
-async def _link_correction_to_sources(
-    spec: Any, row_key: str, result: Mapping[str, Any], *, patch: Mapping[str, Any], event: Mapping[str, Any],
-    evidence_ids: tuple[int, ...],
-) -> dict[str, Any]:
-    """凭本件群消息通用更正写成的单，挂回那条消息（消息口唯一挂单口 ``link_documents``，已挂着的不动）。
-
-    为什么（#4606）：待审续办被校验卡住时，值班台改走统一更正把账写进原生单，再按“已入账”结掉待审。读单写账、
-    生产单据补行都会把单挂回来源消息，通用更正却不挂：整条消息只有这一笔时，结掉待审后消息没挂单，被判成“不用记”。
-    只挂本件自己的来源消息（同群别的消息只是核对用的，不挂）；作废不算入账，不挂。
-    """
-    if str(getattr(spec, "key", "") or "") != "erpnext.document":
-        return {}  # 专门数据集按各自负责方挂（如生产轮次补阶段按“依据消息号”挂回）
-    steps = patch.get("steps") or [{"patch": patch}]
-    # 对冲、拆批、改名合并、建档不是“一张单记下这笔”，回的单号也不一定是入账那张，不挂；一次交几张的，每张都挂（#5043）。
-    booked = [not step.get("void") and not {"offset", "split_batch", "rename_to", "merge_into"} & set(step.get("patch") or {})
-              and (step.get("patch") or {}).get("doctype") not in _MASTERS for step in steps]
-    from backend.modules.platform.source_ingress.public import message_store
-
-    sources = _own_source_keys(event)
-    numbers = [number for number in evidence_ids if message_store.source_key(number) in sources]
-    if not numbers:
-        return {}
-    refs = (result.get("documents") or ()) if "steps" in patch else [str(result.get("row_key") or row_key or "")]  # 作废＋修订过的，结果里是现单
-    refs = [ref.removeprefix("erpnext.document:") for ref, wanted in zip(refs, booked) if wanted]
-    links = [(doctype, name, numbers) for doctype, _sep, name in (ref.partition(":") for ref in refs) if doctype and name and not name.startswith("$")]
-    try:
-        if not links:
-            return {}
-        await message_store.link_documents(links)
-    except Exception as exc:  # noqa: BLE001 - 单已写成，挂不上照实报给值班台
-        logger.warning("correction source link failed: %s", exc)
-        return {"linked": False, "message_ids": numbers,
-                "message": f"单已写成，挂回来源消息没成功：{exc}；不要重写这张单，按程序故障交开发。"}
-    return {"linked": True, "document": "、".join(f"{doctype}:{name}" for doctype, name, _numbers in links), "message_ids": numbers}
-
-
 class _RelayRefused(Exception):
     """值班台三个转办入口的拒绝：带分类码和一句说清原因的话。
 
@@ -522,7 +472,7 @@ def _build_duty_desk_handlers(
                 resolution = answers[resolution["answer"]]
             elif resolution.get("disposition") == "ignore_source" and not by_owner:
                 recorded = resolution.pop("recorded_in", None)
-                await require_recorded(event, clean_review_id, recorded)
+                await require_recorded(recorded)
                 reply = f"{reply}（已记在 {'、'.join(recorded) if isinstance(recorded, list) else recorded}）"
             elif resolution.get("create_new") or any(str(path).endswith("/new_item") for path in updates):
                 # 照老板自己点“建档并记这张单”拼答复。为什么：以前它办不了，只会叫老板去找按钮，来回两趟（#4795，12-26）。
@@ -620,7 +570,7 @@ def _build_duty_desk_handlers(
     ) -> str:
         """按已领任务的本人答复或来源证据更正、补记。source-evidence:消息号用 answer_text 写核对结论。执行须传预览指纹和 allow_business_write=true。
         answer_text 和单据备注（remarks）老板都看得到：各写一两句大白话，说来了多少、好的坏的各多少、还差什么；推理、消息号、图号用 duty_board 的 note 记在待办下。
-        待审还开着不能另开新单；只有续办的回话带了 may_open_separately 才行，review_id 填那张，记成自动挂回原消息、关掉那张待审。"""
+        待审还开着不能另开新单；只有续办的回话带了 may_open_separately 才行，review_id 填那张，记成就关掉那张待审。"""
         from backend.modules.platform.evidence.public import (
             BusinessEditError,
             edit_dataset_specs,
@@ -677,6 +627,7 @@ def _build_duty_desk_handlers(
             )
 
         try:
+            linked = {*(evidence_ids or ()), *([waiting[replaced]] if waiting else ())}
             result = await run_owner_correction_relay(
                 sf,
                 dataset_key=clean_dataset_key,
@@ -694,6 +645,8 @@ def _build_duty_desk_handlers(
                 use_current_names=bool(use_current_names),
                 requested_by="owner" if evidence_ids is None else None,
                 evidence_message_ids=evidence_ids,
+                on_hand={int(number): int(number) in linked for member in (event, *(event.get("members") or ())) if str(member.get("event_kind") or "").startswith("wechat")
+                         for number in (member.get("source_id"), *(member.get("batch") or ())) if str(number or "").strip().isdecimal()},
             )
             if clean_mode == "apply" and result.get("readback_verified"):
                 from backend.modules.platform.message_operations.public import add_note
@@ -706,11 +659,6 @@ def _build_duty_desk_handlers(
                 except Exception:
                     logger.warning("更正已回读，待办已关闭或进度未写入", exc_info=True)
             applied = clean_mode == "apply" and isinstance(result, dict) and result.get("mode") == "apply"
-            if applied and (evidence_ids or waiting) and not void:
-                if linked := await _link_correction_to_sources(
-                        spec, clean_row_key, result, patch=patch, event=event,
-                        evidence_ids=tuple({*(evidence_ids or ()), *([waiting[replaced]] if waiting else ())})):
-                    result = {**result, "source_link": linked}
             if applied and waiting:
                 # 凭老板的话办的，关待审要一字不差照他的原话，多一句就不认；记在哪张，上面那条进度里已写。
                 reason = reply if evidence_ids is None else f"{reply}（已记在 {result.get('row_key') or clean_dataset_key}）"

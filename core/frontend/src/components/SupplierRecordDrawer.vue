@@ -14,7 +14,7 @@ import { erpnextBoot } from '../erpnext/session'
 import SupplierAllocationForm from '../erpnext/write/SupplierAllocationForm.vue'
 import { useLinkedDocuments, humanRemarks } from '../erpnext/documents'
 import { purchaseAllocationTotal, purchaseGoods, vatNumber, usePurchaseRelations, type LedgerDocType, type PurchaseRow, type VatInvoiceRow, type PaymentRow } from '../erpnext/procurement'
-import { formatDecimalMoney as money } from '@/utils/salesDisplay'
+import { formatDecimalMoney as money, sayUom } from '@/utils/salesDisplay'
 
 type RecordType = LedgerDocType
 const props = defineProps<{ supplier: string; supplierName: string; record: { doctype: RecordType; name: string } | null }>()
@@ -101,7 +101,7 @@ const externalReference = computed(() => payment?.doc?.reference_no || purchase?
             <thead><tr><th scope="col">货品</th><th scope="col">数量</th><th scope="col">单价</th><th scope="col">金额</th></tr></thead>
             <tbody>
               <tr v-for="(line, index) in purchaseGoods(purchase.doc)" :key="index">
-                <td>{{ line.item_name }}</td><td>{{ line.qty }} {{ line.uom }}</td><td>{{ line.rate == null ? '—' : money(line.rate) }}</td>
+                <td>{{ line.item_name }}</td><td>{{ line.qty }} {{ sayUom(line.uom) }}</td><td>{{ line.rate == null ? '—' : money(line.rate) }}</td>
                 <td>{{ line.amount == null ? '—' : money(line.amount) }}</td>
               </tr>
             </tbody>

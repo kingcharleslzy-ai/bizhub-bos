@@ -80,7 +80,7 @@ const action = computed<MoneyAction | null>(() => {
         <div v-if="rows[item.name]" class="purchase-fields">
           <strong>{{ item.item_name }}</strong><span v-if="receipt">{{ item.qty }} {{ sayUom(item.uom) }}</span><span v-else>原单价 {{ fmtAmount(item.rate) }}</span>
           <span v-if="!pricing && !receipt && bookedAsPair(doc.doc)">{{ item.qty }} {{ sayUom(item.uom) }}（数量错了改收货单，应付会跟着改）</span>
-          <label v-else-if="!receipt">数量（{{ item.uom }}） <input v-model.number="rows[item.name]!.qty" v-clamp="{ min: 0 }" type="number" min="0" step="any" v-bind="guard.bind(`qty:${item.name}`)">
+          <label v-else-if="!receipt">数量（{{ sayUom(item.uom) }}） <input v-model.number="rows[item.name]!.qty" v-clamp="{ min: 0 }" type="number" min="0" step="any" v-bind="guard.bind(`qty:${item.name}`)">
             <FieldError :guard="guard" :name="`qty:${item.name}`" /></label>
           <label>单价 <input v-model.number="rows[item.name]!.rate" v-clamp="{ min: 0 }" type="number" min="0" step="any" v-bind="guard.bind(`rate:${item.name}`)">
             <FieldError :guard="guard" :name="`rate:${item.name}`" /></label>

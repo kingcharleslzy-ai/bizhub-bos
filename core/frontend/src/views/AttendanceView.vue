@@ -2,9 +2,8 @@
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { snapshotDateTime } from '@bizhub-shared/snapshotFreshness'
-import { useCall } from 'frappe-ui'
 import { ensureErpnextSession } from '../erpnext/session'
-import { useAttendance, useAttendancePerson, type AttendancePerson, type AttendanceSummary } from '../erpnext/office'
+import { attendanceEnabled as enabled, installedApps as apps, useAttendance, useAttendancePerson, type AttendancePerson, type AttendanceSummary } from '../erpnext/office'
 import UiButton from '../components/ui/UiButton.vue'
 import UiDetailPanel from '../components/ui/UiDetailPanel.vue'
 import UiPageHeader from '../components/ui/UiPageHeader.vue'
@@ -142,19 +141,13 @@ function clearDepartment() {
 const range = computed(() => (viewMode.value === 'week'
   ? { start: weekStart.value, end: addDays(weekStart.value, 6) }
   : { start: `${monthKey.value}-01`, end: addDays(`${monthKey.value}-01`, monthDays(monthKey.value).length - 1) }))
-// 官方应用清单按登录身份可读，普通员工无需开箱设置权限。
-const apps = useCall<Record<string, unknown>>({
-  url: '/api/v2/method/frappe.utils.change_log.get_versions', method: 'GET', immediate: false,
-})
-const enabled = computed(() => apps.data ? 'hrms' in apps.data : undefined)
 const attendance = useAttendance(range)
 function loadData() {
   void ensureErpnextSession().then((state) => { if (state === 'ready' && enabled.value) void attendance.reload() })
 }
-onMounted(async () => {
-  if (await ensureErpnextSession() === 'ready') void apps.reload()
-})
+onMounted(loadData)
 watch([range, enabled], loadData)
+watch(enabled, (on) => { if (on === false) void router.replace('/office') }, { immediate: true })
 const summary = computed(() => (attendance.data?.result || []).find((row): row is AttendanceSummary => row.row_kind === 'summary') || null)
 const personRows = computed(() => (attendance.data?.result || []).filter((row): row is AttendancePerson => row.row_kind === 'person'))
 const loading = computed(() => attendance.loading)
@@ -271,8 +264,7 @@ function cellClass(cell: Cell) {
 
 <template>
   <div class="att-page">
-    <p v-if="enabled === false" class="att-empty">未启用考勤模块</p>
-    <p v-else-if="!enabled" class="att-empty">
+    <p v-if="!enabled" class="att-empty">
       {{ apps.error ? '未能确认考勤模块状态' : '正在读取' }}
       <UiButton v-if="apps.error" @click="apps.reload()">刷新</UiButton>
     </p>
@@ -290,7 +282,6 @@ function cellClass(cell: Cell) {
           <span class="att-step__label">{{ monthName(monthKey) }}</span>
           <UiButton aria-label="下个月" :disabled="monthKey >= thisMonth" @click="shiftMonth(1)">›</UiButton>
         </span>
-        <UiButton variant="secondary" :to="{ path: '/customize/assistants', query: { agent: 'models', sel: 'src:deli_attendance' } }">看得力考勤</UiButton>
       </template>
     </UiPageHeader>
 

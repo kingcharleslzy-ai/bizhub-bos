@@ -5,11 +5,12 @@
 import * as profilePage from '@bizhub-desktop-profile/pageConfig'
 import { computed, ref, shallowRef } from 'vue'
 import {
-  getSubmission, liveRead, recallSubmission, submitOriginals, type SubmissionDetail, type SubmissionReceipt,
+  getSubmission, liveRead, liveResourceKey, recallSubmission, submitOriginals, type SubmissionReceipt,
 } from '@/api'
 import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { hasPermission, isAuthenticated } from '@/stores/auth'
 import { useOpeningProgress } from './opening'
+import { useDocumentUpdates } from './realtime'
 import { erpnextBoot, onErpnextSessionReset } from './session'
 
 // 收件口只在通用档案的后端开着（走微信群和邮件收件的企业档案，后端回“未启用通用收件”）。
@@ -138,12 +139,12 @@ onErpnextSessionReset(() => {
   error.value = ''
 })
 
-/** 回执上的“下一步”：后端原话（等待读单、待启用读单、请用原请求号补投、已撤回、查看处理结果）。 */
-export function receiptHeadline(receipt: SubmissionReceipt | null): string {
+/** 回执最上面那句：还没读的说“已收到，等待读单”，读过了照最新的读单状态说。 */
+export function receiptHeadline(receipt: SubmissionReceipt | null, status = ''): string {
   if (!receipt) return ''
   if (receipt.media_status === 'recalled') return '已撤回'
   if (receipt.media_status !== 'ready') return '原件没收齐'
-  return '已收到，等待读单'
+  return status && status !== 'agent_pending' ? SUBMISSION_STATUS_LABELS[status] || '处理中' : '已收到，等待读单'
 }
 
 // ---- 收件详情 ----
@@ -153,7 +154,7 @@ export const MOVEMENT_LABELS: Record<string, string> = {
   issued_invoice: '开出的发票', received_invoice: '收到的发票', account_statement: '对账单',
 }
 export const SUBMISSION_STATUS_LABELS: Record<string, string> = {
-  pending: '没读完', agent_pending: '等待读单', pending_review: '等你确认，在待办里点', imported: '已入账', parsed: '已读完', reviewed: '已办完',
+  pending: '没读完', agent_pending: '等待读单', pending_review: '要人确认，在待办里点', imported: '已入账', parsed: '已读完', reviewed: '已办完',
   skipped: '不用记', recalled: '已撤回', recalled_review: '已撤回',
 }
 
@@ -177,20 +178,17 @@ export function useReaderGap(watching: () => boolean, told: () => boolean = () =
   return { gap, canConnect, refresh: hub.refresh }
 }
 
-export function useSubmissionDetail() {
-  const detail = shallowRef<SubmissionDetail | null>(null)
-  const loading = ref(false)
-  const error = ref('')
-  async function load(receipt: number) {
-    loading.value = true
-    error.value = ''
-    try {
-      detail.value = (await getSubmission(receipt)).data
-    } catch (failure) {
-      error.value = failureText(failure, '收件详情没读到')
-    } finally {
-      loading.value = false
-    }
+/** 这一批读到哪了：交完就读一次，账本里的收件一有变化再读。 */
+export function useSubmissionDetail(receipt: () => number | undefined) {
+  const read = useReadResource({
+    key: () => receipt() ? liveResourceKey('submission', { receipt: receipt() }) : null,
+    fetcher: () => getSubmission(receipt()!), background: true, readOptions: { ttlMs: 0 },
+  })
+  // 投的人多半没有收件读权，收不到收件的变动；停下来问时开的待办谁都收得到。
+  useDocumentUpdates(['Communication', 'ToDo'], canDirectIntake, read.refresh)
+  return {
+    detail: computed(() => read.data.value?.data), refresh: read.refresh,
+    loading: computed(() => read.initialLoading.value || read.refreshing.value),
+    error: computed(() => read.error.value ? failureText(read.error.value, '收件详情没读到') : ''),
   }
-  return { detail, loading, error, load }
 }

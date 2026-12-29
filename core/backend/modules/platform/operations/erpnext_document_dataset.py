@@ -8,11 +8,12 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Mapping
 from uuid import uuid4
 
 from backend.modules.platform.evidence.public import BusinessEditError, DatasetSpec
 
+from .erpnext_attachments import SOURCE_MESSAGE_DOCTYPES, SOURCE_MESSAGE_FIELD
 from .erpnext_client import ErpClient, LedgerError, LedgerStockShortage, refusal_text
 
 DATASET_KEY = "erpnext.document"
@@ -44,12 +45,45 @@ async def page_apply(erp: ErpClient, request: dict[str, Any], *, preview: bool) 
         raise BusinessEditError(plain_refusal(exc), code="owner_refused") from exc
 
 
-async def change_documents(steps: list[dict[str, Any]], *, actor: str, reason: str, expect: str = "") -> dict[str, Any]:
+def _links(steps: list[dict[str, Any]], on_hand: Mapping[int, bool]) -> list[list[int]]:
+    """每步写成的单挂到哪几条群消息上。新建的发票、收发货、收付款、库存单由办的人写明照哪条办的，写了哪条只挂哪条；没有就在备注里写“没有消息，凭什么补的”，不挂；
+    都没写就停，只有一条也不替他填：程序猜错一条，那条消息自己的那笔就被当成记过，悄悄漏掉（#5224）。别的单照旧挂到 ``on_hand`` 里标真的；
+    作废、对冲、拆批、改名合并、建档不是“一张单记下这笔”，不挂（#4606、#5043）。"""
+    links = []
+    for number, step in enumerate(steps, 1):
+        patch = step.get("patch") or {}
+        fields = said if isinstance(said := patch.get("fields"), dict) else {}
+        asked = not step.get("row_key") and patch.get("doctype") in SOURCE_MESSAGE_DOCTYPES
+        letter = str(fields.get(SOURCE_MESSAGE_FIELD) or "")
+        if asked and not letter.isdecimal() and not re.search(r"没有消息\W*\w{2}", str(fields.get("instructions" if patch["doctype"] == "Delivery Note" else "remarks") or "")):
+            raise BusinessEditError(f"第 {number} 步这张是照哪条群消息办的？在 fields 里写 {SOURCE_MESSAGE_FIELD}：消息号（手上的是 {'、'.join(map(str, on_hand)) or '没有'}）；"
+                                    "不是照群消息办的，在备注（remarks，发货单写 instructions）里写“没有消息，凭什么补的”", code="source_message_missing")
+        links.append([int(letter)] if letter.isdecimal() else [] if asked or SOURCE_MESSAGE_FIELD in fields or step.get("void") or {"offset", "split_batch", "rename_to", "merge_into"} & {*patch}
+                     or patch.get("doctype") in ("Supplier", "Customer", "Item") else [number for number, linked in on_hand.items() if linked])
+    return links
+
+
+async def _link(result: dict[str, Any], links: list[list[int]]) -> dict[str, Any]:
+    """写成的单挂回群消息（消息口一处写）；改了“来源消息”的，先从原来那条上撤下来。"""
+    from backend.modules.platform.source_ingress.public import message_store
+
+    documents = [(row["doctype"], row["name"], numbers) for row, numbers in zip(result.get("documents") or (), links)]
+    was = [int(row["before"]) for row in result.get("changes") or () if f"（{SOURCE_MESSAGE_FIELD}）" in row["field"] and str(row["before"] or "").isdecimal()]
+    try:
+        await message_store.restate_messages(was, replaced=[name for _doctype, name, _numbers in documents])
+        await message_store.link_documents(documents)
+    except Exception as exc:  # noqa: BLE001 - 单已写成，挂不上照实报
+        return {"source_link": {"linked": False, "message": f"单已写成，挂回来源消息没成功：{exc}；不要重写这张单，按程序故障交开发。"}}
+    return {"source_link": {"linked": True, "documents": documents}} if any(links) else {}
+
+
+async def change_documents(steps: list[dict[str, Any]], *, actor: str, reason: str, on_hand: Mapping[int, bool], expect: str = "", matter: str = "") -> dict[str, Any]:
     """值班台改单：不带 ``expect`` 是预览，带上预览给的指纹才真办；同一指纹再交一次站内认作已办过。"""
+    links = _links(steps, on_hand)
     erp = ErpClient.from_settings()
     try:
         result = await page_apply(erp, {
-            "key": expect or uuid4().hex, "expect": expect, "actor": actor, "reason": reason,
+            "key": expect or uuid4().hex, "expect": expect, "actor": actor, "reason": reason, "matter": matter,
             "actions": [{"op": "change", **step} for step in steps]}, preview=not expect)
     finally:
         await erp.close()
@@ -60,7 +94,7 @@ async def change_documents(steps: list[dict[str, Any]], *, actor: str, reason: s
         # 新建的单号预览时还没有（试办的单已撤回），只报改前改后。
         return {"mode": "preview", "status": result.get("status"), "preview_hash": result.get("expect") or "", **shown}
     return {"mode": "apply", "status": result.get("status"), "replayed": done, "documents": documents,
-            "row_key": documents[-1] if documents else "", "readback_verified": True, **shown}
+            "row_key": documents[-1] if documents else "", "readback_verified": True, **shown, **await _link(result, links)}
 
 
 def erpnext_document_dataset() -> tuple[DatasetSpec, tuple[tuple[str, Any], ...]]:
@@ -91,6 +125,8 @@ def erpnext_document_dataset() -> tuple[DatasetSpec, tuple[tuple[str, Any], ...]
                     "原生关闭／重开（Sales Order / Delivery Note / Purchase Order / Purchase Receipt / Subcontracting Order / Material Request / Work Order）："
                     "patch 只写 {status: Closed} 或 {status: Open}（Material Request、Work Order 关闭对应 Stopped）。"
                     "新建（create=true，不写 row_key）：doctype、fields、可选 tables、可选 submit=false（留草稿，默认 true 建完即提）。"
+                    "收发货、发票、收付款、库存单，每一步都要在 fields 写 bizhub_source_message：照哪条群消息办的写消息号，写哪条只挂哪条；不是照群消息办的不写这一栏，"
+                    "在 remarks（发货单 instructions）里写“没有消息，凭什么补的”。挂错了直接改旧单这一栏：写对的消息号，或写空。"
                     "改名（批号写错、客户或供应商改名等，ERPNext 自带改名，所有用到它的单据包括已提交的一起改，数量金额不动）："
                     "patch 只写 {rename_to: 新单号}；重复的客户、供应商并成一个："
                     "patch 只写 {merge_into: 保留的单号}；批次、货品不合并。"

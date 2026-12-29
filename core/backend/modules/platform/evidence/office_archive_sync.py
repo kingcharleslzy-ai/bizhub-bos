@@ -172,11 +172,13 @@ async def _process(items, state, profile, erp, apply, services, *, allow_baselin
         prev_obj = archived_object(profile, prev_digest) if prev_digest else None
         enriched = {**item, "_source_key": src_key, "_norm_path": norm_path, "_prev_verified_digest": prev_digest,
                     "_prev_verified_path": prev_obj if (prev_obj and prev_obj.is_file()) else None, "_history_from": profile.history_from,
+                    "_last": state.execute("SELECT decision, receipt FROM receipts WHERE digest=?", (prev_digest,)).fetchone(),  # 核过的那一版
                     "_verified_tables": verified_tables, "_rechecks": allow_baseline}
         if prev_digest == item["digest"] or (enriched["_prev_verified_path"] and summarize(enriched).get("zero_business_diff")):
             await close_todo(erp, item, apply, "和核过的那一版内容一样")
+            # 只改格式重存的，核过的那一版不挪：结论、差额都记在它名下，挪了下回就对不上号。
             state.execute("INSERT OR REPLACE INTO path_state VALUES (?,?,?,?,'reconciled_matched',0,?,'',?)",
-                          (src_key, norm_path, item["windows_path"], item["digest"], item["digest"], now_iso))
+                          (src_key, norm_path, item["windows_path"], item["digest"], prev_digest, now_iso))
             state.commit()
             results.append({"digest": item["digest"], "windows_path": item["windows_path"], "status": "reconciled_matched"})
             continue

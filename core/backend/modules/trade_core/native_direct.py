@@ -229,16 +229,6 @@ async def draft(erp, request, *, target: str, company: str, party: str, day: str
             **{key: value for key in (prices, "currency") if (value := (head or {}).get(key))}}, masters
 
 
-def pinned(erp, request, original: dict[str, Any]) -> bool:
-    """原单是不是定死的：人在卡上选的、点的，或原件上写着这张的号。读单自己挑的不算，还要看有没有别的也对得上。
-
-    为什么（总管 12-24）：默认读完直接记，没人在中间看一眼；停下来问的话也会回给读单，它可能顺手挑一张再交。"""
-    number = (request.original_quoted or "").strip().upper()
-    names = {"Sales Order": ("name", "po_no"), "Delivery Note": ("name", "instructions")}.get(original["doctype"], ("name",))
-    return bool(erp.replica_identity) or bool(number) and number in {
-        str(original.get(name) or "").upper().removeprefix("凭证 ") for name in names}
-
-
 async def open_orders(erp, request, party: str, codes: list[str]) -> list[str]:
     """这家没办完、也有这些货的订单。"""
     field, _, order, progress, _ = DIRECT.get(request.record_type, ("customer", "", "", "", ""))
@@ -278,7 +268,8 @@ def likely_recorded(seen: dict[str, Any], target: str) -> NeedsAnswer:
 
 async def require_distinct_movement(erp, request, doc: dict[str, Any], seen: dict[str, Any], *, target: str, order: dict[str, Any] | None,
                                     unpriced: list[str]) -> list[str]:
-    """像是记过的那张（``seen``），或者这家有没办完的订单也是这些货：先停下来问。答过“是另一张”的才往下记。
+    """像是记过的那张（``seen``），或者没选订单、这家却有没办完的订单也是这些货：先停下来问。答过“是另一张”的才往下记。
+    选了订单的照选的记：是哪张由看过原图的认，这里不再拿别的订单去驳（所有者 12-27）。
     返回要换掉的应付：发票先来时按票面补记的，正是这批货的。
 
     为什么：同一张送货单换个说法、隔几天再发，或先发文字后补照片，没有凭证号就认不出是同一张，会多发一次货、多一笔应收。"""
@@ -291,8 +282,7 @@ async def require_distinct_movement(erp, request, doc: dict[str, Any], seen: dic
         ["docstatus", "=", 1], ["supplier", "=", doc[field]], ["bizhub_source_key", "like", "bos:invoice:%"]])
         if worth and request.billed != "keep" else [])
               if abs(Decimal(str(row["grand_total"])) - worth) <= ROUNDING_TAIL][:1]
-    orders = [] if order and pinned(erp, request, order) else [
-        name for name in await open_orders(erp, request, doc[field], codes) if name != request.original and name not in seen["denied"]]
+    orders = [] if order else [name for name in await open_orders(erp, request, doc[field], codes) if name not in seen["denied"]]
     replaced = [row["name"] for row in billed]
     asked = [] if request.billed or set(replaced) & set(seen["denied"]) else billed
     if not alike and not orders and not asked:
@@ -302,12 +292,9 @@ async def require_distinct_movement(erp, request, doc: dict[str, Any], seen: dic
         f"{seen['fact']}{'要改那张，在下面选上它；' if ordering else ''}{seen['then']}" if alike else "",
         f"发票 {asked[0]['bill_no']} 来的时候按票面记过应付 {asked[0]['name']}，金额正好一样，像是这批货的票。是就点“按原样入账”：货进库存，应付只留一笔，票跟着挂过来。是另外一笔，"
         "在“先来的那张票”里选“两笔都留”再入账；不进库存的（比如办公用品），点“不入账”。" if asked else "",
-        f"原件没写订单号，看着是 {request.original} 的，可是没办完的 {'、'.join(orders)} 上也有这些货。是 {request.original} 就点“按原样入账”，不是就在下面换一张。"
-        if orders and request.original else
         f"这家还有没办完的订单 {'、'.join(orders)}，上面也有这些货。是这张订单的，在下面选上订单；不是，点“按原样入账”。" if orders else "",
         *(f"{text}。" for text in unpriced)))}  # 价一起摆上，点一次两样都算：分两张卡问，后一张会把前一张的答复冲掉，来回问
-    other = {"，".join(filter(None, (f"是另一张，不是已记的 {'、'.join(alike)}" if alike else "", orders and (
-        f"是订单 {request.original} 的" if request.original else "不是这几张订单的")))): AS_ASKED} if not asked else {}
+    other = {"，".join(filter(None, (f"是另一张，不是已记的 {'、'.join(alike)}" if alike else "", orders and "不是这几张订单的"))): AS_ASKED} if not asked else {}
     skip = {"已经记过或不用记：不入账": NOT_BOOKED}
     raise NeedsAnswer(identity["why"], code="formal_relation_ambiguous", identity=identity, answers={
         **({f"是这批货的票：货进库存，先记的应付 {asked[0]['name']} 换成这张的，只留一笔": filled(billed="swap")} if asked else {}),
@@ -343,15 +330,30 @@ async def hang_ticket(erp, booked: dict[str, str], party: str) -> None:
             logger.warning("no waiting ticket hung on %s", name, exc_info=True)
 
 
-def invoice_for(request, doc: dict[str, Any], *, target: str, invoiced: bool) -> dict[str, Any] | None:
-    """这张货单要开的应收应付（账本“从货单生成”）。订单早就开过的、全是白送的，不开。"""
-    if invoiced or not DIRECT[request.record_type][4] or not any(row["qty"] * row["rate"] for row in doc["items"]):
+async def billed_ahead(erp, action, bills: str, lines: list[str]) -> dict[str, Decimal]:
+    """订单每一行开过票、货还没走（没到）的净数量，按库存单位：开过的减收发过的，红字、退货都算进去；没有剩的不回。
+
+    为什么按行自己减（#5171）：看整张订单开满没满、直接开过没有，都漏开、重开过。账本自带的两种摊法也用不上：按金额摊的，应收价和订单价
+    一不一样就摊错；按数量摊的照货单日期先后，补记早日子的货会占掉别张的份，也认不出我们不带货单行的红字。"""
+    left: dict[str, Decimal] = {}
+    for doctype, link, sign, only in ((bills, "po_detail" if bills == "Purchase Invoice" else "so_detail", 1, ["update_stock", "=", 0]), (
+            action.target, action.link, -1, ["Purchase Receipt Item", "return_qty_from_rejected_warehouse", "=", 0] if bills == "Purchase Invoice" else None)):
+        for row in await erp.list(doctype, live=True, fields=[f"`tab{doctype} Item`.{field}" for field in ("name as row", f"{link} as line", "stock_qty as qty")], filters=[
+                ["docstatus", "=", 1], [f"{doctype} Item", link, "in", lines], *filter(None, [only])]) if lines else []:
+            left[row["line"]] = left.get(row["line"], Decimal(0)) + sign * Decimal(str(row["qty"]))
+    return {line: qty for line, qty in left.items() if qty > 0}
+
+
+def invoice_for(request, doc: dict[str, Any], *, target: str, link: str, ahead: dict[str, Decimal]) -> dict[str, Any] | None:
+    """这张货单要开的应收应付（账本“从货单生成”）。订单上早开过的数先抵掉；抵完没剩、全是白送的，不开。"""
+    rows = [(row, max(Decimal(0), Decimal(str(row["qty"])) - ahead.get(row.get(link), 0) / Decimal(str(row.get("conversion_factor") or 1)))) for row in doc["items"]]
+    if not DIRECT[request.record_type][4] or not any(qty * Decimal(str(row["rate"])) for row, qty in rows):
         return None
     return {"doctype": DIRECT[request.record_type][4], "from": {"doctype": target, "name": "$goods"},
             "doc": {"due_date": None, "payment_schedule": [], "allocate_advances_automatically": int(not request.paid_by)},  # 自己人垫的，不拿这家的预付抵（#5072）
             # 拒收的不付钱：账本默认按到货总数开应付，这里只留合格数。
-            "rows": [{"table": "items", "row": row["item_code"], **({"values": {"qty": row["qty"]}} if row["qty"] else {"delete": True})}
-                     for row in doc["items"] if row.get("rejected_qty")]}
+            "rows": [{"table": "items", "row": row.get(link) or row["item_code"], **({"values": {"qty": float(qty)}} if qty else {"delete": True})}
+                     for row, qty in rows if row.get("rejected_qty") or qty != Decimal(str(row["qty"]))]}
 
 
 async def never_stocked(erp, request) -> list[int]:

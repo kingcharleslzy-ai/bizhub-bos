@@ -121,7 +121,7 @@ _PLAN_SOURCES = (
 
 # 客户名单（sales.customers，#4271 销售批下半）：客户档案、我方开票主体（从名单里剔掉）、本年按客户的销售额和收款、
 # 近两年按客户的最近一笔（销售单、发货单、收款）、扩展包的客户总数对账报表。页面上一家客户“活跃”＝没停用，且欠款、
-# 未开票、本年销售、本年收款、近两年往来里有一项不为零，这是对这几条来源的简单组合，不另取数。
+# 未开票、本年销售、本年收款、近两年往来里有一项不为零，或者这 30 天里新建的，这是对这几条来源的简单组合，不另取数。
 _ACTIVE_SINCE = _sparam("since", "date", "最近往来从哪天算起（页面传两年前的今天）", required=True)
 _RECENT = {"company": "$company", "docstatus": 1, "posting_date": ["between", ["$param.since", "$today"]]}
 _YEAR_SPAN = ["between", ["$param.year-01-01", "$param.year-12-31"]]
@@ -136,7 +136,7 @@ _PAST_YEAR_SETTLEMENTS = _report(
     params=(_YEAR, _CUSTOMER))
 _CUSTOMER_SOURCES = (
     _list("customers", "客户档案（不含内部客户；停用标记填 0 只看在用的，不填含停用）", "Customer",
-          fields=("name", "customer_name", "disabled", "is_internal_customer"),
+          fields=("name", "customer_name", "disabled", "is_internal_customer", "creation"),
           filters={"is_internal_customer": 0, "disabled": "$param.disabled"}, order_by="customer_name asc, name asc",
           limit=2000, params=(_sparam("disabled", "int", "停用标记（0 只看在用的，不填含停用）"),)),
     _list("own_entities", "我方开票主体（名单里剔掉这些和本公司）", "Payer Entity", fields=("name",),
@@ -173,6 +173,7 @@ _INVOICE_SOURCES = (
                   "bizhub_business_classification", {"allocations": _ALLOCATIONS}, {"face_lines": ["printed_item_name"]}),
           filters={"docstatus": 1, "direction": "销项", "posting_date": ["between", ["$param.year-01-01", "$param.year-12-31"]]},
           order_by="posting_date desc, name desc", limit=2000, params=(_YEAR,)),
+    _list("customer_tails", "客户的金额尾差：挂过的票差在这以内算挂完", "Customer", fields=("name", "bizhub_amount_tolerance"), limit=2000),
 )
 
 VIEW_CATALOG_ENTRIES: tuple[dict[str, Any], ...] = (

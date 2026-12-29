@@ -568,7 +568,7 @@ export type AgentTeamOverview = {
   assistant_form?: AssistantForm
 }
 export type AssistantForm = {
-  fields: { roles: { options: Record<string, string> } }
+  fields: { roles: { options: Record<string, string>; default: string[] } }
   templates: { title: string; figure: string; instructions: string; roles: string[] }[]
 }
 export type AgentMemoryItem = {

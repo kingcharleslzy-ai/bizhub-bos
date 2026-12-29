@@ -156,6 +156,8 @@ async function leave() {
       </UiButton>
     </section>
 
+    <UiButton v-if="canAccessPath('/customize/assistants')" variant="secondary" class="m-acct__btn" to="/customize">定制：助手、规则、连接器</UiButton>
+
     <MobileDeviceLogin :active="accountOpen" :open-in-app="isPhoneBrowser && !isNativeApp" />
 
     <!-- 本人改密码：后端核过没挂接口钥匙、不是程序号和电视共用号才出现（事项 #241）。 -->

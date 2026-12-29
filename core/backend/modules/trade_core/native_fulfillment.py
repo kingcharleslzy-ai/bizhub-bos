@@ -570,14 +570,14 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
                         Decimal(str(row["qty"])) * Decimal(str(row["rate"])) for row in doc["items"]))
                     told += "货退回仓库，" + returns.credit_text(request, money)
                 else:
-                    money = direct.invoice_for(request, doc, target=action.target,
-                                               invoiced=Decimal(str((original or {}).get("per_billed") or 0)) >= 100)
+                    ahead = await direct.billed_ahead(erp, action, direct.DIRECT[record_type][4], [line.line for line in request.lines if line.line and original])
+                    money = direct.invoice_for(request, doc, target=action.target, link=action.link, ahead=ahead)
                     if request.paid_by and not money:
                         raise direct.NeedsAnswer(f"这张没有新开的应付可以转成欠{request.paid_by}：订单的应付早就开过了，或者没有金额。把“谁先垫的钱”清空再入账，垫的那笔请会计另转")
                     claim = request.paid_by and await direct.claim_for(
                         resolve(ledger, "ErpClient").for_reader_records(), request, supplier=payload.get("supplier_name") or party, day=day)
                     cash = (await collect(day=day, preview=True))[0] if request.received_amount and grant else ""  # 收款有话要问，在货单记进去之前问
-                    told = "；".join(filter(None, [direct.ready_text(request, doc["items"]), cash, request.paid_by and f"{request.paid_by}垫的钱，记完再请老板批准，转成欠他的", f"先记的应付 {'、'.join(replaced)} 撤掉，只留这一笔" if replaced else "", told]))
+                    told = "；".join(filter(None, [direct.ready_text(request, doc["items"]), ahead and "订单上早开过票的数先抵掉，这次只开没开过的", cash, request.paid_by and f"{request.paid_by}垫的钱，记完再请老板批准，转成欠他的", f"先记的应付 {'、'.join(replaced)} 撤掉，只留这一笔" if replaced else "", told]))
                 voucher = f"{'客户订单号' if record_type == 'sales_order' else '凭证'} {request.voucher}" if request.voucher else ""
                 if doc and not ordering:
                     doc.update({"lr_no": payload.get("tracking_no") or None, **(

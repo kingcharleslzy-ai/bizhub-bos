@@ -287,10 +287,6 @@ class SemanticCompilePolicy(_PolicyGroup):
     ) = _slot(_PROCESSING, absent=_same_uncertainties)
     apply_processing_default_report_scope: Callable[..., Any] | None = _slot(_PROCESSING)
     normalize_processing_candidate_counts_and_units: Callable[..., Any] | None = _slot(_PROCESSING)
-    apply_processing_seed_cut_text_rules: Callable[..., Any] | None = _slot(_PROCESSING)
-    normalize_crystal_movement_business_purpose: Callable[..., Any] | None = _slot(
-        _INVENTORY
-    )
     normalize_crystal_movement_payload_semantics: Callable[..., Any] | None = _slot(
         _INVENTORY
     )

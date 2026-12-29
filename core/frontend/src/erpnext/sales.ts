@@ -6,7 +6,7 @@ import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { liveResourceKey } from '@/api'
 import { fmtMoney, fmtNumber, sumAmount } from '@/utils/salesDisplay'
 import { readAllPartyPages, usePartyActivity, useExternalPartyList, viewListOptions, allocationFields, type Allocation, type VatFaceLine } from './procurement'
-import { humanRemarks, siteToday, useReport, useViewList, viewListCall, viewSourceCall } from './documents'
+import { humanRemarks, justMade, siteToday, useReport, useViewList, viewListCall, viewSourceCall } from './documents'
 import { erpnextBoot } from './session'
 
 export function company() {
@@ -293,7 +293,7 @@ export interface CustomerRow {
 
 export function useCustomers(view: 'list' | 'fresh' | 'switch' = 'list', includeArchived = false) {
   const immediate = view !== 'switch'
-  type Master = CustomerRow & { disabled: number; is_internal_customer: number }
+  type Master = CustomerRow & { disabled: number; is_internal_customer: number; creation: string }
   const master = useExternalPartyList<Master>(useList, {
     ...viewListOptions(CUSTOMERS, 'customers', { disabled: includeArchived ? '' : 0 }), immediate,
     // 登记发票前的客户名单现场读取。
@@ -317,7 +317,7 @@ export function useCustomers(view: 'list' | 'fresh' | 'switch' = 'list', include
       const owed = Number(amount?.receivable || 0)
       const unbilled = amount ? amount.remaining_amount : 0
       const active = !customer.disabled && (Math.abs(owed) >= 0.01 || Math.abs(unbilled || 0) >= 0.01
-        || sales.has(name) || paid.has(name) || recent.has(name))
+        || sales.has(name) || paid.has(name) || recent.has(name) || justMade(customer.creation))
       return { customer, customer_name: customer.customer_name, sold: Number(sales.get(name) || 0),
         paid: Number(paid.get(name) || 0), owed, unbilled, recent: recent.get(name) || '', active }
     })

@@ -1420,9 +1420,12 @@ def render_generic_sentences(
 
 
 def clean_chinese_note(text: Any) -> str | None:
-    """只放行干净中文的系统说明；代码、JSON、路径一律不进人话。"""
+    """只放行干净中文的系统说明；代码、JSON、路径一律不进人话。
 
-    value = str(text or "").partition(FORMAL_REFS_TAIL_ZH)[0].strip()
+    写账程序的原话前面带内部代号（“xxx_missing:没有单价”），先去掉，不然整句被当成代码丢掉，只剩套话（#5175、#5204）。
+    """
+
+    value = re.sub(r"^(?:[a-z_]+:)+", "", str(text or "").partition(FORMAL_REFS_TAIL_ZH)[0].strip())
     if not value or not _CHINESE_NOTE_RE.search(value):
         return None
     if "{" in value or "[" in value or "]" in value or "}" in value:

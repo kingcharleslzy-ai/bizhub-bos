@@ -112,7 +112,7 @@ export const Combobox: DefineComponent<{ modelValue?: string | null; options?: C
 export interface DropdownOption { label: string; icon?: unknown; onClick?: () => void; condition?: () => boolean }
 export const Dropdown: DefineComponent<{ options?: (DropdownOption | { group: string; items: DropdownOption[] })[]; side?: 'top' | 'right' | 'bottom' | 'left'; align?: 'start' | 'center' | 'end'; offset?: number; open?: boolean }>
 // 手机页外壳（frappe-ui src/components/MobileShell、MobileNav、BottomSheet）：views/mobile 和 components/mobile 用。
-export function providePortalTarget(target: string): void
+export function providePortalTarget(target: string | Readonly<Ref<string | HTMLElement | undefined>>): void
 export function usePortalTarget(): Readonly<Ref<string | HTMLElement | undefined>>
 export const PageHeaderBase: DefineComponent
 export const MobileShell: DefineComponent

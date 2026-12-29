@@ -43,7 +43,9 @@ import { useWindowChrome } from './composables/useWindowChrome'
 import UiDetailPanel from './components/ui/UiDetailPanel.vue'
 import CrystalProfileLookup from './components/CrystalProfileLookup.vue'
 import ReadBlock from './erpnext/ReadBlock.vue'
-import { erpnextBoot } from './erpnext/session'
+import { ensureErpnextSession, erpnextBoot } from './erpnext/session'
+import { consumablesConfig } from './erpnext/inventoryProfile'
+import { attendanceEnabled, installedApps } from './erpnext/office'
 import { activeDesktopCrystal, bindCrystalCardEvents, closeDesktopCrystal } from './adapters/businessCardNavigation'
 import { activeErpDocument } from './erpnext/documentCard'
 import { canExposePathOnCurrentSurface, isBizHubDesktopShell, isOnlineTrial } from './productSurface'
@@ -308,7 +310,12 @@ function normalizeCurrentPath(path: string) {
 
 // 左边一级菜单按账本官方那张菜单单摆（composables/leftMenu.ts），能不能看照视图目录和本人权限；
 // 二级页签照视图目录。角标走下面那条。
-const sectionNavItems = computed<SectionNavItem[]>(() => deriveSectionNavItems(effectiveViewCatalog.value, activePath.value, navAccess))
+const sectionNavItems = computed<SectionNavItem[]>(() => deriveSectionNavItems(effectiveViewCatalog.value, activePath.value, navAccess)
+  // 没装考勤、没配耗材的，点进去是空页，页签不出。
+  .filter(({ to }) => !(to === '/attendance' && attendanceEnabled.value === false) && !(to === '/inventory/misc' && !consumablesConfig.value)))
+watch(() => sectionNavItems.value.some(({ to }) => to === '/attendance'), async (shown) => {
+  if (shown && await ensureErpnextSession() === 'ready') void installedApps.reload()
+}, { immediate: true })
 
 function isSectionActive(prefix: string) {
   return activePath.value === prefix || activePath.value.startsWith(`${prefix}/`)
@@ -488,6 +495,10 @@ supervisor.setUiActionNavigator((action) => {
   }
   void router.push({ path: action.path, query: action.query || {} })
 })
+// 手机上从定制页“跟总管说”：摆不下边栏，去“问”页，带的话跟着过去。
+watch(supervisor.focusSignal, () => {
+  if (supervisorOpen.value && !supervisorDockAvailable.value && !isMobileProductRoute.value) void router.push('/mobile/ask')
+})
 function toggleSupervisorDock() {
   supervisor.setSidebarOpen(!supervisorOpen.value)
 }
@@ -666,6 +677,7 @@ onBeforeUnmount(() => {
         <span></span><span></span><span></span>
       </button>
       <span class="mobile-title">{{ t('app.shell.mobileTitle') }}</span>
+      <RouterLink v-if="navAccess.canAccessPath('/mobile')" class="mobile-back" to="/mobile">回手机版</RouterLink>
     </div>
     <div v-if="sidebarOpen" class="sidebar-overlay" @click="closeSidebar"></div>
     <aside id="app-sidebar" class="sidebar" :class="{ open: sidebarOpen }">

@@ -159,7 +159,7 @@ def todo_kind(key, watch_reason=None):
         code = "resident_attention"
     # 群消息、邮件读出来等人点的单，和办公文件等值班台核的，在哪家都是“待审”；没有企业包的通用站也要认得，不然进“异常”栏。
     return kinds.get(f"{scope}:{code}") or kinds.get(scope) or (
-        "待审" if f"{scope}:{code}" in ("wechat-review:pending", "mail-review:pending", "office-sync:voucher-review", "expense-claim:entry", "mail-lost:broken") else "异常")
+        "待审" if f"{scope}:{code}" in ("wechat-review:pending", "mail-review:pending", "office-sync:voucher-review", "expense-claim:entry", "mail-lost:broken", "procurement-watch:payment_allocation_remainder") else "异常")
 
 
 class _TagLinkTitle:

@@ -15,6 +15,7 @@ const props = withDefaults(defineProps<{
   /** 已经在搜的词（地址里的）；有词时框一直开着，旁边带“清除” */
   applied?: string
   busy?: boolean
+  live?: boolean
 }>(), { placeholder: '搜索', applied: '', busy: false })
 
 const emit = defineEmits<{ submit: []; clear: [] }>()
@@ -36,7 +37,7 @@ async function toggle() {
 <template>
   <span class="ui-search-toggle">
     <span v-if="open" ref="box" class="ui-search-toggle__field" @keydown.esc="emit('clear')">
-      <BusinessSearchField v-model="query" :placeholder="placeholder" :busy="busy" @submit="emit('submit')" />
+      <BusinessSearchField v-model="query" :placeholder="placeholder" :busy="busy" :live="live" @submit="emit('submit')" />
       <UiButton v-if="applied" variant="link" @click="emit('clear')">清除</UiButton>
     </span>
     <UiIconButton :label="label" :pressed="open" @click="toggle">

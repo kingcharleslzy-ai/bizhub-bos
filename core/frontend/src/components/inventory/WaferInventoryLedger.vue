@@ -2,7 +2,6 @@
 import UiTabs from '@/components/ui/UiTabs.vue'
 import { compareByInventory, compareByRecentHotness, useItemHotness } from '@/erpnext/itemHotness'
 import { matrixStock } from '@/erpnext/inventoryProfile'
-import UiButton from '@/components/ui/UiButton.vue'
 import { computed, ref, toRef, watch } from 'vue'
 import InventoryLedgerFrame from '@/components/InventoryLedgerFrame.vue'
 import InventoryAsOfPicker from '@/components/InventoryAsOfPicker.vue'
@@ -263,9 +262,6 @@ const monthSales = computed(() => {
     :calc-open="current('calc') === '1'" :calc-title="`${countedLabel}与总库存`" :calc-subtitle="date"
     @apply-search="update({ q: draft.trim(), sel: undefined })" @clear-search="update({ q: undefined, sel: undefined })"
     @open-calc="update({ calc: '1' })" @close-calc="update({ calc: undefined })" refresh :refreshing="refreshing" @refresh="refresh">
-    <template #actions>
-      <UiButton variant="secondary" to="/inventory/stocktake">盘点记录</UiButton>
-    </template>
     <template #filters>
       <UiTabs v-model="sort" aria-label="规格排序" :tabs="[{ key: 'heat', label: '按常卖热度' }, { key: 'stock', label: '按库存数' }]" />
     </template>
@@ -361,7 +357,6 @@ const monthSales = computed(() => {
                 </ul>
                 <p v-else-if="monthDetail.deliveries.data && monthDetail.invoices.data" class="inventory-row-note">这个月没有{{ cfg.title }}销售</p>
               </ReadBlock>
-              <p><UiButton :to="{ path: '/processing/finished', query: { month: openMonth } }">加工成品明细</UiButton></p>
             </section>
           </section>
           <section v-if="warehouseNames.length" class="inventory-detail-section">
@@ -394,7 +389,6 @@ const monthSales = computed(() => {
           </ul>
         </template>
         <div class="inventory-detail-line"><span>= 总库存</span><strong>{{ fmtNumber(stockTotal, 2) }} {{ unit }}</strong></div>
-        <RouterLink class="inv-text-button" to="/processing/finished">加工成品明细</RouterLink>
       </section>
     </template>
   </InventoryLedgerFrame>

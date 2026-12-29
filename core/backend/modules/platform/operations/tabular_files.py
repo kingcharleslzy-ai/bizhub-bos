@@ -62,7 +62,8 @@ def _check_xlsx_budget(content: bytes) -> None:
             raise TableRejected("Excel 压缩比过高，疑似压缩炸弹")
 
 
-def read_table(content: bytes) -> list[list[str]]:
+def read_table(content: bytes, *, only_sheet: bool = False) -> list[list[str]]:
+    """``only_sheet``：后面还有别的工作表写了东西就不读，免得漏掉。"""
     if len(content) > MAX_BYTES:
         raise TableRejected("文件超过 10 MB")
     if content[:2] == b"PK":
@@ -75,6 +76,10 @@ def read_table(content: bytes) -> list[list[str]]:
             raise TableRejected("Excel 打不开") from exc
         try:
             rows, cells = [], 0
+            for other in book.worksheets[1:] if only_sheet else ():
+                other.reset_dimensions()
+                if any(value not in (None, "") for row in other.iter_rows(values_only=True) for value in row):
+                    raise TableRejected(f"这份 Excel 不止一张工作表，“{other.title}”里也有内容。请每张单独存成一份再传")
             sheet = book.worksheets[0]
             # 只读模式默认按工作表声明的尺寸给每行补齐空格子，声明很宽的稀疏表会拖慢；清掉声明尺寸，
             # 每行只给到实际有格子的位置，再去行尾空格子数列。

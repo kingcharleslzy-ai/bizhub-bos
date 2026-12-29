@@ -3,11 +3,13 @@
 import hashlib
 from html import escape
 import json
+import re
 
 import frappe
 from frappe.utils import flt
 
 from bizhub_erp.api import api_token_call
+from bizhub_erp.attention_keys import PAYMENT_ALLOCATION_REMAINDER, PROCUREMENT_WATCH
 from bizhub_erp.bizhub_erp.doctype.vat_invoice.vat_invoice import DIRECTIONS, cents, check_void_vat_allocations
 from bizhub_erp.document_change import dedicated_change, said_by
 from bizhub_erp.ledger_apply import PAGE_WRITER_ROLE, VAT_FACE_FIELDS, WRITER_ROLE, _linked, booked_together, execute, vat_face_rows
@@ -49,6 +51,7 @@ def _run(request: dict, actions: list, summary: str, docs_key: str | None = None
 # 所有者 11-19：钱以每家总数为准。收付款挂哪张单、税票分到哪张单，调用方看不出（请求里带 ``auto_allocate``、没给挂接）时，
 # 按单据记账日期从早到晚挂满，备注写这句；挂不下的才提醒（fixtures/notification.json 那两条）。
 AUTO_NOTE = "看不出对应哪笔，按先后自动挂"
+OVERPAID = f"{PROCUREMENT_WATCH}:{PAYMENT_ALLOCATION_REMAINDER}:"  # “是不是多付了”那条待办的编号，后面接付款单号
 
 
 def _by_date(request: dict, payment_ref: str) -> list:
@@ -104,8 +107,13 @@ def held(party_type: str, party: str) -> bool:
 	return party_type == "Supplier" and bool(party) and bool(frappe.db.get_value("Supplier", party, "bizhub_no_unallocated_reminder"))
 
 
+def _tail(party_type: str, party: str) -> float:
+	"""剩这么多以内算对上：客户按客户栏的尾差（没填按 10 元），供应方一分也算。"""
+	return flt(frappe.db.get_value("Customer", party, "bizhub_amount_tolerance") or 10) if party_type == "Customer" else 0
+
+
 class AllocationReminder:
-	"""收付款单、增值税发票多认两件事，给“按先后也挂不下”“按先后也分不下”两条提醒的判断用（#4825）。
+	"""收付款单、增值税发票多认几件事，给“付款可能多付了”“按先后也分不下”两条提醒的判断用（#4825）。
 
 	为什么：账本现在只许提醒的判断看这张单自己，不许查库，也不认 abs。照旧写法一碰就整条报错：
 	开票那条会把开票拦住，按天跑的那条会连累当天别的提醒。要查库的判断都写成单据上的一个属性。
@@ -117,13 +125,17 @@ class AllocationReminder:
 
 	@property
 	def beyond_tolerance(self):
-		"""剩下没分的算不算数：客户按客户栏的尾差（没填按 10 元），供应方一分也算；自家两个主体互开的票本来就没有应收应付可分，不算。"""
+		"""剩下没分的算不算数，见 ``_tail``；自家两个主体互开的票本来就没有应收应付可分，不算。"""
 		if self.get("party_name") and frappe.db.exists("Payer Entity", self.party_name):
 			return False
-		left = abs(round(flt(self.unallocated_amount), 9))
-		if self.party_type == "Customer":
-			return left > flt(frappe.db.get_value("Customer", self.party, "bizhub_amount_tolerance") or 10)
-		return left >= 0.01
+		return abs(round(flt(self.unallocated_amount), 9)) > _tail(self.party_type, self.party)
+
+	@property
+	def paid_in_full_again(self):
+		"""付的正好是某张采购单的整张金额，付完那张单不欠了，这笔却还有余款：那张单先前抵过一截，多半是付全款时忘了扣定金
+		（12-28 查出一笔，五个多月没人知道）。没票、票没到的预付没有这样的单，不算（所有者 12-28“只有真正多付了才需要提醒”）。"""
+		return not frappe.db.exists("ToDo", {"bizhub_todo_key": OVERPAID + self.name}) and any(row.reference_doctype == "Purchase Invoice" and flt(row.total_amount, 2) == flt(self.received_amount, 2)
+			and flt(frappe.db.get_value("Purchase Invoice", row.reference_name, "outstanding_amount"), 2) <= 0 for row in self.references)
 
 	def validate_transaction_reference(self):
 		"""银行户没流水号也能存：群里说收了、付了就先记，这一栏空着，空就是没有（所有者 12-07、12-10）。
@@ -132,14 +144,15 @@ class AllocationReminder:
 			super().validate_transaction_reference()
 
 
-def _vat_room(doctype: str, filters: dict, *, reserved=None, lock=False) -> list:
-	"""要开票的应收（应付），从早到晚，各带还差多少票（``left``，分）：不含期初单、勾了“不开发票”的；票面作废但仍留着的分配也占额度。"""
-	filters = {**filters, "docstatus": 1, "is_opening": ["!=", "Yes"]}
+def _vat_room(doctype: str, filters: dict, *, named=(), reserved=None, lock=False) -> list:
+	"""要开票的应收（应付），从早到晚，各带还差多少票（``left``，分）：不含勾了“不开发票”的、期初单（``named`` 点了名的除外：搬家前没开票的老货，
+	票就开在它上面）；票面作废但仍留着的分配也占额度。只看本位币：税票按人民币开，外币单的原币额不能直接减。"""
+	filters = {**filters, "docstatus": 1, "currency": frappe.get_cached_value("Company", filters["company"], "default_currency")}
 	if frappe.get_meta(doctype).has_field("bizhub_no_vat_invoice"):
 		filters["bizhub_no_vat_invoice"] = 0
 	party = "supplier" if doctype == "Purchase Invoice" else "customer"
-	targets = frappe.db.get_values(doctype, filters, ["name", party, "posting_date", "grand_total", "currency", "bizhub_source_key", "return_against"], as_dict=True,
-		order_by="posting_date asc, name asc", for_update=lock)
+	targets = [row for row in frappe.db.get_values(doctype, filters, ["name", party, "posting_date", "grand_total", "currency", "bizhub_source_key", "return_against", "is_opening"],
+		as_dict=True, order_by="posting_date asc, name asc", for_update=lock) if row.is_opening != "Yes" or row.name in named]
 	used = {name: cents(amount) for name, amount in (reserved or {}).items()}
 	for row in frappe.db.get_values("VAT Invoice Allocation", {"reference_doctype": doctype,
 			"reference_name": ["in", [row.name for row in targets]], "docstatus": 1},
@@ -156,32 +169,39 @@ def _vat_room(doctype: str, filters: dict, *, reserved=None, lock=False) -> list
 
 @frappe.whitelist(methods=["GET"])
 def vat_gaps(doctype: str, company: str, party: str = "") -> list:
-	"""“收票”页和读单问的那份 ``_vat_room``。只看本位币：税票按人民币开，外币单的原币额不能直接减。"""
+	"""“收票”页和读单问的那份 ``_vat_room``。"""
 	for needed in (doctype, "VAT Invoice"):
 		frappe.has_permission(needed, "read", throw=True)
 	party_field = {reference: field for _type, reference, field in DIRECTIONS.values()}[doctype]
-	return [{**row, "left": row.left / 100} for row in _vat_room(doctype, {"company": company,
-		"currency": frappe.get_cached_value("Company", company, "default_currency"), **({party_field: party} if party else {})})]
+	return [{**row, "left": row.left / 100} for row in _vat_room(doctype, {"company": company, **({party_field: party} if party else {})})]
 
 
-def _vat_rows_by_date(doc: dict, direction: str, amount: float, *, reserved=None, lock=False) -> list:
-	"""同一账本、同一往来方，按未开票余额分配；我方开票主体不限制候选。"""
-	_party_type, reference_doctype, party_field = DIRECTIONS[direction]
-	targets = _vat_room(reference_doctype, {"company": doc["company"], party_field: doc["party"]}, reserved=reserved, lock=lock)
-	left, rows = cents(amount), []
+def _vat_rows_by_date(doc: dict, direction: str, amount: float, *, named=(), reserved=None, lock=False) -> tuple:
+	"""同一账本、同一往来方，按未开票余额分配；我方开票主体不限制候选。返回分配行，和有一截故意没挂时的那句说明。
+	``named``：这张票开的是哪几张，和收付款的“原单号”一个道理（``_named_bills``）：只挂那几张。单号对不上、都开满了就停下问。
+	那几张不够票额的（没认全、被别的票占了、退光了），差的留着不挂：按先后猜到别的单上，那张自己的票来了又没处挂，一张串一张。尾差以内的零头同理。"""
+	party_type, reference_doctype, party_field = DIRECTIONS[direction]
+	targets = _vat_room(reference_doctype, {"company": doc["company"], party_field: doc["party"]}, named=named, reserved=reserved, lock=lock)
+	picked = [row for row in targets if row.name in named]
+	if set(named) - {row.name for row in picked} or named and not any(row.left > 0 for row in picked):
+		frappe.throw(f"说这张票开的是 {'、'.join(named)}，可是账上{doc['party']}没有这张要开票的单，或者票已经开满了。在“原单号”里换成对的再入账；说不清是哪张就空着，按先后挂")
+	left, rows, tail = cents(amount), [], cents(_tail(party_type, doc["party"]))
 	exact = [row for row in targets if row.left == left]
-	if len(exact) == 1:
-		return [{"reference_doctype": reference_doctype, "reference_name": exact[0].name, "allocated_amount": left / 100}]
-	if direction == "进项" and left < 10000:
-		return []
-	for row in targets:
-		if left <= 0:
+	if len(exact) == 1 and not named:
+		return [{"reference_doctype": reference_doctype, "reference_name": exact[0].name, "allocated_amount": left / 100}], ""
+	sold = [row.name for row in picked if row.grand_total > 0]
+	held = frappe.get_all("VAT Invoice Allocation", {"reference_doctype": reference_doctype, "reference_name": ["in", sold], "docstatus": 1},
+		["parent", "reference_name", "allocated_amount"]) if sold else []
+	taken = [f"{row.reference_name} 已被 {row.parent} 挂了 {flt(row.allocated_amount):,.2f}" for row in held] + [
+		f"{row.name} 已退光" for row in picked if row.name in sold and row.left <= 0 and row.name not in {hung.reference_name for hung in held}]
+	for row in picked or targets:
+		if left <= (0 if picked or not rows or row.left == left == cents(row.grand_total) else tail):
 			break
 		if row.left > 0:
 			take = min(row.left, left)
 			rows.append({"reference_doctype": reference_doctype, "reference_name": row.name, "allocated_amount": take / 100})
 			left -= take
-	return rows
+	return rows, f"{'；'.join(taken) or '认出来的几张不够票额'}。差的 {left / 100:,.2f} 没挂，也没放到别的单上" if picked and left > tail else ""
 
 
 def _note(doctype: str, name: str, basis: str, what: str, *, actor=None, old=None, **change) -> list:
@@ -778,21 +798,20 @@ def _put_vat_invoice(request, direction, kind, *, prepare_party=None):
 				f"改增值税发票 {number} 的票种／票状态", None) | {"name": current.name, **_allocation_receipt(current.name)}
 		doc.update(amended_from=current.name, allocated_before_cutover=current.allocated_before_cutover or 0)
 		actions.append({"op": "cancel", "doctype": "VAT Invoice", "name": current.name})
-	auto = []
+	auto, named, short = [], [], ""
 	archive_exempt = False
 	if not current:
 		rows = given or []
 		if archive_import or request.get("auto_allocate"):   # 票从哪来都一样分：付款时先记的费用也是应付，票后来了就挂到它上面，不记第二遍
-			monthly = (frappe.conf.get("bizhub_profile_pack") or {}).get("salesMonthlyReconciliation") or {}
 			party = doc.get("party")
 			archive_exempt = (sign < 0 or doc.get("invoice_status", None if archive_import else "正常") != "正常"
 				or not party or held(doc["party_type"], party)
-				or direction == "销项" and party == monthly.get("customer")
 				or frappe.db.exists("Payer Entity", doc.get("party_name"))
 				or bool(doc.get("party_tax_id") and frappe.db.exists("Payer Entity", {"tax_id": doc["party_tax_id"]})))
 			if request.get("auto_allocate") and not archive_exempt and request.get("allocations") is None:
 				preview = bool(request.get("preview"))
-				auto = _vat_rows_by_date(doc, direction, doc["grand_total"],
+				named = [name.strip() for name in re.split("[、,，]", str(request.get("original") or "")) if name.strip()]
+				auto, short = _vat_rows_by_date(doc, direction, doc["grand_total"], named=named,
 					reserved=request.get("preview_reserved") if preview else None, lock=not preview)
 				rows = auto
 			expected = [[r["reference_doctype"], r["reference_name"], cents(r["allocated_amount"])] for r in auto]
@@ -813,9 +832,8 @@ def _put_vat_invoice(request, direction, kind, *, prepare_party=None):
 	actions.append({"ref": "vat", "op": "submit", "doctype": "VAT Invoice", "doc": doc,
 		"attachments": request.get("attachments")})
 	actions += _note("VAT Invoice", "$vat", request.get("basis"), "记票", actor=request.get("actor"), old=current and old, header={key: doc.get(key) for key in VAT_FIELDS}, booked=given)
-	if auto:
-		actions += _note("VAT Invoice", "$vat", AUTO_NOTE, "；".join(
-			f'{r["reference_name"]} {r["allocated_amount"]:,.2f}' for r in auto))
+	hung = "；".join(f'{r["reference_name"]} {r["allocated_amount"]:,.2f}' for r in auto)
+	actions += _note("VAT Invoice", "$vat", hung and not named and AUTO_NOTE, hung) + _note("VAT Invoice", "$vat", short, "没挂完")
 	if face_note and archive_import:
 		face_note = escape(face_note) + "。原票明细：" + "；".join(
 			" ".join(escape(str(line.get(k) or "")) for k in ("name", "spec", "quantity", "unit"))
@@ -829,6 +847,7 @@ def _put_vat_invoice(request, direction, kind, *, prepare_party=None):
 		else _allocation_receipt(result["name"]))
 	if auto:
 		result["auto_allocated"] = [[r["reference_doctype"], r["reference_name"], r["allocated_amount"]] for r in auto]
+		result["hung"] = "。".join(filter(None, (f"挂到 {hung}" if named else f"{hung}：{AUTO_NOTE}", short)))  # 读单的卡照这句说，和时间线一致
 	if archive_import:
 		result.update(archive_verified=True, existing=False, resolved_party=doc.get("party"), archive_exempt=bool(archive_exempt))
 	return result
@@ -861,6 +880,37 @@ def _keep_recorded_vat(request, direction, old, doc, facts):
 		{"op": "comment", "doctype": "VAT Invoice", "name": old.name, "note": note}]
 	return _run(request, actions, f"增值税发票 {old.invoice_no} 两边对不上，原票没动、交你定") | {
 		"name": old.name, "kept_recorded": facts, **_allocation_receipt(old.name)}
+
+
+def ask_overpaid(doc, method=None):
+	"""整趟记完再查“是不是多付了”那条通知：挂到一半也有余款，自带对账又是先存付款、后改那张单还欠多少。
+	只告诉值班台，等票的它自己就收掉了；没有值班台账号的公司给老板，不然没有收件人，自带通知不响、问话也不记。"""
+	from bizhub_erp.api import active_role_recipients
+	from bizhub_erp.attention_board import _DUTY_ROLES, OWNER_ROLE
+
+	if method:
+		# 提交后才排：自带的 enqueue_after_commit 排之前就查重，一趟里这张存两回会排两次、响两声。
+		return doc.payment_type == "Pay" and frappe.db.after_commit.add(lambda name=doc.name: frappe.enqueue(
+			"bizhub_erp.money_common.ask_overpaid", doc=name, job_id=f"bizhub_overpaid:{name}", deduplicate=True))
+	doc = frappe.get_doc("Payment Entry", doc)
+	# 改单重开的，那一问接到新的那张上：作废时才跟着关掉、又还有余款的接着开着，早答过的不再问。
+	if asked := doc.amended_from and frappe.db.get_value("ToDo", {"bizhub_todo_key": OVERPAID + doc.amended_from}, ["name", "status", "modified"], as_dict=True):
+		voided = asked.modified > frappe.db.get_value("Payment Entry", doc.amended_from, "modified")
+		frappe.get_doc("ToDo", asked.name).update({"status": "Open" if voided and flt(doc.unallocated_amount) else asked.status,
+			"reference_name": doc.name, "bizhub_todo_key": OVERPAID + doc.name}).save(ignore_permissions=True)
+	doc.set("记账员", ",".join(active_role_recipients(_DUTY_ROLES, required=False) or active_role_recipients([OWNER_ROLE], required=False)))
+	doc.run_notifications("ask_overpaid")
+
+
+class SparedAdvances:
+	"""采购应付单自动抵预付时放过两种（#5218）：还在问、等退款的，抵掉了要退的钱就没人追；备注写明先留着的定金（_named_bills 写的），只给它自己那张订单，还排在最前。"""
+
+	def get_advance_entries(self, include_unallocated=True):
+		asked = frappe.get_all("ToDo", {"status": "Open", "bizhub_todo_key": ["like", OVERPAID + "%"]}, pluck="reference_name")
+		mine = [f"订单 {row.purchase_order} 的定金" for row in self.items if row.purchase_order]
+		kept = lambda row: "先留作预付" in (row.remarks or "")  # noqa: E731
+		return sorted((row for row in super().get_advance_entries(include_unallocated) if row.reference_name not in asked
+			and (not kept(row) or any(order in row.remarks for order in mine))), key=lambda row: not kept(row))
 
 
 def check_duplicate_payment(doc, method=None):

@@ -17,6 +17,7 @@ import { useSupervisorStore } from '@/composables/useSupervisorStore'
 import UiTabs from '@/components/ui/UiTabs.vue'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiLinkPicker from '@/components/ui/UiLinkPicker.vue'
+import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import UiDateField from '@/components/ui/UiDateField.vue'
 import FieldError from '@/components/ui/FieldError.vue'
 import { useFormGuard, vClamp } from '@/utils/formGuard'
@@ -32,7 +33,7 @@ import {
   type EntryBootFull, type EntryLine, type LinkOption, type OpenOrder, type OrderLine, type PrefillResult,
 } from '@/erpnext/entry'
 import { canAccessPath, isEntryOnlyAccount } from '@/stores/auth'
-import { fmtNumber, formatDecimalMoney } from '@/utils/salesDisplay'
+import { fmtNumber, formatDecimalMoney, sayUom } from '@/utils/salesDisplay'
 
 const router = useRouter()
 const boot = shallowRef<EntryBootFull | null>(null)
@@ -45,6 +46,9 @@ const sceneTabs = computed(() => [
   ...scenes.value.map(item => ({ key: item.key, label: item.label })),
   ...(boot.value?.expense ? [{ key: 'expense', label: '报销' }] : []),
 ])
+// 和电脑录入页同一个分法：能入账的人不用交给谁；店里没有别人可交的也一样，存进草稿，到电脑“录入”里入账（手机不出入账按钮）。
+// 为什么：一个人管的店，“交主管”一直灰着，也不说为什么（#5186）。
+const noHandOver = computed(() => Boolean(scene.value?.can_submit) || !boot.value?.supervisors.length)
 const entryOnly = computed(() => isEntryOnlyAccount())
 // 只有录入权的员工没有侧栏和底部页签，老板勾了他能找的助手时从这页进。
 const { canAsk, who } = useSupervisorStore()
@@ -84,7 +88,7 @@ const guard = useFormGuard(() => {
   if (expenseMode.value) return {
     expenseAmount: !(Number(expense.amount) > 0) ? '填报销金额。' : '',
     expenseReason: !expense.reason.trim() ? '写一句报销事由。' : '',
-    expenseApprover: !assignTo.value ? '选审批人。' : '',
+    expenseApprover: assignTo.value ? '' : boot.value?.supervisors.length ? '选审批人。' : '店里还没有别的账号能审批。',
   }
   if (!scene.value) return {}
   const errors: Record<string, string> = {}
@@ -164,6 +168,7 @@ async function choseParty() {
 const pickerOpen = ref(false)
 const pickerText = ref('')
 const pickerOptions = ref<LinkOption[]>([])
+const notFound = ref('')
 const picks = reactive<Record<string, { qty: number; label: string; sellable?: number | null }>>({})
 const picked = computed(() => Object.values(picks).some(item => item.qty > 0))
 let pickerTimer = 0
@@ -175,10 +180,17 @@ async function openPicker() {
 watch(pickerText, () => {
   window.clearTimeout(pickerTimer)
   pickerTimer = window.setTimeout(async () => {
-    pickerOptions.value = pickerText.value.trim() ? await searchLink('Item', pickerText.value.trim()).catch(() => [])
+    const text = pickerText.value.trim()
+    pickerOptions.value = text ? await searchLink('Item', text).catch(() => [])
       : scene.value ? await frequentItems(scene.value, form.party, 12).catch(() => []) : []
+    notFound.value = pickerOptions.value.length ? '' : text
   }, 250)
 })
+function madeItem(name: string, label = name) {
+  notFound.value = ''
+  pickerOptions.value = [{ value: name, label }]
+  bump(pickerOptions.value[0]!, 1)
+}
 function bump(option: LinkOption, delta: number) {
   const current = picks[option.value] || { qty: 0, label: itemName(option) }
   current.qty = Math.max(0, current.qty + delta)
@@ -190,8 +202,8 @@ async function putPicks() {
   for (const [code, item] of chosen) {
     const same = lines.value.find(line => line.item_code === code)
     if (same) { same.qty = Number(same.qty) + item.qty; continue }
-    const line = newLine({ item_code: code, item_name: item.label, qty: item.qty })
-    lines.value.push(line)
+    lines.value.push(newLine({ item_code: code, item_name: item.label, qty: item.qty }))
+    const line = lines.value[lines.value.length - 1]! // 取回列表里的那行再填：填在原对象上，单位和单价到了屏上也不变
     try { await itemDefaults(scene.value, line, form.party, form.priceList, form.currency) } catch (error) { problem.value = entryError(error).message }
   }
   for (const key of Object.keys(picks)) delete picks[key]
@@ -370,7 +382,7 @@ async function save() {
       Object.assign(form, { name: saved.name, modified: saved.modified })
     }
     status.value = `已存 ${new Date().toTimeString().slice(0, 5)}`
-    void sendPhotos()
+    await sendPhotos()
   } catch (error) {
     problem.value = entryError(error).message
   } finally {
@@ -392,15 +404,15 @@ watch([lines, orderRows, () => form.party, () => form.date, voucher], () => {
 
 async function handOver() {
   if (!scene.value) return
-  if (pending.value || !form.name) await save()
-  if (!form.name) return
-  if (!assignTo.value) { problem.value = '选交给谁'; return }
+  if (pending.value || problem.value || !form.name) await save()
+  if (!form.name || problem.value) return
+  if (!noHandOver.value && !assignTo.value) { problem.value = '选交给谁'; return }
   try {
-    await assignEntryDraft({ doctype: scene.value.doctype, name: form.name, assign_to: assignTo.value })
+    if (!noHandOver.value) await assignEntryDraft({ doctype: scene.value.doctype, name: form.name, assign_to: assignTo.value })
     const who = boot.value?.supervisors.find(item => item.user === assignTo.value)?.name || assignTo.value
-    const name = form.name
+    const name = form.partyName || order.value?.party_name || '这张'
     reset()
-    status.value = `${name} 已交给${who}`
+    status.value = noHandOver.value ? '已存，到电脑“录入”里入账' : `${name} 已交给${who}`
   } catch (error) {
     problem.value = entryError(error).message
   }
@@ -489,14 +501,14 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
                 </span>
                 <FieldError :guard="guard" :name="`qty:${line.key}`" />
               </label>
-              <span class="m-entry__cell">单位<b class="m-entry__uom" :class="{ 'm-entry__dim': !line.uom }">{{ line.uom || '—' }}</b></span>
+              <span class="m-entry__cell">单位<b class="m-entry__uom" :class="{ 'm-entry__dim': !line.uom }">{{ sayUom(line.uom) || '—' }}</b></span>
               <label class="m-entry__cell">单价
                 <input v-model.number="line.rate" v-clamp="{ min: 0, decimals: 6 }" class="m-entry__rate" type="number" inputmode="decimal" min="0" step="any" :aria-label="`${line.item_name} 单价`" />
               </label>
             </div>
             <p v-if="line.doubt" class="m-entry__doubt" role="alert">{{ line.doubt }}</p>
             <div class="m-entry__line-foot">
-              <span class="m-entry__mute"><template v-if="line.sellable_qty != null">可卖 {{ fmtNumber(line.sellable_qty, 2) }} {{ line.uom }}</template></span>
+              <span class="m-entry__mute"><template v-if="line.sellable_qty != null">可卖 {{ fmtNumber(line.sellable_qty, 2) }} {{ sayUom(line.uom) }}</template></span>
               <span class="m-entry__sub">小计 ¥{{ money((Number(line.qty) || 0) * (Number(line.rate) || 0)) }}</span>
               <button type="button" class="m-entry__icon" aria-label="删掉这行" @click="removeLine(line)"><Trash2 :size="18" /></button>
             </div>
@@ -509,7 +521,7 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
       <template v-else-if="scene">
         <MobileSection v-if="order" :aside="order.name" :label="order.party_name">
           <div v-for="row in orderRows" :key="row.line" class="m-entry__line">
-            <div class="m-entry__line-top"><b>{{ row.item_name }}</b><span class="m-entry__mute">还剩 {{ fmtNumber(row.left, 2) }} {{ row.uom }}</span></div>
+            <div class="m-entry__line-top"><b>{{ row.item_name }}</b><span class="m-entry__mute">还剩 {{ fmtNumber(row.left, 2) }} {{ sayUom(row.uom) }}</span></div>
             <div class="m-entry__line-bottom">
               <div class="m-entry__stepper">
                 <button type="button" aria-label="减一" @click="stepRow(row, -1)"><Minus :size="20" /></button>
@@ -517,7 +529,7 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
                   v-bind="guard.bind(`qty:${row.line}`)" />
                 <button type="button" aria-label="加一" @click="stepRow(row, 1)"><Plus :size="20" /></button>
               </div>
-              <span class="m-entry__mute">{{ row.uom }}</span>
+              <span class="m-entry__mute">{{ sayUom(row.uom) }}</span>
             </div>
             <FieldError :guard="guard" :name="`qty:${row.line}`" />
           </div>
@@ -538,6 +550,10 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
           <button type="button" aria-label="加一" @click="bump(option, 1)"><Plus :size="20" /></button>
         </div>
       </div>
+      <template v-if="notFound">
+        <p class="m-entry__mute" role="status">没找到“{{ notFound }}”，换个字试试</p>
+        <NativeDocEditPanel doctype="Item" label="新建货品" :seed="notFound" @saved="madeItem" />
+      </template>
       <template #footer>
         <UiButton variant="primary" class="m-entry__wide" :disabled="!picked" @click="putPicks">放进单子</UiButton>
         <UiButton v-if="picked" variant="link" @click="closePicker(false)">不要了</UiButton>
@@ -572,13 +588,13 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
       </div>
       <div v-else-if="boot && scene" class="m-entry__dock">
         <span class="m-entry__state" role="status">{{ saving ? '正在存…' : pending ? '待存' : status }}</span>
-        <button type="button" class="m-entry__save m-glass" :disabled="saving || (!pending && Boolean(form.name))" @click="saveClick">存草稿</button>
-        <select v-if="boot.supervisors.length > 1" v-model="assignTo" class="m-entry__who m-glass" aria-label="交给谁">
+        <button v-if="!noHandOver" type="button" class="m-entry__save m-glass" :disabled="saving || (!pending && Boolean(form.name))" @click="saveClick">存草稿</button>
+        <select v-if="!noHandOver && boot.supervisors.length > 1" v-model="assignTo" class="m-entry__who m-glass" aria-label="交给谁">
           <option value="" disabled>交给谁</option>
           <option v-for="item in boot.supervisors" :key="item.user" :value="item.user">{{ item.name }}</option>
         </select>
-        <button type="button" class="m-entry__go m-glass" :disabled="saving || !boot.supervisors.length" @click="handOverClick">
-          <span>交主管</span>
+        <button type="button" class="m-entry__go m-glass" :disabled="saving" @click="handOverClick">
+          <span>{{ noHandOver ? '存草稿' : '交主管' }}</span>
         </button>
       </div>
     </Teleport>

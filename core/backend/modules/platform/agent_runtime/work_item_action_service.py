@@ -489,6 +489,17 @@ async def _join_recorded(repeated: dict[str, Any], review: WechatReview, payload
     await store.link_documents([(doctype, recorded[0], numbers)])
 
 
+def _blocked_words(stored: dict[str, Any], risk: dict[str, Any]) -> str:
+    """点下去被拦的原因，说成卡上那种话。"""
+    from .business_agent_review_v2_service import enrich_review_risk_presentation
+    from .review_reason_presentation import ReviewSentenceContext
+
+    said = enrich_review_risk_presentation(
+        risk, context=ReviewSentenceContext(record_type=str(stored.get("record_type") or ""), owner_payload=(stored.get("editable_owner_command") or {}).get("payload")))
+    return "".join(dict.fromkeys(text if text.endswith(("？", "！")) else f"{text.rstrip('。')}。" for key in ("why_not_closed_zh", "audit_note_zh", "minimum_human_action_zh")
+                                 if (text := str(said.get(key) or "").removeprefix("系统说明：").strip())))
+
+
 async def _apply_wechat(
     db: AsyncSession, *, prepared: dict[str, Any], source: str, actor: str, relay: dict[str, Any] | None,
 ) -> dict[str, Any]:
@@ -530,9 +541,8 @@ async def _apply_wechat(
     return {
         "status": result.get("status"),
         "answer_id": answer_id,
-        # 建了档、单还没记上时整件撤回，待审单没重写，缺什么在这里说。
-        **({"reasons": [(risk.get("observed_value") or {}).get("say") or f"{risk['message_zh']}。{risk.get('human_action_zh') or ''}"
-                        for risk in result.get("risks") or [] if risk.get("message_zh")]} if result.get("status") == "still_blocked" else {}),
+        # 没记上的，缺什么在这里说。
+        **({"reasons": [_blocked_words(stored, risk) for risk in result.get("risks") or []]} if result.get("status") in ("still_blocked", "partial_resolution_recorded") else {}),
         "readback": {
             "review_status": result.get("review_status"),
             "formal_readback_verified": result.get("formal_readback_verified"),

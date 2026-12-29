@@ -11,9 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.config import settings
 from backend.kernel.runtime.public import DecimalSpec, canonical_decimal_text, finite_decimal, quantize_decimal
 from backend.modules.platform.agent_runtime.public import (
-    _to_int, require_trade_record_module_enabled, resolve_message_business_date,
+    _to_int, read_together, require_trade_record_module_enabled, resolve_message_business_date,
 )
-from backend.modules.platform.operations.public import message_write_date, resolve_write_time
+from backend.modules.platform.operations.public import message_write_date, recorded_question, resolve_write_time
 from backend.modules.platform.source_ingress.public import SourceMessage, message_store
 from backend.modules.sales_settlement.public import SalesSettlementError, resolve_own_company_identity, sales_money
 
@@ -239,6 +239,9 @@ async def _put_procurement_batch_direct(*, payload, message, db, source_kind, co
         purchase_needed = not stale and bool(request["lines"] or request["retire"])
         request["evidence_message_ids"] = _procurement_evidence_ids(payload, message)
         request["source_message"] = str(message.id)
+        amount = canonical_decimal_text(sum((finite_decimal(line["amount"] or 0) for line in request["lines"]), Decimal(0)))
+        together = await read_together(message, record_type="procurement_batch", own={}, shape=lambda said: {}, amount=amount)
+        request.update(distinct_from=together["distinct_from"], unsure=len(together["rows"]) > 1)   # 一条消息拆成几份读的，一样也说不准是哪份
         result = await procurement_money.put_purchase_lines(request, db=db) if purchase_needed else {"status": "already_done"}
         if result.get("status") == "needs_review":
             candidates = [f'{row["purchase_receipt"]} 第 {row["idx"]} 行（{row["purchase_receipt_item"]}，'
@@ -247,6 +250,9 @@ async def _put_procurement_batch_direct(*, payload, message, db, source_kind, co
             return {**result_base, **result, "error_field": "entries",
                     "observed_value": {"source_original": policy.receipt_match_description, "formal_candidates": candidates},
                     **({"dry_run": True} if preview else {})}
+        if result.get("status") == "ask":
+            question = recorded_question(result, amount=amount)
+            return {**result_base, "error": question["say"], "risk_code": "formal_relation_ambiguous", "observed_value": question, **({"dry_run": True} if preview else {})}
         accepted = {"preview", "applied", "already_done"} if preview else {"applied", "already_done"}
         if result.get("status") not in accepted:
             raise LedgerError("ERPNext 没有确认这批采购已记账，请核对后重交")
@@ -400,7 +406,7 @@ async def _procurement_payment_direct(
     confirmed_correction=False,
 ):
     from backend.kernel.runtime.public import is_preview_only
-    from backend.modules.platform.operations.public import book_payment, chosen_payment_mode, payment_together, recorded_question, unverified_mode_note
+    from backend.modules.platform.operations.public import book_payment, chosen_payment_mode, payment_together, unverified_mode_note
     from backend.modules.procurement_settlement.public import Ledger, party_name, payment_identity
 
     preview = is_preview_only()

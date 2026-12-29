@@ -101,7 +101,7 @@ onBeforeUnmount(() => { if (pageTimer != null) window.clearInterval(pageTimer) }
       </header>
       <Transition name="now-page" mode="out-in">
         <div v-if="belt.length" :key="page" class="now-grid">
-          <button v-for="item in pageItems" :key="item.key" type="button" class="now-item" :disabled="!canOpen" @click="emit('navigate', item.route)">
+          <button v-for="item in pageItems" :key="item.key" type="button" class="now-item" :disabled="!canOpen" @click="emit('navigate', `${item.route}#${item.key}`)">
             <small>{{ item.time }}</small><span>{{ item.text }}</span>
           </button>
         </div>
@@ -357,11 +357,14 @@ onBeforeUnmount(() => { if (pageTimer != null) window.clearInterval(pageTimer) }
   font-variant-numeric: tabular-nums;
 }
 
+/* 几家客户合成一条的，一行写不下名字和数，放两行。 */
 .now-item span {
+  display: -webkit-box;
   min-width: 0;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  line-height: 1.1;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
 }
 
 .now-empty {

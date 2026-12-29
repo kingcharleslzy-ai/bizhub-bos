@@ -25,6 +25,8 @@
      "impact": {"Yes": "没挂收货单的应付单会记不进去，自动读单记的也一样。", "No": "没有收货单也能直接记应付单。"}},
     {"key": "maintain_same_rate", "label": "整条采购流程保持同一单价", "note": "订单、收货、应付单的单价要一样", "doctype": "Buying Settings", "field": "maintain_same_rate", "type": "check",
      "impact": {"1": "收货单、应付单的单价和订单对不上时会按账本的设定拦下或提醒。", "0": "后面单子的单价可以和订单不一样。"}},
+    {"key": "set_landed_cost_based_on_purchase_invoice_rate", "label": "收货成本跟着采购发票走", "note": "货先按估价收，票来了价格不同，按票上的价改成本", "doctype": "Buying Settings", "field": "set_landed_cost_based_on_purchase_invoice_rate", "type": "check",
+     "impact": {"1": "票价和收货价不同也能记，差的钱算进库存成本，已经卖掉的算进销售成本。要先关掉“整条采购流程保持同一单价”，不然留不住。", "0": "票价比收货价高的应付单会记不进去。"}},
     {"key": "over_billing_allowance", "label": "超额开票允许比例", "note": "比订单多开的金额，多少以内放行", "doctype": "Accounts Settings", "field": "over_billing_allowance", "type": "percent", "options": ["0", "3", "5", "10"],
      "impact": {"*": "比订单多开的金额超过这个比例，销售单、应付单会记不进去。"}},
     {"key": "check_supplier_invoice_uniqueness", "label": "供应商发票号不得重复", "note": "同一张发票不会记两次", "doctype": "Accounts Settings", "field": "check_supplier_invoice_uniqueness", "type": "check",
@@ -53,14 +55,14 @@
        "tools": {"label": "能做什么", "row_field": "tool", "options": {"frappe/read_records": "查账", "frappe/update": "要改的先给我看"},
                  "default": ["frappe/read_records", "frappe/update"], "note": "只查账、回答的，只留“查账”"},
        "model": {"label": "用哪个模型", "link": "Flow Model", "default": "跟全公司一样"},
-       "roles": {"label": "谁能找它", "row_field": "role", "default": ["System Manager"],
-                 "options": {"System Manager": "老板", "BizHub 财务": "会计", "BizHub 销售录单": "销售", "BizHub 采购录单": "采购", "BizHub 仓管录单": "仓管"}},
+       "roles": {"label": "谁能找它", "row_field": "role", "default": ["BizHub 所有者"],
+                 "options": {"BizHub 所有者": "老板", "System Manager": "管理员", "BizHub 财务": "会计", "BizHub 销售录单": "销售", "BizHub 采购录单": "采购", "BizHub 仓管录单": "仓管"}},
        "enabled": {"label": "在岗", "type": "check", "default": 1, "note": "关掉就先停用，不删"}
      },
      "templates": [
-       {"title": "财务总管", "figure": "ledger", "instructions": "盯应收应付、账期和回款。数都从账本里查，不估。", "roles": ["System Manager", "BizHub 财务"]},
-       {"title": "仓库管家", "figure": "folder", "instructions": "盯库存。快没货的、放了很久没动的，列出来给我。", "roles": ["System Manager", "BizHub 仓管录单"]},
-       {"title": "采购跟单", "figure": "hardhat", "instructions": "盯采购单。到期没到货的、比上次贵的，提醒我。", "roles": ["System Manager", "BizHub 采购录单"]}
+       {"title": "财务总管", "figure": "ledger", "instructions": "盯应收应付、账期和回款。数都从账本里查，不估。", "roles": ["BizHub 所有者", "BizHub 财务"]},
+       {"title": "仓库管家", "figure": "folder", "instructions": "盯库存。快没货的、放了很久没动的，列出来给我。", "roles": ["BizHub 所有者", "BizHub 仓管录单"]},
+       {"title": "采购跟单", "figure": "hardhat", "instructions": "盯采购单。到期没到货的、比上次贵的，提醒我。", "roles": ["BizHub 所有者", "BizHub 采购录单"]}
      ]}
   ]
 }

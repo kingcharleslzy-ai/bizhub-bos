@@ -375,11 +375,11 @@ function linkedInvoices(entry: Entry) {
   }
   return [...found]
 }
-// 开票只在要逐张开票的销售单上写：按月按总数开票的客户、0 元赠样、标了不开票、没开票的纯现金结清都不写。
+// 开票只在要开票的销售单上写：0 元赠样、标了不开票、没开票的纯现金结清都不写。
 // 红字贷项（退货、扣重）连同它冲的原单一起算净额；有效税票净分摊差 10 元以内算开齐（所有者 10 元尾差口径）。
 function vatBadge(linked: SalesDocument[], total: number): Badge | null {
   const index = channelIndex.value
-  if (!index || monthlyConfigured.value || total <= 0.005) return null
+  if (!index || total <= 0.005) return null
   const taxable = linked.filter(doc => Number(doc.bizhub_no_vat_invoice || 0) !== 1)
   if (!taxable.length) return null
   const names = new Set(taxable.map(doc => doc.name))
@@ -481,9 +481,6 @@ function state(entry: Entry) {
     <NumberOriginDrawer :origin="origin" @close="origin.close()" />
     <UiTabs :tabs="sectionTabs" :model-value="section" aria-label="客户详情分段" @update:model-value="filter('section', $event)" />
     <ObjectHomeSection v-if="section === 'settlement'" title="欠款账龄（按开单日）" aria-label="欠款账龄">
-      <template #actions>
-        <UiButton v-if="debt" variant="link" @click="expanded = true">查看欠款构成</UiButton>
-      </template>
       <ReadBlock :reads="receivables" label="欠款账龄">
         <dl v-if="aging" class="sales-customer-facts">
           <template v-for="[field, label] in ageFields" :key="field"><dt>{{ label }}</dt><dd>{{ fmtMoney(aging[field] ?? 0) }}</dd></template>
@@ -515,7 +512,6 @@ function state(entry: Entry) {
         <label>到 <UiDateField :model-value="String(route.query.to_date || '')" @change="filter('to_date', ($event.target as HTMLInputElement).value)" compact /></label>
         <UiButton v-if="route.query.from_date || route.query.to_date"
           @click="router.replace({ query: { ...route.query, from_date: undefined, to_date: undefined } })">清除日期</UiButton>
-        <UiButton v-if="section === 'return'" to="/messages/attention?q=退货">退货审核</UiButton>
       </div>
       <ReadBlock :reads="sectionReads" :label="tabs.find((tab) => tab.key === section)?.label">
         <UiButton v-if="sectionReads.some(read => read.hasNextPage)" @click="loadMore(sectionReads)">加载更多记录</UiButton>
@@ -552,7 +548,7 @@ function state(entry: Entry) {
                       </template>
                       <template v-else>
                         <td><div v-for="line in entry.row.items" :key="line.name">{{ line.item_name }}</div></td>
-                        <td><div v-for="line in entry.row.items" :key="line.name">{{ fmtNumber(line.qty, 3) }} {{ line.uom }}</div></td>
+                        <td><div v-for="line in entry.row.items" :key="line.name">{{ fmtNumber(line.qty, 3) }} {{ sayUom(line.uom) }}</div></td>
                         <td><div v-for="line in entry.row.items" :key="line.name">{{ fmtMoney(line.rate) }}</div></td>
                       </template>
                     </template>

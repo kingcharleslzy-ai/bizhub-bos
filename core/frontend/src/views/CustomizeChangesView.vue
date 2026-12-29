@@ -7,7 +7,7 @@ import { requestCardAction } from '../composables/useCardActions'
 import { currentUser } from '../erpnext/accounts'
 import { siteAgeSeconds, usePeople } from '../erpnext/documents'
 import { errorText } from '../components/connectors/connectors'
-import { desktopDeskRole } from '../components/settings/settingsSurface'
+import { isReactivePhoneSurface } from '../components/settings/settingsSurface'
 import UiButton from '../components/ui/UiButton.vue'
 import UiCard from '../components/ui/UiCard.vue'
 import type { Change } from '../components/customize/changeLog'
@@ -25,7 +25,6 @@ function when(at: string) {
   if (age < 3600) return `${Math.floor(age / 60)} 分钟前`
   return age < 300 * 86400 ? at.slice(5, 16) : at.slice(0, 10)
 }
-const canEdit = computed(() => desktopDeskRole() === 'System Manager')
 const newest = computed(() => props.changes.find(change => change.back)?.id)
 const busy = ref('')
 
@@ -49,7 +48,7 @@ async function takeBack(change: Change) {
   <UiCard class="customize-card" title="改过什么">
     <ul v-if="changes.length">
       <CustomizeRow v-for="change in changes" :key="change.id" :title="change.text" :note="`${name(change.who)}　${when(change.at)}`">
-        <UiButton v-if="canEdit && change.back" class="change-back" :class="{ 'change-back--always': change.id === newest }" :disabled="Boolean(busy)" @click="takeBack(change)">
+        <UiButton v-if="!isReactivePhoneSurface() && change.back" class="change-back" :class="{ 'change-back--always': change.id === newest }" :disabled="Boolean(busy)" @click="takeBack(change)">
           {{ busy === change.id ? '正在撤回…' : '撤回' }}
         </UiButton>
       </CustomizeRow>

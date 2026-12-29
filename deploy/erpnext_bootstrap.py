@@ -1037,6 +1037,9 @@ try:
         # 收货时拒收的不开应付：程序开应付单只按合格数，账本自带的开关跟着关，不然收货单一直停在“部分开票”。
         # 只在新公司开张时设一次，老公司自己定过的不动。
         frappe.db.set_single_value("Buying Settings", "bill_for_rejected_quantity_in_purchase_invoice", 0)
+        # 货先按估价收、票来了价格不同，默认的“同一单价”会拦下应付单；改成照记，差的钱由账本自己算进成本。同样只设这一次。
+        # “只提醒”不管用：票价高的接着会被“超额开票”拦。
+        frappe.get_doc("Buying Settings").update({"maintain_same_rate": 0, "set_landed_cost_based_on_purchase_invoice_rate": 1}).save()
         # 点打印默认就是自带的中文版式，不然出来的是账本的英文名版式，客户找不到在哪改；大写金额账本只会写英文，不印。也只设这一次。
         from frappe.printing.doctype.print_format.print_format import make_default
         for name in ("中文送货单", "中文采购单", "中文销售单", "中文盘点表", "中文对账单"):

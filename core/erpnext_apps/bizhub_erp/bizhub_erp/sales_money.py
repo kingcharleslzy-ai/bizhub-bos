@@ -238,5 +238,5 @@ def set_vat_face_lines(payload=None) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def put_vat_invoice(payload=None) -> dict:
-	"""按票号归档销项税票票面、明细和原件。"""
+	"""按票号归档销项税票票面、明细和原件；``original``（开的是哪几张销售单，见 _vat_rows_by_date）和 ``auto_allocate`` 一起给，只挂那几张。"""
 	return _put_vat_invoice(_request(payload), "销项", "bizhub:sales_money")

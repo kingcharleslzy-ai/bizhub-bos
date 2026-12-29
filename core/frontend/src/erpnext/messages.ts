@@ -7,11 +7,11 @@
 // 声明的例外（消息内容不在本机留存，见 docs/current-contracts/management-access.md）：消息正文和读单评论的读法不带缓存键，每次现读。
 import { MESSAGE_FAILURE_LABELS, MESSAGE_SOURCE_CONFIG } from '@bizhub-desktop-profile/pageConfig'
 import { useCall, useDoc, useList } from 'frappe-ui'
-import { watch } from 'vue'
+import { computed, watch } from 'vue'
 import { DIRECT_INTAKE_DECLARED } from './directIntake'
 import { lineSummary, type DocLine } from './lineDetails'
 import { sayDuty } from '@/utils/businessText'
-import { humanRemarks, markedJson, shortDate, sayStatus, useViewList, viewListCall, type DocumentFile } from './documents'
+import { humanRemarks, markedJson, shortDate, sayStatus, useScopedRead, useViewList, viewListCall, type DocumentFile } from './documents'
 import { erpnextBoot } from './session'
 
 export const WECHAT_PREFIX = 'opening:wechat_messages:'
@@ -42,6 +42,7 @@ export interface MessageRow {
   bizhub_read_result?: string | null
 }
 export interface MessageDoc extends MessageRow {
+  modified?: string
   timeline_links?: { link_doctype: string; link_name: string }[]
 }
 export interface ReadComment { name: string; reference_name: string; content: string; creation: string }
@@ -372,6 +373,13 @@ export function isContextMessage(row: MessageRow, read?: ReadComment) {
 export function messageTags(row: MessageRow, read?: ReadComment) {
   if (isContextMessage(row, read)) return []
   return String(row._user_tags || '').split(',').map((item) => item.trim()).filter((item) => MESSAGE_TAGS.includes(item))
+}
+/** 这条消息挂了哪些单。另读挂接子表：整条往来记录里这一栏只有管理员看得到，老板、财务读到的是空（#5206）。 */
+export function useLinkedDocuments(doc: () => MessageDoc | null | undefined) {
+  const read = useScopedRead(() => `${doc()?.name || ''} ${doc()?.modified || ''}`, () => doc()?.name ? useCall<{ link_doctype: string; link_name: string }[], Record<string, unknown>>({
+    url: '/api/v2/method/frappe.client.get_list', params: { doctype: 'Communication Link', parent: 'Communication',
+      fields: JSON.stringify(['link_doctype', 'link_name']), filters: JSON.stringify({ parent: doc()!.name }), limit_page_length: 0 } }) : null)
+  return computed(() => linkedDocuments(doc() && { ...doc()!, timeline_links: read.value?.data || doc()!.timeline_links }))
 }
 /** 挂了哪些单：时间线挂接，再加 reference 那一张，去重；收信时自动带上的联系人、公司不是单据。 */
 export function linkedDocuments(doc: MessageDoc | null | undefined) {

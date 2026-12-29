@@ -440,7 +440,8 @@ def _document_rows(records: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         {"id": doc["name"], "doctype": doc["doctype"], "doc_label": doc["label"],
          "business_date": _business_value(doc.get("posting_date")), "party_name": doc.get("party_name"),
-         "goods": _document_goods(doc.get("lines") or []), "amount": _business_value(doc.get("amount")),
+         "goods": "；".join(filter(None, (_document_goods(doc.get("lines") or []), doc.get("advance") and f"先前付的已抵 {doc['advance']:.2f} 元"))),
+         "amount": _business_value(doc.get("amount")),
          "source_wechat_message_id": doc["source_wechat_message_id"]}
         for doc in records.get(ERPNEXT_DOCUMENT_KEY) or []
         if doc["name"] not in covered

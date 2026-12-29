@@ -114,7 +114,7 @@ class Settings(BaseSettings):
         validation_alias="BIZHUB_BUSINESS_AGENT_WECHAT_VISUAL_PROVIDER",
     )
     business_agent_wechat_visual_model: str = Field(
-        default="k3.1-pro",
+        default="",  # 空＝型号表里 Kimi 的第一个，见 agent_model_routing.kimi_model
         validation_alias="BIZHUB_BUSINESS_AGENT_WECHAT_VISUAL_MODEL",
     )
     business_agent_wechat_visual_fallback_enabled: bool = Field(
@@ -460,7 +460,7 @@ class Settings(BaseSettings):
         validation_alias="BIZHUB_DUTY_DESK_TRACK",
     )
     cloud_duty_interval_seconds: int = Field(
-        default=120,
+        default=15,
         ge=15,
         le=3600,
         validation_alias="BIZHUB_CLOUD_DUTY_INTERVAL_SECONDS",

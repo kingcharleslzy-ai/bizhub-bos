@@ -520,6 +520,7 @@ body {
 }
 
 .mobile-title { color: var(--ds-text); font-size: var(--ds-fs-body); font-weight: var(--ds-weight-strong); }
+.mobile-back { margin-left: auto; padding: 12px 0; color: var(--ds-link); font-size: var(--ds-fs-body); text-decoration: none; }
 .hamburger { padding: 6px; border: 0; background: none; cursor: pointer; }
 .hamburger span { display: block; width: 18px; height: 2px; margin: 4px 0; border-radius: 1px; background: var(--ds-text); }
 

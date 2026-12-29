@@ -12,7 +12,6 @@ import LedgerSetting from '../components/customize/LedgerSetting.vue'
 import ReadThenRecord from '../components/customize/ReadThenRecord.vue'
 import { documentName, documentsOf, ledgerRules, promptRules, type ChainRule, type RuleGroup, type RuleKind } from '../components/rule-map/ruleChain'
 import { useRuleMap } from '../components/rule-map/useRuleMap'
-import { desktopDeskRole } from '../components/settings/settingsSurface'
 import UiButton from '../components/ui/UiButton.vue'
 import UiDetailPanel from '../components/ui/UiDetailPanel.vue'
 import UiEmpty from '../components/ui/UiEmpty.vue'
@@ -22,6 +21,7 @@ import { assistants, loadAssistants } from '../composables/useAssistants'
 import { useSupervisorStore } from '../composables/useSupervisorStore'
 import { activeReadbacks } from '../directorSession'
 import { parseRule } from '../erpnext/assistantRules'
+import { mayEdit } from '../erpnext/rights'
 import { readRules } from '../erpnext/write/official'
 import { deskRole } from '../stores/auth'
 import RuleMapView from './RuleMapView.vue'
@@ -118,6 +118,7 @@ const shown = computed<Node | null>(() => rules.value.flatMap(branch => branch.n
   || ledgerRules(ledger.data.value?.rules ?? [], documentsOf(records.value.map(row => row.record_type))).find(rule => rule.id === opened.value?.id) || opened.value)
 const close = () => { opened.value = null; adding.value = false }
 const open = (node: Node) => (node.go ? node.go() : opened.value = node)
+const tell = () => { supervisor.tell(`规矩“${shown.value!.title}”，我想改成：`); close() }
 const canOpen = (node: Node) => Boolean(node.go || node.id || node.outcome)
 const fixed = computed(() => /^(guard|auto):/.test(shown.value?.id || ''))
 const by = computed(() => (shown.value?.at !== undefined ? '您后来加的' : shown.value?.kind === 'official' ? '账本自带的' : shown.value?.kind === 'ours' ? '必知自带的'
@@ -152,7 +153,7 @@ const by = computed(() => (shown.value?.at !== undefined ? '您后来加的' : s
             </ul>
             <p v-if="branch.tail">{{ branch.tail }}</p>
           </component>
-          <UiButton v-if="index === 2 && own.data.value && desktopDeskRole() === 'System Manager'" variant="link" @click="adding = true">加一条</UiButton>
+          <UiButton v-if="index === 2 && own.data.value && mayEdit('System Settings')" variant="link" @click="adding = true">加一条</UiButton>
         </li>
       </ol>
     </div>
@@ -174,7 +175,7 @@ const by = computed(() => (shown.value?.at !== undefined ? '您后来加的' : s
           <template v-else-if="shown.kind === 'ours' && shown.id?.startsWith('guard:')"><dt>现在</dt><dd>{{ shown.state || '一直开着' }}</dd></template>
           <dt>怎么改</dt><dd>{{ fixed ? '不能改，专防账记错' : shown.kind === 'ours' ? '这条本身不能改。想换个做法，跟总管说一句，会记在“您后来加的”里' : `跟总管说一句就行，${shown.setting ? '您确认了就生效' : '下一件就照新的来'}` }}</dd>
         </dl>
-        <UiButton v-if="supervisor.canAsk.value && !fixed" @click="close(); supervisor.setSidebarOpen(true)">跟总管说</UiButton>
+        <UiButton v-if="supervisor.canAsk.value && !fixed" @click="tell">跟总管说</UiButton>
       </template>
     </UiDetailPanel>
   </template>

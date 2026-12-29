@@ -182,7 +182,7 @@ _WRITE_TIME_EXPORTS = frozenset({
 # 账本单据挂来源原图（A2）：记账客户端带图。
 _ERPNEXT_ATTACHMENT_EXPORTS = frozenset({
     "MAX_FILE_BYTES", "MAX_REQUEST_BYTES",
-    "CLASSIFICATION_FIELDS", "CLASSIFICATION_FILTERS", "apply_attachment_classifications",
+    "CLASSIFICATION_FIELDS", "CLASSIFICATION_FILTERS", "PRODUCTION_DOCUMENTS", "apply_attachment_classifications",
     "attachment_classification", "classify_existing_attachments",
     "link_mail_communication", "with_source_attachments", "without_declared_sources", "finish_source_attachments", "source_refs",
     "SourceRefs", "load_files", "with_source_messages", "source_attachment_payload",

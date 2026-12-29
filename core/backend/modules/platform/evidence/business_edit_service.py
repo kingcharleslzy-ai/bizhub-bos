@@ -21,7 +21,7 @@ from typing import Any, Awaitable, Callable, Mapping
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.architecture.profile_registry import get_runtime_registry
-from backend.kernel.runtime.public import canonical_decimal_text, current_names, preview_only
+from backend.kernel.runtime.public import acting_sources, canonical_decimal_text, current_names, preview_only
 from backend.schemas.source_trace import BusinessEditImpactOut
 
 logger = logging.getLogger(__name__)
@@ -711,11 +711,15 @@ async def run_owner_correction_relay(
     evidence_message_ids: list[int] | VerifiedMessageIds | None = None,
     evidence_mail_ids: list[int] | None = None,
     requested_by: str | None = None,
+    same_matter: str = "",
+    on_hand: Mapping[int, bool] = MappingProxyType({}),
 ) -> dict[str, Any]:
     """改、作废、补记已入账数据的唯一入口（外部工具与云端值班台共用）：先署名，再预览或执行。
 
     执行必须带预览给的 ``preview_hash``：原值、要改的内容、影响任何一样变了就拒收。
-    ``owner_words``：老板那句话的评论号，跟在署名后面，账本把修改记录指到那条待办（``document_change.said_by``）。
+    ``owner_words``：老板那句话的评论号，跟在署名后面，账本把修改记录指到这条留言（``document_change.said_by``）。
+    ``same_matter``：分几次办的同一件事，写头一次办完回的 ``row_key``，公司动态合成一条（只有通用更正认）。
+    ``on_hand``：这件手上的群消息，新建时没写照哪条办的就列给他看；真的＝没有“来源消息”栏的单也挂到它上，同群别的消息只是核对用的，不挂（只有通用更正认）。
     ``use_current_names``：给的单号是从现站读的，原样用；不给按换站前的原单号认（值班续办老单）。
     """
 
@@ -738,8 +742,10 @@ async def run_owner_correction_relay(
         # 单据时间线是给老板看的，只写为什么；谁代办、凭哪几条来源、哪个会话随署名交过去，记在账本自带的修改记录里（#4863）。
         said = ("看了原件" if editor.startswith(EVIDENCE_AGENT_EDITOR_PREFIX)
                 else "老板说" if str(requested_by).strip().lower() == OWNER_REQUESTER else f"{str(requested_by).strip()}提的")
-        return await spec.change_documents(steps, actor=f"{editor}；{reason}", reason=f"{said}：{owner_quote.strip()}",
-                                           expect=str(expected_preview_hash) if apply else "")
+        with acting_sources([*(f"wechat:{number}" for number in evidence_message_ids or ()), *(f"mail:{number}" for number in evidence_mail_ids or ())]):
+            return await spec.change_documents(steps, actor=f"{editor}；{reason}", reason=f"{said}：{owner_quote.strip()}",
+                                               expect=str(expected_preview_hash) if apply else "", matter=same_matter,
+                                               on_hand={**dict.fromkeys(evidence_message_ids or (), False), **on_hand})
     if not patch and not void:
         raise BusinessEditError("更正内容不能为空", code="owner_relay_patch_empty")
     with current_names() if use_current_names else nullcontext():

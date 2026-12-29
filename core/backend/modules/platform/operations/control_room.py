@@ -284,7 +284,7 @@ def _control_room_activity(activity: dict[str, Any]) -> dict[str, Any]:
     """Keep the ticker and counts while the message view owns expanded detail."""
     fields = (
         "activity_ref", "module", "action", "effect_kind", "business_date", "recorded_at",
-        "recorded_date", "is_late_entry", "source_ref", "title", "document_type", "registered_by", "view_target",
+        "recorded_date", "is_late_entry", "source_ref", "title", "document_type", "registered_by",
         "tag_label", "belt_amount", "screen_text",
     )
     items = [

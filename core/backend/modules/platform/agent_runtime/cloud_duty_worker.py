@@ -1,4 +1,4 @@
-"""云端值班台的定时循环：每 2 分钟看一眼任务板，有活就领一件、办一件，办完就结束。企业站和通用版走同一条（#5043）。
+"""云端值班台的定时循环：隔一会儿（默认 15 秒）看一眼任务板，有活就领一件、办一件，办完就结束。企业站和通用版走同一条（#5043）。
 
 - 用什么来办是一个设定（``BIZHUB_DUTY_DESK_TRACK``）：``agno_api`` 直接问在线模型（默认）；``acp_cli`` 用包月的外部助手，
   它坏了、没接上工具，同一轮换在线模型接着办。两边的手册、工具、规矩是同一份。
@@ -43,6 +43,7 @@ _AUTH_EXPIRED_RE = re.compile(
 _PROMPT = "请领取一件待办，查清并办完。"
 _EXTERNAL_RETRY_SECONDS = 1800
 _EXTERNAL = {"retry_at": 0.0}  # 外部助手坏了以后半小时内直接用在线模型，不让每一件都先白等它一遍；只在内存里，重启就再试
+_BEAT: dict[str, Any] = {"at": 0.0, "said": None}  # 上次往账本记心跳的时刻和说的话；只在内存里，重启先记一次
 
 
 class ModelUnavailable(RuntimeError):
@@ -306,9 +307,13 @@ async def run_cloud_duty_cycle_once(
                      consecutive_failures=int(state.get("consecutive_failures") or 0) + 1 if failed else 0,
                      **{"last_failed_at" if failed else "last_success_at": now})
         _write_cloud_duty_status(state, status_path=status_path)
+        said = (failed, category, reason)
+        if said == _BEAT["said"] and time.monotonic() - _BEAT["at"] < 120:
+            return dict(state)  # 情况没变，2 分钟内不重记：账本里那条一改，开着的手机页就跟着重读待办
         try:
             async with sf() as db:
                 await record_duty_desk_consumer_heartbeat(db, succeeded=not failed, failure_category=category or None, error=reason)
+            _BEAT.update(at=time.monotonic(), said=said)
         except Exception:  # noqa: BLE001  心跳记不上不挡办事，账本不通下一轮自己会报
             logger.warning("duty desk heartbeat skipped", exc_info=True)
         return dict(state)
@@ -422,13 +427,13 @@ async def run_cloud_duty_cycle_once(
 
 
 async def cloud_duty_desk_worker_loop() -> None:
-    """常驻循环：平时每 120 秒看一眼；出了故障隔久一点再试，最长 8 分钟，不停死。
+    """常驻循环：办完一件或看过一眼就歇一会儿（默认 15 秒）再看；出了故障隔久一点再试，最长 8 分钟，不停死。
 
     为什么：以前连错三次就停在那，毛病修好、升过级也起不来，网页上又没有地方重置（#4795）。领不到件就轮不到问大模型，一直试不花钱。"""
     from .source_lifecycle import _DRAIN
 
     while True:
-        interval = max(15, int(settings.cloud_duty_interval_seconds or 120))
+        interval = max(15, int(settings.cloud_duty_interval_seconds or 15))
         if not is_cloud_duty_desk_enabled():
             await asyncio.sleep(interval)
             continue

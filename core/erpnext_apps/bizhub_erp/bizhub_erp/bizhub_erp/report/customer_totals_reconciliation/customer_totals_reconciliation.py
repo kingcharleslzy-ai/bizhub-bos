@@ -86,12 +86,13 @@ def balances(company, customer=None, as_of_date=None):
         and v.posting_date between %(start)s and %(end)s{party_filter}"""
     totals = defaultdict(Decimal)
     details = defaultdict(lambda: defaultdict(Decimal))
+    opened = defaultdict(Decimal)
     for row in opening_order_lines(company, customer, as_of_date):
         qty = Decimal(str(opening_qty(row)))
         raw_qty = Decimal(str(row.qty or 0))
         amount = (Decimal(str(row.amount)) * Decimal(str(row.grand)) / Decimal(str(row.net))
                   * qty / raw_qty) if row.net and raw_qty else 0
-        totals[row.customer] += Decimal(str(amount))
+        opened[row.customer] += Decimal(str(amount))
         detail = details[row.customer, row.item_code]
         detail["opening_qty"] += qty
         detail["remaining_amount"] += Decimal(str(amount))
@@ -99,10 +100,12 @@ def balances(company, customer=None, as_of_date=None):
     # 1) 企业启用现结免票时，期内应开票销售单上的已提交现金收款核销额不需再开税票；
     # 2) 销项税票的 allocated_before_cutover（起算日前无销售单的老出货）和分给起算日前/期初销售单的分配额，
     #    因对应销售单未纳入 sale_scope，不应从期内应开票销售额里倒扣（无逐单分配的月结税票仍全额抵扣期初与期内销售）。
-    for party, amount in frappe.db.sql(f"""
-        select s.customer, sum(s.base_grand_total) from `tabSales Invoice` s where {sale_scope} group by s.customer
+    #    老货没开票的底数（opened）已经单独加进来，分给期初单的只加回超出它的部分：全加回，票一挂上去，没开票就多出一份底数（12-28，#5178）。
+    totals.update(opened)
+    for party, amount, opening in frappe.db.sql(f"""
+        select s.customer, sum(s.base_grand_total), 0 from `tabSales Invoice` s where {sale_scope} group by s.customer
         union all
-        select s.customer, -sum(r.allocated_amount * coalesce(nullif(r.exchange_rate, 0), 1))
+        select s.customer, -sum(r.allocated_amount * coalesce(nullif(r.exchange_rate, 0), 1)), 0
         from `tabPayment Entry Reference` r
         join `tabPayment Entry` pe on pe.name = r.parent and r.parenttype = 'Payment Entry' and r.parentfield = 'references'
         join `tabSales Invoice` s on s.name = r.reference_name
@@ -113,18 +116,18 @@ def balances(company, customer=None, as_of_date=None):
           and {sale_scope}
         group by s.customer
         union all
-        select v.party, -sum(v.grand_total - coalesce(v.allocated_before_cutover, 0))
+        select v.party, -sum(v.grand_total - coalesce(v.allocated_before_cutover, 0)), 0
         from `tabVAT Invoice` v where {vat_scope} group by v.party
         union all
-        select v.party, sum(a.allocated_amount)
+        select v.party, sum(a.allocated_amount), s.is_opening = 'Yes'
         from `tabVAT Invoice` v
         join `tabVAT Invoice Allocation` a on a.parent = v.name and a.parenttype = 'VAT Invoice' and a.parentfield = 'allocations'
         join `tabSales Invoice` s on s.name = a.reference_name
         where {vat_scope} and a.reference_doctype = 'Sales Invoice' and s.docstatus = 1
           and (s.is_opening = 'Yes' or s.posting_date < %(start)s)
-        group by v.party
+        group by v.party, s.is_opening
     """, params):
-        totals[party] += Decimal(str(amount))
+        totals[party] += max(Decimal(str(amount)) - opened[party], Decimal(0)) if opening else Decimal(str(amount))
     # 票面没有明细，或有一行没认到货品（按个、箱开的票只存印的品名），就逐样减不准：只报总额，不列货。
     # 为什么：漏减那一行，开过票的货会照样列成没开票，和上面按总额算的对不上（12-25 样板公司：未开 0.00，还列着两样）。
     missing = set(frappe.db.sql(f"""

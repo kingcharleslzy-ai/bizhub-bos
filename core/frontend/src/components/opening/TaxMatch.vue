@@ -5,6 +5,7 @@ import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import { useTaxMatch } from '@/erpnext/opening'
 import { maskMoneyText } from '@/privacyMask'
 import type { TaxDirection } from '@/api'
+import { sayCurrency } from '@/utils/salesDisplay'
 
 const props = defineProps<{ direction: TaxDirection; compact?: boolean }>()
 const { read, match } = useTaxMatch(() => props.direction)
@@ -23,10 +24,10 @@ const { read, match } = useTaxMatch(() => props.direction)
     </UiCard>
     <template v-if="!compact">
       <UiCard title="有账未配票" :subtitle="match.invoice_without_ticket.length + ' 笔'">
-        <strong v-for="(amount, unit) in match.unmatched_invoice_total_by_currency" :key="unit">{{ amount }} {{ unit }} </strong>
+        <strong v-for="(amount, unit) in match.unmatched_invoice_total_by_currency" :key="unit">{{ amount }} {{ sayCurrency(String(unit)) }} </strong>
         <p v-for="invoice in match.invoice_without_ticket" :key="invoice.invoice">
           <NativeDocEditPanel view readonly :doctype="direction === 'issued' ? 'Sales Invoice' : 'Purchase Invoice'"
-            :name="invoice.invoice" :label="invoice.invoice" /> {{ invoice.unmatched }} {{ invoice.currency }}
+            :name="invoice.invoice" :label="invoice.invoice" /> {{ invoice.unmatched }} {{ sayCurrency(invoice.currency) }}
         </p>
       </UiCard>
       <UiCard title="已全额分配"><strong>{{ match.fully_allocated_invoices }} 笔</strong></UiCard>

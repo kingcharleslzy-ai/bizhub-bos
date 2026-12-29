@@ -43,7 +43,7 @@ _MARK = re.compile(r'data-bizhub-duty="([^"]*)"')
 _EVENT = re.compile(r'data-bizhub-duty-event="([^"]*)"')
 _BREAK = re.compile(r"<br\s*/?>|</(?:p|div|li)>", re.I)
 _TAG = re.compile(r"<[^>]*>")
-_TODO_FIELDS = ["name", "bizhub_todo_key", "status", "allocated_to", "assigned_by", "description", "modified", "creation",
+_TODO_FIELDS = ["name", "bizhub_todo_key", "status", "allocated_to", "assigned_by", "description", "modified", "modified_by", "creation",
                 "bizhub_attention_since", "bizhub_watch_reason", "_user_tags", "reference_type", "reference_name", "owner"]
 
 

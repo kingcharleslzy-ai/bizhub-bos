@@ -575,7 +575,7 @@ async def verified_session_client(claims: Mapping[str, object], *, read_only: bo
                 and await _ask_csrf_user_in_request(request, credential, csrf) != current["erpnext_user"])):
         raise PermissionError("登录权限已改变")
     headers = {**credential.headers(), **({ERPNEXT_CSRF_HEADER: csrf} if csrf else {})}
-    return ErpClient(client=_erpnext_http(headers))
+    return ErpClient.for_person(headers)  # 标明是本人：一次记完的入口靠它走本人的确认口，不走程序账号的
 
 
 def document_step_denial(create: bool) -> str:

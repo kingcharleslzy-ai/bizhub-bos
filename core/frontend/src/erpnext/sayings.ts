@@ -4,7 +4,7 @@
 // 单据说法模板只有这一份（原 ERPNext 网页版那份已随换版清理删掉）。
 import type { TagMeaning } from '@/components/ui/tagMeaning'
 import { humanRemarks, sayDay } from './documents'
-import { sayUom } from '@/utils/salesDisplay'
+import { displayLedgerName, sayUom } from '@/utils/salesDisplay'
 import { PRIVACY_MASK_TEXT, maskMoneyText, privacyLocked } from '@/privacyMask'
 
 const money2 = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -104,7 +104,7 @@ export function sayGoods(items: GoodsLine[] | undefined): string {
 export function sayRejected(line: { qty?: number | null; uom?: string; stock_uom?: string; rejected_qty?: number | null; warehouse?: string | null; rejected_warehouse?: string | null }): string {
   if (!line.rejected_qty) return ''
   const part = (word: string, qty: number, place?: string | null) =>
-    `${word} ${sayQty(qty)} ${sayUom(line.uom || line.stock_uom || '')}${place ? `（${place.replace(/ - [^-]+$/, '')}）` : ''}`
+    `${word} ${sayQty(qty)} ${sayUom(line.uom || line.stock_uom || '')}${place ? `（${displayLedgerName(place.replace(/ - [^-]+$/, ''))}）` : ''}`
   return [line.qty ? part('良品', line.qty, line.warehouse) : '', part('次品', line.rejected_qty, line.rejected_warehouse)]
     .filter(Boolean).join('，')
 }

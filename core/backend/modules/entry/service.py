@@ -154,6 +154,8 @@ async def item_details(erp, *, company: str, doctype: str, item_code: str, party
                        currency: str = "") -> dict:
     if doctype not in (*ORDER_PARTY, *FULFILLMENT_TARGET.values()):
         raise EntryRefused("不认这类单据")
+    from backend.modules.platform.operations.public import LedgerError
+
     selling = doctype in ("Sales Order", "Delivery Note")
     ctx: dict[str, Any] = {
         "item_code": item_code, "doctype": doctype, "company": company, "qty": float(_decimal(qty or 1, "数量")),
@@ -179,10 +181,16 @@ async def item_details(erp, *, company: str, doctype: str, item_code: str, party
         raise EntryRefused("取不到这件货品的价格和单位")
     if selling and not warehouse and raw.get("warehouse") and not Decimal(str(raw.get("actual_qty") or 0)):
         # 没指定仓库时账本给的是默认仓；默认仓没货、货只在另一个仓，就带那个仓，不然新公司一开单就看到“可卖 0”。不良品仓里的不算能卖的。
-        bins = await erp.read_method_get("frappe.client.get_list", doctype="Bin", fields=json.dumps(["warehouse"]),
-                                         filters=json.dumps([["item_code", "=", item_code], ["actual_qty", ">", 0],
-                                                             ["warehouse.is_rejected_warehouse", "=", 0]]),
-                                         limit_page_length=2)
+        # 本人看不了库存的（录单员）就用默认仓，不拦他开单。
+        try:
+            bins = await erp.read_method_get("frappe.client.get_list", doctype="Bin", fields=json.dumps(["warehouse"]),
+                                             filters=json.dumps([["item_code", "=", item_code], ["actual_qty", ">", 0],
+                                                                 ["warehouse.is_rejected_warehouse", "=", 0]]),
+                                             limit_page_length=2)
+        except LedgerError as exc:
+            if exc.status_code != 403:
+                raise
+            bins = []
         if isinstance(bins, list) and len(bins) == 1:
             raw = await erp.read_method("erpnext.stock.get_item_details.get_item_details",
                                         ctx={**ctx, "warehouse": bins[0]["warehouse"]})
@@ -273,6 +281,15 @@ async def save_order_draft(erp, *, company: str, doctype: str, doc: Mapping[str,
         raise PermissionError("这张草稿刚被别人改过，请刷新后再改")
     # 抬头只覆盖这次带来的栏：页面空栏不传、下单日期从不传（ERPNext 建单时取当天）。没带的照原样，否则必填栏被写空，
     # 第二次保存就被拒（空白机实测“Value missing: Date / Price List”，手机 1.2 秒自动存必撞）。
+    party = ORDER_PARTY[doctype]
+    if clean[party] != current.get(party):
+        # 换了客户或供应商：旧的那家带出来的栏（联系人、地址、付款条件……）照账本自带的带出清单一起清掉，保存时账本照新的补。
+        # 为什么：联系人还是旧那家的，ERPNext 拒收，报“联系人不属于……”，而页面上根本没有联系人这一栏（#5186）。
+        old = await erp.read_method("erpnext.accounts.party.get_party_details", party=current.get(party),
+                                    party_type=party.title(), company=company, doctype=doctype)
+        if doctype == "Sales Order" and not clean.get("selling_price_list"):  # 必填；账本只在新建时自己补默认价目表，改单不补
+            clean["selling_price_list"] = await _default_selling_price_list(erp) or current.get("selling_price_list")
+        current = {field: value for field, value in current.items() if field not in {*old, "payment_schedule"}}
     merged = {**current, **{field: clean[field] for field in _ORDER_HEADER_FIELDS[doctype] if field in clean}}
     # 明细整组替换：同货品的行沿用原行（保留行号），其余新加；金额、合计由 ERPNext 保存时重算。
     old_rows = list(current.get("items") or [])

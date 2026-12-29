@@ -20,7 +20,7 @@ SALES_DELIVERY_NOTIFICATION = "BizHub 交期过 7 天没发完"
 NOTIFICATION_TODO_RULES = {
     SALES_DELIVERY_NOTIFICATION: ("Sales Order", DELIVERY_OVERDUE),
     "BizHub 增值税发票按先后也分不下": ("VAT Invoice", VAT_ALLOCATION_REMAINDER),
-    "BizHub 收付款按先后也挂不下": ("Payment Entry", PAYMENT_ALLOCATION_REMAINDER),
+    "BizHub 付款可能多付了": ("Payment Entry", PAYMENT_ALLOCATION_REMAINDER),
 }
 ALLOCATION_WATCH_SCOPES = {"Customer": SALES_WATCH, "Supplier": PROCUREMENT_WATCH}
 

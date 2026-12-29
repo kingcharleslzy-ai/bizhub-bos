@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.architecture.profile_registry import RuntimeRegistryError, get_runtime_registry
 from backend.config import settings
-from backend.kernel.runtime.public import batch_label, canonical_waybill, compact_crystal_text
+from backend.kernel.runtime.public import batch_label, business_now, canonical_waybill, compact_crystal_text
 
 from .business_evidence_media_service import document_original_files, read_evidence_file
 from .source_file_service import DOCUMENT_EXTENSIONS, MAX_IMAGE_PIXELS, PDF_WINDOW_MAX_PAGES, office_to_pdf, read_source_file, textless
@@ -43,16 +43,6 @@ WORKBOOK_SUFFIXES = frozenset({".xls", ".xlsx", ".xlsm"})
 UNRELATED = "与公司业务无关"
 
 
-class Line(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    party: str
-    date: str
-    amount: str
-    paid: bool
-    paid_on: str | None
-    cash: bool
-
-
 class Decision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     fingerprint: str
@@ -62,7 +52,6 @@ class Decision(BaseModel):
     party: str | None
     start: str | None
     end: str | None
-    billed_end: str | None
     amount: str | None
     amount_basis: Literal["period_total", "unpaid_balance"] | None
     quantity: str | None
@@ -70,11 +59,11 @@ class Decision(BaseModel):
     reference: str | None
     references: list[str]
     delivery_before_document_date: bool
-    lines: list[Line]
 
 
 def parse_cached_decision(raw_json: str) -> Decision:
-    return Decision.model_validate({"billed_end": None, "amount_basis": None, "lines": [], "references": [], "delivery_before_document_date": False, **json.loads(raw_json)})
+    stored = {k: v for k, v in json.loads(raw_json).items() if k in Decision.model_fields}
+    return Decision.model_validate({"amount_basis": None, "references": [], "delivery_before_document_date": False, **stored})
 
 
 class Decisions(BaseModel):
@@ -93,8 +82,8 @@ _OFFICE_READ_MAX_CHARS = 24_000
 
 def blank_decision(digest: str, category: str, evidence: str) -> Decision:
     return Decision(fingerprint=digest, category=category, evidence=evidence, direction="unknown", party=None, start=None, end=None,
-                    billed_end=None, amount=None, amount_basis=None, quantity=None, doctype=None, reference=None, references=[],
-                    delivery_before_document_date=False, lines=[])
+                    amount=None, amount_basis=None, quantity=None, doctype=None, reference=None, references=[],
+                    delivery_before_document_date=False)
 
 
 def _erp_client():
@@ -274,6 +263,7 @@ def _summarize_workbook(path: Path, *, prev_path: Path | None = None, history_fr
                     continue
                 p_ne, f_chg = _norm_rows(p_sheets[name]), formulas.get(name, {}) != p_formulas.get(name, {})
                 if [c for _, c in p_ne] == [c for _, c in c_ne] and not f_chg:
+                    diffs.append(f"【没改的页签 {name}】\n" + "\n".join("\t".join(c) for _, c in c_ne[:2]))  # 几家共用一张表，只改一页时也看得出是几家
                     continue
                 changed, hunks = True, []
                 for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=[c for _, c in p_ne], b=[c for _, c in c_ne], autojunk=False).get_opcodes():
@@ -291,7 +281,7 @@ def _summarize_workbook(path: Path, *, prev_path: Path | None = None, history_fr
                     diffs.append(f"【删除页签 {rm}】")
             if not changed and not unv:
                 return "\n".join([*folded, *active]).strip()[:_OFFICE_READ_MAX_CHARS], "", True, False
-            if diffs:
+            if changed:
                 dt = "\n".join([*folded, *diffs]).strip()
                 return dt[:_OFFICE_READ_MAX_CHARS], ("" if len(dt) <= _OFFICE_READ_MAX_CHARS else f"增量变更达 {len(dt)} 字，超过上限 {_OFFICE_READ_MAX_CHARS} 字"), False, unv
         except Exception:  # noqa: BLE001
@@ -385,13 +375,10 @@ async def classify(items, profile, services):
                 f"整份看清、确定是个人私事且与公司没有任何关系的才选 unrelated_private，evidence 只写“{UNRELATED}”，不转述内容，其余字段填 null 或 []。"
                 "拿不准、看不清、没读全的，或出现往来方、货品、金额、单号、员工考勤工资社保、证照、合同、通知、宣传册、空白表格的，一律不算无关，照其他类选。"
                 "厂内毛坯、晶体、成品的库存表、领用表、切割记录表一律选 internal_inventory_ledger，不得归为 general_office_reference。"
-                "只抄原文明确出现的往来方、日期区间、数字、单据号、批次及依据，无证据填 null；同一文件涉及多个单号全部填入 references，无单号填 []。"
+                "只抄原文明确出现的往来方、日期区间、数字、单据号、批次及依据，无证据填 null；几个页签分属几家的，往来方填 null；同一文件涉及多个单号全部填入 references，无单号填 []。"
                 "往来对账按原文选择发货单、销售发票、采购发票或外协收货，不重复累计不同阶段："
-                "amount 为期间发生额合计填 amount_basis=period_total、billed_end=null；"
-                "amount 为已开票未付款或期末未付余额填 amount_basis=unpaid_balance、end=对账截止日（没写就填表上最晚一笔发货或收付款的日期）、billed_end=该未付余额覆盖已开票行的最晚日期。"
-                "对账表只有一个往来方时，把表上标明已收或已付的最后 10 笔款逐笔填 lines（date 和 paid_on 都填收付款日，paid=true）；"
-                "一份表列了多个往来方、没有可比的合计时，每笔货款填一条 lines（date=发货或业务日期，paid=这笔是否标明已付清，paid_on=表上写的付款日期、没写填 null），往来方一栏空着的续行沿用上一行的往来方，给的是增量变更就只填变更的行；"
-                "表上写明现金或私户的 cash=true；其余文件 lines 填 []。"
+                "amount 为期间发生额合计填 amount_basis=period_total；"
+                "amount 为已开票未付款或期末未付余额填 amount_basis=unpaid_balance、end=对账截止日（没写就填表上最晚一笔发货或收付款的日期）。两种合计表上都写了的，填期末未付余额那一个。"
                 "已开出的发票选 VAT Invoice，start 填开票日期，amount 填价税合计。"
                 "采购合同或购销合同有订单号选 Purchase Order / Sales Order，否则选 Contract；开票委托单、开票申请单是内部办理用的，不是已开的发票，选 general_office_reference；原文交期早于单据/合同日期时 delivery_before_document_date 填 true，否则 false。"
                 "日期用 YYYY-MM-DD，数字不含单位。"
@@ -413,7 +400,7 @@ async def classify(items, profile, services):
                     row.fingerprint = item["digest"]
                     if row.category == "unrelated_private":
                         # 判无关就删原件，所以没读全的、又抄出往来方或金额单号的都不认，按一般资料留着。
-                        kept = _unread(item) or any((row.party, row.amount, row.quantity, row.doctype, row.reference, row.references, row.lines))
+                        kept = _unread(item) or any((row.party, row.amount, row.quantity, row.doctype, row.reference, row.references))
                         row = blank_decision(item["digest"], "general_office_reference" if kept else "unrelated_private",
                                              "像私人资料但没读全或带业务内容，按一般资料留存" if kept else UNRELATED)
                 by_hash[row.fingerprint] = row
@@ -438,6 +425,11 @@ def _unread(item: dict) -> str:
     return summary.get("incomplete") or ("存在未刷新公式缓存" if summary.get("unverified_formula") else "")
 
 
+def _only_restyled(item: dict, held: str) -> bool:
+    old = Path(item["path"]).parents[1] / held[:2] / held
+    return len(held) == 64 and old.is_file() and bool(summarize({**item, "_prev_verified_path": old}).get("zero_business_diff"))
+
+
 def _digest_matches(stored: str, target: str) -> bool:
     return bool(stored and target and (n := min(len(stored), len(target))) >= 12 and stored[:n] == target[:n])
 
@@ -452,7 +444,8 @@ async def _close(erp, row: dict, note: str, outcome: str = "close") -> None:
 # 新建、重开不走统一入口的同步（12-18 第二期核过）：没分派、没编号的老单它一律拒办；按来源键找、原地改，老单才能照常重开。
 async def todo(erp, keys, description, *, apply, close="", settled=True, reference=None, item: dict | None = None):
     """``keys`` 第一个是现行编号，后面是同一份文件的老编号：一份文件只有一条待办，以前的往来和所有者答复都在它下面。
-    ``close`` 写了理由就是关掉；``settled`` 为假是程序等账时先收起来，没人核过，把记着“核的是哪一版”的指纹去掉，过期照开。"""
+    ``close`` 写了理由就是关掉；``settled`` 为假是程序等账时先收起来，没人核过，把记着“核的是哪一版”的指纹去掉，过期照开。
+    原件内容变了就是新的一轮，从现在起算：旧提问撤下，旧答复、旧领取都不作数，值班台重领。不分是不是同一家：分过，简称全称、几家共用一张都会认错，旧答复就把新错账关掉了（#5211 三轮复审）。"""
     key = keys[0]
     rows = await erp.list("ToDo", fields=["name", "status", "description", "bizhub_source_key", "bizhub_todo_key", "reference_type",
                                           "reference_name", "bizhub_watch_reason", "modified", "modified_by", "owner"], live=True, filters=[["bizhub_source_key", "in", keys]],
@@ -468,7 +461,9 @@ async def todo(erp, keys, description, *, apply, close="", settled=True, referen
         return {"status": "closed", "source_key": key}
     row = next((r for r in rows if r["status"] == "Open"), rows[0] if rows else None)
     digest = str((item or {}).get("digest") or "")
-    same = bool(row and digest and (m := _FINGERPRINT_RE.search(str(row.get("description") or ""))) and _digest_matches(m[1], digest))
+    held = m[1] if row and digest and (m := _FINGERPRINT_RE.search(str(row.get("description") or ""))) else ""
+    if same := _digest_matches(held, digest) or bool(held) and _only_restyled(item, held):
+        digest = held  # 只改格式的还算原来那一版，在问的、在办的不打断
     if same and row["status"] == "Cancelled" and row["modified_by"] in (row["owner"], settings.erpnext_duty_task_user):
         return await discard_unrelated(erp, item, apply)  # 值班台看过说不是公司的事、取消掉的，和模型判的同一个办法收；人自己取消的不删原件
     if same and row["status"] != "Open":
@@ -479,6 +474,8 @@ async def todo(erp, keys, description, *, apply, close="", settled=True, referen
             # 同一路径换表后不能沿用上一份表的往来方。
             values["reference_type"], values["reference_name"] = reference or (
                 (row["reference_type"], row["reference_name"]) if same else (None, None))  # 还是这一版，值班台挂上的那一家照留
+        if row and digest and not same:
+            values.update(bizhub_attention_since=str(business_now()), allocated_to="")  # 不写派给谁就回到默认：上一版老板收回自己办的，新版仍由值班台先看（#5221）
         if row and row["status"] == "Open" and row.get("bizhub_watch_reason") and not same:
             await _close(erp, row, "原件换了新版，按新版重新核")  # 转过关注的又来新版：经重开清掉关注
             row["status"] = "Closed"
@@ -491,14 +488,6 @@ async def todo(erp, keys, description, *, apply, close="", settled=True, referen
         if item and Path(item["path"]).is_file():
             await _ensure_private_file(erp, "ToDo", row["name"], PureWindowsPath(item["windows_path"]).name, Path(item["path"]).read_bytes())
     return {"status": "review", "source_key": key, "description": description}
-
-
-STATEMENTS = {
-    "Delivery Note": ("customer", "customer", "grand_total"),
-    "Sales Invoice": ("customer", "customer", "grand_total"),
-    "Purchase Invoice": ("supplier", "supplier", "grand_total"),
-    "Subcontracting Receipt": ("subcontract", "supplier", "total"),
-}
 
 
 def source_label(item):
@@ -554,198 +543,65 @@ async def _open(erp, item: dict, desc: str, *, apply: bool, reference=None) -> d
     return {**res, "retry_pending": res["status"] == "review"}
 
 
-def _dated_sheet_amounts(path: Path, suffix: str, start_iso: str, end_iso: str) -> list[tuple[str, Decimal]]:
-    if suffix not in WORKBOOK_SUFFIXES or not path.is_file():
-        return []
-    sheets, _ = load_workbook_sheets(path)
-    yr, out = (int(start_iso[:4]) if start_iso[:4].isdigit() else None), []
-    for rows in sheets.values():
-        dc, ac = [], -1
-        for hdr in rows[:8]:
-            txts = [str(c or "").strip().replace(" ", "") for c in hdr]
-            if (d_i := [i for i, t in enumerate(txts) if "日期" in t]) and (a_i := [i for i, t in enumerate(txts) if t in {"金额", "货款", "价税合计", "总金额", "应收金额", "应付金额"}]):
-                dc, ac = d_i, a_i[-1]
-                break
-        for r in (rows if ac >= 0 else ()):
-            if not any(any(w in str(c or "") for w in ("合计", "总计", "小计", "结存", "未付款")) for c in r[:6]):
-                dts = [d for i in dc if i < len(r) and (d := _parse_any_date(r[i], yr))]
-                if dts and ac < len(r) and (amt := _parse_decimal(r[ac])) and start_iso <= dts[-1] <= end_iso:
-                    out.append((dts[-1], amt))
-    return out
-
-
-async def _booked_through(erp, doctype: str) -> str:
-    """资料先到、账后到是常态：晚于这天的账上还没到齐，先等；不晚于这天还没有的照报。办公核对只在这里定等到哪天。
-
-    批次等几天是登记的阈值（``public.OWNER_THRESHOLD_DEFAULTS``，来历写在那里），各家能自己改。
-    银行流水看已导入到哪天，一笔都没导过的公司没有这条线，不等。"""
-    if doctype == "Batch":
-        days = get_runtime_registry().resolve_capability("platform.agent_runtime.composition", "owner_threshold")("evidence", "booking_wait_days")
-        return (date.today() - timedelta(days=days + 1)).isoformat()
-    rows = await erp.list("Bank Transaction", fields=["date"], live=True, filters=[["docstatus", "=", 1]],
-                          order_by="date desc", limit_page_length=1)
-    return str(rows[0]["date"])[:10] if rows else "9999-12-31"
-
-
 async def _wait(erp, item: dict, apply: bool, what: str, days: list[str] | None = None) -> dict[str, Any] | None:
-    """账还没到齐的不开待办，下一轮同步自动再核。给了 ``days``（各批次提炉、拍照那天）的，有一天过了等待期就返回空，照报。"""
-    if days is not None and not (item.get("_rechecks") and await _booked_through(erp, "Batch") < min(days) <= max(days) <= date.today().isoformat()):
-        return None
+    """资料先到、账后到是常态：账还没到齐的不开待办，下一轮同步自动再核。给了 ``days``（各批次提炉、拍照那天）的，有一天过了等待期就返回空，照报。
+
+    等几天是登记的阈值（``public.OWNER_THRESHOLD_DEFAULTS``，来历写在那里），各家能自己改。"""
+    if days is not None:
+        wait = get_runtime_registry().resolve_capability("platform.agent_runtime.composition", "owner_threshold")("evidence", "booking_wait_days")
+        if not (item.get("_rechecks") and (date.today() - timedelta(days=wait + 1)).isoformat() < min(days) <= max(days) <= date.today().isoformat()):
+            return None
     await close_todo(erp, item, apply, f"{what}，到了自动再核", settled=False)
     return {"status": "awaiting_booking", "description": what, "retry_pending": True}
 
 
-async def _awaiting_bank_total(erp, party: tuple[str, str], lines: list[Line], tolerance) -> tuple[Decimal, str]:
-    """表上已收付、只因银行流水还没导到那天才没入账的款合计。
-
-    为什么：流水是分批手动导入的，晚于最新流水的收付款等导入那一关自然补齐，开待办只是空等。所有者 12-16：
-    “等流水到了核对即可（等待时间不需要挂异常或关注）”。写明现金或私户的不会有流水，流水已覆盖的日期该入账没入，
-    都不算在内、照报。群里发的银行凭据由读单那条链入账，入不了账那里自己会开待审。"""
-    bank_day = await _booked_through(erp, "Bank Transaction")
-    late = [(line.date, amount) for line in lines if line.paid and not line.cash
-            and (day := _parse_any_date(line.date)) and day > bank_day and (amount := _parse_decimal(line.amount))]
-    if not late:
-        return Decimal(0), bank_day
-    posted = [Decimal(str(row["paid_amount"])) for row in await erp.list(
-        "Payment Entry", fields=["paid_amount"], live=True,
-        filters=[["docstatus", "=", 1], ["party", "=", party[1]], ["posting_date", ">", bank_day]])]
-    total = Decimal(0)
-    for _, amount in late:
-        if hit := next((p for p in posted if abs(p - amount) <= tolerance), None):
-            posted.remove(hit)
-        else:
-            total += amount
-    return total, bank_day
+async def _since_last(erp, item: dict) -> str:
+    """值班台上次核清的那一版：它的结论、那版的差额、这次比那版改了哪几行。三样同出一版，凑不齐就一样都不给，当第一次来的表。
+    是哪家的写明：同一路径会换成别家的表，只供参考，不当这一版的结论。
+    程序不判“和上次一样”：一加一减、改日期都能凑成同一个差额，认了就把新错账关掉（#5214 三家审）。"""
+    path, last = item.get("_prev_verified_path"), item.get("_last")
+    if not (path and last):
+        return ""
+    names = [row["name"] for row in await erp.list("ToDo", fields=["name"], live=True, filters=[["bizhub_source_key", "in", source_keys(item)]])]
+    said = await erp.list("Comment", fields=["reference_name", "creation", "content"], live=True, order_by="creation desc", limit_page_length=1, filters=[
+        ["reference_doctype", "=", "ToDo"], ["reference_name", "in", names], ["content", "like", "%值班台结果：已办结：%"]]) if names else []
+    seen = await erp.list("File", fields=["content_hash"], live=True, order_by="creation desc", limit_page_length=1, filters=[
+        ["attached_to_doctype", "=", "ToDo"], ["attached_to_name", "=", said[0]["reference_name"]], ["creation", "<", said[0]["creation"]]]) if said else []
+    if not seen or seen[0]["content_hash"] != hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest():
+        return ""
+    words = " ".join(unescape(re.sub(r"<[^>]+>", " ", said[0]["content"])).partition("已办结：")[2].split())
+    rows = [" ".join(row.split()) for row in str(item["summary"]["excerpt"]).splitlines()
+            if row.startswith(("[新增", "[删除", "[+行", "[公式变更", "【页签 ", "【新增页签", "【删除页签"))]
+    return (f"上一版只供参考（表上写的是{parse_cached_decision(last[0]).party or '不止一家或没写哪家'}，{str(said[0]['creation'])[:16]} 核清）：{words.rstrip('。')}。{json.loads(last[1]).get('gap') or ''}"
+            f"这次比那一版改的行：{'；'.join(rows[:20]) or '没有'}{f'；共 {len(rows)} 处，其余看原件' if len(rows) > 20 else ''}。")
 
 
-async def _line_differences(erp, lines: list[Line], party_type: str, tolerance) -> list[str]:
-    """一份表列了多个往来方、没有合计可比的，逐笔拿账上发票核；返回对不上的几笔，全对上返回空。"""
-    field, doctype = party_type.lower(), "Sales Invoice" if party_type == "Customer" else "Purchase Invoice"
-    bank_day, out, groups = await _booked_through(erp, "Bank Transaction"), [], defaultdict(list)
-    for line in lines:
-        groups[(line.party, _parse_any_date(line.date))].append(line)
-    used: set[str] = set()
-    parties = {wording: await office_party(erp, wording, party_type) for wording, _ in groups}
-    # 先配认得出名字的；叫法没登记的不算对上，摆出前后 3 天同金额、还没配过的单，是哪家由值班台认：同额的可能是别家的单，漏记的那张就没人知道了。
-    for (wording, day), rows in sorted(groups.items(), key=lambda group: parties[group[0][0]] is None):
-        party, amounts = parties[wording], [_parse_decimal(row.amount) for row in rows]
-        if not (day and all(a is not None for a in amounts)):
-            out.append(f"{wording} {rows[0].date} {'、'.join(row.amount for row in rows)}，日期或金额看不清")
-            continue
-        around = [(date.fromisoformat(day) + timedelta(days=d)).isoformat() for d in (-3, 3)]
-        docs = await erp.list(doctype, fields=["name", field, "grand_total", "outstanding_amount"], live=True, filters=[
-            ["docstatus", "=", 1], ["posting_date", "between", around], *([[field, "=", party[1]]] if party else [])])
+async def reconcile(erp, decision, item, apply, history_from=""):
+    """对账表一律交值班台核，程序只算账上的净欠款给它当线索，不当结论。
 
-        def find(want):
-            return [d for d in docs if d["name"] not in used and abs(Decimal(str(d["grand_total"])) - want) <= tolerance]
-
-        # 同一天几行多半在一张单上：先按合计找，找不到再逐行找。
-        for part, want in ([(rows, sum(amounts))] if find(sum(amounts)) else [([row], a) for row, a in zip(rows, amounts)]):
-            hits, paid = find(want), all(row.paid for row in part)
-            if not hits or not party:
-                out.append(f"{wording} {day} 表列 {want}，账上{'前后几天同样金额的有 ' + '、'.join(sorted({str(d[field]) for d in hits})) + '，请对着原表认是哪一张' if hits else '没有对应的单'}"
-                           + ("" if party else f"（{'客户' if party_type == 'Customer' else '供应商'}档案里没有“{wording}”这个叫法）"))
-                continue
-            hit = hits[0]
-            used.add(hit["name"])
-            owed = Decimal(str(hit["outstanding_amount"] or 0))
-            waiting = all(not row.cash and (_parse_any_date(row.paid_on) or day) > bank_day for row in part)
-            if paid and owed > tolerance and not waiting:
-                out.append(f"{wording} {day} 表列 {want} 已付，账上还欠 {owed}")
-            elif not paid and owed <= tolerance < want:
-                out.append(f"{wording} {day} 表列 {want} 未付，账上已结清")
-    return out
-
-
-async def reconcile(erp, decision, item, tolerance, apply, history_from=""):
+    为什么：漏开的货、缺的票、两个主体混在一起，数字照样能相等，程序一收就关单，再没人看（#5211 三轮复审）。"""
     period = (str(decision.start or "")[:10], str(decision.end or "")[:10])
     if history_from and all(period) and period[0] <= period[1] < history_from:
         # 整张对账单都在起算日以前：老数据只作历史，不比对、不开待办（所有者第二节“老数据只指 2026 年以前”）。
         await close_todo(erp, item, apply, f"整份都在 {history_from} 以前，老记录只作历史，不核")
         return {"status": "before_history_from", "history_from": history_from, "baseline_verified": True}
-    note = (f"{decision.party or '往来方待核'}，{decision.start or '起始日没写'} 至 {decision.end or '截止日没写'}，"
-            f"声明金额 {decision.amount or '没写'}，数量 {decision.quantity or '没写'}。{decision.evidence.rstrip('。')}。来源：{source_label(item)}。{_history_note(history_from)}")
-    spec = STATEMENTS.get(decision.doctype)
-    try:
-        start, end = date.fromisoformat(decision.start or ""), date.fromisoformat(decision.end or "")
-        billed_end = date.fromisoformat(decision.billed_end) if decision.billed_end else end
-        amount = Decimal(decision.amount) if decision.amount is not None else None
-        qty = Decimal(decision.quantity) if decision.quantity is not None else None
-        valid = start <= billed_end <= end and any(x is not None for x in (amount, qty)) and all(
-            x.is_finite() for x in (amount, qty) if x is not None)
-    except (ArithmeticError, ValueError):
-        valid = False
-    party = await office_party(erp, decision.party, spec[1].title() if spec else "") if decision.party else None
-    if decision.party and not party:
-        return await _open(erp, item, note + "往来方无法唯一确认，账本金额和差额待定。", apply=apply)
-    unread = _unread(item)
-    if spec and spec[0] == decision.direction and not party and decision.lines and not unread:
-        if not (off := await _line_differences(erp, decision.lines, spec[1].title(), tolerance)):
-            await close_todo(erp, item, apply, f"逐笔核对 {len(decision.lines)} 笔，和账上都对上了")
-            return {"status": "reconciled_matched", "description": note + f"逐笔核对 {len(decision.lines)} 笔全部对上。", "baseline_verified": True}
-        return await _open(erp, item, note + f"逐笔核对 {len(decision.lines)} 笔，对不上 {len(off)} 笔：{'；'.join(off[:8])}。",
-                                     apply=apply)
-    if not (spec and spec[0] == decision.direction and valid and party and decision.evidence):
-        return await _open(erp, item, note + "单据口径或期间待核，交值班台精读原表核对。", apply=apply, reference=party)
-    _, field, total_field = spec
-    fields = ["name", "posting_date", total_field, "total_qty", "company",
-              *(("currency",) if decision.doctype != "Subcontracting Receipt" else ()),
-              *(("outstanding_amount",) if decision.doctype in {"Sales Invoice", "Purchase Invoice"} else ())]
-    rows = await erp.list(decision.doctype, fields=fields, live=True, filters=[
-        [field, "=", party[1]], ["posting_date", "between", [start.isoformat(), end.isoformat()]], ["docstatus", "=", 1]])
-    if len({(row.get("company"), row.get("currency")) for row in rows}) > 1:
-        return await _open(erp, item, note + "币种或公司不唯一，金额和差额待核。", apply=apply, reference=party)
-    if decision.amount_basis == "unpaid_balance" and amount is not None and decision.doctype in {"Sales Invoice", "Purchase Invoice"} and rows:
-        rep = await erp.read_method_get("frappe.desk.query_report.run",
-            report_name="Accounts Receivable" if field == "customer" else "Accounts Payable",
-            filters=json.dumps({"company": str(rows[0].get("company") or ""), "report_date": end.isoformat(), "party_type": field.title(), "party": [party[1]]}))
-        if isinstance(rep, Mapping) and isinstance(rep.get("result"), list):
-            unpaid = sum((_parse_decimal(r.get("outstanding")) or Decimal(0) for r in rep["result"]
-                          if isinstance(r, Mapping) and r.get("voucher_type") == decision.doctype
-                          and start.isoformat() <= str(r.get("posting_date") or "")[:10] <= billed_end.isoformat()), Decimal(0))
-            u_note = note + f"截至 {end.isoformat()} 已开票区间未付余额 {unpaid}，金额差 {amount - unpaid}。"
-            waiting, bank_day = (await _awaiting_bank_total(erp, party, decision.lines, tolerance)) if abs(amount - unpaid) > tolerance else (Decimal(0), "")
-            if waiting:
-                u_note += f"表上 {bank_day} 以后已收付 {waiting}，等银行流水导入再核。"
-            if abs(amount - unpaid + waiting) > tolerance:
-                return await _open(erp, item, u_note, apply=apply, reference=party)
-            if unread:
-                return await _open(erp, item, f"{u_note}原件未全读（{unread}），交值班台复核。", apply=apply, reference=party)
-            await close_todo(erp, item, apply, f"截至 {end.isoformat()} 未付余额 {unpaid}，和表上对上了")
-            return {"status": "reconciled_matched", "description": u_note, "baseline_verified": True}
-    total = sum((Decimal(str(row[total_field])) for row in rows), Decimal(0))
-    count = sum((Decimal(str(row["total_qty"])) for row in rows), Decimal(0))
-    difference, row_diffs, off_note = (None if amount is None else amount - total), [], ""
-    if rows and difference is not None and abs(difference) > tolerance and (wb_lines := _dated_sheet_amounts(Path(item["path"]), PureWindowsPath(item["windows_path"]).suffix.lower(), start.isoformat(), end.isoformat())):
-        if abs(sum((a for _, a in wb_lines), Decimal(0)) - amount) <= tolerance:
-            pool = [(i, str(r["posting_date"])[:10], Decimal(str(r[total_field])), Decimal(str(r.get("outstanding_amount") or 0)), str(r["name"])) for i, r in enumerate(rows)]
-            used: set[int] = set()
-            for r_dt, r_amt in wb_lines:
-                rd = date.fromisoformat(r_dt)
-                if ex := next((p for p in pool if p[0] not in used and abs((date.fromisoformat(p[1]) - rd).days) <= 3 and abs(p[2] - r_amt) <= tolerance), None):
-                    used.add(ex[0])
-                elif sd := next((p for p in pool if p[0] not in used and abs((date.fromisoformat(p[1]) - rd).days) <= 3), None):
-                    used.add(sd[0])
-                    row_diffs.append(f"{r_dt} 表列 {r_amt} 账面 {sd[2]}（差 {r_amt - sd[2]}）")
-                else:
-                    row_diffs.append(f"{r_dt} 表列 {r_amt} 账上无匹配单据")
-            if (off := [p for p in pool if p[0] not in used]) and all(p[3] == 0 for p in off):
-                inv_dt = "Sales Invoice" if field == "customer" else "Purchase Invoice"
-                invs = rows if decision.doctype == inv_dt else await erp.list(inv_dt, fields=["posting_date", "grand_total", "outstanding_amount"], live=True, filters=[["docstatus", "=", 1], [field, "=", party[1]], ["posting_date", "between", [start.isoformat(), end.isoformat()]]])
-                iu: set[int] = set()
-                off_paid = all((h := next((k for k, iv in enumerate(invs) if k not in iu and Decimal(str(iv.get("outstanding_amount") or 0)) == 0 and abs((date.fromisoformat(str(iv["posting_date"])[:10]) - date.fromisoformat(p[1])).days) <= 3 and abs(Decimal(str(iv[total_field if decision.doctype == inv_dt else "grand_total"])) - p[2]) <= tolerance), None)) is not None and (iu.add(h) or True) for p in off)
-                closed = await erp.list("ToDo", fields=["description"], live=True, filters=[["bizhub_source_key", "in", source_keys(item)], ["status", "=", "Closed"]]) if off_paid else []
-                if any(_FINGERPRINT_RE.search(str(row["description"] or "")) for row in closed):  # 以前有一版结过，表外已付清的当时就核过
-                    off_sum, off_refs = sum((p[2] for p in off), Decimal(0)), ", ".join(f"{p[4]}({p[2]})" for p in off)
-                    total, difference, off_note = total - off_sum, amount - (total - off_sum), f"（已剔除表外全额结清单据 {off_sum}：{off_refs}）"
-    note += f"账本金额 {total}{off_note}，" + (f"金额差 {difference}，" if difference is not None else "") + f"账本数量 {count}。" + (f"逐笔差异：{'；'.join(row_diffs[:5])}。" if row_diffs else "")
-    if not rows or row_diffs or (difference is not None and abs(difference) > tolerance) or (qty is not None and not off_note and qty != count):
-        return await _open(erp, item, note, apply=apply, reference=party)
-    if unread:
-        return await _open(erp, item, f"{note}原件未全读（{unread}），交值班台复核。", apply=apply, reference=party)
-    await close_todo(erp, item, apply, f"账上 {total}、数量 {count}，和表上对上了：{'、'.join(str(r['name']) for r in rows[-8:])}"
-                                       + (f" 等 {len(rows)} 张" if len(rows) > 8 else ""))
-    return {"status": "reconciled_matched", "description": note, "baseline_verified": True}
+    party = await office_party(erp, decision.party, {"customer": "Customer", "supplier": "Supplier", "subcontract": "Supplier"}.get(decision.direction, "")) if decision.party else None
+    end, amount, gap = _parse_any_date(decision.end), _parse_decimal(decision.amount), ""
+    if not party:
+        clue = "往来方无法唯一确认，账本金额和差额待定。" if decision.party else "表上没写明是哪一家，请逐家核。"
+    elif not end:
+        clue = "截止日没写明，请对着原表核。"
+    else:
+        report = await erp.read_method_get("frappe.desk.query_report.run", report_name="Accounts Receivable" if party[0] == "Customer" else "Accounts Payable",
+                                           filters=json.dumps({"company": settings.erpnext_company, "report_date": end, "party_type": party[0], "party": [party[1]]}))
+        owed = sum((Decimal(str(row["outstanding"])) for row in report["result"] if isinstance(row, Mapping) and row.get("voucher_type")), Decimal(0))
+        clue = gap = f"账上截到 {end} 净欠 {owed}（没核销的预收预付算在内，还没开单的货不在内），" + (
+            f"表比账差 {amount - owed}。" if decision.amount_basis == "unpaid_balance" and amount is not None else "表上没写未付余额，不能直接比。")
+    bank = await erp.list("Bank Transaction", fields=["date"], live=True, filters=[["docstatus", "=", 1]], order_by="date desc", limit_page_length=1)
+    desc = (f"{decision.party or UNREAD_PARTY}，{decision.start or '起始日没写'} 至 {decision.end or '截止日没写'}，"
+            f"声明金额 {decision.amount or '没写'}，数量 {decision.quantity or '没写'}。{decision.evidence.rstrip('。')}。来源：{source_label(item)}。{_history_note(history_from)}{clue}"
+            + (f"银行流水导到 {str(bank[0]['date'])[:10]}。" if bank else "") + (f"原件未全读（{unread}）。" if (unread := _unread(item)) else ""))
+    return {**await _open(erp, item, desc + await _since_last(erp, item), apply=apply, reference=party), "gap": gap}
 
 
 async def _batch_inbounds(erp, batch_names: list[str]) -> dict[str, list[tuple[str, Decimal]]]:
@@ -994,7 +850,7 @@ async def apply_decision(erp, decision, item, profile, apply, services):
     if decision.category == "internal_inventory_ledger":
         return await reconcile_internal_inventory(erp, decision, item, profile, apply)
     if decision.category == "statement_reconciliation":
-        return await reconcile(erp, decision, item, profile.tolerance, apply, profile.history_from)
+        return await reconcile(erp, decision, item, apply, profile.history_from)
     if unread and decision.category == "general_office_reference":
         return await _open(erp, item, f"原件未全读（{unread}），分类待值班台核实。{decision.evidence}。来源：{source_label(item)}。{_history_note(profile.history_from)}", apply=apply)
     if decision.category == "general_office_reference":
@@ -1099,13 +955,17 @@ OFFICE_SYNC_ATTENTION_ROWS = (
 
 _OFFICE_DUTY_HINT = (
     "这是员工电脑采集的办公文件待办，原件已作为私有 File 挂在本待办（ToDo）下。"
-    "先用 original_source_read(source_kind='todo_attachment', source_id=<ToDo编号或task_id>, sheet=..., start_row=..., page=...) 按表/按页精读原件（挂了几版时 file_index=0 是最新版、1 是上一版），再核对正式记录。"
+    "先用 original_source_read(source_kind='todo_attachment', source_id=<ToDo编号或task_id>, sheet=..., start_row=..., page=...) 按表/按页精读原件（挂了几版时 file_index=0 是最新版，往后是更早的），再核对正式记录。"
     "【防重复改账铁律】若既有进度备注（notes）和正式单据已证实前序轮次按所有者答复完成了改账，严禁重复改账！"
+    "对账表一律由你核：说明里的净欠款只是线索，和表对上了也照样核（没开单的货、缺的税票不在里面）。说明里“上一版只供参考”和领到的 earlier_versions（这份文件以前几版记过的进度、问过的、所有者答过的，party 是那版挂在哪家）都不是这一版的结论，先看是不是同一家：不是同一家的不用。是同一家的，自己对过账，差额还是那笔、这次改的行又和账对得上，就写明仍是那笔直接办结，只说这次多出来的那一点；"
+    "所有者以前答过、现在还是同一件事的，照他的意思核，不再问一遍；旧答复不能当这一版的答复编号去改账，真要改账才重新问一句。上次结论是等银行流水的，先看流水导到哪天：已经盖过那笔的日期就要去流水里核到，核不到就问，不能再写等流水。没有这些的当第一次来的表，整张核。"
+    "核的时候，所有者没说要改，就不作废、不改小账上的发货单、销售单、收货单、采购单，看着像重复记的也一样。对不上先翻全当时的往来原话、签过字的单子和单据附件：有一处写明的数量、金额跟账一样、后面又没改口，就是账对、表漏写或写错，直接办结，结论写明以哪一份为准，别的单子列得少不算说不清；没翻到原话不说成重复记账。翻全了没有一处说得清的，这一轮就 ask 所有者：账上查不到的那笔有没有这回事、单子在谁手里，正是要问他的，不放下等单子自己来。"
+    "只在表上写着、写明的日期晚于最新银行流水（说明写着导到哪天）、往来消息里也没有银行凭据的收付款，等流水到了再核：不记账、不发问、不先放着、不转关注，其余核清就办结，结论写一句等流水导入；没写日期的、日期已被流水盖过的不算，照常核、照常问；说明没写流水导到哪天的公司没有这条。"
     "待办说明写了起算日的，起算日以前的老记录只作历史：不比对、不补记、不问所有者，只核起算日以后的；"
     "问所有者的话里不写原件指纹、电脑目录这类内部信息。"
     "办结方式（保持 ToDo 为 Open，调用 duty_board action='finish' outcome='done' 时通过 readback_json 交由负责方归档并原子关单）："
     "1) 已有所有者答复且核实正式账已办妥或无需改账：传 readback={'verified': True, ...} 直接 finish(done)；"
-    "2) 核实账实一致零差额的对账表：在 readback 中带 'targets': ['Customer:<客户名>'] 或 ['Supplier:<供方名>']（把原表归档至往来方私有附件）并 finish(done)；"
+    "2) 对账表核清了（和账一致，或差额说得清：表写错、上次核清的那笔、只等银行流水）：在 readback 中带 'verified': True 和 'targets': ['Customer:<客户名>'] 或 ['Supplier:<供方名>']（把原表归档至往来方私有附件）并 finish(done)；"
     "3) 凭证附件核清对应 1～N 张有效单据（如 Stock Entry 修订单、Purchase Order、Delivery Note）：在 readback 中带 'targets': ['单据类型:单号', ...] 并 finish(done)；"
     "先核目标单据的类型、往来方、单号或批号都和原件对得上，不把甲方或甲单的文件挂到乙单上；"
     "单件实物照片（来源目录或文件名点名了一个批号）只挂它自己的批次 'Batch:<批号>'（写 ERPNext 里的完整批号，或能唯一认出的短批号如 A01-001），"
@@ -1309,7 +1169,7 @@ async def office_sync_duty_resolved(event: dict[str, Any], *, db: Any = None, ow
         return True
     erp, profile = _erp_client(), _office_profile()
     try:
-        rows = await erp.list("ToDo", fields=["name", "status", "description", "creation", "bizhub_attention_since"],
+        rows = await erp.list("ToDo", fields=["name", "description", "reference_type", "reference_name"],
                               filters=[["bizhub_todo_key", "=", todo_key], ["status", "=", "Open"]], live=True)
         if not rows:
             return True
@@ -1317,22 +1177,15 @@ async def office_sync_duty_resolved(event: dict[str, Any], *, db: Any = None, ow
         current_fp = m.group(1) if (m := _FINGERPRINT_RE.search(desc)) else ""
         if readback and current_fp and current_fp[:16] not in str(event.get("fingerprint")):
             raise ValueError("核对期间同步换进了新版原件，请 note(release=true) 放下后重领，按最新一版再核")
-        since_floor = str(rows[0].get("bizhub_attention_since") or rows[0].get("creation") or "")
         todo_files = _select_current_todo_files(profile, await document_original_files(erp, "ToDo", todo_name), current_fp)
         has_owner_reply = bool(str(owner_confirmation or "").strip())
-        if not has_owner_reply:
-            owner_comments = await erp.list(
-                "Comment", fields=["name"], live=True,
-                filters=[["reference_doctype", "=", "ToDo"], ["reference_name", "=", todo_name],
-                         ["comment_type", "=", "Comment"], ["content", "like", '%data-bizhub-duty-tag="owner"%'],
-                         *([["creation", ">=", since_floor]] if since_floor else [])],
-            )
-            has_owner_reply = bool(owner_comments)
         if isinstance(readback, Mapping) and (other := str(readback.get("same_as") or "").strip()):
             # 和另一条是同一件事：那一条得真开着，关了这条才有人跟。不算核过这张表（交“已不需要”），账对上以前还按原样比。
             return other != todo_name and bool(await erp.list("ToDo", fields=["name"], live=True, filters=[
                 ["name", "=", other], ["status", "=", "Open"], ["bizhub_todo_key", "like", f"{OFFICE_SYNC_SCOPE}:%"]]))
         if isinstance(readback, Mapping) and readback:
+            if readback.get("verified") and rows[0]["reference_type"] in {"Customer", "Supplier"}:  # 对账表核清了没写归档到哪，就归到它挂着的那一家
+                readback = {**readback, rows[0]["reference_type"].lower(): rows[0]["reference_name"]}
             if await _apply_readback_archival(erp, todo_name, todo_files, readback, allow_implicit_party=not has_owner_reply,
                                               source_text=desc):
                 return True

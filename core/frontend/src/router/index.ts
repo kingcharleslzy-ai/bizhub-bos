@@ -11,6 +11,7 @@ import {
   roleLanding,
 } from '../stores/auth'
 import { desktopDeskRole } from '../components/settings/settingsSurface'
+import { askMay } from '../erpnext/rights'
 import { openSettings } from '../composables/settingsWindow'
 import { deskSiteUrl } from '../erpnext/documents'
 import { deskLoginReturn, deskReturnPath, safeLoginReturnPath } from '../loginRedirect'
@@ -279,7 +280,7 @@ function appRoutes(): RouteRecordRaw[] {
       path: '/messages/review',
       alias: '/legacy/messages',
       name: 'messages-review',
-      redirect: to => ({ path: '/messages', query: { ...to.query, source: 'true' } }),
+      redirect: to => ({ path: '/messages/inbox', query: to.query }),
     },
     {
       path: '/messages/inbox',
@@ -342,12 +343,12 @@ function appRoutes(): RouteRecordRaw[] {
       name: 'customize-plugins',
       component: () => import('../views/CustomizePluginsView.vue'),
     },
-    // 官方改动记录只有管理员读得到，能替人改账本的也只有他：这两页别人进来就回“定制”。
+    // 官方改动记录谁读得到由账本判；能把自己的 AI 接进来的只有管理员。进不了的回“定制”。
     {
       path: '/customize/changes',
       name: 'customize-changes',
       component: () => import('../views/CustomizeChangesView.vue'),
-      beforeEnter: () => deskRole.value === 'System Manager' || '/customize',
+      beforeEnter: async () => await askMay('Version', 'read') || '/customize',
     },
     {
       path: '/customize/own-ai',

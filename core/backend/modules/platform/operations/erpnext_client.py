@@ -3,15 +3,18 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import logging
 import random
 import re
+import time
 from urllib.parse import unquote, urlencode
 import weakref
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Mapping
 
@@ -175,6 +178,46 @@ class LedgerStockShortage(RuntimeError):
     retryable = True
 
 
+# 建连接单独只等 5 秒（httpx 官方默认值），没建起来由它自带的 retries 换一条新连接再试一次：这时请求还没送出去，不会记两次。
+# 等账本回话照旧给足。为什么：12-22 到 12-29 后台有八次一口气开十几条连接、其中一条一直没建起来，跟着整体的 120 秒干等，
+# 大屏每次停约七分钟（#5232）。
+_TIMEOUT = httpx.Timeout(120, connect=5)
+_APPLY_TIMEOUT = httpx.Timeout(600, connect=5)
+_STUCK_AT = {"ConnectTimeout": "停在建连接 ", "PoolTimeout": "停在等空位 ", "WriteTimeout": "停在送请求 ", "ReadTimeout": "停在等回话 "}
+
+
+def _ledger_http(base_url: str, headers: dict[str, str]) -> httpx.AsyncClient:
+    return httpx.AsyncClient(base_url=base_url, headers=headers, timeout=_TIMEOUT, trust_env=False,
+                             transport=httpx.AsyncHTTPTransport(trust_env=False, retries=1))
+
+
+def _still_connecting(port: int) -> str:
+    """系统里还在等对方应答的连接：本机端口、补发了几次。一条都没有，就是系统早连上了、程序没收到通知。"""
+    with contextlib.suppress(OSError):
+        rows = [line.split() for line in Path("/proc/self/net/tcp").read_text().splitlines()[1:]]
+        return "、".join(f"本机端口 {int(row[1][-4:], 16)} 补发 {int(row[6], 16)} 次" for row in rows
+                        if row[3] == "02" and row[2].endswith(f":{port:04X}")) or "系统里没有还在建的连接"
+    return "看不到系统的连接表"
+
+
+def _watch_connect() -> Callable[[str, dict[str, Any]], Awaitable[None]]:
+    """连接没建起来就记一行，换一条连上了也记，不然事后看不出来过。趁还没放弃（第 4 秒）看一眼系统那头停在哪；
+    看得比第 4 秒晚很多，就是程序自己忙得没空理。"""
+    seen: dict[str, Any] = {}
+
+    async def trace(event: str, info: dict[str, Any]) -> None:  # httpx 每一步都回调，这里只认建连接
+        if event == "connection.connect_tcp.started":
+            loop, began = asyncio.get_running_loop(), time.monotonic()
+            seen["look"] = loop.call_later(4, lambda: seen.update(
+                at=f"第 {time.monotonic() - began:.1f} 秒看，{_still_connecting(info['port'])}"))
+        elif event.startswith("connection.connect_tcp."):
+            seen["look"].cancel()
+            if type(info.get("exception")).__name__ == "ConnectTimeout":
+                logger.warning("ERPNext 账本有一条连接 %s 秒没建起来：%s", _TIMEOUT.connect, seen.get("at"))
+
+    return trace
+
+
 _SHARED_HTTP: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop,
     dict[tuple[str, str, str], tuple[httpx.AsyncClient, AsyncGenerator[None, None]]],
@@ -194,7 +237,7 @@ def _shared_http(base_url: str, headers: dict[str, str]) -> httpx.AsyncClient:
     if pool is not None and not pool[0].is_closed:
         return pool[0]
 
-    client = httpx.AsyncClient(base_url=base_url, headers=headers, timeout=120, trust_env=False)
+    client = _ledger_http(base_url, headers)
 
     async def close_on_loop_shutdown():
         try:
@@ -227,13 +270,12 @@ def _person_http(base_url: str, headers: dict[str, str]) -> httpx.AsyncClient:
         while len(pools) >= _PERSON_POOL_LIMIT:
             stale = pools.pop(next(iter(pools)))
             asyncio.ensure_future(stale.aclose())
-        client = httpx.AsyncClient(base_url=base_url, headers=headers, timeout=120, trust_env=False)
+        client = _ledger_http(base_url, headers)
     pools[key] = client  # 最近用过的排到最后
     return client
 
 
 _APPLY_PATH = "/api/method/bizhub_erp.ledger_apply.apply"
-_APPLY_TIMEOUT_SECONDS = 600
 _PAGE_APPLY_PATH = "/api/method/bizhub_erp.ledger_apply.page_apply"
 # 网址里查询串超过这个长度就改用请求正文传条件（常见代理上限约 8KB，留出余量）。
 _MAX_QUERY_CHARS = 4000
@@ -463,9 +505,14 @@ class ErpClient:
         return _SITE_WRITE_REVISIONS.get(self._revision_key)
 
     async def _write(self, method: str, path: str, **kwargs: Any) -> Any:
+        from backend.kernel.runtime.public import current_acting_sources, forget_ledger_round_reads
+
         from .erpnext_replica import note_write
 
         note_write(self)
+        forget_ledger_round_reads()
+        if source := next((ref for ref in current_acting_sources() if ref.startswith(("wechat:", "mail:"))), ""):
+            kwargs["headers"] = {"X-BizHub-Source": source}  # 在办哪条消息：账本写进修改记录“因哪张单而改”（document_change.tell_why）
         changed = True
         try:
             response = await self._send(method, path, **kwargs)
@@ -478,35 +525,32 @@ class ErpClient:
             changed = False  # 服务明确拒收，事务未提交。
             raise
         finally:
+            forget_ledger_round_reads()  # 被拒收也作废：多半是手里的数已经旧了，重试前要现取
             if changed:
                 # 成功、超时或取消等待都可能已落账。其他处理在写入期间读到的旧值从这里起失效。
                 _SITE_WRITE_REVISIONS[self._revision_key] = object()
                 note_write(self)
 
     async def _read(self, method: str, path: str, **kwargs: Any) -> Any:
-        """只读的请求：握着写锁时同一把锁里一模一样的读只问一次（见 ``database.write_lock_read_memo``），交出去的是副本；
-        没握锁照常直接问。出错不记，下次照常再问。"""
+        """只读的请求：在 ``ledger_read_round`` 里，同一人一模一样的读只问一次，每次交出各自的一份；不在里面照常直接问。
+        出错的和空的结果不留，下次照常再问。"""
 
-        from copy import deepcopy
+        from backend.kernel.runtime.public import ledger_round_reads
 
-        from backend.database import write_lock_read_memo
-
-        lock_reads = write_lock_read_memo()
-        if lock_reads is None:
+        seen = ledger_round_reads()
+        if seen is None:
             return await self._send(method, path, **kwargs)
-        revision = self.write_revision
-        cached = lock_reads.get(self._revision_key)
-        if cached is None or cached[0] is not revision:
-            lock_reads[self._revision_key] = cached = (revision, {})
-        memo = cached[1]
-        # 同站不同服务账号不可共用事务内读缓存。
-        identity = digest({"auth": self._client.headers.get("Authorization", ""),
-                           "cookie": self._client.headers.get("Cookie", "")}, length=64)
-        key = json.dumps([identity, method, path, kwargs.get("params"), kwargs.get("json")],
-                         sort_keys=True, ensure_ascii=False, default=str)
-        if key not in memo:
-            memo[key] = await self._send(method, path, **kwargs)
-        return deepcopy(memo[key])
+        # 不同账号看得到的不一样，不能共用；同进程别的单子写过账（write_revision 变了）也重新问。
+        headers = self._client.headers
+        key = (self._revision_key, self.write_revision, headers.get("Authorization"), headers.get("Cookie"), method, path,
+               json.dumps([kwargs.get("params"), kwargs.get("json")], sort_keys=True, ensure_ascii=False, default=str))
+        if key in seen:
+            return json.loads(seen[key])
+        payload = await self._send(method, path, **kwargs)
+        found = isinstance(payload, dict) and (payload.get("data") or payload.get("docs") or payload.get("message"))
+        if found and not (found is payload.get("message") and isinstance(found, dict) and [] in found.values()):
+            seen[key] = json.dumps(payload)
+        return payload
 
     async def _send(self, method: str, path: str, *, write_target: str = "", binary: bool = False, **kwargs: Any) -> Any:
         from backend.database import note_external_call_in_write_lock
@@ -514,10 +558,11 @@ class ErpClient:
         unavailable = f"{write_target}暂时写不进 ERPNext" if write_target else "ERPNext 账本暂时不可用"
         note_external_call_in_write_lock("erpnext", f"{method} {path}")
         try:
-            response = await self._client.request(method, path, **kwargs)
+            response = await self._client.request(method, path, extensions={"trace": _watch_connect()}, **kwargs)
         except httpx.HTTPError as exc:
-            # 读超时等异常本身常不带文字：写明是哪类错误、哪个请求，免得只看到一句空的“连不上”。
-            raise LedgerUnavailable(f"{unavailable}：{type(exc).__name__}（{method} {path}）{exc}") from exc
+            # 读超时等异常本身常不带文字：写明停在哪一步、是哪类错误、哪个请求，免得只看到一句空的“连不上”。
+            stuck = _STUCK_AT.get(type(exc).__name__, "")
+            raise LedgerUnavailable(f"{unavailable}：{stuck}{type(exc).__name__}（{method} {path}）{exc}") from exc
         if response.status_code >= 400:
             try:
                 error_type = response.json().get('exc_type')
@@ -1012,7 +1057,7 @@ class ErpClient:
         if settings.generic_runtime and not preview and not self.replica_identity and current_acting_agent() != "duty_desk":
             raise LedgerError("通用预览没有本人确认及可核实的提交回执，禁止批量写账", status_code=403)
         send = self._send if preview else self._write
-        response = await send("POST", _PAGE_APPLY_PATH, timeout=_APPLY_TIMEOUT_SECONDS,
+        response = await send("POST", _PAGE_APPLY_PATH, timeout=_APPLY_TIMEOUT,
                               **({} if preview else {"write_target": "改单"}), json={
             "payload": json.dumps({**request, "preview": preview}, ensure_ascii=False, default=str)})
         message = response.get("message")
@@ -1058,7 +1103,7 @@ class ErpClient:
             # 一次办完的口子可能一次交上千行（切换当天那张重新包装单），等得比普通读取久；只放宽这一个请求。
             send = self._send if preview else self._write
             response = await send(
-                "POST", _APPLY_PATH, timeout=_APPLY_TIMEOUT_SECONDS,
+                "POST", _APPLY_PATH, timeout=_APPLY_TIMEOUT,
                 write_target="" if preview else write_target, json={"payload": json.dumps(body, ensure_ascii=False, default=str)},
             )
             message = response.get("message")
@@ -1133,6 +1178,9 @@ class ErpClient:
 # 原生“将来某时点变负”的报错：……needed in 仓库 on 2026-11-15 10:00:00 for <a href="/desk/stock-entry/MAT-STE-…">…</a>；
 # “现在就不够”的没有 “on … for …” 这一段。
 _FUTURE_NEGATIVE = re.compile(r'needed in .*? on (\d{4}-\d{2}-\d{2}(?: [\d:.]+)?) for <a href="/(?:desk|app)/([a-z-]+)/([^"]+)"')
+# 新装的公司不会碰到：以前装的、或自己又打开“同一单价”的，票价和收货价不同才停在这两句。
+_RATE_GAP = re.compile(r"Row #(\d+): Rate must be same as [\w ]+: ([^\s'\"]+)(?: \(([-\d.]+?)(?:\.0)? / ([-\d.]+?)(?:\.0)?\))?")
+_OVERBILL = re.compile(r"Item <strong>(.+?)</strong> in row\(s\) .+? billed more than <strong>(.+?)</strong>")
 _SHORT_NOW = re.compile(r'([\d.,]+) units of (?:Item )?(.+?) needed in (?:Warehouse )?(.+?) to complete this transaction\.')
 
 
@@ -1200,7 +1248,14 @@ def _server_message(response: httpx.Response) -> str:
             chosen = ([item for item in parsed if item.get("raise_exception")]
                       or [item for item in parsed if item.get("indicator") == "red"]
                       or [item for item in parsed if not item.get("alert")] or parsed)
-            return "；".join(str(item.get("message", "")) for item in chosen)[:500]
+            text = "；".join(str(item.get("message", "")) for item in chosen)
+            gaps = [f"第 {row} 行单价{f'是 {now}，' if now else ''}和前面那张单 {name} {f'上的 {old} ' if old else ''}不一样"
+                    for row, name, now, old in _RATE_GAP.findall(text)] or [
+                    f"“{item}”开的钱超过了前面那张单上的 {most}" for item, most in _OVERBILL.findall(text)]
+            if gaps:
+                text = ("；".join(gaps) + "。先核对单价和数量。采购票价真变了的，请老板到“定制 → 规则”"
+                        "关掉“整条采购流程保持同一单价”，再打开“收货成本跟着采购发票走”，然后重读这一条。")
+            return text[:500]
     return str(payload.get("exception") or payload.get("exc_type") or payload)[:500]
 
 
@@ -1501,13 +1556,16 @@ async def call_ledger_method(open_ledger, method: str, payload: Mapping[str, Any
     finally:
         await ledger.close()
     message = dict(message or {})
-    if message_ids and not preview and (docs := message.get("docs")):
+    if message_ids and not preview and (docs := message.get("docs") or (
+            method.endswith(".put_vat_invoice") and not message.get("kept_recorded") and {"vat": message.get("name")})):  # 只补票种、票状态的回执只有单号
         # 收付款、外协送回走账本自己的方法，不经上面那个一次办完的口子，以前没人把单挂回消息：记上了的收付款在消息页显示“不用记”，
-        # 点开也看不出记成了哪笔（#4795 走查）；外协送回再读一遍也认不出是记过的（#4985）。
+        # 点开也看不出记成了哪笔（#4795 走查）；外协送回再读一遍也认不出是记过的（#4985）。票登记了的，消息页写“没认出要记的业务”（#5203）；
+        # 票号冲突没入账的（``kept_recorded``）不挂。
         from .erpnext_attachments import link_source_messages
 
         await link_source_messages([("payment", "Payment Entry", message_ids), *(
-            (ref, "Subcontracting Receipt", message_ids) for ref in ("subcontracting_receipt", "next_subcontracting_receipt"))], docs)
+            (ref, "Subcontracting Receipt", message_ids) for ref in ("subcontracting_receipt", "next_subcontracting_receipt")), *(
+            (ref, "VAT Invoice", message_ids) for ref in ("vat", "vat_invoice"))], docs, message.get("cancelled") or ())
     return message
 
 

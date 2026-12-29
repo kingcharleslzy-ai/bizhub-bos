@@ -79,7 +79,7 @@ allowed-tools: search_doctypes get_doctype_schema list_documents get_document cr
 - 一位助手一张 Flow Agent。每栏怎么填、默认值、现成的三位，照目录里 `assistant` 那一段。
 - 答话的是 BizHub 自己的总管，不走官方的助手后台，也不会自己到点报。官方那边型号停用、没有钥匙、没有发信邮箱、官方派发停着，都是正常的：不用去配、不要去打开，也不要告诉人“还用不了”。
 - 型号没有特别要求就填“跟全公司一样”。
-- 谁能找它只看单子上勾的岗位（老板 System Manager、会计 BizHub 财务，其余见目录）。不要为了这个给人加 Flow User 岗位、改人的账号。
+- 谁能找它只看单子上勾的岗位（老板 BizHub 所有者、会计 BizHub 财务，其余见目录）。不要为了这个给人加 Flow User 岗位、改人的账号。
 - 工具只认两样：frappe/read_records（查账）、frappe/update（要改的先给人看）。别的勾上不起作用。
 
 ## 目录里没有的，用账本自带的设

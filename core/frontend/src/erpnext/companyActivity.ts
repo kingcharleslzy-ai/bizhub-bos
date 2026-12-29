@@ -7,6 +7,9 @@ import { COLUMN_DICTIONARY } from '@bizhub-desktop-profile/generated/columnDicti
 import { fieldEntry, isHiddenField } from '@/dataView'
 import { DOCUMENT_DETAIL_FIELDS, DOCUMENT_FIELDS, dutyCommentMeta, plainText } from './attention'
 import { sayDuty } from '@/utils/businessText'
+import { displayLedgerName } from '@/utils/salesDisplay'
+import { batchLabel } from '@bizhub-shared/presentationText'
+import { maskMoneyText } from '@/privacyMask'
 import { humanRemarks, sayStatus, viewListCall, viewSourceCall, type ReportReply } from './documents'
 import { SAYINGS, kindOfDelivery, kindOfInvoice, kindOfVat, sayRelated, toEvent, type DocEvent, type EventKind } from './sayings'
 
@@ -18,6 +21,8 @@ export interface ActivityEvent extends DocEvent {
   at: string
   doc: Record<string, any>
   related?: ActivityEvent[]
+  /** 同一件事的几张合成一条时，里面的每一张。 */
+  parts?: ActivityEvent[]
   version: ActivityVersion
   late: boolean
   facts: ActivityTable[]
@@ -42,6 +47,9 @@ interface ActivityRow {
   source_keys?: string[]
   /** 报表里补记那一组（1）还是当天（0）。 */
   late?: number
+  /** 上一条合成的里面的一张（1）。 */
+  indent?: number
+  party?: string
 }
 
 export function activityKind(doctype: string, doc: Record<string, any>): EventKind {
@@ -78,8 +86,8 @@ function projectedEvent(row: ActivityRow, late: boolean, native = row.native_doc
   const tags = row.activity_tags || []
   return {
     key: row.activity_ref, kind, doctype, name: doc.name || '', date, doc,
-    customer: base?.customer || '', customerName: base?.customerName || '',
-    text: row.headline || row.title, detail: tags.length ? tags.join(' · ') : base?.detail || '',
+    customer: base?.customer || '', customerName: base?.customerName || (native ? '' : row.party) || '',
+    text: (row.headline || row.title).replace(/[¥$€£] ?-?[\d,.]+/g, (money) => maskMoneyText(money)), detail: tags.length ? tags.join(' · ') : base?.detail || '',
     amount: native === row.native_document ? row.belt_amount ?? null
       : native?.doctype === row.native_document?.doctype ? null : base?.amount ?? null,
     tone: tags.length ? 'done' : base?.tone || 'info', note: tags.join(' · ') || base?.note || row.tag_label || row.title,
@@ -101,13 +109,18 @@ export function useDayActivity(day: string, { immediate = true } = {}) {
       return call<ReportReply<ActivityRow>>('frappe.desk.query_report.run', { report_name: report, filters: JSON.stringify(filters) })
     },
   })
-  const map = (row: ActivityRow, late: boolean) => ({
-    ...projectedEvent(row, late),
-    related: row.related_documents?.map((native) => projectedEvent(row, late, native)),
-  })
-  const rows = computed(() => resource.data.value?.result || [])
-  const events = computed(() => rows.value.filter((row) => !row.late).map((row) => map(row, false)))
-  const lateEvents = computed(() => rows.value.filter((row) => row.late).map((row) => map(row, true)))
+  const grouped = (late: boolean) => {
+    const list: ActivityEvent[] = []
+    for (const row of resource.data.value?.result || []) {
+      if (Boolean(row.late) !== late) continue
+      const event = { ...projectedEvent(row, late), related: row.related_documents?.map((native) => projectedEvent(row, late, native)) }
+      if (row.indent) (list[list.length - 1]!.parts ||= []).push(event)
+      else list.push(event)
+    }
+    return list
+  }
+  const events = computed(() => grouped(false))
+  const lateEvents = computed(() => grouped(true))
   const read = reactive({
     data: resource.data, loading: resource.initialLoading,
     error: computed(() => resource.error.value || resource.data.value?.message || null),
@@ -185,9 +198,9 @@ export function versionChanges(row: VersionRow, doctype = ''): { field: string; 
     // 有中文栏名的一栏一栏写“从什么改成什么”；没有中文名的（ERPNext 自带栏本站是英文）只记个数，不把程序栏名摆上页面。
     // 状态栏的值是 ERPNext 自带的英文（Draft、Return、Cancelled……）：走全站那一份状态中文对照。
     const say = (field: string, value: unknown) => (STATUS_FIELDS.has(field) && (typeof value === 'string' || typeof value === 'number')
-      ? sayStatus(value) || sayValue(value) : sayValue(value))
+      ? sayStatus(value) || sayValue(value) : sayValue(/remark|description/.test(field) ? humanRemarks(String(value ?? '')) : value))
     const named = real.map(([field, from, to]) => ({ field, label: fieldLabel(doctype, field), from: say(field, from), to: say(field, to) }))
-      .filter((change) => change.label !== change.field)
+      .filter((change) => change.label !== change.field && change.from !== change.to)
     const others = real.length - named.length
     const rows = (data.row_changed || []).length + (data.added || []).length + (data.removed || []).length
     return [
@@ -200,8 +213,10 @@ export function versionChanges(row: VersionRow, doctype = ''): { field: string; 
   }
 }
 
-const STATUS_FIELDS = new Set(['status', 'docstatus'])
-const SYSTEM_FIELDS = new Set(['modified', 'modified_by', 'creation', 'owner', 'idx', '_user_tags', '_comments', '_assign', '_liked_by'])
+const STATUS_FIELDS = new Set(['status', 'docstatus', 'tracking_status'])
+// 后四样跟着挂接算出来，改挂时中间会空一下，单列出来看着像有款没分。
+const SYSTEM_FIELDS = new Set(['modified', 'modified_by', 'creation', 'owner', 'idx', '_user_tags', '_comments', '_assign', '_liked_by',
+  'unallocated_amount', 'allocated_total', 'total_allocated_amount', 'base_total_allocated_amount'])
 
 /** 栏名说成中文：先看这类单据挂待办时登记的中文栏名，再看列名字典；都没有才写原名（ERPNext 自带栏名本站是英文，没有中文）。 */
 export function fieldLabel(doctype: string, field: string) {
@@ -210,10 +225,18 @@ export function fieldLabel(doctype: string, field: string) {
   return own || fieldEntry(COLUMN_DICTIONARY, field)?.entry.label || field
 }
 
+/** 内部编码（小写字母打头、带下划线或冒号，或只是一个英文词；网址、邮箱不算）当空的说，认法和账本动态那份 `_said_changes` 一样。 */
+const sayable = (value: unknown) => {
+  const text = String(value ?? '')
+  // 批次只说编号；人民币不写 CNY；自带的英文分组说中文。为什么：修改记录里存的是原值，不说一遍就把内部编码摆上卡片（#5196）。
+  if (/^BOS-INV-|^\S+@\d+$/.test(text)) return batchLabel({ name: text }, '')
+  return /^(?:[a-z][\w%./=-]*[_:](?!\/\/)[^\s@]*|[a-z]{3,})$/.test(text) ? '' : displayLedgerName(text.replace(/^CNY (?=-?[\d,.]+$)/, ''))
+}
+
 /** 0、空、没填算一样；“0:00:00”和“00:00:00”这类只差补零的时刻算一样。 */
 function sameValue(from: unknown, to: unknown) {
   const norm = (value: unknown) => {
-    const text = value === null || value === undefined ? '' : String(value).trim()
+    const text = sayable(value).trim()
     if (text === '' || /^0+(?:\.0+)?$/.test(text)) return ''
     return /^\d{1,2}:\d{2}(?::\d{2})?/.test(text) ? text.replace(/^(\d):/, '0$1:') : text
   }
@@ -221,7 +244,7 @@ function sameValue(from: unknown, to: unknown) {
 }
 
 function sayValue(value: unknown) {
-  const text = value === null || value === undefined || value === '' ? '空' : String(value)
+  const text = sayable(value) || '空'
   return text.length > 30 ? `${text.slice(0, 30)}…` : text
 }
 
@@ -286,7 +309,11 @@ function sayOldChange(text: string): string {
   return `${why}${what && `。${what}`}`
 }
 
-/** 读单、值班台写的说明给人看：一行一行过共用去杂字（documents.ts 的 humanRemarks），内部单号、来源标记、程序代号不上页面。 */
+/** 读单、值班台写的说明给人看：一行一行过共用去杂字（documents.ts 的 humanRemarks），内部单号、来源标记、程序代号不上页面。
+ *  改单留言里“栏名 从→成”的内部编码当空的说，两头都空的那一栏不说。 */
 export function eventPlainText(html: string | null | undefined) {
-  return sayDuty(sayOldChange(plainText(String(html || '')))).split('\n').map((line) => humanRemarks(line)).filter(Boolean).join('\n')
+  const text = sayDuty(sayOldChange(plainText(String(html || ''))))
+    .replace(/(Stores|Main|[\u4e00-\u9fff]) - [A-Z]{2,5}(?![\w-])/g, (_, name) => displayLedgerName(name)) // 仓库、科目后面的公司代号
+    .replace(/(?<= )([^\s；→]+)→([^\s；]+)/g, (_, from, to) => `${sayable(from) || '空'}→${sayable(to) || '空'}`).replace(/[^；。\n]* 空→空(?:；|$)/gm, '')
+  return text.split('\n').map((line) => humanRemarks(line)).filter(Boolean).join('\n')
 }

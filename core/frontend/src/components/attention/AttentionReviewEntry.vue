@@ -61,7 +61,9 @@ async function settle(action: 'apply_as_is' | 'edit' | 'create_party' | 'ignore_
   try {
     const result = await executeAttentionAction(props.itemKey, action, undefined, action === 'edit' || action === 'create_party' ? edits.value : undefined)
     if (result?.status !== 'applied' || !result.readback?.formal_readback_verified) {
-      error.value = result?.reasons?.join('\n') || '还没记上，缺的写在上面，补好再点一次。'
+      // 待审单跟着改写了的，缺什么重读后在上面；整件撤回的，上面还是旧的，在这里说。对账单再核一遍就是为了往下走，不说没办成。
+      const button = entry.value?.confirm ? '' : { apply_as_is: '按原样入账', edit: '按改过的入账', create_party: '建档并记这张单', ignore_source: '不入账', reread: '重读' }[action]
+      error.value = (button && `“${button}”没办成：`) + (result?.status === 'still_blocked' && result.reasons?.join('\n') || '还没记上，缺的写在上面，补好再点一次。')
       await load(true)
       return
     }

@@ -67,8 +67,6 @@ async function openForm(action: Action) {
     checking.value = false
   }
 }
-const toVat = computed(() => ({ path: '/procurement/invoices', query: { supplier: supplier.value } }))
-const toPayments = computed(() => ({ path: '/procurement', query: { section: 'payments', supplier: supplier.value } }))
 const externalReference = computed(() => payment.value?.reference_no || purchase.value?.bill_no || '')
 
 function receivingLinks() {
@@ -220,8 +218,6 @@ function saved() {
             <UiButton :disabled="checking || !receipts?.data || !!receipts.error" @click="openForm('received')">
               {{ receipts?.data?.length ? '改到货日' : '登记收货' }}
             </UiButton>
-            <RouterLink v-if="isPurchase" :to="toPayments">去付款挂接</RouterLink>
-            <RouterLink v-if="isPurchase" :to="toVat">查看进项税票</RouterLink>
           </template>
           <UiButton v-if="purchase && receiptDoc && !purchase.is_return && purchase.status !== 'Closed' && Number(purchase.per_billed || 0) < 100"
             :disabled="checking" @click="openForm('price')">开应付单</UiButton>

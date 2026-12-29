@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { toast } from 'frappe-ui'
+import { call, toast } from 'frappe-ui'
 import { NATIVE_DOC_RULES } from '@bizhub-desktop-profile/pageConfig'
 import UiLinkPicker from '@/components/ui/UiLinkPicker.vue'
 import UiButton from '@/components/ui/UiButton.vue'
@@ -12,14 +12,16 @@ import AmendSalesPriceForm from './AmendSalesPriceForm.vue'
 import AmendPurchasePriceForm from './AmendPurchasePriceForm.vue'
 import { erpnextBoot } from '../session'
 import { fmtMoney } from '@/utils/salesDisplay'
-import { writeReady } from './gate'
+import { pageWrite, writeReady } from './gate'
 import FieldError from '@/components/ui/FieldError.vue'
 import { focusFirst, useFormGuard, vClamp } from '@/utils/formGuard'
-import { blockedByFollowing, bookedAsPair, bookedTogether, canEditType, clearableNumber, customerDraft, editableStatus, errorText, execute, fieldId, fields, followingDocs, moneyForm, needsAmendment, numeric, readDoc, readLayoutFor, type Layout, safeText, valueOf,
+import { blockedByFollowing, bookedAsPair, bookedTogether, canCreate, canEditType, clearableNumber, newDraft, editableStatus, errorText, execute, fieldId, fields, followingDocs, moneyForm, needsAmendment, numeric, readDoc, readLayoutFor, type Layout, safeText, valueOf,
   type Change, type Field, type Mode, type NativeDoc, type Progress } from './nativeDocOps'
 
-const props = defineProps<{ doctype: string; name?: string; label?: string; view?: boolean; readonly?: boolean }>()
-const emit = defineEmits<{ saved: [name: string] }>()
+const props = defineProps<{ doctype: string; name?: string; label?: string; view?: boolean; readonly?: boolean
+  /** 不画自己的按钮，由外面调 show() 打开；带的字先填进名称。 */
+  quiet?: boolean; seed?: string }>()
+const emit = defineEmits<{ saved: [name: string, title?: string] }>()
 const open = ref(false)
 const viewing = ref(false)
 const doc = ref<NativeDoc>()
@@ -30,7 +32,14 @@ const preview = ref(false)
 const progress = ref<Progress>({})
 const mode = ref<Mode>('edit')
 const values = ref<Record<string, string>>({})
-const editable = computed(() => !props.readonly && writeReady.value && canEditType(props.doctype))
+// 新建看本人在账本里有没有新建权；没有就不出按钮，不让人填完才被拒。手机不办理改账，新建档案不动账，照样能办。
+const mayCreate = ref<boolean>()
+watch(() => !props.name && canCreate(props.doctype) && pageWrite.value, async ask => {
+  mayCreate.value = ask ? Boolean((await call<{ has_permission: boolean }>('frappe.client.has_permission',
+    { doctype: props.doctype, docname: '', perm_type: 'create' }).catch(() => null))?.has_permission) : undefined
+}, { immediate: true })
+const editable = computed(() => !props.readonly && canEditType(props.doctype) && (props.name ? writeReady.value : Boolean(mayCreate.value)))
+const denied = computed(() => mayCreate.value === false)
 const layout = ref<Layout[]>([])
 const definition = computed(() => doc.value ? fields(doc.value, layout.value, values.value) : { result: [], problem: '' })
 const form = computed(() => definition.value.result)
@@ -117,7 +126,7 @@ function openPanel() {
     open.value = true
   } else void show()
 }
-async function show() {
+async function show(seed = props.seed) {
   viewing.value = false
   if (progress.value.written) { open.value = true; return }
   const id = ++generation
@@ -133,7 +142,7 @@ async function show() {
   guard.reset()
   void loadReceivers()
   try {
-    const fresh = props.name ? await readDoc(props.doctype, props.name) : await customerDraft()
+    const fresh = props.name ? await readDoc(props.doctype, props.name) : await newDraft(props.doctype)
     if (generation !== id) return
     const meta = await readLayoutFor(fresh)
     if (generation !== id) return
@@ -142,15 +151,17 @@ async function show() {
     doc.value = fresh
     price.value = moneyForm(fresh.doctype)
     values.value = Object.fromEntries(fields(fresh, meta, {}).result.map(f => [fieldId(f), valueOf(fresh, f)]))
+    if (!props.name && seed) values.value[`doc:${props.doctype.toLowerCase()}_name`] = seed
   } catch (e) { if (generation === id) error.value = errorText(e) }
   finally { if (generation === id) busy.value = false }
 }
 watch(() => [props.name, props.doctype, erpnextBoot.value], () => { generation++; progress.value = {}; open.value = false; busy.value = false })
+const names = ref<Record<string, string>>({})  // 选中的那项在列表里叫什么，预览照着写
 function display(f: Field, value: string) {
   if (f.type === 'checkbox' && f.key !== 'disabled') return value === '1' ? '是' : '否'
   if (f.type === 'checkbox') return value === '1' ? '停用归档' : '启用中'
   if (f.options) return f.options[value]?.label || value || f.emptyLabel
-  return safeText(value) || '空'
+  return safeText((f.link && names.value[value]) || value) || '空'
 }
 async function confirm() {
   if (busy.value || !editable.value || !doc.value || !valid.value || !preview.value) return
@@ -168,7 +179,7 @@ async function confirm() {
     const saved = await execute(doc.value, mode.value, changes.value, reason.value.trim(), progress.value, mode.value === 'cancel' ? together.value : [])
     progress.value = {}
     open.value = false
-    emit('saved', saved.name)
+    emit('saved', saved.name, String(saved[`${props.doctype.toLowerCase()}_name`] || saved.name))
   } catch (e) {
     const written = progress.value.written
     // 账本不让动，是因为后面还有单：说清是哪几张、怎么办，不只说“没通过”。
@@ -180,17 +191,18 @@ async function confirm() {
   } finally { busy.value = false }
 }
 function finished() { open.value = false; emit('saved', props.name || '') }
+defineExpose({ editable, denied, show })
 </script>
 
 <template>
-  <UiButton v-if="editable || view" @click="openPanel">{{ view ? label || '查看原单' : summary }}</UiButton>
+  <UiButton v-if="!quiet && (editable || view)" @click="openPanel">{{ view ? label || '查看原单' : summary }}</UiButton>
   <UiDetailPanel v-if="open" open :title="viewing ? DOCUMENT_LABELS[doctype] || '查看原单' : view ? '更正或作废' : summary" @close="!busy && (open = false)">
-    <ErpnextDocumentContents v-if="viewing && name" :doctype="doctype" :name="name" :can-edit="editable" @edit="show" />
+    <ErpnextDocumentContents v-if="viewing && name" :doctype="doctype" :name="name" :can-edit="editable" @edit="show()" />
     <p v-if="busy" role="status">正在处理…</p>
     <p v-if="error" class="write-panel__error" role="alert">{{ error }}</p>
-    <UiButton v-if="!viewing && !doc && !busy" @click="show">重新读取</UiButton>
+    <UiButton v-if="!viewing && !doc && !busy" @click="show()">重新读取</UiButton>
     <section v-if="!viewing && doc && editable" ref="root" class="write-panel">
-      <p>{{ !doc.name ? '新建客户资料' : ['已保存', '已提交', '已作废'][doc.docstatus] }}</p>
+      <p v-if="doc.name">{{ ['已保存', '已提交', '已作废'][doc.docstatus] }}</p>
       <fieldset v-if="editable && canCancel && !preview" :disabled="busy">
         <label>办理事项<select v-model="mode">
           <option value="edit">更正单据</option>
@@ -213,7 +225,7 @@ function finished() { open.value = false; emit('saved', props.name || '') }
           <template v-if="mode === 'edit'">
             <label v-for="f in form" :key="fieldId(f)">{{ f.extra ? '企业必填补充项 · ' : '' }}{{ f.label }}
               <span v-if="f.readonly">{{ display(f, valueOf(doc, f)) }}（只读）</span>
-              <UiLinkPicker v-else-if="f.link" :model-value="values[fieldId(f)] ?? valueOf(doc, f)" @update:model-value="values[fieldId(f)] = $event" :doctype="f.link" include-services :company="String(doc.company || erpnextBoot?.default_company || '')" :aria-label="f.label" v-bind="guard.bind(fieldId(f))" />
+              <UiLinkPicker v-else-if="f.link" :model-value="values[fieldId(f)] ?? valueOf(doc, f)" @update:model-value="values[fieldId(f)] = $event" @picked="names[$event.value] = $event.label" :doctype="f.link" include-services :money="doctype === 'Bank Account'" :company="String(doc.company || erpnextBoot?.default_company || '')" :aria-label="f.label" v-bind="guard.bind(fieldId(f))" />
               <select v-else-if="f.type === 'checkbox'" v-model="values[fieldId(f)]" v-bind="guard.bind(fieldId(f))"><option value="0">{{ f.key === 'disabled' ? '启用中' : '否' }}</option><option value="1">{{ f.key === 'disabled' ? '停用归档' : '是' }}</option></select>
               <select v-else-if="f.options" v-model="values[fieldId(f)]" v-bind="guard.bind(fieldId(f))">
                 <option value="">{{ f.emptyLabel || '未指定' }}</option>

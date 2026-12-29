@@ -96,7 +96,9 @@ const tab = computed<Tab>(() => {
   const named = !value && route.query.sel ? board.items.value.find((item) => item.key === String(route.query.sel)) : undefined
   const namedTab = named ? board.tabOf(named, withTodo.value) : null
   if (namedTab) return namedTab
-  return withTodo.value ? 'todo' : 'anomaly'
+  // 带着模块或搜索词进来的（各模块“异常”、卡片上的“查异常”），停在第一个有东西的标签；从左侧菜单直接进来的不换。
+  const filled = props.module || route.query.m || needle.value ? tabs.value.find((item) => item.count)?.key : ''
+  return (filled || tabs.value[0]!.key) as Tab
 })
 function selectTab(value: string) {
   const query: Record<string, unknown> = { ...route.query, tab: value }
@@ -418,14 +420,14 @@ async function settleReview(item: AttentionItem, actionId: string) {
   try {
     const result = await executeAttentionAction(action.key, actionId)
     if (result?.status !== 'applied' || !(result.readback?.verified ?? result.readback?.formal_readback_verified)) {
-      throw new Error('正式记录还没确认办结，这条待审仍保留。')
+      throw new Error(result?.reasons?.length ? `${result.reasons.map(readable).join('')}把缺的写一句交给记账员，补好就记。` : '账上没核到结果，这条还留着。')
     }
     settledReviews.value = new Set([...settledReviews.value, action.key])
     toast.success(actionId === 'apply_as_is' ? '已入账，已核对正式记录。' : '已跳过，待审已结案。')
     void board.reload().catch(() => {})
   } catch (reason) {
     failed.value = true
-    message.value = actionError(reason) || '这次没办成，请刷新后再试。'
+    message.value = `“${actionId === 'apply_as_is' ? '按建议记' : '跳过不用记'}”没办成：${actionError(reason) || '请刷新后再试。'}`
     void board.reload().catch(() => {})
   } finally {
     busy.value = false
@@ -543,7 +545,7 @@ onBeforeUnmount(() => {
     <div class="attention-workbench__bar">
       <UiTabs v-if="!historyMode" :tabs="tabs" :model-value="tab" aria-label="要你处理的、异常、关注" @update:model-value="selectTab" />
       <div class="attention-workbench__tools">
-        <BusinessSearchField v-model="search" class="attention-workbench__search" :placeholder="tab === 'todo' && !historyMode ? '搜要你处理的事' : '搜规则、对象、说明'" />
+        <BusinessSearchField v-model="search" live class="attention-workbench__search" :placeholder="tab === 'todo' && !historyMode ? '搜要你处理的事' : '搜规则、对象、说明'" />
         <select
           v-if="ruleOptions.length && (tab !== 'todo' || historyMode)"
           class="attention-workbench__rule"

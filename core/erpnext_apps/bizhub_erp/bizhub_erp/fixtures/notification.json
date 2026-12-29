@@ -41,23 +41,22 @@
   },
   {
     "doctype": "Notification",
-    "name": "BizHub 收付款按先后也挂不下",
-    "enabled": 0,
+    "name": "BizHub 付款可能多付了",
+    "enabled": 1,
     "channel": "System Notification",
     "notification_type": "Alert",
     "document_type": "Payment Entry",
-    "event": "Days After",
-    "date_changed": "creation",
-    "days_in_advance": 1,
+    "event": "Method",
     "condition_type": "Python",
-    "condition": "doc.docstatus == 1 and doc.party and (doc.unallocated_amount or 0) >= 0.01 and ((doc.payment_type == 'Receive' and doc.party_type == 'Customer') or (doc.payment_type == 'Pay' and doc.party_type == 'Supplier' and not doc.party_held))",
-    "subject": "BizHub 收付款按先后也挂不下｜{{ doc.name | e }}",
+    "condition": "doc.docstatus == 1 and doc.payment_type == 'Pay' and doc.party_type == 'Supplier' and (doc.unallocated_amount or 0) >= 0.01 and doc.paid_in_full_again and not doc.party_held",
+    "subject": "BizHub 付款可能多付了｜{{ doc.name | e }}",
     "message_type": "Plain Text",
-    "message": "对方 {{ (doc.party_name or doc.party) | e }}，{{ '收款' if doc.payment_type == 'Receive' else '付款' }}日 {{ doc.posting_date }}，还有 {{ '%.2f' | format(doc.unallocated_amount) }} 元没有{{ '销售单' if doc.payment_type == 'Receive' else '采购应付单' }}可挂（多付或{{ '预收' if doc.payment_type == 'Receive' else '预付' }}），请核对这家的总数。",
+    "message": "{{ doc.posting_date }} 付给 {{ (doc.party_name or doc.party) | e }} 的 {{ '%.2f' | format(doc.paid_amount) }} 元正好是整张采购单的钱，那张单先前已经抵过一部分，剩 {{ '%.2f' | format(doc.unallocated_amount) }} 元没处挂。是不是多付了？",
     "recipients": [
       {
-        "receiver_by_role": "Accounts User"
+        "receiver_by_document_field": "记账员"
       }
-    ]
+    ],
+    "method": "ask_overpaid"
   }
 ]

@@ -308,7 +308,7 @@ _PLATFORM_DEFAULTS = {
     "open_mail_review_statuses": (),
     "read_module_permissions": {
         "wechat": "messages.review", "message_platform": "messages.review", "source_ingress": "messages.review",
-        "platform": "messages.review", "system": "alerts.read", "ops": "operations.read",
+        "platform": "messages.review", "system": "alerts.read", "ops": "operations.read", "procurement": "procurement.read",
     },
 }
 

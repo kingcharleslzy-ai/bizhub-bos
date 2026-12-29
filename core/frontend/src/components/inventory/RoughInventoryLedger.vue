@@ -2,7 +2,6 @@
 import { PRODUCTION_PAGE_CONFIG, OBJECT_PROFILE_LABELS } from '@bizhub-desktop-profile/pageConfig'
 import { computed, toRef } from 'vue'
 import { tagCategoryOfText } from '@bizhub-shared/businessIcons'
-import UiButton from '@/components/ui/UiButton.vue'
 import InventoryLedgerFrame from '@/components/InventoryLedgerFrame.vue'
 import InventoryAsOfPicker from '@/components/InventoryAsOfPicker.vue'
 import MonthFoldList from '@/components/MonthFoldList.vue'
@@ -142,9 +141,6 @@ const showCount = computed(() => current('count') === '1')
     :calc-open="calcOpen" :calc-title="`${cfg.title}结存构成`" :calc-subtitle="date"
     @apply-search="update({ q: draft.trim(), sel: undefined })" @clear-search="update({ q: undefined, sel: undefined })"
     @open-calc="update({ calc: '1' })" @close-calc="update({ calc: undefined })" refresh :refreshing="refreshing" @refresh="refresh">
-    <template #actions>
-      <UiButton variant="secondary" to="/inventory/stocktake">盘点记录</UiButton>
-    </template>
     <template #filters>
       <template v-if="!search">
         <UiTabs v-if="segments.length" :tabs="segments" :model-value="segment" :aria-label="`${cfg.title}类别`" @update:model-value="update({ tab: $event, kind: undefined, section: undefined, sel: undefined })" />
@@ -209,7 +205,7 @@ const showCount = computed(() => current('count') === '1')
             <strong>{{ rows.filter((row) => sizeOf(row.batch) === choice.value).length }} {{ piece }}</strong>
           </li>
         </ul>
-        <RouterLink class="inv-text-button" to="/processing">领料与出片台账</RouterLink>
+        <RouterLink class="inv-text-button" to="/processing/monthly">按月领料和出片</RouterLink>
         <span aria-hidden="true"> · </span>
         <button v-if="groupsForCount.length" class="inv-text-button" type="button" @click="update({ count: showCount ? undefined : '1' })">看最近盘点对照</button>
         <StocktakeComparison v-if="showCount && groupsForCount.length" :key="segment" :groups="groupsForCount" :date="date"

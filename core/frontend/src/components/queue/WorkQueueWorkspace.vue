@@ -6,10 +6,10 @@ export { sortWorkQueueRows, type WorkQueueColumn, type WorkQueueColumnRole, type
 // 在制队列（唯一通用形态骨架）：页头与品类切换 → 汇总条 → 状态分段＋搜索＋排序 → 可选图例 → 唯一在制队列表（DataView + 工序进度条）→ 右侧抽屉。
 // 列、说法、品类标签、状态含义、工序顺序全部由企业配置传入，通用骨架内不含任何企业专属词。
 import { computed, ref, useSlots, watch } from 'vue'
-import { RouterLink } from 'vue-router'
 import DataView from '@/components/DataView.vue'
 import EmptyState from '@/components/EmptyState.vue'
 import StageSequenceInline from '@/components/production/StageSequenceInline.vue'
+import UiButton from '@/components/ui/UiButton.vue'
 import UiFilterBar from '@/components/ui/UiFilterBar.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
 import UiSearchToggle from '@/components/ui/UiSearchToggle.vue'
@@ -110,7 +110,7 @@ const fmtMonthDay = (value?: string | null) => {
     <UiFilterBar label="队列筛选" refresh :refreshing="refreshing" @refresh="refresh">
       <template #lead>
         <UiTabs v-if="segment && segmentTabs.length" :tabs="segmentTabs" :model-value="segment" @update:model-value="emit('segment', $event)" />
-        <UiSearchToggle v-model="search" v-model:open="searchOpen" label="搜索队列" placeholder="搜索队列" @submit="search = search.trim()" @clear="search = ''" />
+        <UiSearchToggle v-model="search" v-model:open="searchOpen" label="搜索队列" placeholder="搜索队列" live @clear="search = ''" />
       </template>
       <template #end>
         <UiTabs v-model="sort" :tabs="sortTabs" aria-label="队列排序" />
@@ -178,10 +178,7 @@ const fmtMonthDay = (value?: string | null) => {
               <span class="work-queue__secondary work-queue__num">{{ row.dateLabel }}</span>
             </template>
             <template v-if="hasBuiltinRole('follow')" #[`cell-${col('follow')!.field}`]="{ row }">
-              <span @click.stop @keydown.stop>
-                <UiTag v-if="row.risk" meaning="notice">{{ row.risk }}</UiTag>
-                <RouterLink v-if="row.link" class="work-queue__link" :to="row.link.to">{{ row.link.label }}</RouterLink>
-              </span>
+              <UiButton v-if="row.todo" variant="link" :to="{ path: '/messages/attention', query: { sel: row.todo } }" @click.stop @keydown.stop><UiTag meaning="notice">{{ row.risk }}</UiTag></UiButton>
             </template>
           </DataView>
         </template>
@@ -216,7 +213,5 @@ const fmtMonthDay = (value?: string | null) => {
 .work-queue__secondary { color: var(--ds-secondary); }
 .work-queue__secondary small { display: block; color: var(--ds-muted); font-size: var(--ds-fs-tag); }
 .work-queue__badges { display: flex; flex-wrap: wrap; gap: var(--ds-space-1); }
-.work-queue__link { margin-left: 6px; color: var(--ds-secondary); font-size: var(--ds-fs-caption); text-decoration: underline; text-decoration-color: var(--ds-line-strong); text-underline-offset: 3px; white-space: nowrap; }
-.work-queue__link:hover { color: var(--ds-text); }
 @media (prefers-reduced-motion: reduce) { .work-queue__body { animation: none; } }
 </style>

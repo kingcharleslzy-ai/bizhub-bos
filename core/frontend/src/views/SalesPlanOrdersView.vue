@@ -12,10 +12,10 @@ import UiTabs from '../components/ui/UiTabs.vue'
 import UiTag from '../components/ui/UiTag.vue'
 import ReadBlock from '../erpnext/ReadBlock.vue'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
-import { fileHref, useDocumentFiles } from '@/erpnext/documents'
+import { SYSTEM_COPY, fileHref, useDocumentFiles } from '@/erpnext/documents'
 import { useScopedRead } from '../erpnext/documents'
 import { includesSearch, isPendingOrderLine, itemLabel, isPlanOrder, orderLineTag, salesOrderLines, useOrders, type SalesOrder, type SalesOrderLine } from '../erpnext/sales'
-import { fmtMoney, fmtNumber } from '@/utils/salesDisplay'
+import { fmtMoney, fmtNumber, sayUom } from '@/utils/salesDisplay'
 import { PLAN_ORDER_CONFIG } from '@bizhub-desktop-profile/pageConfig'
 import '../erpnext/sales-ledger.css'
 
@@ -26,7 +26,7 @@ const originals = useScopedRead(() => '', () => useDocumentFiles('Sales Order', 
 const sourceFiles = computed(() => {
   const map = new Map<string, NonNullable<NonNullable<typeof originals.value>['data']>>()
   for (const file of originals.value?.data || []) {
-    if (!file.attached_to_name || !fileHref(file)) continue
+    if (!file.attached_to_name || !fileHref(file) || SYSTEM_COPY.test(file.file_name)) continue
     const attached = map.get(file.attached_to_name) || []
     attached.push(file)
     map.set(file.attached_to_name, attached)
@@ -39,7 +39,8 @@ const segments = [
 ]
 // 老地址 ?status=all&state=closed|cancelled 照样认成“已关闭”“已取消”。
 const segment = computed(() => route.query.status === 'all' && (route.query.state === 'closed' || route.query.state === 'cancelled') ? String(route.query.state)
-  : segments.some((tab) => tab.key === route.query.status) ? String(route.query.status) : 'due')
+  : segments.some((tab) => tab.key === route.query.status) ? String(route.query.status)
+    : allLines.value.some((line) => line.status === 'due') || !allLines.value.some((line) => line.status === 'scheduled') ? 'due' : 'scheduled')
 const query = ref(String(route.query.q || ''))
 watch(() => route.query.q, (value) => { query.value = String(value || '') })
 const active = ref<SalesOrderLine | null>(null)
@@ -78,7 +79,7 @@ const segmentTabs = computed(() => segments.map((tab) => ({
 const lineFulfillment = (line: SalesOrderLine) => (
   !line.item.item_name && !line.item.description && !line.planned && !line.shipped
     ? ''
-    : `${fmtNumber(line.shipped, 3, 'NaN')} / ${fmtNumber(line.planned, 3, 'NaN')} ${line.item.uom || ''}`.trim()
+    : `${fmtNumber(line.shipped, 3, 'NaN')} / ${fmtNumber(line.planned, 3, 'NaN')} ${sayUom(line.item.uom)}`.trim()
 )
 const batchMetaOf = (item: SalesOrderLine['item']) => [
   item.bizhub_customer_order_line ? `客户订单行 ${item.bizhub_customer_order_line}` : '',
@@ -102,7 +103,7 @@ const tableRows = computed(() => (segment.value === 'all' ? allLines.value : all
     customer_name: line.order.customer_name,
     product_name: itemLabel(line.item) || '—',
     fulfillment_text: lineFulfillment(line),
-    source_label: sourceFiles.value.has(line.order.name) ? '有下单原件' : '点开查原件',
+    source_label: sourceFiles.value.has(line.order.name) ? '有原件' : '',
     status: line.status === 'due' ? (line.shipped > 0 ? 'partial' : 'pending') : line.undated ? 'undated' : line.status,
     lineStatus: line.status,
     undated: line.undated,
@@ -166,9 +167,7 @@ function clearFilters() {
             {{ row.fulfillment_text }}
           </template>
           <template #cell-source_label="{ row }">
-            <span v-if="channelLabel(row.order)" class="desktop-sales-note">{{ channelLabel(row.order) }} · </span>
-            <UiButton v-if="sourceFiles.has(row.order.name)" variant="link" @click.stop="openLine(row.line)" @keydown.stop>原消息</UiButton>
-            <span v-else class="desktop-sales-note">点开查原件</span>
+            <span class="desktop-sales-note">{{ [channelLabel(row.order), row.source_label].filter(Boolean).join(' · ') }}</span>
           </template>
         </DataView>
         <UiButton v-if="orders.hasNextPage" :disabled="orders.loading" @click="orders.next()">读取更多订单</UiButton>
@@ -180,7 +179,7 @@ function clearFilters() {
           <dt>下单日</dt><dd>{{ active.order.transaction_date }}</dd>
           <dt>{{ showFullOrder ? '整单交期' : '本批交期' }}</dt><dd>{{ (showFullOrder ? active.order.delivery_date : active.due) || '未定' }}</dd>
           <template v-if="!showFullOrder && activeBatchMeta"><dt>批次行号</dt><dd>{{ activeBatchMeta }}</dd></template>
-          <template v-if="!showFullOrder && activePending"><dt>待发剩余</dt><dd>{{ fmtNumber(active.remaining, 3, 'NaN') }} {{ active.item.uom }}</dd></template>
+          <template v-if="!showFullOrder && activePending"><dt>待发剩余</dt><dd>{{ fmtNumber(active.remaining, 3, 'NaN') }} {{ sayUom(active.item.uom) }}</dd></template>
           <dt v-if="active.order.po_no">客户订单号</dt><dd v-if="active.order.po_no">{{ active.order.po_no }}</dd>
         </dl>
         <table v-if="!showFullOrder">
@@ -199,7 +198,7 @@ function clearFilters() {
               <td>{{ itemLabel(active.item) || '—' }}<small v-if="activeBatchMeta">{{ activeBatchMeta }}</small></td>
               <td>{{ active.due || '未定' }}</td>
               <td>{{ lineFulfillment(active) || '—' }}</td>
-              <td v-if="activePending">{{ fmtNumber(active.remaining, 3, 'NaN') }} {{ active.item.uom }}</td>
+              <td v-if="activePending">{{ fmtNumber(active.remaining, 3, 'NaN') }} {{ sayUom(active.item.uom) }}</td>
               <td v-if="active.item.rate != null">{{ fmtMoney(active.item.rate) }}</td>
               <td v-if="active.item.amount != null">{{ fmtMoney(active.item.amount) }}</td>
             </tr>

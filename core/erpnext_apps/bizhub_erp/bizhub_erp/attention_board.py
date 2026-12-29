@@ -416,6 +416,18 @@ def desk_away(now, owner, desk) -> bool:
 	return control.get("state") == "paused" or beat.get("failure_category") in _AWAY_CAUSES or not last or now - last > DUTY_LEASE
 
 
+@frappe.whitelist(methods=["GET"])
+def receivers() -> dict:
+	"""一件事能交给谁：在用的老板和财务，每人只回登录名和姓名。
+
+	按岗位挑人要读得到整张账号表（手机、生日、最后登录都在里面），老板岗位没有也不该有，所以由这里挑好了回。"""
+	from bizhub_erp.api import active_role_recipients
+
+	frappe.only_for((OWNER_ROLE, "System Manager"))
+	return {key: frappe.get_all("User", filters={"name": ["in", active_role_recipients([role], required=False)]},
+		fields=["name", "full_name"], order_by="name asc") for key, role in (("owners", OWNER_ROLE), ("finance", "BizHub 财务"))}
+
+
 @frappe.whitelist()
 def hand_over(todo: str, to: str, words: str) -> str:
 	"""老板把一件待办连同他的话交给 ``to``（收回来就是交给他自己），按点的人本人的权限一次办完；网页按钮、总管确认卡同一处。
@@ -423,12 +435,22 @@ def hand_over(todo: str, to: str, words: str) -> str:
 	官方“分派”会另开一条待办，这里要改派原来那条（来回说的话都挂在上面），它顺手共享来件那一步就得自己补：邮件只有
 	绑了那个邮箱的人看得到，不共享，接手的人连是哪封都不知道（#4823）。"""
 	from frappe.desk.form.utils import add_comment
-	from frappe.share import add as share
+	from frappe.share import add
+	from bizhub_erp.api import active_role_recipients
+
+	def share(name):
+		# 照官方“分派”：接手的人凭岗位看得到的不用再共享，老板岗位没有“共享”权限也交得出去；要共享的由官方核点的人自己有没有权（#5206）。
+		if frappe.db.get_value("Communication", name, "communication_medium") == "Email" or not frappe.has_permission(
+				"Communication", "read", name, user=to):
+			add("Communication", name, to, read=1, write=1)
 
 	user = frappe.session.user
 	if user != "Administrator" and user not in owner_users():
 		frappe.throw("只有老板能把事交出去", frappe.PermissionError)
+	if to != user and to not in active_role_recipients([OWNER_ROLE, "BizHub 财务", *_DUTY_ROLES], required=False):
+		frappe.throw("只能交给在用的老板、财务或值班台", frappe.PermissionError)
 	doc = frappe.get_doc("ToDo", todo, for_update=True)
+	doc.check_permission("write")  # 要在改派之前核：派了以后“谁派的”是他自己，存盘时官方就放行了（#5206）
 	if doc.status != "Open":
 		frappe.throw("这件事已经关了，请刷新后再看")
 	content = escape(words.strip()).replace("\n", "<br>")
@@ -436,17 +458,17 @@ def hand_over(todo: str, to: str, words: str) -> str:
 		fields=["name", "content"], order_by="creation desc, name desc", limit=1)
 	if doc.allocated_to == to and last and plain_text(last[0].content) == plain_text(content):
 		return last[0].name  # 连点两下、两个窗口都点了，不重复记
-	if to != user and doc.reference_type == "Communication" and frappe.db.get_value(
-			"Communication", doc.reference_name, "communication_medium") == "Email":
-		share("Communication", doc.reference_name, to, read=1, write=1)
+	if to != user and doc.reference_type == "Communication":
+		share(doc.reference_name)
 	said = add_comment("ToDo", todo, content, user, user)
 	# 值班台那件管着几张单的，连单一起派过去：单还挂在老板名下，接手的人看不到、也点不了；收回过的单还挂在他名下，值班台也不敢碰。
 	# 本来就在他名下的收回自己办，派给谁没变，所以“谁派的”在这里写明。
 	for name in frappe.get_all("ToDo", pluck="name", filters={"status": "Open", "name": ["!=", todo], "bizhub_todo_key": [
 			"in", [key for key in related_todo_keys({"rows": [doc.as_dict()]}) if _REVIEW_SOURCE.match(key)]]}):
 		review = frappe.get_doc("ToDo", name)
+		review.check_permission("write")
 		if to != user and review.reference_type == "Communication":
-			share("Communication", review.reference_name, to, read=1, write=1)
+			share(review.reference_name)
 		review.allocated_to, review.assigned_by = to, user
 		review.save()
 	doc.allocated_to, doc.assigned_by = to, user
@@ -519,11 +541,11 @@ def board(require_reference=False, *, owner=None, now=None):
 		work = None if asking else duty_work_of(item, comments, sources, now)
 		# 消息、邮件读出来停着的单一律挂在老板名下，摆不摆给人看值班台现在在不在办：在办的先由它去查，查不清会问；只等人点的、
 		# 它停了手的、不在办的、老板交给财务或收回自己办的，进“要你处理”，都能直接点（#4945、#5043）。
-		# 只认这几种编号：库存核对这类待审是值班台去核的，派在谁名下都不算等人点。员工报销、没收下的信从来就等老板看，他交给值班台的才先不摆。
+		# 库存核对、办公文件这类待审是值班台去核的，派在谁名下都不算等人点；没有值班台在办的公司、老板收回自己办的（值班台不碰了，#5221）也得摆给人，不然停着没人看见（#5202）。员工报销、没收下的信从来就等老板看，他交给值班台的才先不摆。
 		timeline = _timeline(item, comments, sources)
 		holders = {row["allocated_to"] for row in item["rows"] if row["status"] == "Open" and row.get("allocated_to")}
 		claim = item["key"].startswith(("expense-claim:", "mail-lost:"))
-		item["waiting"] = bool((claim or item["review"]) and _REVIEW_SOURCE.match(item["key"]) and not item["technical"] and not (work or {}).get("until") and (
+		item["waiting"] = bool((claim or item["review"]) and (_REVIEW_SOURCE.match(item["key"]) or (away or item["kept"]) and item["scope"] != "duty") and not item["technical"] and not (work or {}).get("until") and (
 			away or item["kept"] or item["key"] in freed or _awaits_click(item["rows"][0], chosen)
 			or claim and not any(comment["tag"] == "result" for comment in timeline) and (asking or holders & owner)))
 		work = None if item["waiting"] else work

@@ -23,7 +23,7 @@ export function closeTopDetailPanel(): boolean {
 import { computed, inject, nextTick, onBeforeUnmount, provide, reactive, ref, shallowRef, watch } from 'vue'
 import { ChevronLeft, X } from '@lucide/vue'
 import MobileSheet from '@/components/mobile/MobileSheet.vue'
-import { Tooltip, usePortalTarget } from 'frappe-ui'
+import { providePortalTarget, Tooltip, usePortalTarget } from 'frappe-ui'
 import { useModalFocus } from '@bizhub-shared/composables/useModalFocus'
 
 // 右侧详情抽屉：全站只有这一种。从右边滑进来（0.42 秒），点行不离开当前页；里面的内容依次浮上来。
@@ -41,6 +41,8 @@ const portal = usePortalTarget()
 const mobile = computed(() => portal.value === '#mobile-overlay-root')
 const panel = ref<HTMLElement | null>(null)
 const heading = ref<HTMLElement | null>(null)
+// 抽屉里的下拉、日历弹在抽屉自己身上：弹到外面的话，鼠标一点选项，焦点就被抽屉拉回来、列表关掉，选不进去（#5186）。
+providePortalTarget(computed(() => (!mobile.value && panel.value) || portal.value))
 const closeSelf = () => emit('close')
 function syncPanelStack(active: boolean) {
   const index = openDetailPanels.indexOf(closeSelf)
@@ -112,7 +114,8 @@ const shownTitle = computed(() => top.value?.title || props.title)
 const shownSubtitle = computed(() => top.value ? top.value.subtitle : props.subtitle)
 // 打开时焦点放在标题上，不放关闭按钮：放在按钮上会自己弹出“关闭详情”提示，还被屏幕右边裁掉（12-14 实拍）。
 useModalFocus({ open: () => props.open && !mobile.value && !nested.value, container: panel, initialFocus: heading,
-  onEscape: () => (top.value ? top.value.close() : closeSelf()) })
+  // 里面的下拉、日历开着时，这一下 Esc 只收它。
+  onEscape: () => { if (!panel.value?.querySelector('[data-reka-popper-content-wrapper]')) dismiss() } })
 </script>
 
 <template>
@@ -151,7 +154,7 @@ useModalFocus({ open: () => props.open && !mobile.value && !nested.value, contai
 </template>
 
 <style scoped>
-.ui-detail-panel { position: fixed; inset: 0; z-index: 60; pointer-events: none; }
+.ui-detail-panel { position: fixed; inset: 0; z-index: 60; }
 
 .ui-detail-panel__scrim {
   position: absolute;

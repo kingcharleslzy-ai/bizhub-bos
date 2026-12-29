@@ -6,19 +6,22 @@ import { Switch } from 'frappe-ui'
 import { requestCardAction } from '../../composables/useCardActions'
 import { saveOfficial, type OfficialStep } from '../../erpnext/write/official'
 import { deskSiteUrl } from '../../erpnext/documents'
+import { mayEdit } from '../../erpnext/rights'
 import { desktopDeskRole } from '../settings/settingsSurface'
 import type { RuleEdit, RuleItem } from '../rule-map/ruleMapTypes'
 import { savedToast } from './savedToast'
 
 type Item = RuleItem & { edit: RuleEdit }
-defineProps<{ item: Item }>()
+const props = defineProps<{ item: Item }>()
 const emit = defineEmits<{ changed: [] }>()
 
 // 存下来由官方再判一次；这里只决定给不给拨，看的人看到的是现在的值。手机上只看不改，和设置同一口径。
-const canEdit = () => desktopDeskRole() === 'System Manager'
+const canEdit = () => mayEdit(props.item.doctype)
 const busy = ref('')
 
 const isOn = ({ edit }: Item) => (edit.type === 'yesno' ? edit.raw === 'Yes' : Boolean(Number(edit.raw)))
+// 日期、名单去账本后台改；进不了后台的只看现在的值。
+const byLedger = ({ edit }: Item) => edit.type === 'date' || edit.type === 'text'
 const isSwitch = ({ edit }: Item) => edit.type === 'check' || edit.type === 'yesno'
 function choices({ edit }: Item) {
   const list = Array.isArray(edit.options)
@@ -59,7 +62,8 @@ function pick(item: Item, event: Event) {
 
 <template>
   <template v-if="!canEdit()"><b v-if="!isSwitch(item)">{{ item.value }}</b></template>
-  <a v-else-if="item.edit.type === 'date' || item.edit.type === 'text'" :href="deskSiteUrl(`/desk/${item.doctype.toLowerCase().replace(/ /g, '-')}`)" target="_blank" rel="noopener">{{ item.value || '没设' }}，去账本里改</a>
+  <b v-else-if="byLedger(item) && !desktopDeskRole()">{{ item.value || '没设' }}</b>
+  <a v-else-if="byLedger(item)" :href="deskSiteUrl(`/desk/${item.doctype.toLowerCase().replace(/ /g, '-')}`)" target="_blank" rel="noopener">{{ item.value || '没设' }}，去账本里改</a>
   <Switch v-else-if="isSwitch(item)" :model-value="isOn(item)" :disabled="Boolean(busy)" :aria-label="item.title" @update:model-value="toggle(item, $event)" />
   <select v-else :value="current(item)" :disabled="Boolean(busy)" :aria-label="item.title" @change="pick(item, $event)">
     <option v-for="choice in choices(item)" :key="choice.value" :value="choice.value">{{ choice.label }}</option>

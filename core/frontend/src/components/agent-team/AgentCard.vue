@@ -9,6 +9,7 @@ import { snapshotClock } from '@bizhub-shared/snapshotFreshness'
 import { useSupervisorStore } from '@/composables/useSupervisorStore'
 import AssistantHead from './AssistantHead.vue'
 import { rulesOnlyFor, rulesOnlyForStep } from '@/erpnext/assistantRules'
+import { askMay } from '@/erpnext/rights'
 import { saveOfficial } from '@/erpnext/write/official'
 import CustomizeField from '../customize/CustomizeField.vue'
 import { savedToast } from '../customize/savedToast'
@@ -30,6 +31,7 @@ const props = defineProps<{
   activity: AgentActivity | null | undefined
   today: string
   usageRows: AgentUsageRow[]
+  /** 能不能换模型；补几句规矩另看能不能改系统设置 */
   canEdit: boolean
 }>()
 const emit = defineEmits<{ (event: 'saved'): void }>()
@@ -86,7 +88,7 @@ watch(activeEffortOptions, (list) => {
   }
 }, { immediate: true })
 const canSwitchEffort = computed(() => props.canEdit && effortReady.value && routeView.value.effort_switchable !== false)
-const dirty = computed(() => routeView.value.switchable && (draftPrimary.value !== (routeView.value.primary?.model_id || '')
+const dirty = computed(() => props.canEdit && routeView.value.switchable && (draftPrimary.value !== (routeView.value.primary?.model_id || '')
   || (draftFallback.value || '') !== (routeView.value.fallback?.model_id || '')
   || (effortReady.value && draftEffort.value !== currentEffort.value)))
 const problem = computed(() => {
@@ -159,7 +161,7 @@ const note = ref('')
 const savedNote = ref('')
 const noteReady = ref(false)
 async function readNote() {
-  if (!props.canEdit) return
+  if (!await askMay('System Settings')) return
   try {
     note.value = savedNote.value = await rulesOnlyFor(props.agent.name)
     noteReady.value = true
@@ -237,8 +239,8 @@ async function saveAll() {
       <p v-else>{{ routeText(routeView) }}</p>
       <p v-if="readback" class="agent-card__readback" role="status">{{ readback }}</p>
     </CustomizeField>
-    <div v-if="canEdit && (noteReady || routeView.switchable)" class="agent-card__actions">
-      <UiButton variant="primary" :disabled="saving || Boolean(problem) || !(dirty || noteDirty)" @click="saveAll">{{ saving ? '正在保存…' : '保存' }}</UiButton>
+    <div v-if="noteReady || (canEdit && routeView.switchable)" class="agent-card__actions">
+      <UiButton variant="primary" :disabled="saving || (dirty ? Boolean(problem) : !noteDirty)" @click="saveAll">{{ saving ? '正在保存…' : '保存' }}</UiButton>
       <span v-if="problem && dirty" class="agent-card__problem">{{ problem }}</span>
     </div>
   </UiCard>

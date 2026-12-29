@@ -9,12 +9,12 @@ import { batchLabel } from '../inventory'
 import { sayDuty } from '@/utils/businessText'
 import { displayLedgerName, fmtNumber, formatDecimalMoney, sayUom } from '@/utils/salesDisplay'
 import { erpnextBoot } from '../session'
-import { humanRemarks, sayStatus, useScopedRead, viewListCall } from '../documents'
+import { humanRemarks, sayStatus, useScopedRead, useViewList, viewListCall } from '../documents'
 import { sayRejected } from '../sayings'
 import { readCurrentRoles } from '../accounts'
 import { linkTargets, type LinkTarget } from '../entry'
 import { dependsOn } from './dependsOn'
-import { writeReady } from './gate'
+import { pageWrite, writeReady } from './gate'
 
 type Row = Record<string, unknown>
 export interface NativeDoc extends Row { doctype: string; name: string; docstatus: number; modified: string; items?: Row[] }
@@ -37,7 +37,7 @@ const VAT_CLASSIFICATION_LABELS: Record<Exclude<VatCanonicalClassification, ''>,
   processing: '外协加工',
   internal: '内部往来',
   pre_cutover: '起算前老票',
-  // 按往来总额核对、不逐张挂销售单的票（所有者 12-08 定某月结客户“1 不拆”，只核往来总额）。
+  // 早先只按往来总额核对时留在票上的标签；现在哪家客户都逐张挂，挂没挂完照实算（所有者 12-28）。
   totals_reconciled: '按总额核对',
 }
 
@@ -62,7 +62,8 @@ export function sayVatBusinessClassification(raw?: string | null): string {
 // 只登记办理范围。类型、只读、权限和提交后可改以本站定义为准，金额更正仍由专用表单办理。
 const editableKeys: Record<string, string> = {
   Customer: 'customer_name tax_id disabled customer_details', Supplier: 'supplier_name tax_id disabled supplier_details',
-  Item: 'item_name item_group stock_uom disabled description',
+  Item: 'item_name item_group stock_uom disabled description', Warehouse: 'warehouse_name',
+  Employee: 'first_name date_of_joining', Bank: 'bank_name', 'Bank Account': 'account_name bank account bank_account_no',
   Batch: 'manufacturing_date description', 'Processing Task': 'business_date operation spec target_thickness_mm operator remarks',
   'Production Run': 'remarks', 'Subcontracting Order': 'title', Shipment: 'awb_number',
   'Stock Entry': 'posting_date supplier remarks', 'Stock Reconciliation': 'posting_date',
@@ -71,7 +72,8 @@ const editableKeys: Record<string, string> = {
   'VAT Invoice': 'posting_date invoice_no', 'Sales Order': '', 'Sales Invoice': 'remarks', 'Purchase Order': '', 'Purchase Invoice': '',
 }
 const labels: Record<string, string> = {
-  customer_name: '客户名称', supplier_name: '供应商名称', item_name: '货品名称', item_group: '货品分组', stock_uom: '库存单位',
+  customer_name: '客户名称', supplier_name: '供应商名称', item_name: '货品名称', warehouse_name: '仓库名称', item_group: '货品分组', stock_uom: '库存单位',
+  first_name: '姓名', date_of_joining: '入职日期', bank_name: '开户行名称', account_name: '账户名称', bank: '开户行', account: '记到哪个科目',
   disabled: '启停状态', tax_id: '税号', customer_details: '客户备注', supplier_details: '供应商备注',
   manufacturing_date: '生产/入库日期', description: '批次备注说明', title: '订单标题', awb_number: '快递单号', posting_date: '过账日期',
   lr_no: '快递运单号', lr_date: '寄件日', transporter_name: '承运方', supplier: '供应商', invoice_no: '税票号',
@@ -143,12 +145,22 @@ export const blockedByFollowing = (error: unknown) => {
   const e = error as { messages?: string[]; message?: string; exc_type?: string }
   return e?.exc_type === 'LinkExistsError' || /has already been submitted/.test([...(e?.messages || []), e?.message].join())
 }
-export async function customerDraft(): Promise<NativeDoc> {
-  const settings = await call<Record<string, string>>('frappe.client.get', { doctype: 'Selling Settings' })
-  return { doctype: 'Customer', name: '', modified: '', docstatus: 0, customer_type: 'Company',
-    // 销售设置没定默认客户组就空着：ERPNext 允许空，填总组反而存不进（新公司都没定）。
-    ...(settings.customer_group && { customer_group: settings.customer_group }), ...(settings.territory && { territory: settings.territory }),
-    customer_name: '', tax_id: '', customer_details: '', disabled: 0 }
+// 能从页面新建的档案：照账本各自“设置”里的默认值起一份（分组、单位、地区）。设置没定就空着，ERPNext 允许空的照空，要填的由人选。
+const DRAFTS: Record<string, [settings: string, defaults: string[], blank: Row]> = {
+  Customer: ['Selling Settings', ['customer_group', 'territory'], { customer_type: 'Company', customer_name: '', tax_id: '', customer_details: '', disabled: 0 }],
+  Supplier: ['Buying Settings', ['supplier_group'], { supplier_type: 'Company', supplier_name: '', tax_id: '', supplier_details: '', disabled: 0 }],
+  Item: ['Stock Settings', ['item_group', 'stock_uom'], { item_name: '', description: '', disabled: 0 }],
+  Warehouse: ['', [], { warehouse_name: '' }],
+  Employee: ['', [], { first_name: '', date_of_joining: '', status: 'Active' }],
+  Bank: ['', [], { bank_name: '' }],
+  'Bank Account': ['', [], { account_name: '', bank: '', account: '', bank_account_no: '', is_company_account: 1 }],
+}
+export const canCreate = (dt: string) => Object.prototype.hasOwnProperty.call(DRAFTS, dt)
+export async function newDraft(doctype: string): Promise<NativeDoc> {
+  const [settings, defaults, blank] = DRAFTS[doctype]!
+  const set = settings ? await call<Record<string, string> | null>('frappe.client.get_value', { doctype: settings, fieldname: defaults }).catch(() => null) : null
+  return { doctype, name: '', modified: '', docstatus: 0, ...blank, ...Object.fromEntries(defaults.filter(key => set?.[key]).map(key => [key, set![key]])),
+    ...(['Warehouse', 'Employee', 'Bank Account'].includes(doctype) && { company: erpnextBoot.value?.default_company }) }
 }
 
 const inputTypes: Record<string, Field['type']> = { Data: 'text', Date: 'date', Datetime: 'datetime-local', Int: 'integer',
@@ -170,7 +182,7 @@ export function fields(doc: NativeDoc, bundle: Layout[], values: Record<string, 
     if (visible === undefined && meta.reqd) problem = '单据含复杂条件必填项，请交管理员核对。'
     if (!visible || !NATIVE_DOC_RULES.showField(doc, f)) return
     const mandatory = meta.mandatory_depends_on && dependsOn(meta.mandatory_depends_on, row, current)
-    f.required = !!(meta.reqd || mandatory || ['customer_name', 'supplier_name'].includes(f.key))
+    f.required = !!(meta.reqd || mandatory || ['customer_name', 'supplier_name', 'item_name'].includes(f.key))
     if (mandatory === undefined && meta.mandatory_depends_on) f.hint = '必填条件请在预览时核对。'
     f.readonly = !!meta.read_only || (!!meta.read_only_depends_on && dependsOn(meta.read_only_depends_on, row, current) !== false)
     f.direct = !!meta.allow_on_submit && f.row == null && f.key !== 'batch_no'
@@ -214,7 +226,7 @@ export function fields(doc: NativeDoc, bundle: Layout[], values: Record<string, 
     for (const key of columns.filter(key => key in row)) {
       const slice = doc.doctype === 'Stock Entry' && NATIVE_DOC_RULES.sliceLabel(doc, item)
       if (key === 'basic_rate' && (slice || doc.purpose === 'Repack' || !(Number(row.basic_rate) > 0 || row.t_warehouse))) continue
-      const unit = safeText(visible('uom') || visible('stock_uom') || '')
+      const unit = safeText(sayUom(String(visible('uom') || visible('stock_uom') || '')))
       const qty = key === 'qty'
       const label = qty && slice && row.t_warehouse ? slice
         : `第 ${i + 1} 行 ${item} · ${labels[key]}${qty && unit ? `（${unit}）` : ''}`
@@ -299,11 +311,11 @@ async function bundleCopies(doc: NativeDoc, changes: Change[]) {
 }
 export interface Progress { written?: string; commented?: boolean }
 export async function execute(original: NativeDoc, mode: Mode, changes: Change[], reason: string, step: Progress, together: NativeDoc[] = []) {
-  if (!writeReady.value || !canEditType(original.doctype) || !editableStatus(original)) throw Error('当前账号不可办理。')
+  if (!(original.name ? writeReady : pageWrite).value || !canEditType(original.doctype) || !editableStatus(original)) throw Error('当前账号不可办理。')
   const { doctype, name } = original
   if (mode === 'edit' && changes.some(f => f.readonly || (doctype === 'Sales Invoice' && Number(original.update_stock) === 1 && f.key === 'batch_no')))
     throw Error('不能直接修改只读栏或已出库批次。')
-  if (!name && doctype !== 'Customer') throw Error('请从对应单据入口新建。')
+  if (!name && !canCreate(doctype)) throw Error('请从对应单据入口新建。')
   const proposed: NativeDoc = JSON.parse(JSON.stringify(original))
   applyChanges(proposed, changes)
   const amend = mode === 'edit' && needsAmendment(original, changes)
@@ -324,7 +336,8 @@ export async function execute(original: NativeDoc, mode: Mode, changes: Change[]
       else await call('frappe.client.cancel', { doctype, name })
       step.written = name
     } else if (!name) {
-      step.written = (await call<NativeDoc>('frappe.client.insert', { doc: cleanRow(proposed) })).name
+      // 货品编码就用名称，和读单建档同一个做法；账本设成按编号规则起的，ERPNext 自己换成编号。
+      step.written = (await call<NativeDoc>('frappe.client.insert', { doc: cleanRow({ ...proposed, ...(doctype === 'Item' && { item_code: proposed.item_name }) }) })).name
     } else if (mode === 'close' || mode === 'reopen') {
       // 原生订单用 Draft 解除关闭，再按履约进度计算业务状态；单据仍为已提交。
       await call('erpnext.selling.doctype.sales_order.sales_order.update_status', { name, status: mode === 'close' ? 'Closed' : 'Draft' })
@@ -582,8 +595,8 @@ export function useNativeDocContents(doctype: string, name: string) {
         : textTypes.has(field.fieldtype) ? humanRemarks(String(value))
         : fieldname === 'invoice_no' ? safeText(vatNumber(String(value)))
         : field.options === 'UOM' ? safeText(sayUom(String(value)))
-        // ERPNext 仓库名自带“ - 公司缩写”后缀，给人看只留仓库名。
-        : field.options === 'Warehouse' ? safeText(String(value).replace(/ - [^\s-]+$/, ''))
+        // ERPNext 仓库名自带“ - 公司缩写”后缀，给人看只留仓库名；自带的英文仓名（Stores 这类）说中文。
+        : field.options === 'Warehouse' ? safeText(displayLedgerName(String(value).replace(/ - [^\s-]+$/, '')))
         : field.options?.endsWith(' Group') ? safeText(displayLedgerName(String(value)))
         : field.fieldtype === 'Select' ? safeText(saySelect(rowType, String(value)))
         : (fieldname === 'status' || fieldname === 'tracking_status'
@@ -636,7 +649,7 @@ export function useNativeDocContents(doctype: string, name: string) {
 // ---- 销项与进项增值税发票共用读取与六档挂接状态判定 ----
 export type VatDirection = '销项' | '进项'
 export type VatMatchState = 'matched' | 'partial' | 'unmatched' | 'exempt' | 'offset'
-export type VatExemptReason = '' | '内部往来' | '日常费用' | '起算前老票' | '按总额核对'
+export type VatExemptReason = '' | '内部往来' | '日常费用' | '起算前老票'
 
 export interface VatAllocationLine {
   reference_doctype: string
@@ -749,6 +762,7 @@ function pairVatOffsets(rows: Partial<VatLedgerRow>[]): Map<string, Partial<VatL
 function classifySingleVatRow(
   row: VatLedgerRow,
   offsetPartner: Partial<VatLedgerRow> | undefined,
+  tail = 0,
 ): VatClassifiedRow {
   const rawClass = normalizeVatClassification(row.bizhub_business_classification)
   const businessLabel = sayVatBusinessClassification(row.bizhub_business_classification)
@@ -761,7 +775,7 @@ function classifySingleVatRow(
   } else if (vatCents(row.unallocated_amount) === 0) {
     matchState = 'matched'
   } else if (!isVatZeroAllocated(row)) {
-    matchState = 'partial'
+    matchState = Math.abs(vatCents(row.unallocated_amount)) <= vatCents(tail) ? 'matched' : 'partial'
   } else if (!Number(row.is_return) && row.invoice_status !== '已作废') {
     if (rawClass === 'internal') {
       matchState = 'exempt'
@@ -772,9 +786,6 @@ function classifySingleVatRow(
     } else if (rawClass === 'pre_cutover') {
       matchState = 'exempt'
       exemptReason = '起算前老票'
-    } else if (rawClass === 'totals_reconciled') {
-      matchState = 'exempt'
-      exemptReason = '按总额核对'
     }
   }
 
@@ -802,9 +813,18 @@ function classifySingleVatRow(
 export function classifyVatInvoices(
   yearRows: VatLedgerRow[],
   crossYearCompanions: Partial<VatLedgerRow>[] = [],
+  tails?: Map<string, number> | null,
 ): VatClassifiedRow[] {
   const offsetPartners = pairVatOffsets([...yearRows, ...crossYearCompanions])
-  return yearRows.map((row) => classifySingleVatRow(row, offsetPartners.get(row.name)))
+  return yearRows.map((row) => classifySingleVatRow(row, offsetPartners.get(row.name), tails?.get(String(row.party))))
+}
+
+// 挂过的票差在客户“金额尾差”以内算挂完，和账本挂票读同一栏（money_common._tail）；供应方没有这一栏，一分也算。没读完是 null。
+function useVatTails(direction: VatDirection) {
+  const customers = useScopedRead(() => '', () => direction === '销项' ? useViewList<{ name: string; bizhub_amount_tolerance?: number }>(
+    'sales.invoices', 'customer_tails', undefined, { cacheKey: ['desktop-customer-tails'] }) : null)
+  return computed(() => direction === '销项' && !customers.value?.isFinished ? null
+    : new Map((customers.value?.data || []).map((row) => [row.name, Number(row.bizhub_amount_tolerance || 0)])))
 }
 
 function drainListPages(list: Pick<UseListResponse<unknown>, 'isFinished' | 'loading' | 'error' | 'hasNextPage' | 'next'>) {
@@ -846,6 +866,7 @@ function createVatLedgerScope(direction: VatDirection, year: number) {
   })
 
   drainListPages(invoices)
+  const tails = useVatTails(direction)
 
   const companions = shallowRef<Partial<VatLedgerRow>[]>([])
   const companionLoading = ref(false)
@@ -915,14 +936,14 @@ function createVatLedgerScope(direction: VatDirection, year: number) {
   }, { immediate: true })
 
   const ready = computed(() => Boolean(
-    baseComplete.value
+    baseComplete.value && tails.value
     && !companionLoading.value && !companionError.value
     && companionDoneKey.value === rowSignature(),
   ))
 
   const rows = computed<VatClassifiedRow[]>(() => {
     if (!invoices.data) return []
-    return classifyVatInvoices(invoices.data, companions.value)
+    return classifyVatInvoices(invoices.data, companions.value, tails.value)
   })
 
   const byName = computed(() => new Map(rows.value.map((row) => [row.name, row])))
@@ -959,6 +980,7 @@ export function useVatDetailClassification(
   docGetter: () => Partial<VatLedgerRow> | null | undefined,
   summaryGetter?: () => VatClassifiedRow | undefined,
 ) {
+  const tails = useVatTails(direction)
   const linkedCompanions = useScopedRead(() => {
     const doc = docGetter()
     if (!doc?.name || !isVatZeroAllocated(doc) || doc.invoice_status === '已作废') return ''
@@ -1018,7 +1040,7 @@ export function useVatDetailClassification(
       allocations: doc.allocations,
       face_lines: doc.face_lines,
     }
-    return classifyVatInvoices([normalized], linkedCompanions.value?.data || [])[0] || null
+    return classifyVatInvoices([normalized], linkedCompanions.value?.data || [], tails.value)[0] || null
   })
 
   function reloadAux() {

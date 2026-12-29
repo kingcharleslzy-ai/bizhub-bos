@@ -61,14 +61,21 @@ const lateEvents = computed(() => activity.value?.lateEvents.value || [])
 const activityReads = computed(() => activity.value?.reads || [])
 const selectedKey = ref('')
 watch(day, () => { selectedKey.value = '' })
+// 大屏点进来带的是编号的指纹（原编号有意不上大屏），照同一算法认回那一条。
+watch([events, lateEvents], async () => {
+  for (const { key } of route.hash && isSecureContext && !selectedKey.value ? [...events.value, ...lateEvents.value] : []) {
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key)))
+    if ([...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('').startsWith(route.hash.slice(1))) selectedKey.value = key
+  }
+}, { immediate: true })
 const selectedEvent = computed<ActivityEvent | null>(() => [...events.value, ...lateEvents.value].find((event) => event.key === selectedKey.value)
   || events.value[0] || lateEvents.value[0] || null)
 const time = (at: string) => at.slice(11, 16)
-const icon = (event: ActivityEvent) => businessIconFor((SAYINGS[event.kind] as Saying).icon) || undefined
+const icon = (event: ActivityEvent) => businessIconFor((SAYINGS[(event.parts?.[0] || event).kind] as Saying).icon) || undefined
 const showEventNote = (event: ActivityEvent) => event.version !== '作废' && Boolean(event.note) && event.note !== event.text
 const totals = computed(() => {
   const sums = new Map<string, number>()
-  for (const event of events.value.flatMap((event) => [event, ...(event.related || [])])) {
+  for (const event of events.value.flatMap((event) => event.parts || [event]).flatMap((event) => [event, ...(event.related || [])])) {
     const tally = (SAYINGS[event.kind] as Saying).tally
     // 库存单、生长、加工这类不算钱，不进合计；作废的不算。
     if (event.amount === null || !tally || event.version === '作废') continue
@@ -128,52 +135,9 @@ function refresh() {
           <ReadBlock :reads="activityReads" label="这一天的动态">
             <p v-if="!events.length && !lateEvents.length" class="company-mute">{{ isToday ? '今天还没有办事' : '这一天没有办事' }}</p>
           </ReadBlock>
-          <div
-            v-for="event in events"
-            :key="event.key"
-            class="company-row"
-            :class="{ 'is-selected': event.key === selectedEvent?.key }"
-            role="button"
-            tabindex="0"
-            :aria-current="event.key === selectedEvent?.key || undefined"
-            @click="selectedKey = event.key; detailOpen = true"
-            @keydown.enter.prevent="selectedKey = event.key; detailOpen = true"
-            @keydown.space.prevent="selectedKey = event.key; detailOpen = true"
-          >
-            <span class="company-row__top">
-              <span class="company-row__head">
-                <span v-if="icon(event)" class="company-row__icon">
-                  <component :is="icon(event)" :size="15" aria-hidden="true" />
-                </span>
-                <span class="company-row__title">{{ event.text }}</span>
-              </span>
-              <span
-                v-if="event.amount !== null"
-                class="company-row__amount"
-                :class="{ 'is-cancelled': event.version === '作废' }"
-              >{{ money(event.amount) }}</span>
-              <UiTag
-                v-else-if="event.version !== '登记'"
-                class="company-row__end-tag"
-                :meaning="event.version === '作废' ? 'error' : 'notice'"
-              >{{ event.version }}</UiTag>
-            </span>
-            <span class="company-row__meta">
-              <time class="company-row__time">{{ time(event.at) }}</time>
-              <span v-if="event.customerName" class="company-row__party">{{ event.customerName }}</span>
-              <UiTag
-                v-if="event.amount !== null && event.version !== '登记'"
-                class="company-row__badge"
-                :meaning="event.version === '作废' ? 'error' : 'notice'"
-              >{{ event.version }}</UiTag>
-              <UiTag v-if="showEventNote(event)" class="company-row__note" :meaning="event.tone" quiet>{{ event.note }}</UiTag>
-            </span>
-          </div>
-          <template v-if="lateEvents.length">
-            <div class="company-group">补记 · {{ isToday ? '今天' : '这一天' }}补录、业务日期不在这一天的 {{ lateEvents.length }} 件</div>
+          <template v-for="(event, index) in [...events, ...lateEvents]" :key="event.key">
+            <div v-if="index === events.length" class="company-group">补记 · {{ isToday ? '今天' : '这一天' }}补录、业务日期不在这一天的 {{ lateEvents.length }} 件</div>
             <div
-              v-for="event in lateEvents"
-              :key="event.key"
               class="company-row"
               :class="{ 'is-selected': event.key === selectedEvent?.key }"
               role="button"
@@ -202,9 +166,9 @@ function refresh() {
                 >{{ event.version }}</UiTag>
               </span>
               <span class="company-row__meta">
-                <time class="company-row__time">{{ sayDay(event.date) }}</time>
-                <span v-if="event.customerName" class="company-row__party">{{ event.customerName }}</span>
-                <UiTag class="company-row__badge" meaning="info" quiet>补记</UiTag>
+                <time class="company-row__time">{{ event.late ? sayDay(event.date) : time(event.at) }}</time>
+                <span v-if="event.customerName" class="company-row__party" :class="{ 'is-many': event.parts }">{{ event.customerName }}</span>
+                <UiTag v-if="event.late" class="company-row__badge" meaning="info" quiet>补记</UiTag>
                 <UiTag
                   v-if="event.amount !== null && event.version !== '登记'"
                   class="company-row__badge"
@@ -370,6 +334,8 @@ function refresh() {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.company-row__party.is-many { max-width: none; white-space: normal; }
+.company-row__party.is-many ~ .company-row__note { flex: none; }
 .company-row__badge { flex: 0 0 auto; }
 .company-row__meta .company-row__note {
   display: block;

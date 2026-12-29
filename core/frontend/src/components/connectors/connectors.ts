@@ -5,7 +5,7 @@ import { call } from 'frappe-ui'
 import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { getAgentChannels, getWebKeys, liveRead, setConnectorSwitch, type AgentChannel, type WebKey } from '../../api'
 import { closedPages } from '../../erpnext/session'
-import { hasPermission } from '../../stores/auth'
+import { deskRole, hasPermission } from '../../stores/auth'
 import { isReactivePhoneSurface } from '../settings/settingsSurface'
 import type { TagMeaning } from '../ui/tagMeaning'
 
@@ -48,8 +48,8 @@ export function useConnectors() {
     list: useReadResource({ key: 'connector-list', fetcher: () => call<Connector[]>('bizhub_erp.connectors.listing') }),
     status: useReadResource({ key: () => status.key, fetcher: status.fetcher }),
     channels: useReadResource({ key: 'agent-channels', fetcher: getAgentChannels, background: true }),
-    // 不是管理员读不到这一份，填写、试一下、停用跟着不出现。
-    keys: useReadResource({ key: 'web-keys', fetcher: getWebKeys, background: true }),
+    // 不是管理员读不到这一份，就不去要；填写、试一下、停用跟着不出现。
+    keys: useReadResource({ key: 'web-keys', fetcher: getWebKeys, enabled: () => deskRole.value === 'System Manager', background: true }),
   }
   const hub = computed(() => reads.status.data.value?.data?.connector_hub as { connectors: Row[]; model_use: ModelUse[] } | undefined)
   const uses = computed(() => hub.value?.model_use ?? [])

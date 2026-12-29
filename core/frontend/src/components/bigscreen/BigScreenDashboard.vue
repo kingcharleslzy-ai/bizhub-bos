@@ -224,8 +224,9 @@ const touchPrimaryCards = computed<TouchPrimaryCard[]>(() =>
     status: cardStatus(module).status,
     statusText: cardStatus(module).statusText,
     primaryLabel: module.primary_label,
-    primaryValue: displayModulePrimaryValue(module),
-    primaryUnit: module.primary_unit,
+    // “万”跟“元”一起用小字：跟着大字号会把“元”挤出框。
+    primaryValue: displayModulePrimaryValue(module).replace(/\s*万$/, ''),
+    primaryUnit: `${/万$/.test(displayModulePrimaryValue(module)) ? '万' : ''}${module.primary_unit || ''}`,
     summary: displayModuleSummary(module),
     isPrimary: primaryKeys.has(module.key),
     facts: module.facts || {},

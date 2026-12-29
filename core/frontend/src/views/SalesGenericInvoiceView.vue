@@ -24,7 +24,7 @@ import {
   useVatLedger,
   type VatClassifiedRow,
 } from '../erpnext/write/nativeDocOps'
-import { fileHref, ledgerYears, siteToday as today, useDocumentFiles, useEarliestYear, useScopedRead } from '@/erpnext/documents'
+import { SYSTEM_COPY, fileHref, ledgerYears, siteToday as today, useDocumentFiles, useEarliestYear, useScopedRead } from '@/erpnext/documents'
 import { includesSearch, salesDocLabel, yearRange, type SalesDocType } from '../erpnext/sales'
 import { formatDecimalMoney as money } from '@/utils/salesDisplay'
 import { erpnextBoot } from '../erpnext/session'
@@ -40,7 +40,7 @@ const years = computed(() => ledgerYears(siteYear.value, earliestYear.value, yea
 const year = computed(() => /^\d{4}$/.test(String(route.query.year || '')) ? Number(route.query.year) : siteYear.value)
 const vat = useVatLedger('销项', () => year.value)
 const files = useScopedRead(() => '', () => useDocumentFiles('VAT Invoice', undefined, 'sales'))
-const withOriginal = computed(() => new Set(files.value?.data?.filter(fileHref).flatMap((file) => file.attached_to_name ? [file.attached_to_name] : [])))
+const withOriginal = computed(() => new Set(files.value?.data?.filter((file) => fileHref(file) && !SYSTEM_COPY.test(file.file_name)).flatMap((file) => file.attached_to_name ? [file.attached_to_name] : [])))
 const query = ref(String(route.query.q || ''))
 watch(() => route.query.q, (value) => { query.value = String(value || '') })
 
@@ -86,6 +86,7 @@ const rows = computed(() => allRows.value
     ...row,
     match: row.matchLabel,
     business_label: row.businessLabel,
+    original: withOriginal.value.has(row.name) ? '有原件' : files.value?.data && !files.value.hasNextPage ? '无原件' : '',
     event: row.is_return ? '红字票' : '开出发票',
   })))
 const monthly = computed(() => groupByMonth(rows.value, (row) => row.posting_date))
@@ -210,7 +211,6 @@ function clearFilters() {
               <template #cell-business_label="{ row }"><span class="desktop-sales-note">{{ row.business_label || '—' }}</span></template>
               <template #cell-match="{ row }"><UiTag :meaning="row.matchMeaning" quiet>{{ row.match }}</UiTag></template>
               <template #cell-grand_total="{ row }"><span :class="{ 'desktop-sales-error': row.is_return && row.matchState !== 'offset' }">{{ money(Number(row.grand_total)) }}</span></template>
-              <template #cell-original="{ row }"><UiButton variant="link" @click.stop="open('VAT Invoice', row.name)" @keydown.stop>{{ withOriginal.has(row.name) ? '看原件' : files?.data && !files.hasNextPage ? '暂无原件' : '查原件' }}</UiButton></template>
             </DataView>
           </template>
         </MonthFoldList>

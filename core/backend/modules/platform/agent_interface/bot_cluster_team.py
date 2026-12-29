@@ -16,6 +16,7 @@ import hashlib
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime
+from inspect import signature
 import json
 import logging
 from pathlib import Path
@@ -26,6 +27,8 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from urllib.parse import quote
 import uuid
 from zoneinfo import ZoneInfo
+
+from pydantic import ValidationError
 
 from .bot_cluster_catalog import (
     ALLOWED_REALTIME_BOT_TOOLS,
@@ -281,6 +284,7 @@ def resolve_model_config(
 ) -> BotModelConfig:
     """Resolve a hot-swappable model configuration from explicit overrides or existing settings."""
     from backend.config import settings
+    from backend.modules.platform.agent_runtime.public import agent_model_routing as routing
 
     req_provider = str(provider or "").strip().lower()
     exp_model, exp_base, exp_key = str(model or "").strip(), str(base_url or "").strip(), str(api_key or "").strip()
@@ -299,7 +303,7 @@ def resolve_model_config(
         ("deepseek", exp_model or str(settings.supervisor_deepseek_model or "deepseek-chat").strip(),
          exp_base or str(settings.deepseek_base_url or PROVIDER_DEFAULT_BASE_URLS["deepseek"]).strip(),
          exp_key or str(settings.deepseek_api_key or "").strip(), "chat_completions"),
-        ("kimi", exp_model or "kimi-k2-0905-preview",
+        ("kimi", exp_model or routing.kimi_model(),
          exp_base or str(settings.kimi_code_base_url or PROVIDER_DEFAULT_BASE_URLS["kimi"]).strip(),
          exp_key or str(settings.kimi_code_api_key or "").strip(), "chat_completions"),
         ("other", exp_model or settings.other_model_id, exp_base or settings.other_model_base_url,
@@ -535,7 +539,7 @@ def build_agno_model(config: BotModelConfig, *, session_key: str = "") -> Any:
         from agno.models.moonshot import MoonShot
 
         ms_kwargs = dict(kwargs)
-        # Kimi K3 / K3.1 Pro 原生常开思考（k3.1-pro 传 thinking.disabled 会报 HTTP 400），直接传官方 reasoning_effort。
+        # Kimi K3 以后的型号原生常开思考（传 thinking.disabled 会报 HTTP 400），直接传官方 reasoning_effort。
         if effort in {"low", "high", "max"}:
             ms_kwargs["reasoning_effort"] = effort
         return MoonShot(**ms_kwargs)
@@ -960,9 +964,12 @@ def _parse_json_arg(raw: str, *, expected_type: type | tuple[type, ...], field_n
     if not text:
         default_cls = expected_type[0] if isinstance(expected_type, tuple) else expected_type
         return default_cls()
-    parsed = json.loads(text)
+    try:
+        parsed = json.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"{field_name} 不是完整的 JSON（{exc}），这次没有执行。改好再调一次") from None
     if not isinstance(parsed, expected_type):
-        raise ValueError(f"{field_name} 类型不正确")
+        raise ValueError(f"{field_name} 类型不正确，这次没有执行。改好再调一次")
     return parsed
 
 
@@ -2472,10 +2479,7 @@ async def _invoke_read_view_sources(ctx: BotTurnContext, *, view_id: str, source
         return json.dumps({"status": "error", "tool": READ_VIEW_DATA_TOOL, "view_id": view_id, "message": message},
                           ensure_ascii=False)
 
-    try:
-        items = _parse_json_arg(sources_json, expected_type=list, field_name="sources_json")
-    except (ValueError, json.JSONDecodeError) as exc:
-        return error(str(exc))
+    items = _parse_json_arg(sources_json, expected_type=list, field_name="sources_json")
     picks: list[tuple[str, dict[str, Any]]] = []
     for item in items:
         source_id = str(item.get("source_id") or "").strip() if isinstance(item, Mapping) else ""
@@ -2817,10 +2821,7 @@ async def _invoke_show_result_cards(ctx: BotTurnContext, *, cards_json: str, ans
         ctx.tool_calls.append({"tool": SHOW_RESULT_CARDS_TOOL, "status": status, "sources": []})
         return json.dumps({"status": status, "tool": SHOW_RESULT_CARDS_TOOL, **extra}, ensure_ascii=False, default=str)
 
-    try:
-        specs = _parse_json_arg(cards_json, expected_type=list, field_name="cards_json")
-    except (ValueError, json.JSONDecodeError) as exc:
-        return reply("error", message=str(exc))
+    specs = _parse_json_arg(cards_json, expected_type=list, field_name="cards_json")
     if not specs or len(specs) > MAX_RESULT_CARDS or not all(isinstance(item, Mapping) for item in specs):
         return reply("error", message=f"cards_json 是 1～{MAX_RESULT_CARDS} 张卡的列表。")
     cards, errors = [], []
@@ -2858,6 +2859,19 @@ async def _invoke_show_result_cards(ctx: BotTurnContext, *, cards_json: str, ans
     ctx.final_answer = ""
     return reply("cards_ready", cards=headlines,
                  message="卡片在答复结束时显示。正文不要再抄表、不逐条复述卡内明细；引用数字只许照抄 headline_text。")
+
+
+async def _say_wrong_argument(function_name: str, function_call: Callable[..., Awaitable[Any]], arguments: dict[str, Any], team: Any) -> Any:
+    """栏名、必填、类型不对时，框架只回一句英文；模型照着旧会话抄，会一直错到次数用完。这里说清哪一栏、怎么改、现在有哪几栏。"""
+    try:
+        return await function_call(**arguments)
+    except ValidationError as exc:
+        used = next((one for one in team.tools if getattr(one, "name", getattr(one, "__name__", "")) == function_name), None)
+        if used is None or not exc.title.endswith(f".{function_name}"):
+            raise
+        fixes = {"unexpected_keyword_argument": "没有这一栏，去掉", "missing_argument": "没填，补上"}
+        wrong = "；".join(f"{one['loc'][0]} {fixes.get(one['type']) or '填得不对：' + one['msg']}" for one in exc.errors())
+        raise ValueError(f"这次没有执行。{wrong}。这个工具现在只有这几栏：{'、'.join(signature(getattr(used, 'entrypoint', used)).parameters)}。改好再调一次") from None
 
 
 def _stop_when_answered(ctx: BotTurnContext, fc: Any) -> None:
@@ -3070,40 +3084,12 @@ async def _precheck_payment_entry_create(
     if requested_company and ((from_company and from_company != requested_company) or (to_company and to_company != requested_company)):
         return denied or f"所选科目与 company=「{requested_company}」不一致，请核对该公司名下的收付款科目。"
 
-    from_type = str(acc_docs["paid_from"].get("account_type") or "").strip()
-    to_type = str(acc_docs["paid_to"].get("account_type") or "").strip()
-    if pay_type == "Receive":
-        if to_type not in {"Bank", "Cash"}:
-            return f"收款单的收款科目 paid_to（{paid_to}，类型 {to_type or '空'}）必须为明确的银行（Bank）或现金（Cash）科目。"
-        if from_type != "Receivable":
-            return f"收款单的往来科目 paid_from（{paid_from}，类型 {from_type or '空'}）必须为应收科目（Receivable）。"
-        cash_bank_acc, cash_bank_type = paid_to, to_type
-    else:
-        if from_type not in {"Bank", "Cash"}:
-            return f"付款单的付款科目 paid_from（{paid_from}，类型 {from_type or '空'}）必须为明确的银行（Bank）或现金（Cash）科目。"
-        if to_type != "Payable":
-            return f"付款单的往来科目 paid_to（{paid_to}，类型 {to_type or '空'}）必须为应付科目（Payable）。"
-        cash_bank_acc, cash_bank_type = paid_from, from_type
-
     mode_of_payment = str(fields.get("mode_of_payment") or "").strip()
     if mode_of_payment:
         mop_res = await read_fn("erp_get_document", {"doctype": "Mode of Payment", "name": mode_of_payment})
         mop_doc = mop_res.get("payload") if isinstance(mop_res, Mapping) else None
         if not isinstance(mop_res, Mapping) or mop_res.get("status") == "error" or not isinstance(mop_doc, Mapping):
             return denied or f"未在账本查到结算方式「{mode_of_payment}」，请先核实准确的结算方式名。"
-        mop_type = str(mop_doc.get("type") or "").strip()
-        if mop_type in {"Bank", "Cash"} and mop_type != cash_bank_type:
-            return f"结算方式「{mode_of_payment}」（{mop_type}）与所选资金科目「{cash_bank_acc}」（{cash_bank_type}）类型不一致。"
-        target_company = requested_company or from_company or to_company
-        mop_accounts = [
-            str(row.get("default_account") or "").strip()
-            for row in (mop_doc.get("accounts") or ())
-            if isinstance(row, Mapping)
-            and str(row.get("default_account") or "").strip()
-            and (not target_company or str(row.get("company") or "").strip() == target_company)
-        ]
-        if mop_accounts and cash_bank_acc not in mop_accounts:
-            return f"结算方式「{mode_of_payment}」在当前公司配置的默认科目为 {mop_accounts}，与所填资金科目「{cash_bank_acc}」不一致。"
     return None
 
 
@@ -3483,11 +3469,8 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         doctype: str, filters_json: str = "{}", fields_json: str = "[]", limit: int = 20, order_by: str = "", start: int = 0,
     ) -> str:
         """只读：按筛选条件分页列出 ERPNext 单据，一次最多 100 张；has_next_page 为真就把 start 加上本页张数接着翻。"""
-        try:
-            filters = _parse_json_arg(filters_json, expected_type=(dict, list), field_name="filters_json")
-            fields = _parse_json_arg(fields_json, expected_type=list, field_name="fields_json")
-        except (ValueError, json.JSONDecodeError) as exc:
-            return json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False)
+        filters = _parse_json_arg(filters_json, expected_type=(dict, list), field_name="filters_json")
+        fields = _parse_json_arg(fields_json, expected_type=list, field_name="fields_json")
         params: dict[str, Any] = {"doctype": doctype, "limit": max(1, min(int(limit or 20), 100))}
         if filters:
             params["filters"] = filters
@@ -3505,10 +3488,7 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
 
     async def erp_count_documents(doctype: str, filters_json: str = "{}") -> str:
         """只读：统计符合条件的 ERPNext 单据数量。"""
-        try:
-            filters = _parse_json_arg(filters_json, expected_type=(dict, list), field_name="filters_json")
-        except (ValueError, json.JSONDecodeError) as exc:
-            return json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False)
+        filters = _parse_json_arg(filters_json, expected_type=(dict, list), field_name="filters_json")
         return await _invoke_erp_read(turn_ctx, "erp_count_documents", {"doctype": doctype, **({"filters": filters} if filters else {})})
 
     async def erp_search_reports(query: str = "", module: str = "", limit: int = 50) -> str:
@@ -3541,10 +3521,7 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         - ``frappe.desk.query_report.run``：运行 ERPNext 官方/扩展报表（不熟报表先调 ``erp_get_report_meta`` 看清 filters 再传；默认优先走预生成缓存，禁止按单个炉号/客户循环重跑同一慢报表）。
         - ``frappe.desk.query_report.get_script``、``frappe.client.get_count``、``frappe.client.get_value``；其他方法一律拒放。
         """
-        try:
-            args = _parse_json_arg(args_json, expected_type=dict, field_name="args_json")
-        except (ValueError, json.JSONDecodeError) as exc:
-            return json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False)
+        args = _parse_json_arg(args_json, expected_type=dict, field_name="args_json")
         method = str(method or "").strip()
         if method not in {"frappe.desk.query_report.run", "frappe.desk.query_report.get_script"}:
             return await _invoke_erp_read(turn_ctx, "erp_call_method", {"method": method, "args": args})
@@ -3633,11 +3610,11 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         row_key: str,
         patch_json: str,
         create: bool = False,
-        caution: str = "",
+        advice: str = "",
     ) -> str:
         """受控改账与新建预演：走通用单据（erpnext.document）保存点真预演并生成确认卡（绝不静默落账）。
 
-        - caution：平时留空。只有卡上看不出、要他当心的才写一句（库存不够、像是记重了），不复述卡上的数。
+        - advice：平时留空。只有卡上看不出、要他当心的才写一句（库存不够、像是记重了），不复述卡上的数。
 
         - 修改已有单据：传 create=false，row_key 写「单据类型:单号」，patch_json 写 {"fields": {栏名: 新值}, "rows": [{"row": "明细行号", 栏名: 新值}]}。
           改明细每一行都要用 row 指明，填 erp_get_document 读到的那一行的 name，不是第几行。
@@ -3646,6 +3623,7 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
           账本不让撤的（已经收过款、后面又开了单）会回原因：用平常话说清卡在哪张、先撤哪张，问要不要先撤那张。
         - 新建单据/价目表/三主档/收付款：传 create=true，row_key 可留空，dataset_key="erpnext.document"，patch_json 写 {"doctype": "...", "fields": {...}, "tables": {...}, "submit": true/false}。
         - 新建时只填业务栏位，切勿传入 name、docstatus、bizhub_source_key 等系统栏位，即使表定义标为必填，系统也会在提交时自动生成。
+          照某条群消息补的单，fields 里加 bizhub_source_message：消息号（往来记录来源键 opening:wechat_messages: 后面那个数），那条消息重读时才不会再记一笔。
         - 一次新建或修改 2～6 张关联单据，先查清每张所需字段，再合为一卡预演。create=true，dataset_key="erpnext.document"，row_key=""，
           patch_json='{"steps":[{"patch":{"doctype":"...","fields":{...}}},{"row_key":"单据类型:单号","patch":{"fields":{...}}}]}'。作废那步写 {"row_key":"单据类型:单号","void":true}。不含附件操作。
         - 新建 Payment Entry 前必须先查明真实往来方与收付款科目（paid_from/paid_to），严禁填 clearance_date。
@@ -3653,12 +3631,9 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
           $1 是同一张卡里货单那步的序号；说的是以前那批，写以前那张货单的单号；进货用 Purchase Receipt。各记各的，首页会一直说那批货还没开单。
           他说只开一部分，加 "tables":{"items":[{"row":"货品编码","qty":这次开几个}]}，不开的行写 "_delete":true，剩下的以后再开。认不准是哪一批，先问一句，不替他定。
         """
-        try:
-            patch = _parse_json_arg(patch_json, expected_type=dict, field_name="patch_json")
-        except (ValueError, json.JSONDecodeError) as exc:
-            return json.dumps({"status": "rejected", "reason": "invalid_patch_json", "hint": str(exc)}, ensure_ascii=False)
+        patch = _parse_json_arg(patch_json, expected_type=dict, field_name="patch_json")
         payload = await _invoke_preview_business_edit_card(
-            turn_ctx, dataset_key=dataset_key, row_key=row_key, patch=patch, create=create, advice=caution,
+            turn_ctx, dataset_key=dataset_key, row_key=row_key, patch=patch, create=create, advice=advice,
         )
         return json.dumps(payload, ensure_ascii=False, default=str)
 
@@ -3704,12 +3679,9 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         })
         return json.dumps(payload, ensure_ascii=False, default=str)
 
-    async def preview_customize_card(changes_json: str, caution: str = "") -> str:
-        try:
-            changes = _parse_json_arg(changes_json, expected_type=list, field_name="changes_json")
-        except (ValueError, json.JSONDecodeError) as exc:
-            return json.dumps({"status": "rejected", "reason": "invalid_changes_json", "hint": str(exc)}, ensure_ascii=False)
-        return json.dumps(await _invoke_preview_customize_card(turn_ctx, changes=changes, advice=caution), ensure_ascii=False, default=str)
+    async def preview_customize_card(changes_json: str, advice: str = "") -> str:
+        changes = _parse_json_arg(changes_json, expected_type=list, field_name="changes_json")
+        return json.dumps(await _invoke_preview_customize_card(turn_ctx, changes=changes, advice=advice), ensure_ascii=False, default=str)
 
     from backend.modules.platform.operations.public import catalog_hint
 
@@ -3722,7 +3694,7 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         - changes_json 是一串改动，按顺序存，最多 6 步。开关写 [{{"item": "allow_negative_stock", "value": "开"}}]。
         - 一张单一条的写 {{"item": "键", "action": "create|update|delete", "record": "单号，新建不填", "fields": {{"栏": 值}}}}。
         - 以前出过的卡换一轮、刷新页面就作废了。同一件事本人又说一遍，就照样再出一张，不要叫人去找上面那张。
-        - caution：平时留空。只有卡上看不出、要他当心的才写一句。
+        - advice：平时留空。只有卡上看不出、要他当心的才写一句。
         - 不在下面清单里的改不了，照实说；有事发邮件提醒现在没有（接邮箱只是收单子），直说，不出规矩卡；不替用户收钥匙、密码。
         能改的：
 {catalog_hint()}"""
@@ -4033,6 +4005,7 @@ def build_supervisor_team(
         members=[],
         instructions=compose_bot_instructions(leader_spec, site_context=site_context, enterprise_rules=extra_rules),
         tools=build_agno_tools(leader_spec.tool_surface, turn_ctx),
+        tool_hooks=[_say_wrong_argument],
         skills=_load_bot_skills(leader_spec.skill_name, skills_dir=skills_dir),
         db=session_db,
         compress_tool_results=compress_tools,

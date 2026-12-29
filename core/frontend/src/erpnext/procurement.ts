@@ -1,7 +1,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useCall, useDoc, useList, type UseListOptions, type UseListResponse } from 'frappe-ui'
 import { fmtAmount, fmtNumber, sayUom, sumAmount, formatDecimalMoney } from '@/utils/salesDisplay'
-import { siteToday, useDesktopList, useDesktopViewList, useReport, useViewList, viewListCall, viewSourceCall } from './documents'
+import { justMade, siteToday, useDesktopList, useDesktopViewList, useReport, useViewList, viewListCall, viewSourceCall } from './documents'
 import { purchaseOrderAmount } from './sayings'
 import { erpnextBoot, ensureErpnextSession } from './session'
 
@@ -392,10 +392,10 @@ export function usePayableSummary(date: string, supplier?: string) {
 export function useSuppliers(scope: 'ledger' | 'home' | 'fresh' = 'ledger', selected?: () => string) {
   // 补录或登记选供应商时，属于办事前现场核对。已停用档案只供名单页查历史。
   const list = scope === 'home' ? useList : useDesktopList
-  const master = useExternalPartyList<Supplier & { disabled: number }>(list, {
+  const master = useExternalPartyList<Supplier & { disabled: number; creation: string }>(list, {
     ...viewListOptions(SUPPLIER, 'suppliers', { disabled: scope === 'home' ? '' : 0 }),
     cacheKey: scope === 'fresh' ? undefined : ['desktop-supplier-directory', scope, erpnextBoot.value?.default_company],
-  } as UseListOptions<Supplier & { disabled: number }>, row => row.supplier_name, SUPPLIER)
+  } as UseListOptions<Supplier & { disabled: number; creation: string }>, row => row.supplier_name, SUPPLIER)
   const activity = usePartyActivity('Supplier', list)
   const { report, filters } = viewSourceCall(SUPPLIER, 'payables_all')
   const balance = useReport<{ result: Payable[] }>(report, () => filters,
@@ -411,7 +411,7 @@ export function useSuppliers(scope: 'ledger' | 'home' | 'fresh' = 'ledger', sele
       const amount = amounts.get(row.name)
       const outstanding = Number(amount?.outstanding || 0)
       const active = !row.disabled && (Math.abs(outstanding) >= 0.01 || Math.abs(Number(amount?.advance || 0)) >= 0.01
-        || activity.unallocated.value.has(row.name) || activity.recent.value.has(row.name))
+        || activity.unallocated.value.has(row.name) || activity.recent.value.has(row.name) || justMade(row.creation))
       return { ...row, active, balance: outstanding }
     })
   })

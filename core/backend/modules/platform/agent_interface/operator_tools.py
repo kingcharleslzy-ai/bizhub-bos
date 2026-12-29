@@ -227,6 +227,7 @@ async def agent_relay_owner_correction(
     void: Annotated[bool, Field(description="Void this row instead of patching it.")] = False,
     create: Annotated[bool, Field(description="Add one new record; patch holds its fields, expected_original and row_key are empty.")] = False,
     current_names: Annotated[bool, Field(description="true when every document name you give was read from the current ERPNext site: used as given. Omit for a name saved before the site switch, which is first matched to the document that carries it as its old name.")] = False,
+    same_matter: Annotated[str, Field(description="erpnext.document only: the row_key returned by the first apply, when this change is another part of that same request; the company activity page then shows them as one item.")] = "",
     relay_session_ref: str = "",
     expected_preview_hash: PreviewHash = "",
     allow_business_write: AllowWrite = False,
@@ -247,7 +248,7 @@ async def agent_relay_owner_correction(
         expected_preview_hash=expected_preview_hash or None, void=void,
         create=create, use_current_names=current_names,
         evidence_message_ids=evidence_message_ids or [], evidence_mail_ids=evidence_mail_ids or [],
-        requested_by=requested_by or None)}
+        requested_by=requested_by or None, same_matter=same_matter)}
 
 
 async def agent_list_correction_datasets(

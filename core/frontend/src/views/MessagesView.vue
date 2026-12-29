@@ -34,11 +34,12 @@ import { crystalIdOf } from '@/erpnext/lineDetails'
 import { isCrystalId, useSharedAttentionBoard } from '@/erpnext/attention'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import { humanRemarks, siteToday, thumbHref, useScopedRead, withAttachmentTitles } from '@/erpnext/documents'
+import { may } from '@/erpnext/rights'
 import { ensureErpnextSession, erpnextBoot } from '@/erpnext/session'
 import {
-  DIRECT_FAILURE_LIMIT, MAIL_PREFIX, MESSAGE_TAGS, OPEN_CANDIDATE_LIMIT, queueAhead, failureLines, groupLabel, humanAdvice, isMail, linkedDocuments, messageState, messageTags,
+  DIRECT_FAILURE_LIMIT, MAIL_PREFIX, MESSAGE_TAGS, OPEN_CANDIDATE_LIMIT, queueAhead, failureLines, groupLabel, humanAdvice, isMail, messageState, messageTags,
   isContextMessage, depositTitle, messageStockSources, readExplanation, readHeadline, readSkipped, stockMessageSummary, useMessageStockEntries, sourceForMessage, textLines, useDirectParseFailures, useIncomingEmailAccounts, useLinkedMessage,
-  useMailboxReplies, useMessageDoc, useMessageImages, useMessagePage, useOpenFailureCandidates, useMessageMatches, useUnnumberedMessageTodos, useParseFailureOf, useParseFailuresAmong,
+  useLinkedDocuments, useMailboxReplies, useMessageDoc, useMessageImages, useMessagePage, useOpenFailureCandidates, useMessageMatches, useUnnumberedMessageTodos, useParseFailureOf, useParseFailuresAmong,
   useReadComments, useRecentWechat, type MessageDoc, type MessageRow, type MessageSource, type MessageState, type MessageStatus, type ReadComment,
 } from '@/erpnext/messages'
 
@@ -78,7 +79,9 @@ const board = useSharedAttentionBoard()
 const unnumbered = useScopedRead(() => erpnextBoot.value?.user || '', useUnnumberedMessageTodos)
 const configuredGroups = MESSAGE_SOURCE_CONFIG.wechatGroups
 const groupReads = useScopedRead(() => '', () => (configuredGroups.length ? configuredGroups : [undefined]).map(useRecentWechat))
-const accounts = useScopedRead(() => '', useIncomingEmailAccounts)
+// 读不到邮箱账号的人不去要。
+const accounts = useScopedRead(() => (erpnextBoot.value && may('Email Account', 'read') ? 'mail' : ''),
+  () => (may('Email Account', 'read') ? useIncomingEmailAccounts() : null))
 const lastAtByGroup = computed(() => {
   const map = new Map<string, string>()
   for (const read of groupReads.value || []) {
@@ -335,11 +338,13 @@ const fullBody = ref(false)
 const currentReply = computed(() => (activeSource.value?.channel === 'mail' && doc.value?.bizhub_source_key?.startsWith(MAIL_PREFIX)
   ? replyByMail.value.get(Number(doc.value.bizhub_source_key.slice(MAIL_PREFIX.length))) : undefined))
 watch(selectedName, () => { fullBody.value = false })
-const stockSources = computed(() => messageStockSources(doc.value, currentRead.value))
+// 看不了库存单的人（财务）不查，免得账本拒了当成没读到（#5206）。
+const stockSources = computed(() => may('Stock Entry', 'read') ? messageStockSources(doc.value, currentRead.value) : [])
 const stockRead = useScopedRead(() => stockSources.value.join(','), () => stockSources.value.length ? useMessageStockEntries(stockSources.value) : null)
 const stocks = computed(() => stockRead.value?.data || [])
 const headline = computed(() => readHeadline(currentRead.value, stocks.value))
-const documents = computed(() => linkedDocuments(doc.value).filter(link =>
+const linkedDocs = useLinkedDocuments(() => doc.value)
+const documents = computed(() => linkedDocs.value.filter(link =>
   link.doctype !== 'Stock Entry' || !stocks.value.some(stock => stock.name === link.name)))
 function crystalNumbers(items: { batch_no?: string }[]) {
   return [...new Set((items || []).map(item => crystalIdOf(item.batch_no)).filter(isCrystalId))]
