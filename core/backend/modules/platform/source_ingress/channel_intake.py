@@ -26,6 +26,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from html import unescape
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -55,7 +56,7 @@ class Ignored(Exception):
 
 
 class Told(Ignored):
-    """不收，但要把这句话回给发的人：超过张数的整条不收，以前只记日志，发的人以为收了（#4795）。"""
+    """不收，但要把这句话回给发的人：只记日志的话，发的人以为收了（#4795）。"""
 
 
 class GroupOff(Told):
@@ -190,16 +191,6 @@ def channel_status() -> list[dict[str, Any]]:
 
 # ---------- 各平台消息 → 统一收件 ----------
 
-_MAX_REFS = 10
-
-
-def _within_limit(refs: list[Any]) -> list[Any]:
-    # 截掉多出的原件会让下游以为整批收妥：超过就整条不收，请本人分批发。
-    if len(refs) > _MAX_REFS:
-        raise Told(f"一次最多收 {_MAX_REFS} 张图或文件，这条有 {len(refs)} 张，整条都没收下，请分几次发。")
-    return refs
-
-
 def _check_group(channel: str, single: bool, conversation: str, *, name: str = "", sender: str = "") -> None:
     """单聊只能是本人投件；群里谁都能发，要管理员勾上才收。没勾的也登记一笔，页面上才列得出来。"""
     heard(channel)
@@ -220,7 +211,7 @@ def originals_or_text(refs: list[dict[str, Any]], text: str) -> list[dict[str, A
     from backend.modules.platform.agent_runtime.public import is_trivial_acknowledgement_message
 
     if refs:
-        return _within_limit(refs)
+        return refs
     if not text or is_trivial_acknowledgement_message(content=text, image_paths_json=None):
         raise Ignored("没有要读的内容")
     return [dict(kind="text", text=text)]
@@ -359,7 +350,7 @@ def parse_wecom(frame: dict[str, Any]) -> ChannelItem:
         raise Ignored("没有原件（文字等仍走问答）")
     return ChannelItem(channel="wecom", org="aibot", app=settings.wecom_supervisor_bot_id, conversation=conversation,
                        sender=sender, external_id=str(body["msgid"]),
-                       refs=[dict(kind=item["kind"]) for item in _within_limit(transient)],
+                       refs=[dict(kind=item["kind"]) for item in transient],
                        note=" ".join(texts).strip()[:4000], transient=transient, close_reason=close, single=single,
                        evidence=dict(req_id=(frame.get("headers") or {}).get("req_id"), chat_type=body.get("chattype"),
                                      message_type=kind))
@@ -397,19 +388,20 @@ def _shown(item: ChannelItem) -> str:
     return f"{item.sender_name or '某群成员'} · {intake_groups.title(item.channel, item.conversation) or place + '群'}"
 
 
-async def admit(item: ChannelItem) -> store.SourceMessage:
-    message, _new = await store.admit_channel_message(
+async def admit(item: ChannelItem) -> list[store.SourceMessage]:
+    """留下这条消息，图多的分几条留。说的话只写在第一批：每批都写，同一句会被记几遍；后面几批读单看得到前文。"""
+    return [(await store.admit_channel_message(
         channel=item.channel, org=item.org, app=item.app, conversation=item.conversation, sender=item.sender,
-        external_id=item.external_id, refs=item.refs, note=item.note, sent_at=item.sent_at,
-        evidence={**item.evidence, "single": item.single}, shown=_shown(item))
-    return message
+        external_id=item.external_id, refs=refs, sent_at=item.sent_at, part=part,
+        note=item.note if part == 1 else f"和前面几张是同一条消息发来的，这是第 {part} 批",
+        evidence={**item.evidence, "single": item.single}, shown=_shown(item)))[0] for part, refs in store.in_batches(item.refs)]
 
 
 async def finish(message: store.SourceMessage, fetch: Fetcher, *, close_reason: str = "") -> store.SourceMessage | None:
     if message.source.get("media_status") != "pending" or message.id in _in_flight:
         return message
     external = str(message.source_message_id)
-    if close_reason:
+    if close_reason := close_reason or store.left_out(message):
         return await store.close_channel_media(message.id, external, "failed", close_reason)
     _in_flight.add(message.id)
     try:
@@ -433,24 +425,36 @@ async def finish(message: store.SourceMessage, fetch: Fetcher, *, close_reason: 
         _in_flight.discard(message.id)
 
 
-async def receipt(item: ChannelItem, message: store.SourceMessage, fetch: Fetcher) -> str | None:
+async def receipt(item: ChannelItem, messages: list[store.SourceMessage],
+                  fetcher_for: Callable[[store.SourceMessage], Fetcher | None]) -> str | None:
     """取原件，并给出回本人的那句话，三家共用。图真取到了才说“收到了”：12-25 钉钉的图没取下来，发的人什么都看不到。
     单独发的，同一个人连着发几张只回头一张；群里每条都回，让人看得出没回就是没收到（飞书群里没 @ 它的除外，见 _feishu_receive）。"""
     from backend.modules.platform.agent_runtime.public import generic_reader_ready
 
-    try:
-        done = await finish(message, fetch, close_reason=item.close_reason)
-    except FetchFailed as exc:  # 后台还会补取：不叫他现在就重发，免得两张都进来；也不关掉，断网时关了就真丢了
-        logger.warning("channel %s media fetch failed: %s", item.channel, exc)
-        done = None
-    source = done.source if done else {}
-    if source.get("media_status") != "ready":
-        return f"这张没收下：{source['reason']}" if source.get("reason") else "这张还在取，几分钟后工作台上没有，请再发一次。"
+    missed, count = [], 0
+    for message in messages:
+        try:
+            done = await finish(message, fetcher_for(message), close_reason=item.close_reason)
+        except FetchFailed as exc:  # 后台还会补取：不叫他现在就重发，免得两张都进来；也不关掉，断网时关了就真丢了
+            logger.warning("channel %s media fetch failed: %s", item.channel, exc)
+            done = None
+        source = done.source if done else {}
+        first, count = count + 1, count + len(message.source["refs"])
+        if source.get("media_status") != "ready":
+            these = "这张" if len(messages) == 1 else f"第 {first} 到 {count} 张" if first < count else f"第 {first} 张"
+            if over := store.left_out(message):
+                missed.append(over if missed else f"前 {store.MAX_AT_ONCE} 张收到了。{over}")
+            else:
+                missed.append(f"{these}没收下：{source['reason']}" if source.get("reason")
+                              else f"{these}还在取，几分钟后工作台上没有，请再发一次。")
+    if missed:
+        return "\n".join(missed)
     who, now = (item.conversation, item.sender), time.monotonic()
     last, _answered[who] = _answered.get(who, -60), now
     if item.single and now - last < 60:
         return None
-    return "收到了，正在读。" if generic_reader_ready() else "收到了。"
+    got = f"收到了，一共 {len(item.refs)} 张" if len(messages) > 1 else "收到了"
+    return f"{got}，正在读。" if generic_reader_ready() else f"{got}。"
 
 
 class FetchFailed(Exception):
@@ -613,11 +617,11 @@ async def _feishu_receive(payload: dict[str, Any]) -> None:
     event = (payload.get("event") or {}).get("message") or {}
     async with _feishu_in_order:
         await _guarded(_feishu_group_name(event), "feishu")  # 先问到群名，下面回话要用；每个群只问一次
-        message = await admit(item := parse_feishu(payload))
+        messages = await admit(item := parse_feishu(payload))
     report("feishu", "ready")
     # 先应答（本协程返回后官方客户端才回 200），原件另起任务取，慢下载不触发超时重推。
     # 飞书群里没 @ 它的也推来：那些收到了不出声，没收成的才说。
-    _spawn(receipt(item, message, _feishu_fetcher(message)), "feishu", lambda text: _feishu["say"](
+    _spawn(receipt(item, messages, _feishu_fetcher), "feishu", lambda text: _feishu["say"](
         event, text, if_asked=not item.single and text.startswith("收到了")))
 
 
@@ -825,7 +829,7 @@ async def _dingtalk_take(handler: Any, data: dict[str, Any], frame_id: str | Non
     """在主循环里留收件（收件写入、额度都在主循环），原件另起任务取。不收的正常返回，没留住的抛出。"""
     try:
         item = parse_dingtalk(data, frame_id)
-        message = await admit(item)
+        messages = await admit(item)
     except _not_taken() as exc:
         if _local_fault(exc):
             raise
@@ -833,7 +837,7 @@ async def _dingtalk_take(handler: Any, data: dict[str, Any], frame_id: str | Non
         if isinstance(exc, Told):  # 钉钉群里 @ 了机器人的才推来
             _spawn(asyncio.to_thread(handler.say, data, str(exc)), "dingtalk")
         return
-    _spawn(receipt(item, message, lambda ref, index: _dingtalk_fetch(handler, ref, index)), "dingtalk",
+    _spawn(receipt(item, messages, lambda _message: lambda ref, index: _dingtalk_fetch(handler, ref, index)), "dingtalk",
            lambda text: handler.say(data, text))
 
 
@@ -881,8 +885,8 @@ async def run_dingtalk() -> None:
 
 # ---------- 企微（与问答共用一条连接，见 wecom_supervisor_bot_service） ----------
 
-async def wecom_fetch(client: Any, item: ChannelItem, index: int) -> tuple[str, bytes]:
-    part = item.transient[index - 1]
+async def wecom_fetch(client: Any, links: list[dict[str, Any]], _ref: dict[str, Any], index: int) -> tuple[str, bytes]:
+    part = links[index - 1]
     if not str(part.get("url") or "").startswith("https://"):
         raise MediaRefused("下载地址不安全")
     if not part.get("aeskey"):
@@ -904,14 +908,14 @@ async def wecom_fetch(client: Any, item: ChannelItem, index: int) -> tuple[str, 
 
 
 # 企微原件链接和密钥只放本进程内存、到期即丢（不落库）：链接有效的五分钟里，一时下载失败由补取再试。
-_wecom_links: dict[str, tuple[float, Fetcher]] = {}
+_wecom_links: dict[tuple[str, int], tuple[float, Fetcher]] = {}
 
 
 def _wecom_fetcher(message: store.SourceMessage) -> Fetcher | None:
     now = time.monotonic()
     for key in [key for key, (expires, _fetch) in _wecom_links.items() if expires <= now]:
         _wecom_links.pop(key, None)
-    entry = _wecom_links.get(str(message.source.get("external_id")))
+    entry = _wecom_links.get((str(message.source.get("external_id")), message.source.get("part", 1)))
     return entry[1] if entry else None
 
 
@@ -930,19 +934,16 @@ async def wecom_receive(client: Any, frame: dict[str, Any]) -> str | None:
         logger.warning("wecom message not parsed", exc_info=True)
         return None
 
-    async def fetch(_ref: dict[str, Any], index: int) -> tuple[str, bytes]:
-        return await wecom_fetch(client, item, index)
-
-    _wecom_links[item.external_id] = (time.monotonic() + WECOM_URL_TTL_SECONDS, fetch)
-
+    for part, links in store.in_batches(item.transient):
+        _wecom_links[item.external_id, part] = (time.monotonic() + WECOM_URL_TTL_SECONDS, partial(wecom_fetch, client, links))
     try:
-        message = await admit(item)
+        messages = await admit(item)
     except _not_taken() as exc:
         if _local_fault(exc):
             raise
         return f"未收件：{exc}" if isinstance(exc, ValueError) else None
     report("wecom", "ready")
-    return await receipt(item, message, fetch)
+    return await receipt(item, messages, _wecom_fetcher)
 
 
 # ---------- 原生收信（ERPNext Email Account 已收进的往来记录） ----------
@@ -1090,26 +1091,25 @@ async def _take_mail(erp: Any, row: dict[str, Any]) -> bool:
     if any(_mail_key(old, [item for item in theirs if item["attached_to_name"] == old["name"]]) == key for old in before):
         raise Ignored("已经收过")
     sender, subject = str(row.get("sender") or "没写发件人").strip().casefold(), str(row.get("subject") or "没写").strip()
-    # 一封信要么整封收，要么整封不收：只交一部分附件，下游会以为整批收妥。
-    refs = [dict(kind="mail", many=True)] if len(files) > _MAX_REFS else [
+    refs = [
         dict(kind="mail", url=str(item.get("file_url") or ""), name=str(item.get("file_name") or "")[:140],
              bytes=int(item.get("file_size") or 0) if item.get("is_private") == 1 else 0) for item in files]
-    message, new = await store.admit_channel_message(
-        channel="imap", org="mail", app="mail", conversation=account, sender=sender, external_id=key, refs=refs,
-        note=f"邮件标题：{subject}\n{_mail_text(row)}"[:4000], shown=f"{sender} · 邮件",
-        evidence=dict(mail=row["name"], message_id=mail_id, uid=row.get("uid")),
+    taken = [await store.admit_channel_message(
+        channel="imap", org="mail", app="mail", conversation=account, sender=sender, external_id=key, refs=some, part=part,
+        note=f"邮件标题：{subject}\n{_mail_text(row)}"[:4000] if part == 1 else f"邮件标题：{subject}（同一封信的第 {part} 批附件）",
+        shown=f"{sender} · 邮件", evidence=dict(mail=row["name"], message_id=mail_id, uid=row.get("uid")),
         sent_at=utc_time(datetime.fromisoformat(str(row.get("communication_date") or row["creation"]))))
-    await _guarded(finish(message, _mail_fetch), "imap")
-    return new
+        for part, some in store.in_batches(refs)]
+    for message, _new in taken:
+        await _guarded(finish(message, _mail_fetch), "imap")
+    return any(new for _message, new in taken)
 
 
 async def _mail_fetch(ref: dict[str, Any], _index: int) -> tuple[str, bytes]:
-    if ref.get("many"):
-        raise MediaRefused(f"附件超过 {_MAX_REFS} 个，整封都没收下，请让对方分几封发")
     if ref["bytes"] > _file_limit():
         raise MediaRefused(too_big(ref["bytes"], ref["name"]))
     if not ref["bytes"] or not ref["url"].startswith("/private/files/"):
-        raise MediaRefused(f"附件“{ref['name']}”是空的或没存成私有文件，整封都没收下，请让对方重发一次")
+        raise MediaRefused(f"附件“{ref['name']}”是空的或没存成私有文件，这批附件都没收下，请让对方重发一次")
     erp = store._ledger()
     try:
         raw = await erp.read_private_file(ref["url"])

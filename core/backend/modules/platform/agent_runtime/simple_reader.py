@@ -312,6 +312,7 @@ class _Batch:
         self.owner_fed_back: set[str] = set()  # 已退过的负责方预览错因（#3992）
         self.specs = _specs(agent_name)
         self.parts = {part.part_ref: part for part in (*getattr(prior_context, "parts", ()), *manifest.parts)}
+        self.waiting = {int(row["id"]) for source in getattr(prior_context, "sources", ()) for row in source.get("waiting") or ()}
         self.opened_emails: set[str] = set()
         self.erp_calls = 0
         self.self_checked = False
@@ -433,6 +434,8 @@ class _Batch:
             for ref in (record.get("facts") or {}).get("attachment_refs") or ():
                 if isinstance(ref, str) and ref.startswith("Communication:") and ref.partition(":")[2] not in self.opened_emails:
                     issues.append(f"第{index}条：请先打开引用原表所在的邮件，核实正文")
+            if strange := [page for page in (record.get("facts") or {}).get("earlier_pages") or () if page not in self.waiting]:
+                issues.append(f"第{index}条：earlier_pages 里的 {'、'.join(map(str, strange))} 不在同群前文的 waiting 里")
             unknown = [ref for ref in record.get("source_refs") or [] if ref not in self.manifest.source_refs]
             if unknown:
                 issues.append(f"第{index}条：这些来源不在本批：{'、'.join(map(str, unknown))}")

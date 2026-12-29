@@ -78,6 +78,15 @@ BATCH_TRACE = _report(
     params=(_sparam("item", "string", "货品编码"), _sparam("batches", "list", "批次号", required=True),
             _sparam("direction", "enum", "往哪边追", default="Backward", values=("Backward", "Forward", "Both"))))
 
+# “哪些快没有了、该补什么”（#5270）：账本自带的预计库存数量，加货品档案上设的安全库存，不自己凑。
+PROJECTED = _report(
+    "projected", "各货品各仓现存、已预留（订出去的）、已订未到和再订货水平（账本自带的预计库存数量）", "Stock Projected Qty",
+    filters={"company": "$company"})
+SAFETY_LINES = _list(
+    "safety_lines", "设了安全库存（补货线）的货品和各自的线", "Item",
+    fields=("name", "item_name", "stock_uom", "safety_stock"),
+    filters={"is_stock_item": 1, "disabled": 0, "safety_stock": [">", 0]}, order_by="name asc", limit=2000)
+
 VIEW_CATALOG_ENTRIES: tuple[dict[str, Any], ...] = (
     _view("inventory.stock", "库存", ("库存", "库存结存", "库存余额", "库存流水", "进出明细", "stock balance", "stock ledger"),
           "原生库存：结存按仓库和货品列数量、金额；流水按日期列每笔进出。可按仓库、货品和日期筛；没开账、没权限或没读到分别说明，不当成零。",
@@ -89,7 +98,7 @@ VIEW_CATALOG_ENTRIES: tuple[dict[str, Any], ...] = (
                            filters=_STOCK_FILTERS, params=_STOCK_PARAMS),
                    _report("ledger", "按日期的库存进出流水", "Stock Ledger",
                            filters=_STOCK_FILTERS, params=_STOCK_PARAMS),
-                   BATCH_BALANCES, ITEM_BINS, ITEM_BALANCES, BATCH_TRACE)),
+                   BATCH_BALANCES, ITEM_BINS, ITEM_BALANCES, BATCH_TRACE, PROJECTED, SAFETY_LINES)),
     _view("inventory.stocktake", "库存盘点", ("盘点", "盘点工作台", "stocktake", "实盘", "盘点差额"),
           "一行一次盘点（日期 · 盘了什么 · 系统 / 实盘 · 差多少），点一行看逐项差额；开始盘点在 ERPNext 原生盘点单里办。",
           "inventory-stocktake",

@@ -495,12 +495,14 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
     store = resolve("platform.source_ingress.composition", "message_store")
     # 照片和后补的一句话是同一批里的几条消息，都挂到单上。记账前先取好：记成以后再取，取不到会把已记成的单报成没记上。
     numbers = sorted({int(message.id), *(int(value) for value in payload.get("source_message_ids") or [])})
+    pages = payload.get("earlier_pages") and await direct.earlier_pages(payload["earlier_pages"])  # 合进来的前几页：照片和单子也挂到那几条消息上
+    numbers = sorted({*numbers, *(int(page.wechat_message_id) for page in pages or ())})
     sources = {} if dry_run else await store.get_messages(numbers)
     photos = [source for source in sources.values() if (source.source or {}).get("media")]
     erp, evidence, company = resolve(ledger, "ErpClient").from_settings(), [], settings.erpnext_company
     party_role = direct.DIRECT.get(record_type, ("customer",))[0]
     ordering, crediting = action.target in orders.ORDERS, action.target == "Sales Invoice"  # 后者只减应收、不动货：折让，或货还没到的退货
-    name, recorded, booked, told, original, guessed, cash, receipt = None, False, {}, "", None, [], "", ""
+    name, recorded, booked, told, original, guessed, cash, receipt, paying = None, False, {}, "", None, [], "", "", None
     try:
         grant = not dry_run or (await erp.read_method_get(
             "frappe.client.has_permission", doctype=action.target, docname="", perm_type="create")).get("has_permission")
@@ -530,6 +532,8 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
             if seen["status"] == "ask" and not changed and seen["kind"] not in ("paper", "alike"):
                 raise direct.likely_recorded(seen, action.target)
             recorded_doc = await erp.get(action.target, seen["names"][0], live=True) if changed or seen["status"] == "recorded" else None
+            if pages and not recorded_doc and (gone := [page for page in pages if page.review_status != "pending"]):
+                raise direct.NeedsAnswer(f"前面那 {len(gone)} 页停着的那件，刚刚有人已经处理了。先看那几页记成了哪张：记过了就把这页补进去，不要另记一张")
             key = (recorded_doc or {}).get("bizhub_source_key") or seen.get("key") or key
             if not recorded_doc and action.target == "Purchase Receipt":
                 request = await direct.settle_rejects(erp, request, company)
@@ -547,7 +551,7 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
                 if changed:
                     raise direct.likely_recorded(seen, action.target)
                 if request.received_amount and grant:  # 上回单子记成了、收款没跟上，或者后来才说是当场收的，补上
-                    cash, receipt = await collect(day=direct.business_day(payload, message, original), delivery=name, preview=dry_run)
+                    cash, receipt, _ = await collect(day=direct.business_day(payload, message, original), delivery=name, preview=dry_run)
             elif crediting:
                 money, doc = await returns.credit_only(erp, request, original)
             elif ordering or not original:
@@ -578,14 +582,15 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
                         raise direct.NeedsAnswer(f"这张没有新开的应付可以转成欠{request.paid_by}：订单的应付早就开过了，或者没有金额。把“谁先垫的钱”清空再入账，垫的那笔请会计另转")
                     claim = request.paid_by and await direct.claim_for(
                         resolve(ledger, "ErpClient").for_reader_records(), request, supplier=payload.get("supplier_name") or party, day=day)
-                    cash = (await collect(day=day, preview=True))[0] if request.received_amount and grant else ""  # 收款有话要问，在货单记进去之前问
+                    if request.received_amount and grant:  # 收款有话要问，在货单记进去之前问
+                        cash, _, paying = await collect(day=day, preview=True)
                     told = "；".join(filter(None, [direct.ready_text(request, doc["items"]), ahead and "订单上早开过票的数先抵掉，这次只开没开过的", cash, request.paid_by and f"{request.paid_by}垫的钱，记完再请老板批准，转成欠他的", f"先记的应付 {'、'.join(replaced)} 撤掉，只留这一笔" if replaced else "", told]))
                 voucher = f"{'客户订单号' if record_type == 'sales_order' else '凭证'} {request.voucher}" if request.voucher else ""
                 if doc and not ordering:
                     doc.update({"lr_no": request.tracking_no or None, **(
                         {"instructions": voucher} if action.target == "Delivery Note" else {"supplier_delivery_note": request.voucher, "remarks": voucher})})
                 if grant:
-                    book = partial(direct.book, erp, doc, target=action.target, key=key, message_id=int(message.id), day=day, masters=masters, money=money, claim=claim,
+                    book = partial(direct.book, erp, doc, target=action.target, key=key, message_id=int(message.id), day=day, masters=masters, money=money, claim=claim, cash=paying,
                                    note="读单记入，" + (voucher or "原件没有凭证号") + (f"，{told}" if ordering and "没写交期" in told else ""))
                     if replaced and not dry_run:  # 先试算通过，再撤票面补记的那笔应付：撤了记不进，应付就丢了
                         await book(preview=True)
@@ -594,8 +599,7 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
                     if not dry_run:
                         await direct.hang_ticket(erp, booked, party)
                 name = None if dry_run else booked.get(action.target) or (await action.existing(erp, key))["name"]
-                if name and cash:
-                    _, receipt = await collect(day=day, delivery=name, preview=False)
+                receipt = "" if dry_run else booked.get("Payment Entry", "")
             if not dry_run and record_type == "sales_return" and crediting or request.paid_by and (recorded or not dry_run):
                 records = resolve(ledger, "ErpClient").for_reader_records()
                 try:
@@ -607,7 +611,8 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
                 finally:
                     await records.close()
         if name and not dry_run:
-            evidence = [await store.attach_receipt(erp, source, action.target, name) for source in photos]
+            evidence = [await store.attach_receipt(erp, source, doctype, document) for source in photos
+                        for doctype, document in {action.target: name, **({"Payment Entry": booked["Payment Entry"]} if booked.get("Payment Entry") else {})}.items()]
     except resolve(ledger, "LedgerStockShortage") as exc:
         # 当初把人工、运费建成了要管库存的货：从来没进出过库、有人认了是人工的，改成不管库存，接着记（#5072）。读单自己不改。
         records = resolve(ledger, "ErpClient").for_reader_records()  # 点的人多半看不了库存流水

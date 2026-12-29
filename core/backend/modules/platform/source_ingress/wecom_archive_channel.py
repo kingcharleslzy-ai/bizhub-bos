@@ -108,16 +108,12 @@ async def _take(row: dict[str, Any], fetch: intake.Fetcher) -> None:
         logger.warning("wecom archive message %s not understood", row["seq"])
         return
     try:
-        close = ""
-        try:
-            refs = intake.originals_or_text(refs, text)
-        except intake.Told as exc:  # 张数太多：这里回不了话，照样留一条，让老板看得到
-            refs, close = refs[:intake._MAX_REFS], str(exc)
-        message = await intake.admit(intake.ChannelItem(
+        messages = await intake.admit(intake.ChannelItem(
             channel=CHANNEL, org=settings.wecom_archive_corp_id, app="msgaudit", conversation=room, sender=sender,
-            external_id=row["msg_id"], refs=refs, note=text[:4000],
+            external_id=row["msg_id"], refs=intake.originals_or_text(refs, text), note=text[:4000],
             sent_at=at, sender_name=shown if shown != sender else "", evidence=dict(seq=row["seq"], message_type=row["msg_type"])))
-        await intake.finish(message, fetch, close_reason=close)
+        for message in messages:
+            await intake.finish(message, fetch)
     except intake.FetchFailed as exc:
         logger.info("wecom archive original not ready: %s", exc)  # 已留收件，补取那一轮再取
     except intake._not_taken() as exc:

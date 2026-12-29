@@ -496,7 +496,7 @@ class SourceJournal:
     async def _clusters_in_status(self, statuses, *, agent_name=None):
         raise NotImplementedError
 
-    async def _promotion_candidate(self, *, agent_name, business_date, now):
+    async def _promotion_candidate(self, *, agent_name, business_date, now, cluster_ids=None):
         raise NotImplementedError
 
     async def _claim_promotion(self, *, row, prior_status, token, lease, now):
@@ -1047,6 +1047,7 @@ class SourceJournal:
         code_version: str | None = None,
         lease_seconds: int = DEFAULT_CLUSTER_LEASE_SECONDS,
         now: datetime | None = None,
+        cluster_ids: Iterable[int] | None = None,
     ) -> SourceClusterClaim | None:
         """Claim one persisted review-only Decision set without source requeue.
 
@@ -1063,7 +1064,7 @@ class SourceJournal:
             return None
         current_time = now or utc_now()
         release = str(code_version)
-        row = await self._promotion_candidate(agent_name=agent_name, business_date=business_date, now=current_time)
+        row = await self._promotion_candidate(agent_name=agent_name, business_date=business_date, now=current_time, cluster_ids=cluster_ids)
         if row is None:
             return None
         prior_status = str(row.status)

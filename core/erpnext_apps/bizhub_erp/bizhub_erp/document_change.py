@@ -423,6 +423,26 @@ def _changed(row, values, **mode) -> dict:
 	return {key: value for key, value in new.items() if not _same_field_value(row.meta.get_field(key), row.get(key), value)}
 
 
+def _untouched_since(doc) -> None:
+	"""凭原件往收货单、发货单里补行，只许补在后面什么都没发生的单上；付过款、挂了税票、货又动过的停下问老板。
+
+	为什么：补行要撤了重开，付款、税票会跟着挂到新的合计上，用掉的货也要重算，这些都该他先点头（#5267）。他点了头的不走这里。"""
+	bills, since = bills_to_redo(doc), []
+	names = [doc.name, *(bill.name for bill in bills)]
+	for bill in bills:
+		if settled := flt(flt(bill.rounded_total or bill.grand_total) - flt(bill.outstanding_amount), 2):
+			since.append(f"{bill.name} 已经结过 {settled:,.2f}")
+	since += [f"挂了发票 {name}" for name in dict.fromkeys(frappe.get_all("VAT Invoice Allocation", filters={"reference_name": ["in", names], "docstatus": 1}, pluck="parent"))]
+	since += [f"退过货 {name}" for name in frappe.get_all(doc.doctype, filters={"return_against": doc.name, "docstatus": 1}, pluck="name")]
+	if doc.doctype == "Purchase Receipt":
+		for item, warehouse in dict.fromkeys((row.item_code, row.warehouse) for row in doc.items):
+			if out := frappe.get_all("Stock Ledger Entry", filters={"item_code": item, "warehouse": warehouse, "actual_qty": ["<", 0], "is_cancelled": 0,
+					"creation": [">", doc.creation], "voucher_no": ["!=", doc.name]}, pluck="voucher_no", order_by="creation asc", limit=1):
+				since.append(f"{item} 后来又出过库（{out[0]}）")
+	if since:
+		frappe.throw(f"{doc.name} 记完以后{'；'.join(since)}，不能凭原件自己往里补。ask 问老板一句：是哪张、后来付了多少或动了什么、还要补哪几行、补完是多少；他说补，再照他的话补。")
+
+
 def _change(row_key, patch, ref, why, versions, *, alone=False, by_evidence=False):
 	doctype, _sep, name = (part.strip() for part in row_key.removeprefix("erpnext.document:").partition(":"))
 	if not name or not frappe.db.exists("DocType", doctype):
@@ -465,6 +485,8 @@ def _change(row_key, patch, ref, why, versions, *, alone=False, by_evidence=Fals
 		target, core, verify, shown = _edit(doc, patch, ref)
 		if by_evidence:
 			_keep_owner_said(doc, shown)
+			if doc.docstatus == 1 and doctype in _PAIR and any(str(row.get("row") or "").startswith("+items") for row in patch.get("rows") or ()):
+				_untouched_since(doc)
 	else:
 		target, core, verify, shown = _void(doc)
 	if not shown:

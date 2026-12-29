@@ -375,6 +375,8 @@ def movement_record_specs(kinds: dict[str, str], *, party: str, fields: tuple[st
         **({} if ordering else {"original_quoted": {**_TEXT, "description": "原件上写明的原单号（订单号；退货、折让是当初的送货单号或应收单号），照原件抄；没写留空，不要拿查到的单号填"}}),
         "voucher": {**_TEXT, "description": ("订单号，照原件写；改订单时原话提到的订单号也写这里；没有留空" if ordering else "原件上独立的真实凭证号（送货单号、退货单号等）；没有留空")},
         **{name: payment_method_field(_TEXT) if name == "payment_method" else _MOVEMENT_FIELDS[name] for name in fields},
+        "earlier_pages": {"type": ["array", "null"], "items": {"type": "integer"},
+                          "description": "和本批合成这一张的前几页：照抄同群前文里那条 waiting 的 id；没有留空"},
         "lines": {"type": "array", "items": {
             "type": "object", "additionalProperties": False, "properties": line, "required": list(line)}},
     }

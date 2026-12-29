@@ -1298,17 +1298,19 @@ def _content_hash(raw: bytes) -> str:
 
 
 async def _private_attachment(erp, parent, name, filename, digest, verified=()):
+    filters = [["attached_to_doctype", "=", parent], ["attached_to_name", "=", name], ["is_private", "=", 1]]
+    if verified is None:  # 往记成的单上挂：只问这一份挂过没有。几批合成一张的单上不止十件，别的附件也不是这一份（#5267）。
+        rows = await erp.read_method("frappe.client.get_list", doctype="File", fields=["name"],
+                                     filters=[*filters, ["content_hash", "=", digest]], limit_page_length=1)
+        return rows[0]["name"] if rows else None
     # 每批至多十件，锁内逐份挂接。先按内容复用，同批已核过的同名不同件不能挡住下一份。
     rows = await erp.read_method("frappe.client.get_list", doctype="File", fields=["name", "file_name", "content_hash"],
-                                 filters=[["attached_to_doctype", "=", parent], ["attached_to_name", "=", name],
-                                          ["is_private", "=", 1]], limit_page_length=11)
+                                 filters=filters, limit_page_length=11)
     if not isinstance(rows, list) or len(rows) > 10:
         raise MessageStoreUnavailable("收件附件未读全，请核对已有附件")
     for row in rows:
         if row.get("content_hash") == digest:
             return row["name"]
-    if verified is None:  # 往记成的单上挂：单上别的附件不是这一份，不拿来核
-        return None
     # 账本重编码时也可能为重名文件加后缀。若还有未核的附件，先回读它，不能盲目再传。
     checked = {item["file"] for item in verified}
     remaining = [row for row in rows if row["name"] not in checked]
@@ -1375,18 +1377,63 @@ def _receipt(message):
                 media_status=status, next_action=action)
 
 
-# 收件一次的合计上限：10 张手机原图（每张三五 MB）一次交得完，网关放行到 50 MB。原件一份一份交给账本，不受记账那条路“合计 12 MB”的限制。
-# 不靠压图省地方：压过的单子读错得多（见 ``simple_reader`` 看原图那段）。页面 ``INTAKE_MAX_TOTAL_BYTES`` 跟这里一致。
+# 收件一批的合计上限：10 张手机原图（每张三五 MB）一次交得完，网关放行到 50 MB。原件一份一份交给账本，不受记账那条路“合计 12 MB”的限制。
+# 不靠压图省地方：压过的单子读错得多（见 ``simple_reader`` 看原图那段）。页面在浏览器里分批，``directIntake.ts`` 的三个数跟这里一致。
 MAX_SUBMISSION_BYTES = 40 * 1024 * 1024
+# 一条收件最多几份原件，和读单一批的上限（``MAX_BATCH_FILES``）一样：一条拆不开读。发来的更多，就分几条收（#5267）。
+MAX_ORIGINALS = 10
+# 一次投递、一条消息、一封信最多收几张。一张要读一分钟上下，再多要排几个小时，前面交的也带不下（#5267）。
+MAX_AT_ONCE = 50
 
 
-def _checked_media(files: list[tuple[str, bytes]], note: str = "") -> tuple[int, list[dict[str, Any]]]:
-    """各渠道同一套单件、整批和格式上限（直投原样沿用）。"""
+def in_batches(refs: list[dict[str, Any]]) -> list[tuple[int, list[dict[str, Any]]]]:
+    """一条消息、一封信里的原件分几条收，邮件和几个聊天渠道都用这一处：(第几批, 这批的原件)。照先后，满 10 张或 40 MB 就切。
+
+    聊天平台取图之前不说多大，只能按张数切；取回来合计超了也照收，单件上限另管。超过一次能收的，前面照收，剩下的合成最后一批，
+    只记几张没收（``left_out``）：整条退回或者悄悄丢掉，那些单子就没人知道了（#5267）。"""
+    batches: list[list[dict[str, Any]]] = []
+    size = 0
+    for ref in refs[:MAX_AT_ONCE]:
+        more = int(ref.get("bytes") or 0)
+        if not batches or len(batches[-1]) == MAX_ORIGINALS or size + more > MAX_SUBMISSION_BYTES:
+            batches.append([])
+            size = 0
+        batches[-1].append(ref)
+        size += more
+    if len(refs) > MAX_AT_ONCE:
+        batches.append([dict(kind="over", count=len(refs) - MAX_AT_ONCE)])
+    return list(enumerate(batches, 1))
+
+
+def left_out(message: SourceMessage) -> str:
+    """这一条记的是“太多了没收的那几张”，就回写给人看的那句；别的回空。"""
+    over = next((ref for ref in message.source.get("refs") or [] if ref.get("kind") == "over"), None)
+    return f"一次最多收 {MAX_AT_ONCE} 张，从第 {MAX_AT_ONCE + 1} 张起的 {over['count']} 张没收，请把这 {over['count']} 张再发一次" if over else ""
+
+
+def _part(part: int) -> dict[str, int]:
+    """同一条消息、同一次投递分几批收，记是第几批。第一批不写，老收件的号不变。
+    群里和邮件：消息号不变，撤回和取件照旧按消息号找得到全部几批，这个数一起算进收件号。"""
+    return {"part": part} if part > 1 else {}
+
+
+async def submission_parts(message: SourceMessage) -> list[SourceMessage]:
+    """这一次投递分成的几批，按批次排。撤回的不算。"""
+    key = json.dumps({"external_id": _same_submission(message)[1]}, ensure_ascii=False)[1:-2]
+    rows = await _records(await _list([["sender_full_name", "=", message.sender], ["message_id", "like", DIRECT_PREFIX + "%"],
+                                       [RESULT_FIELD, "like", f"%{key}%"]]), with_links=True)
+    return sorted((row for row in rows if _same_submission(row) == _same_submission(message) and not _is_recalled_message(row)), key=lambda row: row.source.get("part", 1))
+
+
+def _same_submission(message: SourceMessage) -> tuple[str, str]:
+    """网页、手机一次投递的几批认成一次：投的人和页面给的请求号。"""
+    return message.sender, message.source["external_id"].removesuffix(f".{message.source.get('part')}")
+
+
+def _checked_media(files: list[tuple[str, bytes]]) -> list[dict[str, Any]]:
+    """各渠道同一套单件和格式上限。合计多大只管网页（一批是一次请求）：群里、邮件里的图已经取回来了，每张都合格，不因为加起来大就整批不收。"""
     from backend.modules.platform.evidence.public import IMAGE_EXTENSIONS
 
-    size = sum(len(raw) for _, raw in files) + len(note.encode())
-    if size > MAX_SUBMISSION_BYTES:
-        raise ValueError(f"这一批合计超过 {MAX_SUBMISSION_BYTES // 1048576} MB，请分几次发")
     media = []
     file_limit = _operations("MAX_FILE_BYTES")
     for index, (filename, raw) in enumerate(files, 1):
@@ -1394,23 +1441,30 @@ def _checked_media(files: list[tuple[str, bytes]], note: str = "") -> tuple[int,
                 or Path(filename).suffix.lower() not in IMAGE_EXTENSIONS | _ALLOWED_SUFFIXES):
             raise ValueError(f"“{filename}”是空的、太大，或者这种格式收不了")
         media.append(dict(index=index, filename=filename, bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest()))
-    return size, media
+    return media
 
 
 async def submit_originals(*, sender: str, request_id: str, files: list[tuple[str, bytes]],
-                           note: str = "", recall: bool = False) -> dict:
+                           note: str = "", recall: bool = False, part: int = 1) -> dict:
+    """``part``：一次投的多，页面自动分几批交，请求号同一个、批次不同；第一批的号和没分批时一样。
+    后几批的消息号是“请求号.批次”：账本外面那道门（安装器 service_access.py）只照消息号核对收件，消息号不变、另加批次它会拒收。"""
     from backend.config import settings
     from backend.modules.platform.evidence.public import read_source_file
 
     if (not settings.generic_runtime or not settings.erpnext_site or not settings.erpnext_company
             or not verified_sender(sender) or "direct" not in intake_sources()):
         raise PermissionError("请先启用本公司直投来源")
-    if (not re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", request_id) or len(note) > 4000
-            or (not recall and not 1 <= len(files) <= 10) or (recall and (files or note))):
-        raise ValueError("请核对请求号、说明和原件数量")
-    _size, media = _checked_media(files, note)
+    if (not re.fullmatch(r"[a-zA-Z0-9._-]{1,120}", request_id) or not 1 <= part <= MAX_AT_ONCE or len(note) > 4000
+            or (recall and (files or note))):
+        raise ValueError("请核对请求号和说明")
+    if not recall and not 1 <= len(files) <= MAX_ORIGINALS:
+        raise ValueError(f"一批收 1 到 {MAX_ORIGINALS} 张，这批有 {len(files)} 张，请分几批交")
+    if sum(len(raw) for _, raw in files) > MAX_SUBMISSION_BYTES:
+        raise ValueError(f"这一批合计超过 {MAX_SUBMISSION_BYTES // 1048576} MB，请分几次发")
+    media = _checked_media(files)
     identity = dict(channel="direct", tenant=settings.erpnext_company, connection=settings.erpnext_site,
-                    conversation=sender, external_id=request_id, sender=sender, trust="evidence_only")
+                    conversation=sender, external_id=request_id if part == 1 else f"{request_id}.{part}", sender=sender,
+                    trust="evidence_only")
     external = DIRECT_PREFIX + hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     await verify_ingress_user()
     async with ingress_lock() as path:
@@ -1433,10 +1487,13 @@ async def submit_originals(*, sender: str, request_id: str, files: list[tuple[st
                 return _receipt(message)
         else:
             for filename, raw in files:
-                await asyncio.to_thread(read_source_file, raw, filename=filename)
+                try:
+                    await asyncio.to_thread(read_source_file, raw, filename=filename)
+                except ValueError as exc:  # 说清是哪一件：一批好几件，不说就不知道该拿掉哪件
+                    raise ValueError(f"“{filename}”：{exc}") from exc
             now = utc_now()
             source = dict(identity, received_at=now.replace(tzinfo=timezone.utc).isoformat(), note=note, media=media,
-                          media_status="recalled" if recall else "pending")
+                          media_status="recalled" if recall else "pending", **_part(part))
             message = await _insert_serial(SourceMessage(
                 id=0, source_message_id=external, group_name=DIRECT_GROUP, sender=sender, msg_type="submission",
                 content=note or "原件投递", wechat_timestamp=business_time(now), collected_at=now, source=source,
@@ -1473,13 +1530,17 @@ def submitted_by(message: SourceMessage, user: str) -> bool:
     return message.source.get("channel") == "direct" and message.source.get("sender") == user
 
 
-async def recent_submissions(sender: str, since: datetime, limit: int) -> list[SourceMessage]:
-    """这个人在网页、手机上投的，新的在前；撤回的不算。"""
+async def recent_submissions(sender: str, since: datetime, limit: int) -> list[list[SourceMessage]]:
+    """这个人在网页、手机上投的，新的在前；撤回的不算。一次投递一组，分几批收的排在一起。"""
     rows = await _records(await _list(
         [["message_id", "like", DIRECT_PREFIX + "%"], ["sender_full_name", "=", sender], ["communication_date", ">=", _wall(since)],
          [STATE_FIELD, "not in", sorted(_RECALLED_STATES)]],
-        order_by="communication_date desc, creation desc", limit=limit), with_links=True)
-    return [row for row in rows if submitted_by(row, sender)]
+        order_by="communication_date desc, creation desc", limit=limit * 10), with_links=True)
+    found: dict[tuple[Any, ...], list[SourceMessage]] = {}
+    for row in reversed(rows):
+        if submitted_by(row, sender):
+            found.setdefault(_same_submission(row), []).append(row)
+    return list(reversed(found.values()))[:limit]
 
 
 async def recall_channel_message(channel: str, external_id: str, *, at: datetime) -> None:
@@ -1489,7 +1550,7 @@ async def recall_channel_message(channel: str, external_id: str, *, at: datetime
 
     async with ingress_lock():
         found = await _records(await _list(_filters(groups=[DIRECT_GROUP]) + [
-            [RESULT_FIELD, "like", "%" + json.dumps({"external_id": external_id}, ensure_ascii=False)[1:-1] + "%"]], limit=5),
+            [RESULT_FIELD, "like", "%" + json.dumps({"external_id": external_id}, ensure_ascii=False)[1:-1] + "%"]]),
             with_links=False)
         for message in found:
             if (message.source.get("channel") == channel and message.source.get("external_id") == external_id
@@ -1512,7 +1573,7 @@ def channel_external_id(identity: dict[str, Any]) -> str:
 
 async def admit_channel_message(*, channel: str, org: str, app: str, conversation: str, sender: str,
                                 external_id: str, refs: list[dict[str, Any]], note: str = "",
-                                evidence: dict[str, Any] | None = None,
+                                evidence: dict[str, Any] | None = None, part: int = 1,
                                 sent_at: datetime | None = None, shown: str = "") -> tuple[SourceMessage, bool]:
     """聊天渠道先留最小收件（只记平台给的资源键，不取媒体），再按平台协议应答，之后才取原件。
 
@@ -1525,10 +1586,10 @@ async def admit_channel_message(*, channel: str, org: str, app: str, conversatio
             or not settings.erpnext_site or not settings.erpnext_company or not verified_sender(sender)):
         raise PermissionError("本公司未启用该收件渠道")
     if (not all((org, app, conversation)) or not re.fullmatch(r"[\x21-\x7e]{1,128}", external_id)
-            or not 1 <= len(refs) <= 10 or len(note) > 4000):
+            or not 1 <= len(refs) <= MAX_ORIGINALS or len(note) > 4000):
         raise ValueError("请核对平台消息号、会话和原件数量")
     identity = _channel_identity(channel=channel, org=org, app=app, conversation=conversation, sender=sender,
-                                 external_id=external_id)
+                                 external_id=external_id) | _part(part)
     external = channel_external_id(identity)
     await verify_ingress_user()
     async with ingress_lock() as path:
@@ -1610,7 +1671,7 @@ async def _pending_channel_message(message_id: int, external: str) -> SourceMess
 
 async def complete_channel_media(message_id: int, external: str, files: list[tuple[str, bytes]]) -> SourceMessage:
     """取回的原件挂成本条往来记录的私有附件，核长度和摘要后交读单。已办完、已关闭或已撤回的原样返回。"""
-    _size, media = _checked_media(files)
+    media = _checked_media(files)
     await _parse_originals(files)
     async with ingress_lock():
         current = await _pending_channel_message(message_id, external)
@@ -1647,7 +1708,7 @@ async def close_channel_media(message_id: int, external: str, status: str, reaso
         if current.source["channel"] == "imap":  # 别的渠道看得出是谁在哪个群发的，邮件写明是哪一封
             reason = f"{current.source['sender'].partition(':')[2]} 发来的{current.source['note'].splitlines()[0]}。{reason}"
         current.source.update(media_status=status, reason=str(reason)[:200])
-        current.parse_status = "failed" if current.source["channel"] in _SILENT_CHANNELS else "skipped"
+        current.parse_status = "failed" if current.source["channel"] in _SILENT_CHANNELS or left_out(current) else "skipped"
         await save_message(current)
         return await get_message(message_id)
 

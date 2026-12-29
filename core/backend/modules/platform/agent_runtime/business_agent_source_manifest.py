@@ -91,10 +91,27 @@ def _file_sha256(path: Path) -> str:
 
 
 
+def _within(rows: list[dict[str, Any]], max_chars: int) -> list[dict[str, Any]]:
+    """前文总字数封顶：没了结的先占、近的先占；放不下的先只留每段开头，再放不下就不带这一条（要看可以查账）。
+
+    为什么：一次投几十份电子单据，每份好几千字，前文不封顶，读到后面几批整个请求超长，一张也读不成（#5267）。"""
+    kept: dict[str, dict[str, Any]] = {}
+    for row in sorted(reversed(rows), key=lambda row: row.get("status") != "Open"):
+        openings = {**row, "visible_text": [text if len(text) <= 80 else f"{text[:80]}…（后面没带）" for text in row["visible_text"]]}
+        for shown in (row, openings):
+            size = len(json.dumps(shown, ensure_ascii=False, default=str))
+            if size <= max_chars:
+                max_chars -= size
+                kept[row["source_ref"]] = shown
+                break
+    return [kept[row["source_ref"]] for row in rows if row["source_ref"] in kept]
+
+
 def build_prior_context(
     manifest: SourceManifestV1,
     *,
     handled: dict[str, dict[str, Any]],
+    max_chars: int | None = None,
 ) -> PriorContextV1:
     """Build a bounded prior-source view without changing manifest coverage."""
 
@@ -117,6 +134,8 @@ def build_prior_context(
         }
         for source in manifest.sources
     ]
+    if max_chars is not None:
+        source_rows = _within(source_rows, max_chars)
     context_hash = _digest(
         {
             "contract": PRIOR_CONTEXT_VERSION,
@@ -129,7 +148,7 @@ def build_prior_context(
     )
     return PriorContextV1(
         context_hash=context_hash,
-        source_refs=manifest.source_refs,
+        source_refs=tuple(row["source_ref"] for row in source_rows),
         sources=tuple(source_rows),
         parts=manifest.parts,
     )

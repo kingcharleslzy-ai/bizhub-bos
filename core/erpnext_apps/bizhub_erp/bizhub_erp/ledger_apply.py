@@ -279,7 +279,7 @@ def page_apply(payload: str | None = None) -> dict:
 	for action in actions:
 		if action.get("op") in _PAGE_WRITES or action.get("op") == "cancel" and change:
 			targets.update(_page_targets(action))
-		elif action.get("op") not in ("create", "resolve_todo", *_PAGE_FOLLOWUPS, *desk_only):
+		elif action.get("op") not in ("create", "resolve_todo", "receive_payment", *_PAGE_FOLLOWUPS, *desk_only):
 			frappe.throw(f"页面确认不办这个动作 {action.get('op')}")
 	files, noted = {}, False
 	for index, action in enumerate(actions):
@@ -910,6 +910,16 @@ def _create(action, created=None, created_docs=None):
 		doc, source_name = _mapped_draft(action, created or {}, created_docs)
 	doc.flags.updater_reference = frappe.flags.updater_reference  # 新建自带不记修改记录，给了这一格才记一条“谁叫建的”
 	doc.insert()
+	if paid := flt(action.get("paid_now")):
+		# 当场收了钱的应收：收的钱先抵它，自带的“自动抵预收”只补不够的那一截（官方“当场收款”的单干脆不抵，见 AccountsController.validate）。
+		# 不留这一截，旧预收先把单抵满，今天收的钱反倒没单可挂（#5278）。
+		left, doc.allocate_advances_automatically = max(flt(doc.rounded_total or doc.grand_total) - paid, 0), 0
+		for row in list(doc.advances):
+			row.allocated_amount = min(flt(row.allocated_amount), flt(left, 2))
+			left -= row.allocated_amount
+			if not row.allocated_amount:
+				doc.remove(row)
+		doc.save()
 	if doc.meta.is_submittable and action.get("submit", True):
 		doc.submit()
 	if action.get("from"):
@@ -1547,6 +1557,15 @@ def _execute(request: dict) -> dict:
 			doc = _create(action, created, created_docs)
 			created[action.get("ref") or "created"] = doc.name
 			created_docs[action.get("ref") or "created"] = doc
+		elif op == "receive_payment":   # 当场收的钱和货单同成同败（#5278：分两次提交，断在中间货记了、钱没记）。谁能收仍由收款那个写账口自己核，和单独调它一样
+			from bizhub_erp.sales_money import receive_payment
+
+			mine = {flag: frappe.flags.get(flag) for flag in ("bizhub_distinct_from", "updater_reference")}
+			done = receive_payment({**_resolve(action["payload"], created, created_docs), "preview": False})  # 只预览的，最后整体回滚
+			frappe.flags.update(mine)
+			if done["status"] == "ask":
+				frappe.throw(done["fact"])
+			created[action["ref"]] = done["name"]
 		elif op == "rename":
 			_rename_document(action)
 			changed.append(action["new_name"])
@@ -1726,7 +1745,8 @@ def _stock_revision_checks(original, action):
 
 	批次货也延后（#4698）：一张入库或领料单记着好几块晶体，同单别的批次已被后面的单用掉，整单作废的瞬间必为负。
 	只放行改数量；换批号、加减批次、带序列号的照旧由 ERPNext 当场拦。
-	到货单同理（#4823）：到货记多了、货已经卖掉一部分，改好后的数够用就不该拦在作废那一下。"""
+	到货单同理（#4823）：到货记多了、货已经卖掉一部分，改好后的数够用就不该拦在作废那一下。
+	到货单补几行也放行（#5267）：原来的行一样不少、只多出几行，货用掉一部分也补得进；不然老板点了头也补不进去。"""
 	arrival = original.doctype == "Purchase Receipt" and not original.is_return
 	if (not arrival and (original.doctype != "Stock Entry" or original.purpose not in ("Material Receipt", "Material Transfer", "Repack"))
 			or action.get("op") != "submit" or action.get("doctype") != original.doctype):
@@ -1768,8 +1788,8 @@ def _stock_revision_checks(original, action):
 		before = [row for row in before if row.get("t_warehouse")]
 		after = [row for row in after if row.get("t_warehouse")]
 
-	before_keys = _tracking_keys(before)
-	if not before_keys or before_keys != _tracking_keys(after) or any(not target for _, _, target, *_ in before_keys):
+	before_keys, after_keys = _tracking_keys(before), _tracking_keys(after)
+	if not before_keys or not after_keys or not (before_keys <= after_keys if arrival else before_keys == after_keys) or any(not target for _, _, target, *_ in before_keys):
 		return ()
 	if any(dimension.validate_negative_stock for dimension in get_inventory_dimensions()):
 		return ()
@@ -2408,6 +2428,8 @@ def _pending_actions(actions: list, files: dict) -> tuple[list, dict]:
 			same = _edit_same(action)
 		elif op == "submit_draft":
 			same = frappe.db.get_value(action["doctype"], action["name"], "docstatus") == 1
+		elif op == "receive_payment":
+			same = False  # 办没办过，由那个口子自己认
 		elif op == "rename":
 			same = _renamed_already(action)
 		elif op == "files":

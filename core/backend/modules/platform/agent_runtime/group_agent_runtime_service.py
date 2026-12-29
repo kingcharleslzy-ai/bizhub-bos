@@ -10,7 +10,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha1
-from typing import Any, Awaitable, Callable, Mapping, Sequence
+from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +26,7 @@ from .original_source_read import (
     carries_files,
     list_messages_on_dates,
     list_source_messages,
+    load_source_messages,
     message_conversation,
     save_parse_state,
     submitted_whole,
@@ -804,18 +805,45 @@ async def _pending_queue_messages(db: AsyncSession, spec: GroupAgentRuntimeSpec)
 _RESTATED_SUPERSEDED_SINCE: dict[str, datetime] = {}
 
 
+async def clusters_by_conversation(db: AsyncSession, clusters: Iterable[Any]) -> dict[str, list[Any]]:
+    """这几批（带着成员）各是哪个会话的；消息查不到的归到空名那道。"""
+    first = {cluster.id: next((int(member.source_id) for member in cluster.members if str(member.source_id).isdecimal()), 0) for cluster in clusters}
+    messages = await load_source_messages(db, first.values())
+    found: dict[str, list[Any]] = {}
+    for cluster in clusters:
+        message = messages.get(first[cluster.id])
+        found.setdefault(message_conversation(message) if message else "", []).append(cluster)
+    return found
+
+
+async def _awaiting_earlier_parts(db: AsyncSession, spec: GroupAgentRuntimeSpec, rows: list[SourceMessage]) -> set[int]:
+    """同一条消息、同一封信分的几批，前一批的图还没取齐，后一批先等着：先读了后一批，跨批的那张单两边都看不全（#5267）。
+    前一批取不到会如实关掉，关了就不等了。"""
+    def told(message: SourceMessage) -> tuple[Any, ...]:
+        return tuple(message.source.get(key) for key in ("channel", "conversation", "external_id"))
+
+    later = [row for row in rows if (row.source or {}).get("part", 1) > 1]
+    if not later:
+        return set()
+    fetching: dict[tuple[Any, ...], int] = {}
+    for row in await list_source_messages(db, groups=spec.group_names, states=("pending",)):
+        if (row.source or {}).get("media_status") == "pending":
+            fetching[told(row)] = min(row.source.get("part", 1), fetching.get(told(row), row.source.get("part", 1)))
+    return {int(row.id) for row in later if fetching.get(told(row), row.source["part"]) < row.source["part"]}
+
+
 async def _pending_group_agent_dispatch_plan(
     *,
     db: AsyncSession,
     spec: GroupAgentRuntimeSpec,
     business_date_resolver: BusinessDateResolver,
 ) -> list[tuple[str, str, list[int] | None]]:
-    """这一轮该读的（哪一道、哪一天、点名哪几条；不点名就是那一道那一天全部）。不分道的只有一道，写作空。"""
+    """这一轮该读的（哪一道、哪一天、点名哪几条；不点名就是那一道那一天全部，空的是只把读好没记完的记完）。不分道的只有一道，写作空。"""
 
     def lane_of(message: SourceMessage) -> str:
         return message_conversation(message) if spec.max_lanes > 1 else ""
 
-    promotion_dates: list[str] = []
+    promotions: list[tuple[str, str, list[int] | None]] = []
     reactivation_dates: list[tuple[str, str]] = []
     if spec.owner == SEMANTIC_GROUP_AGENT_OWNER:
         from .business_agent_decision_v2_service import (
@@ -859,12 +887,13 @@ async def _pending_group_agent_dispatch_plan(
 
         if business_agent_decision_mode() == "enforced":
             promotion_now = utc_now()
-            promotion_dates = [
-                cluster.business_date
+            due = [
+                cluster
                 for cluster in await list_clusters(
                     agent_name=spec.label,
                     statuses=("awaiting_owner_apply", "promotion_running"),
                     order="created",
+                    members=spec.max_lanes > 1,
                     blobs=(),
                 )
                 if (cluster.next_retry_at is None or cluster.next_retry_at <= promotion_now)
@@ -874,6 +903,9 @@ async def _pending_group_agent_dispatch_plan(
                     or cluster.lease_expires_at <= promotion_now
                 )
             ]
+            # 分道的，没记完的回它自己那个会话排队：另起一道记，同一个人刚交的后一页正好在读，看不到前一页已经记了，会记成两张（#5267）。
+            promotions = [("", cluster.business_date, None) for cluster in due] if spec.max_lanes == 1 else [
+                (lane, cluster.business_date, []) for lane, clusters in (await clusters_by_conversation(db, due)).items() for cluster in clusters]
         quarantined_messages = [
             message
             for message in await list_source_messages(
@@ -895,6 +927,7 @@ async def _pending_group_agent_dispatch_plan(
             and (business_date := business_date_resolver(message))
         ]
     rows = await _pending_queue_messages(db, spec)
+    held = await _awaiting_earlier_parts(db, spec, rows)
     targeted_ids_by_date: dict[tuple[str, str], list[int]] = {}
     if spec.queue_quiet_seconds > 0:
         now = utc_now()
@@ -979,8 +1012,8 @@ async def _pending_group_agent_dispatch_plan(
             ready_ids = [
                 int(row.id)
                 for row in date_rows
-                if _is_targeted_reprocess_message(row)
-                or _quiet_stream_key(row, business_date) in ready_streams
+                if int(row.id) not in held and (_is_targeted_reprocess_message(row)
+                or _quiet_stream_key(row, business_date) in ready_streams)
             ]
             # 只要当日包含锁定重排消息，或仅部分发送人流就绪，就必须按精确 message_ids 放行，
             # 绝不扩大成 (business_date, None) 整日消费，免得派发与执行间隙新到的普通图片被提前读走（#4210）。
@@ -991,14 +1024,19 @@ async def _pending_group_agent_dispatch_plan(
     else:
         ready_dates = None
     plan: dict[tuple[str, str], list[int] | None] = {}
-    for key in (*(("", business_date) for business_date in promotion_dates), *reactivation_dates):
+    for lane, business_date, _ in promotions:
+        if business_date and spec.max_lanes == 1:
+            plan.setdefault((lane, business_date), None)
+    for key in reactivation_dates:
         if key[1]:
             plan.setdefault(key, None)
     for row in rows:
         key = (lane_of(row), business_date_resolver(row) or "")
         if key[1] and (ready_dates is None or key in ready_dates or key in targeted_ids_by_date):
             plan.setdefault(key, targeted_ids_by_date.get(key))
-    return [(lane, business_date, message_ids) for (lane, business_date), message_ids in plan.items()]
+    first = dict.fromkeys((lane, business_date) for lane, business_date, ids in promotions if business_date and ids is not None)
+    return [*((lane, business_date, []) for lane, business_date in first),
+            *((lane, business_date, message_ids) for (lane, business_date), message_ids in plan.items())]
 
 
 async def consume_pending_group_agent_queue_once(*, adapter: Any, session_factory) -> dict[str, Any]:
@@ -1023,14 +1061,15 @@ async def consume_pending_group_agent_queue_once(*, adapter: Any, session_factor
                 del _BACKOFF_STATES[key]  # 那一道已经没东西可读，旧的失败不再挂着报警
         for lane in waiting:
             lane_name = f"{spec.name}|{lane}"
-            # 空名那道只把老板点过的写进账、不调模型，不占名额。
+            # 只把读好没记完的写进账、不调模型，不占名额：道数满了也先记。
             full = bool(lane) and sum(map(bool, spec.lanes)) >= spec.max_lanes
-            if lane in spec.lanes or full or _is_backoff_active(_backoff_state_for(lane_name)):
+            steps = [step[1:] for step in plan if step[0] == lane and not (full and step[2] != [])]
+            if lane in spec.lanes or not steps or _is_backoff_active(_backoff_state_for(lane_name)):
                 continue
             only = replace(spec, name=lane_name, readable=lambda message, lane=lane: (
                 message_conversation(message) == lane and (spec.readable is None or spec.readable(message))))
             task = spec.lanes[lane] = asyncio.create_task(_consume_lane(
-                replace(adapter, runtime_spec=only), [step[1:] for step in plan if step[0] == lane], session_factory))
+                replace(adapter, runtime_spec=only), steps, session_factory))
             task.add_done_callback(lambda _task, lane=lane: spec.lanes.pop(lane, None))
         stuck = _backoff_payload(spec)
         return {"status": "backoff" if stuck["consecutive_failures"] else "ok", "processed_dates": [], "results": [], **stuck}

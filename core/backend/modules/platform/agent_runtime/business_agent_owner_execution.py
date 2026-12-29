@@ -11,10 +11,11 @@ from dataclasses import dataclass, replace
 import hashlib
 import json
 import logging
-from typing import Any
+from typing import Any, Iterable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.config import settings
 from backend.kernel.runtime.public import acting_sources, canonical_crystal_id
 from .original_source_read import (
     load_source_message,
@@ -84,6 +85,7 @@ from .prepared_owner_execution import (
     PreparedOwnerExecutionError, execute_prepared_owner,
 )
 from .read_decision_store import DecisionRecord, get_decision, get_decisions, latest_decision, list_decisions
+from .review_todo_store import list_wechat_reviews
 
 
 logger = logging.getLogger(__name__)
@@ -1396,12 +1398,41 @@ async def refresh_promotion_presentations_after_commit(
         return
     from backend.architecture.profile_registry import get_runtime_registry
 
-    closed_ids = await _close_covered_wechat_context(db, source_ids)
+    closed_ids = await _close_covered_wechat_context(db, source_ids) | await close_earlier_pages(db, source_ids)
     refresh = get_runtime_registry().resolve_capability(
         "ingress.presentation_projection.platform.source_ingress",
         "refresh_wechat_presentations_for_sources_safely",
     )
     await refresh(db, source_ids=sorted(set(source_ids) | closed_ids))
+
+
+async def close_earlier_pages(db: AsyncSession, source_ids: Iterable[int]) -> set[int]:
+    """后一页到了、几页合成一张记好了：前几页停着问人的那几件当场关掉，写明合进了哪张。
+
+    为什么：等值班台回头收，中间人点了前一页的“照看到的记”，就多出半张（#5267）。关不掉的记一行，值班台照旧会收。"""
+    if not settings.generic_runtime or not source_ids:
+        return set()
+    from .answered_review_execution_service import SOURCE_EVIDENCE_ANSWER_PREFIX, execute_answered_wechat_review
+
+    closed: set[int] = set()
+    for decision in await list_decisions(source_kind="wechat", source_ids=sorted(source_ids), action="write", states=("consumed",), blobs=("decision_json",)):
+        said = decision_row_payload(decision)
+        pages = ((said.get("owner_command") or {}).get("payload") or {}).get("earlier_pages")
+        recorded = ((said.get("readback") or {}).get("owner_result") or {}).get("erp_docname")
+        if not pages or not recorded:
+            continue
+        for page in await list_wechat_reviews(ids=pages, statuses=("pending",)):
+            try:
+                await execute_answered_wechat_review(
+                    db, event_key=f"wechat-review:{page.id}", review_id=int(page.id), source_message_id=0,
+                    answer_id=f"{SOURCE_EVIDENCE_ANSWER_PREFIX}{decision.source_id}",
+                    answer_text=f"这一页和后来发的那页是同一张单，已经合起来记成 {recorded}", resolution={"disposition": "ignore_source"})
+                await db.commit()
+                closed.add(int(page.wechat_message_id))
+            except Exception:  # noqa: BLE001 - 单已经记成，关不掉不能把它报成没记上
+                await db.rollback()
+                logger.warning("earlier page review %s not closed", page.id, exc_info=True)
+    return closed
 
 
 async def _close_covered_wechat_context(db: AsyncSession, source_ids: tuple[int, ...]) -> set[int]:

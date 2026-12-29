@@ -25,7 +25,7 @@ import { nativeVoiceBridge, releaseVoiceCapture } from '@/voiceCapture'
 import MobileSheet from './MobileSheet.vue'
 import MobileFacts from './MobileFacts.vue'
 import MobileHoldToTalk from './MobileHoldToTalk.vue'
-import { ATTENTION_LABELS, actionError, linkedDocumentsOf, messageSourceOf, reviewActionOf, useDutyReview, isShelveOption, parseDutyComment, readTodoComments, recommendedOption, replyTodoOf, moduleLabel, type AttentionItem, type Asking, type DutyWork } from '@/erpnext/attention'
+import { ATTENTION_LABELS, actionError, linkedDocumentsOf, messageSourceOf, reviewActionOf, useDutyReview, isShelveOption, parseDutyComment, readTodoComments, recommendedOption, replyTodoOf, moduleLabel, questionBody, type AttentionItem, type Asking, type DutyWork } from '@/erpnext/attention'
 
 const props = defineProps<{
   item: AttentionItem | null
@@ -261,7 +261,7 @@ function confirmLine() {
     <template v-if="item">
       <section v-if="asking" class="m-ask">
         <p class="m-ask__kicker">记账员问你 · {{ shortTime(asking.at) }}</p>
-        <p class="m-ask__question">{{ asking.question }}</p>
+        <p class="m-ask__question">{{ questionBody(item, asking) }}</p>
         <div v-if="writable && asking.suggestions.length" class="m-ask__picks" role="radiogroup" aria-label="现成的答案">
           <button v-for="option in asking.suggestions" :key="option" type="button" role="radio" :aria-checked="reply === option" class="m-ask__pick" :class="{ 'm-ask__pick--on': reply === option, 'm-ask__pick--quiet': isShelveOption(option) }" @click="reply = option">
             <span class="m-ask__pick-text">{{ option }}</span>

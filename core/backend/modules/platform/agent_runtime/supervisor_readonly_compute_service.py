@@ -46,6 +46,7 @@ _SAFE_BUILTIN_NAMES = {
     "mean",
     "median",
     "min",
+    "next",
     "print",
     "range",
     "reversed",
@@ -144,6 +145,17 @@ class SupervisorReadonlyComputeError(ValueError):
     pass
 
 
+class _DropPreloadedImports(ast.NodeTransformer):
+    """``from collections import defaultdict`` 这类多写的一句：引的全是已预备好的就去掉，别的引用照旧拦。
+
+    为什么：模型习惯写，整段退回重写一次白等一轮（#5270）。只删不放行：删掉后用的仍是沙盒里预备的那几样。"""
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> ast.AST:
+        ready = node.module in {"collections", "datetime", "decimal", "math", "statistics"} and all(
+            alias.asname is None and alias.name in _SAFE_BUILTIN_NAMES | {"ROUND_HALF_UP", "ROUND_HALF_EVEN"} for alias in node.names)
+        return ast.copy_location(ast.Pass(), node) if ready else node
+
+
 def _validate_compute_code(code: str) -> ast.Module:
     clean_code = str(code or "").strip()
     if not clean_code:
@@ -151,7 +163,7 @@ def _validate_compute_code(code: str) -> ast.Module:
     if len(clean_code) > MAX_COMPUTE_CODE_CHARS:
         raise SupervisorReadonlyComputeError("临时计算代码过长。")
     try:
-        tree = ast.parse(clean_code, mode="exec")
+        tree = _DropPreloadedImports().visit(ast.parse(clean_code, mode="exec"))
     except SyntaxError as exc:
         raise SupervisorReadonlyComputeError(f"临时计算代码语法错误：{exc.msg}") from exc
     assigned_result = False
@@ -174,7 +186,7 @@ def _validate_compute_code(code: str) -> ast.Module:
         if isinstance(node, _FORBIDDEN_NODES):
             raise SupervisorReadonlyComputeError(f"临时计算不允许 {type(node).__name__}。")
         if isinstance(node, ast.Name):
-            if node.id.startswith("_") or "__" in node.id:
+            if node.id != "_" and node.id.startswith("_") or "__" in node.id:
                 raise SupervisorReadonlyComputeError("临时计算不允许私有或双下划线名称。")
         if isinstance(node, ast.Attribute):
             if node.attr not in _SAFE_METHOD_NAMES:
@@ -289,6 +301,7 @@ safe_builtins = {
     "mean": statistics.mean,
     "median": statistics.median,
     "min": min,
+    "next": next,
     "print": _safe_print,
     "range": range,
     "reversed": reversed,
@@ -422,12 +435,11 @@ async def run_readonly_compute(
     code: str,
     inputs: list[dict[str, Any]],
     input_result_indexes: list[int],
-    raw_data: Any = None,
 ) -> dict[str, Any]:
     clean_code = str(code or "").strip()
     code_hash = hashlib.sha256(clean_code.encode("utf-8")).hexdigest()
     try:
-        _validate_compute_code(clean_code)
+        clean_code = ast.unparse(_validate_compute_code(clean_code))
     except SupervisorReadonlyComputeError as exc:
         return {
             "status": "error",
@@ -436,8 +448,7 @@ async def run_readonly_compute(
             "audit": {"code_sha256": code_hash, "input_result_indexes": input_result_indexes},
             "sources": [],
         }
-    payload_for_sandbox = inputs if raw_data is None else raw_data
-    input_json = json.dumps(payload_for_sandbox, ensure_ascii=False, separators=(",", ":"), default=str)
+    input_json = json.dumps(inputs, ensure_ascii=False, separators=(",", ":"), default=str)
     if len(input_json.encode("utf-8")) > MAX_COMPUTE_INPUT_BYTES:
         return {
             "status": "error",
@@ -473,7 +484,7 @@ async def run_readonly_compute(
         return {
             "status": "error",
             "tool": "readonly_compute",
-            "message": f"临时计算失败：{stderr_text[:400]}",
+            "message": f"临时计算失败：{stderr_text[-400:]}",
             "audit": {"code_sha256": code_hash, "input_result_indexes": input_result_indexes},
             "sources": [],
         }

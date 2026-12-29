@@ -4,6 +4,7 @@
 // 企业档案不走这页：它们的首页由企业路由定，这页只在通用档案路由里登记。
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import type { SubmissionLine } from '@/api'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
@@ -36,6 +37,13 @@ const meta = computed(() => {
   return [month.value, company, data?.currency && `单位${sayCurrency(data.currency)}`, data?.as_of ? `截至 ${sayDay(data.as_of)}` : ''].filter(Boolean).join(' · ')
 })
 const intakeOpen = ref(false)
+// 刚投的又记好一张：五个数跟着重取一次，免得旁边写着“记好了”，欠款和库存还是投之前的（#5279）。
+let booked: string | undefined
+function recount(lines: SubmissionLine[]) {
+  const now = lines.filter(line => line.state === 'done').map(line => `${line.name} ${line.text}`).sort().join('\n')
+  if (booked !== undefined && now && now !== booked) void figures.refresh()
+  booked = now
+}
 </script>
 
 <template>
@@ -51,7 +59,7 @@ const intakeOpen = ref(false)
         <UiButton v-if="canDirectIntake" variant="primary" @click="intakeOpen = true">投一张</UiButton>
       </template>
     </UiPageHeader>
-    <IntakeRecent v-if="canDirectIntake" />
+    <IntakeRecent v-if="canDirectIntake" @lines="recount" />
     <BossFigures v-if="canSeeBossFigures" :figures="figures" :month="month" />
     <p v-else class="boss-home__none">当前账号没有经营数字的查看权限</p>
     <UiDetailPanel :open="intakeOpen" title="投一张" @close="intakeOpen = false">
