@@ -173,7 +173,7 @@ async def _put_procurement_batch_direct(*, payload, message, db, source_kind, co
             fee = subcontract_fee_policy([row["item_name"]])
             if order and fee is None:
                 raise DocumentKernelError("subcontract_outbound_mismatch", order, risk_code="reference_ambiguous")
-            if fee is None or not order and business_date < policy.subcontract_fee_link_start_date:
+            if fee is None:
                 continue
             choices = await policy.fee_outbounds(db, vendor=line["supplier"], subcontracting_order=order)
             spec = fee.spec_key(row.get("spec") or "")
@@ -181,6 +181,9 @@ async def _put_procurement_batch_direct(*, payload, message, db, source_kind, co
                        and (not spec or fee.spec_key(item["spec"]) == spec)
                        and (order or item["source"] == f"{fee.subcontract_doc_type}:{command.source.text()}")]
             if len(matches) != 1:
+                if not order and not agreement_only:
+                    line["without_order"] = True   # 记没记过由账本逐行认（扩展包 _without_order）
+                    continue
                 raise DocumentKernelError("subcontract_outbound_mismatch",
                                           "请核对加工费对应的委外订单和规格", risk_code="reference_ambiguous")
             line.update(subcontracting_order=matches[0]["subcontracting_order"],
@@ -208,7 +211,7 @@ async def _put_procurement_batch_direct(*, payload, message, db, source_kind, co
                 await ledger.close()
         if confirmed_correction:
             request["reissue"] = True   # 人确认过的更正照这次内容记，不按“原样再交”挡
-        if not current and not prior and not any(line.get("purchase_receipt_item") for line in request["lines"]):
+        if not current and not prior and not any(line.get("purchase_receipt_item") or line.get("without_order") for line in request["lines"]):
             supplement_note = f"采购补充凭据：来源消息 {message.id}"
             match, duplicates = await match_direct_purchase(
                 batch_spec.match(), business_date, request["lines"],
@@ -251,7 +254,7 @@ async def _put_procurement_batch_direct(*, payload, message, db, source_kind, co
                     "observed_value": {"source_original": policy.receipt_match_description, "formal_candidates": candidates},
                     **({"dry_run": True} if preview else {})}
         if result.get("status") == "ask":
-            question = recorded_question(result, amount=amount)
+            question = recorded_question(result, amount=amount, orders=result.get("orders"))
             return {**result_base, "error": question["say"], "risk_code": "formal_relation_ambiguous", "observed_value": question, **({"dry_run": True} if preview else {})}
         accepted = {"preview", "applied", "already_done"} if preview else {"applied", "already_done"}
         if result.get("status") not in accepted:

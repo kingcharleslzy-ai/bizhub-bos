@@ -1468,6 +1468,20 @@ async def submit_originals(*, sender: str, request_id: str, files: list[tuple[st
         return _receipt(saved)
 
 
+def submitted_by(message: SourceMessage, user: str) -> bool:
+    """这条是不是这个人自己从网页、手机投的：只认登记的交单人。往来记录上的发件人名字，平台群里谁都能改成别人的登录名，不能认。"""
+    return message.source.get("channel") == "direct" and message.source.get("sender") == user
+
+
+async def recent_submissions(sender: str, since: datetime, limit: int) -> list[SourceMessage]:
+    """这个人在网页、手机上投的，新的在前；撤回的不算。"""
+    rows = await _records(await _list(
+        [["message_id", "like", DIRECT_PREFIX + "%"], ["sender_full_name", "=", sender], ["communication_date", ">=", _wall(since)],
+         [STATE_FIELD, "not in", sorted(_RECALLED_STATES)]],
+        order_by="communication_date desc, creation desc", limit=limit), with_links=True)
+    return [row for row in rows if submitted_by(row, sender)]
+
+
 async def recall_channel_message(channel: str, external_id: str, *, at: datetime) -> None:
     """平台说某条消息撤回了：撤回通知里只有原消息号，群可能是空的，所以按渠道和消息号找。没收过的不管。
     记过账的怎么办见 ``source_recall``，和企业收件同一套。"""

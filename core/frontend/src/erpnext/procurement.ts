@@ -451,6 +451,13 @@ export function usePurchaseTargets(names: string[]) {
   })
 }
 
+/** 这张收货单记成了哪几张应付：收货单的卡里点过去用。 */
+export const usePayablesOfReceipt = (name: string) => useCall<{ name: string; posting_date: string; grand_total: number }[], { fields: string; filters: string; limit: number }>({
+  url: '/api/v2/document/Purchase Invoice', method: 'GET', cacheKey: ['receipt-payables', name],
+  params: { fields: JSON.stringify(['name', 'posting_date', 'grand_total']), limit: 20,
+    filters: JSON.stringify([['Purchase Invoice Item', 'purchase_receipt', '=', name], ['docstatus', '=', 1]]) },
+})
+
 export function usePurchaseRelations<T>(doctype: 'Payment Entry' | 'VAT Invoice', name: string, view: 'ledger' | 'supplier' = 'ledger') {
   const vat = doctype === 'VAT Invoice'
   const supplier = view === 'supplier'

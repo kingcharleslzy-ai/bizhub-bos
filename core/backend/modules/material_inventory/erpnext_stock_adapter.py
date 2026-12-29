@@ -33,27 +33,6 @@ USE_LOSS_LINE_SUFFIX = ':use-loss'
 logger = logging.getLogger(__name__)
 
 
-def _matches_recorded_payload(incoming, recorded, carried_fields):
-    if isinstance(incoming, dict) and isinstance(recorded, dict):
-        return all(_matches_recorded_payload(incoming.get(key), recorded.get(key), carried_fields)
-                   for key in incoming.keys() | recorded.keys()
-                   if key not in carried_fields or incoming.get(key) not in (None, '', [], ()))
-    if isinstance(incoming, (list, tuple)) and isinstance(recorded, (list, tuple)):
-        return len(incoming) == len(recorded) and all(
-            _matches_recorded_payload(left, right, carried_fields) for left, right in zip(incoming, recorded))
-    return incoming == recorded
-
-
-def _matches_recorded_command(command, saved, *, carried_fields=(), provenance_fields=(), include_split=False):
-    if saved.doc_type != command.doc_type or saved.source.kind != command.source.kind:
-        return False
-    if saved.source != command.source and not (include_split and saved.source.ref.startswith(command.source.ref + ':')):
-        return False
-    incoming = {key: value for key, value in command.payload.items() if key not in provenance_fields}
-    recorded = {key: value for key, value in saved.payload.items() if key not in provenance_fields}
-    return _matches_recorded_payload(incoming, recorded, carried_fields)
-
-
 async def _migrated_vouchers(ledger, db, document_id, body):
     """切换前老单在新站的那组库存单（旧 SQLite 库存行表已封存，仅按 body.row_refs 查搬迁凭证）。"""
     from backend.kernel.runtime.public import row_refs
@@ -79,39 +58,37 @@ def _stock_entry_inputs(doc, identity):
                    for row in doc['items'] if row.get('s_warehouse') and row.get(identity))
 
 
-async def recorded_stock_replay(db, command, *, carried_fields=(), provenance_fields=(),
-                                include_split=False, moves_stock=True, legacy_matches=None):
-    """旧 SQLite 单据头表已封存停用，不再提供旧本地单据重放证明，返回 None。"""
-    _ = (db, command, carried_fields, provenance_fields, include_split, moves_stock, legacy_matches)
-    return None
-
-
 def stock_replay_result(documents):
     return {'created': 0, 'cancelled': 0, 'unchanged': max(1, len(documents)), 'requests': 0,
             'documents': [doc['name'] for _, doc in documents]}
 
 
-async def recorded_on_message(ledger, command, asked, wanted):
-    """``wanted`` 里哪几张别的口已经记在这条消息名下，回 ``{键: 单号}``，不用再记；对不上就停。是不是同一件只在扩展包 ``same_one`` 一处认。
-    ``asked`` 是写入程序自己那一问的内容，一起写进这一问：卡上只存得下最后一个答复，不带上就来回问，永远记不上。
-    为什么：来源键只认自己写的那种，手工补过的看不见，重读会再记一遍（12-28，#5224）。"""
-    from backend.modules.platform.agent_runtime.public import distinct_answers
-    from backend.modules.platform.operations.public import recorded_question
+async def recorded_on_message(ledger, label, wanted, have=None, voided=()):
+    """群消息上的一笔（``label`` 单据类型:msg:消息号），这条消息名下已经记着的：别的口记的、自己上次记的（``have``，作废过的 ``voided``）。
+    回 ``{键: 单号}``，不用再记；对不上就停下来问；不是群消息的回 None。哪种单都在这里问，是不是同一件只在扩展包 ``same_one`` 一处认。
+    为什么：来源键只认自己写的那种，手工补过的看不见，重读会再记一遍；自己记的被人更正过，重读出旧数又会改回去（#5224）。"""
+    from backend.modules.platform.agent_runtime.public import distinct_answers, refused_answers
+    from backend.modules.platform.operations.public import LedgerQuestion
 
-    parent = command.source.ref.partition(':')[0]
-    if command.source.kind != 'msg' or not parent.isdecimal():
-        return {}
-    rows = {key: spec['doc']['items'] for key, spec in wanted.items()}
-    # 答过“是另外的”只管问的时候那几样货：同一条里 b 答了，不等于 a 也不是那张单。
-    goods = [[row['item_code'], row.get('batch_no') or row.get(LINE_FIELD) or '', str(row['qty'])] for items in rows.values() for row in items]
+    doc_type, kind, message = (*label.split(':'), '', '')[:3]
+    if kind != 'msg' or not message.isdecimal():
+        return None
+    have = have or {}
+    both = [*((spec['doctype'], spec['doc']) for spec in wanted.values()), *have.values()]
+    rows = {key: [{**row, 'party': spec['doc'].get('customer') or spec['doc'].get('supplier')} for row in spec['doc']['items']]
+            for key, spec in wanted.items()}
+    # 答过的只管问的时候那几样货：同一条里 b 答了，不等于 a 也不是那张单。
+    goods = [[str(row.get(field) or '') for field in ('item_code', 'batch_no', LINE_FIELD, 'qty', 'party', 'warehouse', 's_warehouse', 't_warehouse')]
+             for items in rows.values() for row in items]
     seen = await ledger.erp.read_method('bizhub_erp.same_one.look', payload=json.dumps({
-        'doctypes': ['Stock Entry'], 'company': ledger.config.company, 'message': parent, 'rows': rows, 'ours': OUR_KEYS,
-        'distinct_from': [name for answer in await distinct_answers(command.doc_type, int(parent)) if answer.get('goods') == goods for name in answer['recorded']],
+        'doctypes': sorted({dt for dt, _ in both}), 'returns': sorted({dt for dt, doc in both if doc.get('is_return')}),
+        'company': ledger.config.company, 'message': message, 'rows': rows, 'ours': OUR_KEYS, 'booked': [*(doc['name'] for _, doc in have.values()), *voided],
+        'distinct_from': [name for answer in await distinct_answers(doc_type, int(message)) if answer.get('goods') == goods for name in answer['recorded']],
     }, ensure_ascii=False, default=str))
     if seen['status'] == 'ask':
-        error = DocumentKernelError('message_stock_recorded', seen['fact'] + seen['then'], risk_code='formal_relation_ambiguous')
-        error.observed_value = recorded_question(seen, goods=goods, **asked)
-        raise error
+        if not seen['voided'] and any(answer.get('goods') == goods for answer in await refused_answers(doc_type, int(message))):
+            return dict.fromkeys(wanted, seen['names'][0])  # 这几样答过“不入账”，再读出来不问第二遍
+        raise LedgerQuestion(seen, goods=goods)
     return seen.get('docs') or {}
 
 
@@ -699,18 +676,22 @@ class ErpStockAdapter:
                 target_key = base + '@' + str(cycle)
             else:
                 if base not in history:
-                    history[base] = await self.native_events(db, [base])
-                    positions[base] = await self.load(db, [base])
+                    for keys in self.read_groups(str(row['_move']['item_key']).partition('@')[0] for row in rows
+                                                 if row['kind'] == raw['kind'] and 'count' not in row
+                                                 and row['from'] not in rules[row['kind']]):
+                        for found, moves in ((history, await self.native_events(db, keys)), (positions, await self.load(db, keys))):
+                            found.update((one, [m for m in moves if m.item_key.partition('@')[0] == one]) for one in keys)
                     from types import SimpleNamespace
                     for pending in InventoryLedger.pending_rows():
                         values = pending.get('_move') or {}
-                        if pending['kind'] != raw['kind'] or str(values.get('item_key') or '').partition('@')[0] != base:
+                        pending_base = str(values.get('item_key') or '').partition('@')[0]
+                        if pending['kind'] != raw['kind'] or pending_base not in history:
                             continue
                         proof = SimpleNamespace(**{**values, 'quantity': Decimal(str(pending['quantity'])),
                             'move_id': move_number(pending['source_label'] + ':' + values['line_key']),
                             'document_id': pending.get('_document_id')})
-                        history[base].append(proof)
-                        positions[base].append(proof)
+                        history[pending_base].append(proof)
+                        positions[pending_base].append(proof)
                 matched = raw['_move'].get('refs', {}).get('matched_inbound_movement_id')
                 explicit = {m.item_key for m in history[base]
                     if m.move_id == matched or m.refs.get('_legacy_movement_id') == matched} if matched else set()
@@ -899,7 +880,8 @@ class ErpStockAdapter:
 
             if document is not None and (correction := document.header.get('stock_correction')):
                 options['stock_correction'] = correction
-            return await ledger.replace_source(label, rows, prepare=prepare_and_review, review_actions=reviews, **options)
+            return await ledger.replace_source(label, rows, prepare=prepare_and_review, review_actions=reviews,
+                                               recorded=partial(recorded_on_message, ledger, label), **options)
         finally:
             if own_ledger:
                 await ledger.close()
@@ -968,7 +950,7 @@ class ErpStockAdapter:
         a, b = re.fullmatch(row_key, left), re.fullmatch(row_key, right)
         return bool(a and b and a[1] != b[1] and max(int(a[1]), int(b[1])) <= len(text.splitlines()))
 
-    async def migrated_source_replay(self, db, ledger, preview, siblings=(), asked=None):
+    async def migrated_source_replay(self, db, ledger, preview, siblings=()):
         """A message can own several registrations. A parent-only match cannot authorize another movement."""
         from backend.kernel.runtime.public import document_catalog
         from backend.modules.platform.source_ingress.public import message_store
@@ -1023,10 +1005,12 @@ class ErpStockAdapter:
         prefix = f'{cmd.doc_type}:{cmd.source.kind}:{parent}:'
         conflict = DocumentKernelError('migrated_document_unresolved', '库存来源不能逐笔核实，请核对原单。',
                                        risk_code='formal_relation_ambiguous')
-        for kind, name in sorted(targets):
-            if kind not in stock_types:
+        found = [(kind, name, await ledger.erp.get(kind, name)) for kind, name in sorted(targets) if kind in stock_types]
+        # 更正过的单留着作废的旧版：账在新版上，只看新版。原来旧版也当成说不清的一笔，同条消息改过一张，别的行就答不进去（#5265）。
+        replaced = {(kind, doc['amended_from']) for kind, _, doc in found if doc.get('amended_from')}
+        for kind, name, doc in found:
+            if doc.get('docstatus') == 2 and (kind, name) in replaced:
                 continue
-            doc = await ledger.erp.get(kind, name)
             if cmd.doc_type == 'sales_return_inbound' and kind in {'Delivery Note', 'Sales Invoice'} and not doc.get('is_return'):
                 origins = [ref for line in preview.document.lines
                            for ref in (line.get('return_origin'), *(line.get('return_invoice_lines') or ())) if ref]
@@ -1042,9 +1026,9 @@ class ErpStockAdapter:
             # 同一消息可报多种业务。只排除来源明确的已提交兄弟单，搬迁凭证仍逐笔核对。同一种业务分几张记的，
             # 哪几张是兄弟由写入程序按这次的读数说（siblings），没说的照旧停：后缀可能就是改过的那个号，放过去会记两遍。
             submitted = doc.get('docstatus') == 1 and doc.get('company') == ledger.config.company
-            if (asked is not None and cmd.source.kind == 'msg' and kind == 'Stock Entry' and doc.get('docstatus') in (1, 2) and doc.get('company') == ledger.config.company
-                    and doc.get('bizhub_source_message') == parent and not str(doc.get('bizhub_source_key') or '').startswith(OUR_KEYS)):
-                continue  # 别的口记的由 recorded_on_message 认，作废了的不算
+            if (cmd.source.kind == 'msg' and kind in ('Stock Entry', 'Delivery Note') and doc.get('docstatus') in (1, 2) and doc.get('company') == ledger.config.company
+                    and doc.get('bizhub_source_message') == parent and (source == f'{cmd.doc_type}:msg:{cmd.source.ref}' or not str(doc.get('bizhub_source_key') or '').startswith(OUR_KEYS))):
+                continue  # 别的口记的、自己这份作废过的，由 recorded_on_message 认
             if (cmd.source.kind == 'msg' and submitted and source
                     and not str(doc.get('bizhub_source_key') or '').startswith('opening:')):
                 other, _, ref = source.partition(':')
@@ -1081,8 +1065,8 @@ class ErpStockAdapter:
 
     async def apply_stock_command(self, db, preview, *, basis='', submitted_at=None, posting_time=None,
                                   dry_run=None, master_updates=(), before_apply=None, match_only=False, todo_actions=(),
-                                  verify_native_source=False, validate_plan=None, siblings=(), asked=None):
-        """Post an already validated Owner plan without persisting a document version. 给了 ``asked`` 的才去认别的口记的（只有晶片出片给）。"""
+                                  verify_native_source=False, validate_plan=None, siblings=()):
+        """Post an already validated Owner plan without persisting a document version."""
         command = preview.command
         label = f'{command.doc_type}:{command.source.kind}:{command.source.ref}'
         # 人工答复确认的一单，先在 ERPNext 上核同来源的历史库存单（同来源已有单、撤销或草稿单、搬迁凭证），
@@ -1112,7 +1096,7 @@ class ErpStockAdapter:
         ledger = await self.ledger(db)
         try:
             active = await ledger.source_documents(label)
-            if verify_native_source and not match_only:
+            if verify_native_source and not match_only and command.source.kind != 'msg':  # 群消息的由 recorded_on_message 问，两边的数都写给人看
                 if active:
                     matched = await self.apply_stock_command(db, preview, posting_time=posting_time, submitted_at=submitted_at,
                                                              basis=basis, dry_run=True, match_only=True)
@@ -1126,7 +1110,7 @@ class ErpStockAdapter:
                     raise DocumentKernelError("native_stock_source_conflict", "同来源有已撤销或草稿库存单，请核实原单。",
                                               risk_code="formal_relation_ambiguous")
             if verify_native_source and not active:
-                migrated = await self.migrated_source_replay(db, ledger, preview, siblings, asked)
+                migrated = await self.migrated_source_replay(db, ledger, preview, siblings)
                 if migrated:
                     return migrated if match_only else stock_replay_result(migrated)
             if match_only and not active:
@@ -1177,7 +1161,7 @@ class ErpStockAdapter:
                     document=preview.document, basis=basis, direct=True,
                     evidence_sources=evidence, timeline_note=command.reason if active else '', preview=dry_run,
                     master_updates=master_updates, before_apply=before_apply, match_only=match_only, todo_actions=todo_actions,
-                    validate_plan=validate_plan, recorded=partial(recorded_on_message, ledger, command, asked) if asked is not None else None)
+                    validate_plan=validate_plan)
             if match_only:
                 return active if result is True else None
             if not dry_run and pending_plans() is None:
@@ -1729,7 +1713,7 @@ class ErpStockAdapter:
                         posted_moves=posted_moves, posted_counts=posted_counts)))
             # 切点以后：切点补一行把每个库位对到 ERPNext 的结存，之后是原生流水；结存始终以 ERPNext 为准。
             masters, units = await self.item_codes(db, keys, ledger)
-            if batch_item_key and masters and not self.has_bound_session(db) and len(keys) <= 8:
+            if batch_item_key and masters and self.reads_exactly(db, keys):
                 batches = await self._matching_batches(ledger, masters, keys)
                 rows = await ledger.balances(codes=tuple(masters), batches=batches, as_of=as_of) if batches else []
             else:
@@ -2032,6 +2016,17 @@ class ErpStockAdapter:
             await ledger.close()
         return sorted(str(key) for key in keys if key)
 
+    @classmethod
+    def reads_exactly(cls, db, keys):
+        """八件以内按批号精确问，办单也走这条；网页会话手里有整份副本，照旧从副本里挑。"""
+        return len(keys) <= 8 and (_read_memo() is None or not cls.has_bound_session(db))
+
+    @staticmethod
+    def read_groups(keys):
+        """逐件的物品八件一批地问：批次、流水、结存都只按这几件精确取，快慢只看单子几行，不看公司一共多少批次。"""
+        keys = list(dict.fromkeys(keys))
+        return [keys[start:start + 8] for start in range(0, len(keys), 8)]
+
     @staticmethod
     def wanted_keys(keys):
         """调用方要的那几件，做成集合只算一次：（明确到轮次的批号，只给了编号的物品）。"""
@@ -2076,7 +2071,7 @@ class ErpStockAdapter:
             codes, units = await self.item_codes(db, keys, ledger)
             output = []
             batches = None
-            if batch_item_key and codes and not self.has_bound_session(db) and 0 < len(keys) <= 8:
+            if batch_item_key and codes and self.reads_exactly(db, keys):
                 batches = await self._matching_batches(ledger, codes, keys)
             details = await ledger.reconciliation_details(codes=codes, as_of=as_of, batches=batches)
             identities = {}
@@ -2252,7 +2247,7 @@ class ErpStockAdapter:
             filters = [['company', '=', ledger.config.company], ['docstatus', '=', 1], ['items.item_code', 'in', list(codes)]]
             batches = None
             if batch_item_key and len(keys) <= 200:
-                if not bound and len(keys) <= 8:
+                if self.reads_exactly(db, keys):
                     batches = await self._matching_batches(ledger, codes, keys)
                 else:
                     batches = [row['name'] for row in await ledger.erp.list('Batch', fields=['name'], filters=[['item', 'in', list(codes)]])

@@ -26,6 +26,7 @@ import time
 from typing import Any, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from urllib.parse import quote
 import uuid
+from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
@@ -494,6 +495,23 @@ def resolve_bot_route_configs(
     return resolve_model_config(reasoning_effort=reasoning_effort), None
 
 
+_MODEL_HTTP: WeakKeyDictionary[asyncio.AbstractEventLoop, Any] = WeakKeyDictionary()
+
+
+def _model_http() -> Any:
+    """同一事件循环里的模型共用一个连接池，经 Agno 自带的 ``http_client`` 参数传进去。
+
+    为什么：不传，Agno 就每个模型另开一个、用完不关，等垃圾回收来收。那时连接先被关掉、编号空出来，OpenAI 组件再另起任务
+    按旧编号收尾，会把刚分到这个编号的新连接从等候名单里撤掉，那条就一直干等——总监简报写完后大屏停七分钟就是它
+    （#5232，cpython #130141 还没修）。"""
+    from openai import DefaultAsyncHttpxClient
+
+    loop = asyncio.get_running_loop()
+    if loop not in _MODEL_HTTP:
+        _MODEL_HTTP[loop] = DefaultAsyncHttpxClient()
+    return _MODEL_HTTP[loop]
+
+
 def build_agno_model(config: BotModelConfig, *, session_key: str = "") -> Any:
     """Instantiate an Agno native model driver (zero LiteLLM) with channel-matched reasoning effort."""
     from backend.modules.platform.agent_runtime.public import agent_model_routing as routing
@@ -504,6 +522,7 @@ def build_agno_model(config: BotModelConfig, *, session_key: str = "") -> Any:
         "api_key": config.api_key,
         "base_url": config.base_url,
         "timeout": config.timeout_seconds,
+        "http_client": _model_http(),
     }
     if config.temperature is not None:
         kwargs["temperature"] = config.temperature

@@ -9,6 +9,7 @@ import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
 import BossFigures from '@/components/boss/BossFigures.vue'
 import DirectIntakePanel from '@/components/intake/DirectIntakePanel.vue'
+import IntakeRecent from '@/components/intake/IntakeRecent.vue'
 import { bossMonth, canSeeBossFigures, useBossFigures } from '@/erpnext/bossFigures'
 import { canDirectIntake } from '@/erpnext/directIntake'
 import { siteToday, sayDay } from '@/erpnext/documents'
@@ -50,6 +51,7 @@ const intakeOpen = ref(false)
         <UiButton v-if="canDirectIntake" variant="primary" @click="intakeOpen = true">投一张</UiButton>
       </template>
     </UiPageHeader>
+    <IntakeRecent v-if="canDirectIntake" />
     <BossFigures v-if="canSeeBossFigures" :figures="figures" :month="month" />
     <p v-else class="boss-home__none">当前账号没有经营数字的查看权限</p>
     <UiDetailPanel :open="intakeOpen" title="投一张" @close="intakeOpen = false">

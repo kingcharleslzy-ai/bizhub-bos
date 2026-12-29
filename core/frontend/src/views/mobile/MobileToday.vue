@@ -24,6 +24,7 @@ import SalesDocumentDetail from '@/erpnext/SalesDocumentDetail.vue'
 import DirectIntakePanel from '@/components/intake/DirectIntakePanel.vue'
 import MobileBossFigures from '@/components/mobile/MobileBossFigures.vue'
 import { useOpeningProgress } from '@/erpnext/opening'
+import IntakeRecent from '@/components/intake/IntakeRecent.vue'
 import { canDirectIntake } from '@/erpnext/directIntake'
 import { bossMonth, canSeeBossFigures, useBossFigures } from '@/erpnext/bossFigures'
 import { monthDay, activityDocuments, useMobileReads, wan, wanText, useMobileBoard } from '@/components/mobile/mobileRead'
@@ -305,6 +306,8 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
       <MobileRow v-if="showScan" title="扫一扫" :sub="closedPages.has('entry.shopfloor') ? '查批次在哪、移库' : '查批次在哪、移库、报工、质检'" clickable @select="$router.push('/mobile/scan')" />
       <MobileRow v-for="item in openGuides" :key="item.key" :title="item.label || item.subject" :sub="item.reason" clickable @select="selectedKey = item.key" />
     </section>
+
+    <IntakeRecent v-if="canDirectIntake" mobile />
 
     <MobileBossFigures v-if="showBossFigures" :figures="boss" :month="bossMonth(today)" />
 

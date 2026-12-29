@@ -85,6 +85,10 @@ def __getattr__(name: str):
         from .duty_todo_store import plain
 
         return plain
+    if name == "submission_results":
+        from .submission_results import submission_results
+
+        return submission_results
     raise AttributeError(name)
 
 

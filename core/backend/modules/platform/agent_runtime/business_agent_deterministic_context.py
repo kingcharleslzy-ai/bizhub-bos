@@ -984,10 +984,12 @@ async def _model_formal_ref_candidates(
             if crystal_id and "crystal_id" in (row.get("formal_refs") or {}):
                 batches.setdefault((record_type, crystal_id), set()).update(candidate.get("source_refs") or ())
     results: list[dict[str, Any]] = []
+    crystals = {record_type: {name: None for kind, name in batches if kind == record_type} for record_type, _ in batches}
     for (record_type, crystal_id), source_refs in batches.items():
         try:
             found = await _owner_match_preview(
                 db, agent_name=agent_name, record_type=record_type, arguments={"crystal_id": crystal_id},
+                crystals=crystals[record_type],
             )
         except BusinessAgentContextToolError:
             continue

@@ -7,9 +7,14 @@ import { fmtMoney, sayUom, sumAmount } from '@/utils/salesDisplay'
 import ReceiptForm from '@/erpnext/write/ReceiptForm.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { siteToday, useScopedRead } from '@/erpnext/documents'
+import { erpnextBoot } from '@/erpnext/session'
 import { company, useCustomers, type SalesDocument, type SalesItem } from '@/erpnext/sales'
 import WritePanel from '@/erpnext/write/WritePanel.vue'
-import type { MoneyAction, WriteRequest } from '@/erpnext/write/gate'
+import { newConfirmKey, type MoneyAction, type WriteRequest } from '@/erpnext/write/gate'
+import UiLinkPicker from '@/components/ui/UiLinkPicker.vue'
+import { getEntryBoot, type EntryScene } from '@/api'
+import { ENTRY_PERMISSION, hasPermission } from '@/stores/auth'
+import { batchesIn, itemDefaults, newLine, type EntryLine, type LinkOption } from '@/erpnext/entry'
 import { errorText, readDoc } from '@/erpnext/write/nativeDocOps'
 import AdvanceOffsetSwitch from '@/erpnext/write/AdvanceOffsetSwitch.vue'
 import { useAdvancePayments } from '@/erpnext/customerDebt'
@@ -42,7 +47,7 @@ const showDormant = ref(false)
 const parties = computed(() => customers?.records?.filter(row => row.active || showDormant.value || row.customer.name === party.value))
 const date = ref(siteToday())
 const orderNote = ref('')
-const mode = ref<'delivery' | 'service'>(service ? 'service' : 'delivery')
+const mode = ref<'delivery' | 'stock' | 'service'>(service ? 'service' : 'delivery')
 const delivery = ref('')
 const cashPayment = ref(false)
 const submitted = ref('')
@@ -63,6 +68,7 @@ watch([party, isCashCustomer], ([customer, isCash], [prevCustomer]) => {
 interface Line {
   key: string; item: string; label: string; batch?: string; unit: string
   available?: number; qty: number | string; rate: number | string
+  entry?: EntryLine; batches?: LinkOption[]  // 直接卖货的行：仓库、单位、可卖余量由录入页同一个取价口给；分批次的列出这个仓里的批次
 }
 const rows = ref<Line[]>([])
 watch(party, () => { delivery.value = ''; rows.value = []; orderNote.value = '' })
@@ -106,6 +112,35 @@ function add(event: Event) {
   else if (line && !rows.value.some(row => row.key === line.key)) rows.value.push({ ...line })
   select.value = ''
 }
+// 直接卖货：一张销售单自己减库存（账本自带）。站点开了录入、本人能记发货的才有这一项；企业参数配了发货核对的没有，货只从发货单出，账本那头也拦。
+const directKey = newConfirmKey()
+const shipping = ref<EntryScene>()
+if (!props.request && hasPermission(ENTRY_PERMISSION)) onMounted(async () => {
+  const scenes = (await getEntryBoot().catch(() => null))?.scenes
+  const rules = erpnextBoot.value?.bizhub_profile_pack as { nativeAttention?: { sales?: unknown } } | null | undefined
+  if (!rules?.nativeAttention?.sales) shipping.value = scenes?.find(scene => scene.key === 'delivery' && scene.can_submit)
+})
+const pickError = ref('')
+async function fill(row: Line) {
+  const line = row.entry!
+  const details = await itemDefaults(shipping.value!, line, party.value, '', '')
+  if (!details) return
+  row.batches = details.has_batch_no ? await batchesIn(line.item_code, line.warehouse) : undefined
+  if (!row.batches?.some(option => option.value === line.batch_no)) line.batch_no = ''
+  Object.assign(row, { label: line.item_name || row.label, unit: sayUom(line.uom), rate: row.rate === '' ? line.rate || '' : row.rate })
+}
+async function pickGoods(option: { value: string; label: string }) {
+  pickError.value = ''
+  const key = `${option.value}#${newConfirmKey()}`  // 同一件货从两个仓、两批出，或两档价，可以分两行
+  rows.value.push({ key, item: option.value, label: option.label, unit: '', qty: 1, rate: '', entry: newLine({ item_code: option.value, item_name: option.label }) })
+  const row = rows.value[rows.value.length - 1]!
+  try { await fill(row) } catch (error) { pickError.value = errorText(error); rows.value = rows.value.filter(item => item.key !== key) }
+}
+async function moveTo(row: Line, warehouse: string) {
+  Object.assign(row.entry!, { warehouse, manualWarehouse: true, sellable_qty: null, batch_no: '' })
+  row.batches = undefined
+  if (warehouse) await fill(row).catch(error => { pickError.value = errorText(error) })
+}
 function amount(row: Line) { return Math.round(Number(row.qty) * Number(row.rate) * 100) / 100 }
 // 逐栏的错：点“预览”后在出错的栏旁标红写原因（原来的几条防错照旧）。
 function qtyError(row: Line) {
@@ -123,7 +158,11 @@ const guard = useFormGuard(() => ({
   party: !party.value || (!service && !parties.value?.some(row => row.customer.name === party.value)) ? '请选择客户。' : '',
   date: !date.value ? '请填写过账日期。' : '',
   delivery: party.value && !rows.value.length && mode.value === 'delivery' && !delivery.value ? '请先选发货单。' : '',
-  lines: !rows.value.length && (mode.value === 'service' || delivery.value) ? '请添加货品。' : '',
+  lines: !rows.value.length && (mode.value !== 'delivery' || delivery.value) ? '请添加货品。' : '',
+  ...Object.fromEntries(rows.value.filter(row => row.entry).flatMap(row => [
+    [`warehouse:${row.key}`, row.entry!.warehouse ? '' : '请选从哪个仓库出。'],
+    [`batch:${row.key}`, !row.batches || row.entry!.batch_no ? '' : row.batches.length ? '请选发的是哪一批。' : '这个仓里没有它的批次，请换仓库。'],
+  ])),
   ...Object.fromEntries(rows.value.flatMap(row => [[`qty:${row.key}`, qtyError(row)], [`rate:${row.key}`, rateError(row)]])),
 }))
 const totalAmount = computed(() => sumAmount(rows.value.map(amount)))
@@ -134,8 +173,10 @@ const action = computed<MoneyAction | null>(() => guard.invalid || !ready.value 
     ...(entity.value && { entity: entity.value }),
     ...(orderNote.value.trim() && { basis: '客户单号 ' + orderNote.value.trim() }),
     ...(cashPayment.value && totalAmount.value > 0 && { cash_payment: { mode_of_payment: '现金', amount: totalAmount.value } }),
-    [mode.value === 'delivery' ? 'lines' : 'items']: rows.value.map(row => ({
+    ...(mode.value === 'stock' && { source_key: `bizhub:sales_money:direct:${directKey}`, po_no: orderNote.value.trim() }),
+    [{ delivery: 'lines', stock: 'stock_items', service: 'items' }[mode.value]]: rows.value.map(row => ({
       ...(mode.value === 'delivery' ? { dn_detail: row.key } : { item_code: row.item }), qty: Number(row.qty), rate: Number(row.rate),
+      ...(row.entry && { uom: row.entry.uom, warehouse: row.entry.warehouse, batch_no: row.entry.batch_no }),
     })) },
 }))
 async function verify(name?: string) {
@@ -192,14 +233,14 @@ async function verify(name?: string) {
     <div class="purchase-fields">
       <label>过账日期<UiDateField v-model="date" v-bind="guard.bind('date')" /><FieldError :guard="guard" name="date" /></label>
       <label v-if="!service">单据来源<select v-model="mode" :disabled="rows.length > 0">
-        <option value="delivery">已发货货品</option><option value="service">不出货收费项</option>
+        <option value="delivery">已发货货品</option><option v-if="shipping" value="stock">直接卖货，同时出库</option><option value="service">不出货收费项</option>
       </select></label>
     </div>
     <ReadBlock v-if="deliveries" :reads="deliveries" label="待记销售的发货单">
       <label>发货单<select v-model="delivery" v-bind="guard.bind('delivery')"><option value="">选择发货单</option>
         <option v-for="doc in deliveries.data" :key="doc.name" :value="doc.name">{{ deliveryLabel(doc) }}</option>
       </select><FieldError :guard="guard" name="delivery" /></label>
-      <span v-if="deliveries.data && !deliveries.data.length">这家客户暂无待记销售的发货单。</span>
+      <span v-if="deliveries.data && !deliveries.data.length">这家客户暂无待记销售的发货单。{{ shipping ? '还没记过发货的，把“单据来源”换成“直接卖货，同时出库”。' : '' }}</span>
       <UiButton v-if="deliveries.hasNextPage && deliveries.data" variant="link" :disabled="deliveries.loading" @click="deliveries.next()">更多发货单</UiButton>
     </ReadBlock>
     <ReadBlock v-if="(mapped || services) && (!service || !rows.length)" :reads="(mapped || services)!" label="货品">
@@ -210,6 +251,8 @@ async function verify(name?: string) {
       </select><FieldError :guard="guard" name="lines" /></label>
       <UiButton v-if="services?.hasNextPage && services.data" variant="link" :disabled="services.loading" @click="services.next()">更多收费项</UiButton>
     </ReadBlock>
+    <label v-if="mode === 'stock' && party">添加货品<UiLinkPicker model-value="" doctype="Item" placeholder="搜货品" aria-label="添加货品" v-bind="guard.bind('lines')" @picked="pickGoods" />
+      <FieldError :guard="guard" name="lines" /><span v-if="pickError" role="alert">{{ pickError }}</span></label>
     <div v-for="(row, index) in rows" :key="row.key" class="invoice-line">
       <div class="invoice-line__head"><strong>{{ [row.label, row.batch].filter(Boolean).join(' · ') }}</strong>
         <UiButton variant="link" :aria-label="'移除' + row.label" @click="rows.splice(index, 1)">移除</UiButton></div>
@@ -218,13 +261,18 @@ async function verify(name?: string) {
           v-bind="guard.bind(`qty:${row.key}`)" /><FieldError :guard="guard" :name="`qty:${row.key}`" /></label>
         <label>单价<input v-model.number="row.rate" v-clamp="{ min: 0 }" type="number" step="any" min="0" v-bind="guard.bind(`rate:${row.key}`)" />
           <FieldError :guard="guard" :name="`rate:${row.key}`" /></label>
+        <label v-if="row.entry">从哪个仓库出<UiLinkPicker :model-value="row.entry.warehouse" doctype="Warehouse" :company="company()" aria-label="从哪个仓库出" v-bind="guard.bind(`warehouse:${row.key}`)" @update:model-value="moveTo(row, $event)" />
+          <FieldError :guard="guard" :name="`warehouse:${row.key}`" /><span v-if="row.entry.sellable_qty != null">可卖 {{ row.entry.sellable_qty }}</span></label>
+        <label v-if="row.batches">哪一批<select v-model="row.entry!.batch_no" v-bind="guard.bind(`batch:${row.key}`)"><option value="">选择批次</option>
+          <option v-for="option in row.batches" :key="option.value" :value="option.value">{{ option.value }}（还有 {{ Number(option.description?.split(',')[0]) || 0 }}）</option>
+        </select><FieldError :guard="guard" :name="`batch:${row.key}`" /></label>
       </div>
       <span>金额 {{ fmtMoney(amount(row)) }}</span>
     </div>
     <label v-if="party && !service" class="purchase-check">
       <input v-model="cashPayment" type="checkbox" /> 当单登记现金已收款{{ isCashCustomer ? '（现结客户默认勾选）' : '' }}
     </label>
-    <label v-if="!service">客户单号（可补记到备注）<input v-model="orderNote" /></label>
+    <label v-if="!service">客户单号（{{ mode === 'stock' ? '可不填' : '可补记到备注' }}）<input v-model="orderNote" /></label>
   </WritePanel>
 </template>
 

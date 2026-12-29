@@ -19,7 +19,8 @@ import {
 const route = useRoute()
 const router = useRouter()
 const store = useSupervisorStore()
-const { messages, chineseReasoning, sessionState, failedQuestion, busy } = store
+const { messages, chineseReasoning, sessionState, failedQuestion, busy, canAsk, assistant } = store
+const ASKS = ['现在谁还欠我钱？', '这个月卖了多少？', '哪些货快没有了？']  // 没聊过时点一下就问，知道能问什么
 const openTraces = ref(new Set<string>())
 const isMobileRoute = computed(() => {
   const path = route.path.toLowerCase()
@@ -65,7 +66,12 @@ const isLast = (message: SupervisorMessage) => messages.value[messages.value.len
     <p v-else-if="sessionState === 'error' && !messages.length" class="sv-feed__muted">
       对话记录暂时没读到。<button type="button" class="sv-feed__link" @click="store.loadSession(true)">再读一次</button>
     </p>
-    <p v-else-if="!messages.length" class="sv-feed__empty">今天想查什么？</p>
+    <template v-else-if="!messages.length">
+      <p class="sv-feed__empty">今天想查什么？</p>
+      <div v-if="canAsk && !assistant && !privacyLocked" class="sv-actions__pills">
+        <button v-for="ask in ASKS" :key="ask" type="button" class="sv-action-pill" :disabled="busy" @click="store.send(ask)">{{ ask }}</button>
+      </div>
+    </template>
     <p v-if="store.interrupted.value && sessionState !== 'loading'" class="sv-feed__muted" role="status">
       上次确认结果待核对。请先查阅原单和会话，避免重复提交。
       <button type="button" class="sv-feed__link" @click="store.finishManualReview()">已自行核对，关闭提醒</button>

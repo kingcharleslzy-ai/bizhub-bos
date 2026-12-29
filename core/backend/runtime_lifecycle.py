@@ -10,6 +10,9 @@ from .architecture.profile_registry import get_runtime_registry
 
 
 logger = logging.getLogger(__name__)
+# 网页和后台任务都从这里起。httpx 每查一次账本记一行，占了日志八成多，留 7 天的日志只剩 20 小时；
+# 只记警告以上，账本没办成的由 erpnext_client 自己记一行。
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 async def ensure_live_database_ready() -> None:

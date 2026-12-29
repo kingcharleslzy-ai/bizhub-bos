@@ -78,7 +78,7 @@ async def assert_explicit_reference(
     if domain not in _ENTITY_TABLES:
         raise TradeMasterDataError(f"unsupported trade master-data domain: {domain}")
     if domain == "party":
-        # 一批多行可能跨过客户停用。每行以同一问的当前档核状态、名称和角色，不能复用批首状态。
+        # 每行都核客户的状态、名称和角色；同一步里读的是同一份档，写账前最后核对那一步重新取。
         def read_party(connection):
             source = master_source(connection)
             current = source.entity("business_parties", entity_id)

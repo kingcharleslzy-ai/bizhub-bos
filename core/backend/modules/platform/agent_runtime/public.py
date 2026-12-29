@@ -646,7 +646,7 @@ def __getattr__(name: str):
         "verify_answer_authority",
         "execute_answered_wechat_review",
         "run_answered_wechat_review_transaction",
-        "distinct_answers",
+        "distinct_answers", "refused_answers",
         "answer_case_event_keys",
     }:
         from . import answered_review_execution_service as _answered
@@ -1173,7 +1173,7 @@ __all__.extend([
     "compile_human_review_edit", "SemanticCorrectionCompileResult", "_merge_correction_source_evidence",
 ])
 
-__all__.extend(["distinct_answers", "paid_in_batch", "read_in_one_batch", "read_together", "answer_case_event_keys"])
+__all__.extend(["distinct_answers", "refused_answers", "paid_in_batch", "read_in_one_batch", "read_together", "answer_case_event_keys"])
 __all__.extend(["SourceTimeRule", "source_time_for", "apply_message_time", "is_message_time_field"])
 __all__.extend([
     "FieldDefaultRule", "field_default_for", "ReportHeaderScope", "ReportQuantityRule",

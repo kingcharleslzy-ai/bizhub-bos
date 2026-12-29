@@ -1308,7 +1308,8 @@ def _compile_one_candidate(
     if spec.effect == "write" and fact_refs and fact_refs != source_refs:
         primary_ref = min(fact_refs, key=lambda ref: str(source_catalog[ref].get("occurred_at") or "9999"))
     source_time = source_time_for(policy.source_time_rules, (primary_ref,) if primary_ref else source_refs, source_catalog)
-    message_time_references = apply_message_time(facts, source_time) if source_time else []
+    # 对账单每行是对方哪天的账，照原件日期去比，不换成消息日期（#5224）
+    message_time_references = apply_message_time(facts, source_time) if source_time and spec.compiler_key != "account_statement" else []
     if source_time is not None:
         operation_at = source_time.message_at
     _enrich_facts_from_formal_context(

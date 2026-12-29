@@ -27,7 +27,7 @@ const { read, match } = useTaxMatch(() => props.direction)
         <strong v-for="(amount, unit) in match.unmatched_invoice_total_by_currency" :key="unit">{{ amount }} {{ sayCurrency(String(unit)) }} </strong>
         <p v-for="invoice in match.invoice_without_ticket" :key="invoice.invoice">
           <NativeDocEditPanel view readonly :doctype="direction === 'issued' ? 'Sales Invoice' : 'Purchase Invoice'"
-            :name="invoice.invoice" :label="invoice.invoice" /> {{ invoice.unmatched }} {{ sayCurrency(invoice.currency) }}
+            :name="invoice.invoice" :label="invoice.label || '看单据'" /> {{ invoice.unmatched }} {{ sayCurrency(invoice.currency) }}
         </p>
       </UiCard>
       <UiCard title="已全额分配"><strong>{{ match.fully_allocated_invoices }} 笔</strong></UiCard>

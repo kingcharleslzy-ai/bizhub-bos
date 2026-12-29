@@ -20,7 +20,7 @@ from .business_agent_manual_review import (
     answered_owner_written,
     recover_answered_owner,
 )
-from .business_agent_owner import BusinessAgentOwnerError
+from .business_agent_owner import _BOOKING, BusinessAgentOwnerError
 from .business_agent_review_alias_remembering import (
     remember_review_confirmed_aliases,
     review_alias_corrections,
@@ -1286,8 +1286,9 @@ async def execute_answered_wechat_review(
                 "确认另一笔须在这张单只剩重复这一条疑点时单独提交：其余疑点请先答复，且不得同时修改业务身份")
         if owner_action is not None or preview_only:  # 只预览时没存下，读不回来
             _CLICKED_DISTINCT.set(deepcopy(identity))
-        review_payload["confirmed_distinct_occurrence"] = {
-            "identity": deepcopy(identity), "answer_id": normalized_answer_id, "answer_text": normalized_answer}
+        review_payload["confirmed_distinct_occurrence"] = {  # 前面答过的留着：一张单能停两问（又切一次、手工补过），只留最后一句就来回问，永远记不上
+            "identity": deepcopy(identity), "answer_id": normalized_answer_id, "answer_text": normalized_answer,
+            "earlier": [*filter(None, _distinct_identities(review_payload))]}
         review.suggested_data_json = json.dumps(review_payload, ensure_ascii=False)
         if not preview_only:
             if operation is not None:
@@ -1788,12 +1789,30 @@ async def _finish_answered_owner(db, *, result, review, message, resolution, eve
 _CLICKED_DISTINCT: ContextVar[dict[str, Any] | None] = ContextVar("clicked_distinct_occurrence", default=None)
 
 
+def _asked_on(source_message_id: int) -> list[int]:
+    """问话的卡挂在正在读的那条消息上；补充前一条的，账记在前一条名下。两条都查，不然答了也认不到（#5224）。"""
+    booking = _BOOKING.get()
+    return sorted({source_message_id, *(map(int, booking[2].get("source_message_ids") or ()) if booking else ())})
+
+
 async def distinct_answers(record_type: str, source_message_id: int) -> list[dict[str, Any]]:
     """这条消息的这种单，有人答过“是另一笔”的都算，收过口、换过卡的也算。
     为什么：答复核过是谁说的才存下，不用再核；以前只看还开着的卡，点卡存下的答复再核又一定核不过，所以答过又问（#4985）。"""
-    reviews = await list_reviews("wechat", source_ids=[source_message_id], types=[record_type], exclude_statuses=("skipped", "rejected"))
-    stored = [(json.loads(review.suggested_data_json or "{}").get("confirmed_distinct_occurrence") or {}).get("identity") for review in reviews]
+    reviews = await list_reviews("wechat", source_ids=_asked_on(source_message_id), types=[record_type], exclude_statuses=("skipped", "rejected"))
+    stored = [identity for review in reviews for identity in _distinct_identities(json.loads(review.suggested_data_json or "{}"))]
     return [identity for identity in (_CLICKED_DISTINCT.get(), *stored) if isinstance(identity, dict)]
+
+
+async def refused_answers(record_type: str, source_message_id: int) -> list[dict[str, Any]]:
+    """同上，那一问答了“不入账”的。"""
+    reviews = await list_reviews("wechat", source_ids=_asked_on(source_message_id), types=[record_type], final_types=["ignore"])
+    seen = [risk.get("observed_value") for review in reviews for risk in json.loads(review.suggested_data_json or "{}").get("risks") or ()]
+    return [value["occurrence_identity"] for value in seen if isinstance(value, dict) and isinstance(value.get("occurrence_identity"), dict)]
+
+
+def _distinct_identities(payload: dict[str, Any]) -> list[Any]:
+    answered = payload.get("confirmed_distinct_occurrence") or {}
+    return [answered.get("identity"), *(answered.get("earlier") or [])]
 
 
 async def run_answered_wechat_review_transaction(

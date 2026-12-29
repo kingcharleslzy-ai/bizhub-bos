@@ -1001,15 +1001,15 @@ class InventoryLedger:
                 apply_effects(spec['doc'], 1)
         return result
 
-    async def current(self, prefix):
+    async def current(self, prefix, doctypes=('Stock Entry', 'Stock Reconciliation', 'Delivery Note', 'Sales Invoice')):
         if isinstance(prefix, tuple):
             found = {}
             for value in prefix:
-                for dt, row in await self.current(value):
+                for dt, row in await self.current(value, doctypes):
                     found[dt, row['name']] = (dt, row)
             return list(found.values())
         found = []
-        for doctype in ('Stock Entry', 'Stock Reconciliation', 'Delivery Note', 'Sales Invoice'):
+        for doctype in doctypes:
             stock_invoice = [['is_return', '=', 1], ['update_stock', '=', 1]] if doctype == 'Sales Invoice' else []
             for row in await self.erp.list(doctype, fields=['name', 'bizhub_source_key', 'docstatus', 'creation', 'amended_from'],
                     filters=[['company', '=', self.config.company], ['bizhub_source_key', 'like', prefix + '%'], *stock_invoice]):
@@ -1464,13 +1464,10 @@ class InventoryLedger:
                 unchanged = True
         if match_only:
             return bool(have) and unchanged
-        if recorded is not None and not unchanged:
-            # 自己记好、没变的不送去认：送了，手工补过一块的消息每次重读都要停。
-            done = await recorded({key: spec for key, spec in wanted.items() if key not in have or not matches_document(have[key], spec)})
-            wanted = {key: spec for key, spec in wanted.items() if key not in done}
-            if done and not wanted and not have:
-                return {'created': 0, 'cancelled': 0, 'unchanged': len(done), 'requests': 0, 'documents': sorted(done.values())}
-            unchanged = matches(wanted)
+        # 自己记好、没变的不问：问了，手工补过一块的消息每次重读都要停。自己记过又和这次不一样的，只会认成记过或停下，不往下走去作废重写。
+        done = await recorded(wanted, have, [name for key, name in amended.items() if key not in have]) if recorded is not None and not unchanged else None
+        if done is not None and not (wanted := {key: spec for key, spec in wanted.items() if key not in done}):
+            return {'created': 0, 'cancelled': 0, 'unchanged': len(have) or len(done), 'requests': 0, 'documents': sorted(done.values())}
         # 预览、执行都在计划时刻已定、尚未排入写入队列时核对。相同单据重送不产生新出库。
         if validate_plan is not None and not unchanged:
             await validate_plan(wanted)
@@ -2193,17 +2190,18 @@ class InventoryLedger:
         warehouses = {r['name'] for r in await self.erp.list('Warehouse', fields=['name'], filters=[['company', '=', self.config.company]])}
         result = [r for r in result if r['item_code'] not in batched]
         if batched:
-            # 原生接口支持一次读可见仓的批号结存；按已读货品/仓库集合裁取，不逐件跨网。
+            # 原生接口一次给一个批号或全部批号的结存，全部的要汇总历史流水，批次越多越慢：二十个以内逐个批号问，再多才取全部裁取。
             params = {'for_stock_levels': True, 'consider_negative_batches': True,
                       'ignore_reserved_stock': True}
-            if len(batches) == 1:
-                params["batch_no"] = next(iter(batches))
             if as_of is not None:
                 params.update(posting_date=str(day), posting_time=cutoff.strftime('%H:%M:%S') if cutoff else '23:59:59',
                               do_not_check_future_batches=True)
-            rows = await self.erp.call('erpnext.stock.doctype.batch.batch.get_batch_qty', **params)
-            if not isinstance(rows, list) or any(not {'batch_no', 'warehouse', 'qty'} <= r.keys() for r in rows):
-                raise LedgerUnavailable('批次余额返回不完整')
+            rows = []
+            for one in [{'batch_no': batch} for batch in batched_items] if batches and len(batched_items) <= 20 else [{}]:
+                found = await self.erp.call('erpnext.stock.doctype.batch.batch.get_batch_qty', **params, **one)
+                if not isinstance(found, list) or any(not {'batch_no', 'warehouse', 'qty'} <= r.keys() for r in found):
+                    raise LedgerUnavailable('批次余额返回不完整')
+                rows += found
             result.extend(dict(item_code=batched_items[r['batch_no']], batch_no=r['batch_no'],
                                warehouse=r['warehouse'], quantity=Decimal(str(r['qty']))) for r in rows
                           if r['batch_no'] in batched_items and Decimal(str(r['qty'])))

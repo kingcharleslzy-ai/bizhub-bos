@@ -1196,7 +1196,6 @@ async def _settle_recalls_forever() -> None:
 
 async def channel_intake_loop() -> None:
     """worker 工种 channel_intake：按配置与热开关起已就绪渠道，零启用渠道时静默待命。"""
-    logging.getLogger("httpx").setLevel(logging.WARNING)
     channels = enabled_channels()
     for channel in CHANNEL_LABELS:
         report(channel, "connecting")  # 上一轮的好坏不算数，停着的也一样：重新打开时页面先写“正在连”

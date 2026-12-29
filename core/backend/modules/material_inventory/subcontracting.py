@@ -8,7 +8,7 @@ from backend.kernel.runtime.public import SourceKey, is_preview_only
 from backend.modules.inventory.public.erpnext import waybill_numbers
 from backend.modules.platform.operations.public import LedgerError, base_key, call_ledger_method
 
-from .erpnext_stock_adapter import _business_clock
+from .erpnext_stock_adapter import _business_clock, recorded_on_message
 
 ORDER = "Subcontracting Order"
 RECEIPT = "Subcontracting Receipt"
@@ -82,6 +82,13 @@ async def write_subcontracting(db, open_ledger, prepare, *, dry_run, submitted_a
         await ledger.read_warehouse_settings()
         action, message_id = await prepare(ledger)
         groups = action["groups"] if action["operation"] == "dispatch" else (action,)
+        if action["operation"] == "dispatch" and groups:  # 发外协不走库存写账口，这一问照样要问；送回的由扩展包认
+            sent = await recorded_on_message(ledger, groups[0]["bizhub_source"], {group["source_key"]: {"doctype": "Stock Entry", "doc": {
+                "supplier": group["supplier"], "items": [{**row, "warehouse": None, "s_warehouse": group["source_warehouse"],
+                                                          "t_warehouse": group["supplier_warehouse"]} for row in group["items"]]}} for group in groups}) or {}
+            groups = action["groups"] = [group for group in groups if group["source_key"] not in sent]
+            if not groups:
+                return {"created": 0, "cancelled": 0, "unchanged": len(sent), "requests": 0, "documents": sorted(sent.values())}
         for group in groups:
             group["posting_time"] = posting_time
         request = {**action, "company": ledger.config.company, "remarks": remarks,

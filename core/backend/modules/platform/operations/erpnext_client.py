@@ -3,17 +3,19 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import contextlib
 import hashlib
 import json
 import logging
 import random
 import re
+import socket
+import sys
 import time
 from urllib.parse import unquote, urlencode
 import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Mapping
@@ -178,6 +180,17 @@ class LedgerStockShortage(RuntimeError):
     retryable = True
 
 
+class LedgerQuestion(RuntimeError):
+    """账本说这件像是记过，停下来问人的那一句（``recorded_question``）；读单共用的写入口接住，变成待审卡上的问题。
+    和 ``LedgerStockShortage`` 一样独立继承：各写口会把 ``LedgerError`` 收成一句失败，两边的数和能点的答法就丢了（#5224）。"""
+
+    code, risk_code = "message_stock_recorded", "formal_relation_ambiguous"
+
+    def __init__(self, seen: dict[str, Any], **content: Any):
+        super().__init__(seen["fact"] + seen["then"])
+        self.observed_value = recorded_question(seen, **content)
+
+
 # 建连接单独只等 5 秒（httpx 官方默认值），没建起来由它自带的 retries 换一条新连接再试一次：这时请求还没送出去，不会记两次。
 # 等账本回话照旧给足。为什么：12-22 到 12-29 后台有八次一口气开十几条连接、其中一条一直没建起来，跟着整体的 120 秒干等，
 # 大屏每次停约七分钟（#5232）。
@@ -191,13 +204,28 @@ def _ledger_http(base_url: str, headers: dict[str, str]) -> httpx.AsyncClient:
                              transport=httpx.AsyncHTTPTransport(trust_env=False, retries=1))
 
 
-def _still_connecting(port: int) -> str:
-    """系统里还在等对方应答的连接：本机端口、补发了几次。一条都没有，就是系统早连上了、程序没收到通知。"""
-    with contextlib.suppress(OSError):
-        rows = [line.split() for line in Path("/proc/self/net/tcp").read_text().splitlines()[1:]]
-        return "、".join(f"本机端口 {int(row[1][-4:], 16)} 补发 {int(row[6], 16)} 次" for row in rows
-                        if row[3] == "02" and row[2].endswith(f":{port:04X}")) or "系统里没有还在建的连接"
-    return "看不到系统的连接表"
+def _where_stuck(task: Any) -> str:
+    """没建起来的那条停在哪层组件的哪个函数、它手里那条连接在不在等候名单里，连同组件版本（只为定 #5232 的根因，定了就撤）。
+
+    系统状态 1 是连上了、2 是还在等对方。连上了，却不在程序的名单（selectors）或系统的名单（epoll）里，就是登记丢了，没人会来通知它。
+    查看时报错（如 Bad file descriptor）也写进日志：那说明连接被别处关掉了。"""
+    loop, said = task.get_loop(), []
+    try:
+        for one in (task, *(asyncio.all_tasks(loop) - {task})):
+            step, names, sock = one.get_coro(), [], None
+            while getattr(step, "cr_frame", None):
+                names.append(step.__qualname__)
+                sock, step = step.cr_frame.f_locals.get("sock") or sock, step.cr_await
+            if one is not task and not any(name.endswith("try_connect") for name in names):
+                continue
+            said.append(" > ".join(names[-3:]))
+            if sock is not None:
+                fd, polled = sock.fileno(), Path(f"/proc/self/fdinfo/{loop._selector.fileno()}").read_text()
+                said.append(f"连接 {fd} 系统状态 {sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0]}，程序名单{'有' if fd in loop._selector.get_map() else '没有'}，"
+                            f"系统名单{'有' if re.search(rf'^tfd:\s*{fd}\s', polled, re.M) else '没有'}")
+        return "；".join([*said, f"Python {sys.version.split()[0]} " + " ".join(f"{name} {metadata.version(name)}" for name in ("anyio", "httpcore", "httpx"))])
+    except Exception as exc:  # noqa: BLE001
+        return "；".join([*said, f"没看全 {exc!r}"])
 
 
 def _watch_connect() -> Callable[[str, dict[str, Any]], Awaitable[None]]:
@@ -207,9 +235,8 @@ def _watch_connect() -> Callable[[str, dict[str, Any]], Awaitable[None]]:
 
     async def trace(event: str, info: dict[str, Any]) -> None:  # httpx 每一步都回调，这里只认建连接
         if event == "connection.connect_tcp.started":
-            loop, began = asyncio.get_running_loop(), time.monotonic()
-            seen["look"] = loop.call_later(4, lambda: seen.update(
-                at=f"第 {time.monotonic() - began:.1f} 秒看，{_still_connecting(info['port'])}"))
+            loop, began, task = asyncio.get_running_loop(), time.monotonic(), asyncio.current_task()
+            seen["look"] = loop.call_later(4, lambda: seen.update(at=f"第 {time.monotonic() - began:.1f} 秒看，{_where_stuck(task)}"))
         elif event.startswith("connection.connect_tcp."):
             seen["look"].cancel()
             if type(info.get("exception")).__name__ == "ConnectTimeout":
@@ -370,18 +397,20 @@ async def read_numbered_todos(*, doctype="ToDo", fields, filters, or_filters, or
         return None
 
 
-async def read_attention_board() -> dict[str, Any] | None:
+async def read_attention_board(reader: ErpClient | None = None) -> dict[str, Any] | None:
     """工作台那张报表 Attention Board 原样读回来（要你处理／值班台在办／异常／关注四栏只在那里算）。
+    ``reader`` 不给就用当前登录；给了用给的那把读，由给的人自己关。
 
     为什么：大屏“需要你看”、早报“要你拿主意”、晚报“新问你／新异常”原来按后台工作队列另算一套分栏，和工作台分法不一样
     （12-19 体检 P1-11；所有者 12-01“三处统一读原生待办同一口径”、12-12 页面取数合同）。读不到回 None，调用方写“没读到”。"""
     try:
-        ledger = ErpClient.from_settings()
+        ledger = reader or ErpClient.from_settings()
         try:
             report = await ledger.read_method_get("frappe.desk.query_report.run", report_name="Attention Board",
                                                   filters=json.dumps({}))
         finally:
-            await ledger.close()
+            if reader is None:
+                await ledger.close()
     except (LedgerError, LedgerUnavailable):
         return None
     if not isinstance(report, Mapping) or not isinstance(report.get("result"), list):
@@ -531,19 +560,22 @@ class ErpClient:
                 _SITE_WRITE_REVISIONS[self._revision_key] = object()
                 note_write(self)
 
+    def round_memo(self, name: str) -> dict[Any, Any] | None:
+        """``ledger_read_round`` 里名叫 ``name`` 的共用备忘，不在里面给 None。
+        不同账号看得到的不一样，不能共用；同进程别的单子写过账（write_revision 变了）也重新问。"""
+        from backend.kernel.runtime.public import ledger_round_reads
+
+        seen, headers = ledger_round_reads(), self._client.headers
+        key = self._revision_key, self.write_revision, headers.get("Authorization"), headers.get("Cookie"), name
+        return None if seen is None else seen.setdefault(key, {})
+
     async def _read(self, method: str, path: str, **kwargs: Any) -> Any:
         """只读的请求：在 ``ledger_read_round`` 里，同一人一模一样的读只问一次，每次交出各自的一份；不在里面照常直接问。
         出错的和空的结果不留，下次照常再问。"""
 
-        from backend.kernel.runtime.public import ledger_round_reads
-
-        seen = ledger_round_reads()
-        if seen is None:
+        if (seen := self.round_memo("reads")) is None:
             return await self._send(method, path, **kwargs)
-        # 不同账号看得到的不一样，不能共用；同进程别的单子写过账（write_revision 变了）也重新问。
-        headers = self._client.headers
-        key = (self._revision_key, self.write_revision, headers.get("Authorization"), headers.get("Cookie"), method, path,
-               json.dumps([kwargs.get("params"), kwargs.get("json")], sort_keys=True, ensure_ascii=False, default=str))
+        key = method, path, json.dumps([kwargs.get("params"), kwargs.get("json")], sort_keys=True, ensure_ascii=False, default=str)
         if key in seen:
             return json.loads(seen[key])
         payload = await self._send(method, path, **kwargs)
@@ -564,6 +596,7 @@ class ErpClient:
             stuck = _STUCK_AT.get(type(exc).__name__, "")
             raise LedgerUnavailable(f"{unavailable}：{stuck}{type(exc).__name__}（{method} {path}）{exc}") from exc
         if response.status_code >= 400:
+            logger.warning("ERPNext 账本没办成：%s %s → %s", method, path, response.status_code)
             try:
                 error_type = response.json().get('exc_type')
             except ValueError:

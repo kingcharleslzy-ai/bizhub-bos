@@ -100,6 +100,9 @@ scheduler_events = {
     },
 }
 
+# 谁看过、下过什么的访问记录，官方支持清但默认不清，会一直长；留 90 天，和官方的操作记录一样长（#5240）。
+default_log_clearing_doctypes = {"Access Log": 90}
+
 has_permission = {
     "Prepared Report": "bizhub_erp.prepared_reports.has_permission",
     "ToDo": "bizhub_erp.api.readonly_side_table_permission",

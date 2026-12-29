@@ -78,6 +78,13 @@ async def _find(erp, request, *, source: str, company: str, party: str):
 
     dates = {row["name"]: row["posting_date"] for row in rows}
     found = {name: lines for name in dates if (lines := takes(name)) is not None}
+    # 直接卖货的只有一张会减库存的销售单，没有发货单（#5251）：不说一声，会退到这家碰巧也有这货的那张发货上。
+    sold = sorted({row["name"] for row in await erp.list("Sales Invoice", live=True, fields=["name"], filters=[
+        ["company", "=", company], ["customer", "=", party], ["docstatus", "=", 1], ["is_return", "=", 0], ["update_stock", "=", 1],
+        ["Sales Invoice Item", "item_code", "in", codes]])}) if codes and not allowance and not request.original else []
+    if sold:
+        raise NeedsAnswer(f"这些货直接记在销售单 {'、'.join(sold[:6])} 上卖过。退的是那张，请到账本的那张销售单上办退货，办完回来点“不入账”"
+                          + (f"；退的是发货单上的，在下面选上是哪张再入账（{'、'.join(list(found)[:6])}）" if found else ""), code="formal_relation_ambiguous")
     if len(found) == 1:
         (name, lines), = found.items()
         told = "" if request.original else f"原件没写原来是哪张，认的是{'应收单' if allowance else '发货单'} {name}（{dates[name]}）。"

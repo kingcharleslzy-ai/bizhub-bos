@@ -976,7 +976,7 @@ async def match_existing_document(
         if documents:
             return ExistingDocumentMatch("recorded", "erpnext_formal_source", documents[0],
                 "ERPNext 已有同来源正式单据，请由原负责方核对内容。", related_documents=documents)
-        if rows:
+        if rows and rows[0]["doctype"] not in ("Stock Entry", "Delivery Note"):  # 库存单作废过的由库存写账口问，那一句答了就过
             row = rows[0]
             document = FormalDocument(spec.doc_type, row["doctype"], row["name"], _as_date(row.get("posting_date")))
             return ExistingDocumentMatch("amend", "cancelled_source", document,

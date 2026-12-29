@@ -11,31 +11,27 @@ from backend.kernel.runtime.public import (
 from backend.modules.inventory.public import ProcessingMove
 from backend.modules.platform.operations.public import ErpClient
 
-from .erpnext_stock_adapter import recorded_stock_replay, stock_replay_result
+from .erpnext_stock_adapter import stock_replay_result
 
 _ZERO = Decimal(0)
 
 
 async def post_processing_stock(
-    db, command, *, item_kind, existing_document, carried_fields, provenance_fields, reject, posting_notes,
+    db, command, *, item_kind, existing_document, reject, posting_notes,
     submitted_at, dry_run, todo_action, empty_task_error,
 ):
     from .public import apply_inventory_stock_command
 
-    replay = await recorded_stock_replay(
-        db, command, carried_fields=carried_fields, provenance_fields=provenance_fields)
-    local = None
-    if replay is None:
-        local = await existing_document()
-        catalog = document_catalog()
-        owner = catalog.spec(command.doc_type).owner
-        with catalog.adapter(item_kind).intake_context(command):
-            document = await owner.normalize(db, command.payload, command)
-        candidate = LifecyclePreview(command=command, decision="amend" if local else "new", document=document,
-            target_document_id=local.id if local else None, violations=(), planned_moves=tuple(owner.moves(document)))
-        # Compare with the effective native vouchers before intake checks
-        # availability. The original inputs may already have been used up.
-        replay = await apply_inventory_stock_command(db, candidate, match_only=True, dry_run=True)
+    local = await existing_document()
+    catalog = document_catalog()
+    owner = catalog.spec(command.doc_type).owner
+    with catalog.adapter(item_kind).intake_context(command):
+        document = await owner.normalize(db, command.payload, command)
+    candidate = LifecyclePreview(command=command, decision="amend" if local else "new", document=document,
+        target_document_id=local.id if local else None, violations=(), planned_moves=tuple(owner.moves(document)))
+    # Compare with the effective native vouchers before intake checks
+    # availability. The original inputs may already have been used up.
+    replay = await apply_inventory_stock_command(db, candidate, match_only=True, dry_run=True)
     if replay is not None:
         if todo_action:
             erp = ErpClient.from_settings()

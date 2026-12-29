@@ -700,7 +700,7 @@ def _said_changes(doc, versions):
 			return "是" if frappe.utils.cint(raw) else "否"
 		if raw in (None, ""):
 			return "空"
-		said = frappe._(raw, lang="zh") if cell.fieldtype == "Select" else batch_label(raw).partition("@")[0] if cell.options == "Batch" else plain_number(raw) or str(raw).removeprefix("CNY ")
+		said = frappe._(raw, lang="zh", context=cell.parent) if cell.fieldtype == "Select" else batch_label(raw).partition("@")[0] if cell.options == "Batch" else plain_number(raw) or str(raw).removeprefix("CNY ")
 		# 内部编码不给人看，当空的说（两头都空就不列）：小写字母打头、带下划线或冒号（review:7585），或只是一个英文词（expense）；网址、邮箱、关联栏不算。
 		return "空" if cell.fieldtype != "Link" and re.fullmatch(r"[a-z][\w%./=-]*[_:](?!//)[^\s@]*|[a-z]{3,}", said) else said
 
@@ -721,9 +721,9 @@ def _said_changes(doc, versions):
 		for table, index, _name, changes in version.get("row_changed") or ():
 			if (field := doc.meta.get_field(table)) and not field.hidden:
 				note(f"{frappe._(field.label, lang='zh')}第 {index + 1} 行", frappe.get_meta(field.options), changes)
-	return [where + frappe._(cell.label, lang="zh") + ("" if cell.fieldtype in ("Small Text", "Text", "Long Text", "Text Editor", "Dynamic Link")
+	return [f"改了{where}{frappe._(cell.label, lang='zh')}" if cell.fieldtype in ("Small Text", "Text", "Long Text", "Text Editor", "Dynamic Link")
 			or cell.fieldtype == "Link" and frappe.get_meta(cell.options).is_submittable  # 不摆内部单号
-			else f" {value(cell, before)}→{value(cell, after)}") for (where, _key), (cell, before, after) in cells.items() if value(cell, before) != value(cell, after)] + [
+			else f"{where}{frappe._(cell.label, lang='zh')} {value(cell, before)}→{value(cell, after)}" for (where, _key), (cell, before, after) in cells.items() if value(cell, before) != value(cell, after)] + [
 		f"{frappe._(label, lang='zh')}{'加' if count > 0 else '减'} {abs(count)} 行"
 		for label, count in rows.items() if count and doc.doctype not in _EDITED_IN_PLACE], {  # 炉次加工序有生长日报那一行
 		bill: ends for bill, ends in hung.items() if abs(ends[1] - ends[0]) > 0.005}
