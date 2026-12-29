@@ -73,9 +73,9 @@ _SUPPLIER_SOURCES = (
                      "ageing_based_on": "Posting Date", "range": "180"}, params=(_SUPPLIER,)),
     # 供应商名单（#4271 销售批下半，和客户名单同一套）：供应商档案、我方开票主体（从名单里剔掉）、近两年按供应商的最近
     # 采购和入库、按供应商的付款和进项发票（最近一笔和没挂完的金额，不限年份）、全部供应商的应付汇总。一家“活跃”＝没停用，
-    # 且欠款、预付、没挂完的付款或发票、近两年往来里有一项不为零，这是对这几条来源的简单组合，不另取数。
+    # 且欠款、预付、没挂完的付款或发票、近两年往来里有一项不为零，或者这 30 天里新建的，这是对这几条来源的简单组合，不另取数。
     _list("suppliers", "供应商档案（不含内部供应商；停用标记填 0 只看在用的，不填含停用）", "Supplier",
-          fields=("name", "supplier_name", "disabled"), filters={"is_internal_supplier": 0, "disabled": "$param.disabled"},
+          fields=("name", "supplier_name", "disabled", "creation"), filters={"is_internal_supplier": 0, "disabled": "$param.disabled"},
           order_by="supplier_name asc, name asc", limit=2000,
           params=(_sparam("disabled", "int", "停用标记（0 只看在用的，不填含停用）"),)),
     _list("own_entities", "我方开票主体（名单里剔掉这些和本公司）", "Payer Entity", fields=("name",),

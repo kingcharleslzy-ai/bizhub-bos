@@ -11,6 +11,7 @@ from typing import Any, AsyncIterator, Iterator
 
 _PREVIEW_ONLY: ContextVar[bool] = ContextVar("bizhub_preview_only", default=False)
 _READ_REQUEST: ContextVar[dict[str, Any] | None] = ContextVar("bizhub_read_request_cache", default=None)
+_LEDGER_ROUND: ContextVar[dict[str, dict[Any, str]] | None] = ContextVar("bizhub_ledger_read_round", default=None)
 _CURRENT_NAMES: ContextVar[bool] = ContextVar("bizhub_current_names", default=False)
 
 
@@ -76,5 +77,43 @@ async def own_read_request_scope() -> AsyncIterator[None]:
         _READ_REQUEST.reset(token)
 
 
-__all__ = ["current_names", "is_current_names", "is_preview_only", "own_read_request_scope", "preview_only",
-           "read_request_cache", "read_request_scope"]
+@asynccontextmanager
+async def ledger_read_round() -> AsyncIterator[None]:
+    """办一张单里的一步（整理、预演、写账前最后核对、写入）：外部账本上一模一样的读只问一次。
+
+    为什么：十几行的单子逐行核对，同一份目录、余额会反复问几十遍，单子越长越慢（#5201）。
+    每一步都从空白现取，不沿用外面或前一步的；发出一次写就全部作废；这一步办完就丢，还没停的后台活也用不到。"""
+    memo: dict[str, dict[Any, str]] = {"seen": {}}
+    token = _LEDGER_ROUND.set(memo)
+    try:
+        yield
+    finally:
+        _LEDGER_ROUND.reset(token)
+        memo.clear()
+
+
+@asynccontextmanager
+async def past_ledger_read_round() -> AsyncIterator[None]:
+    """这段里的读直接问账本，不用本步记住的。
+
+    凡是读来放进进程里、后面的单还要用的（副本、词表、阈值、退货案、炉子对照），取数那一段都要套上：
+    不套，本步的旧数会被当成刚取的新数留下，后面的单一直错（#5201 复审）。"""
+    token = _LEDGER_ROUND.set(None)
+    try:
+        yield
+    finally:
+        _LEDGER_ROUND.reset(token)
+
+
+def ledger_round_reads() -> dict[Any, str] | None:
+    return (_LEDGER_ROUND.get() or {}).get("seen")
+
+
+def forget_ledger_round_reads() -> None:
+    if memo := _LEDGER_ROUND.get():
+        memo["seen"] = {}  # 换一本新的：写之前发出、写之后才回来的读只会落进旧的那本
+
+
+__all__ = ["current_names", "forget_ledger_round_reads", "is_current_names", "is_preview_only", "ledger_read_round",
+           "ledger_round_reads", "own_read_request_scope", "past_ledger_read_round", "preview_only", "read_request_cache",
+           "read_request_scope"]

@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.config import settings
-from backend.kernel.runtime.public import DocumentKernelError, TradeMasterDataError, acting_agent
+from backend.kernel.runtime.public import DocumentKernelError, TradeMasterDataError, acting_agent, ledger_read_round
 from backend.modules.platform.agent_attention.public import attention_policy
 from .original_source_read import SourceMessage, load_source_message
 from .public import compiler_policy
@@ -989,6 +989,7 @@ async def read_in_one_batch(message: Any, source_ref: str, record_type: str) -> 
         str(number) for kind, effect, refs, command in read if kind != record_type and effect == "write" and source_ref in refs for number in command["source_message_ids"][:1])}))
 
 
+@ledger_read_round()
 async def _invoke_writer(
     db: AsyncSession,
     *,
@@ -1620,6 +1621,7 @@ def _normalized_owner_risks(
     return risks
 
 
+@ledger_read_round()
 async def preview_owner_command(
     db: AsyncSession,
     *,

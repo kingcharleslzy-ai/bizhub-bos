@@ -6,7 +6,7 @@ import { useStockBalance } from './inventory'
 import { usePayableSummary, purchaseSummary, unbilledPart, type PurchaseRow } from './procurement'
 import { sayDay, siteToday } from './documents'
 import { sayFinancialVoucher, sayLedgerMove } from './sayings'
-import { fmtNumber, formatDecimalMoney, displayLedgerName } from '@/utils/salesDisplay'
+import { fmtNumber, formatDecimalMoney, displayLedgerName, sayCurrency } from '@/utils/salesDisplay'
 import { getBossFigureLines } from '@/api'
 import { DOCUMENT_LABELS } from './attention'
 
@@ -610,7 +610,7 @@ function figureCursor(page: FigureLinesPayload, listed: number): FigureCursor | 
 
 async function readFigureOrigin(target: BossFigureTarget): Promise<ReportStatement> {
   const page = await figurePage(target, 0)
-  const unit = !target.currency || target.currency === 'CNY' ? '元' : target.currency
+  const unit = sayCurrency(target.currency) || '元'
   const base = { kind: 'report' as const, source: figureSources[target.figure], unit, money: true,
     expected: target.expected, breakdown: target.breakdown }
   // 排队、未开账没有合计：不出“0 元”和“这段时间没有明细”，只说明原因、给再试一次。

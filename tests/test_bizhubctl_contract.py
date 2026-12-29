@@ -354,7 +354,7 @@ def test_duty_render_and_health(duty_site, monkeypatch, tmp_path):
         assert any(v["source"] == "cloud-duty-state" and v["read_only"] for v in runtime["volumes"])
         env = worker["environment"]
         assert env["BIZHUB_CLOUD_DUTY_DESK_ENABLED"] == "1" and env["BIZHUB_DUTY_DESK_TRACK"] == track
-        assert env["BIZHUB_CLOUD_DUTY_INTERVAL_SECONDS"] == "120"
+        assert env["BIZHUB_CLOUD_DUTY_INTERVAL_SECONDS"] == "15"
         assert env["BIZHUB_CLOUD_DUTY_WORKSPACE_DIR"] == "/tmp/bizhub-cloud-duty-sandbox"
         assert not any("ACP" in k for k in env)
         assert env["BIZHUB_CLOUD_DUTY_LEVEL2_AUTO_FIX_ENABLED"] == "0"

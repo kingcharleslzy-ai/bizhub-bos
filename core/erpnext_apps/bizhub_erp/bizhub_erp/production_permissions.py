@@ -114,6 +114,23 @@ def allow_stock_balance_report():
         doc.save(ignore_permissions=True)
 
 
+def let_owner_answer():
+    """老板岗位默认看得到待办和问话、回答得了、给单子收得了尾：收件和待办能看能改，留言能看（所有者 12-28 定，#5206）。
+
+    为什么：老板不兼系统管理员时，官方只让他看自己建的、派给自己的待办，投完的单子问了什么看不到，点了确认单子也收不了尾。
+    只在装机和升级补丁里各跑一次；老板岗位在那张单上已有权限行的（客户自己配的）不碰，以后改了、收回了也以他的为准。
+    """
+    from bizhub_erp.attention_board import OWNER_ROLE
+
+    if not frappe.db.exists("Role", OWNER_ROLE):
+        return
+    for doctype, write in (("Communication", 1), ("ToDo", 1), ("Comment", 0)):
+        if not frappe.db.exists("Custom DocPerm", {"parent": doctype, "role": OWNER_ROLE}):
+            setup_custom_perms(doctype)
+            frappe.get_doc({"doctype": "Custom DocPerm", "parent": doctype, "parenttype": "DocType", "parentfield": "permissions",
+                            "role": OWNER_ROLE, "read": 1, "write": write, "export": 0}).insert(ignore_permissions=True)
+
+
 def close_builtin_assistant():
     """官方自带的 AI 助手不开；“已连接应用”只留系统管理员能看。
 

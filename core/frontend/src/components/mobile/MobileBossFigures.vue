@@ -11,13 +11,14 @@ import { bossFigureOpenable, bossFigureTarget, type BossFigureView, type useBoss
 import { sayDay } from '@/erpnext/documents'
 import { wan } from '@/components/mobile/mobileRead'
 import { ownerMaskingOn, setOwnerMasking } from '@/privacyMask'
+import { sayCurrency } from '@/utils/salesDisplay'
 
 const props = defineProps<{ figures: ReturnType<typeof useBossFigures>; month: string }>()
 const origin = useBossFigureOrigin()
 const items = computed(() => props.figures.items.value)
 const aside = computed(() => {
   const data = props.figures.payload.value
-  return [data?.currency, data?.as_of ? `截至 ${sayDay(data.as_of)}` : ''].filter(Boolean).join(' · ')
+  return [data?.currency && `单位${sayCurrency(data.currency)}`, data?.as_of ? `截至 ${sayDay(data.as_of)}` : ''].filter(Boolean).join(' · ')
 })
 function amount(item: BossFigureView) {
   return item.value == null ? { value: item.text, unit: '' } : wan(item.value)

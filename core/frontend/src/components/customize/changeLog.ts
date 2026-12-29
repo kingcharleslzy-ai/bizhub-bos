@@ -1,11 +1,13 @@
 // 改过什么：把账本官方的改动记录（Version）和删掉的单子（Deleted Document）念成人话，再算出怎么退回去。
-// 没有自己的记录表；能改哪几样、叫什么、落在哪一栏都从定制目录来。只有管理员读得到，由官方判。
+// 没有自己的记录表；能改哪几样、叫什么、落在哪一栏都从定制目录来。只列这个账号自己也能改的那几样，谁读得到由官方判。
 // 撤回就是把改前的值再走一次官方保存，只退那一次动过的几处，后来改的别处不动；动过的那几处后来又变了，先说清楚再让人选。
 import { call, frappeRequest } from 'frappe-ui'
 import { FACTORY_MENU } from '@bizhub-desktop-profile/generated/viewCatalog'
 import { getReaderWriteModes, setReaderWriteModes } from '@/api'
 import { parseRule } from '@/erpnext/assistantRules'
 import { currentUser } from '@/erpnext/accounts'
+import { askMay } from '@/erpnext/rights'
+import { deskRole } from '@/stores/auth'
 import { readMenuLayer, readNow, readRules, saveError, saveOfficial, type OfficialStep } from '@/erpnext/write/official'
 import { reloadMenu } from '@/composables/leftMenu'
 import { recordTypeName } from '../wechat-workbench/workbenchUtils'
@@ -181,10 +183,10 @@ function switchChange(row: Version, diff: Diff, types: string[]): Change | null 
 }
 
 /** 新建不留改动记录，照单子自己的“谁、什么时候建的”念；撤回就是删掉。 */
-function created(kind: RecordKind, name: string, owner: string, at: string, alive: boolean): Change {
+function created(kind: RecordKind, name: string, owner: string, at: string, canDelete: boolean): Change {
   const id = `${kind.doctype}|${name}|${at}`
   const change = { id, at, who: owner, text: `${kind.label}：加一位 ${name}` }
-  return !alive ? change : { ...change, back: async () => {
+  return !canDelete ? change : { ...change, back: async () => {
     const doc = await readNow(kind.doctype, name) as Row
     return { since: doc.modified !== at ? '加上以后又改过，撤回就是整个删掉' : '',
       run: () => saveOfficial([{ op: 'delete', doctype: kind.doctype, name, modified: doc.modified, values: {}, before: {} }]) }
@@ -194,23 +196,30 @@ function created(kind: RecordKind, name: string, owner: string, at: string, aliv
 /** 全公司那张和自己那张菜单单。全公司的官方不让列，能改的人按条件单取；没人调过就没有这张单。 */
 async function readMenus(): Promise<Row[]> {
   const sidebar = FACTORY_MENU.name
-  const [own, site] = await Promise.all([list<Row>(MENU, ['name', 'user', 'owner', 'creation'], { sidebar, user: currentUser() }), readMenuLayer(sidebar, 'site')])
-  return [...own, ...(site.modified ? [await call<Row>('frappe.client.get', { doctype: MENU, filters: { sidebar, user: ['is', 'not set'] } })] : [])]
+  const [own, site] = await Promise.all([list<Row>(MENU, ['name', 'user', 'owner', 'creation'], { sidebar, user: currentUser() }), readMenuLayer(sidebar, 'site').catch(denied(null))])
+  return [...own, ...(site?.modified ? [await call<Row>('frappe.client.get', { doctype: MENU, filters: { sidebar, user: ['is', 'not set'] } })] : [])]
 }
 
+// 账本不许这个账号读的当没有；连不上、出错照样报。
+const denied = <T>(none: T) => (error: { status?: number; exc_type?: string; response?: { status?: number } }): T => {
+  if ((error.status ?? error.response?.status) === 403 || error.exc_type === 'PermissionError') return none
+  throw error
+}
 /** 最近的改动，新的在前；more 是更早的还有没有。 */
 export async function readChanges(limit: number): Promise<{ changes: Change[]; more: boolean }> {
   const [catalog, { modes, note }] = await Promise.all([
-    frappeRequest<Catalog>({ url: '/api/method/bizhub_erp.customize.catalog', method: 'GET', params: {} }), getReaderWriteModes()])
-  const kinds = new Map(catalog.records.map(kind => [kind.doctype, kind]))
+    frappeRequest<Catalog>({ url: '/api/method/bizhub_erp.customize.catalog', method: 'GET', params: {} }), getReaderWriteModes().catch(denied({ modes: [], note: '' }))])
+  const mine = async <T extends { doctype: string }>(rows: T[]) => { const ok = await Promise.all(rows.map(row => askMay(row.doctype))); return rows.filter((_, at) => ok[at]) }
+  const [records, settings, rules] = await Promise.all([mine(catalog.records), mine(catalog.settings), mine([{ doctype: RULES }])])
+  const kinds = new Map(records.map(kind => [kind.doctype, kind]))
   const menus = await readMenus()
   const FIELDS = ['name', 'ref_doctype', 'docname', 'owner', 'creation', 'data']
   const [versions, switches, gone, ...made] = await Promise.all([
-    list<Version>('Version', FIELDS, { ref_doctype: ['in', [...new Set(catalog.settings.map(item => item.doctype)), RULES, MENU, ...kinds.keys()]] }, limit),
+    list<Version>('Version', FIELDS, { ref_doctype: ['in', [...new Set([...settings, ...rules].map(item => item.doctype)), MENU, ...kinds.keys()]] }, limit),
     note ? list<Version>('Version', FIELDS, { ref_doctype: 'Note', docname: note }, limit) : [],
-    list<Row>('Deleted Document', ['name', 'deleted_doctype', 'deleted_name', 'owner', 'creation', 'restored', 'data'], { deleted_doctype: ['in', [...kinds.keys()]] }, limit),
-    ...catalog.records.map(kind => list<Row>(kind.doctype, ['name', 'owner', 'creation'], { owner: ['!=', 'Administrator'] })
-      .then(rows => rows.map(row => created(kind, row.name, row.owner, row.creation, true)))),
+    list<Row>('Deleted Document', ['name', 'deleted_doctype', 'deleted_name', 'owner', 'creation', 'restored', 'data'], { deleted_doctype: ['in', [...kinds.keys()]] }, limit).catch(denied([])),
+    ...records.map(async kind => { const canDelete = await askMay(kind.doctype, 'delete'); return list<Row>(kind.doctype, ['name', 'owner', 'creation'], { owner: ['!=', 'Administrator'] })
+      .then(rows => rows.map(row => created(kind, row.name, row.owner, row.creation, canDelete))) }),
   ])
   // 哪一种读满了，比它最早那条还早的就先不摆，免得中间缺一段。
   const full = ([versions, switches, gone] as Row[][]).filter(rows => rows.length >= limit)
@@ -238,11 +247,12 @@ export async function readChanges(limit: number): Promise<{ changes: Change[]; m
     changes.push(menuChange(`${MENU}|${menu.name}`, menu.creation, menu.owner, menu, [], rows))
   }
   for (const row of gone) {
+    // 找回删掉的，账本官方只许系统管理员。
     const kind = kinds.get(row.deleted_doctype)!
     const doc = JSON.parse(row.data) as Row
     if (doc.owner !== 'Administrator') changes.push(created(kind, row.deleted_name, doc.owner, doc.creation, false))
     changes.push({ id: row.name, at: row.creation, who: row.owner, text: `${kind.label}：删掉 ${row.deleted_name}`,
-      back: row.restored ? undefined : async () => {
+      back: row.restored || deskRole.value !== 'System Manager' ? undefined : async () => {
         const there = async (doctype: string, name: string) => (await list(doctype, ['name'], { name }, 1)).length > 0
         if (await there(kind.doctype, row.deleted_name)) throw new Error(`现在已经有“${row.deleted_name}”了，不用撤回`)
         return { since: '', run: () => call('frappe.core.doctype.deleted_document.deleted_document.restore', { name: row.name, alert: false })

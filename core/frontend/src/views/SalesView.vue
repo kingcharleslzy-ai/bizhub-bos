@@ -312,7 +312,7 @@ const recent = computed(() => {
       JSON.stringify([line.item_code, line.stock_uom || line.uom, Number(line.stock_qty ?? line.qty)])).sort()
     if (JSON.stringify(quantities(lines)) !== JSON.stringify(quantities(delivery.items))) return row
     merged.add(delivery.name)
-    return { ...row, label: '销售单＋发货', shipment: delivery.name }
+    return { ...row, label: '销售单＋发货' }
   })
   return [
     ...salesRows,
@@ -648,7 +648,6 @@ function categoryQuantity(month: Row[]) {
               <template #cell-product="{ row }">
                 <LineExpandButton v-if="row.lines.length > 1" trailing :open="expanded.isOpen('recent:' + rowKey(row))" @toggle="expanded.toggle('recent:' + rowKey(row))" />
                 <UiTag meaning="info">{{ row.label }}</UiTag> {{ row.product }}
-                <UiButton v-if="row.shipment" @click.stop="open('Delivery Note', row.shipment)">查看发货单</UiButton>
               </template>
               <template #row-detail="{ row }"><LineDetailTable :lines="row.lines" /></template>
             </DataView>

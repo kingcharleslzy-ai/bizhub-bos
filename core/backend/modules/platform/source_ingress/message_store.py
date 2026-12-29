@@ -1099,7 +1099,7 @@ async def save_message(message: SourceMessage) -> None:
         raise MessageStoreUnavailable(f"ERPNext 群消息改不了：{exc}") from exc
 
 
-async def link_documents(documents: Iterable[tuple[str, str, Iterable[int]]], *, preview: bool = False) -> list[str]:
+async def link_documents(documents: Iterable[tuple[str, str, Iterable[int]]], *, preview: bool = False, replaced: Iterable[str] = ()) -> list[str]:
     """把记出来的单挂回它来自的群消息（自带挂接子表 ``timeline_links``），读完的跟着改成“已挂单”。
 
     写账口每记成一张单就交一次（单据类型、单号、来源消息号）；已挂着的不再挂，ERPNext 里没有的消息号跳过。
@@ -1109,11 +1109,11 @@ async def link_documents(documents: Iterable[tuple[str, str, Iterable[int]]], *,
         for number in numbers:
             if doctype and name and int(number) > 0:
                 wanted.setdefault(int(number), set()).add((str(doctype), str(name)))
-    return await restate_messages(wanted, wanted=wanted, preview=preview) if wanted else []
+    return await restate_messages(wanted, wanted=wanted, preview=preview, replaced=replaced) if wanted else []
 
 
 async def restate_messages(numbers: Iterable[int], *, wanted: dict[int, set[tuple[str, str]]] | None = None,
-                           preview: bool = False, report: list[dict[str, Any]] | None = None) -> list[str]:
+                           preview: bool = False, report: list[dict[str, Any]] | None = None, replaced: Iterable[str] = ()) -> list[str]:
     """这几条群消息挂上 ``wanted`` 里的单（已挂着的不动），自带状态按读单结论重算一遍；只改有变化的。
 
     写账口挂单、补挂并重算状态的决定包都走这一处。返回要改的往来记录名单；``preview`` 只算不写。
@@ -1138,7 +1138,7 @@ async def restate_messages(numbers: Iterable[int], *, wanted: dict[int, set[tupl
             if row.get("reference_doctype") not in (None, "", "Company") and row.get("reference_name") else set()
         old = set(have.get(str(row["name"]), ())) - reference
         number = message_number(row["bizhub_source_key"]) or 0
-        links = old | (wanted.get(number, set()) - reference)
+        links = {link for link in old if link[1] not in replaced} | (wanted.get(number, set()) - reference)
         planned.append((row, number, old, links, bool(links or reference)))
     evidence: dict[int, dict[str, Any]] = {}
     statuses = await closures(((number, str(row["name"]), row.get(STATE_FIELD), _result(row).get("parsed_type"), linked,
@@ -1170,8 +1170,12 @@ async def restate_messages(numbers: Iterable[int], *, wanted: dict[int, set[tupl
     try:
         erp = _ledger()
         try:
+            from .ingress_policy import _PERSON_ACTING
             for name, values in changes:
-                await erp.update(DOCTYPE, name, values)
+                if _PERSON_ACTING.get() and "timeline_links" in values:  # 人自己写这一栏，账本会悄悄丢掉
+                    await erp.call("bizhub_erp.api.link_vouchers", name=name, links=values.pop("timeline_links"), **values)
+                else:
+                    await erp.update(DOCTYPE, name, values)
         finally:
             await erp.close()
     except _ledger_errors() as exc:

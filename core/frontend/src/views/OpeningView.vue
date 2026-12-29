@@ -115,8 +115,9 @@ const workflowConflicts = computed(() =>
 )
 
 const tabs = computed(() => [
-  // 开箱是老板的事，财务看得到经营数字也不给这一页。
-  { key: 'setup', label: '开箱建账', visible: canSeeBossFigures.value && hasPermission('operations.read') },
+  // 开箱是老板的事，财务看得到经营数字也不给这一页；账已经开好，只有还能进账本后台导资料的人用得着。
+  { key: 'setup', label: '开箱建账', visible: canSeeBossFigures.value && hasPermission('operations.read')
+    && (!!desktopDeskRole() || mode.value === 'undecided') },
   { key: 'tax', label: '数电票', visible: taxReadable.value },
   { key: 'funds', label: '导入资金流水', visible: financeWrite.value || hasPermission('sales.read') },
   { key: 'expense', label: '费用报销', visible: writeReady.value && hasPermission('procurement.write') },

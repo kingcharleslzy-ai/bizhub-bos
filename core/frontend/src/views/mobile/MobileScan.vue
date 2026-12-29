@@ -18,6 +18,7 @@ import {
 } from '@/api'
 import { isEnterpriseCode, useBarcodeScanner } from '@/composables/useBarcodeScanner'
 import { closedPages } from '@/erpnext/session'
+import { sayUom } from '@/utils/salesDisplay'
 import { isEntryOnlyAccount } from '@/stores/auth'
 
 type Action = 'status' | ScanSceneKey
@@ -104,7 +105,7 @@ async function onCode(raw: string) {
         else transfer.target = hit.warehouse || ''
       } else if (hit.item_code) {
         found.value = hit
-        Object.assign(transfer, { item_code: hit.item_code, item_name: hit.item_name || '', batch_no: hit.batch_no || '', uom: hit.uom || '' })
+        Object.assign(transfer, { item_code: hit.item_code, item_name: hit.item_name || '', batch_no: hit.batch_no || '', uom: sayUom(hit.uom) })
         if (hit.has_batch_no && !hit.batch_no) problem.value = '这件货按批次管，请扫批次码'
         const rows = hit.stock || []
         if (rows.length === 1 && rows[0]) transfer.source = rows[0].warehouse
@@ -262,7 +263,7 @@ onMounted(loadBoot)
       <MobileSection v-if="action === 'status' && found" :label="found.item_name || found.warehouse || found.name || found.code"
         :aside="found.batch_no ? `批次 ${found.batch_no}` : found.doctype || ''">
         <template v-if="found.stock">
-          <MobileRow v-for="row in found.stock" :key="row.warehouse" :title="row.warehouse" :right="`${num(row.qty)} ${found.uom || ''}`" />
+          <MobileRow v-for="row in found.stock" :key="row.warehouse" :title="row.warehouse" :right="`${num(row.qty)} ${sayUom(found.uom)}`" />
           <p v-if="!found.stock.length" class="m-scan__mute">各仓都没有现货</p>
         </template>
         <MobileRow v-else-if="found.kind === 'document'" :title="`${found.doctype} ${found.name}`" :sub="found.operation || found.production_item || ''" :right="String(found.status || '')" />

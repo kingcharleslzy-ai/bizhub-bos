@@ -92,6 +92,7 @@ def agent_contracts(*, identifier_grammar) -> AgentContribution:
                 "business_classification": {
                     **_TEXT, "enum": ["ordinary_procurement", "expense", "unknown", None],
                     "description": "实际采购货款写 ordinary_procurement；写明了是房租、水电、快递、油费、维修这类经营费用的写 expense，没有发票也当时记成费用；"
+                                   "收款的是分公司，先查总公司名下有没有一张同样金额、还没付的账单（Purchase Invoice）：有就写 unknown，notes 写上是哪张，不然费用记两遍，没有或金额对不上照写 expense；"
                                    "看不出是货还是费用的（如“网上购物”）写 unknown，照样记这笔付款，先挂预付，发票来了再定，不用停下来问"},
                 "expense_account": EXPENSE_ACCOUNT_FIELD,
             }),

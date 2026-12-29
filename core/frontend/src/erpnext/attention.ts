@@ -8,6 +8,7 @@ import { growthConfig } from './production'
 import { erpnextBoot } from './session'
 import { markedJson, NAMING_SERIES, sayDocNos, useScopedRead, useViewSource, type ReportReply } from './documents'
 import { DIRECT_INTAKE_DECLARED, MOVEMENT_LABELS } from './directIntake'
+import { recordTypeName } from '@/components/wechat-workbench/workbenchUtils'
 import type { LinkTarget } from './entry'
 import { groupLabel } from './messages'
 import { applyWorkItemAction, getDashboardWorkQueue, liveResourceKey, previewWorkItemAction } from '@/api'
@@ -305,7 +306,7 @@ export async function readReviewEntry(itemKey: string): Promise<ReviewEntry> {
 export function actionError(reason: any) {
   const detail = reason?.response?.data?.detail
   const said = readable(String(detail?.message || (typeof detail === 'string' ? detail : '')
-    || reason?.messages?.join('；') || reason?.message || '')).trim()
+    || reason?.messages?.join('；') || reason?.message || '').replace(/^(?:[a-z_]+:)+/, '')).trim()
   return /[\u4e00-\u9fff]/.test(said) ? said : ''
 }
 
@@ -388,10 +389,14 @@ export function parseTodoKey(key: string): { scope: string; code: string; subjec
 
 /** 一件事给人看的部分：从第一份待办的说明里拆标题、原因、各栏和对象。归并和分栏（模块、类别、在问你、值班台在办）
  * 工作台从报表 Attention Board 拿，已办历史、炉次抽屉、队列由 groupTodos 自己并；显示都走这一处。 */
-/** 通用收件（群里、邮件、网页投来的）读出来等人点的单：标题直接说是什么单、跟谁、多少钱。有自己群名的消息照旧。 */
+/** 通用收件（群里、邮件、网页投来的）读出来等人点的单：标题直接说是什么单、跟谁、多少钱。有自己群名的消息说是什么单、要他定什么。 */
 function intakeReview(first: TodoRow) {
   const review = markedJson(first.description || '', /data-bizhub-review="([^"]*)"/)
-  if (review?.subject !== 'bizhub:submissions') return null
+  if (review && review.subject !== 'bizhub:submissions') {
+    const name = first.status === 'Open' && recordTypeName(String(review.suggested_type || review.decision_type || ''), '')
+    return name ? { label: `${name}待核对`, reason: readable(reviewExplanation(review, 'decision_needed_zh').split('\n')[0]!) } : null
+  }
+  if (!review) return null
   let fact: Record<string, unknown> = {}
   try { fact = JSON.parse(String(review.suggested_data_json || '{}')).editable_owner_command?.payload || {} } catch { /* 读不出就只说是什么单 */ }
   return {
@@ -789,13 +794,13 @@ function relatedTodoKeys(item: AttentionItem) {
 }
 
 /** 审核单上读单员亲写的说明：先看直接带的，再看读单建议、结果里的同名字段；还没补写就是空。 */
-function reviewExplanation(review: Record<string, any> | null): string {
+function reviewExplanation(review: Record<string, any> | null, part = 'text_zh'): string {
   const candidates = [review?.case_explanation, ...['suggested_data_json', 'final_data_json'].map((key) => {
     const raw = review?.[key]
     if (typeof raw !== 'string') return raw?.case_explanation
     try { return JSON.parse(raw)?.case_explanation } catch { return null }
   })]
-  return candidates.map((item) => String(item?.text_zh || '').trim()).find(Boolean) || ''
+  return candidates.map((item) => String(item?.[part] || '').trim()).find(Boolean) || ''
 }
 
 export function useDutyReview(selection: () => AttentionItem | null) {

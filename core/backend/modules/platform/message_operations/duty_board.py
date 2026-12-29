@@ -50,6 +50,7 @@ from .ai_patrol_service import legacy_owner_words, lookup_owner_words
 logger = logging.getLogger(__name__)
 ACTOR_REF = "duty-board"
 LEASE_SECONDS = store.LEASE_SECONDS
+RETRY_WAIT = timedelta(minutes=2)
 # shelved：所有者说先放着。来源照旧开着、什么都不动；来源指纹变了（如没挂余额变了）才重新出现。
 # watch：值班台自己判定这件异常只需留意、不用处理，转为关注（原因记在待办上，所有者能转回异常；所有者 12-06 定）。
 OUTCOMES = ("done", "not_needed", "shelved", "dev", "watch")
@@ -301,6 +302,13 @@ class Task:
         start = min(filter(None, (_occurrence_start(row) for row in rows)), default=None)
         # 群消息、邮件一批一件：这批每张待审的问答、结果都在同一条时间线上（一件事同时最多一句在问所有者）。
         self.timeline = [item for item in timeline if item.get("source_owner_word") or _in_occurrence(item, start)]
+        # 办公文件以前几版记过、问过、答过的话，带上那版挂在哪家。只给看、不算数：员工天天改表，不给看就把老板答过的又问一遍（#5202）。
+        self.earlier, party = [], None
+        for item in timeline if key.startswith("office-sync:") else ():
+            if item["tag"] == store.CLAIM:
+                party = (item["meta"].get("event") or {}).get("reference_name")
+            elif item["tag"] in (store.NOTE, store.ASK, store.OWNER) and item not in self.timeline:
+                self.earlier.append({"at": item["at"], "who": item["tag"], "party": party, "text": item["text"]})
 
     def _of(self, *tags: str) -> list[dict[str, Any]]:
         return [item for item in self.timeline if item["tag"] in tags]
@@ -1068,7 +1076,8 @@ async def _plan(db: AsyncSession, registry: Any) -> dict[str, Any]:
         if held:
             continue
         if key in current:
-            task.event = {**task.event, **current[key]}
+            # parked：上回照他的话先放着、他没再说别的；那句旧话不能当成已经办成了（#5218）。
+            task.event = {**task.event, **current[key], "parked": ((task.last_result or {}).get("meta") or {}).get("outcome") == "shelved" and not task.instructed}
         if task.kept_by_person:
             continue
         if task.awaiting_owner and task.last_ask["meta"].get("notice"):
@@ -1217,10 +1226,13 @@ async def _preview_every_packet(db: AsyncSession, registry: Any) -> dict[str, An
 
 
 def _candidates(plan: dict[str, Any]) -> list[tuple[str, Any, Any]]:
-    """（种类, 对象, 附加）按领的先后：已回话的、新事、重开的、其他未主动放下的、主动放下的（按放下时间升序，跳过 10 分钟实时对话租约）。"""
+    """（种类, 对象, 附加）按领的先后：已回话的、新事、重开的、其他未主动放下的、主动放下的（按放下时间升序，跳过 10 分钟实时对话租约）。
+    没办出结果刚放下的，满 2 分钟才再给，免得三次机会几分钟就用完；断线放下的不拦，同一轮要换个模型接着办。"""
+    lately = datetime.now(timezone.utc) - RETRY_WAIT
     unreleased = [(task, mode) for task, mode in plan["other"] if task.voluntary_release_at is None]
     released = sorted(
-        ((task, mode) for task, mode in plan["other"] if task.voluntary_release_at is not None),
+        ((task, mode) for task, mode in plan["other"] if (at := task.voluntary_release_at) is not None
+         and (at <= lately or task._of(store.RELEASE)[-1]["meta"].get("down"))),
         key=lambda pair: pair[0].voluntary_release_at or datetime.min.replace(tzinfo=timezone.utc),
     )
     return ([("answered", task, replies) for task, replies in plan["answered"]]
@@ -1357,34 +1369,25 @@ async def open_wechat_reviews(event: Mapping[str, Any], opening: set[str]) -> di
     return waiting
 
 
-async def require_recorded(event: Mapping[str, Any], review_id: int, recorded_in: Any) -> None:
-    """值班台自己把一张待审按“不入账”关掉以前，核它说的那张账上单真在、真是这一笔。老板说过的、照抄卡上答法的不走这里。
+async def require_recorded(recorded_in: Any) -> None:
+    """值班台自己把一张待审按“不入账”关掉以前，核它说的那张真是本公司记上了账的；是不是这一笔由它看过原图定（所有者 12-27）。
+    老板说过的、照抄卡上答法的不走这里。
 
-    为什么：委外送回的货它看完图写一段理由就替老板关了，账上没有、也没人知道（#4795）。认三样：那张单带着同一个单号
-    （客户的订单号不算，一个订单会送好几回）；那张单就是这条消息记出来的，一张单只顶一张待审；对账表本来不记账，写清对上哪些单就行。
-    是不是这条消息记的，看消息上挂着的，也看单子自己写的来源：委外发出的单不往消息上挂，只写在单子上（#5043）。"""
-    review = next((item for item in await _open_reviews(event) if item.id == review_id and item.kind == review_todo_store.WECHAT), None)
+    为什么：委外送回的货它看完图写一段理由就替老板关了，账上没有、也没人知道（#4795）。"""
     refs = [str(ref).partition(":")[::2] for ref in (recorded_in if isinstance(recorded_in, list) else [recorded_in]) if ref]
-    if review is None or not refs or not all(kind and name for kind, name in refs):
+    if not refs or not all(kind and name for kind, name in refs):
         raise PermissionError("老板没说过不用记，要自己关就写明已经记在账上哪张单：resolution 里加 \"recorded_in\": [\"单据类型:单号\"]。账上没有就 ask 一句。")
-    spec = get_runtime_record_spec(review.record_type or "")
-    numbers = {str(value).strip() for key, value in _review_payload(review).items() if key.endswith("_no") and key != "po_no" and value}
-    message = await message_store.get_message(int(review.wechat_message_id), with_links=True)
-    settled = await review_todo_store.list_reviews(review_todo_store.WECHAT, source_ids=[review.wechat_message_id], exclude_statuses=["superseded"], open_only=False)
-    docs = await store._with_ledger("账上那张单读不到", lambda erp: _all_docs(erp, refs))
-    sourced = store._operations("message_ids")
-    linked = set(message.links if message else ()) | {ref for ref, doc in zip(refs, docs) if int(review.wechat_message_id) in sourced(
-        [doc.get("bizhub_source_key"), doc.get("bizhub_source"), f"msg:{doc.get('bizhub_source_message')}"])}
-    for (kind, name), doc in zip(refs, docs):
-        same = numbers & {str(doc.get("name")), *(str(value).strip() for value in doc.values() if isinstance(value, str))} or spec is not None and spec.effect == "context"
-        if doc.get("docstatus") == 2 or not (same or (kind, name) in linked):
-            raise PermissionError(f"{kind}:{name} 和这张对不上（单号不同、也不是这条消息记的，或已作废），不能凭它关。真是同一笔就 ask 一句。")
-        if not same and len(settled) >= len(linked):
-            raise PermissionError(f"这条消息有 {len(settled)} 张待审，写出来的单只有 {len(linked)} 张，一张单只顶一张待审。它还记出了别的单就一起写进 recorded_in；没有别的，ask 一句是不是同一笔。")
+    recorded = await store._with_ledger("账上那张单读不到", lambda erp: _recorded_docs(erp, refs))
+    if missing := "、".join(f"{kind}:{name}" for (kind, name), docs in zip(refs, recorded) if not docs):
+        raise PermissionError(f"{missing} 不算记上了账（账上没有、还是草稿、已作废，或是别家公司的），不能凭它关。")
 
 
-async def _all_docs(erp: Any, refs: list[tuple[str, str]]) -> list[dict[str, Any]]:
-    return [await erp.get(kind, name, live=True) for kind, name in refs]
+async def _recorded_docs(erp: Any, refs: list[tuple[str, str]]) -> list[list[dict[str, Any]]]:
+    """每张只留算数的：本公司已提交的；生产轮次、加工任务从来不走提交，没作废、没弃用就算。"""
+    production = store._operations("PRODUCTION_DOCUMENTS")
+    return [[doc for doc in await erp.list(kind, fields=["*"], filters=[["name", "=", name]], live=True)
+             if doc["docstatus"] == (kind not in production) and doc.get("company") in (None, settings.erpnext_company)
+             and not doc.get("voided") and doc.get("status") != "已弃用"] for kind, name in refs]
 
 
 async def _materials(task: Task) -> dict[str, Any]:
@@ -1432,6 +1435,7 @@ async def _raw_packet(db: AsyncSession, registry: Any, task: Task, *, claim_toke
         # 这条之后同群已入账的同类单据：先按正式记录核这道题是不是已被它办掉（见 _later_recorded）。
         **({"later_recorded": later, "later_recorded_hint": LATER_RECORDED_HINT} if later else {}),
         "notes": task.notes, "questions": task.questions, "owner_replies": task.owner_replies,
+        **({"earlier_versions": task.earlier[-12:]} if task.earlier else {}),
         # 只在真领到时读（预览和上线逐件组装不读，免得每两分钟多扫一遍评论）。
         **({"open_dev_handoffs": await _open_dev_handoffs(exclude=task.key)}
            if claim_token and await store.dev_handoffs_installed() else {}),
@@ -1464,9 +1468,11 @@ async def _reload(key: str, event: dict[str, Any]) -> Task:
     """重读一件：开着的副本是任务本身，评论连同已关副本下的一起读（改派过的，问和答记在不同副本下）。"""
     rows = await store.read_todos([key, *_owner_todo_keys(event)], statuses=("Open", "Closed"))
     mine = [row for row in rows if row["bizhub_todo_key"] == key]
-    # 改账是作废旧单、开新单，账本顺手关掉挂在旧单上的待办：这一轮还得能接着改别的、收尾，不算“已收回”。
+    # 改账是作废旧单、开新单，或一挂好订单就核清了，账本顺手关掉这件待办：这一轮还得能接着改别的、收尾。只认最后动过的那一份，老板自己关的、交给别人的不碰；值班台没单独账号的分不清谁关的，只认作废带关的。
     opened = [row for row in mine if row["status"] == "Open"] or [
-        row for row in mine if await store.voided(row)][-1:]
+        row for row in sorted(await store.read_todos([key], statuses=("Closed", "Cancelled")), key=lambda row: str(row["modified"]))[-1:]
+        if row["modified_by"] not in await store.owner_users() and not store.kept_by_person([{**row, "status": "Open"}]) and (
+            await store.voided(row) or settings.erpnext_duty_task_api_token.strip() and row["modified_by"] == await store.service_user())]
     if not opened:
         raise ValueError("这件任务的待办已关，请重新领")
     copies: dict[str, list[dict[str, Any]]] = {}

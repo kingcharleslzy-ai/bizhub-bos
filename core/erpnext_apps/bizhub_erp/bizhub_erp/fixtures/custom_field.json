@@ -33,7 +33,7 @@
   "fieldtype": "Check",
   "insert_after": "allow_purchase_invoice_creation_without_purchase_receipt",
   "default": "0",
-  "description": "先挂着、年底按发票配的供应方由所有者勾上：付款和进项票都不按先后自动挂，也不出“按先后也挂不下”提醒。",
+  "description": "先挂着、年底按发票配的供应方由所有者勾上：付款和进项票都不按先后自动挂，也不问“是不是多付了”。",
   "module": "BizHub ERP"
  },
  {

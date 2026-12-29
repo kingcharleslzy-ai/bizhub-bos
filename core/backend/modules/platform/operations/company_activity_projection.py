@@ -63,24 +63,19 @@ def _allowed_modules(scope_modules: frozenset[str] | None) -> frozenset[str] | N
 
 async def read_company_activity(db: AsyncSession, *, start_date: date | None = None,
         end_date: date | None = None, business_date: date | None = None,
-        offset: int = 0, limit: int = 60, now: datetime | None = None, activity_ref: str | None = None,
+        offset: int = 0, limit: int = 60, now: datetime | None = None,
         date_basis: str = "recorded_at", scope_modules: frozenset[str] | None = None) -> dict[str, Any]:
     _ = db
     current = now or datetime.now(timezone.utc)
     if date_basis not in {"recorded_at", "business_date"}:
         raise ValueError("invalid activity date basis")
-    if activity_ref and start_date is None and end_date is None:
-        # 按编号找某一条是认身份，不是看某天的动态。
-        date_basis = "recorded_at"
     first = start_date or current.astimezone(LOCAL_ZONE).date()
     last = end_date or first
     if last < first or (last - first).days >= MAX_DAYS or offset < 0 or not 1 <= limit <= 200:
         raise ValueError(f"activity range or pagination is invalid (at most {MAX_DAYS} days)")
     allowed = _allowed_modules(scope_modules)
     filters = {"from_date": first.isoformat(), "to_date": last.isoformat()}
-    if activity_ref:
-        filters["activity_ref"] = activity_ref
-    elif date_basis == "recorded_at":
+    if date_basis == "recorded_at":
         filters["date_basis"] = "recorded_at"
     error = None
     try:
@@ -90,8 +85,13 @@ async def read_company_activity(db: AsyncSession, *, start_date: date | None = N
             error = "partial"
     except Exception as exc:  # noqa: BLE001 - 读不到报一处没读全，不拖垮大屏和简报
         rows, error = [], type(exc).__name__
-    if allowed is not None:
-        rows = [row for row in rows if row.get("module") in allowed]
+    kept, split = [], False
+    for row in rows:  # 几张合成的一条只留总的那行；里面有他看不了的模块，就只给能看的那几张，总的不给（说法里带着别的）
+        inside = bool(row.get("indent"))
+        split = split if inside else allowed is not None and not {row.get("module"), *(row.get("modules") or ())} <= allowed
+        if inside == split and (allowed is None or row.get("module") in allowed):
+            kept.append(row)
+    rows = kept
     if business_date:
         rows = [row for row in rows if row.get("business_date") == business_date.isoformat()]
     regular = [{key: value for key, value in row.items() if key not in _REPORT_ONLY} for row in rows if not row.get("late")]
@@ -99,7 +99,7 @@ async def read_company_activity(db: AsyncSession, *, start_date: date | None = N
     known_total = len(regular) + len(late)
     complete = error is None
     calendar = {}
-    if date_basis == "business_date" and not activity_ref:
+    if date_basis == "business_date":
         days = sorted({item["business_date"] for item in late})
         calendar = {"display_total": len(regular), "late_entries": {
             "total": len(late), "items": late,
@@ -111,9 +111,7 @@ async def read_company_activity(db: AsyncSession, *, start_date: date | None = N
         "scope": {"start_date": first.isoformat(), "end_date": last.isoformat(), "timezone": "Asia/Shanghai",
                   "date_basis": date_basis, "business_date": business_date.isoformat() if business_date else None,
                   "offset": offset, "limit": limit,
-                  "allowed_modules": sorted(allowed) if allowed is not None else "trusted_internal",
-                  "activity_ref": activity_ref},
-        "lookup": {"ref": activity_ref, "status": "found" if rows else "unknown" if error else "not_found"} if activity_ref else None,
+                  "allowed_modules": sorted(allowed) if allowed is not None else "trusted_internal"},
         "items": page[offset:offset + limit], "total": known_total if complete else None,
         "known_total": known_total, "truncated": truncated,
         "completeness": {"company_activity_report": {"status": "ok" if complete else "unknown",

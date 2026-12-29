@@ -10,7 +10,7 @@ import UiButton from '@/components/ui/UiButton.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import type { MessageSource } from '@/erpnext/attention'
 import { erpnextFileLoader, fileHref, thumbHref, useDocumentFiles, withAttachmentTitles } from '@/erpnext/documents'
-import { groupLabel, isMail, linkedDocuments, textLines, useLinkedMessage, useMessageDoc } from '@/erpnext/messages'
+import { groupLabel, isMail, type linkedDocuments, textLines, useLinkedDocuments, useLinkedMessage, useMessageDoc } from '@/erpnext/messages'
 import { privacyLocked } from '@/privacyMask'
 
 const props = defineProps<{ source: MessageSource; pick?: string }>()
@@ -33,7 +33,7 @@ const doc = name ? useMessageDoc(name) : null
 const files = name ? useDocumentFiles('Communication', name, 'photos') : null
 
 const message = computed(() => doc?.doc || null)
-if (doc) watch(message, (value) => emit('documents', linkedDocuments(value)), { immediate: true })
+if (doc) watch(useLinkedDocuments(() => message.value), (value) => emit('documents', value), { immediate: true })
 const sender = computed(() => String(message.value?.sender_full_name || message.value?.sender || '').replace(/\s*<[^>]*>\s*$/, '').trim())
 const channel = computed(() => {
   if (!message.value) return ''

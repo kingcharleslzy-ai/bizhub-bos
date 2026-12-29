@@ -2,7 +2,7 @@
 import UiDateField from '@/components/ui/UiDateField.vue'
 import { computed, ref, shallowRef, useId, watch } from 'vue'
 import { call, useList } from 'frappe-ui'
-import { fmtAmount } from '@/utils/salesDisplay'
+import { fmtAmount, sayUom } from '@/utils/salesDisplay'
 import ReadBlock from '../ReadBlock.vue'
 import { useSuppliers, type PaymentRow } from '../procurement'
 import { siteToday } from '@/erpnext/documents'
@@ -22,7 +22,7 @@ const search = ref('')
 const qty = ref<number | string>(1)
 const unit = ref('')
 const unitListId = useId()
-const units = computed(() => new Set([selected.value?.stock_uom, '片', '块', '克', '条', '件', '支', '套', '千克', '项'].filter(Boolean)))
+const units = computed(() => new Set([sayUom(selected.value?.stock_uom), '片', '块', '克', '条', '件', '支', '套', '千克', '项'].filter(Boolean)))
 const amount = ref<number | string>('')
 const unpriced = ref(false)
 const date = ref(siteToday())
@@ -44,7 +44,7 @@ const itemOptions = computed(() => {
 })
 function choose(name: string) {
   selected.value = itemOptions.value.find((item) => item.name === name)
-  unit.value = selected.value?.stock_uom || ''
+  unit.value = sayUom(selected.value?.stock_uom)
 }
 // 办事前现场核对：同一家、同一种货已经收过、还没开应付的，先说出来——在这里再补一笔会把同一批货记两遍。
 const unbilled = shallowRef<{ purchase_receipt: string; posting_date: string; qty: number; uom: string }[]>([])
@@ -71,7 +71,7 @@ const action = computed<MoneyAction | null>(() => selected.value && !guard.inval
   method: 'procurement_money.put_purchase_lines',
   payload: { lines: [{
     supplier: supplier.value, item_code: selected.value.name, item_name: selected.value.item_name,
-    qty: Number(qty.value), uom: unit.value.trim(), amount: unpriced.value ? null : Number(amount.value),
+    qty: Number(qty.value), uom: unit.value.trim() === sayUom(selected.value.stock_uom) ? selected.value.stock_uom : unit.value.trim(), amount: unpriced.value ? null : Number(amount.value),
     posting_date: date.value,
     ...(billDate.value ? { bill_date: billDate.value } : {}),
     ...(receivedDate.value ? { received: { date: receivedDate.value } } : {}),
@@ -101,7 +101,7 @@ const action = computed<MoneyAction | null>(() => selected.value && !guard.inval
     <div v-if="unbilled.length" role="alert">
       <p>这家的这种货已经收过、还没开应付单。是同一批货，就打开收货单点“开应付单”，不要在这里再记一笔。</p>
       <NativeDocEditPanel v-for="row in unbilled.slice(0, 3)" :key="row.purchase_receipt" view readonly doctype="Purchase Receipt"
-        :name="row.purchase_receipt" :label="`${row.posting_date} 收货 ${row.qty} ${row.uom}`" />
+        :name="row.purchase_receipt" :label="`${row.posting_date} 收货 ${row.qty} ${sayUom(row.uom)}`" />
     </div>
     <div class="purchase-fields">
       <label>数量 <input v-model.number="qty" v-clamp="{ min: 0 }" type="number" min="0" step="any" v-bind="guard.bind('qty')"><FieldError :guard="guard" name="qty" /></label>

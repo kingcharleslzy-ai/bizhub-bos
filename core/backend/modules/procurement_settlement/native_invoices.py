@@ -13,6 +13,7 @@ from typing import Any
 from backend.modules.platform.agent_runtime.public import (
     MASTER_DATA_ROOT_FIELDS, extend_object_schema, record_spec, strict_object_schema,
 )
+from backend.modules.sales_settlement.public import INVOICE_ORIGINAL_FIELD
 from backend.modules.trade_core.public import ROUNDING_TAIL
 
 _CENT, _TEXT, _NUMBER = Decimal("0.01"), {"type": ["string", "null"]}, {"type": ["number", "null"]}
@@ -47,6 +48,7 @@ def invoice_record_specs(party_hook) -> tuple[Any, ...]:
 
         def enrich(_spec, schema):  # 认人写回的编号，和人在卡上选的那一栏；模型看不到
             extend_object_schema(schema, {**MASTER_DATA_ROOT_FIELDS, **owner_only})
+            schema["required"] = [name for name in schema["required"] if name != "original"]  # 早先停下来的卡没有这一栏，照样点得了
             return schema
 
         return record_spec(
@@ -72,7 +74,7 @@ def invoice_record_specs(party_hook) -> tuple[Any, ...]:
             }))
 
     return (
-        spec("issued_invoice", "开出去的发票；销售方是本公司，只归档、对应收，不当销售单", {}, {}),
+        spec("issued_invoice", "开出去的发票；销售方是本公司，只归档、对应收，不当销售单", {"original": INVOICE_ORIGINAL_FIELD}, {}),
         spec("received_invoice", "收到的发票；购买方是本公司，挂到应付上", {
             "expense_account": EXPENSE_ACCOUNT_FIELD},
              {"payable": {"type": ["string", "null"], "enum": ["existing", "new", "new_party", None]}}),  # new_party：点了“建档并记”，供应商刚建
@@ -204,7 +206,8 @@ async def record_invoice(*, record_type: str, payload: dict[str, Any], message: 
             raise NeedsAnswer(f"红字票冲的原票 {payload['original_invoice_number']} 账上没有。先把那张蓝字发票发进来，记完再点这张；号码读错了就改对")
         if not recorded:
             allocations: list[tuple[str, Decimal]] = []
-            if not correction:
+            sold = side.role == "customer" and total > 0 and not correction  # 开出去的蓝字票都由账本挂：认出来的只挂那几张，一张都认不出的按先后（#5178）
+            if not correction and not sold:
                 rows = [row for row in await ticket_gaps(erp, side.invoice, company, party=party) if row["left"] * total > 0]
                 allocations = spread(matching(rows, total), total)
             if not allocations and not correction and side.role == "supplier" and total > 0:
@@ -227,18 +230,15 @@ async def record_invoice(*, record_type: str, payload: dict[str, Any], message: 
                              if (hit := matching(group, total) or [row for row in group if abs(row["left"] - total) < 1])}
                     twin = "、".join(f"{row['name']}（付给 {seller}，{row['left']:,}）" for seller, hit in twins.items() for row in hit)
                     # 开票的头一次见、刚建了档的也要过这一问：没问就补记，付给分公司那几笔的费用会再记一遍（样板机 12-27，两笔快递 202 元）。
-                    # 别家有同数的，点“按原样入账”不算答过：换供应商还是另记，要说清一样。
-                    elsewhere = bool(twins) and not enough
-                    choice = "existing" if enough or elsewhere else "new"
+                    choice = "existing" if enough else "new"
                     identity = {"doctype": "Purchase Invoice", "party": party, "invoice_number": number, "open": [row["name"] for row in rows],
                                 "defaults": {"/payable": choice}, **({"twin": twin} if twin else {})}
-                    if elsewhere or not (fresh or await confirmed(identity)):
+                    if not (fresh and not twins or await confirmed(identity)):
                         raise NeedsAnswer("".join((
                             f"这张票 {total:,} 元，" + (f"{party} 还没配票的应付是 {listed}，没有正好对得上的。" if rows else f"{party} 没有还没配票的应付。"),
                             f"付款时已经记过差不多的费用：{twin}，是它的票，就把供应商换成那一家再入账，不要另记。" if twin else "",
                             f"票比付款时记的多 {over:,} 元，挂上以后，多的那部分是另外买的，要另记一笔。" if paid and over >= 1 else "",
                             "就是这几张的，点“按原样入账”，从早到晚挂上去；是另外买的，把“这张票记到哪”选成“按票面补记一张应付”再入账。" if enough else
-                            f"碰巧同数、是另外一笔的，把“这张票记到哪”选成“按票面补记一张应付”再入账，{account_said}。" if elsewhere else
                             f"货还没记的，先把送货单发进来，记完再点这张；没有别的单（比如买办公用品），点“按原样入账”，按票面补记一张应付，{account_said}。"
                             + ("有几张就是这张票的，把“这张票记到哪”选成“挂到已有的应付”再入账。" if rows else ""))),
                             code="formal_state_conflict", identity=identity, answers={
@@ -265,15 +265,15 @@ async def record_invoice(*, record_type: str, payload: dict[str, Any], message: 
                         "vat_invoice": name, "basis": f"发票 {number} 照后来这份改，先放开挂多的",
                         "allocations": [{side.allocation: row, "amount": float(amount)} for row, amount in kept]}, preview=dry_run, db=db)
                     receipt = freed if dry_run else None  # 试算时还没真放开，改票那步放到真记时核
-            what = "、".join(row for row, _ in allocations)
-            told = (f"发票 {number}，{total:,} 元，" + (f"按票面补记一张应付，{account_said}" if new else f"挂到 {what} 上" if what else f"没有对得上的{side.other}，只归档"))
             receipt = receipt or await call_ledger_method(Ledger.open, write + "put_vat_invoice", {
                 "invoice_no": number, "payer_entity": entity, "posting_date": day, "party": party, "party_name": payload.get(f"{side.role}_name"),
                 "party_tax_id": payload.get(f"{side.role}_tax_id"), "invoice_type": invoice_type_option(payload.get("invoice_type")), "invoice_status": "正常", **money,
                 "basis": "读单记入", "correction": correction, "face_lines": printed_face_lines(payload.get("face_lines")),
                 **({"return_against": str(payload["original_invoice_number"]).strip()} if total < 0 else {}),
-                **({} if correction else {"allocations": [{side.allocation: row, "amount": float(amount)} for row, amount in allocations]}),
+                **({"original": payload.get("original"), "auto_allocate": True} if sold else {} if correction else {"allocations": [{side.allocation: row, "amount": float(amount)} for row, amount in allocations]}),
             }, preview=dry_run, db=db)
+            hung = receipt.get("hung") or allocations and f"挂到 {'、'.join(row for row, _ in allocations)} 上"
+            told = f"发票 {number}，{total:,} 元，" + (f"按票面补记一张应付，{account_said}" if new else hung or f"没有对得上的{side.other}，只归档")
             name = receipt.get("name") or name
         if name and not dry_run:
             for source in (await store.get_messages(numbers)).values():

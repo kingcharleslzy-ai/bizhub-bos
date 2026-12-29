@@ -267,7 +267,7 @@ def page_apply(payload: str | None = None) -> dict:
 	planned = {}
 	if change:
 		actor, reason = str(request.get("actor") or "") if desk else "", str(request.get("reason") or "")
-		frappe.flags.updater_reference = said_by(actor, reason)
+		frappe.flags.updater_reference = said_by(actor, reason, note=frappe.generate_hash(length=10), matter=str(desk and request.get("matter") or ""))
 		planned = plan([{name: value for name, value in action.items() if name != "op"} for action in actions], actor=actor, reason=reason)
 		actions = planned.pop("actions")
 		if not actions:
@@ -306,7 +306,8 @@ def page_apply(payload: str | None = None) -> dict:
 		row["name"] = result["created"].get(row["name"][1:], row["name"])
 	made = result.pop("made", {})
 	for row in [row for row in planned.get("changes") or () if row["label"].endswith("来源")]:   # 从来源单生成的那步没写明细，补上开了几个、多少钱
-		row["after"] += "".join(f"；{one['after']}" for one in made.get(row["ref"], ()) if one["label"] in ("货品", "收到", "付出"))
+		more = "".join(f"；{one['after']}" for one in made.get(row["ref"], ()) if one["label"] in ("货品", "收到", "付出"))
+		row.update({key: row[key] + more for key in ("after", "said") if key in row})
 	if planned:
 		planned["changes"] = [*planned["changes"], *result.get("moved", ())] if desk else for_people(planned["changes"], made)
 	return {**result, **planned}
@@ -963,9 +964,9 @@ def _mapped_draft(action, created, created_docs):
 		doc = get_payment_entry(source_doctype, source_name)
 	else:
 		doc = frappe.get_attr(_MAPPERS[(source_doctype, target)])(source_name)
-		if source_doctype == target == "Sales Invoice":
-			# 冲红连订单的已开票数一起退回（官方从退货发货单开红字时自带这样做）：不退，同一张订单补发会报超额，开满过票的还会漏记应收。
-			doc.update_billed_amount_in_sales_order = 1
+		if doc.get("is_return") and target in ("Sales Invoice", "Purchase Invoice"):
+			# 冲红连订单的已开票数一起退回（官方只有从退货发货单开红字时自带这样做，采购没有）：不退，同一张订单补发、补收会报超额。
+			doc.set("update_billed_amount_in_" + ("sales_order" if target == "Sales Invoice" else "purchase_order"), 1)
 	for key, value in (action.get("doc") or {}).items():
 		doc.set(key, value)
 	if target in ("Sales Invoice", "Purchase Invoice") and source_doctype != target and not (action.get("doc") or {}).get("due_date"):
@@ -1387,6 +1388,8 @@ def _execute(request: dict) -> dict:
 				_copy_receipt_bundles(doc)
 			if doc.doctype == "Delivery Note" and doc.get("is_return") and doc.get("return_against"):
 				frappe.db.get_value("Delivery Note", doc.return_against, "name", for_update=True)
+				for row in doc.items:  # 退货挂回原发货那行的订单行（官方从原单开退货就带）：退了的变回没发完，补货才挂得回去（所有者 12-28）
+					row.update(frappe.db.get_value("Delivery Note Item", row.dn_detail, ["against_sales_order", "so_detail"], as_dict=True) or {})
 			_prepare_voucher(doc)
 			doc.insert()
 			if repack is not None:
@@ -1609,6 +1612,8 @@ def _prepare_voucher(doc):
 
 
 def _submit_revision(doc):
+	if doc.doctype == "Purchase Invoice":   # 原来抵的随后原样挂回，照抄会抢同一笔预付
+		doc.update({"advances": [], "allocate_advances_automatically": 0})
 	_insert_amended(doc)
 	doc.submit()
 	if doc.doctype not in ("Sales Invoice", "Purchase Invoice"):
@@ -2060,6 +2065,7 @@ def _sync_todos(action: dict, *, execute: bool = False) -> bool:
 				doc = frappe.get_doc("ToDo", row.name, for_update=True)
 				doc.update(values)
 				doc.bizhub_attention_since = open_events.get(row.bizhub_todo_key, event_time)
+				doc.assigned_by = doc.assigned_by_full_name = None   # 又来一回是新的一轮：上回老板收回自己办的不算到这回，仍由值班台先看（#5221）
 				doc.bizhub_watch_reason = watch_reasons.get(row.bizhub_todo_key)
 				doc.save(ignore_permissions=True)
 				if row.bizhub_todo_key in alert_keys and row.allocated_to and row.bizhub_todo_key not in watch_reasons:
@@ -2176,7 +2182,7 @@ def _sync_return_case(action, *, write=False, preview=False):
 	kind, reason = follow_up(case.lifecycle_status, case.physical_return_mode, case.inventory_status,
 	                         case.financial_status, case.actual_received_weight_g)
 	description = "<br>".join(escape(line) for line in (
-		f"退货案 {case.case_no}　{case.customer_name or ''}",
+		f"退货案　{case.customer_name or ''}",  # 案号是程序算的，人认不出；认案看 bizhub_todo_key
 		f"退货 {'、'.join(counted)}。" if counted and len(counted) == len(current) else
 		f"申报 {grams(case.claimed_weight_g)}，实收 {grams(case.actual_received_weight_g)}。",
 		*(f"{row.crystal_id or row.item_name or row.source_key}：退货 {quantities[str(row.item_index)]}。"
@@ -4173,7 +4179,9 @@ def _timeline_note(doctype: str, name: str, note: str, *, execute: bool) -> bool
 		if old:
 			frappe.db.set_value("Comment", old, "content", stored)
 		else:
-			frappe.get_doc(doctype, name).add_comment("Comment", stored)
+			said = frappe.flags.updater_reference or {}   # 老板不在待办下说的话：修改记录先指好了这条留言的名字（``said_by``），头一句用它
+			frappe.get_doc({**filters, "doctype": "Comment", "comment_email": frappe.session.user, "content": stored}).insert(ignore_permissions=True,
+				set_name=said["docname"] if said.get("doctype") == "Comment" and not frappe.db.exists("Comment", said["docname"]) else None)
 	return False
 
 

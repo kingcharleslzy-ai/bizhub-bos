@@ -6,7 +6,8 @@
     "trade_core",
     "master_data",
     "inventory",
-    "platform.agent_runtime"
+    "platform.agent_runtime",
+    "platform.operations"
   ],
   "module_id": "procurement",
   "package": {

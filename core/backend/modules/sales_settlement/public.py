@@ -62,7 +62,7 @@ from .settlement_document_owners import (
 from .statement_reconciliation import read_statement_sheet
 from .source_contracts import customer_statement_spec
 from .edit_datasets import edit_datasets
-from .agent_contracts import CUSTOMER_CODE_FIELD, agent_contracts
+from .agent_contracts import CUSTOMER_CODE_FIELD, INVOICE_ORIGINAL_FIELD, agent_contracts
 # 读单收款、读单开票：读单落账总口按清单登记的写口取（预览就是写口带“只预览”）。
 from .trade_ledger_apply import apply_customer_order_payload, apply_sales_invoice_payload, apply_sales_payment_command
 

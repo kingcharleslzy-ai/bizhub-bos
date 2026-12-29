@@ -97,20 +97,6 @@ const reconciliationRemarkByName = computed(() => {
   return byName
 })
 const stockSource = computed(() => moveRows.value.find((move) => move.type_of_transaction === 'Inward' && move.voucher_type))
-const batchSourceOrigin = useDocumentSourceOrigin(() => {
-  if (moves.loading) return null
-  const stock = stockSource.value
-  if (stock?.voucher_type === 'Stock Entry') {
-    if (entries.loading && !entries.data) return null
-    const entry = entryByName.value.get(stock.voucher_no)
-    if (entry) return { doc: entry as unknown as Record<string, unknown>, doctype: 'Stock Entry' }
-  }
-  if (historicalReceiptDay.value) {
-    return { doc: { historical_inbound_date: historicalReceiptDay.value }, doctype: 'Batch' }
-  }
-  if (!moveRows.value.length && !props.batch.reference_name) return null
-  return { doc: props.batch as unknown as Record<string, unknown>, doctype: 'Batch' }
-})
 const relatedOriginals = computed(() => {
   const { reference_doctype: doctype, reference_name: name } = props.batch
   const related = doctype && name ? [{ doctype, name }] : []
@@ -129,6 +115,20 @@ const historicalReceipts = useList<{ name: string; historical_inbound_date: stri
   cacheKey: ['desktop-batch-historical-inbound', props.batch.name],
 })
 const historicalReceiptDay = computed(() => historicalReceipts.data?.[0]?.historical_inbound_date)
+const batchSourceOrigin = useDocumentSourceOrigin(() => {
+  if (moves.loading) return null
+  const stock = stockSource.value
+  if (stock?.voucher_type === 'Stock Entry') {
+    if (entries.loading && !entries.data) return null
+    const entry = entryByName.value.get(stock.voucher_no)
+    if (entry) return { doc: entry as unknown as Record<string, unknown>, doctype: 'Stock Entry' }
+  }
+  if (historicalReceiptDay.value) {
+    return { doc: { historical_inbound_date: historicalReceiptDay.value }, doctype: 'Batch' }
+  }
+  if (!moveRows.value.length && !props.batch.reference_name) return null
+  return { doc: props.batch as unknown as Record<string, unknown>, doctype: 'Batch' }
+})
 function inboundSource(move: BatchMove) {
   if (move.type_of_transaction !== 'Inward') return
   if (!move.voucher_type || !move.voucher_no) return 'unknown'

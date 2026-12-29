@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import UiDateField from '@/components/ui/UiDateField.vue'
-import { computed, reactive } from 'vue'
-import { deskDocument } from '@/erpnext/documents'
-import { displayLedgerName } from '@/utils/salesDisplay'
+import { computed, reactive, ref } from 'vue'
+import { originWarehouseLabel } from '@/erpnext/numberOrigin'
 import { useList } from 'frappe-ui'
 import UiButton from '@/components/ui/UiButton.vue'
 import UiCard from '@/components/ui/UiCard.vue'
@@ -26,6 +25,7 @@ const accounts = useList<{ name: string; root_type: string; account_type: string
   doctype: 'Account', fields: ['name', 'root_type', 'account_type'], filters: { company, is_group: 0, disabled: 0 },
   orderBy: 'name asc', limit: 300, cacheKey: ['expense-accounts', ...scope()],
 })
+const maker = ref<{ denied: boolean }>()
 const cash = computed(() => accounts.data?.find(r => r.name === form.paid_from)?.account_type === 'Cash')
 const choices = computed(() => {
   const rows = accounts.data || []
@@ -58,10 +58,11 @@ const paying = computed(() => preview.value?.entries.some(entry => entry.kind ==
         <label>办理阶段<select v-model="form.stage"><option v-for="(label, key) in stages" :key="key" :value="key">{{ label }}</option></select></label>
         <label>同一报销来源号<input v-model.trim="form.claim_ref" minlength="6" maxlength="140" placeholder="至少 6 位"></label>
         <label>垫款职工<select v-model="form.employee"><option value="">选择职工</option>
-          <option v-for="row in staff.data" :key="row.name" :value="row.name">{{ row.employee_name }} · {{ row.name }}</option>
+          <option v-for="row in staff.data" :key="row.name" :value="row.name">{{ row.employee_name }}{{ staff.data!.filter(r => r.employee_name === row.employee_name).length > 1 ? ` · ${row.name}` : '' }}</option>
         </select></label>
         <template v-if="!staff.loading && !staff.error && staff.data?.length === 0">
-          <UiButton :href="deskDocument('Employee')" target="_blank" rel="noopener">新建职工</UiButton>
+          <NativeDocEditPanel ref="maker" doctype="Employee" label="新建职工" @saved="form.employee = $event; staff.reload()" />
+          <span v-if="maker?.denied">还没有职工，请老板来建</span>
           <UiButton @click="staff.reload()">刷新职工</UiButton>
         </template>
         <UiButton v-if="staff.hasNextPage" @click="staff.next()">更多职工</UiButton>
@@ -69,7 +70,7 @@ const paying = computed(() => preview.value?.entries.some(entry => entry.kind ==
         <label>入账日期<UiDateField v-model="form.posting_date" /></label>
         <label v-for="choice in choices.slice(0, form.stage === 'paid' ? 3 : 2)" :key="choice.key">{{ choice.label }}
           <select v-model="form[choice.key]"><option value="">选择科目</option>
-            <option v-for="row in choice.rows" :key="row.name" :value="row.name">{{ displayLedgerName(row.name) }}</option>
+            <option v-for="row in choice.rows" :key="row.name" :value="row.name">{{ originWarehouseLabel(row.name) }}</option>
           </select>
         </label>
         <UiButton v-if="accounts.hasNextPage" @click="accounts.next()">更多科目</UiButton>
@@ -81,14 +82,14 @@ const paying = computed(() => preview.value?.entries.some(entry => entry.kind ==
       <p v-if="error" role="alert">{{ error }}</p>
     </div>
   </UiCard>
-  <UiCard v-if="preview" :title="preview.employee + ' · ' + preview.amount" :subtitle="preview.posting_date">
+  <UiCard v-if="preview" :title="(staff.data?.find(r => r.name === preview!.employee)?.employee_name || '职工') + ' · ' + preview.amount" :subtitle="preview.posting_date">
     <div class="flow">
       <p v-if="preview.reason">{{ preview.reason }}</p>
       <NativeDocEditPanel v-if="preview.accrual" view readonly doctype="Journal Entry" :name="preview.accrual" label="看已记往来" />
       <div v-for="entry in preview.entries" :key="entry.kind">
         <strong>{{ entry.kind === 'accrual' ? '员工垫款记往来' : '付款清偿往来' }} {{ entry.cheque_no }}</strong>
         <div class="sheet"><table><thead><tr><th>科目</th><th>借方</th><th>贷方</th><th>成本中心</th></tr></thead>
-          <tbody><tr v-for="line in entry.lines" :key="line.account"><td>{{ displayLedgerName(line.account) }}</td><td>{{ line.debit }}</td><td>{{ line.credit }}</td><td>{{ line.cost_center }}</td></tr></tbody>
+          <tbody><tr v-for="line in entry.lines" :key="line.account"><td>{{ originWarehouseLabel(line.account) }}</td><td>{{ line.debit }}</td><td>{{ line.credit }}</td><td>{{ originWarehouseLabel(line.cost_center || '') }}</td></tr></tbody>
         </table></div>
       </div>
       <UiButton v-if="!result && preview.status === 'ready'" variant="primary"

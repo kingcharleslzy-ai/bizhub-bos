@@ -242,6 +242,9 @@ export function siteToday() {
   return siteDateFormatter(erpnextBoot.value?.time_zone || 'Asia/Shanghai').format(new Date())
 }
 
+/** 这 30 天里新建的档案：还没有往来也要在名单里看得见，不能刚建好就找不着（#5186）。 */
+export const justMade = (creation?: string) => Boolean(creation) && Date.parse(siteToday()) - Date.parse(creation!.slice(0, 10)) <= 30 * 86400_000
+
 export const thisYear = () => Number(siteToday().slice(0, 4))
 export const sayDay = (date: string) => date ? (date.slice(0, 4) === String(thisYear()) ? fmtMonthDay(date) : date) : '未记录'
 
@@ -280,7 +283,7 @@ const INTERNAL_REFS: [RegExp, string][] = [
   [/(?:来源消息|微信消息|消息编号|消息号|入库凭证|记录|单号)\s*[:：]?\s*\d+\b(?![-./]\d)/g, ''],
   // 光写“消息21218、21219”“图20844”的：句首的去掉，句中的说成“原消息”“原图”。日期、件数（“图 2026-…”“消息 3 条”）不算。
   [/(^|[，。（(]\s*)消息\s?\d+(?:\s?[、,，]\s?\d{4,}(?!\s*[\d年./-]))*(?!\s*[\d年./条天次个份-])[，,：:]?\s*/g, '$1'],
-  [/消息\s?\d+(?:\s?[、,，]\s?\d{4,}(?!\s*[\d年./-]))*(?!\s*[\d年./条天次个份-])/g, '原消息'],
+  [/原?消息\s?\d+(?:\s?[、,，]\s?\d{4,}(?!\s*[\d年./-]))*(?!\s*[\d年./条天次个份-])/g, '原消息'],
   [/(?<![原截])图片?\s?\d{4,6}(?:\s?[、,，和]\s?\d{4,6}(?!\s*[\d年./-]))*(?!\s*[\d年./-])/g, '原图'],
   [/(图片?|群报)\s?\d{4,6}(?:\s?[、,，和]\s?\d{4,6}(?!\s*[\d年./-]))*(?!\s*[\d年./-])/g, '$1'],
   [/计划-\d+(?:-[^\s、，；。]+)?/g, ''],
@@ -288,7 +291,10 @@ const INTERNAL_REFS: [RegExp, string][] = [
   [/[（(]\s*(?:bos|bizhub):[^）)]*[）)]/g, ''],
   // 括号里写的系统出处散列，比如“（来源 6eac12…）”。
   [/[（(]\s*来源\s*[:：]?\s*[0-9a-f]{6,}[^）)]*[）)]/gi, ''],
-  [/\b(?:BOS-INV-[a-f0-9]+(?::\S+)?|(?:wechat|msg|review|event_id|growth_runs_v2|growth_stage_events_v2):\d+)\b/gi, ''],
+  [/Against Customer Order (?=\S)/g, '客户订单号 '], [/Against Supplier Invoice (\S+) dated (?=\S)/g, '供应商发票 $1，'], // 账本自动写的备注
+  [/\bCNY (?=-?\d)/g, ' '], [/针对 [A-Z][a-z]+ [A-Z][a-z]+\s*[\w-]*\s*进行了调整/g, '挂到原单'],
+  [/File [0-9a-f]{10}\b/g, '附件'], [/，?\s*记录 [0-9a-f]{16}\b/g, ''], [/批次 ?\d{12,}/g, '批次'], // 附件代号、更正记录号、账本自动生成的批次号
+  [/\b(?:BOS-INV-[a-f0-9]+(?::\S+)?|BH-LEGACY-[a-f0-9]+(?::\S+)?|(?:wechat|msg|review|event_id|growth_runs_v2|growth_stage_events_v2):\d+)\b/gi, ''],
   // 来源表名这类内部键（全小写、带下划线，可带“:编号”）。
   [/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+(?::\d+)?\b/g, ''],
 ]
@@ -449,6 +455,9 @@ export function useDocumentFiles(doctype: string, name?: string, view: DocumentF
     cacheKey: [...options.cacheKey, sourcePrefix],
   } : options)
 }
+
+// 搬迁存档、来源文件和值班更正自动挂的改前快照（更正前快照-*.json）都是系统留底，不是原图原件，不列。
+export const SYSTEM_COPY = /^(?:legacy-.*|.*-source-file|更正前快照-.*)\.json$/i
 
 export function fileHref(file: DocumentFile) {
   return /^\/(?:private\/)?files\//.test(file.file_url) ? file.file_url : undefined
@@ -656,8 +665,7 @@ export function useOriginalEvidence(primary: OriginalDocument, related: () => Or
     ...(paired.value || []).map(({ source }) => source), ...fileReads.value].filter((read) => read != null))
   const files = computed(() => {
     const rows = fileReads.value.flatMap(read => read.data || [])
-      // 搬迁存档、来源文件和值班更正自动挂的改前快照（更正前快照-*.json）都是系统留底，不是原图原件，不列。
-      .filter(file => !/^(?:legacy-.*|.*-source-file|更正前快照-.*)\.json$/i.test(file.file_name))
+      .filter(file => !SYSTEM_COPY.test(file.file_name))
       .filter(file => !options.imagesOnly || THUMBNAIL_IMAGE.test(file.file_name))
       .filter(file => {
         if (!options.onlyTags) return true

@@ -36,6 +36,7 @@ after_migrate = [
 after_sync = [
     "bizhub_erp.production_permissions.seed_missing_records",
     "bizhub_erp.production_permissions.close_builtin_assistant",
+    "bizhub_erp.production_permissions.let_owner_answer",
     "bizhub_erp.production_permissions.allow_stock_balance_report",
     "bizhub_erp.attention_patrol.keep_run_logs",
     "bizhub_erp.money_common.seed_company_basics",
@@ -76,6 +77,7 @@ fixtures = [
 # 评论被人改过，仍看得到最后谁改的、几时改的，只是不留改前的字。
 # 备注、说明、暂停付款原因、打印语言打印时不出：读单写给自己人看的话会交到客户、供应商手上（#4795）。发票、委外单的备注官方本来就不印。
 # 财务、销售、采购、仓管四个岗位先有名字、不带权限：助手单“谁能找它”要能勾到；权限仍由老板第一次给人选岗位时开（#4835）。
+# 老板岗位也先有名字：装机时 let_owner_answer 要在它上面补权限，安装程序建它在后面。
 
 
 scheduler_events = {
@@ -117,6 +119,7 @@ extend_doctype_class = {
     "Email Account": "bizhub_erp.mail_receive.EmailAccountMixin",
     "Sales Order Item": "bizhub_erp.native_attention.SalesOrderLine",
     "Payment Entry": "bizhub_erp.money_common.AllocationReminder",
+    "Purchase Invoice": "bizhub_erp.money_common.SparedAdvances",
     "VAT Invoice": "bizhub_erp.money_common.AllocationReminder",
 }
 
@@ -143,7 +146,8 @@ override_whitelisted_methods = {
 doc_events = {
     "*": {"on_cancel": "bizhub_erp.native_attention.close_cancelled_document_todos",
           "before_insert": "bizhub_erp.ledger_apply.require_assistant_source_key"},
-    "Payment Entry": {"validate": "bizhub_erp.money_common.check_duplicate_payment", "on_cancel": "bizhub_erp.ledger_apply.cancel_expense"},
+    "Payment Entry": {"validate": "bizhub_erp.money_common.check_duplicate_payment", "on_cancel": "bizhub_erp.ledger_apply.cancel_expense",
+                      **dict.fromkeys(("on_submit", "on_update_after_submit"), "bizhub_erp.money_common.ask_overpaid")},
     "Company": {"on_update": "bizhub_erp.money_common.ensure_company_basics"},
     "Version": {"before_insert": "bizhub_erp.document_change.tell_why"},
     "Unreconcile Payment": {"on_submit": "bizhub_erp.document_change.note_unlinked"},
@@ -194,7 +198,7 @@ doc_events = {
         "before_validate": ["bizhub_erp.stock_attention.settle_unit_factor", "bizhub_erp.native_attention.follow_lent_bill"],
         "on_submit": "bizhub_erp.native_attention.follow_lent_bill",
         "on_cancel": "bizhub_erp.native_attention.follow_lent_bill",
-        "before_submit": "bizhub_erp.subcontract_attention.validate_invoice",
+        "before_submit": ["bizhub_erp.subcontract_attention.validate_invoice", "bizhub_erp.procurement_money.one_receipt"],
         "before_cancel": "bizhub_erp.ledger_apply.guard_invoice_cancel_vat_allocations",
     },
     "Stock Entry": {

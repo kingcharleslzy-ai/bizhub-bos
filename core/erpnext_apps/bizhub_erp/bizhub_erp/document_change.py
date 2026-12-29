@@ -23,10 +23,12 @@ from bizhub_erp.ledger_apply import (
 	booked_together,
 )
 from bizhub_erp.production_config import production_profile
+from bizhub_erp.same_one import MESSAGE
 from bizhub_erp.stock_batch_rules import batch_label
 
 _ = partial(frappe._, lang="zh")  # 栏名和单据名都是写给老板看的；接口账号的语言是英文，不点名就写成“Remarks”“Job Worker”（#4863）
 DISCARDED = "已弃用"
+SOURCE = "bizhub_source_message"  # 来源消息：页面上只读，挂错了从这里改，改了谁改的自带修改记录里有
 MAX_STEPS = 6  # 防一次请求失控批量改账
 _EDIT_KEYS = frozenset({"fields", "rows", "status", "docstatus", "rename_to", "merge_into", "files"})
 _CREATE_KEYS = frozenset({"doctype", "fields", "tables", "submit", "from", "offset", "split_batch"})
@@ -101,7 +103,7 @@ def plan(steps: list, *, actor: str, reason: str) -> dict:
 			changes += [*([_shown(f"第 {number} 步", None, about) | {"ref": None}] if many and about and shown else []), *(dict(
 				row, label=(f"第 {number} 步 " if many else "") + row["label"], **({} if row_key else {"ref": f"s{number}"})) for row in shown)]
 	gone = {step.get("row_key") for step in steps if step.get("void")}
-	changes = [{key: row[key] for key in ("field", "label", "before", "after", "ref", "bill") if key in row} for row in changes if not row.get("kept") or not gone.issuperset(row["kept"])]
+	changes = [{key: row[key] for key in ("field", "label", "before", "after", "ref", "bill", "said") if key in row} for row in changes if not row.get("kept") or not gone.issuperset(row["kept"])]
 	return {"actions": actions, "changes": changes, "expect": digest([steps, versions, changes])[:32],
 		"documents": [{"doctype": doctype, "name": str(name)} for doctype, name in documents], "about": "" if many else about}
 
@@ -227,6 +229,7 @@ def for_people(changes, made) -> list:
 		added = str(row["after"])[len(str(before)):] if before and str(row["after"]).startswith(str(before)) else ""
 		row.update({"before": None, "after": f"原来的不动，后面加上：{added.strip()}"} if added.startswith("\n") or added and len(str(before)) > 20 else {"before": before})
 	code = re.compile(f" - (?:{'|'.join(map(re.escape, frappe.get_all('Company', pluck='abbr')))})(?![A-Za-z0-9-])")
+	changes = [{**row, "after": row.pop("said", row["after"])} for row in changes]
 	return [{**row, "label": re.sub(r"（[\w.]+）$", "", re.sub(r"明细 \w+ (?=补?第)", "明细", row["label"]), flags=re.ASCII),
 		**{side: code.sub("", row[side]) if isinstance(row[side], str) else row[side] for side in ("before", "after")}} for row in changes]
 
@@ -269,22 +272,59 @@ def dedicated_change(doc, actor, header=None, rows=None, booked=None) -> str:
 	return _text(shown)
 
 
-def said_by(actor, why) -> dict | None:
-	"""这次改单是谁说的，写进账本自带修改记录的“因哪张单而改”（``tell_why``）：老板的话指到他说话的那条待办，不在待办下说的指老板这个角色；
-	凭原件、别人提的只写依据。页面上本人改的不用写，记录上就是他。
+# 修改记录“因哪张单而改”那一格指到这几样的，是老板定的：他说这句话的留言；以前写的指老板这个角色，更早的指他说话的那条待办。
+# 只有 ``said_by`` 照他的话写时才指过去，凭原件、别人提的一律不指；认的只有 ``_keep_owner_said``、``_last_change``。写和认都用这一份。
+_OWNER_SAID = ("Comment", "Role", "ToDo")
+
+
+def said_by(actor, why, *, note="", matter="") -> dict:
+	"""这次改单是谁说的、因哪件事，写进账本自带修改记录的“因哪张单而改”（``tell_why``）。老板的话指到他那条留言：在待办下回的就是那条，
+	不在待办下说的用 ``note``，这次头一句时间线留言落成这个名字，没有留言的指老板这个角色；凭原件、别人提的只写依据。页面上本人改的不用写，记录上就是他。
+	``matter``：分几次办的同一件事，写头一次办完的那张（单据类型:单号），后面几次指到同一处。它只管公司动态合不合成一条，不拦正事：
+	找不到、是别家公司的、不是业务单据的当没写；头一张不是照他那句话办的，就只记这一次自己的。
 	为什么：原来另在留言里藏记号、靠认字找谁改的，账本后台改的认不出（所有者 12-27“一件事只有一份数据”，#5043）。"""
+	from erpnext import get_default_company
+
 	from bizhub_erp.attention_board import OWNER_ROLE
 
 	who, _sep, trace = (actor or "").partition("；")
-	todo = who and frappe.db.get_value("Comment", {"name": who.rpartition(":")[2], "reference_doctype": "ToDo"}, "reference_name")
-	return {"label": trace or why, **({"doctype": "ToDo" if todo else "Role", "docname": todo or OWNER_ROLE}
-		if who.startswith("owner_via_agent:") else {})} if who else None
+	doctype, _sep, name = (part.strip() for part in matter.removeprefix("erpnext.document:").partition(":"))
+	doctype = name and frappe.db.get_value("DocType", {"name": doctype, "issingle": 0, "istable": 0, "is_virtual": 0, "module": ["not in", list(_DENIED_MODULES)]})
+	name, ours = doctype and frappe.db.exists(doctype, name), get_default_company()
+	at = (doctype, name) if name and (frappe.get_doc(doctype, name).get("company") or ours) == ours else ()
+	if who.startswith("owner_via_agent:"):
+		told = [json.loads(data).get("updater_reference") or {} for data in frappe.get_all("Version", order_by="creation desc", pluck="data",
+			filters={"ref_doctype": at[0], "docname": at[1]})] if at else ()
+		said = frappe.db.get_value("Comment", {"name": who.rpartition(":")[2], "reference_doctype": "ToDo"})
+		at = ("Comment", said) if said else next(((one["doctype"], one["docname"]) for one in told if one.get("doctype") in _OWNER_SAID and one["doctype"] != "Role"),
+			("Comment", note) if note else ("Role", OWNER_ROLE))
+	return {"label": trace or why or "同一件事", **dict(zip(("doctype", "docname"), at))} if who or at else {}
 
 
 def tell_why(version, method=None) -> None:
-	data = frappe.flags.updater_reference and json.loads(version.data)
-	if data and not data.get("updater_reference"):
-		version.data = frappe.as_json({**data, "updater_reference": frappe.flags.updater_reference}, indent=None)
+	"""自带修改记录“因哪张单而改”那一格，已经指到单的不动，没指到的在这里补：``said_by`` 说了指哪儿就指哪儿；接口在办哪条消息
+	（请求头 ``X-BizHub-Source``）就指那条消息；一次办几张的，后面几张指头一张。公司动态照这一格合成一条（``company_activity.one_matter``）。"""
+	from bizhub_erp.api import api_token_call
+	from bizhub_erp.company_activity import message_source
+
+	data, why, me = json.loads(version.data), frappe.flags.updater_reference, (version.ref_doctype, version.docname)
+	told, at = data.get("updater_reference") or {}, None
+	if told.get("docname"):
+		return
+	told = {**(why or {}), **told}
+	if not told.get("docname"):
+		meta, source = frappe.get_meta(me[0]), api_token_call() and message_source({"bizhub_source": frappe.get_request_header("X-BizHub-Source")})
+		if source and (letter := frappe.db.get_value("Communication", {"bizhub_source_key": source})):
+			at, also = ("Communication", letter), "原消息"
+		elif why is not None:
+			if not (frappe.flags.bizhub_first_changed or meta.istable or meta.module in _DENIED_MODULES
+					or any(cell[0] == "docstatus" and cell[2] == 2 for cell in data.get("changed") or ())):
+				frappe.flags.bizhub_first_changed = me
+			at, also = frappe.flags.bizhub_first_changed, "同一次办的"
+		if at and at != me:
+			told.update(doctype=at[0], docname=at[1], label=told.get("label") or also)
+	if told:
+		version.data = frappe.as_json({**data, "updater_reference": told}, indent=None)
 
 
 def note_unlinked(doc, method=None) -> None:
@@ -305,7 +345,7 @@ def _last_change(doc, key, row):
 		if not key.startswith("挂 "):
 			cells = data.get("changed") or () if note.docname == mine.name else [
 				cell for _table, _idx, name, changed in rows if name == mine.name for cell in changed]
-		elif note.why.get("doctype") in (None, "ToDo", "Role"):  # 挂的那张单修订、跟着改指过去的（指着那张单）不算
+		elif note.why.get("label") or note.why.get("doctype") in (None, *_OWNER_SAID):  # 挂的那张单修订、跟着改指过去的（只指着那张单，没写话）不算
 			cells = [[item["label"]] for item in _booked(*([line for _table, line in data.get(side) or ()] for side in ("removed", "added")))] + [
 				[f"挂 {_first(line.reference_doctype, name)}"] for _table, _idx, at, changed in rows if (line := booked.get(at)) for cell in changed
 				if cell[0] in ("reference_name", "allocated_amount") for name in (line.reference_name, *(cell[1:] if cell[0] == "reference_name" else ()))]
@@ -333,7 +373,7 @@ def _keep_owner_said(doc, shown) -> None:
 	owners = owner_users() - {frappe.session.user}  # 没分配老板角色的站点，那边退回当前登录人，这里正在改账的不算老板
 	for item in shown:
 		last = _last_change(doc, *item.get("cell", (item["label"], None)))
-		if last and (last.owner in owners or last.why.get("doctype") in ("ToDo", "Role")):
+		if last and (last.owner in owners or last.why.get("doctype") in _OWNER_SAID):
 			now, why = "空" if item["before"] in (None, "") else item["before"], f"（{last.why['label'][:120]}）" if last.why.get("label") else ""
 			frappe.throw(f"{_label(item)}现在的 {now} 是老板 {str(last.creation)[:16]} 定的{why}，不能凭原件改回。"
 				"原件和他说的不一样，以他的为准；真有新疑点就问他一句，把两边的数都写上。")
@@ -357,10 +397,12 @@ def _value(meta, key, value, *, creating=False):
 	if field.fieldtype in no_value_fields:
 		frappe.throw(f"{label}不是能填值的栏；改明细写 rows，新建的明细写 tables")
 	# 新建时只读栏也能填：有些是网页脚本代填的（如会计维度过滤明细的“会计维度”），后台新建得自己给。
-	if field.is_virtual or field.read_only and not creating:
+	if field.is_virtual or field.read_only and not creating and key != SOURCE:
 		frappe.throw(f"{label}是系统算出来或带出来的，请改它的来源栏")
 	if value in (None, ""):
 		return None
+	if key == SOURCE and not frappe.db.exists("Communication", {"bizhub_source_key": f"{MESSAGE}{value}"}):
+		frappe.throw(f"没有 {value} 这条群消息")
 	if isinstance(value, (dict, list)):
 		return json.dumps(value, ensure_ascii=False)
 	try:
@@ -595,10 +637,25 @@ def _amended_copy(doc: dict) -> dict:
 		for key, value in doc.items() if key not in _COPY_SKIP and not key.startswith("_")}
 
 
-def _row_text(row, meta=None) -> str:
+def _row_text(row, meta=None, say=lambda _meta, key, row: row.get(key)) -> str:
 	"""``meta`` 不给就是账上已有的行，只说列表里显示的那几栏；要新加的行（一串值）给明细表的 ``meta``，写了的都说。"""
 	keys, meta = row if meta else [df.fieldname for df in row.meta.fields if df.in_list_view], meta or row.meta
-	return "，".join(f"{_(meta.get_label(key))} {row.get(key)}" for key in keys if row.get(key) not in (None, ""))
+	return "，".join(f"{_(meta.get_label(key), context=meta.name)} {say(meta, key, row)}" for key in keys if row.get(key) not in (None, ""))
+
+
+def _said(meta, key, values):
+	"""一栏存的值怎么跟人说：选项和单据类型用账本自带译名，指到别的单的说哪天、谁家、什么单，指到档案的说名字。
+	为什么：确认卡“看明细”直接摆存的值，老板看到的是 Receive、Sales Invoice 和一串内部单号（#5186）。"""
+	field, value = meta.get_field(key), values.get(key)
+	kind = field.options if field.fieldtype == "Link" else values.get(field.options) if field.fieldtype == "Dynamic Link" else None
+	if field.fieldtype == "Check":
+		return "是" if cint(value) else "否"
+	if kind and str(value).startswith("$"):
+		return f"第 {value[1:]} 步那张{_(kind)}"
+	if kind and kind != "DocType" and frappe.db.exists(kind, value):
+		doc = frappe.get_doc(kind, value)
+		return "元" if value == "CNY" else _about(doc) if doc.meta.is_submittable else _(doc.get_title())
+	return _(value, context=meta.name) if kind or field.fieldtype == "Select" else value
 
 
 def _child_values(meta, table, values) -> dict:
@@ -693,6 +750,8 @@ def _create(patch, ref, why, key, documents):
 		frappe.throw("超过 100 行的盘点单请在盘点单页面办")
 	header = {name: _value(meta, name, value, creating=True) for name, value in (patch.get("fields") or {}).items()}
 	header = {name: value for name, value in header.items() if value is not None}
+	if doctype == "Payment Entry" and header.get("remarks"):
+		header["custom_remarks"] = 1   # 不勾这个，自己写的备注会被账本自动写的那句盖掉
 	submit = bool(meta.is_submittable and patch.get("submit") is not False)
 	shown = [_shown("单据类型", None, _(doctype))]
 	tables, mapped = {}, []
@@ -704,8 +763,8 @@ def _create(patch, ref, why, key, documents):
 				frappe.throw("from.name 的 $序号 要指前面办出这种单据的那一步")
 			source = {**source, "name": documents[number - 1][1]}
 		said = str(patch["from"]["name"])
-		shown.append(_shown("来源", None, f"第 {said[1:]} 步那张{_(source['doctype'])}" if said.startswith("$") else f"{_(source['doctype'])} {said}"))
-	shown += [_shown(f"{_(meta.get_label(name))}（{name}）", None, value) for name, value in header.items()]
+		shown.append(_shown("来源", None, f"第 {said[1:]} 步那张{_(source['doctype'])}" if said.startswith("$") else f"{_(source['doctype'])} {said}") | ({} if said.startswith("$") else {"said": _about(frappe.get_doc(source["doctype"], said))}))
+	shown += [_shown(f"{_(meta.get_label(name))}（{name}）", None, value) | {"said": _said(meta, name, header)} for name, value in header.items()]
 	for table, items in (patch.get("tables") or {}).items():
 		for index, item in enumerate(items):
 			values = _child_values(meta, table, {name: value for name, value in item.items() if not source or name not in ("row", "_delete")})
@@ -714,9 +773,10 @@ def _create(patch, ref, why, key, documents):
 			else:
 				tables.setdefault(table, []).append(values)
 			shown.append(_shown(f"明细 {table} 第 {index + 1} 行", None, "去掉这一行" if item.get("_delete")
-				else _row_text(values, frappe.get_meta(meta.get_field(table).options))))
+				else _row_text(values, child := frappe.get_meta(meta.get_field(table).options))) | ({} if item.get("_delete") else {"said": _row_text(values, child, _said)}))
 	shown.append(_shown("建完即提交", None, "是" if submit else "否"))
-	doc = {**header, **tables}
+	# 写了过账日就锁住，否则 ERPNext 保存时改成今天，补记往日的单一张也办不成。
+	doc = {**header, **tables, **({"set_posting_time": 1} if "posting_date" in header and meta.has_field("set_posting_time") else {})}
 	if meta.has_field("bizhub_source_key"):
 		doc["bizhub_source_key"] = _fresh_key(doctype, f"ai_dialog_agent:erpnext_document:{key}")
 	target = {"doctype": doctype, "name": f"${ref}"}

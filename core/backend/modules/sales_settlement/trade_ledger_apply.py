@@ -114,7 +114,7 @@ async def _apply_sales_invoice_direct(
             buyer_name=str(payload.get("customer_legal_name") or payload.get("buyer_name") or customer),
             buyer_tax_id=str(payload.get("customer_tax_id") or payload.get("buyer_tax_id") or ""),
             net_total=total - tax, tax_amount=tax, grand_total=total, invoice_type=payload.get("invoice_type"),
-            basis=payload.get("notes"), return_against=original, face_lines=payload.get("entries"),
+            basis=payload.get("notes"), return_against=original, original=payload.get("original"), face_lines=payload.get("entries"),
             evidence_message_ids=evidence_ids, correction=bool(confirmed_correction), db=db,
         )
     done = result.get("status") == "already_done" or bool(result.get("kept_recorded"))

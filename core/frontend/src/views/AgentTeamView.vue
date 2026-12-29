@@ -38,6 +38,7 @@ import { assistants, assistantsReady, loadAssistants } from '../composables/useA
 import { useDocumentUpdates } from '../erpnext/realtime'
 import { useSharedAttentionBoard } from '../erpnext/attention'
 import { loadReceivers } from '../erpnext/handover'
+import { may } from '../erpnext/rights'
 import { aiBadgeKey, bookName, channelText, roomState, routeText, stepName } from '../components/agent-team/agentTeamDisplay'
 
 const ModuleHistoryView = defineAsyncComponent(() => import('../components/attention/ModuleHistoryList.vue'))
@@ -53,10 +54,12 @@ const loadError = ref('')
 const loading = ref(false)
 const probing = ref(false)
 const canEdit = computed(() => getCurrentAccessProfile().roles.includes('admin'))
+// 换模型和填钥匙只认系统管理员。
+const canRoute = computed(() => canEdit.value && deskRole.value === 'System Manager')
 
 // 老板另加的助手：编号带前缀，和后端活动、用量同一个写法。
 const OWN = 'assistant:'
-const canManage = computed(() => deskRole.value === 'System Manager' && assistantsReady.value && Boolean(overview.value?.assistant_form))
+const canManage = computed(() => may('Flow Agent', 'create') && assistantsReady.value && Boolean(overview.value?.assistant_form))
 // 总管出的卡、客户自己的 AI 加改的也是这种单，账本一有动静就重读。
 useDocumentUpdates(['Flow Agent'], canManage, () => void loadAssistants())
 const openId = computed(() => String(route.query.open || ''))
@@ -156,10 +159,10 @@ function busiest(list: AgentSummary[]) {
 }
 // 今天读了几次是用量账上的，停着几件和工作台“要你处理”“值班台在办”两栏是同一份；没读到就不写。
 const attention = useSharedAttentionBoard()
+const held = computed(() => attention.items.value.map((item) => attention.tabOf(item)).filter((tab) => tab === 'todo' || tab === 'duty'))
 const tally = computed(() => {
-  const held = attention.items.value.filter((item) => ['todo', 'duty'].includes(attention.tabOf(item) || '')).length
   return [`读 ${back.value.reduce((sum, agent) => sum + (agent.kind === 'reader' ? agent.usage.today.runs : 0), 0)} 次`,
-    attention.ready.value && (held ? `停着 ${held} 件` : '没有停着的')].filter(Boolean).join('，')
+    attention.ready.value && (held.value.length ? `停着 ${held.value.length} 件` : '没有停着的')].filter(Boolean).join('，')
 })
 // 门牌上总写着今天的数，在不在忙看绿点和小人；只有卡住了才换成卡在哪。
 const bookkeeping = computed(() => {
@@ -168,7 +171,7 @@ const bookkeeping = computed(() => {
 })
 const steps = computed(() => [...new Set(back.value.map(stepName))].map((name) => ({ name, agents: back.value.filter((agent) => stepName(agent) === name) })))
 const stepLink = (agent: AgentSummary) => ({ query: { open: agent.agent_id, in: agent.kind === 'brief' ? SUPERVISOR_ID : BOOKKEEPER } })
-const stepAction = (agent: AgentSummary) => (canEdit.value && agent.route.switchable ? '换模型' : '看详情')
+const stepAction = (agent: AgentSummary) => (canRoute.value && agent.route.switchable ? '换模型' : '看详情')
 const officeRooms = computed<OfficeRoom[]>(() => [
   ...front.value.slice(0, 1).map((agent): OfficeRoom => {
     const wechatDown = problemText(board.directorProblems.value)
@@ -328,14 +331,14 @@ const usageRows = computed(() => (overview.value?.usage.rows || []).filter((row)
         <UiCard>
           <AssistantHead name="记账员" figure="postman" from="在后台干活" />
           <CustomizeField label="管什么"><p>单子、消息、邮件、办公文件来了，它读、查、复核、记账、归档。拿不准的停下来问您，在工作台“要你处理”里。</p></CustomizeField>
-          <CustomizeField label="今天"><p>{{ tally }} <UiButton variant="link" to="/messages/attention">去工作台看停着的</UiButton></p></CustomizeField>
+          <CustomizeField label="今天"><p>{{ tally }} <UiButton v-if="held.length" variant="link" :to="`/messages/attention?tab=${held.includes('duty') ? 'duty' : 'todo'}`">去工作台看停着的</UiButton></p></CustomizeField>
         </UiCard>
         <UiCard v-for="(step, index) in steps" :key="step.name" class="customize-card" :title="`${index + 1}　${step.name}`" :subtitle="step.agents.length > 1 ? '一种单子一本手册' : step.agents[0]!.duty">
           <ul>
             <CustomizeRow v-for="agent in step.agents" :key="agent.agent_id" :title="agent.kind === 'reader' ? bookName(agent) : routeText(agent.route)"
               :note="agent.kind === 'reader' ? `${routeText(agent.route)} · ${stateOf(agent).text}` : stateOf(agent).text">
               <span class="agent-team__links">
-                <UiButton v-if="['reader', 'duty'].includes(agent.kind)" variant="link" :to="{ path: '/customize/rules', query: { who: agent.agent_id } }">看手册</UiButton>
+                <UiButton v-if="['reader', 'duty'].includes(agent.kind)" variant="link" :to="{ path: '/customize/rules', query: { who: agent.agent_id } }">看规则</UiButton>
                 <UiButton variant="link" :to="stepLink(agent)">{{ stepAction(agent) }}</UiButton>
               </span>
             </CustomizeRow>
@@ -344,7 +347,7 @@ const usageRows = computed(() => (overview.value?.usage.rows || []).filter((row)
       </template>
       <AgentCard v-else-if="openAgent" :key="openAgent.agent_id" :agent="openAgent" :profile="profile" :profile-error="profileError"
         :activity="activity ? activity[openAgent.agent_id] || null : undefined" :today="today" :usage-rows="usageRows"
-        :can-edit="canEdit" @saved="afterSave">
+        :can-edit="canRoute" @saved="afterSave">
         <TeamBoard v-if="roomJob" :job="roomJob" :can-edit="canEdit" :when="board.when" />
         <ReaderTrialRun v-if="openAgent.agent_id === 'generic-reader' && canEdit" />
         <section v-if="briefer" class="agent-team__ops" aria-label="简报">

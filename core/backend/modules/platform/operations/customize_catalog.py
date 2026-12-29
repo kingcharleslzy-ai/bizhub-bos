@@ -307,7 +307,7 @@ async def _stored(erp: Any, spec: Mapping[str, Any], value: Any) -> Any:
     text = value_text(spec, value) if value and spec.get("type") == "lines" else str(value or "").strip()
     if not text:
         raise CustomizeRefused(f"“{spec['label']}”不能空着")
-    if spec.get("link"):
+    if spec.get("link") and text != spec.get("default"):
         names = [row["name"] for row in await erp.read_method_get("frappe.client.get_list", doctype=spec["link"], limit_page_length=100) or ()]
         if text not in names:
             raise CustomizeRefused(f"“{spec['label']}”没有“{text}”，现在有：{'、'.join(names) or '一个也没有'}")
@@ -337,6 +337,11 @@ async def _record_steps(erp: Any, item: Mapping[str, Any], change: Mapping[str, 
         return [{row_field: row.get(row_field)} for row in doc.get(field) or ()] if row_field else doc.get(field)
 
     values = {field: await _stored(erp, specs[field], given[field]) for field in specs if field in given} if action != "delete" else {}
+    if picked := {row["role"] for row in values.get("roles") or ()}:
+        # 账本官方规定：不是系统管理员的，只存得进自己也在“谁能找它”里的助手。漏了自己就把默认那格补上，卡上看得见。
+        mine = set(await erp.read_method_get("frappe.core.doctype.user.user.get_current_user_roles") or ())
+        if "System Manager" not in mine and not picked & mine:
+            values["roles"] = [*await _stored(erp, specs["roles"], specs["roles"]["default"]), *values["roles"]]
     if action == "update":
         values = {field: value for field, value in values.items() if value != held(field)}
         if not values:

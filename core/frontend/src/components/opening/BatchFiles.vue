@@ -8,7 +8,7 @@ const problem = ref('')
 function pick(batch: File[]) {
   const valid = props.invoices ? /\.(xml|pdf|ofd)$/i : /\.(csv|xlsx)$/i
   problem.value = batch.length > (props.invoices ? 20 : 1) ? (props.invoices ? '一次最多 20 份原件' : '一次只选一张表')
-    : batch.some(file => !valid.test(file.name) || !file.size) ? '文件为空或格式不支持'
+    : batch.some(file => !valid.test(file.name) || !file.size) ? props.invoices ? '文件为空或格式不支持' : '文件是空的，或不是 .csv、.xlsx。老格式 .xls 请先在表格软件里另存为 .xlsx'
     : batch.reduce((n, file) => n + file.size, 0) > 12 * 1024 * 1024 ? '整批不能超过 12 MB' : ''
   files.value = problem.value ? [] : batch
 }

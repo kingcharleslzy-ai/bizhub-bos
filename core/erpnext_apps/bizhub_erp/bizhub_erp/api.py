@@ -76,6 +76,28 @@ def desktop_boot() -> dict:
 	return boot_data()
 
 
+@frappe.whitelist(methods=["POST"])
+def link_vouchers(name: str, links: list | str, status: str, modified: str) -> None:
+	"""人点了入账，系统把记成的单挂回那条来件（后台 ``message_store.restate_messages`` 调）。
+
+	为什么不让他自己写：“挂了哪些单”这一栏只有管理员和收件账号能改，老板、财务去写，账本不报错、悄悄丢掉；岗位权限不另加（#5206）。
+	只替他挂单：来件要他本人看得到、改得了，新挂的单要他看得到、正式记着；已挂着的只有作废了、删掉了才撤。"""
+	doc = frappe.get_doc("Communication", name, for_update=True)
+	doc.check_permission("read")  # 光核“改”，官方不看它挂在哪家公司、哪张单上，会改到本人看不到的来件
+	doc.check_permission("write")
+	own = doc.has_permlevel_access_to("timeline_links", permission_type="write")  # 官方本来就让他写这一栏的（管理员），挂什么照官方；生产那边的单没有“提交”
+	old, new = ({(row.get("link_doctype"), row.get("link_name")) for row in rows} for rows in (doc.timeline_links, frappe.parse_json(links)))
+	for voucher in new - old:
+		target = frappe.get_doc(*voucher)
+		target.check_permission("read")
+		if not own and not (target.meta.is_submittable and target.docstatus == 1):
+			frappe.throw("只能挂正式记着的单，草稿、作废的和不是单据的都不行")
+	state = {voucher: frappe.db.get_value(*voucher, "docstatus") for voucher in old}
+	new = {voucher for voucher in old | new if voucher not in old or state[voucher] is not None and (voucher in new or state[voucher] != 2)}
+	doc.update({"timeline_links": [{"link_doctype": kind, "link_name": voucher} for kind, voucher in sorted(new)], "status": status, "modified": modified})
+	doc.save(ignore_permissions=True)
+
+
 @frappe.whitelist(methods=["GET"])
 def agent_instructions() -> str:
 	"""系统设置里“给 AI 的说明”那一段文字，和官方发给外部 AI 的是同一段。

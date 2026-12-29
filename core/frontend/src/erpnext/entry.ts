@@ -53,7 +53,7 @@ export const dateField = (doctype: string) => (doctype === 'Sales Order' ? 'deli
 export const dateLabel = (doctype: string) => (doctype === 'Sales Order' ? '交期' : '到货日期')
 
 /** 往来方、货品搜索：官方 search_link，只列在用的（货品只列能记库存的，订单入账前预检同一口径）。 */
-export const linkTargets = ['Customer', 'Supplier', 'Item', 'Warehouse', 'Item Group', 'UOM', 'Employee', 'Sales Order', 'Purchase Order', 'Delivery Note', 'Sales Invoice', 'Account'] as const
+export const linkTargets = ['Customer', 'Supplier', 'Item', 'Warehouse', 'Item Group', 'UOM', 'Employee', 'Sales Order', 'Purchase Order', 'Delivery Note', 'Sales Invoice', 'Account', 'Bank'] as const
 export type LinkTarget = typeof linkTargets[number]
 /** 选原单（订单、发货单、应收单）：最近的在前，写日期、金额和哪一家；给了往来方就先只列他家的。
  * 为什么：官方链接搜索只回单号，客户退货换一张原单时认不出是哪一次，只能去别处抄单号来打。 */
@@ -71,13 +71,15 @@ async function searchDocuments(doctype: LinkTarget, side: 'customer' | 'supplier
   if (!rows.length) rows = await read({})
   return rows.map((row) => ({ value: row.name, label: `${String(row[day]).slice(5)} · ${money(row.grand_total)} 元 · ${row.name}`, description: row[`${side}_name`] }))
 }
-export async function searchLink(doctype: LinkTarget, txt: string, company?: string, stockOnly = true, party = ''): Promise<LinkOption[]> {
+export async function searchLink(doctype: LinkTarget, txt: string, company?: string, stockOnly = true, party = '', money = false): Promise<LinkOption[]> {
   if (!linkTargets.includes(doctype) || ((doctype === 'Warehouse' || doctype === 'Account') && !company)) return []
+  // 账本只认银行类科目，一个科目只能挂一个银行账户（停用的也算）：选了也存不下的不列。
+  const taken = money ? await call<{ account: string }[]>('frappe.client.get_list', { doctype: 'Bank Account', fields: ['account'], filters: { account: ['is', 'set'] }, limit_page_length: 0 }) : []
   const filters: Record<string, unknown> = doctype === 'Item' ? { disabled: 0, ...(stockOnly && { is_stock_item: 1 }), has_variants: 0 }
     : doctype === 'Warehouse' ? { is_group: 0, disabled: 0, company }
-    : doctype === 'Account' ? { root_type: 'Expense', is_group: 0, disabled: 0, company }
+    : doctype === 'Account' ? { ...(money ? { account_type: 'Bank', name: ['not in', taken.map(row => row.account)] } : { root_type: 'Expense' }), is_group: 0, disabled: 0, company }
     : doctype === 'Item Group' ? { is_group: 0 }
-    : doctype === 'UOM' ? { enabled: 1 }
+    : doctype === 'UOM' ? { enabled: 1 } : doctype === 'Bank' ? {}
     : doctype === 'Employee' ? { status: 'Active' }
     : doctype === 'Sales Order' || doctype === 'Purchase Order' ? { docstatus: 1, status: ['not in', ['Closed', 'Completed']] }
     : doctype === 'Delivery Note' || doctype === 'Sales Invoice' ? { docstatus: 1, is_return: 0 }

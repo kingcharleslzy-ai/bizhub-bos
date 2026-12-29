@@ -28,10 +28,6 @@ def note_external_call_in_write_lock(service: str, request: str) -> None:
     return None
 
 
-def write_lock_read_memo() -> dict[str, Any] | None:
-    return None
-
-
 async def reuse_until_written(db: AsyncSession, key: Any, compute: Callable[[], Any]) -> Any:
     return await compute()
 
@@ -55,5 +51,4 @@ __all__ = [
     "note_external_call_in_write_lock",
     "reuse_until_written",
     "write_lock_held",
-    "write_lock_read_memo",
 ]

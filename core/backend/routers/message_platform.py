@@ -22,7 +22,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.modules.platform.agent_attention.public import get_business_history_session
 from .auth import (
-    FINANCE_ROLE,
     authorize_management_permissions,
     current_authenticated_actor,
     require_auth,
@@ -211,8 +210,13 @@ async def recall_submission(request_id: str, claims=Depends(require_auth)):
 async def submission_detail(receipt: int, claims=Depends(require_auth)):
     """投的人看自己这一批读到哪了。别人交的看不到；记没记成、停在哪，看消息和待办。"""
     async with _personal(claims, read_only=True) as erp:
-        row = await message_store.personal_message(erp, receipt)
-        if not row or not row.source or row.source.get("channel") == "direct" and row.source.get("sender") != claims["erpnext_user"]:
+        # 网页投的收件由程序账号代建，投的人在账本里多半没有收件读权；是不是本人交的只认登记的交单人。
+        row = await message_store.get_message(receipt)
+        if not row or not row.source or row.source.get("channel") != "direct":
+            row = await message_store.personal_message(erp, receipt)
+        elif row.source.get("sender") != claims["erpnext_user"]:
+            row = None
+        if not row or not row.source:
             raise PermissionError("这是别人交的原件，或者你没有权限看")
     # 读单一次一张。只说“没读完”，投的人不知道是在排队还是坏了，会重复投；所以告诉他前面还有几张（只给张数，不露别人交的是什么）。
     ahead = await message_store.count_messages(
@@ -511,12 +515,8 @@ async def handover_receivers(claims=Depends(require_auth)):
         return {"me": "", "people": people}
     erp = await verified_session_client(claims, read_only=True)
     try:
-        async def holding(role):
-            return await erp.read_method_get(
-                "frappe.client.get_list", doctype="User", fields='["name","full_name"]', order_by="name asc", limit_page_length=0,
-                filters=json.dumps([["enabled", "=", 1], ["name", "!=", "Administrator"], ["Has Role", "role", "=", role]])) or []
-
-        owners, finance = await holding(settings.erpnext_owner_role), await holding(FINANCE_ROLE)
+        found = await erp.read_method_get("bizhub_erp.attention_board.receivers")
+        owners, finance = found["owners"], found["finance"]
     except (LedgerError, LedgerUnavailable) as exc:
         raise HTTPException(503, "可以交给谁暂时没读到") from exc
     finally:

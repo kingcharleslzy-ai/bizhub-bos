@@ -64,7 +64,8 @@ def read_window(company, first, last):
 		"`tabDelivery Note Item`.item_code as item_code", "`tabDelivery Note Item`.item_name as item_name",
 		"`tabDelivery Note Item`.qty as qty", "`tabDelivery Note Item`.uom as uom", "`tabDelivery Note Item`.rate as rate",
 		"`tabDelivery Note Item`.base_net_amount as amount",
-		"`tabDelivery Note Item`.so_detail as so_detail"],
+		"`tabDelivery Note Item`.so_detail as so_detail", "`tabDelivery Note Item`.is_free_item as given",
+		"`tabDelivery Note Item`.discount_percentage as discount"],
 		order_by="posting_date asc, name asc, `tabDelivery Note Item`.idx asc", limit_page_length=0)
 	# 发货单行上没价时按连着的销售订单行单价算（总管 11-18：发了货就算钱，价从订单来）。
 	wanted = sorted({row.so_detail for row in delivery_lines if row.so_detail and not flt(row.amount)})
@@ -83,8 +84,9 @@ def read_window(company, first, last):
 		"estimated": int(bool(row.bizhub_estimated)), "priced_by_order": 0,
 	} for row in invoice_lines]
 	for row in delivery_lines:
-		priced_by_order = not flt(row.amount)
-		amount = flt(row.amount) or flt(row.qty) * order_rates.get(row.so_detail, 0)
+		# 免费的、全额折扣的是真 0 元（换货补发），不是没写价：挂着旧订单也照 0 算（#5171）。
+		priced_by_order = not (flt(row.amount) or row.given or flt(row.discount) == 100)
+		amount = flt(row.qty) * order_rates.get(row.so_detail, 0) if priced_by_order else flt(row.amount)
 		left = flt(amount, 2)
 		if left:
 			rows.append({

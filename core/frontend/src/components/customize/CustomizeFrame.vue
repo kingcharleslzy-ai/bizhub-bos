@@ -11,6 +11,7 @@ import UiPageHeader from '../ui/UiPageHeader.vue'
 import UiTabs from '../ui/UiTabs.vue'
 import { canExposePathOnCurrentSurface } from '../../productSurface'
 import { canAccessPath, deskRole } from '../../stores/auth'
+import { may } from '../../erpnext/rights'
 import { readChanges } from './changeLog'
 
 const route = useRoute()
@@ -25,12 +26,13 @@ const tabs = computed(() => [
 const LOG = '/customize/changes'
 const OWN_AI = '/customize/own-ai'
 const admin = computed(() => deskRole.value === 'System Manager')
+const seesLog = computed(() => may('Version', 'read'))
 const aside = computed(() => [LOG, OWN_AI].includes(route.path))
 // 从哪个页签点进这两页，就回哪个页签。
 const from = ref('/customize')
 watch(() => route.path, (path) => { if (!aside.value) from.value = path }, { immediate: true })
 const limit = ref(60)
-const log = useReadResource({ key: () => (route.path === LOG && admin.value ? `customize-changes:${limit.value}` : null), fetcher: () => readChanges(limit.value), background: true })
+const log = useReadResource({ key: () => (route.path === LOG && seesLog.value ? `customize-changes:${limit.value}` : null), fetcher: () => readChanges(limit.value), background: true })
 const changes = computed(() => log.data.value?.changes ?? [])
 const deep = computed(() => aside.value || ['open', 'all', 'src', 'q', 'history'].some(key => route.query[key]))
 // 从总管、记账员房里点进一道工序的，退回那间房。
@@ -44,9 +46,9 @@ const back = computed(() => (aside.value ? { to: from.value, label: '定制' }
     <RouterLink v-if="deep" class="customize-back" :to="back.to"><ChevronLeft :size="16" aria-hidden="true" />{{ back.label }}</RouterLink>
     <template v-else>
       <UiPageHeader title="定制">
-        <template v-if="admin" #actions>
-          <UiButton @click="router.push(OWN_AI)">让我的 AI 来改</UiButton>
-          <UiButton @click="router.push(LOG)">改过什么</UiButton>
+        <template v-if="admin || seesLog" #actions>
+          <UiButton v-if="admin" @click="router.push(OWN_AI)">让我的 AI 来改</UiButton>
+          <UiButton v-if="seesLog" @click="router.push(LOG)">改过什么</UiButton>
         </template>
       </UiPageHeader>
       <UiTabs :tabs="tabs" :model-value="route.path" aria-label="定制" @update:model-value="router.push($event)" />

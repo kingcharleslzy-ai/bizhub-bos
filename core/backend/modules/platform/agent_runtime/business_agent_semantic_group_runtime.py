@@ -29,7 +29,7 @@ from .original_source_read import (
     source_message_store,
     submitted_whole,
 )
-from .agent_model_routing import channel_of
+from .agent_model_routing import kimi_model
 from .agent_bundle_path_service import (
     validate_agent_bundle_name,
 )
@@ -342,7 +342,7 @@ def semantic_group_model_config(
     ``business_agent_semantic_group_*`` settings, isolated from the shared
     ``business_agent_semantic_*`` fields that the mail module and the supervisor answer
     chain still consume. Legacy per-chain cliproxy models also stay unchanged. Kimi visual
-    reads use the independent ``business_agent_wechat_visual_model`` setting.
+    reads use ``agent_model_routing.kimi_model``.
     """
 
     if settings.generic_runtime and adapter.role == "generic":
@@ -401,16 +401,7 @@ def semantic_group_model_config(
                 category="runtime_configuration",
                 retryable=False,
             )
-        visual_model = str(
-            settings.business_agent_wechat_visual_model or ""
-        ).strip()
-        if channel_of(visual_model) != "kimi":
-            raise SemanticGroupRuntimeError(
-                f"semantic_visual_kimi_model_invalid:{adapter.role}:"
-                f"{visual_model}",
-                category="runtime_configuration",
-                retryable=False,
-            )
+        visual_model = kimi_model()
         visual_base_url = str(
             settings.kimi_code_base_url or ""
         ).strip()

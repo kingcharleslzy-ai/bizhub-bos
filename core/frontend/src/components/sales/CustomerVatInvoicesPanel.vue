@@ -14,7 +14,7 @@ import type { SalesDocument } from '@/erpnext/sales'
 import type { CustomerTotalsRow, useCustomerTotals } from '@/erpnext/customerDebt'
 import { thisYear } from '@/erpnext/documents'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
-import { fmtMoney, fmtNumber, sumAmount } from '@/utils/salesDisplay'
+import { fmtMoney, fmtNumber, sayUom, sumAmount } from '@/utils/salesDisplay'
 
 const props = defineProps<{ customer: string; year?: number; product: string; unbilled: CustomerTotalsRow[]; totals: ReturnType<typeof useCustomerTotals> }>()
 const emit = defineEmits<{ open: [record: RecordLink] }>()
@@ -78,7 +78,7 @@ function vatStatus(vat: SalesDocument) {
         <table class="sales-customer-table">
           <thead><tr><th>货品</th><th>剩余未开票</th><th>未开票金额</th></tr></thead>
           <tbody><tr v-for="row in unbilled" :key="row.item_code || row.item_name || ''">
-            <td>{{ row.item_name || row.item_code }}</td><td>{{ fmtNumber(row.remaining_qty, 1) }} {{ row.stock_uom }}</td><td>{{ fmtMoney(row.remaining_amount) }}</td>
+            <td>{{ row.item_name || row.item_code }}</td><td>{{ fmtNumber(row.remaining_qty, 1) }} {{ sayUom(row.stock_uom) }}</td><td>{{ fmtMoney(row.remaining_amount) }}</td>
           </tr></tbody>
         </table>
       </div>

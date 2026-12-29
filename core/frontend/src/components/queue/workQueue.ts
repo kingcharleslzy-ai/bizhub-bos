@@ -57,7 +57,7 @@ export interface StageQueueLedgerConfig<T extends StageQueueRecord = StageQueueR
   stageSortLabel?: string; pickupSortLabel?: string
   columns?: { item?: string; spec?: string; progress?: string; count?: string; date?: string; follow?: string }
   emptyText?: string; metricsLabel?: string; metrics?: readonly { label: string; unit?: string }[]
-  attentionModule?: string; monthlyRoute?: string
+  attentionModule?: string
   card?: { cardType: BusinessCardType; defaultSection?: string }
 }
 
@@ -93,21 +93,14 @@ export function useStageQueueLedger<T extends StageQueueRecord>(config: StageQue
   const stages = computed(() => [...config.stages])
   const allStages = computed(() => new Set(stages.value))
   const riskByItem = computed(() => {
-    const map = new Map<string, string>()
+    const map = new Map<string, { label: string; key: string }>()
     for (const item of groupTodos(todos.data || [])) {
       if (item.module === attentionModule && item.subject && !map.has(item.subject.toUpperCase())) {
-        map.set(item.subject.toUpperCase(), item.label)
+        map.set(item.subject.toUpperCase(), item)
       }
     }
     return map
   })
-
-  function recordLink(completed: boolean, row: T, risk: string) {
-    if (risk) return { label: '跟进', to: `/messages/attention?m=${encodeURIComponent(attentionModule)}` }
-    if (!config.monthlyRoute) return null
-    const month = ((completed ? row.finished_date : row.operation_date || row.pickup_date) || '').slice(0, 7)
-    return { label: completed ? '查看记录' : '复核', to: month ? `${config.monthlyRoute}?month=${month}` : config.monthlyRoute }
-  }
 
   function buildRow(row: T) {
     const id = String(config.itemCode(row) || '-').trim()
@@ -119,7 +112,8 @@ export function useStageQueueLedger<T extends StageQueueRecord>(config: StageQue
       : row.operation ? (known ? stages.value[row.stage_index] || row.operation : row.operation) : `已领料 ${fmtMonthDay(row.pickup_date)}`
     const tag = config.categoryTag?.(id, row)
     const rawSpec = String(row.spec || '').trim()
-    const risk = riskByItem.value.get(id.toUpperCase()) || ''
+    const todo = riskByItem.value.get(id.toUpperCase())
+    const risk = todo?.label || ''
     return {
       queueId: id, segment: completed ? 'completed' : 'active', attention: Boolean(risk),
       changedOn: (completed ? row.finished_date : row.operation_date) || row.pickup_date,
@@ -134,7 +128,7 @@ export function useStageQueueLedger<T extends StageQueueRecord>(config: StageQue
       stageWord, completed,
       completedLabel: completed ? `${fmtQueueNumber(row.quantity)} ${unit}` : '',
       dateLabel: fmtMonthDay(completed ? row.finished_date : row.operation_date || row.pickup_date),
-      raw: row, risk, link: recordLink(completed, row, risk),
+      raw: row, risk, todo: todo?.key,
     }
   }
   type StageQueueRow = ReturnType<typeof buildRow>
@@ -167,7 +161,7 @@ export function useStageQueueLedger<T extends StageQueueRecord>(config: StageQue
     { field: 'progress', label: config.columns?.progress ?? '工序进度', role: 'progress' },
     { field: 'count', label: config.columns?.count ?? '数量', role: 'count' },
     { field: 'date', label: config.columns?.date ?? '日期', role: 'date' },
-    { field: 'follow', label: config.columns?.follow ?? '跟进', role: 'follow' },
+    { field: 'follow', label: config.columns?.follow ?? '异常和关注', role: 'follow' },
   ])
 
   const workspaceProps = computed(() => ({

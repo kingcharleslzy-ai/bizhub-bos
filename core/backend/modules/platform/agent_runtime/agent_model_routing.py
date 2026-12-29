@@ -111,7 +111,7 @@ _GPT_EFFORTS: tuple[str, ...] = ("low", "medium", "high", "xhigh")
 _GEMINI_EFFORTS: tuple[str, ...] = ("low", "medium", "high")
 # DeepSeek V4 官方四档（已实测 HTTP 200）：none 走 thinking.disabled（零思考），low/high/max 走 thinking.enabled。
 _DEEPSEEK_EFFORTS: tuple[str, ...] = ("none", "low", "high", "max")
-# Kimi K3 / K3.1 Pro 官方三档（已实测 HTTP 200；k3.1-pro 禁思考会报 HTTP 400，故不开放 none）。
+# Kimi K3.2 Flash / K3.1 Pro / K3 官方三档（已实测 HTTP 200；禁思考会报 HTTP 400，故不开放 none）。
 _KIMI_EFFORTS: tuple[str, ...] = ("low", "high", "max")
 # 配了 DeepSeek 钥匙时总管的默认主模型：国内直连低延迟＋强工具调用（事项 #135）。
 DEFAULT_SUPERVISOR_DEEPSEEK_MODEL = "deepseek-v4-pro"
@@ -129,6 +129,9 @@ MODELS: tuple[ModelSpec, ...] = (
               efforts=_DEEPSEEK_EFFORTS, chinese_reasoning=True),
     ModelSpec("deepseek-v4-pro", "DeepSeek V4 Pro", "deepseek", ("深度推理", "国内直连", "工具调用"), False,
               efforts=_DEEPSEEK_EFFORTS, chinese_reasoning=True),
+    # Kimi 排第一的就是默认型号（所有者 12-28：“其他正在用 kimi 的模型的地方 也换成 3.2 flash”，#5181），换代只改这一行。
+    ModelSpec("k3.2-flash", "Kimi K3.2 Flash", "kimi", ("多模态认图", "国内高速", "工具调用"), True,
+              efforts=_KIMI_EFFORTS),
     ModelSpec("k3.1-pro", "Kimi K3.1 Pro", "kimi", ("多模态认图", "深度推理", "国内直连"), True,
               efforts=_KIMI_EFFORTS),
     ModelSpec("k3", "Kimi K3", "kimi", ("多模态认图", "国内直连"), True,
@@ -322,6 +325,13 @@ def _emergency_gateway_fallback(primary_model: str | None) -> str | None:
     return DEFAULT_EMERGENCY_FALLBACK_MODEL
 
 
+def kimi_model() -> str:
+    """用 Kimi 时用哪个型号，全站从这里取：先认连接器页选的，再认主模型，都不是 Kimi 就用型号表里 Kimi 的第一个。
+    选过的要先认：开放平台和会员接口的型号名不一样。"""
+    chosen = (settings.business_agent_wechat_visual_model, settings.agent_model, *_MODEL_BY_ID)
+    return next(model for model in chosen if model and channel_of(model) == "kimi")
+
+
 def default_route(agent_id: str) -> tuple[str, str | None]:
     """没改过时的主备：主通道优先，未显式配置其他后备的助手默认以官方按量通道应急兜底（所有者 12-07）。"""
 
@@ -363,10 +373,7 @@ def default_route(agent_id: str) -> tuple[str, str | None]:
         if channel_configured("us_gateway"):
             return settings.resolved_agent_visual_model, None
         if channel_configured("kimi"):
-            if channel_of(settings.agent_model) == "kimi":  # 客户自己配了 Kimi 型号就用它：开放平台和会员接口的型号名不一样。
-                return settings.agent_model, None
-            kimi_model = str(settings.business_agent_wechat_visual_model or "").strip()
-            return (kimi_model if channel_of(kimi_model) == "kimi" else "k3.1-pro"), None
+            return kimi_model(), None
         if channel_configured("other"):
             return settings.other_model_id, None
         if channel_configured("deepseek"):
@@ -374,15 +381,14 @@ def default_route(agent_id: str) -> tuple[str, str | None]:
         return settings.resolved_agent_visual_model, None
     if agent_id == "visual-verifier":
         if settings.business_agent_wechat_visual_provider == "kimi":
-            return settings.business_agent_wechat_visual_model, (
+            return kimi_model(), (
                 settings.resolved_agent_visual_model if settings.business_agent_wechat_visual_fallback_enabled else None)
         primary = settings.resolved_agent_visual_model
         return primary, _emergency_gateway_fallback(primary)
     primary = settings.agent_model
     if not channel_configured(channel_of(primary)):
         if channel_configured("kimi"):
-            kimi_model = str(settings.business_agent_wechat_visual_model or "").strip()
-            return (kimi_model if channel_of(kimi_model) == "kimi" else "k3.1-pro"), None
+            return kimi_model(), None
         if channel_configured("deepseek"):
             return DEFAULT_SUPERVISOR_DEEPSEEK_MODEL, None
     fallback = _emergency_gateway_fallback(primary) if channel_configured("us_gateway") else None

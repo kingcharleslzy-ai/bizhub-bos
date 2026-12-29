@@ -60,6 +60,7 @@ const holds = (doc: Doc, values: Values) => Object.entries(values).every(([key, 
 export function saveError(error: unknown) {
   const { exc_type: type, status } = error as { exc_type?: string; status?: number }
   const text = type === 'TimestampMismatchError' ? STALE
+    : type === 'DuplicateEntryError' ? '这个名字已经有了，换一个再存。'
     : status === 404 ? '这一条已经不在了，没有保存。'
     : type === 'PermissionError' || status === 403 ? '您的账号没有改这一项的权限，没有保存。'
       : (!status || status >= 500) ? '没连上账本，请再试一次。' : refusalText(error) || '没保存成功，请再试一次。'

@@ -30,7 +30,7 @@ import { monthDay, activityDocuments, useMobileReads, wan, wanText, useMobileBoa
 import { ATTENTION_LABELS, type AttentionItem } from '@/erpnext/attention'
 import { siteToday, useScopedRead } from '@/erpnext/documents'
 import { useDayActivity, type ActivityEvent } from '@/erpnext/companyActivity'
-import { fmtNumber, sayUom } from '@/utils/salesDisplay'
+import { fmtNumber, sayCurrency, sayUom } from '@/utils/salesDisplay'
 import { itemLabel, netSales, salesOrderLines, useDueOrders, useSalesActivityTotals, useTradeNetSales, type SalesDocType } from '@/erpnext/sales'
 import { useProcurementTotals } from '@/erpnext/procurement'
 import {
@@ -317,7 +317,7 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
     <MobileSection v-if="!showBossFigures && (netRow?.n || net?.error || tradeCompany?.error)" label="本月净销售" :aside="today">
       <ReadBlock :reads="[tradeCompany || {}, net || {}]" label="本月净销售">
         <MobileRow v-if="netRow?.net != null && Number.isFinite(Number(netRow.net))" title="未税净额" :sub="netRow.n + ' 笔，含退货'"
-          :right="money2(netRow.net) + ' ' + currency" wrap clickable @select="$router.push('/mobile/business')" />
+          :right="money2(netRow.net) + ' ' + sayCurrency(currency)" wrap clickable @select="$router.push('/mobile/business')" />
         <p v-else class="m-mute">净额待核对</p>
       </ReadBlock>
     </MobileSection>
@@ -332,7 +332,7 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
         <p v-if="!events.length" class="m-mute">今天还没有办事</p>
         <MobilePager :key="today" :items="events" v-slot="{ rows }">
           <MobileRow v-for="item in rows" :key="item.key" :data-scroll-key="item.key" :title="item.text" :sub="item.customerName"
-            :right="item.amount !== null ? money2(item.amount) : ''" clickable @select="eventKey = item.key">
+            :wrap="Boolean(item.parts)" :right="item.amount !== null ? money2(item.amount) : ''" clickable @select="eventKey = item.key">
             <template #tag><UiTag :meaning="item.version === '作废' ? 'error' : item.tone">{{ item.version === '登记' ? item.note : item.version }}</UiTag></template>
           </MobileRow>
         </MobilePager>

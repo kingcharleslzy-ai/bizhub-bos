@@ -66,7 +66,7 @@ const action = computed<MoneyAction | null>(() => !problem.value && !guard.inval
 
 <template>
   <WritePanel :view="buying ? 'procurement' : 'sales'" :title="'登记' + direction + '发票'" :action="action" :problem="problem" :guard="guard"
-    :summary="!buying ? (reading ? '正在读取原件…' : '按票面登记，预览后再执行。') : action ? `${form.posting_date} · 票号 ${form.invoice_no} · ${fmtAmount(form.grand_total)}` : ''"
+    :summary="!buying ? (reading ? '正在读取原件…' : '按票面登记，预览后再确认。') : action ? `${form.posting_date} · 票号 ${form.invoice_no} · ${fmtAmount(form.grand_total)}` : ''"
     @close="emit('close')" @saved="emit('saved')">
     <div class="purchase-fields">
       <label>票号 <input v-model="form.invoice_no" v-bind="guard.bind('invoice_no')"><FieldError :guard="guard" name="invoice_no" /></label>

@@ -3,7 +3,7 @@ import UiDateField from '@/components/ui/UiDateField.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useCall, useList } from 'frappe-ui'
 import UiButton from '@/components/ui/UiButton.vue'
-import { fmtMoney, sumAmount } from '@/utils/salesDisplay'
+import { fmtMoney, sayUom, sumAmount } from '@/utils/salesDisplay'
 import ReceiptForm from '@/erpnext/write/ReceiptForm.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { siteToday, useScopedRead } from '@/erpnext/documents'
@@ -90,11 +90,11 @@ function deliveryLabel(doc: SalesDocument) {
 function itemOption(line: SalesItem): Line {
   const source = note.value?.items.find(item => item.name === line.dn_detail)
   return { key: line.dn_detail!, item: line.item_code, label: line.item_name || line.item_code, batch: source?.batch_no || line.batch_no,
-    unit: line.uom, available: line.qty, qty: line.qty, rate: line.rate ?? '' }
+    unit: sayUom(line.uom), available: line.qty, qty: line.qty, rate: line.rate ?? '' }
 }
 const choices = computed<Line[]>(() => mode.value === 'delivery'
   ? (mapped.value?.data?.items || []).filter(line => line.dn_detail && line.qty > 0).map(itemOption)
-  : (services.value?.data || []).map(item => ({ key: item.name, item: item.name, label: item.item_name || item.name, unit: item.stock_uom, qty: 1, rate: '' })))
+  : (services.value?.data || []).map(item => ({ key: item.name, item: item.name, label: item.item_name || item.name, unit: sayUom(item.stock_uom), qty: 1, rate: '' })))
 // 选了发货单，没记完的货品和数量全部带出来，人只改数、删行；几张发货单合开一张时接着往下加。
 watch(() => mapped.value?.data, (doc) => {
   if (doc) rows.value.push(...choices.value.filter((line) => !rows.value.some((row) => row.key === line.key)).map((line) => ({ ...line })))

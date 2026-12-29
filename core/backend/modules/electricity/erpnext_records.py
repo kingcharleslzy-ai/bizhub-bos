@@ -156,9 +156,7 @@ async def sync_bill_payables(*, preview_plan):
     docs, statuses = {}, Counter()
     for line, version in lines:
         line["supplier"] = suppliers[0]["name"]
-        # 电费是预存的：月初先付、月底出账单，开应付单时把还没挂的预存付款挂上（allocate_advances）。
-        payload = {"lines": [line], "basis": "国网月账单（电费采集）", "preview": preview_plan is not None,
-                   "allocate_advances": True}
+        payload = {"lines": [line], "basis": "国网月账单（电费采集）", "preview": preview_plan is not None}
         if version:
             payload["electricity_record"] = version
         try:

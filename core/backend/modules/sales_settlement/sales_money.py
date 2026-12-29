@@ -94,6 +94,7 @@ async def put_vat_invoice(
     basis: Any = "",
     party: str = "",
     return_against: str | None = None,
+    original: Any = "",
     face_lines: Iterable[Any] | None = None,
     evidence_message_ids: Iterable[int] = (),
     correction: bool = False,
@@ -111,9 +112,9 @@ async def put_vat_invoice(
         "party_name": buyer_name, "party_tax_id": buyer_tax_id,
         "net_total": str(net_total), "tax_amount": str(tax_amount), "grand_total": str(grand_total),
         "source_key": f"bizhub:vat_invoice:销项-{entity}-{number}", "basis": str(basis or ""),
-        # 票从哪来都一样挂：只挂到已有的销售单，不生成销售单；按月对总数的客户不挂。12-03 先停过（“发票是发票”，怕把发票当成销售），
-        # 同日更晚所有者定“我希望所有的发票都能匹配上”，以后面这句为准，别再改回去。
-        "auto_allocate": True,
+        # 票从哪来、哪家客户都一样挂：只挂到已有的销售单，不生成销售单；认得出开的是哪几张就只挂那几张，一张都认不出的按先后。12-03 先停过
+        # （“发票是发票”，怕把发票当成销售），同日更晚所有者定“我希望所有的发票都能匹配上”，12-28 又定按月对总数的也挂，别再改回去。
+        "auto_allocate": True, "original": str(original or ""),
     }
     if correction:
         payload["correction"] = True

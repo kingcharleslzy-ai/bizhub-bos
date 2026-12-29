@@ -4,14 +4,14 @@
 import { computed, ref } from 'vue'
 import { Switch, toast } from 'frappe-ui'
 import { parseRule, ruleLine } from '../../erpnext/assistantRules'
+import { mayEdit } from '../../erpnext/rights'
 import { saveOfficial, type RuleLines } from '../../erpnext/write/official'
-import { desktopDeskRole } from '../settings/settingsSurface'
 import UiButton from '../ui/UiButton.vue'
 import { savedToast } from './savedToast'
 
 const props = defineProps<{ read: RuleLines; people: string[]; at?: number }>()
 const emit = defineEmits<{ changed: []; done: [] }>()
-const canEdit = computed(() => desktopDeskRole() === 'System Manager')
+const canEdit = computed(() => mayEdit('System Settings'))
 const rule = computed(() => (props.at === undefined ? null : parseRule(props.read.rules[props.at] || '')))
 const EVERYONE = '所有助手'
 const text = ref('')

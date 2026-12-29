@@ -3,10 +3,11 @@
 // 页面其余照常显示（不再像老读失败外壳那样一处没读到就盖住整页）。
 // 没登录 ERPNext 时说清楚是没登录，不当成读失败。桌面客户端登录时用同一个密码顺带登 ERPNext（客户端 0.1.27），
 // 登完还是没登上，多半是 ERPNext 那边的密码和 BizHub 不一致：只提示，不改任何人的密码。
-import { computed, onMounted, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { ensureErpnextSession, erpnextSessionState } from './session'
 import { preparedAgoText } from './documents'
 import { pulseReadBeam } from '../composables/readBeam'
+import { activeReadbacks } from '../directorSession'
 
 interface ReadState {
   loading?: boolean
@@ -44,6 +45,11 @@ const stamp = computed(() => {
 onMounted(() => { void ensureErpnextSession() })
 // 一开始读就扫一道光；超过 0.3 秒还没回来才出灰色占位条（样子里的延迟）。
 watch(waiting, (now) => { if (now) pulseReadBeam() }, { immediate: true })
+
+// 总管那边确认办成一件，同屏摆着的这几块都重读一遍；同一份读数摆在几块里，正在读的不重复读。
+const readAgain = async () => { for (const read of list.value) if (!read.loading && read.data != null) void read.reload?.() }
+activeReadbacks.add(readAgain)
+onBeforeUnmount(() => activeReadbacks.delete(readAgain))
 
 function retry() {
   void ensureErpnextSession().then((state) => {

@@ -16,6 +16,7 @@ from bizhub_erp.money_common import (
 	_source_key, held, put_payment, source_message,
 )
 from bizhub_erp.native_attention import settings_for
+from bizhub_erp.same_one import by_others
 
 PREFIX = "bizhub:procurement_money"
 AUTO_BILL = "bizhub:subcontract_bill"   # 委外收货时自动开的应付
@@ -134,22 +135,18 @@ def _same_house(supplier):
 	return [name for name, every in names.items() if any(said in one for said in shared for one in every)]
 
 
-def _expense_now(supplier, company, account, posting, amount):
+def _expense_now(supplier, company, account, posting):
 	"""写明是费用（房租、水电、快递、维修）的付款，要不要当时就记成费用（所有者 12-26，#5047：发票很晚或不来的，利润一直多报）。回 (要不要, 不记时备注里要说的)。
 	还有应付可挂的照旧去挂；勾了“这家付款先挂着”的不动；近三个月里有两个月以上另外记过账单的（电费、话费），账单还会来，照旧先挂预付等它冲，
-	不然一笔钱记两遍。同一家的几个名字当一家看：钱付给顺丰的分公司，票是总公司开的，只看收款这一个名字会漏。
-	不是同一家的一律不看：按同样的数去找，一万的房租会撞上别家一万没付的镀膜费，费用就悄悄不算了。"""
+	不然一笔钱记两遍。只看收款这一家：别家名下有没有同一笔，由看过回单的认（所有者 12-27），真是同一家的在供应商档案里合并。"""
 	from erpnext.accounts.utils import get_outstanding_invoices
 
 	if held("Supplier", supplier) or get_outstanding_invoices("Supplier", supplier, [account]):
 		return False, ""
-	bills = [row for row in frappe.get_all(INVOICE, {"supplier": ["in", [supplier, *_same_house(supplier)]], "company": company, "docstatus": 1, "is_return": 0,
-		"posting_date": [">=", frappe.utils.add_months(posting, -3)]}, ["name", "supplier", "posting_date", "outstanding_amount", "bizhub_source_key"],
-		order_by="posting_date desc") if EXPENSE not in str(row.bizhub_source_key or "")]
-	if twin := next((row for row in bills if row.supplier != supplier and cents(row.outstanding_amount) == cents(amount)), None):
-		return False, f"{twin.supplier} 名下的 {twin.name} 也是这个数、还没付，像是同一笔，先挂预付，没另记费用"
-	if len({str(row.posting_date)[:7] for row in bills}) > 1:
-		return False, f"{bills[0].supplier} 每月另有账单，先挂预付等账单来冲，没另记费用"
+	bills = frappe.get_all(INVOICE, {"supplier": supplier, "company": company, "docstatus": 1, "is_return": 0,
+		"posting_date": [">=", frappe.utils.add_months(posting, -3)]}, ["posting_date", "bizhub_source_key"])
+	if len({str(row.posting_date)[:7] for row in bills if EXPENSE not in str(row.bizhub_source_key or "")}) > 1:
+		return False, f"{supplier} 每月另有账单，先挂预付等账单来冲，没另记费用"
 	return True, ""
 
 
@@ -169,7 +166,7 @@ def spent_on(bill):
 def expense_bill(payment, expense, content, keep=False):
 	"""付的是没有发票的费用，要不要当场记成应付给这笔付款挂；不记的，为什么写进付款备注。``keep``：更正时已经记过的一定重开，理由同 ``redo_expense``。
 	票先到、同额的只有一张，费用一记就挂上去：不挂，值班台照“没有应付可分”去补应付，费用就记两遍（#5134）。"""
-	now, why = (True, "") if keep else _expense_now(payment["party"], payment["company"], payment["paid_to"], payment["posting_date"], payment["paid_amount"])
+	now, why = (True, "") if keep else _expense_now(payment["party"], payment["company"], payment["paid_to"], payment["posting_date"])
 	if why:
 		payment.update(custom_remarks=1, remarks="。".join(filter(None, (payment.get("remarks"), why))))
 	papers = now and frappe.get_all("VAT Invoice", {"direction": "进项", "party": payment["party"], "docstatus": 1, "invoice_status": ["in", ["正常", ""]], "unallocated_amount": payment["paid_amount"]}, pluck="name", limit=2)
@@ -184,7 +181,7 @@ def redo_expense(old, doc):
 	收款人没换的一定重开：再问一遍“要不要记费用”，这家后来又有了账单，改个日期费用就没了。"""
 	for bill in old.flags.expenses:
 		doc["references"] = [row for row in doc.get("references") or () if row.get("reference_name") != bill.name]
-		if doc["party"] == old.party or _expense_now(doc["party"], doc["company"], doc["paid_to"], _date(doc["posting_date"]), doc["paid_amount"])[0]:
+		if doc["party"] == old.party or _expense_now(doc["party"], doc["company"], doc["paid_to"], _date(doc["posting_date"]))[0]:
 			new = frappe.get_doc({**_expense_bill(doc, spent_on(bill)), "remarks": bill.remarks, "amended_from": bill.name,
 				"bizhub_source_key": _fresh_key(INVOICE, bill.bizhub_source_key)})
 			_submit_revision(new)
@@ -268,10 +265,9 @@ def _purchase_line(line, request):
 		row["schedule_date"] = posting
 	else:
 		doc.update(posting_date=posting, set_posting_time=1, bill_date=bill_date or None, update_stock=0)
-		if request.get("allocate_advances") and not held("Supplier", supplier):
-			# 先付后开单的（预存电费：月初付款，月底才出账单）：开应付单时用 ERPNext 自带“自动分配预付”把这家还没挂的
-			# 付款按先后挂上。为什么：付款记账时按先后挂满（所有者 11-19），多出的留作预付；之后没人再挂，月账单一直显示没付、
-			# 预付一直显示“还没挂到采购应付单上”（12-08 国网 6 万）。只给调用方点名要的用（电费），勾了“这家付款先挂着”的不挂。
+		if not line.get("pay_from") and not held("Supplier", supplier):
+			# 先付后开单的：开应付单时用 ERPNext 自带“自动分配预付”把这家还没挂的付款按先后挂上。为什么：付款记账时按先后挂满（所有者 11-19），
+			# 多出的留作预付；之后没人再挂，单子一直显示没付（12-08 电费），下一单又付一遍（12-28 定金）。点名了拿哪笔付的、勾了“这家付款先挂着”的不挂。
 			doc["allocate_advances_automatically"] = 1
 	content = {"supplier": supplier, "item_code": item, "qty": qty, "uom": uom, "amount": amount,
 		"posting_date": posting, "bill_date": bill_date if doctype == INVOICE else "", "entity": entity}
@@ -410,6 +406,27 @@ def _receipt_candidates(supplier, item_code, window):
 	return choices
 
 
+def one_receipt(doc, method=None):
+	"""货先到、收货单还没开完票，采购单再勾“更新库存”就是同一批货进两次库（12-01 收货、12-04 补票，多记了一批）。
+	按行只看数量：收的减退的、再减开过票的还有剩就停。金额和整单的已开比例都靠不住：票价比收货时高，没开完就到 100；没定价的是 0 元，和赠品分不出，也停。"""
+	from types import SimpleNamespace
+	from erpnext.stock.doctype.purchase_receipt.purchase_receipt import get_receipt_invoiced_qty, get_returned_qty_of_rows
+
+	items = doc.update_stock and not doc.is_return and doc.get_stock_items()
+	if not items or doc.amended_from and frappe.db.get_value(doc.doctype, doc.amended_from, "update_stock"):
+		return
+	rows = frappe.get_all(RECEIPT, {"supplier": doc.supplier, "company": doc.company, "docstatus": 1, "is_return": 0, "status": ["!=", "Closed"], "items.item_code": ["in", items]},
+		["name as receipt", *(f"items.{field}" for field in ("name", "item_name", "qty", "purchase_order_item", "purchase_invoice_item"))], order_by="posting_date, creation")
+	back, billed = get_returned_qty_of_rows([row.name for row in rows]), get_receipt_invoiced_qty(SimpleNamespace(items=rows), 0)   # 自带的两个算法只看行，几张收货单一次算完
+	if row := next((row for row in rows if flt(row.qty - back.get(row.name, 0) - billed.get(row.name, 0), 9) > 0), None):
+		receipt = frappe.utils.get_link_to_form(RECEIPT, row.receipt)
+		frappe.throw(f"{row.item_name}已经收过货：采购入库 {receipt} 还没开完票，这里再勾“更新库存”会入两次库。<br>"
+			f"是这批货的票：打开 {receipt}，点“创建 → 采购发票”，改成票上的数量和单价再提交。"
+			"单价改不动，先到“采购设置”取消“在整个采购周期中保持相同单价”，勾上“到岸成本(采购入库)以采购发票价为准”。<br>"
+			"是另一批货：先新建一张采购入库记这批货，再从它点“创建 → 采购发票”。<br>"
+			f"{receipt} 收的是赠品、不会来票：把它“关闭”，再回来提交。", title="这批货可能已经入过库")
+
+
 @frappe.whitelist(methods=["POST"])
 def purchase_receipt_candidates(payload=None):
 	request = _request(payload)
@@ -457,9 +474,9 @@ def _receipt_cancels(doc, receipts):
 	return [{"op": "cancel", "doctype": RECEIPT, "name": receipt.name} for receipt in receipts]
 
 
-def _pricing_action(order, lines, posting, bill_date, basis, ref, *, key=None):
-	values = {"posting_date": posting, "set_posting_time": 1, "bill_date": bill_date or None,
-		"payer_entity": _entity(order.get("payer_entity"))}
+def _pricing_action(order, lines, posting, bill_date, basis, ref, *, key=None, named=False):
+	values = {"posting_date": posting, "set_posting_time": 1, "bill_date": bill_date or None, "payer_entity": _entity(order.get("payer_entity")),
+		"allocate_advances_automatically": int(not (named or held("Supplier", order.supplier)))}
 	if basis:
 		values["remarks"] = basis
 	identity = _identity_of(order.get("bizhub_source_key")) or f"{PREFIX}:order:{order.name}"
@@ -507,6 +524,25 @@ def _booked_fees(doc, row):
 		mine["bizhub_source_key"] = ["like", f"{AUTO_BILL}:%"]
 	bills = frappe.get_all(INVOICE, {"docstatus": 1, "company": doc["company"], "supplier": doc["supplier"], **mine}, pluck="name")
 	return frappe.get_all("Purchase Invoice Item", {"parent": ["in", bills], "item_code": row["item_code"]}, ["parent as name", "qty", "rate"])
+
+
+def _by_hand(lines, request, review):
+	"""这条消息自己名下有别的口记的应付时（``same_one.by_others``），回（要问的话, {第几行: (记在哪张应付上, 还要做的动作)}）；一起带来看的别的消息不看。
+	应付由人记了，原文说到的货照样收，挂在那一行上；那张已经入过库、连着收货单的不再收。"""
+	message, hand = source_message(request.get("source_message")), {}
+	if not message or not frappe.db.exists(INVOICE, {"bizhub_source_message": message, "docstatus": 1}):
+		return None, hand
+	own = [next(filter(None, (_source_doc(doctype, line["source_key"]) for doctype in (INVOICE, ORDER, RECEIPT))), None) for line in lines]
+	seen = by_others({"doctypes": [INVOICE], "company": _company(), "message": message, "whole": True, "own": [*filter(None, own)],
+		"rows": {"": [{**line, "mine": doc and doc.name} for line, doc in zip(lines, own)]},
+		"ours": ["bos:", "bizhub:"], "distinct_from": request.get("distinct_from"), "unsure": request.get("unsure")}, lock=True)
+	for index, row in ((index, row) for index, row in enumerate(seen.get("lines", {}).get("", ())) if not own[index]):
+		doc, received, hand[index] = frappe.get_doc(INVOICE, row.parent), lines[index].get("received"), (row.parent, [])
+		if received and not doc.update_stock and not row.pr_detail and not frappe.db.exists("Purchase Receipt Item", {"purchase_invoice_item": row.name, "docstatus": 1}):
+			hand[index][1].append(_receipt_action(INVOICE, doc.name, [(row.name, row)], doc, received, lines[index]["source_key"] + "/receipt"))
+			if loose := _receipt_candidates(doc.supplier, row.item_code, None):
+				review[f"line{index}"] = ("formal_relation_ambiguous", f"{doc.name} 没连收货单，同样的货另有 {loose[0]['purchase_receipt']} 没开票：就是这次到的，点“不入账”；不是，从那张应付生成收货单，再点“不入账”")
+	return seen if seen["status"] == "ask" else None, hand
 
 
 def _line_actions(line, request, ref, candidates, claimed, review):
@@ -595,7 +631,7 @@ def _line_actions(line, request, ref, candidates, claimed, review):
 				or _entity(old.get("payer_entity")) != doc["payer_entity"]):
 			frappe.throw("定价用原采购订单的供应方、货品、数量、单位和主体；请先更正订单")
 		actions.append(_pricing_action(old, [{"po_detail": old.items[0].name, "rate": row["rate"]}],
-			doc["posting_date"], doc["bill_date"], doc["remarks"], ref, key=doc["bizhub_source_key"]))
+			doc["posting_date"], doc["bill_date"], doc["remarks"], ref, key=doc["bizhub_source_key"], named=bool(line.get("pay_from"))))
 		actions[-1]["attachments"] = request.get("attachments")
 	elif old and _same_line(old, doc, row):
 		target = old.name
@@ -722,9 +758,13 @@ def put_purchase_lines(payload=None):
 	frappe.db.get_value("Company", _company(), "name", for_update=True)
 	actions, links, known, vat_actions, seen, superseded = [], [], {}, {}, set(), []
 	candidates, claimed, review, kept = {}, set(), {}, []
+	asked, hand = _by_hand(lines, request, review)
+	if asked:
+		return {**asked, "docs": {}}
 	for index, line in enumerate(lines):
 		ref = f"line{index}"
-		doctype, target, identity, planned, stale = _line_actions(line, request, ref, candidates, claimed, review)
+		doctype, target, identity, planned, stale = (INVOICE, hand[index][0], line["source_key"], hand[index][1], False) if index in hand else (
+			_line_actions(line, request, ref, candidates, claimed, review))
 		if identity in seen:
 			frappe.throw("同一来源的采购行不能列两次")
 		seen.add(identity)
@@ -735,8 +775,8 @@ def put_purchase_lines(payload=None):
 			superseded.append(ref)
 			continue
 		kept.append((doctype if not target.startswith("$") else None, target))
-		actions.extend(planned)
-		links.extend(_line_links(line, doctype, target, vat_actions))
+		linked = _line_links(line, doctype, target, vat_actions)
+		(links if line.get("pay_from") else actions).extend(planned + linked)
 	if review:
 		risk_code, error = next(iter(review.values()))
 		return {"status": "needs_review", "docs": {}, "created": 0, "risk_code": risk_code, "error": error,
@@ -747,7 +787,7 @@ def put_purchase_lines(payload=None):
 		summary = f"办理 {len(lines)} 行采购"
 		return {"status": "already_done", "docs": known, "cancelled": [], "summary": summary,
 			"name": known.get("line0"), "superseded": [f"line{index}" for index in range(len(lines))]}
-	actions = _retire_purchase_lines(targets) + actions + links
+	actions = _retire_purchase_lines(targets) + links + actions   # 点名了付款的先办，不然同一批里没点名的会把那笔先抵走
 	if superseded and actions:
 		# 同内核：内容不在本来源说过的版本里、又有行已被后来的决定改过，不静默盖回也不丢，交人核对。
 		frappe.throw("这条来源有的采购行已被后来的更正取代，有的行内容变了，请人核对后再办")

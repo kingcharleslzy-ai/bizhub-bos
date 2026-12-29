@@ -26,6 +26,14 @@ CUSTOMER_CODE_FIELD = {**_TEXT, "description": (
     "商业客户在 ERPNext 的客户档名（Customer 的 name），用 list_documents 查 Customer 选定后照抄"
     "（也可按收货电话查 Contact 的 mobile_no，再看它 links 挂的客户）；收货人、中介不是客户。认不出就写 null")}
 
+# 开出的发票对哪几张销售单由读单认（和收款的 original 一个道理）。为什么：读单早就认出来了，只写在备注里，账本看不见，一律按先后挂，十二月起八张挂错了单。
+# 怎么找写在栏位说明里（12-28，#5178）：只说“去对”时，一张开了十五单的票有几遍只认出三四张就交了，剩下的按先后挂到不相干的单上；没按单号找，也没拿合计和票额比。
+INVOICE_ORIGINAL_FIELD = {**_TEXT, "description": (
+    "这张蓝字票开的是哪几张销售单：在这家的销售发票（Sales Invoice，docstatus=1）里找，写它们的 name，几张用“、”隔开，notes 写依据。"
+    "票面、随票的明细、对账表或聊天里有单号的先按单号找：订单号、货单号找到销售单，运单号先找发货单（Delivery Note）再找明细行指着它的销售单；"
+    "没有单号的拿逐行的克重、数量和金额去对。退过货、扣过重的按扣掉剩下的算。找完把这几张剩下的加起来和票额比，差得多就是还有没找到的，接着找；"
+    "查不到依据的不写，差的会留着不挂、等人补，不要为了凑够票额多写。同一批里刚发的货还没有单号，留空；只有合计碰巧相等、几张都可能的也留空，一张都没写的程序按先后挂")}
+
 
 def _enrich_owner_schema(_spec, schema):
     extend_object_schema(schema, MASTER_DATA_ROOT_FIELDS)

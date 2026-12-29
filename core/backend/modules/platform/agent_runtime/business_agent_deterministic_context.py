@@ -23,6 +23,7 @@ from backend.kernel.runtime.public import (
     find_crystal_ids,
     is_crystal_id,
     is_customer_po_number,
+    ledger_read_round,
 )
 from .business_agent_registry import (
     CONTEXT_TOOL_REQUEST_VERSION,
@@ -996,6 +997,7 @@ async def _model_formal_ref_candidates(
     return results
 
 
+@ledger_read_round()
 async def close_deterministic_business_context(
     db: AsyncSession,
     *,

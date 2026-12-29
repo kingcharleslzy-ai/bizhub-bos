@@ -534,8 +534,9 @@ def source_message_documents(actions: list[dict[str, Any]]) -> list[tuple[str, s
     return found
 
 
-async def link_source_messages(documents: list[tuple[str, str, list[int]]], created: dict[str, Any]) -> list[str]:
-    """写成的单挂回来源消息（消息口一处写）；挂不上照样往外报，这笔记账整笔重来（单据认作已办过，只补挂）。"""
+async def link_source_messages(documents: list[tuple[str, str, list[int]]], created: dict[str, Any], replaced: Iterable[str] = ()) -> list[str]:
+    """写成的单挂回来源消息（消息口一处写）；挂不上照样往外报，这笔记账整笔重来（单据认作已办过，只补挂）。
+    ``replaced`` 是这次作废重开掉的旧单，从这几条消息上换下来，一张单不显示成两张。"""
 
     from backend.modules.platform.source_ingress.public import message_store
 
@@ -543,7 +544,11 @@ async def link_source_messages(documents: list[tuple[str, str, list[int]]], crea
 
     named = [(doctype, str(created[ref]), numbers) for ref, doctype, numbers in documents if created.get(ref)]
     try:
-        return await message_store.link_documents(named) if named else []
+        for index, (doctype, name, numbers) in enumerate(named):
+            if doctype == "VAT Invoice" and len(numbers) > 1:  # 只挂票在的那条。同组不止一条带图就分不清哪张是票，不挂：12-22 一组第一张是明细、第二张才是票
+                pictured = [number for number, row in (await message_store.get_messages(numbers)).items() if row.media or row.image_paths or row.source.get("media")]
+                named[index] = (doctype, name, pictured if len(pictured) == 1 else [])
+        return await message_store.link_documents(named, replaced=replaced) if named else []
     except message_store.MessageStoreUnavailable as exc:
         raise LedgerUnavailable(str(exc)) from exc
 
@@ -579,7 +584,7 @@ async def read_source_message_documents(erp: Any, message_ids: Iterable[int]) ->
         elif doctype == "Stock Entry":
             fields.append("stock_entry_type")
         else:
-            fields.append("is_return")
+            fields.extend(["is_return", *(["total_advance"] if doctype == "Purchase Invoice" else [])])
         headers: list[dict[str, Any]] = []
         for start in range(0, len(ids), 200):
             headers.extend(await erp.list(doctype, fields=fields, filters=[
@@ -599,7 +604,7 @@ async def read_source_message_documents(erp: Any, message_ids: Iterable[int]) ->
                 "doctype": doctype, "name": row["name"], "posting_date": row.get("posting_date"),
                 "label": f"{label}（退货）" if row.get("is_return") else label,
                 "source_wechat_message_id": int(row[SOURCE_MESSAGE_FIELD]),
-                "party_name": row.get(party) if party else None, "amount": row.get(amount) if amount else None,
+                "party_name": row.get(party) if party else None, "amount": row.get(amount) if amount else None, "advance": row.get("total_advance"),
                 "is_return": bool(row.get("is_return")), "payment_type": row.get("payment_type"),
                 "stock_entry_type": row.get("stock_entry_type"),
                 "lines": sorted(lines.get(row["name"], ()), key=lambda line: int(line.get("idx") or 0)),

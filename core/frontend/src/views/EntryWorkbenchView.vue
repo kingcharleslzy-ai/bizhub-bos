@@ -35,7 +35,8 @@ import {
   type EntryBootFull, type EntryLine, type LinkOption, type OpenOrder, type OrderLine, type PrefillResult,
 } from '@/erpnext/entry'
 import { logout, isEntryOnlyAccount } from '@/stores/auth'
-import { displayLedgerName, fmtNumber, formatDecimalMoney, sayUom } from '@/utils/salesDisplay'
+import { originWarehouseLabel } from '@/erpnext/numberOrigin'
+import { displayLedgerName, fmtNumber, formatDecimalMoney, sayCurrency, sayUom } from '@/utils/salesDisplay'
 import { useRouter } from 'vue-router'
 
 type DraftRow = Record<string, any> & { name: string; owner: string; modified: string; grand_total?: number }
@@ -488,7 +489,7 @@ async function run(action: () => Promise<void>) {
 const saveDraft = () => run(async () => {
   if (expenseMode.value || !guard.check(formRef.value)) return
   const ok = scene.value && isOrderScene(scene.value) ? await saveOrder() : await saveMovement()
-  if (ok) { message.value = `已存草稿 ${form.name}`; reloadList() }
+  if (ok) { message.value = '已存草稿'; reloadList() }
 })
 const saveAndAssign = () => run(async () => {
   if (!guard.check(formRef.value)) return
@@ -497,7 +498,7 @@ const saveAndAssign = () => run(async () => {
   if (!ok) return
   await assignEntryDraft({ doctype: scene.value!.doctype, name: form.name, assign_to: assignTo.value })
   const who = boot.value?.supervisors.find(item => item.user === assignTo.value)?.name || assignTo.value
-  message.value = `已存草稿 ${form.name}，交给${who}`
+  message.value = `已存草稿，交给${who}`
   reloadList()
   resetForm()
 })
@@ -526,7 +527,7 @@ const confirmPost = () => run(async () => {
   const done = result.status === 'recorded'
   reloadList()
   resetForm()
-  message.value = done ? `已入账 ${result.name}` : `${result.name}：${result.message || '结果待核，请打开单据核对'}`
+  message.value = done ? '已入账' : result.message || '结果待核，请打开单据核对'
 })
 const assignOnly = () => run(async () => {
   if (!scene.value || !form.name || !assignTo.value) { problem.value = '选交给谁'; return }
@@ -534,9 +535,9 @@ const assignOnly = () => run(async () => {
   message.value = `已交给${boot.value?.supervisors.find(item => item.user === assignTo.value)?.name || assignTo.value}`
 })
 const discard = () => run(async () => {
-  if (!scene.value || !form.name || !window.confirm(`丢弃草稿 ${form.name}？`)) return
+  if (!scene.value || !form.name || !window.confirm('丢弃这张草稿？')) return
   await discardEntryDraft({ doctype: scene.value.doctype, name: form.name })
-  message.value = `已丢弃 ${form.name}`
+  message.value = '已丢弃'
   reloadList()
   resetForm()
 })
@@ -642,8 +643,8 @@ const money = (value: unknown) => formatDecimalMoney(Number(value) || 0)
 const currencyMark = (currency?: string) => (!currency || currency === 'CNY' ? '¥' : `${currency} `)
 const sheetTitle = computed(() => {
   if (expenseMode.value) return '新建报销'
-  if (form.name) return form.name
-  return ({ sales_order: '新建客户订单', purchase_order: '新建采购订单', delivery: '新建发货单', purchase_receipt: '新建收货单' } as Record<string, string>)[scene.value?.key || ''] || scene.value?.label || ''
+  const title = ({ sales_order: '新建客户订单', purchase_order: '新建采购订单', delivery: '新建发货单', purchase_receipt: '新建收货单' } as Record<string, string>)[scene.value?.key || ''] || scene.value?.label || ''
+  return form.name ? [form.partyName, title.replace('新建', '')].filter(Boolean).join(' · ') : title
 })
 const prefillPlaceholder = computed(() => (expenseMode.value
   ? '贴一段文字或直接输入，如：外出送样打车往返 86 元'
@@ -777,10 +778,10 @@ async function signOut() {
                   <span class="entry-field__label">客户订单号</span><input v-model="form.poNo" class="entry-input" />
                 </label>
                 <label class="entry-field">
-                  <span class="entry-field__label">价目表</span><input v-model="form.priceList" class="entry-input" readonly placeholder="选了客户自动带" />
+                  <span class="entry-field__label">价目表</span><input :value="displayLedgerName(form.priceList)" class="entry-input" readonly placeholder="选了客户自动带" />
                 </label>
                 <label class="entry-field">
-                  <span class="entry-field__label">币种</span><input v-model="form.currency" class="entry-input" readonly placeholder="选了客户自动带" />
+                  <span class="entry-field__label">币种</span><input :value="sayCurrency(form.currency)" class="entry-input" readonly placeholder="选了客户自动带" />
                 </label>
               </div>
 
@@ -811,7 +812,7 @@ async function signOut() {
                         <small v-if="line.item_code && (line.sellable_qty != null || form.priceList)" class="entry-line__meta">
                           <template v-if="line.sellable_qty != null">可卖 {{ fmtNumber(line.sellable_qty, 2) }} {{ sayUom(line.uom) }}</template>
                           <template v-if="line.sellable_qty != null && form.priceList && line.rate"> · </template>
-                          <template v-if="form.priceList && line.rate">{{ form.priceList }}</template>
+                          <template v-if="form.priceList && line.rate">{{ displayLedgerName(form.priceList) }}</template>
                         </small>
                         <small v-if="line.doubt" class="entry-line__meta entry-line__doubt" role="alert">{{ line.doubt }}</small>
                         <UiLinkPicker v-if="line.item_code && more" doctype="Warehouse" :company="boot.company"
@@ -863,7 +864,7 @@ async function signOut() {
                   <thead><tr><th>货品</th><th class="num">数量</th><th class="mid">单位</th><th class="num">单价</th><th class="num">金额</th></tr></thead>
                   <tbody>
                     <tr v-for="(row, index) in preview.lines || []" :key="index">
-                      <td>{{ row.item_name || row.item_code }}<small v-if="row.warehouse" class="entry-line__meta">{{ displayLedgerName(row.warehouse || '') }}</small></td>
+                      <td>{{ row.item_name || row.item_code }}<small v-if="row.warehouse" class="entry-line__meta">{{ originWarehouseLabel(row.warehouse || '') }}</small></td>
                       <td class="num">{{ fmtNumber(row.qty, 2) }}</td><td class="mid">{{ sayUom(row.uom) || '—' }}</td>
                       <td class="num">{{ money(row.rate) }}</td><td class="num">{{ money(row.amount) }}</td>
                     </tr>
@@ -912,7 +913,7 @@ async function signOut() {
                     <thead><tr><th>货品</th><th class="num">订购</th><th class="num">{{ scene.key === 'delivery' ? '已发' : '已收' }}</th><th class="num">还剩</th><th class="num">本次</th><th class="mid">单位</th><th v-if="more">批号</th></tr></thead>
                     <tbody>
                       <tr v-for="row in orderRows" :key="row.line" data-entry-row>
-                        <td>{{ row.item_name }}<small v-if="row.warehouse" class="entry-line__meta">{{ displayLedgerName(row.warehouse || '') }}</small></td>
+                        <td>{{ row.item_name }}<small v-if="row.warehouse" class="entry-line__meta">{{ originWarehouseLabel(row.warehouse || '') }}</small></td>
                         <td class="num">{{ fmtNumber(row.ordered, 2) }}</td>
                         <td class="num entry-dim">{{ fmtNumber(row.done, 2) }}</td>
                         <td class="num">{{ fmtNumber(row.left, 2) }}</td>
@@ -954,7 +955,7 @@ async function signOut() {
                 <thead><tr><th>货品</th><th class="num">本次</th><th class="mid">单位</th><th>仓库</th><th class="num">办完还剩</th></tr></thead>
                 <tbody>
                   <tr v-for="row in review.lines || []" :key="row.line"><td>{{ row.item_name || row.item_code }}</td><td class="num">{{ fmtNumber(row.qty, 2) }}</td>
-                    <td class="mid">{{ sayUom(row.uom) || '—' }}</td><td>{{ displayLedgerName(row.warehouse || '') }}</td><td class="num">{{ fmtNumber(row.remaining, 2) }}</td></tr>
+                    <td class="mid">{{ sayUom(row.uom) || '—' }}</td><td>{{ originWarehouseLabel(row.warehouse || '') }}</td><td class="num">{{ fmtNumber(row.remaining, 2) }}</td></tr>
                 </tbody>
               </table>
               <div class="entry-under">
@@ -970,7 +971,7 @@ async function signOut() {
           <!-- 底部操作栏：次要在左，主按钮在右 -->
           <footer class="entry-sheet__foot">
             <template v-if="expenseMode">
-              <span class="entry-dim">{{ photos.length ? `原件 ${photos.length} 张` : '' }}</span>
+              <span class="entry-dim">{{ !boot.supervisors.length ? '店里还没有别的账号能审批' : photos.length ? `原件 ${photos.length} 张` : '' }}</span>
               <span class="entry-sheet__spacer" />
               <span v-if="busy" class="entry-dim" role="status">正在处理…</span>
               <UiButton variant="primary" :disabled="busy || !boot.supervisors.length" @click="submitExpense">交给审批人</UiButton>
@@ -994,7 +995,7 @@ async function signOut() {
                 <option v-for="item in boot.supervisors" :key="item.user" :value="item.user">{{ item.name }}</option>
               </select>
               <span v-if="busy" class="entry-dim" role="status">正在处理…</span>
-              <UiButton variant="primary" :disabled="busy || !boot.supervisors.length" @click="assignOnly">交主管</UiButton>
+              <UiButton v-if="boot.supervisors.length" variant="primary" :disabled="busy" @click="assignOnly">交主管</UiButton>
             </template>
             <template v-else>
               <UiButton :disabled="busy" @click="saveDraft">存草稿</UiButton>
@@ -1004,7 +1005,7 @@ async function signOut() {
                 <option v-for="item in boot.supervisors" :key="item.user" :value="item.user">{{ item.name }}</option>
               </select>
               <span v-if="busy" class="entry-dim" role="status">正在处理…</span>
-              <UiButton variant="primary" :disabled="busy || !boot.supervisors.length" @click="saveAndAssign">存好交主管</UiButton>
+              <UiButton v-if="boot.supervisors.length" variant="primary" :disabled="busy" @click="saveAndAssign">存好交主管</UiButton>
             </template>
           </footer>
         </article>
@@ -1024,7 +1025,7 @@ async function signOut() {
           <button v-for="row in rows" :key="row.name" type="button" role="listitem" class="entry-draft"
             :class="{ 'entry-draft--on': selected === row.name }" @click="openRow(row)">
             <span class="entry-draft__top"><strong>{{ rowTitle(row) }}</strong><span v-if="row.grand_total" class="entry-draft__money">¥{{ money(row.grand_total) }}</span></span>
-            <span class="entry-draft__sub">{{ rowTime(row) }} · {{ row.name }}<template v-if="listTab === 'pending' && row.owner !== boot?.user"> · {{ row.owner }}</template></span>
+            <span class="entry-draft__sub">{{ rowTime(row) }}<template v-if="listTab === 'pending' && row.owner !== boot?.user"> · {{ row.owner }}</template></span>
           </button>
         </div>
       </div>

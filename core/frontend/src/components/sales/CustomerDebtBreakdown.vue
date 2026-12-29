@@ -67,7 +67,7 @@ const weight = (row: { remaining_qty?: number | null; stock_uom?: string | null 
             <tbody>
               <tr v-for="row in group.rows" :key="row.name">
                 <td class="num">{{ row.posting_date }}</td>
-                <td><button type="button" @click="emit('openInvoice', row.name)">查看结算</button></td>
+                <td><button type="button" @click="emit('openInvoice', row.name)">看这张单</button></td>
                 <td class="num"><strong>{{ fmtMoney(row.outstanding_amount) }}</strong></td>
               </tr>
             </tbody>
@@ -82,7 +82,7 @@ const weight = (row: { remaining_qty?: number | null; stock_uom?: string | null 
               <tbody>
                 <tr v-for="row in estimatedInvoices.data" :key="row.name">
                   <td class="num">{{ row.posting_date }}</td>
-                  <td><button type="button" @click="emit('openInvoice', row.name)">查看结算</button></td>
+                  <td><button type="button" @click="emit('openInvoice', row.name)">看这张单</button></td>
                   <td class="num"><strong>{{ fmtMoney(row.grand_total) }}</strong></td>
                 </tr>
               </tbody>

@@ -3,18 +3,22 @@
 // 用 frappe-ui 自带的 Combobox 做服务器搜索（官方用法：绑 query、filterable=false、选中项留在选项里），不自己写下拉。
 // 搜索仍走 erpnext/entry.ts 的 searchLink（官方 search_link，本人会话现取，权限由 ERPNext 判）。
 // AI 预填给了几个候选（黄）时，点开先列候选；人一打字就改成搜索。
-import { computed, ref, useAttrs, watch } from 'vue'
-import { deskDocument } from '@/erpnext/documents'
-import { displayLedgerName } from '@/utils/salesDisplay'
-import { call, Combobox } from 'frappe-ui'
+import { computed, defineAsyncComponent, ref, useAttrs, watch } from 'vue'
+import { originWarehouseLabel } from '@/erpnext/numberOrigin'
+import { displayLedgerName, sayUom } from '@/utils/salesDisplay'
+import { Combobox } from 'frappe-ui'
 import { itemName, searchLink, type LinkOption, type LinkTarget } from '@/erpnext/entry'
+
+// 搜不到就地新建：页面里现成的新建面板，照本人在账本里的权限。原来链去账本后台，那边只放管理员和财务主管进，别人一点就被送回首页（#5186）。
+const NativeDocEditPanel = defineAsyncComponent(() => import('@/erpnext/write/NativeDocEditPanel.vue'))
+const NEW: Partial<Record<LinkTarget, string>> = { Item: '新建货品', Customer: '新建客户', Supplier: '新建供应商', Warehouse: '新建仓库', Bank: '新建开户行' }
 
 defineOptions({ inheritAttrs: false })
 
 const props = withDefaults(defineProps<{
   modelValue: string
   doctype: LinkTarget
-  company?: string; includeServices?: boolean
+  company?: string; includeServices?: boolean; money?: boolean  // money：科目只列还能挂银行账户的
   /** 选原单时是哪一家的：先只列他家的单。 */
   party?: string
   /** 已选值的中文名（打开草稿、预填、复制上一张时带进来，免得框里只剩编码）。 */
@@ -41,6 +45,7 @@ const attrs = useAttrs()
 const rootClass = computed(() => attrs.class)
 const inputAttrs = computed(() => Object.fromEntries(Object.entries(attrs).filter(([key]) => key !== 'class')))
 
+const sayName = (name: string) => props.doctype === 'Warehouse' || props.doctype === 'Account' ? originWarehouseLabel(name) : props.doctype === 'UOM' ? sayUom(name) : props.doctype.endsWith(' Group') ? displayLedgerName(name) : name
 // search_link 回 value（编码）、label（标题栏，可能没有）、description（逗号分隔的名称、规格）。
 // 页面只露中文名和规格，编码不上屏（所有者 12-13 批评下拉露出内部货品编码）。
 function toOption(option: LinkOption): Option {
@@ -54,7 +59,7 @@ function toOption(option: LinkOption): Option {
   // 预填候选可能把外文名称放在唯一一段说明里，保留它供人辨认。
   const keepName = !option.label && parts.length === 1
   const rest = parts.filter(part => part !== label && (item || keepName || /\p{Script=Han}/u.test(part)))
-  return { value: option.value, label: /^Warehouse$| Group$/.test(props.doctype) ? displayLedgerName(label) : label, ...(rest.length ? { description: rest.slice(0, 2).map(displayLedgerName).join(' · ') } : {}) }
+  return { value: option.value, label: sayName(label), ...(rest.length ? { description: rest.slice(0, 2).map(displayLedgerName).join(' · ') } : {}) }
 }
 
 const found = ref<Option[]>([])
@@ -64,7 +69,7 @@ const searching = ref(false)
 const typedSinceOpen = ref(false)
 
 const selected = computed<Option | null>(() => (props.modelValue
-  ? { value: props.modelValue, label: props.label || found.value.find(item => item.value === props.modelValue)?.label || (/^Warehouse$| Group$/.test(props.doctype) ? displayLedgerName(props.modelValue) : props.modelValue) }
+  ? { value: props.modelValue, label: props.label || found.value.find(item => item.value === props.modelValue)?.label || sayName(props.modelValue) }
   : null))
 const options = computed<Option[]>(() => {
   const list = !typedSinceOpen.value && props.candidates?.length ? props.candidates.map(toOption) : found.value
@@ -72,29 +77,36 @@ const options = computed<Option[]>(() => {
   return current && !list.some(item => item.value === current.value) ? [current, ...list] : list
 })
 
-const createUrl = ref('')
+const missing = ref(false)
+const maker = ref<{ editable: boolean; denied: boolean; show: (seed: string) => void }>()
+function make() {
+  open.value = false
+  maker.value?.show(query.value.trim())
+}
+let settled = 0
+function made(name: string, label = name) {
+  settled = Date.now() // 新建面板收起时焦点回到框里，别又把下拉弹开
+  found.value = [{ value: name, label }]
+  onPick(name)
+}
 let timer = 0
 let seq = 0
 function search(text: string) {
-  createUrl.value = ''
+  missing.value = false
   const id = ++seq
   window.clearTimeout(timer)
   timer = window.setTimeout(async () => {
     searching.value = true
-    const rows = await searchLink(props.doctype, text, props.company, !props.includeServices, props.party).catch(() => [])
+    const rows = await searchLink(props.doctype, text, props.company, !props.includeServices, props.party, props.money).catch(() => [])
     if (id !== seq) return
     found.value = rows.map(toOption)
     searching.value = false
-    const doctype = props.doctype
-    if (!rows.length && ['Item', 'Customer', 'Supplier', 'Warehouse'].includes(doctype)) {
-      const permission = await call<{ has_permission: boolean }>('frappe.client.has_permission',
-        { doctype, docname: '', perm_type: 'create' }).catch(() => null)
-      if (id === seq && permission?.has_permission) createUrl.value = deskDocument(doctype)
-    }
+    missing.value = !rows.length
   }, 200)
 }
 
 function onOpen(value: boolean) {
+  if (value && Date.now() - settled < 800) return
   open.value = value
   if (!value) { typedSinceOpen.value = false; query.value = selected.value?.label || ''; return }
   if (!props.candidates?.length) search('')
@@ -141,10 +153,12 @@ watch(() => [props.modelValue, props.label] as const, () => { if (!open.value) q
       @update:open="onOpen"
       @focus="selectAll"
     >
-      <template v-if="createUrl" #footer>
-        <a :href="createUrl" target="_blank" rel="noopener" @mousedown.prevent>新建{{ doctype === 'Item' ? '货品' : doctype === 'Customer' ? '客户' : doctype === 'Supplier' ? '供应商' : '仓库' }}</a>
+      <template v-if="missing && (maker?.editable || maker?.denied)" #footer>
+        <span v-if="maker.denied" class="entry-picker__new">请老板来建</span>
+        <button v-else type="button" class="entry-picker__new" @mousedown.prevent @click="make">{{ NEW[doctype] }}</button>
       </template>
     </Combobox>
+    <NativeDocEditPanel v-if="missing && NEW[doctype]" ref="maker" quiet :doctype="doctype" :label="NEW[doctype]" @saved="made" />
   </div>
 </template>
 
@@ -168,4 +182,7 @@ watch(() => [props.modelValue, props.label] as const, () => { if (!open.value) q
 .entry-picker[data-tone='green'] :deep([data-slot='trigger']) { border-color: color-mix(in oklch, var(--ds-success) 35%, var(--ds-line-strong)); background: var(--ds-success-bg); }
 .entry-picker[data-tone='yellow'] :deep([data-slot='trigger']) { border-color: color-mix(in oklch, var(--ds-warn) 40%, var(--ds-line-strong)); background: var(--ds-warn-bg); }
 .entry-picker[data-tone='red'] :deep([data-slot='trigger']) { border-color: color-mix(in oklch, var(--ds-danger) 35%, var(--ds-line-strong)); background: var(--ds-danger-bg); }
+.entry-picker__new { width: 100%; padding: 8px 12px; border: 0; border-top: 1px solid var(--ds-line); background: none; color: var(--ds-link); font: inherit; font-size: var(--ds-fs-caption); text-align: left; cursor: pointer; }
+button.entry-picker__new:hover { background: var(--ds-selected); }
+span.entry-picker__new { display: block; color: var(--ds-muted); cursor: default; }
 </style>

@@ -371,7 +371,7 @@ def movement_record_specs(kinds: dict[str, str], *, party: str, fields: tuple[st
         f"{party}_name": {**_TEXT, "description": "对方名称，照原件写"},
         f"{party}_code": {**_TEXT, "description": f"对方在账上的档名（{party.title()} 的 name），查到才写，认不出留空"},
         "business_date": {**_TEXT, "description": "原件上的日期，写成 YYYY-MM-DD；没写留空"},
-        "original": {**_TEXT, "description": "要改、不要了的那张已入账订单的单号；新订单留空；改订单但没找到是哪张也留空" if ordering else "原单号；原件没写、认不准留空，不要自己挑"},
+        "original": {**_TEXT, "description": "要改、不要了的那张已入账订单的单号；新订单留空；没说是哪张、账上又不止一张对得上的也留空，不要挑最近、最像的" if ordering else "原单号；原件没写的，照原图、聊天和账上的单认，认准了就填；没说是哪张、账上又不止一张对得上的留空，不要挑最像的"},
         **({} if ordering else {"original_quoted": {**_TEXT, "description": "原件上写明的原单号（订单号；退货、折让是当初的送货单号或应收单号），照原件抄；没写留空，不要拿查到的单号填"}}),
         "voucher": {**_TEXT, "description": ("订单号，照原件写；改订单时原话提到的订单号也写这里；没有留空" if ordering else "原件上独立的真实凭证号（送货单号、退货单号等）；没有留空")},
         **{name: payment_method_field(_TEXT) if name == "payment_method" else _MOVEMENT_FIELDS[name] for name in fields},

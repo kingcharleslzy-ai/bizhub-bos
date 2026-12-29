@@ -14,7 +14,7 @@ import { writeReady } from '@/erpnext/write/gate'
 import { erpnextBoot } from '@/erpnext/session'
 import { authEpoch, hasPermission } from '@/stores/auth'
 import { originWarehouseLabel } from '@/erpnext/numberOrigin'
-import { formatDecimalMoney as money } from '@/utils/salesDisplay'
+import { formatDecimalMoney as money, sayCurrency } from '@/utils/salesDisplay'
 import { maskMoneyText } from '@/privacyMask'
 
 const emit = defineEmits<{ done: [] }>()
@@ -66,7 +66,7 @@ const changed = ref('')
 
 const withdrawals = computed(() => (transactions.data || []).filter((row) => Number(row.withdrawal) > 0 && !Number(row.deposit)))
 const txLabel = (row: { date: string; bank_account: string; withdrawal: number; deposit: number; currency: string; description?: string }) =>
-  [row.date, row.bank_account, `${Number(row.withdrawal) ? '支出' : '收入'} ${money(Number(row.withdrawal) || Number(row.deposit))} ${row.currency || ''}`.trim(), row.description]
+  [row.date, row.bank_account, `${Number(row.withdrawal) ? '支出' : '收入'} ${money(Number(row.withdrawal) || Number(row.deposit))} ${sayCurrency(row.currency)}`.trim(), row.description]
     .filter(Boolean).join(' · ')
 
 function open(next: FundsAction) {
@@ -167,7 +167,7 @@ const titles: Record<FundsAction, string> = { fee: '记一笔手续费', transfe
           <select v-model="paymentEntry" :disabled="busy">
             <option value="">{{ transfers.loading ? '正在读…' : (transfers.data || []).length ? '选一张' : '没有待核的内部划转' }}</option>
             <option v-for="row in transfers.data || []" :key="row.name" :value="row.name">
-              {{ [row.posting_date, `${originWarehouseLabel(row.paid_from)} → ${originWarehouseLabel(row.paid_to)}`, money(Number(row.paid_amount)) + ' ' + (row.paid_from_account_currency || '')].join(' · ') }}
+              {{ [row.posting_date, `${originWarehouseLabel(row.paid_from)} → ${originWarehouseLabel(row.paid_to)}`, money(Number(row.paid_amount)) + ' ' + sayCurrency(row.paid_from_account_currency)].join(' · ') }}
             </option>
           </select>
         </label>
@@ -185,7 +185,7 @@ const titles: Record<FundsAction, string> = { fee: '记一笔手续费', transfe
     <section v-if="preview" class="funds-preview" aria-label="将要办的事">
       <template v-if="action === 'fee'">
         <dl>
-          <dt>金额</dt><dd>{{ exact(preview.amount) }} {{ preview.currency }}</dd>
+          <dt>金额</dt><dd>{{ exact(preview.amount) }} {{ sayCurrency(preview.currency) }}</dd>
           <dt>资金账户</dt><dd>{{ preview.bank_account }}</dd>
           <dt>记到</dt><dd>{{ originWarehouseLabel(preview.fee_account) }}</dd>
           <dt>过账日期</dt><dd>{{ preview.posting_date }}</dd>

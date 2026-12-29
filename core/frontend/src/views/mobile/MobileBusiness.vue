@@ -36,9 +36,9 @@ import { canDirectIntake } from '@/erpnext/directIntake'
 import DirectIntakePanel from '@/components/intake/DirectIntakePanel.vue'
 import { hasProductionProfile } from '@/erpnext/production'
 import { inventoryPages } from '@/erpnext/inventoryProfile'
-import { formatDecimalMoney as money, fmtNumber, sayUom, displayLedgerName } from '@/utils/salesDisplay'
+import { formatDecimalMoney as money, fmtNumber, sayCurrency, sayUom } from '@/utils/salesDisplay'
 import NumberOriginStatement from '@/components/ui/NumberOriginStatement.vue'
-import { useFinancialNumberOrigin } from '@/erpnext/numberOrigin'
+import { originWarehouseLabel, useFinancialNumberOrigin } from '@/erpnext/numberOrigin'
 
 const route = useRoute()
 const router = useRouter()
@@ -321,9 +321,9 @@ const purchaseRows = computed(() => {
           </div>
           <MobilePager v-else :items="stockRows" v-slot="{ rows }">
             <MobileRow v-for="row in rows" :key="JSON.stringify([row.item_code, row.warehouse])"
-              :title="row.item_name || row.item_code" :sub="displayLedgerName(row.warehouse || '')"
+              :title="row.item_name || row.item_code" :sub="originWarehouseLabel(row.warehouse || '')"
               :right="fmtNumber(Number(row.bal_qty), 6) + ' ' + sayUom(row.stock_uom)"
-              :right-sub="currency ? money(Number(row.bal_val)) + ' ' + currency : ''" wrap clickable @select="openErpDocument('Item', row.item_code)" />
+              :right-sub="currency ? money(Number(row.bal_val)) + ' ' + sayCurrency(currency) : ''" wrap clickable @select="openErpDocument('Item', row.item_code)" />
           </MobilePager>
         </ReadBlock>
       </MobileSection>

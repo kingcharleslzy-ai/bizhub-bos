@@ -1723,7 +1723,7 @@ def compile_semantic_candidate_payload(
     raw_candidates, preparation_failures = preparation.prepare_candidates(
         agent_name=agent_name, semantic_payload=semantic_payload,
         source_catalog=source_catalog, tool_bundle=tool_bundle,
-        business_date=business_date, coverage=coverage,
+        business_date=business_date,
     )
     failures: list[SemanticCandidateFailure] = list(preparation_failures)
     context_source_refs = frozenset(

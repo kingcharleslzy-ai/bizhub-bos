@@ -13,6 +13,7 @@ from weakref import WeakKeyDictionary
 from sqlalchemy.orm import Session
 
 from .acting_agent import acting_program
+from .documents.preview import past_ledger_read_round
 from .runtime_path_service import repository_root
 
 
@@ -93,6 +94,7 @@ class PublishedSnapshotRefreshError(RuntimeError):
     """A committed-revision rebuild failed: the entry must not resolve with a known-stale snapshot."""
 
 
+@past_ledger_read_round()
 async def _refresh_snapshot(name: str) -> Any:
     # 词表全进程共用一份：不管哪个人的请求碰上刷新，都用程序的账号读，不把某个人权限内看到的发给所有人。
     with acting_program():

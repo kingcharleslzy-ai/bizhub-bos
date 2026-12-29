@@ -2,10 +2,11 @@
 // 公司动态详情复用业务事件的明细，凭证、原件和修改记录按当前账号直读 ERPNext。
 // 内部单号不上页面，只写对外的号（客户订单号、运单号、票号这类，说法模板里登记）。
 import { OBJECT_PROFILE_LABELS } from '@bizhub-desktop-profile/pageConfig'
-import { computed } from 'vue'
+import { computed, reactive } from 'vue'
 import { useList } from 'frappe-ui'
 import UiTag from '@/components/ui/UiTag.vue'
 import UiButton from '@/components/ui/UiButton.vue'
+import UiFold from '@/components/ui/UiFold.vue'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
 import EventCard from '@/components/event/EventCard.vue'
 import type { EventCardModel } from '@/erpnext/eventCard'
@@ -23,6 +24,7 @@ import { maskMoneyText } from '@/privacyMask'
 import { batchSuffixLabel } from '@bizhub-shared/presentationText'
 
 const props = defineProps<{ event: ActivityEvent }>()
+const opened = reactive(new Set<string>())
 const activitySource = useDocumentSourceOrigin(() => ({
   doc: props.event.doc,
   doctype: props.event.doctype,
@@ -80,7 +82,7 @@ const changes = computed(() => (versions?.data || []).map((row) => ({ ...row, ch
 // 摆成事件卡（公司动态没有“为什么要你看”“你能怎么办”两行）：涉及＝这一版、日期、金额、对外的号；来源＝谁记的、谁改的、原件。
 const card = computed<EventCardModel>(() => {
   const involves: [string, string][] = []
-  involves.push(['这一版', props.event.version === '作废' ? `作废（${person(props.event.doc.modified_by)} · ${clock(props.event.doc.modified)}）`
+  if (!props.event.parts) involves.push(['这一版', props.event.version === '作废' ? `作废（${person(props.event.doc.modified_by)} · ${clock(props.event.doc.modified)}）`
     : props.event.version === '更正' ? `更正：改的是${originalText.value || '一张旧单'}` : '登记'])
   involves.push(['业务日期', `${props.event.date}${props.event.late ? `（${clock(props.event.at)} 补录）` : ''}`])
   if (props.event.amount !== null) involves.push(['金额', money(props.event.amount)])
@@ -114,7 +116,7 @@ const notes = computed(() => (comments?.data || []).map((row) => ({
         <caption>{{ fact.title }}</caption>
         <thead><tr><th v-for="column in fact.columns" :key="column" scope="col">{{ column }}</th></tr></thead>
         <tbody>
-          <tr v-for="(row, index) in fact.rows" :key="index"><td v-for="(cell, i) in row" :key="i" :class="{ 'activity-detail__num': /金额|单价|数量/.test(fact.columns[i] || '') }">{{ cell }}</td></tr>
+          <tr v-for="(row, index) in fact.rows" :key="index"><td v-for="(cell, i) in row" :key="i" :class="{ 'activity-detail__num': /金额|单价|数量/.test(fact.columns[i] || '') }">{{ /金额/.test(fact.columns[i] || '') ? maskMoneyText(cell) : cell }}</td></tr>
         </tbody>
       </table>
       <table v-if="goods.length" class="activity-detail__table activity-detail__goods">
@@ -148,6 +150,14 @@ const notes = computed(() => (comments?.data || []).map((row) => ({
           doctype="Communication" :name="communicationOriginals[0].name" :related="communicationOriginals.slice(1)" view="photos" />
       </ReadBlock>
     </template>
+
+    <!-- 几张合成的一条：每一张各列一行，点开哪张才读哪张。 -->
+    <section v-if="event.parts" class="activity-detail__section">
+      <UiFold v-for="part in event.parts" :key="part.key" :note="part.amount === null ? '' : money(part.amount)" @toggle="opened.add(part.key)">
+        <template #title><span>{{ part.text.startsWith(part.customerName || ' ') ? '' : part.customerName }} {{ part.text }}</span><UiTag v-if="part.version !== '登记'" :meaning="part.version === '作废' ? 'error' : 'notice'">{{ part.version }}</UiTag></template>
+        <ActivityDetail v-if="opened.has(part.key)" :event="part" />
+      </UiFold>
+    </section>
 
     <section v-if="remarks" class="activity-detail__section">
       <h3>备注</h3>

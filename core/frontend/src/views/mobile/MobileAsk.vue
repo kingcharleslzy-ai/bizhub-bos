@@ -27,8 +27,7 @@ import { canAccessPath } from '@/stores/auth'
 
 const store = useSupervisorStore()
 const { board } = useMobileBoard()
-const { messages, busy, tab, activeRunCount, canAsk, focusSignal, assistant, who } = store
-const draft = ref('')
+const { messages, busy, tab, activeRunCount, canAsk, focusSignal, draft, assistant, who } = store
 const heard = ref('')
 const voiceEnabled = ref(false)
 const content = ref<HTMLElement | null>(null)
@@ -58,7 +57,7 @@ const voice = useHoldToTalk({
 const voiceReady = computed(() => voiceEnabled.value && canAsk.value)
 // 一问没答完、正在录音时，线上换了版本也不重新载入（见 pwaLifecycle 的空闲换新版）。
 watch([busy, () => voice.state.value], ([turnBusy, state]) => setPwaUpdateHold('mobile-ask', turnBusy || state !== 'idle'), { immediate: true })
-const typing = ref(false)
+const typing = ref(Boolean(draft.value))  // 别的页带了话过来，直接是打字态
 const input = ref<HTMLTextAreaElement | null>(null)
 const clip = ref<InstanceType<typeof AskFiles>>()
 const notice = ref('')
@@ -140,11 +139,12 @@ onBeforeUnmount(() => {
     <div ref="content" class="m-ask" :class="{ 'is-writing': typing || !voiceReady }">
     <SupervisorAsks v-if="tab === 'chat'" class="m-ask__asks" :board="board" workbench="/mobile/todo" />
     <MobilePage class="m-ask__page">
-      <MobilePageHead title="问" back :runs="assistant ? undefined : activeRunCount" :in-runs="tab === 'runs'" @back="back" @toggle-runs="store.selectTab(tab === 'runs' ? 'chat' : 'runs')" />
-      <div class="m-ask__tools">
-        <span class="m-ask__brand"><BosMark /><AssistantPicker /></span>
-        <UiButton variant="link" :disabled="!canAsk || store.unresolved.value" @click="askReset">{{ confirmingReset ? '确认清空' : '新会话' }}</UiButton>
-      </div>
+      <MobilePageHead title="问" back :runs="assistant ? undefined : activeRunCount" :in-runs="tab === 'runs'" @back="back" @toggle-runs="store.selectTab(tab === 'runs' ? 'chat' : 'runs')">
+        <div class="m-ask__tools">
+          <span class="m-ask__brand"><BosMark /><AssistantPicker /></span>
+          <UiButton variant="link" :disabled="!canAsk || store.unresolved.value" @click="askReset">{{ confirmingReset ? '确认清空' : '新会话' }}</UiButton>
+        </div>
+      </MobilePageHead>
       <p v-if="!canAsk" class="m-ask__note">这个账号现在不能问总管。</p>
       <section class="m-ask__feed">
         <SupervisorFeed v-if="tab === 'chat'" />
@@ -169,7 +169,6 @@ onBeforeUnmount(() => {
         <div v-else data-ask-files></div>
         <div v-if="!voiceReady || typing" class="m-ask__row">
           <AskFiles v-if="!assistant" ref="clip" big :disabled="busy" />
-          <button type="button" class="m-ask__btn" aria-label="返回" @click="back"><ChevronLeft :size="24" /></button>
           <button v-if="voiceReady" type="button" class="m-ask__btn" aria-label="切换语音" @click="typing = false"><Mic :size="22" /></button>
           <textarea ref="input" v-model="draft" class="m-ask__input" rows="1" :placeholder="`问${who}…`" aria-label="输入问题"
             :disabled="!canAsk" enterkeyhint="send" @keydown.enter.exact="onEnter"></textarea>

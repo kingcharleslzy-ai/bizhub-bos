@@ -105,6 +105,7 @@ const ledgerNames: Record<string, string> = {
   'All Item Groups': '所有物料组', 'All Customer Groups': '所有客户组', 'All Supplier Groups': '所有供应商', Products: '产品', 'Raw Material': '原材料',
   Services: '服务', 'Sub Assemblies': '半成品', Consumable: '耗材', Commercial: '商业', Individual: '个人', 'Non Profit': '公益组织', Government: '政府',
   Local: '当地', Electrical: '电气', Hardware: '硬件', Pharmaceutical: '医药', Distributor: '分销商',
+  'Standard Selling': '标准销售', 'Standard Buying': '标准采购',
 }
 export function displayLedgerName(value: string) {
   return value.replace(/^(\d+ - )?([A-Za-z ]+?)(?= - |$)/, (text, prefix, name) =>
@@ -112,4 +113,6 @@ export function displayLedgerName(value: string) {
 }
 
 // 单位说人话：ERPNext 自带的计件单位 Nos 写成“件”，其余照原样（全站单位显示都经这里）。
+// 币种说人话：人民币写“元”，外币照原样（全站币种显示都经这里）。
+export const sayCurrency = (code?: string | null) => (code === 'CNY' ? '元' : code || '')
 export const sayUom = (uom?: string | null) => (uom === 'Nos' ? '件' : uom || '')

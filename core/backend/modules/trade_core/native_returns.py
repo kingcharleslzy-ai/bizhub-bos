@@ -7,26 +7,27 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from .native_direct import NeedsAnswer, pinned
+from .native_direct import NeedsAnswer
 
 DUE = "sales-watch:return_goods_due"  # “待收退货实物”待办的编号
 
 
 async def settle(erp, request, original: dict[str, Any] | None, *, source: str, company: str, party: str):
-    """认准原单（退货是发货单，折让是应收单）和原单行，回（补好的请求，原单，给人看的一句）。退货再问清货到了没有。"""
-    known, told = bool(original) and pinned(erp, request, original), ""
-    if not known and (quoted := (request.original_quoted or "").strip()):
+    """认准原单（退货是发货单，折让是应收单）和原单行，回（补好的请求，原单，给人看的一句）。退货再问清货到了没有。
+    选了原单的照选的；原件写着号的以号为准，人点的除外。"""
+    told = ""
+    if not erp.replica_identity and (quoted := (request.original_quoted or "").strip()):
         booked = await _booked(erp, party, quoted)
         if not booked:
             # 为什么（#4795 走查）：退货单写着 CK-1225-01，那张还停着没记，照客户和货品找就挂到了另一张发货上，应收和余量都退错。
             raise NeedsAnswer(f"原件上写的原单号 {quoted}，账上没有。那张还没记的，先把它记上再回来点；"
                               "已经记过、只是账上没写这个号的，在下面选上是哪张再入账", code="formal_relation_ambiguous")
-        if booked.get(source):  # 号对得上的就是它，不用再按货品猜；行按这张重新认
-            known, request = True, request.model_copy(update={
+        if booked.get(source) not in (None, "", request.original):  # 号对得上的就是它，不用再按货品猜；行按这张重新认
+            request = request.model_copy(update={
                 "original": booked[source], "lines": [line.model_copy(update={"line": None}) for line in request.lines]})
             original = await erp.get(source, request.original, live=True)
-    if not known or source == "Delivery Note" and not all(line.line for line in request.lines):
-        request, told = await _find(erp, request, known, source=source, company=company, party=party)
+    if not request.original or source == "Delivery Note" and not (erp.replica_identity and all(line.line for line in request.lines)):
+        request, told = await _find(erp, request, source=source, company=company, party=party)
         original = await erp.get(source, request.original, live=True)
     if original.get("company") != company or original.get("docstatus") != 1 or original.get("is_return"):
         raise NeedsAnswer(f"{request.original} 不是本公司已入账的{'应收单' if source == 'Sales Invoice' else '发货单'}，请核对是哪一张")
@@ -49,11 +50,9 @@ async def _booked(erp, party: str, number: str) -> dict[str, str]:
     return booked
 
 
-async def _find(erp, request, known: bool, *, source: str, company: str, party: str):
-    """按客户和货品找原单和原单行；定死了是哪张的（``known``）只认行。几张都像、一张都没有，停下来问。"""
-    allowance, chosen = source == "Sales Invoice", request.original
-    if not known:  # 读单挑的那张只当建议，行也重新认
-        request = request.model_copy(update={"original": None, "lines": [line.model_copy(update={"line": None}) for line in request.lines]})
+async def _find(erp, request, *, source: str, company: str, party: str):
+    """没选原单的按客户和货品找，选了的只认行。几张都像、一张都没有，停下来问。"""
+    allowance = source == "Sales Invoice"
     child, codes = f"`tab{source} Item`", sorted({line.item_code for line in request.lines if line.item_code})
     fields = ["name", "posting_date", *(f"{child}.{column} as {alias}" for column, alias in (
         ("name", "line"), ("item_code", "item_code"), ("qty", "qty"), ("uom", "uom"), ("rate", "rate"),
@@ -79,16 +78,14 @@ async def _find(erp, request, known: bool, *, source: str, company: str, party: 
 
     dates = {row["name"]: row["posting_date"] for row in rows}
     found = {name: lines for name in dates if (lines := takes(name)) is not None}
-    if len(found) == 1 and chosen in (None, *found):
+    if len(found) == 1:
         (name, lines), = found.items()
         told = "" if request.original else f"原件没写原来是哪张，认的是{'应收单' if allowance else '发货单'} {name}（{dates[name]}）。"
         return request.model_copy(update={"original": name, "lines": lines}), told
     what = "应收单" if allowance else "发货单"
     if found:
         shown = "、".join(f"{name}（{dates[name]}）" for name in list(found)[:6])
-        raise NeedsAnswer(f"原件没写原来是哪张，这家的这几张{what}都对得上：{shown}。"
-                          + (f"看着是 {chosen}：是它就按原样入账，不是就在下面换一张" if chosen in found else "在下面选上是哪张再入账"),
-                          code="formal_relation_ambiguous")
+        raise NeedsAnswer(f"原件没写原来是哪张，这家的这几张{what}都对得上：{shown}。在下面选上是哪张再入账", code="formal_relation_ambiguous")
     names = "、".join(dict.fromkeys(line.item_name or line.item_code or "" for line in request.lines))
     remains = "、".join(f"{row['name']} 的“{row['item_code']}”还剩 {left(row).normalize():f} {row['uom']}" for row in rows[:6] if left(row) > 0)
     raise NeedsAnswer((f"没有一张{what}一次接得住这些：{remains}。核对数量和单位；分在几张上发的，就分几张退" if remains and not allowance else

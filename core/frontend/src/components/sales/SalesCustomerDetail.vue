@@ -14,7 +14,7 @@ import { batchLabel } from '@/erpnext/inventory'
 import { allocationFields, vatNumber } from '@/erpnext/procurement'
 import { callRows, company, invoiceLabel, isPendingOrderLine, itemLabel, orderLineTag, salesOrderLines, useDocumentsByChild, type SalesDocument, type SalesOrder } from '@/erpnext/sales'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
-import { fmtMoney, fmtNumber } from '@/utils/salesDisplay'
+import { fmtMoney, fmtNumber, sayUom } from '@/utils/salesDisplay'
 import { writeReady, type WriteRequest } from '@/erpnext/write/gate'
 import './customerHome.css'
 
@@ -138,7 +138,7 @@ const facts = computed(() => {
         ['下单日', date],
         ['本批交期', line.due || '未定'],
         ['本批状态', orderLineTag(line).label],
-        ['待发剩余', isPendingOrderLine(line) ? `${fmtNumber(line.remaining, 3)} ${line.item.uom || ''}`.trim() : ''],
+        ['待发剩余', isPendingOrderLine(line) ? `${fmtNumber(line.remaining, 3)} ${sayUom(line.item.uom)}`.trim() : ''],
         ['批次行号', batchNo],
         ['客户订单号', row.po_no],
       ]
@@ -179,8 +179,8 @@ const rowAmount = (line: { allocated_amount: number }) => fmtMoney(line.allocate
             <tbody>
               <tr v-for="line in visibleOrderLines" :key="line.key" :class="{ 'is-selected': !focusingBatch && focusedOrderLine?.key === line.key }">
                 <td>{{ itemLabel(line.item) || line.item.item_name || '—' }}</td>
-                <td>{{ fmtNumber(line.shipped, 3) }} / {{ fmtNumber(line.planned, 3) }} {{ line.item.uom }}</td>
-                <td v-if="focusedPending">{{ fmtNumber(line.remaining, 3) }} {{ line.item.uom }}</td>
+                <td>{{ fmtNumber(line.shipped, 3) }} / {{ fmtNumber(line.planned, 3) }} {{ sayUom(line.item.uom) }}</td>
+                <td v-if="focusedPending">{{ fmtNumber(line.remaining, 3) }} {{ sayUom(line.item.uom) }}</td>
                 <td>{{ line.due || '未定' }}</td>
                 <td>{{ [line.item.bizhub_customer_order_line, line.item.bizhub_customer_delivery_batch].filter(Boolean).join(' / ') || '—' }}</td>
                 <td v-if="!focusingBatch"><UiTag :meaning="orderLineTag(line).meaning" quiet>{{ orderLineTag(line).label }}</UiTag></td>
@@ -193,7 +193,7 @@ const rowAmount = (line: { allocated_amount: number }) => fmtMoney(line.allocate
             <thead><tr><th>货品</th><th>数量</th><th>单价</th><th>金额</th></tr></thead>
             <tbody>
               <tr v-for="item in doc.items" :key="item.name">
-                <td>{{ item.item_name }}</td><td>{{ fmtNumber(item.qty, 3) }} {{ item.uom }}</td>
+                <td>{{ item.item_name }}</td><td>{{ fmtNumber(item.qty, 3) }} {{ sayUom(item.uom) }}</td>
                 <td>{{ fmtMoney(item.rate) }}</td><td>{{ fmtMoney(item.amount) }}</td>
               </tr>
             </tbody>
@@ -212,7 +212,7 @@ const rowAmount = (line: { allocated_amount: number }) => fmtMoney(line.allocate
             <tbody>
               <tr v-for="(item, index) in batchLines" :key="index">
                 <td>{{ item.batch_no ? batchNames.get(item.batch_no) || '—' : '—' }}</td><td>{{ item.bizhub_customer_shipment_no || '—' }}</td>
-                <td>{{ fmtNumber(item.qty, 3) }} {{ item.uom }}</td>
+                <td>{{ fmtNumber(item.qty, 3) }} {{ sayUom(item.uom) }}</td>
               </tr>
             </tbody>
           </table>
@@ -245,7 +245,7 @@ const rowAmount = (line: { allocated_amount: number }) => fmtMoney(line.allocate
             <ul v-if="callRows(receipts.data).length">
               <li v-for="row in callRows(receipts.data)" :key="row.name">
                 <UiButton type="button" @click="emit('open', { doctype: 'Payment Entry', name: row.name })">{{ row.posting_date }} · 收款 {{ fmtMoney(row.paid_amount) }}</UiButton>
-                <span v-for="line in row.references?.filter((item) => item.reference_name === name)" :key="line.reference_name"> 冲 {{ rowAmount(line) }}</span>
+                <span v-for="line in row.references?.filter((item) => item.reference_name === name)" :key="line.reference_name"> {{ row.posting_date < doc.posting_date ? '不是新收款，用这笔以前退货或预收留下的钱抵' : '冲' }} {{ rowAmount(line) }}</span>
                 <UiButton v-if="writeReady" type="button" @click="emit('write', { kind: 'unlink', payment: row.name, invoice: name })">撤挂收款</UiButton>
               </li>
             </ul>
@@ -263,7 +263,6 @@ const rowAmount = (line: { allocated_amount: number }) => fmtMoney(line.allocate
       <p v-else-if="record.isFinished">这张单据不在当前客户名下。</p>
     </ReadBlock>
     <ErpnextOriginals v-if="doc" view="customer" :doctype="doctype" :name="name" :files="files" />
-    <UiButton v-if="doc && (returned || doctype === 'ToDo')" to="/messages/attention?q=退货">退货审核</UiButton>
     <NativeDocEditPanel v-if="doc && doctype !== 'ToDo'" :doctype="doctype" :name="name" @saved="emit('saved')" />
   </section>
 </template>

@@ -14,3 +14,7 @@ execute:from bizhub_erp.production_permissions import close_builtin_assistant; c
 execute:from bizhub_erp.return_claims import settle_open_cases; settle_open_cases() #2
 # 收付款的流水号栏只放真的流水号（#5090）：以前没号就塞内部编号，新程序不再认那些开头，老的一次清空。只清带冒号、又是照这张单自己的来源键抄的；账本自动写的备注里抄着它的那一行也去掉。
 execute:frappe.db.sql("update `tabPayment Entry` set remarks = if(custom_remarks, remarks, regexp_replace(remarks, concat('\\n[^\\n]*\\\\Q', reference_no, '\\\\E[^\\n]*'), '')), reference_no = null where reference_no like '%:%' and (locate(reference_no, bizhub_source_key) or reference_no like 'bizhub:%')")
+# 已有站点给老板岗位补上待办、收件的看和改、留言的看（#5206）；新装的站点在 hooks 的 after_sync 里补。
+execute:from bizhub_erp.production_permissions import let_owner_answer; let_owner_answer()
+# “收付款按先后也挂不下”换成了“付款可能多付了”（#5218）：老名字在各站大多关着，沿用会跟着关，所以换新名字、撤掉老的。
+execute:frappe.delete_doc("Notification", "BizHub 收付款按先后也挂不下", ignore_missing=True, force=True)

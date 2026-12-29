@@ -15,7 +15,7 @@ import { useTableTransformFilter } from '@/composables/useDatasetColumns'
 import type { PresentSpec } from '@/dataView'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { supplierLink, useProcurementTotals } from '@/erpnext/procurement'
-import { useDocumentFiles } from '@/erpnext/documents'
+import { SYSTEM_COPY, useDocumentFiles } from '@/erpnext/documents'
 import { useProcurementRoute } from '@/erpnext/procurementRoute'
 import { writeReady } from '@/erpnext/write/gate'
 import {
@@ -50,7 +50,7 @@ const statuses = computed(() => [...new Set(rows.value.map((row) => row.invoice_
 const supplierKey = (row: VatClassifiedRow) => row.party || (row.party_name ? `票面:${row.party_name}` : '')
 const suppliers = computed(() => [...new Map(rows.value.filter((row) => supplierKey(row))
   .map((row) => [supplierKey(row), row.party_name || row.party || ''])).entries()].sort((a, b) => a[1].localeCompare(b[1], 'zh-CN')))
-const originals = computed(() => new Set((files.data || []).map((row) => row.attached_to_name)))
+const originals = computed(() => new Set((files.data || []).filter((row) => !SYSTEM_COPY.test(row.file_name)).map((row) => row.attached_to_name)))
 const filesComplete = computed(() => Boolean(files.data && !files.hasNextPage && !files.error))
 const entity = computed(() => value('entity'))
 const tag = computed(() => value('classification'))
@@ -240,9 +240,6 @@ function saved() {
                   {{ row.invoice_status || '未标' }}{{ row.is_return ? ' · 红字票' : '' }}</UiTag></template>
                 <template #cell-total_amount="{ row }"><span :class="{ 'purchase-error': Number(row.total_amount) < 0 && row.matchState !== 'offset' }">{{ money(Number(row.total_amount)) }}</span></template>
                 <template #cell-match_label="{ row }"><UiTag :meaning="row.matchMeaning" quiet>{{ row.match_label }}</UiTag></template>
-                <template #cell-original_label="{ row }">
-                  <UiButton variant="link" @click.stop="open(row.name)" @keydown.stop>{{ row.original_label || '查原件' }}</UiButton>
-                </template>
               </DataView>
             </template>
           </MonthFoldList>

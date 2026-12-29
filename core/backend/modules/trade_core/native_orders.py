@@ -71,10 +71,8 @@ def compare(request, order: dict[str, Any], *, target: str, applied: bool = Fals
 
 
 async def which(erp, request, *, target: str, company: str, party: str | None) -> tuple[str, str]:
-    """要改的是哪张，回（订单号，给人看的一句）。写了订单号的认订单号；没写的，这家只有一张没办完、说的货都在上面，才认它；
-    还有别的也对得上，或者只说整张不要了，停下来问。
-
-    为什么（总管 12-24）：默认读完直接记，没人在中间看一眼；“数量改成 200”改到别的订单上，发货、开票都跟着错。人在卡上选的、点的不再问。"""
+    """要改的是哪张，回（订单号，给人看的一句）。选了的照选的，和写着的订单号对不上才停；没选的，写了订单号的认订单号，
+    没写的，这家只有一张没办完、说的货都在上面，才认它；还有别的也对得上，或者只说整张不要了，停下来问。"""
     field, chosen = "customer" if target == "Sales Order" else "supplier", request.original
     if chosen and erp.replica_identity:
         return chosen, ""
@@ -87,15 +85,15 @@ async def which(erp, request, *, target: str, company: str, party: str | None) -
     open_ones = {row["name"]: f"{row['name']}（{row['transaction_date']}{'，客户订单号 ' + row['number'] if number == 'po_no' and row['number'] else ''}）" for row in rows}
     quoted = {row["name"] for row in rows if request.voucher and request.voucher in (row["name"], row["number"])}
     fits = quoted or {row["name"] for row in rows if row["item_code"] in codes} or set(open_ones)
-    if chosen and fits <= {chosen}:
+    if chosen and quoted <= {chosen}:
         return chosen, ""
     if not chosen and len(fits) == 1 and (quoted or len(open_ones) == 1 and codes and codes <= {row["item_code"] for row in rows}):
         return fits.pop(), "" if quoted else "没写是哪张，这家只有这一张没办完的。"
     if not fits:
         raise NeedsAnswer("这是改一张已有的订单，没认出是哪张。在下面选上那张再入账；那张自己也还等着点的，先去把它记了，再回来选",
                           code="formal_relation_ambiguous")
-    raise NeedsAnswer(f"这是改一张已有的订单，没写是哪张，这家没办完的有 {'、'.join(open_ones.values())}。"
-                      + (f"看着是改 {chosen}：是它就按原样入账，不是就在下面换一张" if chosen else "在下面选上是哪张再入账"), code="formal_relation_ambiguous")
+    raise NeedsAnswer("这是改一张已有的订单，" + (f"选的是 {chosen}，写的订单号却是另一张的" if chosen else "没写是哪张")
+                      + f"，这家没办完的有 {'、'.join(open_ones.values())}。在下面选上是哪张再入账", code="formal_relation_ambiguous")
 
 
 async def change(erp, request, *, target: str, company: str, party: str | None, said: str | None, preview: bool, grant: bool, linked: list[str]) -> tuple[str, bool, str, list[str]]:

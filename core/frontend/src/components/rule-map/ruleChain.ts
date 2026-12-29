@@ -43,16 +43,16 @@ const SETTING_DOCUMENTS: Record<string, string[]> = {
 
 // 原文是写给模型的，夹着栏名和程序词：认得的换成中文，认不得的栏名说成“对应的栏”，不把英文摆给老板看。
 const WORDS: Record<string, string> = {
-  ...DOCUMENT_LABELS, Customer: '客户档案', Supplier: '供应商档案', Item: '货品档案', Note: '笔记', Contact: '联系人', Communication: '来往消息', File: '附件', 'payment_method': '付款方式',
+  ...DOCUMENT_LABELS, Customer: '客户档案', Supplier: '供应商档案', Item: '货品档案', Batch: '批次', Note: '笔记', Contact: '联系人', Communication: '来往消息', File: '附件', 'payment_method': '付款方式',
   item_code: '货品编码', customer_code: '客户编号', supplier_code: '供应商编号', formal_refs: '关联的单', reason_zh: '理由', notes: '备注',
   write: '照记', context: '只作参考', ignore: '不用记', review: '停下来问', null: '空着', unknown: '不确定', action: '处理办法', record_type: '单子种类', like: '模糊', ask: '先',
 }
 const BLANK = '对应的栏'
-const CODE = /`[^`]*`|\b_?[A-Za-z]+(?:_[A-Za-z]+)+(?:\[\d+\])?(?:\.\w+)*(?:\s*=\s*\w+)?|\b[a-z]{4,}\b(?:\[\d+\])?/g
+const CODE = /`[^`]*`|\{[^{}]*\}|\b_?[A-Za-z]+(?:_[A-Za-z]+)+(?:\[\d+\])?(?:\.\w+)*(?:\s*=\s*\w+)?|\b[a-z]{4,}\b(?:\[\d+\])?(?:\s*=\s*['"]\w+['"])?/g
 type Names = Record<string, string>
 const word = (text: string) => `(?<![\\w.])${text}(?!\\w)`
 export function plain(text: string, names: Names = {}) {
-  let said = text.replace(/\*\*/g, '').replace(/[，、]?\s*#\d{3,}/g, '').replace(/（同上）/g, '')
+  let said = text.replace(/^[A-Za-z]+：/, '').replace(/\*\*/g, '').replace(/[，、]?\s*#\d{3,}/g, '').replace(/（同上）/g, '')
   // 单子和单据的程序名前面多半已经写了中文（“客户订单 customer_order”“采购（procurement_batch）”），那种直接去掉；没写的才换成中文。
   for (const [code, name] of Object.entries({ ...names, ...WORDS })) {
     const spoken = code in names || /^[A-Z]/.test(code) ? `|(?<=[一-龥/])(?<![记成交写填为是到条查在按从用把]) ${word(code)}` : ''

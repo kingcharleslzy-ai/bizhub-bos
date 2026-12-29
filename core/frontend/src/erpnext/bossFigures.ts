@@ -13,6 +13,7 @@ import { deskSiteUrl, sayDay } from './documents'
 import { erpnextBoot, onErpnextSessionReset } from './session'
 import { openErpDocument } from './documentCard'
 import { originWarehouseLabel, type BossFigureKey, type BossFigureTarget } from './numberOrigin'
+import { sayCurrency } from '@/utils/salesDisplay'
 
 // 五数口子只在通用档案的后端开着（走微信群和邮件收件的企业档案回“未启用”）：页面配置写了才出，免得给一块必错的首屏。
 const declared = Reflect.get(profilePage, 'BOSS_FIGURES_CONFIG') as { enabled?: boolean } | undefined
@@ -135,7 +136,7 @@ export function bossFigureTarget(item: BossFigureView, month: string, currency?:
       for (const row of cell.accounts || []) {
         breakdown.push({ key: row.account, label: [row.account_type === 'Cash' ? '现金' : '银行', row.bank || originWarehouseLabel(row.account)].filter((part, i, all) => all.indexOf(part) === i).join(' · '), text: money(row.balance), money: true })
         for (const pending of row.unreconciled || []) {
-          if (pending.count) breakdown.push({ key: `${row.bank_account}:${pending.currency}`, label: `其中未核流水（${pending.currency}）`,
+          if (pending.count) breakdown.push({ key: `${row.bank_account}:${pending.currency}`, label: `其中未核流水（${sayCurrency(pending.currency)}）`,
             text: `${pending.count} 笔 · ${money(pending.amount)}`, money: true,
             // 核流水用 ERPNext 自带的银行对账工具，带上这个账户直接打开。
             href: deskSiteUrl(`/desk/bank-reconciliation-tool?${new URLSearchParams({ bank_account: row.bank_account })}`), action: '去核对' })

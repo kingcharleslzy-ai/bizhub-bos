@@ -4,6 +4,8 @@ const props = withDefaults(defineProps<{
   placeholder?: string
   disabled?: boolean
   busy?: boolean
+  /** 边打边筛的不显示“搜索”按钮 */
+  live?: boolean
 }>(), {
   placeholder: '搜索',
   disabled: false,
@@ -36,7 +38,7 @@ function onInput(event: Event) {
       aria-label="搜索关键词"
       @input="onInput"
     />
-    <button type="submit" :disabled="props.disabled || props.busy">
+    <button v-if="!live" type="submit" :disabled="props.disabled || props.busy">
       {{ props.busy ? '搜索中' : '搜索' }}
     </button>
   </form>

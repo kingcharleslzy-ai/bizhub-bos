@@ -6,6 +6,7 @@ import { call, toast } from 'frappe-ui'
 import type { AssistantForm } from '@/api'
 import { requestCardAction } from '@/composables/useCardActions'
 import { loadAssistants, type Assistant } from '@/composables/useAssistants'
+import { deskRole } from '@/stores/auth'
 import { saveOfficial, undoOfficial, type OfficialStep } from '@/erpnext/write/official'
 import CustomizeField from '../customize/CustomizeField.vue'
 import { savedToast } from '../customize/savedToast'
@@ -31,12 +32,12 @@ const TOOLS = { read: ['frappe/read_records'], change: ['frappe/read_records', '
 type Values = Record<string, unknown>
 // 打开这页时单子的样子：存的时候只交改过的栏，别人刚改过由官方拦下。
 const base = props.row
-const draft = reactive({ title: '', instructions: '', change: true, model: COMPANY_MODEL, roles: ['System Manager'] })
+const draft = reactive({ title: '', instructions: '', change: true, model: COMPANY_MODEL, roles: [...props.form.fields.roles.default] })
 const template = ref('')
 function startFrom(title: string) {
   const found = props.form.templates.find(item => item.title === title)
   template.value = title
-  Object.assign(draft, { title, instructions: found?.instructions || '', roles: [...(found?.roles || ['System Manager'])] })
+  Object.assign(draft, { title, instructions: found?.instructions || '', roles: [...(found?.roles || props.form.fields.roles.default)] })
   emit('figure', found?.figure || 'plain')
 }
 if (base) Object.assign(draft, { title: base.name, instructions: base.instructions, change: base.can_change, model: base.model, roles: [...base.roles] })
@@ -46,6 +47,8 @@ const roleNames = computed(() => {
   const known = props.form.fields.roles.options
   return [...Object.entries(known), ...(base?.roles || []).filter(role => !(role in known)).map(role => [role, role])]
 })
+// 账本官方规定：不是系统管理员的，只存得进自己也能找的助手，所以“老板”那格点不掉。
+const kept = (role: string) => deskRole.value !== 'System Manager' && draft.roles.includes(role) && props.form.fields.roles.default.includes(role)
 const toggleRole = (role: string) => {
   draft.roles = draft.roles.includes(role) ? draft.roles.filter(item => item !== role) : [...draft.roles, role]
 }
@@ -72,7 +75,7 @@ const cells = (field: string, list: string[]) => list.map(value => ({ [field]: v
 function saveSteps(): OfficialStep[] {
   const title = draft.title.trim()
   const values: Values = { title, instructions: draft.instructions.trim(), model: draft.model, enabled: 1,
-    tools: cells('tool', draft.change ? TOOLS.change : TOOLS.read), roles: cells('role', draft.roles.length ? draft.roles : ['System Manager']) }
+    tools: cells('tool', draft.change ? TOOLS.change : TOOLS.read), roles: cells('role', draft.roles.length ? draft.roles : props.form.fields.roles.default) }
   if (!base) return [{ op: 'create', doctype: AGENT, name: '', modified: '', values, before: {} }]
 
   const steps: OfficialStep[] = []
@@ -138,7 +141,7 @@ const remove = (row: Assistant) => requestCardAction({
     </CustomizeField>
     <CustomizeField label="谁能找它">
       <div class="assistant__chips">
-        <button v-for="[role, name] in roleNames" :key="role" type="button" :aria-pressed="draft.roles.includes(role!)" @click="toggleRole(role!)">{{ name }}</button>
+        <button v-for="[role, name] in roleNames" :key="role" type="button" :aria-pressed="draft.roles.includes(role!)" :disabled="kept(role!)" :title="kept(role!) ? '您自己得能找到它' : undefined" @click="toggleRole(role!)">{{ name }}</button>
       </div>
     </CustomizeField>
     <div v-if="canEdit" class="assistant__foot">
