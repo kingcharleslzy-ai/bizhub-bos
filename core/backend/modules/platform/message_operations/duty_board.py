@@ -1792,6 +1792,19 @@ def _formal_report(readback: Any) -> bool:
     return isinstance(readback, Mapping) and bool(readback) and readback.get("status", "ok") == "ok"
 
 
+async def _same_matter(task: Task, other: str) -> str:
+    """和 ``other`` 是同一件事、并到那边跟：认任务编号，也认待办单号，交回待办单号。
+    为什么两样都认：值班台手里拿的是任务编号，以前只认单号，填对了也并不过去，成了异常（#5244）。
+    只并到核过、已转关注或先放着的：没核过的、写了结论还没关掉的也认，两件会互相并；正在问老板的也认，他一答那件关了，这件就没人跟。"""
+    rows = await store.read_todos([other]) or await store.read_todos([str(row["bizhub_todo_key"]) for row in await _todos_by_name({other})])
+    found = await _reload(str(rows[0]["bizhub_todo_key"]), _event_for(rows[0])) if rows else None
+    if found and found.key != task.key and (found.awaiting_owner or found.instructed):
+        raise ValueError(f"那件还在等老板，或他刚答了还没办：先用 note(release=true, after='{found.key}') 放下这件，等那件出了结果再看")
+    if not found or found.key == task.key or not found.watched or ((found.last_result or {}).get("meta") or {}).get("outcome") not in ("watch", "shelved"):
+        raise ValueError("same_as 填另一件的 task_id，那件得还开着、值班台核过并已转关注或先放着；没核过的、交了开发的不能并，各核各的")
+    return found.comment_target()
+
+
 async def finish_task(db: AsyncSession, *, task_id: str, claim_token: str, outcome: str, summary: str,
                       readback: Any = None, related_reply_id: Any = None, dev_level: Any = None,
                       owner_notice: Any = None, same_as: Any = None) -> dict[str, Any]:
@@ -1835,6 +1848,10 @@ async def finish_task(db: AsyncSession, *, task_id: str, claim_token: str, outco
         if same and same not in {item["task_id"] for item in await _open_dev_handoffs(exclude=task.key)}:
             raise ValueError("same_as 要填 open_dev_handoffs 里另一件的 task_id（近几天仍在交开发的件）")
         owner_resolves_todo = task.native and task.event.get("owner_resolves_todo")
+        if owner_resolves_todo and isinstance(readback, Mapping) and readback.get("same_as"):
+            if outcome != "not_needed":
+                raise ValueError("readback 的 same_as 只配 not_needed：并到那边跟，不算这张核过；这张自己核清了就去掉 same_as")
+            readback = {**readback, "same_as": await _same_matter(task, str(readback["same_as"]).strip())}
         words = task.standing_words
         confirmation = str(words[-1]["text"]) if owner_resolves_todo and outcome == "done" and words else ""
         state = await _source_state(

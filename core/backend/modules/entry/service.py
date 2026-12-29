@@ -362,6 +362,15 @@ async def stock_shortages(erp, rows: list[Mapping[str, Any]]) -> list[str]:
             for (item, warehouse), qty in wanted.items() if held.get((item, warehouse), Decimal(0)) < qty]
 
 
+async def likely_recorded(erp, *, company: str, doctype: str, name: str, party: Any, goods: list, day: Any, number: Any, waybill: Any = None) -> list[str]:
+    """像不像记过的，和读单记账问同一处（扩展包 same_one，#4985）；这里只提示，看清了由人定。"""
+    where = {"company": company, **({} if doctype in ORDER_PARTY else {"is_return": 0})}
+    seen = await erp.read_method("bizhub_erp.same_one.look", payload=json.dumps({
+        "doctype": doctype, "where": where, "name": name, "days": 3,
+        "rows": [{"party": party, "goods": goods, "day": day, "number": number, "waybill": waybill}]}, ensure_ascii=False, default=str))
+    return [] if seen["status"] == "new" else [seen.get("fact") or f"单号 {number} 已记在 {'、'.join(seen['names'])}。"]
+
+
 async def order_preview(erp, *, company: str, doctype: str, name: str) -> dict:
     """主管预览：读整张草稿，逐条预检（核对 5.3），查疑似重复（核对 4.2），只读。"""
     if doctype not in ORDER_PARTY:
@@ -410,11 +419,8 @@ async def order_preview(erp, *, company: str, doctype: str, name: str) -> dict:
     for field in meta.get("fields") or []:
         if field.get("fieldname") == "payer_entity" and int(field.get("reqd") or 0) and not doc.get("payer_entity"):
             blockers.append("没选付款主体")
-    # 像不像记过的，和读单记账问同一处（扩展包 same_one，#4985）；这里只提示，不拦。
-    seen = await erp.read_method("bizhub_erp.same_one.look", payload=json.dumps({
-        "doctype": doctype, "where": {"company": company}, "name": name, "days": 3,
-        "rows": [{"party": doc.get(party_field), "goods": items, "day": doc.get("transaction_date"), "number": doc.get("po_no")}]}, ensure_ascii=False, default=str))
-    warnings = [] if seen["status"] == "new" else [seen.get("fact") or f"客户订单号 {doc.get('po_no')} 已记在 {'、'.join(seen['names'])}"]
+    warnings = await likely_recorded(erp, company=company, doctype=doctype, name=name, party=doc.get(party_field), goods=items,
+                                     day=doc.get("transaction_date"), number=doc.get("po_no"))
     lines = [{"item_code": row.get("item_code"), "item_name": row.get("item_name"), "qty": row.get("qty"),
               "uom": row.get("uom"), "rate": row.get("rate"), "amount": row.get("amount"),
               "warehouse": row.get("warehouse")} for row in items]
@@ -476,7 +482,7 @@ def movement_from_draft(action, draft: Mapping[str, Any]) -> dict:
         if row.get("serial_no"):
             line["serial_nos"] = str(row["serial_no"]).split()
         lines.append(line)
-    return {"record_type": action.record_type, "original": originals.pop(), "voucher": voucher, "lines": lines}
+    return {"record_type": action.record_type, "original": originals.pop(), "voucher": voucher, "tracking_no": draft.get("lr_no") or None, "lines": lines}
 
 
 # —— 手机扫码办事（第四期 4.1，所有者 12-18 拍板题 3A） ——

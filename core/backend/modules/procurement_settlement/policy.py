@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
-from datetime import date
 from types import SimpleNamespace
 from typing import Any, Callable
 
@@ -108,7 +107,6 @@ class ProcurementSettlementPolicy:
     ask_unstated_payment_method: bool = True
     # 两笔付款日子差几天以内，要核是不是同一笔。
     payment_duplicate_window_days: int = 3
-    subcontract_fee_link_start_date: date = date.min
     fee_outbounds: Callable[..., Any] = _no_fee_outbounds
     fee_agreement: Callable[..., Any] = _purchase_rules_missing
     purchase_stock_weights: Callable[..., Any] = _purchase_rules_missing

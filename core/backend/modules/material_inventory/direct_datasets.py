@@ -12,15 +12,15 @@ from backend.modules.platform.operations.public import (
 
 _SUBCONTRACTING_TYPES = ("Subcontracting Order", "Subcontracting Receipt")
 _AMENDABLE_TYPES = ("Stock Entry", "Stock Reconciliation", "Delivery Note")
-_CHILD_FIELDS = {
-    "Stock Entry": ("item_code", "s_warehouse", "t_warehouse", "qty", "uom", "stock_uom", "conversion_factor",
-                    "basic_rate", "set_basic_rate_manually", "allow_zero_valuation_rate", "is_finished_item", "expense_account"),
-    "Stock Reconciliation": ("item_code", "warehouse", "qty", "valuation_rate"),
-    "Delivery Note": ("item_code", "warehouse", "qty", "uom", "conversion_factor", "rate", "dn_detail", "against_sales_order",
-                      "so_detail", "allow_zero_valuation_rate"),
-}
-_COMMON_CHILD_FIELDS = ("batch_no", "serial_no", "use_serial_batch_fields", "bizhub_line_key")
-_EDITABLE = frozenset({"qty", "batch_no", "warehouse", "s_warehouse", "t_warehouse"})
+_EDITABLE = {"Stock Entry": frozenset({"qty", "batch_no", "s_warehouse", "t_warehouse"})}
+_EDITABLE["Stock Reconciliation"] = _EDITABLE["Delivery Note"] = frozenset({"qty", "batch_no", "warehouse"})
+_ROW_FIELDS = sorted(frozenset().union(*_EDITABLE.values()))
+# 修订照账本自带的“修订”整张照抄，只有这几样不带：系统栏；批次包跟着原单作废，新单按批号重建；开票进度由重开的销售单回写；
+# 搬迁单的旧单号只留在最初那张上，两张都带，按旧单号就认不出唯一一张。
+_NOT_COPIED = frozenset({
+    "name", "owner", "creation", "modified", "modified_by", "docstatus", "idx", "parent", "parentfield", "parenttype", "doctype",
+    "amended_from", "bizhub_source_key", "bizhub_prior_name", "serial_and_batch_bundle", "current_serial_and_batch_bundle", "per_billed", "billed_amt",
+})
 _REMARKS_SOURCE = "统一更正入口"
 
 
@@ -71,7 +71,7 @@ def _values(doc):
     return {"posting_date": str(day)[:10],
         **remarks,
         "stock_items": [
-        {"row": row["name"], **{key: row[key] for key in sorted(_EDITABLE) if key in row}}
+        {"row": row["name"], **{key: row[key] for key in _ROW_FIELDS if key in row}}
         for row in doc["items"]]}
 
 
@@ -79,7 +79,7 @@ def _row_updates(value, doctype, original_items):
     if not isinstance(value, list) or not value:
         raise BusinessEditError("请填写要改的明细行")
     found = {row["name"]: row for row in original_items}
-    allowed = _EDITABLE & set((*_CHILD_FIELDS[doctype], *_COMMON_CHILD_FIELDS))
+    allowed = _EDITABLE[doctype]
     updates = {}
     for row in value:
         name = row.get("row") if isinstance(row, dict) else None
@@ -99,24 +99,20 @@ def _row_updates(value, doctype, original_items):
     return updates
 
 
-def _replacement(doctype, doc, patch, updates):
-    # 为什么保留：运单号在运单栏（所有者 11-17 业务信息进正式栏），物流页按栏认单，重开不带就认不到。
-    header = ("company", "posting_time", "stock_entry_type", "purpose", "customer", "is_return", "return_against",
-              "remarks", "instructions", "expense_account", "cost_center", "supplier",
-              "process_loss_qty", "bizhub_reported_loss_g", "bizhub_correction_remarks", "bizhub_stock_waybill")
-    result = {key: doc[key] for key in header if key in doc}
-    result.update(posting_date=patch.get("posting_date", doc["posting_date"]), set_posting_time=1)
-    result["items"] = []
-    for old in doc["items"]:
-        row = {key: old[key] for key in (*_CHILD_FIELDS[doctype], *_COMMON_CHILD_FIELDS) if key in old}
+def _copied(doc):
+    return {key: [_copied(row) for row in value] if isinstance(value, list) else value
+            for key, value in doc.items() if key not in _NOT_COPIED and not key.startswith("_")}
+
+
+def _replacement(doc, patch, updates):
+    """整张照抄，只换要改的栏。为什么：原来手写一份要抄哪些栏，名单外的重开就丢，运单号、操作员、原领料都这么丢过（#5265）。"""
+    result = {**_copied(doc), "posting_date": patch.get("posting_date", doc["posting_date"]), "set_posting_time": 1}
+    for old, row in zip(doc["items"], result["items"], strict=True):
         if old.get("serial_and_batch_bundle") and not row.get("batch_no"):
             raise BusinessEditError("凭证用了批次包，请在 ERPNext 原生页面修订")
-        if doctype == "Stock Reconciliation" and old.get("allow_zero_valuation_rate"):
-            row["allow_zero_valuation_rate"] = old["allow_zero_valuation_rate"]
         row.update(updates.get(old["name"], {}))
         if row.get("batch_no") or row.get("serial_no"):
             row["use_serial_batch_fields"] = 1
-        result["items"].append(row)
     return result
 
 
@@ -166,7 +162,7 @@ async def _stock_plan(erp, doc, db, patch, *, reason, actor):
                      if row.get("serial_and_batch_bundle") in missing and not row.get("batch_no") else row
                      for row in doc["items"]]
             base_doc = {**doc, "items": items}
-    replacement = _replacement(doctype, base_doc, patch, updates) if patch is not None else None
+    replacement = _replacement(base_doc, patch, updates) if patch is not None else None
     stock_correction = None
     if replacement is not None and doctype == "Stock Entry":
         await ledger.check_stock_correction_after_reconciliation([doc], [replacement])
@@ -267,7 +263,7 @@ def stock_dataset():
         label_zh="库存凭证（ERPNext）", write_permissions=("inventory.write",),
         allowed_fields=frozenset({"posting_date", "remarks", "stock_items"}),
         field_kinds={"posting_date": "date", "remarks": "text", "stock_items": "text"},
-        row_field_kinds={"stock_items": {key: "number" if key == "qty" else "text" for key in sorted(_EDITABLE)}},
+        row_field_kinds={"stock_items": {key: "number" if key == "qty" else "text" for key in _ROW_FIELDS}},
         patch_row_fields={"stock_items": "row"},
         field_labels_zh={"posting_date": "过账日期", "stock_items": "明细（数量、批号、仓库）", "remarks": "更正说明"},
         owner_edit=_edit, owner_void=_edit, owner_replay=_replayed,

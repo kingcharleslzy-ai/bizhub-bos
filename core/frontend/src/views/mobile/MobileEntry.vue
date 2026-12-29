@@ -60,6 +60,7 @@ const lines = ref<EntryLine[]>([])
 const order = shallowRef<OpenOrder | null>(null)
 const orderRows = ref<OrderLine[]>([])
 const voucher = ref('')
+const trackingNo = ref('')
 const autoNo = ref(autoVoucher())
 const photos = ref<{ blob: Blob; name: string; sent: boolean }[]>([])
 const status = ref('')
@@ -124,6 +125,7 @@ function reset() {
   order.value = null
   orderRows.value = []
   voucher.value = ''
+  trackingNo.value = ''
   photos.value = []
   status.value = ''
   problem.value = ''
@@ -372,6 +374,7 @@ async function save() {
     } else {
       const movement = {
         record_type: scene.value.key as 'delivery' | 'purchase_receipt', original: order.value!.name, voucher: voucher.value.trim() || autoNo.value,
+        ...(trackingNo.value.trim() ? { tracking_no: trackingNo.value.trim() } : {}),
         lines: orderRows.value.filter(row => Number(row.qty) > 0).map(row => ({ line: row.line, qty: String(row.qty),
           ...(row.warehouse ? { warehouse: row.warehouse } : {}) })),
       }
@@ -397,9 +400,9 @@ function schedule() {
   pending.value = true
   saveTimer = window.setTimeout(() => { void save() }, 1200)
 }
-watch([lines, orderRows, () => form.party, () => form.date, voucher], () => {
+watch([lines, orderRows, () => form.party, () => form.date, voucher, trackingNo], () => {
   // 选了订单数量就带出来了：没填单号先不自动存，免得点开看看也留一张草稿；人点“存草稿”照存。
-  if (ready.value && (voucher.value.trim() || isOrderScene(scene.value!))) schedule()
+  if (ready.value && (voucher.value.trim() || trackingNo.value.trim() || isOrderScene(scene.value!))) schedule()
 }, { deep: true })
 
 async function handOver() {
@@ -533,7 +536,8 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
             </div>
             <FieldError :guard="guard" :name="`qty:${row.line}`" />
           </div>
-          <label class="m-entry__field">{{ scene.key === 'delivery' ? '送货单号或运单号' : '供应商送货单号' }}<input v-model="voucher" :placeholder="`不填就用 ${autoNo}`" /></label>
+          <label class="m-entry__field">{{ scene.key === 'delivery' ? '送货单号' : '供应商送货单号' }}<input v-model="voucher" :placeholder="`不填就用 ${autoNo}`" /></label>
+          <label class="m-entry__field">快递单号<input v-model="trackingNo" maxlength="140" placeholder="没走快递不用填" /></label>
         </MobileSection>
       </template>
 

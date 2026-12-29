@@ -11,7 +11,7 @@ import { itemName, searchLink, type LinkOption, type LinkTarget } from '@/erpnex
 
 // 搜不到就地新建：页面里现成的新建面板，照本人在账本里的权限。原来链去账本后台，那边只放管理员和财务主管进，别人一点就被送回首页（#5186）。
 const NativeDocEditPanel = defineAsyncComponent(() => import('@/erpnext/write/NativeDocEditPanel.vue'))
-const NEW: Partial<Record<LinkTarget, string>> = { Item: '新建货品', Customer: '新建客户', Supplier: '新建供应商', Warehouse: '新建仓库', Bank: '新建开户行' }
+const NEW: Partial<Record<LinkTarget, string>> = { Item: '新建货品', Customer: '新建客户', Supplier: '新建供应商', Warehouse: '新建仓库', Bank: '新建开户行', Account: '新建银行科目' }
 
 defineOptions({ inheritAttrs: false })
 
@@ -78,6 +78,8 @@ const options = computed<Option[]>(() => {
 })
 
 const missing = ref(false)
+// 挑银行账户记到哪个科目时，列得出来的常是微信、支付宝那几个，不等“搜不到”就让新建；别处挑科目（费用）不给建。
+const making = computed(() => props.doctype === 'Account' ? Boolean(props.money) : missing.value && Boolean(NEW[props.doctype]))
 const maker = ref<{ editable: boolean; denied: boolean; show: (seed: string) => void }>()
 function make() {
   open.value = false
@@ -153,12 +155,12 @@ watch(() => [props.modelValue, props.label] as const, () => { if (!open.value) q
       @update:open="onOpen"
       @focus="selectAll"
     >
-      <template v-if="missing && (maker?.editable || maker?.denied)" #footer>
-        <span v-if="maker.denied" class="entry-picker__new">请老板来建</span>
+      <template v-if="making && (maker?.editable || maker?.denied)" #footer>
+        <span v-if="maker.denied" class="entry-picker__new">{{ doctype === 'Bank' ? '请管理员来建' : '请老板来建' }}</span>
         <button v-else type="button" class="entry-picker__new" @mousedown.prevent @click="make">{{ NEW[doctype] }}</button>
       </template>
     </Combobox>
-    <NativeDocEditPanel v-if="missing && NEW[doctype]" ref="maker" quiet :doctype="doctype" :label="NEW[doctype]" @saved="made" />
+    <NativeDocEditPanel v-if="making" ref="maker" quiet :doctype="doctype" :label="NEW[doctype]" @saved="made" />
   </div>
 </template>
 

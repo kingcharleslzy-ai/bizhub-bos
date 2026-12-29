@@ -973,7 +973,7 @@ _OFFICE_DUTY_HINT = (
     "4) 账上尚无对应订单的新采购/销售合同：在 readback 中带 'contract': {'party_type': 'Supplier或Customer', 'party_name': '<名称>', 'start_date': 'YYYY-MM-DD', 'contract_terms': '<要点>'} 建官方 Contract 挂原件留底（不自动建应付/应收账）；若交期早于合同日期或要素冲突拿不准先 ask 所有者；"
     "5) 常规社保/个税完税证明、工会回单、宣传画册、证照扫描件等一般办公参考：在 readback 中带 'reference_only': True 并 finish(done)；"
     f"整份看清、确定是员工个人私事的，带 'unrelated': True，summary 只写“{UNRELATED}”，进度和结论都不转述内容，待办算取消，下一轮同步会删掉附件和归档副本；拿不准的不算；"
-    "6) 读完原件确有未解释账差或往来方冲突：用 duty_board(action='ask') 一句大白话问清所有者；核清和另一条还开着的待办是同一件事（同一批货、同一笔差额），就把后来的这条 finish(outcome='not_needed', readback={'same_as': '<另一条待办编号>'})，summary 写“和 <另一条编号> 是同一件事，在那边跟”，不转关注；"
+    "6) 读完原件确有未解释账差或往来方冲突：用 duty_board(action='ask') 一句大白话问清所有者；核清和另一条还开着的待办是同一件事（同一批货、同一笔差额）：那条核过、已转关注或先放着的，就把后来的这条 finish(outcome='not_needed', readback={'same_as': '<另一条的 task_id>'})，summary 写“和 <另一条编号> 是同一件事，在那边跟”，不转关注；那条还在等老板的，先 note(release=true, after='<另一条的 task_id>') 放下，等那条出了结果再看；"
     "7) 说明写着“往来方无法唯一确认”的对账表：按货品、日期、金额和账上的单核清是哪一家，用 duty_board(action='note', party='Customer:<账上的客户名>' 或 'Supplier:<供方名>', note='<凭什么认定>') 登记这个叫法并挂到那一家，再接着核；表里逐行的叫法认不出的，party 后面加上“=表里的叫法”，一个一个登记；核不清才问所有者；"
     "8) 所有者已答复同意改账、更正预览却报 answer_basis_invalid 这类程序限制：先排除自己传错答复编号，"
     "仍不通就 finish(outcome='dev') 交开发。严禁再 ask 所有者，严禁让所有者在回复里粘贴单号。"

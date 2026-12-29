@@ -319,7 +319,7 @@ _MOVEMENT_FIELDS = {
                "description": "new 新订单；change 改已有的订单（改数量、单价、交期，加一样，去掉一样）；cancel 整张不要了"},
     "goods_received": {**_TEXT, "enum": ["yes", "no", None], "description": "退的货到我们手上了没有：到了 yes，还没到 no，看不出留空"},
     "not_receipt": {**_TEXT, "enum": ["return_to_supplier", "subcontract", None],
-                    "description": "是收货就留空。我们退给供应商的货写 return_to_supplier；我们出料、送出去给别家加工的货或加工费写 subcontract；师傅、临时工来干活的工钱不是，留空"},
+                    "description": "是收货就留空。我们退给供应商的货写 return_to_supplier；我们出料、送出去给别家加工的货写 subcontract，加工费只有给这家加工方开过委外采购订单的才写；师傅、临时工来干活的工钱不是，留空"},
     "allowance_total": {**_NUMBER, "description": "整单一共少收多少钱；按件让的留空，写在行里"},
     "received_amount": {**_NUMBER, "description": "这张单上的货或活，当场收了多少钱；填了就别另交收款。赊着、月结留空；以前付的定金也留空，另交一条收款"},
     "paid_by": {**_TEXT, "description": "自己人先掏钱买的（“小陈垫的”），写垫钱的是谁；自己说“我垫的”就写发消息的人。公司付的、赊着的、没说的留空"},

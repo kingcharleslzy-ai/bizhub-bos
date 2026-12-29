@@ -139,8 +139,11 @@ export function pinpointPage(doctype: string, name: string, value: Record<string
     case 'Purchase Invoice':
       // 期初应付不在采购流水里（期初不算当年采购），原地弹单据卡。
       return value.is_opening === 'Yes' ? null : { path: '/procurement', query: { year, sel: `${doctype}:${name}` } }
-    case 'Purchase Order':
     case 'Purchase Receipt':
+      // 应付已经记全的收货单不在采购流水里（流水认应付单那一行），去了那页选不中，原地弹单据卡（#5268）。
+      if (Number(value.per_billed) >= 100) return null
+    // falls through
+    case 'Purchase Order':
       return { path: '/procurement', query: { year, sel: `${doctype}:${name}` } }
     case 'VAT Invoice':
       return value.direction === '进项' ? { path: '/procurement/invoices', query: { year, sel: name } } : null
@@ -165,13 +168,18 @@ export function sayOriginal(event: ActivityEvent, doc: Record<string, any>) {
 export interface VersionRow { name: string; owner: string; creation: string; data: string }
 export interface CommentRow { name: string; comment_email: string | null; comment_by: string | null; creation: string; content: string | null }
 
-/** 这张单谁改过、改了什么（ERPNext 自带修改记录）。 */
+/** 这张单谁改过、改了什么（ERPNext 自带修改记录）。跟着单子一起读：修改记录的列表只给系统管理员，看得到这张单的人照账本自带的单据页都看得到它的修改记录。 */
 export function useDocVersions(doctype: string, name: string) {
-  return useList<VersionRow>({
-    doctype: 'Version', fields: ['name', 'owner', 'creation', 'data'],
-    filters: { ref_doctype: doctype, docname: name }, orderBy: 'creation desc', limit: 20,
-    cacheKey: ['desktop-company-activity-versions', doctype, name],
+  const read = useReadResource<VersionRow[]>({
+    key: liveResourceKey('company-activity-versions', { doctype, name }), background: true,
+    fetcher: async () => {
+      // 单据页的原生取数口：带着 docs 时 frappe-ui 的 call 才把 docinfo 一起交回来。
+      const reply = await call<{ docinfo?: { versions?: VersionRow[] } }>('frappe.desk.form.load.getdoc', { doctype, name })
+      if (!reply?.docinfo) throw new Error('修改记录没读到')
+      return reply.docinfo.versions || []
+    },
   })
+  return reactive({ data: read.data, loading: read.initialLoading, error: read.error, reload: read.refresh })
 }
 
 /** 这张单上的评论（为什么改、读单留的话）。 */

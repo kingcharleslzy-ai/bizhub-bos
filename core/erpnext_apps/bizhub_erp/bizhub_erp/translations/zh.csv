@@ -44,3 +44,9 @@ Account {0} must be a non-group account of type Bank,{0} 不是银行类科目�
 Could not find {0},账上还没有这一项：{0}。跟助手说一声就能建，或自己在对应的表里加上再记
 Row #{0}: Rate must be same as {1}: {2} ({3} / {4}),第 {0} 行单价是 {3}，和前面那张单 {2} 上的 {4} 不一样。真变了的，到“定制 → 规则”关掉“保持同一单价”那一项；采购的再打开“收货成本跟着采购发票走”
 Row #{0}: Rate must be same as {1}: {2},第 {0} 行单价和前面那张单 {2} 不一样。真变了的，到“定制 → 规则”关掉“保持同一单价”那一项；采购的再打开“收货成本跟着采购发票走”
+失败,整批报废,Production Run
+exact_spec,指定规格,Processing Task
+mixed_specs,多规格,Processing Task
+thickness_only,只定厚度,Processing Task
+seed_cut,切种料,Processing Task
+unspecified,没写规格,Processing Task

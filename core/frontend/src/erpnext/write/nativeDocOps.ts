@@ -63,7 +63,7 @@ export function sayVatBusinessClassification(raw?: string | null): string {
 const editableKeys: Record<string, string> = {
   Customer: 'customer_name tax_id disabled customer_details', Supplier: 'supplier_name tax_id disabled supplier_details',
   Item: 'item_name item_group stock_uom disabled description', Warehouse: 'warehouse_name',
-  Employee: 'first_name date_of_joining', Bank: 'bank_name', 'Bank Account': 'account_name bank account bank_account_no',
+  Employee: 'first_name date_of_joining', Bank: 'bank_name', Account: 'account_name', 'Bank Account': 'account_name bank account bank_account_no',
   Batch: 'manufacturing_date description', 'Processing Task': 'business_date operation spec target_thickness_mm operator remarks',
   'Production Run': 'remarks', 'Subcontracting Order': 'title', Shipment: 'awb_number',
   'Stock Entry': 'posting_date supplier remarks', 'Stock Reconciliation': 'posting_date',
@@ -73,7 +73,7 @@ const editableKeys: Record<string, string> = {
 }
 const labels: Record<string, string> = {
   customer_name: '客户名称', supplier_name: '供应商名称', item_name: '货品名称', warehouse_name: '仓库名称', item_group: '货品分组', stock_uom: '库存单位',
-  first_name: '姓名', date_of_joining: '入职日期', bank_name: '开户行名称', account_name: '账户名称', bank: '开户行', account: '记到哪个科目',
+  first_name: '姓名', date_of_joining: '入职日期', bank_name: '开户行名称', account_name: '账户名称', bank: '开户行', account: '记到哪个科目', bank_account_no: '银行账号',
   disabled: '启停状态', tax_id: '税号', customer_details: '客户备注', supplier_details: '供应商备注',
   manufacturing_date: '生产/入库日期', description: '批次备注说明', title: '订单标题', awb_number: '快递单号', posting_date: '过账日期',
   lr_no: '快递运单号', lr_date: '寄件日', transporter_name: '承运方', supplier: '供应商', invoice_no: '税票号',
@@ -153,14 +153,20 @@ const DRAFTS: Record<string, [settings: string, defaults: string[], blank: Row]>
   Warehouse: ['', [], { warehouse_name: '' }],
   Employee: ['', [], { first_name: '', date_of_joining: '', status: 'Active' }],
   Bank: ['', [], { bank_name: '' }],
+  // 只用来给银行账户开科目：挂在账本自带的银行科目那一组下面。
+  Account: ['', [], { account_name: '', account_type: 'Bank', is_group: 0 }],
   'Bank Account': ['', [], { account_name: '', bank: '', account: '', bank_account_no: '', is_company_account: 1 }],
 }
 export const canCreate = (dt: string) => Object.prototype.hasOwnProperty.call(DRAFTS, dt)
 export async function newDraft(doctype: string): Promise<NativeDoc> {
   const [settings, defaults, blank] = DRAFTS[doctype]!
   const set = settings ? await call<Record<string, string> | null>('frappe.client.get_value', { doctype: settings, fieldname: defaults }).catch(() => null) : null
-  return { doctype, name: '', modified: '', docstatus: 0, ...blank, ...Object.fromEntries(defaults.filter(key => set?.[key]).map(key => [key, set![key]])),
-    ...(['Warehouse', 'Employee', 'Bank Account'].includes(doctype) && { company: erpnextBoot.value?.default_company }) }
+  const company = erpnextBoot.value?.default_company
+  const group = doctype === 'Account' ? (await call<{ name: string } | null>('frappe.client.get_value', { doctype, fieldname: 'name',
+    filters: { company, account_type: 'Bank', is_group: 1, disabled: 0, root_type: 'Asset' } }))?.name : undefined
+  if (doctype === 'Account' && !group) throw Error('科目表里没有银行科目那一组，请管理员先在科目表里加上。')
+  return { doctype, name: '', modified: '', docstatus: 0, ...blank, ...(group && { parent_account: group }), ...Object.fromEntries(defaults.filter(key => set?.[key]).map(key => [key, set![key]])),
+    ...(['Warehouse', 'Employee', 'Account', 'Bank Account'].includes(doctype) && { company }) }
 }
 
 const inputTypes: Record<string, Field['type']> = { Data: 'text', Date: 'date', Datetime: 'datetime-local', Int: 'integer',
@@ -200,7 +206,7 @@ export function fields(doc: NativeDoc, bundle: Layout[], values: Record<string, 
       if (extra && !doc[key]) problem = '单据含暂不支持的必填栏，请交管理员核对。'
       continue
     }
-    const baseLabel = doc.doctype === 'Item' && key === 'description' ? '规格说明' : labels[key]
+    const baseLabel = doc.doctype === 'Item' && key === 'description' ? '规格说明' : doc.doctype === 'Account' && key === 'account_name' ? '科目名称（如：建行一般户）' : labels[key]
     const f: Field = { key, label: baseLabel || meta.label || key, type, extra, link,
       remarks: ['customer_details','supplier_details','remarks','user_remark'].includes(key), ...configured }
     if (key === 'target_thickness_mm') Object.assign(f, { min: 0, step: '0.01' })
@@ -453,6 +459,9 @@ const tableTypes = new Set(['Table', 'Table MultiSelect'])
 const internalTypes = new Set(['Password', 'HTML', 'Button', 'Code', 'JSON'])
 const numericTypes = new Set(['Currency', 'Float', 'Int', 'Percent'])
 const textTypes = new Set(['Text Editor', 'Small Text', 'Long Text', 'Text'])
+// 选择栏的取值，和普通文字栏里存的程序词（一个小写英文词或下划线连着的，如加工任务的需求类别），都过账本那份译名表；照存的词摆出来员工看不懂（#5196）。
+const isLedgerWord = (field: { fieldtype: string }, value: unknown): value is string => typeof value === 'string'
+  && (field.fieldtype === 'Select' || field.fieldtype === 'Data' && /^[a-z]{3,}(?:_[a-z]+)*$/.test(value))
 const batchKeys = new Set(['batch', 'batch_no', 'crystal_batch'])
 const statusLinkOptions = new Set(['DocType', 'Stock Entry Type'])
 
@@ -535,7 +544,7 @@ export function useNativeDocContents(doctype: string, name: string) {
     }
     for (const [row, rowType] of rows) {
       for (const field of fieldsByType.value.get(rowType)?.values() || []) {
-        if (field.fieldtype === 'Select') add(rowType, row[field.fieldname])
+        if (isLedgerWord(field, row[field.fieldname])) add(rowType, row[field.fieldname])
       }
     }
     const results = await Promise.all([...byType].map(async ([context, list]) =>
@@ -598,7 +607,7 @@ export function useNativeDocContents(doctype: string, name: string) {
         // ERPNext 仓库名自带“ - 公司缩写”后缀，给人看只留仓库名；自带的英文仓名（Stores 这类）说中文。
         : field.options === 'Warehouse' ? safeText(displayLedgerName(String(value).replace(/ - [^\s-]+$/, '')))
         : field.options?.endsWith(' Group') ? safeText(displayLedgerName(String(value)))
-        : field.fieldtype === 'Select' ? safeText(saySelect(rowType, String(value)))
+        : isLedgerWord(field, value) ? safeText(saySelect(rowType, value))
         : (fieldname === 'status' || fieldname === 'tracking_status'
           || fieldname === 'carrier' || statusLinkOptions.has(field.options || ''))
           ? safeText(sayStatus(String(value)))

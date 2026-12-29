@@ -374,13 +374,30 @@ export const applyWorkItemAction = (data: WorkItemActionInput & { expected_previ
 // 通用直投（Wave 1，#4279 的正式口）：本人登录投原件，后端按“本人＋请求号”认同一次投递，断网重发复用原请求号不重投。
 // 回执只说收到了几件、下一步，不代表入库或记账。
 export interface SubmissionReceipt { receipt: number; communication: string; item_count: number; media_status: string; next_action: string }
+/** 投一次的结果，后台一处判好（submission_results.py）；页面照 lines 一行一行显示，不自己猜。 */
 export interface SubmissionDetail {
   receipt: number
   communication: string
-  status: string
-  /** 还在排队的：前面还有几张没读。 */
-  ahead?: number | null
   source: { media?: { index: number; filename: string; bytes: number }[]; media_status?: string; note?: string; received_at?: string } | null
+  /** 这一次收了几件。 */
+  received: number
+  lines: SubmissionLine[]
+  /** 几件记成几张对不上时的一句说明。 */
+  note: string
+  /** 没接上能看图的大模型。 */
+  needs_reader: boolean
+  /** 还在读：过几秒再看；null 是不用盯着，有变动会推送。 */
+  check_again: number | null
+}
+export interface SubmissionLine {
+  state: 'reading' | 'ask' | 'waiting' | 'done' | 'none' | 'failed'
+  word: string
+  text: string
+  /** 工作台上的那一件，点过去回答。 */
+  key?: string
+  /** 记成的那张单；看不了的不给。 */
+  doctype?: string
+  name?: string
 }
 const SUBMISSION_TIMEOUT_MS = 300000 // 一次最多 40 MB，手机信号差时两分钟交不完
 export const submitOriginals = (form: FormData) =>
@@ -389,6 +406,7 @@ export const submitOriginals = (form: FormData) =>
 export const recallSubmission = (requestId: string) =>
   api.post<SubmissionReceipt>(`/api/message-platform/submissions/${encodeURIComponent(requestId)}/recall`)
     .then(invalidatedAfterWrite)
+export const getMySubmissions = () => api.get<{ items: SubmissionDetail[]; more: boolean }>('/api/message-platform/submissions')
 export const getSubmission = (receipt: number) => api.get<SubmissionDetail>(`/api/message-platform/submissions/${receipt}`)
 // 原生库存余额 / 流水（ERPNext 自带 Stock Balance、Stock Ledger，按本人权限）：后端分清未开账、无权、读取失败和真有账。
 export type NativeStockReport = 'balance' | 'ledger'
@@ -714,7 +732,7 @@ export interface EntryBoot {
   supervisors: { user: string; name: string }[]; strip_taxes: boolean; request_id: string
 }
 export interface EntryDraft { doctype: string; name: string; modified: string; docstatus: number; owner?: string; grand_total?: number; currency?: string; lines?: number }
-export interface EntryMovement { record_type: 'delivery' | 'purchase_receipt'; original: string; voucher: string; lines: { line: string; qty: string; warehouse?: string; batch_no?: string }[] }
+export interface EntryMovement { record_type: 'delivery' | 'purchase_receipt'; original: string; voucher: string; tracking_no?: string; lines: { line: string; qty: string; warehouse?: string; batch_no?: string }[] }
 const ENTRY_TIMEOUT_MS = 60000
 const entryPost = <T>(path: string, data: unknown = {}) =>
   api.post<T>(`/api/entry/${path}`, data, { timeout: ENTRY_TIMEOUT_MS }).then(response => response.data)
@@ -735,7 +753,7 @@ export const previewEntryFulfillment = (movement: EntryMovement) => entryPost<Re
 export const saveEntryFulfillmentDraft = (movement: EntryMovement, expected_preview_hash: string) =>
   entryWrite<Record<string, any>>('fulfillment/draft', { movement, expected_preview_hash })
 export const reviewEntryFulfillment = (data: { record_type: string; name: string }) => entryPost<Record<string, any>>('fulfillment/review', data)
-export const applyEntryFulfillment = (data: { record_type: string; name: string; expected_preview_hash: string }) =>
+export const applyEntryFulfillment = (data: { record_type: string; name: string; expected_preview_hash: string; acknowledge_warnings: boolean }) =>
   entryWrite<Record<string, any>>('fulfillment/apply', data)
 // —— 手机扫码办事（第四期 4.1，后端 backend/modules/entry/router.py 的 /api/entry/scan/*） ——
 export type ScanSceneKey = 'transfer' | 'job_card' | 'quality'

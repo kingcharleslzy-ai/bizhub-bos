@@ -125,6 +125,10 @@ export async function itemDefaults(scene: EntryScene, line: EntryLine, party: st
   return details
 }
 
+/** 这件货在这个仓里还有货的批次：官方开单时选批次的那个查询，带余量。 */
+export const batchesIn = (item_code: string, warehouse: string) => call<LinkOption[]>('frappe.desk.search.search_link', {
+  doctype: 'Batch', txt: '', query: 'erpnext.controllers.queries.get_batch_no', filters: { item_code, warehouse, is_inward: false }, page_length: 100 })
+
 /** 扫码：官方 scan_barcode，认条码、批号、序列号。 */
 export async function scanBarcode(value: string) {
   const found = await call<Record<string, any>>('erpnext.stock.utils.scan_barcode', { search_value: value })

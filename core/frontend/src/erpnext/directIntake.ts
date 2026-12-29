@@ -3,9 +3,9 @@
 // 同一次投递认同一个请求号：网断了、没拿到回执点“重试”时复用原请求号，后端按“本人＋请求号”认出是同一批，不会重投；
 // 换了文件才换新请求号。
 import * as profilePage from '@bizhub-desktop-profile/pageConfig'
-import { computed, ref, shallowRef } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import {
-  getSubmission, liveRead, liveResourceKey, recallSubmission, submitOriginals, type SubmissionReceipt,
+  getMySubmissions, getSubmission, liveRead, liveResourceKey, recallSubmission, submitOriginals, type SubmissionDetail, type SubmissionReceipt,
 } from '@/api'
 import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { hasPermission, isAuthenticated } from '@/stores/auth'
@@ -139,31 +139,18 @@ onErpnextSessionReset(() => {
   error.value = ''
 })
 
-/** 回执最上面那句：还没读的说“已收到，等待读单”，读过了照最新的读单状态说。 */
-export function receiptHeadline(receipt: SubmissionReceipt | null, status = ''): string {
-  if (!receipt) return ''
-  if (receipt.media_status === 'recalled') return '已撤回'
-  if (receipt.media_status !== 'ready') return '原件没收齐'
-  return status && status !== 'agent_pending' ? SUBMISSION_STATUS_LABELS[status] || '处理中' : '已收到，等待读单'
-}
-
 // ---- 收件详情 ----
 export const MOVEMENT_LABELS: Record<string, string> = {
   purchase_receipt: '采购收货', delivery: '销售发货', sales_return: '销售退货', allowance: '销售折让', waybill: '补快递单号',
   sales_order: '客户订单', purchase_order: '采购订单', sales_payment: '客户收款', procurement_payment_evidence: '对外付款',
   issued_invoice: '开出的发票', received_invoice: '收到的发票', account_statement: '对账单',
 }
-export const SUBMISSION_STATUS_LABELS: Record<string, string> = {
-  pending: '没读完', agent_pending: '等待读单', pending_review: '要人确认，在待办里点', imported: '已入账', parsed: '已读完', reviewed: '已办完',
-  skipped: '不用记', recalled: '已撤回', recalled_review: '已撤回',
-}
-
 /** 读单一次一张：在排队的说清前面还有几张，免得以为坏了又投一次。没在排队的回空。 */
 export const queueWord = (ahead?: number | null, gap = '') => (ahead == null ? '' : gap ? '等接上大模型' : ahead ? `前面还有 ${ahead} 张` : '轮到这一张了')
 
 /** 读单没接上能看图的大模型时照实说一句；接上了、读不到都回空。为什么：没接上排多久都不会读，写“轮到这一张了”是骗人（#5011）。
- *  认连接器页那份“读单用哪一家”；看不了连接器的（财务）认开箱进度里的“读单模型”，`told` 是投单回执当时说的。 */
-export function useReaderGap(watching: () => boolean, told: () => boolean = () => false) {
+ *  认连接器页那份“读单用哪一家”；看不了连接器的（财务）认开箱进度里的“读单模型”。 */
+export function useReaderGap(watching: () => boolean) {
   const status = liveRead('/api/ops/external-sync/status')
   const sees = () => hasPermission('operations.read')
   const hub = useReadResource({ key: () => DIRECT_INTAKE_DECLARED && watching() && sees() ? status.key : null, fetcher: status.fetcher, background: true })
@@ -172,23 +159,41 @@ export function useReaderGap(watching: () => boolean, told: () => boolean = () =
   const gap = computed(() => {
     const uses = hub.data.value?.data?.connector_hub?.model_use as { what: string }[] | undefined
     const lacking = sees() ? uses && !uses.some(use => use.what === '读单')
-      : told() || setup.progress.value?.steps.some(step => step.missing.includes('读单模型'))
+      : setup.progress.value?.steps.some(step => step.missing.includes('读单模型'))
     return lacking ? `单子收好了，接上能看图的大模型才会读${canConnect.value ? '' : '，请管理员接上'}。` : ''
   })
   return { gap, canConnect, refresh: hub.refresh }
 }
 
-/** 这一批读到哪了：交完就读一次，账本里的收件一有变化再读。 */
-export function useSubmissionDetail(receipt: () => number | undefined) {
-  const read = useReadResource({
-    key: () => receipt() ? liveResourceKey('submission', { receipt: receipt() }) : null,
-    fetcher: () => getSubmission(receipt()!), background: true, readOptions: { ttlMs: 0 },
+// ---- 投完走到哪一步：投单窗口、首页、工作台、手机都照后台判好的那一份说 ----
+/** 还在读的隔几秒再看；第一次没读到的也自己再读。没办完的（等人定、没读成）靠账本推送，全办完了就都不盯，不空查账。 */
+function useProgress<T>(key: () => string | null, fetcher: () => Promise<T>, results: (value: T) => SubmissionDetail[]) {
+  const read = useReadResource({ key, fetcher, background: true, readOptions: { ttlMs: 0 } })
+  const open = computed(() => canDirectIntake.value && Boolean(read.data.value)
+    && results(read.data.value!).some(item => item.lines.some(line => line.state !== 'done' && line.state !== 'none')))
+  useDocumentUpdates(['Communication', 'ToDo', 'Comment'], open, read.refresh)
+  let since = Date.now()
+  // 重读一开始，失败提示就会撤下；一次都没读到过的，提示留到读到为止，不一闪一闪。
+  const missed = ref(false)
+  watch([read.data, read.error, key], ([data, error, at], [, , before]) => {
+    since = Date.now()
+    missed.value = data === undefined && (missed.value && at === before || Boolean(error))
   })
-  // 投的人多半没有收件读权，收不到收件的变动；停下来问时开的待办谁都收得到。
-  useDocumentUpdates(['Communication', 'ToDo'], canDirectIntake, read.refresh)
-  return {
-    detail: computed(() => read.data.value?.data), refresh: read.refresh,
-    loading: computed(() => read.initialLoading.value || read.refreshing.value),
-    error: computed(() => read.error.value ? failureText(read.error.value, '收件详情没读到') : ''),
-  }
+  const timer = window.setInterval(() => {
+    if (document.visibilityState !== 'visible' || !key() || read.initialLoading.value || read.refreshing.value) return
+    const waits = read.data.value ? results(read.data.value).flatMap(item => item.check_again ?? []) : [5]
+    if (waits.length && Date.now() - since >= Math.min(...waits) * 1000) void read.refresh()
+  }, 1000)
+  onScopeDispose(() => window.clearInterval(timer))
+  return { data: read.data, refresh: read.refresh, missed }
 }
+
+/** 刚投的这一次。 */
+export const useSubmissionDetail = (receipt: () => number | undefined) => useProgress(
+  () => receipt() ? liveResourceKey('submission', { receipt: receipt() }) : null,
+  async () => (await getSubmission(receipt()!)).data, value => [value])
+
+/** 本人这一天里投的。 */
+export const useMySubmissions = () => useProgress(
+  () => canDirectIntake.value ? liveResourceKey('submissions') : null,
+  async () => (await getMySubmissions()).data, value => value.items)

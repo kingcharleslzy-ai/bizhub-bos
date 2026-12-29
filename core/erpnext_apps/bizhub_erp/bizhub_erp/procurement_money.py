@@ -545,6 +545,29 @@ def _by_hand(lines, request, review):
 	return seen if seen["status"] == "ask" else None, hand
 
 
+def _without_order(fresh, denied):
+	"""登记过的加工费没写哪张委外单（``without_order``），又要新开应付的：不看哪天、多少钱，一律先停下来，一条消息只问一次，逐行列出账上这家同样货、同样数的应付。
+	为什么：对账单把记过的加工费又列一遍，消息和日期都对不上，照开就记两遍（拿真账试，两份多开 39 张，#5224）；同样的片数每个月都有，程序认不定，看原文的人定。
+	``orders`` 记着问的是哪家：账上一张像的都没有时，答过“照记”也要认得出。"""
+	books, said, names, parties = {}, [], [], []
+	for index, line in fresh:
+		key = (line["supplier"], line["item_code"])
+		if key not in books:
+			books[key] = frappe.get_all(INVOICE, {"docstatus": 1, "is_return": 0, "company": _company(), "supplier": key[0], "items.item_code": key[1]},
+				["name", "posting_date", "items.qty as qty", "items.uom as uom", "items.amount as amount"], order_by="posting_date desc")
+		like = min((row for row in books[key] if row.uom == line["uom"] and flt(row.qty) == flt(line["qty"])), key=lambda row: cents(row.amount) != cents(line["amount"] or 0), default=None)
+		if like:
+			books[key].remove(like)
+			names.append(like.name)
+		parties.append(key[0])
+		said.append(f"{index + 1}. {line.get('description') or line['item_name']} {flt(line['qty']):g} {line['uom']} {flt(line['amount']):,.2f} 元，"
+			+ (f"像 {like.name}（{like.posting_date}，{like.amount:,.2f} 元）" if like else "账上没有同样数的"))
+	return None if {*names, *parties} <= {*denied} else {
+		"status": "ask", "kind": "alike", "doctype": INVOICE, "names": [*dict.fromkeys(names)], "orders": [*dict.fromkeys(parties)], "other": True, "numbered": False,
+		"fact": "加工费没写是哪张委外单，先没记。和账上这家已有的应付逐行比：\n" + "\n".join(said) + "\n",
+		"then": "看原文和这几张单：是对账单、是已经记过的那几趟，点“不入账”；只漏了几行，说清是哪几行，只补那几行；有委外单的，说清是哪张；都没记过、也没有委外单可挂，点“按原样入账”。"}
+
+
 def _line_actions(line, request, ref, candidates, claimed, review):
 	"""一行采购的动作。最后一项为真＝这行是原样再交的旧话（见 ``_superseded``），零写入，以后来的决定为准。"""
 	received = line.get("received")
@@ -635,7 +658,7 @@ def _line_actions(line, request, ref, candidates, claimed, review):
 		actions[-1]["attachments"] = request.get("attachments")
 	elif old and _same_line(old, doc, row):
 		target = old.name
-	elif not old and doctype == INVOICE and (booked := _booked_fees(doc, row)):
+	elif not old and doctype == INVOICE and not line.get("without_order") and (booked := _booked_fees(doc, row)):
 		# 单价一样、片数等于其中任意几趟加起来的就认作已记；对不上交人核对，都不再开一张
 		sums, target = {0.0}, max(booked, key=lambda item: flt(item.qty) == flt(row["qty"])).name
 		for item in booked:
@@ -757,7 +780,7 @@ def put_purchase_lines(payload=None):
 	# 来源身份在账上没有自己的行，两次提交的供应方也可能读得不一样，所以锁本账公司这一行（同收付款锁账户、交单锁客户的做法）。
 	frappe.db.get_value("Company", _company(), "name", for_update=True)
 	actions, links, known, vat_actions, seen, superseded = [], [], {}, {}, set(), []
-	candidates, claimed, review, kept = {}, set(), {}, []
+	candidates, claimed, review, kept, fresh = {}, set(), {}, [], []
 	asked, hand = _by_hand(lines, request, review)
 	if asked:
 		return {**asked, "docs": {}}
@@ -775,8 +798,12 @@ def put_purchase_lines(payload=None):
 			superseded.append(ref)
 			continue
 		kept.append((doctype if not target.startswith("$") else None, target))
+		if line.get("without_order") and any(action.get("ref") == ref and action["op"] == "submit" for action in planned):
+			fresh.append((index, line))
 		linked = _line_links(line, doctype, target, vat_actions)
 		(links if line.get("pay_from") else actions).extend(planned + linked)
+	if asked := fresh and _without_order(fresh, request.get("distinct_from") or ()):
+		return {**asked, "docs": {}}
 	if review:
 		risk_code, error = next(iter(review.values()))
 		return {"status": "needs_review", "docs": {}, "created": 0, "risk_code": risk_code, "error": error,

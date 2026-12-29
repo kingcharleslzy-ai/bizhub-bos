@@ -111,6 +111,7 @@ class FulfillmentRefIn(BaseModel):
     record_type: str = Field(max_length=40)
     name: str = Field(min_length=1, max_length=140)
     expected_preview_hash: str = Field(default="", max_length=64)
+    acknowledge_warnings: bool = False
 
 
 def _action(record_type: str):
@@ -304,7 +305,12 @@ async def _review_draft(erp, action, name: str) -> tuple[Any, dict, dict]:
         except LedgerError as exc:
             if exc.status_code != 403:  # 这个账号看不了库存就不先说，账本提交时照样会拦。
                 raise
-    return request, draft, {**preview, "name": name, "draft_modified": draft.get("modified"), "problems": problems,
+    # 没填单号时页面自编一个，换张表就换号，按号认不出同一批；别人存着没入账的草稿也算（#5250）。
+    warnings = await service.likely_recorded(
+        erp, company=settings.erpnext_company, doctype=action.target, name=name, goods=draft.get("items") or [],
+        party=draft.get("supplier" if action.target == "Purchase Receipt" else "customer"), day=draft.get("posting_date"),
+        number=request.voucher, waybill=request.tracking_no)
+    return request, draft, {**preview, "name": name, "draft_modified": draft.get("modified"), "problems": problems, "warnings": warnings,
                             "movement": request.canonical()}
 
 
@@ -326,6 +332,8 @@ async def entry_fulfillment_apply(payload: FulfillmentRefIn, claims=Depends(requ
             raise HTTPException(409, detail={"message": "草稿或原单在预览之后有变化，请重新预览", "current": current})
         if problems:
             raise HTTPException(409, detail={"message": "；".join(problems[:5]), "current": current})
+        if current["warnings"] and not payload.acknowledge_warnings:
+            raise HTTPException(409, detail={"message": "可能重复，请确认后再入账", "current": current})
         grant = await erp.read_method_get("frappe.client.has_permission", doctype=action.target, docname=payload.name,
                                           perm_type="submit")
         if not (isinstance(grant, dict) and grant.get("has_permission")):

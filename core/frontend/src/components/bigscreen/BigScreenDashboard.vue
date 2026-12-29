@@ -246,7 +246,6 @@ const touchTitle = computed(() => String(props.payload?.title || '').replace(/�
 const selectedModule = computed(() => modules.value.find((item) => item.key === selectedKey.value) || null)
 const primaryMailTask = computed(() => mailRecentTasks.value[0] || null)
 const mailSync = computed(() => messagePlatformSummary.value.mail_sync || {})
-const rawMailSync = computed(() => (mailSync.value.raw_mail_sync as Record<string, unknown>) || {})
 const factReportSync = computed(() => (mailSync.value.fact_report_sync as Record<string, unknown>) || {})
 // 邮件待读＝值班台清单里还开着的邮件行数（待审、待回复；后端按同一份清单给），大屏不另算。
 // “需要你看”里的待确认只认值班台在问的，和工作台“要你处理的”同一份。
@@ -670,11 +669,11 @@ function logisticsDetail(fallback?: string) {
   return compactHealthDetail(fallback, 44)
 }
 
-function mailLatestText() {
+function mailLatestText(lastSync?: string | null) {
   const task = primaryMailTask.value
-  const syncedAt = formatDateTime(rawMailSync.value.latest_mail_synced_at || mailSync.value.latest_mail_synced_at || mailSync.value.latest_mail_imported_at)
+  const syncedAt = formatDateTime(lastSync)
   const receivedAt = formatDateTime(mailSync.value.latest_mail_received_at)
-  const syncText = syncedAt ? `最近同步 ${syncedAt}` : '暂无同步时间'
+  const syncText = syncedAt ? `最近同步 ${syncedAt}` : ''
   const receiveText = receivedAt ? `最近邮件 ${receivedAt}` : '暂无最近邮件'
   const factWarning = factReportSync.value.status === 'warning' ? cfg.value.mail.factReportStale : ''
   const time = formatDateTime(task?.received_at)
@@ -783,10 +782,11 @@ const touchHealthItems = computed<TouchHealthItem[]>(() => {
       title: '邮件',
       category: '邮件哨兵',
       value: `待读 ${formatCount(mailNoticeCount.value)}`,
-      detail: statusAwareHealthDetail(mailStatus, mailCoverage?.detail || mailAlert?.message, mailLatestText()),
+      detail: statusAwareHealthDetail(mailStatus, mailCoverage?.detail || mailAlert?.message, mailLatestText(mailCoverage?.last_success_at)),
       status: mailStatus,
       route: '/messages/review?channel=mail&status=pending',
-      collectedAt: touchCollectedText(rawMailSync.value.latest_mail_synced_at || mailSync.value.latest_mail_synced_at || mailSync.value.latest_mail_imported_at),
+      // 取同步任务上次成功的时刻：邮件那边记的是最后一封收进来的时间，几天没来信看着像同步停了（#5196）。
+      collectedAt: touchCollectedText(mailCoverage?.last_success_at),
     },
     {
       key: 'attendance',

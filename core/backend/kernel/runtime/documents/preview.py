@@ -11,7 +11,7 @@ from typing import Any, AsyncIterator, Iterator
 
 _PREVIEW_ONLY: ContextVar[bool] = ContextVar("bizhub_preview_only", default=False)
 _READ_REQUEST: ContextVar[dict[str, Any] | None] = ContextVar("bizhub_read_request_cache", default=None)
-_LEDGER_ROUND: ContextVar[dict[str, dict[Any, str]] | None] = ContextVar("bizhub_ledger_read_round", default=None)
+_LEDGER_ROUND: ContextVar[dict[str, dict[Any, Any]] | None] = ContextVar("bizhub_ledger_read_round", default=None)
 _CURRENT_NAMES: ContextVar[bool] = ContextVar("bizhub_current_names", default=False)
 
 
@@ -83,7 +83,7 @@ async def ledger_read_round() -> AsyncIterator[None]:
 
     为什么：十几行的单子逐行核对，同一份目录、余额会反复问几十遍，单子越长越慢（#5201）。
     每一步都从空白现取，不沿用外面或前一步的；发出一次写就全部作废；这一步办完就丢，还没停的后台活也用不到。"""
-    memo: dict[str, dict[Any, str]] = {"seen": {}}
+    memo: dict[str, dict[Any, Any]] = {"seen": {}}
     token = _LEDGER_ROUND.set(memo)
     try:
         yield
@@ -105,7 +105,7 @@ async def past_ledger_read_round() -> AsyncIterator[None]:
         _LEDGER_ROUND.reset(token)
 
 
-def ledger_round_reads() -> dict[Any, str] | None:
+def ledger_round_reads() -> dict[Any, Any] | None:
     return (_LEDGER_ROUND.get() or {}).get("seen")
 
 

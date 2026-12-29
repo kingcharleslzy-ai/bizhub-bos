@@ -56,6 +56,8 @@ const probing = ref(false)
 const canEdit = computed(() => getCurrentAccessProfile().roles.includes('admin'))
 // 换模型和填钥匙只认系统管理员。
 const canRoute = computed(() => canEdit.value && deskRole.value === 'System Manager')
+// 报错日志账本只给系统管理员看，别人打开设备间不去读，也不写“没读到”。
+const canReadErrors = computed(() => deskRole.value === 'System Manager')
 
 // 老板另加的助手：编号带前缀，和后端活动、用量同一个写法。
 const OWN = 'assistant:'
@@ -71,7 +73,7 @@ watch(() => [route.query.agent, route.query.tab], ([agent, tab]) => {
 // 运行状态和推送记录（原运行预警）：推送记录只在总管室卡开着时读，报错日志只在设备间卡开着时读。
 const board = useOpsBoard({
   pushOn: () => openId.value === SUPERVISOR_ID,
-  errorsOn: () => openId.value === 'models',
+  errorsOn: () => openId.value === 'models' && canReadErrors.value,
   pushType: () => String(route.query.type ?? ''),
 })
 board.selectedKey.value = String(route.query.sel ?? '')
@@ -323,7 +325,7 @@ const usageRows = computed(() => (overview.value?.usage.rows || []).filter((row)
           <h3>运行状态<small v-if="board.checkedAt.value">{{ board.when(board.checkedAt.value) }}</small>
             <UiButton class="agent-team__more" variant="link" :to="{ query: { history: 'system' } }">以前的告警</UiButton></h3>
           <p v-if="board.loading.value && !board.loaded.value" class="agent-team__muted">正在读取</p>
-          <OpsStatusList v-else :board="board" :groups="board.deviceGroups.value" show-errors />
+          <OpsStatusList v-else :board="board" :groups="board.deviceGroups.value" :show-errors="canReadErrors" />
           <p v-if="board.syncError.value" class="agent-team__muted">{{ board.syncError.value }}，只列了运行检查里的几项。</p>
         </section>
       </ModelRoomCard></UiCard>

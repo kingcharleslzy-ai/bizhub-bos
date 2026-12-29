@@ -33,7 +33,7 @@ export const taxReadable = computed(() => hasPermission('sales.read') || hasPerm
 interface TaxMatch {
   direction: TaxDirection
   ticket_without_invoice: { vat_invoice: string; invoice_no: string; unallocated: string }[]
-  invoice_without_ticket: { invoice: string; currency: string; unmatched: string }[]
+  invoice_without_ticket: { invoice: string; label?: string; currency: string; unmatched: string }[]
   fully_allocated_invoices: number
   unallocated_ticket_total: string
   unmatched_invoice_total_by_currency: Record<string, string>

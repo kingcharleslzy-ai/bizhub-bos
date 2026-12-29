@@ -87,6 +87,8 @@ class ModelSpec:
     # 只控制总管的思考展示。未声明的型号只展示查账进度，工具往返仍保留模型原文。
     # Kimi K3.1 Pro 不声明：12-25 样板机上存的 49 段思考里 29 段是英文，客户看不懂（#4795）。
     chinese_reasoning: bool = False
+    # 认“按原尺寸看”（detail=original）。只给比过的会员主力开：没试过的型号可能报 400，按量那把会多花钱（#5228）。
+    original_detail: bool = False
 
 
 # 全站思考等级的单一事实源：每档中文名与语义深度顺位（xhigh 与 max 同处“最深”档位，跨厂商切模型平滑对应）。
@@ -120,7 +122,8 @@ DEFAULT_SUPERVISOR_DEEPSEEK_MODEL = "deepseek-v4-pro"
 # 可选模型（另按美国网关实际列出的 GPT、Gemini 对话型号补充）。标签只写能力，不写评价。
 MODELS: tuple[ModelSpec, ...] = (
     ModelSpec("gpt-6.3-astra", "GPT-6.3 Astra", "us_gateway", ("深度推理", "多模态认图", "工具调用"), True, efforts=_GPT_EFFORTS),
-    ModelSpec("gpt-6.2-sol", "GPT-6.2 Sol", "us_gateway", ("深度推理", "多模态认图", "工具调用"), True, efforts=_GPT_EFFORTS),
+    ModelSpec("gpt-6.2-sol", "GPT-6.2 Sol", "us_gateway", ("深度推理", "多模态认图", "工具调用"), True, efforts=_GPT_EFFORTS,
+              original_detail=True),
     ModelSpec("gpt-6.1-sol", "GPT-6.1 Sol", "us_gateway", ("深度推理", "多模态认图", "工具调用"), True, efforts=_GPT_EFFORTS),
     # 同一型号走美国网关上的 OpenAI 官方按量钥匙（网关别名，只这把钥匙认），所有者 12-07 批试跑：比订阅通道的准确率、用时和花费。
     ModelSpec("gpt-6.2-sol-api", "GPT-6.2 Sol（官方按量）", "us_gateway", ("深度推理", "多模态认图", "工具调用"), True,
@@ -887,6 +890,12 @@ def _chat_image_inputs(items: Any) -> Any:
     return converted
 
 
+def _high_detail_images(items: list[Any]) -> list[Any]:
+    """“按原尺寸看”（original）只发给型号表里标了认的，其余改回“高清”（high）。"""
+    return [{**item, "output": [{**part, "detail": "high"} if part.get("detail") == "original" else part for part in item["output"]]}
+            if isinstance(item, dict) and isinstance(item.get("output"), list) else item for item in items]
+
+
 class RoutedAgentsModel:
     """一次请求先发主模型；可重试的失败且配了备用，就用备用模型重发这一次。每次请求记一笔用量。"""
 
@@ -937,9 +946,11 @@ class RoutedAgentsModel:
         # executed when a partial stream fails, so retry the same filtered input.
         async def attempt(model: Any, name: str, api: str, options: dict[str, Any], fallback: bool) -> Any:
             started = time.monotonic()
+            keep = (spec := model_spec(name)).original_detail and api == "responses" and not spec.per_use
+            items = input if keep or not isinstance(input, list) else _high_detail_images(input)
             try:
                 response = await model.get_response(
-                    input=_chat_image_inputs(input) if api == "chat_completions" else input,
+                    input=_chat_image_inputs(items) if api == "chat_completions" else items,
                     model_settings=options, parallel_tool_calls=parallel_tool_calls and not fallback, **kwargs,
                 )
             except Exception as exc:

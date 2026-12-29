@@ -138,6 +138,7 @@ const { orders, orderSearch, orderLoading, orderError, hasMore, loadOrders } = u
 const order = shallowRef<OpenOrder | null>(null)
 const orderRows = ref<OrderLine[]>([])
 const voucher = ref('')
+const trackingNo = ref('')
 const autoNo = ref(autoVoucher())
 const review = shallowRef<Record<string, any> | null>(null)
 
@@ -187,6 +188,7 @@ function resetForm() {
   order.value = null
   orderRows.value = []
   voucher.value = ''
+  trackingNo.value = ''
   message.value = ''
   problem.value = ''
   more.value = false
@@ -368,6 +370,7 @@ function movement(): EntryMovement | null {
   if (!picked.length) return null
   return {
     record_type: scene.value.key as EntryMovement['record_type'], original: order.value.name, voucher: voucher.value.trim() || autoNo.value,
+    ...(trackingNo.value.trim() ? { tracking_no: trackingNo.value.trim() } : {}),
     lines: picked.map(row => ({ line: row.line, qty: String(row.qty), ...(row.warehouse ? { warehouse: row.warehouse } : {}),
       ...(row.batch_no ? { batch_no: row.batch_no } : {}) })),
   }
@@ -481,6 +484,7 @@ async function run(action: () => Promise<void>) {
     const { message: text, current } = entryError(error)
     problem.value = text
     if (current && preview.value) preview.value = { ...current, preview_hash: undefined }
+    if (current && review.value) review.value = { ...current, preview_hash: undefined }
   } finally {
     busy.value = false
   }
@@ -522,7 +526,8 @@ const confirmPost = () => run(async () => {
       acknowledge_warnings: Boolean(preview.value.warnings?.length) })
   } else {
     if (!review.value?.preview_hash) { problem.value = '请重新预览'; return }
-    result = await applyEntryFulfillment({ record_type: scene.value.key, name: form.name, expected_preview_hash: review.value.preview_hash })
+    result = await applyEntryFulfillment({ record_type: scene.value.key, name: form.name, expected_preview_hash: review.value.preview_hash,
+      acknowledge_warnings: Boolean(review.value.warnings?.length) })
   }
   const done = result.status === 'recorded'
   reloadList()
@@ -581,6 +586,7 @@ async function openRow(row: DraftRow) {
       orderRows.value = (await orderLines(scene.value!, checked.movement.original)).map(line => ({ ...line,
         qty: Number(kept.get(line.line)?.qty) || 0, warehouse: kept.get(line.line)?.warehouse || line.warehouse, batch_no: kept.get(line.line)?.batch_no || '' }))
       voucher.value = checked.movement.voucher || ''
+      trackingNo.value = checked.movement.tracking_no || ''
       order.value = { name: checked.movement.original, party: rowTitle(row), party_name: rowTitle(row), date: String(row.posting_date || ''),
         percent: 100 * orderRows.value.reduce((sum, line) => sum + line.done, 0) / (orderRows.value.reduce((sum, line) => sum + line.ordered, 0) || 1) }
       savedDoc.value = JSON.stringify(movement())
@@ -927,8 +933,12 @@ async function signOut() {
                 </div>
                 <div class="entry-fields entry-fields--two">
                   <label class="entry-field">
-                    <span class="entry-field__label">{{ scene.key === 'delivery' ? '送货单号或顺丰运单号' : '供应商送货单号' }}</span>
+                    <span class="entry-field__label">{{ scene.key === 'delivery' ? '送货单号' : '供应商送货单号' }}</span>
                     <input v-model="voucher" class="entry-input" data-entry-field :placeholder="`不填就用 ${autoNo}`" />
+                  </label>
+                  <label class="entry-field">
+                    <span class="entry-field__label">快递单号</span>
+                    <input v-model="trackingNo" class="entry-input" data-entry-field maxlength="140" placeholder="没走快递不用填" />
                   </label>
                   <div class="entry-field entry-field--end">
                     <button type="button" class="entry-more" :aria-expanded="more" @click="more = !more">
@@ -946,10 +956,11 @@ async function signOut() {
                   <span class="entry-check__eyebrow">{{ scene?.key === 'delivery' ? '发货前核对' : '收货前核对' }}</span>
                   <strong>{{ review.original }}</strong>
                 </div>
-                <UiTag :meaning="review.problems?.length ? 'error' : 'done'">{{ review.problems?.length ? `${review.problems.length} 处要改` : '可以入账' }}</UiTag>
+                <UiTag :meaning="review.problems?.length ? 'error' : review.warnings?.length ? 'notice' : 'done'">{{ review.problems?.length ? `${review.problems.length} 处要改` : review.warnings?.length ? '像是记过' : '可以入账' }}</UiTag>
               </header>
-              <ul v-if="review.problems?.length" class="entry-check__issues">
+              <ul v-if="review.problems?.length || review.warnings?.length" class="entry-check__issues">
                 <li v-for="text in review.problems" :key="text" class="entry-issue entry-issue--danger"><OctagonX :size="15" aria-hidden="true" />{{ text }}</li>
+                <li v-for="text in review.warnings || []" :key="`w-${text}`" class="entry-issue entry-issue--warn"><AlertTriangle :size="15" aria-hidden="true" />{{ text }}同一批就别再入账，退回去丢弃这张；真是另一批再点下面的“是另一批，照记”。</li>
               </ul>
               <table class="entry-lines entry-lines--read">
                 <thead><tr><th>货品</th><th class="num">本次</th><th class="mid">单位</th><th>仓库</th><th class="num">办完还剩</th></tr></thead>
@@ -959,7 +970,7 @@ async function signOut() {
                 </tbody>
               </table>
               <div class="entry-under">
-                <span class="entry-dim">凭证 {{ review.movement?.voucher || '—' }}</span>
+                <span class="entry-dim">凭证 {{ review.movement?.voucher || '—' }}{{ review.movement?.tracking_no ? `，快递单号 ${review.movement.tracking_no}` : '' }}</span>
                 <dl class="entry-sum"><div class="entry-sum__total"><dt>合计金额</dt><dd>¥{{ money(review.total) }}</dd></div></dl>
               </div>
             </section>
@@ -980,7 +991,7 @@ async function signOut() {
               <UiButton :disabled="busy" @click="preview = null; review = null">返回修改</UiButton>
               <span class="entry-sheet__spacer" />
               <span v-if="busy" class="entry-dim" role="status">正在处理…</span>
-              <UiButton v-if="previewReady" variant="primary" :disabled="busy" @click="confirmPost">确认正式入账</UiButton>
+              <UiButton v-if="previewReady" variant="primary" :disabled="busy" @click="confirmPost">{{ review?.warnings?.length ? '是另一批，照记' : '确认正式入账' }}</UiButton>
             </template>
             <template v-else-if="supervisor">
               <UiButton :disabled="busy" @click="saveDraft">存草稿</UiButton>

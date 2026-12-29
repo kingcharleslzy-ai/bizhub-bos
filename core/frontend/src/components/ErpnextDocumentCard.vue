@@ -14,6 +14,8 @@ import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import SalesDocumentDetail from '@/erpnext/SalesDocumentDetail.vue'
 import ErpnextDocumentContents from '@/erpnext/write/ErpnextDocumentContents.vue'
+import { usePayablesOfReceipt } from '@/erpnext/procurement'
+import { money } from '@/erpnext/sayings'
 import { translateErpWords } from '@/erpnext/write/nativeDocOps'
 import { DOCUMENT_LABELS, useReferenceDoc } from '@/erpnext/attention'
 import { pinpointPage } from '@/erpnext/companyActivity'
@@ -28,6 +30,10 @@ const router = useRouter()
 const current = activeErpDocument
 const key = computed(() => current.value ? JSON.stringify([current.value.doctype, current.value.name]) : '')
 const read = useScopedRead(() => key.value, () => current.value ? useReferenceDoc<Record<string, unknown>>(current.value.doctype, current.value.name) : undefined)
+// 收货带着记的应付从收货单里点过去；销售那边的详情里本来就有。看不了应付的岗位不出这一行。
+const payables = useScopedRead(() => current.value?.doctype === 'Purchase Receipt' ? key.value : '',
+  () => current.value?.doctype === 'Purchase Receipt' ? usePayablesOfReceipt(current.value.name) : undefined)
+const payableRows = computed(() => [...new Map((payables.value?.data || []).map(row => [row.name, row])).values()])
 const onPhone = computed(() => {
   const path = route.path.toLowerCase()
   return path === '/mobile' || path.startsWith('/mobile/') || String(route.name || '').startsWith('mobile-')
@@ -70,6 +76,9 @@ const title = computed(() => {
     <ReadBlock v-if="!shown" :reads="read || []" :label="title" />
     <SalesDocumentDetail v-else-if="shown.kind === 'sales'" :key="key" :doctype="current.doctype as SalesDocType" :name="current.name"
       @open="pushErpDocument" />
-    <ErpnextDocumentContents v-else :key="key" :doctype="current.doctype" :name="current.name" />
+    <template v-else>
+      <p v-for="row in payableRows" :key="row.name"><UiButton variant="link" @click="pushErpDocument('Purchase Invoice', row.name)">记的应付 · {{ row.posting_date }} · {{ money(row.grand_total) }} 元</UiButton></p>
+      <ErpnextDocumentContents :key="key" :doctype="current.doctype" :name="current.name" />
+    </template>
   </UiDetailPanel>
 </template>

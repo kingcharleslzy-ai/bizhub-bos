@@ -29,6 +29,9 @@
   --ds-plan-bg: oklch(0.95 0.03 260);
   --ds-success: oklch(0.45 0.11 155);
   --ds-success-bg: oklch(0.955 0.04 155);
+  /* 手机上成色一律黑白，只有“记好了”跟电脑一样用绿：在这里取好原来的绿，手机那层改不到它。 */
+  --ds-landed: var(--ds-success);
+  --ds-landed-bg: var(--ds-success-bg);
   --ds-warn: oklch(0.5 0.12 62);
   --ds-warn-bg: oklch(0.96 0.05 85);
   --ds-danger: oklch(0.5 0.18 27);

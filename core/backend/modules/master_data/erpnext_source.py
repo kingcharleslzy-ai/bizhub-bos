@@ -151,14 +151,14 @@ _FEW = 5  # 按编号取几档时，不超过这么多就逐个按条件问，�
 
 
 class ErpnextNativeSource:
-    """在一次主档读写内共享 ERPNext 查询结果。"""
+    """在一次主档读写内共享 ERPNext 查询结果；给了 ``memo`` 就和办单这一步里别的主档查找共用。"""
 
-
-    def __init__(self, erp: Any, policy: MasterDataPolicy, loop: asyncio.AbstractEventLoop):
+    def __init__(self, erp: Any, policy: MasterDataPolicy, loop: asyncio.AbstractEventLoop,
+                 memo: dict[Any, Any] | None = None):
         self._erp = erp
         self._policy = policy
         self._loop = loop
-        self._read_cache: tuple[object | None, dict[Any, Any]] = (erp.write_revision, {})
+        self._read_cache: tuple[object | None, dict[Any, Any]] = (erp.write_revision, {} if memo is None else memo)
         self._columns = {table: [*names.split(), *policy.extension_columns.get(table, ())] for table, names in _COLUMNS.items()}
 
     @property
