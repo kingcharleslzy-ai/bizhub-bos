@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 import hashlib
 import json
@@ -99,11 +99,14 @@ from .business_agent_stage_reuse import (
 )
 from .group_agent_runtime_service import (
     GroupAgentRuntimeSpec,
+    clusters_by_conversation,
     is_trivial_acknowledgement_message,
 )
 from .compiler_policy import semantic_preparation, compiler_policy, same_batch_dependencies
 from backend.modules.platform.evidence.public import resolve_live_media_path_async
 from .parse_failure_record import ParseAttempt, record_parse_failures
+from .review_todo_store import WechatReview, list_wechat_reviews
+from .source_cluster_store import list_clusters
 from .business_agent_wechat_review_experience import load_wechat_source_terminal_evidence
 
 
@@ -123,6 +126,10 @@ ARTIFACT_ROOT = (settings.deploy_path("runtime", "business-agent-semantic-v1") i
 # a relation or authorizes a correction by proximity.
 PRIOR_CONTEXT_LOOKBACK_HOURS = 36
 PRIOR_CONTEXT_MAX_SOURCES = 48
+# 通用收件的前文：没了结的和最近这几批带全文带图，更早已经记好的只留一句和单号；总字数封顶（#5267）。
+PRIOR_CONTEXT_WHOLE_SOURCES = 3
+PRIOR_CONTEXT_WHOLE_OPEN = 10
+PRIOR_CONTEXT_MAX_CHARS = 30_000
 # 通用收件的原件在账本私有附件里：读之前取到这里，每轮读完由岗位入口清掉旧的。
 ORIGINALS_DIR = ARTIFACT_ROOT / "originals"
 logger = logging.getLogger(__name__)
@@ -880,9 +887,7 @@ async def build_semantic_group_prior_context(
 ) -> PriorContextV1 | None:
     """Load a bounded same-group history pool; it is never a relation itself."""
 
-    if not messages or all(
-        _is_trivial_acknowledgement_source(message) or submitted_whole(message) for message in messages
-    ):
+    if not messages or all(map(_is_trivial_acknowledgement_source, messages)):
         return None
     timestamps = [
         message.wechat_timestamp
@@ -895,18 +900,25 @@ async def build_semantic_group_prior_context(
     group_names = tuple(
         dict.fromkeys(message.group_name for message in messages)
     )
-    # 通用收件几个会话共用一个收件组：前情只翻这一个会话的。
-    conversations = {message_conversation(message) for message in messages}
+    # 通用收件几个会话共用一个收件组：前情只翻这一个会话的。网页投的、邮件来的只翻同一个人前面交的：后一页常常分开再交一次，
+    # 看不到前一页就会当成另一张单记（#5267）；同一个邮箱里别家的信不给。
+    def lane(message: SemanticSourceMessage) -> tuple[str, str]:
+        return message_conversation(message), str(message.sender) if submitted_whole(message) else ""
+
+    lanes = set(map(lane, messages))
+    intake = settings.generic_runtime and bool(messages[0].source)
+    first = min((message.wechat_timestamp, int(message.id)) for message in messages if message.wechat_timestamp is not None)
     # 最近的 PRIOR_CONTEXT_MAX_SOURCES * 2 条（按消息时间、消息号从早到晚）。
     rows = [
         row for row in await list_source_messages(
             db,
             groups=group_names,
             since=earliest - timedelta(hours=PRIOR_CONTEXT_LOOKBACK_HOURS),
-            until=earliest,
+            until=earliest + timedelta(seconds=1),  # 一起发的常在同一秒，只认“更早”会把同一秒里前一批的漏掉
             with_links=True,
         )
-        if message_conversation(row) in conversations
+        if lane(row) in lanes and (row.wechat_timestamp, int(row.id)) < first
+        and not (intake and _is_recalled_wechat_message(row))  # 撤回重投的，撤掉的那页不能又合进来
     ][-PRIOR_CONTEXT_MAX_SOURCES * 2:]
     snapshots = [
         snapshot_semantic_source_message(row)
@@ -919,6 +931,16 @@ async def build_semantic_group_prior_context(
     ][-PRIOR_CONTEXT_MAX_SOURCES:]
     if not snapshots:
         return None
+    status = {int(row.id): row.status for row in rows}
+    waiting: dict[int, list[dict[str, Any]]] = {}
+    if intake:
+        still_open = [row.id for row in snapshots if status[row.id] == "Open"]
+        for review in await list_wechat_reviews(source_ids=still_open, statuses=("pending",)) if still_open else ():
+            waiting.setdefault(int(review.wechat_message_id), []).append(_waiting_brief(review))
+        whole = {*still_open[-PRIOR_CONTEXT_WHOLE_OPEN:], *(row.id for row in snapshots[-PRIOR_CONTEXT_WHOLE_SOURCES:])}
+        snapshots = [row if row.id in whole else replace(
+            row, content=f"{str(row.content or '')[:80]}（原件 {len(row.source.get('media') or [])} 份，没带图）",
+            msg_type="text", image_paths_json=None, source={**row.source, "media": []}) for row in snapshots]
     manifest = await build_semantic_group_manifest(
         snapshots,
         adapter=adapter,
@@ -930,8 +952,18 @@ async def build_semantic_group_prior_context(
         documents: dict[str, list[str]] = {}
         for doctype, name in row.links:
             documents.setdefault(doctype, []).append(name)
-        handled[f"wechat:{row.id}"] = {"status": row.status, "documents": documents}
-    return build_prior_context(manifest, handled=handled)
+        handled[f"wechat:{row.id}"] = {"status": row.status, "documents": documents,
+                                       **({"waiting": waiting[int(row.id)]} if int(row.id) in waiting else {})}
+    return build_prior_context(manifest, handled=handled, max_chars=PRIOR_CONTEXT_MAX_CHARS if intake else None)
+
+
+def _waiting_brief(review: WechatReview) -> dict[str, Any]:
+    """前面那条里停着等人的一件：是哪种单、哪家、什么号、问的什么。后一页和它是同一张单的，照抄这个 id（#5267）。"""
+    stored = _json_value(review.suggested_data_json) or {}
+    payload = (stored.get("editable_owner_command") or {}).get("payload") or {}
+    return {"id": int(review.id), "record_type": stored.get("record_type") or review.suggested_type,
+            "party": payload.get("customer_name") or payload.get("supplier_name"), "voucher": payload.get("voucher"),
+            "asks": str(stored.get("_review_reason") or "")[:200]}
 
 
 def _artifact_dir(
@@ -1676,8 +1708,9 @@ async def run_group_business_agent_semantic_for_date(
         default=f"{adapter.role}-{business_date}",
     )
     source_inference_fingerprint = simple_reader_fingerprint(adapter.agent_name)
+    booking_only = message_ids == []  # 这一步只把读好没记完的记完，不读新的
     single_source_retry_ids = (
-        await _reactivate_quarantined_messages_for_new_code(
+        not booking_only and await _reactivate_quarantined_messages_for_new_code(
             db,
             adapter=adapter,
             business_date=business_date,
@@ -1692,12 +1725,19 @@ async def run_group_business_agent_semantic_for_date(
     retry_refs: set[str] = set()
     quarantined_refs: set[str] = set()
     promotion_cluster_count = 0
-    promotion_limit = 0 if message_ids is not None else 100
+    promotion_limit = 0 if message_ids else 100
+    own = None
+    _, divided, lane = adapter.runtime_spec.name.partition("|")
+    if divided and promotion_limit:  # 分道的只接自己那个会话的，别人那道可能正在读
+        waiting = await list_clusters(agent_name=adapter.agent_name, business_date=business_date, members=True, blobs=(),
+                                      statuses=("awaiting_owner_apply", "promotion_running"))
+        own = {int(cluster.id) for cluster in (await clusters_by_conversation(db, waiting)).get(lane, ())}
     for _promotion_index in range(promotion_limit):
         promotion_claim = await claim_next_source_cluster_promotion(
             db,
             agent_name=adapter.agent_name,
             business_date=business_date,
+            cluster_ids=own,
         )
         if promotion_claim is None:
             break
@@ -1727,7 +1767,7 @@ async def run_group_business_agent_semantic_for_date(
             target.update(
                 str(item) for item in failure.get("source_refs") or []
             )
-    messages = await _pending_messages(
+    messages = [] if booking_only else await _pending_messages(
         db,
         adapter=adapter,
         business_date=business_date,

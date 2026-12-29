@@ -862,6 +862,8 @@ async def _later_recorded(
 # 为什么：每个群各读各的（生产群静默 3 分钟、交易群 10 分钟），读得快的群先读完就去查账，查不到就问“账上还没有”
 # （例如生产群领料先出待审、值班台立刻问人，而交易群更早发的退货几分钟后才读完入账）。
 # 等它读完再领，值班台领到时看的就是已入账的正式账，按现在的账判（要重读就照常让员工带提示重做），不另设自动重读。
+# 同一个人在待审开出来之前接着发的也等：一次发得多会分两批读，缺的那页就在后一批。不等就叫前一批整批重读，
+# 同批早记好的十张又各开一条待审（#5267，12-29 走查）。待审开出来以后再发的不等，免得一直发就一直不办。
 # 做法照告警系统的成熟写法（Prometheus Alertmanager 的 inhibit_rules：另一条还在报时先压住这条），不自创判断。
 # 收到 20 分钟还没读完的由健康巡检报“群消息没读完”（同一个 20 分钟，见 operations 的读单超时），不再等它。
 READ_WAIT = timedelta(minutes=20)
@@ -884,13 +886,22 @@ def _last_at(messages: list[Any]) -> datetime | None:
     return max(filter(None, (item.occurred_at for item in messages)), default=None)
 
 
+def _opened_at(event: dict[str, Any]) -> datetime | None:
+    """这件里最后一张待审是什么时候开出来的（待审记的是世界时，换成和消息时间一样的北京时间）。"""
+    return business_time(max((datetime.fromisoformat(item["occurred_at"]) for item in _reviews_of(event) if item.get("occurred_at")),
+                             default=None))
+
+
 async def _reading_before(events: list[dict[str, Any]]) -> dict[str, list[int]]:
-    """每件有待审的群消息事件：比这批最后一条早、近 20 分钟收到、还在读的消息号（任何群）。"""
+    """每件有待审的群消息事件：近 20 分钟收到、还在读的消息号：比这批最后一条早的（任何群），和同一个人接着发的。"""
     batches = await _batch_messages(events)
     reading = await message_store.list_messages(states=_STILL_READING, since=business_time(utc_now() - READ_WAIT),
                                                 limit=500, with_content=False) if batches else []
+    opened = {event["event_key"]: _opened_at(event) for event in events if event["event_key"] in batches}
     found = {key: sorted(item.id for item in reading if (last := _last_at(messages)) and item.occurred_at
-                         and item.occurred_at <= last and item.id not in {message.id for message in messages})
+                         and (item.occurred_at <= last or (opened[key] and item.occurred_at <= opened[key] and any(
+                             (item.group_name, item.sender) == (message.group_name, message.sender) for message in messages)))
+                         and item.id not in {message.id for message in messages})
              for key, messages in batches.items()}
     return {key: ids for key, ids in found.items() if ids}
 

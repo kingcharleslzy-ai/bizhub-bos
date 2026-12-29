@@ -1,5 +1,5 @@
 {
-  "catalog_version": "12f40bf41520720c",
+  "catalog_version": "47be4cfe72f541b5",
   "menu": {
     "name": "BizHub Menu",
     "rows": [
@@ -1820,6 +1820,39 @@
           ],
           "report_name": "Serial No and Batch Traceability",
           "title": "某件货某几批往回追来源、往后追去向（账本自带的序列号和批次追溯报表）"
+        },
+        {
+          "filters": {
+            "company": "$company"
+          },
+          "id": "projected",
+          "kind": "report",
+          "params": [],
+          "report_name": "Stock Projected Qty",
+          "title": "各货品各仓现存、已预留（订出去的）、已订未到和再订货水平（账本自带的预计库存数量）"
+        },
+        {
+          "doctype": "Item",
+          "fields": [
+            "name",
+            "item_name",
+            "stock_uom",
+            "safety_stock"
+          ],
+          "filters": {
+            "disabled": 0,
+            "is_stock_item": 1,
+            "safety_stock": [
+              ">",
+              0
+            ]
+          },
+          "id": "safety_lines",
+          "kind": "list",
+          "limit": 2000,
+          "order_by": "name asc",
+          "params": [],
+          "title": "设了安全库存（补货线）的货品和各自的线"
         }
       ],
       "surface": {
@@ -2997,6 +3030,8 @@
     },
     {
       "aliases": [
+        "今日动态",
+        "今天收发货",
         "巡查",
         "AI巡查",
         "AI巡查案件",
@@ -3076,7 +3111,7 @@
             }
           ],
           "report_name": "Company Activity",
-          "title": "某一天各业务单据办了什么事：当天一组、补记一组，一件业务一行，带原单、关联单、明细和来源消息；几张合成一条的，indent 0 那行说总的，下面 indent 1 是里面每一张，数件数、加金额只算一层"
+          "title": "某一天收货、发货、加工收回、入库、收付款、开票各办了什么：各种单都汇在这一份里，当天一组、补记一组，一件业务一行，带原单、关联单、明细和来源消息；几张合成一条的，indent 0 那行说总的，下面 indent 1 是里面每一张，数件数、加金额只算一层"
         },
         {
           "doctype": "Comment",

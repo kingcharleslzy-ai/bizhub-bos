@@ -188,22 +188,24 @@ async def submit_originals(request: Request, claims=Depends(require_auth)):
         length = request.headers.get("content-length", "")
         if not length.isdecimal() or int(length) > message_store.MAX_SUBMISSION_BYTES + 65536:
             raise HTTPException(413, "这一批太大了，合计不能超过 40 MB，请分两次投")
-        async with request.form(max_files=10, max_fields=3, max_part_size=16384) as form:
-            if set(form) - {"request_id", "files", "note"} or len(form.getlist("request_id")) != 1:
+        async with request.form(max_files=message_store.MAX_ORIGINALS, max_fields=3, max_part_size=16384) as form:
+            if (set(form) - {"request_id", "files", "note", "part"} or len(form.getlist("request_id")) != 1
+                    or not str(form.get("part", "1")).isdecimal()):
                 raise HTTPException(422, "请提供请求号和原件")
             files = form.getlist("files")
             if not all(isinstance(file, UploadFile) for file in files):
                 raise HTTPException(422, "只收文件，不接收链接")
             return await message_store.submit_originals(
                 sender=claims["erpnext_user"], request_id=str(form["request_id"]), note=str(form.get("note", "")),
+                part=int(str(form.get("part", "1"))),
                 files=[(file.filename or "", await file.read()) for file in files])
 
 
 @router.post("/submissions/{request_id}/recall")
-async def recall_submission(request_id: str, claims=Depends(require_auth)):
+async def recall_submission(request_id: str, part: int = 1, claims=Depends(require_auth)):
     async with _personal(claims):
         return await message_store.submit_originals(sender=claims["erpnext_user"], request_id=request_id,
-                                                    files=[], recall=True)
+                                                    files=[], recall=True, part=part)
 
 
 SHOWN_SUBMISSIONS = 3
@@ -216,9 +218,9 @@ async def my_submissions(claims=Depends(require_auth)):
 
     async with _personal(claims, read_only=True) as erp:
         user = claims["erpnext_user"]
-        # 页面只摆最近几次，就只查这几次；多取一条只为知道还有没有更早的。
+        # 页面只摆最近几次，就只查这几次；多取一次只为知道还有没有更早的。
         rows = await message_store.recent_submissions(user, _business_now() - timedelta(days=1), SHOWN_SUBMISSIONS + 1)
-        return {"items": await submission_results(erp, user, [[row] for row in rows[:SHOWN_SUBMISSIONS]]),
+        return {"items": await submission_results(erp, user, rows[:SHOWN_SUBMISSIONS]),
                 "more": len(rows) > SHOWN_SUBMISSIONS}
 
 
@@ -237,7 +239,9 @@ async def submission_detail(receipt: int, claims=Depends(require_auth)):
             row = None
         if not row or not row.source:
             raise PermissionError("这是别人交的原件，或者你没有权限看")
-        return (await submission_results(erp, user, [[row]]))[0]
+        # 一次投的多，分几批收（#5267）：给哪一批的编号都答这一次的全部。
+        parts = await message_store.submission_parts(row) if row.source.get("channel") == "direct" else []
+        return (await submission_results(erp, user, [parts or [row]]))[0]
 
 
 @router.get("/stock/{report}")

@@ -399,12 +399,12 @@ export interface SubmissionLine {
   doctype?: string
   name?: string
 }
-const SUBMISSION_TIMEOUT_MS = 300000 // 一次最多 40 MB，手机信号差时两分钟交不完
+const SUBMISSION_TIMEOUT_MS = 300000 // 一批最多 40 MB，手机信号差时两分钟交不完
 export const submitOriginals = (form: FormData) =>
   api.post<SubmissionReceipt>('/api/message-platform/submissions', form, { timeout: SUBMISSION_TIMEOUT_MS })
     .then(invalidatedAfterWrite)
-export const recallSubmission = (requestId: string) =>
-  api.post<SubmissionReceipt>(`/api/message-platform/submissions/${encodeURIComponent(requestId)}/recall`)
+export const recallSubmission = (requestId: string, part: number) =>
+  api.post<SubmissionReceipt>(`/api/message-platform/submissions/${encodeURIComponent(requestId)}/recall`, null, { params: { part } })
     .then(invalidatedAfterWrite)
 export const getMySubmissions = () => api.get<{ items: SubmissionDetail[]; more: boolean }>('/api/message-platform/submissions')
 export const getSubmission = (receipt: number) => api.get<SubmissionDetail>(`/api/message-platform/submissions/${receipt}`)

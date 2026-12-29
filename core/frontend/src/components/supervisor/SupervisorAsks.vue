@@ -67,7 +67,7 @@ async function answer(item: AttentionItem, text: string) {
     <template v-for="item in near" :key="item.key">
       <button v-if="item !== current" type="button" class="asks__row" @click="picked = item.key">{{ nameOf(item) }}<span>{{ attentionLine(item, question(item)) }}</span></button>
       <article v-else>
-        <small>{{ nameOf(item) }}</small>
+        <small v-if="!question(item)?.question.startsWith(item.label)">{{ nameOf(item) }}</small>
         <template v-if="question(item)">
           <p>{{ readable(question(item)!.question) || '请核对这件事后回复。' }}</p>
           <AskingAnswers :options="question(item)!.suggestions" :disabled="busy" @pick="answer(item, $event)" />

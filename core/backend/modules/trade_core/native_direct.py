@@ -245,6 +245,17 @@ def goods_of(said: dict[str, Any], record_type: str) -> list[dict[str, Any]]:
     return [{"item_code": line.get("item_code") or line.get("item_name"), "qty": str(line.get("qty") or 0), "rejected_qty": str(line.get("rejected_qty") or 0)} for line in lines]
 
 
+async def earlier_pages(ids: list[int]) -> list[Any]:
+    """读单说这张还包含前面停着的那几页：把那几件待审取出来。少一件都不记，免得只补上半张。"""
+    from backend.architecture.profile_registry import get_runtime_registry
+
+    reviews = get_runtime_registry().resolve_capability("platform.agent_runtime.composition", "review_todo_store")
+    found = await reviews.list_wechat_reviews(ids=ids)
+    if {int(page.id) for page in found} != {int(number) for number in ids}:
+        raise ValueError("前几页停着的那几件没有找全")
+    return found
+
+
 async def seen_before(erp, request, message: Any, *, target: str, company: str, party: str, day: str, key: str) -> dict[str, Any]:
     """账上记过没有、像不像，只问账本里那一处（扩展包 ``same_one``，#4985）。回它的话，加上有人答过不是哪几张（``denied``）、问的时候的货（``goods``）。"""
     from backend.modules.platform.agent_runtime.public import read_together
@@ -255,7 +266,7 @@ async def seen_before(erp, request, message: Any, *, target: str, company: str, 
                             "day": str(said.get("business_date") or "")[:10], "number": said.get("voucher"), "waybill": said.get("tracking_no")})
     seen = await erp.read_method("bizhub_erp.same_one.look", payload=json.dumps({
         "doctype": target, "where": {"company": company, **({} if target in ("Sales Order", "Purchase Order") else {"is_return": int(request.record_type in ("sales_return", "allowance"))})},
-        **known, "redo": known["redo"] or bool(erp.replica_identity), "days": 3, "source_key": key}, ensure_ascii=False))
+        **known, "redo": known["redo"] or bool(erp.replica_identity), "days": 3, "pages": True, "source_key": key}, ensure_ascii=False))
     return {**seen, "denied": known["distinct_from"], "goods": digest_json(goods)}
 
 
@@ -413,8 +424,8 @@ async def lent_claim(erp, records, request, receipt: str, *, preview: bool) -> s
         {"op": "comment", "doctype": "Purchase Invoice", "name": bills[0]["name"], "note": f"{request.paid_by}垫的钱，先暂缓付款，等老板批"}], preview=preview))["created"]["claim"]
 
 
-async def take_cash(erp, request, message: Any, *, db: Any, party: str, day: str, key: str, seen: dict[str, Any], delivery: str = "", preview: bool) -> tuple[str, str]:
-    """当场收的钱跟着这张单记一笔收款（账本自带的“现结”），走收款唯一的那个写入口，先挂这张单的应收。回给人看的一句（早就记过的回空）和收款单号。
+async def take_cash(erp, request, message: Any, *, db: Any, party: str, day: str, key: str, seen: dict[str, Any], delivery: str = "", preview: bool) -> tuple[str, str, dict[str, Any] | None]:
+    """当场收的钱跟着这张单记一笔收款（账本自带的“现结”），走收款唯一的那个写入口，先挂这张单的应收。回给人看的一句（早就记过的回空）、收款单号，和交给那个写入口的整份（货单还没记的，交给 ``book`` 一起记）。
     为什么（#5072）：“通下水道，收现金 200”只记了收款，成了客户预付，这笔活不算收入。销售单上点“当场收款”账本也行，可是收款单里看不到它，同一笔再发来会收两遍。"""
     from backend.architecture.profile_registry import get_runtime_registry
     from backend.kernel.runtime.public import preview_only
@@ -426,14 +437,14 @@ async def take_cash(erp, request, message: Any, *, db: Any, party: str, day: str
         "party": party, "amount": amount, "day": day, "number": request.reference_no, **({"doc": mine[0]["name"]} if mine else {})})
     mode = await chosen_payment_mode(request.payment_method, ask_unstated=not mine)
     owed = delivery and await erp.list("Sales Invoice", fields=["name"], live=True, filters=[["docstatus", "=", 1], ["outstanding_amount", ">", 0], ["Sales Invoice Item", "delivery_note", "=", delivery]])
+    asking = {"customer": party, "posting_date": day, "amount": amount, "mode_of_payment": mode, "reference_no": request.reference_no,
+              "allocations": [], "original": delivery if owed else "", "auto_allocate": True, "source_key": f"{key}:cash", "source_message": str(int(message.id)),
+              "days": 3, "redo": bool(erp.replica_identity), **{field: together[field] for field in ("rows", "index", "distinct_from")}}
     with preview_only() if preview else nullcontext():
-        paid = await get_runtime_registry().resolve_capability("sales_settlement.receipts", "sales_money").receive_payment({
-            "customer": party, "posting_date": day, "amount": amount, "mode_of_payment": mode, "reference_no": request.reference_no,
-            "allocations": [], "original": delivery if owed else "", "auto_allocate": True, "source_key": f"{key}:cash", "source_message": str(int(message.id)),
-            "evidence_message_ids": [int(message.id)], "days": 3, "redo": bool(erp.replica_identity), **{field: together[field] for field in ("rows", "index", "distinct_from")}}, db=db)
+        paid = await get_runtime_registry().resolve_capability("sales_settlement.receipts", "sales_money").receive_payment({**asking, "evidence_message_ids": [int(message.id)]}, db=db)
     said = f"当场收 {float(request.received_amount):g} 元（{mode}）"
     if paid["status"] != "ask":
-        return "" if paid["status"] == "already_done" else f"{said}，一起记收款", paid.get("name") or ""
+        return ("", paid.get("name") or "", None) if paid["status"] == "already_done" else (f"{said}，一起记收款", paid.get("name") or "", asking)
     raise NeedsAnswer(f"{said}。{paid['fact']}就是那一笔，把“当场收了多少”清空再入账；是另外一笔，点“按原样入账”。", code="formal_relation_ambiguous",
                       identity={"recorded": [*paid["names"], *seen["denied"]], "goods": seen["goods"]},  # 答过不是哪几张货单的也带上：一张卡只存得下最后一句答复，不带就两头来回问
                       answers={"就是那一笔：这张照记，收款不再记": filled(received_amount=None)}, owner_answers={"是另外一笔：都记": AS_ASKED})
@@ -451,11 +462,12 @@ def new_masters(key: str, masters: list[dict[str, Any]]) -> list[dict[str, Any]]
 
 
 async def book(erp, doc: dict[str, Any] | None, *, target: str, key: str, note: str, message_id: int, day: str,
-               masters: list[dict[str, Any]], money: dict[str, Any] | None, preview: bool, claim: dict[str, Any] | None = None) -> dict[str, str]:
-    """单据和应收应付（退货、折让是红字单）一次办完。先收先付的款由账本自带的自动核销挂上。
+               masters: list[dict[str, Any]], money: dict[str, Any] | None, preview: bool, claim: dict[str, Any] | None = None,
+               cash: dict[str, Any] | None = None) -> dict[str, str]:
+    """单据和应收应付（退货、折让是红字单）、当场收的钱一次办完，都成或都不成。先收先付的款由账本自带的自动核销挂上。
 
     ``doc`` 是货单或订单，只减应收、不动货的没有；``money`` 是跟着开的那张，``moved`` 是要先从原单撤下来的收款；
-    ``claim`` 是自己人垫钱的报销待办，指着跟着开的那张应付。"""
+    ``claim`` 是自己人垫钱的报销待办，指着跟着开的那张应付；``cash`` 见 ``take_cash``。"""
     moved, against = (money or {}).get("moved", []), {"reference_doctype": "Sales Invoice", "reference_name": (money or {}).get("against")}
     money = {name: value for name, value in (money or {}).items() if name not in ("amount", "moved", "against")}
     source = {"bizhub_source_key": key, "bizhub_source_message": str(message_id), "posting_date": day, "set_posting_time": 1}
@@ -468,16 +480,18 @@ async def book(erp, doc: dict[str, Any] | None, *, target: str, key: str, note: 
                         for index, row in enumerate(doc["items"])]},
                     {"op": "comment", "doctype": target, "name": "$goods", "note": note}]
     if money:
-        actions += [{"ref": "money", "op": "create", "key": key, **money, "doc": {**money["doc"], **source}},
+        actions += [{"ref": "money", "op": "create", "key": key, **money, "doc": {**money["doc"], **source}, **({"paid_now": cash["amount"]} if cash else {})},  # 当场收的先抵这张，旧预收只补差的（#5278）
                     *([{"op": "verify", "doctype": money["doctype"], "name": "$money", "fields": {"update_outstanding_for_self": 0}}]
                       if "update_outstanding_for_self" in money["doc"] else []),  # 红字真挂在原单上才算数，不是就整笔退回
                     {"op": "comment", "doctype": money["doctype"], "name": "$money", "note": note}]
     if claim:
         actions.append({"ref": "claim", "op": "create", "doctype": "ToDo", "key": claim["bizhub_todo_key"], "doc": {**claim, "reference_name": "$money"}})
+    if cash:
+        actions.append({"ref": "cash", "op": "receive_payment", "payload": {**cash, "original": "$goods" if money else ""}})
     actions += [{"op": "reconcile", "doctype": "Payment Entry", "name": name, "allocations": [{**against, "allocated_amount": float(paid - back)}]}
                 for name, paid, back in moved if paid > back]
     created = (await carry_out(erp, [key, "book"], actions, preview=preview))["created"]
-    return {doctype: name for ref, doctype in (("goods", target), ("money", money.get("doctype"))) if (name := created.get(ref))}
+    return {doctype: name for ref, doctype in (("goods", target), ("money", money.get("doctype")), ("cash", "Payment Entry")) if (name := created.get(ref))}
 
 
 def unpriced_text(request, rows: list[dict[str, Any]]) -> list[str]:

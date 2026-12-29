@@ -15,7 +15,7 @@ import { monthDay, useMobileBoard } from '@/components/mobile/mobileRead'
 import IntakeRecent from '@/components/intake/IntakeRecent.vue'
 import { canDirectIntake } from '@/erpnext/directIntake'
 import { siteToday } from '@/erpnext/documents'
-import { ATTENTION_LABELS, moduleLabel, type AttentionItem, type AttentionTab } from '@/erpnext/attention'
+import { ATTENTION_LABELS, moduleLabel, questionBody, type AttentionItem, type AttentionTab } from '@/erpnext/attention'
 
 const route = useRoute()
 const router = useRouter()
@@ -48,7 +48,7 @@ const selectedKey = ref(String(route.query.sel || '')) // 从总管那张卡点�
 watch(() => route.query.sel, key => { if (key) selectedKey.value = String(key) })
 const selected = computed<AttentionItem | null>(() => board.items.value.find((item) => item.key === selectedKey.value) || null)
 function sub(item: AttentionItem) {
-  const due = board.deadline(item), asked = board.askings.value.get(item.key)?.question || ''
+  const due = board.deadline(item), asking = board.askings.value.get(item.key), asked = asking ? questionBody(item, asking) : ''
   return [moduleLabel(item.module), asked.includes(item.subject) ? '' : item.subject, asked || (item.subject ? '' : item.reason.split('\n')[0]!.replace(item.label, '')), due ? monthDay(due) + ' 前回复' : monthDay(item.since)].filter(Boolean).join(' · ')
 }
 </script>

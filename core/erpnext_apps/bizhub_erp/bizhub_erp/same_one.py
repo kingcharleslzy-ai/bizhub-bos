@@ -161,6 +161,7 @@ def same_one(request: dict, *, lock=False) -> dict:
 	``days``：别的消息记的，日期差几天以内算像（不给就不查）；``distinct_from``：有人答过不是它们；``redo``：有人叫它重记，作废过的不再问；
 	``source_key``：同一个号（或同一次请求）固定的键；``where``：收还是付、是不是退货；``name``：正在看的这张草稿，不和自己比。
 	回 ``status``：recorded（``names`` 是哪张，``own`` 是不是这条消息自己记的）、new（``key`` 是能用的来源键）、
+	``pages``：一张单分几页发、合成一张记的，前一页再点入账要认得出已经合进哪张；
 	ask（``fact`` 说给人听，``then`` 怎么点，``other`` 能不能答“是另一笔”，``numbered`` 两边都写着号）。"""
 	doctype, days, redo, denied = request["doctype"], request.get("days"), request.get("redo"), set(request.get("distinct_from") or ())
 	numbers = {str(number) for row in request["rows"] for number in row.get("messages") or ()}
@@ -211,7 +212,8 @@ def same_one(request: dict, *, lock=False) -> dict:
 	if numbered and not redo:
 		return _ask("voided", me, numbered, doctype)
 	if days is not None:
-		again = {doc.name for doc in others if {*twins.values()} & {doc.message, *books.hung.get(doc.name, ())}}  # 几条消息记成一张的，登记的是打头那条
+		again = {doc.name for doc in others if {*twins.values()} & {doc.message, *books.hung.get(doc.name, ())}  # 几条消息记成一张的，登记的是打头那条
+			or request.get("pages") and doc.message not in me.messages and {*me.messages} & {*books.hung.get(doc.name, ())}}  # 这一页已经和后来那页合成那张了（#5267）
 		beside = {row.get("doc") for row in request["rows"] if row.get("beside")}  # 一起发来的另一处写的钱，不看日期
 		# 从流水记的那笔写的是流水号，回单印的是回单号，两套号本来不同：同一天、还没有回单的，停下来看原图定（所有者 12-07，#5134）。
 		near = books.fill([doc for doc in others if doc.docstatus != 2 and (me.waybills & doc.waybills or (said := _compare(me, doc)) == "same" or said != "number" and doc.name in again

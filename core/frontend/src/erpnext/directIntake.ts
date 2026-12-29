@@ -22,10 +22,12 @@ export const DIRECT_INTAKE_DECLARED = declared?.enabled === true
 export const canDirectIntake = computed(() => DIRECT_INTAKE_DECLARED && isAuthenticated()
   && Boolean(erpnextBoot.value?.default_company) && Boolean(erpnextBoot.value?.bizhub_page_write))
 
-// 和后端收件口同一份限额与格式（message_store.submit_originals、MAX_SUBMISSION_BYTES）。
-export const INTAKE_MAX_FILES = 10
+// 和后端收件口同一份限额与格式（message_store 的 MAX_ORIGINALS、MAX_SUBMISSION_BYTES、MAX_AT_ONCE）。
+// 多了自动分几批交，每批不超过前两个数（#5267）。人只要知道一次最多几件、一件最大多大。
+const BATCH_FILES = 10
+const BATCH_BYTES = 40 * 1024 * 1024
+export const INTAKE_MAX_FILES = 50
 export const INTAKE_MAX_FILE_BYTES = 10 * 1024 * 1024
-export const INTAKE_MAX_TOTAL_BYTES = 40 * 1024 * 1024
 export const INTAKE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.heic', '.gif', '.bmp', '.tif', '.tiff',
   '.pdf', '.xml', '.ofd', '.xls', '.xlsx', '.csv', '.wav', '.doc', '.docx', '.wps', '.rtf', '.ppt', '.pptx'] as const
 export const INTAKE_ACCEPT = ['image/*', ...INTAKE_EXTENSIONS].join(',')
@@ -41,14 +43,29 @@ const extensionOf = (name: string) => (name.match(/\.[^.]+$/)?.[0] || '').toLowe
 /** 挑出不能投的文件，说清是哪一件、为什么。 */
 export function intakeProblem(files: File[]): string {
   if (!files.length) return ''
-  if (files.length > INTAKE_MAX_FILES) return `一次最多 ${INTAKE_MAX_FILES} 件，这次选了 ${files.length} 件`
+  if (files.length > INTAKE_MAX_FILES) return `一次最多 ${INTAKE_MAX_FILES} 件，现在选了 ${files.length} 件：移掉 ${files.length - INTAKE_MAX_FILES} 件，下次再投`
   const bad = files.find((file) => !(INTAKE_EXTENSIONS as readonly string[]).includes(extensionOf(file.name)))
   if (bad) return `“${bad.name}”的格式收不了：只收图片、PDF、XML、OFD、表格和 wav 录音`
   const big = files.find((file) => file.size > INTAKE_MAX_FILE_BYTES || !file.size)
   if (big) return big.size ? `“${big.name}”超过 10 MB` : `“${big.name}”是空文件`
-  const total = files.reduce((sum, file) => sum + file.size, 0)
-  if (total > INTAKE_MAX_TOTAL_BYTES) return '这一批合计超过 40 MB，请分两次投'
   return ''
+}
+
+/** 照选的先后分批，不打乱：同一张单的几页多半挨着。 */
+function inBatches(files: File[]): File[][] {
+  const batches: File[][] = []
+  let bytes = 0
+  for (const file of files) {
+    const batch = batches[batches.length - 1]
+    if (!batch || batch.length === BATCH_FILES || bytes + file.size > BATCH_BYTES) {
+      batches.push([file])
+      bytes = file.size
+    } else {
+      batch.push(file)
+      bytes += file.size
+    }
+  }
+  return batches
 }
 
 export type IntakePhase = 'idle' | 'sending' | 'received' | 'failed' | 'recalling' | 'recalled'
@@ -66,40 +83,86 @@ function failureText(error: any, fallback: string) {
 const files = shallowRef<File[]>([])
 const note = ref('')
 const requestId = ref('')
+let first: SubmissionReceipt | null = null
 const phase = ref<IntakePhase>('idle')
 const receipt = shallowRef<SubmissionReceipt | null>(null)
 const error = ref('')
+// 断在半路时，前面收下的几件不再动，换了会重投；没交上的那几件，服务器明说不收才能移掉（网断了不知道收没收到，只能照原样重试）。
+const taken = ref(0)
+const refused = ref(false)
+let parts: number[] = []  // 收下的是第几批
+let part = 1              // 这一批的号；移掉一件就换个号，同一个号里的原件不许变
+const unsent = computed(() => files.value.length - taken.value)
 const problem = computed(() => intakeProblem(files.value))
 const busy = computed(() => phase.value === 'sending' || phase.value === 'recalling')
+const halfway = computed(() => taken.value > 0 && !receipt.value)
+const canRemove = (index: number) => !busy.value && index >= taken.value && (!halfway.value || refused.value)
+
+function restart(list: File[] = []) {
+  files.value = list
+  requestId.value = ''
+  taken.value = 0
+  refused.value = false
+  parts = []
+  part = 1
+  receipt.value = null
+  phase.value = 'idle'
+  error.value = ''
+}
 
 export function useDirectIntake() {
 
   function choose(list: File[]) {
-    if (busy.value) return
-    files.value = list
-    // 换了文件就是新的一次投递；没换文件的重试一直沿用原请求号。
-    requestId.value = ''
-    receipt.value = null
-    phase.value = 'idle'
-    error.value = ''
+    if (busy.value || halfway.value) return
+    restart(list)  // 换了文件就是新的一次投递；没换文件的重试一直沿用原请求号。
   }
   function add(list: File[]) { choose([...files.value, ...list]) }
-  function remove(index: number) { choose(files.value.filter((_, at) => at !== index)) }
+  function remove(index: number) {
+    if (!canRemove(index)) return
+    const rest = files.value.filter((_, at) => at !== index)
+    if (!halfway.value) return choose(rest)
+    files.value = rest
+    part += 1
+    error.value = ''
+    if (!unsent.value) stopHere()
+  }
+  /** 剩下的不交了，看已经收下的那几件。 */
+  function stopHere() {
+    if (busy.value || !halfway.value) return
+    files.value = files.value.slice(0, taken.value)
+    receipt.value = { ...first!, item_count: taken.value }
+    phase.value = 'received'
+    error.value = ''
+  }
 
   async function submit() {
     if (busy.value || !files.value.length || problem.value || phase.value === 'received' || phase.value === 'recalled') return
     if (!requestId.value) requestId.value = newRequestId()
     phase.value = 'sending'
     error.value = ''
-    const form = new FormData()
-    form.append('request_id', requestId.value)
-    if (note.value.trim()) form.append('note', note.value.trim())
-    for (const file of files.value) form.append('files', file, file.name)
+    refused.value = false
     try {
-      receipt.value = (await submitOriginals(form)).data
+      while (unsent.value) {
+        const batch = inBatches(files.value.slice(taken.value))[0]!
+        const form = new FormData()
+        form.append('request_id', requestId.value)
+        form.append('part', String(part))
+        // 补的那句只跟第一批：每批都写，同一句会被记几遍；后面几批读单看得到前一批。
+        if (!taken.value && note.value.trim()) form.append('note', note.value.trim())
+        for (const file of batch) form.append('files', file, file.name)
+        const { data } = await submitOriginals(form)
+        if (!taken.value) first = data
+        parts.push(part)
+        part += 1
+        taken.value += batch.length
+      }
+      receipt.value = { ...first!, item_count: files.value.length }
       phase.value = receipt.value.media_status === 'recalled' ? 'recalled' : 'received'
     } catch (failure) {
-      error.value = failureText(failure, '这次没交上')
+      const status = (failure as any)?.response?.status
+      refused.value = status >= 400 && status < 500
+      const why = failureText(failure, halfway.value ? '这一批没交上' : '这次没交上')
+      error.value = halfway.value ? `前面 ${taken.value} 件收下了，正在读；还有 ${unsent.value} 件没交上。${why}` : why
       phase.value = 'failed'
     }
   }
@@ -109,8 +172,11 @@ export function useDirectIntake() {
     phase.value = 'recalling'
     error.value = ''
     try {
-      receipt.value = (await recallSubmission(requestId.value)).data
-      phase.value = receipt.value.media_status === 'recalled' ? 'recalled' : 'received'
+      // 从后往前撤，第一批最后撤：断在半路时这一次还算没撤完，再点一次接着撤。
+      let last = receipt.value!
+      for (const one of [...parts].reverse()) last = (await recallSubmission(requestId.value, one)).data
+      receipt.value = { ...last, item_count: files.value.length }
+      phase.value = last.media_status === 'recalled' ? 'recalled' : 'received'
     } catch (failure) {
       error.value = failureText(failure, '这次没撤回')
       phase.value = 'received'
@@ -119,24 +185,16 @@ export function useDirectIntake() {
 
   function reset() {
     if (busy.value) return
-    files.value = []
     note.value = ''
-    requestId.value = ''
-    receipt.value = null
-    phase.value = 'idle'
-    error.value = ''
+    restart()
   }
 
-  return { files, note, requestId, phase, receipt, error, problem, busy, choose, add, remove, submit, recall, reset }
+  return { files, note, requestId, phase, receipt, error, problem, busy, halfway, taken, unsent, canRemove, choose, add, remove, stopHere, submit, recall, reset }
 }
 
 onErpnextSessionReset(() => {
-  files.value = []
   note.value = ''
-  requestId.value = ''
-  receipt.value = null
-  phase.value = 'idle'
-  error.value = ''
+  restart()
 })
 
 // ---- 收件详情 ----

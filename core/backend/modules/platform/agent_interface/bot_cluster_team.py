@@ -131,7 +131,7 @@ _UPSTREAM_LINK_FIELDS: Mapping[str, str] = {
     "payment_entry": "Payment Entry",
 }
 _DOCTYPE_SUMMARY_FIELDS: Mapping[str, tuple[str, ...]] = {
-    "Sales Order": ("name", "transaction_date", "customer", "grand_total", "status", "docstatus"),
+    "Sales Order": ("name", "transaction_date", "customer", "grand_total", "per_delivered", "per_billed", "status", "docstatus"),
     "Delivery Note": ("name", "posting_date", "customer", "grand_total", "status", "docstatus"),
     "Sales Invoice": ("name", "posting_date", "customer", "grand_total", "outstanding_amount", "status", "docstatus"),
     "Purchase Order": ("name", "transaction_date", "supplier", "grand_total", "status", "docstatus"),
@@ -1430,8 +1430,11 @@ async def _invoke_erp_read(ctx: BotTurnContext, tool: str, params: dict[str, Any
             if erp_info.get("doctype") and not erp_info.get("aggregates"):
                 # 结果卡整行点开单据卡用（只认本次查到的单据类型和单号，不另查）。
                 stored["source_doctype"] = str(erp_info["doctype"])
+        # 点名要的骨架栏照给：要了“入没入账”却被删掉，模型只好换着法子再查一遍（#5270）。
+        inner = params.get("args") if isinstance(params.get("args"), Mapping) else params
+        asked = {str(name) for name in inner.get("fields") or () if isinstance(name, str)}
         out["rows"] = [
-            {k: v for k, v in row.items() if str(k) not in FRAPPE_SKELETON_FIELDS}
+            {k: v for k, v in row.items() if str(k) not in FRAPPE_SKELETON_FIELDS or k in asked}
             for row in rows
         ]
 
@@ -1639,12 +1642,20 @@ async def _invoke_erp_readonly_sql(ctx: BotTurnContext, sql: str) -> str:
     return _bounded_tool_json_for_context(out)
 
 
+def _with_shown_names(stored: Mapping[str, Any]) -> dict[str, Any]:
+    """给计算器的行，账本栏名和中文栏名都认。为什么：两份表模型都看得到，拿中文栏名去取原始行就报错重来一轮（#5270）。"""
+    rows, table = stored.get("rows"), stored.get("display_table")
+    shown = table.get("rows") if isinstance(table, Mapping) else None
+    if not (isinstance(rows, list) and isinstance(shown, list) and len(rows) == len(shown)):
+        return dict(stored)
+    return {**stored, "rows": [{**named, **row} for named, row in zip(shown, rows)]}
+
+
 async def _invoke_readonly_compute(
     ctx: BotTurnContext,
     *,
     code: str,
     input_result_indexes_json: str = "[]",
-    data_json: str = "",
 ) -> str:
     """运行隔离只读精确计算器（复用 ``supervisor_readonly_compute_service.run_readonly_compute``）。"""
     compute_fn = ctx.readonly_compute_fn
@@ -1692,25 +1703,15 @@ async def _invoke_readonly_compute(
                 },
                 ensure_ascii=False,
             )
-        inputs = [ctx.erp_results[idx - 1] for idx in indexes]
+        inputs = [_with_shown_names(ctx.erp_results[idx - 1]) for idx in indexes]
         result = await compute_fn(code=code, inputs=inputs, input_result_indexes=indexes)
-    elif str(data_json or "").strip():
-        try:
-            parsed_data = json.loads(str(data_json).strip())
-        except json.JSONDecodeError as exc:
-            ctx.tool_calls.append({"tool": READONLY_COMPUTE_TOOL, "status": "error", "sources": []})
-            return json.dumps(
-                {"status": "error", "tool": READONLY_COMPUTE_TOOL, "message": f"data_json 不是合法 JSON：{exc.msg}"},
-                ensure_ascii=False,
-            )
-        result = await compute_fn(
-            code=code,
-            inputs=[{"sources": ["inline_data"]}],
-            input_result_indexes=[],
-            raw_data=parsed_data,
-        )
+        if isinstance(result, dict) and "临时计算失败" in str(result.get("message") or ""):
+            # 取错层或栏名写错最常见：把每份结果有哪些栏一起说清，不用再空跑一轮去看结构（#5270）。
+            shapes = [f'data[{at}]["rows"] 每行有 {"、".join(map(str, list(item["rows"][0])[:40]))}' for at, item in enumerate(inputs)
+                      if isinstance(item.get("rows"), list) and item["rows"] and isinstance(item["rows"][0], Mapping)]
+            result = {**result, "message": "；".join([str(result["message"]), *shapes])}
     else:
-        result = await compute_fn(code=code, inputs=[], input_result_indexes=[], raw_data=[])
+        result = await compute_fn(code=code, inputs=[], input_result_indexes=[])
 
     status = str(result.get("status") or "ok") if isinstance(result, Mapping) else "ok"
     sources = list(result.get("sources") or []) if isinstance(result, Mapping) else []
@@ -1719,7 +1720,8 @@ async def _invoke_readonly_compute(
             and (result.get("audit") or {}).get("input_result_indexes")):
         # 输入全部来自本轮查账结果的精确计算才编号，指标卡只认这种（模型自己写进去的数字算出来的不出卡）。
         ctx.compute_results.append(dict(result))
-        result = {**result, "compute_index": len(ctx.compute_results)}
+        result = {**result, "compute_index": len(ctx.compute_results),
+                  "message": "已算好。里头的总数和几张小表都能直接出卡，卡上写这个编号和要的栏名，不用拆开再算一遍。"}
     elif status == "ok" and isinstance(result, dict):
         result = {
             **result,
@@ -1940,6 +1942,20 @@ async def _invoke_trace_document_chain(
                     down_queue.append((d_dt, d_dn, hop + 1))
                 else:
                     truncated = True
+
+    # “关联”栏的官方方法只带列表栏，收付款没有哪家、多少钱，销售单没有还欠多少；按单据类型各补一次，免得模型再一张张去查（#5270）。
+    async def _fill(dt: str, found: list[dict[str, Any]]) -> None:
+        res = await read_fn("erp_list_documents", {
+            "doctype": dt, "fields": list(_DOCTYPE_SUMMARY_FIELDS[dt]), "filters": {"name": ["in", [node["name"] for node in found]]}, "limit": len(found)})
+        full = {str(row.get("name")): row for row in (res.get("rows") or [] if isinstance(res, Mapping) else []) if isinstance(row, Mapping)}
+        for node in found:
+            if row := full.get(node["name"]):
+                node["summary"] = summaries[(dt, node["name"])] = {**node["summary"], **_extract_doc_summary(dt, row)}
+
+    by_type: dict[str, list[dict[str, Any]]] = {}
+    for node in downstream_nodes:
+        by_type.setdefault(node["doctype"], []).append(node)
+    await asyncio.gather(*(_fill(dt, found) for dt, found in by_type.items() if dt in _DOCTYPE_SUMMARY_FIELDS))
 
     # 按单据类型批量做一次中文栏名与人话状态翻译（严格复用总监只读身份，失败不阻断）。
     from backend.modules.platform.operations.public import apply_table_display, table_display
@@ -2213,10 +2229,20 @@ def _load_column_dictionary_for_ctx(ctx: BotTurnContext) -> Mapping[str, Any] | 
         return None
 
 
+def _source_line(source: Mapping[str, Any]) -> str:
+    """一条来源在目录里的写法：``stock 库存占款[from*,to]``。说明只取登记标题的头一截，条件照登记的写。"""
+    params = []
+    for param in source.get("params") or ():
+        values = f"={'|'.join(map(str, param['values']))}" if param.get("values") else ""
+        params.append(f"{param['name']}{'*' if param.get('required') and 'default' not in param else ''}{values}")
+    title = re.split("[（，：]", str(source.get("title") or ""))[0]
+    return f"{source['id']} {title}{'[' + ','.join(params) + ']' if params else ''}"
+
+
 def _format_visible_views_prompt(views: Sequence[Mapping[str, Any]]) -> str:
     if not views:
         return ""
-    lines = ["## 当前登录人可见业务页面目录（仅允许使用下列 view_id 与括号内真实生效参数调用 open_erp_view；标了“来源”的页面可用 read_view_data 取到和页面同一份数）"]
+    lines = ["## 当前登录人可见业务页面目录（仅允许使用下列 view_id 与括号内真实生效参数调用 open_erp_view；标了“来源”的页面可用 read_view_data 取到和页面同一份数，写法是 编号 说明[条件]，带 * 的条件必填，照这里直接取，不用先列一遍）"]
     for view in views:
         vid = str(view.get("view_id") or "").strip()
         title = str(view.get("title") or vid).strip()
@@ -2241,9 +2267,10 @@ def _format_visible_views_prompt(views: Sequence[Mapping[str, Any]]) -> str:
         aliases = [str(a).strip() for a in (view.get("aliases") or ()) if str(a or "").strip() and str(a).strip() != title]
         if aliases:
             suffix.append(f"又叫: {'、'.join(aliases)}")
-        source_ids = [str(item.get("id")) for item in (view.get("sources") or ()) if isinstance(item, Mapping) and item.get("id")]
-        if source_ids:
-            suffix.append(f"来源: {', '.join(source_ids)}")
+        # 说明和条件一起给：只给编号时，10 句里有 6 句先空问一轮“这页有哪些数”或猜错条件被退回，每次白等一轮模型（#5270）。
+        sources = [_source_line(item) for item in (view.get("sources") or ()) if isinstance(item, Mapping) and item.get("id")]
+        if sources:
+            suffix.append(f"来源: {', '.join(sources)}")
         detail = f"（{'；'.join(suffix)}）" if suffix else ""
         lines.append(f"- `{vid}` {title}{detail}")
     return "\n".join(lines) if len(lines) > 1 else ""
@@ -2674,8 +2701,19 @@ def _metric_too_long(value: Any) -> bool:
     return isinstance(value, str) and len(value.strip()) > METRIC_VALUE_MAX_CHARS
 
 
-def _computed_table(value: Any) -> dict[str, Any]:
+def _computed_part(value: Any, names: Sequence[str]) -> Any:
+    """一次算出几样（合计一行、前三名几行）时，挑出带这几栏的那一样；都对不上就回原样，照旧报缺哪栏。"""
+    inside = list(value.values()) if isinstance(value, Mapping) else []
+    for part in [value, *inside]:
+        head = part[0] if isinstance(part, list) and part else part
+        if names and isinstance(head, Mapping) and all(name in head for name in names):
+            return part
+    return value
+
+
+def _computed_table(value: Any, names: Sequence[str] = ()) -> dict[str, Any]:
     """算好的一行行（按客户汇总这类）当查账结果出表。为什么：原先表格卡只收原始结果，老板问“谁欠我”，数 35 秒就算好，出卡被退三次、重查近四分钟。"""
+    value = _computed_part(value, names)
     if isinstance(value, Mapping):
         value = next((item for item in value.values() if isinstance(item, list)), None)
     rows = value if isinstance(value, list) and all(isinstance(row, Mapping) for row in value) else []
@@ -2699,8 +2737,10 @@ def _build_result_card(ctx: BotTurnContext, spec: Mapping[str, Any], number: int
                     "请先用 readonly_compute 传入 input_result_indexes_json 计算后再用 compute_index: 1 出指标卡。"
                 )
             return None, f"第 {number} 张：本轮没有编号 {index} 的计算结果（可用 1..{len(ctx.compute_results)}）。"
-        value = ctx.compute_results[index - 1].get("result")
         fields = [str(item).strip() for item in spec.get("fields") or [] if str(item).strip()][:MAX_CARD_COLUMNS]
+        value = _computed_part(ctx.compute_results[index - 1].get("result"), fields)
+        if isinstance(value, list) and len(value) == 1:
+            value = value[0]
         if isinstance(value, Mapping):
             missing = [name for name in fields if name not in value]
             if not fields or missing:
@@ -2719,7 +2759,8 @@ def _build_result_card(ctx: BotTurnContext, spec: Mapping[str, Any], number: int
                 "source": {"filters_text": [], "read_at": datetime.now(ZoneInfo(SUPERVISOR_TIMEZONE)).strftime("%Y-%m-%d %H:%M")}}
         return card, ""
     results = ctx.erp_results if kind == "metric" or spec.get("compute_index") is None else [
-        {"display_table": _computed_table(item.get("result"))} for item in ctx.compute_results]
+        {"display_table": _computed_table(item.get("result"), [str(name).strip() for name in spec.get("columns") or ()])}
+        for item in ctx.compute_results]
     try:
         index = int(spec.get("result_index" if results is ctx.erp_results else "compute_index"))
     except (TypeError, ValueError):
@@ -2738,13 +2779,20 @@ def _build_result_card(ctx: BotTurnContext, spec: Mapping[str, Any], number: int
     unknown = [name for name in wanted if name not in labels]
     if kind not in {"table", "metric"}:
         return None, f"第 {number} 张：kind 只能是 table 或 metric。"
-    if not wanted or len(wanted) > MAX_CARD_COLUMNS or unknown:
+    # 栏挑多了只取前几栏，不整张退回；单位跟在货品名下面当小字，不占栏数。为什么：多挑一栏就退回，一次白等 3 秒（#5270）。
+    kept = [name for name in wanted if name != "单位"][:MAX_CARD_COLUMNS]
+    wanted = [name for name in wanted if name == "单位" or name in kept]
+    if not wanted or unknown:
         return None, (f"第 {number} 张：栏名要从编号 {index} 结果的中文栏名里挑 1～{MAX_CARD_COLUMNS} 个："
                       f"{'、'.join(labels[:20])}" + (f"；不认识：{'、'.join(unknown)}" if unknown else "") + "。")
     by_label = {str(col["label"]): col for col in columns}
     truncated = _is_upstream_truncated(stored) or bool(stored.get("has_next_page"))
     source, open_view = _card_source(ctx, stored)
     if kind == "metric":
+        totals = (stored.get("合计（账本算的）") or {}).get("rows") or []
+        if len(rows) != 1 and len(totals) == 1:
+            # 报表自己带了一行合计：要总数直接取它，不用再算一遍。
+            rows = [{str(col["label"]): totals[0].get(col.get("field")) for col in columns}]
         if len(rows) != 1 or truncated:
             return None, f"第 {number} 张：指标卡只接单行汇总结果，编号 {index} 有 {len(rows)} 行；多行请出表格卡。"
         long_values = [name for name in wanted if _metric_too_long(rows[0].get(name))]
@@ -2759,8 +2807,19 @@ def _build_result_card(ctx: BotTurnContext, spec: Mapping[str, Any], number: int
                           "state": "unknown" if value is None else "zero" if value in (0, 0.0) else "value"})
         return {"kind": "result_metric", "card_id": card_id, "title": title or None, "items": items,
                 "source": source}, ""
-    shown = rows[:MAX_CARD_ROWS]
     raw_rows = stored.get("rows") if isinstance(stored.get("rows"), list) else []
+    everything, picked = len(rows), spec.get("rows")
+    if picked:
+        # 只列要紧的几行：照原结果的行号挑，数不变。以前挑不了，模型只好把同一批数再算两三遍（#5270）。
+        if not isinstance(picked, list) or any(type(at) is not int or not 0 < at <= everything for at in picked):
+            return None, f"第 {number} 张：rows 写编号 {index} 结果里的行号（1～{everything}），如 [1, 3]；要全列就不写。"
+        picked = list(dict.fromkeys(picked))
+        if len(raw_rows) == everything:
+            raw_rows = [raw_rows[at - 1] for at in picked]
+        else:
+            raw_rows = []
+        rows = [rows[at - 1] for at in picked]
+    shown = rows[:MAX_CARD_ROWS]
     text_seen = 0
     out_columns = []
     for name in wanted:
@@ -2788,7 +2847,9 @@ def _build_result_card(ctx: BotTurnContext, spec: Mapping[str, Any], number: int
         card["open_view"] = open_view
     if truncated:
         # 上游没取全：只标已取几条，不出任何由部分行加出来的合计。
-        card["notice"] = f"已取前 {len(rows)} 条，总数未知"
+        card["notice"] = f"已取前 {everything} 条，总数未知"
+    if picked and len(rows) < everything:
+        card["notice"] = "；".join(filter(None, [f"只列其中 {len(rows)} 条，查到的共 {everything} 条", card.get("notice")]))
     return card, ""
 
 
@@ -2823,11 +2884,25 @@ def _same_number(text: str, times: int = 1) -> str:
     return f"{(Decimal(text.replace(',', '')) * times).normalize():f}"
 
 
-def _text_card_mismatch(text: str, cards: Sequence[Mapping[str, Any]]) -> list[str]:
-    """正文里带“元／万元”或带小数的金额片段，在卡片上找不到的（确定性比对，不替模型认定哪个对）。"""
-    on_cards = _card_numbers(cards)
-    return sorted({found[0].replace(",", "") for found in _CARD_NUMBER_RE.finditer(text or "") if not on_cards & {
-        _same_number(found[0]), _same_number(found[0], 10000 if re.match(r"\s*万", text[found.end():]) else 1)}})
+def _computed_numbers(value: Any) -> set[str]:
+    """算数工具这一轮算出来的数，写法和出卡时一样。只认整格是数的，不从日期、单号里抠。"""
+    if isinstance(value, Mapping):
+        value = list(value.values())
+    if isinstance(value, (list, tuple)):
+        return set().union(*map(_computed_numbers, value))
+    text = _card_number_text(value, "decimal2" if isinstance(value, float) else "").strip().lstrip("-").rstrip("%")
+    return {_same_number(text)} if re.fullmatch(r"\d[\d,]*(?:\.\d+)?", text) else set()
+
+
+def _text_card_mismatch(ctx: BotTurnContext, text: str, cards: Sequence[Mapping[str, Any]]) -> list[str]:
+    """正文里带“元／万元”或带小数的金额片段，卡片上没有、算数工具这一轮也没算出过的（确定性比对，不替模型认定哪个对）。"""
+    on_cards, computed = _card_numbers(cards), _computed_numbers([item.get("result") for item in ctx.compute_results])
+    wrong = set()
+    for found in _CARD_NUMBER_RE.finditer(text or ""):
+        number = _same_number(found[0], 10000 if re.match(r"\s*万", text[found.end():]) else 1)
+        if not (on_cards & {_same_number(found[0]), number} or number in computed):
+            wrong.add(found[0].replace(",", ""))
+    return sorted(wrong)
 
 
 # 一句话结论里不许有内部格式碎片（JSON、代码块）。为什么：结论原样进正文、也进对话记录。
@@ -2859,16 +2934,16 @@ async def _invoke_show_result_cards(ctx: BotTurnContext, *, cards_json: str, ans
     clean_answer = str(answer or "").strip()
     if clean_answer:
         # 第二期：结论和卡片同一轮出（省掉出卡后再跑一轮模型写结论，第一期实测这一轮 P50 约 4 秒）。
-        # 结论里的金额必须在卡上找得到；第一次对不上退回让模型照卡改，第二次照发并在卡上标“以卡片为准”。
+        # 结论里的金额必须在卡上找得到，或是算数工具这一轮算出来的；第一次对不上退回让模型照卡改，第二次照发并在卡上标“以卡片为准”。
         if len(clean_answer) > MAX_ANSWER_CHARS or _ANSWER_FRAGMENT_RE.search(clean_answer):
             return reply("rejected", cards=headlines,
                          message=f"answer 只写给老板看的大白话结论（{MAX_ANSWER_CHARS} 字内），不带 JSON、代码或编号字段；卡片已核过，改好 answer 再调一次。")
-        mismatch = _text_card_mismatch(clean_answer, cards)
+        mismatch = _text_card_mismatch(ctx, clean_answer, cards)
         if mismatch and not ctx.answer_retried:
             ctx.answer_retried = True
             return reply("rejected", cards=headlines,
-                         message=(f"answer 里的 {'、'.join(mismatch[:6])} 在卡上找不到。金额只照抄查账结果原值或下面的 headline_text，"
-                                  "不自己换算万元；要报卡外的数，先用 readonly_compute 算出再加一张指标卡。改好再调一次。"))
+                         message=(f"answer 里的 {'、'.join(mismatch[:6])} 在卡上找不到，也没用 readonly_compute 算过。金额只照抄查账结果原值或下面的 headline_text，"
+                                  "不自己换算万元、不心算；要报卡外的数，查到的加一张卡放上去，差额和加总先用 readonly_compute 算出。改好再调一次。"))
         # 每次整体替换上一次；工具返回时不发任何卡片事件，本轮正常跑完才发。返回的就是正文（框架照原样流出），不带格式碎片。
         ctx.staged_cards = cards
         ctx.final_answer = clean_answer
@@ -2904,11 +2979,52 @@ def _stop_when_answered(ctx: BotTurnContext, fc: Any) -> None:
     fc.function.show_result = True
 
 
+def _check_spoken_amounts(model: Any, ctx: BotTurnContext) -> None:
+    """没走出卡工具、直接写出来的答话，里面的金额也过 ``_text_card_mismatch`` 那道核数；对不上退回接着写一次，再对不上照发并注明（和出卡那边同一个次数）。
+
+    为什么：不出卡就没人核，心算错的合计直接发给了老板（#5270，多写 12 万）。要核完才知道能不能发，所以查过账的这一轮，正文整段写完再放出去。
+    退回的那段和退回的话不进会话记录。出了确认卡的不退，免得把确认卡再出一遍。"""
+    from agno.models.message import Message
+    from agno.models.response import ModelResponse, ModelResponseEvent
+
+    respond = model.aresponse_stream
+
+    async def aresponse_stream(messages: list[Any], **kwargs: Any) -> AsyncIterator[Any]:
+        while True:
+            held: list[Any] = []
+            async with aclosing(respond(messages=messages, **kwargs)) as chunks:
+                async for chunk in chunks:
+                    if getattr(chunk, "event", None) == ModelResponseEvent.tool_call_started.value:
+                        while held:  # 后面还要查账的，这段只是过场话
+                            yield held.pop(0)
+                    if held or ctx.erp_results and isinstance(chunk, ModelResponse) and chunk.content:
+                        held.append(chunk)
+                    else:
+                        yield chunk
+            said = "".join(str(chunk.content or "") for chunk in held if isinstance(chunk, ModelResponse))
+            wrong = [] if ctx.final_answer or ctx.confirm_cards else _text_card_mismatch(ctx, said, ctx.staged_cards)
+            if not wrong or ctx.answer_retried:
+                break
+            ctx.answer_retried = True
+            messages[-1].add_to_agent_memory = False
+            messages.append(Message(role="user", add_to_agent_memory=False, content=(
+                f"（系统核数退回，不是用户说的话，刚才那段没有发出去）里面的 {'、'.join(wrong[:6])} 不在卡上，也没用 readonly_compute 算过。"
+                "账不用重查：查到的数用 show_result_cards 放上卡、结论写进 answer；加出来、减出来的先用 readonly_compute 算。")))
+        for chunk in held:
+            yield chunk
+        if wrong and not ctx.staged_cards:
+            note = f"\n\n（{'、'.join(wrong[:6])} 这几个数没核到出处，先别当准。）"
+            messages[-1].content = f"{messages[-1].content or ''}{note}"
+            yield ModelResponse(content=note)
+
+    model.aresponse_stream = aresponse_stream
+
+
 def _finalize_result_cards(ctx: BotTurnContext, answer_text: str) -> list[dict[str, Any]]:
     """团队后置钩子里调：候选卡转成本轮要发、要落库的同一份，并核正文里的金额能不能在卡上找到。"""
     if not ctx.staged_cards:
         return []
-    mismatch = _text_card_mismatch(answer_text, ctx.staged_cards)
+    mismatch = _text_card_mismatch(ctx, answer_text, ctx.staged_cards)
     published = []
     for card in ctx.staged_cards:
         card = dict(card)
@@ -3569,8 +3685,7 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
     async def read_view_data(view_id: str, source_id: str = "", params_json: str = "{}", sources_json: str = "") -> str:
         """只读：按业务页面登记的来源取这页的数，和页面上看到的是同一份（view_id 取可见业务页面目录里标了“来源”的页面）。
 
-        - 只传 view_id：列出这页登记的来源（id、标题、报表名、能接的条件）。
-        - 再传 source_id 和 params_json（如 ``{"year": 2026}``，只能用该来源列出的条件）：照登记取数，结果带实际用的筛选。
+        - 传目录里写的 source_id 和 params_json（如 ``{"year": 2026}``，只能用该来源列出的条件）：照登记取数，结果带实际用的筛选。只传 view_id 会列出这页每条来源的完整标题。
         - 要这页上的几个数：改传 sources_json 一次点名取齐（最多 6 个），如
           ``[{"source_id": "a", "params": {"year": 2026}}, {"source_id": "b", "params": {}}]``；
           各来源分开给状态和 result_index，没取到的照实说，不当 0。与 source_id 二选一。
@@ -3589,12 +3704,14 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
 
         ``cards_json`` 如 ``[{"result_index": 2, "kind": "table", "title": "本月销售单", "columns": ["客户", "日期", "金额"]},
         {"result_index": 3, "kind": "metric", "title": "本月合计", "fields": ["合计"]}]``：
-        - result_index 是本轮查账结果的编号；columns／fields 只能挑该结果里的中文栏名（最多 5 个）；
-        - 指标卡（metric）只接单行汇总结果（一个数或一小段字）；一串编号（炉号、单号）放表格卡，不放指标卡；
+        - result_index 是本轮查账结果的编号；columns／fields 只能挑该结果里的中文栏名（要紧的写前面，多过 5 个只取前 5 个，“单位”不占数）；
+        - 表格卡只想列要紧的几行，加 ``"rows": [1, 4]``（该结果里的行号，从 1 数），不用为这个再算一遍；
+        - 指标卡（metric）只接单行汇总结果（一个数或一小段字），报表自带“合计（账本算的）”的直接取那一行；一串编号（炉号、单号）放表格卡，不放指标卡；
         - 自己汇总过的（按客户合计、毛利）用 ``compute_index``（readonly_compute 按查账结果编号算出的结果）代替 result_index，两种卡都行，栏名用中文；
         - 用户问单个货品或单个客户时，严禁把未筛选的全公司多行大表直接贴成卡片，应先用 ``readonly_compute`` 绑定查账序号抽出目标对象后再出单品指标卡或单品分月表；
         - ``answer``：查完了就把给老板看的大白话结论写在这里（一句结论，口径、未证实项另起一行），卡片合格就直接作为本轮答复发出、
-          不用再写正文；金额照抄查账结果原值，不换算万元，不抄表。还要接着查账就不写 answer。
+          不用再写正文；金额照抄查账结果原值，不换算万元，不抄表；里头每个金额都要在这几张卡上，或是 readonly_compute 算出来的，
+          查到了没上卡的先放上卡再写，不然退回重来。还要接着查账就不写 answer。
         - 再调一次会整体替换上一次；结果空、出错的不出卡。
         """
         return await _invoke_show_result_cards(turn_ctx, cards_json=cards_json, answer=answer)
@@ -3609,19 +3726,16 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
     async def readonly_compute(
         code: str,
         input_result_indexes_json: str = "[]",
-        data_json: str = "",
     ) -> str:
-        """隔离只读精确计算器：对已查得的 ERPNext 结果（按 result_index）或传入的 JSON 数据做求和、差额、均值、占比或分组汇总，严禁心算。
+        """隔离只读精确计算器：对已查得的 ERPNext 结果（按 result_index）做求和、差额、均值、占比或分组汇总，严禁心算。
 
-        - 引用本轮 ERP 查账结果：传 input_result_indexes_json（如 "[1]"），代码里 data 为对应结果列表（data[0]["rows"] 为原始行）。
-        - 直接传数据：传 data_json（合法 JSON 数组或对象），代码里 data 为该解析后的数据。
+        - 引用本轮 ERP 查账结果（不自己抄数）：传 input_result_indexes_json（如 "[1]"），代码里 data 为对应结果列表（data[0]["rows"] 为原始行）。
         - 沙盒要求：建议将最终结果赋给 result（也可直接 print 输出兜底）；无需 import（禁止 import/open/双下划线/format），已预注入 lambda、Decimal（ROUND_HALF_UP/ROUND_HALF_EVEN）、date/datetime/timedelta、Counter/defaultdict、ceil/floor/sqrt/mean/median 及 isinstance/单参 type/map/filter/sorted/sum 等标准纯计算能力。
         """
         return await _invoke_readonly_compute(
             turn_ctx,
             code=code,
             input_result_indexes_json=input_result_indexes_json,
-            data_json=data_json,
         )
 
     async def preview_business_edit_card(
@@ -4254,6 +4368,8 @@ async def stream_supervisor_agui(
         post_hooks=[_make_card_persist_hook(turn_ctx)],
     )
 
+    if RESULT_CARDS_CAP in client_caps:
+        _check_spoken_amounts(team.model, turn_ctx)
     encoder = EventEncoder()
     announced_reasoning: bool | None = None
     emitted_cards = 0

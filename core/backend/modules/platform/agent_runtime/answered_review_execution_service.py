@@ -1964,6 +1964,9 @@ async def run_answered_wechat_review_transaction(
         ):
             await session.commit()
             result["transaction_committed"] = True
+            if status == "applied":  # 值班台、老板的回话把后一页记成的，前几页停着的那几件也一起关
+                from .business_agent_owner_execution import close_earlier_pages
+                await close_earlier_pages(session, [int(result.get("source_message_id") or 0) or source_message_id])
             raw_target_source_id = result.get("source_message_id") or source_message_id
             target_source_id = int(raw_target_source_id) if raw_target_source_id else 0
             if refresh_presentations is not None and target_source_id > 0:

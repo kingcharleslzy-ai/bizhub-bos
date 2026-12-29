@@ -1189,6 +1189,20 @@ def is_admin_own_session(claims) -> bool:
             and bool(claims.get("verified_company")) and bool(claims.get("erpnext_user")))
 
 
+async def _which_company(mine: Any, site: Any, given: str) -> str:
+    """这次查哪家：报表没写公司、站里又只有一家的，用那一家（损益表不写公司会回空表，像是没有数）；写了但站里没有这家的退回去列出来，不猜（#5270）。
+
+    有几家用只读服务账号数：本人可能只看得到其中一家，不能当成站里只有一家；列给他的只有他看得到的。"""
+    async def names(erp: Any) -> list[str]:
+        found = await _execute_direct(erp, "list_documents", {"doctype": "Company", "fields": ["name"], "limit": ERP_LIST_MAX_ROWS})
+        return [str(row["name"]) for row in found["documents"]]
+
+    every = await names(site)
+    if given in every or not given:
+        return given or (every[0] if len(every) == 1 else "")
+    raise _ErpReadCallError(f"没有叫“{given}”的公司，这次没查。现有：{'、'.join(await names(mine))}。照全称写再查", error_code="company_unclear")
+
+
 async def run_erp_read(
     tool: str, params: dict[str, Any], *, role: str = "director", claims=None,
     parent_scoped_doctypes: frozenset[str] = frozenset(),
@@ -1221,6 +1235,19 @@ async def run_erp_read(
             error_code="method_not_allowed",
             recovery_hint="请仅调用允许的只读方法或改用 erp_list_documents / erp_search_reports。",
         )
+    inner = args.get("args")
+    if method == "frappe.client.get_list" and isinstance(inner, dict) and str(target).endswith(" Item") and not inner.get("parent"):
+        # 直接查明细行，Frappe 要写明父单类型才按父单核权限；ERPNext 的明细行都叫“父单 Item”。漏写就报错，模型改成一张张取单，多等十几秒（#5270）。
+        inner = args["args"] = {**inner, "parent": str(target).removesuffix(" Item")}
+    filters = inner.get("filters") if isinstance(inner, dict) else None
+    company = (filters.get("company") or "") if isinstance(filters, dict) else None
+
+    async def execute(mine: Any) -> Any:
+        if (claims and isinstance(company, str) and company != claims.get("verified_company") and (company or method == "frappe.desk.query_report.run")
+                and (found := await _which_company(mine, conn_spec, company))):
+            args["args"] = {**inner, "filters": {**filters, "company": found}}
+        return await _execute_direct(mine, name, args)
+
     if name == "list_documents":
         args["limit"] = max(1, min(int(args.get("limit") or 20), ERP_LIST_MAX_ROWS))
     elif name == "search_reports":
@@ -1245,12 +1272,11 @@ async def run_erp_read(
                 token = settings.wecom_supervisor_private_tokens.get(user)
                 if not token or user not in settings.wecom_supervisor_private_bindings.values():
                     return _error(tool, {}, "绑定已失效", error_code="permission_denied")
-                conn_spec = (conn_spec[0], conn_spec[1], token)
-                data = await _execute_direct(conn_spec, name, args)
+                data = await execute((conn_spec[0], conn_spec[1], token))
             else:
                 caller = await verified_session_client(claims, read_only=True)
                 try:
-                    data = await _execute_direct(caller._client, name, args)
+                    data = await execute(caller._client)
                 finally:
                     await caller.close()
         elif claims and (claims.get("credential_kind") or claims.get("erpnext_user")):
@@ -1286,4 +1312,5 @@ async def run_erp_read(
             if isinstance(info, dict) and isinstance(info.get("docs"), list)
             and (not _is_hard_denied_table("tab" + str(doctype)) or str(doctype) == "ToDo" or str(doctype) in owner_readable)
         }}
-    return _shape(tool, params, name, args, data)
+    # 返回里写实际执行的条件（补过的父单类型、公司全称），不写模型原来填的。
+    return _shape(tool, {**params, "args": args["args"]} if isinstance(inner, dict) else params, name, args, data)

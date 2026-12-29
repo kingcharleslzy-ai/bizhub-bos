@@ -406,9 +406,12 @@ function intakeReview(first: TodoRow) {
   }
 }
 
-function describe(first: TodoRow, scope: string, subject: string, kind: string, ruleLabel: string) {
+function describe(first: TodoRow, scope: string, subject: string, kind: string, ruleLabel: string, asked = '') {
   const event = dutyEvent(first)
-  const eventInfo = DUTY_EVENT_LABELS.get(String(event?.event_kind || ''))
+  // 网页投来的不是群消息：标题直接写要他定的那句，还没问出来的才写是件什么事（#5279）。
+  const posted = event?.event_kind === 'wechat_review' && event.scope === 'bizhub:submissions'
+  const eventInfo: [string, string] | undefined = posted ? [questionLines(asked)[0] || '投来的单据待核对', '读单已提出登记建议，还需要复核。']
+    : DUTY_EVENT_LABELS.get(String(event?.event_kind || ''))
   // 编号里的对象是纯数字或散列的，是系统内部编号（待审单号、退货案号、早年关注的散列），说明里和对象栏都不露。
   const internalId = /^(?:\d+|[0-9a-f]{12,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(subject)
   let text = readable(plainText(first.description))
@@ -913,10 +916,17 @@ export async function answerDuty(todo: string, text: string) {
   })
 }
 
+const questionLines = (question: string) => readable(question).trim().split('\n')
+/** 问的那句话。头一句已经写在标题上的，这里只剩后面的来龙去脉，不说第二遍。 */
+export function questionBody(item: AttentionItem, asking: Asking) {
+  const lines = questionLines(asking.question)
+  return (lines[0] === item.label ? lines.slice(1) : lines).join('\n').trim() || '请核对这件事后回复。'
+}
+
 /** 一件事一行小字：在问你的写那句问话，其余写对象和原因的头一行。工作台和总管聊天里“等您回”同一句。 */
 export function attentionLine(item: AttentionItem, asking?: Asking | null) {
   const first = item.reason.split('\n')[0] || ''
-  return asking ? readable(asking.question).trim().split('\n')[0] || '' : item.subject && !first.startsWith(item.subject) ? `${item.subject} · ${first}` : first
+  return asking ? questionBody(item, asking).split('\n')[0] || '' : item.subject && !first.startsWith(item.subject) ? `${item.subject} · ${first}` : first
 }
 
 /** 回话记在哪份待办下：派给你的那份，没有就第一份（回答值班台、交代处理意见、转关注、结案同一处）。 */
@@ -1088,7 +1098,7 @@ interface BoardRow {
 }
 
 function boardItem(row: BoardRow): AttentionItem {
-  const shown = describe(row.rows[0]!, row.scope, row.subject, row.kind, row.rule_label)
+  const shown = describe(row.rows[0]!, row.scope, row.subject, row.kind, row.rule_label, row.asking?.question)
   return {
     key: row.key, scope: row.scope, code: row.code, subject: shown.subject, module: row.module, label: shown.label,
     kind: row.kind, watched: row.watched, dutyReady: row.duty_ready, review: row.review, waiting: row.waiting, watchReason: row.watch_reason || '',

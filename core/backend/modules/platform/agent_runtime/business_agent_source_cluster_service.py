@@ -194,8 +194,9 @@ async def claim_next_source_cluster_promotion(
     code_version: str | None = None,
     lease_seconds: int = DEFAULT_CLUSTER_LEASE_SECONDS,
     now: datetime | None = None,
+    cluster_ids: Iterable[int] | None = None,
 ) -> SourceClusterClaim | None:
-    return await _journal_call(db, "claim_next_source_cluster_promotion", agent_name=agent_name, business_date=business_date, runtime_fingerprint=runtime_fingerprint, code_version=code_version, lease_seconds=lease_seconds, now=now)
+    return await _journal_call(db, "claim_next_source_cluster_promotion", agent_name=agent_name, business_date=business_date, runtime_fingerprint=runtime_fingerprint, code_version=code_version, lease_seconds=lease_seconds, now=now, cluster_ids=cluster_ids)
 
 
 async def quarantined_source_refs_due_for_code(

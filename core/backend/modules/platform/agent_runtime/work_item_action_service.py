@@ -250,7 +250,9 @@ async def _wechat_item(db: AsyncSession, item_key: str) -> dict[str, Any]:
     review_id = _item_id(item_key, "review:wechat:")
     review = await get_wechat_review(review_id)
     if review is None or review.review_status != "pending":
-        raise WorkItemActionError("work_item_not_open", "这条待审已经处理过了，请刷新")
+        # 自己收掉的说清为什么：前一页和后来那页合成一张记了，点的人要知道记成了哪张（#5267）。
+        why = json.loads(review.final_data_json or "{}").get("reason") if review is not None and str(review.reviewer or "").startswith("ai-duty-desk:source-evidence:") else ""
+        raise WorkItemActionError("work_item_not_open", f"这条已经收掉了：{why}。请刷新" if why else "这条待审已经处理过了，请刷新")
     return {
         "kind": "review",
         "item_key": item_key,

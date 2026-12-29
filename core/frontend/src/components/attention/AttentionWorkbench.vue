@@ -38,7 +38,7 @@ import { hasPermission } from '@/stores/auth'
 import { markedJson, siteToday, usePeople } from '@/erpnext/documents'
 import {
   DUTY_STALL_LIMIT, OTHER_MODULE, actionError, attentionModules, devHandoffLabel, executeAttentionAction, groupTodos, isCrystalId, isMissingWaybill, linkedDocumentsOf,
-  attentionLine, messageSourceOf, moduleLabel, modulesOf, nativeActionKey, readable, reviewActionOf, useAttentionTimeline, useDutyReview, useHistoryTodos, useSelfChanges,
+  attentionLine, messageSourceOf, moduleLabel, modulesOf, nativeActionKey, questionBody, readable, reviewActionOf, useAttentionTimeline, useDutyReview, useHistoryTodos, useSelfChanges,
   ATTENTION_LABELS, useSharedAttentionBoard, type AttentionItem, type AttentionTab, type Asking, type DutyWork,
 } from '@/erpnext/attention'
 
@@ -150,7 +150,7 @@ const todoReady = board.ready
 const ruleOptions = computed(() => {
   const seen = new Map<string, string>()
   for (const item of pool.value) {
-    if (inModule(item) && item.code && !seen.has(item.code)) seen.set(item.code, item.label || item.code)
+    if (inModule(item) && item.code && !seen.has(item.code)) seen.set(item.code, askings.value.get(item.key)?.question.startsWith(item.label) ? '投来的单据待核对' : item.label || item.code)
   }
   if (rule.value && !seen.has(rule.value)) seen.set(rule.value, rule.value)
   return [...seen].map(([code, label]) => ({ code, label })).sort((left, right) => left.label.localeCompare(right.label, 'zh'))
@@ -639,7 +639,7 @@ onBeforeUnmount(() => {
 
               <section v-if="current.asking" class="attention-workbench__ask" aria-label="记账员问你">
                 <p class="attention-workbench__kicker">记账员问你 · {{ shortTime(current.asking.at) }}</p>
-                <p class="attention-workbench__question">{{ readable(current.asking.question) || '请核对这件事后回复。' }}</p>
+                <p class="attention-workbench__question">{{ questionBody(selected, current.asking) }}</p>
                 <AskingAnswers :options="current.asking.suggestions" :disabled="busy" @pick="pickSuggestion" />
               </section>
             </template>

@@ -622,10 +622,10 @@ class ErpSourceJournal(SourceJournal):
     async def _clusters_in_status(self, statuses, *, agent_name=None):
         return await self._list(statuses=statuses, agent_name=agent_name)
 
-    async def _promotion_candidate(self, *, agent_name, business_date, now):
+    async def _promotion_candidate(self, *, agent_name, business_date, now, cluster_ids=None):
         rows = await self._list(agent_name=agent_name, statuses=("awaiting_owner_apply", "promotion_running"),
                                 business_date=business_date, order_by="creation asc, name asc")
-        due = [row for row in rows if _promotion_due(vars(row), now)]
+        due = [row for row in rows if _promotion_due(vars(row), now) and (cluster_ids is None or int(row.id) in cluster_ids)]
         return due[0] if due else None
 
     async def _claim_promotion(self, *, row, prior_status, token, lease, now):

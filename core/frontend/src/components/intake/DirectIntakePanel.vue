@@ -19,15 +19,16 @@ const recalled = computed(() => receipt.value?.media_status === 'recalled')
 <template>
   <div class="intake" :class="{ 'intake--mobile': props.mobile }">
     <template v-if="!receipt">
-      <FileDrop :accept="INTAKE_ACCEPT" multiple :disabled="intake.busy.value"
+      <FileDrop :accept="INTAKE_ACCEPT" multiple :disabled="intake.busy.value || intake.halfway.value"
         :button="props.mobile ? '拍照或从相册选' : '选文件'" @select="intake.add">
-        {{ props.mobile ? '一次最多 ' + INTAKE_MAX_FILES + ' 件，可多选' : '或把送货单、发票、表格拖到这里，一次最多 ' + INTAKE_MAX_FILES + ' 件' }}
+        {{ props.mobile ? `可多选，一次最多 ${INTAKE_MAX_FILES} 张，每张不超过 10 MB` : `或把送货单、发票、表格拖到这里，一次最多 ${INTAKE_MAX_FILES} 件，每件不超过 10 MB` }}
       </FileDrop>
 
       <ul v-if="intake.files.value.length" class="intake__files" aria-label="要交的原件">
         <li v-for="(file, index) in intake.files.value" :key="`${file.name}:${file.size}:${index}`">
           <span>{{ file.name }}</span><small>{{ size(file.size) }}</small>
-          <UiButton variant="link" :disabled="intake.busy.value" @click="intake.remove(index)">移除</UiButton>
+          <small v-if="intake.halfway.value && index < intake.taken.value">已收下</small>
+          <UiButton v-else variant="link" :disabled="!intake.canRemove(index)" @click="intake.remove(index)">移除</UiButton>
         </li>
       </ul>
       <p v-if="intake.problem.value" class="intake__error" role="alert">{{ intake.problem.value }}</p>
@@ -40,8 +41,9 @@ const recalled = computed(() => receipt.value?.media_status === 'recalled')
       <p v-if="intake.error.value" class="intake__error" role="alert">{{ intake.error.value }}</p>
       <div class="intake__actions">
         <UiButton variant="primary" :disabled="!intake.files.value.length || Boolean(intake.problem.value) || intake.busy.value" @click="intake.submit()">
-          {{ intake.phase.value === 'sending' ? '正在交…' : intake.phase.value === 'failed' ? '重试' : '交给读单' }}
+          {{ intake.phase.value === 'sending' ? (intake.halfway.value ? `正在交，还有 ${intake.unsent.value} 张…` : '正在交…') : intake.phase.value === 'failed' ? (intake.halfway.value && intake.error.value === '' ? '接着交' : '重试') : '交给读单' }}
         </UiButton>
+        <UiButton v-if="intake.halfway.value && !intake.busy.value" @click="intake.stopHere()">不交了，看收下的</UiButton>
       </div>
     </template>
 

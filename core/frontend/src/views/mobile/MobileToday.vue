@@ -168,7 +168,9 @@ const showScan = computed(() => {
   void authEpoch.value
   return router.hasRoute('mobile-scan') && canAccessPath('/mobile/scan')
 })
-const openGuides = computed(() => asks.value.slice(0, 2))
+// 自己刚投的那张要问什么，下面“刚投的单”里写着，这里不再列一遍；那一块没读回来之前先不列，免得闪一下又没了（#5279）。
+const mine = ref<Set<string> | null>(null)
+const openGuides = computed(() => canDirectIntake.value && !mine.value ? [] : asks.value.filter(item => !mine.value?.has(item.key)).slice(0, 2))
 const intakeOpen = ref(false)
 
 // ---- 这个月核心统计格（按企业启用的模块与配置动态装配，无生产模块时平滑呈现购销与待发统计） ----
@@ -307,7 +309,7 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
       <MobileRow v-for="item in openGuides" :key="item.key" :title="item.label || item.subject" :sub="item.reason" clickable @select="selectedKey = item.key" />
     </section>
 
-    <IntakeRecent v-if="canDirectIntake" mobile />
+    <IntakeRecent v-if="canDirectIntake" mobile @lines="mine = new Set($event.map(line => line.key || ''))" />
 
     <MobileBossFigures v-if="showBossFigures" :figures="boss" :month="bossMonth(today)" />
 
