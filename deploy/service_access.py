@@ -28,6 +28,8 @@ READONLY_FRAPPE_METHODS = frozenset({
     "frappe.desk.query_report.get_script", "frappe.desk.reportview.get", "frappe.desk.reportview.get_count",
     "frappe.desk.form.load.getdoc", "frappe.desk.form.load.get_docinfo", "frappe.desk.form.load.getdoctype",
     "frappe.desk.form.linked_with.get", "frappe.desk.search.search_link",
+    # Turns the words passed in into the reader's language; without it, results have no Chinese column names.
+    "bizhub_erp.api.translate",
 })
 READONLY_MCP_TOOLS = frozenset({"get_document", "list_documents", "count_documents", "get_doctype_schema",
                                 "search_doctypes", "get_method_schema", "search_methods", "list_document_methods"})
