@@ -1,5 +1,110 @@
 # Changelog
 
+## v0.10.3
+
+这一版补的是：不是管理员的老板也能把单子办完，投了单当场看得到走到哪一步，先收货后来票、价钱不一样也记得进，银行流水表能直接导，页面上点了没用的按钮和看不懂的英文清掉一批。v0.9.3 到 v0.10.2 都能直接升，账不动。
+
+**升级上来的请留意**
+
+- 升级照运维手册[“照着做”](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.3/docs/operations.md#generic-upgrade)那四步，命令能照抄，停站一到两分钟。
+- 还在 v0.10.1 或更早版本的，升完看下面各版的“升级上来的请留意”，那几件照样要做。
+- **先按估价收货、发票来了价钱不一样的，请自己打开一个开关**：到“定制 → 规则”，打开“收货成本跟着采购发票走”。打开以后，差的钱由账本自己算进货的成本，每小时算一次，不是当场变；没打开的，采购发票记不进，会用中文写明第几行、差多少、到哪里放行。这一版起新装的默认就是打开的，已经装好的不替您改。
+- **头一次导银行流水以前，请管理员先把开户行建好**：到账本的“银行”里，按全名新建一条，比如“中国工商银行”。已经建过银行账户的不用管。新装的自带两百多家常见银行，升级的不替您加。
+- 老板岗位升级时会补上三样：看得到、改得了待办和收件，看得到留言。只补给老板岗位，别的岗位不动。
+- 改自己的密码要先输原密码。
+- Kimi 的默认型号换成 K3.2 Flash。在连接器里自己选过型号的，不变。
+- 值班台每轮歇 15 秒，以前歇 120 秒。没有活的时候不调模型、不多花钱。
+
+**投了单，看得到走到哪一步**
+
+- 投完的回执自己跟着变：在读、读完了正在核对、记好了、要您回答；有话要问的，点一下就到那张卡。以前一直写“等待读单”。
+- 自己投的单，自己看得到详情，不再说成“别人交的”。
+- 不是系统管理员的老板，能看到系统问的话、点确认、把单子收尾。以前账记上了，单子却收不掉。
+- 点“按建议记”没办成，写清是哪个按钮、缺什么、接着怎么办。
+- 收回来自己办的待办，摆在“要你处理”里，不再停在记账员那一栏没人管。
+
+**头一次用，不再卡住**
+
+- 选货、选客户、选供应商、选仓库时搜不到，就地能新建，手机上也行。以前点了会弹回首页。
+- 手机“记一笔”交得出去；换客户不再冒“联系人不属于”。
+- “定制”里的规则、加助手、改过什么，按这个账号真能办的事给按钮。钥匙、建账号、装东西仍旧只有系统管理员能办。
+- 手填的费用报销，老板和财务能确认了，以前一律被拒。
+- 全站清了一批点了没反应、点去别处、重复的按钮；单据卡、确认卡、公司动态上的英文和内部编号换成人话。
+
+**银行流水表直接导**
+
+- “开箱与财务 → 资金”里导银行流水，照余额一行一行核：上一行余额加减这一行，得等于这一行余额。有一行接不上，整份不收，一笔不记，写明是第几行、怎么改。
+- 同一份再导一遍、日期重叠着导，只补缺的，不会记两遍。一批代发共用一个流水号、金额一样的，也不会漏。
+- 表上写着本方账号、和选的账户对不上的，不收。
+- 表里要有“余额”一栏。没有的，在网银电脑版换“账户明细”或“对账单”再导；老格式 `.xls` 先另存成 `.xlsx`。
+- 那段日期里账上已经有手工记的流水的，整份停下，写明从哪天起重新导。
+
+**采购和收付款**
+
+- 同一批货不会入两次库：收货单还没开完票，采购单又勾了“更新库存”的，停下来。
+- 记采购单时，先付给这家的预付自己抵上；写明先留着的定金不拿去抵。
+- 真多付了才问一句；以前没挂满的付款都会提醒。
+- 退货、补货挂回同一张客户订单。
+- 发票登记了以后，群消息那页写得出是哪一张，点得开。
+- 改过的对账单一律重新核，上一版的问话和答复不带过来。
+
+**不重复记**
+
+- 人手工补过的单，写明是照哪条消息补的；那条消息再重读，逐行一样的不再记一遍，单位、数量、金额有一样不同就停下来问。
+- 一条消息里两行一模一样的，各对各的单。
+- 补记往日的单，日期不再被改成今天。
+
+**快一点、稳一点**
+
+- 十几行的长单子，读完以后的自查和收尾快了。
+- 连账本断了一下，自己换一条连接接着办，不再干等。
+- 公司动态里，同一件事的几张单合成一条，点开看每一张；重新对账、改挂的，写清挂到哪几张、钱变没变。
+
+**已知限制**
+
+- 页面上只建得了头一个银行账户。公司还有第二个的，请管理员先加一个科目：浏览器地址栏输 `<你打开网页的地址>/desk/account/view/tree`，点开“银行账户”，点“添加子项”，起个名字（比如“建行一般户”），科目类型选“银行”，保存。然后跟总管说“新建银行账户：户名、开户行、账号，记到建行一般户这个科目”，点它出的确认卡。
+- 电脑上“销售 → 记销售单”还不能直接选货。请先到“录入”接客户订单、发货出库，再回来记；或者跟总管说一句，比如“给某某开一张今天的销售单，桂花乌龙 10 袋，单价 28 元”，点确认就行。手机“记一笔”手工开的单只存草稿，请到电脑“录入 → 草稿与待入账”里入账，或者在手机上跟总管说。
+- “定制 → 助手 → 设备间”，不是系统管理员的老板打开会写着“报错没读到”。不影响记账；要看系统报错，请管理员打开。
+- 电脑上的总管没有示例问法，直接打字问就行，比如“谁还欠我们钱”。银行账户弹窗里的“Bank Account No”就是银行账号。数电票页有一列账本内部单号，不用管。
+- 建银行账户时，开户行搜不到的（小地方的农商行、村镇银行、外资行），请管理员先到账本的“银行”里加上，再回来选。
+- 导银行流水时，日期没选全、最前或最后少了几行的，程序核不出来，导之前请看一眼起止日期。
+- 外币户的表，币种写成“美元”“港币”的不收，请改成 `USD`、`HKD` 再传。
+- 银行流水不会自动记，请到“开箱与财务”导。报销批准时没付、过后再付的，也到那里办。外发加工、退给供应商的货会停下来，告诉你去哪办。
+- 仓管账号看得到订单和收货单上的单价、金额，这一版还藏不住：在账本里锁了，网页收货会跟着坏。看不到的是毛利。
+- 拍照录老底子，只拿我们自己做的手写清单试过，没拿真人手写的纸试过；录之前请逐行看一眼。
+- 员工垫的车费、饭钱，没有店家单子的，群里说一句还接不住，请到“开箱与财务”交报销。
+- 合同写死金额的，后来加减项改了总价，订单上的收款计划不会自己跟着变，请改一下。
+- 开账以前卖出去的货退回来，系统里没有原单可退，会写明怎么记，要人手办。
+- 一张单有两页、正好分在前后两批里的，不会自己并成一张；停在待核对，写明缺哪一页，请人补上再入账。
+- 一条消息里超过 10 张的（比如一封邮件带十几个附件）收不下，会提醒拆开发。
+- 163、126 邮箱是新接的，还没拿真的网易邮箱收过信。
+- 扫码质检还只有管理员账号能用；员工能扫货看库存、扫工序卡报工。工单里有成本，员工扫不了工单，请把工序卡打给他们扫。
+- 这本账按含税金额记，专用发票上的进项税不单独分出来。
+- 财务账号看不到连接器：只接了看不了图的大模型时，财务在消息页还会看到“轮到这一张了”，请管理员到连接器页看。
+- 送货单写的数量少于实际，或者照片糊、手写数字看错（比如 1 看成 7），系统不一定都能看出来。月底照对账单核一遍。
+- 本版不分发桌面或手机安装包。
+
+安装器使用[官方托管机构建的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/52442362678)，对应本仓提交 `9794a8dd6e9b8dba593a854b623b7ed397f1407a`。镜像地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `bc5fad382dc774cd08b21e9465d6404599e24fe0cf20988f6fe6ec3483a462e3`。
+
+**核验方法**
+
+在官方仓库的固定版本目录中运行。两份证明都应来自发布标签对应的提交。
+
+```bash
+git checkout --detach refs/tags/v0.10.3 &&
+python3 scripts/verify_checksums.py &&
+gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.10.3 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners &&
+gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.10.3 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
+```
+
+**Highlights (English)**
+
+`v0.10.3` lets an owner who is not a system administrator finish the whole loop: see what the reader asks, answer it and close the document. Upload receipts now follow the document from reading to booked. Goods received at an estimated price can be invoiced at a different price: new sites have "receipt cost follows the purchase invoice" on by default, existing sites turn it on under Customize → Rules. Bank statement files can be imported directly and are checked line by line against the running balance; a file that does not add up is refused as a whole, and overlapping or repeated imports never book twice. Missing items, customers and suppliers can be created in place on desktop and phone. The same delivery is no longer stocked twice, supplier prepayments are applied to new purchase invoices, and documents booked by hand are recognised when the original message is read again. Many dead or duplicate buttons, stray English and internal codes are gone. Sites on `v0.9.3` to `v0.10.2` can update directly; amounts and balances are unchanged.
+
 ## v0.10.2
 
 这一版补的是：头一天的事跟助手说一句就能办，水电、安装、维修这类做工的行当用得起来，收付款少记错，确认卡一眼看得懂，搬新机器走得通，群里撤回的消息有人管。v0.9.3 到 v0.10.1 都能直接升，账不动。
