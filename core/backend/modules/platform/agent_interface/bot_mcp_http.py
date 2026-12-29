@@ -294,6 +294,8 @@ def _build_duty_desk_handlers(
             async with sf() as session:
                 result = await fn(session, action=clean_action, **kwargs)
             return json.dumps(result, ensure_ascii=False, default=str)
+        except (ValueError, PermissionError) as exc:  # 任务板不让这样办、那句说了该怎么办的，不算程序坏了：以前同一个错误码，值班台就交了开发（#5244）
+            return json.dumps({"status": "error", "error_code": "duty_board_rejected", "message": str(exc)}, ensure_ascii=False)
         except Exception as exc:  # noqa: BLE001
             return json.dumps({"status": "error", "error_code": "duty_board_failed", "message": str(exc)}, ensure_ascii=False)
 

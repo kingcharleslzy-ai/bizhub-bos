@@ -20,7 +20,7 @@ from .statement_reconciliation import read_statement_sheet
 
 WINDOW = timedelta(days=15)  # 对方按收到货那天写、我们按发出那天记，隔半个月以内都算可能是同一笔
 _SHOWN = 30
-# 通用中文表头的叫法，新公司不用自己配；企业登记了自己的版式（``policy.statement_layouts``）先用企业的。
+# 通用中文表头的叫法，新公司不用自己配；客户的对账单，企业登记了自己的版式（``policy.statement_layouts``）先用企业的。
 GENERAL_LAYOUT = {
     "name": "通用中文对账单", "required": ("date", "amount"), "customer_from_sheet": True, "carry_date": True, "any_year": True,
     "columns": {
@@ -47,9 +47,9 @@ def account_statement_spec():
         return schema
 
     return record_spec(
-        "account_statement", agents=("generic-reader",), owner=None, effect="context", compiler="account_statement", context=(),
+        "account_statement", agents=("generic-reader", "trade-ledger-agent"), owner=None, effect="context", compiler="account_statement", context=(),
         identity=("customer_name", "supplier_name"), owner_schema_enricher=enrich, owner_case_context_reader=read_account_statement,
-        risks=("source_required_field_missing", "master_data_ambiguous", "owner_lifecycle_conflict"),
+        risks=("source_required_field_missing", "source_text_conflict", "master_data_ambiguous", "owner_lifecycle_conflict"),
         description="客户或供应商发来的对账单、往来明细；只核对，不改账，里面的发货、收款行都不是新交易",
         facts=strict_object_schema({
             "customer_name": {**text, "description": "和客户对的（我们卖给他的货）写客户名称，照原件，不写本公司；和供应商对的留空"},
@@ -57,7 +57,7 @@ def account_statement_spec():
             "supplier_name": {**text, "description": "和供应商对的（我们买他的货）写供应商名称，照原件，不写本公司；和客户对的留空"},
             "supplier_code": {**text, "description": "供应商在账上的档名（Supplier 的 name），查到才写"},
             "statement_date": {**text, "description": "对账截止日，写成 YYYY-MM-DD；没写留空"},
-            "ending_balance": {**number, "description": "对账单最后写的还欠多少；没写留空"},
+            "ending_balance": {**number, "description": "对账单最后写明的还欠多少（欠款、余额、累计未付）；只写了本期合计、本期已付的留空，不要自己算"},
             "lines": {"type": "array", "description": "图片、PDF、正文里的对账单逐行照抄，一行都不要漏，小计、合计、期初行不抄；有表格附件的由程序自己读，这里留空", "items": strict_object_schema({
                 "date": {**text, "description": "这一行的日期，写成 YYYY-MM-DD"}, "number": {**text, "description": "这一行的单号"},
                 "item": {**text, "description": "品名规格"}, "quantity": number,
@@ -71,6 +71,10 @@ def _decimal(value: Any) -> Decimal:
     return Decimal(str(value or 0)).quantize(Decimal("0.01"))
 
 
+def _role(payload: dict[str, Any]) -> str:
+    return "supplier" if payload.get("supplier_code") or payload.get("supplier_name") else "customer"
+
+
 def _rows(payload: dict[str, Any], source_files: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
     """（对账单的每一行，没认出表头的表）。有表格就读表格，没有才用读单照图抄的。"""
     from backend.modules.platform.evidence.public import load_workbook_sheets, read_source_file
@@ -78,6 +82,8 @@ def _rows(payload: dict[str, Any], source_files: list[dict[str, Any]]) -> tuple[
     from .policy import settlement_policy
 
     end = date.fromisoformat(str(payload.get("statement_date") or payload["business_date"])[:10])
+    # 企业登记的版式是给客户对账表写的：套到供应商头上，去年的行和已付、单号都不读（#5224）
+    layouts = (GENERAL_LAYOUT,) if _role(payload) == "supplier" else (*settlement_policy().statement_layouts, GENERAL_LAYOUT)
     rows, unread = [], []
     for item in source_files:
         if Path(item["filename"]).suffix.lower() not in {".xls", ".xlsx", ".xlsm"}:
@@ -87,7 +93,7 @@ def _rows(payload: dict[str, Any], source_files: list[dict[str, Any]]) -> tuple[
             raise ValueError("statement_source_file_hash_changed")
         sheets, datemode = load_workbook_sheets(Path(item["path"]), data_only=True)
         for name, values in sheets.items():
-            parsed = read_statement_sheet(name, values, layouts=(*settlement_policy().statement_layouts, GENERAL_LAYOUT), year=end.year, datemode=datemode)
+            parsed = read_statement_sheet(name, values, layouts=layouts, year=end.year, datemode=datemode)
             if parsed is None:
                 unread += [f"{item['filename']} 的“{name}”"] if sum(any(cell not in (None, "") for cell in row) for row in values) > 3 else []
                 continue
@@ -187,7 +193,7 @@ async def read_account_statement(db, *, payload: dict[str, Any], source_files: l
     if unread or not rows and payload.get("ending_balance") is None:
         return stop("对账单没读全：" + (f"{'、'.join(unread)}没认出表头。把日期、金额两栏的表头写成“日期”“金额”重发一次" if unread else "没读出明细行，换一份清楚的重发")
                     + "；自己已经核过的，点“归档”。对账单不改账。", "source_required_field_missing")
-    role = "supplier" if payload.get("supplier_code") or payload.get("supplier_name") else "customer"
+    role = _role(payload)
     erp = get_runtime_registry().resolve_capability("platform.operations.composition", "ErpClient").from_settings()
     try:
         try:

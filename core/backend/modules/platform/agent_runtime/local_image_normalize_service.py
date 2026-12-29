@@ -289,6 +289,31 @@ def prepare_agent_image_local_path(
     return str(output_path)
 
 
+def prepare_agent_clear_view_local_path(source_path: str | Path | None, *, output_dir: str | Path, output_stem: str,
+                                        max_patches: int | None = None) -> str | None:
+    """看原图时发给模型的那一份：重存成 JPEG，存完更大就用原件，原件不动。``max_patches``：长宽最多缩到多少个 32×32 的格，不填不缩。"""
+
+    prepared = prepare_agent_image_local_path(source_path, output_dir=output_dir, output_stem=output_stem)
+    if prepared is None:
+        return None
+    output = BytesIO()
+    try:
+        with Image.open(prepared) as raw_image:
+            image = ImageOps.exif_transpose(raw_image).convert("RGBA")
+        image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image).convert("RGB")
+        if max_patches and (scale := (max_patches * 32 * 32 / (image.width * image.height)) ** 0.5) < 1:
+            image = image.resize((max(1, int(image.width * scale)), max(1, int(image.height * scale))), Image.Resampling.LANCZOS)
+        image.save(output, format="JPEG", quality=90)
+    except (OSError, Image.DecompressionBombError):
+        return prepared  # 没传完整的、大得离谱的图存不了，照旧发原件
+    if output.tell() >= Path(prepared).stat().st_size:
+        return prepared
+    output_path = Path(output_dir) / f"{output_stem}-clear.jpg"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(output.getvalue())
+    return str(output_path)
+
+
 def _ordered_label_candidate_boxes(
     candidates: list[tuple[int, int, int, int]],
     *,

@@ -412,6 +412,14 @@ async def apply_human_candidate_once(
         execution = await execute_prepared_owner(journal=decision_journal(db), owner=owner,
             authorization=ExecutionAuthorization("confirmed", f"human_review:{reviewer}", f"human_review:{reviewer}", preview.preview_token),
             initial_plan=plan)
+    except BusinessAgentOwnerStateChanged as exc:
+        if (asked := exc.rejected_preview) is None:
+            raise
+        # 写的时候才问出来的，什么都没写进账：照那句问话落成待审卡，这次答复的凭据回到起点。再预览一遍未必看得到它，会把人的答复整个退掉（#5224）。
+        if operation := db.info.get("answered_review_operation"):
+            await operation.restart()
+        return await apply_human_candidate_once(db, candidate=candidate, preview=asked, reviewer=reviewer,
+                                                original_decision_id=original_decision_id)
     except PreparedOwnerExecutionError as exc:
         if exc.code == "owner_apply_non_applied":
             raise BusinessAgentManualReviewError(f"human_owner_apply_status_invalid:{exc.effect.status}") from exc

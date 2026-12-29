@@ -9,7 +9,7 @@
 #   再把推出来的摘要写进下面 BIZHUB_BASE_IMAGE。只含官方代码，不含我们的东西。
 # - 日常镜像只增加通用扩展包。
 ARG ERPNEXT_IMAGE=frappe/erpnext:v16.64.0@sha256:0651fe4d4702173f43cf45a0ce486a8058089f805f074d83bf9003d4c43af31c
-ARG BIZHUB_BASE_IMAGE=ghcr.io/kingcharleslzy-ai/bizhub-erp:base-3f87438232edf262c2bb65fea116e6dd5e704bb3@sha256:502a9744e9bfb6ecd00804d8661839073066d7137ae498b15d0018e108b74584
+ARG BIZHUB_BASE_IMAGE=ghcr.io/kingcharleslzy-ai/bizhub-erp:base-7e8d86817fd7e0a66f4831fd22d6df1fda62bed9@sha256:166eae605094d2997a8ba07416b03ed019fe3effaecebffc46dda562d377d915
 
 FROM ${ERPNEXT_IMAGE} AS base
 # 中文字体（第三期：中文打印格式出 PDF 时不出方块字）：官方镜像不带中日韩字体，PDF 引擎按系统字体库找字，
@@ -31,6 +31,7 @@ WORKDIR /home/frappe/frappe-bench
 # 站点要 install-app hrms 才启用。先照 bench get-app 的做法按锁装它的前端依赖；
 # 先建 assets/hrms → public 的链接再打包（dist 经链接写进 public，和其他应用同样放法）；
 # sites/assets 构建时不存在，临时链到 ../assets 打包完再删；打包好的在 hrms/public，运行时不用 node_modules，删掉。
+# yarn 的下载缓存约 2G，运行时也不用，同一步里清：另起一步清，那 2G 还留在前一层，每家客户照样要下、要存。
 ARG HRMS_VERSION=v16.61.0
 RUN git clone --depth 1 --recurse-submodules --shallow-submodules --branch ${HRMS_VERSION} https://github.com/frappe/hrms apps/hrms \
     && ./env/bin/pip install --no-cache-dir -e apps/hrms \
@@ -39,7 +40,8 @@ RUN git clone --depth 1 --recurse-submodules --shallow-submodules --branch ${HRM
     && ln -sfn ../assets sites/assets \
     && bench build --app hrms \
     && rm sites/assets \
-    && find apps/hrms -name node_modules -type d -prune -exec rm -rf {} +
+    && find apps/hrms -name node_modules -type d -prune -exec rm -rf {} + \
+    && yarn cache clean
 
 FROM ${BIZHUB_BASE_IMAGE}
 USER frappe

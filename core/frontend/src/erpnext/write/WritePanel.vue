@@ -19,7 +19,7 @@ const emit = defineEmits<{ close: []; saved: [name?: string]; busy: [value: bool
 // 放在右侧抽屉里时抽屉已有标题，这里不再写一遍。
 const inDrawer = inject('ui-detail-panel', false)
 const guard = props.guard || useFormGuard()
-const { basis, result, error, busy, completed, previewed, enabled, submit } = useMoneyPreview(
+const { alike, another, basis, result, error, busy, completed, previewed, enabled, submit } = useMoneyPreview(
   props.view, () => props.action, () => props.ready && !props.problem && !guard.invalid, name => emit('saved', name), (value) => emit('busy', value),
 )
 // 采购这边依据必填（为什么这么办）；销售这边可不填，不填记“页面办理”。
@@ -62,6 +62,7 @@ const previewText = computed(() => {
     <div class="write-panel__actions">
       <template v-if="!completed">
         <UiButton v-if="previewed" variant="primary" :disabled="busy || !writeReady || !ready" @click="attempt(false)">{{ confirmLabel || `确认${title}` }}</UiButton>
+        <UiButton v-else-if="alike.length" :disabled="busy || !writeReady || !ready" @click="another">是另一单，照记</UiButton>
         <UiButton v-else variant="primary" :disabled="busy || !writeReady || !ready" @click="attempt(true)">预览</UiButton>
       </template>
       <UiButton v-if="closable" :disabled="busy" @click="emit('close')">{{ completed ? '关闭' : '返回' }}</UiButton>

@@ -250,9 +250,9 @@ async def seen_before(erp, request, message: Any, *, target: str, company: str, 
     from backend.modules.platform.agent_runtime.public import read_together
 
     role, goods = DIRECT.get(request.record_type, ("customer",))[0], goods_of(request.model_dump(), request.record_type)
-    known = await read_together(message, record_type=request.record_type, goods=digest_json(goods), own={"party": party, "goods": goods, "day": day, "number": request.voucher},
+    known = await read_together(message, record_type=request.record_type, goods=digest_json(goods), own={"party": party, "goods": goods, "day": day, "number": request.voucher, "waybill": request.tracking_no},
         shape=lambda said: {"party": said.get(f"{role}_canonical_name") or said.get(f"{role}_code") or "", "goods": goods_of(said, request.record_type),
-                            "day": str(said.get("business_date") or "")[:10], "number": said.get("voucher")})
+                            "day": str(said.get("business_date") or "")[:10], "number": said.get("voucher"), "waybill": said.get("tracking_no")})
     seen = await erp.read_method("bizhub_erp.same_one.look", payload=json.dumps({
         "doctype": target, "where": {"company": company, **({} if target in ("Sales Order", "Purchase Order") else {"is_return": int(request.record_type in ("sales_return", "allowance"))})},
         **known, "redo": known["redo"] or bool(erp.replica_identity), "days": 3, "source_key": key}, ensure_ascii=False))
@@ -287,7 +287,7 @@ async def require_distinct_movement(erp, request, doc: dict[str, Any], seen: dic
     asked = [] if request.billed or set(replaced) & set(seen["denied"]) else billed
     if not alike and not orders and not asked:
         return replaced
-    identity = {"doctype": target if alike or not asked else "Purchase Invoice", "recorded": alike or replaced, "orders": orders,
+    identity = {"doctype": seen["doctype"] if alike else target if not asked else "Purchase Invoice", "recorded": alike or replaced, "orders": orders,
                 **({"goods": seen["goods"]} if alike else {}), **({"billed": replaced, "defaults": {"/billed": "swap"}} if asked else {}), "why": "".join((
         f"{seen['fact']}{'要改那张，在下面选上它；' if ordering else ''}{seen['then']}" if alike else "",
         f"发票 {asked[0]['bill_no']} 来的时候按票面记过应付 {asked[0]['name']}，金额正好一样，像是这批货的票。是就点“按原样入账”：货进库存，应付只留一笔，票跟着挂过来。是另外一笔，"

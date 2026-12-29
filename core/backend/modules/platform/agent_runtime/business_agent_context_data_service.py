@@ -184,6 +184,7 @@ async def _owner_match_preview(
     agent_name: str,
     record_type: str,
     arguments: dict[str, Any],
+    crystals: dict[str, Any] | None = None,  # 这次要问的全部晶体号（值先空着）：头一块问到时一次取齐，后面的直接用
 ) -> dict[str, Any]:
     anchor_fields = ("crystal_id", "reference", "sales_order_id", "waybill_no")
     _only_keys(arguments, {"record_type", *anchor_fields})
@@ -212,10 +213,10 @@ async def _owner_match_preview(
         crystal_id = _bounded_text(arguments.get("crystal_id"), field="crystal_id", max_length=50)
         policy = compiler_policy().context_data
         reader = policy.for_record("growth_lift_candidates", requested_type) or policy.crystal_owner_matches
-        matches = await reader(
-            db, crystal_id=crystal_id, limit=MAX_RESULT_ROWS,
-        )
-        result["matches"]["crystal"] = _within_row_budget(matches, limit=MAX_RESULT_ROWS)
+        crystals = {crystal_id: None} if crystals is None else crystals
+        if crystals.get(crystal_id) is None:
+            crystals.update(await reader(db, crystal_ids=list(crystals), limit=MAX_RESULT_ROWS))
+        result["matches"]["crystal"] = _within_row_budget(crystals[crystal_id], limit=MAX_RESULT_ROWS)
     if selected_anchor == "reference":
         raw_reference = arguments["reference"]
         if not isinstance(raw_reference, dict) or set(raw_reference) != {"doctype", "name", "line"}:

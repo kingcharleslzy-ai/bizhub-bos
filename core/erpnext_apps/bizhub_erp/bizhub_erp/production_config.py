@@ -182,7 +182,6 @@ DEFAULT_PROFILE: dict[str, Any] = {
 		"seed_issue_no_stock": "更正后的批次在加工仓没有原料结存，无法重办副产出耗用。",
 		"seed_issue_remarks": "副产出确认 {qty} {unit}完结（加工任务 {name}），加工中仓原料结存 {grams}按内部自用耗用退出。",
 		"seed_issue_error_title": "副产出耗用补偿失败：{name}",
-		"processing_merge_warning": "同批次同规格跨 {gap_days} 天再次出现，已停止自动合并，请人工复核。",
 		"qual_live_note": "正式完工与入库实时补齐，待年度轮次归档",
 		"qual_no_start": "尚未读到本轮大型工位的实际开工记录，暂未截止。",
 		"qual_main_group": "从上一轮收尾后各工位最早未结的实际轮次中，取工位数最多的 {number}。按现有同批开工窗口，以 {center} 为中心，前后 {start_days} 天认作同一轮。",

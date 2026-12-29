@@ -86,10 +86,10 @@ async function check(todo = false) {
         <label>币种<input :value="sayCurrency(currency)" maxlength="3" placeholder="如 元、USD" :disabled="busy || checking"
           @input="currency = ($event.target as HTMLInputElement).value.trim().toUpperCase().replace('元', 'CNY')"></label>
         <NativeDocEditPanel v-if="financeWrite && bank" :key="bank" doctype="Bank Account" :name="bank" label="改账号" />
+        <NativeDocEditPanel v-if="financeWrite" doctype="Bank Account" label="新建银行账户" @saved="bank = $event; accounts.reload()" />
       </div>
       <p v-if="accounts.error" role="alert">资金账户没读到。<UiButton @click="accounts.reload()">重读</UiButton></p>
-      <p v-else-if="!accounts.loading && !accounts.data?.length">暂无可用的公司资金账户。
-        <NativeDocEditPanel v-if="financeWrite" doctype="Bank Account" label="新建银行账户" @saved="bank = $event; accounts.reload()" /></p>
+      <p v-else-if="!accounts.loading && !accounts.data?.length">暂无可用的公司资金账户。</p>
       <template v-if="financeWrite && selected">
         <BatchFiles v-model="files" :disabled="busy || checking" />
         <div class="actions">

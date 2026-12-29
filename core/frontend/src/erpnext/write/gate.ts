@@ -63,6 +63,7 @@ interface MoneyResult {
   docs?: Record<string, unknown>
   cancelled?: string[]
   name?: string
+  names?: string[]  // needs_review：像是记过的那几张，答“是另一单”时带回去
   summary?: string
   error?: string
 }
@@ -127,7 +128,10 @@ export function useMoneyPreview(
   const completed = computed(() => phase.value === 'done')
   const confirmed = ref('')
   const reason = computed(() => [action()?.payload.basis, basis.value.trim()].filter(Boolean).join('\n') || (sales ? '页面办理' : ''))
-  const input = computed(() => JSON.stringify([action(), customer ? basis.value.trim() : reason.value]))
+  // 账本说像是记过的那几张；人看过、答了“是另一单”才放进 distinct 再试。改了内容就重新问。
+  const alike = ref<string[]>([])
+  const distinct = ref<string[]>([])
+  const input = computed(() => JSON.stringify([action(), distinct.value, customer ? basis.value.trim() : reason.value]))
   const previewed = computed(() => Boolean(confirmed.value) && confirmed.value === input.value)
   const enabled = computed(() => writeReady.value && action() && reason.value && canSubmit() && !busy.value && !completed.value)
   const activeMethod = ref<MoneyMethod>()
@@ -135,6 +139,7 @@ export function useMoneyPreview(
     url: computed(() => activeMethod.value ? `/api/v2/method/bizhub_erp.${activeMethod.value}` : ''),
     method: 'POST', immediate: false, refetch: false,
   })
+  watch(() => JSON.stringify(action()), () => { alike.value = []; distinct.value = [] })
   watch(input, () => {
     if (phase.value === 'confirm') phase.value = 'edit'
     confirmed.value = ''
@@ -145,16 +150,24 @@ export function useMoneyPreview(
     const request = action()
     if (!enabled.value || !request || (!preview && !previewed.value)) return
     const snapshot = input.value
-    const payload = JSON.stringify({ ...request.payload, basis: reason.value, preview })
+    const payload = JSON.stringify({ ...request.payload, basis: reason.value, preview, ...(distinct.value.length && { distinct_from: distinct.value }) })
     activeMethod.value = request.method
     phase.value = preview ? 'preview' : 'apply'
     changeBusy?.(true)
     error.value = ''
+    alike.value = []
     let response: MoneyResult | undefined
     try {
       response = resource
         ? await resource.submit({ payload })
         : await call<MoneyResult>(`bizhub_erp.${request.method}`, { payload })
+      if (sales && response?.status === 'needs_review' && response.names?.length) {
+        confirmed.value = ''
+        if (input.value !== snapshot) return
+        alike.value = response.names
+        error.value = plain(response.summary || '')
+        return
+      }
       if (sales) {
         const accepted = preview ? 'preview' : 'applied'
         if (!response || (response.status !== accepted && response.status !== 'already_done')) {
@@ -185,5 +198,10 @@ export function useMoneyPreview(
     }
   }
 
-  return { basis, phase, result, error, busy, completed, previewed, enabled, submit }
+  function another() {
+    distinct.value = [...distinct.value, ...alike.value]
+    void submit(true)
+  }
+
+  return { alike, another, basis, phase, result, error, busy, completed, previewed, enabled, submit }
 }

@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
+from functools import wraps
 import hashlib
 import json
 import logging
@@ -17,6 +18,7 @@ from sqlalchemy.orm import selectinload
 from backend.config import settings
 from backend.kernel.runtime.public import DocumentKernelError, TradeMasterDataError, acting_agent, ledger_read_round
 from backend.modules.platform.agent_attention.public import attention_policy
+from backend.modules.platform.operations.public import LedgerQuestion
 from .original_source_read import SourceMessage, load_source_message
 from .public import compiler_policy
 from .compiler_policy import warehouse_event_record_types
@@ -989,7 +991,20 @@ async def read_in_one_batch(message: Any, source_ref: str, record_type: str) -> 
         str(number) for kind, effect, refs, command in read if kind != record_type and effect == "write" and source_ref in refs for number in command["source_message_ids"][:1])}))
 
 
+def _asks(writer):
+    """账本停下来问的那一句（``LedgerQuestion``）接在写入口这一处，各写入程序不用各接一遍。"""
+    @wraps(writer)
+    async def ask(db, *, candidate, command):
+        try:
+            return await writer(db, candidate=candidate, command=command)
+        except LedgerQuestion as exc:
+            return {"type": candidate.record_type, "created": 0, "error": str(exc), "error_code": exc.code,
+                    "risk_code": exc.risk_code, "observed_value": exc.observed_value}
+    return ask
+
+
 @ledger_read_round()
+@_asks
 async def _invoke_writer(
     db: AsyncSession,
     *,
@@ -1201,6 +1216,7 @@ async def _processing_fresh_confirmation(
     )
 
 
+@_asks
 async def _simulate_writer(
     db: AsyncSession,
     *,
@@ -2270,10 +2286,12 @@ async def apply_owner_command(
             )
             await nested.rollback()
             partition = spec.review_partition if spec is not None else None
-            if partition is not None and result.get(partition.rejection_result_key):
-                mapped = partition.apply_rejection_risk(
-                    result, source_refs=list(candidate.source_refs), allowed_codes=spec.review_risks,
-                ) or mapped
+            rejected = partition is not None and result.get(partition.rejection_result_key)
+            if rejected or result.get("error_code") == LedgerQuestion.code:  # 问话不是写坏了，执行时才碰上的也转成待审卡
+                if rejected:
+                    mapped = partition.apply_rejection_risk(
+                        result, source_refs=list(candidate.source_refs), allowed_codes=spec.review_risks,
+                    ) or mapped
                 if mapped is not None:
                     result["rejected_from_preview_token"] = current.preview_token
                     risks = _owner_answerable_risks(candidate=candidate, command=current.normalized_command,

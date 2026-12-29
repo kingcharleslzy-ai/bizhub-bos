@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 手机“待办”：要你处理的、异常、关注、值班台在办四段切换，每段一列；点一件升起详情，当场回答或交值班台办。
 // 哪件落在哪一段和电脑工作台同一份认法（erpnext/attention.ts 的 useAttentionBoard）。
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { CircleCheck } from '@lucide/vue'
 import UiTabs from '@/components/ui/UiTabs.vue'
@@ -12,6 +12,8 @@ import MobilePageHead from '@/components/mobile/MobilePageHead.vue'
 import MobileRow from '@/components/mobile/MobileRow.vue'
 import MobileAttentionSheet from '@/components/mobile/MobileAttentionSheet.vue'
 import { monthDay, useMobileBoard } from '@/components/mobile/mobileRead'
+import IntakeRecent from '@/components/intake/IntakeRecent.vue'
+import { canDirectIntake } from '@/erpnext/directIntake'
 import { siteToday } from '@/erpnext/documents'
 import { ATTENTION_LABELS, moduleLabel, type AttentionItem, type AttentionTab } from '@/erpnext/attention'
 
@@ -43,6 +45,7 @@ const tabs = computed(() => SEGS.map((item) => ({ key: item.key, label: item.lab
 const rows = computed(() => listOf(seg.value))
 
 const selectedKey = ref(String(route.query.sel || '')) // 从总管那张卡点过来的，直接打开那一件
+watch(() => route.query.sel, key => { if (key) selectedKey.value = String(key) })
 const selected = computed<AttentionItem | null>(() => board.items.value.find((item) => item.key === selectedKey.value) || null)
 function sub(item: AttentionItem) {
   const due = board.deadline(item), asked = board.askings.value.get(item.key)?.question || ''
@@ -54,6 +57,7 @@ function sub(item: AttentionItem) {
   <MobilePage>
     <MobilePageHead title="待办" back @back="goBack" :read-at="readAt" :read-failed="readFailed" @refresh="readAll" />
     <UiTabs class="m-segs" :tabs="tabs" :model-value="seg" @update:model-value="choose" />
+    <IntakeRecent v-if="canDirectIntake && seg === 'todo'" mobile />
     <ReadBlock :reads="board.open" label="待办">
       <button v-if="!ready" type="button" class="m-empty" @click="readAll">待同步，点此重读</button>
       <div v-else-if="!rows.length" class="m-empty">

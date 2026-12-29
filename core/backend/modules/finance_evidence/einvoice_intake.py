@@ -215,12 +215,14 @@ async def tax_match_status(erp, *, company: str, direction: str) -> dict:
     vats = await _list(erp, "VAT Invoice", ["name", "invoice_no", "grand_total", "unallocated_amount", "invoice_status"],
                        [["company", "=", company], ["direction", "=", DIRECTION_TEXT[direction]], ["docstatus", "=", 1]])
     needs = await ticket_gaps(erp, doctype, company)
-    balances = await _list(erp, doctype, ["name", "outstanding_amount", "party_account_currency"],
+    party = "customer_name" if direction == "issued" else "supplier_name"
+    balances = await _list(erp, doctype, ["name", "posting_date", party, "outstanding_amount", "party_account_currency"],
                            [["company", "=", company], ["docstatus", "=", 1]])
     ticket_only = [{"vat_invoice": row["name"], "invoice_no": row["invoice_no"],
                     "unallocated": str(_money(row.get("unallocated_amount")))}
                    for row in vats if _money(row.get("unallocated_amount")) and row.get("invoice_status") != "已作废"]
-    invoice_only = [{"invoice": row["name"], "currency": row.get("currency"), "unmatched": str(row["left"])} for row in needs if row["left"]]
+    said = {row["name"]: f"{row.get('posting_date') or ''} · {row.get(party) or ''}" for row in balances}  # 页面写哪天、哪一家，不写内部单号
+    invoice_only = [{"invoice": row["name"], "label": said.get(row["name"], ""), "currency": row.get("currency"), "unmatched": str(row["left"])} for row in needs if row["left"]]
     outstanding: dict[str, Decimal] = {}
     for row in balances:
         key = str(row.get("party_account_currency") or "")

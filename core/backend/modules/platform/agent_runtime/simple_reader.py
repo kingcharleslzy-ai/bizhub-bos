@@ -38,7 +38,7 @@ from .erpnext_read_tools import READ_TOOLS, erpnext_mcp_server, result_data
 from .execution import current_execution_budget
 from .handbook import handbook_page
 from .agent_model_routing import routed_sdk_model_binding
-from .local_image_normalize_service import prepare_agent_image_local_path, prepare_agent_semantic_overview_local_path
+from .local_image_normalize_service import prepare_agent_clear_view_local_path, prepare_agent_semantic_overview_local_path
 from .sdk_runner import AgentsToolLoopError, FunctionTool, run_agents_tool_loop, sdk_usage_payload
 from .review_reason_presentation import FORMAL_REFS_TAIL_ZH
 from .semantic_fact_helpers import tax_rate_format_issues
@@ -387,11 +387,11 @@ class _Batch:
         if part is None:
             return {"error": "只能看本批来源和同群前文的部件"}
         if part.is_image:
-            # 看原图：跟现有读原图一样只做格式转换（微信、苹果格式转成 JPEG），不压小。
-            # 为什么不压：12-07 本机对照，同一张晶体标签照按原尺寸压到约 1.2 MB，十来遍里读对的比原图少（原图 10 遍对 7 遍，
-            # 压后 8 遍对 4 遍）；所有者也说以前压过图，晶体标签和生长日报容易读错。
-            path = prepare_agent_image_local_path(part.local_path, output_dir=self.view_dir / "original",
-                                                  output_stem=_stem(part.part_ref))
+            # 看原图：长宽不动，重存成小一半多的 JPEG，标“按原尺寸看”；存着的原件不动。为什么不发原件：一张 5～7 MB，一问十几秒；
+            # 12-29 拿 16 张难认的标签和日报对照（#5228），这样发读对的不比发原件少。为什么不再缩小：总的分不出高下，
+            # 但缩小后同一个克重随比例忽对忽错（356 有时总读成 256），原尺寸换几种存法都稳。
+            path = prepare_agent_clear_view_local_path(part.local_path, output_dir=self.view_dir / "original",
+                                                       output_stem=_stem(part.part_ref))
             return ("image", image_data_url(Path(path))) if path else {"error": "这张原图读不出来"}
         windowed = sheet is not None or row_start is not None or row_end is not None
         if windowed or (part.kind == "attachment" and part.local_path and not part.prompt_text):
@@ -839,7 +839,7 @@ async def run_simple_reader(*, db: Any, manifest: Any, windows: Any, model_confi
             result = batch.view_source(part_ref, sheet=args.get("sheet"), row_start=args.get("row_start"), row_end=args.get("row_end"))
             batch.trace.append({"tool": "view_source", "part_ref": part_ref, **{k: args[k] for k in ("sheet", "row_start", "row_end") if args.get(k) is not None}})
             if isinstance(result, tuple):
-                return [{"type": "input_image", "image_url": result[1], "detail": "high"}]
+                return [{"type": "input_image", "image_url": result[1], "detail": "original"}]
             return json.dumps(result, ensure_ascii=False)
 
         async def submit(_ctx: _Batch, raw: str) -> str:

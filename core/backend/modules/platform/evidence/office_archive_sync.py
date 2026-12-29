@@ -280,7 +280,7 @@ def _resolve_archived_item(legacy, state, profile, prefix_or_digest: str) -> dic
 
 async def run_office_archive_sync(profile, transport, erp, *, services, apply=False, digests: tuple[str, ...] = ()):
     """Archive on the verified disk. Preview receipts and fingerprints live only in memory."""
-    from .office_archive_classification import todo
+    from .office_archive_classification import _PHOTO_SUFFIXES, todo
 
     verify_external_volume_uuid(profile.mount, profile.uuid)
     index = (profile.root / "index").resolve(strict=True)
@@ -368,10 +368,16 @@ async def run_office_archive_sync(profile, transport, erp, *, services, apply=Fa
                             obj = archived_object(profile, digest)
                             known = legacy.execute("SELECT 1 FROM office_archive_objects WHERE content_hash=?", (digest,)).fetchone()
                             alias = profile.root / "archive/files" / source.code / transport.relative(row["windows_path"])
-                            if apply:
+                            # 照片和老归档里的指纹一样、原件在老归档盘上的，只记那边的位置，不再存一份：员工挪个文件夹就重存一遍，盘会撑满（#5236）。
+                            # 不收的目录里的原件已经删了，不算还在，照存。
+                            held = None if obj.is_file() or PureWindowsPath(row["windows_path"]).suffix.lower() not in _PHOTO_SUFFIXES else next((
+                                kept for kept, old_path in legacy.execute("SELECT o.object_path, f.windows_path FROM office_archive_objects o JOIN office_archive_files f"
+                                                                          " ON f.content_hash=o.content_hash WHERE o.content_hash=? AND f.is_deleted=0", (digest,))
+                                if kept != str(obj) and not match_excluded_office_path(old_path, profile.exclude_path_rules)), None)
+                            if apply and not held:
                                 transport.store(path, obj, digest)
                                 transport.link(obj, alias)
-                            occurrences.append((source.code, row["windows_path"], row["modified_at"], row["size_bytes"], digest, str(alias)))
+                            occurrences.append((source.code, row["windows_path"], row["modified_at"], row["size_bytes"], digest, held or str(alias)))
                             if not known:
                                 work.append(dict(digest=digest, path=obj if apply else path, archive_path=str(obj),
                                                  source_code=source.code, label=source.label, windows_path=row["windows_path"]))

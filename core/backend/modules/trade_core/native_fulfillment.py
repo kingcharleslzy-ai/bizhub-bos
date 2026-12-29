@@ -52,6 +52,7 @@ class Movement(BaseModel):
     original: Identifier | None = None
     original_quoted: str | None = None  # 原件上写明的原单号，照抄；没写是空的，``original`` 就是读单自己挑的
     voucher: Identifier | None = None
+    tracking_no: str | None = None  # 快递单号，和送货单号是两种号，各进账本自带的一栏
     occurrence: str | None = None  # 原件没有凭证号时，由写入口按这条消息和货品数量补的身份
     goods_received: Literal["yes", "no"] | None = None  # 退货：没到的只减应收，到了再入库
     not_receipt: Literal["return_to_supplier", "subcontract"] | None = None
@@ -344,6 +345,7 @@ class NativeAction:
             mapped["remarks"] = f"凭证 {request.voucher}"
         if self.target == "Purchase Receipt" and request.voucher:
             mapped["supplier_delivery_note"] = request.voucher
+        mapped["lr_no"] = request.tracking_no or None
         # 原映射是整行余量。只展示能逐项核算的金额，提交仍由官方控制器重新计税。
         subtotal = sum(Decimal(line["amount"]) for line in summary)
         taxes = Decimal(0)
@@ -580,7 +582,7 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
                     told = "；".join(filter(None, [direct.ready_text(request, doc["items"]), ahead and "订单上早开过票的数先抵掉，这次只开没开过的", cash, request.paid_by and f"{request.paid_by}垫的钱，记完再请老板批准，转成欠他的", f"先记的应付 {'、'.join(replaced)} 撤掉，只留这一笔" if replaced else "", told]))
                 voucher = f"{'客户订单号' if record_type == 'sales_order' else '凭证'} {request.voucher}" if request.voucher else ""
                 if doc and not ordering:
-                    doc.update({"lr_no": payload.get("tracking_no") or None, **(
+                    doc.update({"lr_no": request.tracking_no or None, **(
                         {"instructions": voucher} if action.target == "Delivery Note" else {"supplier_delivery_note": request.voucher, "remarks": voucher})})
                 if grant:
                     book = partial(direct.book, erp, doc, target=action.target, key=key, message_id=int(message.id), day=day, masters=masters, money=money, claim=claim,

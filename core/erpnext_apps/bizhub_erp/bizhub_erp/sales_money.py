@@ -23,6 +23,7 @@ from bizhub_erp.money_common import (
 	_company, _digest, _note, _put_vat_invoice, _request, _run,
 	_set_payment_allocations, _set_vat_allocations, _set_vat_face_lines, _source_key as _money_source_key, payment_doc, put_payment, source_message,
 )
+from bizhub_erp.native_attention import settings_for
 
 
 def _source_key(request: dict, kind: str, content: dict) -> str:
@@ -85,13 +86,71 @@ def _from_lines(request: dict, head: dict) -> tuple[str, dict]:
 		"attachments": request.get("attachments")}
 
 
+def _sold_from_stock(request: dict, head: dict, customer: str) -> dict:
+	"""直接卖货：一张销售单自己减库存（账本自带 ``update_stock``），不另建发货单。账本不会替人管对的几样在这里定死（#5251 实测）：
+	手填的价不再套打折规则；单价 0 的写成全额折扣，不然按价目价收钱；分批次的货要选批次，不然账本自己挑一批、成本就错。"""
+	frappe.has_permission("Delivery Note", "submit", throw=True)  # 出库照发货单的权：只管账的不能借这里动库存
+	if settings_for("sales"):  # 企业参数配了发货核对（重复发货、编号）的，那些核对只认发货单，货只从发货单出（#5251）
+		frappe.throw("请先记发货单，再从发货单开销售单")
+	if not customer:
+		frappe.throw("请选择客户")
+	rows = []
+	for number, item in enumerate(request["stock_items"], 1):
+		code, batch, warehouse = (str(item.get(key) or "").strip() for key in ("item_code", "batch_no", "warehouse"))
+		about = frappe.db.get_value("Item", code, ["item_name", "is_stock_item", "is_sales_item", "disabled", "has_batch_no", "has_serial_no"], as_dict=True)
+		if not about or not about.is_stock_item or not about.is_sales_item or about.disabled:
+			frappe.throw(f"第 {number} 行“{(about or {}).get('item_name') or code}”不是能卖的库存货品")
+		qty, rate = flt(item.get("qty")), flt(item.get("rate"))
+		if qty <= 0 or rate < 0 or item.get("rate") in (None, ""):
+			frappe.throw(f"第 {number} 行“{about.item_name}”数量要大于 0，单价要填，白送的填 0")
+		if not warehouse:
+			frappe.throw(f"第 {number} 行“{about.item_name}”没选从哪个仓库出")
+		if about.has_serial_no:
+			frappe.throw(f"“{about.item_name}”一件一个序列号，请先记发货，再从发货单开")
+		if about.has_batch_no and not batch:
+			frappe.throw(f"第 {number} 行“{about.item_name}”分批次，请选发的是哪一批")
+		rows.append({"item_code": code, "qty": qty, "rate": rate, "uom": item.get("uom") or None, "warehouse": warehouse,
+			**({"batch_no": batch, "use_serial_batch_fields": 1} if batch else {}), **({} if rate else {"discount_percentage": 100})})
+	po_no = str(request.get("po_no") or "").strip()
+	content = {"customer": customer, "posting_date": head["posting_date"], "stock_items": rows, "po_no": po_no}
+	return {"ref": "invoice", "op": "submit", "doctype": "Sales Invoice", "attachments": request.get("attachments"),
+		"doc": dict(head, customer=customer, company=_company(), update_stock=1, ignore_pricing_rule=1, disable_rounded_total=1, po_no=po_no, items=rows,
+			bizhub_source_key=_source_key({"source_key": request.get("source_key") or f"bizhub:sales_money:direct:{frappe.generate_hash(length=24)}"}, "", content))}
+
+
+def _sold_before(request: dict, action: dict) -> dict | None:
+	"""这批货记过没有，和发货、收款问全系统同一处（``same_one``），不看是谁记的。同一张表再交一次的，按来源键认，不问。"""
+	from bizhub_erp.same_one import same_one
+
+	doc = action["doc"]
+	if frappe.db.exists("Sales Invoice", {"bizhub_source_key": doc["bizhub_source_key"], "docstatus": 1}):
+		return None
+	customer, company, posting = doc["customer"], doc["company"], doc["posting_date"]
+	# 同一家的排着记：先结束登录核对时的旧快照再锁，两个人同时点，后一个才看得到前一张（同 ``ledger_apply.page_apply``）。
+	frappe.db.rollback()
+	frappe.db.get_value("Customer", customer, "name", for_update=True)
+	denied = [str(name) for name in request.get("distinct_from") or ()]
+	seen = [same_one({"doctype": "Delivery Note", "where": {"company": company, "is_return": 0}, "days": 3, "distinct_from": denied,
+		"rows": [{"party": customer, "goods": doc["items"], "day": posting, "order": doc["po_no"]}]})]
+	if amount := flt((request.get("cash_payment") or {}).get("amount")):
+		taken = {"payment_type": "Receive", "party_type": "Customer", "company": company}
+		# 全挂在别的单上的那笔，收的是别的单的钱；这张单既然是新的，钱也是新收的一笔。没挂出去的才可能就是这笔。
+		denied += frappe.get_all("Payment Entry", filters={**taken, "party": customer, "docstatus": 1, "paid_amount": amount, "unallocated_amount": 0}, pluck="name")
+		seen.append(same_one({"doctype": "Payment Entry", "where": taken, "days": 1, "distinct_from": denied,
+			"rows": [{"party": customer, "amount": amount, "day": posting}]}))
+	request["distinct_from"] = denied
+	asked = [one for one in seen if one["status"] == "ask"]
+	return {"status": "needs_review", "names": [name for one in asked for name in one["names"]], "summary": "".join(one["fact"] for one in asked)} if asked else None
+
+
 @frappe.whitelist(methods=["POST"])
 def create_sales_invoice(payload=None) -> dict:
 	"""开销售单。两种：
 	- 从来源行开（已确认的发货或销售订单行）：``{lines:[{dn_detail|so_detail, qty, rate?}], posting_date?, entity?, estimated?,
-	  before?:[ledger_apply 动作…], cash_payment?:{mode_of_payment, reference_no?}, source_key, basis, preview}``
-	  发货单行走自带“从发货单生成”、订单行走“从订单生成”，货品、单位就是来源行上的库存货品；``before`` 里放同一请求要先建的
-	  发货单（T2），来源行写 ``"$dn1.items.0"``：发货单、销售单、现结收款一起成、一起不成。
+	  cash_payment?:{mode_of_payment, reference_no?}, source_key, basis, preview}``
+	  发货单行走自带“从发货单生成”、订单行走“从订单生成”，货品、单位就是来源行上的库存货品；销售单、现结收款一起成、一起不成。
+	- 直接卖货：``{customer, posting_date, stock_items:[{item_code, qty, rate, uom, warehouse, batch_no?}], po_no?, cash_payment?, source_key, distinct_from?, preview}``
+	  货和应收只记这一张会出库的销售单（账本自带），见 ``_sold_from_stock``；像是记过的回 ``needs_review``，由人选。
 	- 不出货收费项：``{customer, posting_date, items:[{item_code, qty, rate}], entity?, source_key?, basis?, preview}``
 	  只收不进库存、能卖的货品；库存货品拦“这是实物出货，请从发货单开”。"""
 	request = _request(payload)
@@ -99,9 +158,13 @@ def create_sales_invoice(payload=None) -> dict:
 	posting = str(request.get("posting_date") or frappe.utils.today())[:10]
 	head = {"posting_date": posting, "set_posting_time": 1, "payer_entity": str(request.get("entity") or "").strip(),
 		"bizhub_estimated": 1 if request.get("estimated") else 0, **({"remarks": basis} if basis else {})}
-	before = list(request.get("before") or [])
 	if request.get("lines"):
 		customer, action = _from_lines(request, head)
+	elif request.get("stock_items"):
+		customer = str(request.get("customer") or "").strip()
+		action = _sold_from_stock(request, head, customer)
+		if asked := _sold_before(request, action):
+			return asked
 	else:
 		customer = str(request.get("customer") or "").strip()
 		items = list(request.get("items") or [])
@@ -125,7 +188,7 @@ def create_sales_invoice(payload=None) -> dict:
 		action = {"ref": "invoice", "op": "submit", "doctype": "Sales Invoice", "attachments": request.get("attachments"),
 			"doc": dict(head, customer=customer, company=_company(), update_stock=0, ignore_pricing_rule=1, items=rows,
 				bizhub_source_key=_source_key(request, "service", content))}
-	actions = before + [action]
+	actions = [action]
 	if request.get("cash_payment"):
 		cash = dict(request["cash_payment"])
 		if not customer:

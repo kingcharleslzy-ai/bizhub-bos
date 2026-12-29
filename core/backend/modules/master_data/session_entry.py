@@ -147,7 +147,9 @@ async def run_standard_read(db: AsyncSession | None, work: Callable[[Any], T]) -
     这段程序要直接写 SQL 的一律拒绝、改走取数口。"""
 
     async with _full_history_erp("full_history_reader") as erp:
-        source = ErpnextNativeSource(erp, installed_master_data_policy(), asyncio.get_running_loop())
+        # 十几行的单子每行都认一遍同一个客户、货品、单位：办单一步里共用查过的（#5201）；写主档那条路仍各自现取。
+        source = ErpnextNativeSource(erp, installed_master_data_policy(), asyncio.get_running_loop(),
+                                     erp.round_memo("master_data"))
         connection = NoMasterTables()
 
         def run() -> T:

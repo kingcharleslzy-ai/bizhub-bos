@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager, nullcontext, suppress
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import hmac
 import json
 import math
@@ -206,23 +206,38 @@ async def recall_submission(request_id: str, claims=Depends(require_auth)):
                                                     files=[], recall=True)
 
 
+SHOWN_SUBMISSIONS = 3
+
+
+@router.get("/submissions")
+async def my_submissions(claims=Depends(require_auth)):
+    """本人这一天里从网页、手机投的，新的在前：离开投单窗口再回来，首页和工作台照这份说。撤回的不列。"""
+    from backend.modules.platform.message_operations.public import submission_results
+
+    async with _personal(claims, read_only=True) as erp:
+        user = claims["erpnext_user"]
+        # 页面只摆最近几次，就只查这几次；多取一条只为知道还有没有更早的。
+        rows = await message_store.recent_submissions(user, _business_now() - timedelta(days=1), SHOWN_SUBMISSIONS + 1)
+        return {"items": await submission_results(erp, user, [[row] for row in rows[:SHOWN_SUBMISSIONS]]),
+                "more": len(rows) > SHOWN_SUBMISSIONS}
+
+
 @router.get("/submissions/{receipt}")
 async def submission_detail(receipt: int, claims=Depends(require_auth)):
-    """投的人看自己这一批读到哪了。别人交的看不到；记没记成、停在哪，看消息和待办。"""
+    """投的人看自己这一次读到哪、记成了什么。别人交的看不到。"""
+    from backend.modules.platform.message_operations.public import submission_results
+
     async with _personal(claims, read_only=True) as erp:
+        user = claims["erpnext_user"]
         # 网页投的收件由程序账号代建，投的人在账本里多半没有收件读权；是不是本人交的只认登记的交单人。
-        row = await message_store.get_message(receipt)
+        row = await message_store.get_message(receipt, with_links=True)
         if not row or not row.source or row.source.get("channel") != "direct":
             row = await message_store.personal_message(erp, receipt)
-        elif row.source.get("sender") != claims["erpnext_user"]:
+        elif not message_store.submitted_by(row, user):
             row = None
         if not row or not row.source:
             raise PermissionError("这是别人交的原件，或者你没有权限看")
-    # 读单一次一张。只说“没读完”，投的人不知道是在排队还是坏了，会重复投；所以告诉他前面还有几张（只给张数，不露别人交的是什么）。
-    ahead = await message_store.count_messages(
-        groups=[*settings.group_list, message_store.DIRECT_GROUP], states=["agent_pending"], until=row.occurred_at,
-    ) if row.parse_status == "agent_pending" and row.occurred_at else None
-    return dict(receipt=receipt, communication=row.name, source=row.source, status=row.parse_status, ahead=ahead)
+        return (await submission_results(erp, user, [[row]]))[0]
 
 
 @router.get("/stock/{report}")
@@ -236,10 +251,13 @@ async def stock(report: str, from_date: date, to_date: date, warehouse: str = ""
                                          from_date=from_date, to_date=to_date, warehouse=warehouse, item_code=item_code)
 
 
-def _business_today() -> date:
-    from datetime import datetime
+def _business_now() -> datetime:
     from backend.modules.platform.operations.public import BUSINESS_TZ
-    return datetime.now(BUSINESS_TZ).date()
+    return datetime.now(BUSINESS_TZ).replace(tzinfo=None)
+
+
+def _business_today() -> date:
+    return _business_now().date()
 
 
 @router.get("/figures")

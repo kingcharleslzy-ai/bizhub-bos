@@ -66,13 +66,13 @@ def document_catalog_contribution():
 __all__ = [name for name in dir() if not name.startswith("__") and name != "annotations"]
 
 from .erpnext_stock_adapter import (
-    USE_LOSS_LINE_SUFFIX, ErpStockAdapter, inventory_review_source, move_number, recorded_stock_replay, stock_replay_result,
+    USE_LOSS_LINE_SUFFIX, ErpStockAdapter, inventory_review_source, move_number, stock_replay_result,
 )
 from .erpnext_stock_adapter import _business_clock as stock_posting_clock
 from backend.modules.inventory.public.erpnext import InventoryLedger, map_row, warehouse
 
 __all__ += ["ErpStockAdapter", "inventory_source_links", "inventory_review_source", "move_number", "stock_posting_clock"]
-__all__ += ["USE_LOSS_LINE_SUFFIX", "recorded_stock_replay", "stock_replay_result"]
+__all__ += ["USE_LOSS_LINE_SUFFIX", "stock_replay_result"]
 
 from backend.modules.inventory.public.erpnext import inventory_source_links
 
