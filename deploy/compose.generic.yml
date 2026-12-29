@@ -1,8 +1,14 @@
 name: bizhub
 
+# 容器自己的日志设上限：Docker 默认不设，会一直写到盘满。每个容器最多留 3 份、每份 20M。
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "20m", max-file: "3"}
+
 services:
   db:
     image: ${BIZHUB_MARIADB_IMAGE}
+    logging: *logging
     container_name: bizhub-db
     networks:
       - bizhub_net
@@ -26,6 +32,7 @@ services:
 
   redis-cache:
     image: ${BIZHUB_REDIS_IMAGE}
+    logging: *logging
     container_name: bizhub-redis-cache
     networks:
       - bizhub_net
@@ -41,6 +48,7 @@ services:
 
   redis-queue:
     image: ${BIZHUB_REDIS_IMAGE}
+    logging: *logging
     container_name: bizhub-redis-queue
     networks:
       - bizhub_net
@@ -52,6 +60,7 @@ services:
 
   erp-configurator:
     image: ${BIZHUB_ERP_IMAGE}
+    logging: *logging
     container_name: bizhub-erp-configurator
     networks:
       - bizhub_net
@@ -103,6 +112,7 @@ services:
   erp-backend:
     init: true
     image: ${BIZHUB_ERP_IMAGE}
+    logging: *logging
     container_name: bizhub-erp-backend
     # duty_egress：邮箱账户保存时要登录客户的邮箱核对，收信发信也从这里出去。
     networks:
@@ -143,6 +153,7 @@ services:
   erp-websocket:
     init: true
     image: ${BIZHUB_ERP_IMAGE}
+    logging: *logging
     container_name: bizhub-erp-websocket
     networks:
       - bizhub_net
@@ -165,6 +176,7 @@ services:
   erp-worker:
     init: true
     image: ${BIZHUB_ERP_IMAGE}
+    logging: *logging
     container_name: bizhub-erp-worker
     networks:
       - bizhub_net
@@ -190,6 +202,7 @@ services:
   erp-scheduler:
     init: true
     image: ${BIZHUB_ERP_IMAGE}
+    logging: *logging
     container_name: bizhub-erp-scheduler
     networks:
       - bizhub_net
@@ -209,6 +222,7 @@ services:
   erp-frontend:
     init: true
     image: ${BIZHUB_ERP_IMAGE}
+    logging: *logging
     container_name: bizhub-erp-frontend
     networks:
       - bizhub_net
@@ -237,6 +251,7 @@ services:
   bizhub-runtime:
     init: true
     image: ${BIZHUB_RUNTIME_IMAGE}
+    logging: *logging
     container_name: bizhub-runtime
     command: ["python", "-m", "uvicorn", "service_access:gateway", "--factory", "--app-dir", "/opt/bizhub-access", "--host", "0.0.0.0", "--port", "8000"]
     # duty_egress：总管要连外面的大模型接口。只接内部网络时填了真钥匙也永远答不上。
@@ -311,6 +326,7 @@ services:
     init: true
     profiles: ["cloud-duty"]
     image: ${BIZHUB_RUNTIME_IMAGE}
+    logging: *logging
     container_name: bizhub-cloud-duty
     command: ["python", "-m", "backend.worker_main", "--role", "cloud_duty_desk"]
     networks: [bizhub_net, duty_egress]
@@ -395,6 +411,7 @@ services:
     init: true
     profiles: ["generic-worker"]
     image: ${BIZHUB_RUNTIME_IMAGE}
+    logging: *logging
     container_name: bizhub-generic-worker
     command: ["python", "-m", "backend.worker_main", "--role", "${BIZHUB_WORKER_ROLE:-off}"]
     networks: [bizhub_net, duty_egress]
@@ -461,6 +478,7 @@ services:
   bizhub-edge:
     init: true
     image: ${BIZHUB_EDGE_IMAGE}
+    logging: *logging
     container_name: bizhub-edge
     # 停机备份、升级时网页上的长连接不会自己断；nginx 官方参数限时断开，免得等到被强停、把站留在停机里。
     command: ["nginx", "-g", "daemon off; worker_shutdown_timeout 20s;"]
