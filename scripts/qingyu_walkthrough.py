@@ -1426,7 +1426,12 @@ def run_browser_walkthrough(
                 page.locator("input").first.fill(username)
                 page.locator("input[type=password]").first.fill(password)
                 page.get_by_role("button", name=re.compile(r"进入工作台|登录")).first.click()
-                page.wait_for_function("() => !location.pathname.endsWith('/login')", timeout=20000)
+                login_deadline = time.monotonic() + 20.0
+                while time.monotonic() < login_deadline and urlsplit(page.url).path.rstrip("/").endswith("/login"):
+                    time.sleep(0.5)
+                assert not urlsplit(page.url).path.rstrip("/").endswith("/login"), (
+                    f"{profile_name} login did not redirect: url={page.url} http={bad_http}"
+                )
                 time.sleep(1.5)
 
                 for page_id, path, required_tokens in pages:
