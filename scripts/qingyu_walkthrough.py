@@ -1384,7 +1384,7 @@ def run_browser_walkthrough(
                 "device_scale_factor": 2,
             },
             [
-                ("mobile-home", "/app/mobile", ("10,274", "39", "400", "960", "600")),
+                ("mobile-home", "/app/mobile", ("1.0万", "39", "400", "960", "600")),
                 ("mobile-todo", "/app/mobile/todo", ()),
             ],
         ),
