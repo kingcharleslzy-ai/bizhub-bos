@@ -753,7 +753,7 @@ def test_unsigned_rehearsal_cannot_activate_or_sign_before_ubuntu():
     with pytest.raises(RuntimeError, match="cannot be activated"):
         cli.accept_drill({"source": {"rehearsal_only": True}}, "unused")
     workflow = (ROOT / ".github/workflows/release-e2e.yml").read_text()
-    assert "attest-release:\n    needs: ubuntu-release" in workflow
+    assert "attest-release:\n    needs: [ubuntu-release, sample-walkthrough]" in workflow
     assert "uses: actions/attest@" in workflow
     assert "install/CHECKSUMS.sha256\n            install/manifest.json" in workflow
 
