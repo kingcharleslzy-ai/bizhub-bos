@@ -1410,10 +1410,14 @@ def run_browser_walkthrough(
                 page.set_default_timeout(20000)
                 bad_http: list[str] = []
                 page_errors: list[str] = []
+                login_trace: list[str] = []
+                tracing_login = True
 
                 def on_response(resp):
+                    rel = resp.url.replace(origin, "")
+                    if tracing_login and ("/api/" in rel or "/backup-status" in rel):
+                        login_trace.append(f"{resp.request.method} {resp.status} {rel[:100]}")
                     if resp.status >= 400:
-                        rel = resp.url.replace(origin, "")
                         if rel.split("?")[0] == "/favicon.ico":
                             return
                         bad_http.append(f"{resp.status} {rel[:120]}")
@@ -1423,17 +1427,30 @@ def run_browser_walkthrough(
 
                 page.goto(f"{origin}/app/login", wait_until="domcontentloaded")
                 page.locator("input[type=password]").first.wait_for(state="visible", timeout=15000)
-                page.locator("input").first.fill(username)
-                page.locator("input[type=password]").first.fill(password)
+                time.sleep(1.5)
+                user_input = page.locator("input[name=username], input").first
+                pw_input = page.locator("input[type=password]").first
+                user_input.click()
+                user_input.fill(username)
+                pw_input.click()
+                pw_input.fill(password)
+                pw_input.press("Tab")
+                time.sleep(0.3)
                 page.get_by_role("button", name=re.compile(r"进入工作台|登录")).first.click()
                 login_deadline = time.monotonic() + 20.0
                 while time.monotonic() < login_deadline and urlsplit(page.url).path.rstrip("/").endswith("/login"):
                     time.sleep(0.5)
-                assert not urlsplit(page.url).path.rstrip("/").endswith("/login"), (
-                    f"{profile_name} login did not redirect: url={page.url} http={bad_http}"
-                )
+                tracing_login = False
+                if urlsplit(page.url).path.rstrip("/").endswith("/login"):
+                    page.screenshot(path=str(shots_dir / f"{profile_name}-login-debug.png"), full_page=False)
+                    login_body = page.locator("body").inner_text().replace("\n", " | ")[:400]
+                    raise AssertionError(
+                        f"{profile_name} login did not redirect: url={page.url} trace={login_trace} "
+                        f"errors={page_errors} body={login_body}"
+                    )
                 time.sleep(1.5)
 
+                failures: list[str] = []
                 for page_id, path, required_tokens in pages:
                     bad_http.clear()
                     page_errors.clear()
@@ -1447,10 +1464,14 @@ def run_browser_walkthrough(
                     unique_http = sorted(set(bad_http))
                     unique_err = sorted(set(page_errors))
                     final_path = page.url.replace(origin, "").split("?")[0]
-                    assert not unique_err, f"{page_id} page errors: {unique_err}"
-                    assert not unique_http, f"{page_id} HTTP >=400: {unique_http}"
-                    assert len(body_text.strip()) >= 12, f"{page_id} rendered empty page"
-                    assert not missing_tokens, f"{page_id} missing expected UI text {missing_tokens}; body={body_text[:400]}"
+                    if unique_err:
+                        failures.append(f"{page_id} page_errors={unique_err}")
+                    if unique_http:
+                        failures.append(f"{page_id} http_errors={unique_http}")
+                    if len(body_text.strip()) < 12:
+                        failures.append(f"{page_id} empty body")
+                    if missing_tokens:
+                        failures.append(f"{page_id} missing={missing_tokens} body={body_text.replace(chr(10), ' | ')[:260]}")
 
                     results.append(
                         {
@@ -1458,12 +1479,14 @@ def run_browser_walkthrough(
                             "profile": profile_name,
                             "path": path,
                             "final_path": final_path,
-                            "http_errors": 0,
-                            "page_errors": 0,
+                            "http_errors": len(unique_http),
+                            "page_errors": len(unique_err),
                             "tokens_verified": list(required_tokens),
                             "screenshot": f"screenshots/{page_id}.png",
                         }
                     )
+                if failures:
+                    raise AssertionError(f"{profile_name} UI checks failed: " + " ; ".join(failures))
                 context.close()
         finally:
             browser.close()
