@@ -1306,9 +1306,9 @@ def wait_page_settled(page, *, required_tokens: tuple[str, ...] = (), timeout_se
         still_loading = ("读取中" in last_text or "加载中" in last_text) and len(last_text.strip()) < 200
         tokens_ok = all(tok in last_text for tok in required_tokens)
         if len(last_text.strip()) >= 12 and not still_loading and tokens_ok:
-            time.sleep(0.8)
+            page.wait_for_timeout(800)
             return page.locator("body").inner_text()
-        time.sleep(0.5)
+        page.wait_for_timeout(500)
     return last_text
 
 
@@ -1427,7 +1427,7 @@ def run_browser_walkthrough(
 
                 page.goto(f"{origin}/app/login", wait_until="domcontentloaded")
                 page.locator("input[type=password]").first.wait_for(state="visible", timeout=15000)
-                time.sleep(1.5)
+                page.wait_for_timeout(1500)
                 user_input = page.locator("input[name=username], input").first
                 pw_input = page.locator("input[type=password]").first
                 user_input.click()
@@ -1435,11 +1435,11 @@ def run_browser_walkthrough(
                 pw_input.click()
                 pw_input.fill(password)
                 pw_input.press("Tab")
-                time.sleep(0.3)
+                page.wait_for_timeout(300)
                 page.get_by_role("button", name=re.compile(r"进入工作台|登录")).first.click()
                 login_deadline = time.monotonic() + 20.0
                 while time.monotonic() < login_deadline and urlsplit(page.url).path.rstrip("/").endswith("/login"):
-                    time.sleep(0.5)
+                    page.wait_for_timeout(500)
                 tracing_login = False
                 if urlsplit(page.url).path.rstrip("/").endswith("/login"):
                     page.screenshot(path=str(shots_dir / f"{profile_name}-login-debug.png"), full_page=False)
@@ -1448,7 +1448,7 @@ def run_browser_walkthrough(
                         f"{profile_name} login did not redirect: url={page.url} trace={login_trace} "
                         f"errors={page_errors} body={login_body}"
                     )
-                time.sleep(1.5)
+                page.wait_for_timeout(1500)
 
                 failures: list[str] = []
                 for page_id, path, required_tokens in pages:
