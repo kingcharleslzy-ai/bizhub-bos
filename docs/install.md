@@ -9,7 +9,7 @@
 | 项目 | 最低安全起步 | 推荐（宽裕） |
 | --- | --- | --- |
 | 操作系统 | Ubuntu 22.04+ / Debian 12+（推荐 Ubuntu 24.04 x86_64） | Ubuntu 24.04（x86_64） |
-| 容器环境 | Docker Engine + Docker Compose v2 | Docker Engine + Docker Compose v2 |
+| 容器环境 | Docker Engine + Docker Compose v2 + Buildx | Docker Engine + Docker Compose v2 + Buildx |
 | 处理器 | 4 核 | 4 核 |
 | 内存 | **8 GB**，另配 **4 GB 交换空间（Swap）** | **16 GB** |
 | 可用硬盘 | **50 GB** | **100 GB** |
@@ -215,10 +215,10 @@ python3 scripts/verify_checksums.py
 机器上还没有 Docker 的，Ubuntu 24.04 直接用系统自带的包装，国内源就下得动：
 
 ```bash
-sudo apt-get update && sudo apt-get install -y docker.io docker-compose-v2
+sudo apt-get update && sudo apt-get install -y docker.io docker-compose-v2 docker-buildx
 ```
 
-其他系统按 [Docker 官方步骤](https://docs.docker.com/engine/install/ubuntu/)装 Docker Engine 29 以上和 Compose 插件。
+其他系统按 [Docker 官方步骤](https://docs.docker.com/engine/install/ubuntu/)装 Docker Engine 29 以上、Compose 与 Buildx 插件。
 
 核验通过后，在同一目录继续。下面是有域名的写法。
 

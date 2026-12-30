@@ -302,7 +302,14 @@ def target_fingerprint() -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-DOCKER_MISSING = "这台机器还没装 Docker。照官方说明装好再重跑：https://docs.docker.com/engine/install/ubuntu/"
+DOCKER_MISSING = (
+    "这台机器还没装 Docker。Ubuntu 24.04 直接运行：sudo apt-get update && sudo apt-get install -y "
+    "docker.io docker-compose-v2 docker-buildx ；其他系统照官方说明装好再重跑：https://docs.docker.com/engine/install/ubuntu/"
+)
+DOCKER_BUILDX_MISSING = (
+    "这台机器还没装 Docker Buildx 打包插件，做定制包会退回旧打包器并卡住或报错。"
+    "Ubuntu 24.04 请先运行：sudo apt-get update && sudo apt-get install -y docker-buildx ，装好后再重跑刚才的命令。"
+)
 
 
 def docker_available() -> tuple[bool, str]:
@@ -321,10 +328,25 @@ def docker_compose_available() -> tuple[bool, str]:
     return (result.returncode == 0, result.stdout.strip() or result.stderr.strip())
 
 
+def docker_buildx_available() -> tuple[bool, str]:
+    executable = shutil.which("docker")
+    if not executable:
+        return False, DOCKER_MISSING
+    result = run([executable, "buildx", "version"], check=False)
+    return (result.returncode == 0, result.stdout.strip() or result.stderr.strip() or DOCKER_BUILDX_MISSING)
+
+
+def require_docker_buildx() -> None:
+    ok, _ = docker_buildx_available()
+    if not ok:
+        raise RuntimeError(DOCKER_BUILDX_MISSING)
+
+
 def preflight_result() -> dict[str, Any]:
     release = os_release()
     docker_ok, docker_detail = docker_available()
     compose_ok, compose_detail = docker_compose_available()
+    buildx_ok, buildx_detail = docker_buildx_available()
     disk = shutil.disk_usage(DATA.parent if DATA.parent.exists() else ROOT)
     distro_id = release.get("ID", "").lower()
     ver_match = re.match(r"^(\d+)", release.get("VERSION_ID", ""))
@@ -336,6 +358,11 @@ def preflight_result() -> dict[str, Any]:
         warnings.append("non-preferred Linux distribution; Ubuntu 22.04+ or Debian 12+ is recommended")
     if arch not in ("x86_64", "amd64"):
         warnings.append("non-x86_64 architecture; verify multi-arch or emulation support for pinned images")
+    if docker_ok and not buildx_ok:
+        warnings.append(
+            "未装 docker-buildx 插件；正常装机和日常使用不受影响，要做定制包前请先运行："
+            "sudo apt-get update && sudo apt-get install -y docker-buildx"
+        )
     checks = {
         "linux_host": platform.system() == "Linux",
         "docker_engine": docker_ok,
@@ -352,6 +379,7 @@ def preflight_result() -> dict[str, Any]:
             "architecture": arch,
             "docker": docker_detail,
             "docker_compose": compose_detail,
+            "docker_buildx": buildx_detail,
             "disk_free_bytes": disk.free,
         },
         "target_fingerprint": target_fingerprint(),
@@ -5739,6 +5767,7 @@ def _merge_skeleton_with_live_profile(skeleton_pack: dict[str, Any], live_pack: 
 
 
 def build_custom_erp_image(base_erp_image: str, pack_dir: Path, derived_tag: str) -> str:
+    require_docker_buildx()
     if not re.fullmatch(r"bizhub-erp-custom:[0-9a-f]{12}-[0-9a-f]{12}", derived_tag):
         raise ValueError(f"invalid derived custom ERP image tag: {derived_tag}")
     if not _inspect_image_id(base_erp_image):
@@ -5847,6 +5876,7 @@ def _build_and_smoke_test_custom_pack(
     live_state: dict[str, Any], pack_dir: Path, pack_info: dict[str, Any],
     *, target_plan: dict[str, Any] | None = None, base_erp_id: str | None = None,
 ) -> dict[str, Any]:
+    require_docker_buildx()
     plan_for_build = target_plan if target_plan is not None else live_state
     core_commit, base_erp_ref = str(plan_for_build["source"]["core_source_commit"]), str(plan_for_build["images"]["erp"])
     if base_erp_id is None:
