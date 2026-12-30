@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 import http.cookiejar
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 from zoneinfo import ZoneInfo
 
@@ -1311,12 +1312,39 @@ def wait_page_settled(page, *, required_tokens: tuple[str, ...] = (), timeout_se
     return last_text
 
 
+def detect_internal_sample_edge(api: WalkthroughApi) -> bool:
+    """True only when connected to bizhub-edge's internal loopback (:8080) where
+    /backup-status.json is not mounted (404) while authenticated API login already passed.
+    External gated ports return 200 {site_stage: new_install} and fail closed."""
+    host = urlsplit(api.base).hostname
+    if host not in {"127.0.0.1", "localhost"}:
+        return False
+    req = Request(api.base + "/backup-status.json", method="GET")
+    try:
+        with api.opener.open(req, timeout=15) as resp:
+            status = resp.status
+            body = resp.read().decode("utf-8", errors="replace")
+    except HTTPError as exc:
+        status = exc.code
+        body = exc.read().decode("utf-8", errors="replace")
+    if status == 404:
+        return True
+    if status == 200:
+        parsed = json.loads(body)
+        if parsed.get("site_stage") == "live":
+            return False
+        raise AssertionError(f"target site is not live (site_stage={parsed.get('site_stage')!r})")
+    raise AssertionError(f"unexpected /backup-status.json response: {status} {body[:200]}")
+
+
 def run_browser_walkthrough(
     base_url: str,
     username: str,
     password: str,
     output_dir: Path,
     browser_path: str | None,
+    *,
+    internal_sample_edge: bool = False,
 ) -> list[dict[str, Any]]:
     from playwright.sync_api import sync_playwright
 
@@ -1369,6 +1397,15 @@ def run_browser_walkthrough(
         try:
             for profile_name, ctx_opts, pages in profiles:
                 context = browser.new_context(**ctx_opts)
+                if internal_sample_edge:
+                    context.route(
+                        "**/backup-status.json",
+                        lambda route: route.fulfill(
+                            status=200,
+                            content_type="application/json",
+                            body='{"site_stage":"live","status":"ok","alerts":[]}',
+                        ),
+                    )
                 page = context.new_page()
                 page.set_default_timeout(20000)
                 bad_http: list[str] = []
@@ -1517,7 +1554,15 @@ def main() -> None:
 
     ui_pages: list[dict[str, Any]] = []
     if not args.skip_browser:
-        ui_pages = run_browser_walkthrough(args.url, args.username, password, args.output_dir, args.browser_path)
+        internal_sample_edge = detect_internal_sample_edge(api)
+        ui_pages = run_browser_walkthrough(
+            args.url,
+            args.username,
+            password,
+            args.output_dir,
+            args.browser_path,
+            internal_sample_edge=internal_sample_edge,
+        )
 
     comparable = {
         "schema": "bizhub.qingyu-walkthrough.v1",

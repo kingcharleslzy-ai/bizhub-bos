@@ -217,8 +217,10 @@ jobs:
             export BIZHUB_ALLOW_UNRELEASED_COMMIT=1
           fi
           pw_file="$(mktemp /tmp/qy-walkthrough-pw.XXXXXX)"
+          out_dir="$RUNNER_TEMP/qingyu-walkthrough"
+          mkdir -p "$out_dir"
           chmod 600 "$pw_file"
-          trap 'sudo rm -f "$pw_file"' EXIT
+          trap 'sudo rm -f "$pw_file"; sudo chown -R "$(id -u):$(id -g)" "$out_dir" 2>/dev/null || true' EXIT
           python3 -c 'import secrets; print(secrets.token_urlsafe(24) + "!Aa1")' > "$pw_file"
 
           plan_hash="$(sudo -E release/bizhubctl sample init --pack release/examples/qingyu-trading --sample-root /srv/qy-sample | jq -r .plan_hash)"
