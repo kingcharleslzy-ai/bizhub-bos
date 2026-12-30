@@ -26,7 +26,7 @@ STATUS = {
     "repository": REPOSITORY_URL,
     "release": RELEASE_TAG,
     "deployment_model": "one_company_one_instance",
-    "supported_target": "Ubuntu 24.04 with Docker Engine and Docker Compose v2",
+    "supported_target": "Ubuntu 24.04 with Docker Engine, Compose v2, and Buildx",
     "database": "MariaDB 11.8 (ERPNext)",
     "production_install_requires": [
         "pinned_release_verification",

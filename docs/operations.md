@@ -152,7 +152,7 @@ sudo ./bizhubctl backup
 旧机器坏了，或者想换一台，都是这几步。前提是配过异地备份；备份放了多久都能用，只是那以后录的单要补录。
 
 1. **旧机器还能开的**：先运行一次 `sudo ./bizhubctl backup`，记下最后打印的 `snapshot`（64 位备份编号），再用[升级第 2 步](#generic-upgrade)那段把装机参数打印出来抄下。然后把旧机器关掉。
-2. **新机器装 Docker 和 `restic`**（`sudo apt-get install -y docker.io docker-compose-v2 restic`），取**和旧机器同一版**的安装目录，不要先装系统。
+2. **新机器装 Docker 和 `restic`**（`sudo apt-get install -y docker.io docker-compose-v2 docker-buildx restic`），取**和旧机器同一版**的安装目录，不要先装系统。
 3. **放好异地备份的两个文件**：把另存的 `restic.env` 和密码文件放回 `/etc/bizhub/`，都归 `root`、权限 `0600`。用 SFTP 的，照第 2 节让新机器的 `root` 也能登上备份机。试连并看备份编号，旧机器坏了的在这里找，标着 `bizhub`、日期最近的那份：
 
    ```bash

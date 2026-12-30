@@ -116,7 +116,7 @@ immutable public container images; the target never builds frontend code.
   (GitHub redirects it here). Releases published after the rename accept only
   `kingcharleslzy-ai/bizhub-bos`.
 - **Try it online first**: <https://qilinshuzhi.com/bizhub/try>.
-- **Hardware**: Ubuntu 24.04 x86_64 with Docker Engine and Compose v2. Minimum
+- **Hardware**: Ubuntu 24.04 x86_64 with Docker Engine, Compose v2, and Buildx. Minimum
   4 cores, 8 GB RAM plus 4 GB swap, and 50 GB free disk; recommended 4 cores,
   16 GB RAM and 100 GB disk. Do not use a 4 GB machine: steady usage is about
   3.5–4.5 GiB and peaks reach 5.0–5.5 GiB.

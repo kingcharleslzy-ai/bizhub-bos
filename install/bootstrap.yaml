@@ -45,7 +45,7 @@ agent_host_setup:
 
 supported_target:
   os: Ubuntu 22.04+ / Debian 12+ (Ubuntu 24.04 recommended)
-  runtime: Docker Engine + Docker Compose v2
+  runtime: Docker Engine + Docker Compose v2 + Buildx
   database: MariaDB 11.8 (ERPNext)
   tenancy: one_company_one_instance
   target_host_frontend_build: false
