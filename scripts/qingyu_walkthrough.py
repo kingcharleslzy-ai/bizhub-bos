@@ -1087,17 +1087,27 @@ def verify_direct_submission(api: WalkthroughApi, pack: Path) -> dict[str, Any]:
     )
     first_receipt = first.get("receipt") or first.get("id")
     second_receipt = second.get("receipt") or second.get("id")
+    comm_name = first.get("communication")
     assert first_receipt is not None and first_receipt == second_receipt, (first, second)
+    assert comm_name and comm_name == second.get("communication"), (first, second)
 
-    detail = api.call(f"/api/message-platform/submissions/{first_receipt}")
-    detail_json = json.dumps(detail, ensure_ascii=False)
-    assert_zero_private_terms(REPO_ROOT, f"/api/message-platform/submissions/{first_receipt}", detail_json)
-    assert str(first_receipt) in detail_json, detail
+    comm = api.get_doc("Communication", comm_name)
+    assert_zero_private_terms(REPO_ROOT, f"Communication:{comm_name}", json.dumps(comm, ensure_ascii=False))
+    assert comm.get("subject") == "bizhub:submissions", comm
+    files = api.list_docs(
+        "File",
+        fields=["name", "file_name", "content_hash", "is_private"],
+        filters={"attached_to_doctype": "Communication", "attached_to_name": comm_name},
+        limit=10,
+    )
+    expected_md5 = hashlib.md5(raw, usedforsecurity=False).hexdigest()
+    assert len(files) == 1, files
+    assert files[0]["file_name"] == photo.name and files[0]["is_private"] == 1 and files[0]["content_hash"] == expected_md5, files
     return {
         "file": photo.name,
         "sha256": hashlib.sha256(raw).hexdigest(),
         "idempotent_same_receipt": True,
-        "readback_ok": True,
+        "private_file_verified": True,
     }
 
 
