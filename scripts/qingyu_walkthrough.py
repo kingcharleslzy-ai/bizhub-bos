@@ -1089,20 +1089,15 @@ def verify_direct_submission(api: WalkthroughApi, pack: Path) -> dict[str, Any]:
     second_receipt = second.get("receipt") or second.get("id")
     assert first_receipt is not None and first_receipt == second_receipt, (first, second)
 
-    recent = api.call("/api/message-platform/submissions")
-    assert_zero_private_terms(REPO_ROOT, "/api/message-platform/submissions", json.dumps(recent, ensure_ascii=False))
-    items = recent.get("items") or []
-    listed = any(
-        item.get("receipt") == first_receipt
-        or str(first_receipt) in json.dumps(item, ensure_ascii=False)
-        for item in items
-    )
-    assert listed, recent
+    detail = api.call(f"/api/message-platform/submissions/{first_receipt}")
+    detail_json = json.dumps(detail, ensure_ascii=False)
+    assert_zero_private_terms(REPO_ROOT, f"/api/message-platform/submissions/{first_receipt}", detail_json)
+    assert str(first_receipt) in detail_json, detail
     return {
         "file": photo.name,
         "sha256": hashlib.sha256(raw).hexdigest(),
         "idempotent_same_receipt": True,
-        "listed_in_recent": True,
+        "readback_ok": True,
     }
 
 
