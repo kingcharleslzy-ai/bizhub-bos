@@ -155,10 +155,165 @@ jobs:
             --plan-hash "${{ steps.plan.outputs.plan_hash }}" \
             --instance-url "http://${{ steps.plan.outputs.runner_ip }}:8080"
 
+  sample-walkthrough:
+    # 仅在发布标签推送和手动启动时跑，不拖慢日常拉取请求；从零安装青屿虚构样板公司后跑同一份对账与截图走查。
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    env:
+      BIZHUB_E2E_COMMIT: ${{ github.sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - name: Require a disposable Ubuntu 24.04 host and record baseline disk
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${RUNNER_ENVIRONMENT:-}" != "github-hosted" && "${BIZHUB_E2E_DISPOSABLE_HOST:-}" != "1" ]]; then
+            echo '::error::release_e2e_disposable_ubuntu_host_required; shared runner installation is blocked' >&2
+            exit 1
+          fi
+          . /etc/os-release
+          test "${ID:-}" = "ubuntu" && test "${VERSION_ID:-}" = "24.04"
+          docker version --format '{{.Server.Version}}'
+          docker compose version --short
+          df -h /
+
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          path: release
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: "3.12"
+
+      - name: Verify checksums and Qingyu fictional sample pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 release/scripts/verify_checksums.py
+          python3 release/bizhubctl sample verify-pack --pack release/examples/qingyu-trading
+
+      - name: Prepare headless browser and Chinese font
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y --no-install-recommends fonts-wqy-zenhei
+          python3 -m venv "$RUNNER_TEMP/pw-venv"
+          "$RUNNER_TEMP/pw-venv/bin/pip" install --disable-pip-version-check -q playwright==1.52.0
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1 && ! command -v chromium-browser >/dev/null 2>&1; then
+            "$RUNNER_TEMP/pw-venv/bin/playwright" install chromium
+          fi
+
+      - name: Install Qingyu sample company from zero and run shared walkthrough
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$RELEASE_TAG" ]]; then
+            export BIZHUB_ALLOW_UNRELEASED_COMMIT=1
+          fi
+          pw_file="$(mktemp /tmp/qy-walkthrough-pw.XXXXXX)"
+          out_dir="$RUNNER_TEMP/qingyu-walkthrough"
+          mkdir -p "$out_dir"
+          chmod 600 "$pw_file"
+          trap 'sudo rm -f "$pw_file"; sudo chown -R "$(id -u):$(id -g)" "$out_dir" 2>/dev/null || true' EXIT
+          python3 -c 'import secrets; print(secrets.token_urlsafe(24) + "!Aa1")' > "$pw_file"
+
+          plan_hash="$(sudo -E release/bizhubctl sample init --pack release/examples/qingyu-trading --sample-root /srv/qy-sample | jq -r .plan_hash)"
+          test "${#plan_hash}" = 64
+
+          sudo -E python3 - "$PWD/release" "$plan_hash" "$pw_file" <<'PYTHON'
+          import os, pty, sys
+          from pathlib import Path
+
+          repo = Path(sys.argv[1])
+          plan_hash = sys.argv[2]
+          password = Path(sys.argv[3]).read_text(encoding="utf-8").strip()
+
+          pid, fd = pty.fork()
+          if pid == 0:
+              os.chdir(repo)
+              os.execv(
+                  str(repo / "bizhubctl"),
+                  [
+                      str(repo / "bizhubctl"), "sample", "init",
+                      "--pack", str(repo / "examples/qingyu-trading"),
+                      "--sample-root", "/srv/qy-sample",
+                      "--approve", plan_hash,
+                  ],
+              )
+          output = bytearray()
+          sent_first = sent_second = False
+          while True:
+              try:
+                  chunk = os.read(fd, 4096)
+              except OSError:
+                  break
+              if not chunk:
+                  break
+              output.extend(chunk)
+              rendered = output.decode(errors="replace")
+              if "给管理员定一个登录密码" in rendered and not sent_first:
+                  os.write(fd, (password + "\n").encode())
+                  sent_first = True
+              if "再输入一遍" in rendered and not sent_second:
+                  os.write(fd, (password + "\n").encode())
+                  sent_second = True
+          _, status = os.waitpid(pid, 0)
+          os.close(fd)
+          text = output.decode(errors="replace")
+          if password in text:
+              raise RuntimeError("TTY unexpectedly echoed sample administrator password")
+          if os.waitstatus_to_exitcode(status) != 0:
+              raise RuntimeError("sample init failed: " + text[-4000:])
+          assert '"status": "sample_installed"' in text, text[-2000:]
+          print("Qingyu sample installed cleanly", flush=True)
+          PYTHON
+
+          edge_pid="$(sudo docker inspect -f '{{.State.Pid}}' bizhub-edge)"
+          test -n "$edge_pid"
+          out_dir="$RUNNER_TEMP/qingyu-walkthrough"
+          mkdir -p "$out_dir"
+          sudo nsenter --net="/proc/$edge_pid/ns/net" -- \
+            "$RUNNER_TEMP/pw-venv/bin/python" release/scripts/qingyu_walkthrough.py \
+              --url http://127.0.0.1:8080 \
+              --username sample-operator \
+              --password-file "$pw_file" \
+              --pack release/examples/qingyu-trading \
+              --output-dir "$out_dir"
+          sudo chown -R "$(id -u):$(id -g)" "$out_dir"
+
+          echo "=== Disk usage after walkthrough ==="
+          df -h /
+          sudo docker system df
+          if [[ -f "$out_dir/summary.md" ]]; then
+            cat "$out_dir/summary.md" >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo ""
+              echo "### 宿主机磁盘余量"
+              echo '```'
+              df -h /
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload walkthrough screenshots and reconciliation artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: qingyu-sample-walkthrough
+          path: ${{ runner.temp }}/qingyu-walkthrough
+          if-no-files-found: warn
+          retention-days: 14
+
   # Only the fixed public tag can produce release provenance. The image build
   # workflow_ref/run/attempt/source_sha stay untouched inside the reviewed manifest.
   attest-release:
-    needs: ubuntu-release
+    needs: [ubuntu-release, sample-walkthrough]
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 5

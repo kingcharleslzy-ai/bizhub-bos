@@ -1,9 +1,12 @@
 # QY fictional sample pack (青屿样板商贸)
 
-Status: `implementation_preview`, not released. The pack, the isolated sample
-command and the try-bundle exporter are verified locally and in unit tests.
-A full 30-day run on a blank Ubuntu host with the pinned public images is a
-Wave 5 task and has **not** been done yet.
+Status: `implementation_preview` for the full interactive try bundle; the pack,
+isolated `bizhubctl sample init`, and the automated from-zero walkthrough
+(`scripts/qingyu_walkthrough.py`, running in `.github/workflows/release-e2e.yml`
+on release tags and manual dispatch) are verified against the pinned public
+images. The same script runs against a local disposable Ubuntu 24.04 host as
+fallback (differing only in `--url` and credentials; see
+[运维与灾备手册](operations.md#发布检查与样板公司走查的切换线)).
 
 ## What it is
 
