@@ -1,10 +1,10 @@
 name: Desktop
 
 # 桌面端默认用 GitHub 官方托管机：electron-builder 打包，electron-updater 更新。
-# 临时兜底：GitHub 官方 macOS 托管机算力拥堵、排队分不到机器期间，本仓自己的分支（非外部 Fork）
-# 的 macOS 检查临时改走维护者自托管机（标签 installer-macos）；外部 Fork 的拉取请求仍强制走
-# macos-latest，Windows 不变。官方托管机恢复后，删掉下方 runs-on 里的临时条件、改回
-# runs-on: ${{ matrix.os }} 一行即可切回 macos-latest。
+# 退路：GitHub 官方 macOS 托管机排队超 15 分钟或连着两次因机器本身故障失败时，维护者把仓库变量
+# BIZHUB_MACOS_RUNNER 设为 self-hosted，仅本仓受信任触发（push、workflow_dispatch 或同仓非 Fork
+# 拉取请求）的 macOS 检查切回维护者自托管机（标签 installer-macos），恢复后删掉变量或改回 github
+# 即切回 macos-latest；外部 Fork 的拉取请求无论变量如何设置都强走 macos-latest，Windows 不变。
 # 拉取请求与日常推送：不签名，只测试、打包、冒烟，不接触任何机密。
 # 在 main 上手动触发：苹果证书与公证账号取自 GitHub Secrets 签名并公证；勾选“发布”才建内部预发布。
 
@@ -45,9 +45,9 @@ jobs:
           - check: desktop-r1-synthetic-windows-x64
             os: windows-latest
             platform: win
-    # 临时兜底（GitHub 官方 macOS 托管机拥堵期间）：仅 macOS 且非外部 Fork 时走自托管机，其余照旧；
-    # 恢复后把这一行改回 runs-on: ${{ matrix.os }} 即可。
-    runs-on: ${{ matrix.platform == 'mac' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","macOS","ARM64","installer-macos"]') || matrix.os }}
+    # 默认走 GitHub 官方托管机（matrix.os）；仅当仓库变量 BIZHUB_MACOS_RUNNER 设为 self-hosted
+    # 且为本仓受信任触发时，macOS 切回维护者自托管机；外部 Fork PR 无论变量如何设置都只走 macos-latest。
+    runs-on: ${{ matrix.platform == 'mac' && vars.BIZHUB_MACOS_RUNNER == 'self-hosted' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.repo.fork == false)) && fromJSON('["self-hosted","macOS","ARM64","installer-macos"]') || matrix.os }}
     timeout-minutes: 60
     environment: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && matrix.platform == 'mac' && 'desktop-internal-signing' || '' }}
     env:

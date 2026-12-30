@@ -6,7 +6,7 @@
 
 - 打包：[electron-builder](https://www.electron.build/)。Windows 出 NSIS 一键安装包，macOS 出 `dmg` 和 `zip`（仅 Apple 芯片）。
 - 更新：[electron-updater](https://www.electron.build/auto-update)。下载、`sha512` 校验、Windows 签名核对、替换安装和重启都由它完成。
-- 构建：只用 GitHub 官方托管机（`.github/workflows/desktop.yml`），不用任何自托管机。
+- 构建：默认用 GitHub 官方托管机（`.github/workflows/desktop.yml`，`macos-latest` 与 `windows-latest`）；仅在官方 macOS 托管机异常时按下方切换线临时切到维护者自托管苹果机。
 
 显示名 `BizHub Desktop` 和应用标识 `com.bizhub.desktop` 不变，所以用户数据目录不变（Windows `%APPDATA%\BizHub Desktop`，macOS `~/Library/Application Support/BizHub Desktop`），换装后老用户不用重新登录。程序启动时把这个目录写成固定路径，作为保险。
 
@@ -37,6 +37,18 @@ NSIS 安装包在安装前若发现旧 Squirrel 安装（`%LOCALAPPDATA%\bizhub_
 - 勾“发布”：另建一个内部预发布，标签 `desktop-v<版本>-internal.<运行序号>`，附 Windows 安装包、macOS `dmg`／`zip`、各自的 `.blockmap`、`latest.yml`、`latest-mac.yml` 和老格式 `desktop-update.json`。
 
 拉取请求和日常推送只做不签名的测试、打包和冒烟，不接触任何机密。Windows 证书配进仓库机密 `BIZHUB_WINDOWS_CERTIFICATE_P12_BASE64`、`BIZHUB_WINDOWS_CERTIFICATE_PASSWORD` 后自动签名；没配就出未签名安装包。
+
+### 苹果构建退路与切换线
+
+平时 macOS 检查默认走 GitHub 官方托管机（`macos-latest`），无需任何额外变量。
+
+- **何时切换**：GitHub 官方 macOS 托管机排队超过 15 分钟，或者连着两次因为机器本身的毛病失败，由正在盯这次检查的人切回维护者自托管苹果机（标签 `installer-macos`）；官方托管机恢复后再切回。
+- **改哪个变量**（不改代码，仓库变量 `BIZHUB_MACOS_RUNNER`）：
+  - 切到自托管苹果机：`gh variable set BIZHUB_MACOS_RUNNER --repo kingcharleslzy-ai/bizhub-bos --body self-hosted`（或在仓库 Settings → Secrets and variables → Actions → Variables 设置）。
+  - 切回 GitHub 托管机：`gh variable delete BIZHUB_MACOS_RUNNER --repo kingcharleslzy-ai/bizhub-bos`（或改为 `github`）。
+  - 外部 Fork 的拉取请求无论该变量如何设置都强走 `macos-latest`，不会落到自托管机；Windows 始终走 `windows-latest`。
+- **怎么核它真的切了**：在运行页打开 `desktop-r1-synthetic-macos-arm64` 的 `Set up job` 核对 `Runner name`（GitHub 托管机显示 `GitHub Actions ...`，自托管机显示 `installer-mac-mini-cc`），或执行：
+  `gh api repos/kingcharleslzy-ai/bizhub-bos/actions/runs/<运行号>/jobs --jq '.jobs[] | {name, runner_name, labels}'`
 
 ## 没实测、要在真机上走一遍的
 
