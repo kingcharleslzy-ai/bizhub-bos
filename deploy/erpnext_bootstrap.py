@@ -17,8 +17,9 @@ import secrets
 import string
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 
 BENCH_DIR = Path("/home/frappe/frappe-bench")
@@ -989,7 +990,7 @@ def bootstrap_site(spec: dict[str, str]) -> dict[str, object]:
         run_bench(["bench", "--site", site, "migrate"])
 
     country = CURRENCY_COUNTRIES.get(currency.upper(), "United States")
-    year = datetime.now(timezone.utc).year
+    year = datetime.now(ZoneInfo(timezone_name)).year  # 按公司所在时区：元旦早上世界时还是去年，会少建今年的年度，当天记不进账
     abbr = clean_abbr(brand_mark, legal_name)
 
     inner_script = r"""
