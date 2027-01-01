@@ -131,9 +131,18 @@
 升级回退，再对校验和清单与镜像清单做 GitHub 制品证明。每套真实部署在客户数据进入前，仍须自行核验自己的 HTTPS 证书、域名或
 Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入方或装进已有的私有系统。
 
+<a id="workbuddy-start"></a>
 ### 第 2 步：交给 AI 助手装后端
 
-把这句话原样发给 WorkBuddy、Codex 或别的能在电脑上跑命令的 AI 助手：
+**从 WorkBuddy 的“免费试用”转到自己公司用**
+
+试用页只有临时样板，里面的单子会清空，别填真资料。要装给自己公司用，先[准备一台空服务器](#buy-server)。账本装在这台服务器上，试用数据不会带过去。
+
+1. 离开试用页，回到 WorkBuddy 电脑端主界面。还在“必知 BOS”应用里的，点左上角应用名，切回通用版。找不到切换入口时，可在应用列表里暂时关掉“必知 BOS”右侧的开关。
+2. 点“新建任务”，用默认模式。如果输入框下方显示“仅问答”，点旁边的 × 关掉。装机前不用先连“只读查账”。
+3. 复制下面这句话，粘贴到新任务里发送。助手会先问你装到哪台机器上。不要把服务器密码、私钥或试用账号贴进去。
+
+**安装引导语**（用 Codex 等能在电脑上跑命令的助手也可以直接发这句话）
 
 > 请帮我在一台新服务器上装一套必知 BOS，照 https://github.com/kingcharleslzy-ai/bizhub-bos 里推荐的正式版说明做。我不懂技术，请一步一步带着我，每次只让我做一件事。
 
@@ -155,7 +164,7 @@ Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入
 <a id="workbuddy"></a>
 #### 用 WorkBuddy 装，助手多做这六件
 
-照这一页在全新的 Mac 上真装过一遍，下面是绕过弯的地方。助手照做，老板不用记。
+下面六件由助手按顺序带着做，老板不用记。
 
 1. **先打招呼，等他回话，再生成钥匙、连服务器**：WorkBuddy 会自己弹框，写着“写入文件”“读取文件命中询问规则”，默认停在“拒绝”。
    先告诉老板：“接下来会弹框，是让我用那把钥匙连您的服务器，请点第 2 项‘本次会话内始终允许同类操作’。”不要他开“完全访问”。
@@ -179,13 +188,18 @@ Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入
    新货品默认不算库存，记了账就改不回来，只能作废重开。要算的，先用 `create_document` 建 `Item`：`item_code`、`item_name` 照老板说的，库存单位 `stock_uom` 填他卖得最小的那个（账本里没有这个单位，比如“令”，就先建一个 `UOM`，再建货品），`item_group` 填 `Products`，`is_stock_item` 填 `1`；建完看返回里没有报错再往下，没建成也能记账，但库存不会加。
    **库存单位要一次选对**：整箱进、拆成包卖的，库存单位就用“包”，再填一箱几包（`uoms` 里加一行 `{"uom": "箱", "conversion_factor": 5}`，5 换成真的数），进货单位 `purchase_uom` 也填“箱”。这样进货照样按箱记，库存自己换成包；漏了进货单位，网页“采购下单”只能按包，换不成箱。
    记过账以后，账本不许再改这件货的库存单位，只能另建一件货品。
-   然后调 `POST /api/v2/method/bizhub_erp.procurement_money.put_purchase_lines`，先预览、念给老板听，他说“同意”后把 `preview` 改成 `false` 再调一次，最后把欠款和库存数（`Bin`）都回读给他：
-   ```json
-   {"payload": {"preview": true, "basis": "今天进货，货款未付", "lines": [{
-     "supplier": "供应商全称", "item_code": "货品名", "item_name": "货品名", "qty": 20, "uom": "箱",
-     "amount": 2700, "posting_date": "2026-01-05", "received": {"date": "2026-01-05", "warehouse": "仓库 - 公司缩写"}}]}}
-   ```
-   不进库存的去掉 `received`；仓库名先查，不要猜。
+   下面以**货已到、钱未付**为例。先查供应商和收货仓，缺供应商就核对全称后用 `create_document` 建 `Supplier`。先记下这家供应商的欠款和该仓该货品的库存。各步都在 `/api/v2/` 下做，日期、数量和单价换成实际值。
+
+   1. 先为这笔进货生成一个唯一编号（UUID），和原单一起留好。把下面的 `<编号>` 换成它，重试沿用，另一笔进货才换新编号。用 `POST document/Purchase%20Invoice` 存应付草稿。单价 `rate` 用含税总额除以数量。另做收货单时，应付单不要勾“更新库存”。
+      ```json
+      {"bizhub_source_key": "purchase:<编号>:invoice", "supplier": "供应商全称",
+       "set_posting_time": 1, "posting_date": "2027-01-05", "update_stock": 0,
+       "remarks": "今天进货，货款未付", "items": [{"item_code": "货品名", "qty": 20, "uom": "箱", "rate": 135}]}
+      ```
+   2. 记下返回的单号，把供应商、草稿合计和将要入库的数量、仓库念给老板。等他说“同意”后，用 `POST document/Purchase%20Invoice/<单号>/method/submit`，内容写 `{}`。
+   3. 要入库的，用 `POST method/erpnext.accounts.doctype.purchase_invoice.purchase_invoice.make_purchase_receipt`，内容写 `{"source_name": "<应付单号>"}`。在返回的 `data` 上把 `bizhub_source_key` 设为 `purchase:<编号>:receipt`，填 `docstatus: 1`、`set_posting_time: 1`、实际收货日 `posting_date`，把 `set_warehouse` 和每行的 `warehouse` 填成查到的仓库，整张用 `POST document/Purchase%20Receipt` 提交。不入库的跳过这步。
+
+   每步都留单号，断线后按单号或各自的 `bizhub_source_key` 查应付单和收货单。已提交的别重交，有草稿就继续用原单，查不清就停下。最后回读应付单未付额和该仓的库存（`Bin.actual_qty`）。上例按每箱 5 包算，应付增加 2700 元，库存增加 100 包。
 
 等下载和建账本的时候，每次最多等 2 分钟就看一眼服务器屏幕，装好了马上告诉老板，别让他干等。同一层下载几分钟没动静，安装程序会自己换一个站接着下，先等着；要重来的话先告诉他：下好的不用重下，但密码要再输一次。
 

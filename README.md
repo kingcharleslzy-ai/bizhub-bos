@@ -33,6 +33,8 @@ AI 回答问题读的是同一本账；助手替你改账，要你先看预览�
 
 ## 让 AI 助手帮你装
 
+**从 WorkBuddy 的“免费试用”进来的？** 试用里的账会清空，别填真资料。要装自己公司的系统，先[回到 WorkBuddy 电脑端新建任务](docs/install.md#workbuddy-start)，再发送下面这句话。试用里的单子不会带到新系统。
+
 先准备一台服务器，[买的时候这样选](docs/install.md#buy-server)。然后把这句话原样发给 WorkBuddy、Codex 或别的能在电脑上跑命令的 AI 助手：
 
 > 请帮我在一台新服务器上装一套必知 BOS，照 https://github.com/kingcharleslzy-ai/bizhub-bos 里推荐的正式版说明做。我不懂技术，请一步一步带着我，每次只让我做一件事。
