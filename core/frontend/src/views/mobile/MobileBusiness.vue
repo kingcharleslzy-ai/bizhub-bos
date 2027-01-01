@@ -5,8 +5,6 @@
 // 读法和单据卡都是电脑版同一份（销售合计、销售流水、未结订单、采购流水、库存页），页面只挑数。
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import UiTabs from '@/components/ui/UiTabs.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import MobilePage from '@/components/mobile/MobilePage.vue'
 import MobilePageHead from '@/components/mobile/MobilePageHead.vue'
@@ -16,7 +14,6 @@ import MobileSection from '@/components/mobile/MobileSection.vue'
 import MobileStats from '@/components/mobile/MobileStats.vue'
 import MobileSheet from '@/components/mobile/MobileSheet.vue'
 import MobileStockBlock from '@/components/mobile/MobileStockBlock.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import SalesCustomerDetail from '@/components/sales/SalesCustomerDetail.vue'
 import SalesDocumentDetail from '@/erpnext/SalesDocumentDetail.vue'
 import ProcurementDetail from '@/views/ProcurementDetail.vue'
@@ -26,8 +23,8 @@ import { lineSummary } from '@/erpnext/lineDetails'
 import type { RecordLink } from '@/erpnext/customerSales'
 import { salesBatches, type SalesBatch } from '@/erpnext/salesBatches'
 import { salesOrderLines, useDueOrders, useOpenPlanOrderHeads, itemLabel, salesDocLabel, useOpenPlanOrders, netSales, useSalesActivityTotals, useSalesDocuments, type SalesDocType, type SalesOrderLine } from '@/erpnext/sales'
-import { completeRead, purchaseGoods, purchaseWords, usePurchases, useProcurementTotals, purchaseFlow as purchaseLines, purchaseSummary, purchasePayment, useUnbilledReceipts, type PurchaseSource } from '@/erpnext/procurement'
-import { useList } from 'frappe-ui'
+import { completeRead, purchaseBrief, usePurchases, useProcurementTotals, useUnpaidTotals, purchaseFlow as purchaseLines, purchaseSummary, purchasePayment, useUnbilledReceipts, type PurchaseSource } from '@/erpnext/procurement'
+import { Badge, Button, TabButtons, useList } from 'frappe-ui'
 import { authEpoch, hasPermission } from '@/stores/auth'
 import { erpnextBoot } from '@/erpnext/session'
 import { openErpDocument } from '@/erpnext/documentCard'
@@ -46,11 +43,11 @@ const canSales = computed(() => hasPermission('sales.read'))
 const canPurchase = computed(() => hasPermission('procurement.read'))
 const canStock = computed(() => hasPermission('inventory.read'))
 const visibleSegs = computed(() => [
-  ...(canSales.value ? [{ key: 'sales', label: '销售' }] : []),
-  ...(canPurchase.value ? [{ key: 'purchase', label: '采购' }] : []),
-  ...(canStock.value ? [{ key: 'stock', label: '库存' }] : []),
+  ...(canSales.value ? [{ value: 'sales', label: '销售' }] : []),
+  ...(canPurchase.value ? [{ value: 'purchase', label: '采购' }] : []),
+  ...(canStock.value ? [{ value: 'stock', label: '库存' }] : []),
 ])
-const seg = computed(() => (visibleSegs.value.find((item) => item.key === route.query.seg)?.key || visibleSegs.value[0]?.key || ''))
+const seg = computed(() => (visibleSegs.value.find((item) => item.value === route.query.seg)?.value || visibleSegs.value[0]?.value || ''))
 function choose(key: string) { void router.replace({ query: { ...route.query, seg: key } }) }
 
 const today = computed(() => siteToday())
@@ -68,7 +65,7 @@ const orderSheet = ref<'due' | 'open' | ''>('')
 const openRead = useScopedRead(() => (canSales.value ? today.value : ''), () => (canSales.value ? useOpenPlanOrderHeads() : null))
 const details = useScopedRead(() => (canSales.value && orderSheet.value === 'open' ? today.value : ''), () => (canSales.value && orderSheet.value === 'open' ? useOpenPlanOrders() : null))
 const due = useScopedRead(() => (canSales.value ? today.value : ''), () => (canSales.value ? useDueOrders() : null))
-const purchases = useScopedRead(() => (canPurchase.value ? `${year.value}:p` : ''), () => (canPurchase.value ? useProcurementTotals(year.value, '', 'purchases') : null))
+const purchases = useScopedRead(() => (canPurchase.value ? `${year.value}:p` : ''), () => (canPurchase.value ? [...useProcurementTotals(year.value, '', 'purchases'), useUnpaidTotals('')] : null))
 const payments = useScopedRead(() => (canPurchase.value ? `${year.value}:pay` : ''), () => (canPurchase.value ? useProcurementTotals(year.value, '', 'payments') : null))
 // 采购流水：今年的采购单和还没开应付的采购订单（和电脑采购页同一读法）。
 const purchaseFlow = useScopedRead(() => (canPurchase.value ? String(year.value) : ''), () => (canPurchase.value ? {
@@ -87,7 +84,7 @@ const nativeStock = useNativeStock('balance', () => ({ from: `${today.value.slic
 const stockRows = computed(() => nativeStock.balanceRows.value.filter((row) => Number(row.bal_qty) !== 0 || Number(row.bal_val) !== 0))
 const intakeOpen = ref(false)
 const stockBlocks = ref<InstanceType<typeof MobileStockBlock>[]>([])
-const { readAll, readAt, readFailed } = useMobileReads(() => {
+const { readAll, readAt, readFailed, reading } = useMobileReads(() => {
   const resources: Record<string, any[]> = {}
   if (canStock.value) {
     resources['Item|Item Group|Warehouse|Bin|Batch|Stock Entry|Stock Reconciliation|Delivery Note|Purchase Receipt|Sales Invoice'] =
@@ -223,13 +220,13 @@ const purchaseTotals = computed(() => {
   return invoices && receipts?.data ? purchaseSummary(invoices, receipts.data) : null
 })
 const unbilledOrders = computed(() => purchases.value?.[1]?.data?.[0])
+const unpaidTotals = computed(() => purchases.value?.[2]?.data?.[0])
 const paymentTotals = computed(() => payments.value?.[0]?.data?.[0])
 const purchaseRows = computed(() => {
   const flow = purchaseFlow.value
   return purchaseLines(flow?.invoices.data || [], flow?.orders.data || [], flow?.receipts.data || []).map(({ doc, type, key, date, amount }) => {
-    const lines = purchaseGoods(doc)
     return { key, doctype: type, name: doc.name, supplier: doc.supplier_name || doc.supplier, date,
-      goods: lines.length > 1 ? lineSummary(lines) : purchaseWords(doc), amount,
+      goods: purchaseBrief(doc), amount,
       label: doc.is_return ? '退给供应方' : type === 'Purchase Order' ? '订单' : type === 'Purchase Receipt' ? '收货未开应付' : purchasePayment(doc) }
   })
 })
@@ -237,8 +234,8 @@ const purchaseRows = computed(() => {
 
 <template>
   <MobilePage>
-    <MobilePageHead title="经营" :read-at="readAt" :read-failed="readFailed" @refresh="readAll" />
-    <UiTabs v-if="visibleSegs.length > 1" class="m-segs" :tabs="visibleSegs" :model-value="seg" @update:model-value="choose" />
+    <MobilePageHead title="经营" :read-at="readAt" :read-failed="readFailed" :reading="reading" @refresh="readAll" />
+    <TabButtons fluid v-if="visibleSegs.length > 1" class="m-segs" :options="visibleSegs" :model-value="seg" @update:model-value="choose" />
 
     <template v-if="seg === 'sales' && canSales">
       <ReadBlock :reads="[sales?.monthSales || {}, sales?.monthPaid || {}]" label="这个月的销售" reserve="110px">
@@ -278,7 +275,7 @@ const purchaseRows = computed(() => {
       <MobileSection v-if="hasProductionProfile() || openRead?.count || dueLines.length || due?.error || openRead?.error" title="要发的货">
         <ReadBlock :reads="[openRead || {}, due || {}]" label="订单">
           <MobileRow title="到期没发" :sub="dueLines.slice(0, 2).map((line) => `${line.order.customer_name || line.order.customer} 交期 ${monthDay(line.due)}`).join('；')" clickable @select="orderSheet = 'due'">
-            <template #right><UiTag v-if="dueLines.length" meaning="notice">{{ dueLines.length }} 批</UiTag><span v-else>0</span></template>
+            <template #right><Badge v-if="dueLines.length" theme="amber">{{ dueLines.length }} 批</Badge><span v-else>0</span></template>
           </MobileRow>
           <MobileRow title="还没发完的订单" :sub="(openRead?.data || []).map((order) => order.customer_name || order.customer).join('、')" :right="`${openRead?.count || 0} 单`" clickable @select="orderSheet = 'open'" />
         </ReadBlock>
@@ -288,13 +285,13 @@ const purchaseRows = computed(() => {
     <template v-else-if="seg === 'purchase' && canPurchase">
       <ReadBlock :reads="[...(purchases || []), ...(payments || []), purchaseFlow?.receipts || {}]" label="今年的采购" reserve="150px">
         <p v-if="!purchaseTotals" class="m-mute">正在核对采购</p>
-        <p v-else-if="!hasProductionProfile() && !purchaseTotals?.n && !paymentTotals?.n && !unbilledOrders?.n" class="m-mute">今年还没有采购和付款</p>
+        <p v-else-if="!hasProductionProfile() && !purchaseTotals?.n && !paymentTotals?.n && !unbilledOrders?.n && !unpaidTotals?.n" class="m-mute">今年还没有采购和付款</p>
         <template v-else>
         <MobileStats :stats="[
           { label: '今年采购', ...wan(purchaseTotals?.total), note: `${purchaseTotals?.n || 0} 笔` },
           { label: '今年付款', ...wan(paymentTotals?.total), note: `${paymentTotals?.n || 0} 笔` },
         ]" />
-        <MobileRow title="还没付的" :right="wanText(purchaseTotals?.outstanding)" />
+        <MobileRow title="还没付的" :right="wanText(unpaidTotals?.total)" />
         <MobileRow title="付了还没挂到采购上的" :right="wanText(paymentTotals?.unallocated)" />
         <MobileRow title="还没开应付单的订单" :right="`${unbilledOrders?.n || 0} 张`" :right-sub="wanText(unbilledOrders?.total)" />
         </template>
@@ -316,8 +313,8 @@ const purchaseRows = computed(() => {
         <ReadBlock v-else :reads="nativeStock.readState.value" label="库存结存">
           <div v-if="nativeStock.state.value !== 'ok'" class="m-stock-state" role="status">
             <p class="m-mute">{{ nativeStockStateText(nativeStock.state.value, 'balance') }}</p>
-            <UiButton v-if="nativeStock.state.value === 'failed'" @click="nativeStock.refresh()">再读一次</UiButton>
-            <UiButton v-if="nativeStock.state.value === 'unopened' && canDirectIntake" variant="primary" @click="intakeOpen = true">投一张送货单</UiButton>
+            <Button v-if="nativeStock.state.value === 'failed'" variant="outline" size="md" @click="nativeStock.refresh()">再读一次</Button>
+            <Button v-if="nativeStock.state.value === 'unopened' && canDirectIntake" variant="solid" size="md" @click="intakeOpen = true">投一张送货单</Button>
           </div>
           <MobilePager v-else :items="stockRows" v-slot="{ rows }">
             <MobileRow v-for="row in rows" :key="JSON.stringify([row.item_code, row.warehouse])"
@@ -353,7 +350,7 @@ const purchaseRows = computed(() => {
     </MobileSheet>
 
     <MobileSheet v-model:open="cardOpen" :depth="trail.length" :title="cardTitle" :subtitle="card?.kind === 'order' ? card.customerName : undefined">
-      <UiButton v-if="trail.length || orderSheet" variant="link" @click="back">返回上一张</UiButton>
+      <Button v-if="trail.length || orderSheet" variant="ghost" size="xs" @click="back">返回上一张</Button>
       <template v-if="card?.kind === 'batch'">
         <MobileRow v-for="member in card.batch.members || []" :key="member.name" :title="lineSummary(member.items || [])" :sub="monthDay(member.posting_date)"
           :right="money(Number(member.grand_total || 0))" clickable @select="show({ kind: 'sale', doctype: 'Sales Invoice', name: member.name })" />
@@ -372,7 +369,6 @@ const purchaseRows = computed(() => {
 
 <style scoped>
 .m-segs.m-segs { display: flex; align-self: stretch; }
-.m-segs :deep(.ui-tabs__tab) { flex: 1 1 0; justify-content: center; }
 .m-big { padding: 18px; background: var(--ds-card); border-radius: var(--ds-radius-card); box-shadow: var(--m-card-shadow); display: flex; flex-direction: column; gap: 2px; }
 .m-big span { color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .m-big b { font-size: var(--ds-fs-stat); font-weight: var(--ds-weight-strong); line-height: 1.15; letter-spacing: -0.02em; }
@@ -387,7 +383,7 @@ const purchaseRows = computed(() => {
 .m-bars-x button { flex: 1; min-width: 0; min-height: 44px; margin-top: -4px; padding: 0; border: 0; background: none; color: var(--ds-muted); font: inherit; font-size: var(--ds-fs-tag); text-align: center; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .m-bars-x button:focus-visible, .m-big__num:focus-visible, .m-big__link:focus-visible { outline: 2px solid var(--m-blue); outline-offset: 2px; border-radius: 6px; }
 .m-big__num { align-self: flex-start; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.m-big__link { padding: 0; border: 0; background: none; color: var(--m-blue); font: inherit; cursor: pointer; }
+.m-big__link { padding: 0; border: 0; background: none; color: var(--ds-link); font: inherit; cursor: pointer; }
 .m-bars-total { display: block; min-height: 32px; margin-left: auto; font-size: var(--ds-fs-caption); }
 .m-bars-x .m-bars--cur { color: var(--ds-text); font-weight: var(--ds-weight-medium); }
 .m-mute { margin: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); }

@@ -16,7 +16,7 @@ export type Connector = {
   key: string; name: string; badge: string; by?: string; block: 'model' | 'in' | 'out' | 'plugin' | 'pack' | 'guide'; line: string; gain: string; need?: string
   cost?: { t: string; link?: Link }; ways_title?: string; ways?: { name: string; server?: string; fill?: Record<string, string>; steps: Step[]; note?: { t: string; link?: Link } }[]
   steps?: Step[]; form?: string; hints?: Record<string, string>; fields?: Field[]; try?: string
-  broken?: Step[]; use?: Step[]; lost?: string; faq?: [string, string][]; off?: string; built_in?: boolean; only_when_present?: boolean
+  broken?: Step[]; use?: Step[]; lost?: string; bank?: string; faq?: [string, string][]; off?: string; built_in?: boolean; only_when_present?: boolean
   pages?: string[]; agents?: string[]
   tool?: 'member' | 'opening' | 'intake'  // 办事卡里要填的那一块；只有步骤的不写
 }

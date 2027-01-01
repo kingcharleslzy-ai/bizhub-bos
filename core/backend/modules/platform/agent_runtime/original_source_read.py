@@ -34,6 +34,67 @@ def source_message_store() -> Any:
     return get_runtime_registry().resolve_capability(_SOURCE_MESSAGE_CAPABILITY, "message_store")
 
 
+def statement_choice(fields):
+    # 选页的单另有外查引用，不能把这些引用当作随单整表。
+    return "source_sheets" if "source_sheets" in fields else "attachment_refs"
+
+
+def statement_parts(command):
+    """选页和选整件共用随单清单。文件与部件没法一一对应时不能错位认领。"""
+    catalog = command.get("evidence", {}).get("source_catalog") or {}
+    for key in command.get("source_refs") or ():
+        source = catalog.get(key) or {}
+        refs, files = source.get("attachment_refs") or [], source.get("source_files") or []
+        if len(files) == len(refs):
+            for ref, file in zip(refs, files, strict=True):
+                yield key, source, {**file, "part_ref": ref}
+
+
+async def statement_originals(erp, command, *, selected=None):
+    """原卡与改选后核账都只用本人本次读到的原件；同名或旧缓存不能代替。"""
+    from backend.architecture.profile_registry import get_runtime_registry
+    from backend.modules.platform.evidence.public import document_original_files, find_mail_attachment_file, read_evidence_file
+
+    store = source_message_store()
+    resolve = get_runtime_registry().resolve_capability
+    error = resolve("platform.operations.composition", "LedgerError")
+    messages = {}
+    for key, source, file in statement_parts(command):
+        if selected is not None and file["part_ref"] not in selected:
+            continue
+        if not file.get("sha256") or not str(file.get("filename") or "").lower().endswith((".xls", ".xlsx", ".xlsm")):
+            continue
+        try:
+            mid = int(source.get("message_id") or 0)
+            if key == f"mail:{mid}":
+                if key not in messages:
+                    messages[key] = await resolve(_SOURCE_MESSAGE_CAPABILITY, "mail_store").get_mail(mid, erp=erp)
+                mail = messages[key]
+                if not mail or mail.id != mid or mail.external_message_id != source.get("source_message_id"):
+                    continue
+                matches = [a for a in mail.attachments if a.sha256 == file["sha256"]]
+                original = await find_mail_attachment_file(erp, mail, matches[0]) if len(matches) == 1 else None
+                if not original:
+                    continue
+                raw = await read_evidence_file(erp, {**original, "source_sha256": file["sha256"]})
+            elif key == f"wechat:{mid}":
+                if key not in messages:
+                    messages[key] = await store.personal_message(erp, mid)
+                message = messages[key]
+                if not message or message.id != mid or message.source_message_id != source.get("source_message_id"):
+                    continue
+                attachments = [] if message.source.get("media") else await document_original_files(erp, "Communication", message.name)
+                media = store.original_entry(message, file, attachments)
+                if not media:
+                    continue
+                raw = await store.read_original(erp, "Communication", message.name, media)
+            else:
+                continue
+            yield file, raw
+        except (PermissionError, store.OriginalMismatch, error, ValueError, OSError):
+            continue
+
+
 def by_message_time(messages: Iterable[SourceMessage]) -> list[SourceMessage]:
     """按消息时间、消息号排（和老表 ``order_by(wechat_timestamp, id)`` 一样，没时间的排最前）。"""
     return sorted(messages, key=lambda message: (message.wechat_timestamp or datetime.min, int(message.id)))
@@ -653,7 +714,9 @@ async def _read_todo_attachment(
         exposed = json.dumps(tool_results, ensure_ascii=False, default=str)
         if todo_name not in exposed and (not todo_key or todo_key not in exposed):
             return _tool_payload(tool="original_source_read", params=params, status="error", message="该待办尚未在本轮取证中暴露。")
-        files = await document_original_files(erp, doctype, todo_name)
+        # “File:<编号>”就是那份附件本身，不去找挂在它名下的。
+        files = await erp.list("File", fields=["name", "file_name", "file_url", "content_hash", "is_private"], filters=filters,
+                               live=True) if doctype == "File" else await document_original_files(erp, doctype, todo_name)
         if not files:
             return _tool_payload(tool="original_source_read", params=params, status="empty", sources=["ERPNext File"],
                                  summary={"todo_name": todo_name, "todo_key": todo_key, "file_count": 0}, message=f"{todo_name} 无附件。")

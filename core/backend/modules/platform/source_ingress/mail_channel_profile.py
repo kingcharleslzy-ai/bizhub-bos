@@ -56,7 +56,6 @@ class MailChannelProfile:
     agent_action_hint: str
     source_scope_prefix: str
     model_config: Callable[[], Any]
-    sync_applied_invoices: Callable[..., Any]
     agent_timeout_seconds: Callable[[], float]
     consumer_interval_seconds: Callable[[], int]
     semantic_role: str

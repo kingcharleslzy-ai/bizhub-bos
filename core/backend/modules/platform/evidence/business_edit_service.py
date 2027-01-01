@@ -702,7 +702,7 @@ async def run_owner_correction_relay(
     owner_quote: str,
     relay_agent: str = "",
     relay_session_ref: str | None = None,
-    owner_words: str = "",
+    owner_words: str = "", tax_invoice=None,
     mode: str = "preview",
     expected_preview_hash: str | None = None,
     void: bool = False,
@@ -736,6 +736,8 @@ async def run_owner_correction_relay(
     editor = f"{editor}:{owner_words}" if owner_words else editor
     session_note = str(relay_session_ref or "").strip()[:160]
     reason = f"{basis}；会话 {session_note}" if session_note else basis
+    if tax_invoice and spec.change_documents is None:
+        raise BusinessEditError("凭税票补记用 erpnext.document，几步一起交 steps", code="owner_refused")
     if spec.change_documents is not None:
         change = {"void": True} if void else {"patch": patch}
         steps = patch["steps"] if create and set(patch) == {"steps"} else [change if create else {"row_key": row_key, **change}]
@@ -743,7 +745,7 @@ async def run_owner_correction_relay(
         said = ("看了原件" if editor.startswith(EVIDENCE_AGENT_EDITOR_PREFIX)
                 else "老板说" if str(requested_by).strip().lower() == OWNER_REQUESTER else f"{str(requested_by).strip()}提的")
         with acting_sources([*(f"wechat:{number}" for number in evidence_message_ids or ()), *(f"mail:{number}" for number in evidence_mail_ids or ())]):
-            return await spec.change_documents(steps, actor=f"{editor}；{reason}", reason=f"{said}：{owner_quote.strip()}",
+            return await spec.change_documents(steps, tax_invoice=tax_invoice, actor=f"{editor}；{reason}", reason=f"{said}：{owner_quote.strip()}",
                                                expect=str(expected_preview_hash) if apply else "", matter=same_matter,
                                                on_hand={**dict.fromkeys(evidence_message_ids or (), False), **on_hand})
     if not patch and not void:

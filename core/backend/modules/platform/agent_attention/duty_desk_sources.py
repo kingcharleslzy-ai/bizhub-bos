@@ -7,6 +7,7 @@ import re
 from .attention_policy import attention_rules
 from .native_todo_reader import NativeAttentionUnavailable, read_native_attention
 
+_NEXT_STEP_RE = re.compile(r"待办事项：([^<]+)")
 _OFFICE_DIGEST_RE = re.compile(r'data-bizhub-office-digest="([0-9a-f]{12,64})"')
 
 
@@ -28,7 +29,8 @@ def _rounds(todos):
         cause = getattr(rules.get(todo["rule_id"]), "round_cause", "")
         row = todo["rows"][0]
         document = (row.get("reference_type"), row.get("reference_name"))
-        identity = (todo["module"], todo["kind"], cause, *document) if cause and all(document) else todo["key"]
+        # 关注各等各的日子，不合；转成异常了才合成一件去办。
+        identity = (todo["module"], todo["kind"], cause, *document) if cause and all(document) and todo["kind"] != "attention" else todo["key"]
         rounds.setdefault(identity, []).append(todo)
     return list(rounds.values())
 
@@ -61,6 +63,10 @@ async def _events():
             "owner_reply_only": todo["key"].startswith("expense-claim:") or todo["kind"] not in {"anomaly", "todo"} and not hint,
             "reference_doctype": todo["rows"][0].get("reference_type"),
             "reference_name": todo["rows"][0].get("reference_name"),
+            # 规则直接生成、值班台不领的关注：等什么、从哪天数，任务板照它写上最晚等到哪天。
+            "waits_for": (todo["watch_reason"] or rule and rule.close_hint_zh
+                or ((step := _NEXT_STEP_RE.search(str(todo["rows"][0].get("description") or ""))) and step[1] or todo["reason"])[:200])
+            if todo["kind"] == "attention" and not hint else "", "watch_rule": todo["rule_id"],
             **({"case_hint": hint, "case_suggestions": list(rule.duty_suggestions), "owner_resolves_todo": bool(rule.duty_resolved),
                 **({"standing_hold": rule.duty_standing_hold} if rule.duty_standing_hold else {})} if hint else {}),
             "round_todo_keys": [item["key"] for item in members],

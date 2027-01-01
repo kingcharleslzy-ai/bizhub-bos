@@ -1,7 +1,7 @@
 <script setup lang="ts">
+import { Button } from 'frappe-ui'
 import UiDateField from '@/components/ui/UiDateField.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import UiButton from './ui/UiButton.vue'
 import { inventorySiteDay } from '@/erpnext/inventoryRoute'
 import { AS_OF_SHORTCUTS, asOfLabel } from '../utils/inventoryAsOf'
 
@@ -34,9 +34,9 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
 
 <template>
   <span ref="root" class="as-of-picker" @keydown.esc="open = false">
-    <UiButton variant="secondary" :aria-expanded="open" aria-haspopup="true" @click="toggle">
-      截至 {{ asOfLabel(modelValue, businessDay) }} <span aria-hidden="true">▾</span>
-    </UiButton>
+    <Button variant="outline" size="md" :aria-expanded="open" aria-haspopup="true" icon-right="lucide-chevron-down" @click="toggle">
+      截至 {{ asOfLabel(modelValue, businessDay) }}
+    </Button>
     <div v-if="open" class="as-of-picker__menu" role="menu">
       <button
         v-for="item in AS_OF_SHORTCUTS"
@@ -50,7 +50,7 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
       </button>
       <form class="as-of-picker__custom" @submit.prevent="choose(draft)">
         <UiDateField v-model="draft" aria-label="自己选一天" />
-        <button type="submit">看这天</button>
+        <Button variant="ghost" size="xs" type="submit">看这天</Button>
       </form>
     </div>
   </span>
@@ -101,25 +101,4 @@ onBeforeUnmount(() => document.removeEventListener('click', onDocumentClick))
   border-top: 1px solid var(--ds-line);
 }
 
-.as-of-picker__custom input {
-  min-width: 0;
-  flex: 1;
-  height: 28px;
-  border: 1px solid var(--ds-line);
-  border-radius: var(--ds-radius-tag);
-  background: var(--ds-card);
-  color: var(--ds-text);
-  font: inherit;
-  font-size: var(--ds-fs-caption);
-}
-
-.as-of-picker__custom button {
-  border: 0;
-  background: transparent;
-  color: var(--ds-link);
-  font: inherit;
-  font-size: var(--ds-fs-caption);
-  white-space: nowrap;
-  cursor: pointer;
-}
 </style>

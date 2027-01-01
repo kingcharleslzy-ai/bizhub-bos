@@ -1,13 +1,11 @@
 <script setup lang="ts">
 // 手机上点开一件事（待办、今天页“等你处理”）：和电脑工作台右边的详情同一套内容和办法。
 // 值班台在问你：现成答案点一下就选中，点“自己写一句”才展开一行；“回答”就是在这条待办下记一句话（erpnext/handover.ts 的 tellDuty）。
-// 异常可以“转为关注”“让值班台结案”（点了才展开一行写原因）；值班台转成关注的可以“恢复为异常”。都是在待办下回一句话，页面不直接改待办。
+// 异常可以“转为关注”“让值班台结案”（点了才展开一行写原因）；值班台转成关注的可以“恢复为异常”。都是在待办下回一句话，页面不直接改待办；没别处来关的提醒点结案当场关（ownerCloses）。
 import { computed, nextTick, ref, watch } from 'vue'
-import { toast } from 'frappe-ui'
+import { Badge, Button, Textarea, toast } from 'frappe-ui'
 import { getSupervisorViews } from '@/api'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiSourceTag from '@/components/ui/UiSourceTag.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import AttentionMessageEvidence from '@/components/attention/AttentionMessageEvidence.vue'
 import AttentionReference from '@/components/attention/AttentionReference.vue'
 import AttentionReviewEntry from '@/components/attention/AttentionReviewEntry.vue'
@@ -25,7 +23,7 @@ import { nativeVoiceBridge, releaseVoiceCapture } from '@/voiceCapture'
 import MobileSheet from './MobileSheet.vue'
 import MobileFacts from './MobileFacts.vue'
 import MobileHoldToTalk from './MobileHoldToTalk.vue'
-import { ATTENTION_LABELS, actionError, linkedDocumentsOf, messageSourceOf, reviewActionOf, useDutyReview, isShelveOption, parseDutyComment, readTodoComments, recommendedOption, replyTodoOf, moduleLabel, questionBody, type AttentionItem, type Asking, type DutyWork } from '@/erpnext/attention'
+import { ATTENTION_LABELS, actionError, executeAttentionAction, linkedDocumentsOf, messageSourceOf, nativeActionKey, ownStepOf, ownerCloses, reviewActionOf, reviewQuestions, useDutyReview, isShelveOption, parseDutyComment, readTodoComments, recommendedOption, replyTodoOf, moduleLabel, questionBody, type AttentionItem, type Asking, type DutyWork } from '@/erpnext/attention'
 
 const props = defineProps<{
   item: AttentionItem | null
@@ -163,9 +161,9 @@ watch(() => props.item?.key, () => {
 
 // 点了“自己写一句”（回答）或要写原因的按钮（转为关注、结案）才展开的多行回复框。
 const composing = ref<'reply' | 'watch' | 'close' | null>(null)
-const lineInput = ref<HTMLTextAreaElement | null>(null)
+const lineInput = ref<InstanceType<typeof Textarea> | null>(null)
 function resizeLineInput() {
-  const el = lineInput.value
+  const el = lineInput.value?.inputElement
   if (!el) return
   el.style.height = 'auto'
   el.style.height = `${Math.min(Math.max(el.scrollHeight, 76), 200)}px`
@@ -180,6 +178,7 @@ function openLine(kind: 'reply' | 'watch' | 'close') {
   })
 }
 
+const ownStep = computed(() => props.item && ownStepOf(props.item))
 const uncertain = computed(() => replies.value.has(props.item?.key || ''))
 async function checkReply(key: string) {
   const expected = replies.value.get(key)
@@ -240,22 +239,33 @@ async function send(todo: string, text: string, done: string) {
 function answer() {
   if (props.asking && reply.value.trim()) void send(props.asking.todo, reply.value.trim(), '回答了，记账员接着办')
 }
-function act(kind: 'watch' | 'close' | 'restore') {
-  if (!target.value) return
+async function act(kind: 'watch' | 'close' | 'restore') {
+  if (!target.value || busy.value) return
   if (kind !== 'restore' && !note.value.trim()) { openLine(kind); return }
+  if (kind === 'close' && ownerCloses(props.item!)) {
+    busy.value = true
+    try {
+      const result = await executeAttentionAction(nativeActionKey(props.item!, false, true), 'close', note.value.trim())
+      if (!result?.readback?.verified) throw new Error('正式记录还没确认处理结果。')
+      toast.success('已结案')
+      await readAll()
+      emit('close')
+    } catch (error) { toast.error(actionError(error) || '这次没办成，请刷新后再试。') } finally { busy.value = false }
+    return
+  }
   const text = kind === 'watch' ? `转为关注，原因：${note.value.trim()}` : kind === 'close' ? `结案，原因：${note.value.trim()}` : '恢复为异常'
   void send(target.value.name, text, '已交给记账员办')
 }
 
 function confirmLine() {
-  if (composing.value === 'watch' || composing.value === 'close') act(composing.value)
+  if (composing.value === 'watch' || composing.value === 'close') void act(composing.value)
 }
 </script>
 
 <template>
   <MobileSheet v-model:open="open" :locked="busy" :title="item?.label" :subtitle="item ? [moduleLabel(item.module), shortTime(item.since)].filter(Boolean).join(' · ') : ''">
     <template #tag>
-      <UiTag v-if="tab" :meaning="tab === 'watch' ? 'watch' : tab === 'duty' ? 'plan' : 'notice'">{{ ATTENTION_LABELS[tab] }}</UiTag>
+      <Badge v-if="tab" :theme="tab === 'watch' ? 'violet' : tab === 'duty' ? 'blue' : 'amber'">{{ ATTENTION_LABELS[tab] }}</Badge>
       <UiSourceTag v-if="attentionSource" :origin="attentionSource" />
     </template>
     <template v-if="item">
@@ -265,7 +275,7 @@ function confirmLine() {
         <div v-if="writable && asking.suggestions.length" class="m-ask__picks" role="radiogroup" aria-label="现成的答案">
           <button v-for="option in asking.suggestions" :key="option" type="button" role="radio" :aria-checked="reply === option" class="m-ask__pick" :class="{ 'm-ask__pick--on': reply === option, 'm-ask__pick--quiet': isShelveOption(option) }" @click="reply = option">
             <span class="m-ask__pick-text">{{ option }}</span>
-            <UiTag v-if="option === recommendedOption(asking.suggestions)">推荐</UiTag>
+            <Badge v-if="option === recommendedOption(asking.suggestions)">推荐</Badge>
           </button>
         </div>
       </section>
@@ -274,29 +284,34 @@ function confirmLine() {
         <p class="m-ask__question">{{ work.text || '记账员还没记进度。' }}</p>
       </section>
       <p class="m-reason">{{ item.reason || '这条没有写说明，看下面挂的单据。' }}</p>
+      <p v-for="question in item.review && !asking && !bookable(item, asking) ? reviewQuestions(dutyReview?.row || item.rows[0]) : []" :key="question" class="m-reason">{{ question }}</p>
       <MobileFacts :facts="facts" />
-      <UiButton v-if="sale" variant="link" @click="related.push({ doctype: 'Sales Invoice', name: item.referenceName! })">查看销售单</UiButton>
+      <Button v-if="sale" variant="ghost" size="xs" @click="related.push({ doctype: 'Sales Invoice', name: item.referenceName! })">查看销售单</Button>
       <AttentionMessageEvidence v-if="messageSource" :key="messageKey" :source="messageSource" :pick="DIRECT_INTAKE_DECLARED && item.review ? item.reason : ''" @documents="messageDocs = $event" />
       <AttentionReference v-for="linked in linkedDocs" :key="`${linked.doctype}:${linked.name}`" v-bind="linked" />
       <AttentionReviewEntry v-if="bookable(item, asking) && reviewKey && hasPermission('messages.review')" :key="reviewKey" :item-key="reviewKey" @settled="void readAll(); emit('close')" />
       <HandOver v-if="item.status === 'Open'" :item="item" @done="void readAll(); emit('close')" />
       <!-- 点了“自己写一句”或要写原因的按钮才展开的多行回复框（也能按住说话）。 -->
       <div v-if="writable && composing && item.status === 'Open'" class="m-note-box">
-        <textarea
+        <Textarea
           v-if="composing === 'reply'"
           ref="lineInput"
           v-model="reply"
-          rows="3"
+          :rows="3"
+          size="md"
+          variant="outline"
           class="m-field"
           placeholder="自己写一句回答"
           aria-label="你的回答"
           @input="resizeLineInput"
         />
-        <textarea
+        <Textarea
           v-else
           ref="lineInput"
           v-model="note"
-          rows="3"
+          :rows="3"
+          size="md"
+          variant="outline"
           class="m-field"
           :placeholder="composing === 'watch' ? '写一句为什么只关注' : '写一句为什么结案'"
           aria-label="原因"
@@ -316,27 +331,27 @@ function confirmLine() {
         <p v-if="voice.error.value" class="m-voice-err" role="alert">{{ voice.error.value }}</p>
       </div>
     </template>
-    <template v-if="writable && item && item.status === 'Open' && (asking || !item.review)" #footer>
-      <UiButton v-if="uncertain" :disabled="busy" @click="recheck">重新核对回复</UiButton>
+    <template v-if="writable && item && item.status === 'Open' && (asking || !item.review || ownerCloses(item))" #footer>
+      <Button v-if="ownStep" variant="solid" size="md" class="m-btn" :href="ownStep.href" icon-right="lucide-arrow-right">{{ ownStep.label }}</Button>
+      <Button v-if="uncertain" variant="outline" size="md" :disabled="busy" @click="recheck">重新核对回复</Button>
       <template v-else-if="composing === 'watch' || composing === 'close'">
-        <UiButton variant="primary" class="m-btn" :disabled="busy || !note.trim()" @click="confirmLine">{{ busy ? '正在记…' : composing === 'watch' ? '确认转为关注' : '确认结案' }}</UiButton>
-        <UiButton variant="link" class="m-btn m-btn--link" :disabled="busy" @click="composing = null">取消</UiButton>
+        <Button variant="solid" size="md" class="m-btn" :disabled="busy || !note.trim()" @click="confirmLine">{{ busy ? '正在记…' : composing === 'watch' ? '确认转为关注' : '确认结案' }}</Button>
+        <Button variant="ghost" size="xs" class="m-btn m-btn--link" :disabled="busy" @click="composing = null">取消</Button>
       </template>
       <template v-else-if="asking">
-        <UiButton v-if="reply.trim()" variant="primary" class="m-btn" :disabled="busy" @click="answer">{{ busy ? '正在记…' : '回答' }}</UiButton>
-        <UiButton v-if="composing !== 'reply'" variant="link" class="m-btn m-btn--link" :disabled="busy" @click="openLine('reply')">自己写一句</UiButton>
+        <Button v-if="reply.trim()" variant="solid" size="md" class="m-btn" :disabled="busy" @click="answer">{{ busy ? '正在记…' : '回答' }}</Button>
+        <Button v-if="composing !== 'reply'" variant="ghost" size="xs" class="m-btn m-btn--link" :disabled="busy" @click="openLine('reply')">自己写一句</Button>
+        <Button v-if="ownerCloses(item)" variant="outline" size="md" class="m-btn" :disabled="busy" @click="openLine('close')">结案</Button>
       </template>
       <div v-else class="m-btn-row">
-        <UiButton v-if="item.watchReason" class="m-btn" :disabled="busy" @click="act('restore')">恢复为异常</UiButton>
-        <template v-else-if="!holderOf(item)?.duty">
-          <UiButton v-if="!item.watched" class="m-btn" :disabled="busy" @click="openLine('watch')">转为关注</UiButton>
-          <UiButton class="m-btn" :disabled="busy" @click="openLine('close')">让记账员结案</UiButton>
-        </template>
+        <Button v-if="item.watchReason" variant="outline" size="md" class="m-btn" :disabled="busy" @click="act('restore')">恢复为异常</Button>
+        <Button v-else-if="!item.watched && !item.review && !holderOf(item)?.duty" variant="outline" size="md" class="m-btn" :disabled="busy" @click="openLine('watch')">转为关注</Button>
+        <Button v-if="ownerCloses(item) || !item.watchReason && !holderOf(item)?.duty" variant="outline" size="md" class="m-btn" :disabled="busy" @click="openLine('close')">{{ ownerCloses(item) ? '结案' : '让记账员结案' }}</Button>
       </div>
     </template>
   </MobileSheet>
   <MobileSheet :open="Boolean(doc)" :title="doc ? salesDocLabel[doc.doctype] : ''" :depth="related.length" @update:open="related.pop()">
-    <UiButton variant="link" @click="related.pop()">返回上一张</UiButton>
+    <Button variant="ghost" size="xs" @click="related.pop()">返回上一张</Button>
     <SalesDocumentDetail v-if="doc" :key="doc.doctype + doc.name" v-bind="doc" @open="(doctype, name) => related.push({ doctype, name })" />
   </MobileSheet>
 </template>
@@ -354,14 +369,13 @@ function confirmLine() {
 /* “先挂着”画轻：不铺底、淡边淡字，和要他定的几项分开；推荐标签不被挤窄。 */
 .m-ask__pick--quiet { min-height: 40px; border-color: var(--ds-line); background: transparent; color: var(--ds-secondary); }
 .m-ask__pick-text { flex: 1 1 auto; min-width: 0; }
-.m-ask__pick .ui-tag { flex: none; }
+.m-ask__pick .rounded-full { flex: none; }
 .m-reason { margin: 0; color: var(--ds-secondary); white-space: pre-wrap; }
-.m-field { box-sizing: border-box; width: 100%; min-height: 76px; max-height: 200px; padding: 10px 14px; border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; font-size: 16px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto; resize: vertical; field-sizing: content; }
-.m-field::placeholder { color: var(--ds-muted); }
+:deep(.m-field) { min-height: 76px; max-height: 200px; font-size: 16px; overflow-y: auto; field-sizing: content; }
 .m-note-box { display: flex; flex-direction: column; gap: var(--ds-space-3); }
 .m-voice-err { margin: calc(var(--ds-space-1) * -1) 0 0; color: var(--ds-danger); font-size: var(--ds-fs-caption); }
 .m-btn { width: 100%; min-height: 48px; font-size: var(--ds-fs-body); }
-.m-btn--link { min-height: 40px; }
+.m-btn--link { min-height: 40px; margin: 0; }
 .m-btn-row { display: flex; gap: var(--ds-space-2); }
 .m-btn-row .m-btn { flex: 1 1 0; min-width: 0; }
 </style>

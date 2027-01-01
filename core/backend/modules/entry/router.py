@@ -272,6 +272,8 @@ async def entry_fulfillment_preview(payload: MovementIn, claims=Depends(require_
 
 @router.post("/fulfillment/draft")
 async def entry_fulfillment_draft(payload: MovementIn, claims=Depends(require_auth)):
+    from backend.modules.platform.operations.public import LedgerError
+
     request = _movement(payload.movement)
     action = _action(request.record_type)
     async with _session(claims) as erp:
@@ -280,7 +282,12 @@ async def entry_fulfillment_draft(payload: MovementIn, claims=Depends(require_au
             raise HTTPException(409, detail={"message": "原单余量或凭证有变化，请重新核对", "current": preview})
         if preview["status"] == "recorded":
             return {"status": "recorded", "doctype": action.target, "name": preview["document"]}
-        draft = await action.save_draft(erp, mapped, preview)
+        try:
+            draft = await action.save_draft(erp, mapped, preview)
+        except LedgerError as exc:  # 同一个单号别人用过、本人又看不到那张：账本只说“来源键必须是唯一的”，看不懂（#5279）
+            if "必须是唯一的" not in str(exc):
+                raise
+            raise HTTPException(409, "这个单号账上已经记过，不是您记的，问一下同事。") from exc
     return {"status": "draft", **service.draft_summary(draft)}
 
 
@@ -338,14 +345,14 @@ async def entry_fulfillment_apply(payload: FulfillmentRefIn, claims=Depends(requ
                                           perm_type="submit")
         if not (isinstance(grant, dict) and grant.get("has_permission")):
             raise HTTPException(403, "这个账号没有这类单据的入账权限")
-        name, _ = await action.submit_draft(erp, request, settings.erpnext_company, draft_name=payload.name,
+        name, said = await action.submit_draft(erp, request, settings.erpnext_company, draft_name=payload.name,
                                             expected_modified=str(draft.get("modified")))
         try:
             await erp.call("frappe.desk.form.assign_to.close", doctype=action.target, name=payload.name,
                            assign_to=claims["erpnext_user"])
         except Exception:
             pass
-    return {"status": "recorded", "doctype": action.target, "name": name}
+    return {"status": "recorded", "doctype": action.target, "name": name, "message": said}
 
 
 # —— 开通录单角色（开箱流程一步，系统管理员本人） ——

@@ -12,6 +12,7 @@ from functools import lru_cache
 import hashlib
 from html import escape, unescape
 import json
+import logging
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -20,7 +21,9 @@ import subprocess
 import tempfile
 from collections.abc import Mapping
 from typing import Any, Literal
+from urllib.parse import quote, unquote
 
+from lxml import html
 from pydantic import BaseModel, ConfigDict
 
 from backend.architecture.profile_registry import RuntimeRegistryError, get_runtime_registry
@@ -41,6 +44,10 @@ _PHOTO_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff", 
 WORKBOOK_SUFFIXES = frozenset({".xls", ".xlsx", ".xlsm"})
 # 看过、明确是私人内容的只留这句结论，内容不写进待办、日志和判定记录。
 UNRELATED = "与公司业务无关"
+# WPS 右键“新建 XLS 工作表”放下的那份自带模板。每次只有文件头里 8 个字节的建档时间不同，去掉后整份一字不差才算空。
+# 为什么只认这一份：漏掉有内容的比多开一条待办严重，没读到字的别的表可能有图、批注、公式，一律照旧开（#5335）。
+_BLANK_XLS = "ca218f9eac891108e91d7aa9dc2fcf856358e3f280b486cfa4304f5f54306753"
+BLANK = "刚新建的空表，没有内容，只归档"
 
 
 class Decision(BaseModel):
@@ -276,9 +283,9 @@ def _summarize_workbook(path: Path, *, prev_path: Path | None = None, history_fr
                 hdr, tail = [f"[表头 行{i}] " + "\t".join(c) for i, c in c_ne[:3]], [f"[表尾 行{i}] " + "\t".join(c) for i, c in c_ne[-3:]]
                 diffs.append(f"【页签 {name} 增量变更（共 {len(c_ne)} 行）】\n" + "\n".join(dict.fromkeys([*hdr, *hunks, *tail])))
             for rm, p_rows in p_sheets.items():
-                if rm not in sheets and _norm_rows(p_rows) and not _is_pre_history_sheet(rm, p_rows, history_from):
+                if not _norm_rows(sheets.get(rm, [])) and _norm_rows(p_rows) and not _is_pre_history_sheet(rm, p_rows, history_from):
                     changed = True
-                    diffs.append(f"【删除页签 {rm}】")
+                    diffs.append(f"【删除或清空的页签 {rm}】")  # 清空的以前当成没变，还没核清的待办也跟着关了（#5335）
             if not changed and not unv:
                 return "\n".join([*folded, *active]).strip()[:_OFFICE_READ_MAX_CHARS], "", True, False
             if changed:
@@ -297,42 +304,54 @@ def _read_pdf(path: Path, filename: str) -> tuple[str, dict[str, Any]]:
         body, part = read_source_file(path, filename=filename, page_start=start,
                                       page_end=start + PDF_WINDOW_MAX_PAGES - 1)
         texts.append(body)
-        meta = {**part, "scanned_pages": [*meta.get("scanned_pages", ()), *part.get("scanned_pages", ())]}
+        meta = {**part, **{key: [*meta.get(key, ()), *part.get(key, ())]
+                           for key in ("scanned_pages", "unavailable_pages")}}
         count = int(part.get("page_count") or 0)
         start += PDF_WINDOW_MAX_PAGES
         if part.get("preview_error") or start > count:
             return "\n".join(texts), meta
 
 
+def _why_unread(why: Any) -> str:
+    """没读到的原因写进待办给人看：本来就是中文的照放，程序代号和英文报错换成一句中文，原样只进日志（#5335）。"""
+    text = str(why)
+    if re.search(r"[\u4e00-\u9fff]", text) and not re.search(r"[a-z]+[_:]", text):
+        return text
+    logging.getLogger(__name__).warning("办公文件没读出来：%s %s", type(why).__name__, text[:200])
+    return "文件打不开，或读不出内容"
+
+
 def summarize(item, *, visual_dir: Path | None = None):
     path, filename = Path(item["path"]), PureWindowsPath(item["windows_path"]).name
     suffix, excerpt, visual_paths, extract_failed = Path(filename).suffix.lower(), "", [], ""
-    unread, zero_diff, unv = "", False, False
+    unread, zero_diff, unv, blank = "", False, False, False
     try:
-        if suffix in WORKBOOK_SUFFIXES:
+        if suffix in WORKBOOK_SUFFIXES and hashlib.sha256((raw := path.read_bytes())[:1132] + raw[1140:]).hexdigest() == _BLANK_XLS:
+            blank = True
+        elif suffix in WORKBOOK_SUFFIXES:
             try:
                 excerpt, unread, zero_diff, unv = _summarize_workbook(
                     path, prev_path=item.get("_prev_verified_path"), history_from=str(item.get("_history_from") or ""),
                 )
                 if not excerpt:
-                    extract_failed = "empty_workbook"
+                    extract_failed = "表里没读到字，可能是空表，也可能有图、批注或没算出数的公式"
             except Exception:
                 body, _ = read_source_file(path, filename=filename)
                 excerpt = _compact_text(body)
-                extract_failed = "" if excerpt else "empty_converted_workbook"
+                extract_failed = "" if excerpt else "表里没读到字"
         elif suffix in DOCUMENT_EXTENSIONS:
             body, meta = _read_pdf(path, filename) if suffix == ".pdf" else read_source_file(path, filename=filename)
-            # 没给出图目录的只为核单号重抽文字。整份没字才出图：若只送空白摘录会被误判成一般参考、静默漏单；有字的保留快速通道省额度。
-            if visual_dir is not None and textless(body):
-                pages, unseen = scanned_page_images(path, visual_dir, meta=meta, max_pages=_PDF_MAX_VISUAL_PAGES)
-                visual_paths = [image for _, image in pages]
-                if visual_paths and unseen:
-                    unread = f"扫描件只看了第 {'、'.join(str(page) for page, _ in pages)} 页，还有 {len(unseen)} 页没看到"
+            # 有文字表头不代表后面的扫描页也读到了。漏页仍交待核，不能当空表关掉。
+            unseen = []
+            if visual_dir is not None and (meta.get("scanned_pages") or meta.get("textless")):
+                visual_paths, unseen = scanned_page_images(path, visual_dir, meta=meta, max_pages=_PDF_MAX_VISUAL_PAGES)
+            missing = [*meta.get("unavailable_pages", ()), *unseen]
+            unread = _why_unread(meta["preview_error"]) if meta.get("preview_error") else f"有 {len(missing)} 页没看到" if missing else ""
             excerpt = _compact_text(body)
-            if not excerpt and not visual_paths:
-                extract_failed = str(meta.get("preview_error") or "empty_document_text")
+            if unread or not excerpt and not visual_paths:
+                extract_failed = unread or "没读到字"
     except Exception as exc:  # noqa: BLE001
-        excerpt, extract_failed = {"extract_error": type(exc).__name__}, type(exc).__name__
+        excerpt, extract_failed = {"extract_error": type(exc).__name__}, _why_unread(exc)
     if isinstance(excerpt, str) and len(excerpt) > _OFFICE_READ_MAX_CHARS:
         unread = f"整理后 {len(excerpt)} 字，超过单次上限 {_OFFICE_READ_MAX_CHARS} 字，只读了前面部分"
         excerpt = excerpt[:_OFFICE_READ_MAX_CHARS]
@@ -340,14 +359,18 @@ def summarize(item, *, visual_dir: Path | None = None):
                                "filename": filename, "excerpt": excerpt}
     if extract_failed:
         summary["extract_failed"] = extract_failed
+    if blank:
+        summary["blank"] = True
     if unread:
         summary["incomplete"] = unread
     if zero_diff:
         summary["zero_business_diff"] = True
     if unv:
         summary["unverified_formula"] = True
-    if visual_paths:
+    if visual_paths and not extract_failed:
         summary["_visual_paths"] = visual_paths
+    if suffix == ".pdf" and not extract_failed and meta.get("scanned_pages"):
+        summary["scanned_pages"] = meta["scanned_pages"]
     return summary
 
 
@@ -358,13 +381,15 @@ async def classify(items, profile, services):
         for idx, item in enumerate(items):
             summary = summarize(item, visual_dir=Path(temp_root) / str(idx))
             if page_paths := summary.pop("_visual_paths", None) or ():
-                labels = [f"input_image_{len(visual_paths) + n}（第 {n} 页图）" for n, _ in enumerate(page_paths, 1)]
-                visual_paths.extend(page_paths)
+                labels = [f"input_image_{len(visual_paths) + n}（第 {page} 页图）" for n, (page, _) in enumerate(page_paths, 1)]
+                visual_paths.extend(image for _, image in page_paths)
                 summary = {**summary, "visual_pages": labels}
             item["summary"] = summary
             if fail := summary.get("extract_failed"):
                 by_hash[item["digest"]] = blank_decision(item["digest"], "business_voucher_attachment",
                                                          f"原件正文读取为空或失败（{fail}），已附原件待核实")
+            elif summary.get("blank"):
+                by_hash[item["digest"]] = blank_decision(item["digest"], "general_office_reference", BLANK)
             else:
                 # 只让模型抄指纹前 12 位：64 位整串偶尔抄错一位，一批六份就全作废、拖到下一轮。
                 summaries.append({**{k: v for k, v in summary.items() if k != "zero_business_diff"}, "fingerprint": item["digest"][:12]})
@@ -375,6 +400,8 @@ async def classify(items, profile, services):
                 f"整份看清、确定是个人私事且与公司没有任何关系的才选 unrelated_private，evidence 只写“{UNRELATED}”，不转述内容，其余字段填 null 或 []。"
                 "拿不准、看不清、没读全的，或出现往来方、货品、金额、单号、员工考勤工资社保、证照、合同、通知、宣传册、空白表格的，一律不算无关，照其他类选。"
                 "厂内毛坯、晶体、成品的库存表、领用表、切割记录表一律选 internal_inventory_ledger，不得归为 general_office_reference。"
+                # 为什么：四页只有表头的绑丝记录模板也开了一条待办，值班台打开没有数可核（12-30）。填了数会当新的一份再认一遍。
+                "只有一种例外：整份看全了，各页都只有表头和空格、一行都没填的空白模板，选 general_office_reference；填了哪怕一行就照上面选。"
                 "只抄原文明确出现的往来方、日期区间、数字、单据号、批次及依据，无证据填 null；几个页签分属几家的，往来方填 null；同一文件涉及多个单号全部填入 references，无单号填 []。"
                 "往来对账按原文选择发货单、销售发票、采购发票或外协收货，不重复累计不同阶段："
                 "amount 为期间发生额合计填 amount_basis=period_total；"
@@ -388,7 +415,7 @@ async def classify(items, profile, services):
                 instructions += f"。企业归档规则：{profile.reference_only_notes}"
             extra = {}
             if visual_paths:
-                instructions += "。没有文字的扫描件、图片文档已按 visual_pages 顺序附上前两页图片，请直接看附图原文判定分类并提取字段。"
+                instructions += "。扫描页已按 visual_pages 顺序附图，请结合文字和附图原文判定分类并提取字段。"
                 extra["image_paths"] = visual_paths
             instructions += await services.company_rules()
             response = await asyncio.to_thread(
@@ -409,20 +436,35 @@ async def classify(items, profile, services):
     return by_hash
 
 
-async def _ensure_private_file(erp, doctype: str, name: str, filename: str, content: bytes) -> dict[str, Any] | None:
+def _form_link(kind, name):
+    return f"/desk/{quote((kind or '').lower().replace(' ', '-'), safe='')}/{quote(name, safe='')}"
+
+
+async def _retained(erp, files, content):
+    for file in files:
+        try:
+            if await read_evidence_file(erp, file) == content:
+                return file
+        except (ValueError, get_runtime_registry().resolve_capability("platform.operations.composition", "LedgerError")):
+            continue
+
+
+async def _ensure_private_file(erp, doctype: str, name: str, filename: str, content: bytes) -> dict[str, Any]:
     md5 = hashlib.md5(content, usedforsecurity=False).hexdigest()
     filters = [["attached_to_doctype", "=", doctype], ["attached_to_name", "=", name], ["content_hash", "=", md5]]
     fields = ["name", "file_name", "file_url", "content_hash", "folder", "_user_tags", "is_private"]
-    files = await erp.list("File", fields=fields, filters=filters, live=True)
-    if not files:
-        await erp.upload_private_file(doctype, name, filename, content, classify=False)
-        files = await erp.list("File", fields=fields, filters=filters, live=True)
-    return files[0] if files else None
+    # 同名登记还在不等于原件还在。复用和新挂的都要由当前身份按原字节读回来。
+    for retry in (False, True):
+        if retry:
+            await erp.upload_private_file(doctype, name, filename, content, classify=False)
+        if stored := await _retained(erp, await erp.list("File", fields=fields, filters=filters, live=True), content):
+            return stored
+    raise ValueError(f"{filename} 未能回读相同的私有原件")
 
 
 def _unread(item: dict) -> str:
     summary = item.get("summary") or {}
-    return summary.get("incomplete") or ("存在未刷新公式缓存" if summary.get("unverified_formula") else "")
+    return summary.get("incomplete") or summary.get("extract_failed") or ("存在未刷新公式缓存" if summary.get("unverified_formula") else "")
 
 
 def _only_restyled(item: dict, held: str) -> bool:
@@ -444,7 +486,7 @@ async def _close(erp, row: dict, note: str, outcome: str = "close") -> None:
 # 新建、重开不走统一入口的同步（12-18 第二期核过）：没分派、没编号的老单它一律拒办；按来源键找、原地改，老单才能照常重开。
 async def todo(erp, keys, description, *, apply, close="", settled=True, reference=None, item: dict | None = None):
     """``keys`` 第一个是现行编号，后面是同一份文件的老编号：一份文件只有一条待办，以前的往来和所有者答复都在它下面。
-    ``close`` 写了理由就是关掉；``settled`` 为假是程序等账时先收起来，没人核过，把记着“核的是哪一版”的指纹去掉，过期照开。
+    ``close`` 写了理由就是关掉，另给了 ``item`` 的只关核这一版的；``settled`` 为假是程序等账时先收起来，没人核过，把记着“核的是哪一版”的指纹去掉，过期照开。
     原件内容变了就是新的一轮，从现在起算：旧提问撤下，旧答复、旧领取都不作数，值班台重领。不分是不是同一家：分过，简称全称、几家共用一张都会认错，旧答复就把新错账关掉了（#5211 三轮复审）。"""
     key = keys[0]
     rows = await erp.list("ToDo", fields=["name", "status", "description", "bizhub_source_key", "bizhub_todo_key", "reference_type",
@@ -454,7 +496,7 @@ async def todo(erp, keys, description, *, apply, close="", settled=True, referen
         raise ValueError("值班提醒来源重复")
     if close:
         for row in rows if apply else ():
-            if row["status"] == "Open":
+            if row["status"] == "Open" and (not item or (m := _FINGERPRINT_RE.search(str(row["description"] or ""))) and _digest_matches(m[1], item["digest"])):
                 await _close(erp, row, close)
                 if not settled:
                     await erp.update("ToDo", row["name"], {"description": _FINGERPRINT_RE.sub(lambda m: m[0].removesuffix(m[1]), str(row["description"]))})
@@ -467,9 +509,13 @@ async def todo(erp, keys, description, *, apply, close="", settled=True, referen
     if same and row["status"] == "Cancelled" and row["modified_by"] in (row["owner"], settings.erpnext_duty_task_user):
         return await discard_unrelated(erp, item, apply)  # 值班台看过说不是公司的事、取消掉的，和模型判的同一个办法收；人自己取消的不删原件
     if same and row["status"] != "Open":
+        if apply and item.get("_rechecks") is False:  # 已办结也可能只剩登记，重投不能再丢掉唯一原件。
+            await _ensure_private_file(erp, "ToDo", row["name"], PureWindowsPath(item["windows_path"]).name, Path(item["path"]).read_bytes())
         return {"status": "duty_resolved", "source_key": key}  # 这一版值班台或所有者已经结过，不再开
     if apply:
-        values = {"description": escape(description) + (_DIGEST_MARK.format(digest) if digest else ""), "status": "Open"}
+        links = " ".join(f'<a href="{_form_link(dt, nm)}" title="{escape(dt)}" rel="noopener noreferrer">{escape(nm)}</a>'
+                         if dt else f'<span>{escape(nm)}</span>' for dt, nm in (item or {}).get("targets", ()))
+        values = {"description": escape(description).replace("\n", "<br>") + (_DIGEST_MARK.format(digest).replace("</p>", links + "</p>") if digest else ""), "status": "Open"}
         if item:
             # 同一路径换表后不能沿用上一份表的往来方。
             values["reference_type"], values["reference_name"] = reference or (
@@ -504,8 +550,8 @@ def source_label(item):
 
 
 def _history_note(history_from: str) -> str:
-    """企业设了起算日的，待办说明里写明：值班台照它只核起算日以后的记录，起算前的不问所有者（所有者第二节“老数据”）。"""
-    return f"{history_from} 以前的老记录只作历史，不比对、不问所有者。" if history_from else ""
+    """企业设了起算日的，待办说明里写明：值班台照它只核起算日以后的记录（怎么核写在 ``_OFFICE_DUTY_HINT``；所有者第二节“老数据”）。"""
+    return f"{history_from} 以前的老记录只作历史。" if history_from else ""
 
 
 def source_keys(item: dict) -> list[str]:
@@ -513,11 +559,19 @@ def source_keys(item: dict) -> list[str]:
 
     为什么不再分两类：程序比出来的只是疑似，没人看过；原来“对账差异”一建就上首页异常，值班台核完多半是老行或表写错（12-24）。"""
     label, path = str(item.get("label") or "").strip(), re.sub(r"/+", "/", str(item.get("windows_path") or "").strip().replace("\\", "/")).casefold()
+    if item.get("_rechecks") is False:  # 一次投递没有镜像路径的版本关系，同名空表不能收掉另一份待核。
+        path += "\0" + item["digest"]
     digest = hashlib.sha256(f"{label}\0{path}".encode("utf-8")).hexdigest()[:32]
     return [f"{OFFICE_SYNC_SCOPE}:{kind}:{digest}" for kind in ("voucher-review", "reconcile")]
 
 
-async def close_todo(erp, item: dict, apply: bool, why: str, settled: bool = True) -> None:
+async def close_todo(erp, item: dict, apply: bool, why: str, settled: bool = True) -> dict | None:
+    if item.get("_rechecks") is False:  # 网页投递的暂存件随后会删，原身份打不开持久原件就沿用待核附件。
+        data = Path(item["path"]).read_bytes()
+        stored = await erp.list("File", fields=["file_url", "is_private"], live=True,
+                                filters=[["is_private", "=", 1], ["content_hash", "=", hashlib.md5(data, usedforsecurity=False).hexdigest()]])
+        if not await _retained(erp, stored, data):
+            return await _open(erp, item, f"网页单独投递，请核实原件和归档位置。", apply=apply)
     await todo(erp, source_keys(item), "", apply=apply, close=why, settled=settled)
 
 
@@ -538,7 +592,11 @@ async def discard_unrelated(erp, item: dict, apply: bool) -> dict[str, Any]:
 
 
 async def _open(erp, item: dict, desc: str, *, apply: bool, reference=None) -> dict[str, Any]:
-    """先归值班台核：查清的它自己办结，真差额、要人定的由它问到“要你处理”。没结之前每轮同步拿最新的账再认一次。"""
+    """先归值班台核：查清的它自己办结，真差额、要人定的由它问到“要你处理”。没结之前每轮同步拿最新的账再认一次。
+
+    哪张表、为什么、从哪来分三行写：混成一段时页面拆不出表名，两张表的标题一模一样（#5370）。"""
+    why = re.sub("。{2,}", "。", " ".join(desc.split()))
+    desc = f"对象：{PureWindowsPath(item['windows_path']).stem}\n原因：{why}\n来源：{source_label(item)}"
     res = await todo(erp, source_keys(item), desc, apply=apply, item=item, reference=reference)
     return {**res, "retry_pending": res["status"] == "review"}
 
@@ -551,8 +609,7 @@ async def _wait(erp, item: dict, apply: bool, what: str, days: list[str] | None 
         wait = get_runtime_registry().resolve_capability("platform.agent_runtime.composition", "owner_threshold")("evidence", "booking_wait_days")
         if not (item.get("_rechecks") and (date.today() - timedelta(days=wait + 1)).isoformat() < min(days) <= max(days) <= date.today().isoformat()):
             return None
-    await close_todo(erp, item, apply, f"{what}，到了自动再核", settled=False)
-    return {"status": "awaiting_booking", "description": what, "retry_pending": True}
+    return await close_todo(erp, item, apply, f"{what}，到了自动再核", settled=False) or {"status": "awaiting_booking", "description": what, "retry_pending": True}
 
 
 async def _since_last(erp, item: dict) -> str:
@@ -583,8 +640,7 @@ async def reconcile(erp, decision, item, apply, history_from=""):
     period = (str(decision.start or "")[:10], str(decision.end or "")[:10])
     if history_from and all(period) and period[0] <= period[1] < history_from:
         # 整张对账单都在起算日以前：老数据只作历史，不比对、不开待办（所有者第二节“老数据只指 2026 年以前”）。
-        await close_todo(erp, item, apply, f"整份都在 {history_from} 以前，老记录只作历史，不核")
-        return {"status": "before_history_from", "history_from": history_from, "baseline_verified": True}
+        return await close_todo(erp, item, apply, f"整份都在 {history_from} 以前，老记录只作历史，不核") or {"status": "before_history_from", "history_from": history_from, "baseline_verified": True}
     party = await office_party(erp, decision.party, {"customer": "Customer", "supplier": "Supplier", "subcontract": "Supplier"}.get(decision.direction, "")) if decision.party else None
     end, amount, gap = _parse_any_date(decision.end), _parse_decimal(decision.amount), ""
     if not party:
@@ -599,7 +655,7 @@ async def reconcile(erp, decision, item, apply, history_from=""):
             f"表比账差 {amount - owed}。" if decision.amount_basis == "unpaid_balance" and amount is not None else "表上没写未付余额，不能直接比。")
     bank = await erp.list("Bank Transaction", fields=["date"], live=True, filters=[["docstatus", "=", 1]], order_by="date desc", limit_page_length=1)
     desc = (f"{decision.party or UNREAD_PARTY}，{decision.start or '起始日没写'} 至 {decision.end or '截止日没写'}，"
-            f"声明金额 {decision.amount or '没写'}，数量 {decision.quantity or '没写'}。{decision.evidence.rstrip('。')}。来源：{source_label(item)}。{_history_note(history_from)}{clue}"
+            f"声明金额 {decision.amount or '没写'}，数量 {decision.quantity or '没写'}。{decision.evidence.rstrip('。')}。{_history_note(history_from)}{clue}"
             + (f"银行流水导到 {str(bank[0]['date'])[:10]}。" if bank else "") + (f"原件未全读（{unread}）。" if (unread := _unread(item)) else ""))
     return {**await _open(erp, item, desc + await _since_last(erp, item), apply=apply, reference=party), "gap": gap}
 
@@ -658,14 +714,14 @@ def _row_id(raw: str) -> str:
 async def reconcile_internal_inventory(erp, decision, item, profile, apply) -> dict[str, Any]:
     path, suffix = Path(item["path"]), PureWindowsPath(item["windows_path"]).suffix.lower()
     unread = _unread(item)
-    tail = f"来源：{source_label(item)}。{_history_note(profile.history_from)}"
+    tail = _history_note(profile.history_from)
     if suffix not in WORKBOOK_SUFFIXES or not path.is_file() or not profile.batch_pattern:
         return await _open(erp, item, f"厂内台账待核：{decision.evidence}。{tail}", apply=apply)
     sheets, _ = load_workbook_sheets(path)
     grammar = profile.batch_pattern, profile.history_from
     curr_rows, extra_cols = _sheet_batch_rows(sheets, *grammar)
     if not curr_rows:
-        return await _open(erp, item, f"厂内台账待值班台核对（无独立批号克重列）。{decision.evidence}。{tail}", apply=apply)
+        return await _open(erp, item, f"表上没有批号和克重，按货名逐项核账上结存。{decision.evidence}。{tail}", apply=apply)
     # 只看编号和克重：同一块同一克重，这张表的上一版或别的表核过就不再报。月报换月照抄上月结存，入库、库存、领取几张表也是
     # 同一批晶体各抄一遍，12-24《库存明细》头一回比，14 处里 12 处是入库、领取表上早核清的。
     seen = {(bid, wt) for path_ in item.get("_verified_tables") or () for bid, wt, _ in _verified_rows(path_, *grammar)}
@@ -673,8 +729,7 @@ async def reconcile_internal_inventory(erp, decision, item, profile, apply) -> d
     prev = _verified_rows(prev_p, *grammar) if (prev_p := item.get("_prev_verified_path")) else frozenset()
     extra_cols, dropped = extra_cols and not prev, {bid for bid, *_ in prev} - {bid for bid, *_ in now}
     if not batch_rows and not dropped and not unread:
-        await close_todo(erp, item, apply, "表上每一行以前都核过，没有新的差异")
-        return {"status": "reconciled_matched", "checked_rows": 0, "baseline_verified": True}
+        return await close_todo(erp, item, apply, "表上每一行以前都核过，没有新的差异") or {"status": "reconciled_matched", "checked_rows": 0, "baseline_verified": True}
     by_short: dict[str, list[str]] = defaultdict(list)
     for b in await erp.list_pages("Batch", fields=["name", "item"], filters=[["disabled", "=", 0]], order_by="name asc"):
         s = re.sub(r"[-_\s]+", "-", _batch_short(str(b["name"]), b.get("item")).strip()).casefold()
@@ -728,10 +783,9 @@ async def reconcile_internal_inventory(erp, decision, item, profile, apply) -> d
         return await _open(erp, item, f"厂内台账核出 {len(mismatches)} 处数量/重量差异（合计绝对差 {tot_d}）：{det}{more}{''.join(f'；另有{gap}' for gap in gaps)}。{tail}", apply=apply)
     if gaps or (extra_cols and not (item.get("summary") or {}).get("zero_business_diff")):
         rs = [*gaps,
-              *(["毛坯批次重量已核平，成品切片栏改动待值班台复核"] if extra_cols and not gaps else [])]
+              *(["毛坯重量已对平，成品切片那几栏的改动还没核"] if extra_cols and not gaps else [])]
         return await _open(erp, item, f"厂内台账待核（{'；'.join(rs)}）。{tail}", apply=apply)
-    await close_todo(erp, item, apply, f"新增和改过的 {len(batch_rows)} 行都和入库核过，没有新的差异")
-    return {"status": "reconciled_matched", "checked_rows": len(batch_rows), "baseline_verified": True}
+    return await close_todo(erp, item, apply, f"新增和改过的 {len(batch_rows)} 行都和入库核过，没有新的差异") or {"status": "reconciled_matched", "checked_rows": len(batch_rows), "baseline_verified": True}
 
 
 async def _chase_active_amendment(erp, doctype: str, cancelled_name: str) -> list[dict[str, Any]]:
@@ -847,26 +901,46 @@ async def apply_decision(erp, decision, item, profile, apply, services):
     unread = _unread(item)
     if decision.category == "unrelated_private":
         return await discard_unrelated(erp, item, apply)
+    kind, summary = decision.doctype, item["summary"]
+    if summary.get("blank"):
+        # 没有东西可核：归档和收件记录照留，不开待办，为这一份误开过的关掉；同一路径上一版还没核清的不动。
+        # 为什么：员工新建一张表还没填就被收走，两份空表各开了一条待办（12-31，#5335）。填了字就是另一份，照常再认。
+        await todo(erp, source_keys(item), "", apply=apply, close=BLANK, item=item)
+        return {"status": "archived"}
+    raw_refs = [r.strip() for r in ([decision.reference] if decision.reference else []) + list(decision.references or ()) if r and r.strip()]
+    # 图页不靠文件名或文字命中证明。先把同版分类中每个目标解到有效单，再决定因何待核。
+    # 取图失败时没有可展示的页码；仍把未读全留在同版待办，不能靠挂一张单消掉。
+    item.pop("targets", None)
+    if (summary.get("scanned_pages") or unread) and (
+        decision.category == "business_voucher_attachment" or decision.category == "general_office_reference" and raw_refs
+    ):
+        targets = item["targets"] = []
+        for ref in dict.fromkeys(raw_refs):
+            try:
+                matches = await _resolve_voucher_ref(erp, kind, ref) if kind else []
+            except get_runtime_registry().resolve_capability("platform.operations.composition", "LedgerError"):
+                matches = []
+            targets.append((kind, matches[0]["name"]) if len(matches) == 1 else (None, ref))
+        issue = unread or ("交期早于单据日期" if decision.delivery_before_document_date else "")
+        if issue or not targets:
+            targets.append((None, issue or "单号未核清"))
+        if len(targets) > 1 or not targets[0][0] or decision.category == "general_office_reference" or not textless(str(summary["excerpt"])):
+            pages = f"扫描页 {summary['scanned_pages']}" if summary.get("scanned_pages") else "原件"
+            return await _open(erp, item, f"请核实{pages}的单据。{issue or decision.evidence}。", apply=apply)
     if decision.category == "internal_inventory_ledger":
         return await reconcile_internal_inventory(erp, decision, item, profile, apply)
     if decision.category == "statement_reconciliation":
         return await reconcile(erp, decision, item, apply, profile.history_from)
     if unread and decision.category == "general_office_reference":
-        return await _open(erp, item, f"原件未全读（{unread}），分类待值班台核实。{decision.evidence}。来源：{source_label(item)}。{_history_note(profile.history_from)}", apply=apply)
+        return await _open(erp, item, f"原件未全读（{unread}），看全了才能定怎么归。{decision.evidence}。{_history_note(profile.history_from)}", apply=apply)
     if decision.category == "general_office_reference":
-        await close_todo(erp, item, apply, "一般办公资料，只归档")
-        return {"status": "archived"}
-    kind = decision.doctype
-    summary = item["summary"]
+        return await close_todo(erp, item, apply, "一般办公资料，只归档") or {"status": "archived"}
     original_name = PureWindowsPath(item["windows_path"]).name
-    if summary.get("extract_failed"):
-        return await _open(erp, item, f"{original_name} {decision.evidence}。来源：{source_label(item)}", apply=apply)
     if decision.delivery_before_document_date:
         alert = "所列交期早于单据日期，请核实原件日期后再归档或立项。"
-        return await _open(erp, item, f"{original_name} {alert}{decision.evidence}。来源：{source_label(item)}", apply=apply)
+        return await _open(erp, item, f"{original_name} {alert}{decision.evidence}。", apply=apply)
     evidence = json.dumps([summary["path"], summary["excerpt"]], ensure_ascii=False, default=str)
     compact_ev = re.sub(r"\s+", "", evidence)
-    raw_refs = [r.strip() for r in ([decision.reference] if decision.reference else []) + list(decision.references or ()) if r and r.strip()]
     # 单号须在抽出的文字里找得到；看图读出来的没有文字可比，由下面按账上唯一有效单据核。
     refs = list(dict.fromkeys(r for r in raw_refs if textless(str(summary["excerpt"])) or r in evidence or (_clean_ref_token(r) and _clean_ref_token(r) in compact_ev)))
     docs: list[dict[str, Any]] = []
@@ -874,7 +948,7 @@ async def apply_decision(erp, decision, item, profile, apply, services):
         try:
             docs = await services.record_original(erp, original_name, item["path"].read_bytes(), since=profile.history_from, preview=not apply)
         except ValueError as exc:
-            return await _open(erp, item, f"{original_name} {exc}。来源：{source_label(item)}", apply=apply)
+            return await _open(erp, item, f"{original_name} {exc}。", apply=apply)
         if docs:
             return await _attach(erp, item, kind, docs, profile, apply, services)
     if not docs and kind in profile.folders and kind != "Batch" and refs and decision.evidence:
@@ -887,10 +961,10 @@ async def apply_decision(erp, decision, item, profile, apply, services):
         if fb_docs and fb_kind in profile.folders:
             kind, docs = fb_kind, fb_docs
     if kind == "VAT Invoice" and len(docs) == 1 and (wrong := await _tax_invoice_mismatch(erp, decision, docs[0]["name"], profile.tolerance)):
-        return await _open(erp, item, f"{original_name} {wrong}，请核对。来源：{source_label(item)}", apply=apply)
+        return await _open(erp, item, f"{original_name} {wrong}，请核对。", apply=apply)
     if not docs:
         why = "这张发票账上没有，又没法照票面直接记（读不准、不是本公司的、红字没写原票号，或是起算日以前的老票），请看原件办" if kind == "VAT Invoice" else "未确认唯一有效单据"
-        return await _open(erp, item, f"{original_name} {why}。{decision.evidence}。来源：{source_label(item)}", apply=apply)
+        return await _open(erp, item, f"{original_name} {why}。{decision.evidence}。", apply=apply)
     return await _attach(erp, item, kind, docs, profile, apply, services)
 
 
@@ -910,8 +984,7 @@ async def file_photo(erp, item, profile, apply, services) -> dict[str, Any]:
     不问模型：它看到的也只有路径，同一夹里有的认有的不认，结论还按内容缓存，照片从桌面挪进批号文件夹就再也不认（12-24 的 8 张）。"""
     refs = _photo_batch_refs(item["windows_path"], profile.batch_pattern)
     if not refs:
-        await close_todo(erp, item, apply, "照片没点名批号，只归档")
-        return {"status": "archived"}
+        return await close_todo(erp, item, apply, "照片没点名批号，只归档") or {"status": "archived"}
     docs = await (profile.resolve_table_batch or _resolve_batch_ref)(erp, next(iter(refs))) if len(refs) == 1 else []
     if len(docs) > 1 and (ym := re.findall(r"(20\d{2})[.\-_年]?(0?[1-9]|1[0-2])", item["windows_path"])):
         month, inbound = f"{int(ym[-1][0]):04d}-{int(ym[-1][1]):02d}", await _batch_inbounds(erp, [str(r["name"]) for r in docs])
@@ -922,7 +995,7 @@ async def file_photo(erp, item, profile, apply, services) -> dict[str, Any]:
     if not docs and len(refs) == 1 and (waiting := await _wait(erp, item, apply, f"{next(iter(refs))} 还没入库", [shot])):
         return waiting
     why = "目录和文件名写着不同批号" if len(refs) > 1 else f"账上同号的有 {len(docs)} 条" if docs else "账上还没有这个批次"
-    return await _open(erp, item, f"{PureWindowsPath(item['windows_path']).name} 点名 {'、'.join(sorted(refs))}，{why}。来源：{source_label(item)}", apply=apply)
+    return await _open(erp, item, f"{PureWindowsPath(item['windows_path']).name} 点名 {'、'.join(sorted(refs))}，{why}。", apply=apply)
 
 
 async def _attach(erp, item, kind: str, docs, profile, apply, services, *, photo: bool = False) -> dict[str, Any]:
@@ -933,14 +1006,11 @@ async def _attach(erp, item, kind: str, docs, profile, apply, services, *, photo
     attached_names = []
     for doc in docs:
         file_row = await _ensure_private_file(erp, kind, doc["name"], original_name, content)
-        if not file_row or not file_row.get("is_private"):
-            return await _open(erp, item, f"{original_name} 附件隐私或数量待核。来源：{source_label(item)}", apply=apply)
         change = services.attachment_classification(file_row, [tag], folder, set_parent_image=photo and not doc.get("image"))
         if change and (await services.apply_attachment_classifications(erp, [{**change, "keep_parent_image": True}], preview=not apply)).get("skipped"):
             raise ValueError("附件归类未生效")
         attached_names.append(file_row["name"])
-    await close_todo(erp, item, apply, f"原件已挂到 {'、'.join(d['name'] for d in docs)}")
-    return {"status": "attached", "doctype": kind, "references": [d["name"] for d in docs], "files": attached_names}
+    return await close_todo(erp, item, apply, f"原件已挂到 {'、'.join(d['name'] for d in docs)}") or {"status": "attached", "doctype": kind, "references": [d["name"] for d in docs], "files": attached_names}
 
 
 # ---------------- 值班台关注规则与受控归档办结负责方（零死锁闭环） ----------------
@@ -1068,7 +1138,7 @@ def _photo_named_batches(profile, fname: str, source_text: str) -> set[str]:
 
 async def _apply_readback_archival(
     erp, todo_name: str, todo_files: list[dict[str, Any]], readback: Mapping[str, Any], *, allow_implicit_party: bool = True,
-    source_text: str = "",
+    source_text: str = "", required: set[str] | None = None,
 ) -> bool:
     _ = todo_name
     if not todo_files:
@@ -1121,6 +1191,8 @@ async def _apply_readback_archival(
             if len(docs) != 1:
                 raise ValueError(f"未找到唯一有效单据 {dt}:{nm}")
             targets.append((dt, str(docs[0]["name"])))
+    if required and any(_form_link(dt, nm) not in required for dt, nm in targets):
+        return False
     if not targets and allow_implicit_party and not bool(readback.get("reference_only")):
         for pt, key in (("Customer", "customer"), ("Supplier", "supplier")):
             if cand := str(readback.get(key) or "").strip():
@@ -1131,8 +1203,6 @@ async def _apply_readback_archival(
         batch_folder = profile.folders.get("Batch") if profile else None
         for dt, nm in targets:
             file_row = await _ensure_private_file(erp, dt, nm, fname, data)
-            if not file_row:
-                raise ValueError(f"{fname} 没挂上 {dt}:{nm}")
             if dt == "Batch" and batch_folder:
                 # 与办公同步自动归档（apply_decision）同一口径：批次上的单件照打企业配置的单件照标签、进对应文件夹，
                 # 批次还没有代表图就设成代表图；档案卡按这个标签取图。
@@ -1178,6 +1248,26 @@ async def office_sync_duty_resolved(event: dict[str, Any], *, db: Any = None, ow
         if readback and current_fp and current_fp[:16] not in str(event.get("fingerprint")):
             raise ValueError("核对期间同步换进了新版原件，请 note(release=true) 放下后重领，按最新一版再核")
         todo_files = _select_current_todo_files(profile, await document_original_files(erp, "ToDo", todo_name), current_fp)
+        required = set()
+        for link in html.fromstring(desc).xpath('//p[@data-bizhub-office-digest=$fp]/*', fp=current_fp) if current_fp else ():
+            href = link.get("href")
+            if not href:  # 没有有效链接的号、日期矛盾或未读全，挂件不能消除这些疑点。
+                return False
+            if dt := link.get("title"):
+                docs = await _resolve_voucher_ref(erp, dt, unquote(href.rpartition("/")[2]))
+                if len(docs) != 1:
+                    return False
+                href = _form_link(dt, docs[0]["name"])
+            required.add(href)
+        if required:
+            if not todo_files:
+                return False
+            content = await read_evidence_file(erp, {**todo_files[0], "source_sha256": current_fp})
+            if readback:
+                targets = readback.get("targets") if isinstance(readback, Mapping) else None
+                if not targets or not await _apply_readback_archival(erp, todo_name, todo_files, {"targets": targets}, required=required):
+                    return False
+                readback = None  # 主动、被动都由下面按这份原件逐单回读，挂到一张不能收掉整件。
         has_owner_reply = bool(str(owner_confirmation or "").strip())
         if isinstance(readback, Mapping) and (other := str(readback.get("same_as") or "").strip()):
             # 和另一条是同一件事：那一条得真开着，关了这条才有人跟。不算核过这张表（交“已不需要”），账对上以前还按原样比。
@@ -1194,15 +1284,20 @@ async def office_sync_duty_resolved(event: dict[str, Any], *, db: Any = None, ow
         # 被动扫描时，所有者答过话不代表已办完，仍须核实当前版本原件已归档。
         hashes = [str(f["content_hash"]) for f in todo_files if f.get("content_hash")]
         if hashes:
-            linked = await erp.list("File", fields=["attached_to_doctype", "attached_to_name"],
+            linked = await erp.list("File", fields=["attached_to_doctype", "attached_to_name", "file_url", "is_private"],
                                     filters=[["content_hash", "in", hashes], ["attached_to_doctype", "!=", "ToDo"]], live=True)
             for item in linked:
                 dt, nm = str(item.get("attached_to_doctype") or ""), str(item.get("attached_to_name") or "")
-                if dt in {"Customer", "Supplier", "Batch"} and nm:
+                if required and (_form_link(dt, nm) not in required or not await _retained(erp, [item], content)):
+                    continue
+                if dt in {"Customer", "Supplier", "Batch"} and nm and not required:
                     return True
                 if dt and nm:
                     docs = await erp.list(dt, fields=["docstatus"], filters=[["name", "=", nm]], live=True)
                     if docs and ((dt == "Contract" and docs[0].get("docstatus") != 2) or docs[0].get("docstatus") == 1):
+                        required.discard(_form_link(dt, nm))
+                        if required:
+                            continue
                         return True
         return False
     finally:

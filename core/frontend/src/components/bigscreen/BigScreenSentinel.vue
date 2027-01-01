@@ -29,9 +29,8 @@ const emit = defineEmits<{
       :key="item.key"
       type="button"
       class="touch-health-item"
-      :class="[`status-${item.status}`, { 'is-long': item.value.length > 8 }]"
+      :class="[`status-${item.status}`, { 'is-long': item.value.length > 14 }]"
       :title="`${item.category} · ${item.detail}`"
-      :aria-label="`${item.title} ${item.value}`"
       @click="emit('open', item)"
     >
       <span class="touch-health-item__name"><i :key="pulse || 0" :class="{ 'is-got': pulse }" :style="{ '--got-delay': `${index * 90}ms` }" aria-hidden="true"></i>{{ item.title }}</span>
@@ -46,7 +45,7 @@ const emit = defineEmits<{
   display: grid;
   /* 一项一格：六个联通哨兵＋“今天读了几条”那一格 */
   grid-auto-flow: column;
-  grid-auto-columns: 132px;
+  grid-auto-columns: minmax(118px, auto);
   justify-content: center;
   align-items: center;
 }
@@ -99,7 +98,6 @@ const emit = defineEmits<{
   font: 500 17px/1 var(--tv-font-num);
   color: var(--tv-muted);
   letter-spacing: 0.08em;
-  opacity: 0.85;
   white-space: nowrap;
 }
 

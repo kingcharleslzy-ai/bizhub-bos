@@ -2,12 +2,11 @@
 // 设置：左边五项、右边一页（所有者 12-24 点头的样图）。小窗口（SettingsWindow）和直接打开 /settings 的整页共用这一份。
 // 谁看得到哪一项照旧：成员和权限只给系统管理员，备份和版本给系统管理员和会计经理。
 import { computed, inject, onMounted, ref, watch } from 'vue'
-import { Alert, SettingsRow } from 'frappe-ui'
+import { Alert, Button, SettingsRow } from 'frappe-ui'
 import { currentUserIsAdmin } from '../../erpnext/accounts'
 import { ensureErpnextSession } from '../../erpnext/session'
 import { useClientPreferences } from '../../composables/useClientPreferences'
 import { settingsShellKey } from '../../composables/settingsShell'
-import UiButton from '../ui/UiButton.vue'
 import AccountPasswordPanel from './AccountPasswordPanel.vue'
 import AppearancePanel from './AppearancePanel.vue'
 import DevicePanel from './DevicePanel.vue'
@@ -54,11 +53,11 @@ watch([selected, accountsAdmin], () => {
     <SettingsSheet class="settings-panels__sheet">
       <PersonalAccountPanel v-if="selected?.key === 'account'">
         <SettingsRow v-if="isDesktop" title="切换企业账号">
-          <UiButton :disabled="busy" @click="switchDesktopAccount">切换企业账号</UiButton>
+          <Button variant="outline" size="md" :disabled="busy" @click="switchDesktopAccount">切换企业账号</Button>
         </SettingsRow>
         <Alert v-if="isDesktop && error" theme="red" :title="error" role="alert" />
         <SettingsRow title="退出当前账号" description="结束此设备上的登录会话。">
-          <UiButton @click="shell.logout">退出当前账号</UiButton>
+          <Button variant="outline" size="md" @click="shell.logout">退出当前账号</Button>
         </SettingsRow>
       </PersonalAccountPanel>
       <AppearancePanel v-else-if="selected?.key === 'appearance'" />

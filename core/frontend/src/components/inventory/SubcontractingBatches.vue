@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { erpnextBoot } from '@/erpnext/session'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
-import UiTag from '@/components/ui/UiTag.vue'
+import UiFold from '@/components/ui/UiFold.vue'
 import { computed } from 'vue'
-import { useCall } from 'frappe-ui'
+import { Badge, useCall } from 'frappe-ui'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import { sayDay } from '@/erpnext/documents'
 import { fmtNumber, sayUom } from '@/utils/salesDisplay'
@@ -77,15 +77,15 @@ const t = useErpTranslations(() => rows.value.map((row) => row.status), JSON.str
         <span>退回原料 {{ yearReturned }}</span>
       </p>
       <p v-if="!rows.length" class="sub-muted">没有对应的委外订单。</p>
-      <details v-else class="sub-details">
-        <summary class="sub-toggle">查看外发与回收明细（{{ rows.length }} 批）</summary>
+      <UiFold v-else class="sub-details">
+        <template #title>查看外发与回收明细（{{ rows.length }} 批）</template>
         <ul class="sub-list">
           <li v-for="order in rows" :key="order.name" class="sub-row">
             <p class="sub-head">
               <span class="sub-date">{{ sayDay(order.transaction_date) }}</span>
               <NativeDocEditPanel view doctype="Subcontracting Order" :name="order.name"
                 :label="(order.supplier_name || '加工方') + ' · 打开委外订单'" @saved="orders.reload()" />
-              <UiTag :meaning="received(order) ? 'done' : closed(order) ? 'info' : 'plan'">{{ received(order) ? '已收齐' : t(order.status) }}</UiTag>
+              <Badge :theme="received(order) ? 'green' : closed(order) ? 'gray' : 'blue'">{{ received(order) ? '已收齐' : t(order.status) }}</Badge>
             </p>
             <p class="sub-meta">
               已发 {{ quantityText((order.supplied_items || []).map((row) => ({ unit: row.stock_uom, qty: row.supplied_qty }))) }}
@@ -94,7 +94,7 @@ const t = useErpTranslations(() => rows.value.map((row) => row.status), JSON.str
             </p>
           </li>
         </ul>
-      </details>
+      </UiFold>
     </ReadBlock>
   </section>
 </template>
@@ -105,7 +105,7 @@ const t = useErpTranslations(() => rows.value.map((row) => row.status), JSON.str
 .sub-summary { display: flex; flex-wrap: wrap; gap: var(--ds-space-1) var(--ds-space-3); margin: var(--ds-space-1) 0 0; color: var(--ds-muted); }
 .sub-muted { margin: var(--ds-space-1) 0 0; color: var(--ds-muted); }
 .sub-details { margin-top: var(--ds-space-2); }
-.sub-toggle { cursor: pointer; color: var(--ds-muted); }
+.sub-details :deep(> summary) { color: var(--ds-muted); }
 .sub-list { margin: var(--ds-space-1) 0 0; padding: 0; list-style: none; }
 .sub-row { padding: var(--ds-space-2) 0; border-top: 1px solid var(--ds-line); }
 .sub-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--ds-space-2); margin: 0; }

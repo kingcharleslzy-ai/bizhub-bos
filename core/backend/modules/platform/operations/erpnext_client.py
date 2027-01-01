@@ -8,15 +8,10 @@ import json
 import logging
 import random
 import re
-import socket
-import sys
-import time
 from urllib.parse import unquote, urlencode
 import weakref
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-from importlib import metadata
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Mapping
 
@@ -204,47 +199,6 @@ def _ledger_http(base_url: str, headers: dict[str, str]) -> httpx.AsyncClient:
                              transport=httpx.AsyncHTTPTransport(trust_env=False, retries=1))
 
 
-def _where_stuck(task: Any) -> str:
-    """没建起来的那条停在哪层组件的哪个函数、它手里那条连接在不在等候名单里，连同组件版本（只为定 #5232 的根因，定了就撤）。
-
-    系统状态 1 是连上了、2 是还在等对方。连上了，却不在程序的名单（selectors）或系统的名单（epoll）里，就是登记丢了，没人会来通知它。
-    查看时报错（如 Bad file descriptor）也写进日志：那说明连接被别处关掉了。"""
-    loop, said = task.get_loop(), []
-    try:
-        for one in (task, *(asyncio.all_tasks(loop) - {task})):
-            step, names, sock = one.get_coro(), [], None
-            while getattr(step, "cr_frame", None):
-                names.append(step.__qualname__)
-                sock, step = step.cr_frame.f_locals.get("sock") or sock, step.cr_await
-            if one is not task and not any(name.endswith("try_connect") for name in names):
-                continue
-            said.append(" > ".join(names[-3:]))
-            if sock is not None:
-                fd, polled = sock.fileno(), Path(f"/proc/self/fdinfo/{loop._selector.fileno()}").read_text()
-                said.append(f"连接 {fd} 系统状态 {sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_INFO, 1)[0]}，程序名单{'有' if fd in loop._selector.get_map() else '没有'}，"
-                            f"系统名单{'有' if re.search(rf'^tfd:\s*{fd}\s', polled, re.M) else '没有'}")
-        return "；".join([*said, f"Python {sys.version.split()[0]} " + " ".join(f"{name} {metadata.version(name)}" for name in ("anyio", "httpcore", "httpx"))])
-    except Exception as exc:  # noqa: BLE001
-        return "；".join([*said, f"没看全 {exc!r}"])
-
-
-def _watch_connect() -> Callable[[str, dict[str, Any]], Awaitable[None]]:
-    """连接没建起来就记一行，换一条连上了也记，不然事后看不出来过。趁还没放弃（第 4 秒）看一眼系统那头停在哪；
-    看得比第 4 秒晚很多，就是程序自己忙得没空理。"""
-    seen: dict[str, Any] = {}
-
-    async def trace(event: str, info: dict[str, Any]) -> None:  # httpx 每一步都回调，这里只认建连接
-        if event == "connection.connect_tcp.started":
-            loop, began, task = asyncio.get_running_loop(), time.monotonic(), asyncio.current_task()
-            seen["look"] = loop.call_later(4, lambda: seen.update(at=f"第 {time.monotonic() - began:.1f} 秒看，{_where_stuck(task)}"))
-        elif event.startswith("connection.connect_tcp."):
-            seen["look"].cancel()
-            if type(info.get("exception")).__name__ == "ConnectTimeout":
-                logger.warning("ERPNext 账本有一条连接 %s 秒没建起来：%s", _TIMEOUT.connect, seen.get("at"))
-
-    return trace
-
-
 _SHARED_HTTP: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop,
     dict[tuple[str, str, str], tuple[httpx.AsyncClient, AsyncGenerator[None, None]]],
@@ -385,7 +339,7 @@ async def full_history_writer():
         await erp.close()
 
 
-async def read_numbered_todos(*, doctype="ToDo", fields, filters, or_filters, order_by, live=False):
+async def read_numbered_todos(*, doctype="ToDo", fields, filters, or_filters=None, order_by, live=False):
     try:
         ledger = ErpClient.from_settings()
         try:
@@ -590,7 +544,7 @@ class ErpClient:
         unavailable = f"{write_target}暂时写不进 ERPNext" if write_target else "ERPNext 账本暂时不可用"
         note_external_call_in_write_lock("erpnext", f"{method} {path}")
         try:
-            response = await self._client.request(method, path, extensions={"trace": _watch_connect()}, **kwargs)
+            response = await self._client.request(method, path, **kwargs)
         except httpx.HTTPError as exc:
             # 读超时等异常本身常不带文字：写明停在哪一步、是哪类错误、哪个请求，免得只看到一句空的“连不上”。
             stuck = _STUCK_AT.get(type(exc).__name__, "")
@@ -659,6 +613,21 @@ class ErpClient:
         # 实时列表直接带筛选批量读，省掉在前面查副本的修改水位。
         cached = None if live else await read_list(self, doctype, params, lambda query: self._list_direct(doctype, query))
         return cached if cached is not None else await self._list_direct(doctype, params)
+
+    async def payment_history(self, party: str, *, company: str, paying: bool):
+        """查旧款和退货抵款。提问后还可能记进别的款，挂证前也须按同一范围复核（#5281）。"""
+        kind, role, bill, word = ("Pay", "Supplier", "Purchase Invoice", "付") if paying else ("Receive", "Customer", "Sales Invoice", "收")
+        mine = [["docstatus", "=", 1], ["company", "=", company]]
+        paid = await self.list("Payment Entry", live=True, order_by="posting_date desc", filters=[
+            *mine, ["payment_type", "=", kind], ["party_type", "=", role], ["party", "=", party]],
+            fields=["name", "posting_date", "paid_amount", "unallocated_amount"])
+        paid.sort(key=lambda row: not row["unallocated_amount"])
+        returned = await self.list(bill, live=True, order_by="posting_date desc", fields=["name", "posting_date", "grand_total"],
+                                   filters=[*mine, [role.lower(), "=", party], ["is_return", "=", 1]])
+        there = {row["name"]: f"{str(row['posting_date'])[:10]} {word}款 {row['paid_amount']:,.2f} 元" + (
+            f"（没用掉 {row['unallocated_amount']:,.2f}）" if row["unallocated_amount"] else "") for row in paid[:8]}
+        there |= {row["name"]: f"{str(row['posting_date'])[:10]} 退货 {abs(row['grand_total']):,.2f} 元" for row in returned[:8]}
+        return role, word, "Payment Entry" if paid else bill, there
 
     async def list_pages(self, doctype: str, *, fields: list[str], filters: list, order_by: str,
                          or_filters: list | None = None, limit: int | None = None) -> list[dict[str, Any]]:
@@ -1110,16 +1079,6 @@ class ErpClient:
                                           source_message_documents, with_source_attachments, with_source_messages,
                                           without_declared_sources)
 
-        from backend.config import settings
-        if settings.generic_runtime and not preview and actions and all(action.get("op") == "comment" for action in actions):
-            # 只记评论，不碰单据和钱：走账本原生评论。为什么：公司选“先给人点一下”时，读单账号没有记账的角色，进不了写账口。
-            for action in actions:
-                note = {"reference_doctype": action["doctype"], "reference_name": action["name"],
-                        "comment_type": "Comment", "content": action["note"]}
-                if not await self.list("Comment", fields=["name"], filters=[[k, "=", v] for k, v in note.items()],
-                                       limit_page_length=1, live=True):
-                    await self.insert("Comment", note)
-            return {"status": "applied", "created": {}}
         actions = with_source_messages(await self._todo_actions(actions))
         sourced = [] if preview else source_message_documents(actions)
         plan = None
@@ -1145,7 +1104,7 @@ class ErpClient:
                 for action in actions for row in (action.get('doc') or {}).get('items') or []})}
             raise
         except LedgerError as exc:
-            if exc.status_code == 403 and any(action.get("op") == "cancel" for action in actions):
+            if exc.status_code == 403 and any(action.get("op") == "cancel" or action.get("void") for action in actions):
                 raise LedgerCancellationPermissionDenied(str(exc), status_code=exc.status_code) from exc
             raise
         if not isinstance(message, dict) or message.get("status") not in {"applied", "already_done", "preview"}:
@@ -1261,6 +1220,11 @@ def refusal_text(exc: Exception | str) -> str:
 
     text = re.sub(r"^[A-Z]+ /.*? → [0-9]{3}：?", "", str(exc), flags=re.S)
     text = unescape(re.sub(r"<[^>]+>", "", text)).strip()
+    # 年末结转后的两句原生拒收：账号多是英文，翻译表翻不到，在这里换成大白话（#5342）。
+    if "Period Closing Voucher is already submitted" in text:
+        return "已经做过年末结转，开账前的库存和欠款不能再录、也不能作废了；非改不可的请会计先撤掉结转"
+    if closed := re.search(r"Books have been closed till the period ending on ([\d./-]+)", text):
+        return f"账已经结到 {closed[1]}，这天和以前的单不能再记、再改；非改不可的请会计先撤掉结转"
     return re.sub(r"^(?:[A-Za-z_]+\.)*[A-Za-z]+(?:Error|Exception|Rejected)\s*[:：]\s*", "", text).strip()
 
 
@@ -1318,8 +1282,8 @@ async def enabled_payment_modes() -> list[str]:
 
 
 async def chosen_payment_mode(value: str | None, *, ask_unstated: bool) -> str:
-    """新记收付款时单子上写哪种付款方式：只认账本里开着的那几种，没开着的停下来问。原件没写的按这家的结算设定
-    （``ask_unstated_payment_method``）：默认停下来问；设成不问的留空照记，备注写明没核实（``unverified_mode_note``）。
+    """新记收付款时单子上写哪种付款方式：只认账本里开着的那几种，没开着的停下来问。原件没写的问不问看业务阈值
+    ``procurement_settlement/ask_unstated_payment_method``：默认停下来问；设成不问的留空照记，备注写明没核实（``unverified_mode_note``）。
     为什么：以前只有四种可挑，微信一会儿算现金、一会儿算转账，没写的悄悄记进银行户，对现金、对流水时才发现（#4795）。"""
     from backend.kernel.runtime.public import TradeMasterDataError
 
@@ -1347,54 +1311,14 @@ def recorded_question(seen: dict[str, Any], **content: Any) -> dict[str, Any]:
     值班台能照抄的两句都要老板说过话才给；两边都写着号、对上的，“已经记过”它自己就能认；这一问自己带了 ``answers`` 的，那几句它也能自己挑。
     为什么：手册写了“没号的问老板”，它还是把同一天同金额的第二笔真付款当重复件点掉了，漏记一笔（样板机 12-26）。"""
     skip = {"已经记过或不用记：不入账": {"disposition": "ignore_source"}}
+    # 候选有冲突时，“另一笔”只排除这次问过的单。“不入账”没有授权把图挂到它上面。
+    target = {"voided": "voided", "changed": "distinct_from", "number": "distinct_from"}.get(seen["kind"], "recorded")
     other = {f"是另一笔{'，不是已记的 ' if seen['names'] else ''}{'、'.join(seen['names'])}：照记": {"occurrence_decision": "distinct"}} if seen["other"] else {}
-    return {"say": seen["fact"] + seen["then"], "answers": seen.get("answers") or (skip if seen["numbered"] else {}), "owner_answers": other if seen["numbered"] else {**skip, **other},
-            "occurrence_identity": {"voided" if seen["kind"] == "voided" else "recorded": seen["names"], **({"doctype": seen["doctype"]} if "doctype" in seen else {}), **content}}
+    return {"say": seen["fact"] + seen["then"], "answers": seen.get("answers") or (skip if seen["numbered"] else {}), "owner_answers": seen.get("owner_answers") or (other if seen["numbered"] else {**skip, **other}),
+            "occurrence_identity": {target: seen["names"] if seen["other"] else [], **({"doctype": seen["doctype"]} if "doctype" in seen else {}), **content}}
 
 
-async def book_payment(write, request: dict[str, Any], *, db: Any, ledger: Any, party: str, look_first: bool, dry_run: bool, paying: bool = False) -> dict[str, Any]:
-    """收款、付款写进账本都走这里，``write`` 是真去记的那一步。单据写“已预付”、没写哪天付的（``look_first``）：说的是以前的钱，账上多半早有。
-    先只看不记，把这家已有的收款（付款）和退货摆给值班台，没用掉的排前面，看原图认是哪一笔，真分不清才问老板。一笔都没有的就是新的，照记；
-    ``distinct_from`` 是答过不是哪几张，摆出来的都答过了也照记。看的是答没答过这几张，不看谁点的：他点的可能是“建客户”“用微信付的”，
-    早先那笔定金没给他看过（完工单写“已收定金 1000”，1000 记了两遍，#5072）。同一张单上另一笔（这次新付的）已记过，也不等于以前付的那笔记过。
-    原来预收够这个数就自己认成旧款、不记也不说；认错了就是漏记一笔真钱，没人知道（所有者 12-27：哪张单跟哪件事有关，程序不判）。
-    为什么：有张装箱单的“已预付”其实是退货抵的，被按消息日又记成一笔收款，这家全年收款多出一截（12-24，#4869）；付款那边十天前付过的定金又记一遍（#5161）。"""
-    from contextlib import nullcontext
-
-    from backend.kernel.runtime.public import preview_only
-
-    with preview_only() if dry_run or look_first else nullcontext():
-        result = await write(request, db=db)
-    if not look_first or result.get("status") == "already_done":
-        return result
-    kind, role, bill, word = ("Pay", "Supplier", "Purchase Invoice", "付") if paying else ("Receive", "Customer", "Sales Invoice", "收")
-    book = ledger.open()
-    try:
-        mine = [["docstatus", "=", 1], ["company", "=", book.config.company]]
-        paid = await book.erp.list("Payment Entry", live=True, order_by="posting_date desc", filters=[
-            *mine, ["payment_type", "=", kind], ["party_type", "=", role], ["party", "=", party]],
-            fields=["name", "posting_date", "paid_amount", "unallocated_amount"])
-        paid.sort(key=lambda row: not row["unallocated_amount"])
-        returned = await book.erp.list(bill, live=True, order_by="posting_date desc", fields=["name", "posting_date", "grand_total"],
-                                       filters=[*mine, [role.lower(), "=", party], ["is_return", "=", 1]])
-        there = {row["name"]: f"{str(row['posting_date'])[:10]} {word}款 {row['paid_amount']:,.2f} 元" + (
-            f"（没用掉 {row['unallocated_amount']:,.2f}）" if row["unallocated_amount"] else "") for row in paid[:8]}
-        there |= {row["name"]: f"{str(row['posting_date'])[:10]} 退货 {abs(row['grand_total']):,.2f} 元" for row in returned[:8]}
-        if {*there} <= {*request["distinct_from"]}:
-            return result if dry_run else await write(request, db=db)
-        sheets = await book.erp.list("File", live=True, order_by="creation desc", limit_page_length=1, fields=["file_name"], filters=[
-            ["attached_to_doctype", "=", role], ["attached_to_name", "=", party], ["file_name", "like", "%对账%"]])
-    finally:
-        await book.close()
-    return {"status": "ask", "kind": "alike", "names": [*there], "doctype": "Payment Entry" if paid else bill, "other": True, "numbered": False,
-        "answers": {**{f"就是 {name}（{said}）：不入账": {"disposition": "ignore_source"} for name, said in there.items()},
-                    f"都不是，是另{word}的一笔：照记": {"occurrence_decision": "distinct"}},
-        "fact": f"单据写以前已付 {float(request['amount']):,.2f} 元，没写哪天{'付的' if paying else '到账'}，先不新记{word}款。账上{party}有：{'、'.join(there.values())}；"
-                f"最近一份对账表：{sheets[0]['file_name'] if sheets else ('供应商' if paying else '客户') + '档案里没存'}。",
-        "then": f"请核这笔是哪次付的，还是退货抵的：是就点“不入账”；确实是一笔还没记过的{word}款，再点“按原样入账”。"}
-
-
-async def payment_together(message: Any, *, record_type: str, role: str, own: dict[str, Any], original: Any = "") -> dict[str, Any]:
+async def payment_together(message: Any, *, record_type: str, role: str, own: dict[str, Any], original: Any = "", asker: str = "") -> dict[str, Any]:
     """收款、付款交给账本认单时要带的那一份（见 ``read_together``）；``role`` 是往来方在读数里的栏名。
     原单号写的是同一批里那张单的来源号，认准了才当来源号给账本；不在这一批里的数字当单号给，账本找不到会停下问（付款 #5041，收款 #5142）。"""
     from backend.kernel.runtime.public import canonical_decimal_text, finite_decimal
@@ -1403,8 +1327,8 @@ async def payment_together(message: Any, *, record_type: str, role: str, own: di
     named = str(original or "").strip()
     number = named.removeprefix("wechat:")
     batch_mate = await read_in_one_batch(message, f"wechat:{number}", record_type) if number.isdigit() else ""
-    known = await read_together(message, record_type=record_type, own=own, amount=canonical_decimal_text(finite_decimal(own["amount"])), beside={"sales_payment": "delivery", "delivery": "sales_payment"}.get(record_type, ""), shape=lambda said: None if "lines" in said and not said.get("received_amount") else {
-        "party": said.get(f"{role}_canonical_name") or said.get(f"{role}_code") or "", "amount": str(finite_decimal(said.get("received_amount") or said.get("amount")) or 0),
+    known = await read_together(message, record_type=record_type, doctype="Payment Entry", own=own, asker=asker, amount=canonical_decimal_text(finite_decimal(own["amount"])), beside={"sales_payment": "delivery", "delivery": "sales_payment"}.get(record_type, ""), shape=lambda said: None if "lines" in said and not said.get("received_amount") else {
+        "party": said.get(f"{role}_canonical_name") or said.get(f"{role}_code") or said.get(f"{role}_name") or "", "amount": str(finite_decimal(said.get("received_amount") or said.get("amount")) or 0),
         "day": str(said.get("payment_date") or said.get("business_date") or "")[:10],
         "number": next((said[key] for key in ("transaction_no", "voucher_no", "bank_reference_no", "reference_no") if said.get(key)), "")})
     correct = known.pop("correct")
@@ -1598,7 +1522,7 @@ async def call_ledger_method(open_ledger, method: str, payload: Mapping[str, Any
 
         await link_source_messages([("payment", "Payment Entry", message_ids), *(
             (ref, "Subcontracting Receipt", message_ids) for ref in ("subcontracting_receipt", "next_subcontracting_receipt")), *(
-            (ref, "VAT Invoice", message_ids) for ref in ("vat", "vat_invoice"))], docs, message.get("cancelled") or ())
+            (ref, "VAT Invoice", message_ids) for ref in ("vat", "vat_invoice")), ("payable", "Purchase Invoice", message_ids)], docs, message.get("cancelled") or ())
     return message
 
 

@@ -57,14 +57,15 @@ async def chosen_party(db: AsyncSession, code: Any, *, doctype: str = "Customer"
     code = _text(code)
     if not code:
         return None
-    chosen = await selected_master_records(db, doctype, code, "party")
-    if not chosen.get("party"):
+    party = (await selected_master_records(db, doctype, code, "party")).get("party")
+    if not party or party.get("status") != "active":  # 停用的也在这里停下来问：以前到后面才报技术错，整张没记、也没人知道（#5306）
         label = "客户" if doctype == "Customer" else "供应商"
         raise TradeMasterDataError(
-            f"{label}档名 {code} 在 ERPNext {label}里没有，请重新查 {doctype} 选定",
+            f"{label}“{code}”的档案停用了，先没记：还跟这家来往就启用，不是这家就重新选" if party
+            else f"{label}档名 {code} 在 ERPNext {label}里没有，请重新查 {doctype} 选定",
             risk_code="master_data_ambiguous", field=field,
         )
-    return chosen["party"]
+    return party
 
 
 async def assert_explicit_reference(

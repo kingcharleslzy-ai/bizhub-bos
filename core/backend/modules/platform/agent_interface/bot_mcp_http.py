@@ -226,6 +226,7 @@ def _build_duty_desk_handlers(
         dev_level: str = "",
         owner_notice: str = "",
         same_as: str = "",
+        wait_json: str = "",
         hint: str = "",
         review_id: int | None = None,
         source_message_ids_json: str = "[]",
@@ -260,6 +261,8 @@ def _build_duty_desk_handlers(
         elif clean_action == "ask":
             kwargs["question"] = str(question or "")
             try:
+                if readback_json:
+                    kwargs["readback"] = _parse_json_arg(readback_json, expected_type=dict, field_name="readback_json")
                 kwargs["suggestions"] = _parse_json_arg(suggestions_json, expected_type=list, field_name="suggestions_json")
             except (ValueError, json.JSONDecodeError) as exc:
                 return json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False)
@@ -277,6 +280,11 @@ def _build_duty_desk_handlers(
                 kwargs["related_reply_id"] = str(related_reply_id).strip()
             if str(owner_notice or "").strip():
                 kwargs["owner_notice"] = str(owner_notice).strip()
+            if str(wait_json or "").strip():
+                try:
+                    kwargs["wait"] = _parse_json_arg(wait_json, expected_type=dict, field_name="wait_json")
+                except (ValueError, json.JSONDecodeError) as exc:
+                    return json.dumps({"status": "error", "message": str(exc)}, ensure_ascii=False)
             if str(same_as or "").strip():
                 kwargs["same_as"] = str(same_as).strip()
         elif clean_action == "rerun":
@@ -469,9 +477,12 @@ def _build_duty_desk_handlers(
             by_owner = canonical_answer_id.startswith("owner-words:")
             updates = resolution.get("field_updates") or {}
             if (answers := await card_answers(clean_review_id, by_owner)) is not None and resolution:  # 问的是“是不是同一笔、是哪张的”：只认这一问自带的几句
-                if list(resolution) != ["answer"] or resolution["answer"] not in answers:
+                # 合计对不上的，老板另说了每行实际多少钱，也照他的话交；差多少由写账程序核（#5273）。
+                amounts = by_owner and list(resolution) == ["field_updates"] and any(path.endswith("/actual_amount") for path in updates) and all(
+                    path == "/paper_total" or path.endswith("/actual_amount") for path in updates)
+                if not amounts and (list(resolution) != ["answer"] or resolution["answer"] not in answers):
                     raise _RelayRefused("invalid_arguments", f"这一问只能照抄一句，写成 {{\"answer\": \"那一句\"}}：{'；'.join(answers) or '没有你能替老板答的'}。都不对就 rerun 或 ask。")
-                resolution = answers[resolution["answer"]]
+                resolution = resolution if amounts else answers[resolution["answer"]]
             elif resolution.get("disposition") == "ignore_source" and not by_owner:
                 recorded = resolution.pop("recorded_in", None)
                 await require_recorded(recorded)
@@ -485,7 +496,7 @@ def _build_duty_desk_handlers(
                 if clean_mode == "preview" and resolution.get("master_data"):  # 那家还没建，单子没法先试算；老板自己点也是直接办
                     return json.dumps({"status": "preview", "resolution": resolution, "message": "核对没错就直接 mode='apply'：先建档再记这张；单没记上会写明还缺什么。"}, ensure_ascii=False)
             elif {"/billed", "/payable"} & set(updates):
-                raise _RelayRefused("invalid_arguments", "先来的票、票挂到哪，卡上还没问到，别先答：把别的补好交上去，问到了再照抄一句。")
+                raise _RelayRefused("invalid_arguments", "应付先记在哪张、票挂到哪，卡上还没问到，别先答：把别的补好交上去，问到了再照抄一句。")
         except _RelayRefused as exc:
             return _refused_json("agent_continue_answered_review", exc)
         except PermissionError as exc:
@@ -511,6 +522,12 @@ def _build_duty_desk_handlers(
                 refresh_presentations=refresh_wechat_presentations_for_sources_safely,
             )
             stuck = result.get("status") in {"blocked", "still_blocked", "partial_resolution_recorded"}
+            if stuck and any(isinstance(seen := risk.get("observed_value"), dict) and (seen.get("occurrence_identity") or seen.get("asks"))
+                             for risk in (result.get("owner_preview") or result).get("risks") or []):
+                # 答对了一问，写账程序接着问“是不是同一笔、是哪张的”“每行实际多少钱”：不是卡住。为什么：当成卡住放它另开，只记了收货、漏了应付（#5273）。
+                stuck = False
+                result = {**result, "next": ("这次答对的已经存上。" if clean_mode == "apply" else "先用 mode='apply' 把这次答对的存上。")
+                          + "接着还有一问，在 risks 里，不许另开新单：照抄一句，写成 {\"answer\": \"那一句\"}；老板没说过、要他定的就 ask。"}
         except AnsweredReviewExecutionError as exc:
             result = {"status": "error", "error_code": exc.code, "message": exc.message}
             stuck = exc.code in _PROGRAM_GAPS
@@ -639,7 +656,7 @@ def _build_duty_desk_handlers(
                 owner_quote=reply,
                 relay_agent="cloud-duty-desk",
                 relay_session_ref=f"{str(task_id or '').strip()}:{canonical_answer_id}",
-                owner_words=canonical_answer_id.partition("owner-words:")[2],
+                owner_words=canonical_answer_id.partition("owner-words:")[2], tax_invoice=event.get("tax_invoice"),
                 mode=clean_mode,
                 expected_preview_hash=str(expected_preview_hash or "").strip() or None,
                 void=bool(void),

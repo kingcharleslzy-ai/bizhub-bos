@@ -1,14 +1,12 @@
 <script setup lang="ts">
+import { Badge, Button, TabButtons } from 'frappe-ui'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import BosMark from '@/components/BosMark.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
 import UiFilterBar from '@/components/ui/UiFilterBar.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import UiCard from '@/components/ui/UiCard.vue'
 import UiEmpty from '@/components/ui/UiEmpty.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import { desktopDeskRole } from '@/components/settings/settingsSurface'
 import TaxIntake from '@/components/opening/TaxIntake.vue'
 import StatementImport from '@/components/opening/StatementImport.vue'
@@ -116,14 +114,14 @@ const workflowConflicts = computed(() =>
 
 const tabs = computed(() => [
   // 开箱是老板的事，财务看得到经营数字也不给这一页；账已经开好，只有还能进账本后台导资料的人用得着。
-  { key: 'setup', label: '开箱建账', visible: canSeeBossFigures.value && hasPermission('operations.read')
+  { value: 'setup', label: '开箱建账', visible: canSeeBossFigures.value && hasPermission('operations.read')
     && (!!desktopDeskRole() || mode.value === 'undecided') },
-  { key: 'tax', label: '数电票', visible: taxReadable.value },
-  { key: 'funds', label: '导入资金流水', visible: financeWrite.value || hasPermission('sales.read') },
-  { key: 'expense', label: '费用报销', visible: writeReady.value && hasPermission('procurement.write') },
+  { value: 'tax', label: '数电票', visible: taxReadable.value },
+  { value: 'funds', label: '导入资金流水', visible: financeWrite.value || hasPermission('sales.read') },
+  { value: 'expense', label: '费用报销', visible: writeReady.value && hasPermission('procurement.write') },
 ].filter(tab => tab.visible))
 const selected = ref('')
-const tab = computed(() => tabs.value.find(item => item.key === selected.value)?.key || tabs.value[0]?.key)
+const tab = computed(() => tabs.value.find(item => item.value === selected.value)?.value || tabs.value[0]?.value)
 </script>
 
 <template>
@@ -133,11 +131,11 @@ const tab = computed(() => tabs.value.find(item => item.key === selected.value)?
         <BosMark class="stage-mark" />
         <div>
           <h1 id="stage-heading">必知企业系统</h1>
-          <UiTag v-if="currentSiteStage === 'new_install'" meaning="notice">第 0 步：装完由管理员批准一次即可开始记账</UiTag>
-          <UiTag v-else-if="currentSiteStage === 'backup_pending_drill'" meaning="plan">已完成备份，待恢复验通激活</UiTag>
-          <UiTag v-else-if="currentSiteStage === 'backup_lease_expired'" meaning="error">异地备份租约已到期</UiTag>
-          <UiTag v-else-if="currentSiteStage === 'recovered_paused'" meaning="notice">灾备还原核对暂停中</UiTag>
-          <UiTag v-else meaning="error">站点状态待核实</UiTag>
+          <Badge v-if="currentSiteStage === 'new_install'" theme="amber">第 0 步：装完由管理员批准一次即可开始记账</Badge>
+          <Badge v-else-if="currentSiteStage === 'backup_pending_drill'" theme="blue">已完成备份，待恢复验通激活</Badge>
+          <Badge v-else-if="currentSiteStage === 'backup_lease_expired'" theme="red">异地备份租约已到期</Badge>
+          <Badge v-else-if="currentSiteStage === 'recovered_paused'" theme="amber">灾备还原核对暂停中</Badge>
+          <Badge v-else theme="red">站点状态待核实</Badge>
         </div>
       </header>
 
@@ -146,9 +144,9 @@ const tab = computed(() => tabs.value.find(item => item.key === selected.value)?
           <div class="flow">
             <p>本站已完成首次异地加密备份，请在服务器运行异地快照恢复验通并执行激活重启，完成后即可登录正式账本。</p>
             <div class="actions">
-              <UiButton variant="primary" :disabled="recheckingStage" @click="handleRecheckStage">
+              <Button variant="solid" size="md" :disabled="recheckingStage" @click="handleRecheckStage">
                 {{ recheckingStage ? '正在核对…' : '已完成恢复验通，进入系统' }}
-              </UiButton>
+              </Button>
             </div>
           </div>
         </UiCard>
@@ -158,12 +156,12 @@ const tab = computed(() => tabs.value.find(item => item.key === selected.value)?
             <pre class="prompt-box"><code>{{ aiBootstrapPrompt }}</code></pre>
             <small>装站与批准开用需在服务器终端或授予助手远程连接权限执行；日常配置与导账可在办公电脑远程连接。</small>
             <div class="actions">
-              <UiButton :variant="currentSiteStage === 'new_install' ? 'primary' : 'secondary'" @click="copyBootstrapPrompt">
+              <Button :variant="currentSiteStage === 'new_install' ? 'solid' : 'outline'" size="md" @click="copyBootstrapPrompt">
                 {{ promptCopied ? '已复制引导语' : '复制引导语' }}
-              </UiButton>
-              <UiButton v-if="currentSiteStage === 'new_install'" variant="secondary" :disabled="recheckingStage" @click="handleRecheckStage">
+              </Button>
+              <Button v-if="currentSiteStage === 'new_install'" variant="outline" size="md" :disabled="recheckingStage" @click="handleRecheckStage">
                 {{ recheckingStage ? '正在核对…' : '重新核对开用状态' }}
-              </UiButton>
+              </Button>
               <span class="copy-feedback" role="status" :data-visible="promptCopied || !!promptCopyError">
                 {{ promptCopyError || (promptCopied ? '已复制到剪贴板' : '') }}
               </span>
@@ -174,9 +172,9 @@ const tab = computed(() => tabs.value.find(item => item.key === selected.value)?
         <div class="entry-grid">
           <UiCard title="在线体验样板厂">
             <div class="flow">
-              <UiButton variant="secondary" :href="ONLINE_DEMO_URL" target="_blank" rel="noopener noreferrer">
+              <Button variant="outline" size="md" :href="ONLINE_DEMO_URL" icon-right="lucide-arrow-right">
                 新窗口打开在线样板厂
-              </UiButton>
+              </Button>
             </div>
           </UiCard>
           <UiCard title="免智能助手，极简保底手工开账">
@@ -191,9 +189,9 @@ const tab = computed(() => tabs.value.find(item => item.key === selected.value)?
         <div class="flow">
           <p>本站曾经激活正式账本，但最近一次异地加密备份租约已过期。为保护正式账务数据，当前暂停读写，请在服务器执行异地加密备份续期。</p>
           <div class="actions">
-            <UiButton variant="primary" :disabled="recheckingStage" @click="handleRecheckStage">
+            <Button variant="solid" size="md" :disabled="recheckingStage" @click="handleRecheckStage">
               {{ recheckingStage ? '正在核对…' : '重新核对备份续期状态' }}
-            </UiButton>
+            </Button>
           </div>
         </div>
       </UiCard>
@@ -202,9 +200,9 @@ const tab = computed(() => tabs.value.find(item => item.key === selected.value)?
         <div class="flow">
           <p>本站刚从备份快照还原并处于受控暂停核对态。请管理员在服务器完成还原账目核对并执行恢复放行命令后再进入工作台。</p>
           <div class="actions">
-            <UiButton variant="primary" :disabled="recheckingStage" @click="handleRecheckStage">
+            <Button variant="solid" size="md" :disabled="recheckingStage" @click="handleRecheckStage">
               {{ recheckingStage ? '正在核对…' : '重新核对站点状态' }}
-            </UiButton>
+            </Button>
           </div>
         </div>
       </UiCard>
@@ -213,9 +211,9 @@ const tab = computed(() => tabs.value.find(item => item.key === selected.value)?
         <div class="flow">
           <p>当前未读取到受认可的站点运行阶段，已按安全默认暂停访问。请管理员在服务器核查站点状态。</p>
           <div class="actions">
-            <UiButton variant="primary" :disabled="recheckingStage" @click="handleRecheckStage">
+            <Button variant="solid" size="md" :disabled="recheckingStage" @click="handleRecheckStage">
               {{ recheckingStage ? '正在核对…' : '重新核对站点状态' }}
-            </UiButton>
+            </Button>
           </div>
         </div>
       </UiCard>
@@ -227,11 +225,11 @@ const tab = computed(() => tabs.value.find(item => item.key === selected.value)?
   <div v-else class="opening">
     <UiPageHeader title="开箱与财务">
       <template #summary>{{ company }}</template>
-      <template #actions><UiButton v-if="ownerMaskingOn" @click="setOwnerMasking(false)">显示金额</UiButton></template>
+      <template #actions><Button v-if="ownerMaskingOn" variant="outline" size="md" @click="setOwnerMasking(false)">显示金额</Button></template>
     </UiPageHeader>
     <p v-if="siteBackupWarning" role="alert">{{ siteBackupWarning }}</p>
     <UiFilterBar v-if="tab" label="办理事项" :refresh="tab === 'setup'" :refreshing="read.refreshing.value" @refresh="read.refresh()">
-      <template #lead><UiTabs :model-value="tab" :tabs="tabs" @update:model-value="selected = $event" /></template>
+      <template #lead><TabButtons :model-value="tab" :options="tabs" @update:model-value="selected = $event" /></template>
     </UiFilterBar>
     <UiEmpty v-if="!company || !tab" text="当前公司或账号没有可用的办理入口" />
     <UiEmpty v-else-if="privacyLocked" text="金额已遮住，暂不展示办理资料" />
@@ -243,9 +241,9 @@ const tab = computed(() => tabs.value.find(item => item.key === selected.value)?
           <div class="flow">
             <pre class="prompt-box"><code>{{ aiBootstrapPrompt }}</code></pre>
             <div class="actions">
-              <UiButton variant="primary" @click="copyBootstrapPrompt">
+              <Button variant="solid" size="md" @click="copyBootstrapPrompt">
                 {{ promptCopied ? '已复制引导语' : '复制引导语' }}
-              </UiButton>
+              </Button>
               <span class="copy-feedback" role="status" :data-visible="promptCopied || !!promptCopyError">
                 {{ promptCopyError || (promptCopied ? '已复制到剪贴板' : '') }}
               </span>
@@ -256,36 +254,34 @@ const tab = computed(() => tabs.value.find(item => item.key === selected.value)?
         <div class="entry-grid">
           <UiCard title="在线体验样板厂">
             <div class="flow">
-              <UiButton variant="secondary" :href="ONLINE_DEMO_URL" target="_blank" rel="noopener noreferrer">
+              <Button variant="outline" size="md" :href="ONLINE_DEMO_URL" icon-right="lucide-arrow-right">
                 新窗口打开在线样板厂
-              </UiButton>
+              </Button>
             </div>
           </UiCard>
 
           <UiCard title="免智能助手，极简保底手工开账">
             <div class="flow">
               <div class="actions">
-                <UiTag v-if="mode === 'opened'" meaning="done">已导入老账期初</UiTag>
-                <UiTag v-else-if="mode === 'new_books'" meaning="done">零期初新账已启用</UiTag>
-                <UiTag v-else-if="read.error.value" meaning="notice">开账状态待刷新</UiTag>
-                <UiTag v-else-if="!progress" meaning="info">正在读取开账状态…</UiTag>
+                <Badge v-if="mode === 'opened'" theme="green">已导入老账期初</Badge>
+                <Badge v-else-if="mode === 'new_books'" theme="green">零期初新账已启用</Badge>
+                <Badge v-else-if="read.error.value" theme="amber">开账状态待刷新</Badge>
+                <Badge v-else-if="!progress">正在读取开账状态…</Badge>
                 <template v-else-if="financeWrite && mode === 'undecided'">
-                  <UiButton
-                    v-if="!zeroReview.preview.value || zeroReview.result.value"
-                    variant="secondary"
+                  <Button
+                    v-if="!zeroReview.preview.value || zeroReview.result.value" variant="outline" size="md"
                     :disabled="zeroReview.busy.value"
                     @click="zeroReview.submit()"
                   >
                     {{ zeroReview.busy.value ? '正在核对…' : '零期初直接开工' }}
-                  </UiButton>
-                  <UiButton
-                    v-else
-                    variant="secondary"
+                  </Button>
+                  <Button
+                    v-else variant="outline" size="md"
                     :disabled="zeroReview.busy.value"
                     @click="confirmZeroOpening"
                   >
                     {{ zeroReview.busy.value ? '正在确认…' : '确认零期初直接开工' }}
-                  </UiButton>
+                  </Button>
                 </template>
               </div>
               <p v-if="zeroReview.error.value" role="alert">{{ zeroReview.error.value }}</p>
@@ -295,12 +291,12 @@ const tab = computed(() => tabs.value.find(item => item.key === selected.value)?
 
         <UiCard v-if="canImportMasters && mode" title="基础档案导入">
           <div class="actions">
-            <UiButton v-for="[label, doctype] in MASTER_IMPORTS" :key="doctype" variant="secondary" :href="importUrl(doctype)" target="_blank" rel="noopener">{{ label }}</UiButton>
+            <Button v-for="[label, doctype] in MASTER_IMPORTS" :key="doctype" variant="outline" size="md" :href="importUrl(doctype)" icon-right="lucide-arrow-right">{{ label }}</Button>
           </div>
         </UiCard>
         <UiCard v-if="canImportOpening && mode && mode !== 'new_books'" title="老账期初">
           <div class="actions">
-            <UiButton v-for="[label, path] in OPENING_PAGES" :key="path" variant="secondary" :href="deskSiteUrl(`/desk/${path}`)" target="_blank" rel="noopener">{{ label }}</UiButton>
+            <Button v-for="[label, path] in OPENING_PAGES" :key="path" variant="outline" size="md" :href="deskSiteUrl(`/desk/${path}`)" icon-right="lucide-arrow-right">{{ label }}</Button>
           </div>
         </UiCard>
       </template>
@@ -321,7 +317,7 @@ const tab = computed(() => tabs.value.find(item => item.key === selected.value)?
 .stage-head h1 { margin:0 0 var(--ds-space-1); font-size:var(--ds-fs-title); font-weight:var(--ds-weight-strong); color:var(--ds-text); }
 .stage-mark { width:36px; height:auto; flex:none; color:var(--ds-text); }
 .opening, .opening :deep(.flow), .stage-shell :deep(.flow) { display:grid; min-width:0; align-content:start; gap:var(--ds-space-4); overflow-wrap:anywhere; }
-.opening :deep(.flow > .ui-button), .stage-shell :deep(.flow > .ui-button) { justify-self:start; }
+.opening :deep(.flow > :is(a, button)), .stage-shell :deep(.flow > :is(a, button)) { justify-self:start; }
 .entry-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr)); gap:var(--ds-space-4); }
 .prompt-box { margin:0; padding:var(--ds-space-3); border:1px solid var(--ds-line); border-radius:var(--ds-radius); background:var(--ds-card-soft); color:var(--ds-text); font-size:var(--ds-fs-caption); line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; }
 .copy-feedback { color:var(--ds-secondary); font-size:var(--ds-fs-caption); opacity:0; transition:opacity var(--ds-motion-fast) var(--ds-ease-out); }
@@ -331,9 +327,9 @@ const tab = computed(() => tabs.value.find(item => item.key === selected.value)?
 .opening :deep(.fields), .opening :deep(.actions), .stage-shell :deep(.actions) { display:flex; flex-wrap:wrap; align-items:end; gap:var(--ds-space-3); }
 .opening :deep(.actions), .stage-shell :deep(.actions) { align-items:center; }
 .opening :deep(label) { display:grid; gap:6px; color:var(--ds-secondary); font-size:var(--ds-fs-caption); max-width:100%; }
-.opening :deep(input:not([type=file])), .opening :deep(select) { min-width:0; max-width:100%; height:36px; padding:0 10px; border:1px solid var(--ds-line-strong); border-radius:var(--ds-radius); color:var(--ds-text); background:var(--ds-card); font:inherit; }
+.opening :deep(.ui-filter-bar label) { display:inline-flex; align-items:center; gap:var(--ds-space-2); }
 .opening :deep(p), .stage-shell :deep(p) { margin:0; color:var(--ds-text); font-size:var(--ds-fs-body); }
-.opening :deep([role=alert]), .stage-shell :deep([role=alert]) { color:var(--ds-warn); font-size:var(--ds-fs-caption); }
+.opening :deep([role=alert]:not(.text-ink-red-7)), .stage-shell :deep([role=alert]:not(.text-ink-red-7)) { color:var(--ds-warn); font-size:var(--ds-fs-caption); }
 .opening :deep(.sheet) { overflow:auto; max-height:395px; }
 .opening :deep(table) { width:100%; border-collapse:collapse; text-align:left; font-size:var(--ds-fs-caption); font-variant-numeric:tabular-nums; }
 .opening :deep(th), .opening :deep(td) { padding:10px 12px; border-bottom:1px solid var(--ds-line); white-space:nowrap; }

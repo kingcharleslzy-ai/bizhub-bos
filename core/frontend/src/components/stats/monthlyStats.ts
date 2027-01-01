@@ -219,7 +219,7 @@ export function useCompletedMonthlyLedger(config: CompletedLedgerConfig) {
   const earliestYear = useEarliestYear(config.earliestDoctype, config.earliestDateField)
   const yearTabs = computed(() => yearOptions
     .filter((y) => earliestYear.value === null || y >= earliestYear.value || y === selectedYear.value)
-    .map((y) => ({ key: String(y), label: `${y} 年` })))
+    .map((y) => ({ value: String(y), label: `${y} 年` })))
 
   function selectYearTab(key: string) {
     const year = Number(key)

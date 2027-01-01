@@ -14,25 +14,6 @@
 .inv-strip { margin-bottom: var(--ds-space-2); }
 
 /* 表格里能点的数字：点了看这个数怎么算的 */
-.inv-num-button {
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.inv-num-button:hover,
-.inv-num-button:focus-visible {
-  color: var(--ds-link);
-  text-decoration: underline;
-  outline: 0;
-}
-
 /* 列表上方的筛选栏用共用 UiFilterBar；流水台账的年份框收窄到四位数 */
 .inventory-year-input { width: 6.5em; }
 
@@ -120,8 +101,8 @@
 button.inv-row:hover,
 button.inv-row:focus-visible {
   background: var(--ds-hover);
-  outline: 0;
 }
+button.inv-row:focus-visible { outline-offset: -2px; }
 
 .inv-row__date {
   color: var(--ds-muted);
@@ -157,8 +138,15 @@ button.inv-row:focus-visible {
 .inventory-table th { font-weight: var(--ds-weight-medium); color: var(--ds-secondary); }
 .inventory-table-scroll { overflow-x: auto; }
 .inventory-field { display: inline-grid; gap: var(--ds-space-1); color: var(--ds-secondary); font-size: var(--ds-fs-caption); }
-.inventory-field :is(input, select, textarea) { padding: var(--ds-space-1) var(--ds-space-2); border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; }
 .inventory-form { display: grid; gap: var(--ds-space-3); padding: var(--ds-space-4); }
 .inventory-row-note { display: block; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
+.inv-history { display: grid; gap: var(--ds-space-4); min-width: 0; padding-bottom: var(--ds-space-3); border-bottom: 1px solid var(--ds-line); }
+.inv-history-title { display: flex; align-items: center; gap: var(--ds-space-2); margin: 0; font-size: var(--ds-fs-body); font-weight: var(--ds-weight-medium); }
+.inv-history-line { display: flex; align-items: center; gap: var(--ds-space-2); margin: 0; overflow-wrap: anywhere; }
+.inv-row.inv-history-line { padding: var(--ds-space-2) 0; cursor: auto; font-size: var(--ds-fs-body); }
+.inv-history-line + .inv-history-line { border-top: 1px solid var(--ds-line); }
+.inv-history-line > div { flex: 1; min-width: 0; }
+.inv-history-line button { flex: none; }
+.inv-history-line .inventory-row-note { margin-top: var(--ds-space-1); }
 .inv-detail-grid { display: grid; grid-template-columns: auto 1fr; gap: var(--ds-space-2) var(--ds-space-4); }
 .inv-detail-grid dd { margin: 0; }

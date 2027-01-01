@@ -377,9 +377,13 @@ def _records(rows: list[dict[str, Any]]) -> list[MailRecord]:
     return [mail for row in rows if (mail := _record(row)) is not None]
 
 
-async def get_mail(mail_id: int, *, with_body: bool = True) -> MailRecord | None:
-    rows = await _list([*_base_filters(), ["bizhub_source_key", "=", source_key(mail_id)]],
-                       fields=_FIELDS if with_body else _LIGHT_FIELDS)
+async def get_mail(mail_id: int, *, with_body: bool = True, erp=None) -> MailRecord | None:
+    filters = [*_base_filters(), ["bizhub_source_key", "=", source_key(mail_id)]]
+    if erp is not None:  # 人工改选必须从本人可见的原信取附件登记，不能借读单身份。
+        rows = await erp.list(DOCTYPE, fields=["name"], filters=filters, live=True)
+        row = await erp.get(DOCTYPE, rows[0]["name"], live=True) if len(rows) == 1 else None
+        return _record(row) if row and row.get("communication_medium") == "Email" else None
+    rows = await _list(filters, fields=_FIELDS if with_body else _LIGHT_FIELDS)
     found = _records(rows)
     return found[0] if found else None
 

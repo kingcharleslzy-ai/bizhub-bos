@@ -2,7 +2,7 @@
 // 账本自带的一个开关（规则页点开那条里）：拨之前先说后果，存好马上生效、能撤回。
 // 名单、叫法、后果都来自定制目录；存和撤回走账本官方保存（erpnext/write/official.ts），带单据改动时间。
 import { ref } from 'vue'
-import { Switch } from 'frappe-ui'
+import { Select, Switch } from 'frappe-ui'
 import { requestCardAction } from '../../composables/useCardActions'
 import { saveOfficial, type OfficialStep } from '../../erpnext/write/official'
 import { deskSiteUrl } from '../../erpnext/documents'
@@ -51,11 +51,8 @@ async function change(item: Item, raw: unknown, label: string) {
   }
 }
 const toggle = (item: Item, on: boolean) => change(item, item.edit.type === 'yesno' ? (on ? 'Yes' : 'No') : Number(on), on ? '开' : '关')
-function pick(item: Item, event: Event) {
-  const box = event.target as HTMLSelectElement
-  const value = box.value
-  // 先退回现在的值，确认存好、重读回来才变：点了取消不会停在没存的那一项上。
-  box.value = current(item)
+// 确认存好、重读回来才变：点了取消不会停在没存的那一项上。
+function pick(item: Item, value: string) {
   void change(item, item.edit.type === 'percent' ? Number(value) : value, choices(item).find(choice => choice.value === value)?.label || value)
 }
 </script>
@@ -65,11 +62,5 @@ function pick(item: Item, event: Event) {
   <b v-else-if="byLedger(item) && !desktopDeskRole()">{{ item.value || '没设' }}</b>
   <a v-else-if="byLedger(item)" :href="deskSiteUrl(`/desk/${item.doctype.toLowerCase().replace(/ /g, '-')}`)" target="_blank" rel="noopener">{{ item.value || '没设' }}，去账本里改</a>
   <Switch v-else-if="isSwitch(item)" :model-value="isOn(item)" :disabled="Boolean(busy)" :aria-label="item.title" @update:model-value="toggle(item, $event)" />
-  <select v-else :value="current(item)" :disabled="Boolean(busy)" :aria-label="item.title" @change="pick(item, $event)">
-    <option v-for="choice in choices(item)" :key="choice.value" :value="choice.value">{{ choice.label }}</option>
-  </select>
+  <Select v-else size="md" variant="outline" :options="choices(item)" :model-value="current(item)" :disabled="Boolean(busy)" :aria-label="item.title" @update:model-value="pick(item, String($event ?? ''))" />
 </template>
-
-<style scoped>
-select { min-height: 32px; padding: 0 var(--ds-space-2); border: 1px solid var(--ds-line); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; }
-</style>

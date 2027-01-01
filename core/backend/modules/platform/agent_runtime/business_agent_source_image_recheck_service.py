@@ -25,15 +25,13 @@ from .business_agent_semantic_group_runtime import (
     semantic_group_model_config,
     snapshot_semantic_source_message,
 )
-from .business_agent_semantic_visual import (
-    party_alias_canonical_map_for_visual,
-    semantic_visual_model_config,
-)
+from .business_agent_semantic_visual import party_alias_canonical_map_for_visual
 from .business_agent_source_manifest import source_catalog_from_manifest
-from .agent_model_routing import routed_visual_model_config
+from .agent_model_routing import effective_route, route_target
 from .business_agent_visual_views import create_role_verification_views
 from .business_agent_visual_verifier import (
     BusinessAgentVisualVerificationError,
+    VisualModelConfig,
     normalize_field_path,
     verify_business_agent_visual_fields,
 )
@@ -47,6 +45,24 @@ _INDEXED_FIELD_RE = re.compile(
     r"^(?P<prefix>[A-Za-z_][A-Za-z0-9_]*)\[(?P<index>\d+)\]\.(?P<leaf>[A-Za-z_][A-Za-z0-9_]*)$"
 )
 _SAFE_SUBJECT_RE = re.compile(r"^[\w.\-:/]{1,120}$", re.UNICODE)
+
+
+def _recheck_model_config(adapter: Any) -> VisualModelConfig:
+    """发给谁只看“定制 → 助手 → 复核”选的主备，接了哪家连接器都行；时限和图片清晰度跟这个群的读单助手一样。"""
+    route = effective_route("visual-verifier")
+    primary, fallback = (
+        model and route_target(model, gateway_base_url=settings.supervisor_cliproxy_base_url,
+                               gateway_api_key=settings.supervisor_cliproxy_api_key)
+        for model in (route["primary_model"], route["fallback_model"])
+    )
+    reader = semantic_group_model_config(adapter)
+    return VisualModelConfig(
+        primary=primary, fallback=fallback if fallback and fallback.api_key else None,
+        # 主备各自落到自己有的档位；主用那家不分档时，后备仍照读单的档位想。
+        reasoning_effort=route["reasoning_effort"] or settings.business_agent_semantic_reasoning_effort,
+        image_detail=reader.image_detail, timeout_seconds=reader.timeout_seconds,
+        transport_max_attempts=reader.transport_max_attempts,
+    )
 
 
 def normalize_source_recheck_target(field: Any, item_index: Any) -> tuple[str, int | None]:
@@ -338,7 +354,7 @@ async def recheck_source_image_fact(
                 agent_name=agent_name,
                 observation=observation,
                 source_catalog=source_catalog,
-                model_config=routed_visual_model_config(semantic_visual_model_config(semantic_group_model_config(adapter))),
+                model_config=_recheck_model_config(adapter),
                 request_id=f"source-image-recheck-{message_id}",
                 source_role=adapter.role,
                 visual_view_dir=view_dir / "targeted",

@@ -2,12 +2,11 @@
 // 客户主页“发票”段（通用骨架）：税票按开票状态分 已开票／未开票／待归属／全部，按月折叠，搜开票日期、票种、票号、收料单号或票面状态；
 // 未开票段列货品的剩余未开票和未开票金额。数据直读 ERPNext 的税票台账和销售单台账。
 // 货品筛选 key 为 all 表示全部，其余按票面明细或正式分配到的销售单货品名包含匹配（?invoice_q= 搜索）。
+import { Badge, Button, TabButtons } from 'frappe-ui'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import BusinessSearchField from '@bizhub-shared/components/BusinessSearchField.vue'
 import MonthFoldList from '@/components/MonthFoldList.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import { groupByMonth } from '@/composables/useMonthFold'
 import { useCustomerLedger, type RecordLink } from '@/erpnext/customerSales'
 import type { SalesDocument } from '@/erpnext/sales'
@@ -22,10 +21,10 @@ const route = useRoute()
 const router = useRouter()
 const vats = useCustomerLedger('VAT Invoice', props.customer, props.year)
 const tabs = [
-  { key: 'billed', label: '已开票' }, { key: 'unbilled', label: '未开票' },
-  { key: 'all', label: '全部' },
+  { value: 'billed', label: '已开票' }, { value: 'unbilled', label: '未开票' },
+  { value: 'all', label: '全部' },
 ]
-const status = computed(() => tabs.some((tab) => tab.key === route.query.status) ? String(route.query.status) : 'billed')
+const status = computed(() => tabs.some((tab) => tab.value === route.query.status) ? String(route.query.status) : 'billed')
 function select(key: string) {
   void router.replace({ query: { ...route.query, section: 'vat', status: key === 'billed' ? undefined : key } })
 }
@@ -70,7 +69,7 @@ function vatStatus(vat: SalesDocument) {
 
 <template>
   <section class="sales-customer-panel" aria-label="发票">
-    <UiTabs :tabs="tabs" :model-value="status" aria-label="开票状态" @update:model-value="select" />
+    <TabButtons :options="tabs" :model-value="status" aria-label="开票状态" @update:model-value="select" />
     <template v-if="status === 'unbilled' || status === 'all'">
       <h3>未开票</h3>
       <ReadBlock :reads="totals" label="未开票余额">
@@ -103,9 +102,9 @@ function vatStatus(vat: SalesDocument) {
                 <tbody>
                   <tr v-for="row in group.rows" :key="row.name">
                     <td>{{ row.posting_date }}</td>
-                    <td><button type="button" @click="emit('open', { doctype: 'VAT Invoice', name: row.name })">{{ row.is_return ? '开红字票' : '开票' }} · 查看详情</button></td>
+                    <td><Button variant="ghost" size="xs" @click="emit('open', { doctype: 'VAT Invoice', name: row.name })">{{ row.is_return ? '开红字票' : '开票' }} · 查看详情</Button></td>
                     <td>{{ fmtMoney(row.grand_total) }}</td><td>{{ faceWeights(row) || '缺货品明细' }}</td><td>{{ receipts(row) || '—' }}</td>
-                    <td><UiTag :meaning="row.invoice_status === '已作废' ? 'notice' : 'done'">{{ vatStatus(row) }}</UiTag></td>
+                    <td><Badge :theme="row.invoice_status === '已作废' ? 'amber' : 'green'">{{ vatStatus(row) }}</Badge></td>
                   </tr>
                 </tbody>
               </table>

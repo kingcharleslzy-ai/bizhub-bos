@@ -4,17 +4,16 @@
 // 页头、月合计与列表共用同一批实时业务归属。
 // 页头 = 寄出 + 收到 + 分不出 = “全部”页签；月份标题的单数加起来 = 当前筛选的页签数字。
 // 地址参数：?dir=sending|receiving|pending、?kind=sales|coating|platinum|return|private、?q=、?sel=、?t= 总监表格筛选（logistics.shipments）。
+import { Badge, Button, Select, TabButtons } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DataView from '@/components/DataView.vue'
 import MonthFoldList from '@/components/MonthFoldList.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import UiFilterBar from '@/components/ui/UiFilterBar.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
 import UiSearchToggle from '@/components/ui/UiSearchToggle.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import { groupByMonth, monthTitle } from '@/composables/useMonthFold'
 import { useTableTransformFilter } from '@/composables/useDatasetColumns'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
@@ -74,10 +73,10 @@ const receiving = computed(() => totalOf(row => row.direction === 'receiving'))
 const pending = computed(() => totalOf(row => row.direction === 'pending'))
 const since = computed(() => rawRows.value.map(shipmentDate).filter(Boolean).sort()[0] || '')
 const directionTabs = computed(() => [
-  { key: '', label: '全部', count: total.value },
-  { key: 'sending', label: '寄出', count: sending.value },
-  { key: 'receiving', label: '收到', count: receiving.value },
-  ...(pending.value || direction.value === 'pending' ? [{ key: 'pending', label: '分不出', count: pending.value }] : []),
+  { value: '', label: '全部', count: total.value },
+  { value: 'sending', label: '寄出', count: sending.value },
+  { value: 'receiving', label: '收到', count: receiving.value },
+  ...(pending.value || direction.value === 'pending' ? [{ value: 'pending', label: '分不出', count: pending.value }] : []),
 ])
 // 业务页签的数字跟着方向走：选了“寄出”，“销售 230”就是寄出的销售单数。
 const kindTabs = computed(() => {
@@ -111,7 +110,7 @@ const groups = computed(() => {
 type MonthGroup = typeof groups.value[number]
 const spec: PresentSpec = { spec_version: 1, kind: 'table', title: '', columns: [
   { field: 'day', label: '日期', width: '92px' }, { field: 'party', label: '对方' }, { field: 'kindLabel', label: '业务', width: '88px' },
-  { field: 'goods', label: '货物' }, { field: 'fee', label: '运费', align: 'right', width: '104px' }, { field: 'status', label: '状态', width: '84px' },
+  { field: 'goods', label: '货物' }, { field: 'fee', label: '运费', align: 'right', width: '104px' }, { field: 'status', label: '状态', width: '108px' },
 ] }
 const asRow = (row: PresentRow) => row as unknown as ShipmentListRow
 const foldResetKey = computed(() => `${scope.value}|${needle.value}|${tableTransform.active.value}`)
@@ -155,23 +154,22 @@ function reread() {
          业务原是第二组分段，展开总管后整行折成两行（12-14 实拍），按规矩改成中间的下拉。 -->
     <UiFilterBar label="物流筛选" refresh :refreshing="Boolean(shipments.loading)" @refresh="reread">
       <template #lead>
-        <UiTabs :tabs="directionTabs" :model-value="direction" aria-label="寄出或收到" @update:model-value="writeQuery({ dir: $event || undefined })" />
+        <TabButtons :options="directionTabs" :model-value="direction" aria-label="寄出或收到" @update:model-value="writeQuery({ dir: $event || undefined })"><template #suffix="{ button }">{{ button.count }}</template></TabButtons>
         <UiSearchToggle v-model="query" label="搜索运单" placeholder="搜索运单号、对方或货物" :applied="needle"
           @submit="writeQuery({ q: query.trim() || undefined })" @clear="query = ''; writeQuery({ q: undefined })" />
       </template>
-      <select :value="kind" aria-label="业务" @change="writeQuery({ kind: ($event.target as HTMLSelectElement).value || undefined })">
-        <option v-for="tab in kindTabs" :key="tab.key" :value="tab.key">{{ 'count' in tab ? `${tab.label} ${tab.count}` : tab.label }}</option>
-      </select>
+      <Select size="md" variant="outline" :options="kindTabs.map((tab) => ({ value: tab.key, label: 'count' in tab ? `${tab.label} ${tab.count}` : tab.label }))" :model-value="kind" aria-label="业务" placeholder="业务"
+        @update:model-value="writeQuery({ kind: String($event || '') || undefined })" />
     </UiFilterBar>
     <p v-if="route.query.t && tableTransform.active.value" class="logistics-note">
-      按筛选：{{ tableTransform.description.value }} <UiButton variant="link" @click="tableTransform.clear">去掉筛选</UiButton>
+      按筛选：{{ tableTransform.description.value }} <Button variant="ghost" size="xs" @click="tableTransform.clear">去掉筛选</Button>
     </p>
 
     <ReadBlock :reads="shipments" label="还在路上的运单">
       <section v-if="movingRows.length" class="logistics-moving" aria-label="还在路上的运单">
         <h2>还在路上 {{ movingRows.length }} 单</h2>
         <button v-for="row in movingRows" :key="row.key" type="button" class="logistics-moving__row" @click="open(row.key)">
-          <UiTag meaning="notice">还在路上</UiTag>
+          <Badge theme="amber">还在路上</Badge>
           <span class="logistics-moving__text">{{ movingSentence(row) }}</span>
           <span class="logistics-moving__link">已收到？去确认 →</span>
         </button>
@@ -187,9 +185,9 @@ function reread() {
               <DataView :spec="spec" :rows="group.rows as unknown as PresentRow[]" :row-key="row => String(row.key)" :row-clickable="() => true" compact
                 empty-text="这个月没有符合的运单" @row-activate="open(String($event.key))">
                 <template #cell-party="{ row }"><span :class="{ 'logistics-unknown': !asRow(row).partyKnown }">{{ asRow(row).party }}</span></template>
-                <template #cell-kindLabel="{ row }"><UiTag :meaning="asRow(row).kindMeaning" :quiet="asRow(row).kindQuiet">{{ asRow(row).kindLabel }}</UiTag></template>
+                <template #cell-kindLabel="{ row }"><Badge :theme="tagTheme[asRow(row).kindMeaning]" :variant="asRow(row).kindQuiet ? 'ghost' : 'subtle'">{{ asRow(row).kindLabel }}</Badge></template>
                 <template #cell-fee="{ row }">{{ asRow(row).fee ? money(asRow(row).fee) : '' }}</template>
-                <template #cell-status="{ row }"><UiTag :meaning="asRow(row).statusMeaning" quiet>{{ asRow(row).status }}</UiTag></template>
+                <template #cell-status="{ row }"><Badge :theme="tagTheme[asRow(row).statusMeaning]" variant="ghost">{{ asRow(row).status }}</Badge></template>
               </DataView>
           </template>
         </MonthFoldList>

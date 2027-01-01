@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup
 
 from .document_source import digest
 from .legacy_refs import return_case_archive
+from .stock_batch_rules import batch_label
 
 
 def document_link(doctype, name, label=None):
@@ -105,12 +106,15 @@ _RECEIVABLE = {"reported", "accepted", "in_transit", "received_pending_weigh", "
 _CREDITED = {"Completed", "Closed"}
 
 
+ARRIVING = "等退货实物到仓入库后自动推进，也可直接留言交值班台处理。"
+
+
 def follow_up(stage, physical, inventory, financial, received):
     if stage == "closed":
         return "待审", ""
     if (stage in {"reported", "accepted", "in_transit"} and physical in {"required", "mixed"}
             and not Decimal(str(received or 0)) and inventory not in {"applied", "review_required"}):
-        return "关注", "等退货实物到仓入库后自动推进，也可直接留言交值班台处理。"
+        return "关注", ARRIVING
     if stage == "received_pending_weigh" and inventory != "applied":
         return "待审", "实物已签收，待记退货入库。"
     if inventory == "review_required":
@@ -340,7 +344,7 @@ def _review(task, by_source, by_line_key, archive, decisions):
 def _read_receipts(case, case_id, decisions):
     """Use the posted return quantity. A receipt can exist without an inspection."""
     items = case["items"]
-    # 退货单行上的行号是案件明细号，或读单直接记的批次编号（退货按批次编号认，所有者 11-27）。
+    # 退货按批次编号和原发货行认（所有者 11-27）：以前记的行号就是案件明细号或编号；共用入口记的看原发货行和那一行的批次。
     keys = {key for item in items for key in (item.get("source_key"), item.get("crystal_id")) if key}
     if not keys or not frappe.has_permission("Delivery Note", "read"):
         return
@@ -352,7 +356,9 @@ def _read_receipts(case, case_id, decisions):
               "items.name as receipt_line", "items.bizhub_line_key", "items.dn_detail", "items.stock_qty", "items.stock_uom", "items.item_code", "items.batch_no",
               "items.quality_inspection"]
     receipts = {}
+    lines = sorted({item["original_delivery_item"] for item in items if item.get("crystal_id") and item.get("original_delivery_item")})
     for filters in ({"items.bizhub_line_key": ["in", sorted(keys)]}, {"bizhub_source": source},
+                    *([{"items.dn_detail": ["in", lines]}] if lines else []),
                     *([{"bizhub_source_message": ["in", sorted(messages)]}] if messages else [])):
         rows = frappe.qb.get_query("Delivery Note", ignore_permissions=False, fields=fields,
                                    filters={"docstatus": 1, "is_return": 1, **filters}).run(as_dict=True)
@@ -378,7 +384,7 @@ def _read_receipts(case, case_id, decisions):
     for item in items:
         origin = item.get("original_delivery"), item.get("original_delivery_item")
         rows = [r for r in receipts if (r.return_against, r.dn_detail) == origin and all(origin)
-                and (r.bizhub_line_key in {item.get("source_key"), item.get("crystal_id")}
+                and ({r.bizhub_line_key, batch_label(r.batch_no, r.item_code).partition("@")[0].upper()} & {item.get("source_key"), item.get("crystal_id")} - {None, ""}
                      or ((r.bizhub_source == source or r.bizhub_source_message in messages) and origins[origin] == 1))]
         if not rows:
             continue
@@ -520,8 +526,11 @@ def settle_case(name, original=None):
                              detail["inventory_resolution_status"], detail["financial_adjustment_status"],
                              detail.get("actual_received_weight_g"))
     description = re.sub(r"待办事项：[^<]*", f"待办事项：{escape(reason)}" if reason else "", todo.description or "")
-    if description != (todo.description or ""):
-        todo.description = description
+    # 等实物的那段记了“等什么”，货到了要一起清掉；到期没来已转成异常的，货没到之前不改回关注。
+    held, tag = todo.get("bizhub_watch_reason") or "", todo_kind_tag(todo.get("_user_tags"))
+    arrived = held == ARRIVING and kind != "关注"
+    if description != (todo.description or "") or arrived:
+        todo.description, todo.bizhub_watch_reason = description, None if arrived else held or None
         todo.save(ignore_permissions=True)
-    if not todo.get("bizhub_watch_reason") and todo_kind_tag(todo.get("_user_tags")) != kind:
+    if (not held or arrived) and tag != kind and (tag, kind) != ("异常", "关注"):
         write_todo_kind(todo, kind)

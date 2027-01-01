@@ -19,8 +19,9 @@ export interface EntryLine {
   key: string
   item_code: string
   item_name: string
-  qty: number
-  rate: number
+  /** 数量、单价：手填的是原样的字（边打边改成数会吃掉“12.0”的小数点），算和交出去时才用 Number 变成数。 */
+  qty: number | string
+  rate: number | string
   uom: string
   warehouse: string
   manualWarehouse?: boolean
@@ -109,7 +110,7 @@ export async function itemDefaults(scene: EntryScene, line: EntryLine, party: st
   const warehouse = selected || line.warehouse
   const item = line.item_code, previousWarehouse = line.warehouse
   const details = await getEntryItemDetails({
-    doctype: scene.doctype, item_code: line.item_code, party, qty: line.qty || 1,
+    doctype: scene.doctype, item_code: line.item_code, party, qty: Number(line.qty) || 1,
     ...(line.uom ? { uom: line.uom } : {}), ...(warehouse ? { warehouse } : {}),
     ...(price_list ? { price_list } : {}), ...(currency ? { currency } : {}),
   })
@@ -120,7 +121,7 @@ export async function itemDefaults(scene: EntryScene, line: EntryLine, party: st
     line.warehouse = String(headerWarehouse || details.warehouse || line.warehouse || '')
   }
   // ERPNext 取价回 rate 0、价目表价在 price_list_rate；0 要退到价目表价，不能当成有价。
-  if (!line.rate) line.rate = Number(details.rate || details.price_list_rate || 0) || 0
+  if (!Number(line.rate)) line.rate = Number(details.rate || details.price_list_rate || 0) || 0
   line.sellable_qty = details.sellable_qty ?? null
   return details
 }
@@ -224,7 +225,7 @@ export async function copyLastOrder(scene: EntryScene, user: string) {
 }
 
 export interface OpenOrder { name: string; party: string; party_name: string; date: string; percent: number }
-export interface OrderLine { line: string; item_code: string; item_name: string; uom: string; warehouse: string; ordered: number; done: number; left: number; qty: number; batch_no: string }
+export interface OrderLine { line: string; item_code: string; item_name: string; uom: string; warehouse: string; ordered: number; done: number; left: number; qty: number | string; batch_no: string }
 
 /** 选未发完（未收完）的订单：已提交、没关、没办完的。 */
 export async function openOrders(scene: EntryScene, txt = '', start = 0): Promise<OpenOrder[]> {

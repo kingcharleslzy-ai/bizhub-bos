@@ -1,10 +1,9 @@
 <script setup lang="ts">
 // 流程卡里的一步步：步骤、扫码、填写、选群全是连接器页的零件，这里只管走到第几步、什么时候算通了。
+import { Badge, Button, Select, TabButtons } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import { computed, onMounted, ref, watch } from 'vue'
-import UiButton from '../ui/UiButton.vue'
 import UiFold from '../ui/UiFold.vue'
-import UiTabs from '../ui/UiTabs.vue'
-import UiTag from '../ui/UiTag.vue'
 import ConnectorSteps from './ConnectorSteps.vue'
 import IntakeGroups from './IntakeGroups.vue'
 import MailboxList from './MailboxList.vue'
@@ -53,7 +52,7 @@ onMounted(() => go(at.value))
   <section class="flow" :aria-label="title">
     <header>
       <b>{{ done ? about.name : title }}</b>
-      <UiTag v-if="done" :meaning="MEANING[state]">{{ state === item.state ? item.status : '正在连' }}</UiTag>
+      <Badge v-if="done" :theme="tagTheme[MEANING[state]]">{{ state === item.state ? item.status : '正在连' }}</Badge>
       <span v-else>第 {{ at + 1 }} 步，共 {{ steps.length }} 步</span>
     </header>
     <div v-if="!done" class="flow__bar" aria-hidden="true"><i v-for="n in steps.length" :key="n" :class="{ on: n <= at + 1 }"></i></div>
@@ -61,7 +60,7 @@ onMounted(() => go(at.value))
     <p v-if="said" :class="{ bad: !said.ok }" role="status">{{ said.text }}</p>
 
     <template v-if="linked && !waiting && (state === 'error' || said && !said.ok)">
-      <UiButton v-if="item.key" :disabled="Boolean(busy)" @click="test">{{ busy === 'try' ? '正在试…' : '试一下' }}</UiButton>
+      <Button v-if="item.key" variant="outline" size="md" :disabled="Boolean(busy)" @click="test">{{ busy === 'try' ? '正在试…' : '试一下' }}</Button>
       <UiFold v-if="about.broken" title="断了怎么办"><ConnectorSteps :steps="about.broken" /></UiFold>
       <UiFold v-if="about.faq?.length" title="常见问题"><p v-for="[question, answer] in about.faq" :key="question"><b>{{ question }}</b> {{ answer }}</p></UiFold>
     </template>
@@ -69,17 +68,17 @@ onMounted(() => go(at.value))
     <template v-if="!done">
       <div v-if="about.ways && !at" class="flow__ways">
         <span>{{ about.ways_title }}</span>
-        <UiTabs v-if="about.ways.length < 3" :tabs="about.ways.map((one, index) => ({ key: String(index), label: one.name }))" :model-value="String(way)" :aria-label="about.ways_title" @update:model-value="way = Number($event)" />
-        <select v-else v-model="way" :aria-label="about.ways_title"><option v-for="(one, index) in about.ways" :key="one.name" :value="index">{{ one.name }}</option></select>
+        <TabButtons v-if="about.ways.length < 3" :options="about.ways.map((one, index) => ({ value: String(index), label: one.name }))" :model-value="String(way)" :aria-label="about.ways_title" @update:model-value="way = Number($event)" />
+        <Select v-else size="md" variant="outline" :options="about.ways.map((one, index) => ({ value: index, label: one.name }))" :model-value="way" :aria-label="about.ways_title" @update:model-value="way = Number($event)" />
       </div>
-      <p v-if="tip && !at">{{ tip.t }} <UiButton v-if="tip.link" :href="tip.link[1]" target="_blank" rel="noopener">{{ tip.link[0] }}</UiButton></p>
+      <p v-if="tip && !at">{{ tip.t }} <Button v-if="tip.link" variant="ghost" size="xs" :href="tip.link[1]" icon-right="lucide-arrow-right">{{ tip.link[0] }}</Button></p>
       <ConnectorSteps :steps="steps.slice(at, at + 1)" :setup="setup" @saved="saved" />
       <IntakeGroups v-if="linked && row?.groups && at === groupsAt" :channel="about.key" :groups="row.groups" :can-edit="canEdit" @changed="data.refresh()" />
       <p v-if="waiting && at >= groupsAt" role="status">正在等您发的这一条，收到了这里会说…</p>
       <footer>
-        <UiButton v-if="at < steps.length - 1 && (at !== keyAt || linked)" :variant="at === keyAt ? 'secondary' : 'primary'" @click="move(at + 1)">{{ at === keyAt ? '不换，下一步' : '做好了，下一步' }}</UiButton>
-        <UiButton v-if="at" variant="link" @click="move(at - 1)">上一步</UiButton>
-        <UiButton variant="link" @click="emit('close')">先放着</UiButton>
+        <Button v-if="at < steps.length - 1 && (at !== keyAt || linked)" :variant="at === keyAt ? 'outline' : 'solid'" size="md" @click="move(at + 1)">{{ at === keyAt ? '不换，下一步' : '做好了，下一步' }}</Button>
+        <Button v-if="at" variant="ghost" size="xs" @click="move(at - 1)">上一步</Button>
+        <Button variant="ghost" size="xs" @click="emit('close')">先放着</Button>
       </footer>
     </template>
     <template v-else>
@@ -89,9 +88,9 @@ onMounted(() => go(at.value))
       <MailboxList v-if="about.key === 'mail' && canFill" @changed="data.refresh()" />
       <p v-if="canStop">想停：点“停用”，或者跟我说一声。{{ about.off }}</p>
       <footer>
-        <UiButton v-if="item.state === 'off' && canEdit" variant="primary" :disabled="Boolean(busy)" @click="on">{{ about.block === 'pack' ? '打开' : '重新打开' }}</UiButton>
-        <UiButton v-if="canStop" @click="off">停用</UiButton>
-        <UiButton v-if="canFill && steps.length" variant="link" @click="move(0)">{{ about.key === 'mail' ? '再加一个邮箱' : linked ? '换钥匙' : '重新接上' }}</UiButton>
+        <Button v-if="item.state === 'off' && canEdit" variant="solid" size="md" :disabled="Boolean(busy)" @click="on">{{ about.block === 'pack' ? '打开' : '重新打开' }}</Button>
+        <Button v-if="canStop" variant="outline" size="md" @click="off">停用</Button>
+        <Button v-if="canFill && steps.length" variant="ghost" size="xs" @click="move(0)">{{ about.key === 'mail' ? '再加一个邮箱' : linked ? '换钥匙' : '重新接上' }}</Button>
       </footer>
     </template>
   </section>
@@ -109,7 +108,6 @@ onMounted(() => go(at.value))
 .flow__bar i { flex: 1; height: 3px; border-radius: 2px; background: var(--ds-line); }
 .flow__bar i.on { background: var(--ds-accent); }
 .flow__ways { display: grid; justify-items: start; gap: var(--ds-space-2); }
-.flow select { max-width: 100%; min-height: 36px; padding: 0 var(--ds-space-2); border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; }
 /* 一次只有一步，圆圈里的序号和里层的框都省掉。 */
 .flow > :deep(.steps li) { grid-template-columns: minmax(0, 1fr); }
 .flow > :deep(.steps li::before) { display: none; }

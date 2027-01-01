@@ -14,7 +14,7 @@ allowed-tools: list_documents count_documents get_document call_method
 
 ## 哪些没核销
 - 未结发票：`outstanding_amount != 0`。
-- 未分配的收付款：读 `Payment Entry`（`docstatus = 1`）的 `unallocated_amount`。
+- 未分配的收付款：读 `Payment Entry`（`docstatus = 1`）的 `unallocated_amount`；挂在订单上的定金不在里面，看 `references` 里挂着订单的行。
 - 一张发票被哪些收付款核了：`get_document` 取收付款，看 `references` 子表。
 
 ## 对账口径

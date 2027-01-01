@@ -109,19 +109,9 @@ class Settings(BaseSettings):
     agent_model: str = Field(default="gpt-6.2-sol", validation_alias="BIZHUB_AGENT_MODEL")
     # 看图（CLIProxy 盲读/回退）；不填跟主模型。
     agent_visual_model: str | None = Field(default=None, validation_alias="BIZHUB_AGENT_VISUAL_MODEL")
-    business_agent_wechat_visual_provider: str = Field(
-        default="cliproxy",
-        validation_alias="BIZHUB_BUSINESS_AGENT_WECHAT_VISUAL_PROVIDER",
-    )
     business_agent_wechat_visual_model: str = Field(
         default="",  # 空＝型号表里 Kimi 的第一个，见 agent_model_routing.kimi_model
         validation_alias="BIZHUB_BUSINESS_AGENT_WECHAT_VISUAL_MODEL",
-    )
-    business_agent_wechat_visual_fallback_enabled: bool = Field(
-        default=True,
-        validation_alias=(
-            "BIZHUB_BUSINESS_AGENT_WECHAT_VISUAL_FALLBACK_ENABLED"
-        ),
     )
     kimi_code_api_key: str = Field(
         default="",
@@ -324,7 +314,7 @@ class Settings(BaseSettings):
     )
     worktool_supervisor_allowed_room_types: str = Field(default="2", validation_alias="WORKTOOL_SUPERVISOR_ALLOWED_ROOM_TYPES")
     worktool_supervisor_allowed_event_types: str = Field(
-        default="outbound_reply,resident_ai_attention_reply,ai_patrol_escalation,manual_daily_report,morning_brief,morning_attendance,evening_brief,runtime_alert",
+        default="outbound_reply,resident_ai_attention_reply,ai_patrol_escalation,manual_daily_report,morning_brief,morning_attendance,evening_brief,runtime_alert,tax_fetch,mail_watch",
         validation_alias="WORKTOOL_SUPERVISOR_ALLOWED_EVENT_TYPES",
     )
     worktool_supervisor_confirmed_wechat_titles: str = Field(
@@ -415,7 +405,6 @@ class Settings(BaseSettings):
     erpnext_duty_task_user: str = Field(default="", validation_alias="ERPNEXT_DUTY_TASK_USER")
     erpnext_readonly_db_url: str = Field(default="", validation_alias="ERPNEXT_READONLY_DB_URL", repr=False)
     erpnext_company: str = Field(default="", validation_alias="ERPNEXT_COMPANY")
-    erpnext_expense_account: str = Field(default="", validation_alias="ERPNEXT_EXPENSE_ACCOUNT")
     erpnext_bank_account: str = Field(default="", validation_alias="ERPNEXT_BANK_ACCOUNT")
     # 写账时记 ERPNext 原生待办（ToDo）派给哪个账号：所有者在 ERPNext 里的账号。没配就记待办不派人。
     erpnext_reminder_user: str = Field(default="", validation_alias="ERPNEXT_REMINDER_USER")
@@ -690,11 +679,6 @@ class Settings(BaseSettings):
     @property
     def group_list(self) -> list[str]:
         return [g.strip() for g in self.wechat_groups.split(",") if g.strip()]
-
-    @property
-    def ops_attention_scope(self) -> str:
-        """The Resident AI scope: the ops attention route's leaf segment."""
-        return self.ops_attention_route.strip().strip("/").rsplit("/", 1)[-1]
 
     @property
     def clawbot_recipient_list(self) -> list[str]:

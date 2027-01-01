@@ -1,8 +1,8 @@
 <script setup lang="ts">
+import { Badge, Button } from 'frappe-ui'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { erpnextBoot } from '@/erpnext/session'
 import { computed } from 'vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import { sayDay, useViewList } from '@/erpnext/documents'
 import { fmtNumber, sayUom } from '@/utils/salesDisplay'
 import type { Movement } from '@/erpnext/consumables'
@@ -37,13 +37,13 @@ defineExpose({ refresh: () => moves.reload() })
           <span class="inv-row__date">{{ sayDay(row.posting_date) }}</span>
           <span>{{ itemNames[row.item_code] || '物料' }}</span>
           <span>
-            <UiTag v-if="row.voucher_type === 'Stock Reconciliation'" meaning="notice">盘点</UiTag>
-            <UiTag v-else :meaning="row.actual_qty > 0 ? 'done' : 'plan'">{{ row.actual_qty > 0 ? '入库' : '出库' }}</UiTag>
+            <Badge v-if="row.voucher_type === 'Stock Reconciliation'" theme="amber">盘点</Badge>
+            <Badge v-else :theme="row.actual_qty > 0 ? 'green' : 'blue'">{{ row.actual_qty > 0 ? '入库' : '出库' }}</Badge>
           </span>
           <span class="inv-num">{{ fmtNumber(row.actual_qty, 3) }} {{ sayUom(row.stock_uom) }}</span>
         </button>
       </li>
     </ul>
-    <button v-if="moves.data && moves.hasNextPage" type="button" class="inv-more-rows" :disabled="moves.loading" @click="moves.next()">再看更早的流水</button>
+    <Button variant="ghost" size="xs" v-if="moves.data && moves.hasNextPage" :disabled="moves.loading" @click="moves.next()">再看更早的流水</Button>
   </ReadBlock>
 </template>

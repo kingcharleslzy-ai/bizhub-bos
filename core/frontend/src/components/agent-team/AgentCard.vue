@@ -4,7 +4,9 @@
 // 12-09 详情卡巡检从规则地图点进来，这张卡露出 part_ref、tomorrow_plan 等一串程序词。
 // 改主备模型和思考等级只给所有者账号；保存后当场回读。补的几句存成“（只给某某）”的规矩，“定制 → 规则”里也看得到。
 import { computed, ref, watch } from 'vue'
-import { toast } from 'frappe-ui'
+import { Badge, Button, Combobox, TabButtons, Textarea, toast } from 'frappe-ui'
+import { returnFocus } from '@/utils/returnFocus'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import { snapshotClock } from '@bizhub-shared/snapshotFreshness'
 import { useSupervisorStore } from '@/composables/useSupervisorStore'
 import AssistantHead from './AssistantHead.vue'
@@ -13,10 +15,8 @@ import { askMay } from '@/erpnext/rights'
 import { saveOfficial } from '@/erpnext/write/official'
 import CustomizeField from '../customize/CustomizeField.vue'
 import { savedToast } from '../customize/savedToast'
-import UiButton from '../ui/UiButton.vue'
 import UiCard from '../ui/UiCard.vue'
 import UiFold from '../ui/UiFold.vue'
-import UiTag from '../ui/UiTag.vue'
 import UiEmpty from '../ui/UiEmpty.vue'
 import {
   resetAgentRoute, saveAgentRoute,
@@ -192,46 +192,28 @@ async function saveAll() {
     <CustomizeField label="管什么"><p>{{ agent.duty }}</p></CustomizeField>
     <CustomizeField label="自己会做的事"><p>{{ agent.trigger || '没有，等人找它' }}</p></CustomizeField>
     <CustomizeField v-if="leads" label="谁能找它"><p>老板</p></CustomizeField>
-    <CustomizeField label="照哪些规矩"><p><UiButton variant="link" :to="{ path: '/customize/rules', query: { who: agent.agent_id } }">一条条看</UiButton></p></CustomizeField>
+    <CustomizeField label="照哪些规矩"><p><Button variant="ghost" size="xs" :route="{ path: '/customize/rules', query: { who: agent.agent_id } }" icon-right="lucide-arrow-right">一条条看</Button></p></CustomizeField>
     <CustomizeField v-if="noteReady" label="再补充几句" for="agent-note">
-      <textarea id="agent-note" v-model="note" :disabled="saving" placeholder="比如：回答我时先说结论"></textarea>
+      <Textarea id="agent-note" v-model="note" size="md" variant="outline" :disabled="saving" placeholder="比如：回答我时先说结论" />
     </CustomizeField>
     <CustomizeField label="用哪个模型">
       <UiFold v-if="canEdit && routeView.switchable" :title="routeText(routeView)" note="换" class="agent-card__model">
         <label class="agent-card__field">
           <span>主模型</span>
-          <select v-model="draftPrimary" aria-label="主模型">
-            <optgroup v-for="group in optionGroups" :key="group.region" :label="group.region">
-              <option v-for="option in group.items" :key="option.model_id" :value="option.model_id" :disabled="option.selectable === false">{{ optionText(option) }}</option>
-            </optgroup>
-          </select>
+          <Combobox v-model="draftPrimary" trigger="button" @update:open="returnFocus" size="md" variant="outline" aria-label="主模型" placeholder="选一个模型" empty-text="没有这个模型"
+            :options="optionGroups.map((group) => ({ group: group.region, options: group.items.map((option) => ({ value: option.model_id, label: optionText(option), disabled: option.selectable === false })) }))" />
         </label>
         <label class="agent-card__field">
           <span>备用模型</span>
-          <select v-model="draftFallback" aria-label="备用模型">
-            <option value="">不设备用</option>
-            <optgroup v-for="group in optionGroups" :key="group.region" :label="group.region">
-              <option v-for="option in group.items" :key="option.model_id" :value="option.model_id" :disabled="option.selectable === false || option.model_id === draftPrimary">{{ optionText(option) }}</option>
-            </optgroup>
-          </select>
+          <Combobox v-model="draftFallback" trigger="button" @update:open="returnFocus" size="md" variant="outline" aria-label="备用模型" placeholder="不设备用" empty-text="没有这个模型"
+            :options="[{ value: '', label: '不设备用' }, ...optionGroups.map((group) => ({ group: group.region, options: group.items.map((option) => ({ value: option.model_id, label: optionText(option), disabled: option.selectable === false || option.model_id === draftPrimary })) }))]" />
         </label>
         <div class="agent-card__field">
-          <span id="agent-effort-label">思考等级</span>
-          <div
-            v-if="canSwitchEffort && activeEffortOptions.length"
-            class="agent-card__seg"
-            :style="{ '--effort-cols': activeEffortOptions.length }"
-            role="radiogroup"
-            aria-labelledby="agent-effort-label"
-          >
-            <label v-for="item in activeEffortOptions" :key="item.key">
-              <input v-model="draftEffort" type="radio" name="agent-effort" :value="item.key" />
-              <b>{{ item.label }}</b>
-            </label>
-          </div>
+          <span>思考等级</span>
+          <TabButtons v-if="canSwitchEffort && activeEffortOptions.length" v-model="draftEffort" fluid aria-label="思考等级" :options="activeEffortOptions.map((item) => ({ value: item.key, label: item.label }))" />
           <b v-else class="agent-card__value">{{ effortName(currentEffort) }}</b>
         </div>
-        <UiButton v-if="routeView.customized" variant="link" :disabled="saving" @click="restore">换回默认模型</UiButton>
+        <Button v-if="routeView.customized" variant="ghost" size="xs" :disabled="saving" @click="restore">换回默认模型</Button>
         <p v-if="routeView.customized" class="agent-card__hint">
         {{ whenText(routeView.updated_at, today) }} {{ routeView.updated_by || '所有者' }}改过 · 默认 {{ routeView.default_primary_model }}{{ routeView.default_fallback_model ? ` / ${routeView.default_fallback_model}` : '' }}{{ routeView.default_reasoning_effort ? ` · ${effortName(routeView.default_reasoning_effort)}` : '' }}
         </p>
@@ -240,7 +222,7 @@ async function saveAll() {
       <p v-if="readback" class="agent-card__readback" role="status">{{ readback }}</p>
     </CustomizeField>
     <div v-if="noteReady || (canEdit && routeView.switchable)" class="agent-card__actions">
-      <UiButton variant="primary" :disabled="saving || (dirty ? Boolean(problem) : !noteDirty)" @click="saveAll">{{ saving ? '正在保存…' : '保存' }}</UiButton>
+      <Button variant="solid" size="md" :disabled="saving || (dirty ? Boolean(problem) : !noteDirty)" @click="saveAll">{{ saving ? '正在保存…' : '保存' }}</Button>
       <span v-if="problem && dirty" class="agent-card__problem">{{ problem }}</span>
     </div>
   </UiCard>
@@ -261,7 +243,7 @@ async function saveAll() {
         <div><dt>平均一次</dt><dd>{{ msText(usage.week.avg_ms) }}</dd></div>
       </dl>
       <ul v-if="readiness.length" class="agent-card__ready" aria-label="就绪">
-        <li v-for="step in readiness" :key="step.label"><UiTag :meaning="step.meaning" quiet>{{ step.label }}{{ step.text }}</UiTag></li>
+        <li v-for="step in readiness" :key="step.label"><Badge :theme="tagTheme[step.meaning]" variant="ghost">{{ step.label }}{{ step.text }}</Badge></li>
       </ul>
     </section>
 
@@ -275,7 +257,7 @@ async function saveAll() {
         <UiEmpty v-else-if="!profile.tools.length" text="不用工具" />
         <ul v-else class="agent-card__list">
           <li v-for="tool in profile.tools" :key="tool.name">
-            <div><strong>{{ tool.label }}</strong><UiTag :meaning="tool.access === '只读' ? 'info' : 'notice'" quiet>{{ tool.access }}</UiTag></div>
+            <div><strong>{{ tool.label }}</strong><Badge :theme="tool.access === '只读' ? 'gray' : 'amber'" variant="ghost">{{ tool.access }}</Badge></div>
           </li>
         </ul>
         <template v-if="profile?.records.length">
@@ -290,7 +272,7 @@ async function saveAll() {
         <template v-else>
           <ol v-if="profile.memory.items.length" class="agent-card__list">
             <li v-for="item in profile.memory.items" :key="item.event_id">
-              <div><UiTag :meaning="item.truth_zh.startsWith('只留') ? 'info' : 'done'" quiet>{{ item.truth_zh }}</UiTag><span class="agent-card__muted">{{ whenText(item.at, today) }}</span></div>
+              <div><Badge :theme="item.truth_zh.startsWith('只留') ? 'gray' : 'green'" variant="ghost">{{ item.truth_zh }}</Badge><span class="agent-card__muted">{{ whenText(item.at, today) }}</span></div>
               <p v-for="change in item.changes" :key="change.field">
                 {{ rowOf(change.field) }}读成 <b>{{ change.value }}</b><span v-if="change.before" class="agent-card__muted">（原来 {{ change.before }}）</span>
               </p>
@@ -338,13 +320,6 @@ async function saveAll() {
 .agent-card__field { display: grid; grid-template-columns: 5em minmax(0, 1fr); align-items: center; gap: var(--ds-space-3); }
 .agent-card__field > span { color: var(--ds-secondary); }
 .agent-card__value { font-weight: var(--ds-weight-medium); }
-.agent-card__seg { display: grid; grid-template-columns: repeat(var(--effort-cols, 4), minmax(0, 1fr)); overflow: hidden; border: 1px solid var(--ds-line); border-radius: var(--ds-radius); }
-.agent-card__seg label { position: relative; display: grid; min-height: 34px; border-left: 1px solid var(--ds-line); cursor: pointer; }
-.agent-card__seg label:first-child { border-left: 0; }
-.agent-card__seg input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
-.agent-card__seg b { display: grid; place-items: center; font-weight: var(--ds-weight-regular); }
-.agent-card__seg input:checked + b { background: var(--ds-accent); color: var(--ds-accent-contrast); }
-.agent-card__seg input:focus-visible + b { outline: 2px solid var(--ds-text); outline-offset: -3px; }
 .agent-card__hint { margin: 0; color: var(--ds-secondary); font-size: var(--ds-fs-caption); line-height: 1.6; }
 .agent-card__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-3); padding-top: var(--ds-space-3); border-top: 1px solid var(--ds-line); }
 .agent-card__problem { margin: 0; color: var(--ds-danger); font-size: var(--ds-fs-caption); }
@@ -354,7 +329,7 @@ async function saveAll() {
 .agent-card__more h4 { margin: var(--ds-space-2) 0 0; font-size: var(--ds-fs-caption); font-weight: var(--ds-weight-medium); }
 .agent-card__more, .agent-card__model { font-size: var(--ds-fs-caption); }
 .agent-card__model :deep(.ui-fold__body) { display: grid; justify-items: stretch; gap: var(--ds-space-2); }
-.agent-card__model :deep(.ui-button) { justify-self: start; }
+.agent-card__model :is(a, button) { justify-self: start; }
 .agent-card__model :deep(summary) { min-height: 32px; font-size: var(--ds-fs-body); }
 .agent-card__list { display: grid; gap: var(--ds-space-2); margin: 0; padding: 0; list-style: none; }
 .agent-card__list li { display: grid; gap: 2px; }

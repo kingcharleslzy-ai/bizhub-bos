@@ -2,10 +2,10 @@
 // 物流菜单里的“异常”：进异常和关注工作台，预先筛好物流（所有者 11-23 定，各模块异常页合成一页）。
 // 物流自己的处理动作“这是私人件”照老物流异常页保留：对“寄出/收到没对上业务”和“顺丰运单缺业务说明”的运单，
 // 按待办挂着的那张 ERPNext 运单（单据名）确认后标为私人件；后台标完会按编号关掉这条物流待办。
+import { Button } from 'frappe-ui'
 import { ref } from 'vue'
 import { markLogisticsShipmentNonBusiness } from '@/api'
 import AttentionWorkbench from '@/components/attention/AttentionWorkbench.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import { requestCardAction } from '@/composables/useCardActions'
 import type { AttentionItem } from '@/erpnext/attention'
 
@@ -73,9 +73,9 @@ async function markPrivate(item: AttentionItem, refresh: () => Promise<unknown>)
       <p v-if="message" class="logistics-anomaly-result" :class="{ failed }" role="status">{{ message }}</p>
     </template>
     <template #item-actions="{ item, refresh }">
-      <UiButton v-if="item && waybillOf(item)" :disabled="marking === waybillOf(item)" @click="markPrivate(item, refresh)">
+      <Button v-if="item && waybillOf(item)" variant="outline" size="md" :disabled="marking === waybillOf(item)" @click="markPrivate(item, refresh)">
         {{ marking === waybillOf(item) ? '确认中' : '这是私人件' }}
-      </UiButton>
+      </Button>
     </template>
   </AttentionWorkbench>
 </template>

@@ -1,10 +1,10 @@
 <script setup lang="ts">
 // 单子认出来以后（规则页最后一步点开）：认得清的直接记，还是先给老板看（所有者 12-24 点头）。先定这一种单，再给一个“每种单都这样”。
+import { Button, Radio, RadioGroup } from 'frappe-ui'
 import { computed, ref } from 'vue'
 import { publishPageWrite, setReaderWriteModes, type ReaderWriteModes } from '../../api'
 import { errorText } from '../connectors/connectors'
 import { desktopDeskRole } from '../settings/settingsSurface'
-import UiButton from '../ui/UiButton.vue'
 import { recordTypeName } from '../wechat-workbench/workbenchUtils'
 import { savedToast } from './savedToast'
 
@@ -41,24 +41,14 @@ async function save(direct: boolean, every: boolean) {
 </script>
 
 <template>
-  <fieldset :disabled="!canEdit || busy">
-    <label v-for="choice in CHOICES" :key="choice.title">
-      <input type="radio" name="read-then-record" :checked="now === choice.direct" @click.prevent="save(choice.direct, !mode)" />
-      <span><b>{{ choice.title }}</b><small>{{ choice.note }}</small></span>
-    </label>
-  </fieldset>
-  <UiButton v-if="canEdit && mode && uneven" :disabled="busy" @click="save(mode.direct, true)">每种单都这样</UiButton>
+  <RadioGroup size="md" :model-value="now ?? undefined" :disabled="!canEdit || busy" aria-label="认出来以后怎么记" @update:model-value="save(Boolean($event), !mode)">
+    <Radio v-for="choice in CHOICES" :key="choice.title" :value="choice.direct" :label="choice.title" :description="choice.note" />
+  </RadioGroup>
+  <Button v-if="canEdit && mode && uneven" variant="outline" size="md" :disabled="busy" @click="save(mode.direct, true)">每种单都这样</Button>
   <p v-if="read.blocked && now !== false" class="is-bad">现在读出来的单都停着等您点，没有直接记。{{ read.blocked }}</p>
   <p v-if="failed" class="is-bad" role="alert">{{ failed }}</p>
 </template>
 
 <style scoped>
-fieldset { display: grid; gap: var(--ds-space-4); min-width: 0; margin: 0; padding: 0; border: 0; }
-label { display: flex; align-items: flex-start; gap: var(--ds-space-3); cursor: pointer; }
-fieldset:disabled label { cursor: default; }
-input { flex: none; margin: 3px 0 0; accent-color: var(--ds-text); }
-span { display: grid; gap: 2px; min-width: 0; }
-b { font-size: var(--ds-fs-body); font-weight: var(--ds-weight-medium); }
-small { color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .is-bad { margin: 0; color: var(--ds-danger); }
 </style>

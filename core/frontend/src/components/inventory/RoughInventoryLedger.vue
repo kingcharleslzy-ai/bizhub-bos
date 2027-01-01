@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { Badge, Button, Select, TabButtons } from 'frappe-ui'
+import { tagCategoryStyle } from '@/components/ui/tagMeaning'
 import { PRODUCTION_PAGE_CONFIG, OBJECT_PROFILE_LABELS } from '@bizhub-desktop-profile/pageConfig'
 import { computed, toRef } from 'vue'
 import { tagCategoryOfText } from '@bizhub-shared/businessIcons'
@@ -8,9 +10,7 @@ import MonthFoldList from '@/components/MonthFoldList.vue'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import UiNumberOrigin from '@/components/ui/UiNumberOrigin.vue'
 import NumberOriginDrawer from '@/components/ui/NumberOriginDrawer.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
 import { useStockNumberOrigin } from '@/erpnext/numberOrigin'
-import UiTag from '@/components/ui/UiTag.vue'
 import { groupByMonth } from '@/composables/useMonthFold'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { batchLabel, batchNote, useBatchBalances, useBatchSize, useBatches, useGroupItems, useItemBalances, usePageWarehouses } from '@/erpnext/inventory'
@@ -62,22 +62,22 @@ const batchBalances = computed(() => {
 // 一个品类一个页签（照货品名认品类，同老页）：同一品类在 ERPNext 里可能有几个货品（搬迁带来的同名货品），合在一个页签里。
 const categoryOf = (item: { name: string; item_name: string }) => tagCategoryOfText(item.item_name) || item.item_name
 const segments = computed(() => [
-  ...[...new Set(itemList.value.filter((item) => item.has_batch_no).map(categoryOf))].map((label) => ({ key: label, label })),
-  ...cfg.warehouses.filter((row) => row.counted === false).map((row) => ({ key: `wh:${row.warehouse}`, label: row.label })),
+  ...[...new Set(itemList.value.filter((item) => item.has_batch_no).map(categoryOf))].map((label) => ({ value: label, label })),
+  ...cfg.warehouses.filter((row) => row.counted === false).map((row) => ({ value: `wh:${row.warehouse}`, label: row.label })),
 ])
 const segmentItems = computed(() => new Set(itemList.value.filter((item) => categoryOf(item) === segment.value).map((item) => item.name)))
 const segment = computed(() => {
   const legacy = current('section')
   const key = current('tab') || current('kind') || legacy.replace(/-rough$/, '')
-  return segments.value.find((tab) => tab.key === key || tab.label.toUpperCase() === key.toUpperCase()
-    || (key === 'scrap' && tab.key.startsWith('wh:')))?.key || segments.value[0]?.key || ''
+  return segments.value.find((tab) => tab.value === key || tab.label.toUpperCase() === key.toUpperCase()
+    || (key === 'scrap' && tab.value.startsWith('wh:')))?.value || segments.value[0]?.value || ''
 })
 const selectedPlace = computed(() => cfg.warehouses.find((row) => `wh:${row.warehouse}` === segment.value))
 const viewOptions = [
-  { key: 'stock', label: '在库' }, { key: 'flow', label: '流水' },
-  ...(cfg.lifecycle ? lifecycleOptions.map((option) => ({ key: option.value, label: option.label })) : []),
+  { value: 'stock', label: '在库' }, { value: 'flow', label: '流水' },
+  ...(cfg.lifecycle ? lifecycleOptions.map((option) => ({ value: option.value, label: option.label })) : []),
 ]
-const view = computed(() => viewOptions.find((option) => option.key === current('view'))?.key || 'stock')
+const view = computed(() => viewOptions.find((option) => option.value === current('view'))?.value || 'stock')
 const status = computed(() => lifecycleOptions.find((option) => option.value === view.value)?.value)
 const size = computed(() => {
   const raw = current('size')
@@ -143,15 +143,13 @@ const showCount = computed(() => current('count') === '1')
     @open-calc="update({ calc: '1' })" @close-calc="update({ calc: undefined })" refresh :refreshing="refreshing" @refresh="refresh">
     <template #filters>
       <template v-if="!search">
-        <UiTabs v-if="segments.length" :tabs="segments" :model-value="segment" :aria-label="`${cfg.title}类别`" @update:model-value="update({ tab: $event, kind: undefined, section: undefined, sel: undefined })" />
-        <UiTabs :tabs="viewOptions" :model-value="view" :aria-label="`${cfg.title}查法`" @update:model-value="update({ view: $event, sel: undefined })" />
+        <TabButtons v-if="segments.length" :options="segments" :model-value="segment" :aria-label="`${cfg.title}类别`" @update:model-value="update({ tab: $event, kind: undefined, section: undefined, sel: undefined })" />
+        <TabButtons :options="viewOptions" :model-value="view" :aria-label="`${cfg.title}查法`" @update:model-value="update({ view: $event, sel: undefined })" />
       </template>
     </template>
     <template v-if="!search && view === 'stock' && cfg.furnaceSizes?.length" #filters-main>
-      <select :aria-label="PRODUCTION_PAGE_CONFIG.stationType" :value="size" @change="update({ size: ($event.target as HTMLSelectElement).value })">
-        <option value="">全部{{ PRODUCTION_PAGE_CONFIG.stationType }}</option>
-        <option v-for="entry in cfg.furnaceSizes" :key="entry.value" :value="entry.value">{{ entry.label }}</option>
-      </select>
+      <Select size="md" variant="outline" :aria-label="PRODUCTION_PAGE_CONFIG.stationType" :model-value="size" :placeholder="`全部${PRODUCTION_PAGE_CONFIG.stationType}`" @update:model-value="update({ size: String($event || '') })"
+        :options="[{ value: '', label: `全部${PRODUCTION_PAGE_CONFIG.stationType}` }, ...cfg.furnaceSizes]" />
       <ReadBlock v-if="runs && size" :reads="runs" :label="PRODUCTION_PAGE_CONFIG.stationType" />
     </template>
     <template #filters-end>
@@ -171,7 +169,7 @@ const showCount = computed(() => current('count') === '1')
               <li v-for="row in group.rows" :key="row.batch.name">
                 <button type="button" class="inv-row inventory-rough-row" @click="update({ sel: row.batch.name })">
                   <span class="inv-row__date">{{ row.date || '未记录' }}</span>
-                  <span><UiTag :category="tagCategoryOfText(row.batch.item_name)">{{ tagCategoryOfText(row.batch.item_name) || row.batch.item_name }}</UiTag> <strong>{{ row.label }}</strong> <UiTag v-if="row.size">{{ row.size }}</UiTag><small v-if="row.note" class="inventory-row-note">{{ row.note }}</small></span>
+                  <span><Badge variant="outline" :style="tagCategoryStyle(tagCategoryOfText(row.batch.item_name))">{{ tagCategoryOfText(row.batch.item_name) || row.batch.item_name }}</Badge> <strong>{{ row.label }}</strong> <Badge v-if="row.size">{{ row.size }}</Badge><small v-if="row.note" class="inventory-row-note">{{ row.note }}</small></span>
                   <span>{{ row.places.map((place) => place.label).join('、') || (balances.error || !warehouses.data || !balances.data ? '结存未读到' : '这些仓库无结存') }}</span>
                   <span class="inv-num">{{ quantityText([row]) || '—' }}</span>
                 </button>
@@ -201,13 +199,12 @@ const showCount = computed(() => current('count') === '1')
         <p>按批次结存和入库月展示。{{ PRODUCTION_PAGE_CONFIG.scrap }}库另列。</p>
         <ul v-if="!selectedPlace">
           <li v-for="choice in cfg.furnaceSizes" :key="choice.value" class="inventory-detail-line">
-            <button type="button" class="inv-text-button" @click="update({ size: choice.value, calc: undefined })">{{ choice.label }}</button>
+            <Button variant="ghost" size="xs" @click="update({ size: choice.value, calc: undefined })">{{ choice.label }}</Button>
             <strong>{{ rows.filter((row) => sizeOf(row.batch) === choice.value).length }} {{ piece }}</strong>
           </li>
         </ul>
-        <RouterLink class="inv-text-button" to="/processing/monthly">按月领料和出片</RouterLink>
-        <span aria-hidden="true"> · </span>
-        <button v-if="groupsForCount.length" class="inv-text-button" type="button" @click="update({ count: showCount ? undefined : '1' })">看最近盘点对照</button>
+        <Button variant="ghost" size="xs" route="/processing/monthly" icon-right="lucide-arrow-right">按月领料和出片</Button>
+        <Button v-if="groupsForCount.length" variant="ghost" size="xs" @click="update({ count: showCount ? undefined : '1' })">看最近盘点对照</Button>
         <StocktakeComparison v-if="showCount && groupsForCount.length" :key="segment" :groups="groupsForCount" :date="date"
           :batch-names="rows.map((row) => row.batch.name)" :piece="piece" details />
       </section>

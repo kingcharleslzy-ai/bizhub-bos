@@ -96,25 +96,14 @@ export interface AdvancePayment {
  *  为什么不直接用收款单的“未分配金额”：它只随收款单自己的挂接变；用日记账把收款冲掉（抵账、转期初）时，
  *  ERPNext 只在台账里记一笔冲到这张收款单上，收款单的未分配金额不动，卡上就会把已经冲掉的钱还算成预收
  *  （某客户 4-22 的 59,000 和 8-06 的 24,741 在 12-06 用抵账凭证冲掉后仍列在预收里，总欠款却是对的，12-08 真人验收发现）。
+ *  挂在订单上的定金未分配金额是 0、台账里照样剩着，开票才冲掉，也在这里列出来（#5367）。所以先读台账，再读还剩钱的那几张。
  *  供应商的预付同一个算法（partyType 传 Supplier）：台账里付款也记负数，冲到它上面的记正数（12-14 正式站只读核过）。 */
 export function useAdvancePayments(customer: () => string, partyType: 'Customer' | 'Supplier' = 'Customer') {
   const supplier = partyType === 'Supplier'
-  const payments = useList<AdvancePayment>({
-    doctype: 'Payment Entry',
-    fields: ['name', 'posting_date', 'paid_amount', 'unallocated_amount', 'reference_no', 'mode_of_payment'],
-    filters: () => ({
-      party_type: partyType, party: customer(), company: company(), payment_type: supplier ? 'Pay' : 'Receive',
-      docstatus: 1, unallocated_amount: ['>', 0],
-    }) as never,
-    orderBy: 'posting_date asc',
-    limit: 1000,
-    immediate: false,
-    cacheKey: ['desktop-advance-payments', partyType, company(), customer()],
-  })
   // 台账里挂在各张收款单名下的合计：收款记负数，冲到它上面的日记账、挂接记正数，剩下的负数就是还没冲掉的。
   const ledger = useList<{ against_voucher_no: string; remaining: number }>({
     doctype: 'Payment Ledger Entry',
-    fields: ['against_voucher_no', { SUM: 'amount', as: 'remaining' }],
+    fields: ['against_voucher_no', { SUM: 'amount_in_account_currency', as: 'remaining' }],
     filters: () => ({
       company: company(), party_type: partyType, party: customer(), account_type: supplier ? 'Payable' : 'Receivable',
       against_voucher_type: 'Payment Entry', delinked: 0,
@@ -124,18 +113,28 @@ export function useAdvancePayments(customer: () => string, partyType: 'Customer'
     immediate: false,
     cacheKey: ['desktop-advance-ledger', partyType, company(), customer()],
   })
+  const open = computed(() => new Map((ledger.data || []).map((row) => [row.against_voucher_no, -Number(row.remaining || 0)] as const).filter(([, left]) => left > 0.005)))
+  const payments = useList<AdvancePayment>({
+    doctype: 'Payment Entry',
+    fields: ['name', 'posting_date', 'paid_amount', 'unallocated_amount', 'reference_no', 'mode_of_payment'],
+    filters: () => ({
+      party_type: partyType, party: customer(), company: company(), payment_type: supplier ? 'Pay' : 'Receive',
+      docstatus: 1, name: ['in', open.value.size ? [...open.value.keys()] : ['']],
+    }) as never,
+    orderBy: 'posting_date asc',
+    limit: 1000,
+    immediate: false,
+    cacheKey: ['desktop-advance-payments', partyType, company(), customer()],
+  })
   const data = computed<AdvancePayment[] | null>(() => {
     if (!payments.data || !ledger.data) return null
-    const open = new Map(ledger.data.map((row) => [row.against_voucher_no, -Number(row.remaining || 0)]))
-    return payments.data
-      .map((row) => ({ ...row, unallocated_amount: Math.min(Number(row.unallocated_amount), open.get(row.name) ?? 0) }))
-      .filter((row) => row.unallocated_amount > 0.005)
+    return payments.data.map((row) => ({ ...row, unallocated_amount: open.value.get(row.name) ?? 0 })).filter((row) => row.unallocated_amount > 0)
   })
   return reactive({
     data,
     loading: computed(() => Boolean(payments.loading || ledger.loading)),
     error: computed(() => payments.error || ledger.error),
-    reload: () => Promise.all([payments.reload(), ledger.reload()]),
+    reload: () => ledger.reload().then(() => payments.reload()),
   })
 }
 

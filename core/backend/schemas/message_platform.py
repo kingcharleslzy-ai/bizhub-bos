@@ -126,6 +126,7 @@ class WorkItemActionIn(BaseModel):
     note: str | None = Field(default=None, max_length=1000)
     # “改几个数再入账”改了哪几栏：{栏位路径: 新值}，栏位以预览给的 entry.fields 为准。
     edits: dict[str, str | float | None] | None = Field(default=None, max_length=50)
+    expected_modified: str | None = Field(default=None, max_length=64)
     expected_preview_hash: str | None = Field(default=None, max_length=64)
 
 

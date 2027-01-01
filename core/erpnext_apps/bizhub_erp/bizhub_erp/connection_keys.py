@@ -13,6 +13,7 @@ from frappe.utils.password import get_decrypted_password
 
 MODEL_PROVIDERS = ("moonshot", "deepseek", "custom_openai")
 INTAKE_APPS = ("企业微信收单", "飞书收单", "钉钉收单", "微信群收单", "微信群收单私钥")
+LEDGER_APPS = ("柠檬云取票",)  # 账本自己拿来取票的：谁来问都只说“谁哪天填的”，不给钥匙
 
 
 @frappe.whitelist(methods=["GET"])
@@ -28,11 +29,11 @@ def read_keys():
                 found[name] = {"api_key": key, "base_url": row.base_url, "model": (model.model_id or "").removeprefix(f"{name}/"),
                                "vision": info.get("supports_vision"), **_saved(row)}
     if reader or intake:
-        for label in INTAKE_APPS:
+        for label in (*INTAKE_APPS, *LEDGER_APPS):
             row = frappe.db.get_value("Connected App", {"provider_name": label}, ["name", "client_id", "modified", "modified_by"],
                                       as_dict=True, order_by="creation asc")
             if row and (key := _secret("Connected App", row.name, "client_secret")):
-                found[label] = {"client_id": row.client_id, **({"client_secret": key} if intake else {}), **_saved(row)}
+                found[label] = {"client_id": row.client_id, **({"client_secret": key} if intake and label in INTAKE_APPS else {}), **_saved(row)}
     return found
 
 

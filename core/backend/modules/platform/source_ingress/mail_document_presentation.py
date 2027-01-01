@@ -687,7 +687,7 @@ def build_mail_presentation(
                         "quantity_g": plan.get("planned_quantity"),
                         "unit": str(plan.get("planned_unit") or "g"),
                         "requested_delivery_date": str(plan.get("business_date") or ""),
-                        "sales_plan_document_id": plan.get("document_id"),
+                        "sales_plan_document_id": plan.get("erp_docname") or plan.get("document_id"),
                     }
                     for plan in sorted(sales_plans, key=lambda item: str(item.get("source_ref") or ""))
                 ],

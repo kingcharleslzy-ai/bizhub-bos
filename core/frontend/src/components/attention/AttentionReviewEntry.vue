@@ -2,20 +2,20 @@
 // 读单停下来、等人点的一张单（通用版）：缺什么、读到了什么、点哪个，电脑工作台和手机待办同一份。
 // 能改哪几栏、账上有没有这家由后端按这张单现算（待办处理预览的 entry），页面不自己判；记账用点的人本人的账本权限。
 import { computed, reactive, ref, watch } from 'vue'
-import { toast } from 'frappe-ui'
-import UiButton from '@/components/ui/UiButton.vue'
+import { Button, Select, TextInput, toast } from 'frappe-ui'
 import UiDateField from '@/components/ui/UiDateField.vue'
 import UiLinkPicker from '@/components/ui/UiLinkPicker.vue'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import AttentionMessageEvidence from './AttentionMessageEvidence.vue'
 import { linkTargets, type LinkTarget } from '@/erpnext/entry'
-import { actionError, executeAttentionAction, readReviewEntry, type ReviewEntry } from '@/erpnext/attention'
+import { STILL_ASKED, actionError, executeAttentionAction, readReviewEntry, type ReviewEntry } from '@/erpnext/attention'
 
 const props = defineProps<{ itemKey: string }>()
 const emit = defineEmits<{ settled: [] }>()
 
 const entry = ref<ReviewEntry | null>(null)
+const statement = computed(() => Boolean(entry.value?.originals))
 const values = reactive<Record<string, string>>({})
 const codes = reactive<Record<string, string>>({})
 const busy = ref('')
@@ -34,7 +34,7 @@ async function load(keepError = false) {
     if (key !== props.itemKey) return
     entry.value = read
     for (const values_ of [values, codes]) for (const path of Object.keys(values_)) delete values_[path]
-    for (const field of read.fields) (isCode(field) ? codes : values)[field.path] = text(field.value || field.suggested)
+    for (const field of read.fields) (isCode(field) ? codes : values)[field.path] = text(field.value) || text(field.suggested)
   } catch (reason) {
     if (key === props.itemKey) error.value = actionError(reason) || '这张单暂时没读到，请再试一次。'
   }
@@ -44,7 +44,7 @@ watch(() => props.itemKey, () => { entry.value = null; void load() }, { immediat
 const edits = computed(() => Object.fromEntries((entry.value?.fields || []).filter((field) => isCode(field) ? codes[field.path] !== text(field.value)
   : values[field.path] !== text(field.value) || codes[field.path])
   .flatMap((field) => isCode(field) ? [[field.path, codes[field.path] || null]] : [
-    [field.path, field.type === 'number' ? Number(values[field.path]) : values[field.path]?.trim() || null],
+    [field.path, field.sums === 'part' && !values[field.path] ? null : field.type === 'number' ? Number(values[field.path]) : values[field.path]?.trim() || null],
     ...(field.code_path && codes[field.path] ? [[field.code_path, codes[field.path]]] : []),
   ])))
 const isPick = (type: string): type is LinkTarget => (linkTargets as readonly string[]).includes(type)
@@ -52,25 +52,42 @@ const isPick = (type: string): type is LinkTarget => (linkTargets as readonly st
 const creating = computed(() => (entry.value?.unknown || []).filter((row) => !codes[row.name_path]))
 const changed = computed(() => Object.keys(edits.value).length > 0)
 const invalid = computed(() => (entry.value?.fields || []).some((field) => field.type === 'number' && changed.value
-  && values[field.path] !== text(field.value) && !/^-?\d+(\.\d{1,6})?$/.test(values[field.path] || '')))
+  && values[field.path] !== text(field.value) && !(field.sums === 'part' && !values[field.path]) && !/^-?\d+(\.\d{1,6})?$/.test(values[field.path] || '')))
+// 合计对不上时问每行实际多少钱：各行加起来等于合计才能点；读错了改别的栏、不填这几格也行。两句现成的填法后端算好。
+const amounts = computed(() => {
+  const read = (sums: string) => (entry.value?.fields || []).filter((field) => field.sums === sums).map((field) => values[field.path]?.trim() || '')
+  const parts = read('part')
+  const sum = parts.reduce((total, value) => total + Math.round(Number(value) * 100), 0)
+  return entry.value?.answers ? { filled: parts.some(Boolean), blank: parts.includes(''), sum: sum / 100, gap: (Math.round(Number(read('total')[0] || 0) * 100) - sum) / 100 } : null
+})
+const unsettled = computed(() => Boolean(amounts.value && (amounts.value.filled ? amounts.value.gap || amounts.value.blank : !changed.value)))
+// 改了数量、单价、换了订单，前面填的各行金额和两句现成的都是照旧数算的：清掉、不给点，由写账程序拿新数重核。
+const recounts = (path: string) => /\/(qty|rate|rejected_qty|original)$/.test(path)
+const recounted = computed(() => Object.keys(edits.value).some(recounts))
+function retype(path: string) { if (amounts.value && recounts(path)) for (const field of entry.value!.fields) if (field.sums === 'part') values[field.path] = '' }
+function fill(answer: Record<string, number>) { for (const [path, value] of Object.entries(answer)) values[path] = text(value) }
 
 async function settle(action: 'apply_as_is' | 'edit' | 'create_party' | 'ignore_source' | 'reread') {
   if (busy.value) return
   busy.value = action
   error.value = ''
   try {
-    const result = await executeAttentionAction(props.itemKey, action, undefined, action === 'edit' || action === 'create_party' ? edits.value : undefined)
+    const result = await executeAttentionAction(props.itemKey, action, undefined,
+      action === 'edit' || action === 'create_party' ? edits.value : undefined, entry.value?.modified)
     if (result?.status !== 'applied' || !result.readback?.formal_readback_verified) {
       // 待审单跟着改写了的，缺什么重读后在上面；整件撤回的，上面还是旧的，在这里说。对账单再核一遍就是为了往下走，不说没办成。
       const button = entry.value?.confirm ? '' : { apply_as_is: '按原样入账', edit: '按改过的入账', create_party: '建档并记这张单', ignore_source: '不入账', reread: '重读' }[action]
-      error.value = (button && `“${button}”没办成：`) + (result?.status === 'still_blocked' && result.reasons?.join('\n') || '还没记上，缺的写在上面，补好再点一次。')
-      await load(true)
+      const said = result?.status === 'partial_resolution_recorded' ? statement.value ? '已按改动重核，仍有疑问。' : STILL_ASKED :
+        (button && `“${button}”没办成：`) + (result?.status === 'still_blocked' && result.reasons?.join('\n') || '还没记上，缺的写在上面，补好再点一次。')
+      await load(true) // 先读回现在这一问再说；没读回来的，说的是没读到
+      error.value ||= said
       return
     }
-    toast.success(action === 'reread' ? '已排上重读，一两分钟后再回来看。' : action === 'ignore_source' ? (entry.value?.documents ? '好，收掉了。' : '好，这张不入账。') : entry.value?.confirm && !entry.value.todo ? '已归档，账没有动。' : '已入账，已核对正式记录。')
+    toast.success(action === 'reread' ? '已排上重读，一两分钟后再回来看。' : action === 'ignore_source' ? (entry.value?.documents ? '好，收掉了。' : '好，这张不入账。') : statement.value ? '已归档，账没有动。' : '已入账，已核对正式记录。')
     emit('settled')
-  } catch (reason) {
+  } catch (reason: any) {
     error.value = actionError(reason) || '这次没办成，请刷新后再试。'
+    if (entry.value?.modified && reason?.response?.status === 409) await load(true)
   } finally {
     busy.value = ''
   }
@@ -80,6 +97,7 @@ async function settle(action: 'apply_as_is' | 'edit' | 'create_party' | 'ignore_
 <template>
   <section class="review-entry" aria-label="等你点的单">
     <template v-if="entry">
+      <ErpnextOriginals v-for="name in entry.originals" :key="name" doctype="File" :name="name" readonly label="所选原件" />
       <AttentionMessageEvidence v-for="id in entry.messages" :key="id" :source="{ messageId: id }" />
       <ErpnextOriginals v-if="entry.todo" doctype="ToDo" :name="entry.todo" />
       <p v-for="reason in entry.reasons" :key="reason" class="review-entry__reason">{{ reason }}</p>
@@ -87,35 +105,40 @@ async function settle(action: 'apply_as_is' | 'edit' | 'create_party' | 'ignore_
       <div v-if="entry.fields.length" class="review-entry__fields">
         <label v-for="row in creating" :key="row.name_path" class="review-entry__field">
           <span>{{ row.label }}</span>
-          <input v-model="values[row.name_path]" :aria-label="row.label" />
+          <TextInput size="md" variant="outline" v-model="values[row.name_path]" :aria-label="row.label" />
         </label>
-        <component :is="field.type === 'date' ? 'div' : 'label'" v-for="field in entry.fields" :key="field.path" class="review-entry__field">
+        <component :is="field.type === 'date' || field.path === '/bank_account' ? 'div' : 'label'" v-for="field in entry.fields" :key="field.path" class="review-entry__field">
           <span>{{ field.label }}</span>
           <UiLinkPicker v-if="isPick(field.type)" v-model="codes[field.path]!" :doctype="field.type" include-services :company="field.company" :party="values['/customer_name'] || values['/supplier_name']"
             :label="values[field.path]" :placeholder="creating.some((row) => row.name_path === field.path) ? `账上已有的，在这里挑` : !isCode(field) && values[field.path] || `搜账上的${field.label}`" :aria-label="field.label"
-            @picked="values[field.path] = $event.label" />
-          <UiDateField v-else-if="field.type === 'date'" v-model="values[field.path]" :size="36" :aria-label="field.label" />
-          <select v-else-if="field.options" v-model="values[field.path]" :aria-label="field.label">
-            <option value="">请选一个</option>
-            <option v-for="option in field.options" :key="option.value" :value="option.value">{{ option.label }}</option>
-          </select>
-          <input v-else v-model="values[field.path]" :inputmode="field.type === 'number' ? 'decimal' : undefined" :aria-label="field.label" />
+            @picked="values[field.path] = $event.label; retype(field.path)" />
+          <UiDateField v-else-if="field.type === 'date'" v-model="values[field.path]" :aria-label="field.label" />
+          <span v-else-if="field.path === '/bank_account'" class="review-entry__actions">
+            <Button v-for="option in field.options" :key="option.value" variant="outline" size="md" :disabled="Boolean(busy)"
+              @click="values[field.path] = option.value; settle('edit')">{{ option.label }}</Button>
+          </span>
+          <Select v-else-if="field.options" v-model="values[field.path]" size="md" variant="outline" placeholder="请选一个" :aria-label="field.label" :options="[{ value: '', label: '请选一个' }, ...field.options]" />
+          <TextInput v-else size="md" variant="outline" v-model="values[field.path]" :inputmode="field.type === 'number' ? 'decimal' : undefined" :aria-label="field.label" @input="retype(field.path)" />
         </component>
       </div>
+      <p v-if="amounts?.filled" :class="{ 'review-entry__error': amounts.gap }">各行加起来 {{ amounts.sum }} 元，{{ amounts.gap ? `和合计差 ${amounts.gap} 元` : amounts.blank ? '还有没填的，白送的填 0' : '和合计一样' }}</p>
+      <div v-if="amounts" class="review-entry__actions">
+        <Button v-for="(answer, said) in entry.answers!" :key="said" variant="outline" size="md" :disabled="Boolean(busy) || recounted" @click="fill(answer)">{{ said }}</Button>
+      </div>
       <div class="review-entry__actions">
-        <UiButton v-if="entry.read_failed" variant="primary" :disabled="Boolean(busy)" @click="settle('reread')">{{ busy === 'reread' ? '正在排队…' : '重读' }}</UiButton>
-        <UiButton v-else-if="creating.length" variant="primary" :disabled="Boolean(busy) || invalid || creating.some((row) => !values[row.name_path]?.trim())" @click="settle('create_party')">
+        <Button v-if="entry.read_failed" variant="solid" size="md" :disabled="Boolean(busy)" @click="settle('reread')">{{ busy === 'reread' ? '正在排队…' : '重读' }}</Button>
+        <Button v-else-if="creating.length" variant="solid" size="md" :disabled="Boolean(busy) || invalid || creating.some((row) => !values[row.name_path]?.trim())" @click="settle('create_party')">
           {{ busy === 'create_party' ? '正在建档…' : '建档并记这张单' }}
-        </UiButton>
-        <UiButton v-else-if="!entry.nothing_to_record" variant="primary" :disabled="Boolean(busy) || invalid" @click="settle(changed || entry.todo ? 'edit' : 'apply_as_is')">
-          {{ busy && busy !== 'ignore_source' ? '正在办…' : entry.confirm ? entry.confirm : changed ? '按改过的入账' : '按原样入账' }}
-        </UiButton>
-        <UiButton v-if="entry.confirm !== '归档'" :disabled="Boolean(busy)" @click="settle('ignore_source')">{{ entry.documents ? '看过了，收掉' : entry.nothing_to_record ? '知道了，不用记' : entry.todo ? '不同意' : '不入账' }}</UiButton>
-        <UiButton v-if="changed && !entry.todo" variant="link" :disabled="Boolean(busy)" @click="load()">改回原样</UiButton>
+        </Button>
+        <Button v-else-if="!entry.nothing_to_record && entry.fields[0]?.path !== '/bank_account'" variant="solid" size="md" :disabled="Boolean(busy) || invalid || unsettled" @click="settle(changed || entry.todo ? 'edit' : 'apply_as_is')">
+          {{ busy && busy !== 'ignore_source' ? '正在办…' : entry.confirm && changed ? '再核一遍' : entry.confirm || (changed ? '按改过的入账' : '按原样入账') }}
+        </Button>
+        <Button v-if="entry.confirm !== '归档'" variant="outline" size="md" :disabled="Boolean(busy)" @click="settle('ignore_source')">{{ entry.documents ? '看过了，收掉' : entry.nothing_to_record ? '知道了，不用记' : entry.todo ? '不同意' : '不入账' }}</Button>
+        <Button v-if="changed && !entry.todo" variant="ghost" size="xs" :disabled="Boolean(busy)" @click="load()">改回原样</Button>
       </div>
     </template>
-    <p v-if="error" class="review-entry__error" role="alert">{{ error }}</p>
-    <UiButton v-if="error && !entry" variant="link" @click="load()">再读一次</UiButton>
+    <p v-if="error" :class="error === STILL_ASKED ? 'review-entry__reason' : 'review-entry__error'" role="alert">{{ error }}</p>
+    <Button v-if="error && !entry" variant="ghost" size="xs" @click="load()">再读一次</Button>
   </section>
 </template>
 
@@ -125,7 +148,6 @@ async function settle(action: 'apply_as_is' | 'edit' | 'create_party' | 'ignore_
 .review-entry__reason { color: var(--ds-text); }
 .review-entry__fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--ds-space-2) var(--ds-space-3); }
 .review-entry__field { display: grid; gap: 4px; min-width: 0; color: var(--ds-secondary); font-size: var(--ds-fs-caption); }
-.review-entry__field input, .review-entry__field select { box-sizing: border-box; width: 100%; min-height: 36px; padding: 0 10px; border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; font-size: var(--ds-fs-body); }
 .review-entry__actions { display: flex; flex-wrap: wrap; gap: var(--ds-space-2); }
 .review-entry__error { color: var(--ds-danger); font-size: var(--ds-fs-caption); }
 </style>

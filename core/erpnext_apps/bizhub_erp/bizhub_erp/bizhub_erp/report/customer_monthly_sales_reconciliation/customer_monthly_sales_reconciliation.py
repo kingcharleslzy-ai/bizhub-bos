@@ -116,11 +116,16 @@ def build(orders, deliveries, invoices, products, reviews=(), openings=(), *, as
         original = sale_lines.get(line.get("sales_invoice_item"))
         return (original["delivery_note"], original["dn_detail"]) if original else (None, None)
 
-    # 12-16 起退货确认即开红字（挂原发货行、不动库存），实物到仓只记退货发货单。同一退货案原发货行已有这种红字时，
-    # 退货发货单只补记实收，不再记第二次拒收。
-    credited = {origin_line(line) for line in invoices
-                if line["is_return"] and not line["update_stock"] and line["delivery_note"] not in physical_returns
-                and origin_line(line) in case_lines}
+    # 12-16 起退货确认即开红字（挂原发货行、不动库存），实物到仓只记退货发货单。先开的红字已经算过拒收，
+    # 退货发货单只记尚未计入的数量，避免部分扣重后整件退回时重复计算。
+    credited = defaultdict(Decimal)
+    for line in invoices:
+        if line["is_return"] and not line["update_stock"] and line["delivery_note"] not in physical_returns:
+            credited[origin_line(line)] += abs(_amount(line["stock_qty"]))
+    own = defaultdict(Decimal)
+    for line in invoices:
+        if line["is_return"] and line["delivery_note"] in physical_returns:
+            own[line["delivery_note"], line["dn_detail"]] += abs(_amount(line["stock_qty"]))
     # 有退货案或退货发货单的原发货行，红字记“实物退回”；都没有的才是商业扣重。
     returned_lines = case_lines | {(line["return_against"], line["dn_detail"]) for line in deliveries if line["is_return"]}
 
@@ -151,8 +156,10 @@ def build(orders, deliveries, invoices, products, reviews=(), openings=(), *, as
             key = (line["return_against"], line["dn_detail"])
             origin = originals.get(key)
             if origin and origin["item_code"] == line["item_code"]:
-                if key not in credited:
-                    add(line, origin["date"], "rejected_g", "Delivery Note", abs(qty), note="实物退回", happened=line["date"])
+                ahead = min(credited[key], max(abs(qty) - own[line["name"], line["line"]], Decimal(0)))
+                credited[key] -= ahead
+                if ahead < abs(qty):
+                    add(line, origin["date"], "rejected_g", "Delivery Note", abs(qty) - ahead, note="实物退回", happened=line["date"])
                 add(line, origin["date"], "received_g", "Delivery Note", abs(qty), note="实物退回", happened=line["date"])
                 if qty < 0 and line["stock_uom"] in GRAM_UNITS:
                     posted[key].update((line.get("bizhub_line_key") or None, line["name"]))

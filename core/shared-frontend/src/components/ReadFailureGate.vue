@@ -27,28 +27,22 @@ function retry() {
   display: contents;
 }
 .read-failure-gate {
-  margin: 24px;
-  padding: 20px 24px;
-  border: 1px solid var(--card-line, #d9d9d9);
-  border-radius: var(--card-radius, 8px);
-  background: var(--card-bg, #fff);
-  color: var(--card-text, #222);
+  margin: var(--ds-space-6);
+  padding: var(--ds-space-4) var(--ds-space-6);
+  border: 1px solid var(--ds-line);
+  border-radius: var(--ds-radius);
+  background: var(--ds-card);
+  color: var(--ds-text);
 }
 .read-failure-gate p,
 .read-failure-gate ul {
-  margin: 8px 0;
-  color: var(--card-muted, #666);
+  margin: var(--ds-space-2) 0;
+  color: var(--ds-secondary);
 }
 .read-failure-gate ul {
-  padding-left: 18px;
+  padding-left: var(--ds-space-4);
 }
 .read-failure-gate button {
-  margin-top: 8px;
-  padding: 6px 16px;
-  border: 1px solid var(--card-line-strong, #999);
-  border-radius: var(--card-radius, 6px);
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
+  margin-top: var(--ds-space-2);
 }
 </style>

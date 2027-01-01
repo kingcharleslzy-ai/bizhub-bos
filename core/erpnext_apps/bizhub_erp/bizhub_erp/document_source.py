@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-from datetime import datetime
 from urllib.parse import quote
 
 
@@ -41,22 +40,3 @@ def stored_source_key(key):
     # Preserve the full legacy key in the plan and provenance. The native Data
     # field only needs to recognize the same source on every write and readback.
     return key if len(key) <= 140 else f"opening:sha256:{digest(key)}"
-
-
-def business_instant(value, registered=None):
-    if not value:
-        return ""
-    raw = str(value)
-    try:
-        moment = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        return ""
-    if len(raw) == 10 and registered:
-        try:
-            recorded = datetime.fromisoformat(str(registered).replace("Z", "+00:00"))
-            if recorded.date() == moment.date():
-                moment = recorded
-        except ValueError:
-            pass
-    # Frozen business dates and times are local wall-clock values.
-    return moment.replace(tzinfo=None).isoformat(sep=" ")

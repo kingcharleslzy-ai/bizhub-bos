@@ -550,7 +550,7 @@ def _route_view(agent_id: str, channels: dict[str, Any]) -> dict[str, Any]:
             "effort_switchable": spec.switchable,
             "switchable": spec.switchable, "options": options,
             "requirement_zh": "要能看图、能调用查账工具" if spec.needs_vision and spec.needs_tools
-            else "要能看图（只接美国网关和 Kimi）" if spec.needs_vision else "要能调用查账工具" if spec.needs_tools
+            else "要能看图" if spec.needs_vision else "要能调用查账工具" if spec.needs_tools
             else "跟美国网关主模型走"}
 
 

@@ -1,10 +1,8 @@
 <script setup lang="ts">
-import { Avatar, SettingsBody, SettingsHeader } from 'frappe-ui'
+import { Avatar, Badge, Button, SettingsBody, SettingsHeader } from 'frappe-ui'
 import { computed, onMounted, ref } from 'vue'
 import { ADMIN_ROLE, readOwnAccount, type OwnAccount } from '../../erpnext/accounts'
 import UiCard from '../ui/UiCard.vue'
-import UiButton from '../ui/UiButton.vue'
-import UiTag from '../ui/UiTag.vue'
 import OwnPasswordForm from './OwnPasswordForm.vue'
 import { accountDate, accountErrorText, accountRoleLabel, shownRoles } from './accountPresentation'
 
@@ -35,7 +33,7 @@ onMounted(() => void load())
       <p v-if="loading" class="account-note" role="status">正在读取个人账号…</p>
       <div v-else-if="loadError" class="account-actions">
         <p class="account-error" role="alert">{{ loadError }}</p>
-        <UiButton @click="load">再读一次</UiButton>
+        <Button variant="outline" size="md" @click="load">再读一次</Button>
       </div>
       <template v-else-if="account">
         <UiCard aria-label="账号资料">
@@ -43,14 +41,14 @@ onMounted(() => void load())
             <div class="account-name">
               <Avatar :label="account.fullName" size="lg" shape="square" />
               <h3>{{ account.fullName }}</h3>
-              <UiTag v-if="account.roles.includes(ADMIN_ROLE)" meaning="plan">系统管理员</UiTag>
+              <Badge v-if="account.roles.includes(ADMIN_ROLE)" theme="blue">系统管理员</Badge>
             </div>
             <dl>
               <dt>邮箱</dt><dd>{{ account.email || '未记录' }}</dd>
               <dt>用户名</dt><dd>{{ account.username || '未设置' }}</dd>
               <dt v-if="roles.length || !account.roles.length">角色</dt>
               <dd v-if="roles.length || !account.roles.length" class="account-roles">
-                <UiTag v-for="role in roles" :key="role">{{ accountRoleLabel(role) }}</UiTag>
+                <Badge v-for="role in roles" :key="role">{{ accountRoleLabel(role) }}</Badge>
                 <span v-if="!account.roles.length">未分配</span>
               </dd>
               <dt>最近登录</dt><dd>{{ accountDate(account.lastLogin) }}</dd>

@@ -1,12 +1,14 @@
 <script setup lang="ts">
+import { Badge, Button, Combobox, Select, TabButtons } from 'frappe-ui'
+import { returnFocus } from '@/utils/returnFocus'
 import UiDateField from '@/components/ui/UiDateField.vue'
+import UiFold from '@/components/ui/UiFold.vue'
 import { computed, effectScope, onScopeDispose, ref, shallowRef, watch, type EffectScope } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import UiSearchToggle from '@/components/ui/UiSearchToggle.vue'
 import { salesBatches, type SalesBatch } from '@/erpnext/salesBatches'
 import DataView from '../components/DataView.vue'
 import MonthFoldList from '../components/MonthFoldList.vue'
-import UiButton from '../components/ui/UiButton.vue'
 import UiDetailPanel from '../components/ui/UiDetailPanel.vue'
 import LineExpandButton from '../components/LineExpandButton.vue'
 import UiStatRow from '../components/ui/UiStatRow.vue'
@@ -14,8 +16,6 @@ import LineDetailTable from '../components/LineDetailTable.vue'
 import { lineSummary, useExpandedRows } from '../erpnext/lineDetails'
 import UiPageHeader from '../components/ui/UiPageHeader.vue'
 import UiFilterBar, { type AppliedFilter } from '../components/ui/UiFilterBar.vue'
-import UiTabs from '../components/ui/UiTabs.vue'
-import UiTag from '../components/ui/UiTag.vue'
 import type { PresentSpec } from '../dataView'
 import ReadBlock from '../erpnext/ReadBlock.vue'
 import NumberOriginStatement from '@/components/ui/NumberOriginStatement.vue'
@@ -67,7 +67,7 @@ const statusFilter = computed<'unpaid' | 'overdue' | ''>(() => {
 const years = computed(() => ledgerYears(siteYear.value, earliestYear.value, year.value))
 const category = computed(() => salesCategories().find((row) => row.label === route.query.cat))
 const channel = computed<LedgerChannel>(() => normalizeLedgerChannel(route.query.channel))
-const channelTitle = computed(() => LEDGER_CHANNEL_TABS.find((tab) => tab.key === channel.value)?.label || '全部')
+const channelTitle = computed(() => LEDGER_CHANNEL_TABS.find((tab) => tab.value === channel.value)?.label || '全部')
 const tabs = computed(() => [{ key: '', label: '全部品类' }, ...salesCategories().map((row) => ({ key: row.label, label: row.label }))])
 const query = ref(String(route.query.q || ''))
 watch(() => route.query.q, (value) => { query.value = String(value || '') })
@@ -486,7 +486,7 @@ const summaryTitles: Record<Summary, string> = { year: '全年合计', month: '�
 const monthSale = computed(() => netSales(stats.value?.monthSales.data))
 const yearSale = computed(() => netSales(stats.value?.totals.data))
 const lateTotal = computed(() => lateParties.value.reduce((sum, row) => sum + Number(row.range2 || 0), 0))
-function filter(key: string, value: string) {
+function filter(key: string, value?: string | number | null) {
   void router.replace({ query: { ...route.query, ...(key === 'cat' ? { variant: undefined } : {}), ...(key === 'year' ? { day: undefined, month: undefined } : {}), [key]: value || undefined } })
 }
 // 收进“筛选 (N)”的月份、收款状态、规格，选了就在筛选栏下面列成可删小标签。
@@ -534,8 +534,8 @@ function categoryQuantity(month: Row[]) {
   <div class="desktop-sales-page desktop-sales-ledger">
     <UiPageHeader title="销售流水">
       <template #actions>
-        <UiButton :disabled="!erpnextBoot?.bizhub_page_write" :title="erpnextBoot?.bizhub_page_write ? undefined : '只读账号'" variant="primary"
-          @click="creating = true">记销售单</UiButton>
+        <Button variant="solid" size="md" :disabled="!erpnextBoot?.bizhub_page_write" :title="erpnextBoot?.bizhub_page_write ? undefined : '只读账号'"
+          @click="creating = true">记销售单</Button>
       </template>
     </UiPageHeader>
 
@@ -598,43 +598,28 @@ function categoryQuantity(month: Row[]) {
       :clearable="['channel', 'cat', 'q', 'customer', 'variant', 'day', 'month', 'status'].some((key) => route.query[key])"
       refresh @remove="filter($event, '')" @clear="clearFilters" @refresh="reread">
       <template #lead>
-        <UiTabs :tabs="LEDGER_CHANNEL_TABS" :model-value="channel" aria-label="结算与发票范围" @update:model-value="filter('channel', $event)" />
+        <TabButtons :options="LEDGER_CHANNEL_TABS" :model-value="channel" aria-label="结算与发票范围" @update:model-value="filter('channel', $event)" />
         <UiSearchToggle v-model="query" label="搜索销售" :applied="String(route.query.q || '')" @clear="query = ''; filter('q', '')" placeholder="搜索客户、产品或规格" @submit="filter('q', query.trim())" />
       </template>
-      <select :value="String(route.query.customer || '')" aria-label="客户" @change="filter('customer', ($event.target as HTMLSelectElement).value)">
-        <option value="">全部客户</option><option v-for="[name, label] in customers" :key="name" :value="name">{{ label }}</option>
-      </select>
-      <select v-if="tabs.length > 1" :value="category?.label || ''" aria-label="品类" @change="filter('cat', ($event.target as HTMLSelectElement).value)">
-        <option v-for="tab in tabs" :key="tab.key" :value="tab.key">{{ tab.label }}</option>
-      </select>
+      <Combobox trigger="button" @update:open="returnFocus" size="md" variant="outline" :options="[{ value: '', label: '全部客户' }, ...customers.map(([value, label]) => ({ value, label }))]" :model-value="String(route.query.customer || '')"
+        aria-label="客户" placeholder="客户" empty-text="没有这家" @update:model-value="filter('customer', $event)" />
+      <Select v-if="tabs.length > 1" size="md" variant="outline" :options="tabs.map((tab) => ({ value: tab.key, label: tab.label }))" :model-value="category?.label || ''" aria-label="品类" placeholder="品类"
+        @update:model-value="filter('cat', $event)" />
       <template #more>
-        <label>收款状态
-          <select :value="statusFilter" @change="filter('status', ($event.target as HTMLSelectElement).value)">
-            <option value="">全部状态</option><option value="unpaid">未收款</option><option value="overdue">逾期未收</option>
-          </select>
-        </label>
-        <label>月份
-          <select :value="monthKey" @change="filter('month', ($event.target as HTMLSelectElement).value)">
-            <option value="">全部月份</option>
-            <option v-for="m in 12" :key="m" :value="`${year}-${String(m).padStart(2, '0')}`">{{ m }} 月</option>
-          </select>
-        </label>
-        <label v-if="category">规格
-          <select :value="String(route.query.variant || '')" @change="filter('variant', ($event.target as HTMLSelectElement).value)">
-            <option value="">全部货品及规格</option><option v-for="label in variants" :key="label">{{ label }}</option>
-          </select>
-        </label>
+        <Select size="md" variant="outline" label="收款状态" :model-value="statusFilter" placeholder="全部状态" @update:model-value="filter('status', $event)"
+          :options="[{ value: '', label: '全部状态' }, { value: 'unpaid', label: '未收款' }, { value: 'overdue', label: '逾期未收' }]" />
+        <Select size="md" variant="outline" label="月份" :model-value="monthKey" placeholder="全部月份" @update:model-value="filter('month', $event)"
+          :options="[{ value: '', label: '全部月份' }, ...Array.from({ length: 12 }, (_, index) => ({ value: `${year}-${String(index + 1).padStart(2, '0')}`, label: `${index + 1} 月` }))]" />
+        <Combobox v-if="category" trigger="button" @update:open="returnFocus" size="md" variant="outline" label="规格" :model-value="String(route.query.variant || '')" placeholder="全部货品及规格" empty-text="没有这个规格"
+          :options="[{ value: '', label: '全部货品及规格' }, ...variants]" @update:model-value="filter('variant', $event)" />
       </template>
       <template #end>
-        <select :value="year" aria-label="年份" @change="filter('year', ($event.target as HTMLSelectElement).value)">
-          <option v-for="item in years" :key="item" :value="item">{{ item }} 年</option>
-        </select>
+        <Select size="md" variant="outline" :options="years.map((item) => ({ value: item, label: `${item} 年` }))" :model-value="year" aria-label="年份" @update:model-value="filter('year', $event)" />
         <UiDateField :model-value="String(route.query.day || '')" :min="yearRange(year)[0]" :max="yearRange(year)[1]" aria-label="查看某天" @change="filter('day', ($event.target as HTMLInputElement).value)" compact />
       </template>
     </UiFilterBar>
     <section class="desktop-sales-card" aria-label="近期动态">
-      <details class="desktop-sales-activity" @toggle="activityOpen = ($event.currentTarget as HTMLDetailsElement).open">
-        <summary>近期动态</summary>
+      <UiFold class="desktop-sales-activity" @toggle="activityOpen = ($event.currentTarget as HTMLDetailsElement).open" title="近期动态">
         <div v-if="activityOpen" class="desktop-sales-activity__body">
           <div>
             <ReadBlock v-if="channel" :reads="channelBaseReads" label="结算与发票关联" />
@@ -647,18 +632,18 @@ function categoryQuantity(month: Row[]) {
               @row-activate="open($event.doctype as SalesDocType, String($event.name))">
               <template #cell-product="{ row }">
                 <LineExpandButton v-if="row.lines.length > 1" trailing :open="expanded.isOpen('recent:' + rowKey(row))" @toggle="expanded.toggle('recent:' + rowKey(row))" />
-                <UiTag meaning="info">{{ row.label }}</UiTag> {{ row.product }}
+                <Badge>{{ row.label }}</Badge> {{ row.product }}
               </template>
               <template #row-detail="{ row }"><LineDetailTable :lines="row.lines" /></template>
             </DataView>
             <div class="desktop-sales-actions">
-              <UiButton v-for="source in [activity?.sales, activity?.payment, activity?.delivery].filter(source => source?.hasNextPage)" :key="source === activity?.sales ? 'sale' : source === activity?.payment ? 'payment' : 'delivery'"
-                :disabled="source?.loading" @click="source?.next()">读取更多{{ source === activity?.sales ? '销售' : source === activity?.payment ? '收款' : '发货' }}</UiButton>
-              <UiButton v-if="activityDates[0] > yearRange(year)[0]" @click="filter('days', String((Number(route.query.days) || 60) + 60))">再往前看</UiButton>
+              <Button v-for="source in [activity?.sales, activity?.payment, activity?.delivery].filter(source => source?.hasNextPage)" :key="source === activity?.sales ? 'sale' : source === activity?.payment ? 'payment' : 'delivery'" variant="outline" size="md"
+                :disabled="source?.loading" @click="source?.next()">读取更多{{ source === activity?.sales ? '销售' : source === activity?.payment ? '收款' : '发货' }}</Button>
+              <Button v-if="activityDates[0] > yearRange(year)[0]" variant="outline" size="md" @click="filter('days', String((Number(route.query.days) || 60) + 60))">再往前看</Button>
             </div>
           </div>
         </div>
-      </details>
+      </UiFold>
     </section>
 
     <section class="desktop-sales-card" aria-label="销售按月流水">
@@ -678,25 +663,25 @@ function categoryQuantity(month: Row[]) {
               <template #cell-customer="{ row }"><RouterLink :to="customerTarget({ name: row.customerKey, customer_name: row.customer })" @click.stop @keydown.stop>{{ row.customer }}</RouterLink></template>
               <template #cell-product="{ row }">
                 <LineExpandButton v-if="row.lines.length > 1" trailing :open="expanded.isOpen(rowKey(row))" @toggle="expanded.toggle(rowKey(row))" />
-                <UiTag v-if="row.is_return" meaning="notice">{{ row.label }}</UiTag> {{ row.product }}
+                <Badge v-if="row.is_return" theme="amber">{{ row.label }}</Badge> {{ row.product }}
               </template>
               <template #row-detail="{ row }"><LineDetailTable :lines="row.lines" show-rate @invoice="open('Sales Invoice', $event)" @delivery="open('Delivery Note', $event)" /></template>
               <template #cell-amount="{ row }"><span :class="{ 'desktop-sales-error': row.is_return }">{{ money(row.amount) }}</span></template>
             </DataView>
-            <UiButton v-if="!channel && monthReads.get(group.key)?.hasNextPage" :disabled="monthReads.get(group.key)?.loading" @click="monthReads.get(group.key)?.next()">读取这个月更多销售单</UiButton>
+            <Button v-if="!channel && monthReads.get(group.key)?.hasNextPage" variant="outline" size="md" :disabled="monthReads.get(group.key)?.loading" @click="monthReads.get(group.key)?.next()">读取这个月更多销售单</Button>
             </ReadBlock>
             </div>
           </template>
         </MonthFoldList>
       </ReadBlock>
       <ReadBlock v-if="!channel && route.query.q" :reads="vat || {}" label="发票号搜索">
-        <UiButton v-if="vat?.hasNextPage" :disabled="vat.loading" @click="vat.next()">读取更多发票号</UiButton>
+        <Button v-if="vat?.hasNextPage" variant="outline" size="md" :disabled="vat.loading" @click="vat.next()">读取更多发票号</Button>
       </ReadBlock>
     </section>
 
     <UiDetailPanel :open="Boolean(summary) || origin.isOpen" :title="origin.isOpen ? '数字来源' : summary ? summaryTitles[summary] : '汇总'" :subtitle="origin.target?.label" @close="closeSummary">
       <template v-if="origin.isOpen">
-        <div v-if="summary"><UiButton variant="link" @click="origin.close()">返回{{ summary ? summaryTitles[summary] : '汇总' }}</UiButton></div>
+        <div v-if="summary"><Button variant="ghost" size="xs" @click="origin.close()">返回{{ summary ? summaryTitles[summary] : '汇总' }}</Button></div>
         <NumberOriginStatement :statement="origin.statement" :loading="origin.loading" :error="origin.error" :reload="origin.reload"
           :more="origin.more" :more-loading="origin.moreLoading" :more-error="origin.moreError" />
       </template>
@@ -748,9 +733,9 @@ function categoryQuantity(month: Row[]) {
       </div>
     </UiDetailPanel>
     <UiDetailPanel :open="Boolean(active || activeBatch)" :title="active ? salesDocLabel[active.doctype] : '同批销售明细'" @close="close">
-      <UiButton v-if="trail.length" variant="link" @click="active = trail.pop()">返回上一张</UiButton>
+      <Button v-if="trail.length" variant="ghost" size="xs" @click="active = trail.pop()">返回上一张</Button>
       <LineDetailTable v-if="activeBatch && !active" :lines="activeBatch.items" show-rate @invoice="open('Sales Invoice', $event)" @delivery="open('Delivery Note', $event)" />
-      <UiButton v-if="activeBatch && active && !trail.length" variant="link" @click="active = undefined">返回同批销售</UiButton>
+      <Button v-if="activeBatch && active && !trail.length" variant="ghost" size="xs" @click="active = undefined">返回同批销售</Button>
       <SalesDocumentDetail v-if="active" :key="rowKey(active)" :doctype="active.doctype" :name="active.name" @open="open" @saved="reread" />
     </UiDetailPanel>
   </div>

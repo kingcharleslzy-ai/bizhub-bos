@@ -12,7 +12,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 from .return_schema import LIFECYCLE_STATES
 from .return_todos import bound_waybills, open_physical_waybill_cases
-from .return_todos import ReturnTodoBatch, case_write_scope, collect_case_actions, current_batch, native_cases
+from .return_todos import ReturnTodoBatch, case_write_scope, current_batch, native_cases
 
 
 class ReturnWriteError(RuntimeError):
@@ -87,12 +87,6 @@ def resolve_whole_piece_return_weight(
 
 
 # ---- 生命周期与字段合并规则（纯函数） -------------------------------------------------------
-
-
-def piece_return_rules():
-    from . import piece_returns
-
-    return piece_returns
 
 
 def advanced_state(current: str, event_type: str) -> str:
@@ -281,38 +275,6 @@ def resolve_review(
     )
 
 
-def write_received_return(
-    connection: Any,
-    *,
-    header: Mapping[str, Any],
-    sales_order_id: int | None,
-    source: Mapping[str, Any],
-    item: Mapping[str, Any],
-    received_at: datetime,
-    outcomes: Mapping[str, Decimal],
-    actor: str,
-    now: datetime | None = None,
-    native_identity=None,
-    prior_case_id=None,
-    original=None,
-) -> int:
-    """记一次已收到的退货，返回退货单编号。"""
-
-    _ = now
-    return _require_batch(connection).write_received_return(
-        header=header,
-        order_id=sales_order_id,
-        source=source,
-        item=item,
-        received_at=received_at,
-        outcomes=outcomes,
-        actor=actor,
-        identity=native_identity,
-        prior_case_id=prior_case_id,
-        original=original,
-    )
-
-
 __all__ = [
     "DEFAULT_RETURN_WEIGHT_TOLERANCE_G",
     "EVENT_TARGET_STATE",
@@ -324,14 +286,12 @@ __all__ = [
     "bound_waybills",
     "case_write_scope",
     "close_blockers",
-    "collect_case_actions",
     "current_batch",
     "link_order",
     "link_source",
     "merged_case_facts",
     "native_cases",
     "open_physical_waybill_cases",
-    "piece_return_rules",
     "record_event",
     "resolve_review",
     "resolve_whole_piece_return_weight",
@@ -339,5 +299,4 @@ __all__ = [
     "run_case_write",
     "update_items",
     "upsert_review",
-    "write_received_return",
 ]

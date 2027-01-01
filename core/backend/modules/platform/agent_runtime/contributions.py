@@ -259,6 +259,8 @@ class AgentRecordExtension:
     field_notes_zh: dict[str, str] = field(default_factory=dict)
     # 钩子名 → 这家企业的实现，只认 ``RuntimeRecordSpec`` 上可以不填的钩子。
     hooks: dict[str, Any] = field(default_factory=dict)
+    # 这家企业以前管这种单叫什么。旧决定、旧卡按旧名存着不改，认答复、找原单时两种名字都认（``record_names``）。
+    formerly: tuple[str, ...] = ()
 
     def apply(self, spec: RuntimeRecordSpec) -> RuntimeRecordSpec:
         schema = deepcopy(spec.facts_schema)
@@ -271,7 +273,7 @@ class AgentRecordExtension:
         schema["required"] = [*schema["required"], *self.fields]
         for name, note in self.field_notes_zh.items():
             properties[name]["description"] = note
-        return replace(spec, facts_schema=schema, **self.hooks)
+        return replace(spec, facts_schema=schema, formerly=self.formerly, **self.hooks)
 
 
 @dataclass(frozen=True)

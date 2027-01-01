@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 电视遥控器：按住语音键说话，说的是哪一页就切过去，对不上页面就问总管，答复摆在浮层里；
 // 另给电视小应用三个钩子：能开哪些页、切到哪一页、返回上一级。平常的电脑和手机上这里什么也不做。
+import { Button } from 'frappe-ui'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Mic } from '@lucide/vue'
@@ -157,7 +158,7 @@ onBeforeUnmount(() => {
           <p v-else-if="answer?.content" class="is-said">{{ answer.content }}</p>
           <p v-else-if="supervisor.busy.value">总管正在核查…</p>
           <template v-for="(action, index) in answer?.uiActions" :key="index">
-            <button v-if="action.kind === 'open_doc'" type="button" @click="openErpDocument(action.doctype, action.name)">查看单据 · {{ action.label || action.name }}</button>
+            <Button v-if="action.kind === 'open_doc'" variant="outline" @click="openErpDocument(action.doctype, action.name)">查看单据 · {{ action.label || action.name }}</Button>
             <ErpnextOriginals v-else-if="action.kind === 'show_evidence'" :doctype="action.doctype" :name="action.name" readonly />
             <SupervisorResultCard v-else-if="action.kind === 'result_table' || action.kind === 'result_metric'" :card="action" @open-view="openResult" />
           </template>
@@ -181,5 +182,4 @@ small i i { display: block; height: 100%; background: var(--wb-red); transform-o
 .tv-remote__answer p { margin: 0; }
 .tv-remote__answer .is-said { color: var(--wb-text); }
 section .is-bad { color: var(--wb-red); }
-button { padding: 4px 10px; border: 1px solid var(--ds-line-strong); border-radius: 999px; background: var(--ds-card-soft); color: var(--ds-text); font: inherit; font-size: 12px; cursor: pointer; }
 </style>

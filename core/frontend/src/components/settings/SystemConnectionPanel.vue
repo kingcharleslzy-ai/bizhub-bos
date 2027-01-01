@@ -1,13 +1,13 @@
 <script setup lang="ts">
 // 备份和版本：备份做没做成、现在是哪天的版本，两样给老板看；账本后台入口和给技术支持的东西默认收起（#4795 第 13 条）。
+import UiFold from '@/components/ui/UiFold.vue'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { call, SettingsBody, SettingsHeader, SettingsRow, toast } from 'frappe-ui'
+import { Button, call, SettingsBody, SettingsHeader, SettingsRow, toast } from 'frappe-ui'
 import { formatMinute } from '../../directorSession'
 import { isGenericSite } from '../../stores/auth'
 import { downloadSupportBundleJson } from '../../api/bots'
 import { currentUser } from '../../erpnext/accounts'
 import { deskSiteUrl } from '../../erpnext/documents'
-import UiButton from '../ui/UiButton.vue'
 import { desktopDeskRole } from './settingsSurface'
 
 defineProps<{ admin: boolean }>()
@@ -131,34 +131,32 @@ async function download(key: string, run: () => Promise<unknown>, done: string, 
       <SettingsRow v-if="canCopy" title="下载到自己电脑" :description="copyTime ? `最近做的一份 ${copyTime}` : ''">
         <div class="system-copies">
           <a v-for="file in copies" :key="file.href" :href="file.href" download>{{ file.label }}</a>
-          <UiButton :disabled="copying" @click="makeCopy">{{ copying ? '正在做…' : '做一份' }}</UiButton>
+          <Button variant="outline" size="md" :disabled="copying" @click="makeCopy">{{ copying ? '正在做…' : '做一份' }}</Button>
         </div>
       </SettingsRow>
       <SettingsRow title="当前版本">{{ backup?.version ? `${backup.version}，` : '' }}{{ webBuild ? `${webBuild.time} 更新` : '没读到' }}</SettingsRow>
     </template>
-    <details v-if="deskLinks.length" class="system-fold">
-      <summary>账本后台</summary>
+    <UiFold v-if="deskLinks.length" class="system-fold" title="账本后台">
       <div class="system-links">
-        <UiButton v-for="[label, slug] in deskLinks" :key="slug" :href="deskSiteUrl('/desk/' + slug)" target="_blank" rel="noopener">{{ label }}</UiButton>
+        <Button v-for="[label, slug] in deskLinks" :key="slug" variant="ghost" size="xs" :href="deskSiteUrl('/desk/' + slug)" icon-right="lucide-arrow-right">{{ label }}</Button>
       </div>
       <p class="system-note">{{ deskSiteUrl() }}</p>
-    </details>
-    <details v-if="admin || webBuild" class="system-fold">
-      <summary>给技术支持看的</summary>
+    </UiFold>
+    <UiFold v-if="admin || webBuild" class="system-fold" title="给技术支持看的">
       <SettingsRow v-if="webBuild" title="版本编号">{{ webBuild.commit }}</SettingsRow>
       <SettingsRow v-if="admin" title="诊断包" description="出了问题发给技术支持。里面是运行状态、错误编号和模型用量，没有客户和单据。">
-        <UiButton :disabled="Boolean(downloading)" @click="download('support', downloadSupportBundleJson, '已开始下载诊断包', '诊断包导出失败，请稍后重试。')">
+        <Button variant="outline" size="md" :disabled="Boolean(downloading)" @click="download('support', downloadSupportBundleJson, '已开始下载诊断包', '诊断包导出失败，请稍后重试。')">
           {{ downloading === 'support' ? '正在导出…' : '下载' }}
-        </UiButton>
+        </Button>
       </SettingsRow>
-    </details>
+    </UiFold>
     <p v-if="exportError" class="system-error" role="alert">{{ exportError }}</p>
   </SettingsBody>
 </template>
 
 <style scoped>
 .system-fold { margin-top: var(--ds-space-4); padding-top: var(--ds-space-3); border-top: 1px solid var(--ds-line); }
-.system-fold > summary { color: var(--ds-text); font-size: var(--ds-fs-body); font-weight: var(--ds-weight-medium); cursor: pointer; }
+.system-fold :deep(> summary) { color: var(--ds-text); font-size: var(--ds-fs-body); font-weight: var(--ds-weight-medium); }
 .system-links { display: flex; flex-wrap: wrap; gap: var(--ds-space-2); margin-top: var(--ds-space-3); }
 .system-copies { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-3); }
 .system-note, .system-error { margin: var(--ds-space-3) 0; font-size: var(--ds-fs-caption); overflow-wrap: anywhere; }

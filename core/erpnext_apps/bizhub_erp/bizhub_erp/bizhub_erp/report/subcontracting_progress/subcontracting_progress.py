@@ -167,8 +167,8 @@ def execute(filters=None):
         supplied_qty = (sum(_number(line.line_transfer_qty) for line in sent)
                         - sum(_number(line.line_transfer_qty) for line in returned))
         status = "Open"
-        if head.status == "Closed":
-            # 原生“关闭”：人工确认这单不再收货（收回少于发出、差的不再追）；照这个算已回来。
+        if head.status == "Closed" and sum(_number(line.line_received_qty) for line in received) + offset < ordered_qty:
+            # 没收齐就关的：人工确认差的不再追，照这个算已回来。收齐又开完票自动关掉的，照旧算收齐。
             status = "Closed"
         elif supplied_qty <= 0 and not received:
             status = "Open"

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import UiDateField from '@/components/ui/UiDateField.vue'
 import { computed, reactive, ref, watch } from 'vue'
-import { useList } from 'frappe-ui'
+import { Button, Checkbox, Combobox, ErrorMessage, Select, TextInput, useList } from 'frappe-ui'
 import { useCustomers } from '../sales'
 import { fmtAmount } from '@/utils/salesDisplay'
 import ReadBlock from '../ReadBlock.vue'
@@ -9,9 +9,8 @@ import { useDesktopList, siteToday, useOriginalFileInput } from '@/erpnext/docum
 import { useSuppliers } from '../procurement'
 import WritePanel from './WritePanel.vue'
 import type { MoneyAction } from './gate'
-import FieldError from '@/components/ui/FieldError.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import { useFormGuard } from '@/utils/formGuard'
+import { returnFocus } from '@/utils/returnFocus'
 
 export interface VatFace { number: string; date: string; seller_name: string; seller_tax_id: string; buyer_name: string; buyer_tax_id: string
   net: string; tax: string; total: string; original_number: string }
@@ -27,8 +26,8 @@ const entities = buying ? useDesktopList<{ name: string; entity_name: string }>(
 const form = reactive({
   party: props.supplier || '', payer_entity: '', party_name: (buying ? props.face?.seller_name : props.face?.buyer_name) || '',
   party_tax_id: (buying ? props.face?.seller_tax_id : props.face?.buyer_tax_id) || '', invoice_no: props.face?.number || '',
-  posting_date: props.face?.date || siteToday(), grand_total: props.face ? Number(props.face.total) : '' as number | string,
-  net_total: props.face ? Number(props.face.net) : '' as number | string, tax_amount: props.face ? Number(props.face.tax) : '' as number | string,
+  posting_date: props.face?.date || siteToday(), grand_total: props.face ? String(Number(props.face.total)) : '',
+  net_total: props.face ? String(Number(props.face.net)) : '', tax_amount: props.face ? String(Number(props.face.tax)) : '',
   return_against: props.face?.original_number || '',
 })
 // 只有一个我方主体就直接用它，不让人再选一次。
@@ -55,11 +54,13 @@ const guard = useFormGuard(() => ({
   file: fileError.value || '',
 }))
 const problem = computed(() => reading.value ? '正在读取原件，读完再点。' : '')
+// 输入框里存的是原样的字，交出去时才变成数；没填的照旧交空。
+const figure = (value: string) => value === '' ? '' : Number(value)
 const action = computed<MoneyAction | null>(() => !problem.value && !guard.invalid ? {
   method: buying ? 'procurement_money.put_vat_invoice' : 'sales_money.put_vat_invoice',
   payload: { ...form, invoice_no: form.invoice_no.trim(),
-    ...(!buying && { return_against: Number(form.grand_total) < 0 ? form.return_against : '',
-      net_total: Number(form.net_total), tax_amount: Number(form.tax_amount), grand_total: Number(form.grand_total) }),
+    grand_total: figure(form.grand_total), net_total: figure(form.net_total), tax_amount: figure(form.tax_amount),
+    ...(!buying && { return_against: Number(form.grand_total) < 0 ? form.return_against : '' }),
     ...attachments.value },
 } : null)
 </script>
@@ -69,32 +70,31 @@ const action = computed<MoneyAction | null>(() => !problem.value && !guard.inval
     :summary="!buying ? (reading ? '正在读取原件…' : '按票面登记，预览后再确认。') : action ? `${form.posting_date} · 票号 ${form.invoice_no} · ${fmtAmount(form.grand_total)}` : ''"
     @close="emit('close')" @saved="emit('saved')">
     <div class="purchase-fields">
-      <label>票号 <input v-model="form.invoice_no" v-bind="guard.bind('invoice_no')"><FieldError :guard="guard" name="invoice_no" /></label>
-      <label>开票日期 <UiDateField v-model="form.posting_date" v-bind="guard.bind('posting_date')" /><FieldError :guard="guard" name="posting_date" /></label>
+      <label>票号 <TextInput size="md" variant="outline" v-model="form.invoice_no" v-bind="guard.bind('invoice_no')" /><ErrorMessage :id="guard.id('invoice_no')" :message="guard.message('invoice_no')" /></label>
+      <label>开票日期 <UiDateField v-model="form.posting_date" v-bind="guard.bind('posting_date')" /><ErrorMessage :id="guard.id('posting_date')" :message="guard.message('posting_date')" /></label>
       <ReadBlock :reads="entities" label="我方主体">
-        <label>我方主体 <select v-model="form.payer_entity" v-bind="guard.bind('payer_entity')"><option value="">请选择</option>
-          <option v-for="row in entities.data" :key="row.name" :value="row.name">{{ row.entity_name || row.name }}</option>
-        </select><FieldError :guard="guard" name="payer_entity" /></label>
+        <label v-bind="guard.bind('payer_entity')">我方主体 <Select v-model="form.payer_entity" size="md" variant="outline" placeholder="请选择" empty-text="还没有我方主体"
+          :options="(entities.data || []).map((row) => ({ value: row.name, label: row.entity_name || row.name }))" /><ErrorMessage :id="guard.id('payer_entity')" :message="guard.message('payer_entity')" /></label>
       </ReadBlock>
       <ReadBlock v-if="suppliers" :reads="suppliers" label="供应商">
-        <label>供应商 <select v-model="form.party"><option value="">未挂供应商</option>
-          <option v-for="row in suppliers.data" :key="row.name" :value="row.name">{{ row.supplier_name }}</option>
-        </select></label>
-        <label v-if="suppliers.hasDormant" class="purchase-check"><input v-model="suppliers.showDormant" type="checkbox"> 包含近两年无交易的供应商</label>
+        <label>供应商 <Combobox trigger="button" @update:open="returnFocus" size="md" variant="outline" :model-value="form.party" placeholder="未挂供应商" empty-text="没有这家"
+          :options="[{ value: '', label: '未挂供应商' }, ...(suppliers.data || []).map((row) => ({ value: row.name, label: row.supplier_name }))]" @update:model-value="form.party = String($event || '')" /></label>
+        <Checkbox v-if="suppliers.hasDormant" v-model="suppliers.showDormant" label="包含近两年无交易的供应商" />
       </ReadBlock>
       <ReadBlock v-else-if="customers" :reads="customers" label="客户">
-        <label>客户<select v-model="form.party"><option value="">未选</option><option v-for="row in customers.data" :key="row.name" :value="row.name">{{ row.customer_name }}</option></select></label>
+        <label>客户<Combobox trigger="button" @update:open="returnFocus" size="md" variant="outline" :model-value="form.party" placeholder="未选" empty-text="没有这家"
+          :options="[{ value: '', label: '未选' }, ...(customers.data || []).map((row) => ({ value: row.name, label: row.customer_name }))]" @update:model-value="form.party = String($event || '')" /></label>
       </ReadBlock>
-      <label>{{ partyLabel }}票面名称 <input v-model="form.party_name" v-bind="guard.bind('party_name')"><FieldError :guard="guard" name="party_name" /></label>
-      <label>{{ partyLabel }}税号 <input v-model="form.party_tax_id"></label>
-      <label>价税合计 <input v-model.number="form.grand_total" type="number" step="0.01" v-bind="guard.bind('grand_total')"><FieldError :guard="guard" name="grand_total" /></label>
-      <label>不含税金额 <input v-model.number="form.net_total" type="number" step="0.01" v-bind="guard.bind('net_total')"><FieldError :guard="guard" name="net_total" /></label>
-      <label>税额 <input v-model.number="form.tax_amount" type="number" step="0.01" v-bind="guard.bind('tax_amount')"><FieldError :guard="guard" name="tax_amount" /></label>
-      <label v-if="Number(form.grand_total) < 0">原票票号 <input v-model="form.return_against"></label>
+      <label>{{ partyLabel }}票面名称 <TextInput size="md" variant="outline" v-model="form.party_name" v-bind="guard.bind('party_name')" /><ErrorMessage :id="guard.id('party_name')" :message="guard.message('party_name')" /></label>
+      <label>{{ partyLabel }}税号 <TextInput size="md" variant="outline" v-model="form.party_tax_id" /></label>
+      <label>价税合计 <TextInput size="md" variant="outline" v-model="form.grand_total" type="number" step="0.01" v-bind="guard.bind('grand_total')" /><ErrorMessage :id="guard.id('grand_total')" :message="guard.message('grand_total')" /></label>
+      <label>不含税金额 <TextInput size="md" variant="outline" v-model="form.net_total" type="number" step="0.01" v-bind="guard.bind('net_total')" /><ErrorMessage :id="guard.id('net_total')" :message="guard.message('net_total')" /></label>
+      <label>税额 <TextInput size="md" variant="outline" v-model="form.tax_amount" type="number" step="0.01" v-bind="guard.bind('tax_amount')" /><ErrorMessage :id="guard.id('tax_amount')" :message="guard.message('tax_amount')" /></label>
+      <label v-if="Number(form.grand_total) < 0">原票票号 <TextInput size="md" variant="outline" v-model="form.return_against" /></label>
     </div>
     <label>发票原件
-      <span class="vat-file"><UiButton v-bind="guard.bind('file')" @click="filePicker?.click()">{{ fileName ? '换一个文件' : '选择文件' }}</UiButton>{{ fileName || '未选文件' }}</span>
-      <input ref="filePicker" type="file" hidden :accept="buying ? 'application/pdf,image/*,.ofd,.xml' : undefined" @change="chooseFile"><FieldError :guard="guard" name="file" /></label>
+      <span class="vat-file"><Button variant="outline" size="md" v-bind="guard.bind('file')" @click="filePicker?.click()">{{ fileName ? '换一个文件' : '选择文件' }}</Button>{{ fileName || '未选文件' }}</span>
+      <input ref="filePicker" type="file" hidden :accept="buying ? 'application/pdf,image/*,.ofd,.xml' : undefined" @change="chooseFile"><ErrorMessage :id="guard.id('file')" :message="guard.message('file')" /></label>
   </WritePanel>
 </template>
 

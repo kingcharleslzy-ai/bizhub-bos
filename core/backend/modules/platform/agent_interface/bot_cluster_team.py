@@ -3243,7 +3243,7 @@ async def _invoke_preview_business_edit_card(
     """
     from backend.modules.platform.evidence.public import BusinessEditError, edit_dataset_specs
     from backend.modules.platform.operations.public import (
-        LedgerError, LedgerUnavailable, document_label, page_apply,
+        LedgerError, LedgerUnavailable, change_request, document_label, page_apply,
     )
 
     def rejected(reason: str, hint: str = "") -> dict[str, Any]:
@@ -3280,7 +3280,7 @@ async def _invoke_preview_business_edit_card(
                 {"patch": clean_patch} if create else {"row_key": clean_row, **(clean_patch if void else {"patch": clean_patch})}]})
             if not steps:
                 return rejected("permission_denied", denied)
-            actions = [{"op": "change", **step} for step in steps]
+            actions = steps
             if combined:
                 did = ["作废" if step.get("void") else "修改" if "row_key" in step else "新建" for step in steps]
                 void = "作废" in did
@@ -3305,7 +3305,8 @@ async def _invoke_preview_business_edit_card(
             return rejected("permission_denied")
         if not actions:
             return rejected("nothing_to_change", "账上已经是这个样子，没有要改的。")
-        request = {"key": uuid.uuid4().hex, "actions": actions, "reason": reason}
+        more = {"key": uuid.uuid4().hex, "reason": reason}
+        request = change_request(actions, **more) if is_document else {**more, "actions": actions}
         result = await page_apply(erp, request, preview=True)
         if is_document:
             changes, row_label, moved = result.get("changes") or [], row_label or result.get("about") or "", result.get("moved") or []
@@ -3760,9 +3761,13 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         - 一次新建或修改 2～6 张关联单据，先查清每张所需字段，再合为一卡预演。create=true，dataset_key="erpnext.document"，row_key=""，
           patch_json='{"steps":[{"patch":{"doctype":"...","fields":{...}}},{"row_key":"单据类型:单号","patch":{"fields":{...}}}]}'。作废那步写 {"row_key":"单据类型:单号","void":true}。不含附件操作。
         - 新建 Payment Entry 前必须先查明真实往来方与收付款科目（paid_from/paid_to），严禁填 clearance_date。
-        - 发了货的开票（Sales Invoice）、收了货的记应付（Purchase Invoice）都从货单生成，不自己抄明细：patch 写 {"doctype":"Sales Invoice","from":{"doctype":"Delivery Note","name":"$1"},"fields":{"posting_date":"同货单那天"}}，
-          $1 是同一张卡里货单那步的序号；说的是以前那批，写以前那张货单的单号；进货用 Purchase Receipt。各记各的，首页会一直说那批货还没开单。
-          他说只开一部分，加 "tables":{"items":[{"row":"货品编码","qty":这次开几个}]}，不开的行写 "_delete":true，剩下的以后再开。认不准是哪一批，先问一句，不替他定。
+        - 记发货、收货只写货单那一步：点确认时应收、应付跟着当场开好，和投单一样，不另写开票那步；有订单的从订单生成。他说先不算钱、价还没定只收货的，patch 里加 "only":"goods"。退货从原货单生成，应收也跟着减。
+          货不退、只扣某样货的钱（少了斤两、质量差），从原应收生成：patch 写 {"doctype":"Sales Invoice","from":{"doctype":"Sales Invoice","name":"原应收单号"},"fields":{"update_stock":0},"tables":{"items":[{"row":"原应收那一行的行号","qty":负的数量}]}}，没扣的行写 "_delete":true。
+          差额不替他抹：先说清差在哪张单、差多少，他说抹才出卡，备注写他的原话。收付款少付的零头，改那张收付款单：rows 里原来核销那行的 allocated_amount 加上零头，再加
+          {"row":"+deductions#1","account":核销科目,"cost_center":成本中心,"amount":零头}（付给供应商的写负数）；收不回来的旧账、和银行流水对过的收付款单，新建 Journal Entry，voucher_type 写 Write Off Entry，
+          借核销科目、贷应收，应收那行写 party_type、party、reference_type、reference_name（应付的借贷反过来）。核销科目看 Company 的 write_off_account，空着就问他记哪个费用科目。
+        - 补开以前那批的，从货单生成，不自己抄明细：patch 写 {"doctype":"Sales Invoice","from":{"doctype":"Delivery Note","name":"以前那张货单的单号"},"fields":{"posting_date":"同货单那天"}}，进货用 Purchase Receipt。
+          这次就只开一部分的，才在货单后面多写一步，name 写 "$1"（货单那步的序号），加 "tables":{"items":[{"row":"货品编码","qty":这次开几个}]}，不开的行写 "_delete":true，剩下的以后再开。认不准是哪一批，先问一句，不替他定。
         """
         patch = _parse_json_arg(patch_json, expected_type=dict, field_name="patch_json")
         payload = await _invoke_preview_business_edit_card(

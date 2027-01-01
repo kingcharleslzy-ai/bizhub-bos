@@ -1,10 +1,9 @@
 <script setup lang="ts">
 // 打开总管先看到的：等您回的事。点一个现成的答案就算答了，也能自己写一句。和工作台读同一份待办、走同一个提交入口。
 import { computed, ref, watch } from 'vue'
-import { toast } from 'frappe-ui'
+import { Button, Textarea, toast } from 'frappe-ui'
 import AskingAnswers from '../attention/AskingAnswers.vue'
 import AttentionReviewEntry from '../attention/AttentionReviewEntry.vue'
-import UiButton from '../ui/UiButton.vue'
 import UiFold from '../ui/UiFold.vue'
 import { useSupervisorStore } from '@/composables/useSupervisorStore'
 import { actionError, attentionLine, readable, reviewActionOf, type AttentionItem, type useAttentionBoard } from '@/erpnext/attention'
@@ -72,19 +71,19 @@ async function answer(item: AttentionItem, text: string) {
           <p>{{ readable(question(item)!.question) || '请核对这件事后回复。' }}</p>
           <AskingAnswers :options="question(item)!.suggestions" :disabled="busy" @pick="answer(item, $event)" />
           <form v-if="writing" @submit.prevent="answer(item, words)">
-            <textarea v-model="words" rows="2" placeholder="自己写一句回答" aria-label="你的回答" :disabled="busy" />
-            <UiButton type="submit" variant="primary" :disabled="busy || !words.trim()">{{ busy ? '正在记…' : '回答' }}</UiButton>
+            <Textarea size="md" variant="outline" v-model="words" :rows="2" placeholder="自己写一句回答" aria-label="你的回答" :disabled="busy" />
+            <Button variant="solid" size="md" type="submit" :disabled="busy || !words.trim()">{{ busy ? '正在记…' : '回答' }}</Button>
           </form>
-          <UiButton v-else variant="link" :disabled="busy" @click="writing = true">自己写一句</UiButton>
+          <Button v-else variant="ghost" size="xs" :disabled="busy" @click="writing = true">自己写一句</Button>
         </template>
         <UiFold v-if="bookable(item, question(item)) && reviewActionOf(item)" title="在这里直接办：按原样入账、改了再记、不入账" :open="!question(item)">
           <AttentionReviewEntry :item-key="reviewActionOf(item)!.key" @settled="own = item.key; board!.reload()" />
         </UiFold>
-        <UiButton variant="link" :to="{ path: workbench, query: { sel: item.key } }">看原件、换个办法，到工作台办</UiButton>
+        <Button variant="ghost" size="xs" :route="{ path: workbench, query: { sel: item.key } }" icon-right="lucide-arrow-right">看原件、换个办法，到工作台办</Button>
         <p v-if="failed" class="asks__failed" role="alert">{{ failed }}</p>
       </article>
     </template>
-    <UiButton v-if="items.length > near.length" variant="link" :to="workbench">还有 {{ items.length - near.length }} 件，到工作台办</UiButton>
+    <Button v-if="items.length > near.length" variant="ghost" size="xs" :route="workbench" icon-right="lucide-arrow-right">还有 {{ items.length - near.length }} 件，到工作台办</Button>
   </UiFold>
 </template>
 
@@ -93,12 +92,11 @@ async function answer(item: AttentionItem, text: string) {
 .asks :deep(> summary) { font-weight: var(--ds-weight-medium); }
 .asks :deep(> .ui-fold__body) { display: grid; gap: var(--ds-space-3); padding-left: 0; }
 .asks article { display: grid; justify-items: stretch; gap: var(--ds-space-2); padding: var(--ds-space-3); border-radius: var(--ds-radius); background: var(--ds-card-soft); }
-.asks article > .ui-button--link { justify-self: start; }
+.asks article > :is(a, button) { justify-self: start; }
 .asks small, .asks__row span { color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .asks p { margin: 0; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .asks__row { cursor: pointer; display: grid; gap: 2px; padding: var(--ds-space-2) var(--ds-space-3); border: 1px solid var(--ds-line); border-radius: var(--ds-radius); background: none; color: inherit; font: inherit; text-align: left; }
 .asks__row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .asks form { display: grid; justify-items: start; gap: var(--ds-space-2); }
-.asks textarea { box-sizing: border-box; width: 100%; padding: 8px 10px; border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; field-sizing: content; }
 .asks .asks__failed { color: var(--ds-danger); font-size: var(--ds-fs-caption); }
 </style>

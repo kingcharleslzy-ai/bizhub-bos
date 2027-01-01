@@ -3,17 +3,18 @@ import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import AdvanceOffsetSwitch from '@/erpnext/write/AdvanceOffsetSwitch.vue'
 import { useAdvancePayments } from '@/erpnext/customerDebt'
 import { computed, onMounted, ref } from 'vue'
-import { useDoc } from 'frappe-ui'
-import UiButton from './ui/UiButton.vue'
+import { Button, useDoc } from 'frappe-ui'
 import UiDetailPanel from './ui/UiDetailPanel.vue'
 import UiSourceTag from './ui/UiSourceTag.vue'
 import ErpnextOriginals from './ErpnextOriginals.vue'
 import ReadBlock from '../erpnext/ReadBlock.vue'
+import ProcurementAllocationsDetail from '../views/ProcurementAllocationsDetail.vue'
 import { useDocumentSourceOrigin } from '../erpnext/sourceOrigin'
 import { erpnextBoot } from '../erpnext/session'
 import SupplierAllocationForm from '../erpnext/write/SupplierAllocationForm.vue'
-import { useLinkedDocuments, humanRemarks } from '../erpnext/documents'
+import { humanRemarks } from '../erpnext/documents'
 import { purchaseAllocationTotal, purchaseGoods, vatNumber, usePurchaseRelations, type LedgerDocType, type PurchaseRow, type VatInvoiceRow, type PaymentRow } from '../erpnext/procurement'
+import { amountOnly, expectsReceipt, openingDebt } from '../erpnext/sayings'
 import { formatDecimalMoney as money, sayUom } from '@/utils/salesDisplay'
 
 type RecordType = LedgerDocType
@@ -41,9 +42,7 @@ const payMode = ref<'new' | 'offset'>('new')
 const offsetPayment = ref('')
 const offsetAdvance = computed(() => payMode.value === 'offset' ? advances?.data?.find((row) => row.name === offsetPayment.value) : undefined)
 const references = computed(() => (payment?.doc?.references || vat?.doc?.allocations || [])
-  .filter((row) => row.reference_doctype === 'Purchase Invoice'))
-const targets = useLinkedDocuments<{ name: string; posting_date: string }>('Purchase Invoice', ['posting_date'],
-  () => [...new Set(references.value.map((row) => row.reference_name))], record?.name || '')
+  .filter((row) => ['Purchase Invoice', 'Journal Entry'].includes(row.reference_doctype)))
 const related = invoice && record ? {
   payments: usePurchaseRelations<PaymentRow>('Payment Entry', record.name, 'supplier'),
   vats: usePurchaseRelations<VatInvoiceRow>('VAT Invoice', record.name, 'supplier'),
@@ -55,7 +54,7 @@ const externalReference = computed(() => payment?.doc?.reference_no || purchase?
   <UiDetailPanel :open="true" :title="title" :subtitle="supplierName" @close="busy || emit('close')">
     <div class="supplier-record">
     <template v-if="editing">
-      <UiButton v-if="record" variant="link" :disabled="busy" @click="editing = false">返回详情</UiButton>
+      <Button v-if="record" variant="ghost" size="xs" :disabled="busy" @click="editing = false">返回详情</Button>
       <AdvanceOffsetSwitch v-if="advances?.data?.length" v-model:mode="payMode" v-model:payment="offsetPayment" :advances="advances.data" side="supplier" />
       <SupplierAllocationForm v-if="offsetAdvance" :key="offsetAdvance.name" :supplier="supplier" :supplier-name="supplierName"
         :payment="offsetAdvance.name" :advance-room="offsetAdvance.unallocated_amount" @busy="busy = $event" @saved="emit('saved')" />
@@ -82,6 +81,7 @@ const externalReference = computed(() => payment?.doc?.reference_no || purchase?
         </dl>
         <template v-if="purchase?.doc">
           <dl class="bc-fields">
+            <template v-if="openingDebt(purchase.doc)"><dt>类型</dt><dd>{{ openingDebt(purchase.doc) }}</dd></template>
             <dt>日期</dt><dd>{{ purchase.doc.posting_date || purchase.doc.transaction_date }}</dd>
             <template v-if="invoice">
               <dt>应付金额</dt><dd>{{ money(purchase.doc.grand_total) }} 元</dd>
@@ -91,17 +91,17 @@ const externalReference = computed(() => payment?.doc?.reference_no || purchase?
               <dt>收货金额</dt><dd>{{ money(purchase.doc.grand_total) }} 元</dd>
               <dt>已开应付单</dt><dd>{{ purchase.doc.per_billed || 0 }}%</dd>
             </template>
-            <template v-else><dt>到货进度</dt><dd>{{ purchase.doc.per_received || 0 }}%</dd></template>
+            <template v-else-if="expectsReceipt(purchase.doc)"><dt>到货进度</dt><dd>{{ purchase.doc.per_received || 0 }}%</dd></template>
             <template v-if="purchase.doc.payer_entity"><dt>付款主体</dt><dd>{{ purchase.doc.payer_entity }}</dd></template>
             <template v-if="externalReference"><dt>供应商单号</dt><dd>{{ externalReference }}</dd></template>
             <template v-if="humanRemarks(purchase.doc.remarks)"><dt>备注</dt><dd>{{ humanRemarks(purchase.doc.remarks) }}</dd></template>
           </dl>
-          <div v-if="purchaseGoods(purchase.doc).length" class="bc-table-scroll">
+          <div v-if="purchaseGoods(purchase.doc).length && !openingDebt(purchase.doc)" class="bc-table-scroll">
           <table>
             <thead><tr><th scope="col">货品</th><th scope="col">数量</th><th scope="col">单价</th><th scope="col">金额</th></tr></thead>
             <tbody>
               <tr v-for="(line, index) in purchaseGoods(purchase.doc)" :key="index">
-                <td>{{ line.item_name }}</td><td>{{ line.qty }} {{ sayUom(line.uom) }}</td><td>{{ line.rate == null ? '—' : money(line.rate) }}</td>
+                <td>{{ line.item_name }}</td><td>{{ amountOnly(line) ? '—' : `${line.qty} ${sayUom(line.uom)}` }}</td><td>{{ line.rate == null || amountOnly(line) ? '—' : money(line.rate) }}</td>
                 <td>{{ line.amount == null ? '—' : money(line.amount) }}</td>
               </tr>
             </tbody>
@@ -110,18 +110,10 @@ const externalReference = computed(() => payment?.doc?.reference_no || purchase?
         </template>
         <template v-if="payment?.doc || vat?.doc">
           <h3>已挂接的采购应付单</h3>
-          <p v-if="!references.length">尚未挂接。</p>
-          <ReadBlock v-else :reads="targets" label="挂接明细">
-            <ul class="detail-links">
-              <li v-for="(row, index) in references" :key="index">
-                <UiButton type="button" @click="emit('open', 'Purchase Invoice', row.reference_name)">
-                  {{ targets.data?.find((item) => item.name === row.reference_name)?.posting_date }} 采购应付单 · {{ money(row.allocated_amount) }} 元
-                </UiButton>
-              </li>
-            </ul>
-          </ReadBlock>
+          <p v-if="!references.length">{{ payment?.doc?.references?.length ? '定金挂在采购订单上，开应付时自动抵。' : '尚未挂接。' }}</p>
+          <ProcurementAllocationsDetail v-else :allocations="references" :open="(name) => emit('open', 'Purchase Invoice', name)" />
           <div class="supplier-record__actions">
-            <UiButton v-if="payment && erpnextBoot?.bizhub_page_write" variant="primary" @click="editing = true">付款改挂或撤挂</UiButton>
+            <Button v-if="payment && erpnextBoot?.bizhub_page_write" variant="solid" size="md" @click="editing = true">付款改挂或撤挂</Button>
           </div>
         </template>
       </ReadBlock>
@@ -131,7 +123,7 @@ const externalReference = computed(() => payment?.doc?.reference_no || purchase?
           <p v-if="!related.payments.data?.length">尚未挂接。</p>
           <ul class="detail-links">
             <li v-for="row in related.payments.data" :key="row.name">
-              <UiButton type="button" @click="emit('open', 'Payment Entry', row.name)">{{ row.posting_date }} 付款 {{ row.mode_of_payment }} · 挂接 {{ money(purchaseAllocationTotal(row.references, record.name)) }} 元</UiButton>
+              <Button variant="ghost" @click="emit('open', 'Payment Entry', row.name)">{{ row.posting_date }} 付款 {{ row.mode_of_payment }} · 挂接 {{ money(purchaseAllocationTotal(row.references, record.name)) }} 元</Button>
             </li>
           </ul>
         </ReadBlock>
@@ -140,7 +132,7 @@ const externalReference = computed(() => payment?.doc?.reference_no || purchase?
           <p v-if="!related.vats.data?.length">尚未挂接。</p>
           <ul class="detail-links">
             <li v-for="row in related.vats.data" :key="row.name">
-              <UiButton type="button" @click="emit('open', 'VAT Invoice', row.name)">{{ row.posting_date }} 增值税发票 {{ vatNumber(row.invoice_no) }} · 挂接 {{ money(purchaseAllocationTotal(row.allocations, record.name)) }} 元</UiButton>
+              <Button variant="ghost" @click="emit('open', 'VAT Invoice', row.name)">{{ row.posting_date }} 增值税发票 {{ vatNumber(row.invoice_no) }} · 挂接 {{ money(purchaseAllocationTotal(row.allocations, record.name)) }} 元</Button>
             </li>
           </ul>
         </ReadBlock>
@@ -161,12 +153,14 @@ const externalReference = computed(() => payment?.doc?.reference_no || purchase?
 .bc-fields dt { color: var(--ds-muted); }
 .bc-fields dd { margin: 0; font-variant-numeric: tabular-nums; }
 .bc-table-scroll { overflow-x: auto; }
-.bc-table-scroll table { width: 100%; border-collapse: collapse; text-align: left; }
+.bc-table-scroll table { width: 100%; min-width: 0; border-collapse: collapse; text-align: left; }
 .bc-table-scroll th { height: 28px; padding: 0 var(--ds-space-2) 0 0; border-bottom: 1px solid var(--ds-line); color: var(--ds-muted); font-size: var(--ds-fs-tag); font-weight: var(--ds-weight-regular); }
 .bc-table-scroll td { padding: 7px var(--ds-space-2) 7px 0; border-bottom: 1px solid var(--ds-line); font-variant-numeric: tabular-nums; vertical-align: top; }
 .detail-links { display: grid; gap: var(--ds-space-1); margin: 0; padding: 0; list-style: none; }
 .detail-links li { padding: var(--ds-space-1) 0; border-bottom: 1px solid var(--ds-line); }
-.detail-links button { padding: 0; border: 0; background: transparent; color: var(--ds-link); font: inherit; text-align: left; cursor: pointer; }
+/* 挂接行带发票号、摘要，长了折行，不把后面的金额挤出去。 */
+.detail-links button { height: auto; padding-block: var(--ds-space-1); text-align: left; }
+.detail-links :deep(.truncate) { white-space: normal; }
 .supplier-record a { color: var(--ds-link); }
 .supplier-record__actions { display: flex; flex-wrap: wrap; gap: var(--ds-space-2); }
 .supplier-record__tags { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-1); }

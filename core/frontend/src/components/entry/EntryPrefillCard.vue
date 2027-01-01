@@ -2,10 +2,9 @@
 // 录入页顶上的“AI 智能预填”卡（事项 #238）：拖进或粘贴截图、数电票、表格，贴一段文字，按住说话，都交给 useEntryPrefill。
 // 卡只管收原件和文字、显示进度；怎么填进单据由页面自己定（只填人没改过的格子）。
 // 粘贴：剪贴板里有图片文件才接（当原件并识别）；纯文字粘贴不拦，明细表的 Excel 多行粘贴照旧由表格自己处理。
+import { Button, Textarea } from 'frappe-ui'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { FileText, ImagePlus, Mic, Sparkles, X } from '@lucide/vue'
-import UiButton from '@/components/ui/UiButton.vue'
-import UiIconButton from '@/components/ui/UiIconButton.vue'
 import { PREFILL_ACCEPT } from '@/erpnext/entry'
 import type { useEntryPrefill } from '@/composables/useEntryPrefill'
 
@@ -85,13 +84,13 @@ const isImage = (photo: EntryPhoto) => photo.blob.type.startsWith('image/')
       <span v-if="status" class="entry-ai-card__status" :data-busy="prefill.busy.value || voiceState !== 'idle' || undefined" role="status">{{ status }}</span>
     </header>
 
-    <textarea v-if="canModel" v-model="text" class="entry-ai-card__text" rows="2" :placeholder="placeholder" aria-label="贴一段文字"
+    <Textarea v-if="canModel" v-model="text" size="md" variant="outline" class="entry-ai-card__text" :rows="2" :placeholder="placeholder" aria-label="贴一段文字"
       @keydown="onKey" />
 
     <div class="entry-ai-card__bar">
-      <UiButton :disabled="prefill.busy.value" @click="pick">
-        <ImagePlus :size="15" aria-hidden="true" />{{ canModel ? '上传图片或票据' : '传票据或表格' }}
-      </UiButton>
+      <Button variant="outline" size="md" :disabled="prefill.busy.value" @click="pick" :icon-left="ImagePlus">
+        {{ canModel ? '上传图片或票据' : '传票据或表格' }}
+      </Button>
       <button v-if="prefill.canVoice.value" type="button" class="entry-ai-card__hold" :data-state="voiceState"
         @pointerdown.prevent="holdVoice" @pointerup="prefill.voice.stop()" @pointercancel="prefill.voice.cancel()">
         <Mic :size="15" aria-hidden="true" />{{ voiceState === 'idle' ? '按住说话' : voiceState === 'recording' ? '松开识别' : '识别中…' }}
@@ -102,21 +101,21 @@ const isImage = (photo: EntryPhoto) => photo.blob.type.startsWith('image/')
           <img v-if="isImage(photo) && photo.url" :src="photo.url" alt="" />
           <FileText v-else :size="16" aria-hidden="true" />
           <span class="entry-ai-card__file-name">{{ photo.name }}</span>
-          <UiIconButton v-if="!photo.sent" class="entry-ai-card__file-x" label="去掉这张原件" @click="emit('remove', index)"><X :size="12" /></UiIconButton>
+          <Button v-if="!photo.sent" variant="ghost" size="xs" :icon="X" label="去掉这张原件" tooltip="去掉这张原件" @click="emit('remove', index)" />
         </span>
         <span class="entry-ai-card__file-note">{{ photos.every(item => item.sent) ? '已挂上' : `${attachWhen}挂上` }}</span>
       </div>
       <span class="entry-ai-card__spacer" />
-      <UiButton v-if="canModel" :disabled="prefill.busy.value || !text.trim()" class="entry-ai-card__go" @click="send">
-        <Sparkles :size="15" aria-hidden="true" />{{ prefill.busy.value ? '正在预填…' : 'AI 预填' }}
-      </UiButton>
+      <Button v-if="canModel" variant="outline" size="md" :disabled="prefill.busy.value || !text.trim()" class="entry-ai-card__go" @click="send" :icon-left="Sparkles">
+        {{ prefill.busy.value ? '正在预填…' : 'AI 预填' }}
+      </Button>
     </div>
 
     <footer v-if="showCounts && counts" class="entry-ai-card__counts">
       <span v-if="counts.green"><i class="entry-dot entry-dot--green" />{{ counts.green }} 处已对上</span>
       <span v-if="counts.yellow"><i class="entry-dot entry-dot--yellow" />{{ counts.yellow }} 处待选</span>
       <span v-if="counts.red"><i class="entry-dot entry-dot--red" />{{ counts.red }} 处没对上</span>
-      <UiIconButton class="entry-ai-card__counts-x" label="收起" @click="emit('dismissCounts')"><X :size="13" /></UiIconButton>
+      <Button variant="ghost" size="xs" :icon="X" class="entry-ai-card__counts-x" label="收起" tooltip="收起" @click="emit('dismissCounts')" />
     </footer>
 
     <div v-if="dragging" class="entry-ai-card__drop" aria-hidden="true"><ImagePlus :size="22" />松开开始识别</div>
@@ -142,24 +141,7 @@ const isImage = (photo: EntryPhoto) => photo.blob.type.startsWith('image/')
 .entry-ai-card__status[data-busy] { animation: entry-breathe 1.6s ease-in-out infinite; }
 @keyframes entry-breathe { 50% { opacity: .55; } }
 @media (prefers-reduced-motion: reduce) { .entry-ai-card__status[data-busy] { animation: none; } }
-.entry-ai-card__text {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 60px;
-  padding: 10px 12px;
-  border: 1px solid var(--ds-line-strong);
-  border-radius: var(--ds-radius);
-  background: var(--ds-card);
-  color: var(--ds-text);
-  font: inherit;
-  font-size: var(--ds-fs-caption);
-  line-height: 1.55;
-  resize: vertical;
-  field-sizing: content;
-  max-height: 180px;
-}
-.entry-ai-card__text::placeholder { color: var(--ds-muted); }
-.entry-ai-card__text:focus-visible { outline: none; border-color: var(--ds-accent); box-shadow: 0 0 0 3px var(--ds-selected); }
+.entry-ai-card :deep(.entry-ai-card__text) { field-sizing: content; max-height: 180px; }
 .entry-ai-card__bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-2); min-width: 0; }
 .entry-ai-card__spacer { flex: 1 1 auto; }
 .entry-ai-card__hold {
@@ -182,7 +164,6 @@ const isImage = (photo: EntryPhoto) => photo.blob.type.startsWith('image/')
 }
 .entry-ai-card__hold:hover { background: var(--ds-hover); }
 .entry-ai-card__hold[data-state='recording'] { border-color: var(--ds-danger); background: var(--ds-danger-bg); color: var(--ds-danger); }
-.entry-ai-card__go :deep(svg), .entry-ai-card__bar :deep(.ui-button svg) { flex: none; }
 .entry-ai-card__files { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .entry-ai-card__file {
   display: inline-flex;
@@ -200,11 +181,10 @@ const isImage = (photo: EntryPhoto) => photo.blob.type.startsWith('image/')
 .entry-ai-card__file img { width: 26px; height: 26px; border-radius: 5px; object-fit: cover; }
 .entry-ai-card__file > svg { margin-left: 4px; }
 .entry-ai-card__file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.entry-ai-card__file :deep(.ui-icon-button) { width: 22px; height: 22px; min-width: 22px; }
 .entry-ai-card__file-note { color: var(--ds-muted); font-size: var(--ds-fs-tag); }
 .entry-ai-card__counts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-4); padding-top: var(--ds-space-2); border-top: 1px solid var(--ds-line); color: var(--ds-secondary); font-size: var(--ds-fs-tag); }
 .entry-ai-card__counts span { display: inline-flex; align-items: center; gap: 6px; }
-.entry-ai-card__counts :deep(.ui-icon-button) { margin-left: auto; width: 24px; height: 24px; min-width: 24px; }
+:deep(.entry-ai-card__counts-x) { margin-left: auto; }
 .entry-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
 .entry-dot--green { background: var(--ds-success); }
 .entry-dot--yellow { background: var(--ds-warn); }

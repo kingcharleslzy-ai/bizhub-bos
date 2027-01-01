@@ -3,8 +3,7 @@
 // 开麦后列出这台设备的麦克风，说话时看音量条动不动。只在本页内看，什么也不上传、不保存。
 // 收在设置“这台电脑”底部的折叠区里（事项 #241）；点“开始按键测试”才接管按键，停止或离开即还给全站快捷键。
 import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { SettingsRow } from 'frappe-ui'
-import UiButton from '../ui/UiButton.vue'
+import { Button, Select, SettingsRow } from 'frappe-ui'
 import { TV_SHELL_DOWNLOAD } from '@bizhub-desktop-profile/routes'
 import { tvShellBridge } from '@/voiceCapture'
 
@@ -151,12 +150,10 @@ onBeforeUnmount(() => {
     <SettingsRow v-if="shell" title="电视遥控器语音" :description="remoteStatus" />
     <SettingsRow title="浏览器" :description="`${secure ? '安全连接' : '不是安全连接'} · ${userAgent}`" />
     <SettingsRow title="麦克风" :description="micMessage || (devices.length ? `找到 ${devices.length} 个` : '还没查到（开麦后才显示名字）')">
-      <select v-if="devices.length > 1" v-model="deviceId" class="probe__select" aria-label="选麦克风">
-        <option value="">默认</option>
-        <option v-for="device in devices" :key="device.id" :value="device.id">{{ device.label }}</option>
-      </select>
-      <UiButton v-if="micState === 'idle'" @click="startMic">开麦</UiButton>
-      <UiButton v-else @click="stopMic">关麦</UiButton>
+      <Select v-if="devices.length > 1" v-model="deviceId" size="md" variant="outline" aria-label="选麦克风" placeholder="默认"
+        :options="[{ value: '', label: '默认' }, ...devices.map((device) => ({ value: device.id, label: device.label }))]" />
+      <Button v-if="micState === 'idle'" variant="outline" size="md" @click="startMic">开麦</Button>
+      <Button v-else variant="outline" size="md" @click="stopMic">关麦</Button>
     </SettingsRow>
     <div v-if="micState === 'on'" class="probe__meter" role="meter" :aria-valuenow="Math.round(level * 100)" aria-valuemin="0" aria-valuemax="100">
       <span :style="{ transform: `scaleX(${level})` }" />
@@ -166,8 +163,8 @@ onBeforeUnmount(() => {
       <li v-for="device in devices" :key="device.id">{{ device.label }}</li>
     </ul>
     <SettingsRow title="按键（最近 20 下）" :description="capturing ? '正在接管按键，按停止后还原快捷键' : ''">
-      <UiButton v-if="!capturing" @click="startKeys">开始按键测试</UiButton>
-      <UiButton v-else @click="stopKeys">停止</UiButton>
+      <Button v-if="!capturing" variant="outline" size="md" @click="startKeys">开始按键测试</Button>
+      <Button v-else variant="outline" size="md" @click="stopKeys">停止</Button>
     </SettingsRow>
     <p v-if="capturing && !keys.length" class="probe__hint">还没收到按键。</p>
     <table v-if="keys.length" class="probe__keys">
@@ -185,7 +182,6 @@ onBeforeUnmount(() => {
 <style scoped>
 .probe { display: grid; gap: var(--ds-space-3); }
 .probe__hint { margin: 0; color: var(--ds-secondary); font-size: var(--ds-fs-caption); }
-.probe__select { max-width: 260px; }
 .probe__download { display: inline-flex; align-items: center; height: 32px; padding: 0 14px; border-radius: var(--ds-radius); background: var(--ds-accent); color: var(--ds-accent-contrast); font-size: var(--ds-fs-caption); text-decoration: none; white-space: nowrap; }
 .probe__meter { position: relative; height: 18px; overflow: hidden; border-radius: 9px; background: var(--ds-card-soft); }
 .probe__meter span { position: absolute; inset: 0; transform-origin: left center; background: var(--ds-accent); }

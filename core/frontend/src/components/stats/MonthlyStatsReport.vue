@@ -1,14 +1,14 @@
 <script setup lang="ts">
 // 按月统计（唯一通用形态骨架）：页头与可选年份切换 → 合计条／年度摘要 → 各月对比柱状图 → 一月一行、点开就地展开下一层。
 // 支持按月分组逐日下钻（drilldown）与按年完工入库核对（completed），全部说法与报表由企业配置传入。
+import { Badge, TabButtons } from 'frappe-ui'
+import { tagCategoryStyle, tagTheme } from '@/components/ui/tagMeaning'
 import { computed } from 'vue'
 import { ChevronRight } from '@lucide/vue'
 import DataView from '@/components/DataView.vue'
-import EmptyState from '@/components/EmptyState.vue'
+import UiEmpty from '@/components/ui/UiEmpty.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
 import UiStatRow from '@/components/ui/UiStatRow.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { ensureErpnextSession } from '@/erpnext/session'
 import {
@@ -43,7 +43,7 @@ function refresh() {
   <div class="monthly-stats-page" :class="{ 'is-completed': Boolean(comp) }">
     <UiPageHeader :title="title" refresh :refreshing="loading" @refresh="refresh">
       <template v-if="comp" #actions>
-        <UiTabs :tabs="comp.yearTabs.value" :model-value="String(comp.selectedYear.value)" @update:model-value="comp.selectYearTab" />
+        <TabButtons :options="comp.yearTabs.value" :model-value="String(comp.selectedYear.value)" @update:model-value="comp.selectYearTab" />
       </template>
     </UiPageHeader>
 
@@ -55,7 +55,7 @@ function refresh() {
       </button>
       <section v-if="comp.reconciliationOpen.value" class="monthly-reconcile-issues">
         <div v-for="issue in comp.reconciliationIssues.value" :key="`${issue.monthLabel}-${issue.type}-${issue.event_id || issue.stock_id}-${issue[comp.config.fields.object]}`" class="monthly-reconcile-issue">
-          <UiTag :meaning="reconcileIssueMeaning(issue)">{{ issue.label }}</UiTag>
+          <Badge :theme="tagTheme[reconcileIssueMeaning(issue)]">{{ issue.label }}</Badge>
           <slot v-if="issue[comp.config.fields.object]" name="issue-object" :row="issue" />
           <strong v-else>{{ issue[comp.config.fields.station] ? `${issue[comp.config.fields.station]}${comp.config.stationSuffix}` : issue.monthLabel }}</strong>
           <small>{{ comp.config.completedLabel }} {{ fmtStatDate(issue[comp.config.fields.completedDate]) }} · 入库 {{ fmtStatDate(issue.inbound_date) }}</small>
@@ -68,7 +68,7 @@ function refresh() {
       :dataset-id="comp.config.itemsDataset" :rows="comp.allItemRows.value" :transform="comp.params.value.t" :row-key="comp.itemRowKey" @clear-transform="comp.clearTableTransform">
       <template #[comp.stationCell]="{ row }"><strong>{{ row[comp.config.fields.station] || '-' }}</strong></template>
       <template #[comp.objectCell]="{ row }"><slot v-if="row[comp.config.fields.object]" name="item-object" :row="row" /><template v-else>{{ row.batch_no || '-' }}</template></template>
-      <template #cell-inbound_status="{ row }"><UiTag :meaning="inboundStatusMeaning(row.inbound_status)">{{ row.inbound_status_label || '-' }}</UiTag></template>
+      <template #cell-inbound_status="{ row }"><Badge :theme="tagTheme[inboundStatusMeaning(row.inbound_status)]">{{ row.inbound_status_label || '-' }}</Badge></template>
     </DataView>
 
     <DataView v-else-if="comp && !comp.loading.value && comp.directorDataset.value === comp.config.reconciliationDataset"
@@ -78,7 +78,7 @@ function refresh() {
 
     <component :is="drill ? ReadBlock : 'div'" v-else :reads="drill?.reads" :label="readLabel" :class="drill ? undefined : 'monthly-stats-body'">
       <p v-if="drill?.alertMessage.value" class="monthly-stats-alert">{{ drill.alertMessage.value }}</p>
-      <div v-if="!loading && !chartRows.length" class="monthly-stats-empty"><EmptyState icon="calendar" :title="emptyTitle" /></div>
+      <UiEmpty v-if="!loading && !chartRows.length" role="status" :text="emptyTitle" />
 
       <template v-else-if="!loading && chartRows.length">
         <UiStatRow v-if="drill" :label="drill.statsLabel.value">
@@ -132,7 +132,7 @@ function refresh() {
                     <DataView :dataset-id="drill.config.daysDataset" :rows="drill.dayRows.value" :transform="drill.config.transform.value" :row-key="drill.dayRowKey" compact empty-text="-" @clear-transform="drill.clearTableTransform">
                       <template #cell-business_date="{ row: dayRow }">{{ fmtStatMonthDay(dayRow.business_date) }}</template>
                       <template #cell-quantity="{ row: dayRow }">{{ dayRow.has_report ? `${fmtStatNumber(dayRow.quantity)} ${drill.config.outputMetrics[1].unit}` : '—' }}</template>
-                      <template #cell-has_report="{ row: dayRow }"><UiTag :meaning="dayRow.has_report ? 'done' : 'error'" quiet>{{ dayRow.has_report ? drill.config.reportedText : drill.config.unreportedText }}</UiTag></template>
+                      <template #cell-has_report="{ row: dayRow }"><Badge :theme="dayRow.has_report ? 'green' : 'red'" variant="ghost">{{ dayRow.has_report ? drill.config.reportedText : drill.config.unreportedText }}</Badge></template>
                     </DataView>
                   </template>
                 </td>
@@ -146,7 +146,7 @@ function refresh() {
             <button type="button" class="monthly-group__head" :class="{ 'is-open': comp.isMonthExpanded(group.month) }" :aria-expanded="comp.isMonthExpanded(group.month)" @click="comp.toggleMonth(group.month)">
               <ChevronRight class="monthly-group__chev" :size="14" aria-hidden="true" />
               <b>{{ Number(group.month.slice(5)) }} 月</b><span>{{ fmtStatNumber(group.count) }} {{ comp.config.countUnit }}</span>
-              <UiTag v-if="comp.monthIssues(group.month)" meaning="notice" quiet>对不上 {{ comp.monthIssues(group.month) }} 条</UiTag>
+              <Badge v-if="comp.monthIssues(group.month)" theme="amber" variant="ghost">对不上 {{ comp.monthIssues(group.month) }} 条</Badge>
             </button>
             <div v-if="comp.isMonthExpanded(group.month)" class="monthly-group__scroll">
               <table class="monthly-completed-table">
@@ -156,8 +156,8 @@ function refresh() {
                     <td class="monthly-completed-date">{{ fmtStatMonthDay(row[comp.config.fields.completedDate]) }}</td>
                     <td><strong>{{ row[comp.config.fields.station] || '-' }}</strong></td>
                     <td><slot v-if="row[comp.config.fields.object]" name="item-object" :row="row" /><template v-else>{{ row.batch_no || '-' }}</template></td>
-                    <td><UiTag v-if="row[comp.config.fields.category]" :category="row[comp.config.fields.category]">{{ row[comp.config.fields.category] }}</UiTag><template v-else>-</template></td>
-                    <td><div class="monthly-completed-inbound"><UiTag :meaning="inboundStatusMeaning(row.inbound_status)" quiet>{{ row.inbound_status_label || '—' }}</UiTag><small v-if="row.inbound_date">{{ fmtStatMonthDay(row.inbound_date) }}</small></div></td>
+                    <td><Badge v-if="row[comp.config.fields.category]" variant="outline" :style="tagCategoryStyle(row[comp.config.fields.category])">{{ row[comp.config.fields.category] }}</Badge><template v-else>-</template></td>
+                    <td><div class="monthly-completed-inbound"><Badge :theme="tagTheme[inboundStatusMeaning(row.inbound_status)]" variant="ghost">{{ row.inbound_status_label || '—' }}</Badge><small v-if="row.inbound_date">{{ fmtStatMonthDay(row.inbound_date) }}</small></div></td>
                   </tr>
                 </tbody>
               </table>
@@ -175,7 +175,6 @@ function refresh() {
 .monthly-stats-body { display: flex; min-width: 0; flex-direction: column; gap: 18px; }
 .monthly-stats-summary { margin: 0; color: var(--ds-secondary); font-size: var(--ds-fs-caption); }
 .monthly-stats-alert { margin: 0; color: var(--ds-warn); font-size: var(--ds-fs-caption); }
-.monthly-stats-empty { padding: var(--ds-space-8) var(--ds-space-4); color: var(--ds-muted); text-align: center; }
 
 .month-chart { margin-bottom: 8px; }
 .month-chart.with-legend { display: grid; gap: 8px; margin-bottom: 22px; }

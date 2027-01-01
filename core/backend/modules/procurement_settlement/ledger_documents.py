@@ -19,8 +19,6 @@ from .erpnext_ledger import (
     LedgerError,
     PurchaseLine,
     item_code,
-    legacy_line_identity,
-    line_identity,
     migrated_purchase_record,
     read_procurement_archive_original,
 )
@@ -85,9 +83,12 @@ async def supplement_ledger_purchase(db, targets, *, message_id, note):
              for index, file in enumerate(await load_files(db, SourceRefs(messages=[message_id])))}
     actions = []
     for doctype, name in dict.fromkeys(targets):
-        actions.append({"op": "comment", "doctype": doctype, "name": name, "note": note})
+        if note:
+            actions.append({"op": "comment", "doctype": doctype, "name": name, "note": note})
         if files:
             actions.append({"op": "attach", "doctype": doctype, "name": name, "attachments": list(files)})
+    if not actions:
+        return False
     ledger = Ledger.open()
     try:
         return (await ledger.erp.apply(actions, files=files))["status"] == "applied"
@@ -336,136 +337,30 @@ async def purchase_source_snapshot(db, command):
         await ledger.close()
 
 
-async def purchase_source_rows(db, command, owner, *, snapshot=None):
-    """Read the frozen document version for this source and recover its row identities."""
-
-    body, original_rows = snapshot if snapshot is not None else await purchase_source_snapshot(db, command)
-    rows = body.get("rows") or {}
-    legacy = {key: row_id for key, (row_id, _line) in owner.snapshot_purchase_rows(body, original_rows).items()}
-    return rows, legacy
-
-
-async def plan_direct_purchase(db, command, lines, prior_rows, legacy_keys, *, basis, expense_only=()):
-    """Translate normalized lines and recover the effective identities for this source."""
-    from backend.kernel.runtime.public import source_document_ref
-
-    prefix = source_document_ref(command.doc_type, command.source.kind, command.source.ref) + ":"
-    prior = ledger_identities(prior_rows)
-    legacy = {key: legacy_line_identity(row_id) for key, row_id in legacy_keys.items()}
-    ledger = Ledger.open()
+async def purchase_lines(db, rows, *, expense_only=()) -> list[dict[str, Any]]:
+    """归一后的采购行翻成账本里的货品、单位、日期和金额。``arrived``：库存货品到没到，不管库存的是空的；``expense_only`` 的行另有企业自己的入库口径。"""
+    ledger, found = Ledger.open(), []
     try:
-        current = set()
-        for doctype in ("Purchase Invoice", "Purchase Order", "Purchase Receipt"):
-            rows = await ledger.erp.list(doctype, fields=["bizhub_source_key"], filters=[
-                ["docstatus", "=", 1], ["bizhub_source_key", "like", prefix + "%"],
-            ])
-            current.update(identity for row in rows
-                           if (identity := identity_of(row.get("bizhub_source_key") or "")).startswith(prefix)
-                           and (doctype != "Purchase Receipt" or not identity.endswith("/receipt")))
-        for identity in sorted(set(prior.values()) | set(legacy.values())):
-            if identity not in current and await ledger.current_line(identity) is not None:
-                current.add(identity)
-
-        wanted = []
-        for line in lines:
-            key = str(line["line_key"])
-            identity = prior.get(key) or (
-                legacy[key] if key in legacy and legacy[key] in current else
-                line_identity(command.doc_type, command.source.kind, command.source.ref, key)
-            )
-            spec = await purchase_line(db, line)
-            received = {}
-            if key not in expense_only:
-                if spec.received_date:
-                    received["date"] = spec.received_date.isoformat()
-                if line.get("inventory_effect") == MATERIAL_INVENTORY_INBOUND_EFFECT:
-                    items = await ledger.erp.list("Item", fields=["name", "is_stock_item"],
-                                                  filters=[["name", "=", spec.item_code]])
-                    if items and int(items[0].get("is_stock_item") or 0):
-                        item = await ledger.erp.get("Item", spec.item_code)
-                        received.setdefault("date", spec.posting_date.isoformat())
-                        for defaults in item.get("item_defaults") or ():
-                            if defaults["company"] == ledger.config.company and defaults.get("default_warehouse"):
-                                received["warehouse"] = defaults["default_warehouse"]
-                                break
-            wanted.append({
-                "source_key": identity, "supplier": spec.supplier, "item_code": spec.item_code,
-                "item_name": spec.item_name, "qty": spec.quantity or "1", "uom": spec.uom,
-                "amount": spec.amount, "stated_rate": spec.unit_price or None,
-                "posting_date": spec.posting_date.isoformat(), "bill_date": spec.bill_date.isoformat(),
-                "entity": spec.entity, "description": spec.description,
-                # 明确入库的库存货品没有另记到货日时，使用这次入库事件的业务日期。
-                **({"received": received} if received else {}),
-            })
+        for row in rows:
+            spec, received = await purchase_line(db, row), {}
+            arrived = False if str(row["line_key"]) in expense_only else None
+            if arrived is None:
+                items = await ledger.erp.list("Item", fields=["name", "is_stock_item"], filters=[["name", "=", spec.item_code]])
+                if items and int(items[0].get("is_stock_item") or 0):
+                    if spec.received_date:
+                        received["date"] = spec.received_date.isoformat()
+                    if row.get("inventory_effect") == MATERIAL_INVENTORY_INBOUND_EFFECT:
+                        received.setdefault("date", spec.posting_date.isoformat())  # 明确入库、没另写到货日的，用这次的业务日期
+                    arrived = bool(received)
+            found.append({
+                "supplier": spec.supplier, "item_code": spec.item_code, "item_name": spec.item_name, "qty": spec.quantity or "1", "uom": spec.uom,
+                "amount": spec.amount, "stated_rate": spec.unit_price or None, "posting_date": spec.posting_date.isoformat(),
+                "bill_date": spec.bill_date.isoformat(), "description": spec.description, "arrived": arrived, **({"received": received} if received else {})})
     finally:
         await ledger.close()
-    identities = {line["source_key"] for line in wanted}
-    known = current | set(prior.values()) | set(legacy.values())
-    return {"lines": wanted, "retire": sorted(known - identities), "basis": basis}, current
+    return found
 
 
-async def direct_purchase_invoice(ledger, identity: str) -> str:
-    row = await ledger.current("Purchase Invoice", identity)
-    if not row:
-        raise LedgerError("要挂的采购行没有有效应付单，请先核对原采购单")
-    return str(row["name"])
-
-
-async def match_direct_purchase(rule, business_date, lines, *, evidence_note, hint_text=""):
-    """Compare complete source batches using the existing purchase duplicate rule."""
-    from backend.kernel.runtime.public import FormalDocument, decide_existing_document, document_catalog, parse_line_ref
-
-    if not lines or any(line["amount"] is None for line in lines):
-        return None, ()
-    ledger = Ledger.open()
-    try:
-        rows = await ledger.erp.list("Purchase Invoice", fields=[
-            "name", "bizhub_source_key", "supplier", "grand_total", "creation", "is_return",
-            "`tabPurchase Invoice Item`.item_code as item_code",
-        ], filters=[["docstatus", "=", 1], ["posting_date", "=", business_date.isoformat()]],
-            order_by="creation asc, name asc")
-    finally:
-        await ledger.close()
-    groups = {}
-    for row in rows:
-        if not row.get("name") or row.get("is_return"):
-            continue
-        try:
-            ref = parse_line_ref(identity_of(row.get("bizhub_source_key") or ""))
-        except ValueError:
-            continue
-        if ref.legacy or ref.name != rule.record_type or not ref.source_ref or not ref.line_key:
-            continue
-        groups.setdefault((ref.source_kind, ref.source_ref), []).append(row)
-    batches = list(groups.values())
-    # 使用账本上的供应方和货号，让采购的原查重规则比同一套身份。
-    def rows_for_match(rows, amount_field):
-        return tuple({"supplier": row["supplier"], "item_name": row["item_code"],
-                      "total_amount": row[amount_field]} for row in rows)
-
-    match = decide_existing_document(
-        rule=rule, catalog=document_catalog().existing_document_catalog(),
-        rows=rows_for_match(lines, "amount"), identifiers=(), business_date=business_date,
-        documents=[FormalDocument(rule.relation_type, rule.record_type, index, business_date,
-                                  rows=rows_for_match(batch, "grand_total"))
-                   for index, batch in enumerate(batches, 1)],
-        hint_text=hint_text, allow_same_source=False,
-    )
-    if match.outcome == "supplement" and match.basis == "exact_lines":
-        return match, tuple(row["name"] for row in batches[match.document.document_id - 1])
-    observed_keys = {(line["supplier"], line["item_code"]) for line in lines}
-    related = [batch for batch in batches
-               if any((row["supplier"], row["item_code"]) in observed_keys for row in batch)]
-    if related:
-        # 后续另一笔同品采购可能变成最新候选。已挂的消息仍沿用第一次挂到的原单。
-        ledger = Ledger.open()
-        try:
-            for batch in related:
-                if evidence_note in await ledger.erp.document_comments("Purchase Invoice", batch[0]["name"]):
-                    return None, tuple(row["name"] for row in batch)
-        finally:
-            await ledger.close()
-    return match, ()
 
 
 _CANDIDATE_FIELDS = ["name", "supplier", "posting_date", "bill_date", "outstanding_amount",
@@ -556,29 +451,32 @@ async def read_ledger_line_candidates(db: AsyncSession, *, filters: Mapping[str,
             documents[("transaction_date" in row, row["name"])].append(row)
     selected = []
     for lines in documents.values():
-        line_ref = identity_of(lines[0].get("bizhub_source_key") or "")
-        try:
-            parsed = parse_line_ref(line_ref)
-        except ValueError:
-            continue
-        if parsed.name != ("procurements" if parsed.legacy else "procurement_batch"):
-            continue
-        original_key = f"procurements:{parsed.number}" if parsed.legacy else line_ref
-        tagged = [line for line in lines if line.get("item_source_key") == original_key]
-        if not tagged and len(lines) == 1 and not lines[0].get("item_source_key"):
-            # 采购原生写入每条来源行成一张单，较早的单没有明细来源键。
-            tagged = lines
-        if len(tagged) != 1:
-            continue
-        row = tagged[0]
-        if material and row.get("item_code") != material:
-            continue
-        amount = row.get("item_amount")
-        if amount_range is not None and (amount is None or not amount_range[0] <= Decimal(str(amount)) <= amount_range[1]):
-            continue
-        if len(lines) != 1:
-            row = {**row, "outstanding_amount": None}
-        selected.append((row, line_ref, parsed))
+        line_ref, parsed = identity_of(lines[0].get("bizhub_source_key") or ""), None
+        if line_ref.startswith("bos:fulfillment:"):  # 共用收货入口记的：一家一张、没有单行的引用，认账本单号和明细行
+            line_ref, tagged = "", lines
+        else:
+            try:
+                parsed = parse_line_ref(line_ref)
+            except ValueError:
+                continue
+            if parsed.name != ("procurements" if parsed.legacy else "procurement_batch"):
+                continue
+            original_key = f"procurements:{parsed.number}" if parsed.legacy else line_ref
+            tagged = [line for line in lines if line.get("item_source_key") == original_key]
+            if not tagged and len(lines) == 1 and not lines[0].get("item_source_key"):
+                # 采购原生写入每条来源行成一张单，较早的单没有明细来源键。
+                tagged = lines
+            if len(tagged) != 1:
+                continue
+        for row in tagged:
+            if material and row.get("item_code") != material:
+                continue
+            amount = row.get("item_amount")
+            if amount_range is not None and (amount is None or not amount_range[0] <= Decimal(str(amount)) <= amount_range[1]):
+                continue
+            if len(lines) != 1:
+                row = {**row, "outstanding_amount": None}
+            selected.append((row, line_ref, parsed))
     unit = str(filters.get("unit") or "").strip()
     if not unit and filters.get("unit_id") is not None:
         unit = str(getattr(await entity_record(db, "unit", int(filters["unit_id"])), "display_name", "") or "")
@@ -600,7 +498,7 @@ async def read_ledger_line_candidates(db: AsyncSession, *, filters: Mapping[str,
     selected.sort(key=lambda item: (ledger_business_day(item[0]) or date.min, item[0]["name"]), reverse=True)
     candidates = []
     for row, line_ref, parsed in selected:
-        source_id = str(parsed.source_ref if parsed.source_kind == "msg" else row.get("bizhub_source_message") or "")
+        source_id = str(parsed.source_ref if parsed is not None and parsed.source_kind == "msg" else row.get("bizhub_source_message") or "")
         candidates.append({
             "line_ref": line_ref,
             "procurement_id": parsed.number if parsed is not None and parsed.legacy else None,

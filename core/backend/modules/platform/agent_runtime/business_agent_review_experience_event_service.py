@@ -1,4 +1,4 @@
-"""审核字段、原始证据与历史确认记录的撤回。"""
+"""审核字段与原始证据。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-import hashlib
 import json
 import math
 import re
@@ -14,39 +13,23 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.timeutils import utc_now
-from .business_agent_review_experience import HUMAN_CONFIRMATION_PREFIXES
 from .business_agent_source_manifest import (
     SOURCE_IDENTITY_HASH_VERSION,
     SourceManifestError,
     persisted_manifest_source_hashes_v2,
 )
-from . import review_experience_store as experience_store
-from .review_experience_store import ReviewExperienceEvent
 from .source_cluster_store import BLOB_FIELDS, list_clusters, list_members
 from .read_decision_store import get_decision
 
-
-EVENT_SCHEMA_VERSION = "business_agent_review_experience_event.v1"
-TRUTH_GATE_VERSION = "business_agent_review_truth_gate.v1"
 
 _MAX_CONFIRMED_FIELDS = 100
 _MAX_FIELD_VALUE_JSON_BYTES = 16_384
 _MAX_COLLECTION_ITEMS = 100
 _MAX_VALUE_DEPTH = 5
 _MAX_VALUE_TEXT = 2_000
-_REASON_CODE_PATTERN = re.compile(r"^[^\s]{1,120}$")
 
 
 class ReviewExperienceEventError(ValueError):
-    pass
-
-
-class ReviewExperienceTruthGateError(ReviewExperienceEventError):
-    pass
-
-
-class ReviewExperienceIdempotencyConflict(ReviewExperienceEventError):
     pass
 
 
@@ -322,15 +305,6 @@ def _stable_json(value: Any) -> str:
     )
 
 
-def _content_hash(payload: dict[str, Any]) -> str:
-    return hashlib.sha256(_stable_json(payload).encode("utf-8")).hexdigest()
-
-
-def _event_id(event_key: str) -> str:
-    suffix = hashlib.sha256(event_key.encode("utf-8")).hexdigest()[:48]
-    return f"bare1_{suffix}"
-
-
 def _bounded_text(
     name: str,
     value: Any,
@@ -384,150 +358,3 @@ def _normalize_json_value(value: Any, *, depth: int = 0) -> Any:
             raise ReviewExperienceEventError("confirmed_value_sequence_too_large")
         return [_normalize_json_value(item, depth=depth + 1) for item in value]
     raise ReviewExperienceEventError("confirmed_value_type_invalid")
-
-
-def _normalize_reason_code(value: Any) -> str | None:
-    cleaned = _bounded_text(
-        "resolution_reason_code",
-        value,
-        maximum=120,
-        required=False,
-    )
-    if cleaned is not None and _REASON_CODE_PATTERN.fullmatch(cleaned) is None:
-        raise ReviewExperienceEventError("resolution_reason_code_invalid")
-    return cleaned
-
-
-def _authenticated_actor_is_valid(value: str | None) -> bool:
-    return bool(
-        value
-        and any(
-            value.startswith(prefix) and len(value) > len(prefix)
-            for prefix in HUMAN_CONFIRMATION_PREFIXES
-        )
-    )
-
-
-async def _insert_idempotent_event(
-    db: AsyncSession,
-    *,
-    values: dict[str, Any],
-) -> ReviewExperienceEvent:
-    """先按防重键查有没有，没有才记，再按防重键回读核内容指纹（同一个防重键、同一份内容只算一条）。
-
-    一条只能被撤回一次：撤回别人已撤回过的那条，按老表撞唯一约束一样当冲突。"""
-    material = {
-        key: value
-        for key, value in values.items()
-        if key not in {"confirmed_at", "created_at", "content_hash"}
-    }
-    expected_hash = _content_hash(material)
-    insert_values = {**values, "content_hash": expected_hash}
-    target_id = insert_values.get("invalidates_event_id")
-    row = await experience_store.find_by_key(insert_values["event_key"])
-    if row is None:
-        prior = (await experience_store.find_invalidations([target_id])).get(target_id) if target_id else None
-        if prior is None:
-            await experience_store.append({**insert_values, "created_at": utc_now()})
-            row = await experience_store.find_by_key(insert_values["event_key"])
-            if row is not None and target_id:
-                first = (await experience_store.find_invalidations([target_id])).get(target_id)
-                if first is not None and first.event_key != row.event_key:
-                    row = None
-    if row is None:
-        raise ReviewExperienceIdempotencyConflict(
-            "review_experience_event_unique_identity_conflict"
-        )
-    if row.content_hash != expected_hash:
-        raise ReviewExperienceIdempotencyConflict(
-            "review_experience_event_key_payload_conflict"
-        )
-    return row
-
-
-async def invalidate_review_experience_event(
-    db: AsyncSession,
-    *,
-    event_key: str,
-    target_event_id: str,
-    authenticated_actor: str,
-    resolution_reason_code: str,
-) -> ReviewExperienceEvent:
-    """Append one report-only retraction that invalidates confirmed field truth."""
-
-    normalized_event_key = str(
-        _bounded_text("event_key", event_key, maximum=240)
-    )
-    normalized_target_id = str(
-        _bounded_text("target_event_id", target_event_id, maximum=64)
-    )
-    normalized_actor = str(
-        _bounded_text(
-            "authenticated_actor",
-            authenticated_actor,
-            maximum=160,
-        )
-    )
-    if not _authenticated_actor_is_valid(normalized_actor):
-        raise ReviewExperienceTruthGateError(
-            "review_experience_invalidation_authenticated_actor_required"
-        )
-    normalized_reason_code = _normalize_reason_code(resolution_reason_code)
-    if normalized_reason_code is None:
-        raise ReviewExperienceEventError(
-            "review_experience_invalidation_reason_code_required"
-        )
-    target = await experience_store.find_by_event_id(normalized_target_id)
-    if target is None:
-        raise ReviewExperienceEventError(
-            "review_experience_invalidation_target_missing"
-        )
-    if target.truth_status != "confirmed":
-        raise ReviewExperienceEventError(
-            "review_experience_invalidation_target_not_confirmed"
-        )
-    existing = (await experience_store.find_invalidations([target.event_id])).get(target.event_id)
-    if existing is not None:
-        if existing.event_key != normalized_event_key:
-            raise ReviewExperienceIdempotencyConflict(
-                "review_experience_event_already_invalidated"
-            )
-
-    values = {
-        "event_id": _event_id(normalized_event_key),
-        "event_key": normalized_event_key,
-        "schema_version": EVENT_SCHEMA_VERSION,
-        "truth_gate_version": TRUTH_GATE_VERSION,
-        "source_kind": target.source_kind,
-        "source_refs_json": target.source_refs_json,
-        "source_identity_hash_version": target.source_identity_hash_version,
-        "source_sha256_json": target.source_sha256_json,
-        "source_manifest_hash": target.source_manifest_hash,
-        "source_cluster_id": target.source_cluster_id,
-        "agent_name": target.agent_name,
-        "record_type": target.record_type,
-        "review_kind": target.review_kind,
-        "review_id": target.review_id,
-        "resolution_kind": "retracted",
-        "resolution_reason_code": normalized_reason_code,
-        "truth_status": "report_only",
-        "experience_category": target.experience_category,
-        "original_decision_id": None,
-        "human_decision_id": None,
-        "human_decision_consumed": False,
-        "owner_command_hash": None,
-        "owner_readback_hash": None,
-        "owner_readback_verified": False,
-        "field_diff_verified": False,
-        "suggested_payload_hash": None,
-        "final_payload_hash": None,
-        "confirmed_fields_json": "[]",
-        "confirmed_values_json": "{}",
-        "source_original_values_json": "{}",
-        "applicability_boundary_json": target.applicability_boundary_json,
-        "truth_gate_reasons_json": "[]",
-        "authenticated_actor": normalized_actor,
-        "confirmed_at": None,
-        "invalidates_event_id": target.event_id,
-    }
-    return await _insert_idempotent_event(db, values=values)

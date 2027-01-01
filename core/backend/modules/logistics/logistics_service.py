@@ -2396,6 +2396,9 @@ async def sync_logistics_todos(db: AsyncSession) -> None:
             items.setdefault(key, {"key": key, "description": description, **reference})
         await erp.apply([{
             "op": "sync_todos", "scope": "logistics", "roles": config["roles"], "items": list(items.values()),
+            # 同一运单只是多了来源证据。收件和发件、未入物流和入物流后待认业务各是另一件事。
+            "same_issue": [["sf_waybill_missing_wechat_form", "sending_shipment_business_attribution_missing"],
+                           ["wechat_waybill_missing_sf_receipt", "business_waybill_missing_sf_receipt"]],
             "preferred_recipient": settings.erpnext_reminder_user,
         }, *notes])
     finally:

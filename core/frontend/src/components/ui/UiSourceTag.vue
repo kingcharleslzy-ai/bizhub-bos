@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { Badge } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import { RouterLink } from 'vue-router'
-import UiTag from './UiTag.vue'
 import type { SourceOrigin } from '@/erpnext/sourceOrigin'
 
 withDefaults(defineProps<{
@@ -18,17 +19,17 @@ withDefaults(defineProps<{
     :data-source-origin="origin.kind"
     :aria-label="`数据来源：${origin.label}，查看原消息`"
   >
-    <UiTag :meaning="origin.meaning">来源 · {{ origin.label }}</UiTag>
+    <Badge :theme="tagTheme[origin.meaning]">来源 · {{ origin.label }}<template #suffix><span class="lucide-chevron-right" /></template></Badge>
   </RouterLink>
-  <UiTag
+  <Badge
     v-else-if="origin"
     class="ui-source-tag"
-    :meaning="origin.meaning"
+    :theme="tagTheme[origin.meaning]"
     :data-source-origin="origin.kind"
     :aria-label="`数据来源：${origin.label}`"
   >
     来源 · {{ origin.label }}
-  </UiTag>
+  </Badge>
 </template>
 
 <style scoped>
@@ -39,18 +40,7 @@ withDefaults(defineProps<{
 .ui-source-tag--link {
   display: inline-flex;
   text-decoration: none;
-  border-radius: var(--ds-radius-tag);
+  border-radius: 999px;
 }
 
-.ui-source-tag--link :deep(.ui-tag) {
-  text-decoration: underline;
-  text-decoration-color: var(--ds-line-strong);
-  text-underline-offset: 2px;
-}
-
-.ui-source-tag--link:hover :deep(.ui-tag),
-.ui-source-tag--link:focus-visible :deep(.ui-tag) {
-  color: var(--ds-text);
-  text-decoration-color: var(--ds-muted);
-}
 </style>

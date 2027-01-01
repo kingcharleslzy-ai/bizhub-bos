@@ -6,19 +6,14 @@ import hashlib
 import json
 import re
 import unicodedata
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_HALF_EVEN
+from decimal import Decimal, InvalidOperation
 from typing import Any
-from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.kernel.runtime.public import DecimalSpec, canonical_invoice_number, quantize_decimal
 from backend.modules.master_data.public import entity_record
 from backend.modules.master_data.public import normalize_identity as normalize_master_text
 from .policy import procurement_settlement_policy as _policy
-
-_NUMERIC_SCALE_2_EVEN = DecimalSpec("scale_2", 2, rounding=ROUND_HALF_EVEN, signed_zero=True)
-_NUMERIC_SCALE_2_UP = DecimalSpec("scale_2", 2, rounding=ROUND_HALF_UP, signed_zero=True)
 
 
 TAX_CLASSIFICATION_PREFIX_RE = re.compile(r"^(?:\*[^*]+\*)+")
@@ -86,19 +81,6 @@ def _procurement_package_regexes() -> tuple[re.Pattern, re.Pattern, re.Pattern]:
 
 class ProcurementSettlementError(ValueError):
     """A procurement settlement operation failed a formal owner gate."""
-
-
-def _signed_money(value: Any, *, field: str, allow_zero: bool = False) -> Decimal:
-    try:
-        parsed = quantize_decimal(Decimal(str(value)), _NUMERIC_SCALE_2_UP)
-    except (InvalidOperation, TypeError, ValueError) as exc:
-        raise ProcurementSettlementError(f"{field}_invalid") from exc
-    if parsed is None or (parsed == 0 and not allow_zero):
-        raise ProcurementSettlementError(f"{field}_must_be_nonzero")
-    return parsed
-
-
-parse_procurement_signed_money = _signed_money
 
 
 def _normalized_procurement_unit(value: Any) -> str:
@@ -169,22 +151,6 @@ def procurement_amount_candidates(
             if candidate not in candidates:
                 candidates.append(candidate)
     return tuple(candidates)
-
-
-def normalize_procurement_invoice_number(value: Any, *, allow_empty: bool = False) -> str:
-    normalized = canonical_invoice_number(value)
-    if normalized is not None:
-        return normalized
-    # Nothing invoice-like survives the grammar: with ``allow_empty`` that is an
-    # unnumbered invoice, without it an invalid number.
-    if allow_empty and not re.search(r"[0-9A-Z]", str(value or "").strip().upper()):
-        return f"UNNUMBERED-{uuid4().hex.upper()}"
-    raise ProcurementSettlementError("invoice_number_invalid")
-
-
-def normalize_procurement_payment_reference(value: Any) -> str:
-    text = unicodedata.normalize("NFKC", str(value or "")).strip().upper()
-    return re.sub(r"\s+", "", text)
 
 
 def _normalized_item_name(value: Any) -> str:

@@ -4,21 +4,19 @@
 // 地址上的筛选：信息源 group_name / mailbox、状态 status、分类 tag、搜索 q、页 page；也能按往来记录名或老编号点名一条。
 // “全部”里“不用记”的（“收到”这类）照样读回来，但连着的几条收成一行“藏了 N 条”，点开才显示。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { toast } from 'frappe-ui'
+import { Badge, Button, ItemListRow, Select, TabButtons, toast } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import { ATTENTION_LIST_CHANGED_EVENT, applyWorkItemAction, getDashboardWorkQueue, liveResourceKey, previewWorkItemAction, runMailAgent } from '@/api'
 import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { createReadResourceCache } from '@bizhub-shared/readResourceCache'
 import { hasPermission } from '@/stores/auth'
 import { useRoute, useRouter } from 'vue-router'
-import { Mail } from '@lucide/vue'
+import { Mail, X } from '@lucide/vue'
 import UiSearchToggle from '@/components/ui/UiSearchToggle.vue'
+import UiFold from '@/components/ui/UiFold.vue'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import UiFilterBar from '@/components/ui/UiFilterBar.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
-import UiListRow from '@/components/ui/UiListRow.vue'
-import UiTag from '@/components/ui/UiTag.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiEmpty from '@/components/ui/UiEmpty.vue'
 import ChatBubble from '@/components/chat/ChatBubble.vue'
 import ChatGroupList from '@/components/chat/ChatGroupList.vue'
@@ -577,7 +575,7 @@ function clearFilter(key: string) {
   else if (key === 'status') chooseStatus('active')
   else setQuery({ [key]: undefined })
 }
-const statusTabs = computed(() => STATUS_TABS.filter((tab) => tab.key !== 'reply_required' || activeSource.value?.channel === 'mail').map((tab) => ({ ...tab,
+const statusTabs = computed(() => STATUS_TABS.filter((tab) => tab.key !== 'reply_required' || activeSource.value?.channel === 'mail').map((tab) => ({ value: tab.key, label: tab.label,
   count: tab.key === 'attention' ? (reviewsTruncated.value ? null : withTasks.data.value?.length ?? null)
     : tab.key === 'reply_required' ? (!replyRead.failed.value && !mailboxReplies.value?.error && replyRead.data.value && (!filterReplies.value || !replyKeys.value.length || mailboxReplies.value?.data) ? replyItems.value.length : null)
     : tab.key === 'failed' && !failuresTruncated.value ? (withFailures.data.value?.length ?? null) : null })))
@@ -636,8 +634,8 @@ async function runMailNow() {
   <main class="messages-page">
     <UiPageHeader title="消息">
       <template v-if="canRunMail || canDirectIntake" #actions>
-        <UiButton v-if="canRunMail" :disabled="mailRunning" @click="runMailNow">{{ mailRunning ? '正在处理…' : '马上处理新邮件' }}</UiButton>
-        <UiButton v-if="canDirectIntake" variant="primary" @click="intakeOpen = true">投一张</UiButton>
+        <Button v-if="canRunMail" variant="outline" size="md" :disabled="mailRunning" @click="runMailNow">{{ mailRunning ? '正在处理…' : '马上处理新邮件' }}</Button>
+        <Button v-if="canDirectIntake" variant="solid" size="md" @click="intakeOpen = true">投一张</Button>
       </template>
     </UiPageHeader>
     <UiDetailPanel v-if="canDirectIntake" :open="intakeOpen" title="投一张" @close="intakeOpen = false">
@@ -647,19 +645,15 @@ async function runMailNow() {
     <!-- 筛选栏只占一行（所有者 12-09 批，共用 UiFilterBar）：左边状态和搜索；中间分类；最右刷新小图标。 -->
     <UiFilterBar label="消息筛选" refresh @refresh="reload">
       <template #lead>
-        <UiTabs class="messages-status" :tabs="statusTabs" :model-value="status === 'all' ? '' : status" aria-label="状态" @update:model-value="chooseStatus" />
+        <TabButtons class="messages-status" :options="statusTabs" :model-value="status === 'all' ? '' : status" aria-label="状态" @update:model-value="chooseStatus"><template #suffix="{ button }">{{ button.count }}</template></TabButtons>
         <UiSearchToggle v-model="searchDraft" label="搜索消息" :applied="search" @clear="searchDraft = ''; applySearch()" placeholder="搜消息内容" @submit="applySearch" />
       </template>
-      <select :value="tagFilter" aria-label="分类" @change="setQuery({ tag: ($event.target as HTMLSelectElement).value || undefined, page: undefined })">
-        <option value="">全部分类</option>
-        <option v-for="item in MESSAGE_TAGS" :key="item" :value="item">{{ item }}</option>
-      </select>
+      <Select size="md" variant="outline" :options="[{ value: '', label: '全部分类' }, ...MESSAGE_TAGS]" :model-value="tagFilter" aria-label="分类" placeholder="全部分类" @update:model-value="setQuery({ tag: String($event || '') || undefined, page: undefined })" />
     </UiFilterBar>
 
     <div ref="chatEl" class="messages-chat" :class="{ 'is-compact': compactSources, 'has-drawer': useDrawer }">
-      <select v-if="compactSources" class="messages-source" aria-label="信息源" :value="activeSource?.key || ''" @change="chooseFromList(($event.target as HTMLSelectElement).value)">
-        <option v-for="item in groupItems" :key="item.key" :value="item.key">{{ item.label }} {{ item.time }}</option>
-      </select>
+      <Select v-if="compactSources" size="md" variant="outline" aria-label="信息源" :model-value="activeSource?.key || null" placeholder="选一个信息源" empty-text="还没有信息源"
+        :options="groupItems.map((item) => ({ value: item.key, label: [item.label, item.time].filter(Boolean).join(' ') }))" @update:model-value="chooseFromList(String($event || ''))" />
       <ChatGroupList v-else class="messages-groups" :items="groupItems" :model-value="activeSource?.key || ''" label="信息源" @update:model-value="chooseFromList" />
 
       <section ref="feedEl" class="messages-feed" aria-label="聊天">
@@ -667,25 +661,26 @@ async function runMailNow() {
           <p v-if="replyRead.failed.value || mailboxReplies?.error" class="messages-line" role="alert">待回复的邮件这次没读到，点刷新图标再读一次。</p>
           <p v-else-if="!replyRead.data.value || (filterReplies && replyKeys.length && !mailboxReplies?.data)" class="messages-line">正在读</p>
           <UiEmpty v-else-if="!replyItems.length" text="现在没有要回的邮件" />
-          <UiListRow v-for="item in replyItems" :key="item.item_key" :time="replyTime(item)" :icon="Mail"
-            :title="item.subject_label || '邮件'" :source="item.reason || ''" :selected="Number(route.query.mail_id) === mailIdOfReply(item)"
-            @select="selectReply(item)">
-            <template #tags><UiTag meaning="notice">待回复</UiTag></template>
-          </UiListRow>
+          <ItemListRow v-for="item in replyItems" :key="item.item_key" as="button" type="button" size="lg" class="messages-reply"
+            :selected="Number(route.query.mail_id) === mailIdOfReply(item)" @click="selectReply(item)">
+            <template #prefix><time>{{ replyTime(item) }}</time><Mail :size="15" aria-hidden="true" /></template>
+            {{ item.subject_label || '邮件' }}
+            <template #suffix><small>{{ item.reason }}</small><Badge theme="amber">待回复</Badge></template>
+          </ItemListRow>
         </template>
         <template v-else>
           <p v-if="needsReviewNames && reviewsReady && reviewsTruncated" class="messages-line">待办尚未读全，当前只显示已核到的消息。</p>
           <p v-if="status === 'failed' && failuresTruncated" class="messages-line">未读完的消息较多，当前仅显示最近一部分出错记录。</p>
-          <UiButton v-if="canGoNext" variant="link" class="messages-more-link" :disabled="loading" @click="changePage(1)">看更早的</UiButton>
+          <Button v-if="canGoNext" variant="ghost" size="xs" class="messages-more-link" :disabled="loading" @click="changePage(1)">看更早的</Button>
           <ReadBlock :reads="listReads" label="消息">
             <UiEmpty v-if="!rows.length" :text="activeFilters.length ? '没有符合条件的消息' : '这段时间没有消息'">
               <div v-if="activeFilters.length" class="messages-empty__filters">
-                <button v-for="filter in activeFilters" :key="filter.key" type="button" class="messages-chip" @click="clearFilter(filter.key)">{{ filter.label }} ×</button>
+                <Button variant="outline" v-for="filter in activeFilters" :key="filter.key" size="xs" :icon-right="X" :label="`去掉 ${filter.label}`" @click="clearFilter(filter.key)">{{ filter.label }}</Button>
               </div>
             </UiEmpty>
             <template v-for="item in feed" :key="item.key">
               <div v-if="item.kind === 'day'" class="messages-day"><span>{{ item.label }}</span></div>
-              <button v-else-if="item.kind === 'hidden'" type="button" class="messages-hidden" @click="openRun(item.key)">藏了 {{ item.count }} 条不用记的 · 展开</button>
+              <Button variant="ghost" size="xs" v-else-if="item.kind === 'hidden'" class="messages-hidden" @click="openRun(item.key)">藏了 {{ item.count }} 条不用记的 · 展开</Button>
               <ChatBubble
                 v-else
                 :sender="isMail(item.row) ? who(item.row) || '邮件' : who(item.row)"
@@ -700,7 +695,7 @@ async function runMailNow() {
               />
             </template>
           </ReadBlock>
-          <UiButton v-if="activeSource && page > 1" variant="link" class="messages-more-link" :disabled="loading" @click="changePage(-1)">看更新的</UiButton>
+          <Button v-if="activeSource && page > 1" variant="ghost" size="xs" class="messages-more-link" :disabled="loading" @click="changePage(-1)">看更新的</Button>
         </template>
       </section>
 
@@ -714,26 +709,26 @@ async function runMailNow() {
               <p class="messages-kicker">{{ isMail(doc) ? activeSource?.label || '邮件' : groupLabel(doc.subject || '') }}<template v-if="who(doc)"> · {{ who(doc) }}</template> · {{ doc.communication_date.slice(0, 16) }}</p>
               <h2 v-if="isMail(doc) && doc.subject">{{ doc.subject }}</h2>
               <p class="messages-tags">
-                <UiTag v-for="tag in messageTags(doc, currentRead)" :key="tag" meaning="info" quiet>{{ tag }}</UiTag>
-                <UiTag :meaning="STATE_MEANING[stateWord(doc)]">{{ stateWord(doc) }}</UiTag>
+                <Badge v-for="tag in messageTags(doc, currentRead)" :key="tag" variant="ghost">{{ tag }}</Badge>
+                <Badge :theme="tagTheme[STATE_MEANING[stateWord(doc)]]">{{ stateWord(doc) }}</Badge>
               </p>
             </header>
 
             <section aria-label="原话">
               <h3>原话</h3>
               <pre class="messages-body">{{ shownBody.join('\n') || '（没有文字，看下面的原图）' }}</pre>
-              <UiButton v-if="bodyLines.length > BODY_PREVIEW" variant="link" @click="fullBody = !fullBody">{{ fullBody ? '收起' : `展开全文（共 ${bodyLines.length} 行）` }}</UiButton>
+              <Button v-if="bodyLines.length > BODY_PREVIEW" variant="ghost" size="xs" @click="fullBody = !fullBody">{{ fullBody ? '收起' : `展开全文（共 ${bodyLines.length} 行）` }}</Button>
             </section>
 
             <section v-for="item in currentReviews" :key="item.key" class="messages-review" aria-label="关联待办">
-              <details v-if="item.legacy">
-                <summary>{{ item.label }} · 查看原待办</summary>
+              <UiFold v-if="item.legacy">
+                <template #title>{{ item.label }} · 查看原待办</template>
                 <p v-for="(line, index) in textLines(item.reason)" :key="index">{{ line }}</p>
-              </details>
+              </UiFold>
               <template v-else>
                 <h3>{{ item.label }}</h3>
                 <p v-for="(line, index) in textLines(item.reason).map(line => humanRemarks(line)).filter(Boolean).slice(0, 4)" :key="index">{{ line }}</p>
-                <UiButton :to="{ path: '/messages/attention', query: { sel: item.key } }">在工作台看这件事</UiButton>
+                <Button variant="ghost" size="xs" :route="{ path: '/messages/attention', query: { sel: item.key } }" icon-right="lucide-arrow-right">在工作台看这件事</Button>
               </template>
             </section>
 
@@ -742,8 +737,8 @@ async function runMailNow() {
               <p v-if="currentReply.reason">{{ currentReply.reason }}</p>
               <p class="messages-muted">系统不发回信，在你自己的邮箱里回；回了以后这张卡下一轮自己消失。也可以在这里直接标掉：</p>
               <div class="messages-actions">
-                <UiButton variant="primary" :disabled="Boolean(replyBusy)" @click="closeReply(currentReply, 'replied')">{{ replyBusy === 'replied' ? '正在办…' : '已回复' }}</UiButton>
-                <UiButton :disabled="Boolean(replyBusy)" @click="closeReply(currentReply, 'not_needed')">{{ replyBusy === 'not_needed' ? '正在办…' : '无需回复' }}</UiButton>
+                <Button variant="solid" size="md" :disabled="Boolean(replyBusy)" @click="closeReply(currentReply, 'replied')">{{ replyBusy === 'replied' ? '正在办…' : '已回复' }}</Button>
+                <Button variant="outline" size="md" :disabled="Boolean(replyBusy)" @click="closeReply(currentReply, 'not_needed')">{{ replyBusy === 'not_needed' ? '正在办…' : '无需回复' }}</Button>
               </div>
             </section>
 
@@ -759,7 +754,7 @@ async function runMailNow() {
                   <p>{{ headline }}</p>
                   <p v-if="advice" class="messages-muted">建议：{{ advice }}</p>
                 </template>
-                <p v-else-if="gap && doc.bizhub_read_state === 'agent_pending'" class="messages-muted">{{ gap }} <UiButton v-if="canConnect" to="/customize/connectors">去接大模型</UiButton></p>
+                <p v-else-if="gap && doc.bizhub_read_state === 'agent_pending'" class="messages-muted">{{ gap }} <Button v-if="canConnect" variant="ghost" size="xs" route="/customize/connectors" icon-right="lucide-arrow-right">去接大模型</Button></p>
                 <p v-else class="messages-muted">{{ stateWord(doc) === '不用记' ? '这条没有要记的业务。' : stateWord(doc) === '已入账' ? '已经记成单据。' : queueText(doc) ? `在排队等读单，${queueText(doc)}。读单一次读一张。几分钟还没动，到“定制 → 连接器”看看大模型还通不通。` : '读单结果没有留在这条消息上。' }}</p>
                 <p v-if="skipped.length">跳过 {{ skipped.length }} 处：{{ skipped.map((line) => [line.text, line.reason].filter(Boolean).join('，')).join('；') }}</p>
               </ReadBlock>
@@ -787,8 +782,7 @@ async function runMailNow() {
               <p v-for="(line, index) in explanation.risks" :key="index">{{ line }}</p>
             </section>
 
-            <details v-if="explanation.basis.length || explanation.corrections.length || explanation.technical.length" class="messages-more">
-              <summary>更多依据</summary>
+            <UiFold v-if="explanation.basis.length || explanation.corrections.length || explanation.technical.length" class="messages-more" title="更多依据">
               <p v-for="(line, index) in explanation.basis" :key="index">{{ line }}</p>
               <section v-if="explanation.corrections.length" aria-label="审核留痕">
                 <h3>审核留痕</h3>
@@ -798,7 +792,7 @@ async function runMailNow() {
                 <h3>技术留痕</h3>
                 <p v-for="(line, index) in explanation.technical" :key="index">{{ line }}</p>
               </section>
-            </details>
+            </UiFold>
 
             <ErpnextOriginals doctype="Communication" :name="doc.name" view="photos" label="原图和附件" />
           </template>
@@ -813,10 +807,10 @@ async function runMailNow() {
 <style scoped>
 .messages-page{position:relative;display:flex;flex-direction:column;gap:var(--ds-space-3);height:100%;min-height:0;overflow:hidden;color:var(--ds-text)}
 .messages-page :deep(.ui-page-header){margin:0}
-.messages-status :deep(.ui-tabs__tab){font-size:var(--ds-fs-caption)}
 .messages-chat{display:grid;grid-template-columns:180px minmax(0,1.25fr) minmax(320px,1fr);flex:1;min-height:0;border-top:1px solid var(--ds-line)}
 .messages-chat.is-compact{grid-template-columns:minmax(0,1.25fr) minmax(320px,1fr);grid-template-rows:auto minmax(0,1fr)}
-.messages-source{grid-column:1/-1;justify-self:start;max-width:100%;margin:var(--ds-space-2) 0}
+.messages-chat > :deep([role='combobox']){grid-column:1/-1;justify-self:start;margin:var(--ds-space-2) 0}
+.messages-hidden{align-self:center}
 .messages-chat.has-drawer{grid-template-columns:minmax(0,1fr)}
 .has-drawer .messages-feed{border-right:0}
 .messages-inline{display:grid;min-height:0;min-width:0}
@@ -825,11 +819,12 @@ async function runMailNow() {
 .messages-line{margin:0;font-size:var(--ds-fs-caption);color:var(--ds-muted)}
 .messages-day{display:flex;justify-content:center}
 .messages-day span{padding:1px 10px;border-radius:10px;background:var(--ds-hover);color:var(--ds-muted);font-size:var(--ds-fs-tag)}
-.messages-hidden{align-self:center;border:0;background:none;color:var(--ds-muted);font:inherit;font-size:var(--ds-fs-tag);cursor:pointer}
-.messages-hidden:hover,.messages-hidden:focus-visible{color:var(--ds-link)}
 .messages-more-link{flex:none;align-self:center}
+.messages-reply{text-align:left}
+.messages-reply[data-state='inactive']:hover{background:var(--ds-hover)}
+.messages-reply :deep(:is([data-slot='item-prefix'],[data-slot='item-suffix'])){gap:var(--ds-space-2)}
+.messages-reply :is(time,small){color:var(--ds-muted);font-size:var(--ds-fs-caption)}
 .messages-empty__filters{display:flex;gap:var(--ds-space-2);flex-wrap:wrap;margin-top:var(--ds-space-2)}
-.messages-chip{font:inherit;font-size:var(--ds-fs-tag);height:22px;padding:0 8px;border-radius:var(--ds-radius-tag);border:1px solid var(--ds-line-strong);background:transparent;color:var(--ds-secondary);cursor:pointer}
 .messages-detail{display:flex;flex-direction:column;gap:var(--ds-space-4);min-height:0;overflow-y:auto;padding:var(--ds-space-3) var(--ds-space-4);font-size:var(--ds-fs-body)}
 .messages-detail h2{margin:2px 0 0;font-size:var(--ds-fs-title);font-weight:var(--ds-weight-strong);overflow-wrap:anywhere}
 .messages-detail h3{margin:0 0 6px;font-size:var(--ds-fs-caption);font-weight:var(--ds-weight-medium);color:var(--ds-muted)}
@@ -843,12 +838,11 @@ async function runMailNow() {
 .messages-failure h3{color:var(--ds-danger)}
 .messages-more{font-size:var(--ds-fs-caption);color:var(--ds-secondary)}
 .messages-voucher{display:flex;align-items:baseline;gap:4px 10px;flex-wrap:wrap}
-.messages-more summary{cursor:pointer;color:var(--ds-muted)}
 .messages-more section{margin-top:var(--ds-space-2)}
-.messages-detail :deep(.ui-button--link){justify-self:start}
+.messages-detail :deep(:is(section,.ui-fold__body)>button){justify-self:start}
 .messages-review{padding:var(--ds-space-3) var(--ds-space-4);border-radius:var(--ds-radius);background:var(--ds-warn-bg)}
 .messages-review h3{color:var(--ds-warn)}
-.messages-review :deep(.ui-button){justify-self:start;margin-top:4px}
+.messages-review :is(a,button){justify-self:start;margin-top:4px}
 .messages-body{margin:0;padding:8px 12px;border-radius:var(--ds-radius);background:var(--ds-hover);white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:var(--ds-fs-body);line-height:1.6}
 .messages-placeholder{margin:auto;padding:var(--ds-space-4);font-size:var(--ds-fs-body);color:var(--ds-muted)}
 .has-drawer .messages-placeholder{padding:var(--ds-space-2)}

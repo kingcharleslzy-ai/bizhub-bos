@@ -6,7 +6,6 @@ from __future__ import annotations
 from backend.architecture.enterprise_operations_public import PrivateOperationsModuleDisabledError
 from backend.modules.platform.agent_runtime.public import (
     runtime_module_is_enabled as _module_is_enabled,
-    require_runtime_module_enabled as require_module_enabled,
 )
 
 MODULE_ID = "finance_evidence"
@@ -18,15 +17,10 @@ def module_is_enabled(*, registry=None) -> bool:
     return _module_is_enabled(MODULE_ID, registry=registry)
 
 
-def require_finance_evidence_module_enabled(*, registry=None) -> None:
-    require_module_enabled(MODULE_ID, "finance_evidence_module_disabled", registry=registry)
-
-
 __all__ = [
     "FinanceEvidencePolicy",
     "PrivateOperationsModuleDisabledError",
     "module_is_enabled",
-    "require_finance_evidence_module_enabled",
 ]
 
 

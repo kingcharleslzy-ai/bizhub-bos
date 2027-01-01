@@ -54,7 +54,8 @@ async def duty_board(
     hint: Annotated[str | None, Field(description="Clarification the employee agent reads on rerun.")] = None,
     review_id: Annotated[int | None, Field(description="action=rerun: defaults to the task's own review.")] = None,
     source_message_ids: Annotated[list[int] | None, Field(description="action=rerun: same-group source messages the hint relies on that the review's own batch lacks (e.g. a later correction); they join the employee's re-read.")] = None,
-    outcome: Annotated[Literal["done", "dev", "not_needed", "shelved", "watch"] | None, Field(description="watch = an open anomaly only needs watching, not handling: it becomes 关注 with summary as the reason (the owner can turn it back).")] = None,
+    outcome: Annotated[Literal["done", "dev", "not_needed", "shelved", "watch"] | None, Field(description="watch = an open anomaly that is waiting for something to arrive (needs wait): it becomes 关注 and turns back into an anomaly if it has not arrived by that date.")] = None,
+    wait: Annotated[dict[str, Any] | None, Field(description='action=finish outcome=watch: {"for": what it waits for, "until": latest date YYYY-MM-DD, "gap": a difference the arrival would not settle, empty when none; a real difference is refused}.')] = None,
     summary: str | None = None,
     readback: Annotated[Any, Field(description="action=finish outcome=done: the Owner's formal readback.")] = None,
     related_reply_id: Annotated[str | None, Field(description="For shelved only: the original owner reply id (owner_words id) on the same verified work item.")] = None,
@@ -79,7 +80,7 @@ async def duty_board(
     re-read with a text hint (a quarantined WeChat task recovers the failed members of its own batch without
     review_id or source_message_ids); action=finish ends it as done (with the Owner's formal readback), dev (a
     program problem, kept off the owner's list), not_needed (the source is formally closed) or shelved (the owner
-    replied to leave it for now: the source stays open). For a related case, use related_reply_id only after
+    asked to wait or event.standing_hold applies, leaving the source open). Use related_reply_id only after
     confirming the same object, operation and blocker, with no newer evidence.
     action=handoffs (read-only, no claim) lists dev handoffs with the live code_version; action=fixed is for the
     hourly Mac job once the handoff's issue is closed and its fix is live; action=escalate is for the private-fix
@@ -191,7 +192,7 @@ async def agent_continue_answered_review(
         "disposition=apply and nothing else. business_action: {action_id, arguments}, one action registered by the "
         "Review's Owner. master_data: [{domain: party|product|spec|unit|material, canonical_name or formal_ref "
         "(domain:id of an existing object), attributes, bind_paths (pointers to empty identifier fields, never name "
-        "fields)}]. occurrence_decision: distinct, only when the owner's words say this is another occurrence. "
+        "fields)}]. occurrence_decision: distinct, only when the owner's words say this is another occurrence; same, only when the card itself offers it (goods stay, what is missing gets filled in). "
         "use_current_source_candidate: true takes the server's unique persisted re-read of the same source as baseline. "
         "slice_inventory_stocktake: {spec_path, sale_quantity_path, stocktake_date, uncoated_quantity, coated_quantity, "
         "coating_outstanding_quantity, expected_balance_quantity}."))] = None,
@@ -274,6 +275,7 @@ async def agent_relay_owner_work_item_action(
     mode: Mode,
     requested_by: Annotated[str, Field(description="Must be owner: you state these are the owner's own words about this item.")] = "",
     note: Annotated[str | None, Field(description="Optional extra words; required for handoff.")] = None,
+    watch_until: Annotated[str | None, Field(description="For as_is on a numbered ToDo only: agreed last day to wait (YYYY-MM-DD). Omit for the usual duration.")] = None,
     relay_session_ref: str = "",
     expected_preview_hash: PreviewHash = "",
     allow_business_write: AllowWrite = False,
@@ -289,6 +291,7 @@ async def agent_relay_owner_work_item_action(
     _confirm_write(mode, allow_business_write)
     return {"result": await run_owner_work_item_action_relay(
         _sessions(), item_key=item_key, action_id=action_id, note=note, mode=mode, owner_quote=owner_quote,
+        edits={"watch_until": watch_until} if watch_until is not None else None,
         relay_agent=relay_agent, relay_session_ref=relay_session_ref or None,
         expected_preview_hash=expected_preview_hash or None, requested_by=requested_by or None)}
 

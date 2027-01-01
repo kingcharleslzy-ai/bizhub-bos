@@ -1,14 +1,13 @@
 <script setup lang="ts">
 // 新建一个成员：设置页的抽屉和总管弹的卡共用。岗位名和那句人话都由后端给，这里不另写。
 // 初始密码只在建好这一刻显示，关掉就没了；总管那边看不到，也不进聊天记录。
-import { Password, TextInput } from 'frappe-ui'
+import { Button, Checkbox, Password, TextInput } from 'frappe-ui'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { DESKTOP_ROLE_LANDINGS } from '@bizhub-desktop-profile/routes'
 import { getTeamContext, teamAccountsAction, type TeamContext, type TeamMember } from '../../api'
 import { requestCardAction } from '../../composables/useCardActions'
 import { errorText } from '../connectors/connectors'
-import UiButton from '../ui/UiButton.vue'
 import { settingsSurface } from './settingsSurface'
 
 const props = defineProps<{ context?: TeamContext; fill?: { full_name?: string; username?: string; posts?: string[] } }>()
@@ -94,8 +93,8 @@ onMounted(() => { if (!props.context) void load() })
     </dl>
     <p class="note">密码只显示这一次。请员工登录后在“我的账号”改成自己的。</p>
     <div class="row">
-      <UiButton variant="primary" @click="copy">{{ copied ? '已复制' : '复制登录信息' }}</UiButton>
-      <UiButton v-if="!fill" @click="emit('close')">完成</UiButton>
+      <Button variant="solid" size="md" @click="copy">{{ copied ? '已复制' : '复制登录信息' }}</Button>
+      <Button v-if="!fill" variant="outline" size="md" @click="emit('close')">完成</Button>
     </div>
   </section>
   <form v-else-if="context" class="form" @submit.prevent="submit">
@@ -104,33 +103,28 @@ onMounted(() => { if (!props.context) void load() })
     <TextInput v-if="!fill" v-model="draft.email" label="邮箱（选填）" type="email" size="md" autocomplete="off" :disabled="draft.busy" />
     <fieldset :disabled="draft.busy">
       <legend>岗位</legend>
-      <label v-for="post in posts" :key="post.key">
-        <input type="checkbox" :checked="draft.posts.includes(post.key)" :disabled="!post.available && !(fill && post.key.endsWith('_entry'))" @change="toggle(post.key)" />
-        <span>{{ post.label }}<small>{{ post.what }}</small></span>
-      </label>
+      <Checkbox v-for="post in posts" :key="post.key" :label="post.label" :description="post.what" :model-value="draft.posts.includes(post.key)" :disabled="draft.busy || (!post.available && !(fill && post.key.endsWith('_entry')))" @update:model-value="toggle(post.key)" />
     </fieldset>
     <div v-if="!fill" class="password">
       <Password v-model="draft.password" label="初始密码" autocomplete="new-password" size="md" :disabled="draft.busy" />
-      <UiButton :disabled="draft.busy" @click="generatePassword">随机生成</UiButton>
+      <Button variant="outline" size="md" :disabled="draft.busy" @click="generatePassword">随机生成</Button>
     </div>
     <p v-if="!fill" class="note">录单的三种岗位要先点“准备录单岗位”。要给最高权限的系统管理员，请到底层账本管理后台办理。</p>
     <p v-if="opening" class="note">第一次开录单的号，会一起把录单岗位开通，要等十几秒。成本和毛利以后只有管理员和各部门经理看得到。</p>
     <p v-if="same" class="note">已经有一位「{{ same.full_name }}」，登录名是 {{ same.username || same.name }}。</p>
-    <UiButton type="submit" variant="primary" :disabled="draft.busy">{{ draft.busy ? '正在新建…' : '新建' }}</UiButton>
+    <Button variant="solid" size="md" type="submit" :disabled="draft.busy">{{ draft.busy ? '正在新建…' : '新建' }}</Button>
   </form>
   <p v-if="draft.error" class="bad" role="alert">{{ draft.error }}</p>
 </template>
 
 <style scoped>
 .form { display: grid; justify-items: start; gap: var(--ds-space-3); }
-.form > :not(.ui-button, .note) { width: 100%; }
+.form > :not(button, .note) { width: 100%; }
 h3 { margin: 0; font-size: var(--ds-fs-card); font-weight: var(--ds-weight-medium); }
 .note, .bad { margin: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .bad { color: var(--ds-danger); }
 fieldset { display: grid; gap: var(--ds-space-2); margin: 0; padding: 0; border: 0; }
 legend { margin-bottom: var(--ds-space-1); color: var(--ds-secondary); font-size: var(--ds-fs-caption); }
-fieldset label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: var(--ds-space-2); font-size: var(--ds-fs-body); }
-small { display: block; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .password { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--ds-space-2); }
 .row { display: flex; flex-wrap: wrap; gap: var(--ds-space-2); }
 dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--ds-space-2) var(--ds-space-4); margin: 0; font-size: var(--ds-fs-caption); }

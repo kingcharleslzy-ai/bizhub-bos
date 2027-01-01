@@ -374,6 +374,11 @@ def get_runtime_record_spec(
     return spec
 
 
+def record_names(record_type: str) -> list[str]:
+    """这种单的名字，连以前叫过的：换名前存下的决定、答复按旧名存着，找的时候都要认。"""
+    return [record_type, *getattr(get_runtime_record_spec(record_type), "formerly", ())]
+
+
 def list_runtime_record_specs(
     *,
     agent_name: str | None = None,
@@ -794,7 +799,6 @@ def compute_deterministic_fingerprint(
             "../../master_data/trade_references.py",
             "../operations/business_write_time.py",
             "../../trade_core/public.py",
-            "../../trade_core/reference_comparison.py",
             "../../sales_settlement/statement_reconciliation.py",
             "../../trade_core/statement_reconciliation.py",
             "business_agent_semantic_correction_service.py",

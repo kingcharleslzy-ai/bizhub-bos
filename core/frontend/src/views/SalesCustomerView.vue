@@ -1,10 +1,10 @@
 <script setup lang="ts">
+import { Button } from 'frappe-ui'
 import { SALES_CUSTOMER_PAGE_CONFIG } from '@bizhub-desktop-profile/pageConfig'
 import { computed, watch } from 'vue'
 import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 import SalesCustomerHome from '@/components/sales/SalesCustomerHome.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiEmpty from '@/components/ui/UiEmpty.vue'
 import { thisYear } from '@/erpnext/documents'
 import { salesMonthlyProfile } from '@/erpnext/customerSales'
@@ -31,7 +31,7 @@ watch(special, (enabled) => {
     <SalesCustomerHome v-if="erpnextSessionState === 'ready' && customer && !special" :key="`${customer}:${year}`" :customer="customer" :year="year" :product-tabs="productTabs" :filters="filters || route.query" />
     <!-- 没带客户直进：给一个回客户列表的按钮（审计 P2-5）。 -->
     <UiEmpty v-else-if="erpnextSessionState === 'ready' && !customer" text="还没选客户">
-      <UiButton variant="primary" to="/sales/customers">去客户列表选一位</UiButton>
+      <Button variant="solid" size="md" route="/sales/customers" icon-right="lucide-arrow-right">去客户列表选一位</Button>
     </UiEmpty>
   </ReadBlock>
 </template>

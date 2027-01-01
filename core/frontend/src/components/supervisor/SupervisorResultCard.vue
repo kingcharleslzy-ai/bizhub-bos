@@ -2,6 +2,7 @@
 // 总管只读结果卡（总管提速第一期批 C）：卡上的数由服务端照本轮查账结果原样给出，这里只排版、不算数。
 // 按消息容器实际宽度排版（容器查询），不看是不是手机路由：桌面边栏最窄 340 也走窄版。
 // 宽：表格，数字右对齐等宽；窄：每行一张带栏名的行卡，标题列左上、金额列在右，长金额放不下就独占一行，不截断。
+import { Button } from 'frappe-ui'
 import { computed } from 'vue'
 import { ExternalLink } from '@lucide/vue'
 import UiStatRow from '@/components/ui/UiStatRow.vue'
@@ -91,10 +92,7 @@ function openRow(index: number) {
 
     <footer v-if="sourceText || (openView && canAccessPath(openView.path))" class="sv-rc__foot">
       <span class="sv-rc__source">{{ sourceText }}</span>
-      <button v-if="openView && canAccessPath(openView.path)" type="button" class="sv-rc__open"
-        @click="emit('open-view', openView)">
-        <ExternalLink :size="13" aria-hidden="true" /><span>打开对应页</span>
-      </button>
+      <Button v-if="openView && canAccessPath(openView.path)" variant="outline" :icon-left="ExternalLink" @click="emit('open-view', openView)">打开对应页</Button>
     </footer>
   </section>
 </template>
@@ -117,7 +115,7 @@ function openRow(index: number) {
 .sv-rc__table th { color: var(--ds-muted); font-weight: var(--ds-weight-medium); white-space: nowrap; }
 .sv-rc__table .is-num { text-align: right; white-space: nowrap; }
 .sv-rc__table tr.is-link { cursor: pointer; }
-.sv-rc__table tr.is-link:hover, .sv-rc__table tr.is-link:focus-visible { background: var(--ds-hover); outline: none; }
+.sv-rc__table tr.is-link:hover, .sv-rc__table tr.is-link:focus-visible { background: var(--ds-hover); outline-offset: -2px; }
 .sv-rc__rows { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 .sv-rc__row {
   display: flex; flex-direction: column; gap: 2px; width: 100%; min-height: 44px; padding: 8px 2px;
@@ -135,12 +133,6 @@ button.sv-rc__row:hover, button.sv-rc__row:focus-visible { background: var(--ds-
 .sv-rc__row-meta em { margin-right: 4px; color: var(--ds-muted); font-style: normal; }
 .sv-rc__foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
 .sv-rc__source { min-width: 0; overflow-wrap: anywhere; }
-.sv-rc__open {
-  display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 0 10px;
-  border: 1px solid var(--ds-line-strong); border-radius: 999px; background: var(--ds-card-soft);
-  color: var(--ds-text); font: inherit; font-size: var(--ds-fs-caption); cursor: pointer;
-}
-.sv-rc__open:hover { background: var(--ds-hover); }
 @container (min-width: 460px) {
   .sv-rc__table { display: table; }
   .sv-rc__rows { display: none; }

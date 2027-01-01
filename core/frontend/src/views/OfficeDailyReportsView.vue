@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Button } from 'frappe-ui'
 import { MESSAGE_SOURCE_CONFIG } from '@bizhub-desktop-profile/pageConfig'
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -17,7 +18,7 @@ import {
   type OfficeDailySummary,
 } from '@/erpnext/officeDaily'
 import { ChevronRight } from '@lucide/vue'
-import UiButton from '../components/ui/UiButton.vue'
+import UiFold from '@/components/ui/UiFold.vue'
 import { privacyLocked } from '@/privacyMask'
 import UiDetailPanel from '../components/ui/UiDetailPanel.vue'
 import UiPageHeader from '../components/ui/UiPageHeader.vue'
@@ -258,9 +259,9 @@ watch(() => viewQuery.value.month, (raw) => {
     <UiPageHeader title="日报" refresh :refreshing="Boolean(calendar.loading)" @refresh="refresh">
       <template #actions>
         <span class="daily-step" role="group" aria-label="年份">
-          <UiButton aria-label="上一年" @click="changeYear(-1)">‹</UiButton>
+          <Button variant="outline" size="md" aria-label="上一年" @click="changeYear(-1)">‹</Button>
           <span class="daily-step__label">{{ selectedYear }} 年</span>
-          <UiButton aria-label="下一年" :disabled="selectedYear >= now.getFullYear()" @click="changeYear(1)">›</UiButton>
+          <Button variant="outline" size="md" aria-label="下一年" :disabled="selectedYear >= now.getFullYear()" @click="changeYear(1)">›</Button>
         </span>
       </template>
     </UiPageHeader>
@@ -332,16 +333,15 @@ watch(() => viewQuery.value.month, (raw) => {
         </ReadBlock>
         <p v-else class="daily-panel-muted">{{ dayState(selectedDay) === 'today' ? '一般下午五点多发。' : '这天群里没有认出日报。' }}</p>
         <div class="daily-panel-steps">
-          <UiButton v-if="prevDay" @click="selectDay(prevDay)">{{ stepLabel(prevDay, 'prev') }}</UiButton>
+          <Button v-if="prevDay" variant="outline" size="md" @click="selectDay(prevDay)">{{ stepLabel(prevDay, 'prev') }}</Button>
           <span v-else></span>
-          <UiButton v-if="nextDay" @click="selectDay(nextDay)">{{ stepLabel(nextDay, 'next') }}</UiButton>
+          <Button v-if="nextDay" variant="outline" size="md" @click="selectDay(nextDay)">{{ stepLabel(nextDay, 'next') }}</Button>
         </div>
-        <details v-if="selectedReport" class="daily-more">
-          <summary>更多依据</summary>
+        <UiFold v-if="selectedReport" class="daily-more" title="更多依据">
           <p>发件：{{ senderName(selectedReport) || '发件人未知' }} · {{ String(selectedReport.bizhub_office_source_time || '').replace('T', ' ').slice(0, 16) }}</p>
           <p>怎么认出的：—</p>
           <p v-if="dayReports.length > 1">这天一共 {{ dayReports.length }} 张，这里显示第一张。</p>
-        </details>
+        </UiFold>
       </template>
     </UiDetailPanel>
 
@@ -396,7 +396,6 @@ watch(() => viewQuery.value.month, (raw) => {
 .daily-panel-muted { margin: 0 0 var(--ds-space-3); color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .daily-panel-steps { display: flex; justify-content: space-between; gap: var(--ds-space-2); }
 .daily-more { margin-top: var(--ds-space-3); color: var(--ds-muted); font-size: var(--ds-fs-caption); }
-.daily-more summary { cursor: pointer; }
 .daily-more p { margin: var(--ds-space-2) 0 0; }
 
 @media (max-width: 900px) {

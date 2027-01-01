@@ -241,7 +241,7 @@ async def _open_review_ids(ids: Iterable[int]) -> set[int]:
     return found & set(ids)
 
 
-async def _latest_batches(ids: Iterable[int]) -> dict[int, tuple[Any, Any]]:
+async def _latest_batches(ids: Iterable[int], blobs: Iterable[str] = ()) -> dict[int, tuple[Any, Any]]:
     """每条消息最新进的那一个读单批次：消息号 →（本条成员, 批次）。被替换、取消的批次不算（只在修改记录里留痕）。"""
     from backend.modules.platform.agent_runtime.public import source_cluster_store
 
@@ -249,7 +249,7 @@ async def _latest_batches(ids: Iterable[int]) -> dict[int, tuple[Any, Any]]:
     for chunk in batched(sorted(set(ids)), 200):
         # 每条来源按批次新到旧排好，第一条就是它最新进的那一批。
         for member, batch in await source_cluster_store.source_history(
-                source_kind="wechat", source_ids=chunk, exclude_statuses=_RETIRED_BATCH_STATUSES):
+                source_kind="wechat", source_ids=chunk, exclude_statuses=_RETIRED_BATCH_STATUSES, blobs=blobs):
             if str(member.source_id).isdecimal():
                 latest.setdefault(int(member.source_id), (member, batch))
     return latest
@@ -871,18 +871,18 @@ def _channel_switch_enabled(channel: str, default: bool) -> bool:
 
 
 def mail_intake_configured() -> bool:
-    """收不收邮件：服务器点了邮箱名和起收时间就按点名的；通用版没点名时跟着账本“邮箱账户”页走，那一页打开了收信的就收。"""
+    """收不收邮件：服务器点了邮箱名和起收时间就按点名的；没点名、又配了收件账号的，跟着账本“邮箱账户”页走，那一页打开了收信的就收。"""
     from backend.config import settings
 
     named = any(item.strip() for item in str(settings.imap_intake_accounts or "").split(","))
-    return bool(settings.imap_intake_since.strip()) if named else settings.generic_runtime
+    return bool(settings.imap_intake_since.strip() if named else settings.erpnext_ingress_user)
 
 
 def wecom_archive_configured() -> bool:
-    """通用版收不收微信群（会话存档）：编号、密钥、私钥都有才算。有自己定时收件的那家（非通用档案）不走这条渠道。"""
+    """收不收微信群（会话存档）：收件账号、编号、密钥、私钥都有才算。服务器上另有定时收件的不配收件账号，不走这条渠道，免得一条收两遍。"""
     from backend.config import settings
 
-    return bool(settings.generic_runtime and settings.has_key("wecom_archive")
+    return bool(settings.erpnext_ingress_user and settings.has_key("wecom_archive")
                 and (settings.ledger_key("wecom_archive") or settings.wecom_archive_private_key_path))
 
 
@@ -1271,6 +1271,24 @@ async def comment_on_message(message: SourceMessage, text: str) -> None:
     """在这条群消息上记一句（同样文字记过就不再记）。第一行开头用固定字样：【读单】【读单出错】【撤回】。"""
     note = "<br>".join(escape(line) for line in str(text).splitlines())
     await apply_actions([{"op": "comment", "doctype": DOCTYPE, "name": message.name, "note": note}])
+
+
+def original_entry(message: SourceMessage, file: dict, attachments: list[dict]) -> dict | None:
+    """按收件时的登记找到原信上的 File。企微存档挂的是原图地址，文件名可能已变。"""
+    if media := message.source.get("media"):
+        return next((m for m in media if m["sha256"] == file["sha256"] and m["filename"] == file["filename"]), None)
+
+    from .wecom_archive_receiver import media_file_url, resolve_media_root
+
+    for index, entry in enumerate(message.media, 1):
+        if (entry.get("sha256") != file["sha256"] or entry.get("path") not in message.image_paths
+                or entry.get("integrity_status") == "mismatch" or not entry.get("bytes")):
+            continue
+        url = media_file_url(resolve_media_root(), entry["path"])
+        names = [row["name"] for row in attachments if url and row.get("file_url") == url]
+        if len(names) == 1:
+            return {**entry, "file": names[0], "index": index}
+    return None
 
 
 async def read_original(erp, parent: str, name: str, entry: dict) -> bytes:

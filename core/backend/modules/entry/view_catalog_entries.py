@@ -63,6 +63,7 @@ VIEW_CATALOG_ENTRIES: tuple[dict[str, Any], ...] = (
         "左栏我的草稿、待入账，一行一张；不含收款、付款、销售单。"
         "手机扫码办事不在这页办，在手机“今天 → 扫一扫”（有这一行的公司），只是数登记在这里：查批次、移库一直有，报工、质检要先打开插件“车间报工、质检”，工单和工序卡在账本后台开。",
         "entry-workbench", nav=view_nav("entry", "录入", landing_rank=0),
+        undeclared_query_ok={"doctype": "工作台点“看过入账”带着单据类型进来，直接打开那一类的待入账"},
         sources=(*_sources(), *_scan_sources()),
     ),
 )

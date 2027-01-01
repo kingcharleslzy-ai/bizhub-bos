@@ -2,8 +2,7 @@
 ``sales_money`` 调扩展包 ``bizhub_erp.sales_money``；本地不存任何决定。
 
 - ``sales_money.payment``（行＝收款单号）：新建＝补收款（冲几张一次交）；改＝整份挂接；作废。
-- ``sales_money.invoice``（行＝销售单号）：新建＝不出货收费项；改＝这张单改后的整份行（每行原单行号、数量、单价）、估价（作废＋修订，挂着的收款和
-  增值税发票分配同一请求改指新单）；作废。改过的单读出来是修订后的那张。
+- ``sales_money.invoice``（行＝销售单号）：只新建不出货收费项；改和作废走 ``erpnext.document``，和发货单一起动。
 - ``sales_money.vat_allocation``（行＝增值税发票号）：改＝这张票的整份分配。
 - ``sales_money.journal_entry``（行＝日记账单号）：新建＝往来与期初调整凭证；作废＝只作废本入口建的（见 ``journal_adjustments``）。
 - ``sales_money.delivery_note``（行＝发货单号）：只补原单空着的订单号、运单号、逐行客户发货编号、漏挂的订单行。
@@ -22,7 +21,7 @@ import json
 from typing import Any, Mapping
 
 from backend.modules.platform.evidence.public import BusinessEditError, DatasetSpec
-from backend.modules.platform.operations.public import LedgerError, prior_line_target, remap_prior_names, resolve_prior_name, with_amendments
+from backend.modules.platform.operations.public import LedgerError, remap_prior_names, resolve_prior_name, with_amendments
 
 from .delivery_note_correction import (CONFIRMATION, ORDER_LINES, SHIPMENT_NO, delivery_note_dataset,
                                        normalize_delivery_confirmation, normalize_order_lines, normalize_shipment_numbers,
@@ -62,21 +61,15 @@ def normalize_invoice_amounts(value: Any) -> list[dict[str, str]]:
 
 
 def normalize_invoice_items(value: Any) -> list[dict[str, Any]]:
-    """销售单的行：改单写 ``sales_invoice_item``（原单行号）＋要改的数量、单价；补收费项写 ``item_code``＋数量、单价。
-
-    行号写成 ``row``、``name`` 也认，退回时写明栏名。为什么：通用更正的行就叫 row，值班台照着写，只回一句“要写原单行号”，
-    它明明写了，两轮都改不对就交了开发（#5043）。"""
+    """补收费项的行：``[{item_code: 货品, qty: 数量, rate: 单价}]``。"""
 
     if not isinstance(value, (list, tuple)) or not value:
-        raise BusinessEditError("要写清楚改哪几行、改成多少")
+        raise BusinessEditError("要写清楚收什么钱、多少")
     out = []
     for row in value:
-        line = (row.get("sales_invoice_item") or row.get("row") or row.get("name")) if isinstance(row, dict) else None
-        if not line and not (isinstance(row, dict) and row.get("item_code")):
-            raise BusinessEditError("每一行要写原单行号（sales_invoice_item）；补收费项写货品（item_code）")
-        if line and row.get("item_code"):
-            raise BusinessEditError("改已有的行只写原单行号（sales_invoice_item）、数量（qty）、单价（rate），不带货品（item_code）")
-        item = {"sales_invoice_item": str(line).strip()} if line else {"item_code": str(row["item_code"]).strip()}
+        if not (isinstance(row, dict) and row.get("item_code")):
+            raise BusinessEditError("每一行要写货品（item_code）；改已有的销售单走 erpnext.document")
+        item = {"item_code": str(row["item_code"]).strip()}
         for key, label in (("qty", "数量"), ("rate", "单价")):
             if row.get(key) not in (None, ""):
                 number = Decimal(str(row[key]).strip()) if str(row[key]).strip() else None
@@ -84,7 +77,7 @@ def normalize_invoice_items(value: Any) -> list[dict[str, Any]]:
                     raise BusinessEditError(f"{label}要大于 0")
                 item[key] = format(number.normalize(), "f")
         out.append(item)
-    return sorted(out, key=lambda row: (row.get("sales_invoice_item", ""), row.get("item_code", "")))
+    return sorted(out, key=lambda row: row["item_code"])
 
 
 def _remember(name: str, values: dict[str, Any]) -> None:
@@ -100,12 +93,11 @@ def _previewed(ref: str) -> dict[str, Any] | None:
     return dict((_PREVIEWED.get() or {})[ref]) if is_preview_only() and ref in (_PREVIEWED.get() or {}) else None
 
 
-async def _doc(doctype: str, name: str, *, erp=None, live: bool = False) -> dict[str, Any] | None:
+async def _doc(doctype: str, name: str, *, live: bool = False) -> dict[str, Any] | None:
     from .erpnext_ledger import Ledger
 
-    ledger = Ledger.open() if erp is None else None
-    if ledger is not None:
-        erp = ledger.erp
+    ledger = Ledger.open()
+    erp = ledger.erp
     try:
         rows = await erp.list(doctype, fields=["name", "docstatus"], filters=[["name", "=", name]], live=live)
         if not rows:
@@ -128,8 +120,7 @@ async def _doc(doctype: str, name: str, *, erp=None, live: bool = False) -> dict
             return None
         return await erp.get(doctype, name, live=live)
     finally:
-        if ledger is not None:
-            await ledger.close()
+        await ledger.close()
 
 
 def _edit_refs(doctype, *, allocations=None):
@@ -146,13 +137,6 @@ def _edit_refs(doctype, *, allocations=None):
                 rows = normalize_invoice_amounts(values[allocations])
                 await remap_prior_names(rows, names={"sales_invoice": ("Sales Invoice",)}, erp=ledger.erp)
                 values[allocations] = normalize_invoice_amounts(rows)
-            if ref and "invoice_items" in values and (doc := await _doc(doctype, ref, erp=ledger.erp)):
-                rows = normalize_invoice_items(values["invoice_items"])
-                for row in rows:
-                    if line := row.get("sales_invoice_item"):
-                        row["sales_invoice_item"] = await prior_line_target(
-                            ledger.erp, doctype, doc["name"], line, doc=doc) or line
-                values["invoice_items"] = rows
             return ref, values
         except LedgerError as exc:
             raise BusinessEditError(str(exc)) from exc
@@ -173,7 +157,7 @@ class _Reader:
 # ---------------------------------------------------------------- 收款
 
 PAYMENT_FIELDS = {"customer": "text", "posting_date": "date", "amount": "number", "mode_of_payment": "text",
-                  "reference_no": "text", "payment_allocations": "text"}
+                  "reference_no": "text", "bank_account": "text", "payment_allocations": "text"}
 
 
 class PaymentReader(_Reader):
@@ -190,7 +174,7 @@ class PaymentReader(_Reader):
             return None
         return {"customer": doc.get("party"), "posting_date": str(doc.get("posting_date"))[:10],
                 "amount": str(doc.get("paid_amount")), "mode_of_payment": doc.get("mode_of_payment") or None,
-                "reference_no": doc.get("reference_no") or None,
+                "reference_no": doc.get("reference_no") or None, "bank_account": doc.get("bank_account") or None,
                 "payment_allocations": normalize_invoice_amounts([
                     {"sales_invoice": row["reference_name"], "amount": row["allocated_amount"]}
                     for row in doc.get("references") or () if row.get("reference_doctype") == "Sales Invoice"
@@ -209,19 +193,16 @@ async def _create_payment(db: Any, values: dict[str, Any], *, reason: str, actor
 
     allocations = [{"sales_invoice": row["sales_invoice"], "amount": row["amount"]}
                    for row in values.get("payment_allocations") or ()]
-    source_key = _ai_dialog_source_key("sales_payment", {
+    payment = {
         "customer": values["customer"],
         "posting_date": values["posting_date"],
         "amount": values["amount"],
         "mode_of_payment": values.get("mode_of_payment"),
         "reference_no": values.get("reference_no"),
+        **({"bank_account": values["bank_account"]} if values.get("bank_account") else {}),
         "allocations": allocations,
-    })
-    result = await receive_payment({
-        "customer": values["customer"], "posting_date": values["posting_date"], "amount": values["amount"],
-        "mode_of_payment": values.get("mode_of_payment"), "reference_no": values.get("reference_no"),
-        "allocations": allocations, "source_key": source_key,
-        "basis": reason})
+    }
+    result = await receive_payment({**payment, "source_key": _ai_dialog_source_key("sales_payment", payment), "basis": reason})
     name = str(result.get("name") or "")
     _remember(name, {key: values.get(key) for key in PAYMENT_FIELDS})
     return name
@@ -243,31 +224,7 @@ async def _void(doctype: str, ref: Any, reason: str) -> None:
 
 # ---------------------------------------------------------------- 销售单
 
-INVOICE_FIELDS = {"customer": "text", "posting_date": "date", "invoice_items": "text", "estimated": "bool",
-                  "no_vat_invoice": "bool", "delivery_rate_follows": "bool"}
-
-
-def _rate(value: Any) -> Decimal:
-    return Decimal(str(value or 0)).quantize(Decimal("0.000000001"))
-
-
-async def _delivery_rates_match(doc: dict[str, Any], *, live: bool = False) -> bool:
-    """销售单每一行和它挂的发货单行单价一样（没挂发货单的不算）。两边本来可以不同，由改的人挑要不要对齐。"""
-    from .erpnext_ledger import Ledger
-
-    rows = [row for row in doc.get("items") or () if row.get("delivery_note") and row.get("dn_detail")]
-    if not rows:
-        return True
-    ledger = Ledger.open()
-    try:
-        deliveries = {
-            name: await ledger.erp.get("Delivery Note", name, live=live)
-            for name in sorted({row["delivery_note"] for row in rows})
-        }
-    finally:
-        await ledger.close()
-    rates = {line["name"]: line.get("rate") for delivery in deliveries.values() for line in delivery.get("items") or ()}
-    return all(row["dn_detail"] in rates and _rate(rates[row["dn_detail"]]) == _rate(row.get("rate")) for row in rows)
+INVOICE_FIELDS = {"customer": "text", "posting_date": "date", "invoice_items": "text"}
 
 
 class InvoiceReader(_Reader):
@@ -284,11 +241,8 @@ class InvoiceReader(_Reader):
             return None
         return {"customer": doc.get("customer"), "posting_date": str(doc.get("posting_date"))[:10],
                 "invoice_items": normalize_invoice_items([
-                    {"sales_invoice_item": row["name"], "qty": row.get("qty"), "rate": row.get("rate")}
-                    for row in doc.get("items") or ()]),
-                "estimated": bool(int(doc.get("bizhub_estimated") or 0)),
-                "no_vat_invoice": bool(int(doc.get("bizhub_no_vat_invoice") or 0)),
-                "delivery_rate_follows": await _delivery_rates_match(doc, live=fresh)}
+                    {"item_code": row["item_code"], "qty": row.get("qty"), "rate": row.get("rate")}
+                    for row in doc.get("items") or ()])}
 
 
 async def _create_invoice(db: Any, values: dict[str, Any], *, reason: str, actor: str) -> str:
@@ -308,43 +262,6 @@ async def _create_invoice(db: Any, values: dict[str, Any], *, reason: str, actor
     name = str(result.get("name") or "")
     _remember(name, {key: values.get(key) for key in INVOICE_FIELDS})
     return name
-
-
-async def _edit_invoice(db: Any, ref: Any, patch: dict[str, Any], *, reason: str, actor: str) -> Any:
-    from backend.kernel.runtime.public import is_preview_only
-    from backend.schemas.source_trace import BusinessEditImpactOut
-
-    from .sales_money import amend_sales_invoice
-
-    payload: dict[str, Any] = {"sales_invoice": str(ref), "basis": reason, "actor": actor,
-                               "items": [row for row in patch.get("invoice_items") or () if row.get("sales_invoice_item")]}
-    if "estimated" in patch:
-        payload["estimated"] = bool(patch["estimated"])
-    if "posting_date" in patch:
-        payload["posting_date"] = patch["posting_date"]
-    if "no_vat_invoice" in patch:
-        payload["no_vat_invoice"] = bool(patch["no_vat_invoice"])
-    align = bool(patch.get("delivery_rate_follows"))
-    if align:
-        payload["align_delivery_rates"] = True
-    result = await amend_sales_invoice(payload)
-    if not is_preview_only():
-        return None
-    pairs = (result or {}).get("delivery_rates") or []
-    notes = []
-    if "no_vat_invoice" in patch and (deliveries := (result or {}).get("delivery_notes")):
-        notes.append(f"开不开票连着改发货单 {'、'.join(deliveries)} 上挂这张销售单的那几行（不作废）")
-    if pairs:
-        # 两边单价不一样（如按税票价开销售单、发货单记发货价）：两边的价都列出来，对不对齐由改的人挑。
-        listed = "；".join(f"发货单 {pair['delivery_note']} 那一行 {_rate(pair['delivery_rate']).normalize():f}，"
-                          f"销售单（改后）{_rate(pair['invoice_rate']).normalize():f}" for pair in pairs)
-        follow = ("勾了“发货单单价和销售单一致”：发货单一起作废＋修订成销售单的价" if align else
-                  "没勾“发货单单价和销售单一致”：这次只改销售单，发货单照旧；要发货单跟着改就勾上")
-        notes.append(f"销售单和发货单单价不一样：{listed}。{follow}")
-    if not notes:
-        return None
-    return BusinessEditImpactOut(level="warn" if pairs else "info", code="sales_invoice_delivery_links",
-                                 message="；".join(notes))
 
 
 # ---------------------------------------------------------------- 增值税发票分配
@@ -496,7 +413,7 @@ def direct_datasets() -> tuple[DatasetSpec, ...]:
             row_field_kinds={"payment_allocations": {"amount": "number"}},
             field_kinds=PAYMENT_FIELDS,
             field_labels_zh={"customer": "客户", "posting_date": "收款日期", "amount": "金额", "mode_of_payment": "付款方式",
-                             "reference_no": "对方流水号", "payment_allocations": "冲哪几张销售单、各多少"},
+                             "reference_no": "对方流水号", "bank_account": "我方收款户（从银行账户选）", "payment_allocations": "冲哪几张销售单、各多少"},
             owner_create=_create_payment, owner_edit=_edit_payment,
             resolve_refs=with_amendments(_edit_refs("Payment Entry", allocations="payment_allocations"), ("Payment Entry",)),
             owner_void=lambda db, ref, *, reason, actor: _void("Payment Entry", ref, reason),
@@ -505,26 +422,15 @@ def direct_datasets() -> tuple[DatasetSpec, ...]:
             agent_hint="行号写 ERPNext 收款单号；改挂交这笔收款改后的整份挂接 payment_allocations=[{sales_invoice, amount}]，没列的撤下留作预收。"),
         DatasetSpec(
             key="sales_money.invoice", rows=InvoiceReader(), row_prefix=InvoiceReader.table, ref_rows=True,
-            allowed_fields=frozenset({"invoice_items", "estimated", "posting_date", "no_vat_invoice", "delivery_rate_follows"}),
-            create_fields=frozenset({"customer", "posting_date", "invoice_items"}),
-            required_fields=frozenset(), create_required_fields=frozenset({"customer", "posting_date", "invoice_items"}),
+            allowed_fields=frozenset(), create_fields=frozenset(INVOICE_FIELDS),
+            required_fields=frozenset(), create_required_fields=frozenset(INVOICE_FIELDS),
             row_field_kinds={"invoice_items": {"qty": "number", "rate": "number"}},
             field_kinds=INVOICE_FIELDS,
-            field_labels_zh={"customer": "客户", "posting_date": "日期", "invoice_items": "货品行（数量、单价）",
-                             "estimated": "估价", "no_vat_invoice": "不开票",
-                             "delivery_rate_follows": "发货单单价和销售单一致"},
-            owner_create=_create_invoice, owner_edit=_edit_invoice, resolve_refs=with_amendments(_edit_refs("Sales Invoice"), ("Sales Invoice",),
-                                         {"invoice_items": ("sales_invoice_item", ("bizhub_line_key", "dn_detail", "so_detail"))}),
-            # 修订单的行先后会变：回读、原值核对按行号一行对一行比，不按先后。
-            patch_row_fields={"invoice_items": "sales_invoice_item"},
-            owner_void=lambda db, ref, *, reason, actor: _void("Sales Invoice", ref, reason),
-            label_zh="销售单（ERPNext 直写）", write_permissions=write,
-            risk_label="直接改 ERPNext 销售单：改价改量（作废＋修订，收款和发票分配跟着改指新单）、改开不开票（原单和它挂的发货单行上"
-                       "直接改，不作废）、补收费项、作废。销售单和挂着的发货单单价不一样时预览里两边的价都列出来，"
-                       "勾了“发货单单价和销售单一致”才把发货单一起作废＋修订成销售单的价。",
-            agent_hint="改单交这张单改后的整份行 invoice_items=[{sales_invoice_item, qty, rate}]：原单行号（明细行的 name）、数量（按合格数量记，不收接受率）、单价；"
-                       "不开票打勾 no_vat_invoice=true、要开票 false，可以单独改；两边单价本来可以不同（如按税票价开销售单），"
-                       "确是只改了一边的才勾 delivery_rate_follows=true；补销售单只收不进库存的收费项，写 [{item_code, qty, rate}]。"),
+            field_labels_zh={"customer": "客户", "posting_date": "日期", "invoice_items": "收费项（数量、单价）"},
+            owner_create=_create_invoice,
+            label_zh="补收费项（ERPNext 直写）", write_permissions=write,
+            risk_label="补一张不出货的销售单，只收不进库存的收费项。",
+            agent_hint="只补不进库存的收费项，写 [{item_code, qty, rate}]；改价、改开不开票、作废已有的销售单用 erpnext.document。"),
         DatasetSpec(
             key="sales_money.vat_allocation", rows=VatReader(), row_prefix=VatReader.table, ref_rows=True,
             allowed_fields=frozenset({"vat_allocations", "vat_face_lines"}), required_fields=frozenset(),

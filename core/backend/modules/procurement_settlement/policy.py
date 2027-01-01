@@ -68,10 +68,6 @@ def _default_validate_purchase_stock_doc(_doc: Any) -> list[Any]:
     return []
 
 
-def _default_purchase_batch_moves(_doc: Any) -> list[Any]:
-    return []
-
-
 async def _default_resolve_master_data(db: Any, domain: str, text: Any, **options: Any) -> Any:
     from backend.modules.master_data.public import resolve
 
@@ -100,13 +96,11 @@ class ProcurementSettlementPolicy:
     subcontract_fees: tuple[Any, ...] = ()
 
     # 读单企业规则。通用写口仍负责原生单据、挂接和同源重送。
-    structure_invoice: Callable[..., Any] = _purchase_rules_missing
-    payment_currencies: tuple[str, ...] = ("CNY",)
-    cash_payment_note: str = "现金已付"
-    # 原件没写付款方式的付款要不要停下来问；不问的付款方式留空照记，备注写明没核实。
+    # 收到的票对不上应付，先停下问（没有收货单的买卖只记票会漏记应付），还是先归档。规则页改过的以改过的为准。
+    ask_unmatched_invoice: bool = True
+    # 收付款原件没写用什么付的，先停下问，还是留空照记、备注写明没核实。留空的落在默认银行户，不对的，流水来了对不上，容易再记一笔（#4795）。
     ask_unstated_payment_method: bool = True
-    # 两笔付款日子差几天以内，要核是不是同一笔。
-    payment_duplicate_window_days: int = 3
+    cash_payment_note: str = "现金已付"
     fee_outbounds: Callable[..., Any] = _no_fee_outbounds
     fee_agreement: Callable[..., Any] = _purchase_rules_missing
     purchase_stock_weights: Callable[..., Any] = _purchase_rules_missing
@@ -120,7 +114,6 @@ class ProcurementSettlementPolicy:
     normalize_purchase_batch_entries: Callable[..., Any] = _default_normalize_purchase_batch_entries
     apply_purchase_stock_defaults: Callable[..., Any] = _default_apply_purchase_stock_defaults
     validate_purchase_stock_doc: Callable[..., Any] = _default_validate_purchase_stock_doc
-    purchase_batch_moves: Callable[..., Any] = _default_purchase_batch_moves
     purchase_batch_item_kinds: frozenset[str] = frozenset()
 
 

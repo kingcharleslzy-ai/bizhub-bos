@@ -1,11 +1,11 @@
 <script setup lang="ts">
+import { Button } from 'frappe-ui'
 import { siteDateFormatter } from '@bizhub-shared/presentationText'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { hasPermission, roleLanding } from '@/stores/auth'
 import { getControlRoomModuleOrigin } from '@/api'
 import NumberOriginDrawer from '@/components/ui/NumberOriginDrawer.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import { useControlRoomNumberOrigin } from '@/erpnext/numberOrigin'
 import { selectDesktopProductForSession } from '@/productSurface'
 import TouchSentinel from './BigScreenSentinel.vue'
@@ -993,7 +993,7 @@ function navigate(route?: string) {
 
     <NumberOriginDrawer :origin="moduleOrigin" @close="closeModule">
       <div v-if="selectedModule" class="control-room-origin__go">
-        <UiButton variant="secondary" @click="navigate(selectedModule.route)">打开{{ selectedModule.title }}</UiButton>
+        <Button variant="outline" size="md" @click="navigate(selectedModule.route)">打开{{ selectedModule.title }}</Button>
       </div>
     </NumberOriginDrawer>
 
@@ -1068,7 +1068,7 @@ function navigate(route?: string) {
 .control-room--touch .control-room-empty {
   border-color: #283029;
   background: transparent;
-  color: #767c78;
+  color: var(--tv-muted);
   font-size: 28px;
   letter-spacing: 0.1em;
 }
@@ -1119,7 +1119,7 @@ function navigate(route?: string) {
   --tv-bg: #0e1110;
   --tv-ink: #ece9e2;
   --tv-ink-2: #b9b7af;
-  --tv-muted: #767c78;
+  --tv-muted: #8a908c;
   --tv-rule: #283029;
   --tv-rule-2: #1a1f1c;
   --tv-laser: #58c07e;

@@ -8,12 +8,10 @@
 // 出问题时那间房亮红点、房牌写哪一项出了问题。旧地址（/supervisor、/supervisor/wechat、?agent=）转到对应的房间（?sel= 展开那一行）。
 import { computed, defineAsyncComponent, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { toast } from 'frappe-ui'
+import { Button, toast } from 'frappe-ui'
 import { BEIJING_TIME_ZONE } from '@bizhub-shared/snapshotFreshness'
 import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { RefreshCw } from '@lucide/vue'
-import UiButton from '../components/ui/UiButton.vue'
-import UiIconButton from '../components/ui/UiIconButton.vue'
 import UiCard from '../components/ui/UiCard.vue'
 import UiFold from '../components/ui/UiFold.vue'
 import AgentOffice, { type OfficeRoom } from '../components/agent-team/AgentOffice.vue'
@@ -289,14 +287,14 @@ const usageRows = computed(() => (overview.value?.usage.rows || []).filter((row)
   <div v-else class="agent-team">
     <p v-if="loadError && !overview" class="agent-team__error" role="alert">
       助手没读到：{{ loadError }}
-      <UiButton variant="link" @click="load">重试</UiButton>
+      <Button variant="ghost" size="xs" @click="load">重试</Button>
     </p>
     <p v-else-if="!overview" class="agent-team__muted">正在读…</p>
-    <p v-if="board.error.value" class="agent-team__error" role="alert">{{ board.error.value }} <UiButton variant="link" @click="board.loadAll">再试一次</UiButton></p>
+    <p v-if="board.error.value" class="agent-team__error" role="alert">{{ board.error.value }} <Button variant="ghost" size="xs" @click="board.loadAll">再试一次</Button></p>
 
     <template v-if="overview && !openId">
       <AgentOffice :rooms="officeRooms" :server="server" :can-add="canManage" @select="select" />
-      <UiIconButton class="agent-team__again" label="再读一次" side="left" :disabled="refreshing" @click="refreshAll"><RefreshCw :size="15" aria-hidden="true" /></UiIconButton>
+      <Button variant="ghost" :icon="RefreshCw" class="agent-team__again" label="再读一次" tooltip="再读一次" :disabled="refreshing" @click="refreshAll" />
     </template>
     <template v-else-if="overview">
       <UiCard v-if="openOwn || (adding && overview.assistant_form)">
@@ -307,7 +305,7 @@ const usageRows = computed(() => (overview.value?.usage.rows || []).filter((row)
       </UiCard>
       <UiCard v-else-if="openId === 'models'" title="设备间"><ModelRoomCard :overview="overview" :can-edit="canEdit" :probing="probing" @probe="probe">
         <section v-if="hasPending" class="agent-team__ops" aria-label="要处理">
-          <h3>要处理<UiButton v-if="badgeAlerts.length" class="agent-team__more" variant="link" to="/messages/attention?m=system">去处理</UiButton></h3>
+          <h3>要处理<Button v-if="badgeAlerts.length" variant="ghost" size="xs" class="agent-team__more" route="/messages/attention?m=system" icon-right="lucide-arrow-right">去处理</Button></h3>
           <ul class="agent-team__pending">
             <li v-for="(alert, index) in badgeAlerts" :key="`${alert.title}-${index}`" :class="{ 'is-danger': alert.severity === 'critical' }">
               <strong>{{ alertTitle(alert) }}</strong>
@@ -316,14 +314,14 @@ const usageRows = computed(() => (overview.value?.usage.rows || []).filter((row)
             </li>
             <li v-if="syncPending">
               <strong>{{ syncPending }}</strong>
-              <UiButton variant="link" to="/messages/attention?m=external_sync">去处理</UiButton>
+              <Button variant="ghost" size="xs" route="/messages/attention?m=external_sync" icon-right="lucide-arrow-right">去处理</Button>
             </li>
             <li v-if="badgeFailed"><strong>告警没读到</strong></li>
           </ul>
         </section>
         <section class="agent-team__ops" aria-label="运行状态">
           <h3>运行状态<small v-if="board.checkedAt.value">{{ board.when(board.checkedAt.value) }}</small>
-            <UiButton class="agent-team__more" variant="link" :to="{ query: { history: 'system' } }">以前的告警</UiButton></h3>
+            <Button variant="ghost" size="xs" class="agent-team__more" :route="{ query: { history: 'system' } }" icon-right="lucide-arrow-right">以前的告警</Button></h3>
           <p v-if="board.loading.value && !board.loaded.value" class="agent-team__muted">正在读取</p>
           <OpsStatusList v-else :board="board" :groups="board.deviceGroups.value" :show-errors="canReadErrors" />
           <p v-if="board.syncError.value" class="agent-team__muted">{{ board.syncError.value }}，只列了运行检查里的几项。</p>
@@ -333,15 +331,15 @@ const usageRows = computed(() => (overview.value?.usage.rows || []).filter((row)
         <UiCard>
           <AssistantHead name="记账员" figure="postman" from="在后台干活" />
           <CustomizeField label="管什么"><p>单子、消息、邮件、办公文件来了，它读、查、复核、记账、归档。拿不准的停下来问您，在工作台“要你处理”里。</p></CustomizeField>
-          <CustomizeField label="今天"><p>{{ tally }} <UiButton v-if="held.length" variant="link" :to="`/messages/attention?tab=${held.includes('duty') ? 'duty' : 'todo'}`">去工作台看停着的</UiButton></p></CustomizeField>
+          <CustomizeField label="今天"><p>{{ tally }} <Button v-if="held.length" variant="ghost" size="xs" :route="`/messages/attention?tab=${held.includes('duty') ? 'duty' : 'todo'}`" icon-right="lucide-arrow-right">去工作台看停着的</Button></p></CustomizeField>
         </UiCard>
         <UiCard v-for="(step, index) in steps" :key="step.name" class="customize-card" :title="`${index + 1}　${step.name}`" :subtitle="step.agents.length > 1 ? '一种单子一本手册' : step.agents[0]!.duty">
           <ul>
             <CustomizeRow v-for="agent in step.agents" :key="agent.agent_id" :title="agent.kind === 'reader' ? bookName(agent) : routeText(agent.route)"
               :note="agent.kind === 'reader' ? `${routeText(agent.route)} · ${stateOf(agent).text}` : stateOf(agent).text">
               <span class="agent-team__links">
-                <UiButton v-if="['reader', 'duty'].includes(agent.kind)" variant="link" :to="{ path: '/customize/rules', query: { who: agent.agent_id } }">看规则</UiButton>
-                <UiButton variant="link" :to="stepLink(agent)">{{ stepAction(agent) }}</UiButton>
+                <Button v-if="['reader', 'duty'].includes(agent.kind)" variant="ghost" size="xs" :route="{ path: '/customize/rules', query: { who: agent.agent_id } }" icon-right="lucide-arrow-right">看规则</Button>
+                <Button variant="ghost" size="xs" :route="stepLink(agent)" icon-right="lucide-arrow-right">{{ stepAction(agent) }}</Button>
               </span>
             </CustomizeRow>
           </ul>
@@ -355,10 +353,10 @@ const usageRows = computed(() => (overview.value?.usage.rows || []).filter((row)
         <section v-if="briefer" class="agent-team__ops" aria-label="简报">
           <h3>简报<small v-if="brief?.generated_at">{{ board.when(board.serverTime(brief.generated_at)) }}</small>
             <small v-if="brief?.stale || controlRoom.stale.value">待更新</small>
-            <UiButton class="agent-team__more" variant="link" :to="stepLink(briefer)">{{ stepAction(briefer) }}</UiButton></h3>
+            <Button variant="ghost" size="xs" class="agent-team__more" :route="stepLink(briefer)" icon-right="lucide-arrow-right">{{ stepAction(briefer) }}</Button></h3>
           <p class="agent-team__muted">{{ routeText(briefer.route) }}。{{ briefer.trigger }}</p>
           <template v-if="showBrief">
-            <p v-if="controlRoom.failed.value" class="agent-team__error">简报没读到<UiButton variant="link" @click="controlRoom.refresh()">重试</UiButton></p>
+            <p v-if="controlRoom.failed.value" class="agent-team__error">简报没读到<Button variant="ghost" size="xs" @click="controlRoom.refresh()">重试</Button></p>
             <p v-else-if="brief?.text" class="agent-team__brief">{{ brief.text }}</p>
             <p v-else class="agent-team__muted">{{ controlRoom.initialLoading.value ? '正在读取' : '暂无简报' }}</p>
           </template>
@@ -369,7 +367,7 @@ const usageRows = computed(() => (overview.value?.usage.rows || []).filter((row)
             <OpsStatusList v-else :board="board" :groups="[{ group: '问答和主动发', rows: board.directorRows.value }]" />
             <p class="agent-team__alert" :class="{ 'is-danger': board.alertCard.value.tone === 'danger' }">
               告警：{{ board.alertCard.value.text }}
-              <UiButton v-if="board.typeFilter.value !== 'alert'" variant="link" @click="selectType('alert')">只看告警</UiButton>
+              <Button v-if="board.typeFilter.value !== 'alert'" variant="ghost" size="xs" @click="selectType('alert')">只看告警</Button>
             </p>
             <PushRecords :board="board" @type="selectType" />
           </UiFold>
@@ -382,7 +380,7 @@ const usageRows = computed(() => (overview.value?.usage.rows || []).filter((row)
 
 <style scoped>
 .agent-team { display: grid; gap: var(--ds-space-3); min-width: 0; }
-.agent-team__again { justify-self: end; }
+:deep(.agent-team__again) { justify-self: end; }
 .agent-team__wechat { margin-bottom: calc(-1 * var(--ds-space-6)); border-top: 1px solid var(--ds-line); font-size: var(--ds-fs-caption); }
 .agent-team__wechat :deep(.ui-fold__body) { display: grid; gap: var(--ds-space-3); padding-left: 0; }
 .agent-team__error { display: flex; align-items: center; gap: var(--ds-space-2); margin: 0; color: var(--ds-danger); }

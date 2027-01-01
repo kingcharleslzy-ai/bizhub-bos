@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 待办挂的（或说明里写着的）那张单据：直读 ERPNext 原单，按单据类型显示几栏关键内容（栏位照 erpnext/attention.ts 的 DOCUMENT_FIELDS）。
 // “打开原单据”：优先用桌面版能对准这张单的页面，其余在客户端查看原单。
-import UiButton from '@/components/ui/UiButton.vue'
+import { Button } from 'frappe-ui'
 import { computed } from 'vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import CrystalProfileLink from '@bizhub-shared/components/CrystalProfileLink.vue'
@@ -24,7 +24,7 @@ const fields = computed(() => (DOCUMENT_FIELDS[props.doctype] || [])
     const raw = doc.doc?.[field]
     // 批次栏（链到批次的）只写业务编号，不露迁移时加的内部前缀和尾号。
     if (typeof raw === 'string' && BATCH_FIELDS.has(field)) return { label, value: batchLabel({ name: raw }) }
-    return { label, value: raw && raw === unsaid.value ? ledgerWord(raw) : typeof raw === 'string' ? sayStatus(raw) : raw }
+    return { label, value: raw && raw === unsaid.value ? ledgerWord(raw) : typeof raw === 'string' ? sayStatus(raw, props.doctype) : raw }
   })
   .filter((row) => row.value !== null && row.value !== undefined && row.value !== ''))
 const label = computed(() => DOCUMENT_LABELS[props.doctype] || props.doctype)
@@ -50,13 +50,13 @@ const crystals = computed(() => {
   <ReadBlock v-if="compact" :reads="doc" label="关联单据">
     <p>{{ compactSummary }}
       <CrystalProfileLink v-for="crystal in crystals" :key="crystal" :crystal-id="crystal" default-step="inbound" />
-      · <RouterLink v-if="target" :to="target">看原单</RouterLink><NativeDocEditPanel v-else view :doctype="doctype" :name="name" label="看原单" @saved="doc.reload()" /></p>
+      <RouterLink v-if="target" :to="target">看原单</RouterLink><NativeDocEditPanel v-else view :doctype="doctype" :name="name" label="看原单" @saved="doc.reload()" /></p>
   </ReadBlock>
   <section v-else class="attention-reference" :aria-label="label">
     <header class="attention-reference__head">
       <h4>{{ label }}</h4>
       <span class="attention-reference__open">
-        <UiButton v-if="target" :to="target">打开原单据</UiButton>
+        <Button v-if="target" variant="ghost" size="xs" :route="target" icon-right="lucide-arrow-right">打开原单据</Button>
         <NativeDocEditPanel v-else view :doctype="doctype" :name="name" label="打开原单据" @saved="doc.reload()" />
       </span>
     </header>

@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Checkbox, Password, TextInput } from 'frappe-ui'
+import { Button, Checkbox, Password, TextInput } from 'frappe-ui'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { deskLoginReturn, safeLoginReturnPath } from '../loginRedirect'
 import BosMark from '../components/BosMark.vue'
-import UiButton from '../components/ui/UiButton.vue'
 import { loginWithDeviceCode, loginWithErpnext } from '../stores/auth'
 import { getNativeBridge } from '../erpnext/session'
 
@@ -133,12 +132,12 @@ async function handleLogin() {
       <p v-if="t('app.shell.companyName')" class="login-company">{{ t('app.shell.companyName') }}</p>
       <p class="login-device-lead">扫码登录这台设备</p>
       <p v-if="error" id="login-error" class="login-error" role="alert">{{ error }}</p>
-      <UiButton variant="primary" class="login-btn" :disabled="loading" @click="handleDeviceLogin">
+      <Button variant="solid" size="md" class="login-btn" :disabled="loading" @click="handleDeviceLogin">
         {{ loading ? '正在登录…' : '确认登录' }}
-      </UiButton>
-      <UiButton v-if="canRescan && error" variant="secondary" class="login-btn" :disabled="rescanning" @click="rescanInApp">
+      </Button>
+      <Button v-if="canRescan && error" variant="outline" size="md" class="login-btn" :disabled="rescanning" @click="rescanInApp">
         重新扫码
-      </UiButton>
+      </Button>
     </section>
     <form v-else class="login-panel" novalidate @submit.prevent="handleLogin">
       <BosMark class="login-mark" />
@@ -179,12 +178,12 @@ async function handleLogin() {
         @update:model-value="setRememberAccount"
       />
       <p v-if="error" id="login-error" class="login-error" role="alert">{{ error }}</p>
-      <UiButton variant="primary" type="submit" class="login-btn" :disabled="loading">
+      <Button variant="solid" size="md" type="submit" class="login-btn" :disabled="loading">
         {{ loading ? '正在登录…' : '进入工作台' }}
-      </UiButton>
-      <UiButton v-if="canRescan" variant="secondary" class="login-btn" :disabled="rescanning" @click="rescanInApp">
+      </Button>
+      <Button v-if="canRescan" variant="outline" size="md" class="login-btn" :disabled="rescanning" @click="rescanInApp">
         扫码登录
-      </UiButton>
+      </Button>
       <p class="login-foot">登录即代表同意内部数据保密约定</p>
     </form>
   </main>

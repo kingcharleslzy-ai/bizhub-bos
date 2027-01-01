@@ -2,8 +2,8 @@
 // 事件卡：全站一件事只有这一张卡（设计规矩“事件卡”，所有者 2026-11-30 批）。工作台的待审、关注、异常，公司动态，
 // 消息变成的事都用它。固定顺序：标题／涉及／为什么要你看／系统的判断／你能怎么办／来源；缺哪行不显示那行。
 // 内容由页面按 erpnext/eventCard.ts 摆好交进来；挂的单据、实物链接、原图、动作按钮从插槽放。
+import { Button } from 'frappe-ui'
 import { computed, useSlots } from 'vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiSourceTag from '@/components/ui/UiSourceTag.vue'
 import type { EventCardModel } from '@/erpnext/eventCard'
 import type { SourceOrigin } from '@/erpnext/sourceOrigin'
@@ -63,7 +63,7 @@ const hasSource = computed(() => Boolean(props.model.source) || Boolean(slots.so
         <dd>
           <p v-if="model.source" class="event-card__text">
             {{ model.source.text }}
-            <UiButton v-if="model.source.link" variant="link" :to="model.source.link">看原消息</UiButton>
+            <Button v-if="model.source.link" variant="ghost" size="xs" :route="model.source.link" icon-right="lucide-arrow-right">看原消息</Button>
           </p>
           <slot name="source" />
         </dd>

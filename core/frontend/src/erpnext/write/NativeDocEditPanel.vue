@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { call, toast } from 'frappe-ui'
+import { Button, call, ErrorMessage, Select, Textarea, TextInput, toast } from 'frappe-ui'
 import { NATIVE_DOC_RULES } from '@bizhub-desktop-profile/pageConfig'
 import UiLinkPicker from '@/components/ui/UiLinkPicker.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import ErpnextDocumentContents from './ErpnextDocumentContents.vue'
 import { DOCUMENT_LABELS } from '../attention'
@@ -13,9 +12,8 @@ import AmendPurchasePriceForm from './AmendPurchasePriceForm.vue'
 import { erpnextBoot } from '../session'
 import { fmtMoney } from '@/utils/salesDisplay'
 import { pageWrite, writeReady } from './gate'
-import FieldError from '@/components/ui/FieldError.vue'
 import { focusFirst, useFormGuard, vClamp } from '@/utils/formGuard'
-import { blockedByFollowing, bookedAsPair, bookedTogether, canCreate, canEditType, clearableNumber, newDraft, editableStatus, errorText, execute, fieldId, fields, followingDocs, moneyForm, needsAmendment, numeric, readDoc, readLayoutFor, type Layout, safeText, valueOf,
+import { blockedByFollowing, bookedAsPair, bookedTogether, canCreate, canEditType, clearableNumber, newDraft, editableStatus, errorText, execute, fieldId, fields, followingDocs, moneyForm, previewSubmitted, numeric, readDoc, readLayoutFor, type Layout, safeText, valueOf,
   type Change, type Field, type Mode, type NativeDoc, type Progress } from './nativeDocOps'
 
 const props = defineProps<{ doctype: string; name?: string; label?: string; view?: boolean; readonly?: boolean
@@ -45,7 +43,7 @@ const definition = computed(() => doc.value ? fields(doc.value, layout.value, va
 const form = computed(() => definition.value.result)
 const price = ref(false)
 const canCancel = computed(() => doc.value?.docstatus === 1 && !['Shipment', 'Processing Task'].includes(props.doctype))
-const revision = computed(() => mode.value === 'edit' && doc.value?.docstatus === 1 && needsAmendment(doc.value, changes.value))
+const revision = computed(() => progress.value.revision)
 const delegated = computed(() => price.value && mode.value === 'edit' && doc.value?.docstatus === 1 && moneyForm(props.doctype))
 const changes = computed<Change[]>(() => form.value.flatMap(f => {
   if (f.readonly) return []
@@ -54,6 +52,7 @@ const changes = computed<Change[]>(() => form.value.flatMap(f => {
   if (numeric(f) && before !== '' && after !== '' && Number(before) === Number(after)) return []
   return before !== after ? [{ ...f, before, after }] : []
 }))
+watch([mode, changes], () => { if (!preview.value && !busy.value) progress.value = {} })
 const verbs: Record<Mode,string> = { edit: '保存', cancel: '作废', close: '关闭订单', reopen: '重开订单', note: '登记备注', duty: '交给记账员' }
 const summary = computed(() => props.label || '更正或作废')
 const needsReason = computed(() => mode.value !== 'edit' || revision.value)
@@ -92,21 +91,34 @@ const stillOwed = computed(() => props.doctype !== 'Payment Entry' ? [] : ((doc.
   .filter(row => row.reference_doctype === 'Purchase Invoice' && !together.value.some(other => other.name === row.reference_name)).map(row => fmtMoney(Number(row.total_amount))))
 const say = (rows: NativeDoc[]) => [...new Set(rows.map(row => `${Number(row.is_return) ? '退货的' : ''}${DOCUMENT_LABELS[row.doctype] || '单据'}${
   row.grand_total == null ? '' : ` ${fmtMoney(Math.abs(Number(row.grand_total)))}`}`))].join('、')
+async function failure(e: unknown, current: NativeDoc) {
+  const written = progress.value.written
+  // 账本不让动，是因为后面还有单：说清是哪几张、怎么办，不只说“没通过”。
+  const after = !written && blockedByFollowing(e) ? await followingDocs(current).catch(() => []) : []
+  const own = after.length ? await bookedTogether(current).catch(() => []) : []
+  const rest = after.filter(row => !own.some(other => other.name === row.name))
+  return rest.length ? `后面已经有${say(rest)}，先作废后面的，再来办这张。`
+    : (written ? '已执行，请继续核对回读及办理记录。' : '') + errorText(e, revision.value && !written)
+}
 async function attempt() {
   if (busy.value || !guard.check(root.value)) return
   if (problem.value) { void nextTick(() => focusFirst(root.value, [], problemLine.value)); return }
   error.value = ''
   together.value = []
-  if (mode.value === 'cancel') {
-    const id = generation
-    busy.value = true
-    try {
-      const rows = await bookedTogether(doc.value!)
-      if (generation !== id) return
-      together.value = rows
-    } catch (e) { if (generation === id) error.value = errorText(e); return } finally { if (generation === id) busy.value = false }
-  }
-  preview.value = true
+  const id = generation
+  busy.value = true
+  try {
+    const linked = mode.value === 'cancel' ? await bookedTogether(doc.value!) : []
+    if (generation !== id) return
+    const plan = await previewSubmitted(doc.value!, mode.value, changes.value, reason.value.trim(), linked)
+    if (generation !== id) return
+    together.value = linked
+    progress.value = plan
+    if (guard.check(root.value)) preview.value = true
+  } catch (e) {
+    const message = doc.value && await failure(e, doc.value)
+    if (generation === id && message) error.value = message
+  } finally { if (generation === id) busy.value = false }
 }
 function updateNumber(f: Field, event: Event) {
   const input = event.target as HTMLInputElement
@@ -151,6 +163,7 @@ async function show(seed = props.seed) {
     doc.value = fresh
     price.value = moneyForm(fresh.doctype)
     values.value = Object.fromEntries(fields(fresh, meta, {}).result.map(f => [fieldId(f), valueOf(fresh, f)]))
+    if (fresh.doctype === 'Journal Entry') mode.value = 'cancel'  // 补记上年欠款的凭证没有能改的栏，只能作废
     if (!props.name && seed) values.value[`doc:${props.doctype.toLowerCase()}_name`] = seed
   } catch (e) { if (generation === id) error.value = errorText(e) }
   finally { if (generation === id) busy.value = false }
@@ -162,6 +175,12 @@ function display(f: Field, value: string) {
   if (f.type === 'checkbox') return value === '1' ? '停用归档' : '启用中'
   if (f.options) return f.options[value]?.label || value || f.emptyLabel
   return safeText((f.link && names.value[value]) || value) || '空'
+}
+// 退货单的数量不能单改（红字是照它减的）：整套作废、照原件重记，由记账员一次办完。
+function redo() {
+  reason.value = `和红字一起作废，照原件重记：${changes.value.map(c => `${c.label}应为 ${display(c, c.after)}`).join('；')}。${reason.value}`
+  error.value = ''
+  mode.value = 'duty'
 }
 async function confirm() {
   if (busy.value || !editable.value || !doc.value || !valid.value || !preview.value) return
@@ -181,13 +200,7 @@ async function confirm() {
     open.value = false
     emit('saved', saved.name, String(saved[`${props.doctype.toLowerCase()}_name`] || saved.name))
   } catch (e) {
-    const written = progress.value.written
-    // 账本不让动，是因为后面还有单：说清是哪几张、怎么办，不只说“没通过”。
-    const after = !written && blockedByFollowing(e) ? await followingDocs(doc.value).catch(() => []) : []
-    const own = after.length ? await bookedTogether(doc.value).catch(() => []) : []
-    const rest = after.filter(row => !own.some(other => other.name === row.name))
-    error.value = rest.length ? `后面已经有${say(rest)}，先作废后面的，再来办这张。`
-      : (written ? '已执行，请继续核对回读及办理记录。' : '') + errorText(e, revision.value && !written)
+    error.value = await failure(e, doc.value)
   } finally { busy.value = false }
 }
 function finished() { open.value = false; emit('saved', props.name || '') }
@@ -195,72 +208,64 @@ defineExpose({ editable, denied, show })
 </script>
 
 <template>
-  <UiButton v-if="!quiet && (editable || view)" @click="openPanel">{{ view ? label || '查看原单' : summary }}</UiButton>
+  <Button v-if="!quiet && (editable || view)" variant="outline" size="md" @click="openPanel">{{ view ? label || '查看原单' : summary }}</Button>
   <UiDetailPanel v-if="open" open :title="viewing ? DOCUMENT_LABELS[doctype] || '查看原单' : view ? '更正或作废' : summary" @close="!busy && (open = false)">
     <ErpnextDocumentContents v-if="viewing && name" :doctype="doctype" :name="name" :can-edit="editable" @edit="show()" />
     <p v-if="busy" role="status">正在处理…</p>
     <p v-if="error" class="write-panel__error" role="alert">{{ error }}</p>
-    <UiButton v-if="!viewing && !doc && !busy" @click="show()">重新读取</UiButton>
+    <Button v-if="error && mode === 'edit' && dutyReceiver && Number(doc?.is_return) && changes.some(c => c.key === 'qty')" variant="outline" size="md" @click="redo">交给记账员按原件重记</Button>
+    <Button v-if="!viewing && !doc && !busy" variant="outline" size="md" @click="show()">重新读取</Button>
     <section v-if="!viewing && doc && editable" ref="root" class="write-panel">
       <p v-if="doc.name">{{ ['已保存', '已提交', '已作废'][doc.docstatus] }}</p>
       <fieldset v-if="editable && canCancel && !preview" :disabled="busy">
-        <label>办理事项<select v-model="mode">
-          <option value="edit">更正单据</option>
-          <template v-if="doctype === 'Sales Order'">
-            <option value="note">登记订单备注</option>
-            <option v-if="doc.status === 'Closed'" value="reopen">重开订单</option>
-            <option v-else value="close">关闭订单</option>
-          </template>
-          <option value="cancel">作废单据</option>
-          <option v-if="dutyReceiver" value="duty">交给记账员改</option>
-        </select></label>
+        <label>办理事项<Select size="md" variant="outline" v-model="mode" :options="[
+          ...(doctype !== 'Journal Entry' ? [{ value: 'edit', label: '更正单据' }] : []),
+          ...(doctype === 'Sales Order' ? [{ value: 'note', label: '登记订单备注' }, doc.status === 'Closed' ? { value: 'reopen', label: '重开订单' } : { value: 'close', label: '关闭订单' }] : []),
+          { value: 'cancel', label: '作废单据' }, ...(dutyReceiver ? [{ value: 'duty', label: '交给记账员改' }] : [])]" /></label>
       </fieldset>
-      <UiButton v-if="moneyForm(doctype) && canCancel && mode === 'edit' && !preview && form.some(f => !f.readonly)"
-        @click="price = !price">{{ price ? '补充单据信息' : '更正数量和单价' }}</UiButton>
+      <Button v-if="moneyForm(doctype) && canCancel && mode === 'edit' && !preview && form.some(f => !f.readonly)" variant="outline" size="md"
+        @click="price = !price">{{ price ? '补充单据信息' : '更正数量和单价' }}</Button>
       <AmendSalesPriceForm v-if="delegated && doctype === 'Sales Invoice'" :invoice="doc.name" @close="open = false" @saved="finished" />
       <AmendPurchasePriceForm v-else-if="delegated && (doctype === 'Purchase Order' || doctype === 'Purchase Invoice')"
         :name="doc.name" :doctype="doctype" @close="open = false" @saved="finished" />
       <template v-else>
         <fieldset v-if="!preview" :disabled="busy">
           <template v-if="mode === 'edit'">
-            <label v-for="f in form" :key="fieldId(f)">{{ f.extra ? '企业必填补充项 · ' : '' }}{{ f.label }}
+            <label v-for="f in form" :key="fieldId(f)" v-bind="f.options || f.type === 'checkbox' ? guard.bind(fieldId(f)) : {}" v-clamp="numeric(f) ? { min: f.min, decimals: 6 } : null">{{ f.extra ? '企业必填补充项 · ' : '' }}{{ f.label }}
               <span v-if="f.readonly">{{ display(f, valueOf(doc, f)) }}（只读）</span>
               <UiLinkPicker v-else-if="f.link" :model-value="values[fieldId(f)] ?? valueOf(doc, f)" @update:model-value="values[fieldId(f)] = $event" @picked="names[$event.value] = $event.label" :doctype="f.link" include-services :money="doctype === 'Bank Account'" :company="String(doc.company || erpnextBoot?.default_company || '')" :aria-label="f.label" v-bind="guard.bind(fieldId(f))" />
-              <select v-else-if="f.type === 'checkbox'" v-model="values[fieldId(f)]" v-bind="guard.bind(fieldId(f))"><option value="0">{{ f.key === 'disabled' ? '启用中' : '否' }}</option><option value="1">{{ f.key === 'disabled' ? '停用归档' : '是' }}</option></select>
-              <select v-else-if="f.options" v-model="values[fieldId(f)]" v-bind="guard.bind(fieldId(f))">
-                <option value="">{{ f.emptyLabel || '未指定' }}</option>
-                <option v-if="valueOf(doc, f) && !Object.prototype.hasOwnProperty.call(f.options, valueOf(doc, f))" :value="valueOf(doc, f)">{{ valueOf(doc, f) }}</option>
-                <option v-for="(tag,k) in f.options" :key="k" :value="k">{{ tag.label }}</option>
-              </select>
-              <textarea v-else-if="f.type === 'textarea' || f.remarks" v-model="values[fieldId(f)]" rows="2" :placeholder="f.placeholder" v-bind="guard.bind(fieldId(f))" />
-              <input v-else-if="numeric(f)" v-clamp="{ min: f.min, decimals: 6 }" type="number" :inputmode="f.type === 'integer' ? 'numeric' : 'decimal'"
-                :min="f.min" :step="f.type === 'integer' ? '1' : f.step || 'any'" :value="values[fieldId(f)]" v-bind="guard.bind(fieldId(f))"
-                @input="updateNumber(f, $event)">
-              <input v-else :type="f.type || 'text'" v-model="values[fieldId(f)]" :placeholder="f.placeholder"
-                :step="f.type === 'datetime-local' ? '1' : undefined" v-bind="guard.bind(fieldId(f))">
+              <Select v-else-if="f.type === 'checkbox'" v-model="values[fieldId(f)]" size="md" variant="outline" :options="['0', '1'].map((value) => ({ value, label: display(f, value)! }))" />
+              <Select v-else-if="f.options" v-model="values[fieldId(f)]" size="md" variant="outline" :placeholder="f.emptyLabel || '未指定'" :options="[{ value: '', label: f.emptyLabel || '未指定' },
+                ...(valueOf(doc, f) && !Object.prototype.hasOwnProperty.call(f.options, valueOf(doc, f)) ? [valueOf(doc, f)] : []), ...Object.entries(f.options).map(([value, tag]) => ({ value, label: tag.label }))]" />
+              <Textarea v-else-if="f.type === 'textarea' || f.remarks" v-model="values[fieldId(f)]" size="md" variant="outline" :rows="2" :placeholder="f.placeholder" v-bind="guard.bind(fieldId(f))" />
+              <TextInput v-else-if="numeric(f)" size="md" variant="outline" type="number" :inputmode="f.type === 'integer' ? 'numeric' : 'decimal'"
+                :min="f.min" :step="f.type === 'integer' ? '1' : f.step || 'any'" :model-value="values[fieldId(f)]" v-bind="guard.bind(fieldId(f))"
+                @input="updateNumber(f, $event)" />
+              <TextInput v-else size="md" variant="outline" :type="f.type || 'text'" v-model="values[fieldId(f)]" :placeholder="f.placeholder"
+                :step="f.type === 'datetime-local' ? '1' : undefined" v-bind="guard.bind(fieldId(f))" />
               <span v-if="f.hint">{{ f.hint }}</span>
-              <FieldError :guard="guard" :name="fieldId(f)" />
+              <ErrorMessage :id="guard.id(fieldId(f))" :message="guard.message(fieldId(f))" />
             </label>
           </template>
           <p v-if="problem && guard.attempted" ref="problemLine" class="write-panel__error" role="alert">{{ problem }}</p>
-          <label>{{ mode === 'cancel' ? '作废原因（必填）' : mode === 'duty' ? '哪里不对（必填），例如：数量是 5 不是 7' : mode === 'note' ? '订单备注' : needsReason ? '办理依据（必填）' : '办理依据（可选）' }}<textarea v-model="reason" rows="2" v-bind="guard.bind('reason')" />
-            <FieldError :guard="guard" name="reason" /></label>
+          <label>{{ mode === 'cancel' ? '作废原因（必填）' : mode === 'duty' ? '哪里不对（必填），例如：数量是 5 不是 7' : mode === 'note' ? '订单备注' : needsReason ? '办理依据（必填）' : '办理依据（可选）' }}<Textarea v-model="reason" size="md" variant="outline" :rows="2" v-bind="guard.bind('reason')" />
+            <ErrorMessage :id="guard.id('reason')" :message="guard.message('reason')" /></label>
         </fieldset>
         <template v-else>
-          <p v-if="mode === 'cancel'">确认后原单作废，相应库存或往来账由系统冲回。<template v-if="together.length">一起记的{{ say(together) }}也一起作废{{ doctype === 'Payment Entry' ? '' : '，已经收付的款留作预收预付' }}。</template><template
+          <p v-if="mode === 'cancel'">确认后原单作废，{{ doctype === 'Journal Entry' ? '这笔付款会退回预付' : '相应库存或往来账由系统冲回' }}。<template v-if="together.length">一起记的{{ say(together) }}也一起作废{{ doctype === 'Payment Entry' ? '' : '，已经收付的款留作预收预付' }}。</template><template
             v-if="stillOwed.length">这笔钱付的应付 {{ stillOwed.join('、') }} 还留着、变回没付；那笔账也不要了，请再去作废那张。</template></p>
           <p v-else-if="mode === 'duty'">确认后交给记账员：它对着原图查清、改好，再告诉你一声。</p>
           <p v-else-if="revision">确认后将在同一笔操作内作废原单并提交修订版。若库存或关联校验未通过，原单保持不变。<template
-            v-if="bookedAsPair(doc) && !Number(doc.is_return) && ['Delivery Note', 'Purchase Receipt'].includes(doctype)">一起记的应收应付会跟着改，已经收付的款挂回来。</template></p>
+            v-if="bookedAsPair(doc) && ['Delivery Note', 'Purchase Receipt'].includes(doctype)">一起记的应收应付会跟着改，已经收付的款挂回来。</template></p>
           <p v-else-if="mode !== 'edit'">{{ verbs[mode] }}</p>
           <ul v-if="mode === 'edit'"><li v-for="c in changes" :key="fieldId(c)">{{ c.label }}：{{ display(c,c.before) }} → {{ display(c,c.after) }}</li></ul>
           <p v-if="reason">办理依据：{{ safeText(reason) }}</p>
         </template>
         <div class="write-panel__actions">
-          <UiButton v-if="!preview" variant="primary" :disabled="busy" @click="attempt">预览{{ mode === 'edit' ? '变更' : verbs[mode] }}</UiButton>
+          <Button v-if="!preview" variant="solid" size="md" :disabled="busy" @click="attempt">预览{{ mode === 'edit' ? '变更' : verbs[mode] }}</Button>
           <template v-else>
-            <UiButton variant="primary" :disabled="busy" @click="confirm">确认{{ verbs[mode] }}</UiButton>
-            <UiButton v-if="!progress.written" :disabled="busy" @click="preview = false">返回修改</UiButton>
+            <Button variant="solid" size="md" :disabled="busy" @click="confirm">确认{{ verbs[mode] }}</Button>
+            <Button v-if="!progress.written" variant="outline" size="md" :disabled="busy" @click="preview = false; progress = {}">返回修改</Button>
           </template>
         </div>
       </template>

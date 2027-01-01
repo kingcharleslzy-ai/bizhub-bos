@@ -128,7 +128,6 @@ class LogisticsPolicy:
     resolve_party: Callable = _standard_resolve
     return_deliveries: Callable = _no_rows
     sync_signed_returns: Callable = _no_signed_returns
-    refresh_return_mail: Callable = _no_result
 
     def __post_init__(self):
         # A source/role identifies the stored evidence, a summary identifies a manual selection.

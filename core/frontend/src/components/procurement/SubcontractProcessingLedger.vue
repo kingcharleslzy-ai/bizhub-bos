@@ -1,16 +1,14 @@
 <script setup lang="ts">
+import { Badge, Button, TabButtons } from 'frappe-ui'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 import BusinessSearchField from '@bizhub-shared/components/BusinessSearchField.vue'
 import DataView from '@/components/DataView.vue'
 import MonthFoldList from '@/components/MonthFoldList.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiFilterBar from '@/components/ui/UiFilterBar.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
 import UiStatRow from '@/components/ui/UiStatRow.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import type { PresentSpec } from '@/dataView'
 import { useTableTransformFilter } from '@/composables/useDatasetColumns'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
@@ -206,8 +204,8 @@ const filteredRows = computed(() => {
 const outRows = computed(() => filteredRows.value.filter((row) => row.out))
 const backRows = computed(() => filteredRows.value.filter((row) => !row.out))
 const segmentTabs = computed(() => [
-  { key: 'out', label: '在外面', count: outRows.value.length },
-  { key: 'back', label: '已回来', count: backRows.value.length },
+  { value: 'out', label: '在外面', count: outRows.value.length },
+  { value: 'back', label: '已回来', count: backRows.value.length },
 ])
 const filtering = computed(() => Boolean(appliedQuery.value || activeFilter.value))
 
@@ -373,21 +371,21 @@ watch([selectedName, allRows, waitingForReads], ([sel]) => {
       <div v-if="annualSummary.pending" class="ui-stat"><span>余料追加加工待结算</span><b>{{ fmtNumber(annualSummary.pending) }}<small>笔</small></b></div>
       <div v-for="card in annualSummary.cards" :key="card.title" class="ui-stat">
         <span>{{ card.title }}</span><b class="outsourcing-num">{{ card.value }}</b>
-        <UiTag v-if="card.pending" meaning="notice" quiet>有待核</UiTag>
+        <Badge v-if="card.pending" theme="amber" variant="ghost">有待核</Badge>
       </div>
     </UiStatRow>
 
     <!-- 筛选栏只占一行（所有者 12-09 批，共用 UiFilterBar）：左边在外面或已回来和搜索。 -->
     <UiFilterBar :label="`${config.title}筛选`" refresh :refreshing="loading" @keydown.esc="clearSearch" @refresh="load">
       <template #lead>
-        <UiTabs :tabs="segmentTabs" :model-value="segment" aria-label="在外面或已回来" @update:model-value="selectSegment" />
+        <TabButtons :options="segmentTabs" :model-value="segment" aria-label="在外面或已回来" @update:model-value="selectSegment"><template #suffix="{ button }">{{ button.count }}</template></TabButtons>
         <BusinessSearchField v-model="query" placeholder="搜索加工方、编号或物品" :busy="loading" @submit="applySearch" />
-        <UiButton v-if="appliedQuery" variant="link" @click="clearSearch">清除搜索</UiButton>
+        <Button v-if="appliedQuery" variant="ghost" size="xs" @click="clearSearch">清除搜索</Button>
       </template>
     </UiFilterBar>
     <p v-if="activeFilter" class="outsourcing-filter">
       <span>按筛选：{{ tableTransform.description.value }}</span>
-      <UiButton variant="link" @click="tableTransform.clear">去掉筛选</UiButton>
+      <Button variant="ghost" size="xs" @click="tableTransform.clear">去掉筛选</Button>
     </p>
 
     <ReadBlock :reads="reads" :label="config.title">
@@ -419,11 +417,11 @@ watch([selectedName, allRows, waitingForReads], ([sel]) => {
                 <span v-else-if="row.right" class="outsourcing-num">＝ {{ row.right }}</span>
                 <!-- 合并回库前几批右边留空（整张回库单的数写在最后一批）；插槽全空会被表格换成“—”，像读不到。 -->
                 <span v-else />
-                <UiTag v-if="row.gap" meaning="error" quiet>{{ row.gap }}</UiTag>
+                <Badge v-if="row.gap" theme="red" variant="ghost">{{ row.gap }}</Badge>
               </template>
               <template #cell-side="{ row }">
-                <UiTag v-if="row.commitment" :meaning="row.out ? 'notice' : 'done'" quiet>{{ row.out ? '余料待结算' : '已结算' }}</UiTag>
-                <UiTag v-else-if="row.out && row.side" meaning="plan" quiet>{{ row.side }}</UiTag>
+                <Badge v-if="row.commitment" :theme="row.out ? 'amber' : 'green'" variant="ghost">{{ row.out ? '余料待结算' : '已结算' }}</Badge>
+                <Badge v-else-if="row.out && row.side" theme="blue" variant="ghost">{{ row.side }}</Badge>
                 <span v-else class="outsourcing-muted">{{ row.side }}</span>
               </template>
             </DataView>

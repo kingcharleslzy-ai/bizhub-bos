@@ -662,7 +662,7 @@ def awaits_click(review: Review) -> bool:
 
     为什么：值班台领了会替他点“按原样入账”，老板选的“您点了才记账”就成了摆设（所有者 12-24 点头的样图，#4834）。
     这种单因为别的疑点停下来的也算：疑点补上就该他点了，值班台补完替他记掉，等于没选。
-    委外、退给供应商的（not_receipt）也只等他去账本办：值班台领了会答应“新建委外订单”，读单员照着记成一张没人下过的采购订单（#4795）。
+    委外的（not_receipt 写 subcontract）也只等他去账本办：值班台领了会答应“新建委外订单”，读单员照着记成一张没人下过的采购订单（#4795）。
     页面摆不摆给老板是同一条，在账本里照单上这几栏判（attention_board._awaits_click），改这里要一起改。"""
     if confirms_first(review.record_type or ""):
         return True
@@ -670,8 +670,8 @@ def awaits_click(review: Review) -> bool:
         payload = json.loads(review.payload_json or "{}")
     except ValueError:
         return False
-    return isinstance(payload, dict) and (bool(((payload.get("editable_owner_command") or {}).get("payload") or {}).get("not_receipt")) or any(
-        isinstance(risk, dict) and risk.get("code") == "confirm_before_write" for risk in payload.get("risks") or ()))
+    return isinstance(payload, dict) and (((payload.get("editable_owner_command") or {}).get("payload") or {}).get("not_receipt") == "subcontract" or any(
+        isinstance(risk, dict) and (risk.get("code") == "confirm_before_write" or risk.get("field") == "bank_account") for risk in payload.get("risks") or ()))
 
 
 async def insert_review(review: Review) -> Review:

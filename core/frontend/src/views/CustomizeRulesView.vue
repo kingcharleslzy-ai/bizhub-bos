@@ -3,6 +3,7 @@
 // 规矩现读助手正在用的说明原文、账本防线和开关（components/rule-map/ruleChain.ts），这里只排成一条链；点一条才出细节和开关。
 // 画法：六步横着排、每步往下分枝，用浏览器自带的网格；窄了自己变成从上往下一条链。比过的画图组件和理由在议题里。
 // 账本全部设定那张长清单在第二层（?all=1），带筛选的老链接直接进那一层。
+import { Button, Select } from 'frappe-ui'
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useReadResource } from '@bizhub-shared/composables/useReadResource'
@@ -12,7 +13,6 @@ import LedgerSetting from '../components/customize/LedgerSetting.vue'
 import ReadThenRecord from '../components/customize/ReadThenRecord.vue'
 import { documentName, documentsOf, ledgerRules, promptRules, type ChainRule, type RuleGroup, type RuleKind } from '../components/rule-map/ruleChain'
 import { useRuleMap } from '../components/rule-map/useRuleMap'
-import UiButton from '../components/ui/UiButton.vue'
 import UiDetailPanel from '../components/ui/UiDetailPanel.vue'
 import UiEmpty from '../components/ui/UiEmpty.vue'
 import UiFold from '../components/ui/UiFold.vue'
@@ -129,11 +129,9 @@ const by = computed(() => (shown.value?.at !== undefined ? '您后来加的' : s
   <RuleMapView v-if="all" />
   <template v-else>
     <nav class="chain-pick" aria-label="挑一位助手、一种单子">
-      <label>助手<select :value="who" @change="pick({ who: ($event.target as HTMLSelectElement).value, type: undefined })">
-        <option v-for="person in people" :key="person.id" :value="person.id">{{ person.name }}</option></select></label>
-      <label v-if="records.length">单子<select :value="type ? type.record_type : EVERY" @change="pick({ type: ($event.target as HTMLSelectElement).value })">
-        <option :value="EVERY">全部单子</option>
-        <option v-for="row in records" :key="row.record_type" :value="row.record_type">{{ recordTypeName(row.record_type, row.label) }}</option></select></label>
+      <label>助手<Select size="md" variant="outline" :options="people.map((person) => ({ value: person.id, label: person.name }))" :model-value="who" placeholder="正在读" empty-text="还没读到" @update:model-value="pick({ who: String($event), type: undefined })" /></label>
+      <label v-if="records.length">单子<Select size="md" variant="outline" :model-value="type ? type.record_type : EVERY" @update:model-value="pick({ type: String($event) })"
+        :options="[{ value: EVERY, label: '全部单子' }, ...records.map((row) => ({ value: row.record_type, label: recordTypeName(row.record_type, row.label) }))]" /></label>
     </nav>
 
     <UiEmpty v-if="!steps.length" :text="profile.failed.value || team.failed.value ? '规矩没读到，稍后再试' : '正在读取'" />
@@ -153,11 +151,11 @@ const by = computed(() => (shown.value?.at !== undefined ? '您后来加的' : s
             </ul>
             <p v-if="branch.tail">{{ branch.tail }}</p>
           </component>
-          <UiButton v-if="index === 2 && own.data.value && mayEdit('System Settings')" variant="link" @click="adding = true">加一条</UiButton>
+          <Button v-if="index === 2 && own.data.value && mayEdit('System Settings')" variant="ghost" size="xs" @click="adding = true">加一条</Button>
         </li>
       </ol>
     </div>
-    <UiButton v-if="ledger.data.value" class="chain-all" :to="{ query: { all: '1' } }">账本全部 {{ ledger.data.value.rules.length }} 项设定</UiButton>
+    <Button v-if="ledger.data.value" variant="ghost" size="xs" class="chain-all" :route="{ query: { all: '1' } }" icon-right="lucide-arrow-right">账本全部 {{ ledger.data.value.rules.length }} 项设定</Button>
 
     <UiDetailPanel :open="Boolean(opened) || adding" :title="adding ? '加一条规矩' : shown?.outcome ? '认出来以后怎么记' : shown?.title || ''" :subtitle="shown?.kind && KIND[shown.kind]" @close="close">
       <AssistantRule v-if="adding && own.data.value" :read="own.data.value" :people="people.map(person => person.name)" @changed="reread" @done="close" />
@@ -175,7 +173,7 @@ const by = computed(() => (shown.value?.at !== undefined ? '您后来加的' : s
           <template v-else-if="shown.kind === 'ours' && shown.id?.startsWith('guard:')"><dt>现在</dt><dd>{{ shown.state || '一直开着' }}</dd></template>
           <dt>怎么改</dt><dd>{{ fixed ? '不能改，专防账记错' : shown.kind === 'ours' ? '这条本身不能改。想换个做法，跟总管说一句，会记在“您后来加的”里' : `跟总管说一句就行，${shown.setting ? '您确认了就生效' : '下一件就照新的来'}` }}</dd>
         </dl>
-        <UiButton v-if="supervisor.canAsk.value && !fixed" @click="tell">跟总管说</UiButton>
+        <Button v-if="supervisor.canAsk.value && !fixed" variant="outline" size="md" @click="tell">跟总管说</Button>
       </template>
     </UiDetailPanel>
   </template>
@@ -183,8 +181,7 @@ const by = computed(() => (shown.value?.at !== undefined ? '您后来加的' : s
 
 <style scoped>
 .chain-pick { display: flex; flex-wrap: wrap; gap: var(--ds-space-3) var(--ds-space-6); }
-.chain-pick label { display: flex; flex: 0 1 300px; align-items: center; gap: var(--ds-space-3); color: var(--ds-secondary); font-size: var(--ds-fs-caption); white-space: nowrap; }
-.chain-pick select { flex: 1; min-width: 0; min-height: 34px; padding: 0 32px 0 10px; border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius); background-color: var(--ds-card); color: var(--ds-text); font: inherit; font-size: var(--ds-fs-body); }
+.chain-pick label { display: flex; align-items: center; gap: var(--ds-space-3); color: var(--ds-secondary); font-size: var(--ds-fs-caption); white-space: nowrap; }
 
 /* 六步横着走：规矩和把关两列放宽；每步的线从圆点往下，枝子从线上伸出来。 */
 .chain-box { container-type: inline-size; }
@@ -209,7 +206,7 @@ const by = computed(() => (shown.value?.at !== undefined ? '您后来加的' : s
 .chain__branch li { position: relative; padding: 0; border: 0; }
 .chain__branch li::before { content: ''; position: absolute; top: 17px; left: -14px; width: 12px; height: 1px; background: var(--tone); }
 /* 收起的几组挨着放，别拉成一条长空。 */
-.chain__step > :deep(.ui-button) { justify-self: start; }
+.chain__step > button:not(.chain__node) { justify-self: start; }
 .chain__branch p { margin: 0; color: var(--ds-muted); }
 .chain__node { display: grid; gap: 2px; width: 100%; padding: 7px 10px; border: 1px solid var(--ds-line); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; line-height: 1.45; text-align: left; overflow-wrap: anywhere; }
 button.chain__node { cursor: pointer; }

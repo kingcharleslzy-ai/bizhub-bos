@@ -30,6 +30,16 @@ def plain_refusal(exc: LedgerError) -> str:
     return text if re.search(r"[一-鿿]", text) else f"ERPNext 没有收下这次更正，原话：{text}"
 
 
+def change_request(steps: list[dict[str, Any]], **more: Any) -> dict[str, Any]:
+    """改单口的一份请求，总管卡和值班台都用它。照发货单当场开的应收，表头填什么由企业定（和读单同一份），一起带过去。"""
+    from backend.architecture.profile_registry import get_runtime_registry
+
+    registry, terms = get_runtime_registry(), {}
+    if any("sales_settlement.invoices" in (module.get("capabilities") or {}).get("provides", []) for module in registry.payload.get("modules", [])):
+        terms = dict(registry.resolve_capability("sales_settlement.invoices", "settlement_policy")().delivery_bill_terms)
+    return {**more, "actions": [{"op": "change", **step} for step in steps], "bill_terms": terms}
+
+
 async def page_apply(erp: ErpClient, request: dict[str, Any], *, preview: bool) -> dict[str, Any]:
     """交站内改单口试办（整体回滚）或真办；站内拦下的话说成人话。"""
     try:
@@ -63,12 +73,25 @@ def _links(steps: list[dict[str, Any]], on_hand: Mapping[int, bool]) -> list[lis
     return links
 
 
-async def _link(result: dict[str, Any], links: list[list[int]]) -> dict[str, Any]:
+def _step_target(step: dict[str, Any], kind: str, name: str) -> bool:
+    """同一步可能有多张回执。按原步骤指明的目标认主单，不随评论顺序改变。"""
+    patch = step.get("patch") or {}
+    if offset := patch.get("offset"):
+        return offset["invoice"] == f"{kind}:{name}"
+    if split := patch.get("split_batch"):
+        return split["new_batch_id"] == name
+    original = str(step.get("row_key") or "").removeprefix("erpnext.document:").partition(":")[0].strip()
+    return kind == (patch.get("doctype") or original)
+
+
+async def _link(result: dict[str, Any], receipts: list[tuple[int, str, str]], links: list[list[int]]) -> dict[str, Any]:
     """写成的单挂回群消息（消息口一处写）；改了“来源消息”的，先从原来那条上撤下来。"""
     from backend.modules.platform.source_ingress.public import message_store
 
-    documents = [(row["doctype"], row["name"], numbers) for row, numbers in zip(result.get("documents") or (), links)]
     was = [int(row["before"]) for row in result.get("changes") or () if f"（{SOURCE_MESSAGE_FIELD}）" in row["field"] and str(row["before"] or "").isdecimal()]
+    if not any(links) and not was:
+        return {}
+    documents = [(kind, name, links[number - 1]) for number, kind, name in receipts]
     try:
         await message_store.restate_messages(was, replaced=[name for _doctype, name, _numbers in documents])
         await message_store.link_documents(documents)
@@ -77,24 +100,33 @@ async def _link(result: dict[str, Any], links: list[list[int]]) -> dict[str, Any
     return {"source_link": {"linked": True, "documents": documents}} if any(links) else {}
 
 
-async def change_documents(steps: list[dict[str, Any]], *, actor: str, reason: str, on_hand: Mapping[int, bool], expect: str = "", matter: str = "") -> dict[str, Any]:
+async def change_documents(steps: list[dict[str, Any]], *, actor: str, reason: str, on_hand: Mapping[int, bool], expect: str = "", matter: str = "", tax_invoice=None) -> dict[str, Any]:
     """值班台改单：不带 ``expect`` 是预览，带上预览给的指纹才真办；同一指纹再交一次站内认作已办过。"""
     links = _links(steps, on_hand)
     erp = ErpClient.from_settings()
     try:
-        result = await page_apply(erp, {
-            "key": expect or uuid4().hex, "expect": expect, "actor": actor, "reason": reason, "matter": matter,
-            "actions": [{"op": "change", **step} for step in steps]}, preview=not expect)
+        result = await page_apply(erp, change_request(
+            steps, key=expect or uuid4().hex, expect=expect, tax_invoice=tax_invoice, actor=actor, reason=reason, matter=matter), preview=not expect)
     finally:
         await erp.close()
-    documents = [f"{row['doctype']}:{row['name']}" for row in result.get("documents") or ()]
     done = result.get("status") == "already_done"
     shown = {"changes": result.get("changes") or [], **({"message": "账上已经是要的样子，没有再改"} if done else {})}
     if not expect:
         # 新建的单号预览时还没有（试办的单已撤回），只报改前改后。
         return {"mode": "preview", "status": result.get("status"), "preview_hash": result.get("expect") or "", **shown}
-    return {"mode": "apply", "status": result.get("status"), "replayed": done, "documents": documents,
-            "row_key": documents[-1] if documents else "", "readback_verified": True, **shown, **await _link(result, links)}
+    # plan 的第 N 项就是第 N 步的目标，附带单和重送的每条评论都由 bills 明指原步骤。主单和挂件共用这份对应关系。
+    receipts, targets = [], set()
+    for index, row in enumerate(result.get("documents") or (), 1):
+        number, kind, name = row.get("bills", index), row["doctype"], row["name"]
+        receipt = (number, kind, name)
+        receipts.append(receipt)
+        if _step_target(steps[number - 1], kind, name):
+            targets.add(receipt)
+    receipts.sort(key=lambda item: (item[0], item not in targets))
+    main = [f"{kind}:{name}" for number, kind, name in targets if number == len(steps)]
+    return {"mode": "apply", "status": result.get("status"), "replayed": done,
+            "documents": [f"{kind}:{name}" for _, kind, name in receipts],
+            "row_key": main[0] if len(main) == 1 else "", "readback_verified": True, **shown, **await _link(result, receipts, links)}
 
 
 def erpnext_document_dataset() -> tuple[DatasetSpec, tuple[tuple[str, Any], ...]]:
@@ -103,11 +135,11 @@ def erpnext_document_dataset() -> tuple[DatasetSpec, tuple[tuple[str, Any], ...]
     spec = DatasetSpec(
         key=DATASET_KEY, rows=None, row_prefix=DATASET_KEY, ref_rows=True, change_documents=change_documents,
         allowed_fields=frozenset({"fields", "rows", "status", "docstatus", "rename_to", "merge_into", "files"}),
-        create_fields=frozenset({"doctype", "fields", "tables", "submit", "from", "offset", "split_batch", "steps"}),
+        create_fields=frozenset({"doctype", "fields", "tables", "submit", "from", "only", "offset", "split_batch", "steps"}),
         field_labels_zh={"fields": "表头栏", "rows": "明细行", "status": "关闭／重新打开", "docstatus": "提交草稿单",
                          "rename_to": "改名为（新单号）", "merge_into": "并入（已有的单号）", "files": "附件（挂上／解绑）",
                          "from": "从来源单生成（新建）", "offset": "往来对冲", "split_batch": "拆批次", "steps": "几步一次办",
-                         "doctype": "单据类型（新建）", "tables": "明细表（新建）", "submit": "建完即提交（新建）"},
+                         "doctype": "单据类型（新建）", "tables": "明细表（新建）", "submit": "建完即提交（新建）", "only": "只记货、不开账（新建）"},
         label_zh="任意 ERPNext 单据（通用更正）", write_permissions=("operations.write",),
         risk_label=("在 ERPNext 原单上改：提交后可改栏原地保存；已提交销售/采购订单仅改明细自动走原生更新明细（不作废下游单）；"
                     "已提交收付款单仅改核销行自动走无损对账（不作废收付款单）；其余已提交单同一事务原生作废＋修订并自动克隆批次包；"
@@ -125,6 +157,7 @@ def erpnext_document_dataset() -> tuple[DatasetSpec, tuple[tuple[str, Any], ...]
                     "原生关闭／重开（Sales Order / Delivery Note / Purchase Order / Purchase Receipt / Subcontracting Order / Material Request / Work Order）："
                     "patch 只写 {status: Closed} 或 {status: Open}（Material Request、Work Order 关闭对应 Stopped）。"
                     "新建（create=true，不写 row_key）：doctype、fields、可选 tables、可选 submit=false（留草稿，默认 true 建完即提）。"
+                    "发货单、收货单提交时应收、应付跟着当场开好，不另写开票那步；价没定、只收货的加 only: \"goods\"。"
                     "收发货、发票、收付款、库存单，每一步都要在 fields 写 bizhub_source_message：照哪条群消息办的写消息号，写哪条只挂哪条；不是照群消息办的不写这一栏，"
                     "在 remarks（发货单 instructions）里写“没有消息，凭什么补的”。挂错了直接改旧单这一栏：写对的消息号，或写空。"
                     "改名（批号写错、客户或供应商改名等，ERPNext 自带改名，所有用到它的单据包括已提交的一起改，数量金额不动）："
@@ -132,7 +165,7 @@ def erpnext_document_dataset() -> tuple[DatasetSpec, tuple[tuple[str, Any], ...]
                     "patch 只写 {merge_into: 保留的单号}；批次、货品不合并。"
                     "挂附件：patch 只写 {files: [{file_url: 站上已有文件地址}]}；"
                     "解绑：{files: [{file_url, _delete: true}]}（只解挂接，原件不删）。"
-                    "从来源单生成（订单开发货单或开票、发货单开票或退货、开票退货、采购订单收货或开票、收货开票或退货、"
+                    "从来源单生成（订单开发货单或开票、发货单开票或退货、开票退货、采购订单收货或开票、应付单收货、收货开票或退货、"
                     "采购开票退货、物料需求下采购单或库存单、报价转订单，以及从订单或发票生成收付款单）："
                     "create=true，patch {doctype: 要生成的单据类型, from: {doctype: 来源单据类型, name: 来源单号}, 可选 fields 改表头, "
                     "可选 tables {子表栏: [{row: 来源明细行号, 栏: 值} 或 {row: 来源明细行号, _delete: true}]}}，关联栏官方带全。"
@@ -148,4 +181,4 @@ def erpnext_document_dataset() -> tuple[DatasetSpec, tuple[tuple[str, Any], ...]
     return spec, ()
 
 
-__all__ = ["DATASET_KEY", "change_documents", "erpnext_document_dataset", "page_apply"]
+__all__ = ["DATASET_KEY", "change_documents", "change_request", "erpnext_document_dataset", "page_apply"]

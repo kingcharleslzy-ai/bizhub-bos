@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+import json
 import re
 from typing import Any
 
@@ -44,13 +45,29 @@ def _line(state: str, text: str, *, word: str = "", **extra: Any) -> dict[str, A
 async def submission_results(erp: Any, user: str, submissions: list[list[Any]]) -> list[dict[str, Any]]:
     """``submissions``：每次投递一组消息（投得多的分几批收，一批一条）。``erp`` 是投的人本人的登录：哪家、多少钱、能不能答都按他看得到的说。"""
     rows = [row for batches in submissions for row in batches]
-    vouchers = await _vouchers(erp, {pair for row in rows for pair in row.links if pair[0] != "Contact"})
+    repeats = await _repeats([row.id for row in rows if row.parsed_type == message_store.IGNORE_TYPE and not row.links])
+    vouchers = await _vouchers(erp, {pair for row in rows for pair in (*row.links, *repeats.get(row.id, ((), ))[0]) if pair[0] != "Contact"})
     failed = [row.id for row in rows if row.parse_status in message_store._FAILED_STATES and row.status == "Open" and not row.links]
     unfinished = [row for row in rows if _undecided(row)]
     owners = await _owners() if failed or unfinished else set()
     failures, matters, running = await asyncio.gather(
         _failures(failed, user in owners), _matters(user, owners, unfinished), _running(unfinished))
-    return [await _result(batches, vouchers, failures, matters, running) for batches in submissions]
+    return [await _result(batches, vouchers, failures, matters, running, repeats) for batches in submissions]
+
+
+async def _repeats(numbers: list[int]) -> dict[int, tuple[list[tuple[str, str]], str]]:
+    """没另外记账的那几张，照读单交回来的说：是账上哪张单，没写是哪张的给它写的理由（#5310）。
+    original 那一栏填的是相关的订单、原单，不是这张记成的单，不算。"""
+    batches = await message_store._latest_batches(numbers, blobs=("result_json",)) if numbers else {}
+    found = {}
+    for number, (_member, batch) in batches.items():
+        read = ((json.loads(batch.result_json or "{}") or {}).get("inference_tool_trace") or {}).get("simple_reader") or {}
+        said = [record for record in read.get("records") or [] if record.get("action") in ("context", "ignore")
+                and f"wechat:{number}" in (record.get("source_refs") or ())]
+        pairs = dict.fromkeys(tuple(str(ref).split(":", 1)) for record in said
+                              for key, ref in (record.get("formal_refs") or {}).items() if key != "original")
+        found[number] = [pair for pair in pairs if len(pair) == 2 and pair[0] in _SUBMITTED], "".join(str(record.get("reason_zh") or "") for record in said[:1])
+    return found
 
 
 def _queued(row: Any) -> bool:
@@ -63,7 +80,7 @@ def _undecided(row: Any) -> bool:
     return row.parse_status == "pending_review" or (row.parse_status in message_store._DONE_STATES and row.status == "Open")
 
 
-async def _result(batches, vouchers, failures, matters, running) -> dict[str, Any]:
+async def _result(batches, vouchers, failures, matters, running, repeats) -> dict[str, Any]:
     own = {row.id: [vouchers[pair] for pair in row.links if pair in vouchers] for row in batches}
     recorded = list({voucher["document"]: voucher for row in batches for voucher in own[row.id]}.values())
     # 跟着货单一起记上的应付、应收不单列；这一次里没有它的货单，才自己占一行。
@@ -83,7 +100,11 @@ async def _result(batches, vouchers, failures, matters, running) -> dict[str, An
         lines.append(_line("reading", await _queue_text(queued[0])))
     for row in batches:
         if row not in queued:
-            lines += _batch_line(row, bool(own[row.id]), failures, matters, running)
+            pairs, why = repeats.get(row.id, ((), ""))
+            same = [vouchers[pair] for pair in pairs]
+            bills = {bill for voucher in same for bill in voucher["bills"]}
+            lines += _batch_line(row, bool(own[row.id]), failures, matters, running,
+                                 [voucher["line"] for voucher in same if voucher["document"] not in bills], why)
     if any(line["word"] != "不用记" for line in lines):
         lines = [line for line in lines if line["word"] != "不用记"]
     unique = {(line["state"], line["text"], line.get("name") or line.get("key") or ""): line for line in lines}
@@ -98,7 +119,7 @@ async def _result(batches, vouchers, failures, matters, running) -> dict[str, An
             "check_again": AGAIN_READING if queued and readable else AGAIN_CHECKING if reading else None}
 
 
-def _batch_line(row, recorded: bool, failures, matters, running) -> list[dict[str, Any]]:
+def _batch_line(row, recorded: bool, failures, matters, running, same, why) -> list[dict[str, Any]]:
     state = row.parse_status
     if state in message_store._RECALLED_STATES:
         return [_line("none", "已经撤回了", word="已撤回")]
@@ -118,8 +139,11 @@ def _batch_line(row, recorded: bool, failures, matters, running) -> list[dict[st
         return [_line("failed", f"{reason}。拍清楚再投一次，或者到“录入”里自己记", **({"key": failure["key"]} if failure.get("key") else {}))]
     if row.id in running:
         return [_line("reading", "读完了，还有一处正在核对")]
+    if same:
+        return [{**line, "state": "none", "word": "记过了" if line["state"] == "done" else line["word"],
+                 "text": f"这张已经记过：{line['text']}"} for line in same]
     if state == "skipped" or (state == "parsed" and row.parsed_type == message_store.IGNORE_TYPE):
-        return [_line("none", "看着不是要记的单子。要是单子，拍清楚再投一次")]
+        return [_line("none", f"没另外记：{why}" if why else "看着不是要记的单子。要是单子，拍清楚再投一次")]
     if state == "reviewed" or state in message_store._FAILED_STATES:  # 人看过点了不入账的，不催再投
         return [_line("none", "看过了，定了不入账")]
     return [_line("none", "看过了，没有要另外记的单")]
@@ -135,6 +159,10 @@ async def _queue_text(row) -> str:
     """读单一次一张。只说“没读完”，人不知道是在排队还是坏了，会重复投；告诉他前面还有几张（只给张数，不露别人交的是什么）。"""
     ahead = await message_store.count_messages(groups=[*settings.group_list, message_store.DIRECT_GROUP],
                                                states=["agent_pending"], until=row.occurred_at) if row.occurred_at else 0
+    # 读过一回没读成、正等着重来的：照实说，不然人只看见“正在看”，等久了又投一次（#5310）。
+    _member, batch = (await message_store._latest_batches([row.id])).get(row.id, (None, None))
+    if batch and str(batch.failure_category or "").startswith("model_"):
+        return "模型那边没回话，过一会儿会自动再读，不用重投"
     return f"收到了，前面还有 {ahead} 张" if ahead else "收到了，正在看"
 
 

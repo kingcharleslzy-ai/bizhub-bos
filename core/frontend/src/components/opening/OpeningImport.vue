@@ -1,13 +1,13 @@
 <script setup lang="ts">
 // 头一天录老底子（#5068）：发一张表或照片 → 看一共几行、合计多少、哪几行有毛病 → 点了才录。认、核、录都在后台。
+import { Button, TabButtons, TextInput } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 import { useDirectIntake } from '@/erpnext/directIntake'
 import { siteToday } from '@/erpnext/documents'
 import { downscaleImage } from '@/erpnext/entry'
 import { pageWrite } from '@/erpnext/write/gate'
+import UiDateField from '@/components/ui/UiDateField.vue'
 import FileDrop from '@/components/intake/FileDrop.vue'
-import UiButton from '@/components/ui/UiButton.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
 import { upload, useReview } from './review'
 
 type Kind = 'stock' | 'receivable' | 'payable' | 'customer'
@@ -23,7 +23,7 @@ const kind = ref<Kind>(props.fill?.what ?? 'stock')
 const day = ref(siteToday())
 const files = ref<File[]>([])
 const about = computed(() => KINDS[kind.value])
-const { preview, result, error, busy, submit } = useReview<Outcome & { rows: Record<string, string>[]; fresh: string[]; sheet: string; ask: { line: string; field: string; label: string }[]; save: Record<string, string>[] }, Outcome>(() => [kind.value, day.value, files.value], () => ({ action: 'opening/import', data: body() }), pageWrite)
+const { preview, result, error, busy, submit } = useReview<Outcome & { rows: Record<string, string>[]; fresh: string[]; sheet: string; ask: { line: string; field: string; label: string; typed?: string }[]; save: Record<string, string>[] }, Outcome>(() => [kind.value, day.value, files.value], () => ({ action: 'opening/import', data: body() }), pageWrite)
 // 核的时候交文件，录的时候带回读出来的那几行，照片不再认第二遍。
 function body(): FormData | Record<string, unknown> {
   return preview.value ? { kind: kind.value, day: day.value, rows: preview.value.rows } : upload(files.value, { kind: kind.value, day: day.value })
@@ -60,8 +60,8 @@ if (brought || props.fill?.rows?.length) pick([brought || table(props.fill!.rows
 <template>
   <p v-if="!pageWrite" class="note">录这些要用老板的账号。</p>
   <div v-else class="import">
-    <UiTabs v-model="kind" :tabs="Object.entries(KINDS).map(([key, [label]]) => ({ key, label }))" aria-label="录哪一样" />
-    <label v-if="kind !== 'customer'">{{ kind === 'stock' ? '这是哪天的数' : '没写日期的按哪天' }} <input v-model="day" type="date" :max="siteToday()" :disabled="busy" /></label>
+    <TabButtons v-model="kind" :options="Object.entries(KINDS).map(([value, [label]]) => ({ value, label }))" aria-label="录哪一样" />
+    <label v-if="kind !== 'customer'">{{ kind === 'stock' ? '这是哪天的数' : '没写日期的按哪天' }} <UiDateField v-model="day" :max="siteToday()" :disabled="busy" /></label>
     <FileDrop accept=".csv,.xlsx,image/jpeg,image/png,image/webp" :disabled="busy" :button="files.length ? '换一份' : '选表格或照片'" @select="pick">
       {{ files[0]?.name || `要有这几样：${about[2].join('、')}` }}
     </FileDrop>
@@ -72,10 +72,10 @@ if (brought || props.fill?.rows?.length) pick([brought || table(props.fill!.rows
       <p v-else>能录 {{ sum(preview) }}。{{ gap }}<template v-if="preview.fresh.length">账上没有的一起建好：{{ preview.fresh.join('、') }}。</template></p>
       <ul v-if="!result && preview.count"><li v-for="row in preview.save" :key="row.line">{{ [row.name, row.qty && `${row.qty} ${row.uom} × ${row.rate}`, row.place, kind === 'customer' ? '' : money(row.worth!), row.date].filter(Boolean).join('　') }}</li></ul>
       <ul v-if="(result ?? preview).notes.length" class="bad"><li v-for="note in (result ?? preview).notes" :key="note">{{ note }}</li></ul>
-      <label v-for="one in result ? [] : preview.ask.slice(0, 20)" :key="one.line + one.field">{{ one.label }} <input :disabled="busy" @change="fillIn(one, ($event.target as HTMLInputElement).value)" /></label>
-      <UiButton v-if="!result && preview.count" variant="primary" :disabled="busy" @click="submit(true)">对，录进去</UiButton>
+      <label v-for="one in result ? [] : preview.ask.slice(0, 20)" :key="one.line + one.field">{{ one.label }} <TextInput v-model="one.typed" size="md" variant="outline" :disabled="busy" @change="fillIn(one, ($event.target as HTMLInputElement).value)" /></label>
+      <Button v-if="!result && preview.count" variant="solid" size="md" :disabled="busy" @click="submit(true)">对，录进去</Button>
     </template>
-    <UiButton v-else-if="files.length && !busy" @click="submit()">再核一遍</UiButton>
+    <Button v-else-if="files.length && !busy" variant="outline" size="md" @click="submit()">再核一遍</Button>
   </div>
 </template>
 
@@ -85,5 +85,4 @@ if (brought || props.fill?.rows?.length) pick([brought || table(props.fill!.rows
 p, ul { max-height: 240px; margin: 0; overflow: auto; font-size: var(--ds-fs-caption); line-height: 1.6; }
 .note, label { color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .bad { color: var(--ds-danger); }
-input { min-height: 32px; padding: 4px 8px; border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; }
 </style>

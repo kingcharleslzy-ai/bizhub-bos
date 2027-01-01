@@ -141,6 +141,7 @@ class ReturnTodoBatch:
         self.reviews = {}
         self.attention = {}
         self.extra_actions = []
+        self.after = []  # 提交以后才办的：给跟着减应收的红字挂原图
         self.pending_item_refs = {}
         self.event_item_refs = {}
 
@@ -370,36 +371,6 @@ class ReturnTodoBatch:
             self.event_item_refs[idempotency_key] = self.pending_item_refs.pop(case_id)
         return True
 
-    def write_received_return(self, *, header, order_id, source, item, received_at, outcomes, actor,
-                              identity, prior_case_id, original):
-        row = self.cases.get(prior_case_id) or self.new(identity, kind="slice")
-        for field, value in header.items():
-            setattr(row, field, value)
-        row.lifecycle_status = "weighed" if outcomes else "received_pending_weigh"
-        if order_id is not None:
-            self.link_order(row.id, order_id)
-        details = json.loads(source.get("payload_json") or "{}")
-        if original:
-            details["return_origin"] = original
-        details["item_name"] = item.get("item_name")
-        details["spec"] = item.get("spec")
-        details["outcomes"] = {kind: str(quantity) for kind, quantity in outcomes.items()}
-        self.link_source(row.id, **dict(source, payload_json=_json(details)), replace=True)
-        values = dict(item)
-        if original and original.get("doctype") == "Delivery Note":
-            values.update(original_delivery=original["name"], original_delivery_item=original["line"],
-                          original_line_key=original.get("line_key"))
-        if row.items:
-            self.update_items(row.id, {row.items[0].id: values})
-        else:
-            self.append_items(row.id, [values], identity=lambda _item: "")
-        for event_type in ("received_pending_weigh", *(("weighed",) if outcomes else ())):
-            key = _source_marker([row.id, event_type, received_at])
-            self.record_event(row.id, event_type=event_type, event_at=received_at, actor=actor,
-                              source_channel=source["source_channel"], source_id=source["source_id"],
-                              idempotency_key=key, payload_json="{}")
-        return row.id
-
     def upsert_review(self, *, source_channel, source_id, source_item_key, values, now=None):
         identity = source_channel, source_id, source_item_key
         review = SimpleNamespace(id=_id(["return-review", identity]), status="pending",
@@ -552,6 +523,8 @@ def case_write_scope(function):
                     preview = is_preview_only() or kwargs.get("dry_run") is True
                     await batch.flush(preview=preview)
                     if not preview:
+                        for step in batch.after:
+                            await step()
                         forget_native_cases()
                 return result
             finally:
@@ -648,13 +621,6 @@ async def native_cases(case_ids=None, *, include_slice=False):
             rows = await _remembered_cases(erp, case_ids)
     return [row for row in rows if include_slice or row.case_kind != "slice"]
 
-
-def collect_case_actions(actions):
-    batch = current_batch()
-    if batch is None:
-        return False
-    batch.extra_actions.extend(actions)
-    return True
 
 async def bound_waybills(db, wanted):
     """退货案已绑运单。None 表示读全部，一组号码则只查该组。"""

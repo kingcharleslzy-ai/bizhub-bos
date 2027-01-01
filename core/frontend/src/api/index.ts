@@ -364,7 +364,7 @@ export interface WorkItemAction {
   target: string
 }
 type WorkItemActionInput = { item_key: string; action_id: string; note?: string | null; edits?: Record<string, string | number | null> }
-export const previewWorkItemAction = (data: WorkItemActionInput) =>
+export const previewWorkItemAction = (data: WorkItemActionInput & { expected_modified?: string }) =>
   api.post('/api/message-platform/work-items/actions/preview', data)
 export const applyWorkItemAction = (data: WorkItemActionInput & { expected_preview_hash: string }) =>
   api.post('/api/message-platform/work-items/actions/apply', data, { timeout: WORKBENCH_REVIEW_TIMEOUT_MS })
@@ -769,7 +769,7 @@ export interface ScanLookup {
   stock?: ScanStockRow[]; warehouse?: string; doctype?: string; name?: string; operation?: string; work_order?: string
   production_item?: string; status?: string; job_cards?: { name: string; operation: string; for_quantity: number; total_completed_qty: number; status: string }[]
 }
-export interface ScanResult { status: 'recorded' | 'draft' | 'logged' | 'needs_review'; doctype: string; name: string; docstatus: number; reason?: string; assigned_to?: string }
+export interface ScanResult { status: 'recorded' | 'draft' | 'logged' | 'needs_review'; doctype: string; name: string; docstatus: number; source_key?: string; reason?: string; assigned_to?: string }
 export type ScanWrite = { request_id: string; expected_preview_hash?: string; submit?: boolean; assign_to?: string }
 export const getScanBoot = () => api.get<ScanBoot>('/api/entry/scan/boot', { timeout: ENTRY_TIMEOUT_MS }).then(response => response.data)
 export const scanLookup = (code: string) => entryPost<ScanLookup>('scan/lookup', { code })

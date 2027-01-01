@@ -213,6 +213,16 @@ async def _duty_heartbeat_call(work, *, as_person: bool = False):
         raise DutyDeskHeartbeatUnavailable(f"ERPNext 值班台心跳读写不通：{exc}") from exc
 
 
+async def _duty_user() -> str:
+    """值班台自己的账号：配了认配置里的，没配问它那把钥匙登录出来是谁。"""
+    from backend.architecture.profile_registry import get_runtime_registry
+
+    try:
+        return await get_runtime_registry().resolve_capability("platform.message_operations.composition", "duty_user")()
+    except RuntimeError as exc:
+        raise DutyDeskHeartbeatUnavailable(str(exc)) from exc
+
+
 async def _duty_owners(erp: Any) -> dict[str, str]:
     """老板：账本里有所有者角色的账号 → 全名，和待办清单、交给值班台认的是同一批人。停用的也算：人走了，他按下的暂停还得作数。"""
     rows = await erp.read_method("frappe.client.get_list", doctype="User", fields=["name", "full_name"],
@@ -232,11 +242,8 @@ async def _latest_heartbeat(erp: Any, job: str = DUTY_DESK_CONSUMER_AGENT_NAME) 
     name = await _heartbeat_todo_name(erp)
     if not name:
         return None, {}
-    filters = {"reference_doctype": "ToDo", "reference_name": name, "comment_type": "Comment"}
-    if settings.generic_runtime:
-        filters["owner"] = settings.erpnext_duty_task_user
-    else:
-        filters["content"] = ["like", f'%data-bizhub-duty-tag="{DUTY_DESK_HEARTBEAT_TAG}"%']
+    filters = {"reference_doctype": "ToDo", "reference_name": name, "comment_type": "Comment",
+               "content": ["like", f'%data-bizhub-duty-tag="{DUTY_DESK_HEARTBEAT_TAG}"%']}
     rows = await erp.read_method("frappe.client.get_list", doctype="Comment", fields=["name", "content", "creation"],
                                  filters=filters, order_by="creation desc, name desc", limit_page_length=20)
     for row in rows:
@@ -268,27 +275,10 @@ def _heartbeat_body(state: dict[str, Any], text: str, job: str = DUTY_DESK_CONSU
             f"{HEARTBEAT_JOB_LABELS.get(job, job)}心跳：{escape(text)}</p>")
 
 
-async def _heartbeat_todo(erp: Any) -> str | None:
-    if settings.generic_runtime:
-        filters = {"allocated_to": settings.erpnext_duty_task_user, "bizhub_todo_key": DUTY_DESK_HEARTBEAT_TODO_KEY}
-        rows = await erp.read_method("frappe.client.get_list", doctype="ToDo", fields=["name"],
-                                     filters=filters, limit_page_length=1)
-        if rows:
-            return rows[0]["name"]
-        todo = await erp.insert("ToDo", dict(filters, status="Closed", description="后台任务心跳"))
-        return todo["name"]
-    rows = await erp.list("ToDo", fields=["name"], filters=[["bizhub_todo_key", "=", DUTY_DESK_HEARTBEAT_TODO_KEY]],
-                          order_by="creation asc, name asc", live=True)
-    if rows:
-        return str(rows[0]["name"])
-    role = str(settings.erpnext_duty_desk_role or "").strip()
-    await erp.apply([{"op": "sync_todos", "scope": "duty", "roles": [role] if role else [],
-                      "keys": [DUTY_DESK_HEARTBEAT_TODO_KEY], "reopen_closed": False,
-                      "items": [{"key": DUTY_DESK_HEARTBEAT_TODO_KEY, "status": "Closed",
-                                 "description": "值班台心跳（程序自己记的，不用处理）"}]}])
-    rows = await erp.list("ToDo", fields=["name"], filters=[["bizhub_todo_key", "=", DUTY_DESK_HEARTBEAT_TODO_KEY]],
-                          order_by="creation asc, name asc", live=True)
-    return str(rows[0]["name"]) if rows else None
+async def _heartbeat_todo(erp: Any) -> str:
+    return await _heartbeat_todo_name(erp) or (await erp.insert("ToDo", {
+        "allocated_to": await _duty_user(), "bizhub_todo_key": DUTY_DESK_HEARTBEAT_TODO_KEY, "status": "Closed",
+        "description": "值班台心跳（程序自己记的，不用处理）"}))["name"]
 
 
 async def read_duty_desk_consumer_heartbeat(job: str = DUTY_DESK_CONSUMER_AGENT_NAME) -> dict[str, Any] | None:
@@ -382,18 +372,11 @@ async def record_duty_desk_consumer_heartbeat(
         if row is not None:
             await erp.update("Comment", str(row["name"]), {"content": content})
         else:
-            todo = await _heartbeat_todo(erp)
-            if todo is None:
-                raise DutyDeskHeartbeatUnavailable("值班台心跳没有待办可挂（值班台角色下没有在用的账号）")
-            if settings.generic_runtime:
-                await erp.insert("Comment", dict(reference_doctype="ToDo", reference_name=todo,
-                                                  comment_type="Comment", content=content))
-            else:
-                await erp.apply([{"op": "comment", "doctype": "ToDo", "name": todo, "note": content}])
-        if settings.generic_runtime:
-            _, saved = await _latest_heartbeat(erp, job)
-            if not saved or saved.get("last_success_at") != state["last_success_at"] or saved.get("consecutive_failures") != state["consecutive_failures"]:
-                raise DutyDeskHeartbeatUnavailable("本轮心跳未回读")
+            await erp.insert("Comment", dict(reference_doctype="ToDo", reference_name=await _heartbeat_todo(erp),
+                                              comment_type="Comment", content=content))
+        _, saved = await _latest_heartbeat(erp, job)
+        if saved.get("last_success_at") != state["last_success_at"] or saved.get("consecutive_failures") != state["consecutive_failures"]:
+            raise DutyDeskHeartbeatUnavailable("本轮心跳未回读")
         return {
             "agent_name": job,
             "succeeded": succeeded,
@@ -426,7 +409,7 @@ async def _latest_control(erp: Any) -> tuple[dict[str, Any] | None, dict[str, An
     rows = await erp.read_method("frappe.client.get_list", doctype="Comment", fields=["name", "content", "owner"],
                                  filters={"reference_doctype": "ToDo", "reference_name": todo, "comment_type": "Comment",
                                           # 作者在查询里就限定成老板和值班台：别人仿写的再多也挤不掉真正那条。
-                                          "owner": ["in", [*filter(None, [settings.erpnext_duty_task_user]), *sorted(owners)]],
+                                          "owner": ["in", [await _duty_user(), *sorted(owners)]],
                                           "content": ["like", f'%data-bizhub-duty-tag="{DUTY_CONTROL_TAG}"%']},
                                  order_by="creation desc, name desc", limit_page_length=1)
     for row in rows:
@@ -444,9 +427,8 @@ async def _latest_control(erp: Any) -> tuple[dict[str, Any] | None, dict[str, An
 
 
 async def _heartbeat_todo_name(erp: Any) -> str | None:
+    # 不看派给谁：值班台换过账号，以前按下的暂停照样作数，不会自己开起来（#5303）。
     filters = {"bizhub_todo_key": DUTY_DESK_HEARTBEAT_TODO_KEY}
-    if settings.generic_runtime:
-        filters["allocated_to"] = settings.erpnext_duty_task_user
     rows = await erp.read_method("frappe.client.get_list", doctype="ToDo", fields=["name"],
                                  filters=filters, order_by="creation asc, name asc", limit_page_length=1)
     return str(rows[0]["name"]) if rows else None
@@ -487,10 +469,7 @@ async def write_duty_control(*, state: str, reason: str, expected_version: str) 
         text = f"值班{'暂停领新件' if state == 'paused' else '恢复领件'}（{signer}）"
         content = (f'<p data-bizhub-duty-tag="{DUTY_CONTROL_TAG}" '
                    f'data-bizhub-duty="{escape(json.dumps(payload, ensure_ascii=False), quote=True)}">{escape(text)}</p>')
-        todo = await _heartbeat_todo(erp)
-        if todo is None:
-            raise DutyDeskHeartbeatUnavailable("值班控制没有待办可挂")
-        await erp.call("frappe.desk.form.utils.add_comment", reference_doctype="ToDo", reference_name=todo,
+        await erp.call("frappe.desk.form.utils.add_comment", reference_doctype="ToDo", reference_name=await _heartbeat_todo(erp),
                        content=content, comment_email=user, comment_by=user)
         _, saved = await _latest_control(erp)
         if saved.get("state") != state or saved.get("at") != at:

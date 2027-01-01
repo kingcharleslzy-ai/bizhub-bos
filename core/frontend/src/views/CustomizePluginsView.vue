@@ -4,7 +4,7 @@
 import { computed, ref, type Component } from 'vue'
 import { useRoute } from 'vue-router'
 import { BookOpen, ChartColumn, Clock, Flame, Handshake, Headset, LayoutDashboard, Mail, MessageCircle, Package, Plug, Printer, Sparkles, Truck, Users, Zap } from '@lucide/vue'
-import { call } from 'frappe-ui'
+import { Badge, Button, call } from 'frappe-ui'
 import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { VIEW_CATALOG } from '@bizhub-desktop-profile/generated/viewCatalog'
 import { PLUGIN_ICONS } from '@bizhub-desktop-profile/pageConfig'
@@ -14,10 +14,8 @@ import { errorText, lookOnly, turn, useConnectors, type Live, type Step } from '
 import CustomizeTile from '../components/customize/CustomizeTile.vue'
 import market from '../components/customize/plugins.json'
 import { desktopDeskRole } from '../components/settings/settingsSurface'
-import UiButton from '../components/ui/UiButton.vue'
 import UiCard from '../components/ui/UiCard.vue'
 import UiEmpty from '../components/ui/UiEmpty.vue'
-import UiTag from '../components/ui/UiTag.vue'
 import { requestCardAction } from '../composables/useCardActions'
 import { useSupervisorStore } from '../composables/useSupervisorStore'
 import { deskSiteUrl } from '../erpnext/documents'
@@ -92,24 +90,24 @@ async function resume(live: Live) {
   <UiEmpty v-else-if="data.failed.value || !versions.data.value" text="没读到，请刷新再看" role="alert" />
   <div v-else-if="opened" class="plugin">
     <UiCard :title="opened.name" :subtitle="BY[opened.by]">
-      <template v-if="opened.live" #head><UiTag :meaning="opened.live.state === 'off' ? 'info' : 'done'">{{ opened.live.status }}</UiTag></template>
+      <template v-if="opened.live" #head><Badge :theme="opened.live.state === 'off' ? 'gray' : 'green'">{{ opened.live.status }}</Badge></template>
       <dl>
         <template v-if="opened.gain"><dt>能干什么</dt><dd>{{ opened.gain }}{{ opened.zh }}</dd></template>
         <template v-if="pages(opened).length"><dt>带来的页面</dt><dd><template v-for="view in pages(opened)" :key="view.view_id">
-          <UiButton v-if="on && canAccessPath(view.route_path)" variant="link" :to="view.route_path">{{ view.title }}</UiButton><span v-else>{{ view.title }}</span></template></dd></template>
-        <template v-if="opened.agents?.length"><dt>带来的助手</dt><dd><UiButton v-for="helper in helpers(opened)" :key="helper.id" variant="link" :to="{ path: '/customize/assistants', query: { open: helper.id } }">{{ helper.name }}</UiButton></dd></template>
+          <Button v-if="on && canAccessPath(view.route_path)" variant="ghost" size="xs" :route="view.route_path" icon-right="lucide-arrow-right">{{ view.title }}</Button><span v-else>{{ view.title }}</span></template></dd></template>
+        <template v-if="opened.agents?.length"><dt>带来的助手</dt><dd><Button v-for="helper in helpers(opened)" :key="helper.id" variant="ghost" size="xs" :route="{ path: '/customize/assistants', query: { open: helper.id } }" icon-right="lucide-arrow-right">{{ helper.name }}</Button></dd></template>
         <template v-if="opened.made"><dt>做过的有</dt><dd>{{ opened.made }}</dd></template>
         <template v-if="on && opened.off"><dt>停了会怎样</dt><dd>{{ opened.off }}</dd></template>
       </dl>
       <p v-if="failed" class="is-bad" role="alert">{{ failed }}</p>
-      <UiButton v-if="opened.live?.about.block === 'plugin'" :to="{ path: '/customize/connectors', query: { open: opened.app } }">去连接器里看通不通、停用</UiButton>
-      <UiButton v-else-if="canStop && opened.live!.state === 'off'" variant="primary" :disabled="busy" @click="resume(opened.live!)">打开</UiButton>
-      <UiButton v-else-if="canStop" :disabled="busy" @click="stop(opened.live!)">停用</UiButton>
-      <UiButton v-else-if="on && ledger && desktopDeskRole()" :href="deskSiteUrl(ledger)" target="_blank" rel="noopener">在账本后台里打开</UiButton>
+      <Button v-if="opened.live?.about.block === 'plugin'" variant="ghost" size="xs" :route="{ path: '/customize/connectors', query: { open: opened.app } }" icon-right="lucide-arrow-right">去连接器里看通不通、停用</Button>
+      <Button v-else-if="canStop && opened.live!.state === 'off'" variant="solid" size="md" :disabled="busy" @click="resume(opened.live!)">打开</Button>
+      <Button v-else-if="canStop" variant="outline" size="md" :disabled="busy" @click="stop(opened.live!)">停用</Button>
+      <Button v-else-if="on && ledger && desktopDeskRole()" variant="ghost" size="xs" :href="deskSiteUrl(ledger)" icon-right="lucide-arrow-right">在账本后台里打开</Button>
     </UiCard>
     <UiCard v-if="steps.length" :title="opened.made ? '怎么开始' : '怎么装'" :subtitle="opened.made ? '' : '要装系统的人在服务器上动手，网页上没有点一下就装的办法。把这页发给他就行'">
       <ConnectorSteps :steps="steps" />
-      <UiButton v-if="opened.made && supervisor.canAsk.value" class="plugin__go" variant="primary" @click="supervisor.tell(`我想用“${opened.name}”：`)">跟总管说</UiButton>
+      <Button v-if="opened.made && supervisor.canAsk.value" variant="solid" size="md" class="plugin__go" @click="supervisor.tell(`我想用“${opened.name}”：`)">跟总管说</Button>
     </UiCard>
   </div>
   <template v-else>
@@ -117,7 +115,7 @@ async function resume(live: Live) {
       <div class="shelf">
         <CustomizeTile v-for="plugin in shelf.plugins" :key="plugin.app" :to="{ query: { open: plugin.app } }" :name="plugin.name" :line="plugin.line" :class="`is-${plugin.by}`">
           <template #badge><component :is="ICONS[plugin.icon || ''] || Package" :size="17" :stroke-width="1.8" /></template>
-          <UiTag v-if="plugin.live?.state === 'off'">关着</UiTag>
+          <Badge v-if="plugin.live?.state === 'off'">关着</Badge>
           <template #foot><span class="shelf__by">{{ [BY[plugin.by], brings(plugin)].filter(Boolean).join(' · ') }}</span></template>
         </CustomizeTile>
       </div>

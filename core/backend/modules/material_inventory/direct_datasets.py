@@ -1,4 +1,4 @@
-"""统一更正入口按 ERPNext 原生凭证号改库存凭证、盘点单、退货发货单（委外订单、收货单提示到原生页修订）。"""
+"""统一更正入口按 ERPNext 原生凭证号改库存凭证、盘点单（委外订单、收货单提示到原生页修订）。"""
 
 import json
 from decimal import Decimal, InvalidOperation
@@ -11,15 +11,14 @@ from backend.modules.platform.operations.public import (
 )
 
 _SUBCONTRACTING_TYPES = ("Subcontracting Order", "Subcontracting Receipt")
-_AMENDABLE_TYPES = ("Stock Entry", "Stock Reconciliation", "Delivery Note")
-_EDITABLE = {"Stock Entry": frozenset({"qty", "batch_no", "s_warehouse", "t_warehouse"})}
-_EDITABLE["Stock Reconciliation"] = _EDITABLE["Delivery Note"] = frozenset({"qty", "batch_no", "warehouse"})
+_AMENDABLE_TYPES = ("Stock Entry", "Stock Reconciliation")
+_EDITABLE = {"Stock Entry": frozenset({"qty", "batch_no", "s_warehouse", "t_warehouse"}), "Stock Reconciliation": frozenset({"qty", "batch_no", "warehouse"})}
 _ROW_FIELDS = sorted(frozenset().union(*_EDITABLE.values()))
-# 修订照账本自带的“修订”整张照抄，只有这几样不带：系统栏；批次包跟着原单作废，新单按批号重建；开票进度由重开的销售单回写；
+# 修订照账本自带的“修订”整张照抄，只有这几样不带：系统栏；批次包跟着原单作废，新单按批号重建；
 # 搬迁单的旧单号只留在最初那张上，两张都带，按旧单号就认不出唯一一张。
 _NOT_COPIED = frozenset({
     "name", "owner", "creation", "modified", "modified_by", "docstatus", "idx", "parent", "parentfield", "parenttype", "doctype",
-    "amended_from", "bizhub_source_key", "bizhub_prior_name", "serial_and_batch_bundle", "current_serial_and_batch_bundle", "per_billed", "billed_amt",
+    "amended_from", "bizhub_source_key", "bizhub_prior_name", "serial_and_batch_bundle", "current_serial_and_batch_bundle",
 })
 _REMARKS_SOURCE = "统一更正入口"
 
@@ -50,10 +49,9 @@ async def _stock_document(erp, ref, *, doctype=None):
                     comments = await ledger.reconciliation_comments_latest_first(name)
                     return {**doc, "_bizhub_remarks": InventoryLedger.latest_reconciliation_remarks(comments, source=_REMARKS_SOURCE)}
                 # 库存写口记的单（…:move:）和整库搬迁带来的单（opening:…）都能在这里更正：写入那一步原生作废＋修订，
-                # 沿用原单的来源身份（搬迁单照搬迁的身份），挂着的销售单同一请求重开（11-29，片退货仓库更正查出）。
+                # 沿用原单的来源身份（搬迁单照搬迁的身份）。发货、退货连应收一起改，走 ``erpnext.document``。
                 if key.startswith((NAMESPACE + ":move:", "opening:")):
-                    if doctype != "Delivery Note" or doc.get("is_return"):
-                        return doc
+                    return doc
                 return None
             return None
 
@@ -89,7 +87,7 @@ def _row_updates(value, doctype, original_items):
         if "qty" in patch:
             try:
                 qty = Decimal(str(patch["qty"]))
-                minimum = qty >= 0 if doctype == "Stock Reconciliation" else qty < 0 if doctype == "Delivery Note" else qty > 0
+                minimum = qty >= 0 if doctype == "Stock Reconciliation" else qty > 0
                 if not qty.is_finite() or not minimum:
                     raise InvalidOperation
             except (ValueError, InvalidOperation):
@@ -117,9 +115,6 @@ def _replacement(doc, patch, updates):
 
 
 async def _stock_plan(erp, doc, db, patch, *, reason, actor):
-    from backend.modules.inventory.public.erpnext import follow_deliveries
-    from backend.modules.sales_settlement.public import sales_money
-
     from .policy import material_policy
 
     doctype = doc["doctype"]
@@ -167,10 +162,9 @@ async def _stock_plan(erp, doc, db, patch, *, reason, actor):
     if replacement is not None and doctype == "Stock Entry":
         await ledger.check_stock_correction_after_reconciliation([doc], [replacement])
         stock_correction = dict(remarks=patch.get("remarks", reason), source=_REMARKS_SOURCE, actor=actor)
-    with follow_deliveries(sales_money.delivery_follow(basis=reason, db=db)):
-        actions, submitted = await ledger.stock_revision_plan(
-            [(doctype, doc)], replacements=[(doctype, replacement)] if replacement is not None else [],
-            reason=reason, stock_correction=stock_correction)
+    actions, submitted = await ledger.stock_revision_plan(
+        [(doctype, doc)], replacements=[(doctype, replacement)] if replacement is not None else [],
+        reason=reason, stock_correction=stock_correction)
     if not submitted:
         return actions, doc
     after = submitted[0]["doc"]
@@ -217,7 +211,7 @@ async def _edit(db, ref, patch=None, *, reason, actor, plan_only=False):
     try:
         doc = await _stock_document(erp, _own_name(ref))
         if doc is None:
-            raise BusinessEditError("找不到这张有效的库存凭证（ERPNext）")
+            raise BusinessEditError("这里找不到这张有效的库存凭证；连应收应付一起记的发货、收货、退货，用 erpnext.document 改或作废")
         actions, _after = await _stock_plan(erp, doc, db, patch, reason=reason, actor=actor)
         if plan_only:
             return not actions

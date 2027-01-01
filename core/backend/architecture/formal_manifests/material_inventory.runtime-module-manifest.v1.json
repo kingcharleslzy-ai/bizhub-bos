@@ -11,6 +11,7 @@
     "platform.agent_attention",
     "platform.source_ingress",
     "sales_settlement",
+    "trade_core",
     "master_data"
   ],
   "module_id": "material_inventory",

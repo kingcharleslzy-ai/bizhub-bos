@@ -1,13 +1,15 @@
 <script setup lang="ts">
+import { Button, Select } from 'frappe-ui'
 import { computed, ref, shallowRef, watch } from 'vue'
 import { canAccessPath, hasPermission } from '@/stores/auth'
 import { parseInvoices, type TaxDirection } from '@/api'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiCard from '@/components/ui/UiCard.vue'
+import { fmtFixed } from '@/utils/salesDisplay'
 import UiFilterBar from '@/components/ui/UiFilterBar.vue'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import VatDocumentForm from '@/erpnext/write/VatDocumentForm.vue'
 import { writeReady } from '@/erpnext/write/gate'
+import TaxList from './TaxList.vue'
 import TaxMatch from './TaxMatch.vue'
 import BatchFiles from './BatchFiles.vue'
 import { failure, financeWrite, upload, useReview } from './review'
@@ -32,8 +34,8 @@ const canRegister = (ticket: Ticket) => writeReady.value && ticket.status === 't
 watch(files, () => { batch.value = undefined; problem.value = ''; registering.value = '' }, { flush: 'sync' })
 const recorded = computed(() => {
   const data = batch.value
-  if (!data || data.tickets.length !== 1 || data.needs_supplement.length || data.duplicate_files.length) return
-  const ticket = data.tickets[0]
+  if (!data || data.needs_supplement.length || data.duplicate_files.length) return
+  const ticket = data.tickets.find(t => t.direction === direction.value && t.carriers.length === files.value.length)
   if (ticket?.status === 'recorded' && ticket.vat_invoice) return ticket
 })
 const { preview, result, error, busy, submit, reset } = useReview<{ vat_invoice: string; files: string[] }, { attached: string[]; already_attached: string[] }>(
@@ -59,11 +61,12 @@ const sameBatch = computed(() => preview.value && recorded.value && preview.valu
 </script>
 
 <template>
+  <TaxList />
   <BatchFiles v-model="files" invoices :disabled="busy || parsing" />
   <div class="actions">
-    <UiButton :disabled="parsing || busy || !files.length" :variant="!preview && !result ? 'primary' : 'secondary'" @click="parse">
+    <Button :disabled="parsing || busy || !files.length" :variant="!preview && !result ? 'solid' : 'outline'" size="md" @click="parse">
       {{ parsing ? '正在识别…' : batch ? '重新预览' : '解析原件' }}
-    </UiButton>
+    </Button>
     <span v-if="batch">共 {{ batch.tickets.length }} 张 · 未做官方验真</span>
   </div>
   <p v-if="problem || error" role="alert">{{ problem || error }}</p>
@@ -76,13 +79,15 @@ const sameBatch = computed(() => preview.value && recorded.value && preview.valu
         <div class="columns">
           <span>销售方 · {{ ticket.face.seller_name }}<small>{{ ticket.face.seller_tax_id }}</small></span>
           <span>购买方 · {{ ticket.face.buyer_name }}<small>{{ ticket.face.buyer_tax_id }}</small></span>
-          <strong>价税合计 {{ ticket.face.total }}<small>未税 {{ ticket.face.net }} · 税额 {{ ticket.face.tax }}</small></strong>
+          <strong>价税合计 {{ fmtFixed(ticket.face.total, 2) }}<small>未税 {{ fmtFixed(ticket.face.net, 2) }} · 税额 {{ fmtFixed(ticket.face.tax, 2) }}</small></strong>
         </div>
         <p v-if="ticket.face.is_red">红票对应原票 · {{ ticket.face.original_number || '待补原票号' }}</p>
         <p>{{ ticket.carriers.map(c => c.file_name).join('、') }}</p>
-        <VatDocumentForm v-if="registering === ticket.number" :direction="ticket.direction === 'issued' ? '销项' : '进项'"
+        <VatDocumentForm v-if="registering === ticket.direction + ticket.number" :direction="ticket.direction === 'issued' ? '销项' : '进项'"
           :face="{ ...ticket.face, number: ticket.number }" @close="registering = ''" @saved="parse" />
-        <UiButton v-else-if="canRegister(ticket)" variant="primary" :disabled="parsing || busy" @click="registering = ticket.number">登记这张票</UiButton>
+        <Button v-else-if="canRegister(ticket)" variant="solid" size="md" :disabled="parsing || busy" @click="registering = ticket.direction + ticket.number">登记这张票</Button>
+        <Button v-if="batch.tickets.length > 1 && ticket.status === 'recorded' && ticket.direction && ticket.carriers.length === files.length && financeWrite" variant="outline" size="md"
+          :disabled="busy" @click="direction = ticket.direction; submit()">预览补挂这张</Button>
         <NativeDocEditPanel v-if="ticket.vat_invoice" view readonly doctype="VAT Invoice" :name="ticket.vat_invoice" label="看账上税票" />
         <template v-if="ticket.allocation">
           <p>{{ ticket.allocation.reason }}</p>
@@ -94,18 +99,18 @@ const sameBatch = computed(() => preview.value && recorded.value && preview.valu
         </template>
       </div>
     </UiCard>
-    <p v-if="!recorded && batch.tickets.some(t => t.status === 'recorded')">请单独选择同一张已记税票的原件，再预览补挂。</p>
+    <p v-if="!recorded && batch.tickets.some(t => t.status === 'recorded' && t.carriers.length !== files.length)">请单独选择同一张已记税票的原件，再预览补挂。</p>
     <p v-if="preview && !sameBatch" role="alert">票据或原件有变化，请重新预览。</p>
-    <UiButton v-if="sameBatch && financeWrite && !result" variant="primary" :disabled="busy" @click="submit(true)">
-      确认补挂 {{ files.length }} 份原件
-    </UiButton>
+    <Button v-if="sameBatch && financeWrite && !result" variant="solid" size="md" :disabled="busy" @click="submit(true)">
+      确认补挂 {{ recorded?.direction === 'issued' ? '销项' : '进项' }}票 {{ recorded?.number }} 的一份原件
+    </Button>
     <p v-if="result" role="status">已补挂 {{ result.attached.length }} 份 · 已有 {{ result.already_attached.length }} 份</p>
   </template>
   <UiFilterBar label="税票方向">
-    <label>核对方向<select v-model="direction" :disabled="parsing || busy"><option value="issued">销项</option><option value="received">进项</option></select></label>
+    <label>核对方向<Select size="md" variant="outline" v-model="direction" :disabled="parsing || busy" :options="[{ value: 'issued', label: '销项' }, { value: 'received', label: '进项' }]" /></label>
     <template #end>
-      <UiButton v-if="direction === 'issued' && canAccessPath('/sales/invoices')" to="/sales/invoices">开出发票与挂接</UiButton>
-      <UiButton v-if="direction === 'received' && canAccessPath('/procurement/invoices')" to="/procurement/invoices">取得发票与挂接</UiButton>
+      <Button v-if="direction === 'issued' && canAccessPath('/sales/invoices')" variant="ghost" size="xs" route="/sales/invoices" icon-right="lucide-arrow-right">开出发票与挂接</Button>
+      <Button v-if="direction === 'received' && canAccessPath('/procurement/invoices')" variant="ghost" size="xs" route="/procurement/invoices" icon-right="lucide-arrow-right">取得发票与挂接</Button>
     </template>
   </UiFilterBar>
   <TaxMatch :direction="direction" />

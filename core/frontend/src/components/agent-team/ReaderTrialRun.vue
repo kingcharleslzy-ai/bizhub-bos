@@ -1,8 +1,7 @@
 <script setup lang="ts">
 // 拿已办过的旧单只读试跑：不写候选说明就用存下的读数核；写了要先看预计请求数、点头才真重读，什么都不写进账本。
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { toast } from 'frappe-ui'
-import UiButton from '../ui/UiButton.vue'
+import { Button, Textarea, TextInput, toast } from 'frappe-ui'
 import UiFold from '../ui/UiFold.vue'
 import { trialRunCompanySettings, type TrialRunResult } from '@/api'
 
@@ -45,15 +44,15 @@ async function runTrial(confirm = false) {
 
 <template>
   <UiFold class="trial-run" title="拿旧单试跑">
-    <label><span>消息号</span><input v-model="trialIds" inputmode="numeric" /></label>
-    <label><span>候选说明</span><textarea v-model="trialInstructions" rows="3" maxlength="2000"></textarea></label>
+    <label><span>消息号</span><TextInput size="md" variant="outline" v-model="trialIds" inputmode="numeric" /></label>
+    <label><span>候选说明</span><Textarea size="md" variant="outline" v-model="trialInstructions" maxlength="2000" /></label>
     <div class="trial-run__actions">
-      <UiButton :disabled="busy || !trialIdList.length" @click="runTrial(false)">试跑</UiButton>
+      <Button variant="outline" size="md" :disabled="busy || !trialIdList.length" @click="runTrial(false)">试跑</Button>
     </div>
     <template v-if="trial">
       <p v-if="trial.status === 'needs_cost_confirmation'" class="trial-run__muted">
         要真重读 {{ trial.estimate?.requests }} 件：您填的，加上同类最近办完的几件（{{ trial.messages?.join('、') }}）
-        <UiButton variant="link" :disabled="busy || costStale" @click="runTrial(true)">{{ busy ? '正在重读，要几分钟' : '就读这几件' }}</UiButton>
+        <Button variant="ghost" size="xs" :disabled="busy || costStale" @click="runTrial(true)">{{ busy ? '正在重读，要几分钟' : '就读这几件' }}</Button>
       </p>
       <ul v-else class="trial-run__diff">
         <li v-for="row in trial.results || []" :key="row.message">
@@ -71,8 +70,6 @@ async function runTrial(confirm = false) {
 .trial-run :deep(.ui-fold__body) { display: grid; gap: var(--ds-space-2); }
 .trial-run label { display: grid; grid-template-columns: 6em minmax(0, 1fr); align-items: center; gap: var(--ds-space-3); }
 .trial-run label span { color: var(--ds-secondary); }
-.trial-run input, .trial-run textarea { min-height: 34px; padding: var(--ds-space-1) var(--ds-space-2); border: 1px solid var(--ds-line); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; }
-.trial-run textarea { resize: vertical; }
 .trial-run__muted { margin: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .trial-run__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-3); }
 .trial-run__diff { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; color: var(--ds-secondary); font-size: var(--ds-fs-caption); }

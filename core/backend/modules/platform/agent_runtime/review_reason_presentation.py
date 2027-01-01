@@ -119,6 +119,8 @@ GENERIC_FIELD_LABELS_ZH: dict[str, str] = {
     "original": "原单号",
     "voucher": "凭证号",
     "due_date": "交期",
+    "paper_total": "合计",
+    "actual_amount": "实际多少钱",
     "goods_received": "货退回来了没有",
     "allowance_total": "一共少收多少",
     "received_amount": "当场收了多少",
@@ -173,7 +175,7 @@ GENERIC_FIELD_LABELS_ZH: dict[str, str] = {
     "grand_total": "价税合计",
     "original_invoice_number": "红字票冲的原发票号",
     "payable": "这张票记到哪",
-    "billed": "先来的那张票",
+    "billed": "先记的那一笔",
     "expense_account": "费用科目",
     "part_number": "料号",
     "line_no": "行号",
@@ -1212,37 +1214,6 @@ def _duplicate_identity_sentence(
     )
 
 
-def _business_direction_sentence(
-    *,
-    risk: Mapping[str, Any],
-    context: ReviewSentenceContext,
-    observed: Mapping[str, Any],
-) -> tuple[str, str] | None:
-    """进/出（收/付）分不清时，把两方的名字带进主句。"""
-
-    subject = review_subject(
-        risk.get("field"),
-        record_type=context.record_type,
-        owner_payload=context.owner_payload,
-    )
-    seller = format_review_value(
-        observed.get("seller_name"), record_type=context.record_type
-    )
-    buyer = format_review_value(
-        observed.get("buyer_name"), record_type=context.record_type
-    )
-    if not seller and not buyer:
-        return None
-    head = subject.head if subject.has_field else RECORD_SUBJECT_ZH
-    reason = f"{head}分不清是进还是出（收还是付）"
-    if seller and buyer:
-        reason += f"：销售方是“{seller}”，购买方是“{buyer}”"
-    else:
-        reason += f"：对方是“{seller or buyer}”"
-    reason += "。"
-    return reason, "请确认这条是进还是出（收还是付）。"
-
-
 def render_owner_lifecycle_observed(
     risk: Mapping[str, Any],
     context: ReviewSentenceContext,
@@ -1408,11 +1379,6 @@ def render_generic_sentences(
 
     if code == "duplicate_identity_conflict":
         return _duplicate_identity_sentence(
-            risk=risk, context=context, observed=observed
-        )
-
-    if code == "business_direction_conflict":
-        return _business_direction_sentence(
             risk=risk, context=context, observed=observed
         )
 

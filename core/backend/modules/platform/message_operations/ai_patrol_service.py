@@ -14,7 +14,6 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.config import settings
 from backend.modules.platform.agent_attention.public import read_legacy_resident_feedback
 from . import duty_todo_store as store
 
@@ -41,13 +40,12 @@ async def record_owner_words(
     commit: bool = True,
     decision_id: str | None = None,
     request: str | None = None,
-    todo: str | None = None,
 ) -> dict[str, Any]:
     """按调用方已核对的完整事项键记话：记在这件事的待办下，值班台领任务时同一处读回。
 
     ``decision_id``（确认卡的预演指纹）：同一个决定只记一次，重复点或两人同时确认都回第一次的回执（三方合议 6.3
     “每个决定至多一次消费”）。``request="rerun_hint"``：带提示重读的请求，上一次还没被值班台接手办完时拒收，防重复领用。"""
-    from .duty_board import ensure_duty_todo, task_key_for_event
+    from .duty_board import duty_todo_item, task_key_for_event
 
     key = str(event_key or "").strip()
     if not key:
@@ -57,28 +55,23 @@ async def record_owner_words(
         raise ValueError("请补一句话")
     if len(text) > AI_PATROL_MAX_ANSWER_LENGTH:
         raise ValueError("补充的话太长了")
-    if settings.generic_runtime:
-        async with _event_lock(key):  # 通用站的待办就是账本上那一条（``todo``），话和改派都用点的人本人的登录写
-            return {**await store.hand_over(todo, text), "event_key": key}
     async with _event_lock(key):
         todo_key, event = await task_key_for_event(db, key)
         rows = await store.read_todos([todo_key])
         native = bool(event and event.get("todo_key"))
+        item = None if native else duty_todo_item(event or (rows and store.stored_event(rows[0])) or {"event_key": key}, todo_key)
+        keys = [todo_key, *((event or {}).get("owner_todo_keys") or ())]
         if rows and (decision_id or request):
             timeline = (await store.read_timelines(rows)).get(todo_key, [])
             earlier = _decision_receipt(timeline, decision_id, key)
             if earlier is not None:
-                # 上次话记上了、改派没成：这次补上改派再回原回执，不谎报“已交值班台”。
-                if not native and store.holder_role(rows):
-                    await ensure_duty_todo(event or store.stored_event(rows[0]) or {"event_key": key}, task_key=todo_key)
+                if timeline[-1]["id"] == earlier["feedback_id"]:  # 上次话记上了、改派没成：补上再回原回执，不谎报“已交值班台”；后来又有话的不动
+                    await store.send_back(item, keys)
                 return earlier
             if request == "rerun_hint" and _rerun_pending(timeline):
                 raise ValueError("上一次带提示重读还没被值班台办完，先别重复交")
-        if not rows:
-            if event is None or native:
-                raise ValueError("这件事已经办完了，或者不在值班台上，请刷新后再说")
-            await ensure_duty_todo(event, task_key=todo_key)  # 还没交到值班台的（比如待审卡片上点“交给值班台”）：先建好再记话
-            rows = await store.read_todos([todo_key])
+        if not rows and (event is None or native):
+            raise ValueError("这件事已经办完了，或者不在值班台上，请刷新后再说")
         meta: dict[str, Any] = {"event_key": key, "text": text, "channel": _clean_text(channel, limit=40) or "web",
                                 "item_key": _clean_text(item_key, limit=300) or None,
                                 "actor": _clean_text(actor, limit=80) or "user"}
@@ -89,14 +82,10 @@ async def record_owner_words(
         if owner_relay:
             meta["owner_relay"] = {name: _clean_text(owner_relay.get(name), limit=500) or None
                                    for name in ("agent", "owner_quote", "session_ref")}
-        comment = await store.add_comment(str(rows[0]["name"]), store.OWNER, text, **meta)
-        # 收回过、交给过别人的，他又让值班台办，就是交回来了：连它管着的几张待审一起派回，不然它还当在别人手上，不领。
-        await store.take_back(await store.read_todos([todo_key, *((event or {}).get("owner_todo_keys") or ())]))
-        if not native and store.holder_role(rows):
-            await ensure_duty_todo(event or store.stored_event(rows[0]) or {"event_key": key}, task_key=todo_key)
+        said = await store.hand_over(rows, item, keys, text, **meta)  # 还没交到值班台的（比如待审卡片上点“交给值班台”）先建好
     if commit and db is not None:
         await db.commit()
-    return {"status": "recorded", "feedback_id": comment["id"], "event_key": key, "ready_for_duty": True}
+    return {"status": "recorded", "feedback_id": said["id"], "event_key": key, "ready_for_duty": True}
 
 
 _EVENT_LOCKS: dict[str, asyncio.Lock] = {}

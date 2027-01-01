@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { useList } from 'frappe-ui'
+import { Badge, Button, useList } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import { closedPages, erpnextBoot } from '@/erpnext/session'
 import { CircleAlert, ChevronRight } from '@lucide/vue'
 import { PRODUCTION_PAGE_CONFIG } from '@bizhub-desktop-profile/pageConfig'
 import { computed, reactive, ref } from 'vue'
 import { ref as vueRef } from 'vue'
 import { useRouter } from 'vue-router'
-import UiTag from '@/components/ui/UiTag.vue'
+import UiFold from '@/components/ui/UiFold.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import ActivityDetail from '@/components/company-activity/ActivityDetail.vue'
 import MobilePage from '@/components/mobile/MobilePage.vue'
@@ -18,7 +19,6 @@ import MobileSheet from '@/components/mobile/MobileSheet.vue'
 import MobileFacts from '@/components/mobile/MobileFacts.vue'
 import MobileStats, { type MobileStat } from '@/components/mobile/MobileStats.vue'
 import MobileAttentionSheet from '@/components/mobile/MobileAttentionSheet.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import SalesCustomerDetail from '@/components/sales/SalesCustomerDetail.vue'
 import SalesDocumentDetail from '@/erpnext/SalesDocumentDetail.vue'
 import DirectIntakePanel from '@/components/intake/DirectIntakePanel.vue'
@@ -116,7 +116,7 @@ const briefRead = reactive({
 })
 
 const bossRead = { reload: () => boss.refresh(), get error() { return boss.failed.value } }
-const { readAll, readAt, readFailed } = useMobileReads(() => {
+const { readAll, readAt, readFailed, reading } = useMobileReads(() => {
   const resources: Record<string, any[]> = {
     Note: [...(canElectricity.value ? [electricity.value] : []), ...(hasProductionProfile() ? [briefRead] : [])],
   }
@@ -278,7 +278,7 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
 
 <template>
   <MobilePage>
-    <MobilePageHead title="今天" :read-at="hasProductionProfile() || stats.length || showBossFigures ? readAt : undefined" :read-failed="readFailed" mark @refresh="readAll">
+    <MobilePageHead title="今天" :read-at="hasProductionProfile() || stats.length || showBossFigures ? readAt : undefined" :read-failed="readFailed" :reading="reading" mark @refresh="readAll">
       <button v-if="asks.length" class="m-urgent" type="button" @click="$router.push('/mobile/todo')">
         <CircleAlert :size="21" /><b>{{ asks.length }} 件{{ ATTENTION_LABELS.todo }}</b>
         <span v-if="late">{{ late }} 件已超回复期</span><ChevronRight :size="18" />
@@ -297,16 +297,16 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
     </section>
 
     <section v-if="showOpenCard || unopened || pendingSetup.length || showEntry || showScan" class="m-open" aria-label="开箱与投件">
-      <details v-if="pendingSetup.length">
-        <summary>还有 {{ pendingSetup.length }} 步设置待核对</summary>
+      <UiFold v-if="pendingSetup.length">
+        <template #title>还有 {{ pendingSetup.length }} 步设置待核对</template>
         <MobileRow v-for="step in pendingSetup" :key="step.step" :title="step.title"
           :sub="[...step.missing, ...step.unknown].join('、')" wrap />
-      </details>
+      </UiFold>
       <MobileRow v-if="unopened" title="还没开公司，请用电脑打开下面的网址，点“开箱与财务”" :sub="wideSite + '（窗口要拉宽）'" wrap />
-      <UiButton v-if="showOpenCard" variant="primary" class="m-open__main" @click="intakeOpen = true">投一张单据试试</UiButton>
+      <Button v-if="showOpenCard" variant="solid" size="md" class="m-open__main" @click="intakeOpen = true">投一张单据试试</Button>
       <MobileRow v-if="showEntry" title="记一笔" clickable @select="$router.push('/mobile/entry')" />
       <MobileRow v-if="showScan" title="扫一扫" :sub="closedPages.has('entry.shopfloor') ? '查批次在哪、移库' : '查批次在哪、移库、报工、质检'" clickable @select="$router.push('/mobile/scan')" />
-      <MobileRow v-for="item in openGuides" :key="item.key" :title="item.label || item.subject" :sub="item.reason" clickable @select="selectedKey = item.key" />
+      <MobileRow v-for="item in openGuides" :key="item.key" :title="item.label || item.subject" :sub="item.reason" wrap clickable @select="selectedKey = item.key" />
     </section>
 
     <IntakeRecent v-if="canDirectIntake" mobile @lines="mine = new Set($event.map(line => line.key || ''))" />
@@ -338,7 +338,7 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
         <MobilePager :key="today" :items="events" v-slot="{ rows }">
           <MobileRow v-for="item in rows" :key="item.key" :data-scroll-key="item.key" :title="item.text" :sub="item.customerName"
             :wrap="Boolean(item.parts)" :right="item.amount !== null ? money2(item.amount) : ''" clickable @select="eventKey = item.key">
-            <template #tag><UiTag :meaning="item.version === '作废' ? 'error' : item.tone">{{ item.version === '登记' ? item.note : item.version }}</UiTag></template>
+            <template #tag><Badge :theme="tagTheme[item.version === '作废' ? 'error' : item.tone]">{{ item.version === '登记' ? item.note : item.version }}</Badge></template>
           </MobileRow>
         </MobilePager>
       </ReadBlock>
@@ -347,7 +347,7 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
     <MobileSection v-if="showOtherSection" label="其他">
       <ReadBlock v-if="canSales" :reads="orderRead" label="到期没发的订单">
         <MobileRow title="到期没发的订单" :sub="dueLines[0] ? `${dueLines[0].order.customer_name || dueLines[0].order.customer} 等` : '没有到期没发的'" clickable @select="other = 'due'">
-          <template #right><UiTag v-if="dueLines.length" meaning="notice">{{ dueLines.length }} 批</UiTag><span v-else>0</span></template>
+          <template #right><Badge v-if="dueLines.length" theme="amber">{{ dueLines.length }} 批</Badge><span v-else>0</span></template>
         </MobileRow>
       </ReadBlock>
       <MobileRow v-if="showElectricity" title="电费余额" :sub="meters[0]?.latest ? `截至 ${monthDay(meters[0].latest)}` : ''" :right="meters.map((meter) => `${meterName(meter)} ${wanText(meter.balance).replace(' ', ' ')}`).join('　')" clickable @select="other = 'electricity'" />
@@ -367,7 +367,7 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
 
     <MobileSheet v-model:open="otherOpen" :depth="docs.length" :title="otherTitle">
       <template v-if="other === 'due' && doc">
-        <UiButton variant="link" @click="docs = docs.slice(0, -1)">{{ docs.length > 1 ? '返回上一张' : '返回列表' }}</UiButton>
+        <Button variant="ghost" size="xs" @click="docs = docs.slice(0, -1)">{{ docs.length > 1 ? '返回上一张' : '返回列表' }}</Button>
         <SalesCustomerDetail v-if="doc.doctype === 'Sales Order'" :key="`order:${doc.name}`" :record="doc" :customer="doc.customer"
           @open="(record) => openDoc({ ...record, customer: doc!.customer } as DueDoc)" @saved="readAll" @close="docs = []" />
         <SalesDocumentDetail v-else :key="`${doc.doctype}:${doc.name}`" :doctype="doc.doctype" :name="doc.name"
@@ -414,7 +414,7 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
 .m-brief-strip__main span { color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .m-brief-strip__main b { font-size: var(--ds-fs-body); font-weight: var(--ds-weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-brief-link { display: inline-flex; align-items: center; min-height: 44px; color: var(--ds-accent); text-decoration: none; }
-.m-open { display: grid; gap: 4px; padding: 16px; border-radius: var(--ds-radius-card); background: var(--ds-card); box-shadow: var(--m-card-shadow); }
+.m-open { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 16px; border-radius: var(--ds-radius-card); background: var(--ds-card); box-shadow: var(--m-card-shadow); }
 .m-open__main.m-open__main { width: 100%; min-height: 50px; font-size: var(--ds-fs-body); }
 .m-mute { margin: 0; padding: var(--ds-space-3) 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 </style>

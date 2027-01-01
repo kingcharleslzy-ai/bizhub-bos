@@ -16,6 +16,7 @@ import {
   Inbox,
   LogOut,
   Mail,
+  Menu,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightOpen,
@@ -34,6 +35,7 @@ import {
   Waypoints,
 } from '@lucide/vue'
 import { DESKTOP_HOME_PATH } from '@bizhub-desktop-profile/routes'
+import { headingTo, preloadPage, preloadPages } from './router'
 import { getSupervisorAlerts, getSupervisorViews } from './api'
 import type { ViewCatalogEntry } from './profileContract'
 import { sectionBadgeKey, toPositiveCount, useNavBadges, type NavBadge } from './composables/useNavBadges'
@@ -62,11 +64,10 @@ import PrivacyEyeToggle from './components/ui/PrivacyEyeToggle.vue'
 import { useScreenAccount } from './composables/useScreenAccount'
 import BosMark from './components/BosMark.vue'
 import RestoredDataNotice from './components/RestoredDataNotice.vue'
-import UiIconButton from './components/ui/UiIconButton.vue'
 import { settingsShellKey } from './composables/settingsShell'
 import { aiBadgeKey, type AiBadgeAlert } from './components/agent-team/agentTeamDisplay'
 import { startClientPreferences, useClientPreferences } from './composables/useClientPreferences'
-import { Dropdown, toast, ToastProvider, Tooltip } from 'frappe-ui'
+import { Button, Dropdown, toast, ToastProvider, Tooltip } from 'frappe-ui'
 import { clearDockStorage } from './directorSession'
 import { VIEW_CATALOG } from '@bizhub-desktop-profile/generated/viewCatalog'
 import {
@@ -214,7 +215,8 @@ const isMobileProductRoute = computed(() => {
 watch(() => route.path, () => closeDesktopCrystal(false))
 const isContainedScrollRoute = computed(() => route.meta.scrollMode === 'contained')
 const isWideContainedScrollRoute = computed(() => route.meta.scrollMode === 'contained-wide')
-const activePath = computed(() => normalizeCurrentPath(route.path))
+// 菜单和页签认“正要去的那一页”：点下当场亮，页面随后换上。
+const activePath = computed(() => normalizeCurrentPath(headingTo.value || route.path))
 const routeViewport = ref<HTMLElement | null>(null)
 const accountName = computed(() => getCurrentAccountName())
 const isDesktopShell = isBizHubDesktopShell()
@@ -352,6 +354,12 @@ function isSectionNavItemActive(item: SectionNavItem) {
 }
 
 const showSectionNav = computed(() => sectionNavItems.value.length > 0)
+// 电脑版外壳摆出来以后，菜单和当前页签上的各页趁空先取好。
+watch([shell, moduleNavGroups, sectionNavItems], () => {
+  if (!shell.value) return
+  preloadPages([...sectionNavItems.value, ...moduleNavGroups.value.flatMap((group) => group.items)]
+    .map((item) => item.to).filter((to) => !isExtViewPath(to)))
+}, { flush: 'post' })
 
 const supervisorBadgeText = computed(() => {
   if (supervisorAlertState.value === 'error') return '!'
@@ -666,16 +674,7 @@ onBeforeUnmount(() => {
   </div>
   <div v-else ref="shell" class="app-layout" :class="{ 'sidebar-collapsed': effectiveSidebarCollapsed, 'sidebar-resizing': sidebarResizing, 'supervisor-resizing': supervisorResizing }" :style="layoutStyle">
     <div class="mobile-header">
-      <button
-        type="button"
-        class="hamburger"
-        aria-label="打开或关闭主导航"
-        aria-controls="app-sidebar"
-        :aria-expanded="sidebarOpen"
-        @click="sidebarOpen = !sidebarOpen"
-      >
-        <span></span><span></span><span></span>
-      </button>
+      <Button variant="ghost" size="lg" :icon="Menu" label="打开或关闭主导航" aria-controls="app-sidebar" :aria-expanded="sidebarOpen" @click="sidebarOpen = !sidebarOpen" />
       <span class="mobile-title">{{ t('app.shell.mobileTitle') }}</span>
       <RouterLink v-if="navAccess.canAccessPath('/mobile')" class="mobile-back" to="/mobile">回手机版</RouterLink>
     </div>
@@ -684,12 +683,8 @@ onBeforeUnmount(() => {
       <!-- 顶上一条：和右边页面顶上那条同高、分割线对齐；左边给 macOS 三个窗口按钮让位（--shell-chrome-left），开合按钮在它们右边。
            收起后这一条和右边顶栏合成一整条（同一个底色、竖分割线从 44px 下沿才画），展开按钮在窄栏正中；见 shell.css “顶栏”一节 -->
       <div class="sidebar-top">
-        <UiIconButton v-if="!effectiveSidebarCollapsed" class="sidebar-toggle" label="收起导航" side="right" @click="toggleSidebarCollapsed">
-          <PanelLeftClose :size="16" :stroke-width="1.8" aria-hidden="true" />
-        </UiIconButton>
-        <UiIconButton v-else-if="!chromeLeadOverflow" class="sidebar-toggle" label="展开导航" side="right" @click="toggleSidebarCollapsed">
-          <PanelLeftOpen :size="16" :stroke-width="1.8" aria-hidden="true" />
-        </UiIconButton>
+        <Button v-if="!effectiveSidebarCollapsed" variant="ghost" :icon="PanelLeftClose" class="sidebar-toggle" label="收起导航" tooltip="收起导航" @click="toggleSidebarCollapsed" />
+        <Button v-else-if="!chromeLeadOverflow" variant="ghost" :icon="PanelLeftOpen" class="sidebar-toggle" label="展开导航" tooltip="展开导航" @click="toggleSidebarCollapsed" />
       </div>
       <div class="logo" :aria-label="t('app.shell.mobileTitle')">
         <BosMark class="bos-mark" />
@@ -738,6 +733,8 @@ onBeforeUnmount(() => {
             class="nav-item"
             :class="{ active: item.active() }"
             :aria-label="item.label"
+            @pointerenter="preloadPage(item.to)"
+            @focus="preloadPage(item.to)"
             @click="closeSidebar"
           >
             <component
@@ -769,7 +766,7 @@ onBeforeUnmount(() => {
         <!-- 账户名：点开是设置、系统通知、（网页版）检查更新、退出账号 -->
         <Dropdown :options="accountMenu" side="top" align="start" :offset="6">
           <template #trigger>
-            <button class="account-trigger" type="button" :aria-label="`${accountName}：设置、通知、退出账号`" :title="effectiveSidebarCollapsed ? accountName : undefined">
+            <button class="account-trigger" type="button" :aria-label="effectiveSidebarCollapsed ? accountName : undefined" :title="effectiveSidebarCollapsed ? accountName : '设置、通知、退出账号'">
               <span class="account-avatar" aria-hidden="true">{{ accountInitial }}</span>
               <span class="account-name">{{ accountName }}</span>
             </button>
@@ -804,9 +801,7 @@ onBeforeUnmount(() => {
            总管边栏收起时这一条贴着窗口右边，右边给 Windows“- □ ×”让位（main-topbar--edge） -->
       <header class="main-topbar" :class="{ 'main-topbar--lead': effectiveSidebarCollapsed && chromeLeadOverflow, 'main-topbar--edge': !showSupervisorDock, 'main-topbar--empty': !showSectionNav && !screenLanding }">
         <div v-if="effectiveSidebarCollapsed && chromeLeadOverflow" class="main-topbar__lead">
-          <UiIconButton class="sidebar-toggle" label="展开导航" side="bottom" @click="toggleSidebarCollapsed">
-            <PanelLeftOpen :size="16" :stroke-width="1.8" aria-hidden="true" />
-          </UiIconButton>
+          <Button variant="ghost" :icon="PanelLeftOpen" class="sidebar-toggle" label="展开导航" tooltip="展开导航" @click="toggleSidebarCollapsed" />
         </div>
       <section v-if="showSectionNav" class="section-nav" aria-label="模块页面导航">
         <template v-for="item in sectionNavItems" :key="item.to">
@@ -824,6 +819,8 @@ onBeforeUnmount(() => {
             class="section-nav__item"
             :class="{ active: isSectionNavItemActive(item) }"
             :to="item.to"
+            @pointerenter="preloadPage(item.to)"
+            @focus="preloadPage(item.to)"
           >
             <span>{{ item.label }}</span>
             <span
@@ -846,22 +843,14 @@ onBeforeUnmount(() => {
       </section>
         <PrivacyEyeToggle v-if="screenLanding" class="main-topbar__privacy" />
         <Tooltip v-if="supervisorDockAvailable" :text="`${supervisorOpen ? '收起' : '展开'}${supervisor.who.value}（⌘J）`" :hover-delay="300">
-          <button
-            type="button"
-            class="main-topbar__supervisor"
-            :class="{ active: supervisorOpen }"
-            :aria-pressed="supervisorOpen"
-            :aria-label="supervisor.who.value"
-            @click="toggleSupervisorDock"
-          >
-            <PanelRightOpen :size="15" :stroke-width="1.8" aria-hidden="true" />
-            <span>{{ supervisor.who.value }}</span>
-          </button>
+          <Button :variant="supervisorOpen ? 'subtle' : 'outline'" class="main-topbar__supervisor" :icon-left="PanelRightOpen" :label="supervisor.who.value"
+            :aria-pressed="supervisorOpen" @click="toggleSupervisorDock" />
         </Tooltip>
       </header>
       <div
         ref="routeViewport"
         class="route-viewport"
+        :aria-busy="Boolean(headingTo)"
         :class="{
           'route-viewport--contained': isContainedScrollRoute,
           'route-viewport--contained-wide': isWideContainedScrollRoute,

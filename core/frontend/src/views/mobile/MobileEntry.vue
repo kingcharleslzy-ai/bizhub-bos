@@ -3,6 +3,7 @@
 // 填完第一行就自动存成服务器草稿，之后边填边更新；本机不存业务数据。玻璃只用在悬浮控件，表单实底；输入字号 16、热区 44。
 // 第二期（事项 #225）：拍单据、按住说、贴文字快速预填（只填人没改过的格子）；报销页签只交审批人的待办，不记账。
 // 事项 #238：顶上一张“AI 快速填单”卡；往来方、待选货品用 frappe-ui 搜索下拉替掉原生 datalist / select；货品逐行堆叠小卡片；底栏加“存草稿”。
+import { Button, ErrorMessage, TabButtons } from 'frappe-ui'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { Camera, ClipboardPaste, Minus, PackageSearch, Plus, Sparkles, Trash2 } from '@lucide/vue'
@@ -14,12 +15,9 @@ import MobileRow from '@/components/mobile/MobileRow.vue'
 import MobileHoldToTalk from '@/components/mobile/MobileHoldToTalk.vue'
 import { useEntryPrefill } from '@/composables/useEntryPrefill'
 import { useSupervisorStore } from '@/composables/useSupervisorStore'
-import UiTabs from '@/components/ui/UiTabs.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiLinkPicker from '@/components/ui/UiLinkPicker.vue'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import UiDateField from '@/components/ui/UiDateField.vue'
-import FieldError from '@/components/ui/FieldError.vue'
 import { useFormGuard, vClamp } from '@/utils/formGuard'
 import { siteToday } from '@/erpnext/documents'
 import { closedPages } from '@/erpnext/session'
@@ -43,8 +41,8 @@ const scenes = computed(() => (boot.value?.scenes || []).filter(scene => scene.c
 const scene = computed<EntryScene | null>(() => scenes.value.find(item => item.key === sceneKey.value) || null)
 const expenseMode = computed(() => sceneKey.value === 'expense')
 const sceneTabs = computed(() => [
-  ...scenes.value.map(item => ({ key: item.key, label: item.label })),
-  ...(boot.value?.expense ? [{ key: 'expense', label: '报销' }] : []),
+  ...scenes.value.map(item => ({ value: item.key, label: item.label })),
+  ...(boot.value?.expense ? [{ value: 'expense', label: '报销' }] : []),
 ])
 // 和电脑录入页同一个分法：能入账的人不用交给谁；店里没有别人可交的也一样，存进草稿，到电脑“录入”里入账（手机不出入账按钮）。
 // 为什么：一个人管的店，“交主管”一直灰着，也不说为什么（#5186）。
@@ -141,7 +139,7 @@ async function loadBoot() {
   bootError.value = ''
   try {
     boot.value = await getEntryBoot()
-    sceneKey.value = (sceneTabs.value[0]?.key || '') as typeof sceneKey.value
+    sceneKey.value = (sceneTabs.value[0]?.value || '') as typeof sceneKey.value
     reset()
   } catch (error) {
     bootError.value = entryError(error).message
@@ -432,12 +430,12 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
 <template>
   <MobilePage class="m-entry">
     <MobilePageHead title="记一笔" :back="!entryOnly" @back="router.push('/mobile')" />
-    <UiButton v-if="entryOnly && canAsk" variant="secondary" class="m-entry__wide" @click="router.push({ path: '/ask', query: { assistant: who } })">问{{ who }}</UiButton>
-    <UiButton v-if="showScan" variant="secondary" class="m-entry__wide" @click="router.push('/mobile/scan')">扫一扫：查批次、移库{{ closedPages.has('entry.shopfloor') ? '' : '、报工、质检' }}</UiButton>
-    <p v-if="bootError" class="m-entry__error" role="alert">{{ bootError }} <UiButton variant="link" @click="loadBoot">再读一次</UiButton></p>
+    <Button v-if="entryOnly && canAsk" variant="outline" size="md" class="m-entry__wide" @click="router.push({ path: '/ask', query: { assistant: who } })">问{{ who }}</Button>
+    <Button v-if="showScan" variant="outline" size="md" class="m-entry__wide" @click="router.push('/mobile/scan')">扫一扫：查批次、移库{{ closedPages.has('entry.shopfloor') ? '' : '、报工、质检' }}</Button>
+    <p v-if="bootError" class="m-entry__error" role="alert">{{ bootError }} <Button variant="ghost" size="xs" @click="loadBoot">再读一次</Button></p>
     <p v-else-if="boot && !sceneTabs.length" class="m-entry__mute">这个账号还没开录单权限</p>
     <template v-else-if="boot && (scene || expenseMode)">
-      <div class="m-entry__tabs"><UiTabs v-model="sceneKey" :tabs="sceneTabs" /></div>
+      <div class="m-entry__tabs"><TabButtons v-model="sceneKey" :options="sceneTabs" /></div>
       <!-- AI 快速填单：拍单据、贴文字、按住说；发货收货页签是拍原件、选未发完订单 -->
       <section class="m-entry__aicard">
         <header v-if="prefill.canModel.value || showVoice" class="m-entry__ai-head">
@@ -455,7 +453,7 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
         </div>
         <MobileHoldToTalk v-if="showVoice" compact label="按住说" :state="prefill.voice.state.value" :text="prefill.heard.value"
           :disabled="prefill.busy.value" @press="onHoldPress" @release="prefill.voice.stop()" @cancel="onHoldCancel" />
-        <FieldError :guard="guard" name="order" />
+        <ErrorMessage :id="guard.id('order')" :message="guard.message('order')" />
         <p v-if="photos.length" class="m-entry__mute">原件 {{ photos.length }} 张<template v-if="photos.some(item => !item.sent)"> · {{ expenseMode ? '交报销时挂上' : '存草稿后挂上' }}</template></p>
         <input ref="camera" type="file" :accept="scene && !isOrderScene(scene) ? 'image/*' : PREFILL_ACCEPT" capture="environment" multiple hidden @change="onPhoto" />
       </section>
@@ -463,11 +461,11 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
       <template v-if="expenseMode">
         <MobileSection>
           <label class="m-entry__field">金额<input v-model="expense.amount" inputmode="decimal" :class="{ 'm-entry__ai': expense.amount && !expense.touched.amount }" v-bind="guard.bind('expenseAmount')" @input="expense.touched.amount = true" />
-            <FieldError :guard="guard" name="expenseAmount" /></label>
+            <ErrorMessage :id="guard.id('expenseAmount')" :message="guard.message('expenseAmount')" /></label>
           <label class="m-entry__field">事由<input v-model="expense.reason" maxlength="140" :class="{ 'm-entry__ai': expense.reason && !expense.touched.reason }" v-bind="guard.bind('expenseReason')" @input="expense.touched.reason = true" />
-            <FieldError :guard="guard" name="expenseReason" /></label>
-          <FieldError :guard="guard" name="expenseApprover" />
-          <div class="m-entry__field">日期<UiDateField :size="36" v-model="expense.date" aria-label="日期" @input="expense.touched.date = true" /></div>
+            <ErrorMessage :id="guard.id('expenseReason')" :message="guard.message('expenseReason')" /></label>
+          <ErrorMessage :id="guard.id('expenseApprover')" :message="guard.message('expenseApprover')" />
+          <div class="m-entry__field">日期<UiDateField v-model="expense.date" aria-label="日期" @input="expense.touched.date = true" /></div>
           <label class="m-entry__field">收款方<input v-model="expense.payee" @input="expense.touched.payee = true" /></label>
         </MobileSection>
         <p v-if="problem" class="m-entry__error" role="alert">{{ problem }}</p>
@@ -479,10 +477,10 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
             <UiLinkPicker v-model="form.party" :doctype="scene.party === 'supplier' ? 'Supplier' : 'Customer'" :label="form.partyName"
               :candidates="partyAi === 'yellow' ? partyCandidates : undefined" :tone="partyAi" :aria-label="partyLabel(scene)"
               :placeholder="partyRaw ? `原文：${partyRaw}` : `搜${partyLabel(scene)}名称`" @typed="touchParty" @picked="pickParty" />
-            <FieldError :guard="guard" name="party" />
+            <ErrorMessage :id="guard.id('party')" :message="guard.message('party')" />
           </div>
-          <div class="m-entry__field" v-bind="guard.bind('date')">{{ dateLabel(scene.doctype) }}<UiDateField :size="36" v-model="form.date" :aria-label="dateLabel(scene.doctype)" />
-            <FieldError :guard="guard" name="date" /></div>
+          <div class="m-entry__field" v-bind="guard.bind('date')">{{ dateLabel(scene.doctype) }}<UiDateField v-model="form.date" :aria-label="dateLabel(scene.doctype)" />
+            <ErrorMessage :id="guard.id('date')" :message="guard.message('date')" /></div>
         </MobileSection>
         <MobileSection :aside="lines.length ? `合计 ${money(total)}` : ''" label="货品">
           <div v-for="(line, index) in lines" :key="line.key" class="m-entry__line" :class="line.ai ? `m-entry__line--${line.ai}` : ''"
@@ -494,7 +492,7 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
                 :placeholder="line.raw ? `原文：${line.raw}` : '搜货品名称或规格'" :aria-label="`${line.raw || '这一行'} 选货品`"
                 @picked="pickCandidate(line, $event)" />
             </div>
-            <FieldError :guard="guard" :name="`item:${line.key}`" />
+            <ErrorMessage :id="guard.id(`item:${line.key}`)" :message="guard.message(`item:${line.key}`)" />
             <div class="m-entry__line-grid">
               <label class="m-entry__cell">数量
                 <span class="m-entry__stepper">
@@ -502,7 +500,7 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
                   <input v-model.number="line.qty" v-clamp="{ min: 0, decimals: 6 }" type="number" inputmode="decimal" min="0" step="any" :aria-label="`${line.item_name} 数量`" v-bind="guard.bind(`qty:${line.key}`)" />
                   <button type="button" aria-label="加一" @click="step(line, 1)"><Plus :size="18" /></button>
                 </span>
-                <FieldError :guard="guard" :name="`qty:${line.key}`" />
+                <ErrorMessage :id="guard.id(`qty:${line.key}`)" :message="guard.message(`qty:${line.key}`)" />
               </label>
               <span class="m-entry__cell">单位<b class="m-entry__uom" :class="{ 'm-entry__dim': !line.uom }">{{ sayUom(line.uom) || '—' }}</b></span>
               <label class="m-entry__cell">单价
@@ -517,7 +515,7 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
             </div>
           </div>
           <button type="button" class="m-entry__add" v-bind="guard.bind('lines')" @click="openPicker"><Plus :size="18" aria-hidden="true" />添加货品</button>
-          <FieldError :guard="guard" name="lines" />
+          <ErrorMessage :id="guard.id('lines')" :message="guard.message('lines')" />
         </MobileSection>
       </template>
 
@@ -534,7 +532,7 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
               </div>
               <span class="m-entry__mute">{{ sayUom(row.uom) }}</span>
             </div>
-            <FieldError :guard="guard" :name="`qty:${row.line}`" />
+            <ErrorMessage :id="guard.id(`qty:${row.line}`)" :message="guard.message(`qty:${row.line}`)" />
           </div>
           <label class="m-entry__field">{{ scene.key === 'delivery' ? '送货单号' : '供应商送货单号' }}<input v-model="voucher" :placeholder="`不填就用 ${autoNo}`" /></label>
           <label class="m-entry__field">快递单号<input v-model="trackingNo" maxlength="140" placeholder="没走快递不用填" /></label>
@@ -559,15 +557,15 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
         <NativeDocEditPanel doctype="Item" label="新建货品" :seed="notFound" @saved="madeItem" />
       </template>
       <template #footer>
-        <UiButton variant="primary" class="m-entry__wide" :disabled="!picked" @click="putPicks">放进单子</UiButton>
-        <UiButton v-if="picked" variant="link" @click="closePicker(false)">不要了</UiButton>
+        <Button variant="solid" size="md" class="m-entry__wide" :disabled="!picked" @click="putPicks">放进单子</Button>
+        <Button v-if="picked" variant="ghost" size="xs" @click="closePicker(false)">不要了</Button>
       </template>
     </MobileSheet>
 
     <MobileSheet v-model:open="pasteOpen" title="贴文字">
       <label class="m-entry__field m-entry__search">文字<textarea v-model="pasteText" rows="5" class="m-entry__textarea" /></label>
       <template #footer>
-        <UiButton variant="primary" class="m-entry__wide" :disabled="!pasteText.trim() || prefill.busy.value" @click="sendPaste">预填</UiButton>
+        <Button variant="solid" size="md" class="m-entry__wide" :disabled="!pasteText.trim() || prefill.busy.value" @click="sendPaste">预填</Button>
       </template>
     </MobileSheet>
 
@@ -576,9 +574,9 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
       <MobileRow v-for="item in orders" :key="item.name" :title="item.party_name" :sub="item.name" :right="`${fmtNumber(item.percent, 0)}%`"
         :right-sub="item.date?.slice(5)" clickable @select="pickOrder(item)" />
       <p v-if="orderLoading" role="status">正在查询订单…</p>
-      <UiButton v-else-if="orderError" variant="link" @click="loadOrders(orders.length > 0)">查询失败，点此重试</UiButton>
+      <Button v-else-if="orderError" variant="ghost" size="xs" @click="loadOrders(orders.length > 0)">查询失败，点此重试</Button>
       <p v-else-if="!orders.length">没有未办完的订单</p>
-      <UiButton v-else-if="hasMore" variant="link" @click="loadOrders(true)">已显示 {{ orders.length }} 笔，加载更多</UiButton>
+      <Button v-else-if="hasMore" variant="ghost" size="xs" @click="loadOrders(true)">已显示 {{ orders.length }} 笔，加载更多</Button>
     </MobileSheet>
 
     <Teleport defer to="#mobile-composer">
@@ -636,7 +634,7 @@ onBeforeUnmount(() => { window.removeEventListener('beforeunload', beforeUnload)
 .m-entry__line-foot .m-entry__mute { flex: 1; min-width: 0; font-size: var(--ds-fs-tag); }
 .m-entry__sub { color: var(--ds-text); font-size: var(--ds-fs-caption); font-weight: var(--ds-weight-medium); font-variant-numeric: tabular-nums; }
 .m-entry__stepper { display: flex; align-items: center; gap: 2px; min-width: 0; }
-.m-entry__stepper button, .m-entry__icon { display: grid; flex: none; place-items: center; width: 44px; height: 44px; border: 0; border-radius: 50%; background: var(--ds-card-soft); color: var(--ds-text); }
+.m-entry__stepper button, .m-entry__icon { display: grid; flex: none; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: var(--ds-card-soft); color: var(--ds-text); }
 .m-entry__stepper input { flex: 1; width: 0 !important; min-width: 0; padding: 8px 4px !important; text-align: center; font-variant-numeric: tabular-nums; }
 .m-entry__pick .m-entry__stepper { flex: none; }
 .m-entry__stepper output { min-width: 40px; text-align: center; font-size: var(--ds-fs-body); font-variant-numeric: tabular-nums; }

@@ -5,7 +5,6 @@
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { SubmissionLine } from '@/api'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
 import BossFigures from '@/components/boss/BossFigures.vue'
@@ -13,7 +12,8 @@ import DirectIntakePanel from '@/components/intake/DirectIntakePanel.vue'
 import IntakeRecent from '@/components/intake/IntakeRecent.vue'
 import { bossMonth, canSeeBossFigures, useBossFigures } from '@/erpnext/bossFigures'
 import { canDirectIntake } from '@/erpnext/directIntake'
-import { siteToday, sayDay } from '@/erpnext/documents'
+import { monthOptions, siteToday, sayDay } from '@/erpnext/documents'
+import { Button, Select } from 'frappe-ui'
 import { erpnextBoot } from '@/erpnext/session'
 import { ownerMaskingOn, setOwnerMasking } from '@/privacyMask'
 import { sayCurrency } from '@/utils/salesDisplay'
@@ -25,8 +25,8 @@ const month = computed(() => {
   const value = String(route.query.month || '')
   return /^\d{4}-\d{2}$/.test(value) && value <= thisMonth ? value : thisMonth
 })
-function chooseMonth(event: Event) {
-  const value = (event.target as HTMLInputElement).value
+function chooseMonth(chosen: unknown) {
+  const value = String(chosen || '')
   void router.replace({ query: { ...route.query, month: value && value !== thisMonth ? value : undefined } })
 }
 const figures = useBossFigures(month)
@@ -52,11 +52,9 @@ function recount(lines: SubmissionLine[]) {
       refresh :refreshing="figures.loading.value" @retry="figures.refresh()" @refresh="figures.refresh()">
       <template #summary>{{ meta }}</template>
       <template #actions>
-        <label class="boss-home__month"><span class="sr-only">月份</span>
-          <input type="month" :value="month" :max="thisMonth" aria-label="月份" @change="chooseMonth">
-        </label>
-        <UiButton :aria-pressed="ownerMaskingOn" @click="setOwnerMasking(!ownerMaskingOn)">{{ ownerMaskingOn ? '显示金额' : '遮住金额' }}</UiButton>
-        <UiButton v-if="canDirectIntake" variant="primary" @click="intakeOpen = true">投一张</UiButton>
+        <Select class="boss-home__month" size="md" variant="outline" :options="monthOptions(thisMonth, month)" :model-value="month" aria-label="月份" @update:model-value="chooseMonth" />
+        <Button variant="outline" size="md" :aria-pressed="ownerMaskingOn" @click="setOwnerMasking(!ownerMaskingOn)">{{ ownerMaskingOn ? '显示金额' : '遮住金额' }}</Button>
+        <Button v-if="canDirectIntake" variant="solid" size="md" @click="intakeOpen = true">投一张</Button>
       </template>
     </UiPageHeader>
     <IntakeRecent v-if="canDirectIntake" @lines="recount" />
@@ -70,7 +68,6 @@ function recount(lines: SubmissionLine[]) {
 
 <style scoped>
 .boss-home { display: grid; align-content: start; gap: var(--ds-space-5, 24px); min-width: 0; }
-.boss-home__month input { min-height: 32px; padding: 0 var(--ds-space-2); border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; font-size: var(--ds-fs-caption); }
+.boss-home :deep(.boss-home__month) { font-size: var(--ds-fs-caption); }
 .boss-home__none { margin: 0; color: var(--ds-muted); }
-.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>

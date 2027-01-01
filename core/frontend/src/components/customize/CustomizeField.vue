@@ -15,11 +15,7 @@ defineProps<{ label: string; for?: string }>()
 .customize-field__label { padding-top: 6px; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .customize-field__body { display: grid; gap: var(--ds-space-2); align-content: center; min-width: 0; min-height: 32px; overflow-wrap: anywhere; }
 .customize-field__body :deep(p) { margin: 0; }
-.customize-field__body :deep(:is(input[type='text'], input[type='time'], textarea, select)) {
-  width: 100%; min-height: 34px; padding: 6px 10px; border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius); background-color: var(--ds-card); color: var(--ds-text); font: inherit;
-}
-.customize-field__body :deep(select) { padding-right: 32px; }
-.customize-field__body :deep(textarea) { min-height: 66px; resize: vertical; }
+.customize-field__body > :deep([role='combobox']) { justify-self: start; }
 @media (max-width: 639px) {
   .customize-field { grid-template-columns: minmax(0, 1fr); }
   .customize-field__label { padding-top: 0; }

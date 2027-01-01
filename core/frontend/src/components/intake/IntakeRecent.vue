@@ -1,9 +1,9 @@
 <script setup lang="ts">
 // 首页和工作台上“刚投的单”：关了投单窗口、换了页再回来，看到的还是同一个结果。这一天没投过就不出现。
+import { Button } from 'frappe-ui'
 import { computed, watch } from 'vue'
 import type { SubmissionLine } from '@/api'
 import MobileSection from '@/components/mobile/MobileSection.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import { useMySubmissions } from '@/erpnext/directIntake'
 import IntakeResult from './IntakeResult.vue'
 
@@ -29,7 +29,7 @@ const when = (item: (typeof items.value)[number]) => {
       <IntakeResult :detail="item" :mobile="mobile" :when="when(item)" />
     </article>
     <p v-if="read.data.value?.more">更早投的在消息页里看。</p>
-    <p v-if="read.missed.value" class="intake-recent__missed">暂时看不到刚投的单读到哪了，正在自己再试。<UiButton variant="link" @click="read.refresh()">再看一次</UiButton></p>
+    <p v-if="read.missed.value" class="intake-recent__missed">暂时看不到刚投的单读到哪了，正在自己再试。<Button variant="ghost" size="xs" @click="read.refresh()">再看一次</Button></p>
   </component>
 </template>
 

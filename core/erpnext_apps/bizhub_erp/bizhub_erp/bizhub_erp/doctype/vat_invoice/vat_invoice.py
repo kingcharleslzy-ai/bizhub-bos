@@ -7,9 +7,11 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import flt
 
-from bizhub_erp.attention_keys import PROCUREMENT_WATCH, SALES_WATCH, VAT_ALLOCATION_REMAINDER, todo_key
+from bizhub_erp.attention_keys import PROCUREMENT_WATCH, SALES_WATCH, VAT_ALLOCATION_REMAINDER, VAT_SOURCE_CONFLICT, fingerprint, todo_key
 
 invoice_replacement = ContextVar("invoice_replacement", default=None)
+# 销项票的“没挂完”和“等红字发票”共用一个待办编号，靠这个原因分开：不分，挂上一部分就会被改写成“开票后降了价”。
+WAITING_RED = "等红字发票"
 
 
 def cents(value) -> int:
@@ -26,11 +28,43 @@ DIRECTIONS = {
 def check_void_vat_allocations(status, rows, previous=()):
 	if status != "已作废":
 		return
+	_only_reduce(rows, previous, "作废的票不能再分配")
+
+
+def _only_reduce(rows, previous, reason):
 	before = {(row.reference_doctype, row.reference_name): abs(cents(row.allocated_amount)) for row in previous}
 	for row in rows:
-		target = row["reference_doctype"], row["reference_name"]
-		if target not in before or abs(cents(row["allocated_amount"])) > before[target]:
-			frappe.throw("作废的票不能再分配")
+		target = row.get("reference_doctype"), row.get("reference_name")
+		if target not in before or abs(cents(row.get("allocated_amount"))) > before[target]:
+			frappe.throw(reason)
+
+
+def original_claim(doc, number):
+	# 红票到时还没有原单，只能按税局明示的蓝号和双方身份认回原待核；不读待办描述，不按金额配。
+	return fingerprint(doc.get("payer_entity"), doc.get("direction"), doc.get("party_tax_id"), number)
+
+
+def waiting_reds(blue):
+	if blue.get("is_return") or not blue.get("party_tax_id") or blue.get("invoice_status") == "已作废":
+		return []
+	claim = original_claim(blue, blue.get("invoice_no"))
+	names = frappe.get_all("ToDo", {"status": "Open", "reference_type": "VAT Invoice",
+		"bizhub_todo_key": ["like", f"%:{VAT_SOURCE_CONFLICT}:%:{claim}"]}, pluck="reference_name")
+	return frappe.get_all("VAT Invoice", {"name": ["in", names], "docstatus": 1, "is_return": 1,
+		"return_against": ["is", "not set"], "invoice_status": ["!=", "已作废"], "direction": blue.get("direction"),
+		"payer_entity": blue.get("payer_entity"), "party_tax_id": blue.get("party_tax_id")}, pluck="name") if names else []
+
+
+def room(row, *, capacity=False):
+	"""剩余可分金额。红字已经分给退货单的部分已抵原账，不能再减一次。"""
+	if row.invoice_status in ("已作废", "已红冲-全额") or waiting_reds(row):
+		return 0
+	reds = frappe.db.get_values("VAT Invoice", {"return_against": row.name, "docstatus": ["in", [1, 2]], "is_return": 1},
+		["docstatus", "invoice_status", "unallocated_amount"], as_dict=True, for_update=capacity)
+	if row.invoice_status == "已红冲-部分" and not reds:
+		return None  # 只知道有红字，缺少实票，不能把票面当余额。
+	left = cents(row.grand_total if capacity else row.unallocated_amount)
+	return (left + sum(cents(r.unallocated_amount) for r in reds if r.docstatus == 1 and r.invoice_status != "已作废")) / 100
 
 
 class VATInvoice(Document):
@@ -45,6 +79,9 @@ class VATInvoice(Document):
 
 	def on_submit(self):
 		self.watch_red_invoice(again=self.amended_from)
+		if self.return_against:
+			from bizhub_erp.tax_list import list_loose
+			list_loose(self, "on_submit")
 
 	def on_update_after_submit(self):
 		self.watch_red_invoice(new=self.flags.price_cut)
@@ -61,12 +98,14 @@ class VATInvoice(Document):
 		"""开票后降了价：票比账上多出来的那截挂一条关注，写明多多少；红字票、票状态、挂接一变就重算，对上了自己关（#5043）。
 		红字先抵这张票上各单的退货，多的才算冲降价：不然替别的单退货开的红字，会把这条悄悄关掉。"""
 		from bizhub_erp.api import active_role_recipients
+		from bizhub_erp.money_common import _tail
 
 		vat = frappe.get_doc("VAT Invoice", self.return_against) if self.return_against else self
 		key, old = (todo_key(SALES_WATCH, VAT_ALLOCATION_REMAINDER, name) for name in (vat.name, vat.amended_from))
-		name, status = frappe.db.get_value("ToDo", {"bizhub_todo_key": key}, ["name", "status"], order_by="creation desc") or (None, None)
+		name, status, reason = frappe.db.get_value("ToDo", {"bizhub_todo_key": key}, ["name", "status", "bizhub_watch_reason"], order_by="creation desc") or (None, None, None)
 		# 自己关掉的，红字作废、原票改过重开时再挂起来；人看过关掉的，平常改动不再翻出来。
-		if status != "Open" and not new and not (again and frappe.db.exists("ToDo", {"bizhub_todo_key": ["in", [key, old]]})):
+		if status != "Open" and not new and not (
+				again and frappe.db.exists("ToDo", {"bizhub_todo_key": ["in", [key, old]], "bizhub_watch_reason": WAITING_RED})):
 			return
 		red = sum(frappe.get_all("VAT Invoice", {"return_against": vat.name, "docstatus": 1}, pluck="unallocated_amount"))
 		for row in vat.allocations:
@@ -76,9 +115,13 @@ class VATInvoice(Document):
 		left = max(flt(vat.unallocated_amount + red, 2), 0) if vat.docstatus == 1 and vat.invoice_status != "已作废" else 0
 		if status != "Open" and not left:
 			return
+		if status == "Open" and reason != WAITING_RED and not new:   # “没挂完”那条：剩的进了尾差、票作废或全额红冲才关，别的变动不碰，不改写成“开票后降了价”
+			if left > _tail(vat.party_type, vat.party) and vat.invoice_status != "已红冲-全额":
+				return
+			left = 0
 		todo = frappe.get_doc("ToDo", name) if status == "Open" else frappe.new_doc("ToDo", bizhub_todo_key=key,
 			reference_type="VAT Invoice", reference_name=vat.name, allocated_to=active_role_recipients(["Accounts User"])[0])
-		todo.update({"status": "Open", "bizhub_watch_reason": "等红字发票", "description": f"对象：{vat.party_name or vat.party} 的销项票 {vat.invoice_no}"
+		todo.update({"status": "Open", "bizhub_watch_reason": WAITING_RED, "description": f"对象：{vat.party_name or vat.party} 的销项票 {vat.invoice_no}"
 			f"<br>原因：开票后降了价，票比账上多 {left:,.2f} 元{'（开过的红字已扣掉）' if red else ''}，等红字发票。"} if left else {"status": "Closed"})
 		todo.flags.bizhub_close_reason = "票和账对上了"
 		todo.save(ignore_permissions=True)
@@ -173,6 +216,9 @@ class VATInvoice(Document):
 		# 按分比（总管 11-18）：先各自取到分再比，差不到一分不误拦
 		if abs(cents(total)) > abs(cents(self.grand_total)):
 			frappe.throw(_("分配合计 {0} 超过票面 {1}").format(total, self.grand_total))
+		# 已挂后才来红字只待核，不动旧账。新挂、换单都要核实扣红字后的上限，旧单只减可放开。
+		if sign > 0 and targets and cents(total) > cents(room(self, capacity=True)):
+			_only_reduce(self.allocations, previous, _("已超出扣除红冲后可分配的金额，请核对原票和红字票"))
 		self.allocated_total = total
 		self.unallocated_amount = flt(self.grand_total) - total
 

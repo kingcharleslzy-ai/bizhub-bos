@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { Button } from 'frappe-ui'
 import NumberOriginDrawer from '@/components/ui/NumberOriginDrawer.vue'
 import UiNumberOrigin from '@/components/ui/UiNumberOrigin.vue'
+import UiFold from '@/components/ui/UiFold.vue'
 import { useFinancialNumberOrigin } from '@/erpnext/numberOrigin'
 
 // 客户总欠款构成：三项——发票欠款、已发货没开票（估）、合计；下面明细：
@@ -60,35 +62,35 @@ const weight = (row: { remaining_qty?: number | null; stock_uom?: string | null 
     <div class="debt__details">
       <section :aria-label="`未回款${documentLabel}明细`">
         <h3>未回款{{ documentLabel }}（按年份）</h3>
-        <details v-for="group in invoiceYears" :key="group.label" class="debt__fold">
-          <summary>{{ group.label }} · {{ fmtNumber(group.rows.length, 0) }} 张 · <strong>{{ fmtMoney(group.amount) }}</strong></summary>
+        <UiFold v-for="group in invoiceYears" :key="group.label" class="debt__fold">
+          <template #title>{{ group.label }} · {{ fmtNumber(group.rows.length, 0) }} 张 · <strong>{{ fmtMoney(group.amount) }}</strong></template>
           <table v-if="group.rows.length" class="debt__table">
             <thead><tr><th>开单日期</th><th>详情</th><th class="num">未回款</th></tr></thead>
             <tbody>
               <tr v-for="row in group.rows" :key="row.name">
                 <td class="num">{{ row.posting_date }}</td>
-                <td><button type="button" @click="emit('openInvoice', row.name)">看这张单</button></td>
+                <td><Button variant="ghost" size="xs" @click="emit('openInvoice', row.name)">看这张单</Button></td>
                 <td class="num"><strong>{{ fmtMoney(row.outstanding_amount) }}</strong></td>
               </tr>
             </tbody>
           </table>
           <p v-else>这段没有未回款{{ documentLabel }}。</p>
-        </details>
+        </UiFold>
         <ReadBlock :reads="estimatedInvoices" label="旧金额待定">
-          <details v-if="estimatedInvoices.data" class="debt__fold">
-            <summary>旧金额待定 · {{ fmtNumber(estimatedInvoices.data.length, 0) }} 张 · 估价合计 <strong>{{ fmtMoney(estimatedAmount) }}</strong></summary>
+          <UiFold v-if="estimatedInvoices.data" class="debt__fold">
+            <template #title>旧金额待定 · {{ fmtNumber(estimatedInvoices.data.length, 0) }} 张 · 估价合计 <strong>{{ fmtMoney(estimatedAmount) }}</strong></template>
             <table v-if="estimatedInvoices.data.length" class="debt__table">
               <thead><tr><th>开单日期</th><th>详情</th><th class="num">估价金额</th></tr></thead>
               <tbody>
                 <tr v-for="row in estimatedInvoices.data" :key="row.name">
                   <td class="num">{{ row.posting_date }}</td>
-                  <td><button type="button" @click="emit('openInvoice', row.name)">看这张单</button></td>
+                  <td><Button variant="ghost" size="xs" @click="emit('openInvoice', row.name)">看这张单</Button></td>
                   <td class="num"><strong>{{ fmtMoney(row.grand_total) }}</strong></td>
                 </tr>
               </tbody>
             </table>
             <p v-else>当前没有仍标记为估价的销售单。</p>
-          </details>
+          </UiFold>
         </ReadBlock>
       </section>
       <section v-if="advances.length" aria-label="预收明细">
@@ -98,7 +100,7 @@ const weight = (row: { remaining_qty?: number | null; stock_uom?: string | null 
           <tbody>
             <tr v-for="row in advances" :key="row.name">
               <td class="num">{{ row.posting_date }}</td>
-              <td><button type="button" @click="emit('openPayment', row.name)">查看收款</button></td>
+              <td><Button variant="ghost" size="xs" @click="emit('openPayment', row.name)">查看收款</Button></td>
               <td class="num">
                 <strong>{{ fmtMoney(row.unallocated_amount) }}</strong>
                 <small v-if="Math.abs(row.unallocated_amount - row.paid_amount) > 0.005"><br>原到账 {{ fmtMoney(row.paid_amount) }}</small>
@@ -177,10 +179,8 @@ const weight = (row: { remaining_qty?: number | null; stock_uom?: string | null 
   margin-top: var(--ds-space-2);
 }
 
-.debt__fold summary {
-  padding: var(--ds-space-2);
+.debt__fold {
   border-bottom: 1px solid var(--ds-line);
-  cursor: pointer;
 }
 
 .debt__table {

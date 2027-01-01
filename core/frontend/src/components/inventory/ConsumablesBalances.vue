@@ -1,9 +1,9 @@
 <script setup lang="ts">
+import { Badge } from 'frappe-ui'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { erpnextBoot } from '@/erpnext/session'
 import { computed } from 'vue'
 import DataView from '@/components/DataView.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import UiNumberOrigin from '@/components/ui/UiNumberOrigin.vue'
 import type { PresentSpec } from '@/dataView'
 import { fmtNumber, sayUom } from '@/utils/salesDisplay'
@@ -73,7 +73,7 @@ defineExpose({ refresh: () => Promise.allSettled([report.fetch(), ...(props.mont
 <template>
   <ReadBlock :reads="monthly ? [report, counts] : report" :label="monthly ? '耗材月结' : '车间余额'">
     <div v-if="monthly" class="inventory-detail-section">
-      <UiTag :meaning="differences.size ? 'done' : 'info'">{{ differences.size ? '已盘' : '未盘' }}</UiTag>
+      <Badge :theme="differences.size ? 'green' : 'gray'">{{ differences.size ? '已盘' : '未盘' }}</Badge>
     </div>
     <DataView :spec="spec" :rows="tableRows" :row-key="(row) => String(row.item_code)" compact
       :empty-text="monthly ? '本月没有匹配的结存记录。' : '没有匹配的耗材结存。'">
@@ -84,7 +84,7 @@ defineExpose({ refresh: () => Promise.allSettled([report.fetch(), ...(props.mont
       <template #cell-bal_qty="{ row }"><strong><UiNumberOrigin :value="fmtNumber(row.bal_qty, 3)" :label="`${row.item_name} ${monthly ? '期末' : '结存'}`" @open="openOrigin(row)" /></strong></template>
       <template #cell-difference="{ row }">
         <template v-if="differences.has(row.item_code)">
-          <UiTag v-for="(difference, index) in differences.get(row.item_code)" :key="index" :meaning="difference ? 'notice' : 'done'">{{ fmtNumber(difference, 3) }}</UiTag>
+          <Badge v-for="(difference, index) in differences.get(row.item_code)" :key="index" :theme="difference ? 'amber' : 'green'">{{ fmtNumber(difference, 3) }}</Badge>
         </template>
         <span v-else>—</span>
       </template>

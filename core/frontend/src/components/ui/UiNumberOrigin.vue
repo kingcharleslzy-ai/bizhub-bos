@@ -13,7 +13,7 @@ const emit = defineEmits<{ (event: 'open'): void }>()
 
 <template>
   <span v-if="value == null || value === ''" class="ui-number-origin is-empty">—</span>
-  <button v-else type="button" class="ui-number-origin" :aria-label="(label ? label + ' ' : '') + '看这个数怎么来的'" :title="(label ? label + ' ' : '') + '看这个数怎么来的'"
+  <button v-else type="button" class="ui-number-origin" :aria-label="`${label ? label + ' ' : ''}${value}，看这个数怎么来的`" :title="(label ? label + ' ' : '') + '看这个数怎么来的'"
     @keydown.enter.stop @click.stop="emit('open')">
     <span class="ui-number-origin__value">{{ value }}</span>
     <ChevronRight class="ui-number-origin__mark" :size="12" aria-hidden="true" />
@@ -50,7 +50,6 @@ const emit = defineEmits<{ (event: 'open'): void }>()
 .ui-number-origin:hover,
 .ui-number-origin:focus-visible {
   color: var(--ds-link);
-  outline: 0;
 }
 .ui-number-origin:hover .ui-number-origin__value,
 .ui-number-origin:focus-visible .ui-number-origin__value { border-bottom-color: var(--ds-link); }

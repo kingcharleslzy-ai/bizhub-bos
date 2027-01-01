@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { Badge } from 'frappe-ui'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
-import UiTag from '@/components/ui/UiTag.vue'
+import UiFold from '@/components/ui/UiFold.vue'
 import { computed } from 'vue'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import { sayDay } from '@/erpnext/documents'
@@ -71,8 +72,8 @@ const difference = (record: (typeof records.value)[number]) => {
   <ReadBlock :reads="bundleNames.length ? [take, bundles] : take" label="盘点对照">
   <p v-if="!records.length" class="stk-muted">这一范围没有已提交的盘点记录。</p>
   <div v-else class="stk-list">
-    <details v-for="record in records" :key="record.name" open class="stk-record">
-      <summary class="stk-toggle">{{ sayDay(record.posting_date) }} 实盘对照<span class="stk-diff">{{ difference(record) }}</span></summary>
+    <UiFold v-for="record in records" :key="record.name" open class="stk-record">
+      <template #title>{{ sayDay(record.posting_date) }} 实盘对照<span class="stk-diff">{{ difference(record) }}</span></template>
       <section v-for="group in record.groups" :key="group.label" class="stk-group">
         <h4 v-if="groups.length > 1" class="stk-group-title">{{ group.label }}</h4>
         <p v-if="piece && (group.beforeBatches || group.countedBatches)" class="stk-line">
@@ -81,9 +82,9 @@ const difference = (record: (typeof records.value)[number]) => {
         <p v-for="total in group.units" :key="total.unit" class="stk-total">
           <span v-if="total.before != null">系统 {{ fmtNumber(total.before, 2) }} {{ sayUom(total.unit) }}</span>
           <span>实盘 {{ fmtNumber(total.counted, 2) }} {{ sayUom(total.unit) }}</span>
-          <UiTag :meaning="total.before == null ? 'info' : Math.abs(total.counted - total.before) < 0.0005 ? 'done' : 'notice'">
+          <Badge :theme="total.before == null ? 'gray' : Math.abs(total.counted - total.before) < 0.0005 ? 'green' : 'amber'">
             {{ stocktakeTitle(total.before, total.counted, total.unit) }}
-          </UiTag>
+          </Badge>
         </p>
         <ul v-if="details" class="stk-rows">
           <li v-for="row in group.rows" :key="row.name" class="stk-row">
@@ -93,7 +94,7 @@ const difference = (record: (typeof records.value)[number]) => {
         </ul>
       </section>
       <NativeDocEditPanel view doctype="Stock Reconciliation" :name="record.name" label="打开盘点原单" @saved="take.reload()" />
-    </details>
+    </UiFold>
   </div>
   </ReadBlock>
 </template>
@@ -101,8 +102,8 @@ const difference = (record: (typeof records.value)[number]) => {
 <style scoped>
 .stk-muted { color: var(--ds-muted); }
 .stk-record { padding: var(--ds-space-2) 0; border-top: 1px solid var(--ds-line); }
-.stk-toggle { cursor: pointer; font-weight: var(--ds-weight-medium); }
-.stk-diff { margin-left: var(--ds-space-2); color: var(--ds-muted); font-size: var(--ds-fs-caption); font-weight: var(--ds-weight-regular); }
+.stk-record :deep(> summary) { font-weight: var(--ds-weight-medium); }
+.stk-diff { color: var(--ds-muted); font-size: var(--ds-fs-caption); font-weight: var(--ds-weight-regular); }
 .stk-group { margin-top: var(--ds-space-2); }
 .stk-group-title { margin: 0; font-weight: var(--ds-weight-medium); }
 .stk-line { margin: 0; padding: 2px 0; color: var(--ds-muted); }

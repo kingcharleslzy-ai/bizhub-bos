@@ -1,5 +1,5 @@
 {
-  "catalog_version": "47be4cfe72f541b5",
+  "catalog_version": "898e31167c0cfef4",
   "menu": {
     "name": "BizHub Menu",
     "rows": [
@@ -4960,6 +4960,21 @@
       "route_path": "/procurement",
       "sources": [
         {
+          "doctype": "Item",
+          "fields": [
+            "name"
+          ],
+          "filters": {
+            "is_stock_item": 0
+          },
+          "id": "service_items",
+          "kind": "list",
+          "limit": 2000,
+          "order_by": "name asc",
+          "params": [],
+          "title": "不管库存的货品（加工费、运费这类，没有收货；页面据此不写收货进度和“1 片”）"
+        },
+        {
           "doctype": "Purchase Invoice",
           "fields": [
             "name",
@@ -4974,6 +4989,7 @@
             "bill_date",
             "remarks",
             "is_return",
+            "is_opening",
             "return_against",
             "payer_entity",
             "outstanding_amount",
@@ -4982,6 +4998,7 @@
             {
               "items": [
                 "name",
+                "item_code",
                 "item_name",
                 "item_group",
                 "qty",
@@ -5043,6 +5060,7 @@
             {
               "items": [
                 "name",
+                "item_code",
                 "item_name",
                 "item_group",
                 "qty",
@@ -5103,6 +5121,7 @@
             {
               "items": [
                 "name",
+                "item_code",
                 "item_name",
                 "item_group",
                 "qty",
@@ -5674,9 +5693,11 @@
             "outstanding_amount",
             "per_received",
             "is_return",
+            "is_opening",
             "payer_entity",
             {
               "items": [
+                "item_code",
                 "item_name",
                 "qty",
                 "uom",
@@ -5727,6 +5748,7 @@
             "per_received",
             {
               "items": [
+                "item_code",
                 "item_name",
                 "qty",
                 "uom"
@@ -6089,9 +6111,11 @@
             "outstanding_amount",
             "per_received",
             "is_return",
+            "is_opening",
             "payer_entity",
             {
               "items": [
+                "item_code",
                 "item_name",
                 "qty",
                 "uom",
@@ -6122,6 +6146,50 @@
             }
           ],
           "title": "还没付清的采购应付单明细"
+        },
+        {
+          "doctype": "Purchase Invoice",
+          "fields": [
+            "name",
+            "posting_date",
+            "bill_no",
+            "grand_total",
+            "outstanding_amount",
+            "per_received",
+            "is_return",
+            "is_opening",
+            "payer_entity",
+            {
+              "items": [
+                "item_code",
+                "item_name",
+                "qty",
+                "uom",
+                "rate",
+                "amount"
+              ]
+            }
+          ],
+          "filters": {
+            "company": "$company",
+            "docstatus": 1,
+            "is_opening": "Yes",
+            "outstanding_amount": 0,
+            "supplier": "$param.supplier"
+          },
+          "id": "settled_opening_bills",
+          "kind": "list",
+          "limit": 100,
+          "order_by": "posting_date desc, name desc",
+          "params": [
+            {
+              "label": "供应商（档案里的供应商名）",
+              "name": "supplier",
+              "required": true,
+              "type": "string"
+            }
+          ],
+          "title": "已经付清的上年欠款（开账前的旧账，不算哪一年的采购）"
         },
         {
           "filters": {

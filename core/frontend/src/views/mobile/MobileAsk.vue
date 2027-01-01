@@ -4,12 +4,12 @@
 // 按住说话照旧（11-30 定，12-08 所有者改定“直接秒发”）：底部悬浮按钮，按住屏幕中上实时放大跳字，松开拿到整句立即发出去；
 // 识别有误按住时上滑取消；点一下换成打字。按住说话复用 composables/useHoldToTalk 和 MobileHoldToTalk。
 // 声明的例外：对话本来就要实时，不走统一读缓存。
+import { Button } from 'frappe-ui'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ChevronLeft, Keyboard, Mic, ArrowUp, Square } from '@lucide/vue'
 import MobilePage from '@/components/mobile/MobilePage.vue'
 import MobilePageHead from '@/components/mobile/MobilePageHead.vue'
 import MobileHoldToTalk from '@/components/mobile/MobileHoldToTalk.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import { useRouter } from 'vue-router'
 import BosMark from '@/components/BosMark.vue'
 import AskFiles from '@/components/intake/AskFiles.vue'
@@ -142,7 +142,7 @@ onBeforeUnmount(() => {
       <MobilePageHead title="问" back :runs="assistant ? undefined : activeRunCount" :in-runs="tab === 'runs'" @back="back" @toggle-runs="store.selectTab(tab === 'runs' ? 'chat' : 'runs')">
         <div class="m-ask__tools">
           <span class="m-ask__brand"><BosMark /><AssistantPicker /></span>
-          <UiButton variant="link" :disabled="!canAsk || store.unresolved.value" @click="askReset">{{ confirmingReset ? '确认清空' : '新会话' }}</UiButton>
+          <Button variant="ghost" size="xs" :disabled="!canAsk || store.unresolved.value" @click="askReset">{{ confirmingReset ? '确认清空' : '新会话' }}</Button>
         </div>
       </MobilePageHead>
       <p v-if="!canAsk" class="m-ask__note">这个账号现在不能问总管。</p>

@@ -9,7 +9,7 @@ import json
 import logging
 import re
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Callable
 import unicodedata
 
 from jsonschema import Draft202012Validator, ValidationError
@@ -20,6 +20,7 @@ from backend.kernel.runtime.public import (
     parse_furnace_list,
     waybill_prefixes,
 )
+from .agent_model_routing import RouteTarget, is_timeout_failure, per_use_fallback_allowed, send_to_target
 from .business_agent_registry import (
     VISUAL_VERIFICATION_VERSION,
     get_runtime_record_spec,
@@ -30,24 +31,18 @@ from .business_agent_visual_views import create_model_requested_region_view
 from .erpnext_read_tools import company_rules
 from .execution import current_execution_budget
 from .local_image_normalize_service import prepare_agent_semantic_overview_local_path
-from .model_client import ModelCallError, call_model, model_request_metadata
+from .model_client import ModelCallError, model_request_metadata
 from .semantic_fact_helpers import PARTY_NAME_FIELD_ROLES
 
 
-class VisualModelConfig(Protocol):
-    base_url: str
-    api_key: str
-    model: str
+@dataclass(frozen=True)
+class VisualModelConfig:
+    primary: RouteTarget
+    fallback: RouteTarget | None
     reasoning_effort: str
     image_detail: str
     timeout_seconds: int
     transport_max_attempts: int
-    provider: str
-    region_tools_enabled: bool
-    fallback_provider: str | None
-    fallback_base_url: str | None
-    fallback_api_key: str | None
-    fallback_model: str | None
 
 
 logger = logging.getLogger(__name__)
@@ -154,14 +149,6 @@ class VisualVerificationResultV1:
 
 
 @dataclass(frozen=True)
-class _VisualProviderConfig:
-    provider: str
-    base_url: str
-    api_key: str
-    model: str
-
-
-@dataclass(frozen=True)
 class _VisualProviderCall:
     response: Any
     model_call_count: int
@@ -200,7 +187,7 @@ def _is_allowed_recheck_field(*, record_type: Any, field: str, source_text_only:
         return True
     if leaf in PAYMENT_IDENTITY_FIELDS.get(rt, ()):
         return True
-    if rt in {"sales_invoice", "procurement_invoice"} and normalized in {"seller_name", "buyer_name"}:
+    if rt in {"issued_invoice", "received_invoice"} and normalized in {"own_name", "customer_name", "supplier_name"}:
         return True
     return leaf in _LITERAL_TEXT_FIELDS
 
@@ -437,43 +424,16 @@ def _provider_request(kwargs: dict[str, Any]) -> dict[str, Any]:
     return {**kwargs, "text_format": {**text_format, "schema": _provider_schema(text_format["schema"])}}
 
 
-def _visual_provider_config(model_config: VisualModelConfig, *, fallback: bool = False) -> _VisualProviderConfig | None:
-    if fallback:
-        provider = str(getattr(model_config, "fallback_provider", None) or "").strip().casefold()
-        if not provider:
-            return None
-        return _VisualProviderConfig(
-            provider=provider,
-            base_url=str(getattr(model_config, "fallback_base_url", None) or "").strip(),
-            api_key=str(getattr(model_config, "fallback_api_key", None) or "").strip(),
-            model=str(getattr(model_config, "fallback_model", None) or "").strip(),
-        )
-    return _VisualProviderConfig(
-        provider=str(getattr(model_config, "provider", "cliproxy") or "cliproxy").strip().casefold(),
-        base_url=str(model_config.base_url or "").strip(),
-        api_key=str(model_config.api_key or "").strip(),
-        model=str(model_config.model or "").strip(),
-    )
-
-
-def _call_visual_provider(provider: _VisualProviderConfig, **kwargs: Any) -> Any:
-    kwargs = _provider_request(kwargs)
-    model_api = {"cliproxy": "responses", "kimi": "chat_completions"}.get(provider.provider)
-    if model_api is None:
-        raise ModelCallError(f"visual_provider_unsupported:{provider.provider}", category="runtime_configuration", retryable=False)
-    return call_model(base_url=provider.base_url, api_key=provider.api_key, model=provider.model, model_api=model_api, **kwargs)
+def _call_visual_provider(target: RouteTarget, **kwargs: Any) -> Any:
+    return send_to_target(target, **_provider_request(kwargs))
 
 
 def _call_visual_with_technical_fallback(*, model_config: VisualModelConfig, request_kwargs: dict[str, Any]) -> _VisualProviderCall:
-    primary = _visual_provider_config(model_config)
-    assert primary is not None
-    fallback = _visual_provider_config(model_config, fallback=True)
+    primary, fallback = model_config.primary, model_config.fallback
     try:
         response = _call_visual_provider(primary, **request_kwargs)
     except ModelCallError as primary_exc:
         primary_calls = max(1, int(getattr(primary_exc, "attempts_used", 0) or 0))
-        from .agent_model_routing import is_timeout_failure, per_use_fallback_allowed
-
         if (
             fallback is None
             or primary_exc.category not in TECHNICAL_VISUAL_FALLBACK_CATEGORIES
@@ -483,7 +443,7 @@ def _call_visual_with_technical_fallback(*, model_config: VisualModelConfig, req
             raise
         logger.warning(
             "business_agent_visual_fallback primary_provider=%s primary_model=%s fallback_provider=%s fallback_model=%s category=%s",
-            primary.provider, primary.model, fallback.provider, fallback.model, primary_exc.category,
+            primary.channel_id, primary.model, fallback.channel_id, fallback.model, primary_exc.category,
         )
         try:
             response = _call_visual_provider(fallback, **request_kwargs)
@@ -495,8 +455,8 @@ def _call_visual_with_technical_fallback(*, model_config: VisualModelConfig, req
             response=response,
             model_call_count=primary_calls + 1,
             route={
-                "primary_provider": primary.provider, "primary_model": primary.model,
-                "used_provider": fallback.provider, "used_model": fallback.model,
+                "primary_provider": primary.channel_id, "primary_model": primary.model,
+                "used_provider": fallback.channel_id, "used_model": fallback.model,
                 "fallback_used": True, "fallback_trigger": primary_exc.category,
             },
         )
@@ -504,8 +464,8 @@ def _call_visual_with_technical_fallback(*, model_config: VisualModelConfig, req
         response=response,
         model_call_count=1,
         route={
-            "primary_provider": primary.provider, "primary_model": primary.model,
-            "used_provider": primary.provider, "used_model": primary.model,
+            "primary_provider": primary.channel_id, "primary_model": primary.model,
+            "used_provider": primary.channel_id, "used_model": primary.model,
             "fallback_used": False, "fallback_trigger": None,
         },
     )
@@ -860,7 +820,7 @@ async def verify_business_agent_visual_fields(
         "看不清时 read_value=null 且 readability=unreadable。严格按 JSON Schema 输出，每个 target_ref 恰好返回一次。"
     ) + await company_rules("visual-verifier", only_named=True)
     output_schema = _blind_output_schema(targets)
-    request_tools = [_request_source_regions_tool(targets)] if (visual_view_dir is not None and bool(getattr(model_config, "region_tools_enabled", True))) else []
+    request_tools = [_request_source_regions_tool(targets)] if (visual_view_dir is not None and model_config.primary.via_gateway) else []
     request_kwargs: dict[str, Any] = {
         "instructions": instructions,
         "prompt": stable_json(prompt_payload),
@@ -919,7 +879,7 @@ async def verify_business_agent_visual_fields(
     try:
         _, actual = _decode_visual_response(response=response, output_schema=output_schema, targets=targets)
     except BusinessAgentVisualVerificationError as primary_exc:
-        fallback = _visual_provider_config(model_config, fallback=True)
+        fallback = model_config.fallback
         route = model_routes[-1]
         if fallback is None or route.get("fallback_used") is True:
             primary_exc.model_call_count = model_call_count
@@ -930,7 +890,7 @@ async def verify_business_agent_visual_fields(
             raise BusinessAgentVisualVerificationError(str(fallback_exc), category=fallback_exc.category, retryable=fallback_exc.retryable, model_call_count=model_call_count + max(1, int(getattr(fallback_exc, "attempts_used", 0) or 0))) from primary_exc
         model_call_count += 1
         responses.append(response)
-        model_routes[-1] = {**route, "used_provider": fallback.provider, "used_model": fallback.model, "fallback_used": True, "fallback_trigger": "model_contract"}
+        model_routes[-1] = {**route, "used_provider": fallback.channel_id, "used_model": fallback.model, "fallback_used": True, "fallback_trigger": "model_contract"}
         try:
             _, actual = _decode_visual_response(response=response, output_schema=output_schema, targets=targets)
         except BusinessAgentVisualVerificationError as fallback_exc:

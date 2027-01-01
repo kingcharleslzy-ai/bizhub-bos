@@ -1,14 +1,13 @@
 <script setup lang="ts">
+import { Button, TabButtons } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 import ObjectLink from '@bizhub-shared/components/ObjectLink.vue'
-import UiButton from '@/components/ui/UiButton.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import { sayDay, shortDate } from '@/erpnext/documents'
 import { PRIVACY_MASK_TEXT, privacyLocked } from '@/privacyMask'
 import {
-  originBaseLabel, originCutoffText, originExpectedNote, originGroups, originQtyText, originSignedText,
+  originBaseLabel, originCutoffText, originExpectedNote, originGroups, originQtyText as qtyText, originSignedText as signedText,
   type NumberOriginStatement, type OriginBalanceLine, type OriginQuantityLine, type OriginOpenLine,
 } from '@/erpnext/numberOrigin'
 
@@ -26,8 +25,11 @@ const props = defineProps<{
 }>()
 
 // 直接感应全局隐私态，不再依赖父组件手工传参：凡金额单位（元/¥）统一输出定长 ****，涵盖期初、增减、末值与逐笔明细。
-const maskMoney = computed(() => privacyLocked.value && (Boolean(props.statement && 'money' in props.statement && props.statement.money)
-  || /[元¥￥]/.test(props.statement?.unit || '')))
+const isMoney = computed(() => Boolean(props.statement && 'money' in props.statement && props.statement.money) || /[元¥￥]/.test(props.statement?.unit || ''))
+const maskMoney = computed(() => privacyLocked.value && isMoney.value)
+// 金额一律两位小数，和页面上点开前的那个数写法一样；件数、重量最多三位。
+const originQtyText = (qty: number) => qtyText(qty, isMoney.value)
+const originSignedText = (qty: number) => signedText(qty, isMoney.value)
 const num = (text: string) => (maskMoney.value ? PRIVACY_MASK_TEXT : text)
 
 const reads = computed(() => ({ loading: props.loading, error: props.error, data: props.statement, reload: props.reload }))
@@ -49,8 +51,8 @@ const note = computed(() => {
 })
 
 const orders = [
-  { key: 'latest', label: '最新在前' },
-  { key: 'chronological', label: '从底数顺算' },
+  { value: 'latest', label: '最新在前' },
+  { value: 'chronological', label: '从底数顺算' },
 ]
 const order = ref('latest')
 const forward = computed(() => Boolean(balance.value) && order.value === 'chronological')
@@ -116,8 +118,8 @@ watch(() => props.statement, () => { order.value = 'latest' })
 
       <ul v-if="report?.breakdown?.length" class="origin-sum__pieces" aria-label="构成">
         <li v-for="row in report.breakdown" :key="row.key"><span>{{ row.label }}</span><strong>{{ row.money && maskMoney ? PRIVACY_MASK_TEXT : row.text }}</strong>
-          <UiButton v-if="row.href" :href="row.href" target="_blank" rel="noopener">{{ row.action }}</UiButton>
-          <UiButton v-else-if="row.open" variant="link" @click="row.open">{{ row.action }}</UiButton></li>
+          <Button v-if="row.href" variant="ghost" size="xs" :href="row.href" icon-right="lucide-arrow-right">{{ row.action }}</Button>
+          <Button v-else-if="row.open" variant="ghost" size="xs" @click="row.open">{{ row.action }}</Button></li>
       </ul>
 
       <p v-if="note" class="origin-note" role="status">{{ note }}</p>
@@ -137,7 +139,7 @@ watch(() => props.statement, () => { order.value = 'latest' })
         <div class="origin-lines__head">
           <h3>{{ statement.kind === 'forecast' ? '推算依据' : statement.kind === 'report' && !paging ? '最近明细（最多 10 笔）' : '逐笔明细' }}</h3>
           <span v-if="paging" class="origin-muted origin-num" role="status">已列 {{ paging.listed }} / 共 {{ paging.total }} 笔</span>
-          <UiTabs v-if="balance && lines.length" v-model="order" :tabs="orders" aria-label="明细顺序" />
+          <TabButtons v-if="balance && lines.length" v-model="order" :options="orders" aria-label="明细顺序" />
         </div>
         <p v-if="balance && forward" class="origin-lines__base">
           {{ originBaseLabel(balance.base.kind) }} <strong class="origin-num">{{ num(originQtyText(balance.base.qty)) }}</strong><template v-if="balance.base.date">（{{ sayDay(balance.base.date) }}）</template>
@@ -166,7 +168,7 @@ watch(() => props.statement, () => { order.value = 'latest' })
         <p v-else class="origin-muted">{{ statement.kind === 'open' ? '没有未结清的单据。' : statement.kind === 'forecast' ? '原单未注明推算依据。' : '这段时间没有明细。' }}</p>
         <p v-if="moreError" class="origin-note" role="alert">{{ moreError }}</p>
         <div v-if="paging && paging.next != null && more" class="origin-lines__more">
-          <UiButton :disabled="moreLoading" @click="more">{{ moreLoading ? '正在取…' : moreError ? '再取一次' : `继续取（还有 ${paging.total - paging.listed} 笔）` }}</UiButton>
+          <Button variant="outline" size="md" :disabled="moreLoading" @click="more">{{ moreLoading ? '正在取…' : moreError ? '再取一次' : `继续取（还有 ${paging.total - paging.listed} 笔）` }}</Button>
         </div>
       </section>
     </div>
