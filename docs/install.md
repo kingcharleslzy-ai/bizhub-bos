@@ -190,15 +190,16 @@ Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入
    记过账以后，账本不许再改这件货的库存单位，只能另建一件货品。
    下面以**货已到、钱未付**为例。先查供应商和收货仓，缺供应商就核对全称后用 `create_document` 建 `Supplier`。先记下这家供应商的欠款和该仓该货品的库存。各步都在 `/api/v2/` 下做，日期、数量和单价换成实际值。
 
-   1. 用 `POST document/Purchase%20Invoice` 存应付草稿。单价 `rate` 用含税总额除以数量。另做收货单时，应付单不要勾“更新库存”。
+   1. 先为这笔进货生成一个唯一编号（UUID），和原单一起留好。把下面的 `<编号>` 换成它，重试沿用，另一笔进货才换新编号。用 `POST document/Purchase%20Invoice` 存应付草稿。单价 `rate` 用含税总额除以数量。另做收货单时，应付单不要勾“更新库存”。
       ```json
-      {"supplier": "供应商全称", "set_posting_time": 1, "posting_date": "2027-01-05", "update_stock": 0,
+      {"bizhub_source_key": "purchase:<编号>:invoice", "supplier": "供应商全称",
+       "set_posting_time": 1, "posting_date": "2027-01-05", "update_stock": 0,
        "remarks": "今天进货，货款未付", "items": [{"item_code": "货品名", "qty": 20, "uom": "箱", "rate": 135}]}
       ```
    2. 记下返回的单号，把供应商、草稿合计和将要入库的数量、仓库念给老板。等他说“同意”后，用 `POST document/Purchase%20Invoice/<单号>/method/submit`，内容写 `{}`。
-   3. 要入库的，用 `POST method/erpnext.accounts.doctype.purchase_invoice.purchase_invoice.make_purchase_receipt`，内容写 `{"source_name": "<应付单号>"}`。在返回的 `data` 上填 `docstatus: 1`、`set_posting_time: 1`、实际收货日 `posting_date`，把 `set_warehouse` 和每行的 `warehouse` 填成查到的仓库，整张用 `POST document/Purchase%20Receipt` 提交。不入库的跳过这步。
+   3. 要入库的，用 `POST method/erpnext.accounts.doctype.purchase_invoice.purchase_invoice.make_purchase_receipt`，内容写 `{"source_name": "<应付单号>"}`。在返回的 `data` 上把 `bizhub_source_key` 设为 `purchase:<编号>:receipt`，填 `docstatus: 1`、`set_posting_time: 1`、实际收货日 `posting_date`，把 `set_warehouse` 和每行的 `warehouse` 填成查到的仓库，整张用 `POST document/Purchase%20Receipt` 提交。不入库的跳过这步。
 
-   每步都留单号，断线先查原单和关联收货单，查不清就停下，别再开一张。最后回读应付单未付额和该仓的库存（`Bin.actual_qty`）。上例按每箱 5 包算，应付增加 2700 元，库存增加 100 包。
+   每步都留单号，断线后按单号或各自的 `bizhub_source_key` 查应付单和收货单。已提交的别重交，有草稿就继续用原单，查不清就停下。最后回读应付单未付额和该仓的库存（`Bin.actual_qty`）。上例按每箱 5 包算，应付增加 2700 元，库存增加 100 包。
 
 等下载和建账本的时候，每次最多等 2 分钟就看一眼服务器屏幕，装好了马上告诉老板，别让他干等。同一层下载几分钟没动静，安装程序会自己换一个站接着下，先等着；要重来的话先告诉他：下好的不用重下，但密码要再输一次。
 
