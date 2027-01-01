@@ -8,17 +8,16 @@ import frappe
 from frappe.utils import flt
 
 from bizhub_erp.attention_keys import OPENING_DEBT_BOOKED, PROCUREMENT_WATCH, todo_key
-from bizhub_erp.document_change import cancel_payment
 from bizhub_erp.ledger_apply import EXPENSE, _fresh_key, _submit_revision, _sync_todos
 from bizhub_erp.master_apply import full_history_site
 from bizhub_erp.money_common import (
-	_allocations, _company, _note,
-	_put_vat_invoice, _request, _run, _set_payment_allocations, _set_vat_allocations, _set_vat_face_lines,
+	_allocations, _company,
+	_put_vat_invoice, _request, _set_vat_allocations, _set_vat_face_lines,
 	_source_key, held, other_debts, put_payment,
 )
 
 PREFIX = "bizhub:procurement_money"
-INVOICE, RECEIPT, PAYMENT, JOURNAL = "Purchase Invoice", "Purchase Receipt", "Payment Entry", "Journal Entry"
+INVOICE, RECEIPT, JOURNAL = "Purchase Invoice", "Purchase Receipt", "Journal Entry"
 
 
 def _text(value):
@@ -73,15 +72,6 @@ def _archive_masters(supplier, entity):
 				"holders": [{"doctype": "Customer"}, {"doctype": "Supplier"}]})
 		next(row for row in actions if row.get("doctype") == "Supplier")["doc"]["bizhub_party_id"] = number
 	return actions
-
-
-def _supplier_payment(name, *, cancelled=False):
-	if not name or not frappe.db.exists(PAYMENT, name):
-		frappe.throw("找不到这笔供应方付款 " + name)
-	doc = frappe.get_doc(PAYMENT, name, for_update=True, check_permission="read")
-	if doc.payment_type != "Pay" or doc.party_type != "Supplier" or doc.docstatus not in ((1, 2) if cancelled else (1,)):
-		frappe.throw("这笔单不是有效的供应方付款 " + name)
-	return doc
 
 
 def _same_house(supplier):
@@ -212,13 +202,6 @@ def pay_supplier(payload=None):
 	return put_payment(request, "Supplier", supplier, _allocations(request.get("allocations"), "purchase_invoice", "应付单", number=_number), _masters(supplier, request["entity"]))
 
 
-@frappe.whitelist(methods=["POST"])
-def set_payment_allocations(payload=None):
-	request = _request(payload)
-	name = _text(request.get("payment_entry"))
-	return _set_payment_allocations(request, _supplier_payment(name), _allocations(request.get("allocations"), "purchase_invoice", "应付单", number=_number), INVOICE, "付款")
-
-
 def _receipt_candidates(supplier, item_code, window):
 	receipts = frappe.get_all(RECEIPT, filters={
 		"supplier": supplier, "company": _company(), "docstatus": 1, "is_return": 0,
@@ -301,17 +284,6 @@ def purchase_receipt_candidates(payload=None):
 	if not supplier or not item_code:
 		frappe.throw("查未开票收货行要指定供应方和货品")
 	return {"candidates": _receipt_candidates(supplier, item_code, request.get("receipt_match_window"))[:10]}
-
-
-@frappe.whitelist(methods=["POST"])
-def cancel(payload=None):
-	request = _request(payload)
-	doctype, name = request.get("doctype"), _text(request.get("name"))
-	if doctype != PAYMENT:
-		frappe.throw("这里只作废供应方付款；采购单从单据上作废")
-	if _supplier_payment(name, cancelled=True).docstatus == 2:
-		return {"status": "already_done", "docs": {"cancelled": name}, "cancelled": [], "name": name, "summary": f"单据 {name} 已作废"}
-	return _run(request, _note(doctype, name, request.get("basis"), "作废") + cancel_payment(name), f"作废 {name}")
 
 
 @frappe.whitelist(methods=["POST"])

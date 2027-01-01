@@ -388,10 +388,10 @@ def __getattr__(name):
     if name in {"Movement", "NativeAction", "record_movement"}:
         from . import native_fulfillment
         return getattr(native_fulfillment, name)
-    if name in {"AS_ASKED", "NOT_BOOKED", "NeedsAnswer", "Prepared", "ROUNDING_TAIL", "asked_goods", "at_party", "book", "carry_out", "filled", "goods_of", "ledger_party", "record_waybill", "refused", "structure_movement_party"}:
+    if name in {"AS_ASKED", "NOT_BOOKED", "NeedsAnswer", "Prepared", "ROUNDING_TAIL", "asked_goods", "at_party", "book", "carry_out", "companion_goods", "filled", "goods_of", "ledger_party", "record_waybill", "refused", "structure_movement_party"}:
         from . import native_direct
         return getattr(native_direct, name)
     raise AttributeError(name)
 
 
-__all__ += ["AS_ASKED", "Movement", "NOT_BOOKED", "NativeAction", "NeedsAnswer", "Prepared", "ROUNDING_TAIL", "asked_goods", "at_party", "book", "carry_out", "deduct", "filled", "goods_of", "hang_originals", "ledger_party", "refused", "record_movement", "record_returns", "record_waybill", "structure_movement_party"]
+__all__ += ["AS_ASKED", "Movement", "NOT_BOOKED", "NativeAction", "NeedsAnswer", "Prepared", "ROUNDING_TAIL", "asked_goods", "at_party", "book", "carry_out", "companion_goods", "deduct", "filled", "goods_of", "hang_originals", "ledger_party", "refused", "record_movement", "record_returns", "record_waybill", "structure_movement_party"]

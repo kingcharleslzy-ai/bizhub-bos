@@ -8,14 +8,14 @@ import UiFold from '../ui/UiFold.vue'
 import { useSupervisorStore } from '@/composables/useSupervisorStore'
 import { actionError, attentionLine, readable, reviewActionOf, type AttentionItem, type useAttentionBoard } from '@/erpnext/attention'
 import { eventFromAttention } from '@/erpnext/eventCard'
-import { bookable, tellDuty } from '@/erpnext/handover'
-import { erpnextBoot } from '@/erpnext/session'
+import { holderOf, tellDuty } from '@/erpnext/handover'
+import { pageWrite } from '@/erpnext/session'
 import { privacyLocked } from '@/privacyMask'
 import { canAccessPath } from '@/stores/auth'
 
 const props = defineProps<{ board?: ReturnType<typeof useAttentionBoard> | null; workbench: string }>()
 const { assistant, busy: asking } = useSupervisorStore()
-const shown = computed(() => props.board && !assistant.value && !privacyLocked.value && erpnextBoot.value?.bizhub_page_write && canAccessPath(props.workbench))
+const shown = computed(() => props.board && !assistant.value && !privacyLocked.value && pageWrite.value && canAccessPath(props.workbench))
 const items = computed(() => (shown.value ? props.board!.pending.value : []))
 const picked = ref('')
 const current = computed(() => items.value.find(item => item.key === picked.value) || items.value[0])
@@ -76,7 +76,7 @@ async function answer(item: AttentionItem, text: string) {
           </form>
           <Button v-else variant="ghost" size="xs" :disabled="busy" @click="writing = true">自己写一句</Button>
         </template>
-        <UiFold v-if="bookable(item, question(item)) && reviewActionOf(item)" title="在这里直接办：按原样入账、改了再记、不入账" :open="!question(item)">
+        <UiFold v-if="(item.waiting || question(item)) && !holderOf(item)?.duty && reviewActionOf(item)" title="查看待审和处理方式" :open="!question(item)">
           <AttentionReviewEntry :item-key="reviewActionOf(item)!.key" @settled="own = item.key; board!.reload()" />
         </UiFold>
         <Button variant="ghost" size="xs" :route="{ path: workbench, query: { sel: item.key } }" icon-right="lucide-arrow-right">看原件、换个办法，到工作台办</Button>

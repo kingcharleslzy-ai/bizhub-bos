@@ -1,4 +1,4 @@
-"""微信消息采集 API — 来源更正与原图流式读取."""
+"""微信消息采集 API — 原图流式读取."""
 
 import base64
 import asyncio
@@ -12,15 +12,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from backend.modules.platform.agent_attention.public import get_business_history_session
-from ..schemas.wechat import (
-    BusinessSourceCorrectionPreviewAction,
-    BusinessSourceCorrectionPreviewOut,
-    BusinessSourceCorrectionApplyAction,
-    BusinessSourceCorrectionApplyOut,
-)
 from ..config import settings
 from backend.modules.platform.agent_runtime.local_image_normalize_service import (
     convert_hevc_bytes_to_jpeg_bytes,
@@ -29,29 +20,15 @@ from backend.modules.platform.agent_runtime.local_image_normalize_service import
 from backend.modules.platform.evidence.public import media_delivery_policy
 from backend.modules.platform.evidence.image_preview_cache_service import load_cached_preview, prepare_browser_preview, store_cached_preview
 from backend.modules.platform.evidence.live_media_resolver import resolve_live_media_path_async
-from ..kernel.runtime.public import DocumentKernelError, resolve_runtime_path, stable_runtime_data_root
+from ..kernel.runtime.public import resolve_runtime_path, stable_runtime_data_root
 from backend.modules.platform.source_ingress.public import message_store
 from backend.modules.platform.source_ingress.message_image_local_cache_service import MESSAGE_IMAGE_CACHE_DIR
 from backend.modules.platform.source_ingress.public import SourceMessage
-from backend.modules.platform.source_ingress.wechat_workbench_service import (
-    ensure_workbench_review,
-    refresh_wechat_presentations_for_sources_safely,
-)
-from .auth import (
-    current_authenticated_actor,
-    require_media_auth_from_request,
-)
-from backend.modules.platform.agent_runtime.business_agent_source_correction_service import (
-    BusinessAgentSourceCorrectionError,
-    apply_source_correction,
-    preview_source_correction,
-)
+from .auth import require_media_auth_from_request
 from backend.modules.platform.agent_runtime.public import review_todo_store
 
 
 logger = logging.getLogger(__name__)
-
-router = APIRouter(prefix="/api/wechat", tags=["wechat"])
 
 # 独立 router：图片端点自行处理认证（Authorization header 或 HttpOnly cookie）
 _security = HTTPBearer(auto_error=False)
@@ -218,73 +195,6 @@ async def _read_path_bytes_async(path: Path) -> bytes:
 
 async def _read_path_base64_async(path: Path) -> str:
     return base64.b64encode(await _read_path_bytes_async(path)).decode()
-
-
-async def _open_source_correction_review(db: AsyncSession, message_id: int, record_type: str, reason: str) -> None:
-    await ensure_workbench_review(
-        db, message_id=message_id, suggested_type=record_type,
-        suggested_data_json=json.dumps({"_review_reason": reason, "source_message_ids": [message_id]},
-                                       ensure_ascii=False),
-    )
-
-
-@router.post(
-    "/source-corrections/preview",
-    response_model=BusinessSourceCorrectionPreviewOut,
-)
-async def preview_business_source_correction(
-    action: BusinessSourceCorrectionPreviewAction,
-    db: AsyncSession = Depends(get_business_history_session),
-):
-    """Preview a source correction and refer a native permission denial to the workbench."""
-
-    try:
-        result = await preview_source_correction(
-            db,
-            message_id=action.source_message_id,
-            record_type=action.record_type,
-            edited_payload=action.edited_payload,
-            reviewer=current_authenticated_actor() or "admin",
-        )
-    except BusinessAgentSourceCorrectionError as exc:
-        raise HTTPException(400, detail=str(exc)) from exc
-    except DocumentKernelError as exc:
-        if exc.code != "migrated_document_permission_denied":
-            raise
-        await db.rollback()
-        await _open_source_correction_review(db, action.source_message_id, action.record_type, exc.detail)
-        raise HTTPException(400, detail=exc.detail) from exc
-    return BusinessSourceCorrectionPreviewOut(**result)
-
-
-@router.post(
-    "/source-corrections/apply",
-    response_model=BusinessSourceCorrectionApplyOut,
-)
-async def apply_business_source_correction(
-    action: BusinessSourceCorrectionApplyAction,
-    db: AsyncSession = Depends(get_business_history_session),
-):
-    """Consume one fresh preview token, then apply and read back the Owner."""
-
-    try:
-        result = await apply_source_correction(
-            db,
-            correction_token=action.correction_token,
-            authenticated_actor=current_authenticated_actor() or "admin",
-        )
-    except BusinessAgentSourceCorrectionError as exc:
-        await db.rollback()
-        if exc.review_source is not None:
-            message_id, record_type = exc.review_source
-            await _open_source_correction_review(db, message_id, record_type, str(exc))
-        raise HTTPException(409, detail=str(exc)) from exc
-    await db.commit()
-    await refresh_wechat_presentations_for_sources_safely(
-        db,
-        source_ids=[int(result.get("source_message_id") or 0)],
-    )
-    return BusinessSourceCorrectionApplyOut(**result)
 
 
 @image_router.get("/messages/{message_id}/image", summary="获取图片消息的原图")

@@ -58,7 +58,7 @@ from .business_agent_registry import (
 
 from .prepared_owner_execution import (ExecutionAuthorization, OwnerPlan, OwnerEffect, VerifiedReadback, PreparedOwnerExecutionError, execute_prepared_owner)
 from .read_decision_store import DecisionRecord, get_decision
-from .review_todo_store import MailReview, WechatReview, get_wechat_review, list_reviews, save_review
+from .review_todo_store import AnsweredReviewOperation, MailReview, WechatReview, get_wechat_review, list_reviews, save_review
 
 
 logger = logging.getLogger(__name__)
@@ -362,14 +362,15 @@ def _human_decision_payload(
 
 
 class _PreparedHumanOwner:
-    def __init__(self, db, candidate, plan):
+    def __init__(self, db, candidate, plan, operation):
+        self.operation = operation
         self.db, self.candidate, self.plan = db, candidate, plan
 
     async def preview(self):
         return self.plan
 
     async def apply(self, plan):
-        operation = self.db.info.get("answered_review_operation")
+        operation = self.operation
         if operation is not None:
             await operation.owner_will_write(plan, self.candidate)
         result = await apply_owner_command(self.db, candidate=self.candidate, preview=plan.preview)
@@ -389,6 +390,7 @@ async def apply_human_candidate_once(
     preview: OwnerPreviewV1,
     reviewer: str,
     original_decision_id: str,
+    operation: AnsweredReviewOperation | None = None,
 ) -> tuple[
     DecisionRecord,
     OwnerPreviewV1,
@@ -406,7 +408,7 @@ async def apply_human_candidate_once(
         original_decision_id=original_decision_id,
     ), preview.status, preview.preview_token, preview.command_hash, preview,
         non_write_readback)
-    owner = _PreparedHumanOwner(db, candidate, plan)
+    owner = _PreparedHumanOwner(db, candidate, plan, operation)
     try:
         execution = await execute_prepared_owner(journal=decision_journal(db), owner=owner,
             authorization=ExecutionAuthorization("confirmed", f"human_review:{reviewer}", f"human_review:{reviewer}", preview.preview_token),
@@ -415,10 +417,10 @@ async def apply_human_candidate_once(
         if (asked := exc.rejected_preview) is None:
             raise
         # 写的时候才问出来的，什么都没写进账：照那句问话落成待审卡，这次答复的凭据回到起点。再预览一遍未必看得到它，会把人的答复整个退掉（#5224）。
-        if operation := db.info.get("answered_review_operation"):
+        if operation is not None:
             await operation.restart()
         return await apply_human_candidate_once(db, candidate=candidate, preview=asked, reviewer=reviewer,
-                                                original_decision_id=original_decision_id)
+                                                original_decision_id=original_decision_id, operation=operation)
     except PreparedOwnerExecutionError as exc:
         if exc.code == "owner_apply_non_applied":
             raise BusinessAgentManualReviewError(f"human_owner_apply_status_invalid:{exc.effect.status}") from exc
@@ -537,6 +539,12 @@ async def answered_owner_written(db, *, receipt) -> bool | None:
     return {"duplicate": True, "ready": False}.get(current.status)
 
 
+def _decision_changes(decision):
+    """原样答复用待审保存的原预览。老待审没有锁，仍能认回和新建，不能据此改旧单。"""
+    original = _decision_json(decision).get("owner_preview") or {}
+    return (original.get("preview_result") or {}).get("document_changes") or None
+
+
 async def apply_human_candidate_through_owner(
     db: AsyncSession,
     *,
@@ -545,33 +553,25 @@ async def apply_human_candidate_through_owner(
     original_decision_id: str,
     target_wechat_review_id: int | None = None,
     reassigned_from: DecisionRecord | None = None,
-    not_reproducible_code: str = "human_owner_state_change_not_reproducible",
+    expected_changes: list | None,
+    operation: AnsweredReviewOperation | None = None,
 ) -> HumanOwnerOutcome:
-    """Preview, apply once, re-preview once on Owner drift, project a block.
-
-    Shared by every human/verified review terminal so the stale-preview retry
-    and the still-blocked Review projection have one implementation.
-    """
-
-    previous = None
-    for attempt in range(2):
-        preview = await preview_owner_command(db, candidate=candidate)
-        # 另一条消息的待核不能写回原卡。还没通过时就留在原卡重选，不先作废原决定。
-        if reassigned_from is not None and preview.status == "blocked":
-            return HumanOwnerOutcome(reassigned_from, preview, None, {
-                "status": "still_blocked", "decision_id": original_decision_id, "risks": list(preview.risks)})
-        if previous is not None and previous == preview.preview_token:
-            raise BusinessAgentManualReviewError(not_reproducible_code)
-        try:
-            decision, final_preview, readback = await apply_human_candidate_once(
-                db, candidate=candidate, preview=preview, reviewer=reviewer,
-                original_decision_id=original_decision_id,
-            )
-            break
-        except BusinessAgentOwnerStateChanged:
-            if attempt:
-                raise
-            previous = preview.preview_token
+    """只提交这一版。原单或连带单据变化时交回待审，不能替人同意新版本。"""
+    preview = await preview_owner_command(db, candidate=candidate)
+    if reassigned_from is not None and preview.status == "blocked":
+        return HumanOwnerOutcome(reassigned_from, preview, None, {
+            "status": "still_blocked", "decision_id": original_decision_id, "risks": list(preview.risks)})
+    # 首次答复才算得出的挂票、补运单等联动由写账入口核这次试办版本。同源原单更正须有原预览。
+    proof = preview.preview_result or {}
+    if (expected_changes is not None or proof.get("reviewed_documents")) and (expected_changes or []) != proof.get("document_changes", []):
+        raise BusinessAgentManualReviewError("原单或连带单据已变化，请重新预览")
+    try:
+        decision, final_preview, readback = await apply_human_candidate_once(
+            db, candidate=candidate, preview=preview, reviewer=reviewer,
+            original_decision_id=original_decision_id, operation=operation,
+        )
+    except BusinessAgentOwnerStateChanged as exc:
+        raise BusinessAgentManualReviewError("单据已变化，请重新预览") from exc
     if decision.action != "review":
         return HumanOwnerOutcome(decision, final_preview, readback)
     projection_kwargs: dict[str, Any] = {}
@@ -852,6 +852,8 @@ async def apply_business_agent_review_edit(
     source_correction_candidate: CompiledCandidateV1 | None = None,
     answer_recovery_context: dict[str, Any] | None = None,
     answered_review_action: dict[str, Any] | None = None,
+    expected_changes: list | None = None,
+    operation: AnsweredReviewOperation | None = None,
 ) -> dict[str, Any]:
     """Apply one human correction without the retired generic review writer."""
 
@@ -878,7 +880,8 @@ async def apply_business_agent_review_edit(
         candidate=candidate,
         reviewer=reviewer,
         original_decision_id=original_decision.decision_id,
-        target_wechat_review_id=int(review.id),
+        target_wechat_review_id=int(review.id), operation=operation,
+        expected_changes=_decision_changes(original_decision) if expected_changes is None else expected_changes,
         reassigned_from=original_decision if int(message.id) not in source_rows else None,
     )
     if outcome.still_blocked is not None:
@@ -1083,6 +1086,7 @@ async def apply_workbench_manual_edit(
     reviewer: str,
     terminal_review_status: str = "approved",
     authenticated_actor: str | None = None,
+    expected_changes: list,
 ) -> dict[str, Any]:
     """Compile a user-authored workbench edit into a fresh Decision.
 
@@ -1164,9 +1168,7 @@ async def apply_workbench_manual_edit(
             or f"manual-workbench-review:{review.id}"
         ),
         target_wechat_review_id=int(review.id),
-        not_reproducible_code=(
-            "manual_workbench_owner_state_change_not_reproducible"
-        ),
+        expected_changes=expected_changes,
     )
     if outcome.still_blocked is not None:
         return outcome.still_blocked
@@ -1287,6 +1289,7 @@ async def _apply_mail_business_agent_review_edit(
         candidate=candidate,
         reviewer=reviewer,
         original_decision_id=original_decision.decision_id,
+        expected_changes=_decision_changes(original_decision),
     )
     if outcome.still_blocked is not None:
         return outcome.still_blocked

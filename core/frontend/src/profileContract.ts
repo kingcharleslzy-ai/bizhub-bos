@@ -81,6 +81,12 @@ export type ViewSource =
       limit: number
     })
 
+export type CustomerPage = {
+  layout: string
+  columns: { source: string; field: string; label: string; unit: string }[]
+  sources: (ViewSource & { doctype: string; group: string; date: string; document?: string; status?: string; stages?: string[] })[]
+}
+
 export type ViewCatalogEntry = {
   view_id: string
   title: string
@@ -103,6 +109,7 @@ export type ViewCatalogEntry = {
   parent_view_id?: string
   datasets?: string[]
   sources?: ViewSource[]
+  page?: CustomerPage
 }
 
 export type ColumnFormat = 'int' | 'decimal2' | 'percent' | 'date' | 'month' | 'datetime' | 'text'

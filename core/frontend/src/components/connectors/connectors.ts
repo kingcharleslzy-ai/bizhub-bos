@@ -1,7 +1,8 @@
 // 连接器页的数：叫什么、怎么接、断了怎么办，读各应用自己的登记（账本 bizhub_erp.connectors）；
 // 通不通问后台；钥匙谁填的问后台，只有管理员读得到。插件页也从这里取，不另写一份名单。
 import { computed } from 'vue'
-import { call } from 'frappe-ui'
+import { desktopRead } from '@/readStorage'
+import { useCall } from 'frappe-ui'
 import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { getAgentChannels, getWebKeys, liveRead, setConnectorSwitch, type AgentChannel, type WebKey } from '../../api'
 import { closedPages } from '../../erpnext/session'
@@ -45,8 +46,8 @@ export async function turn({ about, row }: Live, enabled: boolean) {
 export function useConnectors() {
   const status = liveRead('/api/ops/external-sync/status')
   const reads = {
-    list: useReadResource({ key: 'connector-list', fetcher: () => call<Connector[]>('bizhub_erp.connectors.listing') }),
-    status: useReadResource({ key: () => status.key, fetcher: status.fetcher }),
+    list: useCall<Connector[]>({ url: '/api/v2/method/bizhub_erp.connectors.listing', ...desktopRead('desktop-connector-list') }),
+    status: useReadResource({ key: () => status.key, fetcher: status.fetcher, background: true, readOptions: { ttlMs: 0 } }),
     channels: useReadResource({ key: 'agent-channels', fetcher: getAgentChannels, background: true }),
     // 不是管理员读不到这一份，就不去要；填写、试一下、停用跟着不出现。
     keys: useReadResource({ key: 'web-keys', fetcher: getWebKeys, enabled: () => deskRole.value === 'System Manager', background: true }),
@@ -61,6 +62,7 @@ export function useConnectors() {
     const use = [...new Set(uses.value.filter(item => item.connector === about.key).map(item => item.what))].join('、')
     const same = { about, use, row, key, channel }
     if (about.built_in) return { ...same, state: 'ok', status: '自带', note: '' }
+    if (about.block !== 'model' && !hub.value) return { ...same, state: 'waiting', status: reads.status.error.value ? '状态没读到' : '读取中', note: '' }
     if (about.block !== 'model') return { ...same, state: row?.state ?? 'empty', status: row?.status_zh ?? '还没接', note: row?.note ?? '' }
     if (!channel) return { ...same, state: 'waiting', status: '正在看通不通', note: '' }
     if (channel.status === 'ok') return { ...same, state: 'ok', status: channel.status_zh, note: '' }
@@ -68,10 +70,9 @@ export function useConnectors() {
     return { ...same, state: 'error', status: '断了', note: channel.detail_zh }
   }
   const items = computed(() => {
-    if (!hub.value) return []
-    const listed = reads.list.data.value ?? []
+    const listed = reads.list.data ?? []
     // 后台报了、哪个应用都没登记的，照样摆出来，免得断了没人看见。
-    const strays = hub.value.connectors.filter(row => !listed.some(about => about.key === row.key)).map((row): Connector => (
+    const strays = (hub.value?.connectors ?? []).filter(row => !listed.some(about => about.key === row.key)).map((row): Connector => (
       { key: row.key, name: row.label, badge: row.label.slice(0, 1), block: 'plugin', line: '', gain: row.label }))
     return [...listed, ...strays].map(live).filter(item => item.row || !item.about.only_when_present)
   })
@@ -79,11 +80,12 @@ export function useConnectors() {
     items,
     uses,
     admin: computed(() => Boolean(reads.keys.data.value)),
-    loading: computed(() => reads.list.initialLoading.value || reads.status.initialLoading.value),
+    loading: computed(() => reads.list.loading && !reads.list.data),
     // 后两份在后台读：流程卡要等它们回了（读不到也算回了）才说得准接没接、能不能填。
     settled: computed(() => [reads.channels, reads.keys].every(read => read.data.value || read.error.value)),
-    failed: computed(() => (!reads.list.data.value || !reads.status.data.value) && Boolean(reads.list.error.value || reads.status.error.value)),
-    refresh: () => Promise.all([reads.status.refresh(), reads.channels.refresh(), reads.keys.refresh()]),
+    status: reads.status,
+    failed: computed(() => !!reads.list.error && !reads.list.data),
+    refresh: () => Promise.all([reads.list.reload(), reads.status.refresh(), reads.channels.refresh(), reads.keys.refresh()]),
   }
 }
 export type Connectors = ReturnType<typeof useConnectors>

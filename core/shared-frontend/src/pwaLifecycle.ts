@@ -719,8 +719,6 @@ export function setupPwaLifecycle(options: PwaLifecycleOptions) {
       worker.addEventListener('statechange', () => {
         if (worker.state === 'installed' && navigator.serviceWorker.controller) {
           showWaitingUpdate(registration)
-        } else if (worker.state === 'installed' && navigator.onLine) {
-          showStatusNotice('已可离线打开')
         }
       })
     }

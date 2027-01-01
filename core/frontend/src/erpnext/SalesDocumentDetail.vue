@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 import { OBJECT_PROFILE_LABELS } from '@bizhub-desktop-profile/pageConfig'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import { sayVatBusinessClassification, useVatDetailClassification, type VatClassifiedRow, type VatLedgerRow } from '@/erpnext/write/nativeDocOps'
@@ -163,17 +164,14 @@ const show = (value?: string) => value ? vatNumber(value) : value
           </dl>
           <section v-if="doc.doc.items?.length">
             <h3>货品明细</h3>
-            <table class="sales-lines">
-              <thead><tr><th>货品及规格</th><th>数量</th><th>单价</th><th>金额</th></tr></thead>
-              <tbody>
+            <DataViewTable class="sales-lines" :headers="['货品及规格', '数量', '单价', '金额']">
                 <tr v-for="item in doc.doc.items" :key="item.name">
                   <td>{{ item.item_name }}<small v-if="humanRemarks(item.description) && humanRemarks(item.description) !== item.item_name">{{ humanRemarks(item.description) }}</small></td>
                   <td><span class="line-label">数量 </span>{{ fmtNumber(Number(item.qty), 3, 'NaN') }} {{ sayUom(item.uom) }}</td>
                   <td><span class="line-label">单价 </span>{{ item.rate == null ? '—' : money(Number(item.rate)) }}</td>
                   <td>{{ item.amount == null ? '—' : money(Number(item.amount)) }}</td>
                 </tr>
-              </tbody>
-            </table>
+            </DataViewTable>
           </section>
           <section v-if="mobileSale" class="m-sale">
             <dl>
@@ -280,11 +278,11 @@ const show = (value?: string) => value ? vatNumber(value) : value
 .sales-document .shipment-link { max-width: 100%; height: auto; min-height: 24px; white-space: normal; text-align: start; }
 .shipment-link :deep(.truncate) { white-space: normal; }
 .mobile-surface .sales-document .shipment-link { min-height: 44px; }
-.sales-lines :is(th, td):not(:first-child) { text-align: right; }
+.sales-lines :deep(:is(th, td):not(:first-child)) { text-align: right; }
 .line-label { display: none; }
 @container sales-document (max-width: 500px) {
-  .sales-lines, .sales-lines tbody { display: block; min-width: 0; }
-  .sales-lines thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+  .sales-lines, .sales-lines :deep(tbody) { display: block; min-width: 0; }
+  .sales-lines :deep(thead) { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
   .sales-lines tr {
     display: grid;
     grid-template-columns: minmax(0, 1fr) fit-content(55%);

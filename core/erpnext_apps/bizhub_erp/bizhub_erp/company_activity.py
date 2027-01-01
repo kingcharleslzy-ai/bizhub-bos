@@ -383,8 +383,8 @@ def _line_facts(row):
 def _received(row):
 	"""采购收货、委外回库的官方栏位分良品（``qty``）、次品（``rejected_qty``）和实收：有次品才带，没有的行照旧。
 
-	为什么：只带良品数，页面上 330 片写成 303 片，所有者以为次品没登记（12-24，#4863）。委外回库的单价官方把次品的
-	加工费也摊到良品上（10 元变 10.891089），给人看的照加工方的价：每片加工费 × 实收。"""
+	只显示良品数容易让人误以为次品漏登。委外回库时，账本把次品的加工费也摊到良品上。
+	展示给用户时按加工方报价计算，每片加工费 × 实收。"""
 	facts = {}
 	if row.get("rejected_qty"):
 		facts = {key: row.get(key) for key in ("received_qty", "rejected_qty", "warehouse", "rejected_warehouse")}
@@ -838,6 +838,9 @@ def _causes(items) -> list:
 
 	为什么只认这一格：以前按种类、日期、客户、来源文字各写一条合并规则，换一批单又得再写一条（所有者 12-28）。
 	不看种类、往来方、金额、时间远近，也不比文字；没写来由的对账见 ``_squared_up``。"""
+	# 空集合会让原生查询仍扫描修改记录和消息；没有行就没有要追的来由。
+	if not items:
+		return []
 	own = [tuple(ref.split(":", 2)[1:]) if (ref := next(iter(item["evidence_refs"]), "")).startswith("erpnext:") else ("", item["activity_ref"]) for item in items]
 	home = {}  # 指着并进这一行的货单、或指着它改单重开前那张的，都算指着这一行
 	for item, key in zip(items, own):
@@ -857,7 +860,7 @@ def _causes(items) -> list:
 			why[key] = _cause(data)
 	why.update({key: item["cause"] for item, key in zip(items, own) if item.get("cause")})
 	told = {key: item["source_keys"][0] for item, key in zip(items, own) if item.get("source_keys")}
-	letters = dict(frappe.get_all("Communication", fields=["bizhub_source_key", "name"], filters={"bizhub_source_key": ["in", sorted(set(told.values()))]}, as_list=True))
+	letters = dict(frappe.get_all("Communication", fields=["bizhub_source_key", "name"], filters={"bizhub_source_key": ["in", sorted(set(told.values()))]}, as_list=True)) if told else {}
 	ends = []
 	for key in own:
 		seen = {key}

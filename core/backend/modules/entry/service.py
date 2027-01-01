@@ -413,7 +413,8 @@ async def order_preview(erp, *, company: str, doctype: str, name: str) -> dict:
         blockers.append("没写交期")
     if doctype == "Purchase Order" and not doc.get("schedule_date"):
         blockers.append("没写到货日期")
-    if settings.manual_entry_strip_taxes and (doc.get("taxes") or doc.get("taxes_and_charges")):
+    if (doc.get("taxes") or doc.get("taxes_and_charges")) and not await erp.read_method_get(
+            "bizhub_erp.vat_split.order_taxes", doctype=doctype, name=name):
         blockers.append("本企业收入不拆税，草稿上不要带税表")
     meta = await erp.doctype_meta(doctype)
     for field in meta.get("fields") or []:

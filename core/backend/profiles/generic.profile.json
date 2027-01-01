@@ -13,7 +13,6 @@
     "platform.message_operations",
     "platform.operations",
     "platform.source_ingress",
-    "platform.workflow",
     "trade_core",
     "master_data",
     "inventory",
@@ -76,12 +75,6 @@
       "module": "backend.modules.platform.operations.public",
       "module_id": "platform.operations",
       "symbol": "ops_router"
-    },
-    {
-      "dependency": "management:messages",
-      "module": "backend.modules.platform.source_ingress.public",
-      "module_id": "platform.source_ingress",
-      "symbol": "wechat_router"
     },
     {
       "dependency": "none",

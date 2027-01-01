@@ -19,6 +19,7 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Iterable, Mapping
 
 from .contracts import PRODUCT_PURPOSE, is_native_id, native_id
+from .matching import normalize_identity
 from .public import MasterDataError
 
 if TYPE_CHECKING:
@@ -315,37 +316,41 @@ class NativeMasterWriter:
         它以前并进来的老编号挂进继任那家的老主档编号子表；叫法挪到继任那家；补角色；要记旧名就记成继任的叫法。"""
         source, target = int(plan["source"]["id"]), int(plan["target"]["id"])
         target_name = plan["target"]["canonical_name"]
-        target_docs = dict(self.party_docs(target))
-        source_docs = self.party_docs(source)
+        versions = plan["versions"]
+        target_docs = {kind: row[0] for kind, row in versions["target"].items()}
         # 合并按档名办；把已有的正式号连同历史来源一起带过去，不得保存未发号档的临时引用。
         carried = [{"ref_table": "business_parties", "ref_id": ref_id}
                    for ref_id in (source, *self.source.merged_numbers(source)) if not is_native_id(ref_id)]
-        main_tax = self.main_tax_id(target)
+        target_tax = self.main_tax_id(target)
+        main_tax = target_tax or self.main_tax_id(source)
+        review = {"versions": versions, "source_number": source}
         brought = set()
-        for doctype, name in source_docs:
+        for doctype, (name, _) in versions["source"].items():
             kept = target_docs.get(doctype)
             if kept:
-                self.add({"op": "master_rename", "doctype": doctype, "name": name, "new_name": kept, "merge": True})
+                self.add({"op": "master_rename", "doctype": doctype, "name": name, "new_name": kept, "merge": True, **review})
             else:
                 # 继任那家原来没有这一边的档：把并掉那家的档改名过去当继任那家的，编号改成继任的。
                 kept = target_name
                 brought.add(doctype)
-                self.add({"op": "master_rename", "doctype": doctype, "name": name, "new_name": kept})
+                self.add({"op": "master_rename", "doctype": doctype, "name": name, "new_name": kept, **review})
                 self.add({"op": "set", "doctype": doctype, "name": kept,
                           "values": {"bizhub_party_id": self.numbered(target), "tax_id": main_tax}})
                 self.rows(doctype, kept, "bizhub_aliases",
                           remove=self.origin_children(doctype, name, "tax_id"))
             self.rows(doctype, kept, "bizhub_master_refs", add=carried, match=("ref_table", "ref_id"))
         for doctype, name in target_docs.items():
-            if not any(doctype == d for d, _ in source_docs):
+            if main_tax and not target_tax:
+                self.add({"op": "set", "doctype": doctype, "name": name, "values": {"tax_id": main_tax}})
+            if doctype not in versions["source"]:
                 self.rows(doctype, name, "bizhub_master_refs", add=carried, match=("ref_table", "ref_id"))
         # 叫法：挪过去的挂到继任原有的档（并掉那家的档并进去后它自己的叫法行随档没了）。
-        moving = {int(move["id"]) for move in plan["alias_moves"] if move["action"] == "move"}
+        old_name = normalize_identity(plan["source"]["canonical_name"])
         moved = [self.alias_row("party", alias["alias_name"], alias.get("origin") or "", alias["normalized_alias"],
                                 alias.get("confirmed_at"))
                  for alias in self.source.entity_aliases("party", source)
-                 if int(alias["id"]) in moving and alias["alias_status"] == "confirmed"]
-        if plan["remember_source_as_alias"]:
+                 if alias["alias_status"] == "confirmed" and (versions["remember"] or alias["normalized_alias"] != old_name)]
+        if versions["remember"]:
             moved.append(self.alias_row("party", plan["source"]["canonical_name"], f"party_merge:{source}->{target}"))
         own = {self.policy.normalize_alias("party", target_name)}
         moved = [row for row in moved if row["normalized_alias"] not in own]

@@ -14,6 +14,7 @@ import UiPageHeader from '../components/ui/UiPageHeader.vue'
 import UiStatRow from '../components/ui/UiStatRow.vue'
 import { groupByMonth } from '../composables/useMonthFold'
 import type { PresentSpec } from '../dataView'
+import { retain } from '@/readStorage'
 import ReadBlock from '../erpnext/ReadBlock.vue'
 import SalesDocumentDetail from '../erpnext/SalesDocumentDetail.vue'
 import VatDocumentForm from '../erpnext/write/VatDocumentForm.vue'
@@ -27,7 +28,7 @@ import {
 import { SYSTEM_COPY, fileHref, ledgerYears, siteToday as today, useDocumentFiles, useEarliestYear, useScopedRead } from '@/erpnext/documents'
 import { includesSearch, salesDocLabel, yearRange, type SalesDocType } from '../erpnext/sales'
 import { formatDecimalMoney as money } from '@/utils/salesDisplay'
-import { erpnextBoot } from '../erpnext/session'
+import { pageWrite } from '../erpnext/session'
 import '../erpnext/sales-ledger.css'
 
 const route = useRoute()
@@ -38,14 +39,15 @@ const earliestYear = useEarliestYear('VAT Invoice', 'posting_date', { direction:
 // 年份只列有数据的（从最早一张销项发票那年起），放筛选行最右（12-09 从页头挪来，原“今年／去年／更早”滑块换成下拉，省出一行的地方）。
 const years = computed(() => ledgerYears(siteYear.value, earliestYear.value, year.value))
 const year = computed(() => /^\d{4}$/.test(String(route.query.year || '')) ? Number(route.query.year) : siteYear.value)
-const vat = useVatLedger('销项', () => year.value)
+const ledger = useVatLedger('销项', () => year.value)
+const vat = useScopedRead(() => String(year.value), () => ledger.value && retain(ledger.value, ['vat', '销项', year.value]))
 const files = useScopedRead(() => '', () => useDocumentFiles('VAT Invoice', undefined, 'sales'))
 const withOriginal = computed(() => new Set(files.value?.data?.filter((file) => fileHref(file) && !SYSTEM_COPY.test(file.file_name)).flatMap((file) => file.attached_to_name ? [file.attached_to_name] : [])))
 const query = ref(String(route.query.q || ''))
 watch(() => route.query.q, (value) => { query.value = String(value || '') })
 
-const allRows = computed<VatClassifiedRow[]>(() => vat.value?.rows || [])
-const vatReady = computed(() => Boolean(vat.value?.ready))
+const allRows = computed<VatClassifiedRow[]>(() => vat.value?.data || [])
+const vatReady = computed(() => Boolean(vat.value?.data))
 const activeState = computed(() => normalizeVatStateParam(String(route.query.state || '')))
 const activeLabel = computed(() => String(route.query.label || '').trim())
 const rowLabelKey = (row: VatClassifiedRow) => String(row.bizhub_business_classification || '').trim() || '未标'
@@ -147,7 +149,7 @@ function clearFilters() {
   <div class="desktop-sales-page">
     <UiPageHeader title="销项发票">
       <template #actions>
-        <Button v-if="erpnextBoot?.bizhub_page_write" variant="solid" size="md" @click="registering = true">登记发票</Button>
+        <Button v-if="pageWrite" variant="solid" size="md" @click="registering = true">登记发票</Button>
       </template>
     </UiPageHeader>
     <UiStatRow v-if="vatReady" label="发票汇总" class="desktop-sales-strip">

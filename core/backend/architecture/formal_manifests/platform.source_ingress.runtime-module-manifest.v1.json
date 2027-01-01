@@ -45,16 +45,6 @@
       },
       {
         "method": "POST",
-        "path": "/api/wechat/source-corrections/apply",
-        "surface_id": "management_api"
-      },
-      {
-        "method": "POST",
-        "path": "/api/wechat/source-corrections/preview",
-        "surface_id": "management_api"
-      },
-      {
-        "method": "POST",
         "path": "/wecom/archive/callback",
         "surface_id": "management_api"
       },

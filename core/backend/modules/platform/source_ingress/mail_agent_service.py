@@ -980,66 +980,58 @@ async def mail_agent_consumer_loop(
         consumer_interval_seconds=require_mail_channel_profile().consumer_interval_seconds(), consumer_lock=_consumer_lock,
     )
     await asyncio.sleep(40)
-    from backend.modules.platform.agent_runtime.public import schedule_review_explanation_backfill
     from backend.modules.platform.message_operations.public import closed_by_plugins
-    explanation_task = None
-    try:
-        while True:
-            if spec.label in closed_by_plugins("agents"):  # 带它来的插件关着
-                await asyncio.sleep(interval)
-                continue
-            explanation_task = schedule_review_explanation_backfill(explanation_task, agent_name=require_mail_channel_profile().semantic_role)
-            sleep_seconds = float(interval)
-            try:
-                async with async_session() as db:
-                    backoff = await group_agent_backoff_snapshot(
-                        db=db,
-                        spec=spec,
-                    )
-                if backoff["backoff_active"]:
-                    await asyncio.sleep(
-                        min(
-                            float(interval),
-                            max(
-                                30.0,
-                                float(backoff.get("retry_after_seconds") or 0.0),
-                            ),
-                        )
-                    )
-                    continue
-                if _consumer_lock.locked():
-                    await asyncio.sleep(min(float(interval), 30.0))
-                    continue
-                async with _consumer_lock:
-                    async with async_session() as db:
-                        await run_mail_agent_once(db, limit=50)
-                    async with async_session() as db:
-                        await record_group_agent_attempt(
-                            db=db,
-                            spec=spec,
-                            error=None,
-                        )
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                try:
-                    async with async_session() as db:
-                        backoff = await record_group_agent_attempt(
-                            db=db,
-                            spec=spec,
-                            error=exc,
-                        )
-                    sleep_seconds = min(
+    while True:
+        if spec.label in closed_by_plugins("agents"):  # 带它来的插件关着
+            await asyncio.sleep(interval)
+            continue
+        sleep_seconds = float(interval)
+        try:
+            async with async_session() as db:
+                backoff = await group_agent_backoff_snapshot(
+                    db=db,
+                    spec=spec,
+                )
+            if backoff["backoff_active"]:
+                await asyncio.sleep(
+                    min(
                         float(interval),
                         max(
                             30.0,
                             float(backoff.get("retry_after_seconds") or 0.0),
                         ),
                     )
-                except Exception:
-                    sleep_seconds = min(float(interval), 30.0)
-            await asyncio.sleep(sleep_seconds)
-    finally:
-        if explanation_task is not None:
-            explanation_task.cancel()
-            await asyncio.gather(explanation_task, return_exceptions=True)
+                )
+                continue
+            if _consumer_lock.locked():
+                await asyncio.sleep(min(float(interval), 30.0))
+                continue
+            async with _consumer_lock:
+                async with async_session() as db:
+                    await run_mail_agent_once(db, limit=50)
+                async with async_session() as db:
+                    await record_group_agent_attempt(
+                        db=db,
+                        spec=spec,
+                        error=None,
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            try:
+                async with async_session() as db:
+                    backoff = await record_group_agent_attempt(
+                        db=db,
+                        spec=spec,
+                        error=exc,
+                    )
+                sleep_seconds = min(
+                    float(interval),
+                    max(
+                        30.0,
+                        float(backoff.get("retry_after_seconds") or 0.0),
+                    ),
+                )
+            except Exception:
+                sleep_seconds = min(float(interval), 30.0)
+        await asyncio.sleep(sleep_seconds)

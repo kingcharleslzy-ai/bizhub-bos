@@ -1,5 +1,6 @@
 <script setup lang="ts">
 // 定制 → 连接器：首页四块，点进去（?open=哪一个）每个连接器单独一页。
+import { Button } from 'frappe-ui'
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import ConnectorHome from '../components/connectors/ConnectorHome.vue'
@@ -14,8 +15,9 @@ const opened = computed(() => data.items.value.find(item => item.about.key === r
 </script>
 
 <template>
+  <p v-if="data.status.failed.value" role="alert">外部状态没读到。<Button variant="ghost" size="xs" @click="data.status.refresh">再读一次</Button></p>
   <UiEmpty v-if="data.loading.value" text="正在读取…" role="status" />
-  <UiEmpty v-else-if="data.failed.value" text="没读到，请刷新再看" role="alert" />
+  <p v-else-if="data.failed.value" role="alert">没更新成功。<Button variant="ghost" size="xs" @click="data.refresh()">再读一次</Button></p>
   <ConnectorPage v-else-if="opened" :key="opened.about.key" :item="opened" :data="data" :read-only="readOnly" />
   <ConnectorHome v-else :data="data" />
 </template>

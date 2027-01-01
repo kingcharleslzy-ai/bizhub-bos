@@ -58,13 +58,8 @@ def _archive_payload(doc, key):
     return data if isinstance(data, dict) and data.get("key") == key else {}
 
 
-def return_case_archive(name):
-    """Read the case's existing private migration evidence, under the original permissions."""
-    todo = _readable("ToDo", name)
-    if not todo or not re.fullmatch(
-        r"sales-return-case:[1-9][0-9]*", todo.get("bizhub_todo_key") or "",
-    ):
-        return {}
+def return_case_archive(todo, with_history):
+    """Reuse the return task read and permission-checked by case_detail."""
     case_id = int(todo.bizhub_todo_key.split(":")[1])
     # The task points at the business document; migration evidence keeps its own source identity.
     key = make_source_key("sales_return_cases", case_id)
@@ -75,10 +70,10 @@ def return_case_archive(name):
     payload = _archive_payload(archive, key)
     metadata = payload.get("archive_metadata") or {}
     result = {"origin_items": metadata.get("items", [])}
-    allowed = {
-        "sales_return_cases", "sales_return_case_items", "sales_return_case_events",
-        "sales_return_case_order_links", "sales_return_case_sources",
-    }
+    # 迁移时事件、关联和来源各自独立归档。列表只用表头和货品，查看历史才逐份读其余原档。
+    allowed = {"sales_return_cases", "sales_return_case_items"}
+    if with_history:
+        allowed.update(("sales_return_case_events", "sales_return_case_order_links", "sales_return_case_sources"))
     linked = frappe.get_all("File", filters={
         "attached_to_doctype": "File", "attached_to_name": archive.name, "is_private": 1,
     }, fields=["name", SOURCE_FIELD])

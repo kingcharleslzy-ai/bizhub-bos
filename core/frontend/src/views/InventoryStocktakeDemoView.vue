@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 import { Badge, Button, Checkbox, Select, Textarea, TextInput } from 'frappe-ui'
 import { tagTheme } from '@/components/ui/tagMeaning'
 import { entryTime } from '@/erpnext/consumables'
@@ -24,7 +25,7 @@ import { hasStocktakeDifference, stocktakeTitle, useStocktakeDrafts, useStocktak
   checkStatus, stocktakeLimit, useStocktakeCheckHistory, useStocktakeCheckDetail, useStocktakeCheckEntry,
   type StocktakeCheckCode, type StocktakeDraft, type StocktakeItem, type StocktakeSheet, type StocktakeSheetConfig } from '@/erpnext/inventoryStocktakes'
 import { inventoryPages } from '@/erpnext/inventoryProfile'
-import { ensureErpnextSession, erpnextBoot } from '@/erpnext/session'
+import { ensureErpnextSession, erpnextBoot, pageWrite } from '@/erpnext/session'
 import { PRODUCTION_PAGE_CONFIG, STOCK_SPEC_FAMILY } from '@bizhub-desktop-profile/pageConfig'
 import { specMatcher } from '@/utils/spec'
 
@@ -99,7 +100,6 @@ const primaryTotals = computed(() => totals(primaryRows.value))
 const documentSummary = (selection: (typeof records.value)[number]) => selection.places.join('、') || selection.products.join('、') || '库存盘点'
 
 const company = computed(() => erpnextBoot.value?.default_company || '')
-const canWrite = computed(() => Boolean(erpnextBoot.value?.bizhub_page_write))
 const entryConfig = computed(() => (erpnextBoot.value?.bizhub_profile_pack as { stocktakeSheets?: StocktakeSheetConfig } | null)?.stocktakeSheets)
 const checkSheets = computed(() => entryConfig.value?.checkSheets || [])
 watch(() => Boolean(checkSheets.value.length), (enabled) => {
@@ -201,7 +201,7 @@ function sheetOfDraft(doc: StocktakeDraft) {
   }))
 }
 async function readDrafts() {
-  if (!canWrite.value || !company.value) return
+  if (!pageWrite.value || !company.value) return
   if (draftsLoading.value) {
     draftsRefreshPending = true
     return
@@ -220,7 +220,7 @@ async function readDrafts() {
     }
   }
 }
-watch([company, canWrite], () => { void readDrafts() }, { immediate: true })
+watch([company, pageWrite], () => { void readDrafts() }, { immediate: true })
 function selectSheet(key: string) {
   activeSheet.value = key
 }
@@ -277,11 +277,11 @@ watch([entryOpen, company, entrySheet, groupsForEntry], ([open, name, sheet, gro
     @apply-search="update({ q: draft.trim(), sel: undefined })" @clear-search="update({ q: undefined, sel: undefined })"
     refresh :refreshing="Boolean(take.loading)" @refresh="refreshRecords">
     <template #actions>
-      <Button v-if="canWrite && entryConfig" :variant="entryOpen ? 'outline' : 'solid'" size="md" :aria-expanded="entryOpen" :disabled="entryBusy || !company"
+      <Button v-if="pageWrite && entryConfig" :variant="entryOpen ? 'outline' : 'solid'" size="md" :aria-expanded="entryOpen" :disabled="entryBusy || !company"
         @click="entryOpen = !entryOpen">{{ entryOpen ? '收起录入表' : '开始盘点' }}</Button>
     </template>
     <template #notices>
-      <section v-if="canWrite && (openDrafts.length || draftsError)" class="inv-history" aria-label="未提交的盘点草稿">
+      <section v-if="pageWrite && (openDrafts.length || draftsError)" class="inv-history" aria-label="未提交的盘点草稿">
         <div v-if="openDrafts.length">
           <h3 class="inv-history-title">没交完的 <Badge :theme="tagTheme.notice">{{ openDrafts.length }}</Badge></h3>
           <div v-for="doc in openDrafts" :key="doc.name" class="inv-row inv-history-line">
@@ -296,7 +296,7 @@ watch([entryOpen, company, entrySheet, groupsForEntry], ([open, name, sheet, gro
         </div>
         <Button v-if="draftsError" variant="outline" size="md" class="inv-text-button" @click="readDrafts">草稿读取失败，重新读取</Button>
       </section>
-      <section v-if="canWrite && entryConfig && company" v-show="entryOpen" class="stocktake-entry-area" aria-label="盘点录入">
+      <section v-if="pageWrite && entryConfig && company" v-show="entryOpen" class="stocktake-entry-area" aria-label="盘点录入">
         <nav class="stocktake-tabs" aria-label="盘点表">
           <Button v-for="sheet in [...entryConfig.sheets, ...checkSheets]" :key="sheet.key" variant="outline" size="md" class="inv-text-button"
             :aria-pressed="(checkSheet || entrySheet)?.key === sheet.key" :disabled="entryBusy" @click="selectSheet(sheet.key)">{{ sheet.title }}</Button>
@@ -314,14 +314,13 @@ watch([entryOpen, company, entrySheet, groupsForEntry], ([open, name, sheet, gro
             <p v-if="checkEntry.warning" role="status">{{ checkEntry.warning }}</p>
             <p v-if="checkEntry.snapshotDate">{{ PRODUCTION_PAGE_CONFIG.installed }}件数参考 {{ checkEntry.snapshotDate }} {{ PRODUCTION_PAGE_CONFIG.loading }}快照，空白项请手填。</p>
             <div class="inventory-table-scroll">
-              <table class="inventory-table stocktake-table stocktake-check-table">
-                <thead><tr>
+              <DataViewTable class="inventory-table stocktake-table stocktake-check-table">
+                <template #head><tr>
                   <th>项目</th><th class="inv-num">系统数</th>
                   <template v-if="checkSheet.furnaceSplit"><th>{{ PRODUCTION_PAGE_CONFIG.installed }}件数</th><th>备用件数</th><th class="inv-num">实盘合计</th></template>
                   <th v-else>实盘</th>
                   <th>差异</th><th>按编号核对</th><th>行备注</th>
-                </tr></thead>
-                <tbody>
+                </tr></template>
                   <tr v-for="row in checkEntry.rows" :key="row.line_key">
                     <th scope="row">{{ row.label }}</th>
                     <td class="inv-num">{{ row.system_qty }} {{ row.uom }}</td>
@@ -340,8 +339,7 @@ watch([entryOpen, company, entrySheet, groupsForEntry], ([open, name, sheet, gro
                     </td>
                     <td><TextInput size="md" variant="outline" v-model="row.note" :aria-label="row.label + '备注'" :disabled="Boolean(checkEntry.phase)" placeholder="可选" /></td>
                   </tr>
-                </tbody>
-              </table>
+              </DataViewTable>
             </div>
             <label class="stocktake-remarks">备注 <Textarea v-model="checkEntry.notes" size="md" variant="outline" :rows="2" :disabled="Boolean(checkEntry.phase)" /></label>
             <div class="stocktake-tools">
@@ -414,8 +412,8 @@ watch([entryOpen, company, entrySheet, groupsForEntry], ([open, name, sheet, gro
           <p v-if="entry.master.items.loading || entry.master.warehouses.loading" role="status">正在读取盘点项目。</p>
           <p v-else-if="entry.master.items.error || entry.master.warehouses.error || entry.missing" role="alert">盘点项目或仓库没有读齐，请核对配置。</p>
           <div class="inventory-table-scroll">
-            <table class="inventory-table stocktake-table">
-              <thead>
+            <DataViewTable class="inventory-table stocktake-table">
+              <template #head>
                 <tr>
                   <th :rowspan="entrySheet.columns ? 2 : 1" scope="col">{{ entrySheet.columns ? '规格' : '项目' }}</th>
                   <th v-for="place in entrySheet.columns || []" :key="place.label" colspan="3" scope="colgroup">{{ place.label }}</th>
@@ -427,8 +425,7 @@ watch([entryOpen, company, entrySheet, groupsForEntry], ([open, name, sheet, gro
                     <th scope="col">系统数</th><th scope="col">实盘</th><th scope="col">差异</th>
                   </template>
                 </tr>
-              </thead>
-              <tbody>
+              </template>
                 <tr v-for="row in entry.rows" :key="row.key">
                   <th scope="row">{{ row.label }}<small v-if="!row.item">未找到货品</small></th>
                   <template v-for="(place, index) in row.places" :key="index">
@@ -450,8 +447,7 @@ watch([entryOpen, company, entrySheet, groupsForEntry], ([open, name, sheet, gro
                   </template>
                   <td><TextInput size="md" variant="outline" v-model="entry.rowNotes[row.key]" :aria-label="row.label + '备注'" placeholder="可选" :disabled="entry.locked" /></td>
                 </tr>
-              </tbody>
-            </table>
+            </DataViewTable>
           </div>
           <label class="stocktake-remarks">备注 <Textarea v-model="entry.remarks" size="md" variant="outline" :rows="2" :disabled="entry.locked" /></label>
           <div class="stocktake-tools">
@@ -499,7 +495,7 @@ watch([entryOpen, company, entrySheet, groupsForEntry], ([open, name, sheet, gro
           </ul>
         </template>
       </MonthFoldList>
-      <button v-if="moreHistory" type="button" class="inv-more-rows" :disabled="take.loading || checks.loading" @click="nextHistory">再看更早的盘点</button>
+      <Button v-if="moreHistory" variant="outline" size="md" class="inv-more-rows" :disabled="take.loading || checks.loading" @click="nextHistory">再看更早的盘点</Button>
     </template>
     <NumberOriginDrawer :origin="origin" @close="origin.close()" />
     <template #after>
@@ -521,9 +517,7 @@ watch([entryOpen, company, entrySheet, groupsForEntry], ([open, name, sheet, gro
           <section v-if="record.remarksText" class="inventory-detail-section"><h3>备注</h3><p>{{ record.remarksText }}</p></section>
           <section class="inventory-detail-section inventory-table-scroll">
             <h3>逐项对照</h3>
-            <table class="inventory-table">
-              <thead><tr><th>项目</th><th>仓库</th><th class="inv-num">系统</th><th class="inv-num">实盘</th><th class="inv-num">差异</th></tr></thead>
-              <tbody>
+            <DataViewTable class="inventory-table" :headers="['项目', '仓库', { label: '系统', class: 'inv-num' }, { label: '实盘', class: 'inv-num' }, { label: '差异', class: 'inv-num' }]">
                 <tr v-for="row in record.rows" :key="row.name">
                   <th scope="row">{{ labelOf(row) }}</th><td>{{ warehouseLabel(row.warehouse) }}</td>
                   <td class="inv-num"><UiNumberOrigin v-if="recordTarget(row)" :value="row.current_qty == null ? null : fmtNumber(row.current_qty, 3)"
@@ -532,8 +526,7 @@ watch([entryOpen, company, entrySheet, groupsForEntry], ([open, name, sheet, gro
                   <td class="inv-num">{{ fmtNumber(row.qty, 3) }} {{ unit(row) }}</td>
                   <td class="inv-num">{{ stocktakeTitle(row.current_qty, row.qty, unit(row)) }}</td>
                 </tr>
-              </tbody>
-            </table>
+            </DataViewTable>
             <p><NativeDocEditPanel view doctype="Stock Reconciliation" :name="record.name" @saved="take.reload()" /></p>
           </section>
           <StocktakeBatchLines :key="'batches:' + record.name" :record="record.name" :rows="record.rows" />
@@ -550,11 +543,7 @@ watch([entryOpen, company, entrySheet, groupsForEntry], ([open, name, sheet, gro
             </section>
             <section class="inventory-detail-section inventory-table-scroll">
               <h3>逐项对照</h3>
-              <table class="inventory-table">
-                <thead><tr>
-                  <th>项目</th><th class="inv-num">系统数</th><th class="inv-num">实盘</th><th>差异</th><th>行备注</th>
-                </tr></thead>
-                <tbody>
+              <DataViewTable class="inventory-table" :headers="['项目', { label: '系统数', class: 'inv-num' }, { label: '实盘', class: 'inv-num' }, '差异', '行备注']">
                   <tr v-for="row in checkDetail.doc.items" :key="row.line_key">
                     <th scope="row">{{ row.label }}</th>
                     <td class="inv-num">{{ row.system_qty ?? '—' }}</td>
@@ -569,8 +558,7 @@ watch([entryOpen, company, entrySheet, groupsForEntry], ([open, name, sheet, gro
                     </td>
                     <td>{{ row.note || '—' }}</td>
                   </tr>
-                </tbody>
-              </table>
+              </DataViewTable>
             </section>
             <section v-if="checkDetail.doc.codes?.length" class="inventory-detail-section">
               <h3>编号核对</h3>
@@ -597,7 +585,7 @@ watch([entryOpen, company, entrySheet, groupsForEntry], ([open, name, sheet, gro
 .stocktake-tools label, .stocktake-remarks { display: flex; align-items: center; gap: var(--ds-space-2); }
 .stocktake-table :deep(input) { width: 6em; }
 .stocktake-table :deep(input[type="number"]) { text-align: right; font-variant-numeric: tabular-nums; }
-.stocktake-table th, .stocktake-difference { white-space: nowrap; }
+.stocktake-table :deep(th), .stocktake-difference { white-space: nowrap; }
 .stocktake-table small { display: block; color: var(--ds-secondary); }
 .stocktake-remarks :deep(textarea) { flex: 1; }
 .stocktake-alert { color: var(--ds-danger); font-weight: var(--ds-weight-medium); }

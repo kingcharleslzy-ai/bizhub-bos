@@ -11,7 +11,8 @@ import re
 from urllib.parse import unquote, urlencode
 import weakref
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any, Mapping
 
@@ -68,6 +69,12 @@ _METHOD_WRITE_TARGETS = {
     "bizhub_erp.subcontracting": "委外单据",
     "bizhub_erp.ledger_apply": "批量单据",
 }
+
+
+class _LedgerBusy(RuntimeError):
+    # 写口会把“未配置账本”转成业务问题。抢锁失败必须原样交队列重试。
+    category = "external_ledger_unavailable"
+    retryable = True
 
 
 class LedgerUnavailable(RuntimeError):
@@ -373,13 +380,19 @@ async def read_attention_board(reader: ErpClient | None = None) -> dict[str, Any
             "complete": not report.get("message")}
 
 
-async def apply_numbered_todo_resolution(action):
+async def apply_numbered_todo_resolution(action, attribution=""):
     try:
         # 结案、转异常时扩展包会在待办下留一句；署成老板，值班台会当成他答的话去办（#5046）。
         ledger = ErpClient.for_platform_records()
         try:
-            await ledger.apply([action], preview=True)
-            await ledger.apply([action])
+            actions = [action]
+            if attribution:
+                from html import escape
+
+                actions.extend({"op": "comment", "doctype": "ToDo", "name": name, "note": escape(attribution, quote=False)}
+                               for name in action["expected"])
+            await ledger.apply(actions, preview=True)
+            await ledger.apply(actions)
         finally:
             await ledger.close()
     except (LedgerError, LedgerUnavailable) as exc:
@@ -539,10 +552,7 @@ class ErpClient:
         return payload
 
     async def _send(self, method: str, path: str, *, write_target: str = "", binary: bool = False, **kwargs: Any) -> Any:
-        from backend.database import note_external_call_in_write_lock
-
         unavailable = f"{write_target}暂时写不进 ERPNext" if write_target else "ERPNext 账本暂时不可用"
-        note_external_call_in_write_lock("erpnext", f"{method} {path}")
         try:
             response = await self._client.request(method, path, **kwargs)
         except httpx.HTTPError as exc:
@@ -555,12 +565,16 @@ class ErpClient:
                 error_type = response.json().get('exc_type')
             except ValueError:
                 error_type = None
+            # 只把写账方法的锁忙交队列。资源读写仍由调用方重试并核实结果。
+            if (path.removeprefix("/api/method/").rpartition(".")[0] in _METHOD_WRITE_TARGETS
+                    and error_type in {"QueryTimeoutError", "QueryDeadlockError", "LockTimeoutError"}):
+                raise _LedgerBusy("原单正在办理，请稍后重试")
             if error_type in {'NegativeStockError', 'InsufficientStockError', 'BatchNegativeStockError'}:
                 raise _stock_refusal(response)
             if response.status_code == 417 and error_type == "BusinessRuleRejected":
                 raise LedgerBusinessRuleRejected(_server_message(response))
             if error_type == "OverAllowanceError":
-                # 超过原单还能收、发、开票的数（多半已经记过）：停下来给人核对，不当“没读成”重读（12-26，消息 21130）。
+                # 超过原单还能收、发、开票的数（多半已经记过）：停下来给人核对，不当“没读成”重读。
                 over = re.search(r"<(?:b|strong)>(-?[\d.,]+?)(?:\.0+)?</", _server_message(response))
                 raise LedgerBusinessRuleRejected(
                     f"这次记的比原单还能记的多{f' {over[1]}' if over else ''}，像是已经记过。请核对原单和已记的单。")
@@ -573,6 +587,9 @@ class ErpClient:
                 error_type = response.json().get('exc_type')
             except ValueError:
                 error_type = None
+            if "原单或同笔候选已变化，请重新预览" in _server_message(response):
+                from backend.modules.platform.agent_runtime.public import BusinessAgentOwnerStateChanged
+                raise BusinessAgentOwnerStateChanged("owner_state_changed_after_preview:document")
             if error_type in {'NegativeStockError', 'InsufficientStockError'}:
                 raise _stock_refusal(response)
             raise LedgerError(f"{method} {path} → {response.status_code}：{_server_message(response)}",
@@ -776,8 +793,31 @@ class ErpClient:
         await self._write("DELETE", f"/api/resource/{doctype}/{name}",
                          write_target=_DOCUMENT_LABELS.get(doctype, doctype))
 
+    async def payment_choice(self, body, company, receive):
+        where = {"payment_type": "Receive" if receive else "Pay", "party_type": "Customer" if receive else "Supplier", "company": company}
+        return await self.read_method("bizhub_erp.same_one.look", payload=json.dumps({
+            "doctype": "Payment Entry", "where": where, "redo": bool(body.get("redo")),
+            **{k: body.get(k) for k in ("rows", "index", "distinct_from", "prior", "days", "source_key")}}, ensure_ascii=False, default=str))
+
     async def read_method(self, method: str, **kwargs: Any) -> Any:
         """只读地调一个白名单方法：直接问账本，不走只读副本，也不当写入（不作废副本）。"""
+        if method == "bizhub_erp.same_one.look":
+            from backend.kernel.runtime.public import current_acting_agent, document_choices
+            from copy import deepcopy
+
+            if (choices := document_choices.get()) is not None:
+                request = json.loads(kwargs["payload"])
+                key = hashlib.sha256(json.dumps([self.site_identity, self.replica_identity, current_acting_agent(), request], sort_keys=True, default=str).encode()).hexdigest()
+                if key not in choices:
+                    if not isinstance(choices, dict):
+                        from backend.modules.platform.agent_runtime.public import BusinessAgentOwnerStateChanged
+                        raise BusinessAgentOwnerStateChanged("owner_state_changed_after_preview:document_query")
+                    result = (await self._read("POST", f"/api/method/{method}", json=kwargs))["message"]
+                    choices[key] = {"request": request, "result": result}
+                seen = deepcopy(choices[key]["result"])
+                if seen.get("status") == "ask" and len(seen.get("names") or ()) == 1 and seen.get("scope"):
+                    seen["check"] = deepcopy(choices[key])
+                return seen
         return (await self._read("POST", f"/api/method/{method}", json=kwargs)).get("message")
 
     async def read_method_get(self, method: str, **params: Any) -> Any:
@@ -877,6 +917,12 @@ class ErpClient:
 
             cached = None if live else await read_report(self, method, kwargs, read)
             return cached if cached is not None else await read()
+        if method.startswith(("bizhub_erp.sales_money.", "bizhub_erp.procurement_money.")) and kwargs.get("payload"):
+            body = json.loads(kwargs["payload"])
+            if not body.get("preview") and "expect" not in body:
+                # 无外层确认卡的自动任务和办公原件入账也先试办，原件引用按同一份请求核。
+                seen = await self._call_method(method, {"payload": json.dumps({**body, "preview": True})}, preview=True)
+                kwargs["payload"] = json.dumps({**body, "expect": (seen or {}).get("expect", "")})
         return await self._call_method(method, kwargs)
 
     async def cancel(self, doctype: str, name: str) -> None:
@@ -944,12 +990,9 @@ class ErpClient:
         不落盘；文件不在返回 None。用来核原件指纹。"""
         from urllib.parse import quote
 
-        from backend.database import note_external_call_in_write_lock
-
         if not isinstance(file_url, str) or not file_url.startswith("/private/files/"):
             raise ValueError(f"不是私有附件地址：{file_url}")
         path = quote(file_url, safe="/")
-        note_external_call_in_write_lock("erpnext", f"GET {path}")
         try:
             response = await self._client.get(path, headers={"Accept": "*/*"})
         except httpx.HTTPError as exc:
@@ -1048,6 +1091,14 @@ class ErpClient:
         finally:
             await client.close()
 
+    @staticmethod
+    def _with_choices(body, preview):
+        from backend.kernel.runtime.public import document_choices
+        if not preview and (choices := document_choices.get()) and ("key" in body or any(
+                a["op"] in {"create", "submit", "bill_goods", "receive_payment"} for a in body["actions"])):
+            body["document_choices"] = [c for c in choices.values() if c.get("result", {}).get("scope")]
+        return body
+
     async def page_apply(self, request: Mapping[str, Any], *, preview: bool) -> dict[str, Any]:
         """站内改单口（扩展包 ``ledger_apply.page_apply``）：试办整体回滚，真办要带试办给的指纹。
 
@@ -1061,7 +1112,7 @@ class ErpClient:
         send = self._send if preview else self._write
         response = await send("POST", _PAGE_APPLY_PATH, timeout=_APPLY_TIMEOUT,
                               **({} if preview else {"write_target": "改单"}), json={
-            "payload": json.dumps({**request, "preview": preview}, ensure_ascii=False, default=str)})
+            "payload": json.dumps(self._with_choices({**request, "preview": preview}, preview), ensure_ascii=False, default=str)})
         message = response.get("message")
         if not isinstance(message, dict) or message.get("status") not in {"applied", "already_done", "preview"}:
             raise LedgerUnavailable("账本返回不完整：改单口")
@@ -1086,7 +1137,8 @@ class ErpClient:
             actions, files, plan = await with_source_attachments(actions, erp=self)
         else:
             actions = without_declared_sources(actions)
-        body: dict[str, Any] = {"actions": actions, "preview": preview}
+        body = self._with_choices({"actions": actions, "preview": preview}, preview)
+        _bind_changes(_APPLY_PATH, body)
         if files:
             body["files"] = files
         doctypes = dict.fromkeys(action["doctype"] for action in actions if action.get("doctype"))
@@ -1104,11 +1156,12 @@ class ErpClient:
                 for action in actions for row in (action.get('doc') or {}).get('items') or []})}
             raise
         except LedgerError as exc:
-            if exc.status_code == 403 and any(action.get("op") == "cancel" or action.get("void") for action in actions):
+            if exc.status_code == 403 and any(action.get("op") == "cancel" or action.get("void") or (action.get("op") == "change" and action.get("doc")) for action in actions):
                 raise LedgerCancellationPermissionDenied(str(exc), status_code=exc.status_code) from exc
             raise
         if not isinstance(message, dict) or message.get("status") not in {"applied", "already_done", "preview"}:
             raise LedgerUnavailable("账本返回不完整：一次办完的口子")
+        _bind_changes(_APPLY_PATH, body, message)
         if plan is not None:
             # 没随请求挂上的图紧接着补上；账本暂时连不上照样报出去，这笔记账整笔重来（单据认作已办过，只补缺的图）。
             await finish_source_attachments(self, plan, message)
@@ -1161,6 +1214,8 @@ class ErpClient:
             raise LedgerError("同一批办公单据含重复来源，请先核对")
         result = await self.apply(actions, preview=True, files=files)
         if apply:
+            versions = result.get("attendance_versions", {})
+            actions = [{**a, "attendance_version": versions[a["ref"]]} if a["doctype"] == "Attendance" else a for a in actions]
             result = await self.apply(actions, files=files)
             if set(result.get("created", {})) != refs:
                 raise LedgerUnavailable("ERPNext 办公单据回读不完整")
@@ -1315,7 +1370,7 @@ def recorded_question(seen: dict[str, Any], **content: Any) -> dict[str, Any]:
     target = {"voided": "voided", "changed": "distinct_from", "number": "distinct_from"}.get(seen["kind"], "recorded")
     other = {f"是另一笔{'，不是已记的 ' if seen['names'] else ''}{'、'.join(seen['names'])}：照记": {"occurrence_decision": "distinct"}} if seen["other"] else {}
     return {"say": seen["fact"] + seen["then"], "answers": seen.get("answers") or (skip if seen["numbered"] else {}), "owner_answers": seen.get("owner_answers") or (other if seen["numbered"] else {**skip, **other}),
-            "occurrence_identity": {target: seen["names"] if seen["other"] else [], **({"doctype": seen["doctype"]} if "doctype" in seen else {}), **content}}
+            "occurrence_identity": {target: seen["names"] if seen["other"] else [], **({"check": seen["check"]} if seen.get("check") else {}), **({"doctype": seen["doctype"]} if "doctype" in seen else {}), **content}}
 
 
 async def payment_together(message: Any, *, record_type: str, role: str, own: dict[str, Any], original: Any = "", asker: str = "") -> dict[str, Any]:
@@ -1484,6 +1539,33 @@ def expire_item_price_action(name: str, *, valid_upto: str, note: str) -> dict[s
             "values": {"valid_upto": valid_upto, "note": note}}
 
 
+_CHANGES = ContextVar("document_changes", default=None)
+
+
+@contextmanager
+def document_changes(expected=None):
+    """保留站内返回的整批改动和版本，随原有人工确认凭据往返，不在外面重算一遍。"""
+    plans = [] if expected is None else list(expected)
+    token = _CHANGES.set((expected is None, plans))
+    try:
+        yield plans
+    finally:
+        _CHANGES.reset(token)
+
+
+def _bind_changes(method, body, result=None):
+    active = _CHANGES.get()
+    if active is None:
+        return
+    collecting, plans = active
+    if collecting and result and result.get("expect"):
+        plans.append({"method": method, **{k: result[k] for k in ("expect", "changes", "targets")}})
+    elif not collecting and not body["preview"] and result is None:
+        targets = {f"{a.get('doctype')}:{a.get('name')}" for a in body.get("actions", ())}
+        body["expect"] = next((plans.pop(i)["expect"] for i, plan in enumerate(plans)
+                               if plan["method"] == method and (method != _APPLY_PATH or targets.intersection(plan["targets"]))), "")
+
+
 async def call_ledger_method(open_ledger, method: str, payload: Mapping[str, Any], *,
                              preview: bool, db: Any = None) -> dict[str, Any]:
     """Send one ledger method request with the preview flag and any evidence images."""
@@ -1501,6 +1583,12 @@ async def call_ledger_method(open_ledger, method: str, payload: Mapping[str, Any
 
     ledger = open_ledger()
     try:
+        if method in {"bizhub_erp.sales_money.receive_payment", "bizhub_erp.procurement_money.pay_supplier"} and (
+                body.get("rows") and body.get("source_key") and not body.get("payment_entry") and not body.get("payment_choice")):
+            body["payment_choice"] = await ledger.erp.payment_choice(body, ledger.config.company, method.endswith(".receive_payment"))
+            if body["payment_choice"]["status"] == "ask":
+                return body["payment_choice"]
+        _bind_changes(method, body)
         params = {"payload": json.dumps(body, ensure_ascii=False, default=str)}
         if preview:
             message = await ledger.erp._call_method(method, params, preview=True)
@@ -1513,6 +1601,7 @@ async def call_ledger_method(open_ledger, method: str, payload: Mapping[str, Any
     finally:
         await ledger.close()
     message = dict(message or {})
+    _bind_changes(method, body, message)
     if message_ids and not preview and (docs := message.get("docs") or (
             method.endswith(".put_vat_invoice") and not message.get("kept_recorded") and {"vat": message.get("name")})):  # 只补票种、票状态的回执只有单号
         # 收付款、外协送回走账本自己的方法，不经上面那个一次办完的口子，以前没人把单挂回消息：记上了的收付款在消息页显示“不用记”，
@@ -1562,10 +1651,10 @@ async def prior_name_target(erp: ErpClient, doctypes: tuple[str, ...], name: str
     return found[0] if found else None
 
 
-async def current_amendment(erp: ErpClient, doctypes: tuple[str, ...], name: str) -> tuple[str, str] | None:
+async def current_amendment(erp: ErpClient, doctypes: tuple[str, ...], name: str, *, allow_void=False) -> tuple[str, str] | None:
     """作废＋修订过的单：顺着 ERPNext 自带修订链（``amended_from``）认到现在有效（已提交）的那一张，返回 (类型, 现单号)。
 
-    单号不在这些类型里返回 None；本身就是有效单原样返回。链在某张作废单后面没有、或有不止一张修订单，
+    单号不在这些类型里返回 None；本身就是有效单原样返回。链在某张作废单后面没有（作废重送和人审认单可按空处理）、或有不止一张修订单，
     末张不是已提交单（草稿），一律拦下交人工，不猜。"""
 
     for doctype in doctypes:
@@ -1576,6 +1665,8 @@ async def current_amendment(erp: ErpClient, doctypes: tuple[str, ...], name: str
         while int(current["docstatus"]) == 2:
             successors = await erp.list(doctype, fields=["name", "docstatus"], live=True, filters=[
                 ["amended_from", "=", current["name"]], ["docstatus", "in", [1, 2]]])
+            if not successors and allow_void:
+                return None
             if len(successors) != 1 or successors[0]["name"] in seen:
                 raise LedgerError(f"{doctype} {name} 已作废，顺着修订链找不到唯一一张现在有效的单，请人工核对")
             current = successors[0]
@@ -1754,7 +1845,7 @@ def with_amendments(resolve, doctypes: tuple[str, ...], lines: Mapping[str, tupl
         except LedgerUnavailable:
             return ref, values
         try:
-            found = await current_amendment(erp, doctypes, str(ref))
+            found = await current_amendment(erp, doctypes, str(ref), allow_void=not values and doctypes == ("Payment Entry",))
             if found is None or found[1] == str(ref):
                 return ref, values
             doctype, current = found

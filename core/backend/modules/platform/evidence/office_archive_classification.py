@@ -662,15 +662,21 @@ async def reconcile(erp, decision, item, apply, history_from=""):
 
 async def _batch_inbounds(erp, batch_names: list[str]) -> dict[str, list[tuple[str, Decimal]]]:
     inbound: dict[str, list[tuple[str, Decimal]]] = defaultdict(list)
+    fields = ["voucher_type", "voucher_no", "warehouse"]
     for offset in range(0, len(batch_names), 150):
         chunk = batch_names[offset:offset + 150]
-        sles = await erp.list("Stock Ledger Entry", fields=["batch_no", "posting_date", "actual_qty"], live=True,
-                              filters=[["is_cancelled", "=", 0], ["actual_qty", ">", 0], ["batch_no", "in", chunk]], limit_page_length=2000)
+        sles = await erp.list("Stock Ledger Entry", fields=[*fields, "batch_no", "posting_date", "actual_qty"], live=True,
+                              filters=[["is_cancelled", "=", 0], ["batch_no", "in", chunk]], limit_page_length=4000)
         bundles = await erp.list("Serial and Batch Bundle",
-            fields=["posting_datetime", "`tabSerial and Batch Entry`.batch_no as batch_no", "`tabSerial and Batch Entry`.qty as qty"],
+            fields=[*fields, "posting_datetime", "`tabSerial and Batch Entry`.batch_no as batch_no", "`tabSerial and Batch Entry`.qty as qty"],
             filters=[["is_cancelled", "=", 0], ["docstatus", "=", 1], ["Serial and Batch Entry", "batch_no", "in", chunk]], limit_page_length=4000, live=True)
-        for r in [*sles, *bundles]:
-            if r.get("batch_no") and (q := _parse_decimal(r.get("actual_qty") if "actual_qty" in r else r.get("qty"))) and q > 0:
+        # 同单同仓同批有旧数出才是盘点调整，单边盘入（含期初）仍是入库凭据。
+        moves = [(r, _parse_decimal(r.get("actual_qty", r.get("qty"))),
+                  (r.get("voucher_no"), r.get("warehouse"), r["batch_no"]) if r.get("voucher_type") == "Stock Reconciliation" else None)
+                 for r in [*sles, *bundles] if r.get("batch_no")]
+        counted = {key for _, q, key in moves if key and q and q < 0}
+        for r, q, key in moves:
+            if q and q > 0 and key not in counted:
                 inbound[str(r["batch_no"])].append((str(r.get("posting_date") or r.get("posting_datetime") or "")[:7], q))
     return inbound
 
@@ -723,7 +729,7 @@ async def reconcile_internal_inventory(erp, decision, item, profile, apply) -> d
     if not curr_rows:
         return await _open(erp, item, f"表上没有批号和克重，按货名逐项核账上结存。{decision.evidence}。{tail}", apply=apply)
     # 只看编号和克重：同一块同一克重，这张表的上一版或别的表核过就不再报。月报换月照抄上月结存，入库、库存、领取几张表也是
-    # 同一批晶体各抄一遍，12-24《库存明细》头一回比，14 处里 12 处是入库、领取表上早核清的。
+    # 同一批货各抄一遍，不能把已经核清的差异再报一次。
     seen = {(bid, wt) for path_ in item.get("_verified_tables") or () for bid, wt, _ in _verified_rows(path_, *grammar)}
     batch_rows, now = [r for r in curr_rows if (_row_id(r[1]), r[3]) not in seen], {(_row_id(r[1]), r[3], r[4]) for r in curr_rows}
     prev = _verified_rows(prev_p, *grammar) if (prev_p := item.get("_prev_verified_path")) else frozenset()
@@ -747,11 +753,11 @@ async def reconcile_internal_inventory(erp, decision, item, profile, apply) -> d
     def booked(raw_id, wt) -> tuple[str, Decimal, bool] | None:
         """账上这块最接近的一笔入库：月份、克重、和表上算不算对上；没入库返回空。"""
         hit = min((r for bn in token_cands.get(raw_id, ()) for r in inbound.get(bn, ())), key=lambda r: abs(wt - r[1]), default=None)
-        # 表里只写一位小数时差不到 0.1 克不算差（164.6 对 164.67）；容差配置和往来金额共用，放大会漏掉钱差。
+        # 表里只写一位小数时差不到 0.1 克不算差；容差配置和往来金额共用，放大会漏掉钱差。
         return hit and (*hit, (off := abs(wt - hit[1])) <= profile.tolerance or (wt * 10 % 1 == 0 and off < Decimal("0.1")))
 
     # 上一版有、这一版没了的行：本来就和账对得上的是真删；对不上的多半是把写错的号改对了，到同一天新出来的行里找它，
-    # 先找克重没变的，再找克重也一起改了的，找到就不算删减（12-26《小件库存》五块 A28 改回 A31，报成删减，#4791）。
+    # 先找克重没变的，再找克重也一起改了的，找到就不算删减。
     was, are = ({(bid, day) for bid, _, day in rows} for rows in (prev, now))
     gone = sorted(r for r in prev if (r[0], r[2]) not in are and not ((hit := booked(r[0], r[1])) and hit[2]))
     fresh, renumbered = sorted(r for r in now if (r[0], r[2]) not in was), {}
@@ -969,7 +975,7 @@ async def apply_decision(erp, decision, item, profile, apply, services):
 
 
 def _photo_batch_refs(windows_path: str, pattern: str) -> set[str]:
-    """照片点名的批号：认所在文件夹名，文件名只在写着另一个批号、或文件夹没写批号时算数（文件夹 L12-51 里的 L12-51-2.jpg 是它的第 2 张）。"""
+    """照片点名的批号：认所在文件夹名，文件名只在写着另一个批号、或文件夹没写批号时算数（文件夹 A01-01 里的 A01-01-2.jpg 是它的第 2 张）。"""
     path, pattern = PureWindowsPath(windows_path), rf"(?<![A-Z0-9])(?:{pattern})(?![A-Z0-9-])"
     folders, name = ({m[0] for part in parts for m in re.finditer(pattern, compact_crystal_text(part), re.I) if m[0]}
                      for parts in (path.parent.parts, (path.stem,)))
@@ -981,7 +987,7 @@ def _photo_batch_refs(windows_path: str, pattern: str) -> set[str]:
 async def file_photo(erp, item, profile, apply, services) -> dict[str, Any]:
     """晶体、货品照片按文件夹和文件名里的批号挂到批次，同一文件夹的一起挂；没点名批号的只归档。
 
-    不问模型：它看到的也只有路径，同一夹里有的认有的不认，结论还按内容缓存，照片从桌面挪进批号文件夹就再也不认（12-24 的 8 张）。"""
+    不问模型：它看到的也只有路径，同一夹里有的认有的不认，结论还按内容缓存，照片从桌面挪进批号文件夹就再也不认。"""
     refs = _photo_batch_refs(item["windows_path"], profile.batch_pattern)
     if not refs:
         return await close_todo(erp, item, apply, "照片没点名批号，只归档") or {"status": "archived"}

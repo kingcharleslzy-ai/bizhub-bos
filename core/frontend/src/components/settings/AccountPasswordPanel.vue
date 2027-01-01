@@ -173,11 +173,29 @@ function saveUsername() {
     (member) => `登录用户名已改为「${member.username}」。`)
 }
 
-function savePosts() {
+async function savePosts() {
   const row = editing.value
-  if (!row || !postsChanged.value) return
-  void runChange('调换岗位', `将「${row.full_name}」的岗位从「${postLabel(row.posts)}」换成「${postLabel(change.posts)}」，下次操作起按新岗位生效。`,
-    '确认调换', () => teamAccountsAction(surface, 'update', { name: row.name, modified: row.modified, posts: change.posts }),
+  if (!row || !postsChanged.value || change.busy) return
+  const selection = { name: row.name, modified: row.modified, posts: [...change.posts] }
+  change.busy = true
+  change.error = ''
+  let preview: { added: string[]; removed: string[]; legacy: boolean; preview_hash: string }
+  try {
+    preview = await teamAccountsAction(surface, 'update', { ...selection, preview: true })
+  } catch (error) {
+    change.error = errorText(error, '没能核对岗位权限，请刷新后再试。')
+    return
+  } finally {
+    change.busy = false
+  }
+  const description = [
+    `将「${row.full_name}」从「${postLabel(row.posts)}」换成「${postLabel(selection.posts)}」。`,
+    preview.legacy ? '这次会改用账本的岗位包，以后权限随岗位包调整。' : '',
+    preview.removed.length ? `将失去${preview.removed.map(accountRoleLabel).join('、')}。` : '没有减少权限。',
+    preview.added.length ? `将增加${preview.added.map(accountRoleLabel).join('、')}。` : '没有增加权限。',
+  ].join('')
+  void runChange('调换岗位', description, '确认调换',
+    () => teamAccountsAction(surface, 'update', { ...selection, expected_preview_hash: preview.preview_hash }),
     (member) => `岗位已换成「${postLabel(member.posts)}」。`)
 }
 

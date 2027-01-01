@@ -49,7 +49,7 @@ function close(value: boolean) {
       </button>
     </div>
     <div class="m-boss__foot">
-      <button v-if="figures.failed.value" type="button" class="m-boss__retry" @click="figures.refresh()">这次没读到 · 再读一次</button>
+      <Button variant="ghost" size="lg" v-if="figures.failed.value" class="m-boss__retry" @click="figures.refresh()">这次没读到 · 再读一次</Button>
       <Button variant="ghost" size="xs" :aria-pressed="ownerMaskingOn" @click="setOwnerMasking(!ownerMaskingOn)">{{ ownerMaskingOn ? '显示金额' : '遮住金额' }}</Button>
     </div>
   </MobileSection>

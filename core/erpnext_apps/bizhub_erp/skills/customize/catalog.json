@@ -1,5 +1,28 @@
 {
   "version": 1,
+  "vat": {"key": "vat_split", "label": "增值税单独记", "type": "check", "note": "开或关。进项和销项一起分，按本公司税务规则计税。先在规则页选销售税率。"},
+  "pages": {
+    "layouts": {
+      "台账": "按月折叠，逐单看数",
+      "按月统计": "按日期分月，第一列作图，展开看分组",
+      "在制队列": "一张单一行。每个来源都填 status（状态栏名）和 stages（按展示顺序列全筛选后可能出现的状态原值），列表的 fields 也要含状态栏",
+      "卡片看板": "按 group 同一对象归并各来源，数字点开看原单",
+      "对象主页": "选一个对象，按月看各笔",
+      "工作台": "左选对象，右看明细",
+      "大屏": "四个合计数，点数查明细"
+    },
+    "column": {"source": "来源 id", "field": "数值栏名", "label": "列名", "unit": "数量用件、千克等。金额填来源栏的三位大写币种代码，人民币也可填元。按单据或账户币种计的金额在 filters 指定同一币种，不换算"},
+    "source": {"id": "来源代号", "title": "来源名", "kind": "list 或 report", "doctype": "原单类型", "group": "分组栏名，各来源须为同一口径", "date": "日期栏名", "filters": "对象，键是栏名，值是常量或 [运算符,值]。公司用 $company，列表必须有公司栏。成本栏只用限权报表", "params": []},
+    "list": {"fields": "取数栏名数组，含 name、分组、日期和显示栏", "limit": 200, "order_by": "name asc"},
+    "report": {"report_name": "已装明细报表名", "document": "指向该单据类型的 Link 或 Dynamic Link 原单号栏名"},
+    "cost_roles": ["System Manager", "Accounts Manager", "Accounts User", "BizHub 所有者", "Sales Manager", "Purchase Manager", "Stock Manager", "Manufacturing Manager", "BizHub 只读查询"],
+    "cost_fields": ["buying_amount", "cost", "gross_profit", "gross_profit_percent", "hour_rate", "incoming_rate", "outgoing_rate", "last_purchase_rate", "standard_rate", "total_cost", "valuation_rate", "stock_value", "stock_value_difference", "total_incoming_value", "total_outgoing_value", "value_difference", "total_additional_costs"],
+    "groups": ["日常", "业务", "系统"],
+    "permissions": ["sales.read", "procurement.read", "inventory.read"],
+    "variables": ["$company", "$month_start", "$today", "$user", "$this_year"],
+    "operators": ["=", "!=", ">", ">=", "<", "<=", "between", "in"],
+    "open": "点数字看组成，再点一笔看原单。单据取 name，报表取 document 指定的栏"
+  },
   "settings": [
     {"key": "allow_negative_stock", "label": "允许负库存", "note": "库存不够也能出库", "doctype": "Stock Settings", "field": "allow_negative_stock", "type": "check", "featured": true,
      "impact": {"1": "库存不够的出库单也能记，账上会出现负数，成本先按估的算，补了入库才准。", "0": "库存不够的出库单会存不下来，要先补入库。"}},

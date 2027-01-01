@@ -480,7 +480,7 @@ def with_source_messages(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for action in actions:
         op, doc = action.get("op"), action.get("doc")
         doctype = str(action.get("doctype") or "")
-        if op not in ("submit", "invoice_from") or not isinstance(doc, dict) or (
+        if op not in ("submit", "invoice_from", "change") or not isinstance(doc, dict) or (
                 op != "invoice_from" and doctype not in SOURCE_MESSAGE_DOCTYPES):
             result.append(action)
             continue
@@ -523,7 +523,7 @@ def source_message_documents(actions: list[dict[str, Any]]) -> list[tuple[str, s
     found: list[tuple[str, str, list[int]]] = []
     for action in actions:
         doc = action.get("doc") if isinstance(action.get("doc"), dict) else {}
-        if action.get("op") not in _DOCUMENT_OPS:
+        if action.get("op") not in _DOCUMENT_OPS and not (action.get("op") == "change" and doc):
             continue
         ref = str(action.get("ref") or doc.get("bizhub_source_key") or action.get("bizhub_source_key") or action.get("name") or "")
         numbers = message_ids([*source_texts(str(doc.get("bizhub_source_key") or action.get("bizhub_source_key") or ""), action.get("sources") or ()),
@@ -716,7 +716,7 @@ async def with_source_attachments(
     declared = {id(action): sources for action, sources in pairs}
     plan = AttachmentPlan()
     submits = [action for action in actions
-               if ((action.get("op") == "submit" or (action.get("op") == "office_sync" and action.get("doctype") == "Note"))
+               if ((action.get("op") in ("submit", "change") or (action.get("op") == "office_sync" and action.get("doctype") == "Note"))
                    and (action.get("doc") or {}).get("bizhub_source_key"))
                or action.get("op") in {"production_upsert", "production_growth_daily", "production_processing_tasks", "production_confirm_stage"}]
     if not submits:

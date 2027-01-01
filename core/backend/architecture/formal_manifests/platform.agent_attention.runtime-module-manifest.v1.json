@@ -127,8 +127,7 @@
   },
   "dependencies": [
     "kernel.runtime",
-    "platform.evidence",
-    "platform.workflow"
+    "platform.evidence"
   ],
   "module_id": "platform.agent_attention",
   "package": {

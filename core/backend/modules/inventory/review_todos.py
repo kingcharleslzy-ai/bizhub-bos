@@ -8,7 +8,7 @@ from decimal import Decimal, InvalidOperation
 from html import escape, unescape
 
 from backend.kernel.runtime.public import decode_comment_payload
-from backend.modules.platform.operations.public import ErpClient, LedgerError, LedgerUnavailable, fingerprint
+from backend.modules.platform.operations.public import LedgerError, LedgerUnavailable, fingerprint
 
 from .erpnext_ledger import LINE_FIELD, InventoryLedger, ledger_config
 
@@ -67,14 +67,6 @@ async def inventory_review_action(db, document_id, *, kind, identity, message, p
     if reference:
         item.update(reference_doctype=reference[0], reference_name=reference[1])
     return _action(rule, key, [item])
-
-
-async def defer_inventory_review(db, document_id, **finding):
-    from backend.kernel.runtime.public import defer_external_batch, is_preview_only
-
-    if not is_preview_only():
-        action = await inventory_review_action(db, document_id, **finding)
-        defer_external_batch(db, "inventory-review-todos", [action], ErpClient.apply_configured)
 
 
 def stocktake_review_proof(points):

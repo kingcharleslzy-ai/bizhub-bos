@@ -1,4 +1,4 @@
-import { erpnextBoot } from './session'
+import { erpnextBoot, pageWrite } from './session'
 import { call, useCall, useDoc, useList } from 'frappe-ui'
 import { computed, reactive, ref, toValue, watch, type MaybeRefOrGetter } from 'vue'
 import { siteToday, useDocumentSubmit, useViewList } from './documents'
@@ -141,14 +141,12 @@ function useStocktakeEntryData(company: string, groups: string[], warehouseNames
       disabled: 0, is_stock_item: 1, has_variants: 0,
     },
     limit: 5000,
-    cacheKey: ['desktop-stocktake-items', company, groups.join()],
   })
   const warehouses = useList<{ name: string; warehouse_name: string }>({
     doctype: 'Warehouse',
     fields: ['name', 'warehouse_name'],
     filters: { company, warehouse_name: ['in', warehouseNames], is_group: 0, disabled: 0 },
     limit: warehouseNames.length,
-    cacheKey: ['desktop-stocktake-warehouses', company, warehouseNames.join()],
   })
 
   // 办事前现场核对：使用原生盘点取数，每个仓库按过账时刻读一次。
@@ -334,7 +332,7 @@ export function useStocktakeEntry(props: {
   const preview = computed(() => draft.value && signature.value === savedForm.value && !pendingComment.value && !outside.value.length ? draft.value : undefined)
   const closed = computed(() => draft.value?.docstatus === 1)
   const locked = computed(() => Boolean(phase.value || closed.value || awaitingReadback.value))
-  const writable = computed(() => Boolean(erpnextBoot.value?.bizhub_page_write))
+  const writable = pageWrite
   const entered = computed(() => rows.value.flatMap((row) => row.places.flatMap((place, index) => {
     const qty = actual(row, index)
     return row.item && qty !== '' ? [{ row, item: row.item, place, qty: Number(qty) }] : []
@@ -918,7 +916,7 @@ export function useStocktakeCheckEntry(sheet: StocktakeCheckSheet, timing: Stock
   }
 
   async function run(next: 'load' | 'save', action: () => Promise<void>) {
-    if (phase.value || !erpnextBoot.value?.bizhub_page_write) return
+    if (phase.value || !pageWrite.value) return
     phase.value = next
     error.value = ''
     status.value = ''

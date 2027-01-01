@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Button, TextInput, toast } from 'frappe-ui'
+import { Button, Dialog, TextInput, toast } from 'frappe-ui'
+import DataViewTable from './DataViewTable.vue'
 import { useRouter } from 'vue-router'
 import EvidenceViewer from '@bizhub-shared/components/EvidenceViewer.vue'
 import type { BusinessEvidenceItem } from '@bizhub-shared/types/business-detail'
@@ -264,7 +265,7 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
     :aria-label="title"
   >
     <header v-if="title || !compact" class="data-view__header">
-      <strong v-if="!pageMode" class="data-view__title">{{ title }}</strong>
+      <strong v-if="!pageMode && !expanded" class="data-view__title">{{ title }}</strong>
       <div v-if="!rowsDropped && !compact" class="data-view__tools">
         <slot name="tools" />
         <Button v-if="meta?.catalog_hint" variant="outline" size="sm" @click="openCatalogHint">在正式页打开</Button>
@@ -287,13 +288,13 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
         <Button :variant="showColumnFilters ? 'solid' : 'outline'" size="md" :aria-pressed="showColumnFilters" @click="showColumnFilters = !showColumnFilters">按列筛选</Button>
       </div>
       <div ref="tableScroll" class="data-view__scroll">
-        <table>
-          <colgroup v-if="fixedLayout">
+        <DataViewTable>
+          <template v-if="fixedLayout" #columns><colgroup>
             <col v-for="column in columns" :key="column.field" :style="column.width ? { width: column.width } : undefined" />
             <col v-if="hasEvidence" style="width: 64px" />
             <col v-if="slots.actions" />
-          </colgroup>
-          <thead>
+          </colgroup></template>
+          <template #head>
             <tr>
               <th
                 v-for="column in columns"
@@ -323,8 +324,7 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
               <th v-if="hasEvidence" />
               <th v-if="slots.actions" />
             </tr>
-          </thead>
-          <tbody>
+          </template>
             <template v-for="(row, index) in renderedRows" :key="keyOf(row, index)">
             <tr
               :class="[{ 'is-clickable': clickable(row), 'is-selected': selected(row, index) }, rowClass?.(row)]"
@@ -348,8 +348,7 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
               <td :colspan="columnSpan"><slot name="row-detail" :row="row" /></td>
             </tr>
             </template>
-          </tbody>
-        </table>
+        </DataViewTable>
         <p v-if="!visibleRows.length" class="data-view__state">{{ rows.length ? '没有符合筛选的行' : emptyText || '没有数据' }}</p>
       </div>
       <nav v-if="pages > 1" class="data-view__pager" aria-label="表格分页">
@@ -367,13 +366,9 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
       <span v-if="snapshotText" class="data-view__snapshot">{{ snapshotText }}</span>
       <span v-else-if="generatedAt">生成于 {{ generatedAt }}</span>
     </footer>
-    <Teleport v-if="enlarged && spec && meta" to="body">
-      <div class="data-view-overlay" @mousedown.self="enlarged = false">
-        <div class="data-view-overlay__panel" role="dialog" aria-modal="true" :aria-label="`${title}（放大）`">
-          <DataView :spec="spec" :rows="rows" :meta="meta" :snapshot="snapshot" expanded @close="enlarged = false" />
-        </div>
-      </div>
-    </Teleport>
+    <Dialog v-if="spec && meta && !expanded" v-model:open="enlarged" :title="title + '（放大）'" size="7xl" :show-close-button="false">
+      <DataView :spec="spec" :rows="rows" :meta="meta" :snapshot="snapshot" expanded @close="enlarged = false" />
+    </Dialog>
     <EvidenceViewer
       :visible="evidenceItems.length > 0 && !privacyLocked"
       :items="evidenceItems"
@@ -394,7 +389,7 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
   font-size: var(--ds-fs-caption);
 }
 
-.data-view--expanded { height: 100%; }
+.data-view--expanded { height: 75vh; }
 
 .data-view__header,
 .data-view__filters,
@@ -490,24 +485,4 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
 
 .data-view--dense th,
 .data-view--dense td { height: 36px; padding: 0 8px; }
-
-.data-view-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 1300;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: oklch(0.2 0.01 255 / 0.28);
-}
-
-.data-view-overlay__panel {
-  width: min(1200px, 100%);
-  height: min(86vh, 100%);
-  padding: 16px;
-  border: 1px solid var(--ds-line);
-  border-radius: var(--ds-radius-card);
-  background: var(--ds-card);
-  box-shadow: var(--ds-shadow-float);
-}
 </style>

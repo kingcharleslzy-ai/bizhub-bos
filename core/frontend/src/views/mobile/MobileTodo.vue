@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 手机“待办”：要你处理的、异常、关注、值班台在办四段切换，每段一列；点一件升起详情，当场回答或交值班台办。
 // 哪件落在哪一段和电脑工作台同一份认法（erpnext/attention.ts 的 useAttentionBoard）。
-import { Badge, TabButtons } from 'frappe-ui'
+import { Badge, Button, TabButtons } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { CircleCheck } from '@lucide/vue'
@@ -58,7 +58,7 @@ function sub(item: AttentionItem) {
     <TabButtons fluid class="m-segs" :options="tabs" :model-value="seg" @update:model-value="choose"><template #suffix="{ button }">{{ button.count }}</template></TabButtons>
     <IntakeRecent v-if="canDirectIntake && seg === 'todo'" mobile />
     <ReadBlock :reads="board.open" label="待办">
-      <button v-if="!ready" type="button" class="m-empty" @click="readAll">待同步，点此重读</button>
+      <Button variant="outline" size="lg" v-if="!ready" class="m-empty" @click="readAll">待同步，点此重读</Button>
       <div v-else-if="!rows.length" class="m-empty">
         <CircleCheck :size="28" aria-hidden="true" />
         <b>{{ SEGS.find((item) => item.key === seg)?.empty }}</b>

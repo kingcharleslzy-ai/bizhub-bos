@@ -20,7 +20,7 @@ from backend.modules.platform.operations.public import (
 )
 from backend.modules.inventory.public.erpnext import InventoryLedger, NAMESPACE, LINE_FIELD, native_document_notes, map_row, quantity, source_identity, warehouse
 from .policy import material_policy
-from backend.modules.inventory.public.erpnext import batch_number, batch_label, source_content, inventory_wait_keys, native_virtual_location, counted, pending_plans
+from backend.modules.inventory.public.erpnext import batch_number, batch_label, source_content, inventory_wait_keys, native_virtual_location, counted
 from backend.modules.inventory.public.erpnext import document_group, entry_type, posting_instant
 
 # 来源键这样开头的是程序或搬迁写的；别的（空着的也算）是别的口记的：值班台手工补的、员工在账本自己记的。
@@ -671,17 +671,6 @@ class ErpStockAdapter:
                                                  and row['from'] not in rules[row['kind']]):
                         for found, moves in ((history, await self.native_events(db, keys)), (positions, await self.load(db, keys))):
                             found.update((one, [m for m in moves if m.item_key.partition('@')[0] == one]) for one in keys)
-                    from types import SimpleNamespace
-                    for pending in InventoryLedger.pending_rows():
-                        values = pending.get('_move') or {}
-                        pending_base = str(values.get('item_key') or '').partition('@')[0]
-                        if pending['kind'] != raw['kind'] or pending_base not in history:
-                            continue
-                        proof = SimpleNamespace(**{**values, 'quantity': Decimal(str(pending['quantity'])),
-                            'move_id': move_number(pending['source_label'] + ':' + values['line_key']),
-                            'document_id': pending.get('_document_id')})
-                        history[pending_base].append(proof)
-                        positions[pending_base].append(proof)
                 matched = raw['_move'].get('refs', {}).get('matched_inbound_movement_id')
                 explicit = {m.item_key for m in history[base]
                     if m.move_id == matched or m.refs.get('_legacy_movement_id') == matched} if matched else set()
@@ -1115,7 +1104,7 @@ class ErpStockAdapter:
                     master_updates=master_updates, before_apply=before_apply, match_only=match_only, todo_actions=todo_actions)
             if match_only:
                 return active if result is True else None
-            if not dry_run and pending_plans() is None:
+            if not dry_run:
                 result['documents'] = [doc['name'] for _, doc in await ledger.source_documents(label)] or result.get('documents', [])
             return result
         finally:
@@ -1328,7 +1317,6 @@ class ErpStockAdapter:
                 return
             stocks = {(row['item_code'], row.get('batch_no') or '', row['warehouse']): row['quantity']
                       for row in await self.stock_balances(db, ledger, {row['_move']['item_key'] for row in raw})}
-            stocks = await ledger.with_pending_effects(stocks)
             excluded_moves = [move for target in exclude_document_ids for move in await self.document_moves(db, int(target))]
             excluded_moves.extend(await self.context_moves(db, exclude_document_ids,
                 item_keys={row['_move']['item_key'] for row in raw}))
@@ -1949,12 +1937,9 @@ class ErpStockAdapter:
             'cycle': key.partition('@')[2] or None} for (key, location), qty in sorted(quantities.items()) if qty]
         contexts = await self.native_batch_context(db, {row['location'] for row in current} | {location for move in moves for location in (move.from_location, move.to_location)}, as_of=as_of)
         current = [{**row, **contexts.get(row['location'], {})} for row in current]
-        from backend.modules.inventory.public import opening_history
-        history = await opening_history(db, self.item_kind)
         return {'as_of': as_of, 'item_keys': keys, 'moves': moves, 'counts': counts, 'positions': current,
             'position_moves': positions, 'processing_batches': contexts,
-            'historical_snapshot': None if history is None else {'as_of': history.day,
-                'pack_version': history.pack_version, 'sha256': history.sha256, 'payload': history.payload},
+            'historical_snapshot': None,
             'batches': [{**entry, 'documents': sorted(entry['documents']), 'source_labels': sorted(entry['source_labels'])}
                         for entry in batches.values()]}
 

@@ -33,7 +33,7 @@ import { isCrystalId, useSharedAttentionBoard } from '@/erpnext/attention'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import { humanRemarks, siteToday, thumbHref, useScopedRead, withAttachmentTitles } from '@/erpnext/documents'
 import { may } from '@/erpnext/rights'
-import { ensureErpnextSession, erpnextBoot } from '@/erpnext/session'
+import { ensureErpnextSession, erpnextBoot, pageWrite } from '@/erpnext/session'
 import {
   DIRECT_FAILURE_LIMIT, MAIL_PREFIX, MESSAGE_TAGS, OPEN_CANDIDATE_LIMIT, queueAhead, failureLines, groupLabel, humanAdvice, isMail, messageState, messageTags,
   isContextMessage, depositTitle, messageStockSources, readExplanation, readHeadline, readSkipped, stockMessageSummary, useMessageStockEntries, sourceForMessage, textLines, useDirectParseFailures, useIncomingEmailAccounts, useLinkedMessage,
@@ -143,8 +143,8 @@ const reviewByMessage = computed(() => {
   }
   return map
 })
-const reviewsReady = computed(() => board.ready.value && Boolean(unnumbered.value?.data) && !unnumbered.value?.error)
-const reviewsTruncated = computed(() => !board.complete.value || (unnumbered.value?.data?.length ?? 0) >= 5000)
+const reviewsReady = computed(() => board.ready.value && Boolean(unnumbered.value?.data))
+const reviewsTruncated = computed(() => !board.complete.value || Boolean(board.error) || (unnumbered.value?.data?.length ?? 0) >= 5000)
 const reviewNames = computed(() => [...reviewByMessage.value.keys()].sort())
 const needsReviewNames = computed(() => status.value === 'attention' || status.value === 'pending')
 const failureScope = () => activeSource.value ? JSON.stringify([activeSource.value.key, search.value, tagFilter.value]) : ''
@@ -306,23 +306,7 @@ const detail = computed(() => directName.value ? directDetail.value : pageDetail
 const selectedRow = computed(() => rows.value.find((row) => row.name === selectedName.value) || null)
 const doc = computed<MessageDoc | null>(() => (detail.value?.doc?.name === selectedName.value ? detail.value.doc : null) || selectedRow.value)
 const detailRead = useScopedRead(() => selectedName.value, () => (selectedName.value ? useReadComments([selectedName.value]) : null))
-const rememberedReads = shallowRef(new Map<string, ReadComment>())
-watch(erpnextBoot, () => { rememberedReads.value = new Map() }, { flush: 'sync' })
-watch(() => detailRead.value?.data, (data) => {
-  const name = selectedName.value
-  if (!data || !name || !erpnextBoot.value) return
-  const read = data.find((item) => item.reference_name === name)
-  const remembered = new Map(rememberedReads.value)
-  remembered.delete(name)
-  if (read) remembered.set(name, read)
-  if (remembered.size > 200) remembered.delete(remembered.keys().next().value!)
-  rememberedReads.value = remembered
-})
-const currentRead = computed(() => {
-  const name = selectedName.value
-  const data = detailRead.value?.data
-  return data ? data.find((read) => read.reference_name === name) : rememberedReads.value.get(name)
-})
+const currentRead = computed(() => detailRead.value?.data?.find(read => read.reference_name === selectedName.value))
 const currentReviews = computed(() => reviewByMessage.value.get(selectedName.value) || [])
 const explanation = computed(() => readExplanation(currentRead.value))
 const skipped = computed(() => readSkipped(currentRead.value))
@@ -577,7 +561,7 @@ function clearFilter(key: string) {
 }
 const statusTabs = computed(() => STATUS_TABS.filter((tab) => tab.key !== 'reply_required' || activeSource.value?.channel === 'mail').map((tab) => ({ value: tab.key, label: tab.label,
   count: tab.key === 'attention' ? (reviewsTruncated.value ? null : withTasks.data.value?.length ?? null)
-    : tab.key === 'reply_required' ? (!replyRead.failed.value && !mailboxReplies.value?.error && replyRead.data.value && (!filterReplies.value || !replyKeys.value.length || mailboxReplies.value?.data) ? replyItems.value.length : null)
+    : tab.key === 'reply_required' ? (!replyRead.failed.value && replyRead.data.value && (!filterReplies.value || !replyKeys.value.length || mailboxReplies.value?.data) ? replyItems.value.length : null)
     : tab.key === 'failed' && !failuresTruncated.value ? (withFailures.data.value?.length ?? null) : null })))
 const bodyLines = computed(() => textLines(doc.value?.content))
 // 原话先显示前 12 行，长的点“展开全文”。
@@ -594,7 +578,7 @@ const replyTime = (item: ReplyItem) => String(item.source_updated_at || '').repl
 // 走现成的待办处理口：先预览拿指纹，再执行；执行回读 status=applied 才算关掉，然后重读清单。
 const replyBusy = ref('')
 async function closeReply(item: ReplyItem, actionId: 'replied' | 'not_needed') {
-  if (replyBusy.value) return
+  if (replyBusy.value || !pageWrite.value) return
   replyBusy.value = actionId
   try {
     const preview = await previewWorkItemAction({ item_key: item.item_key, action_id: actionId })
@@ -616,7 +600,7 @@ const mailRunning = ref(false)
 // “投一张”：本人直投原件（通用档案才有收件口），右侧抽屉里交、看回执、撤回。
 const intakeOpen = ref(false)
 async function runMailNow() {
-  if (mailRunning.value) return
+  if (mailRunning.value || !canRunMail.value || !pageWrite.value) return
   mailRunning.value = true
   try {
     const response = await runMailAgent({ limit: 20 })
@@ -634,7 +618,7 @@ async function runMailNow() {
   <main class="messages-page">
     <UiPageHeader title="消息">
       <template v-if="canRunMail || canDirectIntake" #actions>
-        <Button v-if="canRunMail" variant="outline" size="md" :disabled="mailRunning" @click="runMailNow">{{ mailRunning ? '正在处理…' : '马上处理新邮件' }}</Button>
+        <Button v-if="pageWrite && canRunMail" variant="outline" size="md" :disabled="mailRunning" @click="runMailNow">{{ mailRunning ? '正在处理…' : '马上处理新邮件' }}</Button>
         <Button v-if="canDirectIntake" variant="solid" size="md" @click="intakeOpen = true">投一张</Button>
       </template>
     </UiPageHeader>
@@ -658,7 +642,7 @@ async function runMailNow() {
 
       <section ref="feedEl" class="messages-feed" aria-label="聊天">
         <template v-if="showingReplies">
-          <p v-if="replyRead.failed.value || mailboxReplies?.error" class="messages-line" role="alert">待回复的邮件这次没读到，点刷新图标再读一次。</p>
+          <p v-if="replyRead.failed.value || (mailboxReplies?.error && !mailboxReplies.data)" class="messages-line" role="alert">待回复的邮件这次没读到，点刷新图标再读一次。</p>
           <p v-else-if="!replyRead.data.value || (filterReplies && replyKeys.length && !mailboxReplies?.data)" class="messages-line">正在读</p>
           <UiEmpty v-else-if="!replyItems.length" text="现在没有要回的邮件" />
           <ItemListRow v-for="item in replyItems" :key="item.item_key" as="button" type="button" size="lg" class="messages-reply"
@@ -735,8 +719,8 @@ async function runMailNow() {
             <section v-if="currentReply" class="messages-review" aria-label="待回复">
               <h3>这封还没回复对方</h3>
               <p v-if="currentReply.reason">{{ currentReply.reason }}</p>
-              <p class="messages-muted">系统不发回信，在你自己的邮箱里回；回了以后这张卡下一轮自己消失。也可以在这里直接标掉：</p>
-              <div class="messages-actions">
+              <p v-if="pageWrite" class="messages-muted">系统不发回信，在你自己的邮箱里回；回了以后这张卡下一轮自己消失。也可以在这里直接标掉：</p>
+              <div v-if="pageWrite" class="messages-actions">
                 <Button variant="solid" size="md" :disabled="Boolean(replyBusy)" @click="closeReply(currentReply, 'replied')">{{ replyBusy === 'replied' ? '正在办…' : '已回复' }}</Button>
                 <Button variant="outline" size="md" :disabled="Boolean(replyBusy)" @click="closeReply(currentReply, 'not_needed')">{{ replyBusy === 'not_needed' ? '正在办…' : '无需回复' }}</Button>
               </div>

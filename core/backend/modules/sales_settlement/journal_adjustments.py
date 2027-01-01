@@ -167,9 +167,8 @@ async def _void_journal(db: Any, ref: Any, *, reason: str, actor: str) -> None:
         doc = await _own_journal(ledger.erp, str(ref))
         if doc is None:
             raise BusinessEditError("只能作废本入口建的、还有效的调整凭证")
-        target = {"doctype": "Journal Entry", "name": doc["name"]}
-        await ledger._run([{"op": "cancel", **target, "require_active": True, "expected_modified": str(doc.get("modified") or "")},
-                           {"op": "comment", **target, "note": f"{actor}（{reason}）：作废调整凭证"}])
+        await ledger._run([{"op": "change", "doctype": "Journal Entry", "name": doc["name"], "void": True,
+                            "expected_modified": doc["modified"], "note": f"{actor}（{reason}）：作废调整凭证"}])
     except LedgerError as exc:
         raise BusinessEditError(str(exc)) from exc
     finally:

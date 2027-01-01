@@ -21,6 +21,13 @@ def _spread(parts: list[Decimal], total: Decimal) -> list[Decimal]:
     return money
 
 
+def included(doc, *, managed=False):
+    if managed and not (doc.get("taxes_and_charges") or "").startswith("增值税 "):
+        return False
+    rows = doc.get("taxes") or []
+    return bool(rows) and all(row.get("included_in_print_rate") and row.get("charge_type") == "On Net Total" for row in rows)
+
+
 async def settle_total(erp, request, doc: dict[str, Any], tried: Callable[[dict[int, float]], Awaitable[list[float]]], *,
                        link: str, early: bool) -> tuple[Decimal | None, str, dict[int, float]]:
     """回（票面该付的数，没写合计也没写优惠、税、行金额的是空；写进备注的一句；改了单价的行 {第几行: 原价}）。
@@ -47,7 +54,7 @@ async def settle_total(erp, request, doc: dict[str, Any], tried: Callable[[dict[
     if total == want and not answered and (closed or not off and not (less or added)):
         return total, "", {}
     selling, open_rows = link != "purchase_order_item", [index for index, line in enumerate(lines) if line.qty]
-    if early or doc.get("taxes"):
+    if early or doc.get("taxes") and not included(doc):
         goods, bill = ("发货", "应收") if selling else ("收货", "应付")
         raise NeedsAnswer(f"这张有优惠、另加的税，或者和票面对不上（票面 {float(want):,.2f} 元，照订单算 {float(total):,.2f} 元），" + ("订单上早开过票" if early else "订单上另外算了税") + f"，分不清该算在哪。货单和{bill}都还没记。"
                           f"请到账本打开订单 {request.original}，点“创建”记这次的{goods}，再从那张单点“创建”开剩下的票；" + ("早开的那张多出来的，开一张红字冲掉。" if early else "")

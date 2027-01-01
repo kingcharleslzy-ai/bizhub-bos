@@ -259,6 +259,16 @@ class ErpnextNativeSource:
             for doc in documents.values():
                 yield doctype, doc
 
+    def party_versions(self, number: int) -> dict:
+        """同号兼客商要带两张档。停用档不参加合并，同一种身份有两张在用档不能随便挑。"""
+        versions = {}
+        for kind, doc in self._party_docs(number):
+            if party_number(doc) == number and not _flag(doc.get("disabled")):
+                if kind in versions:
+                    raise ValueError("同号有多张在用的客户或供应商档，请先核对")
+                versions[kind] = [doc["name"], doc["modified"]]
+        return versions
+
     def party_names(self, party_id: int, *, follow_merge: bool = False) -> dict[str, str]:
         """原生客户和供应商可以共用一个往来方号。只有追溯旧单时可以顺着合并关系取继任。"""
         docs = list(self._party_docs(party_id))

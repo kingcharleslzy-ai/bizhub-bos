@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, provide, ref, shallowReactive, shallowRef, watch, nextTick, onMounted, onBeforeUnmount, type Ref } from 'vue'
+import { computed, provide, ref, shallowReactive, shallowRef, watch, nextTick, onMounted, onBeforeUnmount, type Ref } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { ChartNoAxesCombined, Factory, House, MessageCircle } from '@lucide/vue'
 import { BottomSheet, MobileNav, MobileNavItem, MobileShell, providePortalTarget } from 'frappe-ui'
@@ -12,11 +12,11 @@ import { activeErpDocument, closeErpDocument } from '@/erpnext/documentCard'
 import { erpnextBoot } from '@/erpnext/session'
 import { authEpoch, canAccessPath } from '@/stores/auth'
 import { provideMobileBoard } from './mobileRead'
-import { headingTo, preloadPages } from '@/router'
+import { headingTo, lazyPanel } from '@/router'
 import { useClientPreferences, useReducedTransparency } from '@/composables/useClientPreferences'
 
-const CrystalProfileLookup = defineAsyncComponent(() => import('@/components/CrystalProfileLookup.vue'))
-const ErpnextDocumentCard = defineAsyncComponent(() => import('@/components/ErpnextDocumentCard.vue'))
+const CrystalProfileLookup = lazyPanel(() => import('@/components/CrystalProfileLookup.vue'))
+const ErpnextDocumentCard = lazyPanel(() => import('@/components/ErpnextDocumentCard.vue'))
 const route = useRoute()
 const router = useRouter()
 const root = ref<HTMLElement>()
@@ -41,7 +41,6 @@ const visible = computed(() => tabs.filter(tab => canAccessPath(tab.to) && (tab.
 // 点下当场滑过去，页面随后换上；几个页签的页面代码趁空先取好。
 const here = computed(() => headingTo.value.startsWith('/mobile') ? headingTo.value : route.path)
 const index = computed(() => visible.value.findIndex(tab => tab.to === here.value))
-watch(visible, items => preloadPages(items.map(tab => tab.to)), { immediate: true })
 // 问页、录入页（事项 #220，底部是自己的存草稿条）不显示底部页签。
 const ask = computed(() => route.name === 'mobile-ask' || route.name === 'mobile-entry' || route.name === 'mobile-scan')
 

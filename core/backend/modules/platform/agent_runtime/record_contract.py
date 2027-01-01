@@ -109,8 +109,6 @@ class RuntimeRecordSpec:
     owner_source_change_review: Callable[[Any, dict[str, Any], dict[str, Any]], Awaitable[list[dict[str, Any]] | None]] | None = None
     owner_review_risk_matches: Callable[..., bool] | None = None
     answerable_relation_fields: tuple[str, ...] = ()
-    # 原图更正按记录类型登记：更正会改多少库存数量（预览展示）。
-    source_correction_inventory_delta: Callable[..., Awaitable[dict[str, Any]]] | None = None
     # 按分区拆待审的登记：分区字段、口径和存储键名由登记方声明。
     review_partition: ReviewPartitionContract | None = None
     canonical_owner: str | None = None
@@ -118,6 +116,12 @@ class RuntimeRecordSpec:
     owner_semantic_version: int | None = None
     # 这种单以前叫过的名字，由企业在 ``AgentRecordExtension`` 里登记。
     formerly: tuple[str, ...] = ()
+    # 读单用共用货单及其栏名。域内命令和旧决定的键保持原样，以免把重送当作新来源。
+    movement: tuple[str, dict[str, str]] | None = None
+
+    @property
+    def is_movement(self) -> bool:
+        return bool(self.movement) or self.owner_schema_enricher is _movement_owner_schema
 
     @property
     def owner(self) -> str | None:
@@ -126,6 +130,7 @@ class RuntimeRecordSpec:
     def fingerprint_payload(self) -> dict[str, Any]:
         return {
             "record_type": self.record_type,
+            **({"movement": self.movement} if self.movement else {}),
             "agents": list(self.agents),
             "facts_schema": self.facts_schema,
             "identity_fields": list(self.identity_fields),
@@ -166,7 +171,6 @@ class RuntimeRecordSpec:
             **{
                 name: f"{hook.__module__}:{hook.__qualname__}"
                 for name, hook in (
-                    ("source_correction_inventory_delta", self.source_correction_inventory_delta),
                 )
                 if hook is not None
             },
@@ -248,9 +252,9 @@ def _spec(
     owner_source_change_review: Callable[[Any, dict[str, Any], dict[str, Any]], Awaitable[list[dict[str, Any]] | None]] | None = None,
     owner_review_risk_matches: Callable[..., bool] | None = None,
     answerable_relation_fields: tuple[str, ...] = (),
-    source_correction_inventory_delta: Callable[..., Awaitable[dict[str, Any]]] | None = None,
     review_partition: ReviewPartitionContract | None = None,
     owner_semantic_version: int | None = None,
+    movement: tuple[str, dict[str, str]] | None = None,
 ) -> RuntimeRecordSpec:
     owner_preview = (
         "backend/modules/platform/agent_runtime/business_agent_owner.py:preview_owner_command"
@@ -269,6 +273,7 @@ def _spec(
     )
     return RuntimeRecordSpec(
         record_type=record_type,
+        movement=(movement[0], {"entries": "lines", "quantity": "qty", "unit": "uom", "unit_price": "rate", **movement[1]}) if movement else None,
         owner_schema_enricher=owner_schema_enricher,
         owner_master_data=owner_master_data,
         owner_case_context_reader=owner_case_context_reader,
@@ -277,7 +282,6 @@ def _spec(
         owner_source_change_review=owner_source_change_review,
         owner_review_risk_matches=owner_review_risk_matches,
         answerable_relation_fields=answerable_relation_fields,
-        source_correction_inventory_delta=source_correction_inventory_delta,
         review_partition=review_partition,
         owner_semantic_version=owner_semantic_version,
         agents=agents,
@@ -308,6 +312,8 @@ def _movement_owner_schema(_spec, schema):
     _extend_schema_array_items(schema, "lines", {"new_item": _nullable("boolean"), "actual_amount": _nullable("number")})
     if _spec.record_type == "delivery":
         _extend_schema_object(schema, {"bank_account": _nullable("string")})
+    if _spec.record_type in ("purchase_receipt", "purchase_order"):
+        _extend_schema_object(schema, {"tax_category": _nullable("string")})
     if _spec.record_type in ("purchase_receipt", "sales_return"):
         _extend_schema_object(schema, {"billed": _nullable("string")})
     return schema
@@ -392,7 +398,7 @@ def movement_record_specs(kinds: dict[str, str], *, party: str, fields: tuple[st
         record_type, agents=("generic-reader",), owner=record_type, effect="write", compiler=record_type, context=(),
         identity=(f"{party}_name", "original", "voucher"), description=description,
         owner_schema_enricher=_movement_owner_schema, owner_master_data=owner_master_data,
-        answerable_relation_fields=("bank_account",) if record_type == "delivery" else ("billed",) if record_type in ("purchase_receipt", "sales_return") else (),
+        answerable_relation_fields=("bank_account",) if record_type == "delivery" else {"purchase_receipt": ("billed", "tax_category"), "purchase_order": ("tax_category",), "sales_return": ("billed",)}.get(record_type, ()),
         facts={"type": "object", "additionalProperties": False, "properties": facts, "required": list(facts)},
     ) for record_type, description in kinds.items())
 

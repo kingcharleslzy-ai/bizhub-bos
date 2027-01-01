@@ -10,7 +10,7 @@ import { siteToday as today, useDocument, useModesOfPayment } from '@/erpnext/do
 import AllocationRows, { allocationErrors } from './AllocationRows.vue'
 import WritePanel from './WritePanel.vue'
 import { useFormGuard, vClamp } from '@/utils/formGuard'
-import { positiveAllocations, salesInvoiceAmounts, type MoneyAction } from './gate'
+import { allocatePayment, positiveAllocations, salesInvoiceAmounts, type MoneyAction } from './gate'
 
 // advanceRoom：从“用已有未分配收款抵扣”进来时，这笔收款按付款台账真实还剩多少（日记账冲掉的已扣），能分的不超过它。
 const props = defineProps<{ party: string; customerName?: string; payment?: string; unlink?: string; advanceRoom?: number }>()
@@ -160,7 +160,7 @@ const action = computed<MoneyAction | null>(() => {
     if (!changed) return null
     const rows = unlinking ? [...current.value].filter(([name]) => name !== props.unlink)
       .map(([sales_invoice, amount]) => ({ sales_invoice, amount })) : allocations.value
-    return { method: 'sales_money.set_payment_allocations', payload: { payment_entry: props.payment, allocations: rows } }
+    return allocatePayment(props.payment, 'payment_allocations', rows)
   }
   return { method: 'sales_money.receive_payment', payload: {
     customer: props.party, posting_date: date.value, amount: total.value, allocations: allocations.value,

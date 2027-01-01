@@ -482,41 +482,6 @@ async def check_material_move(
             await ledger.close()
 
 
-async def release_material_receipt_allocations(
-    db: AsyncSession, move_ids: list[int], *, reason: str, actor: str
-) -> int:
-    """作废物料收货前：有发票或付款挂着的采购认领拒绝；其余确认认领随之撤销（认领行的写入方是采购 Owner）。
-
-    否则旧认领继续占用采购额度，重新登记的有效收货无法再认领（#986）。"""
-
-    # 采购结算依赖库存，静态导入会成环，调用时再取。
-    from backend.modules.procurement_settlement.public import (
-        procurement_receipt_reversal_blockers,
-        reverse_procurement_receipt_allocation,
-        receipt_allocations_for_events,
-    )
-
-    receipts = sorted(set(map(int, move_ids)))
-    count = 0
-    for move_id in receipts:
-        blockers = await procurement_receipt_reversal_blockers(db, receipt_event_id=move_id)
-        if blockers:
-            raise MaterialInventoryEventError("trade_reversal_requires_manual_review:" +
-                "；".join(dict.fromkeys(item["message"] for item in blockers)))
-        allocations = await receipt_allocations_for_events(db, [move_id])
-        for allocation in allocations:
-            await reverse_procurement_receipt_allocation(
-                db,
-                procurement_id=int(allocation['procurement_id']),
-                allocation_id=int(allocation['allocation_id']),
-                reversed_by=str(actor or "system")[:120],
-                notes=f"收货作废失效认领：{str(reason).strip()}",
-                commit=False,
-            )
-            count += 1
-    return count
-
-
 async def _material_registration_key(command, message, outbound_returns):
     """Identify a separate registration only when its typed facts locate one original text line."""
     import hashlib

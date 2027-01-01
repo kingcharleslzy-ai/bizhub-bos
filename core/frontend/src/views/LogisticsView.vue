@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { operationsWrite } from '@/erpnext/write/gate'
 // 物流 · 运单（台账形态）：页头一句全量数 → 方向、业务两排筛选（带数字）和搜索 → 还在路上的运单 → 按寄出月份折叠的流水。
 // 一行一单：日期、对方、业务、货物、运费、状态；点一行右侧看运单（ShipmentDetail），确认收到、撤销、标私人件也在那里。
 // 页头、月合计与列表共用同一批实时业务归属。
@@ -109,8 +110,8 @@ const groups = computed(() => {
 })
 type MonthGroup = typeof groups.value[number]
 const spec: PresentSpec = { spec_version: 1, kind: 'table', title: '', columns: [
-  { field: 'day', label: '日期', width: '92px' }, { field: 'party', label: '对方' }, { field: 'kindLabel', label: '业务', width: '88px' },
-  { field: 'goods', label: '货物' }, { field: 'fee', label: '运费', align: 'right', width: '104px' }, { field: 'status', label: '状态', width: '108px' },
+  { field: 'day', label: '日期', width: '124px' }, { field: 'party', label: '对方' }, { field: 'kindLabel', label: '业务', width: '88px' },
+  { field: 'goods', label: '货物' }, { field: 'fee', label: '运费', align: 'right', width: '104px' }, { field: 'status', label: '状态', width: '136px' },
 ] }
 const asRow = (row: PresentRow) => row as unknown as ShipmentListRow
 const foldResetKey = computed(() => `${scope.value}|${needle.value}|${tableTransform.active.value}`)
@@ -171,7 +172,7 @@ function reread() {
         <button v-for="row in movingRows" :key="row.key" type="button" class="logistics-moving__row" @click="open(row.key)">
           <Badge theme="amber">还在路上</Badge>
           <span class="logistics-moving__text">{{ movingSentence(row) }}</span>
-          <span class="logistics-moving__link">已收到？去确认 →</span>
+          <span class="logistics-moving__link">{{ operationsWrite ? '已收到？去确认' : '查看运单' }} →</span>
         </button>
       </section>
     </ReadBlock>

@@ -12,7 +12,6 @@ from .relation_reads import (
     read_order_relation_candidates,
     read_return_case_candidates,
 )
-from .return_origin import returned_quantity
 from .return_todos import ATTENTION_FIELDS as RETURN_TODO_ATTENTION_FIELDS, return_todo_attention
 from .segmented_pricing import calculate_segmented_pricing
 
@@ -29,7 +28,6 @@ __all__ = [
     "return_origin",
     "return_todo_attention",
     "return_writes",
-    "returned_quantity",
 ]
 
 

@@ -1,38 +1,26 @@
 <script setup lang="ts">
 import { Avatar, Badge, Button, SettingsBody, SettingsHeader } from 'frappe-ui'
-import { computed, onMounted, ref } from 'vue'
-import { ADMIN_ROLE, readOwnAccount, type OwnAccount } from '../../erpnext/accounts'
+import { computed } from 'vue'
+import { ADMIN_ROLE, currentUser, readOwnAccount } from '../../erpnext/accounts'
+import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import UiCard from '../ui/UiCard.vue'
 import OwnPasswordForm from './OwnPasswordForm.vue'
-import { accountDate, accountErrorText, accountRoleLabel, shownRoles } from './accountPresentation'
+import { accountDate, accountRoleLabel, shownRoles } from './accountPresentation'
 
-const account = ref<OwnAccount>()
+const { data: account, failed, refresh: load } = useReadResource({
+  key: () => currentUser() && `own-account:${currentUser()}`,
+  fetcher: readOwnAccount, background: true, readOptions: { ttlMs: 0 },
+})
 const roles = computed(() => shownRoles(account.value?.roles ?? []).filter((role) => role !== ADMIN_ROLE))
-const loading = ref(true)
-const loadError = ref('')
-
-async function load() {
-  loading.value = true
-  loadError.value = ''
-  try {
-    account.value = await readOwnAccount()
-  } catch (error) {
-    loadError.value = accountErrorText(error, '个人账号没读到，请再试一次。')
-  } finally {
-    loading.value = false
-  }
-}
-
-onMounted(() => void load())
 </script>
 
 <template>
   <SettingsHeader class="settings-heading" title="我的账号" />
   <SettingsBody class="settings-body">
     <div class="personal-account">
-      <p v-if="loading" class="account-note" role="status">正在读取个人账号…</p>
-      <div v-else-if="loadError" class="account-actions">
-        <p class="account-error" role="alert">{{ loadError }}</p>
+      <p v-if="!account && !failed" class="account-note" role="status">正在读取个人账号…</p>
+      <div v-else-if="failed" class="account-actions">
+        <p class="account-error" role="alert">个人账号没读到，请再试一次。</p>
         <Button variant="outline" size="md" @click="load">再读一次</Button>
       </div>
       <template v-else-if="account">

@@ -284,7 +284,7 @@ export function completeRead<T>(list: UseListResponse<T>) {
   const pages = list as typeof list & { hasPreviousPage: boolean; previous(): void }
   readAllPartyPages(pages)
   return reactive({
-    data: computed(() => pages.isFinished && !pages.hasNextPage && !pages.error ? pages.data : null),
+    data: computed(() => !pages.hasNextPage ? pages.data : null),
     loading: computed(() => pages.loading || (!pages.error && pages.hasNextPage)),
     error: computed(() => pages.error),
     reload: () => {
@@ -335,7 +335,7 @@ export function viewListOptions(viewId: string, sourceId: string, params: Record
   return { doctype, fields, filters, limit, ...(orderBy ? { orderBy } : {}), ...(groupBy ? { groupBy } : {}) }
 }
 
-export function usePartyActivity(partyType: 'Customer' | 'Supplier', list = useList, immediate = true) {
+export function usePartyActivity(partyType: 'Customer' | 'Supplier', list: typeof useList, scope: string) {
   const today = siteToday()
   const anniversary = new Date(today + 'T00:00:00Z')
   anniversary.setUTCFullYear(anniversary.getUTCFullYear() - 2)
@@ -347,7 +347,7 @@ export function usePartyActivity(partyType: 'Customer' | 'Supplier', list = useL
     const options = viewListOptions(view, source, { since })
     const field = String(options.groupBy)
     return list<{ party_name: string; last: string; unallocated?: number }>({
-      ...options, immediate, cacheKey: ['desktop-party-activity', company, today, partyType, options.doctype],
+      ...options, immediate: scope !== 'switch', cacheKey: scope === 'fresh' ? undefined : ['desktop-party-activity', company, today, partyType, options.doctype],
       // 分组栏（客户、供应商或往来方）统一叫 party_name，三四条来源才能合在一起看。
       transform: (rows: Record<string, unknown>[]) => rows.map(row => ({ ...row, party_name: row[field] })),
     } as unknown as UseListOptions<{ party_name: string; last: string; unallocated?: number }>)
@@ -369,12 +369,12 @@ export function useExternalPartyList<T extends { name: string }>(
   list: typeof useList, options: UseListOptions<T>, title: (row: T) => string, viewId: string,
 ) {
   const own = list<{ name: string }>({ ...viewListOptions(viewId, 'own_entities'),
-    immediate: options.immediate, cacheKey: ['desktop-own-party-names', erpnextBoot.value?.default_company] } as UseListOptions<{ name: string }>)
+    immediate: options.immediate, cacheKey: options.cacheKey ? ['desktop-own-party-names', erpnextBoot.value?.default_company] : undefined } as UseListOptions<{ name: string }>)
   const master = list<T>(options)
   readAllPartyPages(own)
   const names = computed(() => new Set([erpnextBoot.value?.default_company, ...(own.data || []).map(row => row.name)]))
   return reactive({
-    data: computed(() => own.data && !own.hasNextPage && !own.error && master.data
+    data: computed(() => own.data && !own.hasNextPage && master.data
       ? master.data.filter(row => !names.value.has(row.name) && !names.value.has(title(row))) : null),
     loading: computed(() => own.loading || master.loading),
     error: computed(() => own.error || master.error),
@@ -403,16 +403,16 @@ export function useSuppliers(scope: 'ledger' | 'home' | 'fresh' = 'ledger', sele
     ...viewListOptions(SUPPLIER, 'suppliers', { disabled: scope === 'home' ? '' : 0 }),
     cacheKey: scope === 'fresh' ? undefined : ['desktop-supplier-directory', scope, erpnextBoot.value?.default_company],
   } as UseListOptions<Supplier & { disabled: number; creation: string }>, row => row.supplier_name, SUPPLIER)
-  const activity = usePartyActivity('Supplier', list)
+  const activity = usePartyActivity('Supplier', list, scope)
   const { report, filters } = viewSourceCall(SUPPLIER, 'payables_all')
   const balance = useReport<{ result: Payable[] }>(report, () => filters,
-    { cacheKey: ['desktop-supplier-payables', erpnextBoot.value?.default_company || '', '', siteToday()] })
+    { cacheKey: scope === 'fresh' ? undefined : ['desktop-supplier-payables', erpnextBoot.value?.default_company || '', '', siteToday()] })
   const showDormant = ref(false)
   const lists = [master, ...activity.lists]
   lists.forEach(readAllPartyPages)
   const reads = [...lists, balance]
   const records = computed(() => {
-    if (lists.some(read => !read.data || read.hasNextPage || read.error) || !balance.data?.result || balance.error) return null
+    if ((scope === 'fresh' && reads.some(r => r.error || r.loading)) || lists.some(read => !read.data || read.hasNextPage) || !balance.data?.result) return null
     const amounts = new Map(balance.data.result.filter(row => row?.party).map(row => [row.party, row]))
     return master.data!.map(row => {
       const amount = amounts.get(row.name)

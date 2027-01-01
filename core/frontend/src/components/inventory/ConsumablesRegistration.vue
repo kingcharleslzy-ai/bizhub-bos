@@ -3,7 +3,7 @@ import UiFold from '@/components/ui/UiFold.vue'
 import { tagTheme } from '@/components/ui/tagMeaning'
 import UiDateField from '@/components/ui/UiDateField.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
-import { erpnextBoot } from '@/erpnext/session'
+import { erpnextBoot, pageWrite } from '@/erpnext/session'
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import { Badge, Button, ErrorMessage, Select, Textarea, TextInput, useCall, useList } from 'frappe-ui'
 import { sayUom } from '@/utils/salesDisplay'
@@ -37,7 +37,6 @@ const types = useList<EntryType>({
   fields: ['name', 'purpose'],
   filters: { name: ['in', props.typeNames] } as never,
   limit: props.typeNames.length,
-  cacheKey: ['desktop-consumables-entry-types', props.typeNames.join()],
 })
 const options = computed(() => props.typeNames.flatMap((name) =>
   types.data?.some((row) => row.name === name) ? [{ label: name, value: name }] : [],
@@ -142,7 +141,7 @@ function resume(row: StockEntry, discard = false) {
 }
 
 async function register() {
-  if (saving.value || !current() || !account.bizhub_page_write || !item.value || !purpose.value) return
+  if (saving.value || !current() || !pageWrite.value || !item.value || !purpose.value) return
   if (pending.value) return run(reload)
   error.value = ''
   notice.value = ''

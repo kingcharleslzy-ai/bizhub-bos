@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 import { OBJECT_PROFILE_LABELS } from '@bizhub-desktop-profile/pageConfig'
 import UiSourceTag from '@/components/ui/UiSourceTag.vue'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
@@ -162,20 +163,7 @@ const rowAmount = (line: { allocated_amount: number }) => fmtMoney(line.allocate
           </template>
         </dl>
         <div v-if="order ? visibleOrderLines.length : doc.items?.length" class="sales-customer-scroll">
-          <table v-if="order" class="sales-customer-table">
-            <thead>
-              <tr>
-                <th>货品</th>
-                <th>已发／订货</th>
-                <th v-if="focusedPending">待发剩余</th>
-                <th>交期</th>
-                <th>客户订单行／交货批号</th>
-                <th v-if="!focusingBatch">状态</th>
-                <th v-if="hasOrderRate">单价</th>
-                <th v-if="hasOrderAmount">金额</th>
-              </tr>
-            </thead>
-            <tbody>
+          <DataViewTable v-if="order" class="sales-customer-table" :headers="['货品', '已发／订货', focusedPending ? '待发剩余' : null, '交期', '客户订单行／交货批号', !focusingBatch ? '状态' : null, hasOrderRate ? '单价' : null, hasOrderAmount ? '金额' : null]">
               <tr v-for="line in visibleOrderLines" :key="line.key" :class="{ 'is-selected': !focusingBatch && focusedOrderLine?.key === line.key }">
                 <td>{{ itemLabel(line.item) || line.item.item_name || '—' }}</td>
                 <td>{{ fmtNumber(line.shipped, 3) }} / {{ fmtNumber(line.planned, 3) }} {{ sayUom(line.item.uom) }}</td>
@@ -186,17 +174,13 @@ const rowAmount = (line: { allocated_amount: number }) => fmtMoney(line.allocate
                 <td v-if="hasOrderRate">{{ fmtMoney(line.item.rate) }}</td>
                 <td v-if="hasOrderAmount">{{ fmtMoney(line.item.amount) }}</td>
               </tr>
-            </tbody>
-          </table>
-          <table v-else class="sales-customer-table">
-            <thead><tr><th>货品</th><th>数量</th><th>单价</th><th>金额</th></tr></thead>
-            <tbody>
+          </DataViewTable>
+          <DataViewTable v-else class="sales-customer-table" :headers="['货品', '数量', '单价', '金额']">
               <tr v-for="item in doc.items" :key="item.name">
                 <td>{{ item.item_name }}</td><td>{{ fmtNumber(item.qty, 3) }} {{ sayUom(item.uom) }}</td>
                 <td>{{ fmtMoney(item.rate) }}</td><td>{{ fmtMoney(item.amount) }}</td>
               </tr>
-            </tbody>
-          </table>
+          </DataViewTable>
         </div>
         <div v-if="order && focusedOrderLine && (doc.items?.length || 0) > 1" class="sales-customer-toolbar">
           <Button variant="outline" size="md" @click="showFullOrder = !showFullOrder">
@@ -206,15 +190,12 @@ const rowAmount = (line: { allocated_amount: number }) => fmtMoney(line.allocate
         <ReadBlock v-if="deliveryNames.length" :reads="fromDeliveries" label="发货明细" />
         <ReadBlock v-if="batchLines.length" :reads="batches" label="逐块明细">
           <h4>逐块明细</h4>
-          <table class="sales-customer-table">
-            <thead><tr><th>{{ OBJECT_PROFILE_LABELS.object }}</th><th>客户逐块发货编号</th><th>数量</th></tr></thead>
-            <tbody>
+          <DataViewTable class="sales-customer-table" :headers="[OBJECT_PROFILE_LABELS.object, '客户逐块发货编号', '数量']">
               <tr v-for="(item, index) in batchLines" :key="index">
                 <td>{{ item.batch_no ? batchNames.get(item.batch_no) || '—' : '—' }}</td><td>{{ item.bizhub_customer_shipment_no || '—' }}</td>
                 <td>{{ fmtNumber(item.qty, 3) }} {{ sayUom(item.uom) }}</td>
               </tr>
-            </tbody>
-          </table>
+          </DataViewTable>
         </ReadBlock>
         <div class="sales-customer-toolbar">
           <Button v-if="doc.return_against" variant="outline" size="md" @click="emit('open', { doctype, name: doc.return_against })">查看原单</Button>

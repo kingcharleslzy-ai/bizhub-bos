@@ -1,6 +1,7 @@
 // 生长各页直读 ERPNext：每台生产设备对应一个工作站（Workstation，所在车间是它的 Plant Floor，名称写成“车间 · 楼层”），
 // 一轮生长是一张生产轮次（Production Run，阶段是它的明细），工作站状态、异常、预计完工由扩展包报表 Growth Anomalies 的工作站模式给。
 // 这里只读、只摆：哪个工作站在什么状态、晚没晚、下一批叫什么都是报表定的，页面不推算。
+import { desktopRead } from '@/readStorage'
 import { PRODUCTION_PAGE_CONFIG } from '@bizhub-desktop-profile/pageConfig'
 import { computed, type Ref } from 'vue'
 import { useCall, useList } from 'frappe-ui'
@@ -130,7 +131,7 @@ export function useGrowthBoard() {
   // 报表名和条件登记在视图目录（growth.overview 的来源 board，炉台明细页登记的是同一条），总管照同一份取数。
   return useViewSource<BoardResult | null>('growth.overview', 'board', () => ({}), {
     immediate: false,
-    cacheKey: ['desktop-growth-board', company()],
+    ...desktopRead('desktop-growth-board', company()),
   })
 }
 
@@ -151,7 +152,7 @@ export function useGrowthStations() {
     filters: () => ({ workstation_type: ['in', Object.keys(growthPageConfig().workstationSystems)], disabled: 0 }) as never,
     limit: 2000,
     immediate: false,
-    cacheKey: ['desktop-growth-stations', company()],
+    ...desktopRead('desktop-growth-stations', company()),
   })
 }
 
@@ -162,7 +163,7 @@ export function usePlantFloors() {
     filters: () => ({ company: company() }) as never,
     limit: 500,
     immediate: false,
-    cacheKey: ['desktop-plant-floors', company()],
+    ...desktopRead('desktop-plant-floors', company()),
   })
 }
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 import { useSharedAttentionBoard, pendingReceipt } from '@/erpnext/attention'
 import { Badge, Button, Combobox, Select, TabButtons } from 'frappe-ui'
 import { returnFocus } from '@/utils/returnFocus'
@@ -102,7 +103,7 @@ const allPayments = useCustomerLedger('Payment Entry', props.customer)
 const totals = useCustomerTotals(() => props.customer)
 const outstanding = useOutstandingInvoices(() => props.customer)
 const estimated = useEstimatedInvoices(() => props.customer)
-const advances = useAdvancePayments(() => props.customer)
+const advances = useAdvancePayments(() => props.customer, 'Customer', ['desktop-advances', props.customer])
 const receivables = useCustomerReceivables(props.customer)
 // 本年回款里冲往年账的部分：照收款单挂接明细挂到的销售单开票日期分（总管 11-28）。
 const settled = usePastYearSettlements(props.year, props.customer)
@@ -443,8 +444,8 @@ function state(entry: Entry) {
           :options="[...(directory.data.some((row) => row.name === customer) ? [] : [{ value: customer, label: name }]), ...directory.data.map((row) => ({ value: row.name, label: row.customer_name || row.name }))]" />
         <Select v-if="productTabs?.length" size="md" variant="outline" :options="productTabs.map((tab) => ({ value: tab.key, label: tab.label }))" :model-value="product" aria-label="品类" placeholder="品类" @update:model-value="filter('product', $event)" />
         <NativeDocEditPanel doctype="Customer" :name="customer" label="改客户资料" @saved="customerDoc.reload(); directory.reload(); readBack()" />
-        <Button variant="outline" size="md" :disabled="!writeReady" @click="writing = { kind: 'serviceInvoice' }">补销售单</Button>
-        <Button variant="solid" size="md" :disabled="!writeReady" @click="writing = { kind: 'receipt' }">记收款</Button>
+        <Button variant="outline" size="md" v-if="writeReady" @click="writing = { kind: 'serviceInvoice' }">补销售单</Button>
+        <Button variant="solid" size="md" v-if="writeReady" @click="writing = { kind: 'receipt' }">记收款</Button>
       </template>
     </UiPageHeader>
     <ReadBlock v-if="directory.error" :reads="directory" label="客户名单" />
@@ -454,10 +455,10 @@ function state(entry: Entry) {
       <div class="ui-stat is-notice">
         <span>总欠款</span>
         <small v-if="pendingBank">有一笔收款等确认进哪个户</small>
-        <b><UiNumberOrigin :value="debt ? fmtMoney(debt.total) : null" label="总欠款" @open="expanded = true" /></b>
+        <b v-if="!debt">{{ totals.error || totals.preparedError ? '没读到' : '读取中' }}</b><b v-else><UiNumberOrigin :value="fmtMoney(debt.total)" label="总欠款" @open="expanded = true" /></b>
       </div>
       <div class="ui-stat">
-        <span>未开税票</span><b><UiNumberOrigin :value="debt ? fmtMoney(debt.unbilledEstimate) : null" label="未开税票" @open="expanded = true" /></b>
+        <span>未开税票</span><b v-if="!debt">{{ totals.error || totals.preparedError ? '没读到' : '读取中' }}</b><b v-else><UiNumberOrigin :value="fmtMoney(debt.unbilledEstimate)" label="未开税票" @open="expanded = true" /></b>
         <small v-if="unbilledGrams">{{ fmtNumber(unbilledGrams, 1) }} 克</small>
       </div>
       <div class="ui-stat">
@@ -526,12 +527,8 @@ function state(entry: Entry) {
           </template>
           <template #month="{ group }">
             <div class="sales-customer-scroll">
-              <table class="sales-customer-table">
-                <colgroup><col style="width: 92px"><col style="width: 72px"><col v-if="showOrderNo"><template v-if="section !== 'vat' && section !== 'payment'"><col><col style="width: 140px"><col style="width: 96px"></template><col><col style="width: 112px"></colgroup>
-                <thead><tr><th>日期</th><th>业务</th><th v-if="showOrderNo">客户订单号</th><th v-if="section !== 'vat' && section !== 'payment'">货品／规格</th>
-                  <th v-if="section !== 'vat' && section !== 'payment'">数量</th><th v-if="section !== 'vat' && section !== 'payment'">单价</th>
-                  <th>进度</th><th class="num">金额（元）</th></tr></thead>
-                <tbody>
+              <DataViewTable class="sales-customer-table" :headers="['日期', '业务', showOrderNo ? '客户订单号' : null, section !== 'vat' && section !== 'payment' ? '货品／规格' : null, section !== 'vat' && section !== 'payment' ? '数量' : null, section !== 'vat' && section !== 'payment' ? '单价' : null, '进度', { label: '金额（元）', class: 'num' }]">
+                <template #columns><colgroup><col style="width: 92px"><col style="width: 72px"><col v-if="showOrderNo"><template v-if="section !== 'vat' && section !== 'payment'"><col><col style="width: 140px"><col style="width: 96px"></template><col><col style="width: 112px"></colgroup></template>
                   <template v-for="entry in group.entries" :key="`${entry.doctype}:${entry.name}`">
                   <tr class="is-clickable"
                     :class="{ 'is-selected': active?.doctype === entry.doctype && active?.name === entry.name }" tabindex="0"
@@ -565,8 +562,7 @@ function state(entry: Entry) {
                     <td :colspan="showOrderNo ? 8 : 7"><LineDetailTable :lines="entry.row.items || []" show-rate @invoice="open({doctype: 'Sales Invoice', name: $event})" @delivery="open({doctype: 'Delivery Note', name: $event})"  /></td>
                   </tr>
                   </template>
-                </tbody>
-              </table>
+              </DataViewTable>
             </div>
           </template>
         </MonthFoldList>

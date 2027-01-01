@@ -657,6 +657,43 @@ def _duplicate(exc: BaseException) -> bool:
     return "Duplicate entry" in text or "DuplicateEntryError" in text or "UniqueValidationError" in text
 
 
+def review_questions(raw: Any, risks: list[dict] | None = None) -> list[str]:
+    """取待审、队列和写入被拦都只在这里读人话。新拦截不能沿用上一问的历史建议。"""
+    from .business_agent_review_v2_service import enrich_review_risk_presentation
+    from .review_reason_presentation import ReviewSentenceContext, clean_chinese_note, risk_audit_summary
+
+    try:
+        stored = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return []
+    if not isinstance(stored, dict):
+        return []
+    command, previous = stored.get("editable_owner_command"), stored.get("case_explanation")
+    context = ReviewSentenceContext(record_type=stored.get("record_type") or "", owner_payload=command.get("payload") if isinstance(command, dict) else None)
+    saved = previous.get("decision_needed_zh") if risks is None and isinstance(previous, dict) else None
+    rows = (stored.get("risks") or []) if risks is None else risks
+    questions = []
+    for risk in rows:
+        if not isinstance(risk, dict):
+            continue
+        seen = risk.get("observed_value")
+        said = clean_chinese_note(seen.get("say")) if isinstance(seen, dict) else None
+        note = clean_chinese_note(risk_audit_summary(risk)) or ""
+        why = clean_chinese_note(risk.get("why_not_closed_zh")) or ""
+        direct = next((line for line in (note, why) if "？" in line or "?" in line), "")
+        question = said or direct or (len(rows) == 1 and saved and clean_chinese_note(re.split(r"甲（|\n", str(saved))[0]))
+        if not question and isinstance(seen, dict) and "customers" in seen and any(char.isdigit() for char in note):
+            question = note
+        if not question:
+            shown = enrich_review_risk_presentation(risk, context=context)
+            reason = clean_chinese_note(shown["why_not_closed_zh"]) or ""
+            action = clean_chinese_note(shown["minimum_human_action_zh"])
+            question = reason if "？" in reason or reason.startswith("请") else "。".join(dict.fromkeys(x.rstrip("。") for x in (reason, action) if x))
+        if question and question not in questions:
+            questions.append(question)
+    return questions
+
+
 def awaits_click(review: Review) -> bool:
     """这张只等人点一下（老板选了“每张都先给我看”，或账上有一处要人看过）：派给老板，值班台不领。
 
@@ -905,5 +942,5 @@ __all__ = [
     "get_mail_review", "get_review", "get_wechat_review", "insert_review", "is_open", "latest_review",
     "list_reviews", "list_wechat_reviews", "native_status", "next_review_number",
     "review_number", "save_review", "save_review_where", "save_reviews", "source_key",
-    "todo_key",
+    "todo_key", "review_questions",
 ]

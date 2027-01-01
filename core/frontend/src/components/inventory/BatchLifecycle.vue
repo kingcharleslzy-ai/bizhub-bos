@@ -10,7 +10,7 @@ import { sayDay, thisYear } from '@/erpnext/documents'
 import { fmtNumber, sayUom } from '@/utils/salesDisplay'
 import { useErpTranslations, batchLabel, useLifecycleMoves, type BatchInfo, type GroupItem } from '@/erpnext/inventory'
 import { sayLedgerMove } from '@/erpnext/sayings'
-import { lifecycleOf, lifecycleEntryFields, type LifecycleEntry, useVoucherFields, type Lifecycle } from '@/erpnext/inventoryLifecycle'
+import { batchMovements, lifecycleOf, lifecycleEntryFields, type LifecycleEntry, useVoucherFields, type Lifecycle } from '@/erpnext/inventoryLifecycle'
 
 const props = defineProps<{
   page: BatchPageConfig
@@ -42,34 +42,31 @@ const rows = computed(() => {
   const byItem = new Map(props.items.map((item) => [item.name, item]))
   const entryOf = new Map((entries.data || []).map((entry) => [entry.name, entry]))
   const customers = new Map([...(delivery.data || []), ...(invoice.data || [])].map((doc) => [doc.name, doc]))
-  const counted = new Set((moves.data || []).filter((row) => row.type_of_transaction === 'Inward').flatMap((row) =>
-    (row.entries || []).map((entry) => JSON.stringify([row.voucher_no, row.warehouse, entry.batch_no])),
-  ))
-  return (moves.data || []).flatMap((move) => (move.entries || []).flatMap((entry) => {
-    const batch = byBatch.get(entry.batch_no)
+  return batchMovements(moves.data || []).flatMap(({ move, batch: name, amount, adjustment }) => {
+    const batch = byBatch.get(name)
     if (!batch) return []
-    const key = JSON.stringify([move.voucher_no, move.warehouse, entry.batch_no])
     const stockEntry = entryOf.get(move.voucher_no)
     const customer = customers.get(move.voucher_no)
-    const status = lifecycleOf(move, entry.batch_no, stockEntry, props.page.lifecycle, counted.has(key), customer)
+    const status = lifecycleOf(move, name, stockEntry, props.page.lifecycle, !!adjustment, customer)
     const label = batchLabel(batch)
     if (props.status && (status?.value !== props.status || customer?.is_return)) return []
     const inward = move.type_of_transaction === 'Inward'
+    const unit = sayUom(byItem.get(batch.item)?.stock_uom || '')
     const action = sayLedgerMove({
       voucherType: move.voucher_type,
       qty: inward ? 1 : -1,
       entry: stockEntry,
       party: customer,
     }, t)
-    const what = customer?.is_return ? action.action : status?.label || action.groupAction
+    const what = adjustment?.label || (customer?.is_return ? action.action : status?.label || action.groupAction)
     return [{
-      key: `${move.name}|${entry.name}`, batch, label, what,
-      meaning: status?.meaning || (inward ? 'done' as const : 'info' as const),
-      side: status?.side || `${inward ? '进' : '出'}${props.warehouseLabel(move.warehouse)}`,
+      key: `${move.name}|${name}`, batch, label, what,
+      meaning: status?.meaning || (!adjustment && inward ? 'done' as const : 'info' as const),
+      side: adjustment ? props.warehouseLabel(move.warehouse) : status?.side || `${inward ? '进' : '出'}${props.warehouseLabel(move.warehouse)}`,
       date: move.posting_datetime.slice(0, 10),
-      qty: fmtNumber(Math.abs(entry.qty), 3), uom: sayUom(byItem.get(batch.item)?.stock_uom || ''),
+      qty: adjustment?.quantity(unit) ?? `${fmtNumber(amount, 3)} ${unit}`,
     }]
-  }))
+  })
 })
 const months = computed(() => groupByMonth(rows.value, (row) => row.date))
 </script>
@@ -85,7 +82,7 @@ const months = computed(() => groupByMonth(rows.value, (row) => row.date))
               <span class="inv-row__date">{{ sayDay(row.date) }}</span>
               <span>{{ row.label }} <Badge :theme="tagTheme[row.meaning]">{{ row.what }}</Badge></span>
               <span>{{ row.side }}</span>
-              <span class="inv-num">{{ row.qty }} {{ row.uom }}</span>
+              <span class="inv-num">{{ row.qty }}</span>
             </button>
           </li>
         </ul>

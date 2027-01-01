@@ -11,7 +11,7 @@ import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import { applyFunds, previewFunds, type FundsAction } from '@/api'
 import { writeReady } from '@/erpnext/write/gate'
 import { erpnextBoot } from '@/erpnext/session'
-import { authEpoch, hasPermission } from '@/stores/auth'
+import { hasPermission } from '@/stores/auth'
 import { originWarehouseLabel } from '@/erpnext/numberOrigin'
 import { formatDecimalMoney as money, sayCurrency } from '@/utils/salesDisplay'
 import { maskMoneyText } from '@/privacyMask'
@@ -30,7 +30,6 @@ const canWrite = computed(() => writeReady.value && hasPermission('sales.write')
 
 const action = ref<FundsAction | ''>('')
 const company = computed(() => erpnextBoot.value?.default_company || '')
-const scope = () => [location.host, erpnextBoot.value?.user, authEpoch.value, company.value]
 
 // 候选从本人账本直读（只列能办的：未核的支出流水、费用明细科目、未清算的内部划转单），点开对应办理才读。
 const transactions = useList<{ name: string; date: string; bank_account: string; withdrawal: number; deposit: number; unallocated_amount: number; currency: string; description?: string; reference_number?: string }>({
@@ -38,19 +37,16 @@ const transactions = useList<{ name: string; date: string; bank_account: string;
   fields: ['name', 'date', 'bank_account', 'withdrawal', 'deposit', 'unallocated_amount', 'currency', 'description', 'reference_number'],
   filters: () => ({ company: company.value, docstatus: 1, status: ['in', ['Pending', 'Unreconciled']] }),
   orderBy: 'date desc, name desc', limit: 100, immediate: false,
-  cacheKey: ['funds-transactions', ...scope()],
 })
 const feeAccounts = useList<{ name: string; account_name: string }>({
   doctype: 'Account', fields: ['name', 'account_name'],
   filters: () => ({ company: company.value, root_type: 'Expense', is_group: 0, disabled: 0 }),
   orderBy: 'account_name asc', limit: 300, immediate: false,
-  cacheKey: ['funds-fee-accounts', ...scope()],
 })
 const transfers = useList<{ name: string; posting_date: string; paid_from: string; paid_to: string; paid_amount: number; paid_from_account_currency: string }>({
   doctype: 'Payment Entry', fields: ['name', 'posting_date', 'paid_from', 'paid_to', 'paid_amount', 'paid_from_account_currency'],
   filters: () => ({ company: company.value, docstatus: 1, payment_type: 'Internal Transfer', clearance_date: ['is', 'not set'] }),
   orderBy: 'posting_date desc, name desc', limit: 100, immediate: false,
-  cacheKey: ['funds-transfers', ...scope()],
 })
 
 const bankTransaction = ref('')

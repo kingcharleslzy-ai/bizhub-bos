@@ -1135,7 +1135,6 @@ async def execute_answered_wechat_review(
             written = await answered_owner_written(db, receipt=state) if state.get("decision_id") else False
             if written is False:
                 await operation.restart()
-                db.info["answered_review_operation"] = operation
             else:
                 recovered = (await recover_answered_owner(db, receipt=state, review=review, message=message,
                                                           reviewer=actor) if written else None)
@@ -1146,8 +1145,6 @@ async def execute_answered_wechat_review(
                     normalized_answer_id=normalized_answer_id, normalized_answer=normalized_answer,
                     answer_authority=answer_authority, actor=actor, **state["completion"],
                 )
-        else:
-            db.info["answered_review_operation"] = operation
     if review.review_status != "pending":
         if review.review_status in {"approved", "modified"}:
             if operation is not None and completed_result is None:
@@ -1316,14 +1313,16 @@ async def execute_answered_wechat_review(
         # 这张单另有疑点时不是办不了：其余疑点先用 field_updates 答掉（会先记下、摘掉答过的），
         # 只剩重复这一条再交本确认。提示里说清顺序，免得被读成此路不通。
         recorded = (identity.get("recorded") or []) if isinstance(identity, dict) else []
-        same = occurrence_decision == "same" and len(recorded) == 1 and identity.get("fills") and recorded[0]
+        selected = resolution.get("same_as") or (recorded[0] if len(recorded) == 1 else None)
+        same = occurrence_decision == "same" and selected in recorded and (
+            identity.get("evidence_only") or len(recorded) == 1 and identity.get("fills")) and selected
         if (occurrence_decision != "distinct" and not same or not isinstance(identity, dict)
                 or reclassifying or disposition != "apply" or field_updates or master_data_resolutions
                 or resolution.get("customer_sales_policy")):
             raise AnsweredReviewExecutionError("answered_review_occurrence_confirmation_invalid",
                 "确认另一笔、同一张须在这张单只剩重复这一条疑点时单独提交：其余疑点请先答复，且不得同时修改业务身份")
         if same:
-            identity = {"same_as": same, **{key: identity.get(key) for key in ("goods", "rows", "where", "doctype", "fills")}}
+            identity = {"same_as": same, **{key: identity.get(key) for key in ("goods", "rows", "where", "doctype", "fills", "evidence_only")}}
         elif not permits_distinct(observed):
             raise AnsweredReviewExecutionError("answered_review_occurrence_confirmation_invalid", "这次不能另记一笔，请先核对原单、改对后再办")
         elif identity.get("doctype") and "distinct_from" in identity:
@@ -1570,6 +1569,7 @@ async def execute_answered_wechat_review(
             "review_id": review_id, "source_message_id": source_message_id,
             "record_type": terminal_record_type, "disposition": disposition, "confirmed_field_updates": field_updates,
             "business_action": action_evidence, "owner_preview": preview.to_payload(),
+            "document_changes": (preview.preview_result or {}).get("document_changes", []),
             **({"master_data_preview": master_data_preview} if master_data_preview else {}),
             **({"customer_sales_policy_preview": customer_policy_preview} if customer_policy_preview is not None else {}),
             **({"confirmed_distinct_occurrence": True} if occurrence_decision is not None else {}),
@@ -1689,7 +1689,7 @@ async def execute_answered_wechat_review(
 
     try:
         result = await apply_business_agent_review_edit(
-            db=db,
+            db=db, operation=operation, expected_changes=resolution.get("document_changes"),
             review=review,
             message=message,
             record_type=terminal_record_type,
@@ -1848,11 +1848,12 @@ def _asked_on(source_message_id: int) -> list[int]:
     return sorted({source_message_id, *(map(int, booking[2].get("source_message_ids") or ()) if booking else ())})
 
 
-async def distinct_answers(record_type: str, source_message_id: int) -> list[dict[str, Any]]:
+async def distinct_answers(record_type: str, source_message_id: int | frozenset[int]) -> list[dict[str, Any]]:
     """这条消息的这种单，有人答过“是另一笔”的都算，收过口、换过卡的也算；答过“是同一张，补缺的”也在里面，写在 ``same_as``。
     为什么：答复核过是谁说的才存下，不用再核；以前只看还开着的卡，点卡存下的答复再核又一定核不过，所以答过又问（#4985）。"""
-    reviews = await list_reviews("wechat", source_ids=_asked_on(source_message_id), types=record_names(record_type),
-                                 exclude_statuses=("skipped", "rejected"), newest_first=True)
+    ids = (source_message_id,) if isinstance(source_message_id, int) else source_message_id
+    reviews = await list_reviews("wechat", source_ids=sorted({key for value in ids for key in _asked_on(value)}),
+                                 types=record_names(record_type), exclude_statuses=("skipped", "rejected"), newest_first=True)
     stored = [identity for review in reviews for identity in _distinct_identities(json.loads(review.suggested_data_json or "{}"))]
     return [identity for identity in (_CLICKED_DISTINCT.get(), *stored) if isinstance(identity, dict)]
 

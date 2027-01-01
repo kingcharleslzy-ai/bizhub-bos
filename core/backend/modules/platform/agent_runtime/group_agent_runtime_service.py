@@ -848,7 +848,7 @@ async def _pending_group_agent_dispatch_plan(
             additional_inference_fingerprints=(reader_fingerprint,),
         ) or since is None:
             # 批次被替换后，它的群消息按唯一判定口重算一次状态：被替换的批次不再参与判定，没带进新批次、
-            # 已另外审结的消息（12-17 消息 21045，#4577）不会停在“没读完”（事项 #356）。
+            # 已另外审结的消息不会停在“没读完”。
             superseded = await list_clusters(statuses=("superseded",), agent_name=spec.label, members=True,
                                              blobs=(), completed_since=since or swept_at - timedelta(days=1))
             await source_message_store().restate_messages(
@@ -1094,38 +1094,29 @@ async def group_agent_consumer_loop(
         logger.info("%s consumer loop started, interval=%ss", label, interval_seconds)
     from backend.modules.platform.message_operations.public import closed_by_plugins
 
-    from .review_case_explanation import schedule_review_explanation_backfill
-    explanation_task = None
-    try:
-        while True:
-            if review_agent_name in closed_by_plugins("agents"):  # 带它来的插件关着：不读，单子留着，打开了接着读
-                await asyncio.sleep(interval_seconds)
-                continue
-            if review_agent_name:
-                explanation_task = schedule_review_explanation_backfill(explanation_task, agent_name=review_agent_name)
-            try:
-                outcome = await consume_once()
-                processed_dates = outcome.get("processed_dates") or []
-                if logger is not None and processed_dates:
-                    logger.info("%s auto-consumed business dates: %s", label, ", ".join(processed_dates))
-                status = str(outcome.get("status") or "")
-                if logger is not None and status in {"backoff", "partial_error", "error"}:
-                    logger.warning(
-                        "%s consumer status=%s failures=%s retry_at=%s error=%s",
-                        label,
-                        status,
-                        outcome.get("consecutive_failures"),
-                        outcome.get("next_retry_at"),
-                        outcome.get("last_error"),
-                    )
-            except Exception as exc:
-                if logger is not None:
-                    logger.exception("%s consumer loop error: %s", label, exc)
+    while True:
+        if review_agent_name in closed_by_plugins("agents"):  # 带它来的插件关着：不读，单子留着，打开了接着读
             await asyncio.sleep(interval_seconds)
-    finally:
-        if explanation_task is not None:
-            explanation_task.cancel()
-            await asyncio.gather(explanation_task, return_exceptions=True)
+            continue
+        try:
+            outcome = await consume_once()
+            processed_dates = outcome.get("processed_dates") or []
+            if logger is not None and processed_dates:
+                logger.info("%s auto-consumed business dates: %s", label, ", ".join(processed_dates))
+            status = str(outcome.get("status") or "")
+            if logger is not None and status in {"backoff", "partial_error", "error"}:
+                logger.warning(
+                    "%s consumer status=%s failures=%s retry_at=%s error=%s",
+                    label,
+                    status,
+                    outcome.get("consecutive_failures"),
+                    outcome.get("next_retry_at"),
+                    outcome.get("last_error"),
+                )
+        except Exception as exc:
+            if logger is not None:
+                logger.exception("%s consumer loop error: %s", label, exc)
+        await asyncio.sleep(interval_seconds)
 
 
 # 纯确认语（"收到/好的/OK"）：文字消息且无图片。语义层和队列门都用同一判定。

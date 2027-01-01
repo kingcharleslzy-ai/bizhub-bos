@@ -1,3 +1,4 @@
+import { clearReadState } from '@/clientState'
 import { computed, readonly, ref, watch } from 'vue'
 import { isBizHubDesktopShell } from '../productSurface'
 
@@ -176,6 +177,7 @@ async function switchDesktopAccount() {
   busy.value = true
   error.value = ''
   try {
+    await clearReadState(true)
     await desktopBridge.switchAccount()
   } catch {
     busy.value = false

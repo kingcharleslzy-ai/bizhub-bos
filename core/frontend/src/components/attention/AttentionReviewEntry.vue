@@ -10,8 +10,9 @@ import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import AttentionMessageEvidence from './AttentionMessageEvidence.vue'
 import { linkTargets, type LinkTarget } from '@/erpnext/entry'
 import { STILL_ASKED, actionError, executeAttentionAction, readReviewEntry, type ReviewEntry } from '@/erpnext/attention'
+import { pageWrite } from '@/erpnext/session'
 
-const props = defineProps<{ itemKey: string }>()
+const props = defineProps<{ itemKey: string; readonly?: boolean }>()
 const emit = defineEmits<{ settled: [] }>()
 
 const entry = ref<ReviewEntry | null>(null)
@@ -32,6 +33,7 @@ async function load(keepError = false) {
   try {
     const read = await readReviewEntry(key)
     if (key !== props.itemKey) return
+    if (!read) throw new Error('这张待审已经变了，请刷新后再看。')
     entry.value = read
     for (const values_ of [values, codes]) for (const path of Object.keys(values_)) delete values_[path]
     for (const field of read.fields) (isCode(field) ? codes : values)[field.path] = text(field.value) || text(field.suggested)
@@ -39,7 +41,7 @@ async function load(keepError = false) {
     if (key === props.itemKey) error.value = actionError(reason) || '这张单暂时没读到，请再试一次。'
   }
 }
-watch(() => props.itemKey, () => { entry.value = null; void load() }, { immediate: true })
+watch([() => props.itemKey, pageWrite], () => { entry.value = null; if (pageWrite.value) void load() }, { immediate: true })
 
 const edits = computed(() => Object.fromEntries((entry.value?.fields || []).filter((field) => isCode(field) ? codes[field.path] !== text(field.value)
   : values[field.path] !== text(field.value) || codes[field.path])
@@ -67,23 +69,21 @@ const recounted = computed(() => Object.keys(edits.value).some(recounts))
 function retype(path: string) { if (amounts.value && recounts(path)) for (const field of entry.value!.fields) if (field.sums === 'part') values[field.path] = '' }
 function fill(answer: Record<string, number>) { for (const [path, value] of Object.entries(answer)) values[path] = text(value) }
 
-async function settle(action: 'apply_as_is' | 'edit' | 'create_party' | 'ignore_source' | 'reread') {
-  if (busy.value) return
+async function settle(action: 'apply_as_is' | 'edit' | 'create_party' | 'ignore_source' | 'acknowledge' | 'reread') {
+  if (busy.value || !pageWrite.value || props.readonly) return
   busy.value = action
   error.value = ''
   try {
     const result = await executeAttentionAction(props.itemKey, action, undefined,
       action === 'edit' || action === 'create_party' ? edits.value : undefined, entry.value?.modified)
-    if (result?.status !== 'applied' || !result.readback?.formal_readback_verified) {
+    if (result?.status !== 'applied' || !(result.readback?.verified ?? result.readback?.formal_readback_verified)) {
       // 待审单跟着改写了的，缺什么重读后在上面；整件撤回的，上面还是旧的，在这里说。对账单再核一遍就是为了往下走，不说没办成。
-      const button = entry.value?.confirm ? '' : { apply_as_is: '按原样入账', edit: '按改过的入账', create_party: '建档并记这张单', ignore_source: '不入账', reread: '重读' }[action]
-      const said = result?.status === 'partial_resolution_recorded' ? statement.value ? '已按改动重核，仍有疑问。' : STILL_ASKED :
-        (button && `“${button}”没办成：`) + (result?.status === 'still_blocked' && result.reasons?.join('\n') || '还没记上，缺的写在上面，补好再点一次。')
-      await load(true) // 先读回现在这一问再说；没读回来的，说的是没读到
-      error.value ||= said
+      await load(true)
+      if (!error.value && result?.status === 'still_blocked' && result.reasons?.length && entry.value) entry.value.reasons = result.reasons
+      error.value ||= statement.value ? '仍有疑问，请核对上面的原件和明细。' : STILL_ASKED
       return
     }
-    toast.success(action === 'reread' ? '已排上重读，一两分钟后再回来看。' : action === 'ignore_source' ? (entry.value?.documents ? '好，收掉了。' : '好，这张不入账。') : statement.value ? '已归档，账没有动。' : '已入账，已核对正式记录。')
+    toast.success(action === 'reread' ? '已排上重读，一两分钟后再回来看。' : action === 'ignore_source' || action === 'acknowledge' ? (entry.value?.documents ? '好，收掉了。' : '好，这张不入账。') : statement.value ? '已归档，账没有动。' : '已入账，已核对正式记录。')
     emit('settled')
   } catch (reason: any) {
     error.value = actionError(reason) || '这次没办成，请刷新后再试。'
@@ -95,12 +95,17 @@ async function settle(action: 'apply_as_is' | 'edit' | 'create_party' | 'ignore_
 </script>
 
 <template>
-  <section class="review-entry" aria-label="等你点的单">
+  <section v-if="pageWrite" class="review-entry" aria-label="等你点的单">
     <template v-if="entry">
+      <strong v-if="entry.reasons.length && !entry.todo && !entry.documents">要您定什么</strong>
+      <p v-for="reason in entry.reasons" :key="reason" class="review-entry__reason">{{ reason }}</p>
+      <div v-if="entry.quick && !readonly" class="review-entry__actions">
+        <Button v-for="action in entry.quick" :key="action.action_id" :variant="action.action_id === 'apply_as_is' ? 'solid' : 'outline'" size="md" :disabled="Boolean(busy)" @click="settle(action.action_id)">{{ action.label }}</Button>
+      </div>
+      <template v-else-if="!readonly">
       <ErpnextOriginals v-for="name in entry.originals" :key="name" doctype="File" :name="name" readonly label="所选原件" />
       <AttentionMessageEvidence v-for="id in entry.messages" :key="id" :source="{ messageId: id }" />
       <ErpnextOriginals v-if="entry.todo" doctype="ToDo" :name="entry.todo" />
-      <p v-for="reason in entry.reasons" :key="reason" class="review-entry__reason">{{ reason }}</p>
       <NativeDocEditPanel v-for="[doctype, name] in entry.documents" :key="name" :doctype="doctype" :name="name" :label="`更正或作废 ${name}`" />
       <div v-if="entry.fields.length" class="review-entry__fields">
         <label v-for="row in creating" :key="row.name_path" class="review-entry__field">
@@ -136,6 +141,7 @@ async function settle(action: 'apply_as_is' | 'edit' | 'create_party' | 'ignore_
         <Button v-if="entry.confirm !== '归档'" variant="outline" size="md" :disabled="Boolean(busy)" @click="settle('ignore_source')">{{ entry.documents ? '看过了，收掉' : entry.nothing_to_record ? '知道了，不用记' : entry.todo ? '不同意' : '不入账' }}</Button>
         <Button v-if="changed && !entry.todo" variant="ghost" size="xs" :disabled="Boolean(busy)" @click="load()">改回原样</Button>
       </div>
+      </template>
     </template>
     <p v-if="error" :class="error === STILL_ASKED ? 'review-entry__reason' : 'review-entry__error'" role="alert">{{ error }}</p>
     <Button v-if="error && !entry" variant="ghost" size="xs" @click="load()">再读一次</Button>

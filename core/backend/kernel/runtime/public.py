@@ -126,10 +126,6 @@ def __getattr__(name: str):
         from . import cache_invalidation_service as _cache_invalidation
 
         return getattr(_cache_invalidation, name)
-    if name in {"defer_external_batch", "defer_external_write"}:
-        from . import external_write_service as _external_write
-
-        return getattr(_external_write, name)
     if name == "run_decision_pack":
         from . import decision_packs as _decision_packs
 
@@ -170,10 +166,6 @@ def __getattr__(name: str):
         from . import quantity_parser as _quantity_parser
 
         return getattr(_quantity_parser, name)
-    if name in STOCKTAKE_EXPORTS:
-        from . import stocktake as _stocktake
-
-        return getattr(_stocktake, name)
     if name in IDENTIFIER_GRAMMAR_EXPORTS:
         return getattr(_identifier_grammar, name)
     if name in DOCUMENT_KERNEL_EXPORTS:
@@ -235,23 +227,6 @@ NUMERIC_EXPORTS = frozenset({
     "quantize_decimal",
 })
 
-# 通用盘点单（按需加载，避免与 ``Base`` 循环导入）。
-STOCKTAKE_EXPORTS = frozenset({
-    "EFFECTIVE_PREVIOUS_DAY",
-    "EFFECTIVE_SAME_DAY",
-    "MODE_ADOPT_ACTUAL",
-    "MODE_COMPARE_ONLY",
-    "STOCKTAKE_SHEET_TABLE",
-    "StocktakeCodeEvidence",
-    "StocktakeColumn",
-    "StocktakeLine",
-    "StocktakeScope",
-    "StocktakeSheet",
-    "StocktakeSheets",
-    "StocktakeSystemUnavailable",
-    "StocktakeTiming",
-})
-
 # 通用带编号物品观测（测量历史 + 放置快照），同样按需加载。
 IDENTIFIER_GRAMMAR_EXPORTS = frozenset(
     name
@@ -286,8 +261,6 @@ __all__ = [
     "assemble_business_write_ownership",
     "MODULE_ID",
     "CommittedRevisionSession",
-    "defer_external_batch",
-    "defer_external_write",
     "run_decision_pack",
     "business_data_cache_scope",
     "business_data_cache_version",
@@ -330,7 +303,6 @@ __all__ = [
     *sorted(NUMERIC_EXPORTS),
     *sorted(ERP_RULE_EXPORTS),
     *sorted(DOCUMENT_KERNEL_EXPORTS),
-    *sorted(STOCKTAKE_EXPORTS),
 ]
 
 

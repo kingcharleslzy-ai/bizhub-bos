@@ -607,6 +607,7 @@ body {
 
   .app-layout { display: block; }
   .mobile-header { display: flex; }
+  .mobile-header .restored-notice { position: static; transform: none; padding: 2px 4px; }
 
   .sidebar {
     position: fixed;

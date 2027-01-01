@@ -15,12 +15,12 @@ DUE = "sales-watch:return_goods_due"  # “待收退货实物”待办的编号
 _CALLED = {"Delivery Note": "发货单", "Sales Invoice": "应收单", "Purchase Receipt": "收货单", "Purchase Invoice": "应付单"}
 
 
-async def settle(erp, request, original: dict[str, Any] | None, *, source: str, company: str, party: str):
+async def settle(erp, request, original: dict[str, Any] | None, *, source: str, company: str, party: str, messages=()):
     """认准原单（退货是发货单，折让是应收单，退给供应商是收货单或应付）和原单行，回（补好的请求，原单，给人看的一句）。退货再问清货到了没有。
     选了原单的照选的；原件写着号的以号为准，人点的除外。"""
     told = ""
     if not erp.replica_identity and (quoted := (request.original_quoted or "").strip()):
-        booked = await _booked(erp, party, quoted, buying=source.startswith("Purchase"))
+        booked = await _booked(erp, party, quoted, company=company, buying=source.startswith("Purchase"))
         if not booked:
             # 为什么（#4795 走查）：退货单写着 CK-1225-01，那张还停着没记，照客户和货品找就挂到了另一张发货上，应收和余量都退错。
             raise NeedsAnswer(f"原件上写的原单号 {quoted}，账上没有。那张还没记的，先把它记上再回来点；"
@@ -30,7 +30,7 @@ async def settle(erp, request, original: dict[str, Any] | None, *, source: str, 
                 "original": booked[source], "lines": [line.model_copy(update={"line": None}) for line in request.lines]})
             original = await erp.get(source, request.original, live=True)
     if not request.original or source != "Sales Invoice" and not (erp.replica_identity and all(line.line for line in request.lines)):
-        request, told = await _find(erp, request, source=source, company=company, party=party)
+        request, told = await _find(erp, request, source=source, company=company, party=party, messages=messages)
         original = await erp.get(source, request.original, live=True)
     if original.get("company") != company or original.get("docstatus") != 1 or original.get("is_return"):
         raise NeedsAnswer(f"{request.original} 不是本公司已入账的{_CALLED[source]}，请核对是哪一张")
@@ -39,42 +39,62 @@ async def settle(erp, request, original: dict[str, Any] | None, *, source: str, 
     return request, original, told
 
 
-async def _booked(erp, party: str, number: str, *, buying: bool = False) -> dict[str, str]:
+async def _booked(erp, party: str, number: str, *, company: str, buying: bool = False) -> dict[str, str]:
     """原件上抄的那个号是这家的哪张：发货单（账本单号或送货凭证号）、应收单、销售订单（账本单号或客户订单号）；退给供应商的看收货单、应付、采购订单。对着几张的单号写空。"""
     booked = {}
     for doctype, columns in (("Purchase Receipt", ("name", "supplier_delivery_note")), ("Purchase Invoice", ("name", "bill_no")), ("Purchase Order", ("name",))) if buying else (
             ("Delivery Note", ("name", "instructions")), ("Sales Invoice", ("name",)), ("Sales Order", ("name", "po_no"))):
-        if rows := await erp.list(doctype, fields=["name"], live=True, filters=[["supplier" if buying else "customer", "=", party], ["docstatus", "=", 1]],
+        if rows := await erp.list(doctype, fields=["name"], live=True, filters=[["company", "=", company], ["supplier" if buying else "customer", "=", party], ["docstatus", "=", 1]],
                                   or_filters=[[column, "in", [number, f"凭证 {number}"]] for column in columns]):
             booked[doctype] = rows[0]["name"] if len(rows) == 1 else ""
     if "Sales Invoice" not in booked and booked.get("Delivery Note"):  # 折让单上写的多半是送货单号：认那次发货开的应收单
         names = {row["name"] for row in await erp.list("Sales Invoice", fields=["name"], live=True, filters=[
-            ["docstatus", "=", 1], ["is_return", "=", 0], ["Sales Invoice Item", "delivery_note", "=", booked["Delivery Note"]]])}
+            ["company", "=", company], ["docstatus", "=", 1], ["is_return", "=", 0], ["Sales Invoice Item", "delivery_note", "=", booked["Delivery Note"]]])}
         booked["Sales Invoice"] = names.pop() if len(names) == 1 else ""
     return booked
 
 
-async def _find(erp, request, *, source: str, company: str, party: str):
+async def _find(erp, request, *, source: str, company: str, party: str, messages=()):
     """没选原单的按客户和货品找，选了的只认行。几张都像、一张都没有，停下来问。"""
     allowance, role, what = source == "Sales Invoice", "supplier" if source.startswith("Purchase") else "customer", _CALLED[source]
     child, codes = f"`tab{source} Item`", sorted({line.item_code for line in request.lines if line.item_code})
-    fields = ["name", "posting_date", *(f"{child}.{column} as {alias}" for column, alias in (
-        ("name", "line"), ("item_code", "item_code"), ("qty", "qty"), ("uom", "uom"), ("rate", "rate"),
-        *((("returned_qty", "returned"), ("conversion_factor", "factor")) if source in ("Delivery Note", "Purchase Receipt") else ())))]
-    rows = await erp.list(source, live=True, order_by="posting_date desc, creation desc", fields=fields, filters=[
-        ["company", "=", company], ["docstatus", "=", 1], ["is_return", "=", 0],
-        ["name", "=", request.original] if request.original else [role, "=", party],
-        *([[f"{source} Item", "item_code", "in", codes]] if codes else [])])
+    sold = []
+    if source == "Delivery Note":
+        facts = await erp.read_method("bizhub_erp.return_credits.origins", company=company, customer=party, codes=codes,
+                                      names=[request.original] if request.original else [], messages=list(map(str, messages)))
+        rows = [r for r in reversed(facts) if r["doctype"] == source]
+        sold = sorted({r["name"] for r in facts if r["doctype"] == "Sales Invoice" and codes and
+                       (r["left"] is None or r["left"] > 0)}) if not request.original else []
+    else:
+        fields = ["name", "posting_date", *(f"{child}.{column} as {alias}" for column, alias in (
+            ("name", "line"), ("item_code", "item_code"), ("qty", "qty"), ("uom", "uom"), ("rate", "rate"),
+            *((("returned_qty", "returned"), ("conversion_factor", "factor")) if source == "Purchase Receipt" else ())))]
+        rows = await erp.list(source, live=True, order_by="posting_date desc, creation desc", fields=fields, filters=[
+            ["company", "=", company], ["docstatus", "=", 1], ["is_return", "=", 0],
+            ["name", "=", request.original] if request.original else [role, "=", party],
+            *([[f"{source} Item", "item_code", "in", codes]] if codes else [])])
 
     def left(row: dict[str, Any]) -> Decimal:  # 已退数量账本按库存单位记，换回原单单位
+        if source == "Delivery Note":
+            return Decimal(str(row["left"]))
         return Decimal(str(row["qty"])) - Decimal(str(row.get("returned") or 0)) / Decimal(str(row.get("factor") or 1))
+
+    unclear = {}
 
     def takes(name: str):
         """这张单接得住这次的每一样：回认好行的明细；有一样接不住、分不清是哪行的回空。"""
         picked = []
         for line in request.lines:
             fit = [row for row in rows if row["name"] == name and line.line in (None, row["line"]) and line.item_code in (None, row["item_code"])
-                   and line.uom in (None, "", row["uom"]) and (request.original or allowance or left(row) >= line.qty)]
+                   and line.uom in (None, "", row["uom"])]
+            if source == "Delivery Note" and any(row["left"] is None for row in fit):
+                unclear[name] = "有旧退货没有认到原行，请先核对已退数量"
+                return None
+            # 指定了原单，即使已全退，也先交后面的查重判断是不是重送。
+            fit = [row for row in fit if request.original or allowance or left(row) >= line.qty]
+            if source == "Delivery Note" and len(fit) > 1:
+                unclear[name] = "有多行同货，请指定退哪一行"
+                return None
             if not fit or len({row["rate"] for row in fit}) > 1:
                 return None
             picked.append(line if allowance else line.model_copy(update={"line": fit[0]["line"]}))
@@ -83,12 +103,11 @@ async def _find(erp, request, *, source: str, company: str, party: str):
     dates = {row["name"]: row["posting_date"] for row in rows}
     found = {name: lines for name in dates if (lines := takes(name)) is not None}
     # 直接卖货的只有一张会减库存的销售单，没有发货单（#5251）：不说一声，会退到这家碰巧也有这货的那张发货上。
-    sold = sorted({row["name"] for row in await erp.list("Sales Invoice", live=True, fields=["name"], filters=[
-        ["company", "=", company], ["customer", "=", party], ["docstatus", "=", 1], ["is_return", "=", 0], ["update_stock", "=", 1],
-        ["Sales Invoice Item", "item_code", "in", codes]])}) if codes and source == "Delivery Note" and not request.original else []
     if sold:
         raise NeedsAnswer(f"这些货直接记在销售单 {'、'.join(sold[:6])} 上卖过。退的是那张，请到账本的那张销售单上办退货，办完回来点“不入账”"
                           + (f"；退的是发货单上的，在下面选上是哪张再入账（{'、'.join(list(found)[:6])}）" if found else ""), code="formal_relation_ambiguous")
+    if unclear:
+        raise NeedsAnswer("；".join(f"发货单 {n} {why}" for n, why in list(unclear.items())[:6]), code="formal_relation_ambiguous")
     if len(found) == 1:
         (name, lines), = found.items()
         told = "" if request.original else f"原件没写原来是哪张，认的是{what} {name}（{dates[name]}）。"
@@ -97,7 +116,7 @@ async def _find(erp, request, *, source: str, company: str, party: str):
         shown = "、".join(f"{name}（{dates[name]}）" for name in list(found)[:6])
         raise NeedsAnswer(f"原件没写原来是哪张，这家的这几张{what}都对得上：{shown}。在下面选上是哪张再入账", code="formal_relation_ambiguous")
     names = "、".join(dict.fromkeys(line.item_name or line.item_code or "" for line in request.lines))
-    remains = "、".join(f"{row['name']} 的“{row['item_code']}”还剩 {left(row).normalize():f} {row['uom']}" for row in rows[:6] if left(row) > 0)
+    remains = "、".join(f"{row['name']} 的“{row['item_code']}”还剩 {left(row).normalize():f} {row['uom']}" for row in rows[:6] if (source != "Delivery Note" or row["left"] is not None) and left(row) > 0)
     if role == "supplier" and not remains:
         raise NeedsAnswer(f"账上没有从这家进过{f'“{names}”' if names else '货'}的{what}，核对供应商和货品；进货那张当时没记的，先补记", code="formal_relation_ambiguous")
     raise NeedsAnswer((f"没有一张{what}一次接得住这些：{remains}。核对数量和单位；分在几张上的，就分几张退" if remains and not allowance else

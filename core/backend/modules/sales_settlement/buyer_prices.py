@@ -5,8 +5,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Collection, Mapping
-
+from typing import Any, Mapping
 
 
 async def selling_price_list(ledger: Any) -> str:
@@ -20,19 +19,4 @@ def item_price_is_valid(row: Mapping[str, Any], on: str) -> bool:
         not row.get("valid_upto") or str(row["valid_upto"]) >= on)
 
 
-async def customer_item_prices(ledger: Any, price_list: str, customer: str, item_codes: Collection[str]) -> list[dict]:
-    """定价前查当前价目，限定客户和货品，只认不限批次、装数的默认价。"""
-    return await ledger.erp.list("Item Price", fields=[
-        "name", "item_code", "uom", "price_list_rate", "valid_from", "valid_upto", "bizhub_source_key", "modified",
-    ], filters=[
-        ["price_list", "=", price_list], ["selling", "=", 1], ["customer", "=", customer],
-        ["item_code", "in", sorted(item_codes)], ["batch_no", "is", "not set"],
-        ["packing_unit", "=", 0],
-    ], live=True)
-
-
-def _key(row: Mapping[str, Any]) -> tuple[str, str]:
-    return str(row.get("customer") or ""), str(row["item_code"])
-
-
-__all__ = ["customer_item_prices", "item_price_is_valid", "selling_price_list"]
+__all__ = ["item_price_is_valid", "selling_price_list"]

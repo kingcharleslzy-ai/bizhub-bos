@@ -13,19 +13,30 @@ from frappe.utils import flt
 from bizhub_erp.api import api_token_call
 from bizhub_erp.attention_keys import PAYMENT_ALLOCATION_REMAINDER, PROCUREMENT_WATCH
 from bizhub_erp.bizhub_erp.doctype.vat_invoice.vat_invoice import DIRECTIONS, cents, check_void_vat_allocations, waiting_reds
-from bizhub_erp.document_change import cancel_payment, dedicated_change, payment_allocations, revised_links, revised_references, said_by
-from bizhub_erp.ledger_apply import PAGE_WRITER_ROLE, VAT_FACE_FIELDS, WRITER_ROLE, _in_write_gate, _deposit_room, _invoice_allocations, _linked, booked_together, execute, home_account, vat_face_rows
+from bizhub_erp.document_change import execute_batch, dedicated_change, payment_allocations, revised_links, revised_references, said_by
+from bizhub_erp.ledger_apply import write_gate, PAGE_WRITER_ROLE, VAT_FACE_FIELDS, WRITER_ROLE, _in_write_gate, _deposit_room, _invoice_allocations, _linked, booked_together, execute, home_account, vat_face_rows
 
 
 def _request(payload, *, payment_party=None) -> dict:
 	if not ({WRITER_ROLE, PAGE_WRITER_ROLE} & set(frappe.get_roles())):
 		frappe.throw("这个账号不能写账", frappe.PermissionError)
 	request = json.loads(payload or "{}") if isinstance(payload, str) else dict(payload or {})
+	checked = request.pop("_checked_payment", None)
+	if _in_write_gate.get() and isinstance(checked, tuple):
+		request["_checked_payment"] = checked
 	if payment_party and not request.get("payment_entry") and (party := str(request.get(payment_party.lower()) or "").strip()):
-		# 只在单独收付款请求开头、尚未写账时结束登录快照。现结/开票已写的单绝不能回滚。
+		# 只在单独收付款请求开头结束登录快照。现结/开票已写的单绝不能回滚。
 		if not _in_write_gate.get() and not frappe.db.transaction_writes:
-			frappe.db.rollback()
-		frappe.db.get_value(payment_party, party, "name", for_update=True)
+			if seen := request.get("payment_choice"):
+				from bizhub_erp.same_one import recheck
+				query = payment_query(request, payment_party, _company(), request["source_key"])
+				recheck({"document_choices": [{"request": query, "result": seen}]})
+				request["_checked_payment"] = (query, seen)
+			else:
+				frappe.db.rollback()
+				frappe.db.get_value(payment_party, party, "name", for_update=True)
+		else:
+			frappe.db.get_value(payment_party, party, "name", for_update=True)
 	return request
 
 
@@ -49,9 +60,10 @@ def _run(request: dict, actions: list, summary: str, docs_key: str | None = None
 	# 有人看过这几笔、确认这次是另一笔：同日同额防重只放行点了名的这几笔。以前答了也记不进，前一笔没流水号时怎么填都过不去（#4807）。
 	frappe.flags.bizhub_distinct_from = [str(name) for name in request.get("distinct_from") or ()]
 	frappe.flags.updater_reference = said_by(api_token_call() and request.get("actor"), request.get("basis"))
-	result = execute({"preview": bool(request.get("preview")), "actions": actions, "files": request.get("files") or {}})
+	result = execute_batch({"preview": bool(request.get("preview")), "expect": request.get("expect"),
+		"actions": actions, "files": request.get("files") or {}}, caller="money")
 	docs = result.get("created") or {}
-	return {"status": result["status"], "docs": docs, "cancelled": result.get("cancelled") or [], "summary": summary,
+	return {**{k: result[k] for k in ("expect", "changes", "targets") if k in result}, "status": result["status"], "docs": docs, "cancelled": result.get("cancelled") or [], "summary": summary,
 		**({"auto_allocated": result["auto_allocated"]} if result.get("auto_allocated") else {}),
 		**({"name": docs.get(docs_key)} if docs_key else {})}
 
@@ -254,10 +266,16 @@ def _vat_rows_by_date(doc: dict, direction: str, amount: float, *, named=(), res
 	那几张不够票额的（没认全、被别的票占了、退光了），差的留着不挂：按先后猜到别的单上，那张自己的票来了又没处挂，一张串一张。尾差以内的零头同理。"""
 	party_type, reference_doctype, party_field = DIRECTIONS[direction]
 	targets = _vat_room(reference_doctype, {"company": doc["company"], party_field: doc["party"]}, named=named, reserved=reserved, lock=lock)
+	sign = -1 if flt(amount) < 0 else 1
 	picked = [row for row in targets if row.name in named]
-	if set(named) - {row.name for row in picked} or named and not any(row.left > 0 for row in picked):
+	if isinstance(named, tuple):  # 读单已选好顺序（付款时记的费用优先）；票面原单号仍按开单日。
+		order = {name: i for i, name in enumerate(named)}
+		picked.sort(key=lambda row: order[row.name])
+	if set(named) - {row.name for row in picked} or named and not any(row.left * sign > 0 for row in picked):
+		if isinstance(named, tuple):
+			frappe.throw("原拟挂接的单据已变动或开满，请重新预览核对后再入账")
 		frappe.throw(f"说这张票开的是 {'、'.join(named)}，可是账上{doc['party']}没有这张要开票的单，或者票已经开满了。在“原单号”里换成对的再入账")
-	left, rows, tail = cents(amount), [], cents(_tail(party_type, doc["party"]))
+	left, rows, tail = abs(cents(amount)), [], cents(_tail(party_type, doc["party"]))
 	exact = [row for row in targets if row.left == left]
 	if len(exact) == 1 and not named:
 		return [{"reference_doctype": reference_doctype, "reference_name": exact[0].name, "allocated_amount": left / 100}], ""
@@ -269,9 +287,9 @@ def _vat_rows_by_date(doc: dict, direction: str, amount: float, *, named=(), res
 	for row in picked or targets:
 		if left <= (0 if picked or not rows or row.left == left == cents(row.grand_total) else tail):
 			break
-		if row.left > 0:
-			take = min(row.left, left)
-			rows.append({"reference_doctype": reference_doctype, "reference_name": row.name, "allocated_amount": take / 100})
+		if row.left * sign > 0:
+			take = min(row.left * sign, left)
+			rows.append({"reference_doctype": reference_doctype, "reference_name": row.name, "allocated_amount": sign * take / 100})
 			left -= take
 	return rows, f"{'；'.join(taken) or '认出来的几张不够票额'}。差的 {left / 100:,.2f} 没挂，也没放到别的单上" if picked and left > tail else ""
 
@@ -506,6 +524,12 @@ def source_message(value) -> str:
 	return text if text.isdigit() else ""
 
 
+def payment_query(request, party_type, company, identity):
+	return {**{key: request.get(key) for key in ("index", "days", "distinct_from", "prior", "rows")},
+		"redo": request.get("redo") or not request.get("rows"), "doctype": "Payment Entry", "source_key": request.get("source_key") or identity,
+		"where": {"payment_type": "Receive" if party_type == "Customer" else "Pay", "party_type": party_type, "company": company}}
+
+
 def payment_on_book(request, party_type, party, amount, posting, identity="") -> tuple:
 	"""收付款记之前都先问这里。返回（账上那张单, 认单的结果）：点名 ``payment_entry`` 是来更正那一笔的，结果为空，改过的认改后的那张；
 	没点名的问 ``same_one``，记过的原样认回，从来不改。读单带 ``rows``（一次读出的几笔），要问人的带回去问；页面上直接说给点的人听，
@@ -522,8 +546,15 @@ def payment_on_book(request, party_type, party, amount, posting, identity="") ->
 	if not target:
 		rows = rows or [{"party": party, "amount": amount, "day": posting, "number": request.get("reference_no"),
 			"messages": [message] if (message := source_message(request.get("source_message"))) else []}]
-		seen = same_one({**{key: request.get(key) for key in ("index", "days", "distinct_from")}, "redo": request.get("redo") or not request.get("rows"),
-			"doctype": "Payment Entry", "where": where, "rows": rows, "source_key": identity}, lock=True)
+		query = {**payment_query(request, party_type, where["company"], identity), "rows": rows}
+		if seen := request.get("payment_choice"):
+			from bizhub_erp.same_one import valid_choice
+			line = rows[int(query["index"] or 0)]
+			if (line.get("party") != party or cents(line.get("amount")) != cents(amount)
+					or request.get("_checked_payment") != (query, seen) and not valid_choice(query, seen)):
+				frappe.throw("原单或同笔候选已变化，请重新预览")
+		else:
+			seen = same_one(query, lock=True)
 		if seen["status"] == "ask" and not request.get("rows"):
 			frappe.throw(seen["fact"])
 		target = seen["names"][0] if seen["status"] == "recorded" else ""
@@ -595,7 +626,10 @@ def put_payment(request, party_type, party, links, masters=()) -> dict:
 			# 核销按每一对的最终总额算差。旧款不再按今天的配置选户（#5371、#5427）。
 			missing = _named_bills(request, party_type, old.party, flt(old.paid_amount), old, hung)
 			wanted = hung | {key: flt(hung.get(key, 0) + extra, 2) for key, extra in missing.items()}
-			actions = payment_allocations(old, wanted)[0]
+			actions, booked, _ = payment_allocations(old, wanted)
+			if actions:
+				actions.append({"op": "verify", "doctype": "Payment Entry", "name": old.name, "payment_references": booked})
+				actions += _note("Payment Entry", old.name, request.get("basis"), "补挂", actor=request.get("actor"), old=old, booked=booked)
 			return (_run(request, actions, f"补上{act}款 {old.name} 的挂接")
 				if actions else {"status": "already_done", "docs": {"payment": old.name}, "cancelled": [], "summary": f"这笔{act}款已经记过（{old.name}）"}
 				) | {"name": old.name, "allocated_amount": flt(sum(wanted.values()), 2)}
@@ -649,7 +683,7 @@ def put_payment(request, party_type, party, links, masters=()) -> dict:
 			return owed
 		before = expense = owed["status"] == "new" and expense
 	if old:
-		actions += cancel_payment(old.name, spent, doc)
+		actions.append({"op": "replace_payment", "name": old.name, "spent": spent, "doc": doc})
 	fee = expense and (before or not links) and request.get("auto_allocate") is not False and expense_bill(doc, expense, content(), keep=before or spent and old.party == party)
 	if fee:
 		fee[0]["attachments"] = request.get("attachments")
@@ -685,22 +719,18 @@ def _allocations(rows, field: str, label: str, *, number=flt) -> dict:
 	return out
 
 
-def _set_payment_allocations(request, payment, wanted, reference_doctype, label):
-	name = payment.name
-	actions, booked, summary = payment_allocations(payment, wanted, bill=reference_doctype)
-	if not actions:
-		return {"status": "already_done", "docs": {"payment": name}, "cancelled": [], "summary": "挂接已经是这样，没有要改的"}
-	actions.append({"op": "verify", "doctype": "Payment Entry", "name": name, "payment_references": booked})
-	actions += _note("Payment Entry", name, request.get("basis"), "改挂接", actor=request.get("actor"), old=payment, booked=booked)
-	return _run(request, actions, f"{label} {name}：{summary}")
-
-
 def _vat_target(direction):
 	return ("sales_invoice", "销售单") if direction == "销项" else ("purchase_invoice", "应付单")
 
 
-def _vat_amounts(rows, direction):
-	return _allocations([{**row, "amount": abs(flt(row.get("amount")))} for row in rows or []], *_vat_target(direction))
+def _vat_rows(request, direction, doc):
+	"""读单只选单号，照已有的账本分配口算；会计明确填的金额仍照填。"""
+	if isinstance(names := request.get("original"), list) and request.get("allocations") is None:
+		return _vat_rows_by_date(doc, direction, doc["grand_total"], named=tuple(names), lock=not request.get("preview")) if names else ([], "")
+	sign = 1 if flt(doc["grand_total"]) > 0 else -1
+	wanted = _allocations([{**row, "amount": abs(flt(row.get("amount")))} for row in request.get("allocations") or []], *_vat_target(direction))
+	return [{"reference_doctype": DIRECTIONS[direction][1], "reference_name": name, "allocated_amount": sign * amount}
+		for name, amount in sorted(wanted.items())], ""
 
 
 def _set_vat_allocations(request, direction):
@@ -708,21 +738,19 @@ def _set_vat_allocations(request, direction):
 	vat = frappe.get_doc("VAT Invoice", name, check_permission="read", for_update=True)
 	if vat.docstatus != 1 or vat.direction != direction:
 		frappe.throw("这张增值税发票不是有效单 " + name)
-	sign = 1 if flt(vat.grand_total) > 0 else -1
-	wanted = _vat_amounts(request.get("allocations"), direction)
-	rows = [{"reference_doctype": DIRECTIONS[direction][1], "reference_name": invoice, "allocated_amount": sign * amount}
-		for invoice, amount in sorted(wanted.items())]
 	bill = direction == "进项" and request.get("payable")   # 票先登记、应付后记的：应付和挂票一次提交；已经挂了的就是记过（#5281）
-	if bill and (vat.allocations or cents(vat.allocated_before_cutover)):
+	if (bill or isinstance(request.get("original"), list)) and (vat.allocations or cents(vat.allocated_before_cutover)):
 		return {"status": "already_done", "docs": {"vat_invoice": name}, "cancelled": [], "summary": f"增值税发票 {name} 已经挂了应付", **_allocation_receipt(name)}
-	if bill:
-		rows = [{"reference_doctype": bill["doctype"], "reference_name": "$payable", "allocated_amount": flt(vat.grand_total)}]
+	rows, short = ([{"reference_doctype": bill["doctype"], "reference_name": "$payable", "allocated_amount": flt(vat.grand_total)}], ""
+		) if bill else _vat_rows(request, direction, vat.as_dict())
 	if direction == "进项":
 		check_void_vat_allocations(vat.invoice_status, rows, vat.allocations)
 	actions = _payable_first(request) if bill else []
 	actions.append({"op": "vat_allocations", "doctype": "VAT Invoice", "name": name, "allocations": rows})
 	actions += _note("VAT Invoice", name, request.get("basis"), "改分配", actor=request.get("actor"), old=vat, booked=None if bill else rows)
-	return _run(request, actions, f"增值税发票 {name} 分到 {len(rows)} 张{_vat_target(direction)[1]}，共 {sum(abs(row['allocated_amount']) for row in rows):,.2f}")
+	actions += _note("VAT Invoice", name, short, "没挂完")
+	summary = f"增值税发票 {name} 分到 {len(rows)} 张{_vat_target(direction)[1]}，共 {sum(abs(row['allocated_amount']) for row in rows):,.2f}"
+	return _run(request, actions, summary) | ({"hung": f"{summary}。{short}"} if short else {})
 
 
 def _payable_first(request) -> list:
@@ -928,7 +956,8 @@ def _join_waiting_reds(name):
 		claims = frappe.get_all("ToDo", {"status": "Open", "reference_type": "VAT Invoice", "reference_name": pending,
 			"bizhub_todo_key": ["like", f"%:{VAT_SOURCE_CONFLICT}:%"]}, pluck="bizhub_todo_key")
 		if red.docstatus == 1 and not red.return_against and red.invoice_status != "已作废" and not red.allocated_total and len(set(claims)) == 1:
-			_bind_red({}, red, name, {})
+			with write_gate():  # 同一批蓝票提交前，红蓝两张都已按本次版本锁住。
+				_bind_red({}, red, name, {})
 
 
 def _allocation_receipt(name=None, doc=None) -> dict:
@@ -990,13 +1019,12 @@ def _put_vat_invoice(request, direction, kind, *, prepare_party=None):
 		original = frappe.db.get_value("VAT Invoice", {"payer_entity": entity, "direction": direction, "docstatus": 1,
 			"invoice_no": str(request["return_against"]).strip()}, "name")
 		if not original:
-			frappe.throw(f"红字票指的原票 {request['return_against']} 不是有效增值税发票")
+			frappe.throw(f"红字票指的原票 {request['return_against']} 不是有效增值税发票，请核对原票号，先记蓝票再重试")
 		doc["return_against"] = original
 	faces, face_note = _vat_face_lines(request, doc.get("party"), sign)
 	actions = []
 	rows = []
-	given = None if request.get("allocations") is None else [{"reference_doctype": DIRECTIONS[direction][1], "reference_name": name,
-		"allocated_amount": sign * amount} for name, amount in sorted(_vat_amounts(request["allocations"], direction).items())]
+	given, _ = _vat_rows(request, direction, doc) if request.get("allocations") is not None else (None, "")
 	current = frappe.db.get_value("VAT Invoice", {"payer_entity": entity, "direction": direction, "invoice_no": number,
 		"docstatus": 1}, ["name", "allocated_before_cutover"], as_dict=True, for_update=locked)
 	if "original_for" in request and (current and current.name) != request["original_for"]:
@@ -1091,6 +1119,10 @@ def _put_vat_invoice(request, direction, kind, *, prepare_party=None):
 			expected = [[r["reference_doctype"], r["reference_name"], cents(r["allocated_amount"])] for r in auto]
 			if archive_import and not request.get("preview") and request.get("expected_allocations") != expected:
 				frappe.throw("预览后可分配余额有变化，请重新预览")
+		elif given is None and isinstance(request.get("original"), list):
+			named = request["original"]
+			auto, short = _vat_rows(request, direction, doc)
+			rows = auto
 	if bill:  # 没有应付可挂、答了按票面补记的：应付和票一次提交，断在中间不剩半笔（#5281）
 		rows = [{"reference_doctype": bill["doctype"], "reference_name": "$payable", "allocated_amount": flt(doc["grand_total"])}]
 	doc["allocations"] = rows

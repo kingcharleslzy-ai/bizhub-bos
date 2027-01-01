@@ -4,11 +4,12 @@
 import { computed, ref, type Component } from 'vue'
 import { useRoute } from 'vue-router'
 import { BookOpen, ChartColumn, Clock, Flame, Handshake, Headset, LayoutDashboard, Mail, MessageCircle, Package, Plug, Printer, Sparkles, Truck, Users, Zap } from '@lucide/vue'
-import { Badge, Button, call } from 'frappe-ui'
+import { Badge, Button } from 'frappe-ui'
 import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { VIEW_CATALOG } from '@bizhub-desktop-profile/generated/viewCatalog'
 import { PLUGIN_ICONS } from '@bizhub-desktop-profile/pageConfig'
-import { getAgentTeam } from '../api'
+import { getRuleTeam } from '../api'
+import { installedApps as versions } from '../erpnext/office'
 import ConnectorSteps from '../components/connectors/ConnectorSteps.vue'
 import { errorText, lookOnly, turn, useConnectors, type Live, type Step } from '../components/connectors/connectors'
 import CustomizeTile from '../components/customize/CustomizeTile.vue'
@@ -32,17 +33,17 @@ const BY: Record<string, string> = { official: 'ERPNext 官方', ours: '我们�
 const route = useRoute()
 const supervisor = useSupervisorStore()
 const data = useConnectors()
-const versions = useReadResource({ key: 'ledger-apps', fetcher: () => call<Record<string, { title: string }>>('frappe.utils.change_log.get_versions') })
-const team = useReadResource({ key: 'agent-team', fetcher: getAgentTeam, background: true })
+if (!versions.value?.loading) void versions.value?.reload()
+const team = useReadResource({ key: JSON.stringify(['本机', 'agent-team']), fetcher: getRuleTeam, background: true })
 
 const apps = market.apps as Plugin[]
-const has = (app: string) => Boolean(versions.data.value?.[app])
+const has = (app: string) => Boolean(versions.value?.data?.[app])
 const installed = computed<Plugin[]>(() => [
   ...apps.filter(plugin => has(plugin.app)),
   ...data.items.value.filter(item => ['plugin', 'pack'].includes(item.about.block)).map((live): Plugin =>
     ({ app: live.about.key, name: live.about.name, icon: PLUGIN_ICONS[live.about.key], by: live.about.by ?? 'yours', line: live.about.line, gain: live.about.gain, off: live.about.off, views: live.about.pages, agents: live.about.agents, live })),
   // 账本里还装着、清单上没有的照样摆出来；公司专用的应用（bizhub_ 开头）已经拆成上面几个了。
-  ...Object.entries(versions.data.value ?? {}).filter(([app]) => app !== 'frappe' && !app.startsWith('bizhub_') && !apps.some(plugin => plugin.app === app))
+  ...Object.entries(versions.value?.data ?? {}).filter(([app]) => app !== 'frappe' && !app.startsWith('bizhub_') && !apps.some(plugin => plugin.app === app))
     .map(([app, { title }]): Plugin => ({ app, name: title, by: 'other', line: '装在账本里的应用' })),
 ])
 const shelves = computed(() => [
@@ -86,8 +87,9 @@ async function resume(live: Live) {
 </script>
 
 <template>
-  <UiEmpty v-if="data.loading.value || versions.initialLoading.value" text="正在读取…" role="status" />
-  <UiEmpty v-else-if="data.failed.value || !versions.data.value" text="没读到，请刷新再看" role="alert" />
+  <p v-if="data.status.failed.value" role="alert">外部状态没读到。<Button variant="ghost" size="xs" @click="data.status.refresh">再读一次</Button></p>
+  <UiEmpty v-if="data.loading.value || (versions?.loading && !versions.data)" text="正在读取…" role="status" />
+  <p v-else-if="data.failed.value || !versions?.data" role="alert">没更新成功。<Button variant="ghost" size="xs" @click="data.refresh(); versions?.reload()">再读一次</Button></p>
   <div v-else-if="opened" class="plugin">
     <UiCard :title="opened.name" :subtitle="BY[opened.by]">
       <template v-if="opened.live" #head><Badge :theme="opened.live.state === 'off' ? 'gray' : 'green'">{{ opened.live.status }}</Badge></template>

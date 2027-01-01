@@ -10,12 +10,12 @@ import AttentionMessageEvidence from '@/components/attention/AttentionMessageEvi
 import AttentionReference from '@/components/attention/AttentionReference.vue'
 import AttentionReviewEntry from '@/components/attention/AttentionReviewEntry.vue'
 import HandOver from '@/components/attention/HandOver.vue'
-import { bookable, holderOf, tellDuty } from '@/erpnext/handover'
+import { holderOf, tellDuty } from '@/erpnext/handover'
 import { DIRECT_INTAKE_DECLARED } from '@/erpnext/directIntake'
 import { useAttentionSourceOrigin } from '@/erpnext/sourceOrigin'
 import { useHoldToTalk } from '@/composables/useHoldToTalk'
 import { useMobileBoard } from './mobileRead'
-import { erpnextBoot } from '@/erpnext/session'
+import { erpnextBoot, pageWrite } from '@/erpnext/session'
 import SalesDocumentDetail from '@/erpnext/SalesDocumentDetail.vue'
 import { salesDocLabel, type SalesDocType } from '@/erpnext/sales'
 import { canAccessPath, hasPermission } from '@/stores/auth'
@@ -23,7 +23,7 @@ import { nativeVoiceBridge, releaseVoiceCapture } from '@/voiceCapture'
 import MobileSheet from './MobileSheet.vue'
 import MobileFacts from './MobileFacts.vue'
 import MobileHoldToTalk from './MobileHoldToTalk.vue'
-import { ATTENTION_LABELS, actionError, executeAttentionAction, linkedDocumentsOf, messageSourceOf, nativeActionKey, ownStepOf, ownerCloses, reviewActionOf, reviewQuestions, useDutyReview, isShelveOption, parseDutyComment, readTodoComments, recommendedOption, replyTodoOf, moduleLabel, questionBody, type AttentionItem, type Asking, type DutyWork } from '@/erpnext/attention'
+import { ATTENTION_LABELS, readable, actionError, executeAttentionAction, linkedDocumentsOf, messageSourceOf, nativeActionKey, ownStepOf, ownerCloses, reviewActionOf, useDutyReview, isShelveOption, parseDutyComment, readTodoComments, recommendedOption, replyTodoOf, moduleLabel, questionBody, type AttentionItem, type Asking, type DutyWork } from '@/erpnext/attention'
 
 const props = defineProps<{
   item: AttentionItem | null
@@ -52,8 +52,9 @@ const target = computed(() => {
   const fallback = replyTodoOf(item, props.owner)
   return item.rows.find(row => row.status === 'Open' && row.name === fallback)
 })
-const writable = computed(() => canAccessPath('/mobile/todo') && erpnextBoot.value?.bizhub_page_write
-  && props.owner === erpnextBoot.value.user && target.value && ready.value)
+const canAct = computed(() => pageWrite.value && ready.value && !board.value?.error)
+const writable = computed(() => canAccessPath('/mobile/todo') && canAct.value
+  && props.owner === erpnextBoot.value?.user && target.value)
 const related = ref<{ doctype: SalesDocType; name: string }[]>([])
 const doc = computed(() => related.value[related.value.length - 1])
 const sale = computed(() => props.item?.referenceType === 'Sales Invoice' && props.item.referenceName && hasPermission('sales.read'))
@@ -66,7 +67,7 @@ const facts = computed<[string, string][]>(() => {
   const rows: [string, string][] = []
   if (item.subject) rows.push(['对象', item.subject])
   for (const [name, value] of Object.entries(item.fields)) if (name !== '原因' && name !== '对象' && value) rows.push([name, value])
-  if (item.watchReason) rows.push(['为什么只关注', item.watchReason])
+  if (item.watchReason) rows.push(['为什么只关注', readable(item.watchReason)])
   rows.push(['出现', shortTime(item.since)], ['最后变化', shortTime(item.modified)])
   return rows
 })
@@ -184,7 +185,7 @@ async function checkReply(key: string) {
   const expected = replies.value.get(key)
   if (!expected) return false
   await readAll()
-  if (replies.value.get(key) !== expected || !ready.value || expected.actor !== props.owner) return false
+  if (replies.value.get(key) !== expected || !ready.value || board.value?.error || expected.actor !== props.owner) return false
   const matches = (await readTodoComments(expected.todo)).some(row => {
     const reply = parseDutyComment(row, expected.actor)
     return !expected.before.has(row.name) && row.reference_name === expected.todo
@@ -283,14 +284,13 @@ function confirmLine() {
         <p class="m-ask__kicker">{{ work.state === 'dev' ? '程序在修' : work.state === 'working' && !work.until ? '交给记账员' : '记账员在办' }} · {{ shortTime(work.at) }} 起</p>
         <p class="m-ask__question">{{ work.text || '记账员还没记进度。' }}</p>
       </section>
-      <p class="m-reason">{{ item.reason || '这条没有写说明，看下面挂的单据。' }}</p>
-      <p v-for="question in item.review && !asking && !bookable(item, asking) ? reviewQuestions(dutyReview?.row || item.rows[0]) : []" :key="question" class="m-reason">{{ question }}</p>
+      <AttentionReviewEntry v-if="item.status === 'Open' && !asking && reviewKey && hasPermission('messages.review')" :key="reviewKey + item.modified" :item-key="reviewKey" :readonly="!canAct || holderOf(item)?.duty" @settled="void readAll(); emit('close')" />
+      <p v-else-if="item.reason || !item.review" class="m-reason">{{ item.reason || '这条没有写说明，看下面挂的单据。' }}</p>
       <MobileFacts :facts="facts" />
       <Button v-if="sale" variant="ghost" size="xs" @click="related.push({ doctype: 'Sales Invoice', name: item.referenceName! })">查看销售单</Button>
       <AttentionMessageEvidence v-if="messageSource" :key="messageKey" :source="messageSource" :pick="DIRECT_INTAKE_DECLARED && item.review ? item.reason : ''" @documents="messageDocs = $event" />
       <AttentionReference v-for="linked in linkedDocs" :key="`${linked.doctype}:${linked.name}`" v-bind="linked" />
-      <AttentionReviewEntry v-if="bookable(item, asking) && reviewKey && hasPermission('messages.review')" :key="reviewKey" :item-key="reviewKey" @settled="void readAll(); emit('close')" />
-      <HandOver v-if="item.status === 'Open'" :item="item" @done="void readAll(); emit('close')" />
+      <HandOver v-if="canAct && item.status === 'Open'" :item="item" @done="void readAll(); emit('close')" />
       <!-- 点了“自己写一句”或要写原因的按钮才展开的多行回复框（也能按住说话）。 -->
       <div v-if="writable && composing && item.status === 'Open'" class="m-note-box">
         <Textarea

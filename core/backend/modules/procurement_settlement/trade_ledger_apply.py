@@ -228,7 +228,7 @@ async def _houses(lines, rows, *, payload, message, basis: str) -> list[dict[str
 
 async def _as_receipts(lines, rows, *, payload, message, db, basis: str, preview: bool) -> dict[str, Any]:
     """按家交共用的收货入口记。先全部预演，都能记才真记；几家的动作攒成一次交给账本，要么都记、要么都不记。"""
-    from backend.modules.trade_core.public import asked_goods, at_party, carry_out, goods_of, record_movement
+    from backend.modules.trade_core.public import asked_goods, at_party, carry_out, companion_goods, goods_of, record_movement
 
     for line in lines:
         if line["qty"] is None and not line.get("purchase_receipt_item"):  # 票上没写克数：是哪次收的货，摆出来选
@@ -241,20 +241,12 @@ async def _as_receipts(lines, rows, *, payload, message, db, basis: str, preview
 
     own = mine()
 
-    def others(said):  # 同一条消息另一份读数里报的几家
-        found: dict[str, list] = {}
-        for entry in said.get("entries") or ():
-            found.setdefault(entry.get("supplier_canonical_name") or entry.get("supplier") or "", []).append({
-                "item_code": entry.get("item_code") or entry.get("material_canonical_name") or entry.get("item_name"), "qty": str(entry.get("quantity") or 1), "rejected_qty": "0",
-                **({"amount": str(entry["total_amount"])} if entry.get("total_amount") is not None else {})})
-        return [{"party": party, "goods": goods, "day": str(said.get("business_date") or own[0]["day"])[:10]} for party, goods in found.items()]
-
     async def look(index: int, **more: Any) -> dict[str, Any]:
         """外协加工费收货时就自己算过了，对账单又列一遍的，问账本那一处。"""
         house, ledger = houses[index], Ledger.open()
         goods = [{**line, "po_detail": line["line"], "said": lines[at]["description"], "amount": str(lines[at]["amount"])} for line, at in zip(house["lines"], house["at"], strict=True)]
         try:
-            known = await read_together(message, record_type="procurement_batch", own=own, index=index, shape=others, goods=asked_goods(own[index]["goods"]))
+            known = await read_together(message, record_type="procurement_batch", own=own, index=index, shape=lambda said: companion_goods(said, "purchase_receipt", own[0]["day"]), goods=asked_goods(own[index]["goods"]))
             seen = await ledger.erp.read_method("bizhub_erp.same_one.look", payload=json.dumps({
                 "company": ledger.config.company, "supplier": house["supplier_name"], "rows": goods, "distinct_from": known["distinct_from"], **more}, ensure_ascii=False))
         finally:
@@ -270,43 +262,38 @@ async def _as_receipts(lines, rows, *, payload, message, db, basis: str, preview
                 return {**at_party(seen, house["supplier_name"], len({one["supplier_name"] for one in houses})), "error_field": "entries"}
             documents.update({house["at"][int(place)]: name for place, name in seen["booked"].items()})
             house["at"], house["lines"] = ([one for place, one in enumerate(house[field]) if str(place) not in seen["booked"]] for field in ("at", "lines"))
+    prepaid = [("Purchase Invoice", name) for name in set(documents.values())]
     houses = [house for house in houses if house["lines"]]
     own = mine()
-    created, held = 0, []
-
-    async def each(dry_run: bool, **more: Any) -> dict[str, Any]:
-        """几家挨个过一遍，有一家停了就回它停下的话。"""
-        nonlocal asked
-        results.clear()
-        for index, house in enumerate(houses):
-            result = await record_movement(record_type="purchase_receipt", payload=house, message=message, db=db, dry_run=dry_run, batch={
-                "record_type": "procurement_batch", "own": own, "index": index, "shape": others, **more})
-            if dry_run and not result.get("error") and not result.get("deduplicated"):
-                if house["fee"] and not house["original"]:
-                    asked = await look(index, loose=True)
-                elif house["only"] is None:
-                    asked = await _unbilled_receipts([lines[at] for at in house["at"]], db=db)
-            if (stopped := next((one for one in (result, asked) if one.get("error")), None)):
-                return {**at_party(stopped, house["supplier_name"], len({one["supplier_name"] for one in houses})), "error_field": "entries" if stopped.get("error_field") in (None, "lines") else stopped["error_field"]}
-            results.append(result)
-            documents.update(dict.fromkeys(house["at"], result.get("erp_docname")))
-        return {}
-
-    if stopped := await each(True):
-        return stopped
-    if not preview:
-        if stopped := await each(False, **({"held": held} if len(houses) > 1 else {})):
-            return stopped
-        if held:
-            created, ledger = sum(row["created"] for row in results), Ledger.open()
-            try:
-                await carry_out(ledger.erp, [message.id, "houses", held], held, preview=False)
-            finally:
-                await ledger.close()
-            if stopped := await each(False):  # 账已记成，再过一遍只补挂原图
-                return stopped
-    created = created or sum(row["created"] for row in results)
+    from backend.kernel.runtime.public import document_choices
+    held = []
+    check = preview or document_choices.get() is None
+    more = {"held": held} if (check or len(houses) > 1) and not preview else {}
+    for index, house in enumerate(houses):
+        result = await record_movement(record_type="purchase_receipt", payload=house, message=message, db=db, dry_run=preview, batch={
+            "record_type": "procurement_batch", "own": own, "index": index, **more})
+        if check and not result.get("error") and not result.get("deduplicated"):
+            if house["fee"] and not house["original"]:
+                asked = await look(index, loose=True)
+            elif house["only"] is None:
+                asked = await _unbilled_receipts([lines[at] for at in house["at"]], db=db)
+        if (stopped := next((one for one in (result, asked) if one.get("error")), None)):
+            return {**at_party(stopped, house["supplier_name"], len({one["supplier_name"] for one in houses})), "error_field": "entries" if stopped.get("error_field") in (None, "lines") else stopped["error_field"]}
+        results.append(result)
+        documents.update(dict.fromkeys(house["at"], result.get("erp_docname")))
+    if held:
+        ledger = Ledger.open()
+        try:
+            created = (await carry_out(ledger.erp, [message.id, "houses", held], held, preview=False))["created"]
+            for house, row in zip(houses, results, strict=True):
+                if finish := row.pop("finish", None):
+                    row.update(await finish(ledger.erp, created))
+                    documents.update(dict.fromkeys(house["at"], row["erp_docname"]))
+        finally:
+            await ledger.close()
+    created = sum(row["created"] for row in results)
     return {"created": created, "applied": True, "decision": "new" if created else "same_source",
+            "erp_documents": prepaid + [pair for row in results for pair in row.get("erp_documents", ())],
             "purchase_documents": {f"line{at}": name for at, name in sorted(documents.items())},
             **({key: results[0][key] for key in ("erp_doctype", "erp_docname")} if results else {}),
             "no_write_right": any(row["no_write_right"] for row in results), "look_first": [text for row in results for text in row["look_first"] or ()],

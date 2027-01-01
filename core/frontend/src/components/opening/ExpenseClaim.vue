@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 import UiDateField from '@/components/ui/UiDateField.vue'
 import { computed, reactive, ref } from 'vue'
 import { originWarehouseLabel } from '@/erpnext/numberOrigin'
@@ -8,7 +9,7 @@ import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import { siteToday } from '@/erpnext/documents'
 import { erpnextBoot } from '@/erpnext/session'
 import { returnFocus } from '@/utils/returnFocus'
-import { useReview, scope } from './review'
+import { useReview } from './review'
 
 const stages = { approved: '已批准 · 员工垫款记往来', paid: '有付款凭据 · 清偿往来' }
 const form = reactive({
@@ -19,11 +20,11 @@ const company = erpnextBoot.value!.default_company!
 // 只列当前公司有效资料，不从登录名推定职工，不替本人猜科目。
 const staff = useList<{ name: string; employee_name: string }>({
   doctype: 'Employee', fields: ['name', 'employee_name'], filters: { company, status: 'Active' },
-  orderBy: 'employee_name asc', limit: 100, cacheKey: ['expense-employees', ...scope()],
+  orderBy: 'employee_name asc', limit: 100,
 })
 const accounts = useList<{ name: string; root_type: string; account_type: string }>({
   doctype: 'Account', fields: ['name', 'root_type', 'account_type'], filters: { company, is_group: 0, disabled: 0 },
-  orderBy: 'name asc', limit: 300, cacheKey: ['expense-accounts', ...scope()],
+  orderBy: 'name asc', limit: 300,
 })
 const maker = ref<{ denied: boolean }>()
 const cash = computed(() => accounts.data?.find(r => r.name === form.paid_from)?.account_type === 'Cash')
@@ -86,9 +87,9 @@ const paying = computed(() => preview.value?.entries.some(entry => entry.kind ==
       <NativeDocEditPanel v-if="preview.accrual" view readonly doctype="Journal Entry" :name="preview.accrual" label="看已记往来" />
       <div v-for="entry in preview.entries" :key="entry.kind">
         <strong>{{ entry.kind === 'accrual' ? '员工垫款记往来' : '付款清偿往来' }} {{ entry.cheque_no }}</strong>
-        <div class="sheet"><table><thead><tr><th>科目</th><th>借方</th><th>贷方</th><th>成本中心</th></tr></thead>
-          <tbody><tr v-for="line in entry.lines" :key="line.account"><td>{{ originWarehouseLabel(line.account) }}</td><td>{{ line.debit }}</td><td>{{ line.credit }}</td><td>{{ originWarehouseLabel(line.cost_center || '') }}</td></tr></tbody>
-        </table></div>
+        <div class="sheet"><DataViewTable :headers="['科目', '借方', '贷方', '成本中心']">
+          <tr v-for="line in entry.lines" :key="line.account"><td>{{ originWarehouseLabel(line.account) }}</td><td>{{ line.debit }}</td><td>{{ line.credit }}</td><td>{{ originWarehouseLabel(line.cost_center || '') }}</td></tr>
+        </DataViewTable></div>
       </div>
       <Button v-if="!result && preview.status === 'ready'" variant="solid" size="md"
         :disabled="busy" @click="submit(true)">{{ paying ? '确认按付款凭据记账' : '确认记员工往来，未付款' }}</Button>

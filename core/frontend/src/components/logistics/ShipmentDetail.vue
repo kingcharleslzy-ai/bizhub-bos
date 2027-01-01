@@ -2,6 +2,7 @@
 import { Badge, Button, TextInput } from 'frappe-ui'
 import { tagTheme } from '@/components/ui/tagMeaning'
 import UiDateField from '@/components/ui/UiDateField.vue'
+import { operationsWrite } from '@/erpnext/write/gate'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 // 运单详情：直读原生运单（轨迹、挂的业务单、评论）；确认收到、撤销确认、标私人件交物流负责方办，办完回读运单。
 import { computed, ref } from 'vue'
@@ -130,7 +131,7 @@ const plainComment = (html: string) => humanRemarks(html.replace(/<pre>[\s\S]*<\
         </section>
       </ReadBlock>
 
-      <section>
+      <section v-if="operationsWrite">
         <h3>办理</h3>
         <p v-if="state === 'signed'" class="shipment-note">顺丰已签收，以顺丰为准，不用人工确认。</p>
         <div v-else class="shipment-form">

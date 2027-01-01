@@ -11,7 +11,7 @@ import AllocationRows, { allocationErrors } from './AllocationRows.vue'
 import WritePanel from './WritePanel.vue'
 import { useFormGuard, vClamp } from '@/utils/formGuard'
 import { returnFocus } from '@/utils/returnFocus'
-import { payBasis, positiveAllocations, type MoneyAction } from './gate'
+import { payBasis, allocatePayment, positiveAllocations, type MoneyAction } from './gate'
 
 const props = defineProps<{ payment?: PaymentRow; supplier?: string }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
@@ -76,7 +76,7 @@ const problem = computed(() => {
 const action = computed<MoneyAction | null>(() => {
   if (!invoices.data || invoices.loading || invoices.error || (linked && (!linked.data || linked.error))) return null
   return props.payment
-    ? { method: 'procurement_money.set_payment_allocations', payload: { payment_entry: props.payment.name, allocations: allocations.value } }
+    ? allocatePayment(props.payment.name, 'purchase_payment_allocations', allocations.value)
     : { method: 'procurement_money.pay_supplier', payload: { supplier: supplier.value, posting_date: date.value, amount: Number(amount.value),
         ...(mode.value ? { mode_of_payment: mode.value } : {}), ...(reference.value ? { reference_no: reference.value } : {}),
         allocations: allocations.value, ...payBasis(candidates.value, allocations.value) } }

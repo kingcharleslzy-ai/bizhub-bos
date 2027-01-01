@@ -443,7 +443,6 @@ class OwnerPolicy(_PolicyGroup):
     processing_correction_override: Callable[..., Any] | None = _slot(_PROCESSING)
     processing_pickup_confirmed_crystal_ids: Callable[..., Any] | None = _slot(_PROCESSING)
     partition_processing_owner_preview: Callable[..., Awaitable[Any]] | None = _slot(_PROCESSING, absent=None)
-    match_recorded_processing_task: Callable[..., Awaitable[Any]] | None = _slot(_PROCESSING)
     processing_source_row_keys: Callable[..., Any] | None = _slot(_PROCESSING)
     normalize_low_risk_processing_tasks: Callable[..., Awaitable[Any]] | None = (
         _slot(_PROCESSING)

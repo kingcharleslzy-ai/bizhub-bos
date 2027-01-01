@@ -796,7 +796,7 @@ async def _processing_work_candidates(
         )
         requested = re.sub(r"[\s#＃]+", "", requested_crystal_id).upper() if requested_crystal_id else None
         # 本条来源已有记录只够回答本来源里的晶体；问的是本来源还没记过的晶体时照常按晶体号查未完领料和
-        # 以前的出片（11-28：20476 别的 4 块已记出片，K28-395 一问就只回本来源，见不到 06139 和 11-18 那次出片）。
+        # 以前的出片，避免本来源里其他批次的记录遮住要找的批次。
         if any(isinstance(rows, list) and rows for rows in source_scoped.values()) and (
             requested is None or any(
                 isinstance(row, dict) and str(row.get("crystal_id") or "").upper() == requested

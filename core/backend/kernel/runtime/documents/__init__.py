@@ -60,17 +60,15 @@ DOCUMENT_KERNEL_EXPORTS: dict[str, tuple[str, str]] = {
         name: ("existing_document", name)
         for name in (
             "CONFLICT_RISK_CODE",
-            "NEW_DOCUMENT",
             "ZERO_WRITE_OUTCOMES",
+            "VERIFIED_SOURCE_ROW",
             "ExistingDocumentCatalog",
-            "ExistingDocumentMatch",
+            "ExistingDocumentMatch", "document_choices",
             "ExistingDocumentRule",
             "FormalDocument",
-            "decide_existing_document",
             "normalize_processor_input_observation",
             "validate_processor_input_observation",
             "formal_label",
-            "hint_date_references",
             "identifier_variants",
             "normalized_identifier",
         )

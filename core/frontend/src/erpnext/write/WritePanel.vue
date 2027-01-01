@@ -40,6 +40,9 @@ function attempt(preview: boolean) {
 const previewText = computed(() => {
   if (!previewed.value) return ''
   if (result.value?.status === 'already_done') return '这件已经办过，再确认也不会重复写。'
+  if (props.action?.method === 'ledger_apply.page_apply' && result.value?.changes?.length) {
+    return result.value.changes.map(({ label, before, after }) => label + ' ' + (before === '' || before == null ? '空' : before) + ' → ' + (after === '' || after == null ? '空' : after)).join('；')
+  }
   return ((basisRequired || props.action?.method === 'sales_money.receive_payment') && result.value?.summary) || '预览通过，可以确认。'
 })
 </script>
@@ -59,10 +62,10 @@ const previewText = computed(() => {
     <p v-if="!completed && previewText" role="status">{{ previewText }}</p>
     <p v-if="completed" role="status">{{ result?.status === 'already_done' ? '这件已经办过。' : '已办理，正在重读。' }}</p>
     <div class="write-panel__actions">
-      <template v-if="!completed">
-        <Button v-if="previewed" variant="solid" size="md" :disabled="busy || !writeReady || !ready" @click="attempt(false)">{{ confirmLabel || `确认${title}` }}</Button>
-        <Button v-else-if="alike.length" variant="outline" size="md" :disabled="busy || !writeReady || !ready" @click="another">是另一单，照记</Button>
-        <Button v-else variant="solid" size="md" :disabled="busy || !writeReady || !ready" @click="attempt(true)">预览</Button>
+      <template v-if="writeReady && !completed">
+        <Button v-if="previewed" variant="solid" size="md" :disabled="busy || !ready" @click="attempt(false)">{{ confirmLabel || `确认${title}` }}</Button>
+        <Button v-else-if="alike.length" variant="outline" size="md" :disabled="busy || !ready" @click="another">是另一单，照记</Button>
+        <Button v-else variant="solid" size="md" :disabled="busy || !ready" @click="attempt(true)">预览</Button>
       </template>
       <Button v-if="closable" variant="outline" size="md" :disabled="busy" @click="emit('close')">{{ completed ? '关闭' : '返回' }}</Button>
       <span v-if="busy" class="write-panel__busy" role="status">正在处理…</span>

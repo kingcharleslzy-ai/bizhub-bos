@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { defineAsyncComponent, onMounted, ref, type Component } from 'vue'
 import { createRouter, createWebHistory, loadRouteLocation, type RouteRecordRaw } from 'vue-router'
 import { rememberFailedPath, scheduleAutomaticReload } from '../loadRecovery'
 import {
@@ -75,6 +75,7 @@ function landingPath(preferred = productPreference()): string | null {
 function mobileProductTarget(path: string, query: Record<string, any> = {}) {
   if (path.startsWith('/mobile')) return { path, query }
   const keep = Object.fromEntries(Object.entries(query).filter(([k, v]) => k !== 'seg' && v != null && String(v).trim() !== ''))
+  if (path.startsWith('/pages/')) return { path: '/mobile' + path, query: keep }
   if (path.startsWith('/processing')) return { path: '/mobile/production', query: { ...keep, seg: 'processing' } }
   if (path.startsWith('/growth')) return { path: '/mobile/production', query: keep }
   if (path.startsWith('/procurement')) return { path: '/mobile/business', query: { ...keep, seg: 'purchase' } }
@@ -125,6 +126,8 @@ function appRoutes(): RouteRecordRaw[] {
       path: '/index.html',
       redirect: '/',
     },
+    { path: '/pages/:slug', name: 'customer-page', component: () => import('../views/CustomerPageView.vue') },
+    { path: '/mobile/pages/:slug', name: 'mobile-customer-page', props: { mobile: true }, component: () => import('../views/CustomerPageView.vue') },
     // 视图目录按完整地址校验，校验通过后再把页面装入同一个手机壳。
     {
       path: '/mobile',
@@ -472,18 +475,38 @@ export function preloadPage(path: string) {
   preloaded.add(path)
   void loadPage(path)
 }
+const savesData = () => (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData
+function idleLoad(load: () => Promise<unknown>) {
+  preloading = preloading
+    .then(() => new Promise<void>(resolve => { (window.requestIdleCallback ?? window.setTimeout)(() => resolve()) }))
+    .then(load).then(() => undefined, () => undefined)
+}
+
+// 只运行模块加载器，不挂载组件，不触发页面取数。
+export function lazyPanel<T extends Component>(load: () => Promise<{ default: T }>) {
+  onMounted(() => { if (isAuthenticated() && !savesData()) idleLoad(load) })
+  return defineAsyncComponent(load)
+}
+
 export function preloadPages(paths: string[]) {
-  if ((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData) return
-  for (const path of paths) {
+  if (savesData()) return
+  // 菜单有时只给父地址（例如定制），把同组能看的页签一并排进空闲时间。
+  const queue = new Set(paths)
+  for (const path of queue) {
     if (preloaded.has(path)) continue
+    for (const parent of router.resolve(path).matched) for (const child of parent.children) {
+      if (!child.redirect && !child.path.includes(':')) queue.add(child.path ? `${parent.path}/${child.path}` : parent.path)
+    }
+    if (!available(path)) continue
     preloaded.add(path)
-    preloading = preloading
-      .then(() => new Promise<void>((resolve) => { (window.requestIdleCallback ?? window.setTimeout)(() => resolve()) }))
-      .then(() => loadPage(path))
+    idleLoad(() => loadPage(path))
   }
 }
 
-router.afterEach(() => { headingTo.value = '' })
+router.afterEach((to, _from, failure) => {
+  headingTo.value = ''
+  if (!failure && isAuthenticated() && to.matched.length > 1) preloadPages([to.matched[0]!.path])
+})
 router.onError((error, to) => {
   headingTo.value = ''
   console.error('Router navigation failed', error)

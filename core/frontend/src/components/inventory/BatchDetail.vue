@@ -14,7 +14,7 @@ import { eventPlainText } from '@/erpnext/companyActivity'
 import { useErpTranslations, useBatchMoves, type BatchInfo, type BatchMove } from '@/erpnext/inventory'
 import { fmtNumber, sayUom } from '@/utils/salesDisplay'
 import { sayLedgerMove } from '@/erpnext/sayings'
-import { lifecycleOf, lifecycleEntryFields, type LifecycleEntry, useVoucherFields } from '@/erpnext/inventoryLifecycle'
+import { batchMovements, lifecycleOf, lifecycleEntryFields, type LifecycleEntry, useVoucherFields } from '@/erpnext/inventoryLifecycle'
 
 import type { LifecycleConfig } from '@bizhub-shared/businessIcons'
 
@@ -96,7 +96,9 @@ const reconciliationRemarkByName = computed(() => {
   }
   return byName
 })
-const stockSource = computed(() => moveRows.value.find((move) => move.type_of_transaction === 'Inward' && move.voucher_type))
+const movements = computed(() => batchMovements(moveRows.value, props.batch.name))
+const businessMoves = computed(() => movements.value.filter(row => !row.adjustment).map(row => row.move))
+const stockSource = computed(() => businessMoves.value.find((move) => move.type_of_transaction === 'Inward' && move.voucher_type))
 const relatedOriginals = computed(() => {
   const { reference_doctype: doctype, reference_name: name } = props.batch
   const related = doctype && name ? [{ doctype, name }] : []
@@ -140,40 +142,27 @@ function inboundSource(move: BatchMove) {
 const receiptDay = computed(() => {
   if (historicalReceiptDay.value) return historicalReceiptDay.value
   if (moves.loading || moves.error || (props.lifecycle && (!historicalReceipts.data || historicalReceipts.loading || historicalReceipts.error))) return
-  for (const move of moveRows.value) {
+  for (const move of businessMoves.value) {
     const source = inboundSource(move)
     if (source === 'unknown') return
     if (source === 'receipt') return move.posting_datetime.slice(0, 10)
   }
 })
-function batchQtyOf(move: BatchMove): number | null {
-  const quantities = move.entries?.filter((entry) => entry.batch_no === props.batch.name)
-  return quantities?.length
-    ? quantities.reduce((sum, entry) => sum + Math.abs(Number(entry.qty)), 0)
-    : null
-}
-function movementStatus(move: BatchMove) {
-  const retained = move.voucher_type === 'Stock Reconciliation' && moveRows.value.some(other =>
-    other.type_of_transaction === 'Inward' && other.voucher_no === move.voucher_no && other.warehouse === move.warehouse
-    && (!other.entries?.length || other.entries.some(row => row.batch_no === props.batch.name)))
+function movementStatus(move: BatchMove, retained = false) {
   return lifecycleOf(move, props.batch.name, entryByName.value.get(move.voucher_no), props.lifecycle, retained,
     customerOf.value.get(move.voucher_no))
 }
 const summary = computed(() => {
   if (!props.lifecycle || timelineReads.value.some((read) => read.error) || !moves.data || (voucherNos('Stock Entry').length && !entries.data)
       || (voucherNos('Delivery Note').length && !deliveries.data) || (invoiceNames.value.length && !invoices.data)) return null
-  const visible = moveRows.value.filter((move) => !props.asOf || move.posting_datetime.slice(0, 10) <= props.asOf)
+  const visible = businessMoves.value.filter((move) => !props.asOf || move.posting_datetime.slice(0, 10) <= props.asOf)
   const latest = visible[visible.length - 1]
   if (!latest) return null
   const outgoing = latest.type_of_transaction === 'Inward' && latest.voucher_type === 'Stock Entry'
     ? visible.find(row => row.type_of_transaction === 'Outward' && row.voucher_no === latest.voucher_no
       && row.voucher_detail_no && row.voucher_detail_no === latest.voucher_detail_no)
     : undefined
-  const retainedInward = latest.type_of_transaction === 'Outward' && latest.voucher_type === 'Stock Reconciliation'
-    ? visible.find(row => row.type_of_transaction === 'Inward' && row.voucher_no === latest.voucher_no
-      && row.warehouse === latest.warehouse && (!row.entries?.length || row.entries.some(entry => entry.batch_no === props.batch.name)))
-    : undefined
-  const current = outgoing || retainedInward || latest
+  const current = outgoing || latest
   const status = movementStatus(current)
   const what = status && [status.label, status.side].filter(Boolean).join(' · ')
   return {
@@ -191,72 +180,31 @@ function reloadTimeline() {
   if (voucherNos('Stock Entry').length) entries.reload()
   if (reconciliationNames.value.length) reconciliationComments.reload()
 }
-const lines = computed(() => {
-  // ERPNext 盘点单对批次货品记成“旧数整批出、新数整批入”两笔，同单同仓同批次合并成一行展示。
-  const reconciliationPairs = new Map<string, BatchMove[]>()
-  for (const m of moveRows.value) {
-    if (m.voucher_type !== 'Stock Reconciliation') continue
-    const key = `${m.voucher_no}|${m.warehouse}`
-    const group = reconciliationPairs.get(key)
-    if (group) group.push(m)
-    else reconciliationPairs.set(key, [m])
+const lines = computed(() => movements.value.map(({ move: m, amount, adjustment }) => {
+  const inward = m.type_of_transaction === 'Inward'
+  const entry = m.voucher_type === 'Stock Entry' ? entryByName.value.get(m.voucher_no) : undefined
+  const status = movementStatus(m, !!adjustment)
+  const what = adjustment?.label || (inboundSource(m) === 'remigration'
+    ? '销售重搬补记（非真实入库）'
+    : status?.label || sayLedgerMove({
+      voucherType: m.voucher_type,
+      qty: inward ? 1 : -1,
+      entry,
+      party: customerOf.value.get(m.voucher_no),
+    }, t).action)
+  return {
+    key: m.name,
+    doctype: m.voucher_type,
+    voucher: m.voucher_no,
+    remarks: m.voucher_type === 'Stock Reconciliation'
+      ? reconciliationRemarkByName.value.get(m.voucher_no) || ''
+      : entry ? humanRemarks(entry.remarks) : '',
+    date: sayDay(m.posting_datetime.slice(0, 10)),
+    what,
+    where: adjustment ? props.warehouseLabel(m.warehouse) : status?.side || `${inward ? '进' : '出'}${props.warehouseLabel(m.warehouse)}`,
+    qty: adjustment?.quantity(unit.value) ?? `${inward ? '' : '−'}${fmtNumber(amount, 3)} ${unit.value}`,
   }
-  const mergedKeys = new Set<string>()
-  const out = []
-  for (const m of moveRows.value) {
-    const pairKey = `${m.voucher_no}|${m.warehouse}`
-    const group = m.voucher_type === 'Stock Reconciliation' ? reconciliationPairs.get(pairKey) : undefined
-    const hasBothSides = Boolean(group && group.some(row => row.type_of_transaction === 'Inward')
-      && group.some(row => row.type_of_transaction === 'Outward'))
-    if (hasBothSides && group) {
-      if (mergedKeys.has(pairKey)) continue
-      mergedKeys.add(pairKey)
-      const sumSide = (type: 'Inward' | 'Outward') =>
-        group.filter(row => row.type_of_transaction === type)
-          .reduce((sum, row) => sum + (batchQtyOf(row) ?? Math.abs(Number(row.total_qty || 0))), 0)
-      const delta = Math.round((sumSide('Inward') - sumSide('Outward')) * 1e6) / 1e6
-      const revaluation = Math.abs(delta) < 1e-6
-      out.push({
-        key: m.name,
-        doctype: m.voucher_type,
-        voucher: m.voucher_no,
-        remarks: reconciliationRemarkByName.value.get(m.voucher_no) || '',
-        date: sayDay(m.posting_datetime.slice(0, 10)),
-        what: revaluation ? '重估单价（数量不变）' : '盘点调整',
-        where: props.warehouseLabel(m.warehouse),
-        qty: revaluation ? '' : `${delta > 0 ? '+' : '−'}${fmtNumber(Math.abs(delta), 3)} ${unit.value}`,
-        inward: delta >= 0,
-      })
-      continue
-    }
-    const inward = m.type_of_transaction === 'Inward'
-    const qty = batchQtyOf(m)
-    const entry = m.voucher_type === 'Stock Entry' ? entryByName.value.get(m.voucher_no) : undefined
-    const status = movementStatus(m)
-    const what = inboundSource(m) === 'remigration'
-      ? '销售重搬补记（非真实入库）'
-      : status?.label || sayLedgerMove({
-        voucherType: m.voucher_type,
-        qty: inward ? 1 : -1,
-        entry,
-        party: customerOf.value.get(m.voucher_no),
-      }, t).action
-    out.push({
-      key: m.name,
-      doctype: m.voucher_type,
-      voucher: m.voucher_no,
-      remarks: m.voucher_type === 'Stock Reconciliation'
-        ? reconciliationRemarkByName.value.get(m.voucher_no) || ''
-        : entry ? humanRemarks(entry.remarks) : '',
-      date: sayDay(m.posting_datetime.slice(0, 10)),
-      what,
-      where: status?.side || `${inward ? '进' : '出'}${props.warehouseLabel(m.warehouse)}`,
-      qty: qty == null ? '—' : `${inward ? '' : '−'}${fmtNumber(qty, 3)} ${unit.value}`,
-      inward,
-    })
-  }
-  return out
-})
+}))
 </script>
 
 <template>

@@ -773,7 +773,7 @@ def _supports_formal_relation_context_query(agent_name: str, record_type: str) -
 
     为什么：source_reference、source_correction_relation 等 effect='context' 且 context=() 的类型
     只保存来源和已认回正式对象；服务端派生关联候选查询若绕过能力契约，会被下游权限防线抛
-    context_capability_out_of_scope 并隔离来源（2026-12-11 20930）。保留下游权限防线，在入口门控。
+    context_capability_out_of_scope 并隔离来源。保留下游权限防线，在入口门控。
     """
     spec = get_runtime_record_spec(record_type, agent_name=agent_name)
     return spec is not None and "find_formal_relation_candidates" in spec.context_capabilities

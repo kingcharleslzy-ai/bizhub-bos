@@ -38,9 +38,10 @@ from backend.modules.platform.agent_attention.public import (
     resolve_native_todo,
     sync_attention_todos,
     watch_until,
+    work_item_actions,
 )
 from .business_agent_wechat_review_experience import is_source_recall_review_payload
-from .review_todo_store import WechatReview, get_wechat_review
+from .review_todo_store import ReviewStoreConflict, WechatReview, get_mail_review, get_wechat_review, review_questions
 
 WORK_ITEM_ACTION_SCHEMA_VERSION = "work_item_action.v2"
 _AI_PATROL_CAPABILITY = "attention.ai_patrol.platform.message_operations"
@@ -129,11 +130,22 @@ def _statement_fields(command, field, originals):
         if line.get(key) is not None or line.get("amount") is None and line.get("paid") is None]
 
 
+def _apply_obstacle(repeated, risks):
+    """快捷按钮与执行时用同一条限制，旧应付是哪一笔不替人选（#5278）。"""
+    from .answered_review_execution_service import permits_distinct
+
+    if (repeated or {}).get("billed"):
+        return "先在“先记的那一笔”里选是哪一笔，再入账；这里没有这一栏的，交值班台选"
+    if repeated and not permits_distinct(risks[0]["observed_value"]):
+        return "这次不能另记一笔，请先核对原单、改对后再办"
+    return None
+
+
 async def _review_entry(db: AsyncSession, review: WechatReview) -> dict[str, Any] | None:
     """这张停下来的单给点的人看：缺什么、读到了什么（能改的几栏）、账上有没有这家。
 
     待审存取用的是读单账号，所以先用点的人本人的账号核他看得到这条待办：没派给他、也没有待办权限的点不了。"""
-    from .answered_review_execution_service import _answered_review_payload_schema, permits_distinct
+    from .answered_review_execution_service import _answered_review_payload_schema
     from .business_agent_registry import get_runtime_record_spec
     from .compiler_policy import compiler_policy
     from .review_reason_presentation import field_label_zh
@@ -147,8 +159,9 @@ async def _review_entry(db: AsyncSession, review: WechatReview) -> dict[str, Any
     reconciliation = spec and spec.effect == "context" and spec.owner_case_context_reader and not recalled
     risks = stored.get("risks") or []
     messages = sorted({int(value) for value in payload.get("source_message_ids") or []} - {int(review.wechat_message_id)})
-    bank = risks[0].get("observed_value") if len(risks) == 1 and risks[0].get("field") == "bank_account" else None
-    if not settings.generic_runtime and not reconciliation and not bank:
+    field = risks[0].get("field") if len(risks) == 1 else None
+    choice = risks[0].get("observed_value") if field in ("bank_account", "tax_category") else None
+    if not settings.generic_runtime and not reconciliation and not choice:
         return None
     known = {} if recalled else _answered_review_payload_schema(record_type)["properties"]
     columns = ((known.get("lines") or {}).get("items") or {}).get("properties", {})
@@ -159,9 +172,10 @@ async def _review_entry(db: AsyncSession, review: WechatReview) -> dict[str, Any
     try:
         if await erp.get("ToDo", review.name) is None:
             raise WorkItemActionError("work_item_not_open", "这条待办已经不在了，请刷新")
-        if bank and isinstance(bank, dict) and bank.get("owner_answers"):
-            options = [{"value": answer["field_updates"]["/bank_account"], "label": label} for label, answer in bank["owner_answers"].items()]
-            return {"fields": [{"path": "/bank_account", "label": bank["say"], "type": "select", "options": options, "value": None}],
+        if isinstance(choice, dict) and choice.get("owner_answers"):
+            path = f"/{field}"
+            options = [{"value": answer["field_updates"][path], "label": label} for label, answer in choice["owner_answers"].items()]
+            return {"fields": [{"path": path, "label": choice["say"], "type": "select", "options": options, "value": None}],
                     "unknown": [], "reasons": [], "messages": messages}
         statement = []
         if reconciliation and (command := stored.get("editable_owner_command")):
@@ -187,7 +201,7 @@ async def _review_entry(db: AsyncSession, review: WechatReview) -> dict[str, Any
     finally:
         await erp.close()
     if recalled:  # 撤回复核没有要入账的：写清哪张单还在账上，要作废就在卡上当场作废，看过就收
-        return {"fields": [], "unknown": [], "reasons": [stored["_review_reason"]], "nothing_to_record": True, "documents": stored.get("documents") or []}
+        return {"fields": [], "unknown": [], "reasons": review_questions(stored) or [stored["_review_reason"]], "nothing_to_record": True, "documents": stored.get("documents") or []}
     # 只核对不记账的（对账单）：核过的只剩归档，没核成的（没认出是哪一家）改好再核一遍。
     confirm = ("再核一遍" if (payload.get("owner_context") or {}).get("recheck") else "归档") if reconciliation else None
     parties = [name for name in ("customer_name", "supplier_name") if payload.get(name)]
@@ -234,8 +248,8 @@ async def _review_entry(db: AsyncSession, review: WechatReview) -> dict[str, Any
     risks = [{"code": "master_data_ambiguous", "field": name} for name in parties if confirm is None and not payload.get(f"{name.removesuffix('_name')}_code")
              and all(risk.get("field") != name for risk in stored.get("risks") or [])] + (stored.get("risks") or [])
     for risk in risks:
-        if said := (risk.get("observed_value") or {}).get("say") if isinstance(risk.get("observed_value"), dict) else None:
-            reasons.append(said)  # 写账程序自己说清楚了，照放
+        if isinstance(risk.get("observed_value"), dict) and risk["observed_value"].get("say"):
+            reasons.extend(review_questions(stored, [risk]))
             continue
         if not goods and risk.get("field") in ("original", "lines") and risk.get("code") == "source_required_field_missing":
             reasons.append("没认出这张单对的是哪张原单，在下面填上原单号再入账。")
@@ -261,15 +275,11 @@ async def _review_entry(db: AsyncSession, review: WechatReview) -> dict[str, Any
                 "invalid": f"“{name}”是本公司自己的名字，把{label}改成对方的名字再入账。",
             }.get(found.status, f"{label}“{name}”在账上停用了，先启用它再入账，或者改成别的名字。"))
             continue
-        why, own_words, todo = (str(risk.get(key) or "").removeprefix("系统说明：").strip()
-                                for key in ("why_not_closed_zh", "audit_note_zh", "minimum_human_action_zh"))
-        # 写账程序自己把话说清楚了的，就只放它那一句，不再跟套话。
-        reasons.append("".join(text if text.endswith(("？", "！")) else f"{text.rstrip('。')}。" for text in dict.fromkeys(
-            (why,) if why and why == own_words else (why, own_words, todo)) if text))
+        reasons.extend(review_questions(stored, None if risks == stored.get("risks") and len(risks) == 1 else [risk]))
     if not reconciliation and asked and not asked.get("billed"):
-        confirm = "按原样入账（另记）" if permits_distinct(stored["risks"][0]["observed_value"]) else "核对改正后再办"
+        confirm = "按原样入账（另记）" if not _apply_obstacle(asked, stored["risks"]) else "核对改正后再办"
     # 文字和照片常分几条发，卡上只带着打头那一条：其余的也摆出来，点的人才对得了原图。
-    return {"fields": statement + fields, "unknown": unknown, "confirm": confirm, "reasons": [text for text in reasons if text],
+    return {"fields": statement + fields, "unknown": unknown, "confirm": confirm, "reasons": list(dict.fromkeys(filter(None, reasons))),
             **({"originals": [ref[5:] for ref in payload.get("attachment_refs") or [] if ref.startswith("File:")]} if reconciliation else {}),
             # 卡上问的那句，点入账就算照着答了：改了别的栏再点，也带上这个答案，不再问一遍。
             "defaults": defaults, "answers": {said: answer["field_updates"] for said, answer in priced.get("owner_answers", {}).items()} if priced else None, "others": bool(priced) and len(stored.get("risks") or []) > 1,
@@ -484,7 +494,7 @@ _FOLLOWUP_OUTCOMES = frozenset({"replied", "not_needed"})
 
 
 async def _prepare(db: AsyncSession, *, item_key: str, action_id: str, note: str | None,
-                   edits: dict[str, Any] | None = None) -> dict[str, Any]:
+                   edits: dict[str, Any] | None = None, expected_modified: str | None = None) -> dict[str, Any]:
     item = await (_duty_item(db, item_key) if action_id == "answer_duty" else _resolve_item(db, item_key))
     spec = find_work_item_action(item, action_id)
     if spec is None or spec["kind"] == "client":
@@ -515,8 +525,25 @@ async def _prepare(db: AsyncSession, *, item_key: str, action_id: str, note: str
         if action_id not in ("edit", "create_party") or not edits.keys() <= labels.keys() | codes:
             raise WorkItemActionError("work_item_edit_invalid", "这几栏不能在这里改，请刷新后再试")
         changes += [{"label": labels[path]["label"], "before": labels[path]["value"], "after": value} for path, value in edits.items() if path in labels]
-    return {"item": item, "spec": spec, "note": clean_note, "changes": changes, "edits": edits,
-            "preview_hash": _preview_hash(item, action_id, clean_note, edits)}
+    prepared = {"item": item, "spec": spec, "note": clean_note, "changes": changes, "edits": edits,
+                "preview_hash": _preview_hash(item, action_id, clean_note, edits)}
+    # 网页开表单传空版本，只读问题；确认卡直接预览（None）或看过问题再点才试办。
+    if (spec["target"] == "wechat_review" and expected_modified != ""
+            and action_id in ("apply_as_is", "edit", "create_party", "ignore_source")):
+        from backend.kernel.runtime.public import preview_only
+        from .answered_review_execution_service import AnsweredReviewExecutionError
+
+        try:
+            with preview_only():
+                trial = await _apply_wechat(db, prepared=prepared, actor="owner", relay=None, preview_only=True)
+        except AnsweredReviewExecutionError as exc:
+            raise WorkItemActionError(exc.code, exc.message) from exc
+        except ReviewStoreConflict as exc:
+            raise WorkItemActionError("work_item_preview_mismatch", str(exc)) from exc
+        if "document_changes" in trial:
+            prepared["document_changes"] = trial["document_changes"]
+            prepared["preview_hash"] = _digest([prepared["preview_hash"], trial["document_changes"]])
+    return prepared
 
 
 def _rerun_changes(item: dict[str, Any]) -> list[dict[str, str]]:
@@ -544,7 +571,27 @@ async def preview_work_item_action(
 ) -> dict[str, Any]:
     """只读：这条待办现在能不能做这个处理、做了会怎样，以及执行时要带回的指纹。"""
 
-    prepared = await _prepare(db, item_key=item_key, action_id=action_id, note=note, edits=edits)
+    prepared = await _prepare(db, item_key=item_key, action_id=action_id, note=note, edits=edits, expected_modified=expected_modified)
+    item = prepared["item"]
+    # 两端共用已有卡片预览。无可编辑栏的也必须以本人权限读到这张待审，才返回问题。
+    if not item.get("entry") and action_id in ("ignore_source", "acknowledge") and (
+            item.get("_review") or (item.get("source_identity") or {}).get("review_round")):
+        review = item.get("_review") or await get_mail_review(item["source_identity"]["review_round"])
+        operations = get_runtime_registry().resolve_capability
+        erp = operations("platform.operations.composition", "ErpClient").from_settings()
+        try:
+            if not review or not await erp.get("ToDo", review.name):
+                raise WorkItemActionError("work_item_not_open", "这张待审已经处理过了，请刷新")
+            stored = json.loads(review.payload_json or "{}")
+            risks = stored.get("risks") or []
+            blocked = item.get("_review") and _apply_obstacle(_repeated_payment(risks), risks)
+            keys = (action_id,) if blocked else ("apply_as_is", action_id)
+            item["entry"] = {"fields": [], "unknown": [], "reasons": review_questions(stored),
+                             "quick": [spec for spec in work_item_actions(item) if spec["action_id"] in keys]}
+        except operations("platform.operations.composition", "LedgerError") as exc:
+            raise WorkItemActionError("work_item_not_yours", "这条待办没派给你，请派给你的人或管理员来点") from exc
+        finally:
+            await erp.close()
     return _action_preview(prepared, expected_modified)
 
 
@@ -570,7 +617,7 @@ def _action_preview(prepared: dict[str, Any], expected_modified: str | None) -> 
         "item_key": item["item_key"],
         "about": about,
         "action": {key: spec[key] for key in ("action_id", "label", "kind", "writes", "target")},
-        "changes": prepared["changes"],
+        "changes": prepared["changes"] + [cell for plan in prepared.get("document_changes", ()) for cell in plan["changes"]],
         **({"todo": _todo_name(item)} if settings.generic_runtime else {}),
         **({"entry": entry} if entry else {}),
         "preview_hash": fingerprint,
@@ -592,19 +639,23 @@ async def _join_recorded(repeated: dict[str, Any], review: WechatReview) -> None
     numbers = sorted({int(number) for number in row.get("messages") or ()})
     if not doctype or not numbers or int(review.wechat_message_id) not in numbers:
         return
-    if where.get("payment_type") and doctype != "Payment Entry":
-        return  # 旧卡把收付字段给了红字发票，凭据留在消息上，不猜回挂目标。
+    # 不入账不是挂图授权。旧卡或换过原单、对象、范围、版本的，只把图留在原消息。
+    check = repeated.get("check") or {}
+    query, seen = check.get("request") or {}, check.get("result") or {}
+    if (not seen.get("scope") or seen.get("names") != recorded or seen.get("kind") not in ("alike", "paper")
+            or seen.get("doctype") != doctype or query.get("doctype") != doctype):
+        return
+    prior = query["rows"][query.get("index") or 0]
+    if row["party"] != prior["party"] or set(map(str, numbers)) != set(map(str, prior.get("messages") or ())):
+        return
     erp = resolve("platform.operations.composition", "ErpClient").from_settings()
     try:
-        if where.get("is_return") and repeated.get("amount") and doctype in ("Sales Invoice", "Purchase Invoice"):
-            # 旧卡指纹不随账本变化。新增收付或第二张退货时仍办结不入账，只把凭据留在原消息。
-            _, _, target, candidates = await erp.payment_history(
-                row["party"], company=where["company"], paying=doctype == "Purchase Invoice")
-            if target != doctype or list(candidates) != recorded:
-                return
-        seen = await erp.read_method("bizhub_erp.same_one.look", payload=json.dumps({
-            "doctype": doctype, "where": where, "rows": [{**row, "formal_refs": [f"{doctype}:{recorded[0]}"]}]}))
-        if seen["names"] != recorded or not (seen["status"] == "recorded" or seen.get("kind") == "alike"):
+        doc = await erp.get(doctype, recorded[0], live=True)
+        if not doc or doc["docstatus"] != 1 or any(doc.get(key) != value for key, value in where.items()):
+            return
+        if row["party"] not in (doc.get("customer"), doc.get("supplier"), doc.get("party")):
+            return
+        if not (await erp.read_method("bizhub_erp.same_one.look", payload=json.dumps({"check": [check]})))["valid"]:
             return
         for source in (await store.get_messages(numbers)).values():
             if (source.source or {}).get("media"):
@@ -614,21 +665,10 @@ async def _join_recorded(repeated: dict[str, Any], review: WechatReview) -> None
     await store.link_documents([(doctype, recorded[0], numbers)])
 
 
-def _blocked_words(stored: dict[str, Any], risk: dict[str, Any]) -> str:
-    """点下去被拦的原因，说成卡上那种话。"""
-    from .business_agent_review_v2_service import enrich_review_risk_presentation
-    from .review_reason_presentation import ReviewSentenceContext
-
-    said = enrich_review_risk_presentation(
-        risk, context=ReviewSentenceContext(record_type=str(stored.get("record_type") or ""), owner_payload=(stored.get("editable_owner_command") or {}).get("payload")))
-    return "".join(dict.fromkeys(text if text.endswith(("？", "！")) else f"{text.rstrip('。')}。" for key in ("why_not_closed_zh", "audit_note_zh", "minimum_human_action_zh")
-                                 if (text := str(said.get(key) or "").removeprefix("系统说明：").strip())))
-
-
 async def _apply_wechat(
-    db: AsyncSession, *, prepared: dict[str, Any], source: str, actor: str, relay: dict[str, Any] | None,
+    db: AsyncSession, *, prepared: dict[str, Any], actor: str, relay: dict[str, Any] | None, preview_only: bool = False,
 ) -> dict[str, Any]:
-    from .answered_review_execution_service import execute_answered_wechat_review, permits_distinct
+    from .answered_review_execution_service import execute_answered_wechat_review
     from .original_source_read import load_source_message
     from .business_agent_owner_execution import refresh_promotion_presentations_after_commit
 
@@ -644,10 +684,8 @@ async def _apply_wechat(
     stored = json.loads(review.suggested_data_json or "{}")
     repeated = _repeated_payment(stored.get("risks") or [])
     if spec["action_id"] == "apply_as_is":
-        if (repeated or {}).get("billed"):  # 旧应付是哪一笔不替人选（#5278）
-            raise WorkItemActionError("entry_incomplete", "先在“先记的那一笔”里选是哪一笔，再入账；这里没有这一栏的，交值班台选")
-        if repeated and not permits_distinct(stored["risks"][0]["observed_value"]):
-            raise WorkItemActionError("entry_incomplete", "这次不能另记一笔，请先核对原单、改对后再办")
+        if obstacle := _apply_obstacle(repeated, stored.get("risks")):
+            raise WorkItemActionError("entry_incomplete", obstacle)
         resolution.update(disposition="apply", **({"occurrence_decision": "distinct"} if repeated else {"confirm_as_is": True}))
     elif spec["action_id"] in ("edit", "create_party"):
         refs = ((stored.get("editable_owner_command") or {}).get("payload") or {}).get("attachment_refs") or []
@@ -655,13 +693,19 @@ async def _apply_wechat(
         answer_text = "；".join([answer_text, *(f"{row['label']}改成 {row['after']}" for row in prepared["changes"])])
     elif (repeated or {}).get("fills"):  # 点“不入账”就是认下“是同一张”：货不再记，那张上缺的照问话里写的补上
         resolution.update(disposition="apply", occurrence_decision="same")
+    elif preview_only:
+        return {}  # 打开表单也走“不入账”，没有要补的就不试办。
     else:
         resolution.update(disposition="ignore_source")
+    if "document_changes" in prepared:
+        resolution["document_changes"] = prepared["document_changes"]
     result = await execute_answered_wechat_review(
         db, event_key=item["_event_key"], review_id=int(review.id),
         source_message_id=int(review.wechat_message_id), answer_id=answer_id,
-        answer_text=answer_text, resolution=resolution, owner_action=owner_action,
+        answer_text=answer_text, resolution=resolution, owner_action=owner_action, preview_only=preview_only,
     )
+    if preview_only:
+        return result
     await db.commit()
     if resolution["disposition"] == "ignore_source" and repeated:
         await _join_recorded(repeated, review)
@@ -673,7 +717,7 @@ async def _apply_wechat(
         "status": result.get("status"),
         "answer_id": answer_id,
         # 没记上的，缺什么在这里说。
-        **({"reasons": [_blocked_words(stored, risk) for risk in result.get("risks") or []]} if result.get("status") in ("still_blocked", "partial_resolution_recorded") else {}),
+        **({"reasons": review_questions(stored, result.get("risks") or [])} if result.get("status") in ("still_blocked", "partial_resolution_recorded") else {}),
         "readback": {
             "review_status": result.get("review_status"),
             "formal_readback_verified": result.get("formal_readback_verified"),
@@ -718,8 +762,13 @@ async def _apply_followup(
 
 async def _apply_native_todo(db, *, prepared, actor, source, relay):
     item, spec, note = (prepared[key] for key in ("item", "spec", "note"))
+    # 关注原因直接展示给人，转交依据只留在待办时间线上。其余动作沿用原有留痕。
+    attribution = ""
     if relay:
-        note += f"（{relay['basis']}）"
+        if spec["action_id"] == "as_is":
+            attribution = relay["basis"]
+        else:
+            note += f"（{relay['basis']}）"
     identity = item["source_identity"]
     if spec["action_id"] == "handoff":
         recorded = await _ai_patrol("record_owner_words")(
@@ -739,7 +788,7 @@ async def _apply_native_todo(db, *, prepared, actor, source, relay):
         note = "所有者点的，没写原因"
     try:
         readback = await resolve_native_todo(identity["todo_key"], outcome=outcome, note=note,
-                                             until=prepared["edits"].get("watch_until"),
+                                             until=prepared["edits"].get("watch_until"), attribution=attribution,
                                              opened_at=identity["opened_at"], modified=item["source_updated_at"])
     except ValueError as exc:
         raise WorkItemActionError("work_item_not_open", str(exc)) from exc
@@ -864,7 +913,7 @@ async def apply_work_item_action(
             raise WorkItemActionError("work_item_not_open", str(exc)) from exc
         result = {"status": "applied", "readback": {"formal_readback_verified": settled}}
     elif target == "wechat_review":
-        result = await _apply_wechat(db, prepared=prepared, source=source, actor=actor, relay=relay)
+        result = await _apply_wechat(db, prepared=prepared, actor=actor, relay=relay)
     elif target == "mail_review":
         result = await _apply_mail(db, prepared=prepared, actor=actor, relay=relay)
     elif target == "communication_followup":
@@ -916,6 +965,9 @@ async def run_owner_work_item_action_relay(
             "preview_required",
             "run mode=preview first and pass its preview_hash as expected_preview_hash",
         )
+    # 转关注时预览、执行都用同一句原话，不能让补充说明或署名替代它。
+    if action_id == "as_is" and item_key.startswith(("anomaly:erpnext:", "attention:erpnext:")):
+        note = owner_quote
     relay = {
         "agent": str(relay_agent or ""),
         "owner_quote": str(owner_quote or ""),

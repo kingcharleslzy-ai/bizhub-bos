@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 // 按月统计（唯一通用形态骨架）：页头与可选年份切换 → 合计条／年度摘要 → 各月对比柱状图 → 一月一行、点开就地展开下一层。
 // 支持按月分组逐日下钻（drilldown）与按年完工入库核对（completed），全部说法与报表由企业配置传入。
 import { Badge, TabButtons } from 'frappe-ui'
@@ -17,16 +18,16 @@ import {
   type CompletedLedgerConfig, type MonthlyChartRow, type MonthlyDrilldownConfig,
 } from './monthlyStats'
 
-const props = defineProps<{ drilldown?: MonthlyDrilldownConfig; completed?: CompletedLedgerConfig }>()
+const props = defineProps<{ drilldown?: MonthlyDrilldownConfig; completed?: CompletedLedgerConfig; series?: { rows: MonthlyChartRow[]; label: string; digits: number } }>()
 const drill = props.drilldown ? useMonthlyDrilldown(props.drilldown) : null
 const comp = props.completed ? useCompletedMonthlyLedger(props.completed) : null
 
 const title = computed(() => drill?.config.title ?? comp?.config.title ?? '')
 const readLabel = computed(() => drill?.config.readLabel ?? comp?.config.readLabel ?? '')
-const chartRows = computed<MonthlyChartRow[]>(() => drill?.chartRows.value ?? comp?.chartRows.value ?? [])
+const chartRows = computed<MonthlyChartRow[]>(() => props.series?.rows ?? drill?.chartRows.value ?? comp?.chartRows.value ?? [])
 const currentMonth = computed(() => drill?.currentMonth.value ?? String(comp?.summary.value.current_month || ''))
 const seriesLabels = computed<[string, string] | undefined>(() => drill?.seriesLabels)
-const chartLabel = computed(() => drill?.chartLabel ?? comp?.config.chartLabel ?? '')
+const chartLabel = computed(() => props.series?.label ?? drill?.chartLabel ?? comp?.config.chartLabel ?? '')
 const loading = computed(() => drill?.loading.value ?? comp?.loading.value ?? false)
 const emptyTitle = computed(() => drill?.config.emptyTitle ?? comp?.emptyTitle.value ?? '暂无按月统计记录')
 const chronological = computed(() => [...chartRows.value].sort((a, b) => a.month.localeCompare(b.month)))
@@ -41,7 +42,7 @@ function refresh() {
 
 <template>
   <div class="monthly-stats-page" :class="{ 'is-completed': Boolean(comp) }">
-    <UiPageHeader :title="title" refresh :refreshing="loading" @refresh="refresh">
+    <UiPageHeader v-if="!series" :title="title" refresh :refreshing="loading" @refresh="refresh">
       <template v-if="comp" #actions>
         <TabButtons :options="comp.yearTabs.value" :model-value="String(comp.selectedYear.value)" @update:model-value="comp.selectYearTab" />
       </template>
@@ -91,14 +92,15 @@ function refresh() {
           <div class="month-bars">
             <div v-for="(row, index) in chronological" :key="row.month" class="month-bar" :class="{ 'is-now': row.month === currentMonth }" :style="{ '--i': index }">
               <div><i v-for="(value, i) in row.values" :key="i" :class="{ secondary: i === 1 }" :style="{ height: chartHeight(value) + '%' }" :title="seriesLabels && seriesLabels[i] + ' ' + fmtStatNumber(value)"></i></div>
-              <span><b v-if="!seriesLabels">{{ fmtStatNumber(row.values[0]) }}</b>{{ Number(row.month.slice(5)) }} 月</span>
+              <span><b v-if="!seriesLabels">{{ fmtStatNumber(row.values[0], series?.digits) }}</b>{{ series ? row.month : Number(row.month.slice(5)) + ' 月' }}</span>
             </div>
           </div>
         </div>
 
-        <section v-if="drill" class="monthly-drilldown-table-wrap">
-          <table class="monthly-drilldown-table">
-            <thead>
+        <slot v-if="series" />
+        <section v-else-if="drill" class="monthly-drilldown-table-wrap">
+          <DataViewTable class="monthly-drilldown-table">
+            <template #head>
               <tr>
                 <th aria-hidden="true"></th><th>月份</th><th class="num">{{ drill.config.inputMetric.label }}</th>
                 <th class="num num--paren">{{ drill.config.outputMetrics[0].label }}（{{ drill.config.outputMetrics[0].unit }}）</th>
@@ -106,8 +108,8 @@ function refresh() {
                 <th v-if="drill.config.extraMetric" class="num num--paren">{{ drill.config.extraMetric.label }}（{{ drill.config.extraMetric.unit }}）</th>
                 <th>{{ drill.config.groupsColumnLabel }}</th>
               </tr>
-            </thead>
-            <tbody v-for="row in drill.monthRows.value" :id="'monthly-drilldown-' + row.month" :key="row.month">
+            </template>
+            <template #groups><tbody v-for="row in drill.monthRows.value" :id="'monthly-drilldown-' + row.month" :key="row.month">
               <tr class="monthly-drilldown-row" :class="{ 'is-open': drill.isMonthExpanded(row.month) }" @click="drill.toggleMonth(row.month)">
                 <td class="monthly-caret" aria-hidden="true"><ChevronRight :size="14" /></td>
                 <td><button type="button" class="monthly-drilldown-toggle" :aria-expanded="drill.isMonthExpanded(row.month)" :aria-controls="'monthly-drilldown-detail-' + row.month" @click.stop="drill.toggleMonth(row.month)"><strong>{{ row.label }}</strong></button></td>
@@ -121,15 +123,15 @@ function refresh() {
                 <td :colspan="drill.config.extraMetric ? 7 : 6">
                   <div class="monthly-drilldown-detail__head"><strong>{{ drill.config.groupsHeadLabel }}</strong></div>
                   <DataView :dataset-id="drill.config.specsDataset" :rows="drill.groupRowsByMonth.value.get(row.month) || []" :transform="drill.config.transform.value"
-                    :row-key="drill.groupRowKey" :row-clickable="drill.alwaysClickable" compact empty-text="-"
+                    :row-key="drill.groupRowKey" :row-clickable="drill.alwaysClickable" compact empty-text="这个月没有明细"
                     @row-activate="drill.groupRowActivated(row.month, $event)" @clear-transform="drill.clearTableTransform">
-                    <template #cell-spec="{ row: groupRow }"><strong>{{ drill.config.formatSpec(groupRow.spec) || '-' }}</strong></template>
+                    <template #cell-spec="{ row: groupRow }"><strong>{{ drill.config.formatSpec(groupRow.spec) || '未填规格' }}</strong></template>
                     <template #cell-cut_quantity="{ row: groupRow }">{{ fmtStatNumber(groupRow.cut_quantity) }} {{ drill.config.outputMetrics[0].unit }}</template>
                     <template #cell-quantity="{ row: groupRow }">{{ fmtStatNumber(groupRow.quantity) }} {{ drill.config.outputMetrics[1].unit }}</template>
                   </DataView>
                   <template v-if="drill.activeGroup.value && drill.activeGroup.value.month === row.month">
                     <div class="monthly-drilldown-detail__head"><strong>{{ row.label }} · {{ drill.config.formatSpec(drill.activeGroup.value.group) }} {{ drill.config.dailySuffix }}</strong></div>
-                    <DataView :dataset-id="drill.config.daysDataset" :rows="drill.dayRows.value" :transform="drill.config.transform.value" :row-key="drill.dayRowKey" compact empty-text="-" @clear-transform="drill.clearTableTransform">
+                    <DataView :dataset-id="drill.config.daysDataset" :rows="drill.dayRows.value" :transform="drill.config.transform.value" :row-key="drill.dayRowKey" compact empty-text="这个规格没有日报" @clear-transform="drill.clearTableTransform">
                       <template #cell-business_date="{ row: dayRow }">{{ fmtStatMonthDay(dayRow.business_date) }}</template>
                       <template #cell-quantity="{ row: dayRow }">{{ dayRow.has_report ? `${fmtStatNumber(dayRow.quantity)} ${drill.config.outputMetrics[1].unit}` : '—' }}</template>
                       <template #cell-has_report="{ row: dayRow }"><Badge :theme="dayRow.has_report ? 'green' : 'red'" variant="ghost">{{ dayRow.has_report ? drill.config.reportedText : drill.config.unreportedText }}</Badge></template>
@@ -137,8 +139,8 @@ function refresh() {
                   </template>
                 </td>
               </tr>
-            </tbody>
-          </table>
+            </tbody></template>
+          </DataViewTable>
         </section>
 
         <template v-else-if="comp">
@@ -149,9 +151,7 @@ function refresh() {
               <Badge v-if="comp.monthIssues(group.month)" theme="amber" variant="ghost">对不上 {{ comp.monthIssues(group.month) }} 条</Badge>
             </button>
             <div v-if="comp.isMonthExpanded(group.month)" class="monthly-group__scroll">
-              <table class="monthly-completed-table">
-                <thead><tr><th>日期</th><th>{{ comp.config.headings.station }}</th><th>{{ comp.config.headings.object }}</th><th>{{ comp.config.headings.category }}</th><th>入库状态</th></tr></thead>
-                <tbody>
+              <DataViewTable class="monthly-completed-table" :headers="['日期', comp.config.headings.station, comp.config.headings.object, comp.config.headings.category, '入库状态']">
                   <tr v-for="row in group.items" :key="row.id">
                     <td class="monthly-completed-date">{{ fmtStatMonthDay(row[comp.config.fields.completedDate]) }}</td>
                     <td><strong>{{ row[comp.config.fields.station] || '-' }}</strong></td>
@@ -159,8 +159,7 @@ function refresh() {
                     <td><Badge v-if="row[comp.config.fields.category]" variant="outline" :style="tagCategoryStyle(row[comp.config.fields.category])">{{ row[comp.config.fields.category] }}</Badge><template v-else>-</template></td>
                     <td><div class="monthly-completed-inbound"><Badge :theme="tagTheme[inboundStatusMeaning(row.inbound_status)]" variant="ghost">{{ row.inbound_status_label || '—' }}</Badge><small v-if="row.inbound_date">{{ fmtStatMonthDay(row.inbound_date) }}</small></div></td>
                   </tr>
-                </tbody>
-              </table>
+              </DataViewTable>
             </div>
           </section>
         </template>
@@ -198,11 +197,11 @@ function refresh() {
 
 .monthly-drilldown-table-wrap { min-width: 0; overflow-x: auto; }
 .monthly-drilldown-table, .monthly-completed-table { width: 100%; border-collapse: collapse; font-size: var(--ds-fs-caption); }
-.monthly-drilldown-table th, .monthly-drilldown-table td, .monthly-completed-table th, .monthly-completed-table td { background: none; }
-.monthly-drilldown-table th { height: 32px; padding: 0 var(--ds-space-3); border-bottom: 1px solid var(--ds-line); color: var(--ds-muted); font-size: var(--ds-fs-tag); font-weight: var(--ds-weight-regular); text-align: left; white-space: nowrap; }
-.monthly-drilldown-table th.num, .monthly-drilldown-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.monthly-drilldown-table :deep(th), .monthly-drilldown-table td, .monthly-completed-table :deep(th), .monthly-completed-table td { background: none; }
+.monthly-drilldown-table :deep(th) { height: 32px; padding: 0 var(--ds-space-3); border-bottom: 1px solid var(--ds-line); color: var(--ds-muted); font-size: var(--ds-fs-tag); font-weight: var(--ds-weight-regular); text-align: left; white-space: nowrap; }
+.monthly-drilldown-table :deep(th.num), .monthly-drilldown-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
 /* 表头以全角“）”结尾时，括号右边自带约半个字的空白，表头看着比下面的数字靠左（12-14 实拍差 5～7 像素）：右边少留半个字。 */
-.monthly-drilldown-table th.num--paren { padding-right: calc(var(--ds-space-3) - 0.5em); }
+.monthly-drilldown-table :deep(th.num--paren) { padding-right: calc(var(--ds-space-3) - 0.5em); }
 .monthly-drilldown-row { cursor: pointer; transition: background var(--ds-motion-fast) var(--ds-ease-out); }
 .monthly-drilldown-row:hover, .monthly-group__head:hover { background: var(--ds-hover); }
 .monthly-drilldown-row td { height: 44px; padding: 0 var(--ds-space-3); border-bottom: 1px solid var(--ds-line); white-space: nowrap; }
@@ -226,7 +225,7 @@ function refresh() {
 .monthly-group__head span { font-variant-numeric: tabular-nums; }
 .monthly-group__chev { flex: none; }
 .monthly-group__scroll { min-width: 0; margin: 2px 0 14px 30px; padding-left: 16px; overflow-x: auto; border-left: 2px solid var(--ds-line); }
-.monthly-completed-table th { height: 28px; padding: 0 var(--ds-space-3) 0 0; border-bottom: 1px solid var(--ds-line); color: var(--ds-muted); font-size: var(--ds-fs-tag); font-weight: var(--ds-weight-regular); text-align: left; white-space: nowrap; }
+.monthly-completed-table :deep(th) { height: 28px; padding: 0 var(--ds-space-3) 0 0; border-bottom: 1px solid var(--ds-line); color: var(--ds-muted); font-size: var(--ds-fs-tag); font-weight: var(--ds-weight-regular); text-align: left; white-space: nowrap; }
 .monthly-completed-table td { padding: 7px var(--ds-space-3) 7px 0; border-bottom: 1px solid var(--ds-line); vertical-align: middle; white-space: nowrap; }
 .monthly-completed-table tr:last-child td { border-bottom: 0; }
 .monthly-completed-date { color: var(--ds-muted); font-variant-numeric: tabular-nums; }

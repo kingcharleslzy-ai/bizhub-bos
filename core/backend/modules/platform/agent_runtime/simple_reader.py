@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import re
 import tempfile
 import time
 from typing import Any
@@ -112,9 +113,9 @@ CONTENT_FEEDBACK_ASK_ZH = (
 # 和对方身份不符、进出方向。拿账上现状核的防线（数对不上，含加工产出超投入、损耗率过高；重复身份；状态冲突；账已变）、
 # 原件缺明细、盲读两类不退：退回去模型容易为过核对改数（Pan 等 2024 迭代自改里的奖励投机），这些照旧转人工。
 # 所有者 12-09 怕删特例出 bug：这里只多给模型一次改的机会，检查本身一道不删，改不对照旧拦。
-# “和账上进度冲突”（owner_lifecycle_conflict）12-09 加进来（#4000 评论 7549303302）：11-29 以来值班台按证据办掉的
-# 45 张待审里 10 张是它，全是读法错——把没签字的明日计划当成当天实绩（20793 三台炉同一天“降温”又“下种”）、提炉
-# 日期记成计划那天（20828）。账本没错，值班台看原图分清签字表就办掉了。退回时带上账上这炉现在的进度
+# “和账上进度冲突”（owner_lifecycle_conflict）有时是把未签字的明日计划读成了当天实绩，
+# 或把提炉日期读成计划日期。核对原件上的签字和日期就能分清。
+# 退回时带上账上这炉现在的进度
 # （formal_context_summary），模型能自己分清；仍照“原件就这么写就原样再交”，原样再交的正式预览照旧拦、转人工。
 # “重复但内容不同”（duplicate_identity_conflict）是防重复入库的防线（AGENTS 通用第 6 条），不退。
 OWNER_FEEDBACK_RISK_CODES = frozenset({
@@ -182,8 +183,47 @@ def simple_reader_rules(agent_name: str) -> str:
 
 
 def _specs(agent_name: str) -> dict[str, Any]:
-    return {spec.record_type: spec for spec in list_runtime_record_specs(agent_name=agent_name)
+    return {(spec.movement[0] if spec.movement else spec.record_type): spec for spec in list_runtime_record_specs(agent_name=agent_name)
             if spec.record_type not in SERVER_ONLY_RECORD_TYPES and spec.record_type != "source_reference"}
+
+
+def _reader_schema(spec):
+    if not spec.movement:
+        return spec.facts_schema
+    from .record_contract import _array, _strict_object
+
+    names = spec.movement[1]
+    fields = spec.facts_schema["properties"]
+    line = fields["entries"]["items"]["properties"]
+    return _strict_object({**{names.get(k, k): v for k, v in fields.items() if k != "entries"},
+                           "lines": _array(_strict_object({names.get(k, k): v for k, v in line.items()}))})
+
+
+def _rename_fields(value, names):
+    return re.sub(r"[a-zA-Z_][a-zA-Z_0-9]*", lambda match: names.get(match[0], match[0]), value) if isinstance(value, str) else value
+
+
+def _reader_text(value, spec):
+    if not spec or not spec.movement:
+        return value
+    kind, names = spec.movement
+    return _rename_fields(value, {spec.record_type: kind, **names})
+
+
+def _owner_record(record, spec):
+    """原始交单和历史记录不改。字段、待核位置和指到的原单一起投影，不能把第二行的原件挂到第一行。"""
+    if not spec.movement or record["record_type"] == spec.record_type:
+        return record
+    names = {value: key for key, value in spec.movement[1].items()}
+
+    def fields(values):
+        return {names.get(key, key): value for key, value in values.items()}
+
+    facts = fields(record.get("facts") or {})
+    if isinstance(facts.get("entries"), list):
+        facts["entries"] = [fields(row) if isinstance(row, dict) else row for row in facts["entries"]]
+    return {**record, "record_type": spec.record_type, "facts": facts, "review_field": _rename_fields(record.get("review_field"), names),
+            "formal_refs": {_rename_fields(key, names): ref for key, ref in (record.get("formal_refs") or {}).items()}}
 
 
 def _field_lines(properties: dict[str, Any], indent: str) -> list[str]:
@@ -194,7 +234,7 @@ def _field_lines(properties: dict[str, Any], indent: str) -> list[str]:
         enum = [item for item in schema.get("enum") or [] if item is not None]
         items = schema.get("items") if isinstance(schema.get("items"), dict) else {}
         # 栏位说明跟在类型后面（#3932）。为什么：原来只给栏名和类型，读单不知道这栏什么意思、什么情况该填，
-        # 同一条消息重读时这次填、那次空（12-08 L1-95 切种子领料没填目标规格）。
+        # 同一条消息重读时这次填、那次空。
         note = f"。{schema['description']}" if schema.get("description") else ""
         if enum:
             lines.append(f"{indent}- {name}: {'/'.join(map(str, enum))}{note}")
@@ -232,7 +272,7 @@ def field_catalog_zh(agent_name: str) -> str:
     lines = ["## 单据类型和字段（facts 每一栏都要写出来，不能省略；只填看得到或查得到的，不知道就写 null）"]
     for record_type, spec in _specs(agent_name).items():
         lines += ["", f"### {record_type}：{spec.prompt_description_zh}"]
-        lines += _field_lines((spec.facts_schema or {}).get("properties") or {}, "")
+        lines += _field_lines(_reader_schema(spec)["properties"], "")
     return "\n".join(lines)
 
 
@@ -460,7 +500,7 @@ class _Batch:
                 continue
             if record.get("action") not in ACTIONS:
                 issues.append(f"第{index}条：action 只能是 write/review/ignore/context")
-            issues += [f"第{index}条 {record_type}：{issue}" for issue in _facts_schema_issues(spec.facts_schema, record.get("facts") or {})]
+            issues += [f"第{index}条 {record_type}：{issue}" for issue in _facts_schema_issues(_reader_schema(spec), record.get("facts") or {})]
             issues += [f"第{index}条 {record_type}：{issue}" for issue in tax_rate_format_issues(record.get("facts") or {})]
             for ref in (record.get("facts") or {}).get("attachment_refs") or ():
                 if isinstance(ref, str) and ref.startswith("Communication:") and ref.partition(":")[2] not in self.opened_emails:
@@ -486,12 +526,14 @@ class _Batch:
             if record.get("action") == "review" and record.get("review_kind") not in (None, "", *REVIEW_KINDS):
                 issues.append(f"第{index}条：review_kind 只能是 {'/'.join(REVIEW_KINDS)}")
             if record.get("action") == "review" and agent_contracts().roles[self.agent_name].simple_reader_source_references:
-                if not is_owner_answerable_review_field(record_type=record_type, agent_name=self.agent_name,
-                        owner_payload=record.get("facts") or {}, field_path=record.get("review_field")):
+                owner = _owner_record(record, spec)
+                if not is_owner_answerable_review_field(record_type=spec.record_type, agent_name=self.agent_name,
+                        owner_payload=owner.get("facts") or {}, field_path=owner.get("review_field")):
                     issues.append(f"第{index}条：review_field 应指向本条实际待核的业务字段或明细行")
                 else:
                     record["review_field"] = str(record["review_field"]).strip()
-        issues += _split_same_source_issues(records)
+        if not issues:
+            issues += _split_same_source_issues([_owner_record(row, self.specs[row["record_type"]]) for row in records])
         not_recorded = [item for item in args.get("not_recorded") or [] if isinstance(item, dict)]
         for index, item in enumerate(not_recorded, 1):
             ref, text = str(item.get("source_ref") or ""), str(item.get("text") or "")
@@ -547,33 +589,33 @@ class _Batch:
             if prefix != "simple" or not number.isdigit() or not 1 <= int(number) <= len(records):
                 continue
             record = records[int(number) - 1]
+            detail = _reader_text(getattr(failure, "detail_zh", "") or "整理不过（" + failure.reason + "）", self.specs[record["record_type"]])
             if failure.category == OWNER_FEEDBACK_CATEGORY:
                 # 负责方预览的错因只退模型标“写”的（标了要问人的，模型已判断要问），同一条同一说法只退一次：
                 # 模型核过原样再交就照收，交正式预览照旧拦下转人工（#3992）。
-                issue = f"第{number}条 {record.get('record_type')}（账上核对）：{failure.detail_zh}"
+                issue = f"第{number}条 {record.get('record_type')}（账上核对）：{detail}"
                 if record.get("action") != "write" or issue in self.owner_fed_back:
                     continue
                 self.owner_fed_back.add(issue)
                 issues.append(issue)
                 continue
-            issues.append(f"第{number}条 {record.get('record_type')}：{getattr(failure, 'detail_zh', '') or '整理不过（' + failure.reason + '）'}")
+            issues.append(f"第{number}条 {record.get('record_type')}：{detail}")
         self.trace.append({"tool": "content_check", "issues": issues})
         return issues
 
 
 async def owner_preview_feedback(db: Any, compiled: Any) -> list[Any]:
-    """交单时按负责方预览同一套代码只预览、不写，返回被拦下且属 OWNER_FEEDBACK_RISK_CODES 的错因（#3992）。
+    """交单时只做负责方的命令规范化，返回被拦下且属 OWNER_FEEDBACK_RISK_CODES 的错因（#3992）。
 
     外部账本靠“只预览”标记只算不存，本地靠回滚撤掉。同批里要等前一张写完才认得出的（见 same_batch_dependencies）不预览：
     单独预览会误报对不上。单条预览出错就跳过，正式预览照旧是最后一关。"""
 
     from backend.kernel.runtime.public import preview_only
-    from .business_agent_owner import READ_TOGETHER, preview_owner_command
+    from .business_agent_owner import _normalize_owner_command, _normalized_owner_risks
     from .business_agent_semantic_compiler import SemanticCandidateFailure
     from .compiler_policy import same_batch_dependencies
 
     candidates = list(getattr(compiled, "candidates", ()) or ())
-    READ_TOGETHER.set(tuple(candidates))
     waiting = same_batch_dependencies(compiled)
     failures = []
     for candidate in candidates:
@@ -581,18 +623,18 @@ async def owner_preview_feedback(db: Any, compiled: Any) -> list[Any]:
             continue
         try:
             with preview_only():
-                preview = await preview_owner_command(db, candidate=candidate)
+                # 只退回原件、主档、形态和明确关联的错。试交不能分配原单，也不让模型看见查重答复。
+                command = await _normalize_owner_command(db, candidate=candidate)
+                risks = _normalized_owner_risks(candidate=candidate, command=command)
         except Exception:  # noqa: BLE001 - 试预览只给反馈，出错由正式预览照旧处理
-            preview = None
+            continue
         finally:
             await db.rollback()
-        if preview is None or preview.status != "blocked":
-            continue
-        for risk in preview.risks:
+        for risk in risks:
             code = str(risk.get("code") or "")
             if code not in OWNER_FEEDBACK_RISK_CODES or (risk.get("observed_value") or {}).get("occurrence_identity"):
                 continue  # “像是记过的那张”只有人答得了：回给读单，它会自己当成重复、悄悄写成不用记（#4795 走查）
-            where = f"（{risk['field']}）" if risk.get("field") else ""
+            where = f"（{_reader_text(risk['field'], get_runtime_record_spec(candidate.record_type))}）" if risk.get("field") else ""
             detail = str(risk.get("formal_context_summary") or "").strip()
             mismatches = (risk.get("observed_value") or {}).get("formal_mismatches")
             if detail.startswith("{") and isinstance(mismatches, list) and mismatches:
@@ -613,8 +655,8 @@ def _split_same_source_issues(records: list[dict[str, Any]]) -> list[str]:
     """同一来源、同一种单据、表头一样的拆成了几条：退回让模型合成一条，各行放进同一个明细。
 
     只管单据目录里“一条来源一张正式单”的类型（登记了同源正式单读法的）：这类单据记第二张时，负责方会把它当成
-    “本来源已有正式单、内容不一样”拦下转人工（12-08 加工报“8×8×5 杂质 1 片、663 上盘 620 片、杂质 17 片”读成两条
-    上盘前次品，第二条的 17 片被拦下没记，#3926）。表头（明细以外的栏，备注不算）不一样的是两件事（比如发给两家客户），
+    “本来源已有正式单、内容不一样”拦下转人工。
+    表头（明细以外的栏，备注不算）不一样的是两件事（比如发给两家客户），
     不在这里管。
     """
 
@@ -633,7 +675,7 @@ def _split_same_source_issues(records: list[dict[str, Any]]) -> list[str]:
         key = (str(record["record_type"]), tuple(sorted(map(str, record.get("source_refs") or ()))),
                json.dumps(header, ensure_ascii=False, sort_keys=True, default=str))
         groups.setdefault(key, []).append(index)
-    return [f"第{'、'.join(map(str, indexes))}条是同一来源的同一种单据（{record_type}），账上一条来源只记一张："
+    return [f"第{'、'.join(map(str, indexes))}条是同一来源的同一种单据（{_reader_text(record_type, get_runtime_record_spec(record_type))}），账上一条来源只记一张："
             "合成一条，各行都放进同一条的明细里"
             for (record_type, _refs, _header), indexes in groups.items() if len(indexes) > 1]
 
@@ -655,12 +697,15 @@ def records_to_semantic_payload(*, agent_name: str, manifest: Any, records: list
     from .business_agent_owner_execution import _source_message_doctypes, _source_reference_document_links
 
     specs = _specs(agent_name)
+    specs.update({spec.record_type: spec for spec in specs.values() if spec.movement})
     source_references = agent_contracts().roles[agent_name].simple_reader_source_references
     image_refs = {part.source_ref for part in manifest.parts if part.is_image}
     candidates = []
     ignored = {}
     for index, record in enumerate(records, 1):
+        # 断点重放读旧决定时只认原登记，旧名字不再提供给模型选择。
         spec = specs[record["record_type"]]
+        record = _owner_record(record, spec)
         record_type = spec.record_type
         values = record.get("facts") or {}
         reason = str(record.get("reason_zh") or "")

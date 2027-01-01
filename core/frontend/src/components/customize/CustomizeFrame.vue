@@ -6,7 +6,7 @@ import { Button, TabButtons } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 import { ChevronLeft } from '@lucide/vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
-import { useReadResource } from '@bizhub-shared/composables/useReadResource'
+import { useCompositeRead, useScopedRead } from '@/erpnext/documents'
 import UiPageHeader from '../ui/UiPageHeader.vue'
 import { canExposePathOnCurrentSurface } from '../../productSurface'
 import { canAccessPath, deskRole } from '../../stores/auth'
@@ -25,14 +25,18 @@ const tabs = computed(() => [
 const LOG = '/customize/changes'
 const OWN_AI = '/customize/own-ai'
 const admin = computed(() => deskRole.value === 'System Manager')
-const seesLog = computed(() => may('Version', 'read'))
+const seesLog = computed(() => admin.value && canAccessPath(LOG) && may('Version', 'read'))
 const aside = computed(() => [LOG, OWN_AI].includes(route.path))
 // 从哪个页签点进这两页，就回哪个页签。
 const from = ref('/customize')
 watch(() => route.path, (path) => { if (!aside.value) from.value = path }, { immediate: true })
 const limit = ref(60)
-const log = useReadResource({ key: () => (route.path === LOG && seesLog.value ? `customize-changes:${limit.value}` : null), fetcher: () => readChanges(limit.value), background: true })
-const changes = computed(() => log.data.value?.changes ?? [])
+// 翻页沿用当前读数，保留已显示的行；撤回动作只允许对重读成功后的记录发起。
+const log = useScopedRead(() => route.path === LOG && seesLog.value ? LOG : '', () => {
+  if (route.path !== LOG || !seesLog.value) return null
+  return useCompositeRead(() => readChanges(limit.value), 'customize:changes')
+})
+const changes = computed(() => log.value?.data?.changes ?? [])
 const deep = computed(() => aside.value || ['open', 'all', 'src', 'q', 'history'].some(key => route.query[key]))
 // 从总管、记账员房里点进一道工序的，退回那间房。
 const ROOMS: Record<string, string> = { supervisor: '总管', bookkeeper: '记账员' }
@@ -52,8 +56,8 @@ const back = computed(() => (aside.value ? { to: from.value, label: '定制' }
       </UiPageHeader>
       <TabButtons :options="tabs" :model-value="route.path" aria-label="定制" @update:model-value="router.push($event)" />
     </template>
-    <RouterView v-if="route.path === LOG" :changes="changes" :more="Boolean(log.data.value?.more)" :loading="log.initialLoading.value" :failed="log.failed.value"
-      @more="limit += 60" @retry="log.refresh()" />
+    <RouterView v-if="route.path === LOG" :changes="changes" :more="Boolean(log?.data?.more)" :loading="Boolean(log?.loading)" :failed="Boolean(log?.error)"
+      @more="limit += 60; log?.reload()" @retry="log?.reload()" />
     <RouterView v-else />
   </section>
 </template>

@@ -27,9 +27,9 @@ import PushRecords from '../components/agent-team/PushRecords.vue'
 import TeamBoard from '../components/agent-team/TeamBoard.vue'
 import { useOpsBoard, type StatusRow } from '../components/agent-team/opsBoard'
 import {
-  ATTENTION_LIST_CHANGED_EVENT, getAgentActivity, getAgentProfile, getAgentTeam, probeAgentChannels,
+  ATTENTION_LIST_CHANGED_EVENT, getAgentActivity, getAgentProfile, agentTeamRead, probeAgentChannels,
   getDashboardControlRoom, liveResourceKey, salesLedgerReadOptions,
-  type AgentActivity, type AgentProfile, type AgentSummary, type AgentTeamOverview,
+  type AgentActivity, type AgentProfile, type AgentSummary,
 } from '../api'
 import { deskRole, getCurrentAccessProfile, hasPermission, requiredPermissionsForPath } from '../stores/auth'
 import { assistants, assistantsReady, loadAssistants } from '../composables/useAssistants'
@@ -47,9 +47,14 @@ const siteHour = new Intl.DateTimeFormat('en-GB', { timeZone: BEIJING_TIME_ZONE,
 
 const route = useRoute()
 const router = useRouter()
-const overview = ref<AgentTeamOverview | undefined>(undefined)
-const loadError = ref('')
-const loading = ref(false)
+// 每次进来都核对运行态。先显示刚看过的房间；权限、表单与模型配置仍等本次读取。
+const team = useReadResource({ ...agentTeamRead, background: true, readOptions: { ttlMs: 0 } })
+const overview = team.data
+const loading = computed(() => team.initialLoading.value || team.refreshing.value)
+const load = team.refresh
+// 只在本次打开第一次读回前限制详情。此后的定时核对不能卸载正在填写的表单。
+const confirmed = ref(false)
+watch(loading, busy => { if (!busy && overview.value && !team.error.value) confirmed.value = true })
 const probing = ref(false)
 const canEdit = computed(() => getCurrentAccessProfile().roles.includes('admin'))
 // 换模型和填钥匙只认系统管理员。
@@ -59,7 +64,7 @@ const canReadErrors = computed(() => deskRole.value === 'System Manager')
 
 // 老板另加的助手：编号带前缀，和后端活动、用量同一个写法。
 const OWN = 'assistant:'
-const canManage = computed(() => may('Flow Agent', 'create') && assistantsReady.value && Boolean(overview.value?.assistant_form))
+const canManage = computed(() => may('Flow Agent', 'create') && confirmed.value && assistantsReady.value && Boolean(overview.value?.assistant_form))
 // 总管出的卡、客户自己的 AI 加改的也是这种单，账本一有动静就重读。
 useDocumentUpdates(['Flow Agent'], canManage, () => void loadAssistants())
 const openId = computed(() => String(route.query.open || ''))
@@ -79,18 +84,6 @@ board.selectedKey.value = String(route.query.sel ?? '')
 const cameForWechat = Boolean(route.query.sel || route.query.type)
 function selectType(key: string) {
   void router.replace({ query: { ...route.query, type: key === 'all' ? undefined : key, sel: undefined } })
-}
-
-async function load() {
-  loading.value = true
-  try {
-    overview.value = await getAgentTeam()
-    loadError.value = ''
-  } catch (error) {
-    loadError.value = error instanceof Error ? error.message : '没读到'
-  } finally {
-    loading.value = false
-  }
 }
 
 // 谁正在干什么：后端没有这个读口时（旧版本）退回“两分钟内有过调用”的估计，不再去读。
@@ -285,18 +278,18 @@ const usageRows = computed(() => (overview.value?.usage.rows || []).filter((row)
 <template>
   <ModuleHistoryView v-if="route.query.history === 'system'" />
   <div v-else class="agent-team">
-    <p v-if="loadError && !overview" class="agent-team__error" role="alert">
-      助手没读到：{{ loadError }}
+    <p v-if="team.error.value" class="agent-team__error" role="alert">
+      助手没读到{{ team.error.value instanceof Error ? '：' + team.error.value.message : '' }}
       <Button variant="ghost" size="xs" @click="load">重试</Button>
     </p>
-    <p v-else-if="!overview" class="agent-team__muted">正在读…</p>
+    <p v-else-if="loading || (overview && !openId && board.loading.value)" class="agent-team__muted" role="status">{{ overview ? '正在更新…' : '正在读…' }}</p>
     <p v-if="board.error.value" class="agent-team__error" role="alert">{{ board.error.value }} <Button variant="ghost" size="xs" @click="board.loadAll">再试一次</Button></p>
 
     <template v-if="overview && !openId">
       <AgentOffice :rooms="officeRooms" :server="server" :can-add="canManage" @select="select" />
       <Button variant="ghost" :icon="RefreshCw" class="agent-team__again" label="再读一次" tooltip="再读一次" :disabled="refreshing" @click="refreshAll" />
     </template>
-    <template v-else-if="overview">
+    <template v-else-if="overview && confirmed">
       <UiCard v-if="openOwn || (adding && overview.assistant_form)">
         <AssistantHead v-if="openOwn" :name="openOwn.name" :figure="figureFor(openOwn.name)" :from="openOwn.enabled ? '' : '停用了'" />
         <AssistantHead v-else name="加一位助手" :figure="pickedFigure" />

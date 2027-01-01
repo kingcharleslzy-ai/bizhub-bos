@@ -200,18 +200,6 @@ def _short_stamp(value: Any) -> str:
     return f"{int(match[1])}/{int(match[2])} {match[3]}:{match[4]}" if match else ""
 
 
-def _review_question(payload: Any) -> str:
-    """待审消息要你定的那件事：审核说明里的“要确认什么”。"""
-
-    explanation = payload.get("case_explanation") if isinstance(payload, Mapping) else None
-    needed = _text(explanation.get("decision_needed_zh")) if isinstance(explanation, Mapping) else ""
-    question = needed.removeprefix("只需")
-    if not question and isinstance(payload, Mapping) and payload.get("schema_version") == "business_agent_review.v2":
-        question = "；".join(_text(risk.get("audit_note_zh") or risk.get("risk_title_zh")).removeprefix("系统说明：")
-                            for risk in payload.get("risks", []) if isinstance(risk, Mapping))
-    return question or "这条消息要你确认"
-
-
 async def collect_work_queue_review_items(
     db: AsyncSession, *, observed_at: str = ""
 ) -> list[dict[str, Any]]:
@@ -228,10 +216,6 @@ async def collect_work_queue_review_items(
     wechat_rows = [(review, messages[int(review.wechat_message_id)]) for review in pending_reviews
                    if int(review.wechat_message_id) in messages]
     for review, message in wechat_rows:
-        try:
-            review_payload = json.loads(review.suggested_data_json or "{}")
-        except (TypeError, ValueError):
-            review_payload = {}
         items.append(
             _make_item(
                 kind="review",
@@ -248,7 +232,7 @@ async def collect_work_queue_review_items(
                 priority_score=200,
                 subject_label=" ".join(part for part in (
                     _text(message.group_name, limit=60), _short_stamp(message.occurred_at)) if part),
-                reason=_review_question(review_payload),
+                reason="\n".join(review_store.review_questions(review.payload_json)) or "这条消息要你确认",
                 evidence_refs=[f"wechat_parse_review:{review.id}", f"wechat_message:{message.id}"],
                 route="/messages",
                 source_identity={"status": "known", "source_ref": f"wechat_parse_review:{review.id}",
@@ -293,7 +277,7 @@ async def collect_work_queue_review_items(
                     severity="warning",
                     priority_score=200,
                     subject_label=f"邮件「{_text(row.subject or row.external_message_id, limit=60)}」",
-                    reason=_text(row.review_reason) or "要你看一下",
+                    reason="\n".join(review_store.review_questions(decision.payload_json if decision else None)) or "要你看一下",
                     evidence_refs=[
                         f"mail_message:{row.id}",
                         f"mail_review_decision:{decision.id}" if decision else "",

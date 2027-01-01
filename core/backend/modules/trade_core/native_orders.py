@@ -124,29 +124,22 @@ async def change(erp, request, *, target: str, company: str, party: str | None, 
     kept, fresh, shown = ([], [], []) if request.action == "cancel" else compare(request, order, target=target, applied=applied)
     if request.action != "cancel" and not shown:
         return name, True, "", []
-    actions = []
+    actions, rows = [], []
     if not kept and not fresh:  # 整张不要了，或者每一样都不要了
         sent = "、".join(f"“{row.get('item_name') or row['item_code']}”{Decimal(str(row[done])).normalize():f}" for row in order["items"] if row.get(done))
         shown = ["整张不要了，关掉它" + (f"；已经{did}的 {sent} 不动，剩下的不再办" if sent else "")]
-        actions = [{"op": "close_order", "doctype": target, "name": name}]
-    else:
-        rows = []
-        if fresh:
-            doc, masters = await draft(erp, request.model_copy(update={"lines": fresh}), target=target, company=company,
-                                       party=order[field], day=str(order["transaction_date"]))
-            actions = new_masters(f"{name}:{order['modified']}", masters)
-            rows = [{**{key: row[key] for key in ("item_code", "qty", "rate", "uom", "conversion_factor", "warehouse") if row.get(key) is not None},
-                     "description": line.item_name or line.item_code, **order_marks(line, row.get("item_name")), due: str(line.due_date or request.due_date or order[due])}
-                    for line, row in zip(fresh, doc["items"], strict=True)]
-            shown[-len(fresh):] = [f"{text}，单价 {row['rate']:g}" + ("（原件没写，用的是账上的）" if line.rate is None else "")
-                                   for text, line, row in zip(shown[-len(fresh):], fresh, rows, strict=True)]
-        actions.append({"op": "order_items", "doctype": target, "name": name, "items": [*kept, *rows], "allow_structural": True,
-                        "expected_modified": str(order["modified"])})
-        actions.append({"op": "verify", "doctype": target, "name": name, "rows": [
-            {"table": "items", "index": index, "values": {key: row[key] for key in ("qty", "rate", due) if key in row}}
-            for index, row in enumerate([*kept, *rows])]})
+    elif fresh:
+        doc, masters = await draft(erp, request.model_copy(update={"lines": fresh}), target=target, company=company,
+                                   party=order[field], day=str(order["transaction_date"]))
+        actions = new_masters(f"{name}:{order['modified']}", masters)
+        rows = [{**{key: row[key] for key in ("item_code", "qty", "rate", "uom", "conversion_factor", "warehouse") if row.get(key) is not None},
+                 "description": line.item_name or line.item_code, **order_marks(line, row.get("item_name")), due: str(line.due_date or request.due_date or order[due])}
+                for line, row in zip(fresh, doc["items"], strict=True)]
+        shown[-len(fresh):] = [f"{text}，单价 {row['rate']:g}" + ("（原件没写，用的是账上的）" if line.rate is None else "")
+                               for text, line, row in zip(shown[-len(fresh):], fresh, rows, strict=True)]
     told = "；".join(shown)
-    actions.append({"op": "comment", "doctype": target, "name": name, "note": f"照后来的消息改：{told}"})
+    actions.append({"op": "change", "doctype": target, "name": name, "items": [*kept, *rows],
+                    "expected_modified": str(order["modified"]), "note": f"照后来的消息改：{told}"})
     if grant:
         await carry_out(erp, [name, str(order["modified"]), told], actions, preview=preview)
     return name, False, f"{found}这是改订单 {name}：{told}" + ("。没提到的行不动" if kept or fresh else ""), [text for text in shown if "用的是账上的" in text]

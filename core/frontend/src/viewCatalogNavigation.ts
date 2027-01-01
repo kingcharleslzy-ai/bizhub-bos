@@ -1,6 +1,6 @@
 // Pure view-catalog projections for the management shell: sidebar derivation
 // and matching what someone says into the TV remote. Only type imports so node --test can load it.
-import type { MenuRow, ViewCatalogEntry } from './profileContract'
+import type { CustomerPage, MenuRow, ViewCatalogEntry } from './profileContract'
 
 // 业务块按需显示（第四期 4.2 b，企业配置 enabledBlocks）：和后端 view_catalog_router.block_visible 同一条规矩，
 // 后端筛总管和外部助手读的目录，这里筛导航、搜索和落地页（前端导航按打包的目录算，不经后端目录）。
@@ -47,6 +47,8 @@ export type CatalogSectionNavItem = {
 }
 
 const NAV_GROUP_ORDER = ['日常', '业务', '系统'] as const
+export const isCustomerPage = (path: string) => /^\/pages\/[a-z][a-z0-9-]{0,63}$/.test(path)
+
 export function isExtViewPath(path: string): boolean {
   if (typeof path !== 'string') return false
   const cleaned = path.trim()
@@ -75,8 +77,14 @@ export function extractRuntimeExtViews(
     const row = raw as Record<string, unknown>
     const viewId = typeof row.view_id === 'string' ? row.view_id.trim() : ''
     const routePath = typeof row.route_path === 'string' ? row.route_path.trim() : ''
-    if (!viewId || !isExtViewPath(routePath) || reservedIds.has(viewId) || reservedPaths.has(routePath)) continue
-    if ('permissions' in row && !Array.isArray(row.permissions)) continue
+    const internal = isCustomerPage(routePath)
+    const permissions = internal && typeof row.permissions === 'string' ? [row.permissions] : row.permissions
+    const page = internal && typeof row.layout === 'string' && Array.isArray(row.columns) && row.columns.length
+      && Array.isArray(row.sources) && row.sources.length && row.sources.every(src => src && ['report', 'list'].includes(src.kind))
+      && Array.isArray(permissions) && permissions.length === 1 && typeof permissions[0] === 'string' && permissions[0].endsWith('.read')
+      ? { layout: row.layout, columns: row.columns, sources: row.sources } as CustomerPage : undefined
+    if (!viewId || (!page && !isExtViewPath(routePath)) || reservedIds.has(viewId) || reservedPaths.has(routePath)) continue
+    if ('permissions' in row && !Array.isArray(permissions)) continue
     if ('nav' in row && row.nav !== null && typeof row.nav !== 'object') continue
     const idx = out.length
     const title = (typeof row.title === 'string' && row.title.trim()) || viewId
@@ -124,6 +132,7 @@ export function extractRuntimeExtViews(
     reservedPaths.add(routePath)
     out.push({
       view_id: viewId,
+      ...(page ? { page, sources: page.sources } : {}),
       title,
       aliases: strList(row.aliases),
       description: typeof row.description === 'string' ? row.description.trim() : '',
@@ -136,7 +145,7 @@ export function extractRuntimeExtViews(
       discover: { searchable: true, voice: true, default_for: [] },
       nav,
       surface: { web: true, desktop: rawSurface.desktop !== false },
-      permissions: strList(row.permissions),
+      permissions: strList(permissions),
     })
   }
   return out
@@ -185,7 +194,7 @@ const addedRow = (label: string, url: string, icon: string): MenuRow => ({ type:
 /** 客户自己做的 /ext/ 页登记在企业配置里；菜单单里还没有它，就补在它写的那一组最后。 */
 export function withOwnPages(rows: readonly MenuRow[], views: readonly ViewCatalogEntry[], access: ViewAccess): MenuRow[] {
   const out = [...rows]
-  const own = placed(views).filter(({ nav, route_path }) => !nav!.module && nav!.landing && !rows.some((row) => row.url === route_path)
+  const own = placed(views).filter(({ nav, route_path }) => !nav!.module && nav!.landing && !rows.some((row) => row.url === route_path || row.url === APP_BASE + route_path)
     && access.canAccessPath(route_path) && access.canExposePath(route_path))
   for (const { nav, route_path } of own.sort((left, right) => (left.nav!.module_order ?? 0) - (right.nav!.module_order ?? 0))) {
     const group = out.findIndex((row) => isDivider(row) && row.label === nav!.group)

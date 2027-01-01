@@ -31,8 +31,7 @@ from backend.modules.platform.operations.customize_catalog import customize_cata
 
 logger = logging.getLogger(__name__)
 
-CHANNEL_CACHE_SECONDS = 300
-MEMORY_CACHE_SECONDS = 300
+STATUS_CACHE_SECONDS = 300
 PROBE_TIMEOUT_SECONDS = 8.0
 USER_AGENT = "BizHub-Business-Agent/1.0"  # 试钥匙也报自己的名字，和读单一样；Kimi 不许冒充别的软件
 RECENT_SECONDS = 120
@@ -153,7 +152,7 @@ def _first_clause(text: str) -> str:
 
 _channel_cache: dict[str, Any] = {"at": 0.0, "value": None}
 _channel_lock = asyncio.Lock()
-_memory_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_memory_cache: dict[str, dict[str, Any]] = {}
 
 
 # ---------------------------------------------------------------- 模型渠道
@@ -189,12 +188,15 @@ def forget_channel_status() -> None:
     _channel_cache.update(at=0.0, value=None)
 
 
+def _recent(entry: dict[str, Any] | None) -> dict[str, Any] | None:
+    return entry["value"] if entry and time.monotonic() - entry["at"] < STATUS_CACHE_SECONDS else None
+
+
 async def channel_status(*, force: bool = False) -> dict[str, Any]:
     """各模型渠道通不通、响应几毫秒；结果记 5 分钟，手动测速才重测。"""
 
     async with _channel_lock:
-        cached = _channel_cache["value"]
-        if cached is not None and not force and time.monotonic() - _channel_cache["at"] < CHANNEL_CACHE_SECONDS:
+        if not force and (cached := _recent(_channel_cache)):
             return cached
         results: dict[str, Any] = {}
         async with httpx.AsyncClient(timeout=PROBE_TIMEOUT_SECONDS, trust_env=False) as client:
@@ -213,7 +215,7 @@ async def channel_status(*, force: bool = False) -> dict[str, Any]:
                     key = getattr(settings, channel.api_key_field)
                 results[channel.channel_id] = await probe_channel(client, str(base), str(key), any_vendor=channel.channel_id == "other")
 
-            await asyncio.gather(*(one(channel) for channel in routing.CHANNELS))
+            voice, *_ = await asyncio.gather(_voice_row(), *(one(channel) for channel in routing.CHANNELS))
         gateway = results.get("us_gateway") or {}
         gemini_models = [model for model in gateway.get("models") or [] if routing.channel_of(model) == "gemini"]
         gpt_models = [model for model in gateway.get("models") or [] if routing.gateway_chat_channel(model) == "us_gateway"]
@@ -229,7 +231,7 @@ async def channel_status(*, force: bool = False) -> dict[str, Any]:
                 "status": "unconfigured", "status_zh": "未配置钥匙", "latency_ms": None, "models": [], "detail_zh": ""}
         value = {"checked_at": datetime.now(ZoneInfo(settings.business_timezone)).isoformat(timespec="seconds"),
                  "channels": [*(_channel_row(channel, results.get(channel.channel_id) or {}) for channel in routing.CHANNELS),
-                              await _voice_row()]}
+                              voice]}
         value["by_id"] = {row["channel_id"]: row for row in value["channels"]}
         _channel_cache.update(at=time.monotonic(), value=value)
         return value
@@ -467,9 +469,8 @@ async def _memory(profile: dict[str, Any]) -> dict[str, Any]:
             "office": "按企业配置的单据类型和批次格式分类，不沉淀纠错经验。",
         }
         return {"kind": "none", "total": 0, "confirmed": 0, "items": [], "note_zh": notes.get(profile["kind"], "")}
-    cached = _memory_cache.get(agent_id)
-    if cached and time.monotonic() - cached[0] < MEMORY_CACHE_SECONDS:
-        return cached[1]
+    if cached := _recent(_memory_cache.get(agent_id)):
+        return cached
     from backend.modules.platform.agent_runtime.public import list_matching_experiences, experience_order_key
 
     try:
@@ -499,7 +500,7 @@ async def _memory(profile: dict[str, Any]) -> dict[str, Any]:
     value = {"kind": "review_experience", "total": len(live),
              "confirmed": sum(1 for event in live if event.truth_status == "confirmed"), "items": items,
              "note_zh": "来自每次人工纠正，挂在 ERPNext 原消息的评论上；读同类来源时会带给助手参考。"}
-    _memory_cache[agent_id] = (time.monotonic(), value)
+    _memory_cache[agent_id] = {"at": time.monotonic(), "value": value}
     return value
 
 
@@ -604,14 +605,20 @@ def agent_activity() -> dict[str, Any]:
 
 
 async def agent_team_overview() -> dict[str, Any]:
-    channels = await channel_status()
+    # 名单先回。设备间用现有 channels 读口核通道，不能在这里等探测锁或误报断连。
+    channels = _recent(_channel_cache)
+    if channels is None:
+        rows = [_channel_row(channel, {"status": "checking", "status_zh": "正在核对"}
+                             if routing.channel_configured(channel.channel_id) else {}) for channel in routing.CHANNELS]
+        channels = {"checked_at": "", "channels": rows, "by_id": {item["channel_id"]: item for item in rows}}
     report = usage_report(7)
     activity = agent_activity()["agents"]
     profiles = _all_profiles()
     agents = []
     for profile in profiles:
         agent_id = profile["agent_id"]
-        memory = await _memory(profile)
+        # 经验只在个人档案里展示。没读过时留空，不为名单逐人翻全量评论。
+        memory = _recent(_memory_cache.get(agent_id)) if profile["kind"] == "reader" else {"total": 0}
         spec = profile.get("_bot_spec")
         try:
             if spec is not None:
@@ -639,7 +646,7 @@ async def agent_team_overview() -> dict[str, Any]:
             "activity": activity.get(agent_id),
             "route": _route_view(agent_id, channels),
             "tool_count": tool_count,
-            "memory_count": memory.get("total"),
+            "memory_count": (memory or {}).get("total"),
             "usage": _agent_usage(report, agent_id),
         }
         row["readiness"] = _readiness(row)
@@ -655,7 +662,7 @@ async def agent_team_overview() -> dict[str, Any]:
                         "today_requests": report["today_total"]["requests"],
                         "today_tokens": report["today_total"]["input_tokens"] + report["today_total"]["output_tokens"],
                         "fallback_ready": len(with_fallback), "today_fallback": report["today_total"]["fallback"],
-                        "channels_connected": len(connected), "channels_total": len(configured)},
+                        "channels_connected": len(connected) if channels["checked_at"] else None, "channels_total": len(configured)},
             "assistant_form": next(item for item in customize_catalog()["records"] if item["key"] == "assistant"),
             "can_edit_hint_zh": "电脑端所有者账号可改主备模型和思考等级；只读账号和手机端只能查看。"}
 
@@ -669,7 +676,7 @@ def _readiness(row: dict[str, Any]) -> dict[str, bool | None]:
     today = (row.get("usage") or {}).get("today") or {}
     requests = today.get("requests")
     return {"installed": True,
-            "authorized": primary.get("channel_status") == "ok" if primary else None,
+            "authorized": primary.get("channel_status") == "ok" if primary and primary.get("channel_status") != "checking" else None,
             "received": (requests > 0) if isinstance(requests, int) else None,
             "completable": (requests - int(today.get("failed") or 0) > 0) if isinstance(requests, int) else None}
 
@@ -679,7 +686,7 @@ async def agent_profile(agent_id: str) -> dict[str, Any]:
     if profile is None:
         raise KeyError(agent_id)
     resolved_id = profile["agent_id"]
-    channels = await channel_status()
+    channels, memory = await asyncio.gather(channel_status(), _memory(profile))
     kind = profile["kind"]
     spec = profile.get("_bot_spec")
     prompts: list[dict[str, str]] = []
@@ -731,7 +738,7 @@ async def agent_profile(agent_id: str) -> dict[str, Any]:
         "tools": tools,
         "records": records,
         "limits_zh": limits,
-        "memory": await _memory(profile),
+        "memory": memory,
         "usage": {**_agent_usage(report, resolved_id), "recent": _recent_runs(resolved_id)},
         "usage_rows": [row for row in report["rows"] if row["agent_id"] in usage_ids],
     }
@@ -827,6 +834,17 @@ async def _duty_open_count() -> int:
 
 
 async def team_job_board(db: Any, claims: Any) -> dict[str, Any]:
+    """总管还需要连接器明细。网页在独立的外部状态读口已取，不随任务板再查一轮。"""
+    from .external_sync_service import build_external_sync_status_payload
+
+    board = await team_jobs(claims)
+    if not board.get("hidden"):
+        status = await _quiet("连接器状态", lambda: build_external_sync_status_payload(db), board["unreadable"])
+        board["connector_hub"] = (status or {}).get("connector_hub")
+    return board
+
+
+async def team_jobs(claims: Any) -> dict[str, Any]:
     """读单员与值班台各一行：``{job, label, last_success_at, observed_at, stale, open_count, active_item,
     blocked_reason, usage_today, limit, as_of}``。"""
     from backend.modules.platform.agent_runtime.public import read_cloud_duty_status, read_duty_control, read_job_heartbeats
@@ -875,15 +893,9 @@ async def team_job_board(db: Any, claims: Any) -> dict[str, Any]:
         "usage_today": _requests_today(report, "duty-desk") if report else None, "limit": None, "as_of": as_of,
         **({"control_state": control["state"]} if control else {}),
     })
-    from .external_sync_service import build_external_sync_status_payload
-
     statuses, rows = await _channel_rows(now, as_of, unreadable)
     jobs.extend(rows)
-    ext_payload = await _quiet("连接器状态", lambda: build_external_sync_status_payload(db), unreadable)
-    extra = {
-        "channels": statuses,
-        "connector_hub": (ext_payload or {}).get("connector_hub"),
-    }
+    extra = {"channels": statuses}
     with suppress(OSError, ValueError):  # 安装器写的备份情况，和“设置 → 备份和版本”同一份；不是安装器装的站点没有这个文件
         extra["backup"] = json.loads(Path("/run/bizhub/backup.json").read_bytes())
     return {"as_of": as_of, "jobs": jobs, "company_requests_today": used, "unreadable": unreadable, **extra}

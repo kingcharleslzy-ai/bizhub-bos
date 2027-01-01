@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { OBJECT_PROFILE_LABELS } from '@bizhub-desktop-profile/pageConfig'
 import type { Component } from 'vue'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import ReadFailureGate from '@bizhub-shared/components/ReadFailureGate.vue'
@@ -35,8 +35,8 @@ import {
   Waypoints,
 } from '@lucide/vue'
 import { DESKTOP_HOME_PATH } from '@bizhub-desktop-profile/routes'
-import { headingTo, preloadPage, preloadPages } from './router'
-import { getSupervisorAlerts, getSupervisorViews } from './api'
+import { headingTo, lazyPanel, preloadPage, preloadPages } from './router'
+import { getSupervisorAlerts } from './api'
 import type { ViewCatalogEntry } from './profileContract'
 import { sectionBadgeKey, toPositiveCount, useNavBadges, type NavBadge } from './composables/useNavBadges'
 import { useDesktopAttention } from './composables/useDesktopAttention'
@@ -50,9 +50,9 @@ import { consumablesConfig } from './erpnext/inventoryProfile'
 import { attendanceEnabled, installedApps } from './erpnext/office'
 import { activeDesktopCrystal, bindCrystalCardEvents, closeDesktopCrystal } from './adapters/businessCardNavigation'
 import { activeErpDocument } from './erpnext/documentCard'
-import { canExposePathOnCurrentSurface, isBizHubDesktopShell, isOnlineTrial } from './productSurface'
+import { canExposePathOnCurrentSurface, isBizHubDesktopShell } from './productSurface'
 import { isPwaStandalone } from './pwaUpdate'
-import { authEpoch, canAccessPath, currentSiteStage, ENTRY_PERMISSION, getCurrentAccountName, hasPermission, isAuthenticated, isEntryOnlyAccount, isGenericSite, logout, siteBackupWarning } from './stores/auth'
+import { authEpoch, canAccessPath, customerViews as runtimeExtViews, currentSiteStage, ENTRY_PERMISSION, getCurrentAccountName, hasPermission, isAuthenticated, isEntryOnlyAccount, logout, siteBackupWarning } from './stores/auth'
 import { desktopNotificationBridge, pausePwaNotifications, type PwaNotificationState } from '@bizhub-shared/pwaNotifications'
 import CardActionDialog from './components/CardActionDialog.vue'
 import { closeSettings, openSettings, settingsWindowTab } from './composables/settingsWindow'
@@ -74,18 +74,17 @@ import {
   buildExtHref,
   deriveModuleNavGroups,
   deriveSectionNavItems,
-  extractRuntimeExtViews,
   isExtViewPath,
   isSectionItemActive,
   type CatalogModuleNavItem,
   type CatalogSectionNavItem,
 } from './viewCatalogNavigation'
 
-// 全站单据卡（#4009）：点开单据才加载。
-const ErpnextDocumentCard = defineAsyncComponent(() => import('./components/ErpnextDocumentCard.vue'))
-const MenuEditor = defineAsyncComponent(() => import('./components/customize/MenuEditor.vue'))
-// 设置小窗口：点开才加载。
-const SettingsWindow = defineAsyncComponent(() => import('./components/settings/SettingsWindow.vue'))
+// 全站单据卡（#4009）：只先取程序，点开单据才取内容。
+const ErpnextDocumentCard = lazyPanel(() => import('./components/ErpnextDocumentCard.vue'))
+const MenuEditor = lazyPanel(() => import('./components/customize/MenuEditor.vue'))
+// 设置小窗口同样不提前读账号资料。
+const SettingsWindow = lazyPanel(() => import('./components/settings/SettingsWindow.vue'))
 const route = useRoute()
 const { t } = useI18n()
 const router = useRouter()
@@ -276,21 +275,13 @@ const NAV_ICONS: Record<string, Component> = {
 // 客户自己的 /ext/ 页登记的是 ShoppingCart 这种写法，换成同一种再找。
 const navIcon = (name: string): Component => NAV_ICONS[name.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase()] ?? Waypoints
 
-const supervisorExtViews = shallowRef<ViewCatalogEntry[] | null>(null)
-let extViewsLoadedFor: string | null = null
-let extViewsRequestSeq = 0
-const runtimeExtViews = computed<ViewCatalogEntry[]>(() => {
-  if (supervisorExtViews.value !== null) return supervisorExtViews.value
-  const pack = erpnextBoot.value?.bizhub_profile_pack as { customViews?: unknown } | null | undefined
-  return extractRuntimeExtViews(pack?.customViews, VIEW_CATALOG)
-})
 const effectiveViewCatalog = computed<readonly ViewCatalogEntry[]>(() => (
   runtimeExtViews.value.length ? [...VIEW_CATALOG, ...runtimeExtViews.value] : VIEW_CATALOG
 ))
 
 function canAccessViewPath(path: string): boolean {
   const extView = runtimeExtViews.value.find((item) => item.route_path === path)
-  if (!extView) return canAccessPath(path)
+  if (!extView || extView.page) return canAccessPath(path)
   if (hasPermission('desk.open')) return false
   if (isEntryOnlyAccount()) return extView.permissions.includes(ENTRY_PERMISSION)
   return !extView.permissions.length || extView.permissions.some(hasPermission)
@@ -316,7 +307,7 @@ const sectionNavItems = computed<SectionNavItem[]>(() => deriveSectionNavItems(e
   // 没装考勤、没配耗材的，点进去是空页，页签不出。
   .filter(({ to }) => !(to === '/attendance' && attendanceEnabled.value === false) && !(to === '/inventory/misc' && !consumablesConfig.value)))
 watch(() => sectionNavItems.value.some(({ to }) => to === '/attendance'), async (shown) => {
-  if (shown && await ensureErpnextSession() === 'ready') void installedApps.reload()
+  if (shown && await ensureErpnextSession() === 'ready') void installedApps.value?.reload()
 }, { immediate: true })
 
 function isSectionActive(prefix: string) {
@@ -426,7 +417,8 @@ async function handleLogout() {
   supervisorAlert.value = null
   supervisorAlertState.value = 'idle'
   // 手机页退出后，重新登录直接回手机页。
-  router.push(isMobileProductRoute.value ? { path: '/login', query: { returnTo: '/mobile' } } : '/login')
+  // 结束整个页面，连同官方 docStore 和已经发出的请求一并释放。
+  location.replace(router.resolve(isMobileProductRoute.value ? { path: '/login', query: { returnTo: '/mobile' } } : '/login').href)
 }
 
 function syncNotificationState(event: Event) {
@@ -568,47 +560,6 @@ async function loadSupervisorAlert() {
   }
 }
 
-async function loadRuntimeExtViews() {
-  if (
-    !isGenericSite.value
-    || isOnlineTrial()
-    || route.name === 'login'
-    || isStandaloneRoute.value
-    || isImmersiveRoute.value
-    || isMobileProductRoute.value
-    || !isAuthenticated()
-  ) {
-    if (!isAuthenticated()) {
-      extViewsRequestSeq += 1
-      supervisorExtViews.value = null
-      extViewsLoadedFor = null
-    }
-    return
-  }
-  const actor = `${getCurrentAccountName()}:${authEpoch.value}`
-  if (extViewsLoadedFor === actor) return
-  extViewsLoadedFor = actor
-  const seq = ++extViewsRequestSeq
-  try {
-    const payload = await getSupervisorViews()
-    if (seq !== extViewsRequestSeq || `${getCurrentAccountName()}:${authEpoch.value}` !== actor) return
-    if (payload?.profile_pack_loaded === false) {
-      extViewsLoadedFor = null
-      return
-    }
-    supervisorExtViews.value = extractRuntimeExtViews(payload?.views, VIEW_CATALOG)
-  } catch {
-    if (seq === extViewsRequestSeq) extViewsLoadedFor = null
-  }
-}
-
-watch(authEpoch, () => {
-  extViewsRequestSeq += 1
-  supervisorExtViews.value = null
-  extViewsLoadedFor = null
-  void loadRuntimeExtViews()
-})
-
 onMounted(async () => {
   window.addEventListener('keydown', handleAppKeydown)
   window.addEventListener('bizhub:pwa-notification-state', syncNotificationState)
@@ -624,7 +575,6 @@ onMounted(async () => {
   onBeforeUnmount(() => {
     document.removeEventListener('visibilitychange', refreshShellDataWhenVisible)
   })
-  void loadRuntimeExtViews()
   await loadSupervisorAlert()
   scheduleInitialNavBadges()
   supervisorAlertTimer = window.setInterval(() => {
@@ -640,7 +590,6 @@ watch(
     return router.resolve({ path: route.path, query, hash: route.hash }).fullPath
   },
   () => {
-    void loadRuntimeExtViews()
     void nextTick(() => {
       routeViewport.value?.scrollTo({ top: 0, left: 0 })
     })
@@ -659,6 +608,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <RestoredDataNotice v-if="settingsWindowTab === null && (!shell || shellWidth > 768) && !isMobileProductRoute && route.name !== 'login'" />
   <div v-if="route.name === 'login'" class="login-layout">
     <RouterView />
   </div>
@@ -675,7 +625,7 @@ onBeforeUnmount(() => {
   <div v-else ref="shell" class="app-layout" :class="{ 'sidebar-collapsed': effectiveSidebarCollapsed, 'sidebar-resizing': sidebarResizing, 'supervisor-resizing': supervisorResizing }" :style="layoutStyle">
     <div class="mobile-header">
       <Button variant="ghost" size="lg" :icon="Menu" label="打开或关闭主导航" aria-controls="app-sidebar" :aria-expanded="sidebarOpen" @click="sidebarOpen = !sidebarOpen" />
-      <span class="mobile-title">{{ t('app.shell.mobileTitle') }}</span>
+      <RestoredDataNotice v-if="shellWidth <= 768 && !settingsWindowTab" compact><span class="mobile-title">{{ t('app.shell.mobileTitle') }}</span></RestoredDataNotice>
       <RouterLink v-if="navAccess.canAccessPath('/mobile')" class="mobile-back" to="/mobile">回手机版</RouterLink>
     </div>
     <div v-if="sidebarOpen" class="sidebar-overlay" @click="closeSidebar"></div>
@@ -793,7 +743,6 @@ onBeforeUnmount(() => {
       ></div>
     </aside>
     <main class="main-content">
-      <RestoredDataNotice />
       <p v-if="siteBackupWarning" class="site-backup-banner" role="alert">
         {{ siteBackupWarning }}
       </p>

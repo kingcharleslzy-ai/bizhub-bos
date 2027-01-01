@@ -8,7 +8,6 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
-from functools import partial
 from dataclasses import fields
 from pathlib import Path
 from typing import Any, Callable
@@ -172,29 +171,14 @@ async def read_mail_messages(db, *, message_ids) -> list[MailMessageRead]:
 
 async def read_mail_reviews(
     db, *, message_ids=None, review_ids=None, statuses=None, source=None,
-    record_type=None, include_untyped=False, agent_name=None, before_id=None, limit=10_000,
+    record_type=None, include_untyped=False, limit=10_000,
 ) -> list[MailReviewRead]:
     if not 0 < limit <= 10_000:
         raise ValueError("mail_review_read_bound_invalid")
     # 邮件审核记录记在 ERPNext 待办上（待审存取口），邮件在 ERPNext 往来记录上：先查审核记录，再按邮件号核客户键。
     from backend.modules.platform.agent_runtime.public import review_todo_store
 
-    of_agent = None
-    predicate = None
-    if agent_name is not None:
-        from backend.modules.platform.agent_runtime.public import REVIEW_VERSION
-
-        def predicate(row: Any) -> bool:
-            # 建议里记着决定号、是这一版、还没写案情说明（读单助手对不对再按决定号查决定核，原来是连决定表）。
-            try:
-                payload = json.loads(row.final_data_json or "")
-            except (TypeError, ValueError):
-                return False
-            return (isinstance(payload, dict) and payload.get("decision_id") is not None
-                    and payload.get("schema_version") == REVIEW_VERSION and "case_explanation" not in payload)
-
-        of_agent = partial(_reviews_of_agent, agent_name=agent_name)
-    elif message_ids is None and review_ids is None:
+    if message_ids is None and review_ids is None:
         raise ValueError("mail_review_source_bound_required")
     found = await review_todo_store.list_reviews(
         "mail", source_ids=None if message_ids is None else tuple(message_ids),
@@ -202,33 +186,16 @@ async def read_mail_reviews(
         statuses=None if statuses is None else tuple(statuses),
         sources=None if source is None else [source],
         types=None if record_type is None else [record_type], include_untyped=include_untyped,
-        id_below=before_id, predicate=predicate, newest_first=True,
+        newest_first=True,
     )
-    rows = await _customer_reviews(found, limit + 1, keep=of_agent)
-    if len(rows) > limit and agent_name is None:
+    rows = await _customer_reviews(found, limit + 1)
+    if len(rows) > limit:
         raise ValueError("mail_review_read_incomplete")
     return [MailReviewRead(**{field.name: getattr(row, field.name) for field in fields(MailReviewRead)}) for row in rows[:limit]]
 
 
-async def _reviews_of_agent(batch: list[Any], *, agent_name: str) -> list[Any]:
-    """建议里记着的那张读单决定是这个读单助手的（原来连决定表 ``decision_id = 建议里的 decision_id``）。"""
-    from backend.modules.platform.agent_runtime.public import read_decision_store
-
-    def decision_id(row: Any) -> str:
-        try:
-            payload = json.loads(row.final_data_json or "")
-        except (TypeError, ValueError):
-            return ""
-        return str(payload.get("decision_id") or "") if isinstance(payload, dict) else ""
-
-    ids = [decision_id(row) for row in batch]
-    decisions = await read_decision_store.get_decisions(ids, blobs=())
-    return [row for row, key in zip(batch, ids) if key in decisions and decisions[key].agent_name == agent_name]
-
-
-async def _customer_reviews(rows: list[Any], wanted: int, keep=None) -> list[Any]:
-    """按原顺序分段看审核记录，只留本客户邮件的，取够 ``wanted`` 条为止（原来是连邮件表按客户键筛）。
-    ``keep``：再按审核记录以外的条件筛一段（如决定的读单助手），原来连表做的。"""
+async def _customer_reviews(rows: list[Any], wanted: int) -> list[Any]:
+    """按原顺序分段看审核记录，只留本客户邮件的，取够 ``wanted`` 条为止（原来是连邮件表按客户键筛）。"""
 
     customer_key = require_mail_channel_profile().customer_key
     owned: dict[int, bool] = {}
@@ -244,7 +211,7 @@ async def _customer_reviews(rows: list[Any], wanted: int, keep=None) -> list[Any
             found = await mail_store.get_mails(unknown, with_body=False)
             owned.update({number: number in found and found[number].customer_key == customer_key for number in unknown})
         owned_rows = [row for row in batch if owned[int(row.mail_message_id)]]
-        kept.extend(await keep(owned_rows) if keep is not None and owned_rows else owned_rows)
+        kept.extend(owned_rows)
     return kept[:wanted]
 
 

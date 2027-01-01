@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from functools import partial
 from typing import Any, Iterable, Mapping
 from urllib.parse import unquote
 
@@ -216,7 +215,7 @@ async def _apply(db, *, source: SourceKey, payload: dict[str, Any], supplement_o
         ordered = None
     for order_no, original, hint, wanted in asks:
         result = await record_movement(record_type="sales_order", message=message, db=db, dry_run=dry_run, batch={
-            "record_type": "customer_order", "own": [{"doc": hint} if hint else {}], "index": 0, "shape": partial(_said_order, message)}, payload={
+            "record_type": "customer_order", "own": [{"doc": hint} if hint else {}], "index": 0}, payload={
             "customer_party_id": party_id, "customer_code": customer, "voucher": order_no if wanted else None,
             "business_date": ordered, "sent_on": next((line.get("ordered_at") for line in lines), None),
             "source_message_ids": payload.get("source_message_ids"), "earlier_pages": payload.get("earlier_pages"),
@@ -264,14 +263,6 @@ async def _supplement(ledger, source: SourceKey, lines: list[dict[str, Any]], or
     if not lines:
         return _review("sales_plan_supplement_order_no_mismatch", source, order_name)
     return None
-
-
-def _said_order(message: Any, said: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """同一条消息另一份读数里报的那张订单，照账本认单的样子。"""
-    return [{"party": said.get("customer_canonical_name") or said.get("customer_name") or "", "number": said.get("customer_order_no") or said.get("order_no"),
-             "day": str(said.get("business_date") or message.wechat_timestamp.date())[:10], "goods": [
-                 {"item_code": entry.get("item_code") or entry.get("product_name") or entry.get("item_name"), "qty": str(entry.get("quantity") or entry.get("weight_g") or 0), "rejected_qty": "0"}
-                 for entry in said.get("entries") or ()]}]
 
 
 async def _order_on_book(ledger, customer: str, order_no: str) -> dict[str, Any] | None:

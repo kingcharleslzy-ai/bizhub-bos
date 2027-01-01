@@ -16,7 +16,7 @@ import hashlib
 import json
 from calendar import monthrange
 from contextlib import asynccontextmanager
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any, Awaitable, Callable
 
@@ -528,75 +528,18 @@ async def _close_todos(erp, key: str) -> None:
         await erp.update("ToDo", row["name"], {"status": "Closed"})
 
 
-async def _uncleared_same_amount(erp, bank_transaction: str, amount: Decimal, booked: date, reference: str) -> list[str]:
-    """先记了凭证、后导流水的，再建就重复扣账。用官方对账工具给这条流水列的候选（付款单、日记账、已付款采购发票；
-    官方已排除已清算的、按逐行银行分录算额并扣掉已核额），剩余额等于这笔支出的就算同额未核。
-    不勾官方“金额完全一致”：它按凭证原额筛，分次核过一部分的会漏。官方扣已核额用浮点，差不到百万分之一视为相等。
-    付款单、日记账只找流水日前后 31 天，免得别处同额小票挡住办理。经办人看不到的凭证、与银行科目不同币种的
-    已付款采购发票，官方对账工具同样不列，按官方口径。"""
-    matches = await erp.read_method_get(
-        "erpnext.accounts.doctype.bank_reconciliation_tool.bank_reconciliation_tool.get_linked_payments",
-        bank_transaction_name=bank_transaction,
-        document_types=json.dumps(["payment_entry", "journal_entry", "purchase_invoice"]),
-        from_date=(booked - timedelta(days=31)).isoformat(), to_date=(booked + timedelta(days=31)).isoformat())
-    if not isinstance(matches, list):
-        # 读不到候选就不知道有没有已记的凭证，不能当成没有。
-        raise LedgerUnavailable("读不到对账候选，暂不能记手续费")
-    # 同一银行参考号的未核凭证是同一笔银行业务（本金和手续费合记一张、手续费分记几张都算），有就交对账工具，不比金额。
-    return [f"{row.get('doctype')} {row.get('name')}" for row in matches
-            if abs(money(row.get("paid_amount")) - amount) < _TOLERANCE
-            or reference and str(row.get("reference_no") or "").strip() == reference]
+_FEE_ENTRY = "bizhub_erp.bank_fetch.fee_entry"
 
 
 async def fee_entry_preview(erp, *, company: str, fee_account: str, bank_transaction: str,
                             posting_date: date | None = None) -> dict:
-    """独立手续费只从一条已导入的资金流水办：官方对账工具按这条流水建日记账凭证（借手续费、贷该资金账户）、
-    提交并核上，三步在同一次请求里成败一起，流水核完就不能再建第二张。金额、币种、精度都取流水原值。"""
-    transaction = await _load_transaction(erp, bank_transaction)
-    if transaction is None:
-        raise FundsRefused("这笔流水未提交、已撤销或无权查看")
-    bank = (await _get_list(erp, "Bank Account", fields=["name", "account", "company", "is_company_account", "disabled"],
-                            filters=[["name", "=", transaction.get("bank_account") or ""]], limit=1) or [None])[0]
-    if not bank or bank.get("company") != company or not bank.get("is_company_account") or not bank.get("account") \
-            or bank.get("disabled"):
-        raise FundsRefused("这笔流水不属于本公司启用的资金账户")
-    funds, expense = await _account(erp, bank["account"]), await _account(erp, fee_account)
-    if funds.get("account_type") not in {"Bank", "Cash"}:
-        raise FundsRefused("流水所属账户的科目须是银行或现金类")
-    if expense.get("company") != company or expense.get("root_type") != "Expense" or expense.get("is_group") \
-            or expense.get("disabled"):
-        raise FundsRefused("手续费科目须是本公司启用的费用明细科目")
-    withdrawal, deposit = money(transaction.get("withdrawal")), money(transaction.get("deposit"))
-    if deposit or withdrawal <= 0:
-        raise FundsRefused("手续费流水须是一笔支出")
-    if money(transaction.get("unallocated_amount")) != withdrawal or transaction.get("payment_entries"):
-        raise FundsRefused("这笔流水已核过凭证，请先核对")
-    included = money(transaction.get("included_fee"))
-    if included and included != withdrawal:
-        # 官方流水的“含手续费”小于支出额，说明这笔里还有本金：本金核原付款单，手续费在对账工具里拆。
-        raise FundsRefused("这笔支出里含本金，不能整笔记成手续费，请在对账工具里核到原付款单")
-    booked = date.fromisoformat(str(transaction.get("date"))[:10])
-    same = await _uncleared_same_amount(erp, bank_transaction, withdrawal, booked,
-                                        str(transaction.get("reference_number") or "").strip())
-    if same:
-        raise FundsRefused(f"该账户已有同额未核凭证 {'、'.join(same[:5])}，请在对账工具里核到它，不要另建")
-    if posting_date and posting_date > booked:
-        # 官方核上即按流水日期写清算日，过账日晚于扣款日会让凭证还没入账就被标为清算（官方手工清算也不许）。
-        raise FundsRefused("过账日不能晚于银行扣款日")
-    when = (posting_date or booked).isoformat()
-    return dict(action="fee_entry", company=company, bank_transaction=bank_transaction,
-                bank_account=bank["name"], funds_account=bank["account"], fee_account=fee_account,
-                amount=exact(withdrawal), currency=transaction.get("currency"), posting_date=when,
-                reference=transaction.get("reference_number") or transaction.get("transaction_id") or bank_transaction)
+    return await erp.read_method(_FEE_ENTRY, company=company, bank_transaction=bank_transaction,
+                                 fee_account=fee_account, posting_date=posting_date.isoformat() if posting_date else None)
 
 
 async def fee_entry_apply(erp, preview: dict) -> dict:
-    await _need(erp, "Journal Entry", "create", "submit")
-    await _need(erp, "Bank Transaction", "write")
-    await erp.call("erpnext.accounts.doctype.bank_reconciliation_tool.bank_reconciliation_tool.create_journal_entry_bts",
-                   bank_transaction_name=preview["bank_transaction"], reference_number=str(preview["reference"])[:140],
-                   reference_date=preview["posting_date"], posting_date=preview["posting_date"],
-                   entry_type="Journal Entry", second_account=preview["fee_account"])
+    await erp.call(_FEE_ENTRY, company=preview["company"], bank_transaction=preview["bank_transaction"],
+                   posting_date=preview["posting_date"], fee_account=preview["fee_account"], approved=preview)
     transaction = await _load_transaction(erp, preview["bank_transaction"])
     vouchers = [row.get("payment_entry") for row in (transaction or {}).get("payment_entries") or []
                 if row.get("payment_document") == "Journal Entry"]

@@ -34,8 +34,7 @@ export function specText(value: unknown): string {
   return formatSpecText(value)
 }
 
-// 金额：和账务金额同一写法，一律两位小数，负数前置“−”（设计规矩“金额两位小数带千分位，负数用−”；
-// 12-14 实拍：客户页“¥58,466.2”少一位小数，和同页“¥95,558.45”上下对不齐）。
+// 金额统一保留两位小数，负数前置“−”，便于逐行对齐。
 export function fmtMoney(value: unknown, empty = '-'): string {
   return fmtAmount(value, empty)
 }

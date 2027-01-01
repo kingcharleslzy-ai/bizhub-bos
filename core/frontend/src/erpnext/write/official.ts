@@ -13,7 +13,7 @@ export interface OfficialStep {
    * menu：左边菜单的一层，name 是哪份菜单，values 是 { layer, items }，整份交给官方菜单的保存口。
    * rules：写给助手的规矩，values 是 { rules }（一行一条），只换规矩那一块，不碰同一栏里自动生成的公司地图。
    */
-  op: 'create' | 'update' | 'delete' | 'rename' | 'menu' | 'rules'
+  op: 'create' | 'update' | 'delete' | 'rename' | 'menu' | 'rules' | 'vat'
   doctype: string
   name: string
   /** 出这一步时单据的改动时间 */
@@ -40,6 +40,7 @@ const read = (step: OfficialStep): Promise<Doc> => {
   if (step.op === 'menu') {
     return readMenuLayer(step.name, step.values.layer).then(({ items, modified }) => ({ name: step.name, modified, layer: step.values.layer, items }))
   }
+  if (step.op === 'vat') return vatPlan(step.name).then(plan => ({ name: step.name, ...plan }))
   return step.op === 'rules' ? readRules().then(found => ({ name: step.name, ...found }))
     : call<Doc>('frappe.client.get', { doctype: step.doctype, name: step.name })
 }
@@ -95,6 +96,11 @@ export async function saveOfficial(steps: OfficialStep[]): Promise<OfficialStep[
         undo.unshift({ ...step, values: step.before, before: values })
         continue
       }
+      if (step.op === 'vat') {
+        const now = await vatPlan(step.name, step.before as VatPlan, Boolean(values.enabled), values.rate as number | undefined)
+        undo.unshift({ ...step, modified: now.modified, values: { enabled: step.before.enabled, rate: step.before.rate }, before: now })
+        continue
+      }
       if (step.op === 'rules') {
         await call('bizhub_erp.customize.save_rules', { rules: values.rules, modified: step.modified })
         undo.unshift({ ...step, values: step.before, before: values })
@@ -144,3 +150,7 @@ export async function officialSaved(steps: OfficialStep[]): Promise<boolean | nu
   }
   return true
 }
+
+interface VatPlan extends Values { company: string; enabled: boolean; rate: number | null; modified: string }
+export const vatPlan = (company: string, preview?: VatPlan, enabled?: boolean, rate?: number) =>
+  call<VatPlan>('bizhub_erp.vat_split.configure', { company, ...(preview ? { preview, enabled, rate } : {}) })

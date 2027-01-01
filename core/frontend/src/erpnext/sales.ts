@@ -1,13 +1,13 @@
 // 销售台账沿用网页版的原生单据、子表和报表读法。
 import { SALES_CUSTOMER_PAGE_CONFIG } from '@bizhub-desktop-profile/pageConfig'
 import { computed, reactive } from 'vue'
+import { sessionRead } from '@/readStorage'
 import { frappeRequest, useCall, useList, type UseListOptions, type UseListResponse } from 'frappe-ui'
-import { useReadResource } from '@bizhub-shared/composables/useReadResource'
-import { liveResourceKey } from '@/api'
 import { fmtMoney, fmtNumber, sumAmount } from '@/utils/salesDisplay'
-import { readAllPartyPages, usePartyActivity, useExternalPartyList, viewListOptions, allocationFields, type Allocation, type VatFaceLine } from './procurement'
-import { humanRemarks, justMade, siteToday, useReport, useViewList, viewListCall, viewSourceCall } from './documents'
+import { completeRead as useCompleteList, readAllPartyPages, usePartyActivity, useExternalPartyList, viewListOptions, allocationFields, type Allocation, type VatFaceLine } from './procurement'
+import { humanRemarks, justMade, siteToday, useCompositeRead, useReport, useViewList, viewListCall, viewSourceCall } from './documents'
 import { erpnextBoot } from './session'
+import { authEpoch } from '@/stores/auth'
 
 export function company() {
   return erpnextBoot.value?.default_company || ''
@@ -213,20 +213,7 @@ export function useSalesMonthInvoices(month: string, filter: { customer?: string
   })
 }
 
-// frappe-ui 的 reload 重读当前页。刷新完整列表时先回第一页，避免保留前几页的旧单。
-export function useCompleteList<T>(list: UseListResponse<T>) {
-  const pages = list as typeof list & { hasPreviousPage: boolean; previous(): void }
-  readAllPartyPages(pages)
-  return reactive({
-    data: computed(() => pages.isFinished && !pages.hasNextPage && !pages.error ? pages.data : null),
-    loading: computed(() => pages.loading || (!pages.error && pages.hasNextPage)),
-    error: computed(() => pages.error),
-    reload: () => {
-      if (!pages.hasPreviousPage) return pages.reload()
-      while (pages.hasPreviousPage) pages.previous()
-    },
-  })
-}
+export { useCompleteList }
 
 export function useSalesYearAllInvoices(year: number) {
   return useCompleteList(useViewList<SalesDocument>(SALES, 'year_invoices', () => ({ year }), {
@@ -299,14 +286,15 @@ export function useCustomers(view: 'list' | 'fresh' | 'switch' = 'list', include
     // 登记发票前的客户名单现场读取。
     cacheKey: view === 'fresh' ? undefined : ['desktop-external-customers', company(), includeArchived],
   } as UseListOptions<Master>, row => row.customer_name, CUSTOMERS)
-  const activity = useCustomerSales(Number(siteToday().slice(0, 4)), immediate)
+  const activity = useCustomerSales(Number(siteToday().slice(0, 4)), view)
   const totals = viewSourceCall(CUSTOMERS, 'customer_totals')
-  const balance = useSalesReport<CustomerTotals>(totals.report, totals.filters, { immediate })
+  const balance = useReport<{ result: CustomerTotals[] }>(totals.report, () => totals.filters, { immediate,
+    cacheKey: view === 'fresh' ? undefined : ['desktop-customer-totals', company()] })
   const lists = [master, activity.sales, activity.paid, ...activity.transactions.lists]
   lists.forEach(readAllPartyPages)
   const reads = [...lists, balance]
   const records = computed(() => {
-    if (lists.some(list => !list.data || list.hasNextPage || list.error) || !balance.data?.result || balance.error) return null
+    if ((view === 'fresh' && reads.some(r => r.error || r.loading)) || lists.some(list => !list.data || list.hasNextPage) || !balance.data?.result) return null
     const sales = new Map(activity.sales.data?.map(row => [row.customer, row.sold]))
     const paid = new Map(activity.paid.data?.map(row => [row.party, row.paid]))
     const balances = new Map(balance.data.result.filter(row => row?.customer && row.indent === 0).map(row => [row.customer, row]))
@@ -346,12 +334,13 @@ export interface CustomerTotals {
 // 客户名单（sales.customers）的档案、本年按客户的销售额和收款、客户总数对账按登记读，总管照同一份取数。
 const CUSTOMERS = 'sales.customers'
 
-export function useCustomerSales(year: number, immediate = true) {
-  const transactions = usePartyActivity('Customer', useList, immediate)
+function useCustomerSales(year: number, view: string) {
+  const immediate = view !== 'switch'
+  const transactions = usePartyActivity('Customer', useList, view)
   const sales = useViewList<{ customer: string; sold: number }>(CUSTOMERS, 'customer_sales', () => ({ year }),
-    { immediate, cacheKey: ['desktop-customer-sales', company(), year] })
+    { immediate, cacheKey: view === 'fresh' ? undefined : ['desktop-customer-sales', company(), year] })
   const paid = useViewList<{ party: string; paid: number }>(CUSTOMERS, 'customer_receipts', () => ({ year }),
-    { immediate, cacheKey: ['desktop-customer-paid', company(), year] })
+    { immediate, cacheKey: view === 'fresh' ? undefined : ['desktop-customer-paid', company(), year] })
   const saleFilters = viewListCall(CUSTOMERS, 'customer_sales', { year }).filters
   const paymentFilters = viewListCall(CUSTOMERS, 'customer_receipts', { year }).filters
   return { sales, paid, transactions, saleFilters, paymentFilters }
@@ -464,13 +453,13 @@ export function useSalesActivityTotals(year: number, customer?: string) {
   const monthPeriod = periodParams([end.slice(0, 7) + '-01', end], customer)
   const monthReceipts = periodParams([end.slice(0, 7) + '-01', end], customer)
   const totals = useViewList<{ n: number; is_return: number; total: number; outstanding: number }>(SALES, 'period_totals',
-    () => yearPeriod, { cacheKey: ['desktop-sales-year-totals', company(), start, end, customer || ''] })
+    () => yearPeriod, sessionRead('desktop-sales-year-totals', company(), start, end, customer || ''))
   const monthSales = useViewList<{ n: number; is_return: number; total: number }>(SALES, 'month_totals',
-    () => monthPeriod, { cacheKey: ['desktop-sales-month-totals', company(), end, customer || ''] })
+    () => monthPeriod, sessionRead('desktop-sales-month-totals', company(), end, customer || ''))
   const monthPaid = useViewList<{ n: number; total: number }>(SALES, 'period_receipts',
-    () => monthReceipts, { cacheKey: ['desktop-sales-month-paid', company(), end, customer || ''] })
+    () => monthReceipts, sessionRead('desktop-sales-month-paid', company(), end, customer || ''))
   const months = useViewList<{ m: number; total: number }>(SALES, 'monthly_sales',
-    () => periodParams([start, end]), { cacheKey: ['desktop-sales-monthly', company(), start, end] })
+    () => periodParams([start, end]), sessionRead('desktop-sales-monthly', company(), start, end))
   return {
     totals, monthSales, monthPaid, months, end,
     saleFilters: viewListCall(SALES, 'period_totals', yearPeriod).filters,
@@ -517,7 +506,7 @@ export function useOpenPlanOrderHeads() {
   function query<T>(fields: unknown[], limit: number) {
     return useCall<T[], Record<string, string | number>>({ url: '/api/v2/method/frappe.client.get_list', params: { ...options,
       fields: JSON.stringify(fields), limit_page_length: limit,
-      order_by: limit === 1 ? '' : 'delivery_date asc, name asc' }, method: 'GET' })
+      order_by: limit === 1 ? '' : 'delivery_date asc, name asc' }, method: 'GET', cacheKey: ['open-order-heads', limit] })
   }
   const count = query<{ n: number }>([{ COUNT: 'name', as: 'n' }], 1)
   const recent = query<SalesOrder>(['name', 'customer', 'customer_name'], 2)
@@ -528,24 +517,21 @@ export function useOpenPlanOrderHeads() {
 
 // 一张订单的行交期可能不同。官方列表先选命中表头或行交期的父单，返回完整行用于核实剩余量。
 export function useDueOrders() {
-  const read = useReadResource<SalesOrder[]>({
-    key: liveResourceKey('due-sales-orders', { company: company(), date: siteToday() }),
-    fetcher: async () => {
-      const orders: SalesOrder[] = []
-      // 到期订单按待发货页登记的来源读（单据、栏位、表头或明细交期不晚于今天、按单号去重），每页按登记条数读到底。
-      const call = viewListCall(PLANS, 'due_orders')
-      for (let offset = 0; ; offset += call.limit) {
-        const page = await frappeRequest<SalesOrder[]>({ url: 'frappe.client.get_list', method: 'GET', params: {
-          doctype: call.doctype, fields: JSON.stringify(call.fields), filters: JSON.stringify(call.filters),
-          or_filters: JSON.stringify(call.orFilters), group_by: call.groupBy, order_by: call.orderBy,
-          limit_start: offset, limit_page_length: call.limit,
-        } })
-        orders.push(...page.filter(order => isPlanOrder(order) && isOrderDue(order)))
-        if (page.length < call.limit) return orders
-      }
-    },
-  })
-  return reactive({ data: read.data, loading: read.initialLoading, error: read.error, reload: read.refresh })
+  // useList 不传 or_filters，仍用官方请求把所有分页读完后一次发布。
+  return useCompositeRead<SalesOrder[]>(async () => {
+    const orders: SalesOrder[] = []
+    // 到期订单按待发货页登记的来源读（单据、栏位、表头或明细交期不晚于今天、按单号去重），每页按登记条数读到底。
+    const call = viewListCall(PLANS, 'due_orders')
+    for (let offset = 0; ; offset += call.limit) {
+      const page = await frappeRequest<SalesOrder[]>({ url: 'frappe.client.get_list', method: 'GET', params: {
+        doctype: call.doctype, fields: JSON.stringify(call.fields), filters: JSON.stringify(call.filters),
+        or_filters: JSON.stringify(call.orFilters), group_by: call.groupBy, order_by: call.orderBy,
+        limit_start: offset, limit_page_length: call.limit,
+      } })
+      orders.push(...page.filter(order => isPlanOrder(order) && isOrderDue(order)))
+      if (page.length < call.limit) return orders
+    }
+  }, JSON.stringify(['due', authEpoch.value, company(), siteToday()]))
 }
 
 export function isPlanOrder(order: SalesOrder) {

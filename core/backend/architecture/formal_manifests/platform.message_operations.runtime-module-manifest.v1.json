@@ -96,7 +96,7 @@
             "message_id"
           ],
           "example": {
-            "message_id": 19193
+            "message_id": 90001
           }
         },
         "official_sources": [
@@ -104,8 +104,8 @@
         ],
         "page": "/messages",
         "example_questions": [
-          "消息19193",
-          "消息 19193 说了什么"
+          "消息90001",
+          "消息 90001 说了什么"
         ],
         "notes": "按消息编号精确定位；编号取自“消息/微信”字样后的数字，与邮件编号互不串用。问句带群名或月份时一并传入并在读取时核对，ID 与群/月份矛盾会显式报错而不是换一条消息回答。"
       }
@@ -200,8 +200,7 @@
     "platform.agent_attention",
     "platform.agent_runtime",
     "platform.evidence",
-    "platform.source_ingress",
-    "platform.workflow"
+    "platform.source_ingress"
   ],
   "module_id": "platform.message_operations",
   "package": {

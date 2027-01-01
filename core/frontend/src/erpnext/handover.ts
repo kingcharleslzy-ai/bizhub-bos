@@ -3,9 +3,7 @@ import { computed, shallowRef } from 'vue'
 import { call } from 'frappe-ui'
 import { getReceivers, type Receiver } from '@/api'
 import { sayDuty } from '@/utils/businessText'
-import { answerDuty, executeAttentionAction, nativeActionKey, replyTodoOf, reviewActionOf, pendingReceipt, type Asking, type AttentionItem } from './attention'
-import { DIRECT_INTAKE_DECLARED } from './directIntake'
-import { markedJson } from './documents'
+import { answerDuty, executeAttentionAction, nativeActionKey, replyTodoOf, reviewActionOf, type Asking, type AttentionItem } from './attention'
 
 const book = shallowRef<{ me: string; people: Receiver[] }>({ me: '', people: [] })
 export const receivers = computed(() => book.value.people)
@@ -18,18 +16,6 @@ export async function loadReceivers() {
 }
 /** 这件事现在在谁手上（只说财务、值班台；在老板自己手上的不说）。 */
 export const holderOf = (item: AttentionItem) => receivers.value.find((row) => item.assignees.includes(row.user))
-
-/** 对账的原件也在原卡上选。其余企业待审仍按原来的两个动作办。 */
-export function bookable(item: AttentionItem, asking?: Asking | null) {
-  if (item.waiting && item.rows.some(pendingReceipt)) return true
-  if (DIRECT_INTAKE_DECLARED) return Boolean(item.waiting || asking && reviewActionOf(item))
-  if (!item.waiting || holderOf(item)?.duty || !item.key.startsWith('wechat-review:pending:')) return false
-  const review = markedJson(item.rows[0]?.description || '', /data-bizhub-review="([^"]*)"/)
-  try {
-    const payload = JSON.parse(review?.suggested_data_json || '{}').editable_owner_command?.payload
-    return Boolean(payload?.owner_context && Array.isArray(payload.attachment_refs))
-  } catch { return false }
-}
 
 /** 交出去（收回来就是交给自己）：共享来件、记话、改派由账本一次办完，总管出的确认卡走同一处。 */
 const give = (todo: string, to: string, words: string) => call('bizhub_erp.attention_board.hand_over', { todo, to, words })

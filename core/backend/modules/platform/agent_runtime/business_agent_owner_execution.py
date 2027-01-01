@@ -16,7 +16,7 @@ from typing import Any, Iterable
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.config import settings
-from backend.kernel.runtime.public import acting_sources, canonical_crystal_id
+from backend.kernel.runtime.public import VERIFIED_SOURCE_ROW, acting_sources, canonical_crystal_id
 from .original_source_read import (
     load_source_message,
     load_source_messages,
@@ -24,7 +24,7 @@ from .original_source_read import (
     source_message_store,
 )
 from .business_agent_owner_command_v1 import OwnerCommandV1
-from .business_agent_existing_document_match import supplement_pending_fact_candidate, PendingFactEvidenceReplay, PendingFactEvidenceAmbiguous
+from .business_agent_existing_document_match import pending_fact_evidence, PendingFactEvidenceReplay, PendingFactEvidenceAmbiguous
 from .business_agent_source_cluster_service import (
     SourceClusterClaim,
     _claimed_row,
@@ -706,7 +706,7 @@ async def _execute_candidate(
     # A formal document already owns the fact. Keep the existing formal
     # duplicate/context outcome ahead of supplementation of an old Review.
     supplemented = (candidate if preview.status in {"duplicate", "context_only"}
-                    else await supplement_pending_fact_candidate(db, candidate=candidate, current_preview=preview))
+                    else await pending_fact_evidence(db, candidate=candidate, current_preview=preview))
     if isinstance(supplemented, PendingFactEvidenceAmbiguous):
         raise BusinessAgentCoordinatorTechnicalError("pending_fact_review_" + supplemented.reason,
             category="owner_state_race", retryable=False, source_refs=candidate.source_refs,
@@ -943,17 +943,23 @@ async def _fill_missing_waybill(facts: dict[str, Any], documents: list[tuple[str
 
 async def _link_source_reference_documents_for_executions(
     *,
-    source_id: int,
+    message: Any,
     executions: list[CandidateExecution],
 ) -> list[str]:
     """补充凭据（source_reference）收尾时，把已核实的已提交正式业务单据经唯一挂单口挂到该群消息上（#4210）。
     重发的、认出已经记过的那张也在这里挂：不走写入口就没人挂，点开消息看不到它对应哪张单（#4807）。"""
+    source_id = int(message.id)
     raw_documents: list[Any] = []
     waybills: list[dict[str, Any]] = []
     for item in executions:
         recorded = (item.preview.preview_result or {}) if item.preview.status == "duplicate" else {}
         if name := recorded.get("erp_docname") or recorded.get("payment_ref"):
             raw_documents.append(f"{recorded.get('erp_doctype') or 'Payment Entry'}:{name}")
+        raw_documents.extend(f"Delivery Note:{name}" for name in recorded.get("delivery_notes") or ())
+        raw_documents.extend(f"{kind}:{name}" for kind, name in recorded.get("erp_documents") or ())
+        for doc in (recorded.get("existing_document"), *(recorded.get("existing_documents") or ())):
+            if doc:
+                raw_documents.extend(doc.get("references") or [f"{doc['document_type']}:{doc['document_id']}"])
         if (
             item.action != "context"
             or item.decision_state != "consumed"
@@ -974,7 +980,21 @@ async def _link_source_reference_documents_for_executions(
     for facts in waybills:
         await _fill_missing_waybill(facts, [
             pair for pair in _source_reference_document_links(facts["documents"], _source_message_doctypes()) if pair in pairs])
-    return await source_message_store().link_documents(
+    store = source_message_store()
+    if (message.source or {}).get("media") or message.msg_type in ("image", "mixed"):
+        from backend.architecture.profile_registry import get_runtime_registry
+
+        resolve = get_runtime_registry().resolve_capability
+        erp = resolve("platform.operations.composition", "ErpClient").from_settings()
+        try:
+            if (message.source or {}).get("media"):
+                for doctype, name in pairs:
+                    await store.attach_receipt(erp, message, doctype, name)
+            else:
+                await resolve("platform.operations.composition", "attach_group_photos")(erp, [source_id], pairs)
+        finally:
+            await erp.close()
+    return await store.link_documents(
         [(doctype, name, [source_id]) for doctype, name in pairs]
     )
 
@@ -1101,7 +1121,7 @@ async def _mark_source_terminal(
         )
         if parse_status == "parsed":
             await _link_source_reference_documents_for_executions(
-                source_id=source_id,
+                message=message,
                 executions=executions,
             )
     elif source_kind == "mail":
@@ -1291,7 +1311,7 @@ async def _reconcile_execution_sources(
     for (source_kind, source_id), source_executions in by_source.items():
         replaced_decision_ids = None
         has_processing_row_duplicate = any(
-            (execution.preview.preview_result or {}).get("basis") == "verified_processing_report_row"
+            (execution.preview.preview_result or {}).get("basis") == VERIFIED_SOURCE_ROW
             for execution in source_executions
         )
         if scoped_sources is not None or has_processing_row_duplicate:

@@ -17,11 +17,10 @@
 import frappe
 from frappe.utils import flt
 
-from bizhub_erp.document_change import cancel_payment
 from bizhub_erp.money_common import (
 	_allocations as _money_allocations,
-	_company, _note, _put_vat_invoice, _request, _run,
-	_set_payment_allocations, _set_vat_allocations, _set_vat_face_lines, _source_key as _money_source_key, put_payment, source_message,
+	_company, _put_vat_invoice, _request, _run,
+	_set_vat_allocations, _set_vat_face_lines, _source_key as _money_source_key, put_payment, source_message,
 )
 from bizhub_erp.native_attention import settings_for
 
@@ -44,17 +43,6 @@ def receive_payment(payload=None) -> dict:
 	if source_message(request.get("source_message")) and not request.get("source_key"):
 		frappe.throw("群消息收款须经读单负责方核对", frappe.PermissionError)
 	return put_payment(request, "Customer", str(request.get("customer") or "").strip(), _money_allocations(request.get("allocations"), "sales_invoice", "销售单"))
-
-
-@frappe.whitelist(methods=["POST"])
-def set_payment_allocations(payload=None) -> dict:
-	"""整份改挂、撤挂：这笔收款改后的整份挂接，没列的撤下留作预收，``[]`` 全撤。和现状算差，撤销挂接＋付款对账一次办完。
-	``{payment_entry, allocations:[{sales_invoice, amount}], basis?, preview}``"""
-	request = _request(payload)
-	name = str(request.get("payment_entry") or "").strip()
-	if not name or frappe.db.get_value("Payment Entry", name, "docstatus") != 1:
-		frappe.throw("这笔收款不是有效的收款单 " + name)
-	return _set_payment_allocations(request, frappe.get_doc("Payment Entry", name), _money_allocations(request.get("allocations"), "sales_invoice", "销售单"), "Sales Invoice", "收款")
 
 
 # ---------------------------------------------------------------- 销售单
@@ -197,17 +185,6 @@ def create_sales_invoice(payload=None) -> dict:
 			"allocations": [{"sales_invoice": "$invoice", "amount": cash.get("amount")}],
 			"distinct_from": request.get("distinct_from"), "auto_allocate": False}})
 	return _run(request, actions, "开一张销售单" + ("，现结同时记收款" if cash else ""), "invoice")
-
-
-@frappe.whitelist(methods=["POST"])
-def cancel(payload=None) -> dict:
-	"""作废收款单（少用，多半在后台办）。销售单的改和作废走 ``ledger_apply.page_apply``，和发货单一起动。
-	``{doctype: "Payment Entry", name, basis?, preview}``"""
-	request = _request(payload)
-	doctype, name = request.get("doctype"), str(request.get("name") or "").strip()
-	if doctype != "Payment Entry":
-		frappe.throw("这里只作废收款单")
-	return _run(request, _note(doctype, name, request.get("basis"), "作废") + cancel_payment(name), f"作废 {name}")
 
 
 # ---------------------------------------------------------------- 增值税发票分配

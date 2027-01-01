@@ -7,7 +7,7 @@ import type { AgentSubscriber, HttpAgent } from '@ag-ui/client'
 import { applyWorkItemAction } from '@/api'
 import { createSupervisorAgent, getBotCatalog, getBotRuns, getBotSession, resetBotSession, type BotRun } from '@/api/bots'
 import { setPwaUpdateHold } from '@/pwaUpdate'
-import { erpnextBoot } from '@/erpnext/session'
+import { erpnextBoot, pageWrite } from '@/erpnext/session'
 import { directorCards, newDockId, validateConfirmCard, type ConfirmCard, type ConfirmState, type DockMessage } from '@/directorSession'
 import { translateErpWords } from '@/erpnext/write/nativeDocOps'
 import { sayStatus } from '@/erpnext/documents'
@@ -659,7 +659,7 @@ async function send(text: string) {
       messages.value.push({
         key: newDockId('card'), role: 'assistant', content: '',
         confirm: { action_id: value.action_id,
-          card: { ...value.card!, can_confirm: Boolean(value.card!.can_confirm && erpnextBoot.value?.bizhub_page_write) },
+          card: { ...value.card!, can_confirm: Boolean(value.card!.can_confirm && pageWrite.value) },
           state: 'pending' },
       })
     },

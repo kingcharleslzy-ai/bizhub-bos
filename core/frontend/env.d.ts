@@ -62,3 +62,7 @@ interface Window {
     switchAccount: () => Promise<{ status: 'switching' }>
   }
 }
+
+declare module '@frappe-doc' {
+  export const docStore: { docs: ReadonlyMap<string, { value: unknown }>; clearAll(): Promise<void> }
+}

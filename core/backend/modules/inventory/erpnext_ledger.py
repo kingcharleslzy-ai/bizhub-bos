@@ -5,7 +5,6 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import Mapping
-from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -43,72 +42,6 @@ def movement_reference(source, line_key, item_key, *, batch_no=None, detail_name
     if source and line_key:
         return 'source:' + source + ':' + line_key + ':' + item_key
     return 'Batch:' + batch_no if batch_no else 'Stock Entry Detail:' + str(detail_name)
-
-_PENDING_PLANS = ContextVar('inventory_stock_entry_plans', default=None)
-
-
-class _Plans(list):
-    """一次复合库存请求里排好的计划；``settled`` 记下内容和现有原生单一样、判成零写入没排进来的来源。"""
-
-    def __init__(self):
-        super().__init__()
-        self.settled = set()
-
-
-def pending_plans():
-    """同一次复合库存请求里已排好的计划（不在复合请求里是 None）；改单位这类一次性动作往里加自己的单。"""
-    return _PENDING_PLANS.get()
-
-
-@asynccontextmanager
-async def atomic_stock_entry_plan(db, *, preview=False, transaction=None, defer=True, counts=False):
-    """复合动作只收集既有库存翻译结果，本地校验落定后一次交原生口子。
-
-    不另存余额；各单仍用原来源键。保存点回滚或本地校验失败时，整组计划丢弃。
-    """
-    if _PENDING_PLANS.get() is not None:
-        raise LedgerError('库存计划不能嵌套提交')
-    from copy import deepcopy
-    from backend.kernel.runtime.public import preview_only
-    plans = _Plans()
-    token = _PENDING_PLANS.set(plans)
-    try:
-        with preview_only():
-            yield
-        if transaction is not None and not transaction.is_active:
-            return
-        await db.flush()
-    finally:
-        _PENDING_PLANS.reset(token)
-    if not plans:
-        return
-    first = plans[0]
-    if any(plan['settings'] != first['settings'] or plan['config'] != first['config'] for plan in plans):
-        raise LedgerError('一次库存动作不能跨站点或使用不同仓库配置')
-    # 复合登记只组合库存移动。盘点的绝对数必须独立按现场结存编译，不能拿旧底数猜；
-    # 只有原样重记已有盘点（盘后数取自原单、不依赖前面的单，counts=True）可以放进同一次请求。
-    if not counts and any(spec['doctype'] == 'Stock Reconciliation' for plan in plans for spec in plan['wanted'].values()):
-        raise LedgerError('盘点须按自身来源单独提交')
-    final = {plan['prefix']: plan for plan in plans}
-    wanted = {key: deepcopy(spec) for plan in final.values() for key, spec in plan['wanted'].items()}
-    rows = [deepcopy(row) for plan in final.values() for row in plan['rows']]
-
-    async def apply_plan():
-        ledger = InventoryLedger(config=first['config'], settings=first['settings'])
-        try:
-            review_actions = {action.get("key") or action["keys"][0]: action
-                              for plan in final.values() for action in plan.get("reviews", ())}
-            await ledger.replace_plan(tuple(final), wanted, rows, preview=preview,
-                                      reviews=review_actions.values())
-        finally:
-            await ledger.close()
-    if preview or not defer:
-        await apply_plan()
-    else:
-        # 答复留痕等本地步骤还可能失败：复用内核既有的最外层提交前外部写机制。
-        from backend.kernel.runtime.public import defer_external_write
-        defer_external_write(db, apply_plan)
-
 
 def source_content(rows):
     """冻结单据比较业务内容，不把提交时刻和原生行名算作更正。"""
@@ -768,7 +701,7 @@ def _shape(doc, template):
     """只比原生业务内容；ERPNext 自动补的编号、金额、说明和技术字段不参与。
 
     折扣两栏不比，只比单价：只有白送行写它，账本再按价目自己改（有价目补出折扣额、没价目清成 0），
-    比了就把同一张发货当成改过，要作废重开（21072 补货、20900 赠样）。"""
+    比了就把同一张发货当成改过，要作废重开。"""
     numeric = {'qty', 'valuation_rate', 'basic_rate', 'conversion_factor', 'allow_zero_valuation_rate',
                'process_loss_qty', 'bizhub_reported_loss_g',
                'set_basic_rate_manually', 'use_serial_batch_fields', 'set_posting_time', 'bizhub_no_vat_invoice'}
@@ -833,29 +766,9 @@ class InventoryLedger:
             self._uom_factors[code] = factors
         return self._uom_factors[code]
 
-    @staticmethod
-    def pending_rows():
-        """同次编译中已核过的待办移动，只给写前绑定，不冒充已生效结存。"""
-        return [row for plan in _PENDING_PLANS.get() or () for row in plan['rows']]
-
-    @staticmethod
-    def pending_positions(kind):
-        """同次复合写入的目的库位证据；只给 Owner 选写入点，不当当前余额。"""
-        totals = defaultdict(Decimal)
-        for plan in {plan['prefix']: plan for plan in _PENDING_PLANS.get() or ()}.values():
-            for row in plan['rows']:
-                if row['kind'] != kind:
-                    continue
-                key = row['_move']['item_key']
-                for side, sign in (('from', -1), ('to', 1)):
-                    if warehouse(plan['settings'], kind, row[side]):
-                        totals[key, row[side]] += sign * quantity(row['quantity'])
-        return {key: {loc for (item, loc), qty in totals.items() if item == key and qty > 0}
-                for key, _loc in totals}
-
     async def whole_batch_quantity(self, prefix, slots, *, originals=(), label=''):
-        """一个批次一件的货品（逐块毛坯）整件出库时出多少：这个批次在出货仓此刻的结存，不算本来源自己现有的单，
-        算上同次请求里别的来源已排好的单（改单位那一次全在同一请求里）。slots：{(批号, 仓库)}；返回 {(批号, 仓库): 数量}。"""
+        """一个批次一件的货品（逐块毛坯）整件出库时出多少：这个批次在出货仓此刻的结存，不算本来源自己现有的单。
+        slots：{(批号, 仓库)}；返回 {(批号, 仓库): 数量}。"""
         result = defaultdict(Decimal)
         batches = sorted({batch for batch, _wh in slots})
         if not batches:
@@ -865,67 +778,34 @@ class InventoryLedger:
 
         shipped = defaultdict(Decimal)
 
-        def apply(doctype, doc, direction, *, own_delivery=False):
+        def undo(doctype, doc, *, own_delivery=False):
             for row in doc['items']:
                 batch = row.get('batch_no') or ''
                 if batch not in batches:
                     continue
                 qty = quantity(row.get('stock_qty') or row['qty']) if doctype in ('Delivery Note', 'Sales Invoice') else quantity(row['qty'])
                 if doctype == 'Stock Reconciliation':
-                    if direction > 0:
-                        result[batch, row['warehouse']] = qty   # 盘点是盘后数：排在后面就以它为准
                     continue
                 if doctype in ('Delivery Note', 'Sales Invoice'):
                     if own_delivery and qty > 0:
                         # 同源整件发货按原发货行复核。后来退回的结存不能再加到原件克重上。
                         shipped[batch, row['warehouse']] += qty
                     else:
-                        result[batch, row['warehouse']] += -direction * qty
+                        result[batch, row['warehouse']] += qty
                     continue
                 for field, sign in (('s_warehouse', -1), ('t_warehouse', 1)):
                     if row.get(field):
-                        result[batch, row[field]] += direction * sign * qty
+                        result[batch, row[field]] -= sign * qty
 
-        plans = {plan['prefix']: plan for plan in _PENDING_PLANS.get() or ()}
         own = prefix if isinstance(prefix, tuple) else (prefix,)
         for original in originals:
-            apply(original['doctype'], original, -1)
-        for value in (*own, *(key for key in plans if key not in own)):
+            undo(original['doctype'], original)
+        for value in own:
             for dt, row in [*await self.current(value), *(await self.shipped_on(label) if value == own[0] else ())]:
                 if row['docstatus'] == 1 and dt != 'Stock Reconciliation':
-                    apply(dt, await self.erp.get(dt, row['name']), -1,
-                          own_delivery=value in own and dt == 'Delivery Note')
+                    undo(dt, await self.erp.get(dt, row['name']), own_delivery=dt == 'Delivery Note')
         result.update(shipped)
-        for key, plan in plans.items():
-            if key in own:
-                continue
-            for spec in sorted(plan['wanted'].values(), key=lambda spec: (spec['doc']['posting_date'], spec['doc'].get('posting_time', ''))):
-                apply(spec['doctype'], spec['doc'], 1)
         return {slot: result[slot] for slot in slots}
-
-    async def with_pending_effects(self, balances):
-        """复合写前核对纳入同次请求的替换计划；不向页面读口发布待办结存。"""
-        result = dict(balances)
-        plans = {plan['prefix']: plan for plan in _PENDING_PLANS.get() or ()}
-        def apply_effects(doc, direction):
-            for row in doc['items']:
-                for field, sign in (('s_warehouse', -1), ('t_warehouse', 1)):
-                    if row.get(field):
-                        key = row['item_code'], row.get('batch_no') or '', row[field]
-                        result[key] = result.get(key, Decimal(0)) + direction * sign * quantity(row['qty'])
-        for prefix, plan in plans.items():
-            if plan['settings'] != self.settings or plan['config'] != self.config:
-                raise LedgerError('复合库存核对不能跨站点或仓库配置')
-            for dt, row in await self.current(prefix):
-                if row['docstatus'] == 1:
-                    if dt != 'Stock Entry':
-                        raise LedgerError('盘点绝对数不能混入复合移动')
-                    apply_effects(await self.erp.get(dt, row['name']), -1)
-            for spec in plan['wanted'].values():
-                if spec['doctype'] != 'Stock Entry':
-                    raise LedgerError('盘点绝对数不能混入复合移动')
-                apply_effects(spec['doc'], 1)
-        return result
 
     async def current(self, prefix, doctypes=('Stock Entry', 'Stock Reconciliation', 'Delivery Note', 'Sales Invoice')):
         if isinstance(prefix, tuple):
@@ -1084,22 +964,15 @@ class InventoryLedger:
                                  **({'business_date': str(row['date'])} if str(row['date']) != day else {})}
                                 for row in rows]
 
-        async def source_plan(source_rows):
-            planned_rows, wanted = await self._source_plan(source_rows, existing, prepare)
-            if wanted and master_updates:
-                first = next(iter(wanted.values()))
-                first['masters'] = [*first['masters'], *master_updates]
-            return planned_rows, wanted
-
         before_floor = None
         source_dates = {str(row['date']) for row in rows}
         if posting_rows != rows and source_dates.intersection(str(doc['posting_date']) for _, doc in existing):
             source_rows = deepcopy(rows)
 
             async def before_floor():
-                return await source_plan(source_rows)
+                return await self._source_plan(source_rows, existing, prepare)
 
-        rows, wanted = await source_plan(posting_rows)
+        rows, wanted = await self._source_plan(posting_rows, existing, prepare)
         if compile_only:
             posted = [(key, spec, posted_document(spec, self.settings)) for key, spec in wanted.items()]
             await self.validate_precision([action for _, spec, doc in posted for action in (
@@ -1121,7 +994,7 @@ class InventoryLedger:
                     shape(spec['doctype'], spec['doc']) for spec in wanted.values()):
                 return {'created': 0, 'cancelled': 0, 'unchanged': len(existing), 'requests': 0}
         return await self.replace_plan(prefix, wanted, rows, preview=preview, before_apply=before_apply,
-                                       before_floor=before_floor, review_actions=review_actions,
+                                       before_floor=before_floor, review_actions=review_actions, master_updates=master_updates,
                                        match_only=match_only, recorded=recorded)
 
     async def review_stocktake(self, label, rows, review, *, frozen=None, content=None, preview=None):
@@ -1316,7 +1189,7 @@ class InventoryLedger:
 
     async def validate_precision(self, actions):
         """不把 ERPNext 会取整的数交过去；单位整数约束与现场字段精度都只读。"""
-        submits = [action for action in actions if action['op'] == 'submit'
+        submits = [action for action in actions if action['op'] in ('submit', 'change') and action.get('doc')
                    and action['doctype'] in ('Stock Entry', 'Stock Reconciliation', 'Delivery Note')]
         if not submits:
             return
@@ -1343,7 +1216,7 @@ class InventoryLedger:
 
     async def _apply(self, actions, *, rows, preview):
         for action in actions:
-            if action['op'] != 'submit' or action['doctype'] not in STOCK_DOCTYPES or action.get('sources'):
+            if action['op'] not in ('submit', 'change') or not action.get('doc') or action['doctype'] not in STOCK_DOCTYPES or action.get('sources'):
                 continue
             doc = action['doc']
             action['sources'] = [doc['bizhub_source_key']]
@@ -1360,13 +1233,11 @@ class InventoryLedger:
             raise
 
     async def replace_plan(self, prefix, wanted, rows, *, preview=None, before_apply=None, before_floor=None,
-                           review_actions=None, reviews=(), match_only=False, recorded=None):
-        from copy import deepcopy
+                           review_actions=None, reviews=(), match_only=False, recorded=None, master_updates=()):
         from backend.kernel.runtime.public import is_preview_only
         from backend.modules.platform.operations.public import identity_of, fresh_key
         if any(spec['doctype'] == 'Delivery Note' for spec in wanted.values()):
             raise LedgerError('发货单由共用收发货入口记，库存这边只拼好交过去')  # 见 ``replace_source(compile_only=True)``
-        pending = _PENDING_PLANS.get()
         have, taken, amended = {}, set(), {}
         for dt, row in await self.current(prefix):
             key = row['bizhub_source_key']
@@ -1403,7 +1274,8 @@ class InventoryLedger:
             return bool(have) and unchanged
         # 自己记好、没变的不问：问了，手工补过一块的消息每次重读都要停。自己记过又和这次不一样的，只会认成记过或停下，不往下走去作废重写。
         done = await recorded(wanted, have, [name for key, name in amended.items() if key not in have]) if recorded is not None and not unchanged else None
-        if done is not None and not (wanted := {key: spec for key, spec in wanted.items() if key not in done}):
+        # 没有新库存行、只剩原单作废和同批更新时，空的认回结果不等于整笔已办。
+        if done is not None and (wanted or not master_updates) and not (wanted := {key: spec for key, spec in wanted.items() if key not in done}):
             return {'created': 0, 'cancelled': 0, 'unchanged': len(have) or len(done), 'requests': 0, 'documents': sorted(done.values())}
         protected = {f"{NAMESPACE}:move:{row['source']}:" for row in rows if row.get('_protect_stock_reconciliation')}
         if protected and not unchanged:
@@ -1414,21 +1286,6 @@ class InventoryLedger:
             )
         if review_actions is not None:
             reviews = await review_actions(rows, wanted, preview=is_preview_only() if preview is None else preview)
-        if pending is not None:
-            # 整笔一起记（原子计划）时也先比内容：和现有原生单一样、本笔里也没排过同一来源的，就是零写入，不排进计划。
-            # 带着要改的货品设置（如换单位时一并设的比例）不算零写入，照排进去由整笔请求改设置。
-            changes_masters = any(action.get('op') == 'set' for spec in wanted.values() for action in spec.get('masters', ()))
-            if (unchanged and not reviews and not changes_masters
-                    and not any(plan['prefix'] == prefix for plan in pending)):
-                getattr(pending, 'settled', set()).add(prefix if isinstance(prefix, str) else prefix[0])
-                return {'created': 0, 'cancelled': 0, 'unchanged': len(have), 'requests': 0}
-            if before_apply is not None:
-                await before_apply()
-            pending.append({'config': self.config, 'settings': deepcopy(self.settings),
-                            'prefix': prefix, 'wanted': deepcopy(wanted), 'rows': deepcopy(rows),
-                            'reviews': list(reviews)})
-            return {'created': 0 if unchanged else len(wanted), 'cancelled': 0,
-                    'unchanged': len(have) if unchanged else 0, 'requests': 0}
         masters_needed = {}
         for spec in wanted.values():
             for action in spec['masters']:
@@ -1440,13 +1297,13 @@ class InventoryLedger:
                 for action in warehouse_masters(self.settings, row['kind'], location, self.config.company):
                     masters_needed[action['op'], 'Warehouse', action['name']] = action
         settings_changes = [action for action in masters_needed.values() if action['op'] == 'set']
-        if unchanged and not reviews and not settings_changes:
+        if unchanged and not reviews and not settings_changes and not master_updates:
             return {'created': 0, 'cancelled': 0, 'unchanged': len(have), 'requests': 0}
         # 先建再改：“缺了就建”排在“改设置”前面。
         actions = [action for action in masters_needed.values() if action['op'] != 'set'] + settings_changes
         if unchanged:
-            result = await self._apply([*actions, *reviews], rows=rows, preview=is_preview_only() if preview is None else preview)
-            if reviews and not settings_changes and result.get('status') == 'already_done':
+            result = await self._apply([*actions, *master_updates, *reviews], rows=rows, preview=is_preview_only() if preview is None else preview)
+            if not master_updates and reviews and not settings_changes and result.get('status') == 'already_done':
                 return {'created': 0, 'cancelled': 0, 'unchanged': len(have), 'requests': 0}
             return {'created': 0, 'cancelled': 0, 'unchanged': len(have), 'requests': 1}
         if before_apply is not None:
@@ -1517,8 +1374,8 @@ class InventoryLedger:
                     attention['todo'],
                 ])
 
-        # 主数据和库存凭证同一请求，预览标记一路带到 ERPNext 保存点。
-        actions.extend(reviews)
+        # 先作废、重交库存凭证，再更新关联单据。否则保存钩子会从尚未作废的单据重新挂回旧批次。
+        actions.extend([*master_updates, *reviews])
         if actions:
             await self._apply(actions, rows=rows, preview=is_preview_only() if preview is None else preview)
         return {'created': len(wanted), 'cancelled': len(have), 'unchanged': 0, 'requests': int(bool(actions))}
@@ -1756,6 +1613,8 @@ class InventoryLedger:
             if amended and (message := amended.get('bizhub_source_message')):
                 doc['bizhub_source_message'] = message
             submitted.append({'ref': ref, 'doc': doc, 'doctype': doctype})
+        if amended and not source_group:
+            return [{**submitted[0], 'op': 'change', 'name': amended['name'], 'expected_modified': amended['modified'], 'note': reason}], submitted
         actions = native_revision_actions(originals, submitted, note=reason, require_active=require_active,
                                           check_modified=bool(stock_correction))
         return actions, submitted
@@ -1863,36 +1722,6 @@ class InventoryLedger:
                  for target in deliveries if (line := target.get('line'))}
         rows = await self.shipment_lines(start=start, end=end, names=names, origin_fields=True, **scope)
         return [row for row in rows if row['name'] in whole or (row['name'], row['detail_name']) in exact]
-
-    async def return_invoice_lines(self, *, customer, item_codes, names=(), delivery_details=(),
-                                   return_against=(), returns_only=False, stock_only=False, before=None):
-        """Read original invoice lines and credits through native parent and child links."""
-        child = '`tabSales Invoice Item`'
-        fields = ['name', 'customer', 'customer_name', 'posting_date', 'posting_time',
-                  'is_return', 'return_against', 'update_stock', 'bizhub_source_key']
-        fields += [f'{child}.{key} as {key}' for key in (
-            'item_code', 'item_name', 'batch_no', 'stock_qty', 'stock_uom', 'qty', 'uom', 'conversion_factor',
-            'warehouse', 'rate', 'amount', 'delivery_note', 'dn_detail', 'sales_invoice_item', 'serial_and_batch_bundle')]
-        fields += [f'{child}.name as detail_name']
-        filters = [['company', '=', self.config.company], ['docstatus', '=', 1], ['customer', '=', customer],
-                   ['is_return', '=', int(bool(return_against or returns_only))]]
-        if item_codes:
-            filters.append(['Sales Invoice Item', 'item_code', 'in', sorted(item_codes)])
-        if return_against:
-            filters.append(['return_against', 'in', sorted(return_against)])
-        if names:
-            filters.append(['name', 'in', sorted(names)])
-        if delivery_details:
-            filters.append(['Sales Invoice Item', 'dn_detail', 'in', sorted(delivery_details)])
-        if stock_only:
-            filters += [['update_stock', '=', 1], ['Sales Invoice Item', 'delivery_note', 'is', 'not set'],
-                        ['Sales Invoice Item', 'dn_detail', 'is', 'not set']]
-        if before:
-            filters.append(['posting_date', '<=', str(before)])
-        rows = await self.erp.list('Sales Invoice', fields=fields, filters=filters)
-        if any(not row.get('detail_name') for row in rows):
-            raise LedgerUnavailable('正式销售单查询没有返回原生行号')
-        return [dict(row, doctype='Sales Invoice') for row in rows]
 
     async def origin_batch_number(self, row):
         if row.get('batch_no'):

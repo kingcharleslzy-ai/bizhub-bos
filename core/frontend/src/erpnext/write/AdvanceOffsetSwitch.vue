@@ -1,7 +1,6 @@
 <script setup lang="ts">
 // 记收款 / 记付款抽屉顶上的二选一：新到（新付）一笔款，或用这家往来方账上已有、还没分配完的收付款去冲欠款单。
 // 候选只认 useAdvancePayments 按付款台账算出的真实余额（日记账冲掉的不算），选中后下面的表单就走原来的“改挂”办理，
-// 底层仍是 sales_money / procurement_money 的 set_payment_allocations，不另开接口（所有者 12-14 拍板）。
 import { Radio, RadioGroup } from 'frappe-ui'
 import { computed, watch } from 'vue'
 import type { AdvancePayment } from '../customerDebt'

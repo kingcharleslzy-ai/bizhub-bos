@@ -4,7 +4,7 @@ import { tagTheme } from '@/components/ui/tagMeaning'
 import { closedPages, erpnextBoot } from '@/erpnext/session'
 import { CircleAlert, ChevronRight } from '@lucide/vue'
 import { PRODUCTION_PAGE_CONFIG } from '@bizhub-desktop-profile/pageConfig'
-import { computed, reactive, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ref as vueRef } from 'vue'
 import { useRouter } from 'vue-router'
 import UiFold from '@/components/ui/UiFold.vue'
@@ -30,7 +30,7 @@ import { bossMonth, canSeeBossFigures, useBossFigures } from '@/erpnext/bossFigu
 import { monthDay, activityDocuments, useMobileReads, wan, wanText, useMobileBoard } from '@/components/mobile/mobileRead'
 import { ATTENTION_LABELS, type AttentionItem } from '@/erpnext/attention'
 import { siteToday, useScopedRead } from '@/erpnext/documents'
-import { useDayActivity, type ActivityEvent } from '@/erpnext/companyActivity'
+import { useTodayBrief, useDayActivity, type ActivityEvent } from '@/erpnext/companyActivity'
 import { fmtNumber, sayCurrency, sayUom } from '@/utils/salesDisplay'
 import { itemLabel, netSales, salesOrderLines, useDueOrders, useSalesActivityTotals, useTradeNetSales, type SalesDocType } from '@/erpnext/sales'
 import { useProcurementTotals } from '@/erpnext/procurement'
@@ -45,8 +45,7 @@ import { useProcessingMonths } from '@/erpnext/processing'
 import { processingPageTerms } from '@/erpnext/processingQueue'
 import { useElectricityPage, type ElectricityMeter } from '@/erpnext/electricity'
 import { useAttendance, type AttendanceSummary } from '@/erpnext/office'
-import { getSupervisorTodayBrief, type SupervisorTodayBrief } from '@/api'
-import { authEpoch, canAccessPath, hasPermission } from '@/stores/auth'
+import { authEpoch, customerViews, canAccessPath, hasPermission } from '@/stores/auth'
 
 const today = computed(() => siteToday())
 const year = computed(() => Number(today.value.slice(0, 4)))
@@ -79,7 +78,7 @@ const tradeCompany = useScopedRead(() => tradeScope.value, () => tradeScope.valu
   doctype: 'Company', fields: ['default_currency'], filters: { name: erpnextBoot.value?.default_company }, limit: 1,
   cacheKey: ['mobile-trade-company', tradeScope.value],
 }) : null)
-const currency = computed(() => !tradeCompany.value?.error && tradeCompany.value?.data?.[0]?.default_currency || '')
+const currency = computed(() => tradeCompany.value?.data?.[0]?.default_currency || '')
 // 通用档案开了老板五数：“本月净销售”就在五数里（同一口径，公司本位币、扣贷项、不含税），不再单列一段。
 const showBossFigures = computed(() => !hasProductionProfile() && canSeeBossFigures.value)
 const boss = useBossFigures(() => bossMonth(today.value), showBossFigures)
@@ -109,16 +108,13 @@ const week = computed(() => {
 })
 const weekRef = vueRef(week.value)
 const attendance = useScopedRead(() => (canAttendance.value ? week.value.start : ''), () => (canAttendance.value ? useAttendance(weekRef) : null))
-// 今天早报里的业内新闻或行情：后端只读当天已生成的早报；读不到或没有就静默，开头照旧写“没有要你回答的事”。
-const briefRead = reactive({
-  data: null as SupervisorTodayBrief | null,
-  reload: async () => { try { briefRead.data = await getSupervisorTodayBrief(today.value) } catch { briefRead.data = null } },
-})
+const todayBrief = useScopedRead(() => today.value, () => hasProductionProfile() ? useTodayBrief(today.value) : null)
+const brief = computed(() => todayBrief.value?.brief.value)
 
 const bossRead = { reload: () => boss.refresh(), get error() { return boss.failed.value } }
 const { readAll, readAt, readFailed, reading } = useMobileReads(() => {
   const resources: Record<string, any[]> = {
-    Note: [...(canElectricity.value ? [electricity.value] : []), ...(hasProductionProfile() ? [briefRead] : [])],
+    Note: [...(canElectricity.value ? [electricity.value] : []), todayBrief.value?.read],
   }
   if (showBossFigures.value) resources['Sales Invoice|Payment Entry|Purchase Invoice|Journal Entry|Stock Entry|Stock Reconciliation|Delivery Note|Purchase Receipt|Bank Transaction'] = [bossRead]
   if (canSales.value) {
@@ -144,7 +140,6 @@ const late = computed(() => asks.value.filter(item => {
   return due && due < today.value
 }).length)
 const selectedKey = ref('')
-const brief = computed(() => (briefRead.data && briefRead.data.kind !== 'none' && briefRead.data.title ? briefRead.data : null))
 const briefOpen = ref(false)
 const selected = computed<AttentionItem | null>(() => board.value?.items.value.find((item) => item.key === selectedKey.value) || null)
 
@@ -259,8 +254,8 @@ const orderRead = computed(() => !orders.value || (orders.value.data == null && 
 const dueLines = computed(() => salesOrderLines(orders.value?.data || [], 'due').sort((a, b) => a.due.localeCompare(b.due)))
 const meters = computed(() => ((electricity.value?.data?.result || []) as { row_kind?: string }[]).filter((row): row is ElectricityMeter => row.row_kind === 'meter'))
 const attendanceSum = computed(() => ((attendance.value?.data?.result || []) as { row_kind?: string }[]).find((row): row is AttendanceSummary => row.row_kind === 'summary') || null)
-const showElectricity = computed(() => canElectricity.value && !electricity.value?.error && meters.value.length > 0)
-const showAttendance = computed(() => canAttendance.value && !attendance.value?.error && Boolean(attendanceSum.value?.personCount || attendanceSum.value?.policyLoaded))
+const showElectricity = computed(() => canElectricity.value && meters.value.length > 0)
+const showAttendance = computed(() => canAttendance.value && Boolean(attendanceSum.value?.personCount || attendanceSum.value?.policyLoaded))
 const showOtherSection = computed(() => (canSales.value && (hasProductionProfile() || dueLines.value.length > 0)) || showElectricity.value || showAttendance.value)
 
 type Other = 'due' | 'electricity' | 'attendance' | ''
@@ -284,6 +279,9 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
         <span v-if="late">{{ late }} 件已超回复期</span><ChevronRight :size="18" />
       </button>
     </MobilePageHead>
+
+    <MobileRow v-for="view in customerViews.filter(v => v.page && canAccessPath(v.route_path))" :key="view.view_id"
+      :title="view.nav?.label || view.title" clickable @select="router.push('/mobile' + view.route_path)" />
 
     <section v-if="(!board || asksReady) && !asks.length && brief" class="m-ask-card">
       <button type="button" class="m-brief" @click="briefOpen = true">

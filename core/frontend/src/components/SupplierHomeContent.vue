@@ -23,7 +23,7 @@ import SupplierRecordDrawer from './SupplierRecordDrawer.vue'
 import { groupByMonth } from '../composables/useMonthFold'
 import type { PresentSpec } from '../dataView'
 import { siteToday } from '../erpnext/documents'
-import { erpnextBoot } from '../erpnext/session'
+import { pageWrite } from '../erpnext/session'
 import ReadBlock from '../erpnext/ReadBlock.vue'
 import { useSupplierHistory, useSupplierPayables } from '../erpnext/supplierHome'
 import { purchaseLabel, supplierLink, unbilledPart, useSuppliers, type PurchaseRow, type Supplier, type LedgerDocType } from '../erpnext/procurement'
@@ -165,7 +165,7 @@ function refreshed() {
   <template v-if="profile && history && payables">
     <div class="supplier-head">
       <h2>{{ profile.doc?.supplier_name || supplier }}</h2>
-      <Button v-if="erpnextBoot?.bizhub_page_write && profile.doc" variant="solid" size="md" @click="selected = null; newPayment = true">补付款</Button>
+      <Button v-if="pageWrite && profile.doc" variant="solid" size="md" @click="selected = null; newPayment = true">补付款</Button>
     </div>
 
     <UiStatRow>
@@ -204,7 +204,7 @@ function refreshed() {
 
     <div class="supplier-controls supplier-tabs-row">
       <TabButtons :options="tabs" :model-value="tab" aria-label="分段" @update:model-value="tab = $event"><template #suffix="{ button }">{{ button.count }}</template></TabButtons>
-      <Button v-if="tab === 'vat' && erpnextBoot?.bizhub_page_write" variant="outline" size="md" @click="entry = 'vat'">登记进项发票</Button>
+      <Button v-if="tab === 'vat' && pageWrite" variant="outline" size="md" @click="entry = 'vat'">登记进项发票</Button>
     </div>
 
     <section v-if="tab === 'info'" class="supplier-section" aria-label="资料">
@@ -226,7 +226,7 @@ function refreshed() {
     <section v-else class="supplier-section" :aria-label="tabs.find((item) => item.value === tab)?.label">
       <div v-if="tab === 'buys'" class="supplier-controls">
         <BusinessSearchField v-model="search" placeholder="按日期、品名搜采购" @submit="appliedSearch = search.trim()" />
-        <Button v-if="erpnextBoot?.bizhub_page_write" variant="outline" size="md" @click="entry = 'purchase'">补采购</Button>
+        <Button v-if="pageWrite" variant="outline" size="md" @click="entry = 'purchase'">补采购</Button>
       </div>
       <ReadBlock :reads="tab === 'pays' ? history.payments : tab === 'due' ? [payables.bills, payables.settled] : tab === 'buys' ? [history.invoices, history.orders, history.receipts] : history.vats"
         :label="tab === 'pays' ? '付款记录' : tab === 'due' ? '未付采购应付单' : tab === 'buys' ? '历史采购' : '进项发票'">

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 // 员工手动录入工作台（事项 #220，方案 FINAL-PLAN 4.1，工作台形态）：四类场景，员工只存草稿，有入账权的人预览后入账。
 // 能不能建、改、入账都由 ERPNext 按本人角色判（页面按钮只是体验）；入账走后端 /api/entry，整单带版本提交、回读。
 // 第二期（事项 #225）：拍照、按住说、贴文字、数电票、表格快速预填（只填人没改过的格子）；原件存草稿后挂上；报销页签只交待办不记账。
@@ -660,7 +661,7 @@ const rowTitle = (row: DraftRow) => String(row.customer_name || row.supplier_nam
 const rowTime = (row: DraftRow) => String(row.transaction_date || row.posting_date || row.modified || '').slice(5, 10)
 async function signOut() {
   await logout()
-  await router.push('/login')
+  window.location.replace(router.resolve('/login').href)
 }
 </script>
 
@@ -724,7 +725,7 @@ async function signOut() {
                 </div>
                 <label class="entry-field">
                   <span class="entry-field__label">收款方</span>
-                  <TextInput v-model="expense.payee" size="md" variant="outline" data-entry-field placeholder="谁收的钱，如：滴滴出行" @input="expense.touched.payee = true" />
+                  <TextInput v-model="expense.payee" size="md" variant="outline" data-entry-field placeholder="谁收的钱，如青屿出行" @input="expense.touched.payee = true" />
                 </label>
                 <label v-bind="guard.bind('expenseApprover')" class="entry-field">
                   <span class="entry-field__label">审批人</span>
@@ -788,14 +789,10 @@ async function signOut() {
               </div>
 
               <div class="entry-table-wrap">
-                <table class="entry-lines" @paste="paste">
-                  <colgroup>
+                <DataViewTable class="entry-lines" @paste="paste" :headers="[{ label: '#', class: 'entry-no' }, '货品', { label: '数量', class: 'num' }, { label: '单位', class: 'mid' }, { label: '单价', class: 'num' }, { label: '金额', class: 'num' }, '']">
+                  <template #columns><colgroup>
                     <col class="entry-col-no" /><col /><col class="entry-col-qty" /><col class="entry-col-uom" /><col class="entry-col-rate" /><col class="entry-col-amount" /><col class="entry-col-del" />
-                  </colgroup>
-                  <thead>
-                    <tr><th class="entry-no">#</th><th>货品</th><th class="num">数量</th><th class="mid">单位</th><th class="num">单价</th><th class="num">金额</th><th /></tr>
-                  </thead>
-                  <tbody>
+                  </colgroup></template>
                     <tr v-for="(line, index) in lines" :key="line.key" data-entry-row
                       :class="{ 'entry-line--flash': line.flash, [`entry-line--${line.ai}`]: line.ai }"
                       @animationend="line.flash = undefined" @input="touchLine(line)">
@@ -824,8 +821,7 @@ async function signOut() {
                         <Button variant="ghost" :icon="Trash2" class="entry-del" :label="lines.length > 1 ? '删掉这行' : '清空这行'" :tooltip="lines.length > 1 ? '删掉这行' : '清空这行'" @click="removeLine(line)" />
                       </td>
                     </tr>
-                  </tbody>
-                </table>
+                </DataViewTable>
               </div>
               <div class="entry-under">
                 <Tooltip text="也可以从 Excel 复制多行（货品、数量、单价），点进表格直接粘贴" :hover-delay="300">
@@ -855,16 +851,13 @@ async function signOut() {
                   <li v-for="text in preview.blockers || []" :key="`b-${text}`" class="entry-issue entry-issue--danger"><OctagonX :size="15" aria-hidden="true" />{{ text }}</li>
                   <li v-for="text in preview.warnings || []" :key="`w-${text}`" class="entry-issue entry-issue--warn"><AlertTriangle :size="15" aria-hidden="true" />{{ text }}</li>
                 </ul>
-                <table class="entry-lines entry-lines--read">
-                  <thead><tr><th>货品</th><th class="num">数量</th><th class="mid">单位</th><th class="num">单价</th><th class="num">金额</th></tr></thead>
-                  <tbody>
+                <DataViewTable class="entry-lines entry-lines--read" :headers="['货品', { label: '数量', class: 'num' }, { label: '单位', class: 'mid' }, { label: '单价', class: 'num' }, { label: '金额', class: 'num' }]">
                     <tr v-for="(row, index) in preview.lines || []" :key="index">
                       <td>{{ row.item_name || row.item_code }}<small v-if="row.warehouse" class="entry-line__meta">{{ originWarehouseLabel(row.warehouse || '') }}</small></td>
                       <td class="num">{{ fmtNumber(row.qty, 2) }}</td><td class="mid">{{ sayUom(row.uom) || '—' }}</td>
                       <td class="num">{{ money(row.rate) }}</td><td class="num">{{ money(row.amount) }}</td>
                     </tr>
-                  </tbody>
-                </table>
+                </DataViewTable>
                 <div class="entry-under entry-under--end">
                   <dl class="entry-sum">
                     <div class="entry-sum__line"><dt>共</dt><dd>{{ (preview.lines || []).length }} 行</dd></div>
@@ -901,9 +894,7 @@ async function signOut() {
                   <Button variant="ghost" size="xs" @click="order = null; orderRows = []">换一张订单</Button>
                 </div>
                 <div class="entry-table-wrap">
-                  <table class="entry-lines">
-                    <thead><tr><th>货品</th><th class="num">订购</th><th class="num">{{ scene.key === 'delivery' ? '已发' : '已收' }}</th><th class="num">还剩</th><th class="num">本次</th><th class="mid">单位</th><th v-if="more">批号</th></tr></thead>
-                    <tbody>
+                  <DataViewTable class="entry-lines" :headers="['货品', { label: '订购', class: 'num' }, { label: scene.key === 'delivery' ? '已发' : '已收', class: 'num' }, { label: '还剩', class: 'num' }, { label: '本次', class: 'num' }, { label: '单位', class: 'mid' }, more ? '批号' : null]">
                       <tr v-for="row in orderRows" :key="row.line" data-entry-row>
                         <td>{{ row.item_name }}<small v-if="row.warehouse" class="entry-line__meta">{{ originWarehouseLabel(row.warehouse || '') }}</small></td>
                         <td class="num">{{ fmtNumber(row.ordered, 2) }}</td>
@@ -914,8 +905,7 @@ async function signOut() {
                         <td class="mid">{{ sayUom(row.uom) || '—' }}</td>
                         <td v-if="more"><TextInput v-model="row.batch_no" size="md" variant="outline" :aria-label="`${row.item_name} 批号`" /></td>
                       </tr>
-                    </tbody>
-                  </table>
+                  </DataViewTable>
                 </div>
                 <div class="entry-fields entry-fields--two">
                   <label class="entry-field">
@@ -946,13 +936,10 @@ async function signOut() {
                 <li v-for="text in review.problems" :key="text" class="entry-issue entry-issue--danger"><OctagonX :size="15" aria-hidden="true" />{{ text }}</li>
                 <li v-for="text in review.warnings || []" :key="`w-${text}`" class="entry-issue entry-issue--warn"><AlertTriangle :size="15" aria-hidden="true" />{{ text }}同一批就别再入账，退回去丢弃这张；真是另一批再点下面的“是另一批，照记”。</li>
               </ul>
-              <table class="entry-lines entry-lines--read">
-                <thead><tr><th>货品</th><th class="num">本次</th><th class="mid">单位</th><th>仓库</th><th class="num">办完还剩</th></tr></thead>
-                <tbody>
+              <DataViewTable class="entry-lines entry-lines--read" :headers="['货品', { label: '本次', class: 'num' }, { label: '单位', class: 'mid' }, '仓库', { label: '办完还剩', class: 'num' }]">
                   <tr v-for="row in review.lines || []" :key="row.line"><td>{{ row.item_name || row.item_code }}</td><td class="num">{{ fmtNumber(row.qty, 2) }}</td>
                     <td class="mid">{{ sayUom(row.uom) || '—' }}</td><td>{{ originWarehouseLabel(row.warehouse || '') }}</td><td class="num">{{ fmtNumber(row.remaining, 2) }}</td></tr>
-                </tbody>
-              </table>
+              </DataViewTable>
               <div class="entry-under">
                 <span class="entry-dim">凭证 {{ review.movement?.voucher || '—' }}{{ review.movement?.tracking_no ? `，快递单号 ${review.movement.tracking_no}` : '' }}</span>
                 <dl class="entry-sum"><div class="entry-sum__total"><dt>合计金额</dt><dd>¥{{ money(review.total) }}</dd></div></dl>
@@ -1099,7 +1086,7 @@ async function signOut() {
 .entry-col-rate { width: 112px; }
 .entry-col-amount { width: 120px; }
 .entry-col-del { width: 44px; }
-.entry-lines th {
+.entry-lines :deep(th) {
   height: 36px;
   padding: 0 10px;
   border-bottom: 1px solid var(--ds-line);
@@ -1115,9 +1102,9 @@ async function signOut() {
 .entry-lines tbody tr:last-child td { border-bottom: 0; }
 .entry-lines tbody tr { transition: background var(--ds-motion-fast) var(--ds-ease-out); }
 .entry-lines tbody tr:hover { background: color-mix(in oklch, var(--ds-hover) 60%, transparent); }
-.entry-lines .num { text-align: right; }
-.entry-lines .mid { text-align: center; }
-.entry-no { color: var(--ds-muted); text-align: center !important; font-size: var(--ds-fs-tag); }
+.entry-lines :deep(.num) { text-align: right; }
+.entry-lines :deep(.mid) { text-align: center; }
+.entry-lines :deep(.entry-no) { color: var(--ds-muted); text-align: center !important; font-size: var(--ds-fs-tag); }
 .entry-amount { font-weight: var(--ds-weight-medium); }
 .entry-line__meta { display: block; margin-top: 4px; overflow: hidden; color: var(--ds-muted); font-size: var(--ds-fs-tag); text-overflow: ellipsis; white-space: nowrap; }
 .entry-line__doubt { color: var(--ds-warn); white-space: normal; }

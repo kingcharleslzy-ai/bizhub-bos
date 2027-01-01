@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 import { computed, ref } from 'vue'
 import { Button, call } from 'frappe-ui'
 import UiCard from '@/components/ui/UiCard.vue'
@@ -40,13 +41,11 @@ const read = (file: File) => new Promise<{ name: string; content: string }>((res
       </Button>
       <p v-if="problem" role="alert">{{ problem }}</p>
       <div v-if="rows.length" class="sheet">
-        <table><thead><tr><th>处理</th><th>开票日期</th><th>票号</th><th>我方</th><th>对方</th><th>价税合计</th><th>差什么</th></tr></thead>
-          <tbody><tr v-for="({ key, line }, index) in rows" :key="index">
+        <DataViewTable :headers="['处理', '开票日期', '票号', '我方', '对方', '价税合计', '差什么']"><tr v-for="({ key, line }, index) in rows" :key="index">
             <td>{{ done && key === 'new' ? '已新增' : groups[key] }}</td><td>{{ line.date }}</td><td>{{ line.number }}</td>
             <td>{{ [line.direction, line.entity].filter(Boolean).join(' · ') }}</td><td>{{ line.party }}</td>
             <td>{{ fmtAmount(line.total) }}</td><td>{{ line.why }}</td>
-          </tr></tbody>
-        </table>
+          </tr></DataViewTable>
       </div>
       <Button v-if="seen && (seen.new.length || seen.updated.length || seen.differs.length) && !done" variant="solid" size="md" :disabled="busy" @click="submit(true)">确认记入并处理差异</Button>
       <p v-else-if="shown" role="status">{{ done ? '记完了' : '没有要新增的票' }}</p>
