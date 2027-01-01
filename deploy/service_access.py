@@ -690,7 +690,10 @@ def ledger(environ, start_response):
             response = frappe.api.handle(request)
         # 值班账号补了记账权限以后和读单账号一样走账本自己的权限；没补的老公司照上面只碰自己的待办。
         elif not _is_reserved_service_user(user, site) or user == f"bizhub-task@{site}" and "BizHub Ledger Writer" in roles:
-            allowed = has_access() or (not mcp and request.method in ("GET", "HEAD") and has_access(synthetic_read=True))
+            # 隔离样板里，读单账号查投单挂接和排队张数也用 POST，仍由账本核对读权限。
+            allowed = (has_access() or (not mcp and request.method in ("GET", "HEAD") and has_access(synthetic_read=True))
+                       or (user == f"bizhub-reader@{site}" and "BizHub 读单服务" in roles and request.method == "POST"
+                           and request.path in (LIST_METHOD, "/api/method/frappe.client.get_count") and has_access(direct=True)))
             if not allowed:
                 raise frappe.PermissionError
             if not request.path.startswith("/api/"):

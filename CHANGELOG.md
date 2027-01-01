@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.10.4
+## v0.10.5
 
 **收款、付款和改单**
 
@@ -18,15 +18,18 @@
 
 **新装和首单**
 
-- 从 WorkBuddy 的免费试用转到自己公司用，切回通用版，新建任务，按[安装引导](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.4/docs/install.md#workbuddy-start)连接自己的空服务器。试用数据不会带过去。
+- 安装和升级共用一段下载命令，断线后自动重试、换站，核对官方提交和文件校验和后再使用。
+- 样板安装时，验签工具的状态文件存进隔离目录。检查失败会显示子进程报错。
+
+- 从 WorkBuddy 的免费试用转到自己公司用，切回通用版，新建任务，按[安装引导](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.5/docs/install.md#workbuddy-start)连接自己的空服务器。试用数据不会带过去。
 - 新公司按自己的时区建会计年度，元旦早上装好就有当年的年度。已建的年度不变。
-- 按[安装说明](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.4/docs/install.md)录第一张进货单，先确认应付草稿，再按实际到货入库。整箱买、拆包卖的，建货品时先填一箱几包。
+- 按[安装说明](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.5/docs/install.md)录第一张进货单，先确认应付草稿，再按实际到货入库。整箱买、拆包卖的，建货品时先填一箱几包。
 
 **升级上来的请留意**
 
-- 按[升级与回退](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.4/docs/operations.md#generic-upgrade)在新目录升级，保留旧目录。升级不会替你重记历史单据。
+- 按[升级与回退](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.5/docs/operations.md#generic-upgrade)在新目录升级，保留旧目录。升级不会替你重记历史单据。
 - 收付款用现金或电子钱包时，先检查账本的“付款方式”有没有为本公司设置默认科目。没配好会提示补齐。
-- 本版仍按含税金额记账，专用发票的进项税不单独分出。其他限制见[上一版说明](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.4/CHANGELOG.md#v0103)。
+- 本版仍按含税金额记账，专用发票的进项税不单独分出。其他限制见[上一版说明](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.5/CHANGELOG.md#v0103)。
 
 安装器使用[官方托管机构建的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/53153154501)，对应本仓提交 `9477a32c8b6fef9fbe9b36862b4a9010cdcacdb0`。镜像地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `2f0233085e287dfd0d7253e15b8362176f06452ba8f72747999c91827dd36972`。
 
@@ -35,15 +38,19 @@
 在官方仓库的固定版本目录中运行。两份证明都应来自发布标签对应的提交。
 
 ```bash
-git checkout --detach refs/tags/v0.10.4 &&
+git checkout --detach refs/tags/v0.10.5 &&
 python3 scripts/verify_checksums.py &&
 gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos \
   --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
-  --source-ref refs/tags/v0.10.4 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners &&
+  --source-ref refs/tags/v0.10.5 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners &&
 gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos \
   --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
-  --source-ref refs/tags/v0.10.4 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
+  --source-ref refs/tags/v0.10.5 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
 ```
+
+## v0.10.4（未发布）
+
+样板安装检查未通过。保留标签供核对，请使用 v0.10.5。
 
 ## v0.10.3
 

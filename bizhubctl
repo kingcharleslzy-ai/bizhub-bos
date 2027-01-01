@@ -62,7 +62,7 @@ def _load_toml(text: str) -> dict[str, Any]:
     return tomllib.loads(text)
 
 
-VERSION = "0.10.4"
+VERSION = "0.10.5"
 COMPOSE_PROJECT = "bizhub"
 RUNTIME_CONTAINER = "bizhub-runtime"
 EDGE_CONTAINER = "bizhub-edge"
@@ -4718,8 +4718,9 @@ def isolated_sample_identity(plan, *, operation="install"):
 
 
 def sample_child_env(sample_root: Path) -> dict[str, str]:
+    # Without HOME, gh may write its device ID under the checkout and dirty it before install.
     env = {"PATH": os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"), "LANG": "C.UTF-8",
-           "BIZHUBCTL_ROOT": str(sample_root)}
+           "HOME": str(sample_root), "BIZHUBCTL_ROOT": str(sample_root)}
     if os.environ.get("BIZHUB_ALLOW_UNRELEASED_COMMIT") == "1":
         env["BIZHUB_ALLOW_UNRELEASED_COMMIT"] = "1"
         if os.getenv("GITHUB_ACTIONS") == "true" and hosted_rehearsal(source_identity()):
@@ -5077,7 +5078,13 @@ def sample_command(args: argparse.Namespace) -> dict[str, Any]:
     if args.sample_command == "verify-pack":
         return verify_sample_pack(args.pack)[0]
     if args.sample_command == "init":
-        return sample_init(args)
+        try:
+            return sample_init(args)
+        except subprocess.CalledProcessError as exc:
+            if exc.cmd[:2] != [sys.executable, str(repository_root() / "bizhubctl")]:
+                raise
+            detail = "\n".join(part.strip() for part in (exc.stderr, exc.stdout) if part and part.strip())
+            raise RuntimeError(f"sample {exc.cmd[2]} failed (exit {exc.returncode}): {detail}") from exc
     return export_try_bundle(args)
 
 

@@ -102,7 +102,7 @@
 
 | 渠道 | 固定版本 | 身份 | 用途 |
 | --- | --- | --- | --- |
-| 正式通用版（推荐） | [`v0.10.4`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.4) | 解析并核验这个固定标签 | 通用底座 `9477a32c8b6f`，收付款核对账户，定金按原单结转，改提醒类别保留答复，耗材断线后能查回原单 |
+| 正式通用版（推荐） | [`v0.10.5`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.5) | 按官方标签解析安装器提交，右侧底座号仅用于核对镜像 | 通用底座 `9477a32c8b6f`，收付款核对账户，定金按原单结转，改提醒类别保留答复，耗材断线后能查回原单 |
 | 上一正式版 | [`v0.10.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.3) | `3402c0ce190af87acbb8174961552cad003db350` | 通用底座 `9794a8dd6e9b`，不是管理员的老板也能把单子办完，投了单看得到走到哪一步，先收货后来票价钱不一样也记得进，银行流水表能直接导 |
 | 旧正式版 | [`v0.10.1`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.1) | `401197202b917238770105c70b684b8ef9789566` | 通用底座 `68dd8024883c`，收了货没记应付首页会写明，规矩能只管某一个群，同一张单重读不会记两遍 |
 | 旧正式版 | [`v0.10.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.0) | `32c4d0ca9847adef45c5e6d116e07282ae8d07d3` | 通用底座 `a04ff3ab1fd0`，照片和文件能自动读、自动记账，钥匙、收件和菜单都在网页上办 |
@@ -116,6 +116,8 @@
 | 旧稳定版 | [`v0.3.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.3.0) | `1782417f4b05bb8abf657066f217453410128b92` | 旧版单公司部署（早期内核，不含上文通用版能力） |
 | 旧预览版 | [`v0.8.0-preview.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0-preview.3) | 解析并核验这个固定标签 | 通用版的早期预览（通用底座 `3b94d5fce13c`），仅供已装用户对照 |
 
+`v0.10.4` 未发布，保留原标签供核对。请使用 `v0.10.5`。
+
 > [!WARNING]
 > **`v0.9.5` 及更早的版本请升级。** 有人开着网页没关，备份就会失败，还把整站停住；看不到成本和毛利的员工，能从别处问到；测试数据也可能写进账本。`v0.10.0` 都已修好。这里说的是成本和毛利，订单、收货单上的进货单价，仓管现在仍看得到。
 > 旧版留着，只为已经装着的公司换机器时能用同一版恢复备份，新装不要选。
@@ -128,7 +130,7 @@
 > 不要把它的 `origin` 改成新地址，否则安装器会以“来源不是官方公开仓”拒绝。
 > 改名后发布的固定版本起只认新地址 `kingcharleslzy-ai/bizhub-bos`。
 
-正式通用版 `v0.10.4` 的发布工作流先检查私有词，在全新 Ubuntu 24.04 上匿名拉取三件镜像，跑通冷装、九步业务流、备份恢复和
+正式通用版 `v0.10.5` 的发布工作流先检查私有词，在全新 Ubuntu 24.04 上匿名拉取三件镜像，跑通冷装、九步业务流、备份恢复和
 升级回退，再对校验和清单与镜像清单做 GitHub 制品证明。每套真实部署在客户数据进入前，仍须自行核验自己的 HTTPS 证书、域名或
 Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入方或装进已有的私有系统。
 
@@ -159,7 +161,7 @@ Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入
 
 助手会先把版本解析成 40 位提交号，核对 [`install/CHECKSUMS.sha256`](../install/CHECKSUMS.sha256) 和
 [`install/bootstrap.yaml`](../install/bootstrap.yaml)。**没有插件命令的助手（如 WorkBuddy）不用装插件**：
-在服务器上取好固定版本、核对完，直接读那份代码里的
+在服务器上按[取固定版本](#fetch-release)下载并核对，直接读那份代码里的
 `plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md` 照着做。
 
 <a id="workbuddy"></a>
@@ -216,15 +218,55 @@ codex plugin list --json
 最后的回读必须正好显示一个来自 `bizhub-public`、已启用、版本与固定版本一致的
 `bizhub-core`。不要把文件复制进全局技能目录，也不要再注册第二个 MCP。
 
-**也可以自己用命令行装**。在目标机通过已批准的 SSH 会话，从官方公开仓拉取固定标签。先核对标签、40 位提交号和校验和，再按[本版核验方法](../CHANGELOG.md#v0104)验签，通过后才运行预检。GitHub 发布页的源码包 ZIP 不含提交、标签与官方仓来源元数据，直接解压运行 `bizhubctl plan` 会被来源核验拦截。
+<a id="fetch-release"></a>
+#### 取固定版本（新装、升级和助手共用）
+
+通过已批准的 SSH 会话，在目标服务器的终端里整段运行。会在主目录新建 `bizhub-bos-v0.10.5`，已有目录不会覆盖。先从官方取指定标签，断线或长时间没有进展会自动换到第三方加速站再试。只对这次下载使用兼容协议，不改全机设置。
+
+助手已从[官方发布页](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.5)核对过完整提交号的，把下方 `expected=''` 的引号里填上那 40 位，尤其适合服务器连不上 GitHub 的情况。自己照做可以留空，使用加速站前会向 GitHub 查询，核不准就停。不要从加速站取核对用的号码。
 
 ```bash
-git clone --branch v0.10.4 --depth 1 https://github.com/kingcharleslzy-ai/bizhub-bos.git
-cd bizhub-bos
-git tag --points-at HEAD
-git rev-parse HEAD
-python3 scripts/verify_checksums.py
+bash <<'BASH' && cd "$HOME/bizhub-bos-v0.10.5"
+set -eu
+tag=v0.10.5
+expected=''
+repo=kingcharleslzy-ai/bizhub-bos
+origin=https://github.com/$repo.git
+dest="$HOME/bizhub-bos-$tag"
+if [[ -e $dest || -L $dest ]]; then echo "目录已存在，未改动 $dest" >&2; exit 1; fi
+tmp=$(mktemp -d "$HOME/.bizhub-fetch.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+export GIT_TERMINAL_PROMPT=0
+for url in "$origin" "https://ghproxy.net/$origin" "$origin" "https://ghproxy.net/$origin"; do
+  if [[ $url != "$origin" && -z $expected ]]; then
+    expected=$(curl -fsS --max-time 20 --retry 1 -H 'Accept: application/vnd.github.sha' \
+      "https://api.github.com/repos/$repo/commits/refs/tags/$tag") || { expected=''; continue; }
+  fi
+  attempt=$(mktemp -d "$tmp/try.XXXXXXXX")
+  git init -q "$attempt"
+  git -C "$attempt" remote add origin "$origin"
+  echo "正在下载 $tag  $url"
+  if timeout -k 10 900 git -C "$attempt" -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=40 \
+      -c protocol.version=0 -c http.version=HTTP/1.1 fetch --no-tags --depth=1 \
+      "$url" "refs/tags/$tag:refs/tags/$tag"; then
+    commit=$(git -C "$attempt" rev-parse "refs/tags/$tag^{commit}")
+    if [[ $url != "$origin" || -n $expected ]]; then
+      [[ $commit == "$expected" ]] || { echo '与官方提交不符，停止安装' >&2; exit 1; }
+    fi
+    git -C "$attempt" checkout -q --detach "$commit"
+    (cd "$attempt" && sha256sum --check --quiet install/CHECKSUMS.sha256)
+    mv -Tn "$attempt" "$dest"
+    [[ ! -d $attempt ]] || exit 1
+    echo "已核对 $tag  $commit  $dest"
+    exit 0
+  fi
+done
+echo '未取得并核实正式版，原目录未改动' >&2
+exit 1
+BASH
 ```
+
+看到“已核对”后，确认打印的 40 位提交号与官方发布页一致，按[本版核验方法](../CHANGELOG.md#v0105)验签。没有“已核对”就停下，不在原目录继续。不要直接解压发布页的源码 ZIP，里面没有安装器需要的 Git 标签和官方来源。
 
 验签要用 GitHub 的命令行工具 `gh`。没装，或者版本太旧（Ubuntu 24.04 自带的那版就没有验签命令），也能继续：出计划和升级时安装器会改按固定摘要核对镜像，提示一句英文的 `falling back to pinned offline SHA-256 digests`，这是正常的。
 机器上还没有 Docker 的，Ubuntu 24.04 直接用系统自带的包装，国内源就下得动：
@@ -307,18 +349,7 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 ubuntu@<服务器公网地址>
 - **提示 Docker 是老的存放方式**：Docker 29 以上全新安装的才认这个设置，从旧版升上来的不认。机器上没有别的容器在用的，
   在 `/etc/docker/daemon.json` 里加 `{"features": {"containerd-snapshotter": true}}`，再 `sudo systemctl restart docker`；
   换了以后原来下好的镜像要重新下，已经在用本系统的不要自己换。
-- **源码克隆卡住**：国内连 GitHub 时快时慢，同一份 6 MB 的源码快时几秒，慢时几分钟不动。超过一分钟没动静，按 Ctrl+C 再来一次；
-  试两次还不行，从加速站克隆，再把来源改回官方：
-
-  ```bash
-  git clone --branch v0.10.4 --depth 1 https://ghproxy.net/https://github.com/kingcharleslzy-ai/bizhub-bos.git
-  cd bizhub-bos
-  git remote set-url origin https://github.com/kingcharleslzy-ai/bizhub-bos.git
-  git rev-parse HEAD
-  ```
-
-  最后打印的 40 位提交号要和 GitHub 发布页上的一模一样才能装；对上了，内容就是官方那份。加速站是别人办的，哪天不通换一个就行。
-- 发布页附件和 `raw.githubusercontent.com` 国内常打不开，安装用不到它们。
+- **下载源码**：新装和升级都用[取固定版本](#fetch-release)这一段。每次只取一个版本，断线后 Git 会重新请求，和镜像分层下载不同。四次都没取到会清掉临时目录，网络恢复后可以整段重跑。
 
 `domain` 和 `cloudflare` 让应用只监听本机回环地址，外面一律走 HTTPS；
 `private` 支持局域网地址与异地组网地址（`100.64.0.0/10`、`fc00::/7`）；`loopback` 只供本机或 SSH 端口转发访问。
@@ -494,7 +525,7 @@ sudo ./bizhubctl restart --open-business --approve open-business:EXACT_PLAN_HASH
 - **企业微信、飞书、钉钉**：点开那一家，两种建法任选。“扫码建”用手机扫一下、照手机上说的确认，机器人替你建好，编号和密钥自动存上，不用抄；
   扫不成的（比如公司规定不许这样建）用“自己建”，页面上一步一步写着去哪点、抄哪两样。
 
-接好后那一页会写连上了没有；平台不认，会把平台的原话写出来。接好先自己发一张样例单试试：v0.10.1 到 v0.10.4 发版前没有再拿真手机从微信群、飞书发过；企业微信、飞书、钉钉上一次用真手机发、收到并记上，是 v0.10.0 发版前。
+接好后那一页会写连上了没有；平台不认，会把平台的原话写出来。接好先自己发一张样例单试试：v0.10.1 到 v0.10.5 发版前没有再拿真手机从微信群、飞书发过；企业微信、飞书、钉钉上一次用真手机发、收到并记上，是 v0.10.0 发版前。
 
 **接通以后怎么用**，那一页也写着：
 
