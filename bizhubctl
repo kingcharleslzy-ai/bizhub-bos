@@ -62,7 +62,7 @@ def _load_toml(text: str) -> dict[str, Any]:
     return tomllib.loads(text)
 
 
-VERSION = "0.10.3"
+VERSION = "0.10.4"
 COMPOSE_PROJECT = "bizhub"
 RUNTIME_CONTAINER = "bizhub-runtime"
 EDGE_CONTAINER = "bizhub-edge"
@@ -76,7 +76,7 @@ INGRESS_ROLES = ("collector",)
 PUBLIC_REPOSITORY = "kingcharleslzy-ai/bizhub-bos"
 # The reviewed manifest bytes (including this repository's public image workflow,
 # run, attempt and SHA), pinned together with the three public image pins.
-REVIEWED_MANIFEST_SHA256 = "bc5fad382dc774cd08b21e9465d6404599e24fe0cf20988f6fe6ec3483a462e3"
+REVIEWED_MANIFEST_SHA256 = "2f0233085e287dfd0d7253e15b8362176f06452ba8f72747999c91827dd36972"
 CLOUD_DUTY_TRACKS = ("off", "agno_api")
 MODEL_KEYS = ("DEEPSEEK_API_KEY", "KIMI_CODE_API_KEY", "DASHSCOPE_API_KEY", "SUPERVISOR_CLIPROXY_API_KEY")
 MODEL_ENV_VARS = (*MODEL_KEYS, "KIMI_CODE_BASE_URL", "SUPERVISOR_CLIPROXY_BASE_URL", "BIZHUB_AGENT_MODEL", "BIZHUB_AGENT_VISUAL_MODEL")
@@ -112,15 +112,15 @@ REQUIRED_SERVICES = (
 
 # Pinned immutable public container images (updated together with install/bootstrap.yaml).
 PINNED_IMAGES: dict[str, str] = {
-    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:83d26b7d06ea83f499d6f57fa7e8869e0206336991f4e3474850e10ea1ba7a75",
-    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:60914d5105c1b425019ec0982f7eef467bdd29dfce98ab05a4e600fb76d4751c",
-    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:37fe0c862c2c816a64b82e01d84a3a6c64b7474600ef2e4681d531db8bc7092e",
+    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:fedb688f3ac471c8b89da2d436dd00f023aa2ab7cd94ebb6204ad7f03e38c6bc",
+    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:d68a329887c19e0028dc7bf1c249fb11a16b1c6a3ab061e278276b113af29e5c",
+    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:bec746f75952b1b9f9f40c374ce57c486cefb1e517be3c939ca6bbf20c1374f5",
     "mariadb": "mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24",
     "redis": "redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881",
 }
 # Registry releases pull every image by digest; archive bundles stay empty.
 IMAGE_BUNDLES: dict[str, dict[str, str]] = {}
-CORE_SOURCE_COMMIT = "9794a8dd6e9b8dba593a854b623b7ed397f1407a"
+CORE_SOURCE_COMMIT = "9477a32c8b6fef9fbe9b36862b4a9010cdcacdb0"
 # Registry-transport manifests may only name these repositories, each pinned by
 # "@" plus the manifest's own OCI digest; never a tag or another repository.
 REGISTRY_REPOSITORIES = {
@@ -1335,7 +1335,10 @@ def verify_generic_rule_map(body: Any) -> int:
         elif source == "skill":
             # The generic registry ships manuals and its own modules' thresholds; a company's own modules are named *_extensions.
             generic = (tag in ("岗位手册", "技能手册") and re.fullmatch(r"skill:[a-z0-9][a-z0-9-]*", identifier)
-                       or tag.endswith("阈值") and re.fullmatch(r"threshold:(?!\w+_extensions:)[a-z_]+:[a-z_]+(?::[a-z_]+)?", identifier))
+                       or tag.endswith("阈值") and (
+                           re.fullmatch(r"threshold:(?!\w+_extensions:)[a-z_]+:[a-z_]+(?::[a-z_]+)?", identifier)
+                           or identifier in {"threshold:agent_runtime:watch_days:bizhub.system.health_warning.v1",
+                                             "threshold:agent_runtime:watch_days:bizhub.system.source_lagging.v1"}))
         else:
             generic = (source == "official" and tag in ("库存设置", "销售设置", "采购设置", "财务设置", "表单定制", "定价规则")
                        and re.fullmatch(r"official:[^:]+:.+", identifier))

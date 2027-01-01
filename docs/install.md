@@ -102,8 +102,9 @@
 
 | 渠道 | 固定版本 | 身份 | 用途 |
 | --- | --- | --- | --- |
-| 正式通用版（推荐） | [`v0.10.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.3) | 解析并核验这个固定标签 | 通用底座 `9794a8dd6e9b`，不是管理员的老板也能把单子办完，投了单看得到走到哪一步，先收货后来票价钱不一样也记得进，银行流水表能直接导 |
-| 上一正式版 | [`v0.10.1`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.1) | `401197202b917238770105c70b684b8ef9789566` | 通用底座 `68dd8024883c`，收了货没记应付首页会写明，规矩能只管某一个群，同一张单重读不会记两遍 |
+| 正式通用版（推荐） | [`v0.10.4`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.4) | 解析并核验这个固定标签 | 通用底座 `9477a32c8b6f`，收付款核对账户，定金按原单结转，改提醒类别保留答复，耗材断线后能查回原单 |
+| 上一正式版 | [`v0.10.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.3) | `3402c0ce190af87acbb8174961552cad003db350` | 通用底座 `9794a8dd6e9b`，不是管理员的老板也能把单子办完，投了单看得到走到哪一步，先收货后来票价钱不一样也记得进，银行流水表能直接导 |
+| 旧正式版 | [`v0.10.1`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.1) | `401197202b917238770105c70b684b8ef9789566` | 通用底座 `68dd8024883c`，收了货没记应付首页会写明，规矩能只管某一个群，同一张单重读不会记两遍 |
 | 旧正式版 | [`v0.10.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.0) | `32c4d0ca9847adef45c5e6d116e07282ae8d07d3` | 通用底座 `a04ff3ab1fd0`，照片和文件能自动读、自动记账，钥匙、收件和菜单都在网页上办 |
 | 旧正式版 | [`v0.9.5`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.5) | `b779ffebc6b5a4397dd078521c8d497e9ce00d73` | 通用底座 `aac3b7b39d42`（和 v0.9.3 同一套镜像），和总管说过话以后每晚备份、升级不再失败 |
 | 旧正式版 | [`v0.9.4`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.4) | `cce7be96e2d0c994d6f0c79af38c3d813e1dedfa` | 通用底座 `aac3b7b39d42`（和 v0.9.3 同一套镜像），国内安装和升级先走国内镜像站 |
@@ -127,7 +128,7 @@
 > 不要把它的 `origin` 改成新地址，否则安装器会以“来源不是官方公开仓”拒绝。
 > 改名后发布的固定版本起只认新地址 `kingcharleslzy-ai/bizhub-bos`。
 
-正式通用版 `v0.10.3` 的发布工作流先检查私有词，在全新 Ubuntu 24.04 上匿名拉取三件镜像，跑通冷装、九步业务流、备份恢复和
+正式通用版 `v0.10.4` 的发布工作流先检查私有词，在全新 Ubuntu 24.04 上匿名拉取三件镜像，跑通冷装、九步业务流、备份恢复和
 升级回退，再对校验和清单与镜像清单做 GitHub 制品证明。每套真实部署在客户数据进入前，仍须自行核验自己的 HTTPS 证书、域名或
 Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入方或装进已有的私有系统。
 
@@ -215,10 +216,10 @@ codex plugin list --json
 最后的回读必须正好显示一个来自 `bizhub-public`、已启用、版本与固定版本一致的
 `bizhub-core`。不要把文件复制进全局技能目录，也不要再注册第二个 MCP。
 
-**也可以自己用命令行装**。在目标机通过已批准的 SSH 会话，从官方公开仓拉取固定标签。先核对标签、40 位提交号和校验和，再按[本版核验方法](../CHANGELOG.md#v0102)验签，通过后才运行预检。GitHub 发布页的源码包 ZIP 不含提交、标签与官方仓来源元数据，直接解压运行 `bizhubctl plan` 会被来源核验拦截。
+**也可以自己用命令行装**。在目标机通过已批准的 SSH 会话，从官方公开仓拉取固定标签。先核对标签、40 位提交号和校验和，再按[本版核验方法](../CHANGELOG.md#v0104)验签，通过后才运行预检。GitHub 发布页的源码包 ZIP 不含提交、标签与官方仓来源元数据，直接解压运行 `bizhubctl plan` 会被来源核验拦截。
 
 ```bash
-git clone --branch v0.10.3 --depth 1 https://github.com/kingcharleslzy-ai/bizhub-bos.git
+git clone --branch v0.10.4 --depth 1 https://github.com/kingcharleslzy-ai/bizhub-bos.git
 cd bizhub-bos
 git tag --points-at HEAD
 git rev-parse HEAD
@@ -310,7 +311,7 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 ubuntu@<服务器公网地址>
   试两次还不行，从加速站克隆，再把来源改回官方：
 
   ```bash
-  git clone --branch v0.10.3 --depth 1 https://ghproxy.net/https://github.com/kingcharleslzy-ai/bizhub-bos.git
+  git clone --branch v0.10.4 --depth 1 https://ghproxy.net/https://github.com/kingcharleslzy-ai/bizhub-bos.git
   cd bizhub-bos
   git remote set-url origin https://github.com/kingcharleslzy-ai/bizhub-bos.git
   git rev-parse HEAD
@@ -493,7 +494,7 @@ sudo ./bizhubctl restart --open-business --approve open-business:EXACT_PLAN_HASH
 - **企业微信、飞书、钉钉**：点开那一家，两种建法任选。“扫码建”用手机扫一下、照手机上说的确认，机器人替你建好，编号和密钥自动存上，不用抄；
   扫不成的（比如公司规定不许这样建）用“自己建”，页面上一步一步写着去哪点、抄哪两样。
 
-接好后那一页会写连上了没有；平台不认，会把平台的原话写出来。接好先自己发一张样例单试试：v0.10.1 到 v0.10.3 发版前没有再拿真手机从微信群、飞书发过；企业微信、飞书、钉钉上一次用真手机发、收到并记上，是 v0.10.0 发版前。
+接好后那一页会写连上了没有；平台不认，会把平台的原话写出来。接好先自己发一张样例单试试：v0.10.1 到 v0.10.4 发版前没有再拿真手机从微信群、飞书发过；企业微信、飞书、钉钉上一次用真手机发、收到并记上，是 v0.10.0 发版前。
 
 **接通以后怎么用**，那一页也写着：
 

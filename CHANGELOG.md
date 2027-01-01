@@ -1,5 +1,50 @@
 # Changelog
 
+## v0.10.4
+
+**收款、付款和改单**
+
+- 有几个银行账户时，先按凭据核对收付款账户。分不清就停下来问。销售现结和随货收款也按同一套办法选账户。
+- 订单定金按来源订单抵扣。关单释放剩余定金时，已经抵过发票的部分保留。撤销一张发票的核销，其他订单和发票上的金额不变。
+- 一笔钱付几张票时按实际金额分配，钱不够就停在付到的那一张。重送同一笔款只补没挂上的部分。不同付款主体的欠款分开核对。
+- 页面更正和消息撤回先核对原单，改错重开时不把已经收付的金额算两次。
+- 付上年欠款时可以补记上年欠账，不把这笔支出算成今年的新采购。
+
+**待办和库存**
+
+- 同一件事换了提醒类别，原答复、跟进人和约定日期都还在。到期需要再核对时，能看到上次说了什么。
+- 登记耗材、手机扫码移库时，断线后先核对原单。原页还留着单号，过了零点也能查。已提交的不用重交，草稿可以接着办。
+- 录入、开箱和财务页面换用统一的按钮、下拉框和输入框。抽屉里下拉框开着时，按 Esc 先收起下拉框。
+
+**新装和首单**
+
+- 从 WorkBuddy 的免费试用转到自己公司用，切回通用版，新建任务，按[安装引导](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.4/docs/install.md#workbuddy-start)连接自己的空服务器。试用数据不会带过去。
+- 新公司按自己的时区建会计年度，元旦早上装好就有当年的年度。已建的年度不变。
+- 按[安装说明](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.4/docs/install.md)录第一张进货单，先确认应付草稿，再按实际到货入库。整箱买、拆包卖的，建货品时先填一箱几包。
+
+**升级上来的请留意**
+
+- 按[升级与回退](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.4/docs/operations.md#generic-upgrade)在新目录升级，保留旧目录。升级不会替你重记历史单据。
+- 收付款用现金或电子钱包时，先检查账本的“付款方式”有没有为本公司设置默认科目。没配好会提示补齐。
+- 本版仍按含税金额记账，专用发票的进项税不单独分出。其他限制见[上一版说明](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.4/CHANGELOG.md#v0103)。
+
+安装器使用[官方托管机构建的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/53153154501)，对应本仓提交 `9477a32c8b6fef9fbe9b36862b4a9010cdcacdb0`。镜像地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `2f0233085e287dfd0d7253e15b8362176f06452ba8f72747999c91827dd36972`。
+
+**核验方法**
+
+在官方仓库的固定版本目录中运行。两份证明都应来自发布标签对应的提交。
+
+```bash
+git checkout --detach refs/tags/v0.10.4 &&
+python3 scripts/verify_checksums.py &&
+gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.10.4 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners &&
+gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.10.4 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
+```
+
 ## v0.10.3
 
 这一版补的是：不是管理员的老板也能把单子办完，投了单当场看得到走到哪一步，先收货后来票、价钱不一样也记得进，银行流水表能直接导，页面上点了没用的按钮和看不懂的英文清掉一批。v0.9.3 到 v0.10.2 都能直接升，账不动。
