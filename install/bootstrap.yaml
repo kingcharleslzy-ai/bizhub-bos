@@ -4,7 +4,7 @@ status: stable
 repository:
   id: github://kingcharleslzy-ai/bizhub-bos
   url: https://github.com/kingcharleslzy-ai/bizhub-bos
-  release_tag: v0.10.3
+  release_tag: v0.10.4
   checksums_path: install/CHECKSUMS.sha256
 
 delivery:
@@ -19,16 +19,16 @@ delivery:
   customer_extension_guide: docs/customer-skill-extension.md
 
 container_images:
-  core_source_commit: 9794a8dd6e9b8dba593a854b623b7ed397f1407a
+  core_source_commit: 9477a32c8b6fef9fbe9b36862b4a9010cdcacdb0
   transport: registry
   manifest_path: install/manifest.json
-  manifest_sha256: bc5fad382dc774cd08b21e9465d6404599e24fe0cf20988f6fe6ec3483a462e3
-  erp: ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:83d26b7d06ea83f499d6f57fa7e8869e0206336991f4e3474850e10ea1ba7a75
-  erp_config_id: sha256:6378715c2405ce85c67b1cf0be79341dc7ee67d7eda91d95182ff13c2fc831df
-  runtime: ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:60914d5105c1b425019ec0982f7eef467bdd29dfce98ab05a4e600fb76d4751c
-  runtime_config_id: sha256:41ee834ae33be38385d96bcd2c24682b4e38f96b2cd99a49acbe0f68db6ccc72
-  edge: ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:37fe0c862c2c816a64b82e01d84a3a6c64b7474600ef2e4681d531db8bc7092e
-  edge_config_id: sha256:2a28d640faa3fbaf476f72c7cf2c07392fb43a883a3229e18b46519e40737096
+  manifest_sha256: 2f0233085e287dfd0d7253e15b8362176f06452ba8f72747999c91827dd36972
+  erp: ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:fedb688f3ac471c8b89da2d436dd00f023aa2ab7cd94ebb6204ad7f03e38c6bc
+  erp_config_id: sha256:b068930d24bba26afbd274db6848efbf492620375ed010ad8a79a56cb14c8cc4
+  runtime: ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:d68a329887c19e0028dc7bf1c249fb11a16b1c6a3ab061e278276b113af29e5c
+  runtime_config_id: sha256:30936e090d7e3e5be211b8e5b7e01ed76b4ca720acabcd91f88ed26c8f3cb216
+  edge: ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:bec746f75952b1b9f9f40c374ce57c486cefb1e517be3c939ca6bbf20c1374f5
+  edge_config_id: sha256:069f5d1f31cbca90c18b90012a00b76b6b1e00459866a3c2f266b9fb16f263b6
   mariadb: mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24
   redis: redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881
 
