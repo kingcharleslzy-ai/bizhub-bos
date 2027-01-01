@@ -100,10 +100,13 @@
 
 **绝不从 `main` 或其他会变动的分支直接装机。**
 
+安装包和镜像各有一个号。先在[官方发布页](https://github.com/kingcharleslzy-ai/bizhub-bos/releases)确认版本已经发布，再按下面的下载步骤取标签。在下载好的目录运行 `git rev-parse 'refs/tags/v0.11.0^{commit}'`（版本换成所选标签），输出的 40 位才是安装包提交号。表中“通用底座”和清单里的 `core_source_commit` 只用来核对镜像来源，不能拿来安装或填进 `expected`。
+
 | 渠道 | 固定版本 | 身份 | 用途 |
 | --- | --- | --- | --- |
-| 正式通用版（推荐） | [`v0.10.5`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.5) | 按官方标签解析安装器提交，右侧底座号仅用于核对镜像 | 通用底座 `9477a32c8b6f`，收付款核对账户，定金按原单结转，改提醒类别保留答复，耗材断线后能查回原单 |
-| 上一正式版 | [`v0.10.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.3) | `3402c0ce190af87acbb8174961552cad003db350` | 通用底座 `9794a8dd6e9b`，不是管理员的老板也能把单子办完，投了单看得到走到哪一步，先收货后来票价钱不一样也记得进，银行流水表能直接导 |
+| 正式通用版（推荐） | [`v0.11.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.11.0) | 按官方标签解析安装器提交，右侧底座号仅用于核对镜像 | 通用底座 `0df2c46f5fbf`，支持按公司分税、按岗位包建号和客户自助加页 |
+| 上一正式版 | [`v0.10.5`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.5) | `846d13ea0343d3ed20f23787b252fa2cd189e9d7` | 通用底座 `9477a32c8b6f`，收付款核对账户，定金按原单结转，改提醒类别保留答复，耗材断线后能查回原单 |
+| 旧正式版 | [`v0.10.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.3) | `3402c0ce190af87acbb8174961552cad003db350` | 通用底座 `9794a8dd6e9b`，不是管理员的老板也能把单子办完，投了单看得到走到哪一步，先收货后来票价钱不一样也记得进，银行流水表能直接导 |
 | 旧正式版 | [`v0.10.1`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.1) | `401197202b917238770105c70b684b8ef9789566` | 通用底座 `68dd8024883c`，收了货没记应付首页会写明，规矩能只管某一个群，同一张单重读不会记两遍 |
 | 旧正式版 | [`v0.10.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.0) | `32c4d0ca9847adef45c5e6d116e07282ae8d07d3` | 通用底座 `a04ff3ab1fd0`，照片和文件能自动读、自动记账，钥匙、收件和菜单都在网页上办 |
 | 旧正式版 | [`v0.9.5`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.5) | `b779ffebc6b5a4397dd078521c8d497e9ce00d73` | 通用底座 `aac3b7b39d42`（和 v0.9.3 同一套镜像），和总管说过话以后每晚备份、升级不再失败 |
@@ -116,7 +119,7 @@
 | 旧稳定版 | [`v0.3.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.3.0) | `1782417f4b05bb8abf657066f217453410128b92` | 旧版单公司部署（早期内核，不含上文通用版能力） |
 | 旧预览版 | [`v0.8.0-preview.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0-preview.3) | 解析并核验这个固定标签 | 通用版的早期预览（通用底座 `3b94d5fce13c`），仅供已装用户对照 |
 
-`v0.10.4` 未发布，保留原标签供核对。请使用 `v0.10.5`。
+`v0.10.4` 未发布，保留原标签供核对。请使用 `v0.11.0`。
 
 > [!WARNING]
 > **`v0.9.5` 及更早的版本请升级。** 有人开着网页没关，备份就会失败，还把整站停住；看不到成本和毛利的员工，能从别处问到；测试数据也可能写进账本。`v0.10.0` 都已修好。这里说的是成本和毛利，订单、收货单上的进货单价，仓管现在仍看得到。
@@ -130,7 +133,7 @@
 > 不要把它的 `origin` 改成新地址，否则安装器会以“来源不是官方公开仓”拒绝。
 > 改名后发布的固定版本起只认新地址 `kingcharleslzy-ai/bizhub-bos`。
 
-正式通用版 `v0.10.5` 的发布工作流先检查私有词，在全新 Ubuntu 24.04 上匿名拉取三件镜像，跑通冷装、九步业务流、备份恢复和
+正式通用版 `v0.11.0` 的发布工作流先检查私有词，在全新 Ubuntu 24.04 上匿名拉取三件镜像，跑通冷装、九步业务流、备份恢复和
 升级回退，再对校验和清单与镜像清单做 GitHub 制品证明。每套真实部署在客户数据进入前，仍须自行核验自己的 HTTPS 证书、域名或
 Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入方或装进已有的私有系统。
 
@@ -178,6 +181,8 @@ Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入
    一样是你自己用的钥匙：老板同意开始记账、你跑完 `restart --open-business` 以后，在服务器的代码目录里跑下面这行，`ubuntu` 换成你登录服务器的用户名：
    `sudo ./bizhubctl ai-access issue --owner ubuntu`
    钥匙直接存进那个用户的 `~/.config/bizhub/ai-token.secret`，屏幕上不显示。下面第 5、6 件都在服务器上带着它调 `http://127.0.0.1:8080`（请求头 `Authorization: token <文件里那一行>`），不要念出来，也不要贴进聊天。
+   临时钥匙不能看个人看板。`/api/message-platform/figures` 返回 403“请本人登录操作”不能判断是否开账。想核一笔应付，用 `GET /api/v2/document/Purchase%20Invoice/<单号>` 看已提交采购发票的 `outstanding_amount`。要查整家公司的欠款，在账本的“应付账款”（Accounts Payable）报表选公司和截止日期，需要时再按供应商筛选。不要拿列表头 100 张相加当余额。
+
    另一样是留给以后用的连接，不然新开的任务不认识这本账。不要自己去写 `~/.workbuddy/mcp.json`，写了界面也不刷新，他点不到“信任”。请老板自己贴，一次说一步：
    - 点左边“专家·技能·连接器” → “连接器” → 右上角“自定义连接器” → “添加 MCP”；
    - 把框里的字全选删掉，贴上这一行，点“保存”（你先看一眼 `mcp.json`，原来有别的连接就把它们并进这一行；不要写钥匙）：
@@ -186,14 +191,14 @@ Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入
 
    以后随便开个任务都能问“今天进的货付钱了没有”。电脑重启过、退出过 WorkBuddy，先说一句“帮我打开必知”，把加密通道接上再问。
 5. **开公司**：先问“从零开始记，还是把老账搬进来”。从零开始的，由你调 `POST /api/message-platform/opening/zero/preview`，把公司名和“不搬老账”念给老板，
-   他说“同意”后带同一个 `expected_preview_hash` 调 `/zero/apply`，再回读。税率这时不问、不改，不影响记账；自带的增值税模板是 17%，也没设成默认，等他要开票时先改成他的税率。搬老账的照技能第 5 步。
+   预览已显示 `already_confirmed` 就不用再办。显示 `ready` 且老板说“同意”后，带同一个 `expected_preview_hash` 调 `POST /api/message-platform/opening/zero/apply`。再用 `POST /api/message-platform/opening/zero/preview` 发送空对象 `{}`，看到 `already_confirmed` 就停，不重复提交。零期初不改税务规则。搬老账的照技能第 5 步。
 6. **录第一张进货单**：问齐供应商、货品、数量、单位、含税总额、日期、付没付，**再问两句：“这批货要不要算进库存”“卖的时候拆开卖吗，最小卖到什么单位，一箱有几个”**。
    新货品默认不算库存，记了账就改不回来，只能作废重开。要算的，先用 `create_document` 建 `Item`：`item_code`、`item_name` 照老板说的，库存单位 `stock_uom` 填他卖得最小的那个（账本里没有这个单位，比如“令”，就先建一个 `UOM`，再建货品），`item_group` 填 `Products`，`is_stock_item` 填 `1`；建完看返回里没有报错再往下，没建成也能记账，但库存不会加。
    **库存单位要一次选对**：整箱进、拆成包卖的，库存单位就用“包”，再填一箱几包（`uoms` 里加一行 `{"uom": "箱", "conversion_factor": 5}`，5 换成真的数），进货单位 `purchase_uom` 也填“箱”。这样进货照样按箱记，库存自己换成包；漏了进货单位，网页“采购下单”只能按包，换不成箱。
    记过账以后，账本不许再改这件货的库存单位，只能另建一件货品。
-   下面以**货已到、钱未付**为例。先查供应商和收货仓，缺供应商就核对全称后用 `create_document` 建 `Supplier`。先记下这家供应商的欠款和该仓该货品的库存。各步都在 `/api/v2/` 下做，日期、数量和单价换成实际值。
+   下面以**货已到、钱未付**为例。先查供应商和收货仓。缺供应商时，查 `Supplier Group` 中 `is_group=0` 的末级类别，让老板选一个，核对全称后用 `create_document` 建 `Supplier`，把所选类别填进 `supplier_group`。先记下这家供应商的欠款和该仓该货品的库存。各步都在 `/api/v2/` 下做，日期、数量和单价换成实际值。
 
-   1. 先为这笔进货生成一个唯一编号（UUID），和原单一起留好。把下面的 `<编号>` 换成它，重试沿用，另一笔进货才换新编号。用 `POST document/Purchase%20Invoice` 存应付草稿。单价 `rate` 用含税总额除以数量。另做收货单时，应付单不要勾“更新库存”。
+   1. **第一次发请求存草稿前**，为这笔进货生成唯一编号（UUID），和原单一起存到磁盘，确认能重新读出。把下面的 `<编号>` 换成它。超时或中断先按原编号查回两张单，重试沿用，另一笔进货才换新编号。用 `POST document/Purchase%20Invoice` 存应付草稿。单价 `rate` 用含税总额除以数量。另做收货单时，应付单不要勾“更新库存”。
       ```json
       {"bizhub_source_key": "purchase:<编号>:invoice", "supplier": "供应商全称",
        "set_posting_time": 1, "posting_date": "2027-01-05", "update_stock": 0,
@@ -221,14 +226,14 @@ codex plugin list --json
 <a id="fetch-release"></a>
 #### 取固定版本（新装、升级和助手共用）
 
-通过已批准的 SSH 会话，在目标服务器的终端里整段运行。会在主目录新建 `bizhub-bos-v0.10.5`，已有目录不会覆盖。先从官方取指定标签，断线或长时间没有进展会自动换到第三方加速站再试。只对这次下载使用兼容协议，不改全机设置。
+通过已批准的 SSH 会话，在目标服务器的终端里整段运行。会在主目录新建 `bizhub-bos-v0.11.0`，已有目录不会覆盖。先从官方取指定标签，断线或长时间没有进展会自动换到第三方加速站再试。只对这次下载使用兼容协议，不改全机设置。
 
-助手已从[官方发布页](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.5)核对过完整提交号的，把下方 `expected=''` 的引号里填上那 40 位，尤其适合服务器连不上 GitHub 的情况。自己照做可以留空，使用加速站前会向 GitHub 查询，核不准就停。不要从加速站取核对用的号码。
+助手已从[官方发布页](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.11.0)核对过完整提交号的，把下方 `expected=''` 的引号里填上那 40 位，尤其适合服务器连不上 GitHub 的情况。自己照做可以留空，使用加速站前会向 GitHub 查询，核不准就停。不要从加速站取核对用的号码。
 
 ```bash
-bash <<'BASH' && cd "$HOME/bizhub-bos-v0.10.5"
+bash <<'BASH' && cd "$HOME/bizhub-bos-v0.11.0"
 set -eu
-tag=v0.10.5
+tag=v0.11.0
 expected=''
 repo=kingcharleslzy-ai/bizhub-bos
 origin=https://github.com/$repo.git
@@ -266,7 +271,7 @@ exit 1
 BASH
 ```
 
-看到“已核对”后，确认打印的 40 位提交号与官方发布页一致，按[本版核验方法](../CHANGELOG.md#v0105)验签。没有“已核对”就停下，不在原目录继续。不要直接解压发布页的源码 ZIP，里面没有安装器需要的 Git 标签和官方来源。
+看到“已核对”后，确认打印的 40 位提交号与官方发布页一致，按[本版核验方法](../CHANGELOG.md#v0110)验签。没有“已核对”就停下，不在原目录继续。不要直接解压发布页的源码 ZIP，里面没有安装器需要的 Git 标签和官方来源。
 
 验签要用 GitHub 的命令行工具 `gh`。没装，或者版本太旧（Ubuntu 24.04 自带的那版就没有验签命令），也能继续：出计划和升级时安装器会改按固定摘要核对镜像，提示一句英文的 `falling back to pinned offline SHA-256 digests`，这是正常的。
 机器上还没有 Docker 的，Ubuntu 24.04 直接用系统自带的包装，国内源就下得动：
@@ -500,7 +505,7 @@ sudo ./bizhubctl restart --open-business --approve open-business:EXACT_PLAN_HASH
 办派给他的卡片；进不了成员和权限、系统设置、钥匙和连接、自动记账的开关。要把某一张停下来的单交给他：
 点开那一条，点“交给”后面写着他名字的那个按钮，他登录以后在“要你处理”里就看得到。
 
-**金额都按含税记**：进货、销售都按含税金额记账，专用发票上的进项税不单独分出来。
+**进货、销售按含税金额录入**。需要把增值税单独记的，由老板或系统管理员在“定制 → 规则”核对公司和税率，详见[增值税单独记](../plugins/bizhub-core/docs/generic-bos-kit/customization.md#增值税单独记)。
 
 **还不会自动记的**，收到了也不会记，请自己办：
 
@@ -525,7 +530,7 @@ sudo ./bizhubctl restart --open-business --approve open-business:EXACT_PLAN_HASH
 - **企业微信、飞书、钉钉**：点开那一家，两种建法任选。“扫码建”用手机扫一下、照手机上说的确认，机器人替你建好，编号和密钥自动存上，不用抄；
   扫不成的（比如公司规定不许这样建）用“自己建”，页面上一步一步写着去哪点、抄哪两样。
 
-接好后那一页会写连上了没有；平台不认，会把平台的原话写出来。接好先自己发一张样例单试试：v0.10.1 到 v0.10.5 发版前没有再拿真手机从微信群、飞书发过；企业微信、飞书、钉钉上一次用真手机发、收到并记上，是 v0.10.0 发版前。
+接好后那一页会写连上了没有；平台不认，会把平台的原话写出来。接好先自己发一张样例单试试：v0.10.1 到 v0.11.0 发版前没有再拿真手机从微信群、飞书发过；企业微信、飞书、钉钉上一次用真手机发、收到并记上，是 v0.10.0 发版前。
 
 **接通以后怎么用**，那一页也写着：
 

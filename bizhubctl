@@ -62,7 +62,7 @@ def _load_toml(text: str) -> dict[str, Any]:
     return tomllib.loads(text)
 
 
-VERSION = "0.10.5"
+VERSION = "0.11.0"
 COMPOSE_PROJECT = "bizhub"
 RUNTIME_CONTAINER = "bizhub-runtime"
 EDGE_CONTAINER = "bizhub-edge"
@@ -76,7 +76,7 @@ INGRESS_ROLES = ("collector",)
 PUBLIC_REPOSITORY = "kingcharleslzy-ai/bizhub-bos"
 # The reviewed manifest bytes (including this repository's public image workflow,
 # run, attempt and SHA), pinned together with the three public image pins.
-REVIEWED_MANIFEST_SHA256 = "2f0233085e287dfd0d7253e15b8362176f06452ba8f72747999c91827dd36972"
+REVIEWED_MANIFEST_SHA256 = "aeb78054ad65fced49eb32a792ebfb6a879dd894d7bbcd3838b8657b013d81ff"
 CLOUD_DUTY_TRACKS = ("off", "agno_api")
 MODEL_KEYS = ("DEEPSEEK_API_KEY", "KIMI_CODE_API_KEY", "DASHSCOPE_API_KEY", "SUPERVISOR_CLIPROXY_API_KEY")
 MODEL_ENV_VARS = (*MODEL_KEYS, "KIMI_CODE_BASE_URL", "SUPERVISOR_CLIPROXY_BASE_URL", "BIZHUB_AGENT_MODEL", "BIZHUB_AGENT_VISUAL_MODEL")
@@ -112,15 +112,15 @@ REQUIRED_SERVICES = (
 
 # Pinned immutable public container images (updated together with install/bootstrap.yaml).
 PINNED_IMAGES: dict[str, str] = {
-    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:fedb688f3ac471c8b89da2d436dd00f023aa2ab7cd94ebb6204ad7f03e38c6bc",
-    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:d68a329887c19e0028dc7bf1c249fb11a16b1c6a3ab061e278276b113af29e5c",
-    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:bec746f75952b1b9f9f40c374ce57c486cefb1e517be3c939ca6bbf20c1374f5",
+    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:80d5df57306ce6253c75b7b983dc01c29dedcfd53eddaf2c33b1e4a5b748d8a4",
+    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:0603f5937c6159ea5f5adec670af51adb1cffc5997bcb9d45157c610a8f37906",
+    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:8bf6a95747a7efec4e733cc7f37ee21e055f9bc933637219e45c66e104f18d27",
     "mariadb": "mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24",
     "redis": "redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881",
 }
 # Registry releases pull every image by digest; archive bundles stay empty.
 IMAGE_BUNDLES: dict[str, dict[str, str]] = {}
-CORE_SOURCE_COMMIT = "9477a32c8b6fef9fbe9b36862b4a9010cdcacdb0"
+CORE_SOURCE_COMMIT = "0df2c46f5fbfafa3bbae64206673622e63b67146"
 # Registry-transport manifests may only name these repositories, each pinned by
 # "@" plus the manifest's own OCI digest; never a tag or another repository.
 REGISTRY_REPOSITORIES = {
@@ -1500,6 +1500,7 @@ def _run_erpnext_bootstrap(
             "run", "--rm", "-T", "--no-deps",
             "-v", f"{bootstrap_script}:/tmp/erpnext_bootstrap.py:ro",
             "-v", f"{bootstrap_script.parent / 'service_access.py'}:/tmp/service_access.py:ro",
+            "-v", f"{repository_root()}/core/erpnext_apps/bizhub_erp/skills/customize/catalog.json:/tmp/customize-catalog.json:ro",
             *(["-v", f"{spec.pop('restore_dir')}:/recovery:rw"] if "restore_dir" in spec else []),
             "--entrypoint", "/home/frappe/frappe-bench/env/bin/python",
             "erp-backend", "/tmp/erpnext_bootstrap.py",
@@ -5243,6 +5244,11 @@ def set_profile_command(args: argparse.Namespace) -> dict[str, Any]:
     if profile_path.is_symlink() or not profile_path.is_file() or not (0 < profile_path.stat().st_size <= 256 * 1024):
         raise ValueError("profile JSON must be a regular file between 1 byte and 256 KiB")
     patch = validate_profile_pack(json.loads(profile_path.read_text(encoding="utf-8"), parse_constant=reject_json_constant), allow_null_patch=True)
+    if "customViews" in patch:
+        config = json.loads(site_config(state).read_bytes())
+        old = (config.get("bizhub_profile_pack") or {}).get("customViews") or []
+        if [v for v in patch["customViews"] or [] if "layout" in v] != [v for v in old if "layout" in v]:
+            raise ValueError("站内页面请在客户应用里改，试装后再切换")
     return _run_erpnext_bootstrap({"action": "set_profile", "site": state["instance"]["erpnext_site"], "patch": patch}, redact=[], timeout=180)
 
 
@@ -5413,6 +5419,7 @@ class _EphemeralErpStack:
                 "run", "--rm", "-T", "--no-deps",
                 "-v", f"{bootstrap_script}:/tmp/erpnext_bootstrap.py:ro",
                 "-v", f"{bootstrap_script.parent / 'service_access.py'}:/tmp/service_access.py:ro",
+                "-v", f"{repository_root()}/core/erpnext_apps/bizhub_erp/skills/customize/catalog.json:/tmp/customize-catalog.json:ro",
                 *(["-v", f"{restore_dir}:/recovery:rw"] if restore_dir is not None else []),
                 "--entrypoint", "/home/frappe/frappe-bench/env/bin/python", "erp", "/tmp/erpnext_bootstrap.py",
             ),
@@ -5421,6 +5428,9 @@ class _EphemeralErpStack:
         if proc.returncode != 0:
             if expose_detail:
                 detail = _scrub_secrets((proc.stderr or proc.stdout or f"exit {proc.returncode}").strip(), [self.db_root_password])
+                if spec.get("action") == "smoke_test_custom_pack":
+                    if errors := re.findall(r"^ValueError: (.+)$", detail, re.M):
+                        raise ValueError(errors[-1])
                 raise RuntimeError(f"ephemeral {spec.get('action', 'bootstrap')} failed: {detail[-2500:]}")
             kind = re.findall(r"^([\w.]+(?:Error|Exception)):", proc.stderr, re.M)
             raise RuntimeError(f"ephemeral {spec.get('action', 'bootstrap')} failed ({kind[-1] if kind else proc.returncode})")
@@ -5623,7 +5633,7 @@ def validate_customer_pack_dir(pack_dir: Path) -> dict[str, Any]:
     rel_map = {rel.as_posix(): full for rel, full in entries}
     for req in ("pyproject.toml", "profile_pack.json", "customer_pack/__init__.py", "customer_pack/hooks.py", "customer_pack/modules.txt"):
         if req not in rel_map:
-            raise ValueError(f"customer-pack missing required file: {req}")
+            raise ValueError(f"客户应用目录 {pack_dir} 缺少 {req}，请从同版示例补齐，--pack-dir 要指向含 profile_pack.json 的目录")
 
     total_bytes = 0
     pack_hasher = hashlib.sha256()
@@ -5695,8 +5705,13 @@ def validate_customer_pack_dir(pack_dir: Path) -> dict[str, Any]:
     if not modules:
         raise ValueError("customer_pack/modules.txt must declare at least one module")
 
-    profile_pack = validate_profile_pack(json.loads(rel_map["profile_pack.json"].read_text(encoding="utf-8"), parse_constant=reject_json_constant))
+    try:
+        profile_pack = validate_profile_pack(json.loads(rel_map["profile_pack.json"].read_text(encoding="utf-8"), parse_constant=reject_json_constant))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"profile_pack.json 第 {exc.lineno} 行第 {exc.colno} 列附近请检查双引号、逗号和括号") from exc
     for view in profile_pack.get("customViews") or []:
+        if "layout" in view:  # 站内页已按定制目录验过，网页由必知提供。
+            continue
         route_rel = str(view["route_path"]).lstrip("/")
         if f"customer_pack/www/{route_rel}.html" not in rel_map and f"customer_pack/www/{route_rel}/index.html" not in rel_map:
             raise ValueError(f"customViews route_path {view['route_path']} has no matching template")
@@ -6362,7 +6377,10 @@ def main() -> None:
         failed = {"status": "failed", "error": detail}
         if locks and (state := current_state() or {}).get("status") in INTERRUPTED_STATUSES:
             failed["next_step"] = interrupted_help(state)
-        emit(failed)
+        if args.command == "custom" and isinstance(exc, ValueError) and sys.stdout.isatty() and "next_step" not in failed:
+            print(detail, file=sys.stderr)
+        else:
+            emit(failed)
         raise SystemExit(2) from None
 
 

@@ -1,5 +1,40 @@
 # Changelog
 
+## v0.11.0
+
+**单据、库存和税票**
+
+- 改错和重投会先核对原单。退货和委外在途按同一套记录计算，提炉时可以一次登记，盘点只记净差。
+- 一般纳税人可以在「定制 → 规则」按公司开启分税。收货按净价入库，取得专票后再转税，仍可手工录单。进项、销项科目不齐时，备用科目只认“应交增值税”。没找到会提示先设置。
+- 合并重复的往来单位前可以预览影响。报表减少重复读取，再次打开页面会先显示已有内容，随后更新。待审卡把要补的内容和答复放在一起。
+
+**账号和客户自助加页**
+
+- 新建团队成员按岗位包分配角色。升级后，请核对旧账号权限和自定义岗位包，按原有税务规则试一张单。没有开启分税的公司保持原设置。
+- [客户给自己加一页](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.11.0/plugins/bizhub-core/docs/generic-bos-kit/customization.md)提供“发货与未收”示例。可以先在副本试装，再切换到原站。菜单和原单沿用登录人的权限。
+
+**安装与升级**
+
+- [安装说明](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.11.0/docs/install.md)分开列出安装包标签和镜像底座号，补充从零开账、首单录入和样板下载说明。安装时使用本版标签，底座号只作核对。
+- 从 v0.10.5 [升级](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.11.0/docs/operations.md#generic-upgrade)时，保留旧目录，在新目录核对校验和，按计划升级。需要短暂停写，请先告知正在录单的同事。
+
+安装器使用[官方托管机构建的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/53213274607)，对应本仓提交 `0df2c46f5fbfafa3bbae64206673622e63b67146`。镜像地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `aeb78054ad65fced49eb32a792ebfb6a879dd894d7bbcd3838b8657b013d81ff`。
+
+**核验方法**
+
+在官方仓库的固定版本目录中运行。两份证明都应来自发布标签对应的提交。
+
+```bash
+git checkout --detach refs/tags/v0.11.0 &&
+python3 scripts/verify_checksums.py &&
+gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.11.0 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners &&
+gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.11.0 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
+```
+
 ## v0.10.5
 
 **收款、付款和改单**

@@ -296,6 +296,124 @@ BLOCK_NAME_RE = re.compile(r"[a-z][a-z0-9_.]{0,63}")
 HR_BLOCK = "hr"
 
 
+def _page_catalog():
+    # 目录随底座原样发布，外部助手、安装机和临时试装容器看同一份。
+    here = Path(__file__).resolve()
+    path = (here.with_name("customize-catalog.json") if here.parent == Path("/tmp") else
+            here.parents[1] / "core/erpnext_apps/bizhub_erp/skills/customize/catalog.json")
+    catalog = json.loads(path.read_text(encoding="utf-8")).get("pages") if path.is_file() else None
+    if not catalog or not catalog.get("groups"):
+        raise ValueError("这个版本的定制目录还没有站内页面，请先升级底座和安装器")
+    return catalog
+
+
+def _validate_page(view: dict, seen_ids: set, seen_routes: set) -> None:
+    catalog = _page_catalog()
+    vid, route, nav = view["view_id"], view["route_path"], view["nav"]
+    where = ""
+
+    def check(ok, reason):
+        if not ok:
+            raise ValueError(f"站内页 {vid!r} {where}：{reason}")
+
+    def keys(item, expected):
+        missing, extra = expected - item.keys(), item.keys() - expected
+        if missing:
+            hint = ("status 填状态栏名，stages 按顺序列出状态原值" if {"status", "stages"} & missing
+                    else "params 固定填 []" if "params" in missing else "请按示例补齐")
+            check(False, "缺少 " + "、".join(sorted(missing)) + "，" + hint)
+        check(not extra, "请去掉多余的 " + "、".join(sorted(extra)))
+
+    def field(v):
+        return isinstance(v, str) and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]{0,139}", v) and v not in ("constructor", "prototype")
+
+    def text(v):
+        return isinstance(v, str) and v == v.strip() and re.fullmatch(r"[\w .·（）/，、％%+—-]{1,100}", v)
+
+    def literal(v):
+        return isinstance(v, (int, float)) or (isinstance(v, str) and (v in catalog["variables"] or text(v)))
+
+    def condition(v):
+        if not isinstance(v, list):
+            return literal(v)
+        if len(v) != 2 or v[0] not in catalog["operators"]:
+            return False
+        op, arg = v
+        if op in ("in", "between"):
+            return isinstance(arg, list) and arg and (op != "between" or len(arg) == 2) and all(map(literal, arg))
+        return literal(arg)
+
+    check(isinstance(vid, str) and re.fullmatch(r"[a-z][a-z0-9._-]{1,79}", vid) and vid not in seen_ids,
+          "view_id 要唯一，2 到 80 位，小写字母开头，可带数字、点、下划线或短横线")
+    check(isinstance(route, str) and re.fullmatch(r"/pages/[a-z][a-z0-9-]{0,63}", route) and route not in seen_routes,
+          "route_path 不能重复，填 /pages/ 加小写字母开头的短名，最多 64 位，可带数字和短横线")
+    check(text(view["title"]) and len(view["title"]) <= 80, "title 请填 1 到 80 个普通文字")
+    check(isinstance(nav, dict), 'nav 请填 {"group":"业务","label":"发货与未收"}')
+    keys(nav, {"group", "label"})
+    check(nav["group"] in catalog["groups"], "nav.group 只能填 " + "、".join(catalog["groups"]))
+    check(text(nav["label"]) and len(nav["label"]) <= 40, "nav.label 请填 1 到 40 个普通文字")
+    perms = view["permissions"]
+    if isinstance(perms, str):
+        view["permissions"] = perms = [perms]
+    check(isinstance(perms, list) and len(perms) == 1 and perms[0] in catalog["permissions"]
+          and perms[0] in KNOWN_VIEW_PERMISSIONS, "permissions 只选一项：" + "、".join(catalog["permissions"]))
+    layout, columns, sources = view["layout"], view["columns"], view["sources"]
+    check(isinstance(layout, str) and layout in catalog["layouts"], "layout 请选择 " + "、".join(catalog["layouts"]))
+    check(isinstance(columns, list) and 1 <= len(columns) <= 12, "columns 请填 1 到 12 个数值列")
+    check(layout != "大屏" or len(columns) == 4, "大屏的 columns 需要四列")
+    check(isinstance(sources, list) and 1 <= len(sources) <= 16, "sources 请填 1 到 16 个来源")
+    ids = set()
+    for i, src in enumerate(sources, 1):
+        where = f"第 {i} 个来源"
+        check(isinstance(src, dict) and src.get("kind") in ("list", "report"), "kind 请填 list 或 report")
+        kind = src["kind"]
+        required = set(catalog["source"]) | set(catalog[kind])
+        if layout == "在制队列":
+            required.update(("status", "stages"))
+        keys(src, required)
+        if layout == "在制队列":
+            stages = src["stages"]
+            check(field(src["status"]), "status 请填状态栏名")
+            check(isinstance(stages, list) and stages and all(map(text, stages)) and len(stages) == len(set(stages)),
+                  "stages 请按展示顺序列出不重复的状态原值，如 [\"Open\", \"Closed\"]")
+        check(src["params"] == [], "params 固定填 []，筛选写进 filters")
+        check(field(src["id"]) and src["id"] not in ids, "id 用不重复的英文字母开头代号，可带数字、下划线")
+        ids.add(src["id"])
+        for name in ("title", "doctype"):
+            check(text(src[name]), f"{name} 请填非空名称，例如 发货 或 Delivery Note")
+        for name in ("group", "date"):
+            check(field(src[name]), f"{name} 请填栏名，英文字母开头，可带数字、下划线")
+        check(isinstance(src["filters"], dict), "filters 请用大括号填写筛选")
+        for k, v in src["filters"].items():
+            check(field(k) and condition(v), f"filters.{k} 请填常量或 [运算符, 值]，可用 " + "、".join(catalog["operators"]))
+        check(src["filters"].get("company", "$company" if kind == "report" else None) == "$company",
+              'filters.company 请填 "$company"')
+        if kind == "list":
+            fields = src["fields"]
+            check(isinstance(fields, list) and all(map(field, fields)) and len(set(fields)) == len(fields),
+                  "fields 请列出不重复的原单栏名，不能写公式")
+            for key in ("order_by", "limit"):
+                check(src[key] == catalog[kind][key], f"{key} 请填 {catalog[kind][key]}，页面会读完全部分页")
+        else:
+            check(text(src["report_name"]), "report_name 请填已安装的明细报表名")
+            check(field(src["document"]), "document 请填原单号栏名")
+    for i, col in enumerate(columns, 1):
+        where = f"第 {i} 列"
+        check(isinstance(col, dict), "用大括号填写 source、field、label、unit")
+        keys(col, set(catalog["column"]))
+        check(field(col["source"]) and col["source"] in ids, "source 请选择 " + "、".join(sorted(ids)))
+        check(field(col["field"]), "field 请填数值栏名")
+        check(text(col["label"]), "label 请填列名")
+        check(text(col["unit"]), "unit 请填单位，如 件、千克、CNY 或 元")
+    for src in sources:
+        where = f"来源 {src['id']}"
+        used = {col["field"] for col in columns if col["source"] == src["id"]}
+        check(used, "请至少给一列的 source 填这个来源的 id")
+        if src["kind"] == "list":
+            required = {"name", src["group"], src["date"], src.get("status", "name")} | used
+            check(set(src["fields"]) == required, "fields 需要这些栏且只填这些：" + "、".join(sorted(required)))
+
+
 def validate_profile_pack(data: object, *, allow_null_patch: bool = False) -> dict[str, object]:
     """Concise pure-data check rejecting credentials and runtime control flags."""
     if not isinstance(data, dict) or len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > 256 * 1024:
@@ -313,8 +431,16 @@ def validate_profile_pack(data: object, *, allow_null_patch: bool = False) -> di
                     raise ValueError(f"forbidden secret or internal state key in profile pack: {key}")
                 if PROFILE_SECRET_RE.search(key):
                     raise ValueError("secret material rejected in profile pack")
-                if val is None and allow_null_patch:
-                    continue
+                if val is None:
+                    if allow_null_patch:
+                        continue
+                    raise ValueError(f"{key} 不能填 null，请填上内容或删掉可选项")
+                if depth == 0 and key != "customViews" and (
+                    collapsed == "customviews" or isinstance(val, list) and any(
+                        isinstance(row, dict) and ("route_path" in row or "layout" in row) for row in val
+                    )
+                ):
+                    raise ValueError(f"请把 {key} 里的页面放进顶层 customViews 数组，不要覆盖原有页面")
                 check_node(val, depth + 1)
         elif isinstance(node, list):
             if len(node) > 512 or any(item is None for item in node):
@@ -331,6 +457,8 @@ def validate_profile_pack(data: object, *, allow_null_patch: bool = False) -> di
             raise ValueError("unsupported profile pack value")
 
     check_node(data, 0)
+    if "layout" in data or "route_path" in data:
+        raise ValueError('profile_pack.json 要把整页放在 {"customViews": [ ... ]} 里面')
     custom_fields = data.get("customFormFields")
     if custom_fields is not None:
         if not isinstance(custom_fields, dict):
@@ -354,26 +482,34 @@ def validate_profile_pack(data: object, *, allow_null_patch: bool = False) -> di
     views = data.get("customViews")
     if views is not None:
         if not isinstance(views, list) or len(views) > 64:
-            raise ValueError("customViews must be a list of <= 64 views")
+            raise ValueError("customViews 请用方括号列出页面，最多 64 页")
         seen_ids, seen_routes = set(), set()
         req_keys = {"view_id", "title", "route_path", "nav", "permissions", "sources"}
         allowed_keys = req_keys | {"description", "aliases", "hints"}
-        for entry in views:
-            if not isinstance(entry, dict) or not (req_keys <= set(entry) <= allowed_keys):
-                raise ValueError("invalid customViews entry keys")
+        for index, entry in enumerate(views, 1):
+            page = isinstance(entry, dict) and ("layout" in entry or "columns" in entry or str(entry.get("route_path")).startswith("/pages/"))
+            keys = req_keys | {"layout", "columns"} if page else req_keys
+            if not isinstance(entry, dict) or not (keys <= set(entry) <= (keys if page else allowed_keys)):
+                raise ValueError(f"customViews 第 {index} 页请用大括号填写，核对缺少或多填的项：" +
+                                 "、".join(sorted(set(entry) ^ keys if isinstance(entry, dict) else keys)))
             vid, route, title = entry["view_id"], entry["route_path"], entry["title"]
+            if page:
+                _validate_page(entry, seen_ids, seen_routes)
+                seen_ids.add(vid)
+                seen_routes.add(route)
+                continue
             nav, perms, sources = entry["nav"], entry["permissions"], entry["sources"]
             if (not isinstance(vid, str) or not re.fullmatch(r"^[a-z][a-z0-9._-]{1,79}$", vid) or vid in seen_ids
                     or not isinstance(title, str) or not (1 <= len(title.strip()) <= 80)
                     or not isinstance(route, str) or ".." in route or "//" in route or route in seen_routes
                     or not re.fullmatch(r"^/ext/[A-Za-z0-9][A-Za-z0-9_-]*(?:/[A-Za-z0-9][A-Za-z0-9_-]*){0,3}$", route)
-                    or not isinstance(nav, dict) or nav.get("group") not in {"日常", "业务", "系统"}
+                    or not isinstance(nav, dict) or nav.get("group") not in ("日常", "业务", "系统")
                     or not isinstance(nav.get("label"), str) or not (1 <= len(nav["label"].strip()) <= 40)
-                    or not isinstance(perms, list) or not perms or not set(perms) <= KNOWN_VIEW_PERMISSIONS
+                    or not isinstance(perms, list) or not perms or not all(isinstance(p, str) for p in perms) or not set(perms) <= KNOWN_VIEW_PERMISSIONS
                     or not isinstance(sources, list) or not (1 <= len(sources) <= 16)):
                 raise ValueError(f"invalid customViews definition: {vid!r}")
             for src in sources:
-                if (not isinstance(src, dict) or src.get("kind") not in {"report", "list"}
+                if (not isinstance(src, dict) or src.get("kind") not in ("report", "list")
                         or not isinstance(src.get("id"), str) or not isinstance(src.get("title"), str)
                         or not isinstance(src.get("filters"), dict) or not isinstance(src.get("params"), list)
                         or (src["kind"] == "report" and not str(src.get("report_name") or "").strip())
@@ -1210,24 +1346,17 @@ PROPERTY_SETTER_EXPORT_KEYS = (
     "doctype_or_field", "doc_type", "field_name", "row_name",
     "property", "property_type", "value", "default_value",
 )
-PROTECTED_REPORT_COST_FIELDS = frozenset({
-    "buying_amount", "cost", "gross_profit", "gross_profit_percent", "incoming_rate",
-    "last_purchase_rate", "standard_rate", "total_cost", "valuation_rate",
-})
-COST_REPORT_ALLOWED_ROLES = frozenset({
-    "System Manager", "Accounts Manager", "Accounts User", "BizHub 所有者",
-    "Sales Manager", "Purchase Manager", "Stock Manager", "Manufacturing Manager",
-    "BizHub 只读查询",
-})
 
 
 def validate_custom_report_cost_roles(report_name: str, columns: list[object], report_roles: list[str]) -> None:
-    exposed = sorted({fname for col in (columns or []) if (fname := (str(col.get("fieldname") or "") if isinstance(col, dict) else str(col).split(":", 1)[0]).strip()) in PROTECTED_REPORT_COST_FIELDS})
+    policy = _page_catalog()
+    exposed = sorted({fname for col in (columns or []) if (fname := (str(col.get("fieldname") or "") if isinstance(col, dict) else str(col).split(":", 1)[0]).strip()) in policy["cost_fields"]})
     if not exposed:
         return
     cleaned = {str(r).strip() for r in (report_roles or []) if str(r).strip()}
-    if not cleaned or (unauthorized := sorted(cleaned - COST_REPORT_ALLOWED_ROLES)):
-        raise RuntimeError(f"custom report {report_name} exposes cost/margin fields ({', '.join(exposed)}) to non-finance/entry roles: {', '.join(unauthorized) if cleaned else '<unrestricted>'}")
+    if not cleaned or (unauthorized := sorted(cleaned.difference(policy["cost_roles"]))):
+        reason = "还没有限制岗位" if not cleaned else "请移除岗位 " + "、".join(unauthorized)
+        raise RuntimeError(f"报表 {report_name} 的成本或毛利栏（{'、'.join(exposed)}）只供限权岗位查看，{reason}（non-finance/entry roles）")
 NON_COLUMN_FIELDTYPES = frozenset({
     "Section Break", "Column Break", "Tab Break", "HTML", "Button", "Image", "Fold", "Heading",
     "Table", "Table MultiSelect",
@@ -1500,6 +1629,100 @@ def verify_closed_pre_traffic(spec: dict[str, object]) -> dict[str, object]:
         frappe.destroy()
 
 
+def _try_report(frappe, query_report, name, filters):
+    if not frappe.db.exists("Report", name):
+        raise ValueError(f"找不到报表 {name}")
+    def run():
+        return query_report.run(name, filters=filters, ignore_prepared_report=True, are_default_filters=False)
+    out = run()
+    if not isinstance(out, dict) or "columns" not in out or "result" not in out:
+        raise RuntimeError(f"报表 {name} 没有直接返回列和明细")
+    roles = [r.role for r in frappe.get_doc("Report", name).roles or [] if r.role]
+    validate_custom_report_cost_roles(name, out["columns"], roles)
+    frappe.set_user("Guest")
+    try:
+        run()
+    except frappe.PermissionError:
+        return out
+    raise RuntimeError(f"访客也能看报表 {name}，请改用受限来源")
+
+
+def _try_page(frappe, query_report, view, company, user):
+    from bizhub_erp.customize import page_issue
+
+    frappe.set_user(user)
+    if problem := page_issue(view, company):
+        raise ValueError(f"站内页 {view['title']}：{problem}")
+    today = frappe.utils.today()
+    variables = {"$company": company, "$month_start": today[:8] + "01", "$today": today,
+                 "$this_year": int(today[:4]), "$user": user}
+
+    def fill(value):
+        return [fill(x) for x in value] if isinstance(value, list) else variables.get(value, value)
+
+    for src in view["sources"]:
+        frappe.set_user(user)
+        dt = src["doctype"]
+        label = f"站内页 {view['title']} 的 {src['title']}"
+        filters = {k: fill(v) for k, v in src["filters"].items()}
+        if src["kind"] == "list":
+            meta = frappe.get_meta(dt)
+            options = {f.fieldname: f.options for f in meta.fields if f.fieldtype == "Currency"}
+            fields = {f.fieldname: f.fieldtype for f in meta.fields}
+            fields.update(name="Data", docstatus="Int", creation="Datetime", modified="Datetime", owner="Data")
+            required = set(src["fields"]) | set(filters)
+            if meta.istable or meta.issingle or meta.is_virtual:
+                raise ValueError(f"{label} 的 doctype 请选择普通单据")
+            if missing := required - fields.keys():
+                raise ValueError(f"{label} 请按 {dt} 的原栏名改 fields 或 filters：" + "、".join(sorted(missing)))
+            if "status" in src and fields[src["status"]] == "Select":
+                # 只核本栏允许的选项；筛选可能有意限定阶段，没出现的状态不强求全列。
+                stages = (meta.get_field(src["status"]).options or "").splitlines()
+                if stages and not set(src["stages"]).issubset(stages):
+                    raise ValueError(f"{label} 的 stages 请按 {src['status']} 原值填写，可选：" + "、".join(filter(None, stages)))
+            frappe.get_list(dt, fields=src["fields"], filters=filters, order_by=src["order_by"], limit_page_length=1)
+        else:
+            result = _try_report(frappe, query_report, src["report_name"], {"company": company, **filters})
+            if not isinstance(result["result"], list) or not result["columns"]:
+                raise ValueError(f"{label} 请换能直接读到原单明细的报表")
+            columns = [c for c in result["columns"] if isinstance(c, dict) and c.get("fieldname")]
+            fields = {c["fieldname"]: c.get("fieldtype") for c in columns}
+            options = {c["fieldname"]: c.get("options") for c in columns if c.get("fieldtype") == "Currency"}
+            for key in ("group", "date", "document", "status"):
+                if key in src and src[key] not in fields:
+                    raise ValueError(f"{label} 的 {key} 请填报表返回的栏名，找不到 {src[key]}")
+            link = next(c for c in result["columns"] if isinstance(c, dict) and c.get("fieldname") == src["document"])
+            if not ((link.get("fieldtype") == "Link" and link.get("options") == dt)
+                    or (link.get("fieldtype") == "Dynamic Link" and link.get("options") in fields)):
+                raise ValueError(f"{label} 原单号栏要能链接到所选单据")
+        frappe.set_user("Guest")
+        if frappe.has_permission(dt, "read"):
+            raise ValueError(f"{label} 访客也能查看，请改用受限来源")
+        if fields.get(src["date"]) not in ("Date", "Datetime"):
+            raise ValueError(f"{label} 的 date 请换成日期栏，当前填了 {src['date']}")
+        for col in view["columns"]:
+            if col["source"] != src["id"]:
+                continue
+            key, unit = col["field"], col["unit"]
+            if fields.get(key) == "Currency":
+                # 隔离试装没有客户原单。按栏位的币种设置和明确的筛选来核，不能拿公司本币冒充外币。
+                ref = options[key]
+                if not ref or ref == "Company:company:default_currency":
+                    currency = frappe.get_cached_value("Company", company, "default_currency")
+                elif re.fullmatch("[A-Z]{3}", ref):
+                    currency = ref
+                else:
+                    currency = filters.get(ref)
+                    if isinstance(currency, list) and currency[0] == "=":
+                        currency = currency[1]
+                    if not isinstance(currency, str) or not re.fullmatch("[A-Z]{3}", currency):
+                        raise ValueError(f"{label} 的 {key} 按 {ref} 计价，请在 filters 用 {ref} 限定一个币种，并把 unit 填成相同代码")
+                if unit != currency and not (currency == "CNY" and unit == "元"):
+                    raise ValueError(f"{label} 的 {key} 是 {currency} 金额，unit 请填 {currency}，当前填了 {unit}")
+            if fields.get(key) not in ("Currency", "Int", "Float", "Long Int"):
+                raise ValueError(f"{label} 的 field 请换成金额或数值栏，当前填了 {key}")
+
+
 def smoke_test_custom_pack(spec: dict[str, object]) -> dict[str, object]:
     import frappe
     from frappe.desk import query_report
@@ -1653,36 +1876,25 @@ def smoke_test_custom_pack(spec: dict[str, object]) -> dict[str, object]:
             modules = [m.strip() for m in (app_path / "modules.txt").read_text(encoding="utf-8").splitlines() if m.strip()]
             custom_doctypes = frappe.get_all("DocType", filters={"module": ["in", modules]}, pluck="name") if modules else []
             report_names = set(frappe.get_all("Report", filters={"module": ["in", modules], "disabled": 0}, pluck="name") or []) if modules else set()
-            for view in validated_pack.get("customViews") or []:  # type: ignore[attr-defined]
-                for src in view.get("sources") or []:
-                    if src.get("kind") == "report":
-                        rname = src["report_name"]
-                        if not frappe.db.exists("Report", rname):
-                            raise RuntimeError(f"customViews references missing Report: {rname}")
-                        report_names.add(rname)
-
+            views = validated_pack.get("customViews") or []
+            report_names.update(src["report_name"] for v in views if "layout" not in v
+                                for src in v["sources"] if src["kind"] == "report")
             for rname in sorted(report_names):
                 frappe.set_user(smoke_user)
-                out = query_report.run(rname, filters={"company": company}, ignore_prepared_report=True, are_default_filters=False)
-                if not isinstance(out, dict) or "columns" not in out or "result" not in out:
-                    raise RuntimeError(f"custom report {rname} did not return columns and result synchronously")
-                report_roles = [str(r.role) for r in (frappe.get_doc("Report", rname).roles or []) if getattr(r, "role", None)]
-                validate_custom_report_cost_roles(rname, out.get("columns") or [], report_roles)
-                frappe.set_user("Guest")
-                try:
-                    query_report.run(rname, filters={"company": company}, ignore_prepared_report=True, are_default_filters=False)
-                except frappe.PermissionError:
-                    pass
+                _try_report(frappe, query_report, rname, {"company": company})
+
+            for view in views:
+                if "layout" not in view:
+                    routes.add(view["route_path"])
                 else:
-                    raise RuntimeError(f"custom report {rname} did not enforce PermissionError against Guest")
+                    _try_page(frappe, query_report, view, company, smoke_user)
+                    report_names.update(src["report_name"] for src in view["sources"] if src["kind"] == "report")
 
             www_ext = app_path / "www/ext"
             if www_ext.is_dir():
                 for html_file in sorted(www_ext.rglob("*.html")):
                     rel = html_file.relative_to(app_path / "www").with_suffix("").as_posix()
                     routes.add("/" + (rel[: -len("/index")] if rel.endswith("/index") else rel))
-            for view in validated_pack.get("customViews") or []:  # type: ignore[attr-defined]
-                routes.add(view["route_path"])
 
             inline_script_re = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>", re.I)
             for route in sorted(routes):
