@@ -114,7 +114,8 @@ async def _write_natively(db: AsyncSession, erp: Any, work: Callable[[Any], T]) 
     return result
 
 
-async def merge_unit_into(db: AsyncSession, *, unit_id: int, target: str, reviewer: str, note: str) -> dict[str, Any]:
+async def merge_unit_into(db: AsyncSession, *, unit_id: int, target: str, reviewer: str, note: str,
+                          expect: dict | None = None) -> dict[str, Any]:
     """单位合并或挪身份：把主档单位 ``unit_id`` 所在的原生单位并进原生单位 ``target``（见 ``erpnext_unit_merge``）。
 
     单位就是 ERPNext 原生单位；预演（只预览）时 ERPNext 只算不存。"""
@@ -123,7 +124,7 @@ async def merge_unit_into(db: AsyncSession, *, unit_id: int, target: str, review
 
     async with _full_history_erp("full_history_writer") as erp:
         return await merge_unit(erp, unit_id=int(unit_id), target_name=target, note=f"{note}（{reviewer}）",
-                                preview=is_preview_only())
+                                preview=expect is None or is_preview_only(), expect=expect)
 
 
 _ENTITY_TABLES = {"party": "business_parties", "product": "products", "unit": "measurement_units",

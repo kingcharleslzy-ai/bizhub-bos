@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import { clearReadState } from '@/clientState'
 import { computed, inject, ref, type Ref } from 'vue'
 import { Bell, ChevronLeft } from '@lucide/vue'
 import { Button, PageHeaderBase, Switch, TabButtons } from 'frappe-ui'
+import { readNotice, retryFailedReads } from '@bizhub-shared/composables/useReadResource'
+import { snapshotClock } from '@bizhub-shared/snapshotFreshness'
 import { useMobileBoard } from './mobileRead'
 import MobileDeviceLogin from '@/components/mobile/MobileDeviceLogin.vue'
 import MobileSheet from '@/components/mobile/MobileSheet.vue'
@@ -20,7 +23,9 @@ const { board, ready, asks, readAll } = useMobileBoard()
 const reduced = inject<Ref<boolean>>('mobile-reduced')!
 const showBell = computed(() => (!props.back || props.runs != null) && canAccessPath('/mobile/todo') && board.value)
 const askCount = computed(() => asks.value.length)
+const shownAt = computed(() => readNotice.value ? snapshotClock(new Date(readNotice.value.at)) : props.readAt)
 function refresh() {
+  if (readNotice.value?.failed && !props.readFailed) return retryFailedReads()
   emit('refresh')
   if (board.value && !props.back) void readAll()
 }
@@ -72,6 +77,7 @@ async function switchWorkspace() {
   if (switchingWorkspace.value || typeof switcher !== 'function') return
   switchingWorkspace.value = true
   try {
+    await clearReadState(true)
     await switcher()
     accountOpen.value = false
   } finally {
@@ -120,9 +126,9 @@ async function leave() {
       <h1>{{ title }}</h1>
       <span v-if="mark && companyName" class="m-head__company">{{ companyName }}</span>
       <div class="m-head__end">
-        <span v-if="reading" class="m-head__fresh m-head__fresh--reading" role="status">正在读…</span>
-        <button v-else-if="readFailed" type="button" class="m-head__fresh m-head__fresh--failed"
-          :aria-label="readAt ? `这次没读到，上次读到 ${readAt}，再读一遍` : '这次没读到，再读一遍'" @click="refresh">{{ readAt ? `${readAt} · 没读到` : '没读到' }}</button>
+        <span v-if="reading || (readNotice && !readNotice.failed)" class="m-head__fresh m-head__fresh--reading" role="status">{{ shownAt }} 正在读</span>
+        <button v-else-if="readFailed || readNotice?.failed" type="button" class="m-head__fresh m-head__fresh--failed"
+          :aria-label="shownAt ? `这次没读到，上次读到 ${shownAt}，再读一遍` : '这次没读到，再读一遍'" @click="refresh">{{ shownAt }} 没读到</button>
         <button v-else-if="readAt" type="button" class="m-head__fresh" :aria-label="`${readAt} 读到，再读一遍`" @click="refresh">{{ readAt }}</button>
         <div v-if="runs != null || showBell" class="m-head__group m-glass">
           <button v-if="runs != null" type="button" class="m-head__runs" :aria-pressed="inRuns" @click="emit('toggleRuns')">
@@ -223,8 +229,8 @@ async function leave() {
 .m-head__end { margin-left: auto; }
 .m-head__group { gap: 0; }
 .m-head__fresh, .m-head__runs, .m-head__icon { min-height: 44px; color: var(--ds-text); cursor: pointer; }
-.m-head__fresh { min-width: 44px; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
-.m-head__fresh--reading { display: inline-flex; align-items: center; cursor: default; }
+.m-head__fresh { width: 4em; line-height: 1.3; white-space: normal; text-align: center; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
+.m-head__fresh--reading { display: inline-flex; align-items: center; justify-content: center; cursor: default; }
 .m-head__fresh--failed { color: var(--m-overdue, var(--ds-warn)); }
 .m-head__runs { padding-inline: 14px; font-size: var(--ds-fs-body); font-weight: 500; }
 .m-head__runs + a::before { content: ''; position: absolute; left: 0; height: 18px; width: 1px; background: var(--ds-line-strong); }

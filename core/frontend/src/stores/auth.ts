@@ -1,7 +1,9 @@
 import { computed, readonly, ref } from 'vue'
 import { resolveApiBase } from '../api/base'
-import { clearUserScopedBrowserState } from '../clientState'
-import { closedPages, ensureErpnextSession, resetErpnextSession, withSessionTimeout } from '../erpnext/session'
+import { VIEW_CATALOG } from '@bizhub-desktop-profile/generated/viewCatalog'
+import { extractRuntimeExtViews } from '../viewCatalogNavigation'
+import { clearReadState } from '../clientState'
+import { closedPages, erpnextBoot, ensureErpnextSession, resetErpnextSession, withSessionTimeout } from '../erpnext/session'
 import { DESKTOP_PATH_PERMISSIONS, DESKTOP_ROLE_LANDINGS, PUBLIC_SITE_HOSTNAME } from '@bizhub-desktop-profile/routes'
 import type { RoleLanding } from '@/profileContract'
 
@@ -153,11 +155,13 @@ function saveAccountProfile(payload: unknown): boolean {
   if (!accessProfile) return false
   const raw = JSON.stringify(accessProfile)
   // 资料真的变了（新登录、换账号）版本才前进；同一账号后台重核回来的一样，不算换账号。
-  if (localStorage.getItem(ACCESS_PROFILE_STORAGE_KEY) !== raw) {
+  const name = accountNameFromLoginPayload(payload)
+  const switched = localStorage.getItem(ACCOUNT_NAME_STORAGE_KEY) !== name
+  if (switched || localStorage.getItem(ACCESS_PROFILE_STORAGE_KEY) !== raw) {
+    localStorage.setItem(ACCOUNT_NAME_STORAGE_KEY, name)
     localStorage.setItem(ACCESS_PROFILE_STORAGE_KEY, raw)
     accessProfileVersion.value += 1
   }
-  localStorage.setItem(ACCOUNT_NAME_STORAGE_KEY, accountNameFromLoginPayload(payload))
   return true
 }
 
@@ -227,7 +231,17 @@ export function openPath(path: string, open: boolean) {
   openedPaths.value = next
 }
 
+// 和菜单、外部助手一样只认企业应用的登记。地址栏直接打开或手机进来也要核本人岗位。
+export const customerViews = computed(() => {
+  const pack = erpnextBoot.value?.bizhub_profile_pack as { customViews?: unknown } | null
+  return extractRuntimeExtViews(pack?.customViews, VIEW_CATALOG)
+})
+export const customerPage = (path: string) => customerViews.value.find(v => v.page && v.route_path === path.replace(/^\/mobile(?=\/pages\/)/, ''))
+
 export function canAccessPath(path: string): boolean {
+  if (/^\/(mobile\/)?pages\//.test(path)) {
+    return !hasPermission('desk.open') && !isEntryOnlyAccount() && Boolean(customerPage(path)?.permissions.some(hasPermission))
+  }
   if (openedPaths.value.has(path)) return true
   const permissions = requiredPermissionsForPath(path)
   if (hasPermission('desk.open')) return path === '/settings'
@@ -322,17 +336,23 @@ async function resolveSession(): Promise<SessionStatus> {
   if (revision !== sessionRevision) return 'transient_error'
   if (stage === 'transient_error') return 'transient_error'
   if (stage !== 'absent' && stage !== 'live') {
-    clearSession(true)
+    await clearSession(true)
     return 'site_staged'
   }
-  const [, result] = await Promise.all([ensureErpnextSession(), readAccount()])
+  const previous = getCurrentAccountName()
+  const [bootStatus, result] = await Promise.all([ensureErpnextSession(), readAccount()])
   if (revision !== sessionRevision) return 'transient_error'
   // 临时失败保留本机资料供恢复，但不能凭旧权限放行业务页面。重试由错误页统一接管。
+  if (bootStatus === 'signed_out') {
+    await clearSession(true)
+    return 'unauthorized'
+  }
   if (result.status === 'transient_error') return result.status
   if (result.status !== 'ok' || !saveAccountProfile(result.account)) {
-    clearSession(true)
+    await clearSession(true)
     return result.status === 'unauthorized' ? 'unauthorized' : 'forbidden'
   }
+  if (previous && previous !== getCurrentAccountName()) await clearReadState(true)
   realtimeSite.value = result.account.erpnext_site || window.location.hostname
   currentDeskRole.value = result.account.desk_role || ''
   closedPages.value = new Set(result.account.closed_pages || [])
@@ -345,14 +365,31 @@ async function resolveSession(): Promise<SessionStatus> {
 }
 
 // 改完自己的密码或重核站点状态时调：重取备份阶段、启动读口和 /api/auth/me 再核一次身份。
-export function reverifySession(): Promise<SessionStatus> {
+export async function reverifySession(): Promise<SessionStatus> {
+  const identity = () => JSON.stringify([erpnextBoot.value?.user, erpnextBoot.value?.default_company,
+    authEpoch.value, currentDeskRole.value, [...closedPages.value].sort()])
+  const previous = identity()
+  const signedIn = !!sessionMode
   siteStageAbsent = Boolean(PUBLIC_SITE_HOSTNAME)
   sessionRevision += 1
   sessionPromise = null
   sessionMode = null
   resetErpnextSession()
-  return ensureSession()
+  const status = await ensureSession()
+  if (signedIn && status === 'ok' && identity() !== previous) {
+    await clearReadState(true)
+    window.location.reload()
+  }
+  return status
 }
+
+// 另一窗口换人、退出或权限变化，销毁本页在途请求及官方单据内存，重新核身份。
+if (typeof window !== 'undefined') window.addEventListener('storage', async event => {
+  if (sessionMode && (event.key === ACCOUNT_NAME_STORAGE_KEY || event.key === ACCESS_PROFILE_STORAGE_KEY)) {
+    await clearReadState(true)
+    window.location.reload()
+  }
+})
 
 // 路由守卫和登录共用同一次核验，只有正式确认身份和权限后才放行。
 export function ensureSession(): Promise<SessionStatus> {
@@ -367,8 +404,7 @@ export function ensureSession(): Promise<SessionStatus> {
 }
 
 async function confirmLogin() {
-  clearSession()
-  resetErpnextSession()
+  await clearSession()
   const status = await ensureSession()
   if (status === 'ok') return
   if (status === 'transient_error') throw new Error('登录已提交，但核对账号身份时网络中断，请重试')
@@ -416,6 +452,7 @@ export async function loginWithDeviceCode(key: string): Promise<void> {
 
 // 登录失效（后端回 401／403）时只清本地，不去退 ERPNext。
 export function clearSession(preserveStage = false) {
+  resetErpnextSession()
   realtimeSite.value = ''
   currentDeskRole.value = ''
   selfPasswordChange.value = false
@@ -429,7 +466,7 @@ export function clearSession(preserveStage = false) {
   localStorage.removeItem(ACCOUNT_NAME_STORAGE_KEY)
   localStorage.removeItem(ACCESS_PROFILE_STORAGE_KEY)
   accessProfileVersion.value += 1
-  clearUserScopedBrowserState()
+  return clearReadState(true)
 }
 
 // 点“退出”：先让后端立即作废这张 ERPNext 凭证，再调 ERPNext 自带退出。
@@ -451,6 +488,5 @@ export async function logout() {
   }
   await confirmLogout(`${authApiBase}/api/auth/logout`)
   await confirmLogout('/api/method/logout')
-  clearSession()
-  resetErpnextSession()
+  await clearSession()
 }

@@ -140,9 +140,6 @@ def __getattr__(name: str):
         from . import owner_threshold_pack
 
         return getattr(owner_threshold_pack, name)
-    if name == "schedule_review_explanation_backfill":
-        from .review_case_explanation import schedule_review_explanation_backfill
-        return schedule_review_explanation_backfill
     if name == "SourcePartV1":
         from .source_contract import SourcePartV1
         return SourcePartV1
@@ -434,7 +431,7 @@ def __getattr__(name: str):
         "semantic_processor_input_observation",
         "processor_ledger_observations",
         "bound_relation_results", "bound_relation_rows", "compact_identifier",
-        "row_awaits_shipment", "select_relation_rows", "check_model_linked_record",
+        "check_model_linked_record",
     }:
         from . import business_agent_existing_document_match
 
@@ -676,7 +673,7 @@ def __getattr__(name: str):
 
         return getattr(_manual_review, name)
     if name in {
-        "BusinessAgentOwnerTechnicalError",
+        "BusinessAgentOwnerTechnicalError", "BusinessAgentOwnerStateChanged",
         "_mail_message",
         "_owner_error_risk",
         "_result_has_effect",
@@ -1115,7 +1112,7 @@ __all__ = [
     "verify_answer_authority",
     "execute_answered_wechat_review",
     "run_answered_wechat_review_transaction",
-    "BusinessAgentOwnerTechnicalError",
+    "BusinessAgentOwnerTechnicalError", "BusinessAgentOwnerStateChanged",
     "_mail_message",
     "_owner_error_risk",
     "_result_has_effect",
@@ -1135,12 +1132,11 @@ __all__.extend(["RuntimeRecordSpec", "ReviewPartitionContract", "ledger_from_for
         "semantic_processor_input_observation",
         "processor_ledger_observations",
                 "bound_relation_results", "bound_relation_rows", "compact_identifier",
-                "row_awaits_shipment", "select_relation_rows", "check_model_linked_record"])
+                "check_model_linked_record"])
 
 __all__.extend([
     "SourcePartV1", "DECISION_VERSION", "decision_row_payload", "execute_prepared_decision_owner", "read_prepared_decision",
     "ExecutionAuthorization", "OwnerPlan", "OwnerEffect", "VerifiedReadback", "clean_chinese_note",
-    "schedule_review_explanation_backfill",
     "compile_human_review_edit", "SemanticCorrectionCompileResult", "_merge_correction_source_evidence",
 ])
 

@@ -18,10 +18,7 @@ import { setupPwaNotifications } from '@bizhub-shared/pwaNotifications'
 import { registerProfileBusinessIcons } from '@bizhub-profile/businessIcons'
 import { registerMoneyMask } from '@bizhub-shared/presentationText'
 import { maskMoneyText } from './privacyMask'
-import { isAuthenticated } from './stores/auth'
-import { authScopeKey } from './api'
-import { openReadCacheDiskStore } from '@bizhub-shared/readCacheDiskStore'
-import { sharedReadCache } from '@bizhub-shared/readResourceCache'
+import { setupReadStorage } from './readStorage'
 import { clearLoadRecoveryAttempts, rememberFailedPath, scheduleAutomaticReload } from './loadRecovery'
 
 // 本构建企业层的专用业务图标注册进共享图标表；全站金额总阀门挂接全局隐私开关。
@@ -56,26 +53,12 @@ function blockOuterPinchZoom(event: Event) {
 document.addEventListener('gesturestart', blockOuterPinchZoom, { passive: false })
 document.addEventListener('gesturechange', blockOuterPinchZoom, { passive: false })
 
+setupReadStorage(router)
 app.use(router)
 setupPerformanceTelemetry(router)
 setupPwaLifecycle()
 
-// 本机留存的上次内容（所有者 2026-11-12 定，只开电脑端）：登录着才读回，只读回当前账号和权限范围的那部分，其余删掉；
-// 读回的只用来先显示，页面照常向服务器换新。最多等一小会儿，不拖住页面出现。
-const restoreLastRead = openReadCacheDiskStore({ buildId: import.meta.url }).then((disk) => {
-  if (!disk) return
-  // 消息、邮件内容不留在本机（见 docs/current-contracts/management-access.md）；本机只留业务台账类的读取结果。
-  sharedReadCache.useStore({
-    ...disk.store,
-    put: (record) => { if (!record.key.includes('|/api/message-platform/')) disk.store.put(record) },
-  })
-  if (!isAuthenticated()) return disk.store.clear()
-  const scope = authScopeKey()
-  for (const record of disk.records) if (!record.key.startsWith(scope)) disk.store.remove(record.key)
-  sharedReadCache.restore(disk.records.filter((record) => record.key.startsWith(scope)))
-}).catch(() => undefined)
-
-Promise.all([router.isReady(), Promise.race([restoreLastRead, new Promise((resolve) => setTimeout(resolve, 400))])])
+router.isReady()
   .then(() => clearLoadRecoveryAttempts())
   .catch((error) => showGlobalError(error, 'router-ready'))
   .finally(() => {

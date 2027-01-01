@@ -75,13 +75,14 @@ def batch_positions(
                 latest = last_outbound
                 location = last_outbound.to_location
 
-        # Only a positive net arrival that day starts a new period on hand.
+        # 期初或盘空后从零盘回才开始新一轮；在库盘盈不能截掉此前的加工工序。
         arrivals = defaultdict(Decimal)
+        balance = Decimal(0)
         for move in matching_moves:
-            if move.move_date:
-                arrivals[move.move_date] += move.quantity * (
-                    int(move.to_location in on_hand) - int(move.from_location in on_hand)
-                )
+            change = move.quantity * (int(move.to_location in on_hand) - int(move.from_location in on_hand))
+            before, balance = balance, balance + change
+            if move.move_date and (move.qty_after is None or before <= 0 < balance):
+                arrivals[move.move_date] += change
         positions[key] = BatchPosition(
             location=location,
             last_sale_from=sale.from_location if sale else None,

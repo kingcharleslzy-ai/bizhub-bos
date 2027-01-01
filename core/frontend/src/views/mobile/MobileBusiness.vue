@@ -79,7 +79,7 @@ const company = useScopedRead(() => fallback.value || '', () => fallback.value ?
   doctype: 'Company', fields: ['default_currency'], filters: { name: fallback.value }, limit: 1,
   cacheKey: ['mobile-stock-company', location.host, authEpoch.value, erpnextBoot.value?.user, fallback.value],
 }) : null)
-const currency = computed(() => (fallback.value && !company.value?.error && company.value?.data?.[0]?.default_currency) || '')
+const currency = computed(() => (fallback.value && company.value?.data?.[0]?.default_currency) || '')
 const nativeStock = useNativeStock('balance', () => ({ from: `${today.value.slice(0, 4)}-01-01`, to: today.value }), () => Boolean(fallback.value))
 const stockRows = computed(() => nativeStock.balanceRows.value.filter((row) => Number(row.bal_qty) !== 0 || Number(row.bal_val) !== 0))
 const intakeOpen = ref(false)

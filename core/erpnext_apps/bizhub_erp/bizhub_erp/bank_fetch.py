@@ -74,6 +74,63 @@ def book_sheet(company, bank_account, rows, own=None, openings=None, approved=No
 	return told
 
 
+@frappe.whitelist(methods=["POST"])
+def fee_entry(company: str, bank_transaction: str, fee_account: str, posting_date: str | None = None,
+              approved: dict | None = None):
+	"""确认时先锁流水，再核同一份预览并建账。否则另一个入口刚记的凭证会被再记一遍。"""
+	from erpnext.accounts.doctype.bank_reconciliation_tool.bank_reconciliation_tool import (
+		create_journal_entry_bts, get_linked_payments,
+	)
+
+	tx = frappe.get_doc("Bank Transaction", bank_transaction, for_update=approved is not None, check_permission="read")
+	if tx.docstatus != 1:
+		frappe.throw("这笔流水未提交或已撤销")
+	if not tx.date or not tx.bank_account:
+		frappe.throw("请先补齐这笔流水的银行扣款日和银行账户，再记手续费")
+	bank = frappe.get_doc("Bank Account", tx.bank_account, check_permission="read")
+	if bank.company != company or not bank.is_company_account or not bank.account or bank.disabled:
+		frappe.throw("这笔流水不属于本公司启用的资金账户")
+	funds = frappe.get_doc("Account", bank.account, check_permission="read")
+	expense = frappe.get_doc("Account", fee_account, check_permission="read")
+	if funds.account_type not in {"Bank", "Cash"}:
+		frappe.throw("流水所属账户的科目须是银行或现金类")
+	if expense.company != company or expense.root_type != "Expense" or expense.is_group or expense.disabled:
+		frappe.throw("手续费科目须是本公司启用的费用明细科目")
+	if tx.deposit or tx.withdrawal <= 0:
+		frappe.throw("手续费流水须是一笔支出")
+	if tx.unallocated_amount != tx.withdrawal or tx.payment_entries:
+		frappe.throw("这笔流水已核过凭证，请先核对")
+	if tx.included_fee and tx.included_fee != tx.withdrawal:
+		frappe.throw("这笔支出里含本金，不能整笔记成手续费，请在对账工具里核到原付款单")
+	# 同参考号可能本金和手续费合记或分笔。按官方扣除已核后的余额比，不能按凭证原额筛掉分次核过的。
+	# 付款单、日记账只查前后 31 天，以免不相干的小票挡住办理。只容官方浮点计算的尾差。
+	rows = get_linked_payments(tx.name, ["payment_entry", "journal_entry", "purchase_invoice"],
+	                           from_date=add_days(tx.date, -31), to_date=add_days(tx.date, 31))
+	reference = (tx.reference_number or "").strip()
+	amount = Decimal(str(tx.withdrawal))
+	same = [f"{row['doctype']} {row['name']}" for row in rows
+	        if abs(Decimal(str(row.get("paid_amount") or 0)) - amount) < Decimal("0.000001")
+	        or reference and str(row.get("reference_no") or "").strip() == reference]
+	if same:
+		frappe.throw(f"该账户已有同额未核凭证 {'、'.join(same[:5])}，请在对账工具里核到它，不要另建")
+	# 核上即按扣款日清算，不能在入账之前清算。
+	when = getdate(posting_date or tx.date)
+	if when > tx.date:
+		frappe.throw("过账日不能晚于银行扣款日")
+	preview = dict(action="fee_entry", company=company, bank_transaction=tx.name, bank_account=bank.name,
+	               funds_account=funds.name, fee_account=expense.name, amount=format(amount.normalize(), "f"),
+	               currency=tx.currency, posting_date=str(when), reference=tx.reference_number or tx.transaction_id or tx.name)
+	if approved is None:
+		return preview
+	if approved != preview:
+		frappe.throw("科目或流水有变化，请重新确认")
+	frappe.has_permission("Journal Entry", "create", throw=True)
+	frappe.has_permission("Journal Entry", "submit", throw=True)
+	tx.check_permission("write")
+	create_journal_entry_bts(tx.name, reference_number=preview["reference"][:140], reference_date=when,
+	                         posting_date=when, entry_type="Journal Entry", second_account=fee_account)
+
+
 def _open(bank, day):
 	"""这天还没有日终余额就回这天，页面照实说。"""
 	return "" if not day or frappe.db.exists("Bank Account Balance", {"bank_account": bank.name, "date": day}) else str(day)

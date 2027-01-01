@@ -270,17 +270,17 @@ export function pendingReceipt(row: TodoRow) {
 }
 
 export function reviewActionOf(item: AttentionItem) {
-  if (item.waiting && (item.actionKey || item.scope === 'expense-claim')) return { key: item.actionKey || nativeActionKey(item), skip: 'ignore_source' }
+  if (item.waiting && (item.actionKey || item.scope === 'expense-claim')) return { key: item.actionKey || nativeActionKey(item) }
   const event = item.rows[0] ? dutyEvent(item.rows[0]) : null
   const key = dutyReviewKey(event) || item.key
   const pending = /^(wechat|mail)-review:pending:(\d+)$/.exec(key)
   if (pending?.[1] === 'wechat') {
-    return { key: `review:wechat:${pending[2]}`, skip: 'ignore_source' }
+    return { key: `review:wechat:${pending[2]}` }
   }
   if (pending?.[1] === 'mail') {
     const review = markedJson(item.rows[0]?.description || '', /data-bizhub-review="([^"]*)"/)
     const id = sourceNumber(event?.source_id ?? review?.mail_message_id)
-    if (id) return { key: `review:mail:${id}:${pending[2]}`, skip: 'acknowledge' }
+    if (id) return { key: `review:mail:${id}:${pending[2]}` }
   }
   return null
 }
@@ -305,6 +305,7 @@ export function nativeActionKey(item: AttentionItem, handoff = false, closing = 
 /** 停下来的一张单给点的人看的：缺什么、能改的几栏、账上没有的那家和那几件货。 */
 export interface ReviewEntry {
   modified?: string
+  quick?: { action_id: 'apply_as_is' | 'ignore_source' | 'acknowledge'; label: string }[]
   reasons: string[]
   unknown: { label: string; name: string; name_path: string }[]
   /** 同一张单还包括哪几条消息（先发文字、后发照片的那张照片） */
@@ -325,7 +326,7 @@ export interface ReviewEntry {
   fields: { sums?: 'part' | 'total'; path: string; label: string; value: string | number | null; type: LinkTarget | 'number' | 'date' | 'text' | 'select'; suggested?: string; code_path?: string; company?: string; options?: { value: string; label: string }[] }[]
 }
 export async function readReviewEntry(itemKey: string): Promise<ReviewEntry> {
-  return (await previewWorkItemAction({ item_key: itemKey, action_id: 'ignore_source' })).data.entry
+  return (await previewWorkItemAction({ item_key: itemKey, action_id: itemKey.startsWith('review:mail:') ? 'acknowledge' : 'ignore_source' })).data.entry
 }
 
 export function actionError(reason: any) {
@@ -338,15 +339,6 @@ export function actionError(reason: any) {
 /** 答复记下了、这张还没入账、还有要人定的：不算没办成。问的变没变都是这句，页面不比（#5335）。 */
 export const STILL_ASKED = '还没入账，请看上面还要您定的。'
 
-/** 待审单上现在还要人定的几件，一条疑点一句：写账程序说清楚的照放，没有的用疑点自己的话。 */
-export function reviewQuestions(row?: Pick<TodoRow, 'description'> | null): string[] {
-  try {
-    const risks = JSON.parse(markedJson(row?.description || '', /data-bizhub-review="([^"]*)"/)?.suggested_data_json || '{}').risks || []
-    return [...new Set<string>(risks.map((risk: Record<string, any>) => readable(String(risk.observed_value?.say || risk.why_not_closed_zh || risk.audit_note_zh
-      || risk.minimum_human_action_zh || '')).replace('系统说明：', '').trim()).filter(Boolean))]
-  } catch { return [] }
-}
-
 export async function executeAttentionAction(itemKey: string, actionId: string, note?: string, edits?: Record<string, string | number | null>, modified?: string) {
   const action = { item_key: itemKey, action_id: actionId, note, edits }
   const preview = await previewWorkItemAction({ ...action, expected_modified: modified })
@@ -356,6 +348,10 @@ export async function executeAttentionAction(itemKey: string, actionId: string, 
 }
 
 const MAIL_CLASS_LABELS: Record<string, string> = {
+  absent_from_two_complete_owner_scans: '连续两次完整巡检均未发现',
+  absent_from_targeted_owner_recheck: '单项复核未再发现',
+  claude_code: '助手',
+  codex: '助手',
   quality_reject: '拒收/扣重',
   po_order: 'PO订单',
   customer_statement: '客户对账来件',
@@ -438,7 +434,7 @@ function intakeReview(first: TodoRow) {
   const review = markedJson(first.description || '', /data-bizhub-review="([^"]*)"/)
   if (review && review.subject !== 'bizhub:submissions') {
     const name = first.status === 'Open' && recordTypeName(String(review.suggested_type || review.decision_type || ''), '')
-    return name ? { label: `${name}待核对`, reason: readable(reviewExplanation(review, 'decision_needed_zh').split('\n')[0]!) } : null
+    return name ? { label: `${name}待核对`, reason: '' } : null
   }
   if (!review) return null
   let fact: Record<string, unknown> = {}
@@ -490,7 +486,7 @@ function describe(first: TodoRow, scope: string, subject: string, kind: string, 
   const reason = fields['原因'] || [lead, ...rest.filter((line) => !isFieldLine(line))].filter(Boolean).join('\n') || head
   return {
     subject: fields['对象'] || (eventInfo || internalId ? '' : subject),
-    label, reason: intake?.reason || reason, fields, event, eventInfo,
+    label, reason: intake?.reason ?? reason, fields, event, eventInfo,
     returnDutyReady: kind === '待审' && Boolean(returnReason),
   }
 }
@@ -849,36 +845,20 @@ function relatedTodoKeys(item: AttentionItem) {
   return [...keys].sort()
 }
 
-/** 审核单上读单员亲写的说明：先看直接带的，再看读单建议、结果里的同名字段；还没补写就是空。 */
-function reviewExplanation(review: Record<string, any> | null, part = 'text_zh'): string {
-  const candidates = [review?.case_explanation, ...['suggested_data_json', 'final_data_json'].map((key) => {
-    const raw = review?.[key]
-    if (typeof raw !== 'string') return raw?.case_explanation
-    try { return JSON.parse(raw)?.case_explanation } catch { return null }
-  })]
-  return candidates.map((item) => String(item?.[part] || '').trim()).find(Boolean) || ''
-}
-
 export function useDutyReview(selection: () => AttentionItem | null) {
   const key = computed(() => {
     const item = selection()
     return item?.status === 'Open' && item.scope === 'duty' && item.rows[0] ? dutyReviewKey(dutyEvent(item.rows[0])) : ''
   })
-  const review = useScopedRead(() => key.value, () => key.value ? useList<Pick<TodoRow, 'bizhub_todo_key' | 'description' | 'reference_name' | 'modified'>>({
-    doctype: 'ToDo', fields: ['bizhub_todo_key', 'description', 'reference_name', 'modified'],
+  const review = useScopedRead(() => key.value, () => key.value ? useList<Pick<TodoRow, 'bizhub_todo_key' | 'reference_name'>>({
+    doctype: 'ToDo', fields: ['bizhub_todo_key', 'reference_name'],
     filters: { bizhub_todo_key: key.value, status: 'Open' } as never,
     limit: 1, cacheKey: ['desktop-attention-duty-review', key.value],
   }) : null)
   return computed(() => {
     const row = review.value?.data?.[0]
     if (!row || row.bizhub_todo_key !== key.value) return null
-    const detail = markedJson(row.description || '', /data-bizhub-review="([^"]*)"/)
-    return {
-      reason: readable(reviewExplanation(detail) || String(detail?.notes || '')).trim(),
-      communication: row.reference_name,
-      row,
-      reload: () => review.value?.reload(),
-    }
+    return { communication: row.reference_name }
   })
 }
 
@@ -1291,11 +1271,11 @@ export function useAttentionBoard(requireReference = false) {
     await open.reload()
   }
   // 报表读到上限时会带一句提示：那时空集合也不能证明没有人在等回复。
-  const complete = computed(() => ready.value && !open.error && !open.data?.message)
+  const complete = computed(() => ready.value && !open.data?.message)
   const deadline = (item: AttentionItem) => item.rows.find(row => row.name === askings.value.get(item.key)?.todo)?.date || ''
   const pending = computed(() => items.value.filter(item => tabOf(item) === 'todo')
     .sort((a, b) => (deadline(a) || '9999').localeCompare(deadline(b) || '9999')))
-  return { complete, pending, byMessage, deadline, open, owner, items, askings, dutyWorks, stallOf, ready, failures, tabOf, reload }
+  return { complete, get error() { return open.error }, pending, byMessage, deadline, open, owner, items, askings, dutyWorks, stallOf, ready, failures, tabOf, reload }
 }
 
 // 电脑壳共用的一份：导航角标（useNavBadges）和“异常和关注”工作台读同一份待办、评论和读单失败，用同一条分法，

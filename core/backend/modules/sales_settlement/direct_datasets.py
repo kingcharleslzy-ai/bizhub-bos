@@ -1,5 +1,5 @@
 """统一更正入口的销售的钱数据集（直写，T9，总管 11-18）：按 ERPNext 单号认行，读写都直接对 ERPNext，经后端薄壳
-``sales_money`` 调扩展包 ``bizhub_erp.sales_money``；本地不存任何决定。
+``sales_money`` 新建，收款和发货更正交 ``erpnext.document``；本地不存任何决定。
 
 - ``sales_money.payment``（行＝收款单号）：新建＝补收款（冲几张一次交）；改＝整份挂接；作废。
 - ``sales_money.invoice``（行＝销售单号）：只新建不出货收费项；改和作废走 ``erpnext.document``，和发货单一起动。
@@ -208,20 +208,6 @@ async def _create_payment(db: Any, values: dict[str, Any], *, reason: str, actor
     return name
 
 
-async def _edit_payment(db: Any, ref: Any, patch: dict[str, Any], *, reason: str, actor: str) -> None:
-    from .sales_money import set_payment_allocations
-
-    await set_payment_allocations({"payment_entry": str(ref), "basis": reason, "actor": actor,
-                                   "allocations": [{"sales_invoice": row["sales_invoice"], "amount": row["amount"]}
-                                                   for row in patch.get("payment_allocations") or ()]})
-
-
-async def _void(doctype: str, ref: Any, reason: str) -> None:
-    from .sales_money import cancel
-
-    await cancel({"doctype": doctype, "name": str(ref), "basis": reason})
-
-
 # ---------------------------------------------------------------- 销售单
 
 INVOICE_FIELDS = {"customer": "text", "posting_date": "date", "invoice_items": "text"}
@@ -414,9 +400,8 @@ def direct_datasets() -> tuple[DatasetSpec, ...]:
             field_kinds=PAYMENT_FIELDS,
             field_labels_zh={"customer": "客户", "posting_date": "收款日期", "amount": "金额", "mode_of_payment": "付款方式",
                              "reference_no": "对方流水号", "bank_account": "我方收款户（从银行账户选）", "payment_allocations": "冲哪几张销售单、各多少"},
-            owner_create=_create_payment, owner_edit=_edit_payment,
+            owner_create=_create_payment, document_type="Payment Entry", document_void=True,
             resolve_refs=with_amendments(_edit_refs("Payment Entry", allocations="payment_allocations"), ("Payment Entry",)),
-            owner_void=lambda db, ref, *, reason, actor: _void("Payment Entry", ref, reason),
             label_zh="收款（ERPNext 直写）", write_permissions=write,
             risk_label="直接改 ERPNext 收款单：补收款、整份改挂撤挂、作废；挂超、客户不符由 ERPNext 拦。",
             agent_hint="行号写 ERPNext 收款单号；改挂交这笔收款改后的整份挂接 payment_allocations=[{sales_invoice, amount}]，没列的撤下留作预收。"),

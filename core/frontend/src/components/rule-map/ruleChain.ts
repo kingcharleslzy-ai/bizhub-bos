@@ -86,7 +86,7 @@ function ruleOf(line: string, id: string, kind: RuleKind, names: Names): ChainRu
 
 const ITEM = /^(?:- |\d+\. )/
 /** 说明原文按“## 小标题”和行首的“- ”“1. ”拆开；栏位清单、数据地图是给程序看的，不列。 */
-export function promptRules(profile: AgentProfile): RuleGroup[] {
+export function promptRules(profile: Pick<AgentProfile, 'prompts' | 'records'>): RuleGroup[] {
   const names = Object.fromEntries(profile.records.map(row => [row.record_type, recordTypeName(row.record_type, row.label.split('，')[0])]))
   const reader = profile.records.length > 0
   const groups = profile.prompts.flatMap((prompt, part) => {

@@ -165,73 +165,19 @@ async def _statement_shipments(db, statements, name_ids, *, policy, year):
     try:
         for party_id in sorted(party_ids):
             customer = await party_name(db, party_id)
-            deliveries = await inventory.shipment_lines(
-                start=start, end=end, customer=customer, origin_fields=True)
-            if not deliveries:
-                continue
-            codes = {row["item_code"] for row in deliveries}
-            shipment_names = {row["name"] for row in deliveries}
-            details = {row["detail_name"] for row in deliveries}
-            originals = await inventory.return_invoice_lines(
-                customer=customer, item_codes=codes, delivery_details=details)
-            delivered_back = await inventory.shipment_lines(
-                end=None, customer=customer, item_codes=codes, origin_fields=True, return_against=shipment_names)
-            invoice_names = {row["name"] for row in originals}
-            credited = await inventory.return_invoice_lines(
-                customer=customer, item_codes=codes, return_against=invoice_names) if invoice_names else []
-            physical_links = {row["detail_name"]: row.get("dn_detail") for row in delivered_back}
-            original_links = {row["detail_name"]: row["dn_detail"] for row in originals}
-            candidate_links = defaultdict(set)
-            original_by_delivery, credit_by_delivery = defaultdict(list), defaultdict(list)
-            for row in originals:
-                original_by_delivery[row["dn_detail"]].append(row)
-                candidate_links[row["name"], row["item_code"]].add(row["dn_detail"])
-            uncertain = set()
-            for row in credited:
-                detail = original_links.get(row.get("sales_invoice_item")) or physical_links.get(row.get("dn_detail"))
-                if detail:
-                    credit_by_delivery[detail].append(row)
-                else:
-                    uncertain.update(candidate_links[row["return_against"], row["item_code"]])
-            docs = {}
-            statement_reports_received = any(
-                "received" in line["reported_fields"] for statement in statements for line in statement["rows"]
-                if party_id in name_ids.get(normalize_identity(statement["customer"]), set()))
-            for row in deliveries:
-                detail = row["detail_name"]
+            received = any("received" in line["reported_fields"] for statement in statements for line in statement["rows"]
+                           if party_id in name_ids.get(normalize_identity(statement["customer"]), set()))
+            for row in await inventory.erp.read_method("bizhub_erp.return_credits.origins", company=inventory.config.company,
+                    customer=customer, start=str(start), before=str(end), payments=received):
                 key = return_origin.reference_key(reference := return_origin.native_reference(row))
-                billed = original_by_delivery[detail]
-                credits = credit_by_delivery[detail]
-                rates = {Decimal(str(line["rate"])) for line in billed}
                 grams = row["stock_uom"] in {"克", "Gram", "g"}
-                fact = {
-                    "id": key, "reference": reference, "customer_party_id": party_id, "customer_name": customer,
+                result[key] = {"id": key, "reference": reference, "customer_party_id": party_id, "customer_name": customer,
                     "business_date": row["posting_date"], "ship_date": row["posting_date"],
                     "spec": row["item_name"], "product_name": row["item_name"],
                     "quantity_num": (1 if row.get("batch_no") else None) if grams else row["stock_qty"],
                     "rough_detail_weight_g": row["stock_qty"] if grams else None,
-                    "unit_price": next(iter(rates)) if len(rates) == 1 else row.get("rate") if not rates else None,
-                    "net_receivable": sum(Decimal(str(line["amount"])) for line in [*billed, *credits])
-                                      if billed and detail not in uncertain else None,
-                }
-                if len(billed) == 1:
-                    name = billed[0]["name"]
-                    if name not in docs:
-                        docs[name] = await inventory.erp.get("Sales Invoice", name)
-                    invoice = docs[name]
-                    if len(invoice["items"]) == 1:
-                        fact["remaining_receivable"] = invoice["outstanding_amount"]
-                        if statement_reports_received:
-                            payments = await inventory.erp.list("Payment Entry", fields=[
-                                "posting_date", "`tabPayment Entry Reference`.allocated_amount as allocated_amount",
-                            ], filters=[["docstatus", "=", 1], ["company", "=", inventory.config.company],
-                                        ["party_type", "=", "Customer"], ["party", "=", customer],
-                                        ["Payment Entry Reference", "reference_doctype", "=", "Sales Invoice"],
-                                        ["Payment Entry Reference", "reference_name", "=", name]])
-                            fact["payment_allocations"] = [
-                                {"business_date": payment["posting_date"], "allocated_amount": payment["allocated_amount"]}
-                                for payment in payments]
-                result[key] = fact
+                    "net_receivable": row.get("net_receivable"),
+                    **{k: row[k] for k in ("unit_price", "remaining_receivable", "payment_allocations") if k in row}}
     finally:
         await inventory.close()
     return result

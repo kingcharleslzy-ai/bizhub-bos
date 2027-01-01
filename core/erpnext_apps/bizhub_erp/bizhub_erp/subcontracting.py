@@ -8,7 +8,7 @@ from frappe.utils import flt, get_datetime, get_time, getdate, nowtime
 from bizhub_erp.ledger_apply import WRITER_ROLE, _active_by_key, _attach, _decoded_files, _fresh_key, _refs, write_gate
 from bizhub_erp.money_common import _company, _request
 from bizhub_erp.procurement_money import _number
-from bizhub_erp.same_one import same_one
+from bizhub_erp.same_one import CHANGED, lock_rows, look, recheck
 
 ORDER = "Subcontracting Order"
 RECEIPT = "Subcontracting Receipt"
@@ -183,19 +183,26 @@ def _posting_key(row):
     return getdate(row.posting_date), get_time(row.posting_time), get_datetime(row.creation)
 
 
+def _read_rows(doctype, child, header_fields, line_fields, filters, order_by=None):
+    return frappe.get_list(
+        doctype,
+        fields=["name", *header_fields, *(f"`tab{child}`.`{field}` as `line_{field}`" for field in line_fields)],
+        filters=filters,
+        limit_page_length=0,
+        order_by=order_by or f"`tab{doctype}`.name asc, `tab{child}`.idx asc",
+    )
+
+
 def coating_transit(company, warehouse, *, item_codes=(), as_of=None, posting_time=None):
     """Allocate the warehouse balance and trace sales to the only batch in transit at shipment."""
-    orders = frappe.get_list(
-        ORDER,
-        filters=[["company", "=", company], ["supplier_warehouse", "=", warehouse], ["docstatus", "=", 1],
-                 *([["transaction_date", "<=", as_of]] if as_of else []),
-                 *([[f"{ORDER} Item", "item_code", "in", list(item_codes)]] if item_codes else [])],
-        fields=["name", "transaction_date", "status", "`tabSubcontracting Order Item`.name as line",
-                "`tabSubcontracting Order Item`.item_code as item_code",
-                "`tabSubcontracting Order Item`.qty as qty",
-                "`tabSubcontracting Order Item`.received_qty as received_qty"],
+    orders = _read_rows(
+        ORDER, "Subcontracting Order Item",
+        ["supplier", "supplier_name", "transaction_date", "status", "modified", "purchase_order", "bizhub_source_key", "bizhub_source"],
+        ["name", "item_code", "item_name", "qty", "received_qty", "stock_uom", "warehouse", "purchase_order_item"],
+        [["company", "=", company], ["supplier_warehouse", "=", warehouse], ["docstatus", "=", 1],
+         *([["transaction_date", "<=", as_of]] if as_of else []),
+         *([[f"{ORDER} Item", "item_code", "in", list(item_codes)]] if item_codes else [])],
         order_by="transaction_date desc, name desc, `tabSubcontracting Order Item`.idx asc",
-        limit_page_length=0,
     )
     if not orders:
         return {}
@@ -204,16 +211,35 @@ def coating_transit(company, warehouse, *, item_codes=(), as_of=None, posting_ti
     direct_ship_from = profile.get("directShipFrom")
     direct_ship_from = getdate(direct_ship_from) if direct_ship_from else None
 
-    name_to_order = {row.line: row for row in orders}
     order_names = sorted({row.name for row in orders})
-    by_item = defaultdict(list)
+    by_item, entries, related = defaultdict(list), defaultdict(list), defaultdict(list)
     for row in orders:
-        by_item[row.item_code].append(row)
-    stocks = frappe.get_list(
-        STOCK, filters={"company": company, "docstatus": 1, "subcontracting_order": ["in", order_names]},
-        fields=["name", "subcontracting_order"], limit_page_length=0,
+        by_item[row.line_item_code].append(row)
+    vouchers = [["company", "=", company], ["docstatus", "=", 1]]
+    offsets_available = frappe.get_meta(RECEIPT).has_field(DIRECT_SHIP_OFFSET)
+    stocks = _read_rows(
+        STOCK, "Stock Entry Detail",
+        ["posting_date", "posting_time", "creation", "purpose", "subcontracting_order", "is_return", "stock_entry_type", "bizhub_stock_waybill", "remarks"],
+        ["name", "item_code", "item_name", "batch_no", "serial_and_batch_bundle", "transfer_qty",
+         "stock_uom", "s_warehouse", "t_warehouse", "sco_rm_detail"],
+        [*vouchers, ["subcontracting_order", "in", order_names]],
     )
+    receipts = _read_rows(
+        RECEIPT, "Subcontracting Receipt Item", ["posting_date", "posting_time", "creation", "remarks", *([DIRECT_SHIP_OFFSET] if offsets_available else [])],
+        ["name", "item_code", "item_name", "batch_no", "serial_and_batch_bundle", "qty", "rejected_qty",
+         "received_qty", "process_loss_qty", "stock_uom", "subcontracting_order", "subcontracting_order_item",
+         # 收货进哪个仓、报废进哪个仓：页面逐张单列“进出”要用（12-08 真人验收 #3880 交回单进出栏是空的）。
+         "warehouse", "rejected_warehouse"],
+        [*vouchers, ["Subcontracting Receipt Item", "subcontracting_order", "in", order_names]],
+    )
+
+    limit = (getdate(as_of), get_time(posting_time or "23:59:59.999999")) if as_of else None
+    # 有发料链的单在首发日前供应量为零。接力、期初没有发料单，仍按委外单分配。
     dispatches = {row.name: row.subcontracting_order for row in stocks}
+    sent_orders = {(row.subcontracting_order, row.line_item_code) for row in stocks if row.purpose == "Send to Subcontractor"}
+    for row in stocks:
+        if not limit or _posting_key(row)[:2] <= limit:
+            entries[row.subcontracting_order].append(row)
     movements = frappe.get_list(
         "Stock Ledger Entry",
         filters={"company": company, "warehouse": warehouse, "is_cancelled": 0, "item_code": ["in", sorted(by_item)],
@@ -230,19 +256,10 @@ def coating_transit(company, warehouse, *, item_codes=(), as_of=None, posting_ti
             fields=["name", "return_against"], limit_page_length=0,
         )}
 
-    receipt_items = "`tabSubcontracting Receipt Item`"
-    offsets_available = frappe.get_meta(RECEIPT).has_field(DIRECT_SHIP_OFFSET)
-    receipts = frappe.get_list(
-        RECEIPT,
-        filters=[["company", "=", company], ["docstatus", "=", 1], ["supplier_warehouse", "=", warehouse]],
-        fields=["name", "posting_date", "posting_time", "creation", *([DIRECT_SHIP_OFFSET] if offsets_available else []),
-                f"{receipt_items}.subcontracting_order_item as order_item", f"{receipt_items}.received_qty as received_qty"],
-        limit_page_length=0,
-    )
     by_receipt, last_receipt = defaultdict(list), {}
     for row in receipts:
         by_receipt[row.name].append(row)
-        last_receipt[row.order_item] = max(last_receipt.get(row.order_item, ()), _posting_key(row))
+        last_receipt[row.line_subcontracting_order_item] = max(last_receipt.get(row.line_subcontracting_order_item, ()), _posting_key(row))
 
     balance, supplied, received, offsets = Counter(), Counter(), Counter(), Counter()
     shipments = defaultdict(Counter)
@@ -251,15 +268,22 @@ def coating_transit(company, warehouse, *, item_codes=(), as_of=None, posting_ti
     ambiguous = set()
     events = [(row, None) for row in movements]
     events.extend((rows[0], rows) for rows in by_receipt.values())
-    limit = (getdate(as_of), get_time(posting_time or "23:59:59.999999")) if as_of else None
+
+    def issued(line):
+        quantity = flt(line.line_qty)
+        if (line.name, line.line_item_code) in sent_orders:
+            return min(quantity, max(0, supplied[line.name, line.line_item_code]))
+        return quantity
+
     for row, receipt in sorted(events, key=lambda event: _posting_key(event[0])):
         if limit and _posting_key(row)[:2] > limit:
             break
         if receipt is not None:
             for detail in receipt:
-                received[detail.order_item] += flt(detail.received_qty)
+                related[detail.line_subcontracting_order_item].append(detail)
+                received[detail.line_subcontracting_order_item] += flt(detail.line_received_qty)
             offset = flt(row.get(DIRECT_SHIP_OFFSET))
-            lines = {detail.order_item for detail in receipt}
+            lines = {detail.line_subcontracting_order_item for detail in receipt}
             if offset and len(lines) == 1:
                 line, = lines
                 offsets[line] += offset
@@ -284,24 +308,24 @@ def coating_transit(company, warehouse, *, item_codes=(), as_of=None, posting_ti
         if qty > 0 and (original := return_against.get(voucher)):
             remaining = qty
             for line in by_item[code]:
-                direct = shipments[line.line]
+                direct = shipments[line.line_name]
                 restored = min(remaining, direct[original])
                 direct[original] -= restored
                 remaining -= restored
         for line in by_item[code] if qty < 0 else ():
-            taken = min(prepaid[line.line], -qty)
-            prepaid[line.line] -= taken
+            taken = min(prepaid[line.line_name], -qty)
+            prepaid[line.line_name] -= taken
             qty += taken
         if qty >= 0:
             continue
         eligible, active = [], []
         for line in by_item[code]:
-            available = (min(flt(line.qty), supplied[line.name, code]) - received[line.line]
-                         - offsets[line.line] - sum(shipments[line.line].values()))
+            available = (issued(line) - received[line.line_name]
+                         - offsets[line.line_name] - sum(shipments[line.line_name].values()))
             if available > 0:
-                eligible.append((line.line, available))
-                if line.status != "Closed" or _posting_key(row) < last_receipt.get(line.line, ()):
-                    active.append((line.line, available))   # 开着的，和后来还收过货才关的
+                eligible.append((line.line_name, available))
+                if line.status != "Closed" or _posting_key(row) < last_receipt.get(line.line_name, ()):
+                    active.append((line.line_name, available))   # 开着的，和后来还收过货才关的
         # 直发以后仓里比这些单该在外的少，少的就是它们的货，没收满就关掉的旧单不算候选（#4914）。
         # 一张这样的单都没有，算给最近发出去的那张：余下全直发、手工关掉的单，已记的加工费不会变成多记。
         if not active or balance[code] < sum(available for _, available in active):
@@ -313,23 +337,27 @@ def coating_transit(company, warehouse, *, item_codes=(), as_of=None, posting_ti
 
     result = {}
     for line in orders:  # The query orders new batches first, before any supplier or order filtering.
-        physical_received = received[line.line] if as_of else flt(line.received_qty)
-        pending = max(0, flt(line.qty) - physical_received - offsets[line.line])
+        physical_received = received[line.line_name] if as_of else flt(line.line_received_qty)
+        pending = max(0, issued(line) - physical_received - offsets[line.line_name])
+        # 订单状态是今天的。历史截止时还没关的单，按当时的发料和实收还原。
+        if limit and (line.status == "Completed" or (line.status == "Closed" and getdate(line.modified) > limit[0])):
+            line.status = "Completed" if physical_received >= flt(line.line_qty) else "Open"
         if line.status in ("Closed", "Completed"):
             pending = 0
-        available = min(pending, max(0, balance[line.item_code]))
-        balance[line.item_code] -= available + prepaid[line.line]
-        direct = dict(+shipments[line.line])
-        receivable = min(available, max(0, pending - sum(direct.values())))
-        offset_evidenced = pending - receivable == sum(direct.values()) and line.line not in ambiguous
-        result[line.line] = {
-            "order_quantity": pending, "remaining_quantity": available,
+        direct = dict(+shipments[line.line_name])
+        receivable = min(max(0, pending - sum(direct.values())), max(0, balance[line.line_item_code]))
+        balance[line.line_item_code] -= receivable + prepaid[line.line_name]
+        offset_evidenced = pending - receivable == sum(direct.values()) and line.line_name not in ambiguous
+        result[line.line_name] = {
+            "order": line, "stock": entries[line.name], "receipts": related[line.line_name],
+            "sent_quantity": issued(line), "received_quantity": physical_received,
+            "order_quantity": pending, "remaining_quantity": receivable,
             "receivable_quantity": receivable,
             "reported_quantity_limit": pending if offset_evidenced else receivable,
             "offset_evidenced": offset_evidenced,
-            "direct_ship_offset": offsets[line.line], "direct_shipments": direct,
-            "direct_since_receipt": max(0, sum(direct.values()) - stale.get(line.line, 0)),  # 上次收货前发走的不算进下一趟（#4914）
-            "ambiguous_direct_shipments": line.line in ambiguous,
+            "direct_ship_offset": offsets[line.line_name], "direct_shipments": direct,
+            "direct_since_receipt": max(0, sum(direct.values()) - stale.get(line.line_name, 0)),  # 上次收货前发走的不算进下一趟（#4914）
+            "ambiguous_direct_shipments": line.line_name in ambiguous,
         }
     return result
 
@@ -340,16 +368,27 @@ def coating_order_outstanding(warehouse, as_of=None, company=None):
     target_company = company or frappe.db.get_value("Warehouse", warehouse, "company") or _company()
     if target_company and not frappe.has_permission("Company", "read", doc=target_company):
         frappe.throw("无权查看该公司委外在途结余。", frappe.PermissionError)
-    return {
-        line: {
-            key: row[key]
-            for key in (
-                "remaining_quantity", "reported_quantity_limit", "direct_ship_offset",
-                "direct_shipments", "ambiguous_direct_shipments",
-            )
+    result = {}
+    for key, values in coating_transit(target_company, warehouse, as_of=as_of).items():
+        row = values["order"]
+        sent = {item.name: (item.bizhub_stock_waybill, item.remarks) for item in values["stock"]
+                if item.purpose == "Send to Subcontractor" and not item.is_return}
+        receipts = values["receipts"]
+        returned = sum(flt(item.line_transfer_qty) for item in values["stock"]
+                       if item.is_return and item.line_item_code == row.line_item_code)
+        outcomes = _receipt_totals(frappe._dict({k[5:]: v for k, v in item.items() if k.startswith("line_")})
+                                   for item in receipts)
+        result[key] = {
+            **{k.removeprefix("line_") if k != "line_name" else "order_item": v for k, v in row.items()},
+            **{k: values[k] for k in ("sent_quantity", "remaining_quantity", "reported_quantity_limit",
+                                      "direct_ship_offset", "direct_shipments", "ambiguous_direct_shipments")},
+            "settled_quantity": values["received_quantity"] + values["direct_ship_offset"] + returned,
+            "received_qty": values["received_quantity"], "sent": sent, "outcomes": outcomes,
+            "receipt_ids": sorted({item.name for item in receipts}),
+            "received_date": max((item.posting_date for item in receipts), default=None),
+            "first_receipt": min((item.posting_date for item in receipts), default=None),
         }
-        for line, row in coating_transit(target_company, warehouse, as_of=as_of).items()
-    }
+    return result
 
 
 def _plan_coating_receipt(request, order, line, amounts, day):
@@ -462,11 +501,18 @@ def _receive(request, company, files):
         frappe.throw("回收须有正数量")
     prior = _active(RECEIPT, key)
     if not prior:
-        # 来源键照读数算，再读一遍数变了键就变；值班台手工记的也没有这个键。认它挂在哪条消息上（#4985，消息 21130）。
+        # 来源键照读数算，再读一遍数变了键就变；值班台手工记的也没有这个键。认它挂在哪条消息上。
         item = request["item_code"]
-        seen = same_one({"doctype": RECEIPT, "where": {"company": company}, "redo": request.get("redo"), "distinct_from": request.get("distinct_from"), "rows": [{
+        query = {"doctype": RECEIPT, "where": {"company": company}, "redo": request.get("redo"), "distinct_from": request.get("distinct_from"), "rows": [{
             "party": selected and frappe.db.get_value(ORDER, selected, "supplier") or request["supplier"], "day": str(day), "messages": request.get("messages"),
-            "goods": [{"item_code": item, "qty": amounts["good"] + amounts["uncoated"], "rejected_qty": amounts["defective"] + amounts["scrap"]}]}]})
+            "goods": [{"item_code": item, "qty": amounts["good"] + amounts["uncoated"], "rejected_qty": amounts["defective"] + amounts["scrap"]}]}]}
+        if chosen := request.get("receipt_choice"):
+            if chosen["request"] != query or chosen not in request.get("document_choices", ()):
+                frappe.throw(CHANGED)
+            seen = chosen["result"]
+        else:
+            seen = look(query)
+            request["receipt_choice"] = {"request": query, "result": seen}
         if seen["status"] == "recorded":
             name = seen["names"][0]
             return {"docs": {"subcontracting_order": frappe.db.get_value(f"{RECEIPT} Item", {"parent": name}, "subcontracting_order"), "subcontracting_receipt": name}, "created": 0}
@@ -623,6 +669,11 @@ def _apply(payload):
         frappe.throw("委外单据的公司对不上")
     files = _decoded_files(request.get("files") or {})
     preview = bool(request.get("preview"))
+    if request.get("document_choices") and not preview:
+        recheck(request)
+    elif not preview and not frappe.db.transaction_writes:
+        suppliers = sorted({group["supplier"] for group in request.get("groups") or [request]})
+        lock_rows([("Supplier", supplier) for supplier in suppliers])
     extra = {}
     try:
         if request["operation"] == "dispatch":
@@ -644,6 +695,8 @@ def _apply(payload):
             if result.get("status") == "needs_review":
                 return result
             docs, created = result["docs"], result["created"]
+            if preview and request.get("receipt_choice"):
+                extra["receipt_choice"] = request["receipt_choice"]
             if "receipt_plan" in result:
                 extra["receipt_plan"] = result["receipt_plan"]
         else:

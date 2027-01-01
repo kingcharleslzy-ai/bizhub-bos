@@ -10,7 +10,6 @@ import UiDateField from '@/components/ui/UiDateField.vue'
 // 老链接 ?view=todo / attention 这类转到工作台，不在这页再读一份。
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getSupervisorTodayBrief, type SupervisorTodayBrief } from '@/api'
 import UiFilterBar from '@/components/ui/UiFilterBar.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
 import UiSplit from '@/components/ui/UiSplit.vue'
@@ -18,13 +17,11 @@ import ReadBlock from '@/erpnext/ReadBlock.vue'
 import ActivityDetail from '@/components/company-activity/ActivityDetail.vue'
 import { sayDay, siteToday, useScopedRead } from '@/erpnext/documents'
 import { SAYINGS, TALLIES, money, type Saying } from '@/erpnext/sayings'
-import { eventPlainText, useDayActivity, useDutyRecords, useRecordTodo, type ActivityEvent, type DutyRecord } from '@/erpnext/companyActivity'
+import { eventPlainText, useTodayBrief, useDayActivity, useDutyRecords, useRecordTodo, type ActivityEvent, type DutyRecord } from '@/erpnext/companyActivity'
 import { businessIconFor } from '@bizhub-shared/businessIcons'
 
 const route = useRoute()
 const router = useRouter()
-const todayBrief = ref<SupervisorTodayBrief | null>(null)
-const activeBrief = computed(() => (todayBrief.value && todayBrief.value.kind !== 'none' && todayBrief.value.title ? todayBrief.value : null))
 const tabs = [{ value: 'activity', label: '今天' }, { value: 'records', label: '记录' }]
 // 老链接的 view 转到工作台对应的标签（要你处理的、异常、关注），处理进展转到本页“记录”。
 const LEGACY_WORKBENCH_TABS: Record<string, string> = {
@@ -38,14 +35,9 @@ watch(() => route.query.view, (view) => {
 const view = computed(() => (route.query.view === 'records' ? 'records' : 'activity'))
 const day = computed(() => (/^\d{4}-\d{2}-\d{2}$/.test(String(route.query.business_date || '')) ? String(route.query.business_date) : siteToday()))
 const isToday = computed(() => day.value === siteToday())
-let briefRequest = 0
-async function refreshBrief() {
-  const request = ++briefRequest
-  if (view.value !== 'activity' || day.value !== siteToday()) { todayBrief.value = null; return }
-  const data = await getSupervisorTodayBrief(day.value).catch(() => null)
-  if (request === briefRequest) todayBrief.value = data
-}
-watch([view, day], refreshBrief, { immediate: true })
+const todayBrief = useScopedRead(() => view.value === 'activity' && isToday.value ? day.value : '',
+  () => view.value === 'activity' && isToday.value ? useTodayBrief(day.value) : null)
+const activeBrief = computed(() => todayBrief.value?.brief.value)
 
 function setQuery(patch: Record<string, string | undefined>) {
   void router.replace({ query: { ...route.query, ...patch } })
@@ -102,7 +94,7 @@ const headline = (text: string) => (text.split(/(?<=。)/)[0] || text).trim()
 
 const detailOpen = ref(false)
 function refresh() {
-  void refreshBrief()
+  void todayBrief.value?.read.reload()
   for (const read of activityReads.value) void read.reload()
   void records.value?.read.reload()
 }

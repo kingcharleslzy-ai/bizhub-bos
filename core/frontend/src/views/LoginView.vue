@@ -43,9 +43,8 @@ const route = useRoute()
 const returnPath = computed(() => safeLoginReturnPath(route.query.returnTo) || safeLoginReturnPath(route.redirectedFrom?.fullPath))
 
 function enterApp(target = '/') {
-  // 根地址先转到当前登录页。身份已变，须让路由重新执行守卫选首页。
-  const { path, query, hash } = router.resolve(target)
-  return router.replace({ path, query, hash, force: true })
+  // 登录后重建整页，销毁上一账号的内存及在途请求。
+  window.location.replace(router.resolve(target).href)
 }
 
 // 扫码登录（议题 #3990）：已登录手机出示的二维码就是本页网址带 device_key。打开本页不用码，点“确认登录”才用：

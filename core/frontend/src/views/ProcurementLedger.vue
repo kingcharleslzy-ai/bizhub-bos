@@ -144,7 +144,7 @@ function clearFilters() {
 const adding = ref(false)
 const tableTransform = useTableTransformFilter(['procurement.workspace.entries', 'procurement.history.entries'])
 const parents = computed(() => new Map((groups?.data || []).map((row) => [row.name, row.parent_item_group])))
-const vatRead = computed(() => Boolean(taxes?.data && !taxes.error && !taxes.hasNextPage))
+const vatRead = computed(() => Boolean(taxes?.data && !taxes.hasNextPage))
 const channelReadsForBlocks = computed(() => {
   if (paying) return [payments!, ...(channel.value === 'vat' ? [paymentVatLinks.value || {}] : [])]
   const vatSource = props.supplier ? (purchaseChannelLinks.value?.allVats || {}) : (taxes || {})
@@ -161,21 +161,21 @@ const channelReady = computed(() => {
   if (!channel.value) return true
   if (paying) {
     return Boolean(
-      payments?.data && !payments.hasNextPage && !payments.error
+      payments?.data && !payments.hasNextPage
       && (channel.value !== 'vat' || paymentVatLinks.value?.data),
     )
   }
   const vatReady = props.supplier ? Boolean(purchaseChannelLinks.value?.allVats?.data) : vatRead.value
   return Boolean(
-    purchases?.data && !purchases.hasNextPage && !purchases.error
-    && orders?.data && !orders.hasNextPage && !orders.error
+    purchases?.data && !purchases.hasNextPage
+    && orders?.data && !orders.hasNextPage
     && vatReady
     && purchaseChannelLinks.value?.payments.data
     && purchaseChannelLinks.value?.journalEntries.data
     && purchaseChannelLinks.value?.unpaid.data,
   )
 })
-const ledgerReady = computed(() => channel.value ? channelReady.value : reads.some((read) => read.data && !read.error))
+const ledgerReady = computed(() => channel.value ? channelReady.value : reads.some((read) => read.data))
 const channelIndex = computed(() => {
   if (!channel.value || !channelReady.value) return null
   if (paying) {
@@ -259,25 +259,25 @@ function purchaseRow({ doc: row, type, date, amount }: ReturnType<typeof purchas
     category: categories[0] || 'other', notes: humanRemarks(row.remarks),
   }
 }
-const allYearPayments = computed(() => payments?.error ? [] : payments?.data || [])
+const allYearPayments = computed(() => payments?.data || [])
 const matchedYearPayments = computed(() => !channel.value
   ? allYearPayments.value
   : (channelIndex.value ? allYearPayments.value.filter((row) => channelIndex.value!.matchesPayment(row, channel.value)) : []))
-const allYearPurchases = computed(() => purchases?.error ? [] : purchases?.data || [])
+const allYearPurchases = computed(() => purchases?.data || [])
 const matchedYearPurchases = computed(() => !channel.value
   ? allYearPurchases.value
   : (channelIndex.value ? allYearPurchases.value.filter((row) => channelIndex.value!.matchesInvoice(row, channel.value)) : []))
-const allYearOrders = computed(() => orders?.error ? [] : orders?.data || [])
+const allYearOrders = computed(() => orders?.data || [])
 const matchedYearOrders = computed(() => !channel.value
   ? allYearOrders.value
   : (channelIndex.value ? allYearOrders.value.filter((row) => channelIndex.value!.matchesOrder(row, channel.value)) : []))
 
 // 没开完应付单的收货单（所有者 11-13 到货先开收货单）：只在“全部”里列，按没开票部分算进年度、当月采购；银行流水、发票两档不含。
-const yearReceipts = computed(() => channel.value || receipts?.error ? [] : receipts?.data || [])
+const yearReceipts = computed(() => channel.value ? [] : receipts?.data || [])
 const monthReceipts = computed(() => yearReceipts.value.filter(row => strip &&
   row.posting_date >= `${strip.end.slice(0, 7)}-01` && row.posting_date <= strip.end))
-const yearPurchases = computed(() => yearTotal.value && receipts?.data && !receipts.error && purchaseSummary(yearTotal.value, yearReceipts.value))
-const monthPurchases = computed(() => strip?.month.data?.[0] && receipts?.data && !receipts.error && purchaseSummary(strip.month.data[0], monthReceipts.value))
+const yearPurchases = computed(() => yearTotal.value && receipts?.data && purchaseSummary(yearTotal.value, yearReceipts.value))
+const monthPurchases = computed(() => strip?.month.data?.[0] && receipts?.data && purchaseSummary(strip.month.data[0], monthReceipts.value))
 // 一张采购单拆几张委外单时取最慢的那张，和采购详情同一个口径。
 const subcontractReceived = computed(() => {
   const map = new Map<string, number>()
@@ -449,7 +449,7 @@ function saved() {
   <section class="purchase-ledger">
     <!-- 补记按钮放在页头标题行（页头在外层 ProcurementView，按钮的表单在这里，用传送放过去）。 -->
     <Teleport defer to="#procurement-actions">
-      <Button variant="solid" size="md" :disabled="!writeReady" :title="writeReady ? undefined : '只读账号'" @click="adding = true">{{ paying ? '补记付款' : '补记采购' }}</Button>
+      <Button variant="solid" size="md" v-if="writeReady" @click="adding = true">{{ paying ? '补记付款' : '补记采购' }}</Button>
     </Teleport>
     <UiStatRow v-if="paying" label="付款汇总" class="purchase-strip">
       <div class="ui-stat"><span>{{ year }} 年付款</span>
@@ -553,7 +553,7 @@ function saved() {
       <template v-if="ledgerReady">
         <p v-if="filtering || channel || caps.length" class="purchase-meta">当前筛选 {{ summaryText(visible) }}
           <template v-if="paying"> · 未分配 {{ money(unallocatedVisible) }}</template>
-          <template v-if="caps.length || reads.some((read) => !read.data || read.error)"> · 只读了一部分</template>
+          <template v-if="caps.length || reads.some((read) => !read.data)"> · 只读了一部分</template>
         </p>
         <MonthFoldList :groups="months" :reference-year="year" :reset-key="`${category}:${channel}`" :expand-all="filtering"
           :aria-label="paying ? '付款按月流水' : '采购按月流水'" empty-text="当前筛选没有记录">

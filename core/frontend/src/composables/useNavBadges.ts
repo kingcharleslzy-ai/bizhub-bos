@@ -112,7 +112,8 @@ async function readDuePlanOrderCount(): Promise<number> {
   try {
     return await scope.run(() => new Promise<number>((resolve, reject) => {
       const orders = useDueOrders()
-      watch(() => [orders.data, orders.error] as const, ([data, error]) => {
+      watch(() => [orders.data, orders.error, orders.loading] as const, ([data, error, loading]) => {
+        if (loading) return
         if (error) reject(error)
         else if (data) resolve(salesOrderLines(data, 'due').length)
       }, { immediate: true })

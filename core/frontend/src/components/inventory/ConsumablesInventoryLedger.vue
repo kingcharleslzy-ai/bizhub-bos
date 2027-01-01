@@ -6,7 +6,7 @@ import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import NumberOriginDrawer from '@/components/ui/NumberOriginDrawer.vue'
 import { useStockNumberOrigin } from '@/erpnext/numberOrigin'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
-import { erpnextBoot } from '@/erpnext/session'
+import { erpnextBoot, pageWrite } from '@/erpnext/session'
 import { monthOptions, siteToday as today } from '@/erpnext/documents'
 import { useInventoryRoute } from '@/erpnext/inventoryRoute'
 import type { ConsumablesConfig, Item, Movement, Warehouse } from '@/erpnext/consumables'
@@ -63,7 +63,6 @@ const bins = useList<{ name: string; item_code: string }>({
   limit: 5000,
   immediate: false,
   refetch: false,
-  cacheKey: ['desktop-consumables-bins', company],
 })
 watch(workshopList, (rows) => { if (rows.length) bins.fetch() }, { immediate: true })
 const binCodes = computed(() => [...new Set((bins.data || []).map((row) => row.item_code))])
@@ -74,7 +73,6 @@ const legacy = useList<Item>({
   limit: 5000,
   immediate: false,
   refetch: false,
-  cacheKey: ['desktop-consumables-existing-items', company],
 })
 watch(binCodes, (codes) => { if (codes.length) legacy.fetch() }, { immediate: true })
 const registered = useList<Item>({
@@ -82,7 +80,6 @@ const registered = useList<Item>({
   fields: ['name', 'item_name', 'stock_uom', 'disabled'],
   filters: { description: ['like', '%"kind": "material"%'], is_stock_item: 1 } as never,
   limit: 5000,
-  cacheKey: ['desktop-consumables-registered-items', company],
 })
 const catalogue = computed(() => Array.from(new Map(
   [...(legacy.data || []), ...(registered.data || [])].map((item) => [item.name, item]),
@@ -99,7 +96,7 @@ const last = computed(() => {
 })
 watch([selected, month, view], () => { movement.value = undefined })
 
-const registration = computed(() => current('register') === '1' && Boolean(erpnextBoot.value?.bizhub_page_write))
+const registration = computed(() => current('register') === '1' && pageWrite.value)
 const catalogueReads = computed(() => [registered, ...(workshopList.value.length ? [bins] : []), ...(binCodes.value.length ? [legacy] : [])])
 function openRegistration() {
   void registered.reload()
@@ -121,7 +118,7 @@ function refresh() {
     search-label="搜索耗材" search-placeholder="搜物料" :applied-query="search" v-model:query="draft" v-model:search-open="searchOpen"
     @apply-search="update({ q: draft.trim() })" @clear-search="update({ q: undefined })" refresh @refresh="refresh">
     <template #actions>
-      <Button v-if="erpnextBoot?.bizhub_page_write" variant="solid" size="md" :disabled="!warehouse" @click="openRegistration">登记耗材</Button>
+      <Button v-if="pageWrite" variant="solid" size="md" :disabled="!warehouse" @click="openRegistration">登记耗材</Button>
     </template>
     <template #filters>
       <TabButtons :options="config.warehouses.map((row) => ({ value: row.name, label: row.label }))" :model-value="selected || ''"

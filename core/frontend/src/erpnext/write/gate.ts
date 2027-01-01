@@ -1,8 +1,9 @@
 import { computed, ref, watch } from 'vue'
 import { call, useCall } from 'frappe-ui'
 import type { Allocation } from '../procurement'
-import { erpnextBoot } from '../session'
+import { pageWrite } from '../session'
 import router from '@/router'
+import { hasPermission } from '@/stores/auth'
 import { publishPageWrite } from '@/api'
 
 // 页面写账唯一门禁。手机页（/mobile 下各页签）只看不改：卡里的更正、改价、挂款、作废入口都跟着隐藏；
@@ -14,18 +15,25 @@ const onMobilePage = computed(() => {
 })
 
 // 总管弹给他、他本人点的那张卡不分手机电脑（所有者 12-11：本人可以在手机上直接点确认），认 pageWrite。
-export const pageWrite = computed(() => Boolean(erpnextBoot.value?.bizhub_page_write))
+export { pageWrite }
 export const writeReady = computed(() => pageWrite.value && !onMobilePage.value)
+export const operationsWrite = computed(() => writeReady.value && hasPermission('operations.write'))
 
-type SalesMethod = 'receive_payment' | 'set_payment_allocations'
+type SalesMethod = 'receive_payment'
   | 'set_vat_allocations' | 'put_vat_invoice' | 'create_sales_invoice'
-type ProcurementMethod = 'pay_supplier' | 'set_payment_allocations' | 'put_vat_invoice' | 'set_vat_allocations'
+type ProcurementMethod = 'pay_supplier' | 'put_vat_invoice' | 'set_vat_allocations'
 type MoneyMethod = `sales_money.${SalesMethod}` | `procurement_money.${ProcurementMethod}`
   | 'ledger_apply.page_apply'  // 改单、作废、从来源单生成的共用入口：payload 只写 actions，编号和预览指纹这里带
 
 export interface MoneyAction {
   method: MoneyMethod
   payload: Record<string, unknown>
+}
+
+export function allocatePayment(name: string, field: 'payment_allocations' | 'purchase_payment_allocations', rows: unknown[]): MoneyAction {
+  return { method: 'ledger_apply.page_apply', payload: { actions: [
+    { op: 'change', row_key: 'Payment Entry:' + name, patch: { [field]: rows } },
+  ] } }
 }
 
 export type WriteRequest =
@@ -70,6 +78,7 @@ interface MoneyResult {
   expect?: string
   names?: string[]  // needs_review：像是记过的那几张，答“是另一单”时带回去
   summary?: string
+  changes?: { label: string; before?: string | number; after?: string | number }[]
   error?: string
 }
 
@@ -158,7 +167,7 @@ export function useMoneyPreview(
     const snapshot = input.value
     const change = request.method === 'ledger_apply.page_apply'
     if (change && preview) ticket = { key: newConfirmKey(), expect: '' }
-    const payload = JSON.stringify(change ? { ...request.payload, ...ticket, reason: reason.value, preview } : { ...request.payload, basis: reason.value, preview, ...(distinct.value.length && { distinct_from: distinct.value }) })
+    const payload = JSON.stringify(change ? { ...request.payload, ...ticket, reason: reason.value, preview } : { ...request.payload, basis: reason.value, preview, expect: preview ? undefined : ticket.expect, ...(distinct.value.length && { distinct_from: distinct.value }) })
     activeMethod.value = request.method
     phase.value = preview ? 'preview' : 'apply'
     changeBusy?.(true)

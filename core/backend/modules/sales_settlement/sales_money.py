@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping
 
-METHODS = ("receive_payment", "set_payment_allocations", "create_sales_invoice", "cancel", "set_vat_allocations",
+METHODS = ("receive_payment", "create_sales_invoice", "set_vat_allocations",
            "set_vat_face_lines")
 
 
@@ -36,16 +36,8 @@ async def receive_payment(payload: Mapping[str, Any], *, db: Any = None) -> dict
     return await call("receive_payment", payload, db=db)
 
 
-async def set_payment_allocations(payload: Mapping[str, Any], *, db: Any = None) -> dict[str, Any]:
-    return await call("set_payment_allocations", payload, db=db)
-
-
 async def create_sales_invoice(payload: Mapping[str, Any], *, db: Any = None) -> dict[str, Any]:
     return await call("create_sales_invoice", payload, db=db)
-
-
-async def cancel(payload: Mapping[str, Any], *, db: Any = None) -> dict[str, Any]:
-    return await call("cancel", payload, db=db)
 
 
 async def set_vat_allocations(payload: Mapping[str, Any], *, db: Any = None) -> dict[str, Any]:

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 import { Badge, Button } from 'frappe-ui'
 import { SALES_CUSTOMER_PAGE_CONFIG, OBJECT_PROFILE_LABELS } from '@bizhub-desktop-profile/pageConfig'
 import { watch } from 'vue'
@@ -20,9 +21,7 @@ const grams = (value: number | string | null | undefined) => value == null || va
   <ReadBlock :reads="cases" label="退货案件">
     <p v-if="!cases.data?.length">没有退货案件。</p>
     <div v-else class="sales-customer-scroll">
-      <table class="sales-customer-table">
-        <thead><tr><th>日期</th><th>案件</th><th>进度</th><th>实物</th><th>申报 → 实收</th><th>原发货</th><th>库存</th><th>财务</th></tr></thead>
-        <tbody>
+      <DataViewTable class="sales-customer-table" :headers="['日期', '案件', '进度', '实物', '申报 → 实收', '原发货', '库存', '财务']">
           <template v-for="row in cases.data" :key="row.name">
             <tr>
               <td>{{ row.date || '—' }}</td>
@@ -39,20 +38,16 @@ const grams = (value: number | string | null | undefined) => value == null || va
               <td colspan="8">
                 <UiFold>
                   <template #title>逐块 {{ row.items.length }} 块</template>
-                  <table class="sales-customer-table">
-                    <thead><tr><th v-if="SALES_CUSTOMER_PAGE_CONFIG.returnItemIdField">{{ OBJECT_PROFILE_LABELS.id }}</th><th>品名规格</th><th>原发货</th><th>申报</th><th>实收</th></tr></thead>
-                    <tbody><tr v-for="(item, index) in row.items" :key="index">
+                  <DataViewTable class="sales-customer-table" :headers="[SALES_CUSTOMER_PAGE_CONFIG.returnItemIdField ? OBJECT_PROFILE_LABELS.id : null, '品名规格', '原发货', '申报', '实收']"><tr v-for="(item, index) in row.items" :key="index">
                       <td v-if="SALES_CUSTOMER_PAGE_CONFIG.returnItemIdField">{{ item[SALES_CUSTOMER_PAGE_CONFIG.returnItemIdField] || '—' }}</td><td>{{ [item.item_name, item.spec].filter(Boolean).join(' ') || '—' }}</td>
                       <td>{{ grams(item.original_weight_g) }}</td>
                       <td>{{ grams(item.claimed_weight_g) }}</td><td>{{ grams(item.actual_weight_g) }}</td>
-                    </tr></tbody>
-                  </table>
+                    </tr></DataViewTable>
                 </UiFold>
               </td>
             </tr>
           </template>
-        </tbody>
-      </table>
+      </DataViewTable>
     </div>
   </ReadBlock>
 </template>

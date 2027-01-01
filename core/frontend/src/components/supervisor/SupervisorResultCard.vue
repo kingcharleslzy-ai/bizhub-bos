@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 // 总管只读结果卡（总管提速第一期批 C）：卡上的数由服务端照本轮查账结果原样给出，这里只排版、不算数。
 // 按消息容器实际宽度排版（容器查询），不看是不是手机路由：桌面边栏最窄 340 也走窄版。
 // 宽：表格，数字右对齐等宽；窄：每行一张带栏名的行卡，标题列左上、金额列在右，长金额放不下就独占一行，不截断。
@@ -61,18 +62,16 @@ function openRow(index: number) {
     </UiStatRow>
 
     <template v-else-if="table">
-      <table class="sv-rc__table">
-        <thead>
+      <DataViewTable class="sv-rc__table">
+        <template #head>
           <tr><th v-for="col in table.columns" :key="col.label" :class="{ 'is-num': col.align === 'right' }" scope="col">{{ col.label }}</th></tr>
-        </thead>
-        <tbody>
+        </template>
           <tr v-for="(row, ri) in table.rows" :key="ri" :class="{ 'is-link': rowDoc(ri) }"
             :tabindex="rowDoc(ri) ? 0 : undefined" :role="rowDoc(ri) ? 'button' : undefined"
             @click="openRow(ri)" @keydown.enter.prevent="openRow(ri)" @keydown.space.prevent="openRow(ri)">
             <td v-for="(cell, ci) in row" :key="ci" :class="{ 'is-num': table.columns[ci]?.align === 'right' }">{{ cell ?? '—' }}</td>
           </tr>
-        </tbody>
-      </table>
+      </DataViewTable>
       <ul class="sv-rc__rows">
         <li v-for="(row, ri) in table.rows" :key="ri">
           <component :is="rowDoc(ri) ? 'button' : 'div'" class="sv-rc__row" :type="rowDoc(ri) ? 'button' : undefined" @click="openRow(ri)">
@@ -111,8 +110,8 @@ function openRow(index: number) {
 /* 汇总格的名称和值由本轮查账结果给出，可能是一串炉号或长单号：在卡里换行、不截断（首屏汇总条默认一行不换，放到窄边栏会撑出横滚）。 */
 .sv-rc__stats .ui-stat > span, .sv-rc__stats .ui-stat b { white-space: normal; overflow-wrap: anywhere; }
 .sv-rc__table { display: none; width: 100%; border-collapse: collapse; font-size: var(--ds-fs-caption); font-variant-numeric: tabular-nums; }
-.sv-rc__table th, .sv-rc__table td { padding: 6px 8px; border-bottom: 1px solid var(--ds-line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-.sv-rc__table th { color: var(--ds-muted); font-weight: var(--ds-weight-medium); white-space: nowrap; }
+.sv-rc__table :deep(th), .sv-rc__table td { padding: 6px 8px; border-bottom: 1px solid var(--ds-line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.sv-rc__table :deep(th) { color: var(--ds-muted); font-weight: var(--ds-weight-medium); white-space: nowrap; }
 .sv-rc__table .is-num { text-align: right; white-space: nowrap; }
 .sv-rc__table tr.is-link { cursor: pointer; }
 .sv-rc__table tr.is-link:hover, .sv-rc__table tr.is-link:focus-visible { background: var(--ds-hover); outline-offset: -2px; }

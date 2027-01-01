@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 // 公司动态详情复用业务事件的明细，凭证、原件和修改记录按当前账号直读 ERPNext。
 // 内部单号不上页面，只写对外的号（客户订单号、运单号、票号这类，说法模板里登记）。
 import { OBJECT_PROFILE_LABELS } from '@bizhub-desktop-profile/pageConfig'
@@ -111,20 +112,17 @@ const notes = computed(() => (comments?.data || []).map((row) => ({
     </template>
 
     <template #involves>
-      <table v-for="fact in event.facts" :key="fact.title" class="activity-detail__table">
-        <caption>{{ fact.title }}</caption>
-        <thead><tr><th v-for="column in fact.columns" :key="column" scope="col">{{ column }}</th></tr></thead>
-        <tbody>
+      <DataViewTable v-for="fact in event.facts" :key="fact.title" class="activity-detail__table">
+        <template #columns><caption>{{ fact.title }}</caption></template>
+        <template #head><tr><th v-for="column in fact.columns" :key="column" scope="col">{{ column }}</th></tr></template>
           <tr v-for="(row, index) in fact.rows" :key="index"><td v-for="(cell, i) in row" :key="i" :class="{ 'activity-detail__num': /金额|单价|数量/.test(fact.columns[i] || '') }">{{ /金额/.test(fact.columns[i] || '') ? maskMoneyText(cell) : cell }}</td></tr>
-        </tbody>
-      </table>
-      <table v-if="goods.length" class="activity-detail__table activity-detail__goods">
-        <caption>货品明细</caption>
-        <thead><tr>
+      </DataViewTable>
+      <DataViewTable v-if="goods.length" class="activity-detail__table activity-detail__goods">
+        <template #columns><caption>货品明细</caption></template>
+        <template #head><tr>
           <th scope="col">{{ OBJECT_PROFILE_LABELS.shortId }} / 批次</th><th scope="col">品名 / 规格</th><th scope="col">数量 / 重量</th>
           <th v-if="priced" scope="col">单价</th><th v-if="priced" scope="col">金额</th>
-        </tr></thead>
-        <tbody>
+        </tr></template>
           <template v-for="(line, index) in goods" :key="index">
             <tr :class="{ 'activity-detail__split': sayRejected(line) }">
               <td>{{ batchSuffixLabel(line.batch, '') || '—' }}</td>
@@ -135,8 +133,7 @@ const notes = computed(() => (comments?.data || []).map((row) => ({
             </tr>
             <tr v-if="sayRejected(line)" class="activity-detail__rejected"><td :colspan="priced ? 5 : 3">{{ sayRejected(line) }}</td></tr>
           </template>
-        </tbody>
-      </table>
+      </DataViewTable>
     </template>
 
     <template #source>
@@ -200,8 +197,8 @@ const notes = computed(() => (comments?.data || []).map((row) => ({
 /* 全站手机表格至少 500 宽要横着拖；这里的明细栏少，按屏幕宽排（#4863）。 */
 .activity-detail__table { width: 100%; min-width: 0; border-collapse: collapse; text-align: left; overflow-wrap: anywhere; }
 .activity-detail__table caption { text-align: left; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
-.activity-detail__table :is(th, td) { padding: 6px; border-bottom: 1px solid var(--ds-line); }
-.activity-detail__table th { font-weight: var(--ds-weight-medium); }
+.activity-detail__table :deep(:is(th, td)) { padding: 6px; border-bottom: 1px solid var(--ds-line); }
+.activity-detail__table :deep(th) { font-weight: var(--ds-weight-medium); }
 .activity-detail__goods .activity-detail__split td { border-bottom: 0; }
 .activity-detail__goods .activity-detail__rejected td { padding-top: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .activity-detail__log li { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); gap: var(--ds-space-2); }

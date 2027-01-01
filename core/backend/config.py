@@ -419,8 +419,6 @@ class Settings(BaseSettings):
     # ``scanDirectSubmit``（公开仓 bizhub-bos PR #183 约定的键）打开，这里的站点环境 BIZHUB_SCAN_DIRECT_SUBMIT 写了就以它为准；
     # 现有站点两样都不设，就是关。
     scan_direct_submit_override: bool | None = Field(default=None, validation_alias="BIZHUB_SCAN_DIRECT_SUBMIT")
-    # 录单员的订单入账前，草稿上不许带税表（收入不拆税、价目表存最终成交价的企业开；所有者 11-22 定的企业口径）。
-    manual_entry_strip_taxes: bool = Field(default=False, validation_alias="BIZHUB_MANUAL_ENTRY_STRIP_TAXES")
 
     @property
     def manual_entry_enabled(self) -> bool:

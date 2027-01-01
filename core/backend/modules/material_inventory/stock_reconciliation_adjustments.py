@@ -506,17 +506,14 @@ async def _create_reconciliation(db: Any, values: dict[str, Any], *, reason: str
 
 
 async def _void_reconciliation(db: Any, ref: Any, *, reason: str, actor: str) -> None:
-    _ = db
     ledger = InventoryLedger(settings=material_policy().shadow_settings())
     try:
         doc = await _own_reconciliation(ledger, str(ref or "").strip().removeprefix("Stock Reconciliation:").strip())
         if doc is None:
             raise BusinessEditError("只能作废本入口建的、还有效的盘点更正单")
-        target = {"doctype": "Stock Reconciliation", "name": doc["name"]}
-        await ledger.erp.apply([
-            {"op": "cancel", **target, "require_active": True, "expected_modified": str(doc.get("modified") or "")},
-            {"op": "comment", **target, "note": f"{actor}（{reason}）：作废盘点更正单"},
-        ], preview=is_preview_only())
+        await ledger.erp.apply([{"op": "change", "doctype": "Stock Reconciliation", "name": doc["name"], "void": True,
+                                 "expected_modified": doc["modified"], "note": f"{actor}（{reason}）：作废盘点更正单"}],
+                               preview=is_preview_only())
     except LedgerError as exc:
         raise BusinessEditError(str(exc)) from exc
     finally:

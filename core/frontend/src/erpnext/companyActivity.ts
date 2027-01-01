@@ -1,8 +1,7 @@
 // 公司动态和大屏共享实时业务事件。单据评论、修改记录和原件仍直读 ERPNext。
 import { computed, reactive } from 'vue'
+import { getSupervisorTodayBrief } from '@/api'
 import { call, useDoc, useList } from 'frappe-ui'
-import { useReadResource } from '@bizhub-shared/composables/useReadResource'
-import { liveResourceKey } from '@/api'
 import { COLUMN_DICTIONARY } from '@bizhub-desktop-profile/generated/columnDictionary'
 import { fieldEntry, isHiddenField } from '@/dataView'
 import { DOCUMENT_DETAIL_FIELDS, DOCUMENT_FIELDS, dutyCommentMeta, plainText } from './attention'
@@ -10,8 +9,13 @@ import { sayDuty } from '@/utils/businessText'
 import { displayLedgerName } from '@/utils/salesDisplay'
 import { batchLabel } from '@bizhub-shared/presentationText'
 import { maskMoneyText } from '@/privacyMask'
-import { humanRemarks, sayStatus, viewListCall, viewSourceCall, type ReportReply } from './documents'
+import { humanRemarks, sayStatus, viewListCall, useCompositeRead, useViewSource, type ReportReply } from './documents'
 import { SAYINGS, kindOfDelivery, kindOfInvoice, kindOfVat, sayRelated, toEvent, type DocEvent, type EventKind } from './sayings'
+
+export function useTodayBrief(day: string) {
+  const read = useCompositeRead(() => getSupervisorTodayBrief(day), `today-brief:${day}`)
+  return { read, brief: computed(() => read.data?.kind !== 'none' && read.data?.title ? read.data : null) }
+}
 
 export type ActivityVersion = '登记' | '更正' | '作废'
 
@@ -99,19 +103,12 @@ function projectedEvent(row: ActivityRow, late: boolean, native = row.native_doc
 }
 
 /** 某一天的动态读报表 Company Activity（视图目录 messages.patrol 登记的来源，总管照同一份取数；页面取数合同，#4271）。
- * 报表一次回全天，当天和补记按行里的 late 分两组。缓存按账号和日期隔离，只保留在内存，30 秒内不重读（和原来一样）。 */
+ * 报表一次回全天，当天和补记按行里的 late 分两组。动态可能含消息，只在本次会话留存。 */
 export function useDayActivity(day: string, { immediate = true } = {}) {
-  const resource = useReadResource<ReportReply<ActivityRow>>({
-    key: liveResourceKey('company-activity', { day }), enabled: immediate, background: true,
-    readOptions: { ttlMs: 30_000 },
-    fetcher: async () => {
-      const { report, filters } = viewSourceCall('messages.patrol', 'activity', { day })
-      return call<ReportReply<ActivityRow>>('frappe.desk.query_report.run', { report_name: report, filters: JSON.stringify(filters) })
-    },
-  })
+  const resource = useViewSource<ReportReply<ActivityRow>>('messages.patrol', 'activity', () => ({ day }), { immediate })
   const grouped = (late: boolean) => {
     const list: ActivityEvent[] = []
-    for (const row of resource.data.value?.result || []) {
+    for (const row of resource.data?.result || []) {
       if (Boolean(row.late) !== late) continue
       const event = { ...projectedEvent(row, late), related: row.related_documents?.map((native) => projectedEvent(row, late, native)) }
       if (row.indent) (list[list.length - 1]!.parts ||= []).push(event)
@@ -122,9 +119,10 @@ export function useDayActivity(day: string, { immediate = true } = {}) {
   const events = computed(() => grouped(false))
   const lateEvents = computed(() => grouped(true))
   const read = reactive({
-    data: resource.data, loading: resource.initialLoading,
-    error: computed(() => resource.error.value || resource.data.value?.message || null),
-    reload: resource.refresh,
+    data: computed(() => resource.data), loading: computed(() => resource.loading),
+    preparing: computed(() => resource.preparing), preparedAt: computed(() => resource.preparedAt),
+    error: computed(() => resource.error || resource.preparedError || resource.data?.message || null),
+    reload: resource.reload,
   })
   return { reads: [read], events, lateEvents }
 }
@@ -170,16 +168,12 @@ export interface CommentRow { name: string; comment_email: string | null; commen
 
 /** 这张单谁改过、改了什么（ERPNext 自带修改记录）。跟着单子一起读：修改记录的列表只给系统管理员，看得到这张单的人照账本自带的单据页都看得到它的修改记录。 */
 export function useDocVersions(doctype: string, name: string) {
-  const read = useReadResource<VersionRow[]>({
-    key: liveResourceKey('company-activity-versions', { doctype, name }), background: true,
-    fetcher: async () => {
-      // 单据页的原生取数口：带着 docs 时 frappe-ui 的 call 才把 docinfo 一起交回来。
-      const reply = await call<{ docinfo?: { versions?: VersionRow[] } }>('frappe.desk.form.load.getdoc', { doctype, name })
-      if (!reply?.docinfo) throw new Error('修改记录没读到')
-      return reply.docinfo.versions || []
-    },
-  })
-  return reactive({ data: read.data, loading: read.initialLoading, error: read.error, reload: read.refresh })
+  return useCompositeRead<VersionRow[]>(async () => {
+    // 单据页的原生取数口：带着 docs 时 frappe-ui 的 call 才把 docinfo 一起交回来。
+    const reply = await call<{ docinfo?: { versions?: VersionRow[] } }>('frappe.desk.form.load.getdoc', { doctype, name })
+    if (!reply?.docinfo) throw new Error('修改记录没读到')
+    return reply.docinfo.versions || []
+  }, JSON.stringify(['versions', doctype, name]))
 }
 
 /** 这张单上的评论（为什么改、读单留的话）。 */

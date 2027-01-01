@@ -1,3 +1,4 @@
+import { desktopRead } from '@/readStorage'
 import { useDoc, useList } from 'frappe-ui'
 import type { TagMeaning } from '@/components/ui/tagMeaning'
 import { useViewSource, type ReportReply } from './documents'
@@ -46,10 +47,11 @@ export { SHIPMENT_KIND_FILTERS }
 
 /** 运单和它认到的业务单据合读（报表 Shipment Business），列表、统计、抽屉共用。
  * 报表名和筛选不写在这里：按视图目录登记的来源读（页面取数合同 #4271），总管照同一份登记取数。 */
+export const shipmentRows = (reply: ShipmentRow[]) => (reply as unknown as ReportReply<ShipmentRow>)?.result || []
 export function useShipmentRows() {
   return useViewSource<ShipmentRow[]>('logistics.overview', 'shipments', () => ({}), {
-    cacheKey: ['desktop-shipment-rows'],
-    transform: reply => ((reply as unknown as ReportReply<ShipmentRow>).result || []) as ShipmentRow[],
+    ...desktopRead('desktop-shipment-rows'),
+    transform: shipmentRows,
   })
 }
 

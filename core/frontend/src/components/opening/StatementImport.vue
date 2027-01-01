@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { siteToday } from '@/erpnext/documents'
 import { fmtFixed, sayCurrency } from '@/utils/salesDisplay'
@@ -13,7 +14,7 @@ import { writeReady } from '@/erpnext/write/gate'
 import { hasPermission } from '@/stores/auth'
 import { checkReceipt } from '@/api'
 import BatchFiles from './BatchFiles.vue'
-import { financeWrite, scope, upload, useReview, failure } from './review'
+import { financeWrite, upload, useReview, failure } from './review'
 
 interface Line {
   row: number; date?: string; direction?: 'in' | 'out'; amount?: string; reference?: string; counterparty?: string
@@ -33,12 +34,10 @@ const files = ref<File[]>([])
 const accounts = useList<{ name: string }>({
   doctype: 'Bank Account', fields: ['name'], orderBy: 'name asc', limit: 100,
   filters: { company: erpnextBoot.value!.default_company!, is_company_account: 1, disabled: 0, account: ['is', 'set'] },
-  cacheKey: ['statement-accounts', ...scope()],
 })
 // 默认本公司的币种，外币账户自己改；不默认的话上传框一直不出来，也看不出缺什么。
 const company = useList<{ default_currency: string }>({
   doctype: 'Company', fields: ['default_currency'], filters: { name: erpnextBoot.value!.default_company! }, limit: 1,
-  cacheKey: ['statement-currency', ...scope()],
 })
 watch(() => company.data?.[0]?.default_currency, value => { if (value && !currency.value) currency.value = value }, { immediate: true })
 const selected = computed(() => Boolean(bank.value && /^[A-Z]{3}$/.test(currency.value)))
@@ -98,14 +97,12 @@ async function check(todo = false) {
         <p v-if="error" role="alert">{{ error }}</p>
         <template v-if="preview">
           <div class="sheet">
-            <table><thead><tr><th>行</th><th>处理</th><th>日期</th><th>机构流水号</th><th>收支</th><th>对方与摘要</th><th>核对</th></tr></thead>
-              <tbody><tr v-for="({ key, line }, i) in rows" :key="i">
+            <DataViewTable :headers="['行', '处理', '日期', '机构流水号', '收支', '对方与摘要', '核对']"><tr v-for="({ key, line }, i) in rows" :key="i">
                 <td>{{ line.row }}</td><td>{{ groups[key] }}</td><td>{{ line.date }}</td><td>{{ line.reference }}</td>
                 <td>{{ line.direction === 'in' ? '收入' : line.direction === 'out' ? '支出' : '' }} {{ fmtFixed(line.amount, 2) }}</td>
                 <td>{{ line.counterparty }} {{ line.description || line.text }}</td>
                 <td>{{ line.reason }}</td>
-              </tr></tbody>
-            </table>
+              </tr></DataViewTable>
           </div>
           <Button v-if="!result && preview.new.length" variant="solid" size="md" :disabled="busy || checking"
             @click="claim = undefined; submit(true)">确认导入 {{ preview.new.length }} 笔</Button>

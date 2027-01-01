@@ -1088,7 +1088,6 @@ def project_current_wechat_review_record(
         if isinstance(item, dict)
     ]
     return {
-        **({"case_explanation": payload["case_explanation"]} if "case_explanation" in payload else {}),
         "record_type": record_type,
         "record_payload": dict(record_payload),
         "source_refs": list(editable.get("source_refs") or []),

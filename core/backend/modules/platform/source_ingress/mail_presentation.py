@@ -15,11 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .mail_communications import load_mail_link_views, mail_links_for
 
-from backend.modules.platform.agent_runtime.public import (
-    REVIEW_VERSION,
-    ReviewSentenceContext,
-    enrich_review_risk_presentation,
-)
+from backend.modules.platform.agent_runtime.public import REVIEW_VERSION
 from backend.timeutils import utc_now
 
 from .business_message_presentations import (
@@ -385,38 +381,8 @@ def _pending_business_review_reason_zh(message: Any) -> str:
         payload = _json_dict(decision.final_data_json)
         if payload.get("schema_version") != REVIEW_VERSION:
             continue
-        editable = payload.get("editable_owner_command")
-        editable = editable if isinstance(editable, dict) else {}
-        record_payload = (
-            editable.get("payload")
-            if isinstance(editable.get("payload"), dict)
-            else None
-        )
-        evidence = (
-            editable.get("evidence")
-            if isinstance(editable.get("evidence"), dict)
-            else None
-        )
-        context = ReviewSentenceContext(
-            record_type=str(
-                payload.get("record_type")
-                or editable.get("record_type")
-                or ""
-            ).strip(),
-            owner_payload=record_payload,
-            evidence=evidence,
-        )
-        for risk in payload.get("risks") or []:
-            if not isinstance(risk, dict):
-                continue
-            reason = str(
-                enrich_review_risk_presentation(dict(risk), context=context).get(
-                    "reason_zh"
-                )
-                or ""
-            ).strip()
-            if reason:
-                return reason
+        if questions := review_todo_store.review_questions(payload):
+            return questions[0]
     return ""
 
 

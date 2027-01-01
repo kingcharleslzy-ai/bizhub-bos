@@ -1,4 +1,5 @@
 import { computed, effectScope, getCurrentInstance, onMounted, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
+import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { call, frappeRequest, useCall, useDoc, useList, type UseListOptions } from 'frappe-ui'
 import { ERPNEXT_WEB_ORIGIN, PUBLIC_SITE_HOSTNAME } from '@bizhub-desktop-profile/routes'
 import { SALES_DISPLAY_CONFIG, ATTACHMENT_TAG_CONFIG } from '@bizhub-desktop-profile/pageConfig'
@@ -10,7 +11,7 @@ import { displayBusinessNoteItems, sayDuty } from '@/utils/businessText'
 import { fmtMonthDay } from '@/utils/salesDisplay'
 import { erpnextBoot, erpnextSessionState, ensureErpnextSession } from './session'
 import { VIEW_CATALOG } from '@bizhub-desktop-profile/generated/viewCatalog'
-import type { ViewSourceValue } from '@/profileContract'
+import type { ViewSourceValue, ViewCatalogEntry } from '@/profileContract'
 
 // 官方提交直接返回单据。只有没拿到已提交的原单时才需要另查，不能让后一次查询抹掉回执。
 export function useDocumentSubmit<T extends { doctype: string; name: string; docstatus: number }>() {
@@ -60,6 +61,13 @@ export function useScopedRead<T>(scopeKey: () => string, create: () => T) {
     onCleanup(() => scope.stop())
   }, { immediate: true })
   return read
+}
+
+// 多页合读和带 docinfo、撤回动作的结果不适用 useCall 的 data 外壳，只在内存中合并。
+export function useCompositeRead<T>(fetcher: () => Promise<T>, key: string) {
+  const read = useReadResource({ key, fetcher, background: true, readOptions: { ttlMs: 0 } })
+  return reactive({ data: read.data, error: read.error, reload: read.refresh,
+    loading: computed(() => read.initialLoading.value || read.refreshing.value) })
 }
 
 export type ReportReply<T> = {
@@ -190,7 +198,7 @@ export function useReport<R = ReportReply<Record<string, unknown>>>(
       // ERPNext 自带这张报表拿筛选值和翻译后的词比，账号语言是中文就认不出“Incoming”而报错；只这一次请求按英文算。
       ...(report === 'Payment Period Based On Invoice Date' ? { _lang: 'en' } : {}),
     }),
-    ...rest,
+    cacheKey: ['report', report], ...rest,
     transform: (data) => {
       lastReply = data as ReportReply<unknown> | null
       // 预先生成的报表还没有结果：当作“还没读到”，页面不把它当成空表。
@@ -300,7 +308,7 @@ export function sayDocNos(text: string, pattern: RegExp): string {
 const INTERNAL_REFS: [RegExp, string][] = [
   [/(?:旧入库事件|流水)（号[^）]*）\[[^\]]*\][，。]?/g, ''],
   [/(?:来源消息|微信消息|消息编号|消息号|入库凭证|记录|单号)\s*[:：]?\s*\d+\b(?![-./]\d)/g, ''],
-  // 光写“消息21218、21219”“图20844”的：句首的去掉，句中的说成“原消息”“原图”。日期、件数（“图 2026-…”“消息 3 条”）不算。
+  // 只写消息号或图片号的，句首去掉，句中说成“原消息”“原图”。日期、件数不算。
   [/(^|[，。（(]\s*)消息\s?\d+(?:\s?[、,，]\s?\d{4,}(?!\s*[\d年./-]))*(?!\s*[\d年./条天次个份-])[，,：:]?\s*/g, '$1'],
   [/原?消息\s?\d+(?:\s?[、,，]\s?\d{4,}(?!\s*[\d年./-]))*(?!\s*[\d年./条天次个份-])/g, '原消息'],
   [/(?<![原截])图片?\s?\d{4,6}(?:\s?[、,，和]\s?\d{4,6}(?!\s*[\d年./-]))*(?!\s*[\d年./-])/g, '原图'],
@@ -473,7 +481,6 @@ export function useDocumentFiles(doctype: string, name?: string, view: DocumentF
   }
   return read<DocumentFile>(sourcePrefix ? {
     ...options, filters: { ...options.filters, bizhub_source_key: ['like', `${sourcePrefix}%`] },
-    cacheKey: [...options.cacheKey, sourcePrefix],
   } : options)
 }
 
@@ -1027,13 +1034,15 @@ function fillSourceValue(value: ViewSourceValue, values: Record<string, unknown>
 }
 
 /** 把登记的一条来源和页面当前条件，换成实际筛选。没给的可选条件整项不传，留给报表或列表自己的默认。 */
-function resolveViewSource(viewId: string, sourceId: string, params: Record<string, unknown> = {}) {
-  const source = VIEW_CATALOG.find((view) => view.view_id === viewId)?.sources?.find((item) => item.id === sourceId)
+function resolveViewSource(viewId: string | ViewCatalogEntry, sourceId: string, params: Record<string, unknown> = {}) {
+  const view = typeof viewId === 'string' ? VIEW_CATALOG.find(item => item.view_id === viewId) : viewId
+  const source = view?.sources?.find(item => item.id === sourceId)
   if (!source) throw new Error(`页面来源没登记：${viewId}.${sourceId}`)
   const variables: Record<string, unknown> = {
     $company: erpnextBoot.value?.default_company || '',
     $this_year: thisYear(),
     $today: siteToday(),
+    $month_start: siteToday().slice(0, 8) + '01',
     // 本人 ERPNext 账号（录入页“我的草稿”按建单人筛，事项 #220）；后端 view_catalog_router 同名同值。
     $user: erpnextBoot.value?.user || '',
   }
@@ -1072,14 +1081,14 @@ export function hasViewSource(viewId: string, sourceId: string) {
 }
 
 /** 报表来源换成报表名和筛选。 */
-export function viewSourceCall(viewId: string, sourceId: string, params: Record<string, unknown> = {}) {
+export function viewSourceCall(viewId: string | ViewCatalogEntry, sourceId: string, params: Record<string, unknown> = {}) {
   const { source, filters } = resolveViewSource(viewId, sourceId, params)
   if (source.kind !== 'report') throw new Error(`这条来源不是报表：${viewId}.${sourceId}`)
   return { report: source.report_name, filters }
 }
 
 /** 单据列表来源换成 useList 的参数（单据、栏位、筛选、排序、条数）。 */
-export function viewListCall(viewId: string, sourceId: string, params: Record<string, unknown> = {}) {
+export function viewListCall(viewId: string | ViewCatalogEntry, sourceId: string, params: Record<string, unknown> = {}) {
   const { source, filters, orFilters } = resolveViewSource(viewId, sourceId, params)
   if (source.kind !== 'list') throw new Error(`这条来源不是单据列表：${viewId}.${sourceId}`)
   return { doctype: source.doctype, fields: source.fields, filters, orFilters, orderBy: source.order_by, groupBy: source.group_by, limit: source.limit }
@@ -1087,7 +1096,7 @@ export function viewListCall(viewId: string, sourceId: string, params: Record<st
 
 /** 按登记的来源读报表；缓存、预先生成、重读都沿用共用读报表入口。 */
 export function useViewSource<R>(
-  viewId: string,
+  viewId: string | ViewCatalogEntry,
   sourceId: string,
   params: () => Record<string, unknown> = () => ({}),
   options: Parameters<typeof useReport<R>>[2] = {},
@@ -1101,7 +1110,7 @@ export function useViewSource<R>(
 
 /** 同 useViewList，但等账本登录好了再读（桌面台账页的读法，同 useDesktopList）。 */
 export function useDesktopViewList<T>(
-  viewId: string,
+  viewId: string | ViewCatalogEntry,
   sourceId: string,
   params: Record<string, unknown>,
   cacheKey: UseListOptions<T>['cacheKey'],
@@ -1114,7 +1123,7 @@ export function useDesktopViewList<T>(
 
 /** 按登记的来源读单据列表；缓存、翻页、重读都沿用 frappe-ui 的 useList。 */
 export function useViewList<T>(
-  viewId: string,
+  viewId: string | ViewCatalogEntry,
   sourceId: string,
   params: () => Record<string, unknown> = () => ({}),
   options: Pick<UseListOptions<T>, 'cacheKey' | 'immediate' | 'refetch' | 'transform' | 'onSuccess' | 'start'> = {},

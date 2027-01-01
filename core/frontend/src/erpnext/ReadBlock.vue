@@ -4,6 +4,7 @@
 // 没登录 ERPNext 时说清楚是没登录，不当成读失败。桌面客户端登录时用同一个密码顺带登 ERPNext（客户端 0.1.27），
 // 登完还是没登上，多半是 ERPNext 那边的密码和 BizHub 不一致：只提示，不改任何人的密码。
 import { Button } from 'frappe-ui'
+import { noReadPermission } from '@bizhub-shared/readResourceCache'
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { ensureErpnextSession, erpnextSessionState } from './session'
 import { preparedAgoText } from './documents'
@@ -14,6 +15,7 @@ interface ReadState {
   loading?: boolean
   error?: unknown
   data?: unknown
+  doc?: unknown
   reload?: () => unknown
   // 预先生成的报表（documents.ts 的 useReport）：后台在算、算完的时间。
   preparing?: boolean
@@ -30,11 +32,13 @@ const props = withDefaults(defineProps<{
 
 const list = computed(() => (Array.isArray(props.reads) ? props.reads : [props.reads]))
 // 启动读口没问到（网络或服务出错）也算这一块没读到；还在问启动读口、或第一次还没读回来，都算“正在读”。
-const failed = computed(() => erpnextSessionState.value === 'failed' || list.value.some((read) => read.error))
+const empty = (read: ReadState) => read.data == null && read.doc == null
+const failed = computed(() => erpnextSessionState.value === 'failed' || list.value.some(read => read.error && (empty(read) || noReadPermission(read.error))))
+const forbidden = computed(() => list.value.some(read => noReadPermission(read.error)))
 const waiting = computed(() => erpnextSessionState.value === 'loading'
-  || list.value.some((read) => read.loading && read.data == null))
+  || list.value.some((read) => read.loading && empty(read)))
 // 预先生成的报表还没有结果、后台正在算：说“正在算”，算好自动换上。
-const computing = computed(() => list.value.some((read) => read.preparing && read.data == null))
+const computing = computed(() => list.value.some((read) => read.preparing && empty(read)))
 // 摆出来的是后台算好的那一份：在这一块下面小字写“几分钟前算的”（几份取最早算的那份）。
 const stamp = computed(() => {
   const stamps = list.value.map((read) => read.preparedAt).filter((value): value is string => Boolean(value)).sort()
@@ -45,17 +49,17 @@ const stamp = computed(() => {
 
 onMounted(() => { void ensureErpnextSession() })
 // 一开始读就扫一道光；超过 0.3 秒还没回来才出灰色占位条（样子里的延迟）。
-watch(waiting, (now) => { if (now) pulseReadBeam() }, { immediate: true })
+watch(() => list.value.some(read => read.loading), (now) => { if (now) pulseReadBeam() }, { immediate: true })
 
-// 总管那边确认办成一件，同屏摆着的这几块都重读一遍；同一份读数摆在几块里，正在读的不重复读。
-const readAgain = async () => { for (const read of list.value) if (!read.loading && read.data != null) void read.reload?.() }
+// 总管那边确认办成一件，写前的请求不能替代写后回读。
+const readAgain = async () => { await Promise.all(list.value.map(read => read.reload?.())) }
 activeReadbacks.add(readAgain)
 onBeforeUnmount(() => activeReadbacks.delete(readAgain))
 
 function retry() {
   void ensureErpnextSession().then((state) => {
     if (state !== 'ready') return
-    for (const read of list.value) if (read.error || read.data == null) void read.reload?.()
+    for (const read of list.value) if (read.error || empty(read)) void read.reload?.()
   })
 }
 </script>
@@ -65,7 +69,7 @@ function retry() {
     ERPNext 的登录已失效，{{ label }}读不到。请退出后用 ERPNext 账号重新登录。
   </div>
   <div v-else-if="failed" class="read-block read-block--failed" role="alert" :style="reserve ? { minHeight: reserve } : undefined">
-    <span>{{ label }}没读到。</span>
+    <span>{{ forbidden ? `没有权限查看${label}。` : `${label}没读到。` }}</span>
     <Button variant="outline" size="xs" @click="retry">再读一次</Button>
   </div>
   <div v-else-if="computing" class="read-block--computing" role="status" aria-busy="true" :style="reserve ? { minHeight: reserve } : undefined">

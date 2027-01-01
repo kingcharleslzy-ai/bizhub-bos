@@ -17,6 +17,7 @@
       "vue": ["./node_modules/vue"],
       "@lucide/vue": ["./node_modules/@lucide/vue"],
       // 只给类型检查用，见 src/erpnext/frappe-ui-data.d.ts 开头的说明。
+      "@frappe-idb": ["./node_modules/frappe-ui/src/data-fetching/idbStore.ts"],
       "frappe-ui": ["./src/erpnext/frappe-ui-data.d.ts"]
     },
 

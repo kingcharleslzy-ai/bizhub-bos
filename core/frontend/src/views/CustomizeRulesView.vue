@@ -3,11 +3,13 @@
 // 规矩现读助手正在用的说明原文、账本防线和开关（components/rule-map/ruleChain.ts），这里只排成一条链；点一条才出细节和开关。
 // 画法：六步横着排、每步往下分枝，用浏览器自带的网格；窄了自己变成从上往下一条链。比过的画图组件和理由在议题里。
 // 账本全部设定那张长清单在第二层（?all=1），带筛选的老链接直接进那一层。
-import { Button, Select } from 'frappe-ui'
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { desktopRead } from '@/readStorage'
+import { Button, Select, useCall } from 'frappe-ui'
+import { noReadPermission } from '@bizhub-shared/readResourceCache'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useReadResource } from '@bizhub-shared/composables/useReadResource'
-import { getAgentProfile, getAgentTeam, getReaderWriteModes } from '../api'
+import { getRuleProfile, getRuleTeam, getReaderWriteModes } from '../api'
 import AssistantRule from '../components/customize/AssistantRule.vue'
 import LedgerSetting from '../components/customize/LedgerSetting.vue'
 import ReadThenRecord from '../components/customize/ReadThenRecord.vue'
@@ -17,13 +19,17 @@ import UiDetailPanel from '../components/ui/UiDetailPanel.vue'
 import UiEmpty from '../components/ui/UiEmpty.vue'
 import UiFold from '../components/ui/UiFold.vue'
 import { recordTypeName } from '../components/wechat-workbench/workbenchUtils'
-import { assistants, loadAssistants } from '../composables/useAssistants'
+import { assistants } from '../composables/useAssistants'
 import { useSupervisorStore } from '../composables/useSupervisorStore'
 import { activeReadbacks } from '../directorSession'
 import { parseRule } from '../erpnext/assistantRules'
 import { mayEdit } from '../erpnext/rights'
-import { readRules } from '../erpnext/write/official'
-import { deskRole } from '../stores/auth'
+import { requestCardAction } from '../composables/useCardActions'
+import { erpnextBoot } from '../erpnext/session'
+import { isReactivePhoneSurface } from '../components/settings/settingsSurface'
+import { savedToast } from '../components/customize/savedToast'
+import { RULES_METHOD, type RuleLines, saveOfficial, vatPlan } from '../erpnext/write/official'
+import { deskRole, getCurrentAccessProfile } from '../stores/auth'
 import RuleMapView from './RuleMapView.vue'
 
 const route = useRoute()
@@ -31,19 +37,22 @@ const router = useRouter()
 const supervisor = useSupervisorStore()
 const all = computed(() => Boolean(route.query.all || route.query.src || route.query.q))
 
-const team = useReadResource({ key: 'agent-team', fetcher: getAgentTeam })
-void loadAssistants()
+const team = useReadResource({ key: JSON.stringify(['本机', 'agent-team']), fetcher: getRuleTeam, background: true, enabled: () => !all.value })
 const people = computed(() => [...[...(team.data.value?.agents ?? [])].sort((a, b) => Number(b.kind === 'reader') - Number(a.kind === 'reader')).map(agent => ({ id: agent.agent_id, name: agent.name })),
   ...assistants.value.map(row => ({ id: `assistant:${row.name}`, name: row.name }))])
-const who = computed(() => people.value.find(({ id }) => id === route.query.who)?.id
+// 指定了助手可同时读名单和说明。默认岗位由企业配置决定，复开时先用本人的上次名单。
+const who = computed(() => !team.data.value && typeof route.query.who === 'string' && /^[\w-]+$/.test(route.query.who)
+  ? route.query.who : people.value.find(({ id }) => id === route.query.who)?.id
   || team.data.value?.agents.find(agent => agent.kind === 'reader' && !agent.plugin)?.agent_id || people.value[0]?.id || '')
 const added = computed(() => assistants.value.find(row => `assistant:${row.name}` === who.value))
-const profile = useReadResource({ key: () => (who.value && !added.value ? `agent-profile:${who.value}` : null), fetcher: () => getAgentProfile(who.value) })
+const profile = useReadResource({ key: () => (who.value && !who.value.startsWith('assistant:') && !all.value ? JSON.stringify(['本机', 'agent-profile', who.value]) : null), fetcher: () => getRuleProfile(who.value), background: true })
+const unread = computed(() => team.error.value ? team : profile.error.value ? profile : null)
 const ledger = useRuleMap()
-const own = useReadResource({ key: 'assistant-rules', fetcher: readRules, background: true })
+const own = useCall<RuleLines>({ url: `/api/v2/method/${RULES_METHOD}`, ...desktopRead('desktop-assistant-rules') })
+const denied = computed(() => noReadPermission(own.error))
 // 只有管理员读得到；别人看到的是两种走法都写着。
-const modes = useReadResource({ key: 'reader-write-modes', fetcher: getReaderWriteModes, enabled: () => deskRole.value === 'System Manager', background: true })
-const reread = async () => { await Promise.all([ledger.refresh(), own.refresh(), modes.refresh()]) }
+const modes = useReadResource({ key: 'reader-write-modes', fetcher: getReaderWriteModes, enabled: () => !all.value && deskRole.value === 'System Manager', background: true, readOptions: { ttlMs: 0 } })
+const reread = async () => { await Promise.all([ledger.refresh(), own.reload(), modes.refresh(), tax.refresh()]) }
 // 总管出卡改完也叫这页重读，两边看到同一个值。
 activeReadbacks.add(reread)
 onBeforeUnmount(() => activeReadbacks.delete(reread))
@@ -62,7 +71,7 @@ const KIND: Record<RuleKind, string> = { yours: '您能改', ours: '必知自带
 const asBranch = (group: RuleGroup): Branch => ({ title: group.title, kind: group.rules[0]!.kind, nodes: group.rules, fold: group.fold })
 const rules = computed<Branch[]>(() => {
   const name = profile.data.value?.name || added.value?.name || ''
-  const mine = (own.data.value?.rules ?? []).map((line, at) => ({ ...parseRule(line), at })).filter(rule => !rule.to || rule.to === name)
+  const mine = (own.data?.rules ?? []).map((line, at) => ({ ...parseRule(line), at })).filter(rule => !rule.to || rule.to === name)
     .map(({ text, at, off, to }): Node => ({ id: `own:${at}`, at, kind: 'yours', title: text, text, state: off ? '停用了' : '', from: to ? `只给${to}` : '给所有助手' }))
   const groups = added.value ? [{ title: '您交代它的', rules: added.value.instructions.split('\n').map(line => line.trim()).filter(Boolean)
     .map((text, index): ChainRule => ({ id: `told:${index}`, kind: 'yours', title: text, text })) }] : profile.data.value ? promptRules(profile.data.value) : []
@@ -82,10 +91,19 @@ const rules = computed<Branch[]>(() => {
 })
 const steps = computed<{ title: string; branches: Branch[] }[]>(() => {
   const about = profile.data.value
-  if (!about && !added.value) return []
+  // 岗位尚未确定时，只展示给所有助手的规矩和账本原有的防线，不猜适用单据。
+  if (!about && !added.value) {
+    const items = ledger.data.value?.rules ?? []
+    const guards = ledgerRules(items, items.filter(row => row.source === 'guard').map(row => row.id.split(':')[1]!))
+      .filter(rule => rule.id.startsWith('guard:'))
+    return [
+      ...(rules.value.length ? [{ title: '给所有助手', branches: rules.value }] : []),
+      ...(guards.length ? [{ title: '账本把关', branches: [{ nodes: guards }] }] : []),
+    ]
+  }
   const start = [
     { title: about?.records.length ? '消息来了' : '什么时候动', branches: [{ nodes: [{ title: about?.trigger || '您找它的时候' }] }] },
-    { title: '谁来看', branches: [{ nodes: [{ title: about?.name || added.value!.name, text: about?.route.primary?.label,
+    { title: '谁来看', branches: [{ nodes: [{ title: about?.name || added.value!.name, text: about?.model,
       go: () => router.push({ path: '/customize/assistants', query: { open: who.value } }) }] }] },
     { title: '照哪些规矩', branches: rules.value.length ? rules.value : [{ nodes: [], tail: '它自己那份规矩，这里还读不到' }] },
   ]
@@ -112,11 +130,36 @@ const steps = computed<{ title: string; branches: Branch[] }[]>(() => {
   ]
 })
 
+const company = computed(() => erpnextBoot.value?.default_company)
+const tax = useReadResource({ key: () => company.value && getCurrentAccessProfile().roles.includes('admin') ? `vat-plan:${company.value}` : null,
+  fetcher: () => vatPlan(company.value!) })
+async function chooseTax(enabled: boolean) {
+  const plan = tax.data.value
+  if (!plan || company.value !== plan.company) return
+  await requestCardAction({
+    title: `${plan.company} · ${enabled ? '单独记增值税' : '停止单独记增值税'}`,
+    confirmLabel: "确认保存",
+    description: enabled ? '库存、成本和收入按不含税价记，应收应付仍是含税价。小规模纳税人请保持关闭。免税和出口客户请在本公司设零税率规则。' : '新业务不再分税。已分税的单据仍按原单结清。',
+    fields: enabled ? [{ key: 'rate', label: '销售默认税率（%）', value: String(plan.rate ?? ''), placeholder: '请填写销售税率', inputmode: 'decimal' }] : [],
+    run: async ({ rate }) => {
+      if (enabled && !/^([0-9]{1,2}|100)$/.test(rate ?? "")) throw new Error('请填写 0 到 100 之间的整数')
+      const undo = await saveOfficial([{ op: 'vat', doctype: 'Tax Rule', name: plan.company, modified: plan.modified,
+        before: plan, values: { enabled, rate: rate ? Number(rate) : plan.rate } }])
+      savedToast('增值税规则已保存', undo, () => tax.refresh())
+    },
+  })
+  await tax.refresh()
+}
+
 const opened = ref<Node | null>(null)
 const adding = ref(false)
 const shown = computed<Node | null>(() => rules.value.flatMap(branch => branch.nodes).find(node => node.id && node.id === opened.value?.id)
   || ledgerRules(ledger.data.value?.rules ?? [], documentsOf(records.value.map(row => row.record_type))).find(rule => rule.id === opened.value?.id) || opened.value)
 const close = () => { opened.value = null; adding.value = false }
+watch(denied, forbidden => {
+  if (!forbidden) return
+  if (opened.value?.at !== undefined || adding.value) close()
+})
 const open = (node: Node) => (node.go ? node.go() : opened.value = node)
 const tell = () => { supervisor.tell(`规矩“${shown.value!.title}”，我想改成：`); close() }
 const canOpen = (node: Node) => Boolean(node.go || node.id || node.outcome)
@@ -128,13 +171,23 @@ const by = computed(() => (shown.value?.at !== undefined ? '您后来加的' : s
 <template>
   <RuleMapView v-if="all" />
   <template v-else>
+    <p v-if="denied" role="alert">没有权限查看您加的规矩。</p>
+    <p v-else-if="own.error && !own.data" role="alert">您加的规矩没读到。<Button variant="ghost" size="xs" @click="own.reload()">再读一次</Button></p>
     <nav class="chain-pick" aria-label="挑一位助手、一种单子">
       <label>助手<Select size="md" variant="outline" :options="people.map((person) => ({ value: person.id, label: person.name }))" :model-value="who" placeholder="正在读" empty-text="还没读到" @update:model-value="pick({ who: String($event), type: undefined })" /></label>
       <label v-if="records.length">单子<Select size="md" variant="outline" :model-value="type ? type.record_type : EVERY" @update:model-value="pick({ type: String($event) })"
         :options="[{ value: EVERY, label: '全部单子' }, ...records.map((row) => ({ value: row.record_type, label: recordTypeName(row.record_type, row.label) }))]" /></label>
+      <template v-if="tax.data.value && !isReactivePhoneSurface()">
+        <Button size="sm" @click="chooseTax(!tax.data.value.enabled)">增值税单独记 · {{ tax.data.value.enabled ? '已开' : '已关' }}</Button>
+        <Button v-if="tax.data.value.enabled" size="sm" variant="ghost" @click="chooseTax(true)">销售税率 {{ tax.data.value.rate == null ? '待选' : tax.data.value.rate + '%' }}</Button>
+      </template>
     </nav>
 
-    <UiEmpty v-if="!steps.length" :text="profile.failed.value || team.failed.value ? '规矩没读到，稍后再试' : '正在读取'" />
+    <p v-if="unread" role="alert">
+      <template v-if="noReadPermission(unread.error.value)">没有权限查看助手规矩。</template>
+      <template v-else>助手规矩没更新成功。<Button variant="ghost" size="xs" @click="unread.refresh()">重试</Button></template>
+    </p>
+    <UiEmpty v-if="!steps.length" :text="unread ? '规矩没读到' : '正在读取'" />
     <div v-else class="chain-box">
       <ol class="chain" :class="{ 'chain--short': steps.length < 6 }">
         <li v-for="(step, index) in steps" :key="step.title" class="chain__step">
@@ -151,14 +204,14 @@ const by = computed(() => (shown.value?.at !== undefined ? '您后来加的' : s
             </ul>
             <p v-if="branch.tail">{{ branch.tail }}</p>
           </component>
-          <Button v-if="index === 2 && own.data.value && mayEdit('System Settings')" variant="ghost" size="xs" @click="adding = true">加一条</Button>
+          <Button v-if="index === 2 && own.data && !own.loading && !own.error && mayEdit('System Settings')" variant="ghost" size="xs" @click="adding = true">加一条</Button>
         </li>
       </ol>
     </div>
     <Button v-if="ledger.data.value" variant="ghost" size="xs" class="chain-all" :route="{ query: { all: '1' } }" icon-right="lucide-arrow-right">账本全部 {{ ledger.data.value.rules.length }} 项设定</Button>
 
     <UiDetailPanel :open="Boolean(opened) || adding" :title="adding ? '加一条规矩' : shown?.outcome ? '认出来以后怎么记' : shown?.title || ''" :subtitle="shown?.kind && KIND[shown.kind]" @close="close">
-      <AssistantRule v-if="adding && own.data.value" :read="own.data.value" :people="people.map(person => person.name)" @changed="reread" @done="close" />
+      <AssistantRule v-if="adding && own.data && !own.loading && !own.error" :read="own.data" :people="people.map(person => person.name)" @changed="reread" @done="close" />
       <template v-else-if="shown?.outcome">
         <ReadThenRecord v-if="modes.data.value" :read="modes.data.value" :type="type ? type.record_type : ''" @changed="reread" />
         <p v-else>现在是直接记还是先看，管理员能看也能改。</p>
@@ -169,7 +222,7 @@ const by = computed(() => (shown.value?.at !== undefined ? '您后来加的' : s
           <dt>谁定的</dt><dd>{{ by }}</dd>
           <template v-if="shown.from"><dt>{{ shown.at === undefined ? '当时怎么说' : '给谁' }}</dt><dd>{{ shown.from }}</dd></template>
           <template v-if="shown.setting?.edit"><dt>现在</dt><dd class="chain-now"><LedgerSetting :item="{ ...shown.setting, edit: shown.setting.edit }" @changed="reread" /><span v-if="/着$/.test(shown.state || '')">{{ shown.state }}</span></dd></template>
-          <template v-else-if="shown.at !== undefined && own.data.value"><dt>现在</dt><dd><AssistantRule :read="own.data.value" :people="[]" :at="shown.at" @changed="reread" /></dd></template>
+          <template v-else-if="shown.at !== undefined && own.data && !own.loading && !own.error"><dt>现在</dt><dd><AssistantRule :read="own.data" :people="[]" :at="shown.at" @changed="reread" /></dd></template>
           <template v-else-if="shown.kind === 'ours' && shown.id?.startsWith('guard:')"><dt>现在</dt><dd>{{ shown.state || '一直开着' }}</dd></template>
           <dt>怎么改</dt><dd>{{ fixed ? '不能改，专防账记错' : shown.kind === 'ours' ? '这条本身不能改。想换个做法，跟总管说一句，会记在“您后来加的”里' : `跟总管说一句就行，${shown.setting ? '您确认了就生效' : '下一件就照新的来'}` }}</dd>
         </dl>
@@ -180,6 +233,7 @@ const by = computed(() => (shown.value?.at !== undefined ? '您后来加的' : s
 </template>
 
 <style scoped>
+[role="alert"] { color: var(--ds-danger); }
 .chain-pick { display: flex; flex-wrap: wrap; gap: var(--ds-space-3) var(--ds-space-6); }
 .chain-pick label { display: flex; align-items: center; gap: var(--ds-space-3); color: var(--ds-secondary); font-size: var(--ds-fs-caption); white-space: nowrap; }
 

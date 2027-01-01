@@ -19,6 +19,7 @@ export function closeTopEvidenceViewer(): boolean {
 </script>
 
 <script setup lang="ts">
+import { Button } from 'frappe-ui'
 import { useProtectedMedia, type ProtectedMediaLoader } from '../composables/useProtectedMedia'
 import { formatBusinessTextNumbers } from '../businessNumber'
 import { saveFilename } from '../documentFile'
@@ -40,7 +41,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ close: [] }>()
 const DocumentPreview = defineAsyncComponent(() => import('./DocumentPreview.vue'))
 const currentIndex = ref(0)
-const closeButton = ref<HTMLButtonElement | null>(null)
+const closeButton = ref<InstanceType<typeof Button> | null>(null)
 const media = useProtectedMedia(props.loader)
 let previouslyFocused: HTMLElement | null = null
 let previousBodyOverflow: string | null = null
@@ -182,7 +183,7 @@ watch(() => props.visible, async (visible) => {
     allowPinchZoom(true)
     await loadCurrent(false)
     await nextTick()
-    closeButton.value?.focus()
+    closeButton.value?.$el?.focus?.()
   } else {
     lastLoadKey = ''
     media.clear()
@@ -226,14 +227,14 @@ onBeforeUnmount(() => {
             <strong>{{ currentItem?.title || title }}</strong>
             <small v-if="currentItem?.meta">{{ formatBusinessTextNumbers(currentItem.meta, { maxFractionDigits: 2 }) }}</small>
           </div>
-          <button ref="closeButton" type="button" :aria-label="closeLabel" @click="close">关闭</button>
+          <Button variant="outline" size="sm" ref="closeButton" :aria-label="closeLabel" @click="close">关闭</Button>
         </header>
 
         <div class="biz-evidence__body" data-allow-pinch-zoom>
           <div v-if="media.loading.value && !media.objectUrl.value" class="biz-evidence__state">正在读取资料…</div>
           <div v-else-if="media.error.value && !media.objectUrl.value" class="biz-evidence__state biz-evidence__state--error">
             <span>{{ media.error.value }}</span>
-            <button type="button" @click="loadCurrent(media.highResolution.value)">重新加载</button>
+            <Button variant="outline" size="sm" @click="loadCurrent(media.highResolution.value)">重新加载</Button>
           </div>
           <iframe
             v-if="media.objectUrl.value && isHtml"
@@ -252,8 +253,8 @@ onBeforeUnmount(() => {
           <span v-if="media.loading.value && media.objectUrl.value" class="biz-evidence__loading">高清原图加载中…</span>
         </div>
 
-        <button v-if="items.length > 1 && currentIndex > 0" type="button" class="biz-evidence__arrow biz-evidence__arrow--left" aria-label="上一张" @click="move(-1)">‹</button>
-        <button v-if="items.length > 1 && currentIndex < items.length - 1" type="button" class="biz-evidence__arrow biz-evidence__arrow--right" aria-label="下一张" @click="move(1)">›</button>
+        <Button variant="outline" size="sm" v-if="items.length > 1 && currentIndex > 0" type="button" class="biz-evidence__arrow biz-evidence__arrow--left" aria-label="上一张" @click="move(-1)">‹</Button>
+        <Button variant="outline" size="sm" v-if="items.length > 1 && currentIndex < items.length - 1" type="button" class="biz-evidence__arrow biz-evidence__arrow--right" aria-label="下一张" @click="move(1)">›</Button>
 
         <footer class="biz-evidence__footer">
           <span v-if="items.length > 1">{{ currentIndex + 1 }} / {{ items.length }}</span>
@@ -261,12 +262,12 @@ onBeforeUnmount(() => {
           <span v-if="media.error.value && media.objectUrl.value" class="biz-evidence__inline-error">{{ media.error.value }}</span>
           <span v-if="saveError" class="biz-evidence__inline-error">{{ saveError }}</span>
           <slot name="actions" :item="currentItem" />
-          <button v-if="canLoadOriginal" type="button" :disabled="media.loading.value" @click="loadCurrent(true, true)">
+          <Button variant="outline" size="sm" v-if="canLoadOriginal" :disabled="media.loading.value" @click="loadCurrent(true, true)">
             {{ media.loading.value ? '加载中…' : '加载高清原图' }}
-          </button>
-          <button v-if="media.blob.value && currentItem?.originalSource" type="button" :disabled="saving" @click="saveOriginal">
+          </Button>
+          <Button variant="outline" size="sm" v-if="media.blob.value && currentItem?.originalSource" :disabled="saving" @click="saveOriginal">
             {{ saving ? '保存中…' : '保存原件' }}
-          </button>
+          </Button>
         </footer>
       </section>
     </div>
@@ -288,9 +289,8 @@ onBeforeUnmount(() => {
 .biz-evidence__state { display: grid; place-items: center; align-content: center; gap: 12px; color: var(--ds-secondary); font-size: var(--ds-fs-caption); }
 .biz-evidence__state--error, .biz-evidence__inline-error { color: var(--ds-danger); }
 .biz-evidence__loading { position: absolute; right: 12px; bottom: 12px; padding: 6px 9px; border: 1px solid var(--ds-line); border-radius: var(--ds-radius-tag); background: var(--ds-card); color: var(--ds-text); font-size: var(--ds-fs-tag); }
-.biz-evidence button, .biz-evidence__footer :deep(a) { min-height: 32px; padding: 0 12px; border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; font-size: var(--ds-fs-caption); text-decoration: none; cursor: pointer; }
-.biz-evidence button:hover, .biz-evidence__footer :deep(a:hover) { background: var(--ds-card-soft); }
-.biz-evidence button:disabled { opacity: 0.58; cursor: wait; }
+.biz-evidence__footer :deep(a) { min-height: 32px; padding: 0 12px; border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; font-size: var(--ds-fs-caption); text-decoration: none; cursor: pointer; }
+.biz-evidence__footer :deep(a:hover) { background: var(--ds-card-soft); }
 .biz-evidence__footer { justify-content: flex-end; min-height: 55px; border-top: 1px solid var(--ds-line); }
 .biz-evidence__footer > span:first-child { margin-right: auto; color: var(--ds-muted); font-size: var(--ds-fs-tag); }
 .biz-evidence .biz-evidence__arrow { position: absolute; top: 50%; z-index: 1; width: 42px; height: 64px; padding: 0; font-size: 34px; }

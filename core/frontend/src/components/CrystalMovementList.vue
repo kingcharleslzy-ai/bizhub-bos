@@ -7,13 +7,13 @@ import type { BatchMove } from '../erpnext/inventory'
 import type { CrystalSale } from '../erpnext/crystalProfile'
 
 defineEmits<{ saved: [] }>()
-defineProps<{ editLabel?: string; readonly?: boolean; rows: { where: string; transfer: boolean; move: BatchMove; what: string; qty: string; remarks?: string; sale?: CrystalSale }[] }>()
+defineProps<{ editLabel?: string; readonly?: boolean; rows: { where: string; transfer: boolean; adjustment?: { label: string }; move: BatchMove; what: string; qty: string; remarks?: string; sale?: CrystalSale }[] }>()
 const opened = reactive(new Set<string>())
 </script>
 
 <template>
   <p v-if="!rows.length">暂无记录。</p>
-  <UiFold v-for="{ move, what, qty, remarks, sale, where, transfer } in rows" :key="move.name" class="movement"
+  <UiFold v-for="{ move, what, qty, remarks, sale, where, transfer, adjustment } in rows" :key="move.name" class="movement"
     @toggle="($event.target as HTMLDetailsElement).open && opened.add(move.name)">
     <template #title>
       <time>{{ move.posting_datetime.slice(0, 10) }}</time>
@@ -21,7 +21,8 @@ const opened = reactive(new Set<string>())
       <strong>{{ qty }}</strong>
       <NativeDocEditPanel v-if="editLabel && !readonly" :doctype="move.voucher_type" :name="move.voucher_no" :label="editLabel" @saved="$emit('saved')" />
     </template>
-    <p v-if="!transfer">{{ move.type_of_transaction === 'Inward' ? '入库' : '出库' }} · {{ where }}</p>
+    <p v-if="adjustment">{{ where }}</p>
+    <p v-else-if="!transfer">{{ move.type_of_transaction === 'Inward' ? '入库' : '出库' }} · {{ where }}</p>
     <p v-if="remarks">{{ remarks }}</p>
     <p v-if="sale?.po_no">客户订单号 {{ sale.po_no }}</p>
     <p v-for="number in [...new Set(sale?.items?.filter((item) => item.serial_and_batch_bundle === move.name

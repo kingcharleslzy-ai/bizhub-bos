@@ -4,7 +4,7 @@
 // - 状态用自带的：Open 没读完、Linked 已入账、Closed 不用记；关联事项另读工作台，不改写读单结果。
 // - 标题、建议在这条消息最新那条带 data-bizhub-presentation 标记的【读单】评论：第一行是标题，“建议：”开头那行是建议。
 // - 分类是自带标签 _user_tags（通用词表在后端，页面列哪几个由各家 pageConfig 给）；原图是挂在它上的私有附件；挂了哪些单在 timeline_links，只挂一张时也写在 reference_doctype/reference_name。
-// 声明的例外（消息内容不在本机留存，见 docs/current-contracts/management-access.md）：消息正文和读单评论的读法不带缓存键，每次现读。
+// 消息列表按筛选和页次只留本次内存，附件清单每次现读。
 import { MESSAGE_FAILURE_LABELS, MESSAGE_SOURCE_CONFIG } from '@bizhub-desktop-profile/pageConfig'
 import { useCall, useDoc, useList } from 'frappe-ui'
 import { computed, watch } from 'vue'
@@ -73,7 +73,7 @@ export function useUnnumberedMessageTodos() {
     fields: ['name', 'reference_name', 'description', 'bizhub_todo_key'],
     filters: { reference_type: 'Communication', status: 'Open', bizhub_todo_key: ['is', 'not set'] } as never,
     orderBy: 'creation desc',
-    limit: 5000,
+    limit: 5000, cacheKey: ['message-todos'],
   })
 }
 
@@ -122,7 +122,7 @@ export function useMailboxReplies(account: string | undefined, keys: string[], s
     filters: { ...mailFilters(account), bizhub_source_key: ['in', keys],
       ...(search ? { content: ['like', `%${search}%`] } : {}),
       ...(tag ? { _user_tags: ['like', `%${tag}%`] } : {}) } as never,
-    limit: keys.length,
+    limit: keys.length, cacheKey: ['message-mailbox-replies'],
   })
 }
 
@@ -165,7 +165,7 @@ export function useMessageMatches(options: MessageFilter) {
 /** 一页 100 条再多一条判断有没有下一页（条数写在登记里）。 */
 export function useMessagePage(options: MessageFilter & { page: number; pageSize: number }) {
   const [sourceId, params] = messageSource(options)
-  return useViewList<MessageRow>(VIEW, sourceId, () => params, { start: (options.page - 1) * options.pageSize })
+  return useViewList<MessageRow>(VIEW, sourceId, () => params, { start: (options.page - 1) * options.pageSize, cacheKey: [VIEW, sourceId, JSON.stringify(params), options.page, options.pageSize] })
 }
 
 /** 地址上点名的那一条（群消息号、邮件号、老待审单号）换算成往来记录。 */
@@ -204,7 +204,7 @@ export function useReadComments(names: string[]) {
     filters: { reference_doctype: 'Communication', comment_type: 'Comment', reference_name: ['in', names.length ? names : ['']],
       content: ['like', '%data-bizhub-presentation%'] } as never,
     orderBy: 'creation desc',
-    limit: Math.max(names.length * 3, 20),
+    limit: Math.max(names.length * 3, 20), cacheKey: ['message-comments'],
   })
 }
 
@@ -462,7 +462,6 @@ export function useMessageImages(names: string[]) {
       file_name: ['not like', 'legacy-%.json'] } as never,
     orderBy: 'creation asc',
     limit: Math.max(names.length * 4, 20),
-    cacheKey: ['desktop-message-images', ...names],
   })
 }
 

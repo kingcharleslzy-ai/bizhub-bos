@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 库存台账共用页头、汇总、筛选栏、列表卡片和构成详情。页面传入栏目和操作。
-// 汇总（所有者 12-09 批）：只有一个数（如“结存 17 块”）就写在标题下面一行，不单独起一排大数字——
+// 只有一个汇总数时写在标题下方，不单独起一排大数字。
 // 毛坯页以前一个结存占一整排、右上大片空白；两个以上才用汇总条。能点开时点数字看“怎么算的”。
 // 筛选栏用共用 UiFilterBar：左边分段（#filters）和搜索图标，中间常用下拉（#filters-main），最右截至日期（#filters-end）。
 // 页头只留标题和整页按钮（#actions）。刷新小图标（refresh）有筛选栏放筛选栏最右，没有就放标题行最右。
@@ -52,7 +52,7 @@ const emit = defineEmits<{
 const slots = useSlots()
 const hasFilterBar = computed(() => Boolean(slots.filters || slots['filters-main'] || slots['filters-end'] || props.searchLabel))
 
-// 一个数时标题下那一行：“结存 17 块 · 6,845.4 克”，整段一起点开看怎么算的。
+// 标题下面一行显示结存数量和重量，整段一起点开看怎么算的。
 const summaryText = computed(() => props.stats[0] ? [props.stats[0].value, props.stats[0].note].filter(Boolean).join(' · ') : '')
 
 const query = defineModel<string>('query', { default: '' })

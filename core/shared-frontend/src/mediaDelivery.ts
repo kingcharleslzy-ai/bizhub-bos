@@ -68,8 +68,5 @@ export function documentFileOptions<Name extends string | undefined>(doctype: st
     orderBy,
     limit: view === 'procurement' && !name ? 2000 : limit,
     immediate: view === 'customer' ? false : undefined,
-    cacheKey: view === 'customer' ? ['desktop-sales-files', doctype, name]
-      : view === 'web' ? ['bizhub-attachments', doctype, name]
-        : ['desktop-document-files', view, doctype, name],
   }
 }

@@ -1,13 +1,12 @@
 """客户应收取付款台账，欠税票取有开票约定的销售额与销项税票。"""
 
-import json
 from collections import defaultdict
 from decimal import Decimal
 
 import frappe
 from frappe import _
 
-from bizhub_erp.return_claims import customer_cases
+from bizhub_erp.return_credits import reconciliation_lines
 
 OPENING_KEY_PREFIX = "bos:sales_opening:unbilled:"
 NOTE = "未开税票金额按期初未开票余额、应开票销售和销项税票的价税合计计算。客户欠款取应收台账。"
@@ -54,14 +53,6 @@ def opening_order_lines(company, customer=None, as_of_date=None):
         where so.docstatus = 1 and so.company = %(company)s and so.bizhub_source_key like %(opening)s{only}
               {through('so.transaction_date')}
     """, params, as_dict=True)
-
-
-def physical_case_lines(cases):
-    """要退实物的退货案对应的原发货行。12-16 起退货确认即开红字、挂原发货行不动库存，靠它认“实物退回”，
-    不再误记“商业扣重”；明说不退实物的退货案（如按比例扣重）照旧是商业扣重。"""
-    return {(item.get("original_delivery"), item.get("original_delivery_item"))
-            for case in cases if case.get("physical_return_mode") != "not_required"
-            for item in case.get("items") or () if item.get("original_delivery")}
 
 
 def opening_qty(row):
@@ -134,58 +125,21 @@ def balances(company, customer=None, as_of_date=None):
         select distinct v.party from `tabVAT Invoice` v left join `tabVAT Invoice Face Line` f on f.parent=v.name
         where {vat_scope} and coalesce(f.item_code, '') = ''
     """, params, pluck=True))
-    items = {}
-    # 不动库存、挂原发货行的红字单逐行留原发货行，好按退货案认实物退回还是商业扣重。
-    origin = "case when s.is_return=1 and s.update_stock=0 and coalesce(d.is_return,0)=0 then coalesce(nullif(i.{0}, ''), o.{0}) end"
-    sales = frappe.db.sql(f"""
-        select s.customer,i.item_code,it.item_name,it.stock_uom,sum(i.stock_qty),
-               sum(case when s.base_net_total!=0 then i.base_net_amount*s.base_grand_total/s.base_net_total else 0 end),
-               s.is_return, coalesce(d.is_return,0) or s.update_stock,
-               {origin.format("delivery_note")} as origin_delivery, {origin.format("dn_detail")} as origin_line,
-               count(*) as line_count
-        from `tabSales Invoice` s join `tabSales Invoice Item` i on i.parent=s.name
-        join tabItem it on it.name=i.item_code left join `tabDelivery Note` d on d.name=i.delivery_note
-        left join `tabSales Invoice Item` o on o.name=i.sales_invoice_item
-        where {sale_scope} group by s.customer,i.item_code,it.item_name,it.stock_uom,s.is_return,
-          coalesce(d.is_return,0) or s.update_stock, origin_delivery, origin_line
-    """, params)
-    credit_customers = sorted({row[0] for row in sales if row[8]})
-    cases = customer_cases(company, json.dumps(credit_customers)) if credit_customers else []
-    case_lines = physical_case_lines(cases)
-    reviewed = {(item.get("original_delivery"), item.get("original_delivery_item"))
-                for case in cases for item in case.get("items") or ()}
-    # 原生退库和红字可以各自指回同一张原发货单。已直接挂红字的退库不能再匹配第二次。
-    returns = defaultdict(list)
-    origins = {row[8] for row in sales if row[8] and (row[8], row[9]) not in reviewed}
-    if origins:
-        for party, delivery, code, line, qty in frappe.db.sql("""
-            select d.customer, d.return_against, i.item_code, i.dn_detail, i.stock_qty
-            from `tabDelivery Note` d join `tabDelivery Note Item` i on i.parent=d.name
-            where d.docstatus=1 and d.is_return=1 and d.company=%(company)s
-              and d.return_against in %(origins)s and d.posting_date<=%(end)s and i.stock_qty<0
-              and not exists (select 1 from `tabSales Invoice Item` ri join `tabSales Invoice` r on r.name=ri.parent
-                              where r.docstatus=1 and r.is_return=1 and r.posting_date<=%(end)s
-                              and ri.delivery_note=d.name and ri.item_code=i.item_code
-                              and (ri.dn_detail=i.name or coalesce(ri.dn_detail,'')=''))
-        """, {**params, "origins": tuple(origins)}):
-            returns[party, delivery, code].append((line, qty))
     pending = set()
-    for party, code, name, unit, qty, amount, returned, physical, origin_delivery, origin_line, count in sales:
-        key = origin_delivery, origin_line
-        physical = physical or key in case_lines
-        if origin_delivery and key not in reviewed:
-            candidates = returns[party, origin_delivery, code]
-            matches = [(line, q) for line, q in candidates if not line or not origin_line or line == origin_line]
-            if matches:
-                # 不按金额猜。只有原行、数量和双方行数都能核实时才归实物退回。
-                physical = bool(origin_line and count == len(matches) == 1 and matches[0] == (origin_line, qty))
-                if not physical:
-                    pending.add(party)
-        items[code] = name, unit
-        detail = details[party, code]
-        field = "shipped_qty" if not returned else ("returned_qty" if physical else "deducted_qty")
-        detail[field] += Decimal(str(-qty if returned else qty))
-        detail["remaining_amount"] += Decimal(str(amount))
+    _, sales, _ = reconciliation_lines(company, customer, params["end"], receipts=False)
+    codes = sorted({r.item_code for r in sales if r.item_code})
+    items = {r.name: (r.item_name, r.stock_uom) for r in frappe.get_list("Item", filters={"name": ["in", codes]},
+             fields=["name", "item_name", "stock_uom"], limit_page_length=0)} if codes else {}
+    for row in sales:
+        if row.item_code not in items or str(row.date) < book_start:
+            continue
+        if row.pending:
+            pending.add(row.customer)
+        detail = details[row.customer, row.item_code]
+        field = "shipped_qty" if not row.is_return else ("returned_qty" if row.physical else "deducted_qty")
+        detail[field] += Decimal(str(-row.stock_qty if row.is_return else row.stock_qty))
+        if row.base_net_total:
+            detail["remaining_amount"] += Decimal(str(row.base_net_amount)) * Decimal(str(row.base_grand_total)) / Decimal(str(row.base_net_total))
     for party, code, name, unit, qty, amount in frappe.db.sql(f"""
         select v.party,f.item_code,it.item_name,it.stock_uom,sum(f.weight_g),
                sum(coalesce(f.line_net_amount,0)+coalesce(f.line_tax_amount,0))

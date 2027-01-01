@@ -16,7 +16,7 @@ def module_is_enabled() -> bool:
 
 
 def OWNER_THRESHOLD_DEFAULTS() -> dict[str, dict]:
-    # 2 天：10-20～12-25 提炉的 245 块，243 块当天到第 2 天入库，最长 5 天；再长，漏发的入库就发现得晚（#4791）。
+    # 给入库登记留两天，等太久会延误发现漏记。
     return {"booking_wait_days": {
         "value": 2, "unit": "天", "note": "办公表格、照片里有、账上还没入库的批次，先等几天再报", "source": "platform/evidence/public.py"}}
 

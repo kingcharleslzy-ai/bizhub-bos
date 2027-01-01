@@ -1164,8 +1164,7 @@ async def sync_customer_return_sender_attributions(
             )
 
         if len(return_notes) > 1:
-            # 同窗口内该客户有多张退货发货单（live 2026-09-17 同一客户：
-            # 273g/L10-63 同期）：归属到客户是确定的，只是对不上具体哪一张；
+            # 同一时段该客户有多张退货发货单，能确定归属，无法确定是哪一张。
             # 记待人工对应，不再追问"这是谁的件"。
             counts["ambiguous_return"] += 1
             ambiguous_parts = [

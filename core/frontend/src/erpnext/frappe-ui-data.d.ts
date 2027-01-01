@@ -8,6 +8,8 @@ type Getter<T> = T | (() => T)
 type CacheKey = string | number | (string | number | boolean | null | undefined)[]
 
 interface ReadResult<TData> {
+  abort: () => void
+  url: string
   data: TData | null
   loading: boolean
   error: Error | null
@@ -55,7 +57,7 @@ export interface UseCallOptions<TResponse, TParams> {
 }
 
 export interface UseCallResponse<TResponse, TParams> extends ReadResult<TResponse> {
-  abort: () => void
+  params: TParams
   submit: (params?: TParams) => Promise<TResponse>
   reset: () => void
 }
@@ -131,6 +133,7 @@ type FieldProps = { id?: string; label?: string; required?: boolean; disabled?: 
 type TextField = DefineComponent<FieldProps & {
   modelValue?: string; placeholder?: string; size?: 'xs' | 'sm' | 'md' | 'lg'; variant?: 'outline' | 'subtle' | 'ghost'
 }, { focus: (options?: FocusOptions) => void }>
+export const TimePicker: DefineComponent<FieldProps & { modelValue?: string; placeholder?: string; size?: 'sm' | 'md' | 'lg'; variant?: 'outline' | 'subtle' | 'ghost' }>
 export const TextInput: TextField
 export const Password: TextField
 export const Textarea: DefineComponent<FieldProps & {
@@ -157,4 +160,4 @@ export interface TabButton { value: string | number; label: string; icon?: unkno
 export const TabButtons: DefineComponent<{ options?: TabButton[]; modelValue?: string | number; variant?: 'subtle' | 'ghost' | 'underline' | 'browser-tab'; size?: 'sm' | 'md'; vertical?: boolean; fluid?: boolean }>
 export const ErrorMessage: DefineComponent<{ message?: string | string[] | Error | null }>
 export const ItemListRow: DefineComponent<{ as?: string; size?: 'xs' | 'sm' | 'md' | 'lg'; active?: boolean; selected?: boolean; disabled?: boolean }>
-export const Dialog: DefineComponent<{ open?: boolean; title?: string; message?: string; size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl'; dismissible?: boolean; showCloseButton?: boolean; bare?: boolean }>
+export const Dialog: DefineComponent<{ open?: boolean; title?: string; message?: string; size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl' | '4xl' | '5xl' | '6xl' | '7xl'; position?: 'center' | 'top'; dismissible?: boolean; showCloseButton?: boolean; bare?: boolean }>

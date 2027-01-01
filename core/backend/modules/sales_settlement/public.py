@@ -9,7 +9,6 @@ from .erpnext_ledger import item_code as sales_item_code  # 销售货品编码�
 from . import sales_money  # 销售的钱直写口子（读单、值班台、统一更正调它）
 from .price_candidates import sales_price_candidates  # 消息没写价时摆给读单模型的价格候选
 from .buyer_prices import (
-    customer_item_prices,
     item_price_is_valid,
     selling_price_list,
 )

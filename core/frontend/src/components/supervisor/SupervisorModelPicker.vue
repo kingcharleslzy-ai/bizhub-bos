@@ -60,11 +60,11 @@ function resetDefault() {
       <div class="sv-model__panel" role="group" aria-label="换模型和思考档">
         <ul class="sv-model__list">
           <li v-for="option in options" :key="option.option_id" class="sv-model__item" :class="{ 'is-on': option.option_id === activeModel.option_id }">
-            <button type="button" class="sv-model__name" :aria-pressed="option.option_id === activeModel.option_id" @click="pickModel(option)">
+            <Button variant="ghost" size="sm" class="sv-model__name" :aria-pressed="option.option_id === activeModel.option_id" @click="pickModel(option)">
               <span>{{ option.label }}</span>
               <small v-if="option.option_id === defaultId">默认</small>
               <Check v-if="option.option_id === activeModel.option_id" :size="14" aria-hidden="true" />
-            </button>
+            </Button>
             <div v-if="option.option_id === activeModel.option_id && option.efforts.length" class="sv-model__efforts" role="group" :aria-label="`${option.label} 思考档`">
               <Button v-for="effort in option.efforts" :key="effort.key" size="xs" :variant="effort.key === activeModel.effort ? 'solid' : 'outline'" :aria-pressed="effort.key === activeModel.effort"
                 @click="pickEffort(option, effort.key)">{{ effort.label }}</Button>
@@ -78,26 +78,26 @@ function resetDefault() {
       </div>
     </Popover>
     <template v-else>
-      <button type="button" class="sv-model__icon" :aria-label="`换模型，现在用 ${summary}`" @click="sheetOpen = true">
+      <Button variant="ghost" size="sm" class="sv-model__icon" :aria-label="`换模型，现在用 ${summary}`" @click="sheetOpen = true">
         <Sparkles :size="20" aria-hidden="true" />
         <i v-if="!activeModel.is_default" class="sv-model__dot" aria-hidden="true"></i>
-      </button>
+      </Button>
       <MobileSheet v-model:open="sheetOpen" title="换模型" :subtitle="`现在用 ${summary}，下一问起生效`">
         <ul class="sv-model__list is-mobile">
           <li v-for="option in options" :key="option.option_id" class="sv-model__item" :class="{ 'is-on': option.option_id === activeModel.option_id }">
-            <button type="button" class="sv-model__name" :aria-pressed="option.option_id === activeModel.option_id" @click="pickModel(option)">
+            <Button variant="ghost" size="sm" class="sv-model__name" :aria-pressed="option.option_id === activeModel.option_id" @click="pickModel(option)">
               <span>{{ option.label }}</span>
               <small v-if="option.option_id === defaultId">默认</small>
               <Check v-if="option.option_id === activeModel.option_id" :size="18" aria-hidden="true" />
-            </button>
+            </Button>
             <div v-if="option.option_id === activeModel.option_id && option.efforts.length" class="sv-model__efforts" role="group" :aria-label="`${option.label} 思考档`">
-              <button v-for="effort in option.efforts" :key="effort.key" type="button" class="sv-model__effort"
+              <Button variant="ghost" size="sm" v-for="effort in option.efforts" :key="effort.key" class="sv-model__effort"
                 :class="{ 'is-on': effort.key === activeModel.effort }" :aria-pressed="effort.key === activeModel.effort"
-                @click="pickEffort(option, effort.key)">{{ effort.label }}</button>
+                @click="pickEffort(option, effort.key)">{{ effort.label }}</Button>
             </div>
           </li>
         </ul>
-        <button v-if="!activeModel.is_default" type="button" class="sv-model__reset" @click="resetDefault">换回默认</button>
+        <Button variant="ghost" size="sm" v-if="!activeModel.is_default" class="sv-model__reset" @click="resetDefault">换回默认</Button>
       </MobileSheet>
     </template>
   </template>
@@ -118,6 +118,7 @@ function resetDefault() {
   display: flex; align-items: center; gap: 6px; width: 100%; min-height: 32px; padding: 0 8px; border: 0; border-radius: var(--ds-radius-tag);
   background: none; color: var(--ds-text); font: inherit; font-size: var(--ds-fs-body); text-align: left; cursor: pointer;
 }
+.sv-model__name > :deep(.truncate) { display: flex; align-items: center; gap: 6px; flex: 1; text-align: left; }
 .sv-model__name span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sv-model__name small { flex: none; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .sv-model__efforts { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 8px 8px; }

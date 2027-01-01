@@ -161,7 +161,7 @@ _ERPNEXT_SHADOW_EXPORTS = frozenset({"fresh_key", "fingerprint", "source_key"})
 _ERPNEXT_CLIENT_EXPORTS = frozenset({
     "read_attention_board", "read_numbered_todos", "apply_numbered_todo_resolution",
     "erpnext_token", "AgentLedgerKeyMissing",
-    "ErpClient", "document_label", "call_ledger_method", "refusal_text", "LedgerUnavailable", "LedgerError", "LedgerBusinessRuleRejected",
+    "ErpClient", "document_label", "call_ledger_method", "document_changes", "refusal_text", "LedgerUnavailable", "LedgerError", "LedgerBusinessRuleRejected",
     "LedgerCancellationPermissionDenied",
     "LedgerFutureNegative", "LedgerStockShortage", "LedgerQuestion", "_server_message", "_TRANSIENT_STATUS",
     "digest", "base_key", "identity_of", "legacy_row_of", "source_key_patterns", "MIGRATION_KEY_PREFIX", "clock_text", "native_history_from", "full_history_reader", "full_history_writer",

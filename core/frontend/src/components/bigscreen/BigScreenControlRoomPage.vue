@@ -10,7 +10,6 @@ import {
   getSupervisorWechat,
   getSupervisorWechatEvents,
   liveResourceKey,
-  salesLedgerReadOptions,
 } from '@/api'
 import { useLatestIncomingMail } from '@/erpnext/messages'
 import { useDocumentUpdates } from '@/erpnext/realtime'
@@ -54,11 +53,6 @@ function wait(ms: number) {
   return new Promise((resolve) => window.setTimeout(resolve, ms))
 }
 
-function formatCachedTime(value: number | null) {
-  if (!value) return '未知时间'
-  return new Date(value).toLocaleTimeString('zh-CN', { timeZone: BEIJING_TIME_ZONE, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })
-}
-
 function isRetryableControlRoomError(err: any) {
   const code = String(err?.code || '').toLowerCase()
   const message = String(err?.message || '').toLowerCase()
@@ -77,7 +71,7 @@ async function afterControlRoom() {
 
 const controlRoom = useReadResource<any>({
   key: () => liveResourceKey('dashboard-control-room'),
-  readOptions: salesLedgerReadOptions,
+  readOptions: { ttlMs: 0 },
   enabled: boardEnabled,
   fetcher: () => {
     const request = (async () => {
@@ -140,15 +134,6 @@ async function reloadElectricityReport() {
 }
 
 const data = computed<any>(() => controlRoom.data.value ?? null)
-const loading = computed(() => !controlRoom.data.value && !controlRoom.error.value)
-const error = computed(() => {
-  const err: any = controlRoom.error.value
-  if (!err || controlRoom.data.value) return ''
-  return err?.response?.data?.detail || err?.message || '控制室大屏数据读取失败'
-})
-const staleWarning = computed(() => (controlRoom.error.value && controlRoom.data.value
-  ? `正式数据刷新失败，当前展示 ${formatCachedTime(controlRoom.updatedAt.value)} 的缓存数据`
-  : ''))
 const attendanceOverview = computed<any>(() => {
   const rows = attendanceReport.data?.result
   if (!Array.isArray(rows) || !rows.length) return null
@@ -212,12 +197,6 @@ const electricityOverview = computed<any>(() => {
         : undefined,
     })),
   }
-})
-
-watch(() => controlRoom.error.value, (err) => {
-  if (!err) return
-  if (controlRoom.data.value) console.warn('Failed to refresh control room dashboard', err)
-  else console.error('Failed to load control room dashboard', err)
 })
 
 // ---- 实时部分：运行健康、微信事件、消息平台巡检，独立读取 ----
@@ -389,9 +368,6 @@ onUnmounted(() => {
       <p>该页面按大屏信息密度设计；窄屏端不加载画布，避免状态重叠和无效请求。</p>
       <RouterLink :to="desktopHomePath">回首页</RouterLink>
     </div>
-    <div v-if="!isNarrowViewport && staleWarning" class="bigscreen-stale-warning" role="status" aria-live="polite">
-      {{ staleWarning }}
-    </div>
     <div v-if="!isNarrowViewport" class="bigscreen-page__body">
       <ControlRoomDashboard
         :enter-system-path="desktopHomePath"
@@ -405,8 +381,9 @@ onUnmounted(() => {
         :mail-recent-tasks="recentMail"
         :attendance-overview="attendanceOverview"
         :electricity-overview="electricityOverview"
-        :loading="loading"
-        :error="error"
+        :loading="controlRoom.initialLoading.value"
+        :error="controlRoom.failed.value ? '看板数据没读到' : ''"
+        @retry="controlRoom.refresh"
         :config="config"
       />
     </div>
@@ -438,24 +415,6 @@ h1 { font-size: 26px; margin: 0 0 8px; }
 
 .bigscreen-narrow-fallback {
   display: none;
-}
-
-.bigscreen-stale-warning {
-  position: fixed;
-  z-index: 20;
-  top: 10px;
-  left: 50%;
-  max-width: min(90vw, 680px);
-  padding: 8px 14px;
-  border: 1px solid rgba(251, 191, 36, 0.5);
-  border-radius: 8px;
-  background: rgba(120, 53, 15, 0.94);
-  color: #fef3c7;
-  font-size: 13px;
-  font-weight: 700;
-  text-align: center;
-  transform: translateX(-50%);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
 }
 
 .bigscreen-page__body :deep(.control-room--touch),

@@ -128,6 +128,7 @@ async def apply_office_daily_report_payload(
         "created": int(written and not existing),
         "updated": int(written and existing),
         "erpnext_note": erpnext_note,
+        "erp_documents": [("Note", erpnext_note)] if erpnext_note else [],
         "source_wechat_message_id": int(message.id),
         "business_date": business_date.isoformat(),
     }

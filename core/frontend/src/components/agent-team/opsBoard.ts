@@ -872,14 +872,13 @@ export function useOpsBoard(options: OpsBoardOptions) {
     error.value = ''
     syncError.value = ''
     // 运行快照和外部同步状态：后端实时接口（声明的例外：本来就要实时）。推送记录、出过的错走上面的直读。
-    const [wechatResult, syncResult] = await Promise.allSettled([
-      getSupervisorWechat(),
-      getExternalSyncStatus(),
+    // 两项互不依赖。外部同步偶尔要等几秒，先让已读到的房间状态出现。
+    await Promise.allSettled([
+      getSupervisorWechat().then(value => { wechat.value = value as AnyRow },
+        () => { error.value = '运行状态读取失败，稍后再试。' }),
+      getExternalSyncStatus().then(value => { syncStatus.value = value.data || null },
+        () => { syncError.value = '外面拉来的数据状态读取失败' }),
     ])
-    if (wechatResult.status === 'fulfilled') wechat.value = wechatResult.value as AnyRow
-    else error.value = '运行状态读取失败，稍后再试。'
-    if (syncResult.status === 'fulfilled') syncStatus.value = (syncResult.value as AnyRow | null)?.data || null
-    else syncError.value = '外面拉来的数据状态读取失败'
     loading.value = false
   }
 

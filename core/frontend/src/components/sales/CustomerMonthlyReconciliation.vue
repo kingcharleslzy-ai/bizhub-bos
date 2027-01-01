@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 // 客户主页“月度对账”段（通用骨架）：一月一行的五列小表——月份、发货重量、退货／拒收、已开票（重量 · 金额）、本月未开票（所有者 12-03 定）。
 // 点月份行在下面展开同列对齐的分品种子行和背后单据，点单据行打开右侧单据详情。数据直读 ERPNext 扩展包报表（Customer Monthly Sales Reconciliation）。
 // 跟页头年份走；还没发生任何发货、退货、开票的月份不列（将来的计划在“计划订单”看）。货品筛选 key 为 all 表示全部，其余按货品名包含匹配；
@@ -87,12 +88,8 @@ function documentsOf(month: Month) {
       </div>
       <p v-if="report.data && !months.length" class="sales-customer-note">{{ year }} 年没有符合条件的月度对账记录</p>
       <div v-else-if="months.length" class="sales-customer-scroll">
-        <table class="sales-customer-table monthly-table">
-          <colgroup><col class="monthly-table__month" /><col /><col /><col /><col /></colgroup>
-          <thead>
-            <tr><th>月份</th><th class="num">发货重量</th><th class="num">退货／拒收</th><th class="num">已开票（重量 · 金额）</th><th class="num">本月未开票</th></tr>
-          </thead>
-          <tbody>
+        <DataViewTable class="sales-customer-table monthly-table" :headers="['月份', { label: '发货重量', class: 'num' }, { label: '退货／拒收', class: 'num' }, { label: '已开票（重量 · 金额）', class: 'num' }, { label: '本月未开票', class: 'num' }]">
+          <template #columns><colgroup><col class="monthly-table__month" /><col /><col /><col /><col /></colgroup></template>
             <template v-for="month in months" :key="month.month">
               <tr class="is-clickable monthly-table__row" :class="{ 'is-open': open.has(month.month) }" tabindex="0" :aria-expanded="open.has(month.month)"
                 @click="toggle(month.month)" @keydown.enter.self="toggle(month.month)">
@@ -128,8 +125,7 @@ function documentsOf(month: Month) {
                 </tr>
               </template>
             </template>
-          </tbody>
-        </table>
+        </DataViewTable>
       </div>
       <p v-if="report.data?.message" class="sales-customer-note">{{ report.data.message }}</p>
     </ReadBlock>
@@ -139,7 +135,7 @@ function documentsOf(month: Month) {
 <style scoped>
 .monthly-table { table-layout: fixed; }
 .monthly-table__month { width: 200px; }
-.monthly-table :is(th, td) { vertical-align: middle; }
+.monthly-table :deep(:is(th, td)) { vertical-align: middle; }
 .monthly-table__label { white-space: nowrap; }
 .monthly-table .num small { display: block; color: var(--ds-muted); font-size: var(--ds-fs-tag); }
 .monthly-table__due { color: var(--ds-warn); font-weight: var(--ds-weight-medium); }

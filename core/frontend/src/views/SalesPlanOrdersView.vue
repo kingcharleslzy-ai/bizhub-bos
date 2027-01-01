@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 import { Badge, Button, Select, TabButtons } from 'frappe-ui'
 import { tagTheme } from '@/components/ui/tagMeaning'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
@@ -175,18 +176,7 @@ function clearFilters() {
           <template v-if="!showFullOrder && activePending"><dt>待发剩余</dt><dd>{{ fmtNumber(active.remaining, 3, 'NaN') }} {{ sayUom(active.item.uom) }}</dd></template>
           <dt v-if="active.order.po_no">客户订单号</dt><dd v-if="active.order.po_no">{{ active.order.po_no }}</dd>
         </dl>
-        <table v-if="!showFullOrder">
-          <thead>
-            <tr>
-              <th>货品</th>
-              <th>交期</th>
-              <th>已发 / 订货</th>
-              <th v-if="activePending">待发剩余</th>
-              <th v-if="active.item.rate != null">单价</th>
-              <th v-if="active.item.amount != null">金额</th>
-            </tr>
-          </thead>
-          <tbody>
+        <DataViewTable v-if="!showFullOrder" :headers="['货品', '交期', '已发 / 订货', activePending ? '待发剩余' : null, active.item.rate != null ? '单价' : null, active.item.amount != null ? '金额' : null]">
             <tr>
               <td>{{ itemLabel(active.item) || '—' }}<small v-if="activeBatchMeta">{{ activeBatchMeta }}</small></td>
               <td>{{ active.due || '未定' }}</td>
@@ -195,20 +185,8 @@ function clearFilters() {
               <td v-if="active.item.rate != null">{{ fmtMoney(active.item.rate) }}</td>
               <td v-if="active.item.amount != null">{{ fmtMoney(active.item.amount) }}</td>
             </tr>
-          </tbody>
-        </table>
-        <table v-else>
-          <thead>
-            <tr>
-              <th>货品</th>
-              <th>交期</th>
-              <th>已发 / 订货</th>
-              <th>状态</th>
-              <th v-if="contractHasRate">单价</th>
-              <th v-if="contractHasAmount">金额</th>
-            </tr>
-          </thead>
-          <tbody>
+        </DataViewTable>
+        <DataViewTable v-else :headers="['货品', '交期', '已发 / 订货', '状态', contractHasRate ? '单价' : null, contractHasAmount ? '金额' : null]">
             <tr v-for="line in contractLines" :key="line.key" :class="{ 'is-selected': line.key === active.key }">
               <td>{{ itemLabel(line.item) || '—' }}<small v-if="batchMetaOf(line.item)">{{ batchMetaOf(line.item) }}</small></td>
               <td>{{ line.due || '未定' }}</td>
@@ -217,8 +195,7 @@ function clearFilters() {
               <td v-if="contractHasRate">{{ fmtMoney(line.item.rate) }}</td>
               <td v-if="contractHasAmount">{{ fmtMoney(line.item.amount) }}</td>
             </tr>
-          </tbody>
-        </table>
+        </DataViewTable>
         <div v-if="(active.order.items?.length || 0) > 1">
           <Button variant="ghost" size="xs" @click="showFullOrder = !showFullOrder">{{ showFullOrder ? '返回当前交货批次' : `查看整张原合同（共 ${active.order.items.length} 批）` }}</Button>
         </div>

@@ -310,16 +310,9 @@ def _run_cancel_plan(action: dict[str, Any], *, preview: bool, created: dict[str
 	reason = str(action.get("reason") or "").strip()
 	if status == 2:
 		return False
-	if status == 0 and action.get("modified") and str(doc.modified) != str(action["modified"]):
-		frappe.throw("计划已变化，请重新预览")
 	if status == 1 and str(doc.remarks or "") != reason:
 		frappe.throw("计划已变化，请重新预览")
-	if status == 0:
-		_cancel_plan(doc, reason)
-	else:
-		doc.flags.ignore_permissions = True
-		doc.cancel()
-		doc.add_comment("Comment", reason)
+	_cancel_plan(doc, reason, action.get("modified"))
 	cancelled.append(doc.name)
 	return True
 
@@ -713,7 +706,7 @@ def _write_plan_action(action: dict[str, Any], files: dict[str, Any], *, preview
 				frappe.db.get_value("Workstation", station, "name", for_update=True)
 				doc = frappe.get_doc("Production Run", linked["name"], for_update=True)
 				if int(doc.docstatus or 0) == 0:
-					_cancel_plan(doc, reason)
+					_cancel_plan(doc, reason, linked["modified"])
 					cancelled.append(doc.name)
 					references.append(doc.name)
 					change_count += 1
@@ -1229,7 +1222,7 @@ def _write_today_work_action(action: dict[str, Any], files: dict[str, Any], *, p
 				if item["plan_to_cancel"]:
 					plan_doc = frappe.get_doc("Production Run", item["plan_to_cancel"][0], for_update=True)
 					if int(plan_doc.docstatus or 0) == 0:
-						_cancel_plan(plan_doc, item["plan_to_cancel"][2])
+						_cancel_plan(plan_doc, item["plan_to_cancel"][2], item["plan_to_cancel"][1])
 						cancelled.append(plan_doc.name)
 			else:
 				doc = existing

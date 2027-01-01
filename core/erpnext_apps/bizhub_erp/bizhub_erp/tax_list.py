@@ -258,6 +258,7 @@ def _plan(ticket, entity, direction, other, original, reserved, pending, line):
 	if original:
 		body.update(attachments=["pdf"], files={"pdf": {"file_name": f"{ticket.number}.pdf", "content": base64.b64encode(original).decode()}})
 	trial = put({**body, "preview": True, "preview_reserved": reserved})
+	body["expect"] = trial.get("expect", "")
 	body["original_for"] = trial.get("original")
 	body["expected_allocations"] = [[kind, doc, cents(n)] for kind, doc, n in trial.get("auto_allocated", [])]
 	for _, name, amount in body["expected_allocations"]:

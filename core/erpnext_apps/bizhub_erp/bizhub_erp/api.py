@@ -53,13 +53,19 @@ def boot_data() -> dict:
 	"""
 	from bizhub_erp.production_config import production_profile
 
+	company = frappe.defaults.get_user_default("Company") or frappe.db.get_single_value("Global Defaults", "default_company")
+	pack = frappe.conf.get("bizhub_profile_pack")
+	if pack and pack.get("customViews"):
+		from bizhub_erp.customize import page_issue
+
+		# 整页同放同收，避免删掉一份来源后仍把另一份当作全部。不能修改站点共享配置。
+		pack = dict(pack, customViews=[v for v in pack["customViews"] if "layout" not in v or not page_issue(v, company)])
 	return {
 		"csrf_token": frappe.sessions.get_csrf_token(),
 		"user": frappe.session.user,
-		"default_company": frappe.defaults.get_user_default("Company")
-		or frappe.db.get_single_value("Global Defaults", "default_company"),
+		"default_company": company,
 		# 企业私有的标签和图标登记（品类专色这类）：镜像公开所以不打包，部署时由私有层写进站点配置；没有就是空。
-		"bizhub_profile_pack": frappe.conf.get("bizhub_profile_pack"),
+		"bizhub_profile_pack": pack,
 		"bizhub_production_profile": production_profile(),
 		# 写入页的按钮能不能点：有“BizHub 页面写账”角色。页面直接调扩展包的直写方法 sales_money.*（T9），
 		# 方法自己再核一遍角色；不再经老后台、不要后端地址和钥匙（销售的钱切成只认 ERPNext 那天起）。

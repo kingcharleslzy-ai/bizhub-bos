@@ -40,8 +40,8 @@ async function save() {
   }
 }
 
-function relogin() {
-  clearSession()
+async function relogin() {
+  await clearSession()
   window.location.href = loginUrlForCurrentPage()
 }
 </script>

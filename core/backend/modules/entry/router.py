@@ -148,7 +148,7 @@ async def entry_boot(claims=Depends(require_auth)):
     # 语音看本站开没开、配没配识别钥匙（不通时页面灰掉“按住说”、切打字）。
     return {"user": claims["erpnext_user"], "account_name": claims.get("account_name"), "role": claims.get("role"),
             "company": settings.erpnext_company, "scenes": scenes, "supervisors": names,
-            "strip_taxes": bool(settings.manual_entry_strip_taxes), "request_id": service.new_request_id(),
+            "request_id": service.new_request_id(),
             "prefill": {"model": not prefill.model_unavailable(), "rate_limit": prefill.RATE_LIMIT},
             "voice": bool(settings.director_voice_enabled and str(settings.volcengine_asr_api_key or "").strip()),
             "expense": expense_open}

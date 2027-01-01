@@ -404,7 +404,7 @@ class DocumentTypeSpec:
     # 公司动态每条前的小标签用的短名（如 发货、入库、付款）；空则用 ``label_zh``。只透传。
     activity_tag_zh: str = ""
     # 复核“人话原因”的行身份字段：集合名（如 items/entries）→ 行内身份字段
-    # （按顺序取第一个有值的，把“第 N 条”说成“第 N 条 K20-237”）。只透传。
+    # （按顺序取第一个有值的，把“第 N 条”说成“第 N 条 A01-001”）。只透传。
     review_row_identity_fields: Mapping[str, tuple[str, ...]] = EMPTY_MAPPING
     # Ordered business detail fields; labels share field_labels_zh with review.
     display_fields: tuple[str, ...] = ()
@@ -416,6 +416,7 @@ class DocumentTypeSpec:
     required_links: tuple[RequiredLink, ...] = ()
     # Current formal references for a source after a ledger cutover.
     native_source_reader: Callable[..., Awaitable[Sequence[Mapping[str, Any]]]] | None = None
+    source_confirmation_reader: Callable[..., Awaitable[Any]] | None = None
     native_identifier_reader: Callable[..., Awaitable[Sequence[Mapping[str, Any]]]] | None = None
     erpnext_message_retraction: ErpnextMessageRetraction | None = None
     # 这类事实还以老 SQLite 表为账；搬到 ERPNext 那天删掉目录里的这项登记。

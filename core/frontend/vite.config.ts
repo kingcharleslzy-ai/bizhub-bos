@@ -273,6 +273,15 @@ export default defineConfig(({ mode }) => {
     cacheDir: testRoot ? `${testRoot}/frontend-vite-cache` : '.bizhub-test-cache/vite',
     plugins: [
       vue(),
+      // 只接应用代码，第三方包和入口自己仍直接用官方实现。
+      {
+        name: 'bizhub-reads', enforce: 'pre',
+        resolveId(id, importer) {
+          if (id !== 'frappe-ui' || !importer) return
+          const src = fileURLToPath(new URL('./src/', import.meta.url))
+          if (importer.startsWith(src) && importer !== src + 'readStorage.ts') return src + 'readStorage.ts'
+        },
+      },
       // 页面直读 ERPNext 用 frappe-ui 的取数（useList / useDoc / useCall）。只要它把 `from 'frappe-ui'` 解析到声明处的那一份，
       // 不用它的开发代理、页面启动数据和打包设定：桌面版仍是 /app/ 下自己的页面，界面仍用老桌面版自己的组件。
       frappeui({ frappeProxy: false, jinjaBootData: false, buildConfig: false }),
@@ -290,9 +299,12 @@ export default defineConfig(({ mode }) => {
       __BIZHUB_BUILD_COMMIT__: JSON.stringify(mode === 'production' ? buildCommit : null),
     },
     // The legacy Word parser is loaded dynamically; prebundle it before opening a document.
-    optimizeDeps: { include: ['@file-viewer/doc'] },
+    // 和 frappe-ui 一起预打包，否则开发时会有两份官方存储，手机限制只管得到其中一份。
+    optimizeDeps: { include: ['@file-viewer/doc', '@frappe-idb', '@frappe-doc'] },
     resolve: {
       alias: {
+        '@frappe-doc': fileURLToPath(new URL('./node_modules/frappe-ui/src/data-fetching/docStore.ts', import.meta.url)),
+        '@frappe-idb': fileURLToPath(new URL('./node_modules/frappe-ui/src/data-fetching/idbStore.ts', import.meta.url)),
         '@': fileURLToPath(new URL('./src', import.meta.url)),
         '@bizhub-shared': fileURLToPath(new URL('../shared-frontend/src', import.meta.url)),
         // 本构建的客户 profile 前端配置；通用外壳只经这个出口取客户内容。
@@ -301,8 +313,8 @@ export default defineConfig(({ mode }) => {
         '@bizhub-desktop-profile': fileURLToPath(new URL(desktopProfileDir, import.meta.url)),
         '@file-viewer': fileURLToPath(new URL('./node_modules/@file-viewer', import.meta.url)),
       },
-      // shared-frontend 里的组件也用图标库：按本应用的依赖解析，两端各用自己锁定的版本。
-      dedupe: ['@lucide/vue'],
+      // shared-frontend 里的组件也用图标和表单组件：按本应用的依赖解析，两端各用自己锁定的版本。
+      dedupe: ['@lucide/vue', 'frappe-ui'],
     },
     server: {
       // The file viewer copies its assets into .bizhub-test-cache on every dev start; watching them floods HMR.

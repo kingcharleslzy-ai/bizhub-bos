@@ -141,38 +141,6 @@ async def _create_payment(db, values, *, reason, actor):
     return _remember(result, {**values, "purchase_payment_allocations": allocations})
 
 
-async def _edit_payment(db, ref, patch, *, reason, actor):
-    if "mode_of_payment" in patch:
-        # 改付款方式（如现金改转账）：按原生作废＋修订这一笔，付款科目随付款方式换，挂接照旧跟过去（所有者 12-07 要改，原入口只能改挂）。
-        mode = str(patch.get("mode_of_payment") or "").strip()
-        if not mode:
-            raise BusinessEditError("请填写改成的付款方式")
-        current = await _lookup(_read_payment, str(ref))
-        if current is None:
-            raise BusinessEditError("找不到这笔有效的供应方付款，请核对付款单号")
-        payload = {"payment_entry": str(ref), "supplier": current["supplier"], "amount": current["amount"],
-                   "posting_date": current["posting_date"], "mode_of_payment": mode,
-                   "reference_no": current["reference_no"], "entity": current["entity"], "basis": reason, "actor": actor}
-        if "purchase_payment_allocations" in patch:
-            payload["allocations"] = patch.get("purchase_payment_allocations") or []
-        await money.pay_supplier(payload, db=db)
-        return
-    await money.set_payment_allocations({"payment_entry": str(ref),
-        "allocations": patch.get("purchase_payment_allocations") or [], "basis": reason, "actor": actor}, db=db)
-
-
-async def _void_payment(db, ref, *, reason, actor):
-    await money.cancel({"doctype": _PAYMENT, "name": str(ref), "basis": reason}, db=db)
-
-
-async def _lookup(reader, name):
-    ledger = Ledger.open()
-    try:
-        return await reader(ledger.erp, name)
-    finally:
-        await ledger.close()
-
-
 def _edit_refs(doctype, *, allocations=None):
     async def resolve(db, ref, values):
         if (not ref or doctype == _VAT) and allocations not in values:
@@ -222,14 +190,14 @@ async def _edit_vat(db, ref, patch, *, reason, actor):
 
 
 def direct_datasets() -> tuple[DatasetSpec, ...]:
-    def spec(key, table, fields, reader, allowed, label, risk, hint, *, edit, refs, create=None, void=None, required=(), creation=(),
+    def spec(key, table, fields, reader, allowed, label, risk, hint, *, refs, edit=None, create=None, document_type="", required=(), creation=(),
              amended=(), row_field_kinds):
         return DatasetSpec(
             key=f"procurement_money.{key}", rows=_Reader(table, fields, reader), row_prefix=table, ref_rows=True,
             allowed_fields=frozenset(allowed), required_fields=frozenset(), create_fields=frozenset(creation),
             create_required_fields=frozenset(required),
             row_field_kinds=row_field_kinds, field_kinds=fields, field_labels_zh={field: _LABELS[field] for field in fields},
-            owner_create=create, owner_edit=edit, owner_void=void,
+            owner_create=create, owner_edit=edit, document_type=document_type, document_void=bool(document_type),
             resolve_refs=with_amendments(refs, amended) if amended else refs,
             label_zh=label, write_permissions=("procurement.write",),
             risk_label=risk, agent_hint=hint,
@@ -242,8 +210,8 @@ def direct_datasets() -> tuple[DatasetSpec, ...]:
              "填 ERPNext 付款单号。改挂交整份挂接 purchase_payment_allocations=[{purchase_invoice, amount}]，没列的撤下留作预付。改付款方式只交 mode_of_payment（如 转账），"
              "供应方、金额、日期和挂接照原单。",
              row_field_kinds={"purchase_payment_allocations": {"amount": "number"}},
-             edit=_edit_payment, refs=_edit_refs(_PAYMENT, allocations="purchase_payment_allocations"),
-             create=_create_payment, void=_void_payment, amended=(_PAYMENT,),
+             document_type=_PAYMENT, refs=_edit_refs(_PAYMENT, allocations="purchase_payment_allocations"),
+             create=_create_payment, amended=(_PAYMENT,),
              required=("supplier", "posting_date", "amount"), creation=PAYMENT_FIELDS),
         spec("vat_allocation", "erp_purchase_vat", VAT_FIELDS, _read_vat, VAT_FIELDS,
              "进项增值税发票（ERPNext）", "改进项票票号、日期、票种、票状态或整份发票分配。",

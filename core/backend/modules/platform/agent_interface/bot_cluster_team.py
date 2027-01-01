@@ -2263,7 +2263,7 @@ def _format_visible_views_prompt(views: Sequence[Mapping[str, Any]]) -> str:
         if datasets:
             suffix.append(f"表筛数据集: {', '.join(datasets)}")
         # 页面目录登记的别名一并给：用户常按别名问（如“镀膜外发”对“晶片加工”页），只给标题时总管对不上页面，
-        # 就自己拿原始单据重算，和页面口径不一样（#4414，D09 委外镀膜未回答成 11 单，页面是 6 单）。
+        # 就自己拿原始单据重算，和页面口径不一样。
         aliases = [str(a).strip() for a in (view.get("aliases") or ()) if str(a or "").strip() and str(a).strip() != title]
         if aliases:
             suffix.append(f"又叫: {'、'.join(aliases)}")
@@ -3870,7 +3870,7 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
 
     async def search_archived_documents(query: str, channel: str = "", limit: int = 10) -> str:
         """只读（仅老板或管理员本人会话）：在已归档的办公文件、微信群文档附件、邮件正文及附件中做全文检索，返回文件名、归属位置、页签或页码、修改时间、指纹前缀与匹配片段。
-        channel 可留空（查全部）或填 office / wechat / mail；支持中文词组、带连字符批次单号（如 K20-204）及短词查询。"""
+        channel 可留空（查全部）或填 office / wechat / mail；支持中文词组、带连字符批次单号（如 A01-001）及短词查询。"""
         if not _is_admin_own_session(turn_ctx):
             return json.dumps({"status": "error", "error_code": "permission_denied", "message": "归档原件全文检索仅对老板或管理员本人开放。"}, ensure_ascii=False)
         from backend.modules.platform.evidence.public import search_archived_documents as _search_archive

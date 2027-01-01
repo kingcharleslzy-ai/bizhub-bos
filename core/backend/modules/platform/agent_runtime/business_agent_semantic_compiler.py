@@ -501,7 +501,7 @@ NOTES_NUMERIC_GUARD_RECORD_TYPES = (
 )
 
 # 单据文字里的"数值+单位"片段。数值前不能紧跟字母/数字/连字符等编号字符，
-# 单位后不能紧跟字母数字，这样 ``A368``、``K30-357``、``NO 0007094`` 不会被
+# 单位后不能紧跟字母数字，这样 ``A001``、``A01-001``、``NO 0000001`` 不会被
 # 当成业务数值。
 _NOTES_NUMERIC_FRAGMENT_RE = re.compile(
     r"(?<![0-9A-Za-z_./\-#＃])"
@@ -681,7 +681,7 @@ def _notes_numeric_fragments(text: Any) -> list[_NotesNumericFragment]:
             continue
         integer_part = digits.split(".")[0]
         if len(integer_part) > 1 and integer_part.startswith("0"):
-            # ``NO 0007094`` 之类补零编号不是业务数值。
+            # ``NO 0000001`` 之类补零编号不是业务数值。
             continue
         value = _notes_decimal(digits)
         if value is None:
@@ -1705,6 +1705,7 @@ def compile_semantic_candidate_payload(
     source_catalog: dict[str, dict[str, Any]],
     tool_bundle: dict[str, Any] | None,
     require_visual_identity_evidence: bool = True,
+    refresh_ref: str = "", previous: tuple[CompiledCandidateV1, ...] = (),
 ) -> SemanticCompileResult:
     """Compile candidates independently; a deterministic bad candidate is isolated."""
     from .business_agent_visual_verifier import verified_source_form
@@ -1762,8 +1763,15 @@ def compile_semantic_candidate_payload(
 
     # Materialize one candidate at a time so a bad model field cannot block
     # unrelated siblings in the same cluster.
+    known = {c.candidate_ref: c for c in previous}
     for raw in raw_candidates:
         candidate_ref = str(raw.get("candidate_ref") or "")
+        if refresh_ref and candidate_ref != refresh_ref:
+            # 保留原有同批行位和重复序号，不能把一条无流水号的第二笔款编成第一笔。
+            if prior := known.get(candidate_ref):
+                candidates.append(prior)
+                covered_sources.update(prior.source_refs)
+            continue
         source_refs = tuple(
             sorted(set(str(item) for item in raw.get("source_refs") or []))
         )
@@ -1823,7 +1831,7 @@ def compile_semantic_candidate_payload(
         covered_sources.update(compiled.source_refs)
 
     # A source classified not-business still gets a durable ignore Decision.
-    for source_ref, item in coverage.items():
+    for source_ref, item in (() if refresh_ref else coverage.items()):
         if item.get("status") != "not_business" or source_ref in covered_sources:
             continue
         synthetic = MaterializedSemanticCandidate(

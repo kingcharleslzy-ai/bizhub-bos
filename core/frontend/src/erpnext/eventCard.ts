@@ -78,7 +78,7 @@ export function eventFromAttention(item: AttentionItem, comments: readonly TodoC
     why = story ? onceEach(humanComment(story.content)) : ''
   }
   // 值班台转关注的第一句已经是标题，这里不再写一遍。
-  const watched = item.watchReason.replace(/^值班台：/, '')
+  const watched = readable(item.watchReason).replace(/^值班台：/, '')
   const judgment = onceEach([...rows.judgment, watched.startsWith(title) ? watched.slice(title.length).replace(/^[。；\s]+/, '') : watched].filter(Boolean).join('\n'))
   const sourceText = rows.source.join('；')
   const link = item.referenceType === 'Communication' && item.referenceName

@@ -30,7 +30,6 @@ from .material_inventory_event_service import (
     material_event_movement_kind,
     material_message_source,
     material_registration_context,
-    release_material_receipt_allocations,
     submit_material_move,
     validate_material_event_direction,
 )

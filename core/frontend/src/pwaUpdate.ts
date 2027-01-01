@@ -8,7 +8,7 @@ export function setupPwaLifecycle() {
     appLabel: '必知',
     enableInstallPrompt: true,
     silentUpdates: true,
-    // 电脑端本机留有上次内容（readCacheDiskStore），离线时还能看，只是不能提交。
+    // 电脑端本机留有上次内容（readStorage），离线时还能看，只是不能提交。
     offlineText: '当前离线，只能看上次内容，不能提交',
     // 线上换了版本、本页又空闲时自动重新载入（电视大屏从不转后台，原来一直跑旧页面）。
     buildCommit: __BIZHUB_BUILD_COMMIT__,

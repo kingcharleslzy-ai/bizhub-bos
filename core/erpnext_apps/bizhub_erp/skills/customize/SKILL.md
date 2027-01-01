@@ -25,7 +25,9 @@ allowed-tools: search_doctypes get_doctype_schema list_documents get_document cr
 
 ## 要另外搭页面、报表、单据的
 
-账本也没自带的，不在这里搭，照安装目录里的定制包做。动手前先读定制手册的[“前人踩过的坑”](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/main/core/docs/generic-bos-kit/customization.md#前人踩过的坑)，做完照每条的“验”自查，把结果告诉他。最要紧的三句：
+先看工作区、单据看板和已有报表能否满足。要在必知菜单加一页，照同版安装包 `core/docs/generic-bos-kit/customization.md` 的「客户给自己加一页」从头做。完整配置在安装包的 `examples/customer-page.json`，可选项看本目录 `catalog.json` 的 `pages`。已有包只追加一页，保留其他设置。试装不等于切换，获准后才切换，重开后逐笔核数，再换无权账号试菜单和地址。
+
+动手前先读定制手册的[“前人踩过的坑”](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/main/core/docs/generic-bos-kit/customization.md#前人踩过的坑)，做完照每条的“验”自查，把结果告诉他。最要紧的三句：
 
 - 状态和数字只认单据自己的栏位，不另造记号，不写进备注再认字。
 - 从助手、账本后台、网页各改一次，页面和报表都要跟着变。

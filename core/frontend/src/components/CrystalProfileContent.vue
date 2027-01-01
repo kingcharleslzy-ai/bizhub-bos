@@ -18,11 +18,10 @@ import {
 import { batchLabel, batchNote, useBatchMoves, useErpTranslations, type BatchBalance, type BatchMove, type BatchInfo } from '../erpnext/inventory'
 import { useCrystalProcessingTasks } from '../erpnext/production'
 import { requestCardAction, activeCardAction } from '@/composables/useCardActions'
-import { newConfirmKey, pageApply, refusalText, type PageRequest } from '@/erpnext/write/gate'
-import { hasPermission } from '@/stores/auth'
+import { operationsWrite, newConfirmKey, pageApply, refusalText, type PageRequest } from '@/erpnext/write/gate'
 import { formatHumanText } from '@/utils/businessText'
 import { useProcessingQueue } from '../erpnext/processingQueue'
-import { lifecycleOf } from '../erpnext/inventoryLifecycle'
+import { batchMovements, lifecycleOf } from '../erpnext/inventoryLifecycle'
 import { sayLedgerMove, stockEntryPurpose } from '../erpnext/sayings'
 import { originWarehouseLabel } from '../erpnext/numberOrigin'
 import { fmtNumber, sayUom } from '@/utils/salesDisplay'
@@ -48,14 +47,14 @@ watch(hasSeedTasks, (needed) => { if (needed) void queue?.fetch() }, { immediate
 const pendingSeedTasks = computed(() => new Set((queue?.data?.result || [])
   .filter(row => row.batch === batch.name && !row.completed && row.task).map(row => row.task)))
 const registering = ref(false)
-async function registerOutput(task: NonNullable<typeof tasks.data>[number]) {
-  const pending = () => !props.readonly && task.requirement_kind === 'seed_cut' && pendingSeedTasks.value.has(task.name)
-  if (registering.value || !pending()) return
+type ProcessingTask = NonNullable<typeof tasks.data>[number]
+const canRegister = (task: ProcessingTask) => !props.readonly && operationsWrite.value && task.requirement_kind === 'seed_cut' && pendingSeedTasks.value.has(task.name)
+async function registerOutput(task: ProcessingTask) {
+  if (registering.value || !canRegister(task)) return
   registering.value = true
   const notice = `保存后这轮加工完结，加工中仓剩余的${INPUT_MATERIAL_LABEL}按自用耗用出库。`
   try {
-    if (!hasPermission('operations.write')) throw new Error('没有登记完工的权限')
-    if (!pending() || activeCardAction.value) throw new Error('请重新打开在切任务核对')
+    if (!canRegister(task) || activeCardAction.value) throw new Error('请重新打开在切任务核对')
     let confirm = ''
     let save: (() => Promise<void>) | undefined
     const ready = await requestCardAction({
@@ -81,7 +80,7 @@ async function registerOutput(task: NonNullable<typeof tasks.data>[number]) {
         await send(true)
         confirm = `${date} 完工 ${qty} 条。${notice}`
         save = async () => {
-          if (!pending()) throw new Error('这条任务已不在切，请重新核对')
+          if (!canRegister(task)) throw new Error('这条任务已不在切，请重新核对')
           await send(false)
         }
       },
@@ -138,13 +137,9 @@ const unit = computed(() => sayUom(item.doc?.stock_uom))
 const taskPickups = computed(() => new Set((tasks.data || []).map(task => task.pickup_stock_entry)))
 const isInward = (move: BatchMove) => move.type_of_transaction === 'Inward'
 const movementRows = computed(() => {
-  const rows = new Map<string, { move: BatchMove; amount: number; route?: string }>()
+  const rows = new Map(batchMovements(moveRows.value, batch.name).map(row => [row.move.name, { ...row, route: '' }]))
   const routes = new Map<string, BatchMove[]>()
-  for (const move of moveRows.value) {
-    if (rows.has(move.name)) continue
-    const amount = (move.entries || []).filter(row => row.batch_no === batch.name)
-      .reduce((sum, row) => sum + Math.abs(Number(row.qty)), 0)
-    rows.set(move.name, { move, amount })
+  for (const { move, amount } of rows.values()) {
     const entry = move.voucher_type === 'Stock Entry' ? entryOf.value.get(move.voucher_no) : undefined
     if (entry && stockEntryPurpose(entry) === 'Material Transfer') {
       const lines = entry.items || []
@@ -171,21 +166,22 @@ const movementRows = computed(() => {
   }
   return [...rows.values()]
 })
-const timeline = computed(() => movementRows.value.map(({ move, amount, route }) => {
+const timeline = computed(() => movementRows.value.map(({ move, amount, route, adjustment }) => {
   const entry = entryOf.value.get(move.voucher_no)
   const sale = saleOf.value.get(move.voucher_no)
   const transfer = !!route
   const where = route || originWarehouseLabel(move.warehouse)
-  const status = lifecycleOf(move, batch.name, entry, config, false, sale)
+  const status = lifecycleOf(move, batch.name, entry, config, !!adjustment, sale)
   const pickup = taskPickups.value.has(move.voucher_no) || status?.value === 'picked' || config.picked.includes(entry?.stock_entry_type || '')
   const remigration = entry?.bizhub_source?.startsWith('remigration:sales_orders:') && isInward(move)
   const action = sayLedgerMove({ voucherType: move.voucher_type, qty: isInward(move) ? 1 : -1, entry, party: sale }, translate).action
   const what = remigration ? '销售搬迁补记（非实际入库）' : pickup ? '加工领料' : transfer ? '库存调拨' : action
-  return { move, entry, sale, pickup, remigration, where, transfer, what: transfer ? `${what}（${where}）` : what,
-    qty: [fmtNumber(amount, 3), unit.value].filter(Boolean).join(' '), remarks: humanRemarks(entry?.remarks), status }
+  return { move, entry, sale, pickup, remigration, where, transfer, adjustment, what: adjustment?.label || (transfer ? `${what}（${where}）` : what),
+    qty: adjustment?.quantity(unit.value) ?? [fmtNumber(amount, 3), unit.value].filter(Boolean).join(' '),
+    remarks: humanRemarks(entry?.remarks), status }
 }))
 const pickups = computed(() => timeline.value.filter(row => row.pickup))
-const inbound = computed(() => timeline.value.filter(row => isInward(row.move) && !row.pickup && !row.sale
+const inbound = computed(() => timeline.value.filter(row => !row.adjustment && isInward(row.move) && !row.pickup && !row.sale
   && row.entry?.purpose !== 'Repack' && row.move.voucher_type !== 'Delivery Note' && row.move.voucher_type !== 'Sales Invoice'))
 const receipt = computed(() => inbound.value.find(row => !row.remigration && (row.move.voucher_type !== 'Stock Entry' || row.entry)))
 // 没有单独实物照时改看入库单（含其来源消息）上的原图：批次登记的来源单加上实际入库流水，销售搬迁补记不算。
@@ -316,7 +312,7 @@ watch(() => props.step, async (step) => {
             <p>{{ [task.spec, requirementLabels.get(task.requirement_kind || ''), task.target_thickness_mm ? `厚 ${task.target_thickness_mm} 毫米` : '',
               seedWords(task),
               humanRemarks(task.remarks), humanRemarks(task.source_detail)].filter(Boolean).join(' · ') }}</p>
-            <Button v-if="!readonly && task.requirement_kind === 'seed_cut' && pendingSeedTasks.has(task.name)" variant="outline" size="md" :disabled="registering" @click="registerOutput(task)">登记完工条数</Button>
+            <Button v-if="canRegister(task)" variant="outline" size="md" :disabled="registering" @click="registerOutput(task)">登记完工条数</Button>
             <NativeDocEditPanel view :readonly="readonly" doctype="Processing Task" :name="task.name" label="查看加工任务" @saved="tasks.reload(); moves.reload()" />
             <ErpnextOriginals v-if="opened.has(task.name)" doctype="Processing Task" :name="task.name" />
           </UiFold>

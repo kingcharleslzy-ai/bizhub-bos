@@ -69,7 +69,7 @@ async def get_agent_team():
 @router.get("/agent-team/board")
 async def get_agent_team_board(claims: dict[str, object] = Depends(require_auth)):
     """总管任务板（读单员、值班台各一行），团队页和总管问答同一口径；只给有处理待办权限的人。"""
-    return await agent_team_service.team_job_board(None, claims)
+    return await agent_team_service.team_jobs(claims)
 
 
 @router.get("/agent-team/activity")

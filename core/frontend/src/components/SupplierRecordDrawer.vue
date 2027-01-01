@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import AdvanceOffsetSwitch from '@/erpnext/write/AdvanceOffsetSwitch.vue'
 import { useAdvancePayments } from '@/erpnext/customerDebt'
@@ -10,7 +11,7 @@ import ErpnextOriginals from './ErpnextOriginals.vue'
 import ReadBlock from '../erpnext/ReadBlock.vue'
 import ProcurementAllocationsDetail from '../views/ProcurementAllocationsDetail.vue'
 import { useDocumentSourceOrigin } from '../erpnext/sourceOrigin'
-import { erpnextBoot } from '../erpnext/session'
+import { pageWrite } from '../erpnext/session'
 import SupplierAllocationForm from '../erpnext/write/SupplierAllocationForm.vue'
 import { humanRemarks } from '../erpnext/documents'
 import { purchaseAllocationTotal, purchaseGoods, vatNumber, usePurchaseRelations, type LedgerDocType, type PurchaseRow, type VatInvoiceRow, type PaymentRow } from '../erpnext/procurement'
@@ -97,15 +98,12 @@ const externalReference = computed(() => payment?.doc?.reference_no || purchase?
             <template v-if="humanRemarks(purchase.doc.remarks)"><dt>备注</dt><dd>{{ humanRemarks(purchase.doc.remarks) }}</dd></template>
           </dl>
           <div v-if="purchaseGoods(purchase.doc).length && !openingDebt(purchase.doc)" class="bc-table-scroll">
-          <table>
-            <thead><tr><th scope="col">货品</th><th scope="col">数量</th><th scope="col">单价</th><th scope="col">金额</th></tr></thead>
-            <tbody>
+          <DataViewTable :headers="['货品', '数量', '单价', '金额']">
               <tr v-for="(line, index) in purchaseGoods(purchase.doc)" :key="index">
                 <td>{{ line.item_name }}</td><td>{{ amountOnly(line) ? '—' : `${line.qty} ${sayUom(line.uom)}` }}</td><td>{{ line.rate == null || amountOnly(line) ? '—' : money(line.rate) }}</td>
                 <td>{{ line.amount == null ? '—' : money(line.amount) }}</td>
               </tr>
-            </tbody>
-          </table>
+          </DataViewTable>
           </div>
         </template>
         <template v-if="payment?.doc || vat?.doc">
@@ -113,7 +111,7 @@ const externalReference = computed(() => payment?.doc?.reference_no || purchase?
           <p v-if="!references.length">{{ payment?.doc?.references?.length ? '定金挂在采购订单上，开应付时自动抵。' : '尚未挂接。' }}</p>
           <ProcurementAllocationsDetail v-else :allocations="references" :open="(name) => emit('open', 'Purchase Invoice', name)" />
           <div class="supplier-record__actions">
-            <Button v-if="payment && erpnextBoot?.bizhub_page_write" variant="solid" size="md" @click="editing = true">付款改挂或撤挂</Button>
+            <Button v-if="payment && pageWrite" variant="solid" size="md" @click="editing = true">付款改挂或撤挂</Button>
           </div>
         </template>
       </ReadBlock>
@@ -154,7 +152,7 @@ const externalReference = computed(() => payment?.doc?.reference_no || purchase?
 .bc-fields dd { margin: 0; font-variant-numeric: tabular-nums; }
 .bc-table-scroll { overflow-x: auto; }
 .bc-table-scroll table { width: 100%; min-width: 0; border-collapse: collapse; text-align: left; }
-.bc-table-scroll th { height: 28px; padding: 0 var(--ds-space-2) 0 0; border-bottom: 1px solid var(--ds-line); color: var(--ds-muted); font-size: var(--ds-fs-tag); font-weight: var(--ds-weight-regular); }
+.bc-table-scroll :deep(th) { height: 28px; padding: 0 var(--ds-space-2) 0 0; border-bottom: 1px solid var(--ds-line); color: var(--ds-muted); font-size: var(--ds-fs-tag); font-weight: var(--ds-weight-regular); }
 .bc-table-scroll td { padding: 7px var(--ds-space-2) 7px 0; border-bottom: 1px solid var(--ds-line); font-variant-numeric: tabular-nums; vertical-align: top; }
 .detail-links { display: grid; gap: var(--ds-space-1); margin: 0; padding: 0; list-style: none; }
 .detail-links li { padding: var(--ds-space-1) 0; border-bottom: 1px solid var(--ds-line); }

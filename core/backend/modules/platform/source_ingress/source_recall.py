@@ -159,8 +159,7 @@ async def _recall_cluster_rows(
     """只认确定性同批事实（#4210）：
     1. 持久化读单批次（source_cluster_store.source_history）中的真实同批成员；
     2. 消息投影中显式记录的 source_message_ids 等引用键。
-    彻底删除原 ±300 秒时间戳盲猜兜底（该猜测会把同群不同发送人、不同业务的邻近消息误卷入撤回重排，
-    如 2026-12-11 20925 误伤不同发送人的 20928–20930）。"""
+    不按相邻时间推断同批关系，避免把同群不同发送人、不同业务的消息卷入撤回重排。"""
     message_id = int(row.id)
     referenced = set(_payload_message_ids(previous_payload, message_id))
     history = await source_cluster_store.source_history(
@@ -411,6 +410,9 @@ async def _open_recall_review(
     else:
         if recalled:
             return "kept_by_resend"
+    questions = review_todo_store.review_questions(payload, [{"observed_value": {"say": payload["_review_reason"]}}])
+    if questions:
+        payload["_review_reason"] = questions[0]
     return await open_source_recall_review(
         None,
         message_id=message_id,

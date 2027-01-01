@@ -67,7 +67,7 @@ export function registerMoneyMask(masker: MoneyMasker | null) {
   moneyMasker = masker
 }
 
-// 负数用“−”（设计规矩“金额两位小数带千分位，负数用−”；12-14 实拍销售流水写成短横“-26,368.55”）。
+// 金额保留两位小数和千分位，负数用“−”。
 export function formatDecimalMoney(value?: number | null) {
   const formatted = decimalMoney.format(Number(value ?? 0)).replace('-', '−')
   return moneyMasker ? moneyMasker(formatted) : formatted

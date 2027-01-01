@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 import UiDateField from '@/components/ui/UiDateField.vue'
 // 通用库存页（视图目录 inventory.stock）：没有企业库存页的商贸站，库存首页看 ERPNext 自带库存余额和库存流水，
 // 按仓库、货品、日期筛。数和手机“经营 → 库存”、总管同一份（erpnext/nativeStock.ts）；
@@ -95,9 +96,7 @@ const transferUrl = (row: { item_code: string; warehouse: string }) =>
       <Button v-if="stock.state.value === 'unopened' && canDirectIntake" variant="solid" size="md" @click="intakeOpen = true">投一张送货单</Button>
     </div>
     <div v-else-if="tab === 'balance'" class="inventory-table-scroll">
-      <table class="inventory-table" aria-label="库存结存">
-        <thead><tr><th>货品</th><th>仓库</th><th class="inv-num">结存</th><th class="inv-num">金额</th><th v-if="canStock"></th></tr></thead>
-        <tbody>
+      <DataViewTable class="inventory-table" aria-label="库存结存" :headers="['货品', '仓库', { label: '结存', class: 'inv-num' }, { label: '金额', class: 'inv-num' }, canStock ? '' : null]">
           <tr v-for="row in balanceRows" :key="`${row.item_code}|${row.warehouse}`">
             <td><button type="button" class="native-stock__link" @click="openErpDocument('Item', row.item_code)">{{ row.item_name || row.item_code }}</button></td>
             <td>{{ warehouseLabel(row.warehouse) }}</td>
@@ -105,13 +104,10 @@ const transferUrl = (row: { item_code: string; warehouse: string }) =>
             <td class="inv-num">{{ money(Number(row.bal_val)) }}</td>
             <td v-if="canStock"><Button variant="ghost" size="xs" :href="transferUrl(row)" icon-right="lucide-arrow-right">调拨</Button></td>
           </tr>
-        </tbody>
-      </table>
+      </DataViewTable>
     </div>
     <div v-else class="inventory-table-scroll">
-      <table class="inventory-table" aria-label="库存流水">
-        <thead><tr><th>日期</th><th>货品</th><th>仓库</th><th class="inv-num">进</th><th class="inv-num">出</th><th class="inv-num">之后结存</th><th>单据</th></tr></thead>
-        <tbody>
+      <DataViewTable class="inventory-table" aria-label="库存流水" :headers="['日期', '货品', '仓库', { label: '进', class: 'inv-num' }, { label: '出', class: 'inv-num' }, { label: '之后结存', class: 'inv-num' }, '单据']">
           <tr v-for="(row, index) in ledgerRows" :key="`${row.voucher_no}|${row.item_code}|${index}`">
             <td class="inv-row__date">{{ String(row.date || row.posting_date || '').slice(0, 10) }}</td>
             <td><button v-if="row.item_code" type="button" class="native-stock__link" @click="openErpDocument('Item', row.item_code!)">{{ row.item_name || row.item_code }}</button></td>
@@ -121,8 +117,7 @@ const transferUrl = (row: { item_code: string; warehouse: string }) =>
             <td class="inv-num">{{ row.qty_after_transaction == null ? '—' : fmtNumber(Number(row.qty_after_transaction), 6) }} {{ sayUom(row.stock_uom) }}</td>
             <td><button v-if="row.voucher_type && row.voucher_no" type="button" class="native-stock__link" @click="openErpDocument(row.voucher_type!, row.voucher_no!)">{{ row.voucher_no }}</button></td>
           </tr>
-        </tbody>
-      </table>
+      </DataViewTable>
     </div>
 
     <template #after>

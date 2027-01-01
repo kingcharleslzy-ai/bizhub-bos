@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 // 遥控器与麦克风检测（电视实测用）：按遥控器的每个键，看网页收到的键名、按下和松开；
 // 开麦后列出这台设备的麦克风，说话时看音量条动不动。只在本页内看，什么也不上传、不保存。
 // 收在设置“这台电脑”底部的折叠区里（事项 #241）；点“开始按键测试”才接管按键，停止或离开即还给全站快捷键。
@@ -167,15 +168,12 @@ onBeforeUnmount(() => {
       <Button v-else variant="outline" size="md" @click="stopKeys">停止</Button>
     </SettingsRow>
     <p v-if="capturing && !keys.length" class="probe__hint">还没收到按键。</p>
-    <table v-if="keys.length" class="probe__keys">
-      <thead><tr><th>时间</th><th>动作</th><th>键名</th><th>键位</th><th>键码</th><th>按了多久</th></tr></thead>
-      <tbody>
+    <DataViewTable v-if="keys.length" class="probe__keys" :headers="['时间', '动作', '键名', '键位', '键码', '按了多久']">
         <tr v-for="row in keys" :key="row.id">
           <td>{{ row.at }}</td><td>{{ row.kind }}</td><td>{{ row.key }}</td><td>{{ row.code }}</td><td>{{ row.keyCode }}</td>
           <td>{{ row.heldMs === null ? '' : `${row.heldMs} 毫秒` }}</td>
         </tr>
-      </tbody>
-    </table>
+    </DataViewTable>
   </div>
 </template>
 
@@ -188,5 +186,5 @@ onBeforeUnmount(() => {
 .probe__meter b { position: absolute; right: 8px; top: 0; font-size: 12px; line-height: 18px; }
 .probe__devices { margin: 0; padding-left: 18px; font-size: var(--ds-fs-caption); }
 .probe__keys { width: 100%; border-collapse: collapse; font-size: var(--ds-fs-caption); font-variant-numeric: tabular-nums; }
-.probe__keys th, .probe__keys td { padding: 4px 8px; border-bottom: 1px solid var(--ds-line); text-align: left; }
+.probe__keys :deep(th), .probe__keys td { padding: 4px 8px; border-bottom: 1px solid var(--ds-line); text-align: left; }
 </style>

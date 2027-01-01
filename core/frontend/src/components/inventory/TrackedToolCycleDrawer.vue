@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 import { computed } from 'vue'
 import BusinessDetailDrawer from '@bizhub-shared/components/BusinessDetailDrawer.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
@@ -102,9 +103,7 @@ const weighingFacts = computed(() => {
         <h3 class="tool-cycle__title">入库至出库记录</h3>
         <p class="tool-cycle__muted">同编号入库至随后出库的在库/使用天数；盘点不另起一轮。</p>
         <p v-if="!data.cycles.length" class="tool-cycle__muted">暂无同编号入库或出库记录。</p>
-        <table v-else class="tool-cycle__table">
-          <thead><tr><th>入库日期</th><th>入库重量</th><th>出库日期</th><th>出库重量</th><th>在库/使用</th><th>重量变化</th></tr></thead>
-          <tbody>
+        <DataViewTable v-else class="tool-cycle__table" :headers="['入库日期', '入库重量', '出库日期', '出库重量', '在库/使用', '重量变化']">
             <tr v-for="row in data.cycles" :key="row.inbound_date">
               <td class="num">{{ row.inbound_date }}<small v-if="row.start !== '入库'">{{ row.start }}</small></td>
               <td class="num">{{ weight(row.inbound_g) }}</td>
@@ -113,8 +112,7 @@ const weighingFacts = computed(() => {
               <td class="num">{{ row.days != null ? `${row.days} 天` : '—' }}</td>
               <td class="num">{{ change(row.change_g) }}</td>
             </tr>
-          </tbody>
-        </table>
+        </DataViewTable>
 
         <h3 class="tool-cycle__title">称重记录</h3>
         <dl class="tool-cycle__facts">
@@ -124,16 +122,13 @@ const weighingFacts = computed(() => {
           </template>
         </dl>
         <p v-if="!data.weighings.length" class="tool-cycle__muted">暂无盘点称重记录。</p>
-        <table v-else class="tool-cycle__table">
-          <thead><tr><th>称重日期</th><th>称重</th><th>备注</th></tr></thead>
-          <tbody>
+        <DataViewTable v-else class="tool-cycle__table" :headers="['称重日期', '称重', '备注']">
             <tr v-for="(row, index) in data.weighings" :key="`${row.date}:${index}`">
               <td class="num">{{ row.date }}</td>
               <td class="num">{{ weight(row.weight_g) }}</td>
               <td>{{ humanRemarks(row.remarks) || '—' }}</td>
             </tr>
-          </tbody>
-        </table>
+        </DataViewTable>
       </div>
     </ReadBlock>
   </BusinessDetailDrawer>
@@ -204,7 +199,7 @@ const weighingFacts = computed(() => {
   font-size: var(--ds-fs-body);
 }
 
-.tool-cycle__table th {
+.tool-cycle__table :deep(th) {
   padding: 6px var(--ds-space-2);
   border-bottom: 1px solid var(--ds-line-strong);
   color: var(--ds-muted);

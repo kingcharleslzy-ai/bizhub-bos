@@ -268,8 +268,7 @@
     "platform.agent_runtime",
     "platform.evidence",
     "platform.message_operations",
-    "platform.source_ingress",
-    "platform.workflow"
+    "platform.source_ingress"
   ],
   "module_id": "platform.operations",
   "package": {
@@ -491,11 +490,6 @@
         "effect": "read",
         "method": "POST",
         "path": "/api/ops/client-performance",
-        "surface_id": "management_api"
-      },
-      {
-        "method": "GET",
-        "path": "/api/ops/workflow/summary",
         "surface_id": "management_api"
       },
       {

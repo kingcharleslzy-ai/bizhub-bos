@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 import { Button, TabButtons } from 'frappe-ui'
 import { compareByInventory, compareByRecentHotness, useItemHotness } from '@/erpnext/itemHotness'
 import { matrixStock } from '@/erpnext/inventoryProfile'
@@ -274,9 +275,8 @@ const monthSales = computed(() => {
     <ReadBlock :reads="reads" :label="`${cfg.title}结存`">
       <p v-if="!shown.length" class="inv-empty">没有符合条件的规格。</p>
       <div v-else class="inventory-table-scroll">
-        <table class="inventory-table">
-          <thead><tr><th>规格</th><th v-for="col in matrix.headers" :key="col.label" class="inv-num">{{ col.label }}</th><th class="inv-num">{{ countedLabel }}合计</th><th class="inv-num">总库存</th></tr></thead>
-          <tbody>
+        <DataViewTable class="inventory-table">
+          <template #head><tr><th>规格</th><th v-for="col in matrix.headers" :key="col.label" class="inv-num">{{ col.label }}</th><th class="inv-num">{{ countedLabel }}合计</th><th class="inv-num">总库存</th></tr></template>
             <tr v-for="row in shown" :key="row.item.name">
               <th scope="row"><Button variant="ghost" size="xs" @click="update({ sel: row.item.name })">{{ row.label }}</Button></th>
               <td v-for="(cell, index) in row.cells" :key="index" class="inv-num">
@@ -285,8 +285,7 @@ const monthSales = computed(() => {
               <td class="inv-num"><strong><UiNumberOrigin :value="fmtNumber(row.counted, 2)" :label="`${row.label} · ${countedLabel}合计`" @open="openTotalOrigin(row)" /></strong></td>
               <td class="inv-num"><UiNumberOrigin :value="fmtNumber(row.total, 2)" :label="`${row.label} · 总库存`" @open="openTotalOrigin(row, true)" /></td>
             </tr>
-          </tbody>
-        </table>
+        </DataViewTable>
       </div>
     </ReadBlock>
     <template #after>

@@ -64,7 +64,7 @@ const isLast = (message: SupervisorMessage) => messages.value[messages.value.len
        这是给有权的人挡旁人的显示保护，不是权限；解锁后原样显示。 -->
   <div class="sv-feed" :aria-live="privacyLocked ? 'off' : 'polite'">
     <p v-if="sessionState === 'loading' && !messages.length" class="sv-feed__muted">正在读取对话…</p>
-    <p v-else-if="sessionState === 'error' && !messages.length" class="sv-feed__muted">
+    <p v-else-if="sessionState === 'error'" class="sv-feed__muted">
       对话记录暂时没读到。<Button variant="ghost" size="xs" @click="store.loadSession(true)">再读一次</Button>
     </p>
     <template v-else-if="!messages.length">

@@ -7,8 +7,7 @@ the enabled modules into a small status payload for the operations page.
 
 from __future__ import annotations
 
-from backend.config import settings
-from backend.kernel.runtime.public import business_iso
+import asyncio
 import json
 import logging
 import os
@@ -19,6 +18,10 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.config import settings
+from backend.kernel.runtime.public import business_iso
+
+from .erpnext_client import LedgerError, LedgerUnavailable
 from .ops_health_contract import (
     SyncSchedule,
     sync_freshness,
@@ -338,11 +341,11 @@ _UNREADABLE_SCHEDULE = SyncSchedule(label="—", every_minutes=24 * 60)
 
 async def _status_or_unreadable(source: Any, context: ExternalSyncContext) -> dict[str, Any]:
     """一项的运行记录读不到（账本拒绝、连不上）：这一项照实标“读不到”，不拖垮整页状态（通用站首日真机 500，12-12）。"""
-    from .erpnext_client import LedgerError, LedgerUnavailable
+    from backend.modules.platform.source_ingress.public import MailStoreUnavailable, MessageStoreUnavailable
 
     try:
         return await source.status(context)
-    except (LedgerError, LedgerUnavailable, PermissionError) as exc:
+    except (LedgerError, LedgerUnavailable, MailStoreUnavailable, MessageStoreUnavailable, PermissionError) as exc:
         logging.getLogger(__name__).warning("external sync source %s unreadable: %s", source.key, type(exc).__name__)
         return _source_status(
             now=context.now, source_key=source.key, display_name=source.coverage_name or source.key, ok=False,
@@ -476,14 +479,15 @@ def build_connector_hub_payload(*, sources: list[dict[str, Any]], local_health_d
 
 
 async def tax_fetch_status() -> dict[str, Any]:
-    """自动取税票现在怎么样（账本 ``bizhub_erp.tax_fetch``）；没填钥匙、账本一时读不到都回空。"""
-    from .erpnext_client import LedgerError
+    """自动取税票现在怎么样（账本 ``bizhub_erp.tax_fetch``）；未配置返回空，断线不能说成没接。"""
     from .supervisor_wechat_event_service import _with_erp
 
     try:
         return await _with_erp(lambda erp: erp.read_method_get("bizhub_erp.tax_fetch.status")) or {}
-    except LedgerError:
-        return {}
+    except (LedgerError, LedgerUnavailable) as exc:
+        if isinstance(exc, LedgerError) and exc.status_code in (401, 403):
+            return {}
+        return {"state": "notice", "note": "取票状态暂时读不到"}
 
 
 async def _boss_wechat_row() -> dict[str, Any] | None:
@@ -496,8 +500,12 @@ async def _boss_wechat_row() -> dict[str, Any] | None:
     from .supervisor_health_coverage_service import _worktool_send_coverage
     from .supervisor_wechat_event_service import find_wechat_events
 
-    status = (await _worktool_send_coverage())["status"]
-    sent = next((row for row in await find_wechat_events(direction="outbound", limit=20) if row["status"] == "sent"), None)
+    try:
+        coverage, events = await asyncio.gather(_worktool_send_coverage(), find_wechat_events(direction="outbound", limit=20))
+    except (LedgerError, LedgerUnavailable):
+        return _hub_row("boss_wechat", "老板微信", "notice", "发送记录暂时读不到", switch="ext:boss_wechat")
+    status = coverage["status"]
+    sent = next((row for row in events if row["status"] == "sent"), None)
     return _hub_row("boss_wechat", "老板微信", {"ok": "ok", "warning": "notice"}.get(status, "error"),
                     "" if status == "ok" else "发微信的那台平板没有回话", last_message_at=_iso(_parse_datetime((sent or {}).get("updated_at"))),
                     switch="ext:boss_wechat",
@@ -523,14 +531,19 @@ async def build_external_sync_status_payload(
         local_health_dir=health_dir,
         browser_tabs=browser_tabs,
     )
-    sources = [row for source in external_sync_sources()  # 关掉的插件不去看，也就不会报“断了”
-               if connector_switch_enabled(f"ext:{source.key}", switches) and not (row := await _status_or_unreadable(source, context)).get("never_used")]
-    hub = build_connector_hub_payload(sources=sources, local_health_dir=health_dir, archive_groups=await _server_archive_groups())
-    if boss := await _boss_wechat_row():
+    # 各来源独立读取。先排除停用项，按登记顺序收回；从未用过才隐藏，失败仍显示。
+    enabled = [source for source in external_sync_sources() if connector_switch_enabled(f"ext:{source.key}", switches)]
+    archive, boss, tax, *rows = await asyncio.gather(
+        _server_archive_groups(), _boss_wechat_row(), tax_fetch_status(),
+        *(_status_or_unreadable(source, context) for source in enabled),
+    )
+    sources = [row for row in rows if not row.get("never_used")]
+    hub = build_connector_hub_payload(sources=sources, local_health_dir=health_dir, archive_groups=archive)
+    if boss:
         hub["connectors"].append(boss)
-    if tax := await tax_fetch_status():
+    if tax:
         hub["connectors"].append(_hub_row("lemon_invoice", "柠檬云", tax["state"], tax["note"], last_message_at=_iso(_parse_datetime(tax.get("at"))),
-                                          schedule=f"每月 {tax['day']} 号上午", **({"status_zh": "正在取"} if tax["state"] == "waiting" else {})))
+                                          schedule=f"每月 {tax['day']} 号上午" if tax.get("day") else None, **({"status_zh": "正在取"} if tax["state"] == "waiting" else {})))
     return _strip_local_paths({
         "checked_at": _iso(current),
         "status": _overall_status(sources),

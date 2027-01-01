@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 import { Button, Checkbox } from 'frappe-ui'
 import { computed, ref } from 'vue'
 import { CARD_CHIPS, type CardChip, type ConfirmCardView } from '../directorSession'
@@ -79,19 +80,17 @@ function display(value: unknown): string {
     </template>
     <template v-else>
       <div class="confirm-card__diff">
-        <table :class="{ 'confirm-card__steps': stepCount }">
-          <thead>
+        <DataViewTable :class="{ 'confirm-card__steps': stepCount }">
+          <template #head>
             <tr v-if="plain"><th>项目</th><th>内容</th></tr>
             <tr v-else><th>项目</th><th>现在</th><th>改成</th></tr>
-          </thead>
-          <tbody>
+          </template>
             <tr v-for="(change, index) in card.changes.filter(row => !row.more)" :key="index">
               <td>{{ change.label }}</td>
               <td v-if="!plain && change.before != null" class="confirm-card__before">{{ display(change.before) }}</td>
               <td class="confirm-card__after" :colspan="plain || change.before != null ? 1 : 2">{{ display(change.after) }}</td>
             </tr>
-          </tbody>
-        </table>
+        </DataViewTable>
       </div>
       <UiFold v-if="card.changes.some(row => row.more)" title="看明细">
         <dl class="confirm-card__answer confirm-card__more">
@@ -166,10 +165,10 @@ function display(value: unknown): string {
 /* 手机上全站表格最窄 500（App.vue），卡里不跟：不然“改成”那一栏被挤到屏幕外，点确认时看不见。 */
 .confirm-card__diff table { width: 100%; min-width: 0; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .confirm-card__steps { table-layout: fixed; }
-.confirm-card__steps th:first-child { width: 38%; }
+.confirm-card__steps :deep(th:first-child) { width: 38%; }
 .confirm-card__steps td { vertical-align: top; line-height: 1.6; }
-.confirm-card__diff th, .confirm-card__diff td { padding: 6px 9px; border-bottom: 1px solid var(--wb-line-soft); text-align: left; overflow-wrap: anywhere; }
-.confirm-card__diff th { background: var(--wb-panel-soft); color: var(--wb-muted); font-size: 11px; white-space: nowrap; }
+.confirm-card__diff :deep(th), .confirm-card__diff td { padding: 6px 9px; border-bottom: 1px solid var(--wb-line-soft); text-align: left; overflow-wrap: anywhere; }
+.confirm-card__diff :deep(th) { background: var(--wb-panel-soft); color: var(--wb-muted); font-size: 11px; white-space: nowrap; }
 /* 后两栏字多时头一栏会被挤成一行一个字，留够四个字。 */
 .confirm-card__diff td:first-child { min-width: 6em; }
 .confirm-card__diff tr:last-child td { border-bottom: 0; }

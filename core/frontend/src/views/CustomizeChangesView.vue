@@ -47,14 +47,14 @@ async function takeBack(change: Change) {
   <UiCard class="customize-card" title="改过什么">
     <ul v-if="changes.length">
       <CustomizeRow v-for="change in changes" :key="change.id" :title="change.text" :note="`${name(change.who)}　${when(change.at)}`">
-        <Button v-if="!isReactivePhoneSurface() && change.back" variant="outline" size="md" class="change-back" :class="{ 'change-back--always': change.id === newest }" :disabled="Boolean(busy)" @click="takeBack(change)">
+        <Button v-if="!isReactivePhoneSurface() && change.back" variant="outline" size="md" class="change-back" :class="{ 'change-back--always': change.id === newest }" :disabled="Boolean(busy) || loading || failed" @click="takeBack(change)">
           {{ busy === change.id ? '正在撤回…' : '撤回' }}
         </Button>
       </CustomizeRow>
     </ul>
     <p v-else-if="loading" role="status">正在读取…</p>
-    <p v-else-if="failed" role="alert">改动记录没读到。<Button variant="ghost" size="xs" @click="emit('retry')">再试一次</Button></p>
-    <p v-else>还没改过。</p>
+    <p v-if="failed" role="alert">改动记录没读到。<Button variant="ghost" size="xs" @click="emit('retry')">再试一次</Button></p>
+    <p v-else-if="!loading && !changes.length">还没改过。</p>
     <Button v-if="more" variant="ghost" size="xs" class="change-more" :disabled="loading" @click="emit('more')">再看更早的</Button>
   </UiCard>
 </template>

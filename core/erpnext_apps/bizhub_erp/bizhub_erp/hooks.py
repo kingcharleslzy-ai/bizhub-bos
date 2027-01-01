@@ -62,7 +62,7 @@ fixtures = [
 # 发货单的说明栏同样放开：物流要求（不走顺丰、自提）记在这一栏的固定标记里，搬迁漏带的要补（总管 11-30）。
 # 批次原生最多挂 5 个附件；一个批次的原据（单据版本、加工片数等）常多于 5 份，放开不限。
 # 批次原生不许改名；批号写错又已出库开单时，用 ERPNext 自带改名把批次包、发货、销售、入库、生产轮次上的批号一次改对，
-# 数量金额不动（所有者 12-17 批，#4590、203 号炉 #4589）。老式流水和合并由批次改名钩子挡（stock_batch_rules.guard_batch_rename）。
+# 数量金额不动。老式流水和合并由批次改名钩子挡（stock_batch_rules.guard_batch_rename）。
 # 销售单明细数量留 9 位（同单价）：一块分几张税票开时折出的块数（如 0.2563… 块）照样存下，金额不差分。
 # 销售单行的物料批次：原生提交后不能改；不开库存的销售单上批次只作追溯（从批次页能看到卖给谁），不动库存和钱。
 # 整库搬迁的销售单行没带上（发货单行带了），放开后照发货单行补上；长期放开，以后发现漏带也照这样补。
@@ -152,12 +152,16 @@ override_whitelisted_methods = {
 }
 
 doc_events = {
+    "Employee": dict.fromkeys(("on_update", "after_delete"), "bizhub_erp.office_attendance.refresh_unlinked_user"),
     "*": {"on_cancel": "bizhub_erp.native_attention.close_cancelled_document_todos",
           "before_insert": "bizhub_erp.ledger_apply.require_assistant_source_key"},
     "Payment Entry": {"validate": "bizhub_erp.money_common.check_duplicate_payment", "on_cancel": "bizhub_erp.ledger_apply.cancel_expense",
                       **dict.fromkeys(("on_submit", "on_update_after_submit"), "bizhub_erp.money_common.ask_overpaid")},
     "Journal Entry": {"on_submit": "bizhub_erp.procurement_money.tell_opening_debt"},
-    "VAT Invoice": dict.fromkeys(("on_update_after_submit", "on_cancel"), "bizhub_erp.tax_list.list_loose"),
+    "VAT Invoice": {"on_submit": "bizhub_erp.vat_split.follow",
+                    **dict.fromkeys(("on_update_after_submit", "on_cancel"), ["bizhub_erp.tax_list.list_loose", "bizhub_erp.vat_split.follow"])},
+    **{kind: dict.fromkeys(("validate", "on_trash", "before_rename"), "bizhub_erp.vat_split.guard")
+       for kind in ("Tax Rule", "Account", "Purchase Taxes and Charges Template", "Sales Taxes and Charges Template")},
     "Company": {"on_update": "bizhub_erp.money_common.ensure_company_basics"},
     "Version": {"before_insert": "bizhub_erp.document_change.tell_why"},
     "Unreconcile Payment": {"before_submit": "bizhub_erp.ledger_apply.recount_unlinked_advances",
@@ -174,8 +178,8 @@ doc_events = {
     "Quotation": {"before_validate": "bizhub_erp.stock_attention.settle_unit_factor"},
     "Supplier Quotation": {"before_validate": "bizhub_erp.stock_attention.settle_unit_factor"},
     "Material Request": {"before_validate": "bizhub_erp.stock_attention.settle_unit_factor"},
-    "Purchase Order": {"before_validate": "bizhub_erp.stock_attention.settle_unit_factor"},
-    "Purchase Receipt": {"before_validate": "bizhub_erp.stock_attention.settle_unit_factor"},
+    "Purchase Order": {"before_validate": ["bizhub_erp.stock_attention.settle_unit_factor", "bizhub_erp.vat_split.carry"]},
+    "Purchase Receipt": {"before_validate": ["bizhub_erp.stock_attention.settle_unit_factor", "bizhub_erp.vat_split.carry"]},
     "BOM": {"before_validate": "bizhub_erp.stock_attention.settle_unit_factor"},
     # 附件坏了的信账本收不下，只存进这里，没人会去翻：给老板列一条待办（#5070）。
     "Unhandled Email": {"after_insert": "bizhub_erp.native_attention.queue_lost_mail"},
@@ -200,14 +204,14 @@ doc_events = {
         "on_update": "bizhub_erp.processing_attention.reconcile_seed_rough",
     },
     "Sales Invoice": {
-        "before_validate": "bizhub_erp.stock_attention.settle_unit_factor",
+        "before_validate": ["bizhub_erp.stock_attention.settle_unit_factor", "bizhub_erp.vat_split.carry"],
         "before_cancel": ["bizhub_erp.ledger_apply.guard_invoice_cancel_vat_allocations", "bizhub_erp.ledger_apply.recount_unlinked_advances"],
         "on_submit": ["bizhub_erp.return_claims.credit_changed", "bizhub_erp.ledger_apply.no_vat_follows", "bizhub_erp.money_common.hang_waiting"],
         "on_update_after_submit": "bizhub_erp.ledger_apply.no_vat_follows",
         "on_cancel": ["bizhub_erp.ledger_apply.recount_unlinked_advances", "bizhub_erp.return_claims.credit_changed"],
     },
     "Purchase Invoice": {
-        "before_validate": ["bizhub_erp.stock_attention.settle_unit_factor", "bizhub_erp.native_attention.follow_lent_bill"],
+        "before_validate": ["bizhub_erp.stock_attention.settle_unit_factor", "bizhub_erp.native_attention.follow_lent_bill", "bizhub_erp.vat_split.carry"],
         "on_submit": ["bizhub_erp.native_attention.follow_lent_bill", "bizhub_erp.money_common.hang_waiting"],
         "on_cancel": ["bizhub_erp.ledger_apply.recount_unlinked_advances", "bizhub_erp.native_attention.follow_lent_bill"],
         "before_submit": ["bizhub_erp.subcontract_attention.validate_invoice", "bizhub_erp.procurement_money.one_receipt"],
@@ -228,18 +232,19 @@ doc_events = {
     # 期初货放在哪个仓，以后到货、发货就默认走哪个仓（#4795）。
     "Stock Reconciliation": {"on_submit": "bizhub_erp.stock_attention.keep_opening_warehouse"},
     "Delivery Note": {
-        "before_validate": "bizhub_erp.stock_attention.settle_unit_factor",
+        "before_validate": ["bizhub_erp.stock_attention.settle_unit_factor", "bizhub_erp.vat_split.carry"],
         "before_submit": "bizhub_erp.stock_attention.validate_delivery",
         "on_submit": "bizhub_erp.subcontract_attention.bill_good_pieces",
         "before_cancel": "bizhub_erp.ledger_apply.guard_invoice_cancel_vat_allocations",
         "on_cancel": "bizhub_erp.subcontract_attention.cancel_good_piece_bills",
         "on_change": "bizhub_erp.return_claims.delivery_changed",
     },
-    "Subcontracting Receipt": {"on_submit": "bizhub_erp.subcontract_attention.bill_good_pieces", "on_cancel": "bizhub_erp.subcontract_attention.cancel_good_piece_bills",
+    "Subcontracting Receipt": {"before_validate": "bizhub_erp.vat_split.plain_service",
+                               "on_submit": "bizhub_erp.subcontract_attention.bill_good_pieces", "on_cancel": "bizhub_erp.subcontract_attention.cancel_good_piece_bills",
                                **dict.fromkeys(("before_submit", "before_cancel"), "bizhub_erp.subcontract_attention.reopen_finished")},
     "Notification Log": {"after_insert": "bizhub_erp.ledger_apply.remind_from_notification"},
     # 发货单提交／作废、关闭、少发结清都经原生 set_status 落到订单 on_change：当场关掉已发完行的交期关注（所有者 12-07）。
-    "Sales Order": {"before_validate": "bizhub_erp.stock_attention.settle_unit_factor",
+    "Sales Order": {"before_validate": ["bizhub_erp.stock_attention.settle_unit_factor", "bizhub_erp.vat_split.carry"],
                     "on_change": "bizhub_erp.ledger_apply.sales_order_delivery_changed"},
     # on_update 同时覆盖插入和重开，在提交前核验编号、经办人和原生分类标签。
     "ToDo": {"validate": "bizhub_erp.native_attention.note_assigner",

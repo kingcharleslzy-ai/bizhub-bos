@@ -37,7 +37,7 @@ import {
 } from '@/erpnext/documents'
 import { includesSearch, itemLabel, salesCategories, salesDocLabel, useItemsInGroup, useOrders, isPlanOrder, isOrderDue, useSalesItemAnalytics, useSalesActivityTotals, netSales, useSalesAging, useCustomers, customerTarget, useSalesDocuments, useSalesMonthHeads, useSalesMonthInvoices, useSalesYearAllInvoices, useSalesChannelLinks, monthRange, yearRange, type SalesDocType, type SalesDocument } from '../erpnext/sales'
 import { formatDecimalMoney as money, fmtNumber, sumAmount } from '@/utils/salesDisplay'
-import { erpnextBoot } from '../erpnext/session'
+import { pageWrite } from '../erpnext/session'
 import '../erpnext/sales-ledger.css'
 
 const route = useRoute()
@@ -534,7 +534,7 @@ function categoryQuantity(month: Row[]) {
   <div class="desktop-sales-page desktop-sales-ledger">
     <UiPageHeader title="销售流水">
       <template #actions>
-        <Button variant="solid" size="md" :disabled="!erpnextBoot?.bizhub_page_write" :title="erpnextBoot?.bizhub_page_write ? undefined : '只读账号'"
+        <Button variant="solid" size="md" v-if="pageWrite"
           @click="creating = true">记销售单</Button>
       </template>
     </UiPageHeader>

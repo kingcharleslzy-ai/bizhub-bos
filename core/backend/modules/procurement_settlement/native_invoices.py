@@ -32,13 +32,12 @@ class Side:
     invoice: str
     party_type: str
     role: str
-    allocation: str
     own: str
     other: str
 
 
-SIDES = {"issued_invoice": Side("销项", "Sales Invoice", "Customer", "customer", "sales_invoice", "销售方", "应收"),
-         "received_invoice": Side("进项", "Purchase Invoice", "Supplier", "supplier", "purchase_invoice", "购买方", "应付")}
+SIDES = {"issued_invoice": Side("销项", "Sales Invoice", "Customer", "customer", "销售方", "应收"),
+         "received_invoice": Side("进项", "Purchase Invoice", "Supplier", "supplier", "购买方", "应付")}
 
 
 async def invoice_party(db, *, payload: dict[str, Any], source_scope: str) -> dict[str, Any]:
@@ -127,16 +126,6 @@ def matching(rows: list[dict[str, Any]], total: Decimal) -> list[dict[str, Any]]
                  if abs(sum(row["left"] for row in rows[:count]) - total) <= ROUNDING_TAIL), [])
 
 
-def spread(rows: list[dict[str, Any]], total: Decimal) -> list[tuple[str, Decimal]]:
-    """从早到晚挂，挂满票额为止；每张不超过它还差的数。"""
-    out, rest = [], abs(total)
-    for row in rows:
-        if take := min(abs(row["left"]), rest):
-            out.append((row["name"], take))
-            rest -= take
-    return out
-
-
 def _payable(payload: dict[str, Any], *, company: str, entity: str, supplier: str, number: str, day: str, total: Decimal, account: str, message_id: int) -> dict[str, Any]:
     """按票面补记的应付：账本自带的采购发票，每行只写品名和费用科目，不动库存。跟着存票那一次一起提交。"""
     from backend.modules.trade_core.public import digest_json
@@ -155,7 +144,7 @@ def _payable(payload: dict[str, Any], *, company: str, entity: str, supplier: st
         } for line, value in lines]}}
 
 
-def _face(payload: dict[str, Any]) -> tuple[str, dict[str, Decimal]]:
+def _face(payload: dict[str, Any]) -> tuple[str, str, dict[str, Decimal]]:
     """票面自己说得通：号码、日期、三个金额都有，不含税加税额等于价税合计。三个数只读出两个的减出第三个；只读出一个就停下问，不拿税率倒推。"""
     from backend.kernel.runtime.public import canonical_invoice_number
     from backend.modules.platform.operations.public import invoice_type_text
@@ -179,9 +168,9 @@ def _face(payload: dict[str, Any]) -> tuple[str, dict[str, Decimal]]:
     if net + tax != total or not total:
         raise NeedsAnswer(f"票面金额对不上：不含税 {net:,} 加税额 {tax:,} 是 {net + tax:,}，价税合计却是 {total:,}。照原件改对再入账",
                           code="source_text_conflict", field="grand_total")
-    if total < 0 and not payload.get("original_invoice_number"):
+    if total < 0 and not (original := canonical_invoice_number(payload.get("original_invoice_number"))):
         raise NeedsAnswer("这是红字票，没写冲的是哪张蓝字发票。照原件填上原发票号再入账", field="original_invoice_number")
-    return number, {"net_total": net, "tax_amount": tax, "grand_total": total}
+    return number, original if total < 0 else "", {"net_total": net, "tax_amount": tax, "grand_total": total}
 
 
 async def _about_goods(message_id: int, ticket: str) -> bool:
@@ -205,7 +194,6 @@ async def record_invoice(*, record_type: str, payload: dict[str, Any], message: 
     没认出往来方的一律先归档，账本按税号、全称认，没有就按全称建档。为什么：票先存下、对不上再补挂不误事，停在外面会漏抵税（#5290）。"""
     from backend.architecture.profile_registry import get_runtime_registry
     from backend.config import settings
-    from backend.kernel.runtime.public import canonical_invoice_number
     from backend.modules.master_data.public import default_normalize_name
     from backend.modules.platform.agent_runtime.public import distinct_answers, owner_threshold
     from backend.modules.platform.operations.public import (
@@ -227,19 +215,16 @@ async def record_invoice(*, record_type: str, payload: dict[str, Any], message: 
     async def confirmed(identity: dict[str, Any]) -> bool:
         return identity in await distinct_answers(record_type, int(message.id))
 
-    async def archived(number: str) -> list[dict[str, Any]]:
-        return await erp.list("VAT Invoice", live=True, fields=["name", "posting_date", "party", "party_name", "net_total", "tax_amount", "grand_total", "unallocated_amount", "invoice_status", "invoice_type"], filters=[
-            ["payer_entity", "=", entity], ["direction", "=", side.direction], ["invoice_no", "=", number], ["docstatus", "=", 1]])
-
     try:
-        number, face = _face(payload)
+        number, reversed_no, face = _face(payload)
         total, money = face["grand_total"], {field: str(value) for field, value in face.items()}
         entity = await own_entity(erp, payload.get("own_name"), payload.get("own_tax_id"), what=f"票上的{side.own}")
-        reversed_no = total < 0 and canonical_invoice_number(payload["original_invoice_number"]) or ""
         party = await ledger_party(db, payload, side.role) if payload.get(f"{side.role}_party_id") else ""
         day = _day(payload)
         who = party or str(payload.get(f"{side.role}_name") or "").strip()  # 没认出是哪家的比票面名字：旧式纸票本会撞号，不比就把别家的票当成已记过
-        if recorded := None if amends else next(iter(await archived(number)), None):
+        found = [] if amends else await erp.list("VAT Invoice", live=True, fields=["name", "posting_date", "party", "party_name", "net_total", "tax_amount", "grand_total", "unallocated_amount", "invoice_status", "invoice_type"], filters=[
+            ["payer_entity", "=", entity], ["direction", "=", side.direction], ["invoice_no", "=", number], ["docstatus", "=", 1]])
+        if recorded := next(iter(found), None):
             name, named = recorded["name"], lambda key: default_normalize_name("party", recorded.get(key)) == default_normalize_name("party", who)
             differs = [f"{label}已记 {was}、这次 {now}" for label, was, now in (
                 ("开票日期", str(recorded["posting_date"])[:10], day), *([("对方", recorded.get("party" if party else "party_name") or "没写", who)]
@@ -263,8 +248,6 @@ async def record_invoice(*, record_type: str, payload: dict[str, Any], message: 
             await call_ledger_method(Ledger.open, write, {
                 "invoice_no": number, "payer_entity": entity, "posting_date": day, "party": recorded["party"], "party_name": recorded["party_name"], **money, **labels,
                 "basis": payload.get("notes") or f"又发来一张，{'、'.join(labels.values())}"}, preview=dry_run, db=db)
-        if total < 0 and not await archived(reversed_no):
-            raise NeedsAnswer(f"红字票冲的原票 {payload['original_invoice_number']} 账上没有。先把那张蓝字发票发进来，记完再点这张；号码读错了就改对", field="original_invoice_number")
         # 票登记过不等于应付记过：后来说货到了、照那张票记，票早登记了就当成不用记，待审跟着关掉，欠款没人知道（#5281）。
         # 一点没挂过应付的，照新票那样找应付、问一句；登记时按先后挂掉一部分的，也停下问；这条消息就是送票来的，照旧不问。
         left = _money(recorded, "unallocated_amount") or Decimal(0) if recorded else Decimal(0)
@@ -277,7 +260,7 @@ async def record_invoice(*, record_type: str, payload: dict[str, Any], message: 
         if unbilled and not (party := party or recorded["party"]):
             raise NeedsAnswer(f"发票 {number} 登记过，它的应付还没记，票上的供应商也没认出来。选好是哪一家再入账", field="supplier_name")
         if not recorded or unbilled:
-            allocations: list[tuple[str, Decimal]] = []
+            picked = []
             status = invoice_status_option(payload.get("invoice_status")) or ("" if correction else "正常")  # 票面没写状态就是正常；改票没写的沿用原票
             # 由账本挂的：开出去的蓝字票只挂到已有的销售单，认出来的只挂那几张，一张都认不出的按先后（#5178）；收到的先归档不问的也一样。
             # 哪家客户都一样挂：12-03 停过一次、12-08 定过按月对总数的不挂，所有者 12-28 都改了口，别再改回去。
@@ -285,8 +268,8 @@ async def record_invoice(*, record_type: str, payload: dict[str, Any], message: 
                                                           or not owner_threshold("procurement_settlement", "ask_unmatched_invoice"))
             if party and not correction and not by_ledger:
                 rows = [row for row in await ticket_gaps(erp, side.invoice, company, party=party) if row["left"] * total > 0]
-                allocations = spread(matching(rows, total), total)
-            if not allocations and not correction and not by_ledger and side.role == "supplier" and total > 0:
+                picked = matching(rows, total)
+            if not picked and not correction and not by_ledger and side.role == "supplier" and total > 0:
                 account = await expense_account(erp, company, payload.get("expense_account"))
                 # 付款时已经按付款记过费用的：票多半就是它的，差几毛、一张票对几笔付款，默认都挂上去，不另补一张，免得一笔费用记两遍（#5047）。
                 booked_paid = lambda row: EXPENSE in str(row.get("bizhub_source_key") or "")
@@ -329,10 +312,11 @@ async def record_invoice(*, record_type: str, payload: dict[str, Any], message: 
                 if choice == "new" and not account:
                     raise NeedsAnswer("没认出是哪种费用，选好费用科目再入账", field="expense_account")
                 if choice == "existing":
-                    allocations = spread(rows, total)
+                    picked = rows
                 else:
                     bill = _payable(payload, company=company, entity=entity, supplier=party, number=number, day=day, total=total, account=account, message_id=int(message.id))
-            hang = {"payable": bill} if bill else {"allocations": [{side.allocation: row, "amount": float(amount)} for row, amount in allocations]}
+            # 只交候选单号和选好的顺序，账本保存时才按当时的余量分。
+            hang = {"payable": bill} if bill else {"original": [row["name"] for row in picked]}
             receipt = await call_ledger_method(Ledger.open, "bizhub_erp.procurement_money.set_vat_allocations", {
                 "vat_invoice": name, "basis": payload.get("notes") or "票先登记，应付后记", **hang, "evidence_message_ids": numbers}, preview=dry_run, db=db) if unbilled else await call_ledger_method(Ledger.open, write, {
                 "invoice_no": number, "payer_entity": entity, "posting_date": day, "party": party, "party_name": payload.get(f"{side.role}_name"),
@@ -341,7 +325,7 @@ async def record_invoice(*, record_type: str, payload: dict[str, Any], message: 
                 **({"return_against": reversed_no} if total < 0 else {}),
                 **({"original": payload.get("original"), "auto_allocate": True} if by_ledger else {} if correction and not bill else hang),
                 "evidence_message_ids": numbers}, preview=dry_run, db=db)
-            hung = receipt.get("hung") or allocations and f"挂到 {'、'.join(row for row, _ in allocations)} 上"
+            hung = receipt.get("hung") or (receipt.get("summary") if unbilled else "")
             told = f"发票 {number}，{total:,} 元，" + (f"按票面补记一张应付，费用记到“{account}”，不对就在下面换一个" if bill else hung or f"没有对得上的{side.other}，只归档")
             name = receipt.get("name") or name
             recorded = receipt["status"] == "already_done" or receipt.get("kept_recorded")

@@ -146,10 +146,10 @@ def __getattr__(name: str):
         from .workbench_policy import compact_source_record_link
 
         return compact_source_record_link
-    if name in {"wechat_router", "wechat_image_router"}:
-        from backend.routers.wechat import image_router as wechat_image_router, router as wechat_router
+    if name == "wechat_image_router":
+        from backend.routers.wechat import image_router
 
-        return wechat_router if name == "wechat_router" else wechat_image_router
+        return image_router
     if name == "wecom_archive_router":
         from .wecom_archive_router import router as wecom_archive_router
 
@@ -305,7 +305,6 @@ __all__ = [
     "upsert_wechat_presentations",
     "module_is_enabled",
     "wechat_image_router",
-    "wechat_router",
     "wecom_archive_router",
     "mail_store",
     "MailRecord",

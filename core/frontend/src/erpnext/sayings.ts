@@ -2,7 +2,8 @@
 // 模板拿 ERPNext 原样字段直接拼一句“办了什么事”，不是把数据翻成老格式。
 // 内部单号（ACC-SINV-…、ACC-PAY-…）只在程序里当钥匙（点开、读详情），不上页面。
 // 单据说法模板只有这一份（原 ERPNext 网页版那份已随换版清理删掉）。
-import { effectScope } from 'vue'
+import { effectScope, watch } from 'vue'
+import { generation } from '@/readStorage'
 import type { TagMeaning } from '@/components/ui/tagMeaning'
 import { humanRemarks, sayDay, thisYear, useViewList } from './documents'
 import { ensureErpnextSession } from './session'
@@ -117,9 +118,11 @@ let services: ReturnType<typeof useViewList<{ name: string }>> | undefined
 function isService(line: PurchaseLine) {
   if (!line.item_code) return line.item_code !== undefined
   if (!services) {
-    services = effectScope(true).run(() => useViewList<{ name: string }>('procurement.overview', 'service_items', undefined, { cacheKey: ['service-items'], immediate: false }))
+    const task = effectScope(true)
+    task.run(() => watch(generation, () => { services = undefined; task.stop() }, { flush: 'sync' }))
+    services = task.run(() => useViewList<{ name: string }>('procurement.overview', 'service_items', undefined, { cacheKey: ['service-items'], immediate: false }))
     // 等登录好了再读；没读成的下次用到时重读，不然这个标签页一直写“1 片”。
-    void ensureErpnextSession().then(state => state === 'ready' ? services?.reload() : Promise.reject(state)).catch(() => { services = undefined })
+    void ensureErpnextSession().then(state => state === 'ready' && task.active ? services?.reload() : Promise.reject(state)).catch(() => { if (task.active) { services = undefined; task.stop() } })
   }
   return Boolean(services?.data?.some((item) => item.name === line.item_code))
 }
@@ -132,7 +135,7 @@ const sayPurchase = (doc: PurchaseDoc) => openingDebt(doc) || `${doc.is_return ?
   doc.items?.length === 1 && amountOnly(doc.items[0]!) ? doc.items[0]!.item_name : sayGoods(doc.items)}`.trim()
 
 /** 收货、委外回库一行里有次品时的那句：良品、次品各多少、进了哪个仓。没有次品回空，不多出一行。
- *  为什么：只写良品数，330 片看着成了 303 片，所有者以为次品没登记（12-24，#4863）。 */
+ * 只显示良品数容易让人误以为次品漏登。 */
 export function sayRejected(line: { qty?: number | null; uom?: string; stock_uom?: string; rejected_qty?: number | null; warehouse?: string | null; rejected_warehouse?: string | null }): string {
   if (!line.rejected_qty) return ''
   const part = (word: string, qty: number, place?: string | null) =>

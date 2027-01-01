@@ -13,9 +13,10 @@ import UiSearchToggle from '@/components/ui/UiSearchToggle.vue'
 import { groupByMonth } from '@/composables/useMonthFold'
 import { useTableTransformFilter } from '@/composables/useDatasetColumns'
 import type { PresentSpec } from '@/dataView'
+import { retain } from '@/readStorage'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { supplierLink, useProcurementTotals } from '@/erpnext/procurement'
-import { SYSTEM_COPY, useDocumentFiles } from '@/erpnext/documents'
+import { SYSTEM_COPY, useDocumentFiles, useScopedRead } from '@/erpnext/documents'
 import { useProcurementRoute } from '@/erpnext/procurementRoute'
 import { writeReady } from '@/erpnext/write/gate'
 import {
@@ -32,14 +33,15 @@ import ProcurementDetail from './ProcurementDetail.vue'
 const props = defineProps<{ year: number; years: number[]; supplier: string }>()
 const emit = defineEmits<{ refresh: [saved?: boolean] }>()
 const { value, set, draft, search, applySearch } = useProcurementRoute()
-const invoices = useVatLedger('进项', () => props.year)
+const ledger = useVatLedger('进项', () => props.year)
+const invoices = useScopedRead(() => String(props.year), () => ledger.value && retain(ledger.value, ['vat', '进项', props.year]))
 // 页头年度收票总张数与价税合计在 ERPNext 服务端求和，保持与税局总额对齐。
 const [yearTotals] = useProcurementTotals(props.year, '', 'vat')
 const files = useDocumentFiles('VAT Invoice', undefined, 'procurement')
 const tableTransform = useTableTransformFilter(['procurement.invoices.tax_ledger'], { sort: true })
 const adding = ref(false)
-const rows = computed<VatClassifiedRow[]>(() => invoices.value?.rows || [])
-const vatReady = computed(() => Boolean(invoices.value?.ready))
+const rows = computed<VatClassifiedRow[]>(() => invoices.value?.data || [])
+const vatReady = computed(() => Boolean(invoices.value?.data))
 const companies = computed(() => [...new Set(rows.value.map((row) => row.payer_entity).filter((item): item is string => Boolean(item)))].sort((a, b) => a.localeCompare(b, 'zh-CN')))
 const tags = computed(() => [...new Set(rows.value.map((row) => row.invoice_type).filter((item): item is string => Boolean(item)))].sort((a, b) => a.localeCompare(b, 'zh-CN')))
 const rowLabelKey = (row: VatClassifiedRow) => String(row.bizhub_business_classification || '').trim() || '未标'

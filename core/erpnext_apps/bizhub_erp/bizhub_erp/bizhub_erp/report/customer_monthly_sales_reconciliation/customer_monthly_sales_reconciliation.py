@@ -4,12 +4,11 @@ from collections import defaultdict
 from decimal import Decimal
 
 import frappe
-import json
 
-from bizhub_erp.return_claims import customer_cases
+from bizhub_erp.return_credits import reconciliation_lines
 
 from bizhub_erp.bizhub_erp.report.customer_totals_reconciliation.customer_totals_reconciliation import (
-    opening_order_lines, opening_qty, physical_case_lines,
+    opening_order_lines, opening_qty,
 )
 
 GRAM_UNITS = {"Gram", "g", "克"}
@@ -81,16 +80,6 @@ def build(orders, deliveries, invoices, products, reviews=(), openings=(), *, as
                                    "rejected_g": Decimal(0), "invoiced_g": Decimal(0),
                                    "reported_g": None, "received_g": None,
                                    "invoice_amount": Decimal(0), "documents": []})
-    no_vat = {line["name"] for line in invoices if line.get("bizhub_no_vat_invoice")}
-    gifted = {(line["delivery_note"], line["dn_detail"]) for line in invoices
-              if line["name"] in no_vat and line["delivery_note"]}
-    gifted.update((line["name"], line["line"]) for line in deliveries
-                  if line.get("against_sales_invoice") in no_vat)
-    invoices = [line for line in invoices if line["name"] not in no_vat
-                and not (line["is_return"] and line.get("return_against") in no_vat)]
-    deliveries = [line for line in deliveries
-                  if ((line["return_against"], line["dn_detail"]) if line["is_return"]
-                      else (line["name"], line["line"])) not in gifted]
     originals = {(line["name"], line["line"]): line for line in deliveries if not line["is_return"]}
     posted = defaultdict(set)
     # 发货行已记的销售单克重。所有者同意少结时销售单比发货少，
@@ -104,30 +93,9 @@ def build(orders, deliveries, invoices, products, reviews=(), openings=(), *, as
     physical_returns = {line["name"] for line in deliveries if line["is_return"]}
     # 实物退回的那段已按“实物退回”记拒收，少结只算已开销售单的发货行发货减已结减已退剩下的。
     for line in deliveries:
-        if line["is_return"] and (key := (line["return_against"], line["dn_detail"])) in settled:
+        if line["is_return"] and (key := (line["return_against"], line.origin)) in settled:
             settled[key] += abs(_amount(line["stock_qty"]))
-    case_lines = physical_case_lines(reviews)
     sale_lines = {line["line"]: line for line in invoices if not line["is_return"]}
-
-    def origin_line(line):
-        """红字行挂的原发货行；红字行没带发货单时顺原销售行找。"""
-        if line["delivery_note"]:
-            return line["delivery_note"], line["dn_detail"]
-        original = sale_lines.get(line.get("sales_invoice_item"))
-        return (original["delivery_note"], original["dn_detail"]) if original else (None, None)
-
-    # 12-16 起退货确认即开红字（挂原发货行、不动库存），实物到仓只记退货发货单。先开的红字已经算过拒收，
-    # 退货发货单只记尚未计入的数量，避免部分扣重后整件退回时重复计算。
-    credited = defaultdict(Decimal)
-    for line in invoices:
-        if line["is_return"] and not line["update_stock"] and line["delivery_note"] not in physical_returns:
-            credited[origin_line(line)] += abs(_amount(line["stock_qty"]))
-    own = defaultdict(Decimal)
-    for line in invoices:
-        if line["is_return"] and line["delivery_note"] in physical_returns:
-            own[line["delivery_note"], line["dn_detail"]] += abs(_amount(line["stock_qty"]))
-    # 有退货案或退货发货单的原发货行，红字记“实物退回”；都没有的才是商业扣重。
-    returned_lines = case_lines | {(line["return_against"], line["dn_detail"]) for line in deliveries if line["is_return"]}
 
     def add(line, day, kind, doctype, grams, amount=0, note="", happened=None):
         code = line["item_code"]
@@ -153,13 +121,11 @@ def build(orders, deliveries, invoices, products, reviews=(), openings=(), *, as
     for line in deliveries:
         qty = _amount(line["stock_qty"])
         if line["is_return"]:
-            key = (line["return_against"], line["dn_detail"])
+            key = (line["return_against"], line.origin)
             origin = originals.get(key)
             if origin and origin["item_code"] == line["item_code"]:
-                ahead = min(credited[key], max(abs(qty) - own[line["name"], line["line"]], Decimal(0)))
-                credited[key] -= ahead
-                if ahead < abs(qty):
-                    add(line, origin["date"], "rejected_g", "Delivery Note", abs(qty) - ahead, note="实物退回", happened=line["date"])
+                if line.rejected:
+                    add(line, origin["date"], "rejected_g", "Delivery Note", line.rejected, note="实物退回", happened=line["date"])
                 add(line, origin["date"], "received_g", "Delivery Note", abs(qty), note="实物退回", happened=line["date"])
                 if qty < 0 and line["stock_uom"] in GRAM_UNITS:
                     posted[key].update((line.get("bizhub_line_key") or None, line["name"]))
@@ -181,10 +147,10 @@ def build(orders, deliveries, invoices, products, reviews=(), openings=(), *, as
         if line["delivery_note"] in physical_returns:
             continue
         original = sale_lines.get(line.get("sales_invoice_item"))
-        origin = originals.get((original["delivery_note"], original["dn_detail"])) if original else None
+        origin = originals.get(line.original)
         day = (origin or original or line)["date"]
         qty = abs(_amount(line["stock_qty"]))
-        physical = line["update_stock"] or origin_line(line) in returned_lines
+        physical = line.physical or line.pending
         add(line, day, "rejected_g", "Sales Invoice", qty,
             note="实物退回" if physical else "商业扣重", happened=line["date"])
         if line["update_stock"]:
@@ -242,13 +208,8 @@ def execute(filters=None):
         order_filters["transaction_date"] = ["<=", as_of_date]
         common["posting_date"] = ["<=", as_of_date]
     orders = _lines("Sales Order", "delivery_date", order_filters)
-    deliveries = _lines("Delivery Note", "posting_date", common,
-                        ("is_return", "return_against"), ("dn_detail", "against_sales_invoice", "bizhub_line_key"))
-    invoices = _lines("Sales Invoice", "posting_date", {**common, "is_opening": "No"}, ("update_stock", "is_return", "return_against",
-                                                     "bizhub_no_vat_invoice", "base_grand_total", "base_net_total"),
-                     ("base_net_amount", "delivery_note", "dn_detail", "so_detail", "sales_invoice_item"))
+    deliveries, invoices, reviews = reconciliation_lines(company, customer, as_of_date, products)
     year = str(filters.get("year") or "")
-    reviews = customer_cases(company, json.dumps([customer])) if deliveries else []
     openings = opening_order_lines(company, customer, as_of_date)
     vat_filters = {"company": company, "party": customer, "direction": "销项", "docstatus": 1,
                    "invoice_status": ["!=", "已作废"], "face_lines.item_code": ["in", list(products)]}

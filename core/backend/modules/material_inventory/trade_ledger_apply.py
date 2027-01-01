@@ -92,18 +92,9 @@ async def _apply_native_shipment(db, *, payload, message, business_date, source_
         prepared = Prepared(doc, settle, before, after, {"bizhub_estimated": int(_shipment_has_estimated_price(payload))})
         return prepared
 
-    def said_goods(said):  # 同一条消息另一份读数里报的几家
-        # 同一来源分交几张时，旁边那张也要按发货行的货号和数量核。只传品名和旧数量栏会把已发的一张算到另一张上（#5281）。
-        found = {}
-        for entry in said.get("entries") or ():
-            party = entry.get("customer_canonical_name") or entry.get("customer_name") or ""
-            found.setdefault(party, []).append({"item_code": entry.get("item_code") or entry.get("product_name"),
-                "qty": str(entry.get("weight_g") or entry.get("quantity_num") or entry.get("quantity") or 0)})
-        return [{"party": party, "goods": goods, "day": str(said.get("business_date") or business_date)[:10],
-                 "waybill": said.get("tracking_no")} for party, goods in found.items()]
-
     houses = [(prepare(*document), {
         "customer_name": document[0]["customer"], "tracking_no": document[0].get("lr_no"), "business_date": document[0]["posting_date"],
+        "voucher": payload.get("packing_slip_no"),
         "remarks": "\n".join(dict.fromkeys(filter(None, (row.get("bizhub_no_vat_invoice_basis") for row in document[0]["items"])))) or None,
         "source_message_ids": sorted({int(value) for value in (message.id, payload.get("source_image_id"), payload.get("context_message_id"), *(payload.get("source_message_ids") or ()))
                                       if str(value or "").isdigit()}),
@@ -111,36 +102,28 @@ async def _apply_native_shipment(db, *, payload, message, business_date, source_
     }) for document in documents]
     own = [{"party": house["customer_name"], "goods": [{"item_code": row["item_code"], "qty": row["qty"], "rejected_qty": "0"} for row in house["lines"]],
             "day": house["business_date"], "waybill": house["tracking_no"],
+            "shipment_markers": [[row["bizhub_customer_shipment_no"], str(row.get("stock_qty") or row["qty"])]
+                                 for row in prepared.doc["items"] if row.get("bizhub_customer_shipment_no")] or None,
             "at": [i for i, entry in enumerate(payload["entries"]) if house["customer_name"] in (
-                entry.get("customer_canonical_name"), entry.get("customer_name"), entry.get("customer_party_id"))]} for _, house in houses]
-    held, first = [], 0
-
-    async def each(trial: bool, **more) -> dict[str, Any]:
-        """几家挨个过一遍，有一家停了就回它停下的话。"""
-        results.clear()
+                entry.get("customer_canonical_name"), entry.get("customer_name"), entry.get("customer_party_id"))]} for prepared, house in houses]
+    held, results = [], []
+    try:
+        more = {"held": held} if len(houses) > 1 and not dry_run else {}
         for index, (prepared, house) in enumerate(houses):
-            result = await record_movement(record_type="delivery", payload=house, message=message, db=db, source_kind=source_kind, dry_run=trial, prepared=prepared, batch={
-                "record_type": "sales_batch", "own": own, "index": index, "shape": said_goods, "days": 0, **more})
+            result = await record_movement(record_type="delivery", payload=house, message=message, db=db, source_kind=source_kind, dry_run=dry_run, prepared=prepared, batch={
+                "record_type": "sales_batch", "own": own, "index": index, "days": 0, **more})
             if result.get("error"):
                 return {**at_party(result, house["customer_name"], len(houses)), "type": "sales_batch", "created": 0, "error_field": "entries"}
             results.append(result)
-        return {}
-
-    results: list[dict[str, Any]] = []
-    try:  # 几家的攒着一起试算，都能记才一次记完：发货单已经开了一半再停，剩下那家补起来要人记得哪家还没开
-        if dry_run and (stopped := await each(True)):
-            return stopped
-        if not dry_run:
-            if stopped := await each(False, **({"held": held} if len(houses) > 1 else {})):
-                return stopped
-            if held:
-                first, books = sum(row["created"] for row in results), InventoryLedger(settings=material_policy().shadow_settings())
-                try:
-                    await carry_out(books.erp, [message.id, "houses", held], held, preview=False)
-                finally:
-                    await books.close()
-                if stopped := await each(False):  # 账已记成，再过一遍只补挂原图
-                    return stopped
+        if held:
+            books = InventoryLedger(settings=material_policy().shadow_settings())
+            try:
+                created = (await carry_out(books.erp, [message.id, "houses", held], held, preview=False))["created"]
+                for row in results:
+                    if finish := row.pop("finish", None):
+                        row.update(await finish(books.erp, created))
+            finally:
+                await books.close()
     except LedgerStockShortage as exc:  # 同一根毛坯再入一次库批号后缀会变，按不带后缀的也叫得醒
         keys = [json.loads(key) for key in exc.detail["inventory_keys"]]
         exc.detail["inventory_keys"] = sorted({json.dumps([code, name]) for code, batch in keys for name in (batch, batch.rpartition("@")[0] or batch)})
@@ -150,9 +133,10 @@ async def _apply_native_shipment(db, *, payload, message, business_date, source_
     if keys := [] if dry_run else [item["key"] for prepared, _ in houses for action in prepared.after if action.get("op") == "sync_todos"
                                    for item in action.get("items", ()) if ":delivery_order_line_review:" in item.get("key", "")]:
         await sync_inventory_review_todos(None, keys=keys)  # 正式单号提交后才有，待办这时才挂得上原单
-    created, names = first or sum(bool(row["created"]) for row in results), [row["erp_docname"] for row in results if row.get("erp_docname")]
+    created, names = sum(bool(row["created"]) for row in results), [row["erp_docname"] for row in results if row.get("erp_docname")]
     return {**results[0], "type": "sales_batch", "applied": True, "created": len(preview.document.lines) if created else 0, "deduplicated": not created,
             "duplicate": not created, "delivery_notes": names, "dry_run": dry_run,
+            "erp_documents": [pair for row in results for pair in row.get("erp_documents", ())],
             "inventory_stock": {"created": created, "cancelled": 0, "unchanged": len(results) - created, "requests": created, "documents": names},
             **({"evidence": "pending_evidence"} if any(row.get("evidence") == "pending_evidence" for row in results) else {})}
 

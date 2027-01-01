@@ -28,6 +28,7 @@ import {
 
 const props = defineProps<{
   title: string
+  mobile?: boolean
   reads: InstanceType<typeof ReadBlock>['$props']['reads']
   computedFrom: unknown[]
   rows: T[]
@@ -95,7 +96,7 @@ const fmtMonthDay = (value?: string | null) => {
 
 <template>
   <div class="work-queue">
-    <UiPageHeader :title="title" :computed-from="computedFrom">
+    <UiPageHeader v-if="!mobile" :title="title" :computed-from="computedFrom">
       <template #actions><TabButtons v-if="panes && pane" :options="panes" :model-value="pane" @update:model-value="emit('pane', $event)"><template #suffix="{ button }">{{ button.count }}</template></TabButtons></template>
     </UiPageHeader>
     <UiStatRow v-if="metrics?.length" :label="metricsLabel">

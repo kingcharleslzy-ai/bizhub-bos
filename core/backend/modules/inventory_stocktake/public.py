@@ -1,10 +1,8 @@
-"""Public policy port and activation gate for the generic inventory-stocktake module."""
+"""Public page link and activation gate for the generic inventory-stocktake module."""
 
 from __future__ import annotations
 
 from backend.modules.platform.agent_runtime.public import runtime_module_is_enabled as _module_is_enabled
-
-from .policy import InventoryStocktakePolicy
 
 MODULE_ID = "inventory_stocktake"
 
@@ -13,17 +11,7 @@ def module_is_enabled(*, registry=None) -> bool:
     return _module_is_enabled(MODULE_ID, registry=registry)
 
 
-
-
-__all__ = [
-    "InventoryStocktakePolicy",
-    "stocktake_page_link",
-    "module_is_enabled",
-]
-
-
-def __getattr__(name: str):
-    raise AttributeError(name)
+__all__ = ["stocktake_page_link", "module_is_enabled"]
 
 
 def stocktake_page_link(points) -> str:

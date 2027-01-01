@@ -188,6 +188,12 @@ def sync_office_record(action, files, *, write=False, preview=False):
 
     doctype = action["doctype"]
     doc, values = office_target(action, lock=write)
+    if doctype == "Attendance":
+        from bizhub_erp.document_change import void_in_transaction
+
+        version = [doc.name, str(doc.modified)] if doc else []
+        if action.setdefault("attendance_version", version) != version:
+            frappe.throw("考勤已变化，请重新预览")
     meta = frappe.get_meta(doctype)
     for key in values:
         if not meta.get_field(key) or meta.get_field(key).fieldtype in ("Table", "Table MultiSelect"):
@@ -215,8 +221,7 @@ def sync_office_record(action, files, *, write=False, preview=False):
         if doc and not stale:
             if not write:
                 return None, [], False
-            doc.flags.ignore_permissions = True
-            doc.cancel()
+            void_in_transaction(doc, "按新导入的考勤表撤回原记录")
         return "", [], False
     source_fields = office_source_fields(action)
     changed = doc is None or (not stale and any(
@@ -230,8 +235,7 @@ def sync_office_record(action, files, *, write=False, preview=False):
         return doc.name if doc and not changed and has_files else None, [], False
     if changed:
         if doc and doctype == "Attendance":
-            doc.flags.ignore_permissions = True
-            doc.cancel()
+            void_in_transaction(doc, "按新导入的考勤表撤回原记录")
             doc = None
         if doc is None:
             if doctype == "Attendance":
@@ -244,7 +248,7 @@ def sync_office_record(action, files, *, write=False, preview=False):
             attendance = initial.pop("attendance", None) if doctype == "Employee Checkin" else None
             doc = frappe.get_doc(initial)
             doc.flags.bizhub_office_sync = True
-            doc.insert(ignore_permissions=True)
+            doc.insert(ignore_permissions=doctype != "Attendance")
             if doctype == "Attendance":
                 doc.submit()
                 link_attendance_checkins(doc)

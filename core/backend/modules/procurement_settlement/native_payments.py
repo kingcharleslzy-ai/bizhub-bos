@@ -49,18 +49,18 @@ def _prior_payment(payload, together, *, number, stated_day, mode):
     return unclear, unclear or (payload.get("paid_earlier") is True and not number)
 
 
-async def _prior_question(book, request, party, *, paying):
+async def _prior_rows(book, request, party, *, paying):
     """只在说的是以前的钱或现金日期不明时列出旧款和退货，交给经办人辨认。
     ``distinct_from`` 是答过不是哪几张，摆出来的都答过了也照记。看的是答没答过这几张，不看谁点的：他点的可能是“建客户”“用微信付的”，
     早先那笔定金没给他看过（完工单写“已收定金 1000”，1000 记了两遍，#5072）。同一张单上另一笔（这次新付的）已记过，也不等于以前付的那笔记过。
     原来预收够这个数就自己认成旧款、不记也不说；认错了就是漏记一笔真钱，没人知道（所有者 12-27：哪张单跟哪件事有关，程序不判）。
     为什么：有张装箱单的“已预付”其实是退货抵的，被按消息日又记成一笔收款，这家全年收款多出一截（12-24，#4869）；付款那边十天前付过的定金又记一遍（#5161）。"""
     role, word, doctype, there = await book.erp.payment_history(party, company=book.config.company, paying=paying)
-    if {*there} <= {*request["distinct_from"]}:
+    if not there:
         return None
     sheets = await book.erp.list("File", live=True, order_by="creation desc", limit_page_length=1, fields=["file_name"], filters=[
         ["attached_to_doctype", "=", role], ["attached_to_name", "=", party], ["file_name", "like", "%对账%"]])
-    return {"status": "ask", "kind": "alike", "names": [*there], "doctype": doctype, "other": True, "numbered": False,
+    return {"kind": "alike", "names": [*there], "doctype": doctype, "other": True, "numbered": False,
         "answers": {**{f"就是 {name}（{said}）：不入账": {"disposition": "ignore_source"} for name, said in there.items()},
                     f"都不是，是另{word}的一笔：照记": {"occurrence_decision": "distinct"}},
         "fact": f"这笔 {float(request['amount']):,.2f} 元没写哪天{'付的' if paying else '到账'}，先不新记{word}款。账上{party}有：{'、'.join(there.values())}；"
@@ -141,12 +141,10 @@ async def record_payment(*, record_type: str, payload: dict[str, Any], message: 
                 procurement_settlement_policy().cash_payment_note if mode == "现金" and not receive else "", unverified_mode_note(mode, notes, together)))),
         }
         write = sales_money.receive_payment if receive else procurement_money.pay_supplier
-        question = await _prior_question(ledger, request, party, paying=not receive) if look_first else None
-        # 有旧款待认时只预览，已认出重送或有更具体的冲突时，照账本回执办理。
-        with preview_only() if dry_run or question else nullcontext():
+        if look_first:
+            request["prior"] = await _prior_rows(ledger, request, party, paying=not receive)
+        with preview_only() if dry_run else nullcontext():
             seen = await write(request, db=db)
-        if question and seen.get("status") not in ("already_done", "ask"):
-            seen = question
         if seen.get("status") == "choose_bank":
             raise NeedsAnswer.choose_bank(party, amount, seen["banks"], receive=receive)
         field = "amount"
@@ -170,4 +168,4 @@ async def record_payment(*, record_type: str, payload: dict[str, Any], message: 
         return refused(result, exc, field=field)
     finally:
         await ledger.close()
-    return {**result, "payment_ref": name, "created": int(not done), "deduplicated": done, "evidence_message_ids": numbers}
+    return {**result, "erp_documents": [("Payment Entry", name)] if name else [], "payment_ref": name, "created": int(not done), "deduplicated": done, "evidence_message_ids": numbers}

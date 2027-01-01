@@ -1,19 +1,19 @@
 // 考勤直读 ERPNext：扩展包报表 Office Attendance（Frappe HR 的出勤 Attendance、导入批次便笺 Note）。
 // 哪天算上班、迟到、只打一次卡、夜班（前一天只打上班、第二天只打下班），部门、排除名单、迟到宽限都照企业的考勤规则在报表里算，页面只摆。
-import { computed, effectScope, type Ref } from 'vue'
+import { computed, type Ref } from 'vue'
 import { useCall, useList } from 'frappe-ui'
 import { erpnextBoot } from './session'
-import { useViewSource } from './documents'
+import { useScopedRead, useViewSource } from './documents'
 
 function company(): string {
   return erpnextBoot.value?.default_company || ''
 }
 
 // 官方应用清单按登录身份可读，普通员工无需开箱设置权限。没装 Frappe HR 的没有考勤，页签和页面都看这一份。
-export const installedApps = effectScope(true).run(() => useCall<Record<string, unknown>>({
-  url: '/api/v2/method/frappe.utils.change_log.get_versions', method: 'GET', immediate: false,
-}))!
-export const attendanceEnabled = computed(() => installedApps.data ? 'hrms' in installedApps.data : undefined)
+export const installedApps = useScopedRead(() => erpnextBoot.value?.user || '', () => useCall<Record<string, { title: string }>>({
+  url: '/api/v2/method/frappe.utils.change_log.get_versions', method: 'GET', immediate: false, cacheKey: ['installed-apps'],
+}))
+export const attendanceEnabled = computed(() => installedApps.value?.data ? 'hrms' in installedApps.value.data : undefined)
 
 export type AttendanceCellKind = 'normal' | 'late' | 'single' | 'none' | 'night' | 'nightAfter' | 'nightCont' | 'today' | 'future' | 'nodata'
 export interface AttendanceCell { date: string; kind: AttendanceCellKind; label: string; inTime: string; outTime: string }

@@ -312,7 +312,7 @@ export function useStockNumberOrigin() {
   })
 }
 
-function useNumberOrigin<T extends { label: string }, S extends NumberOriginStatement>(
+export function useNumberOrigin<T extends { label: string }, S extends NumberOriginStatement>(
   read: (next: T) => Promise<S>,
   /** 接着取下一页：拿当前这份（含已列的笔数和下一页从哪取）换回多列了一页的那份。 */
   readMore?: (target: T, current: S) => Promise<S>,

@@ -82,9 +82,9 @@ def _format_correction_dataset_row(spec: Any) -> dict[str, Any]:
             }
             for name in sorted(spec.allowed_fields | spec.create_fields)
         ],
-        "supports_edit": native or spec.owner_edit is not None,
+        "supports_edit": native or bool(spec.document_type) or spec.owner_edit is not None,
         "supports_create": bool(create_fields),
-        "supports_void": native or spec.owner_void is not None,
+        "supports_void": native or spec.document_void or spec.owner_void is not None,
         "effect": spec.risk_label,
         "hint": spec.agent_hint,
     }

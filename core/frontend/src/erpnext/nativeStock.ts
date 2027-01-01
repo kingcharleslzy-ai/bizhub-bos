@@ -63,28 +63,18 @@ export function useNativeStock(
     }
   })
   const read = useReadResource<NativeStockPayload>({
-    // 缓存按站点、本人、权限、公司、报表和筛选隔离（liveResourceKey 自带账号与权限范围）。
+    // 缓存按站点、本人、权限、公司、报表和筛选隔离（本机范围由共用入口添加）。
     key: () => toValue(enabled) && erpnextBoot.value?.default_company
       ? liveResourceKey(`native-stock/${toValue(report)}`, { host: location.host, company: erpnextBoot.value.default_company, ...params.value })
       : null,
-    // 登录层回 403（不是账本权限）时共用拦截器会清掉本账号的缓存读数，错误跟着丢、页面会停在“正在读”：
-    // 这里直接收成“没权限”这一态，和后端按本人权限回的 forbidden 同一个说法。
-    fetcher: async () => {
-      try {
-        return (await getNativeStock(toValue(report), params.value)).data as NativeStockPayload
-      } catch (failure: any) {
-        if (failure?.response?.status === 403) return { status: 'forbidden', report: '', rows: null }
-        throw failure
-      }
-    },
+    fetcher: async () => (await getNativeStock(toValue(report), params.value)).data as NativeStockPayload,
     background: true,
   })
   const httpStatus = computed(() => Number((read.error.value as any)?.response?.status || 0))
   const state = computed<NativeStockState>(() => {
     if (toValue(enabled) && !erpnextBoot.value?.default_company && erpnextBoot.value) return 'unset'
     const payload = read.data.value
-    // 这次没读到就说没读到：共用缓存会留着上次的数（比如上次读到零），库存这里不拿旧数顶替（P1-9）。
-    if (read.error.value) return httpStatus.value === 403 ? 'forbidden' : 'failed'
+    if (read.failed.value) return httpStatus.value === 403 ? 'forbidden' : 'failed'
     if (!payload) return 'loading'
     if (payload.status !== 'ok') return payload.status
     const rows = payload.rows || []

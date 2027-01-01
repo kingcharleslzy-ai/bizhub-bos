@@ -334,46 +334,30 @@ def update_party_names(connection: Any, *, party_id: int, canonical_name: str, l
 def merge_party_plan(
     connection: Any, *, source_party_id: int, target_party_id: int, remember_source_as_alias: bool,
 ) -> dict[str, Any]:
-    """只读：往来方合并在主数据里要做的几件事（别名、联系人、角色）。"""
+    """只读：往来方合并在主数据里要做的几件事（档案版本、写法、角色）。"""
 
     source = require_active(connection, "party", source_party_id)
     target = require_active(connection, "party", target_party_id)
     if int(source["id"]) == int(target["id"]):
-        raise MasterDataError("master_data_merge_same_party", str(source_party_id))
+        raise MasterDataError("master_data_merge_same_party", "不能并到自己")
     normalized_source = normalize_identity(source["canonical_name"])
     if remember_source_as_alias and any(
         row["alias_status"] == "confirmed" and int(row["entity_id"]) not in (int(source["id"]), int(target["id"]))
         for row in master_source(connection).aliases_named("party", normalized_source)
     ):
-        raise MasterDataError("master_data_alias_owned_by_other", "source name is a third party's alias")
+        raise MasterDataError("master_data_alias_owned_by_other", "这一家的名字已经是第三家的写法，先处理那条写法再合并")
     source_of = master_source(connection)
-    target_contacts = {row["normalized_name"] for row in source_of.party_contacts(int(target["id"]))}
-    contact_moves = [
-        {"id": int(row["id"]), "normalized_name": row["normalized_name"],
-         "action": "deprecate_duplicate" if row["normalized_name"] in target_contacts else "move"}
-        for row in source_of.party_contacts(int(source["id"]))
-    ]
-    alias_moves = [
-        {"id": int(row["id"]), "action": "deprecate" if (not remember_source_as_alias
-                                                         and row["normalized_alias"] == normalized_source) else "move"}
-        for row in source_of.entity_aliases("party", int(source["id"]))
-    ]
-    source_roles = sorted(row[0] for row in source_of.party_role_keys(int(source["id"])))
-    target_roles = {row[0] for row in source_of.party_role_keys(int(target["id"]))}
+    source_roles = {row[0] for row in source_of.party_role_keys(source_party_id)}
+    target_roles = {row[0] for row in source_of.party_role_keys(target_party_id)}
     return {
-        "source": {"id": int(source["id"]), "canonical_name": source["canonical_name"]},
-        "target": {"id": int(target["id"]), "canonical_name": target["canonical_name"]},
-        "remember_source_as_alias": bool(remember_source_as_alias),
-        "alias_moves": alias_moves,
-        "contact_moves": contact_moves,
-        "roles_added": [role for role in source_roles if role not in target_roles],
+        "versions": {"source": source_of.party_versions(source_party_id), "target": source_of.party_versions(target_party_id),
+                     "remember": remember_source_as_alias},
+        "source": source, "target": target,
+        "roles_added": sorted(source_roles - target_roles),
     }
 
 
 def merge_party_master_data(connection: Any, plan: dict[str, Any]) -> None:
-    """按合并计划改主数据（ERPNext 原生合并）：别名、联系人改到新往来方，补角色，旧往来方停用并指向新的；
-    要记住旧名时把旧正式名记成新往来方的别名。号码留在旧往来方。"""
-
     required_writer().merge_party(plan)
 
 

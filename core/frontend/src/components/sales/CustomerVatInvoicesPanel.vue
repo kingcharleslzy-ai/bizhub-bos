@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 // 客户主页“发票”段（通用骨架）：税票按开票状态分 已开票／未开票／待归属／全部，按月折叠，搜开票日期、票种、票号、收料单号或票面状态；
 // 未开票段列货品的剩余未开票和未开票金额。数据直读 ERPNext 的税票台账和销售单台账。
 // 货品筛选 key 为 all 表示全部，其余按票面明细或正式分配到的销售单货品名包含匹配（?invoice_q= 搜索）。
@@ -74,12 +75,9 @@ function vatStatus(vat: SalesDocument) {
       <h3>未开票</h3>
       <ReadBlock :reads="totals" label="未开票余额">
       <div v-if="unbilled.length" class="sales-customer-scroll">
-        <table class="sales-customer-table">
-          <thead><tr><th>货品</th><th>剩余未开票</th><th>未开票金额</th></tr></thead>
-          <tbody><tr v-for="row in unbilled" :key="row.item_code || row.item_name || ''">
+        <DataViewTable class="sales-customer-table" :headers="['货品', '剩余未开票', '未开票金额']"><tr v-for="row in unbilled" :key="row.item_code || row.item_name || ''">
             <td>{{ row.item_name || row.item_code }}</td><td>{{ fmtNumber(row.remaining_qty, 1) }} {{ sayUom(row.stock_uom) }}</td><td>{{ fmtMoney(row.remaining_amount) }}</td>
-          </tr></tbody>
-        </table>
+          </tr></DataViewTable>
       </div>
       <p v-else>当前品种没有未开票的记录。</p>
       </ReadBlock>
@@ -96,18 +94,15 @@ function vatStatus(vat: SalesDocument) {
           <template #summary="{ group }">{{ group.rows.length }} 张 · {{ fmtMoney(sumAmount(group.rows.map((row) => row.grand_total))) }}</template>
           <template #month="{ group }">
             <div class="sales-customer-scroll">
-              <table class="sales-customer-table">
-                <colgroup><col style="width: 92px"><col><col style="width: 120px"><col><col><col style="width: 96px"></colgroup>
-                <thead><tr><th>开票日期</th><th>业务</th><th>价税合计</th><th>票面克重</th><th>收料单号 / RT</th><th>票面状态</th></tr></thead>
-                <tbody>
+              <DataViewTable class="sales-customer-table" :headers="['开票日期', '业务', '价税合计', '票面克重', '收料单号 / RT', '票面状态']">
+                <template #columns><colgroup><col style="width: 92px"><col><col style="width: 120px"><col><col><col style="width: 96px"></colgroup></template>
                   <tr v-for="row in group.rows" :key="row.name">
                     <td>{{ row.posting_date }}</td>
                     <td><Button variant="ghost" size="xs" @click="emit('open', { doctype: 'VAT Invoice', name: row.name })">{{ row.is_return ? '开红字票' : '开票' }} · 查看详情</Button></td>
                     <td>{{ fmtMoney(row.grand_total) }}</td><td>{{ faceWeights(row) || '缺货品明细' }}</td><td>{{ receipts(row) || '—' }}</td>
                     <td><Badge :theme="row.invoice_status === '已作废' ? 'amber' : 'green'">{{ vatStatus(row) }}</Badge></td>
                   </tr>
-                </tbody>
-              </table>
+              </DataViewTable>
             </div>
           </template>
         </MonthFoldList>

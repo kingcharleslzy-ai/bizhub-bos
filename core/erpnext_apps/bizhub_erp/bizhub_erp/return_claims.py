@@ -3,7 +3,7 @@
 import base64
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from decimal import Decimal
 from html import escape
 from unicodedata import normalize
@@ -14,6 +14,7 @@ from bs4 import BeautifulSoup
 
 from .document_source import digest
 from .legacy_refs import return_case_archive
+from .return_credits import sales_lines
 from .stock_batch_rules import batch_label
 
 
@@ -139,61 +140,84 @@ def _received(result):
 
 @frappe.whitelist(methods=["GET"])
 def case_detail(name: str, with_history: bool = False):
-    task = frappe.get_doc("ToDo", name)
-    task.check_permission("read")
-    task.apply_fieldlevel_read_permissions()
-    if not re.fullmatch(r"sales-return-case:[1-9][0-9]*", task.get("bizhub_todo_key") or ""):
-        frappe.throw("请选择退货待办。")
-    archive = return_case_archive(name)
-    keys = {r["original_delivery_key"] for r in archive.get("origin_items", ()) if r.get("original_delivery_key")}
+    return case_details([name], with_history=with_history)[0]
+
+
+def case_details(names, *, with_history=False, receipts=True, decisions=None):
+    """列表只认案卷的品名、原发货行和实物约定。收货和冲红不改变这三项，只有完整详情和月表要追到回货。"""
+    archives = []
+    keys = set()
+    for name in names:
+        task = frappe.get_doc("ToDo", name)
+        task.check_permission("read")
+        task.apply_fieldlevel_read_permissions()
+        if not re.fullmatch(r"sales-return-case:[1-9][0-9]*", task.get("bizhub_todo_key") or ""):
+            frappe.throw("请选择退货待办。")
+        archive = return_case_archive(task, with_history)
+        sources = {r["original_delivery_key"] for r in archive.get("origin_items", ()) if r.get("original_delivery_key")}
+        keys.update(sources)
+        archives.append((task, archive, sources))
     rows = frappe.qb.get_query("Delivery Note", ignore_permissions=False, filters={
         "docstatus": 1, "is_return": 0, "bizhub_source_key": ["in", sorted(keys)]},
-        fields=["name", "bizhub_source_key", "items.name as line", "items.bizhub_line_key", "items.item_name",
-                "items.stock_uom", "items.stock_qty"]).run(as_dict=True) if keys else []
-    by_source = {r.bizhub_source_key: r.name for r in rows}
-    by_line = {(r.name, r.bizhub_line_key): r.line for r in rows}
-    decisions = _decisions(task)
-    result = _review(task, by_source, by_line, archive, decisions)
-    if with_history:
-        result.update(archive=archive, decisions=decisions)
-    _read_receipts(result, task.bizhub_todo_key.split(":", 1)[1], decisions)
-    if result.get("actual_received_weight_g") in (None, ""):
-        received = [item["actual_weight_g"] for item in result["items"]
-                    if item.get("receipts") and item.get("actual_weight_g") not in (None, "")]
-        if received:
-            result["actual_received_weight_g"] = sum(Decimal(str(weight)) for weight in received)
-    _received(result)
-    if task.reference_type in ("Delivery Note", "Sales Order", "Sales Invoice") and task.reference_name:
-        source = frappe.get_doc(task.reference_type, task.reference_name)
-        source.check_permission("read")
-        source.apply_fieldlevel_read_permissions()
-        result["customer_name"] = source.get("customer_name") or source.get("customer")
-    if not result.get("waybill_no"):
-        shipments = _linked_shipments(task.description)
-        if len(shipments) == 1 and frappe.has_permission("Shipment", "read"):
-            numbers = frappe.get_list("Shipment", filters={"name": shipments.pop()}, pluck="awb_number")
-            if numbers:
-                result["waybill_no"] = numbers[0]
-    lines = {(r.name, r.line): r for r in rows}
-    labels = {}
-    for anchor in BeautifulSoup(task.description or "", "html.parser").find_all("a", href=True):
-        link = re.fullmatch(r"/app/delivery-note/([^/#?]+)#([^/#?]+)", anchor["href"])
-        if link:
-            labels[tuple(map(unquote, link.groups()))] = anchor.get_text(strip=True)
-    for item in result["items"]:
-        key = item.get("original_delivery"), item.get("original_delivery_item")
-        if key in labels:
-            item["item_name"] = labels[key]
-        line = lines.get(key)
-        if line:
-            item["item_name"] = item.get("item_name") or line.item_name
-    if not result.get("inventory_resolution_status"):
-        result["inventory_resolution_status"] = "pending"
+        fields=["name", "bizhub_source_key", "items.name as line", "items.bizhub_line_key", "items.item_name"]
+    ).run(as_dict=True) if keys else []
+    if decisions is None:
+        decisions = _decisions(names)
+    results = []
+    pending = []
+    for task, archive, sources in archives:
+        own = [r for r in rows if r.bizhub_source_key in sources]
+        by_source = {r.bizhub_source_key: r.name for r in own}
+        by_line = {(r.name, r.bizhub_line_key): r.line for r in own}
+        history = decisions.get(task.name, [])
+        result = _review(task, by_source, by_line, archive, history)
+        if with_history:
+            result.update(archive=archive, decisions=history)
+        if receipts:
+            pending.append((result, task.bizhub_todo_key.split(":", 1)[1], history))
+            if task.reference_type in ("Delivery Note", "Sales Order", "Sales Invoice") and task.reference_name:
+                source = frappe.get_doc(task.reference_type, task.reference_name)
+                source.check_permission("read")
+                source.apply_fieldlevel_read_permissions()
+                result["customer_name"] = source.get("customer_name") or source.get("customer")
+            if not result.get("waybill_no"):
+                shipments = _linked_shipments(task.description)
+                if len(shipments) == 1 and frappe.has_permission("Shipment", "read"):
+                    numbers = frappe.get_list("Shipment", filters={"name": shipments.pop()}, pluck="awb_number")
+                    if numbers:
+                        result["waybill_no"] = numbers[0]
+        lines = {(r.name, r.line): r for r in own}
+        labels = {}
+        for anchor in BeautifulSoup(task.description or "", "html.parser").find_all("a", href=True):
+            link = re.fullmatch(r"/app/delivery-note/([^/#?]+)#([^/#?]+)", anchor["href"])
+            if link:
+                labels[tuple(map(unquote, link.groups()))] = anchor.get_text(strip=True)
+        for item in result["items"]:
+            key = item.get("original_delivery"), item.get("original_delivery_item")
+            if key in labels:
+                item["item_name"] = labels[key]
+            line = lines.get(key)
+            if line:
+                item["item_name"] = item.get("item_name") or line.item_name
+        if not result.get("inventory_resolution_status"):
+            result["inventory_resolution_status"] = "pending"
+        result.update(date=task.date, status=task.status)
+        results.append(result)
+    if receipts:
+        _read_receipts(pending)
     item_fields = ("name", "source_key", "item_index", "crystal_id", "item_name", "spec", "original_weight_g",
                    "claimed_weight_g", "actual_weight_g", "original_delivery", "original_delivery_item",
                    "original_line_key", "receipts", "credits", "inspections")
-    result["items"] = [{key: item[key] for key in item_fields if key in item} for item in result["items"]]
-    return {**result, "date": task.date, "status": task.status}
+    for result in results:
+        if receipts:
+            if result.get("actual_received_weight_g") in (None, ""):
+                received = [item["actual_weight_g"] for item in result["items"]
+                            if item.get("receipts") and item.get("actual_weight_g") not in (None, "")]
+                if received:
+                    result["actual_received_weight_g"] = sum(Decimal(str(weight)) for weight in received)
+            _received(result)
+        result["items"] = [{key: item[key] for key in item_fields if key in item} for item in result["items"]]
+    return results
 
 
 @frappe.whitelist(methods=["GET"])
@@ -201,6 +225,10 @@ def customer_cases(company: str, customers: str):
     names = frappe.parse_json(customers)
     if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
         frappe.throw("请选择客户。")
+    return customer_case_details(company, names, receipts=True)
+
+
+def customer_case_details(company, names, *, receipts):
     if not names:
         return []
     tasks = frappe.get_list("ToDo", filters={"status": ["!=", "Cancelled"], "bizhub_todo_key": ["like", "sales-return-case:%"]},
@@ -217,31 +245,34 @@ def customer_cases(company: str, customers: str):
     parties = {value for r in frappe.get_list("Customer", filters={"name": ["in", names]},
                                               fields=["name", "customer_name"], limit_page_length=0)
                for value in (r.name, r.customer_name)}
+    decisions = _decisions([t.name for t in tasks if (t.reference_type, t.reference_name) in references
+                            or not t.reference_type or t.reference_type == "Communication"])
     for task in tasks:
         if (task.reference_type, task.reference_name) in references:
-            results.append(case_detail(task.name))
-        elif not task.reference_type or task.reference_type == "Communication":
-            decisions = _decisions(task)
-            participant = decisions[-1].get("participant", {}) if decisions else {}
+            results.append(task.name)
+        elif history := decisions.get(task.name):
+            participant = history[-1].get("participant", {})
             if participant.get("company") == company and participant.get("customer") in parties:
-                results.append(case_detail(task.name))
-    return results
+                results.append(task.name)
+    return case_details(results, receipts=receipts, decisions=decisions)
 
 
-def _decisions(task):
+def _decisions(names):
     from .ledger_apply import WRITER_ROLE
 
-    comments = frappe.get_list("Comment", filters={"reference_doctype": "ToDo", "reference_name": task.name,
+    decisions = defaultdict(list)
+    if not names:
+        return decisions
+    comments = frappe.get_list("Comment", filters={"reference_doctype": "ToDo", "reference_name": ["in", list(names)],
                                "comment_type": "Comment", "content": ["like", "%BizHubReturnReceipt:%"]},
-                               fields=["content", "owner", "modified_by"], order_by="creation asc, name asc",
+                               fields=["reference_name", "content", "owner", "modified_by"], order_by="creation asc, name asc",
                                limit_page_length=0)
-    decisions = []
     for comment in comments:
         match = re.search(r"BizHubReturnData:([A-Za-z0-9_=-]+)", comment.content)
         if (not match or WRITER_ROLE not in frappe.get_roles(comment.owner)
                 or WRITER_ROLE not in frappe.get_roles(comment.modified_by)):
             continue
-        decisions.append(json.loads(base64.urlsafe_b64decode(match[1])))
+        decisions[comment.reference_name].append(json.loads(base64.urlsafe_b64decode(match[1])))
     return decisions
 
 
@@ -341,30 +372,28 @@ def _review(task, by_source, by_line_key, archive, decisions):
             "case_no": str(header.get("case_no") or case_id), "items": items}
 
 
-def _read_receipts(case, case_id, decisions):
-    """Use the posted return quantity. A receipt can exist without an inspection."""
-    items = case["items"]
-    # 退货按批次编号和原发货行认（所有者 11-27）：以前记的行号就是案件明细号或编号；共用入口记的看原发货行和那一行的批次。
-    keys = {key for item in items for key in (item.get("source_key"), item.get("crystal_id")) if key}
-    if not keys or not frappe.has_permission("Delivery Note", "read"):
+def _read_receipts(cases):
+    """同一客户多案共用一批完整发货和红字，仍逐案核原单只属于一家公司、一个客户。"""
+    originals = {i["original_delivery"] for case, _, _ in cases for i in case["items"] if i.get("original_delivery")}
+    if not originals or not frappe.has_permission("Delivery Note", "read"):
         return
-    source = f"sales_return_inbound:return_case:{case_id}"
-    # 按片退的货没有编号，退货单和案子是同一条群消息记的，按来源消息加原发货行认（#5027）。
-    messages = {str(row["source_id"]) for decision in decisions for row in decision.get("sources", ())
-                if row.get("source_channel") == "wechat"}
-    fields = ["name", "status", "bizhub_source", "bizhub_source_message", "return_against",
-              "items.name as receipt_line", "items.bizhub_line_key", "items.dn_detail", "items.stock_qty", "items.stock_uom", "items.item_code", "items.batch_no",
-              "items.quality_inspection"]
-    receipts = {}
-    lines = sorted({item["original_delivery_item"] for item in items if item.get("crystal_id") and item.get("original_delivery_item")})
-    for filters in ({"items.bizhub_line_key": ["in", sorted(keys)]}, {"bizhub_source": source},
-                    *([{"items.dn_detail": ["in", lines]}] if lines else []),
-                    *([{"bizhub_source_message": ["in", sorted(messages)]}] if messages else [])):
-        rows = frappe.qb.get_query("Delivery Note", ignore_permissions=False, fields=fields,
-                                   filters={"docstatus": 1, "is_return": 1, **filters}).run(as_dict=True)
-        receipts.update((r.receipt_line, r) for r in rows)
-    receipts = receipts.values()
-    names = {r.name for r in receipts}
+    refs = {r.name: (r.company, r.customer) for r in frappe.get_list("Delivery Note",
+            filters={"name": ["in", sorted(originals)], "docstatus": 1, "is_return": 0},
+            fields=["name", "company", "customer"], limit_page_length=0)}
+    groups = defaultdict(list)
+    for case, case_id, history in cases:
+        company = next((p["company"] for d in reversed(history) if (p := d.get("participant")) and p.get("company")), None)
+        parties = {ref for i in case["items"] if (ref := refs.get(i.get("original_delivery"))) and (not company or ref[0] == company)}
+        if len(parties) == 1 and any(i.get("source_key") or i.get("crystal_id") for i in case["items"]):
+            groups[parties.pop()].append((case, case_id, history))
+    matched = []
+    names = set()
+    for (company, customer), group in groups.items():
+        wanted = {i.get("original_delivery") for case, _, _ in group for i in case["items"]}
+        goods, _ = sales_lines(company, customer)
+        by_line = {(r.name, r.line): r for r in goods if not r.is_return and r.name in wanted}
+        names.update(r.name for line in by_line.values() for r in line.receipts)
+        matched.extend((*entry, by_line) for entry in group)
     inspections = []
     item_counts = {}
     batch_counts = {}
@@ -379,52 +408,34 @@ def _read_receipts(case, case_id, decisions):
                                             fields=["name", "items.item_code", "items.batch_no"]).run(as_dict=True)
             item_counts = Counter((r.name, r.item_code) for r in all_items)
             batch_counts = Counter((r.name, r.item_code, r.batch_no) for r in all_items)
-    origins = Counter((i.get("original_delivery"), i.get("original_delivery_item")) for i in items)
-    moves = _moves(sorted({r.dn_detail for r in receipts if r.dn_detail}))
-    for item in items:
-        origin = item.get("original_delivery"), item.get("original_delivery_item")
-        rows = [r for r in receipts if (r.return_against, r.dn_detail) == origin and all(origin)
-                and ({r.bizhub_line_key, batch_label(r.batch_no, r.item_code).partition("@")[0].upper()} & {item.get("source_key"), item.get("crystal_id")} - {None, ""}
-                     or ((r.bizhub_source == source or r.bizhub_source_message in messages) and origins[origin] == 1))]
-        if not rows:
-            continue
-        item["receipts"] = sorted({r.name for r in rows})
-        line = [move for move in moves if move.line == item["original_delivery_item"]]
-        reds = [move for move in line if move.stock_qty < 0]
-        own = {red.parent for red in reds if red.dn_detail in {r.receipt_line for r in rows}}
-        item["credits"] = sorted(own or {red.parent for red in reds})
-        item["credited"] = sum(move.stock_qty for move in line) <= 0 or all(r.status in _CREDITED for r in rows)
-        item["inspections"] = [q for q in inspections if any(q.reference_name == r.name and q.item_code == r.item_code
-                                  and (q.name == r.quality_inspection or (q.batch_no and q.batch_no == r.batch_no
-                                       and batch_counts[(r.name, r.item_code, r.batch_no)] == 1)
-                                       or (not q.batch_no and item_counts.get((r.name, r.item_code)) == 1))
-                                  for r in rows)]
-        if all(r.stock_uom in {"Gram", "g", "克"} and r.stock_qty < 0 for r in rows):
-            item["actual_weight_g"] = sum(-Decimal(str(r.stock_qty)) for r in rows)
-
-
-def _moves(lines, named=()):
-    """这几行原发货退回来的货（正数）和冲它的红字（负数），按记账先后排，``line`` 是冲在哪行原发货。两种退货待办都只看这一份。
-
-    按数量对，不按官方的已开票百分比：到货前先冲在原应收上的红字不动发货单的已开票（ledger_apply._prepare_voucher），
-    发货价和销售价不一样的按金额也冲不满，光看状态会货和红字都齐了还关不掉（#5027）。
-    ``named`` 是已知为这次发货退的单：手工做的退货单、照订单先开的应收，行上没有原发货行，要点名才算得进来。"""
-    if not lines:
-        return []
-    known = ["parent", "in", list(named) or ["-"]]
-    goods = frappe.get_all("Delivery Note Item", fields=["creation", "parent", "name", "dn_detail as line", "item_code", "stock_qty"],
-                           filters={"docstatus": 1, "stock_qty": ["<", 0]}, or_filters=[["dn_detail", "in", lines], known])
-    origin = {line: line for line in lines} | {row.name: row.line for row in goods}
-    sold = {row.name: row.dn_detail for row in frappe.get_all("Sales Invoice Item", fields=["name", "dn_detail"],
-            filters={"docstatus": 1, "stock_qty": [">", 0], "dn_detail": ["in", lines]})}
-    credits = frappe.get_all("Sales Invoice Item", fields=["creation", "parent", "dn_detail", "sales_invoice_item", "item_code", "stock_qty"],
-                             filters={"docstatus": 1, "stock_qty": ["<", 0]}, or_filters=[
-                                 ["dn_detail", "in", list(origin)], ["sales_invoice_item", "in", list(sold) or ["-"]], known])
-    for row in goods:
-        row.stock_qty = -Decimal(str(row.stock_qty))
-    for row in credits:
-        row.stock_qty, row.line = Decimal(str(row.stock_qty)), origin.get(row.dn_detail) or sold.get(row.sales_invoice_item)
-    return sorted([*goods, *credits], key=lambda row: row.creation)
+    for case, case_id, history, by_line in matched:
+        items = case["items"]
+        source = f"sales_return_inbound:return_case:{case_id}"
+        # 按片退的货没有编号，退货单和案子是同一条群消息记的，按来源消息加原发货行认（#5027）。
+        messages = {str(row["source_id"]) for decision in history for row in decision.get("sources", ())
+                    if row.get("source_channel") == "wechat"}
+        origins = Counter((i.get("original_delivery"), i.get("original_delivery_item")) for i in items)
+        for item in items:
+            origin = item.get("original_delivery"), item.get("original_delivery_item")
+            line = by_line.get(origin)
+            if not line or not all(origin):
+                continue
+            rows = [r for r in line.receipts if (r.return_against, r.origin) == origin
+                    and ({r.bizhub_line_key, batch_label(r.batch_no, r.item_code).partition("@")[0].upper()} & {item.get("source_key"), item.get("crystal_id")} - {None, ""}
+                         or ((r.bizhub_source == source or r.bizhub_source_message in messages) and origins[origin] == 1))]
+            if not rows:
+                continue
+            item["receipts"] = sorted({r.name for r in rows})
+            own = {red.name for red in line.credits if red.dn_detail in {r.line for r in rows}}
+            item["credits"] = sorted(own or {red.name for red in line.credits})
+            item["credited"] = line.credited >= line.returned or all(r.status in _CREDITED for r in rows)
+            item["inspections"] = [q for q in inspections if any(q.reference_name == r.name and q.item_code == r.item_code
+                                      and (q.name == r.quality_inspection or (q.batch_no and q.batch_no == r.batch_no
+                                           and batch_counts[(r.name, r.item_code, r.batch_no)] == 1)
+                                           or (not q.batch_no and item_counts.get((r.name, r.item_code)) == 1))
+                                      for r in rows)]
+            if all(r.stock_uom in {"Gram", "g", "克"} and r.stock_qty < 0 for r in rows):
+                item["actual_weight_g"] = sum(-Decimal(str(r.stock_qty)) for r in rows)
 
 
 def delivery_changed(doc, method=None):
@@ -481,21 +492,30 @@ def _settle_goods_due(name, original):
     """先减应收的红字上有什么货，就等什么货回来：它之后入账的退货按先后抵，一样不差才关，只到一部分的留着。
 
     货从哪条路记进来都认。为什么：原来只有读单记的退货会关它，老板自己在账本页面上办的退货，这条一直挂着（#5041）。"""
-    prefix, customer = f"{GOODS_DUE}{original}:", frappe.db.get_value("Delivery Note", original, "customer")
-    # 关掉的也要算：先到的货已经抵给它了，不能再抵一次。待办编号末段就是那张红字来源键的末段。
-    reds = {red: todo.name for todo in frappe.get_all("ToDo", fields=["name", "bizhub_todo_key"], filters={"bizhub_todo_key": ["like", f"{prefix}%"]})
-            for red in frappe.get_all("Sales Invoice", pluck="name", filters={"docstatus": 1, "is_return": 1, "customer": customer,
-                                      "bizhub_source_key": ["like", f"%{todo.bizhub_todo_key.removeprefix(prefix)}%"]})}
-    returns = frappe.get_all("Delivery Note", filters={"docstatus": 1, "is_return": 1, "return_against": original}, pluck="name")
+    company, customer = frappe.db.get_value("Delivery Note", original, ["company", "customer"])
+    prefix = f"{GOODS_DUE}{original}:"
+    tasks = frappe.get_list("ToDo", fields=["name", "bizhub_todo_key"], filters={"reference_type": "Delivery Note",
+                            "reference_name": original, "bizhub_todo_key": ["like", f"{prefix}%"]}, limit_page_length=0)
+    goods, sales = sales_lines(company, customer)
+    lines = {r.line for r in goods if r.name == original}
+    # 缺行号只能由同单唯一货品行补齐；按货品抵会在第二行先到时误关第一行。
+    reds = {r.name: t.name for r in sales if r.is_return for t in tasks
+            if (suffix := t.bizhub_todo_key.removeprefix(prefix)) and suffix in (r.bizhub_source_key or "")}
+    if any(reds.get(r.name) == name and r.origin not in lines for r in sales):
+        return
     waiting, receipts = [], []
-    for move in _moves(frappe.get_all("Delivery Note Item", filters={"parent": original}, pluck="name"), [*reds, *returns]):
-        if move.parent in reds:
+    for move in sorted([r for r in goods + sales if r.is_return and r.origin in lines], key=lambda r: (r.created, r.name not in reds)):
+        if move.name in reds:
+            move.due = abs(Decimal(str(move.stock_qty)))
             waiting.append(move)
+        if move.return_against != original:
+            continue
+        left = move.unpaired
         for red in waiting:
-            if red.item_code == move.item_code and (used := min(-red.stock_qty, move.stock_qty)) > 0:
-                red.stock_qty, move.stock_qty = red.stock_qty + used, move.stock_qty - used
-                receipts += [move.parent] if reds[red.parent] == name else []
-    if receipts and not any(red.stock_qty for red in waiting if reds[red.parent] == name):
+            if red.origin == move.origin and (used := min(red.due, left)) > 0:
+                red.due, left = red.due - used, left - used
+                receipts += [move.name] if reds[red.name] == name else []
+    if receipts and not any(red.due for red in waiting if reds[red.name] == name):
         _close(frappe.get_doc("ToDo", name, for_update=True), receipts)
 
 

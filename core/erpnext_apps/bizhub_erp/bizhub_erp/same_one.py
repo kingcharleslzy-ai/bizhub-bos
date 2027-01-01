@@ -12,18 +12,22 @@
 import json
 import re
 from collections import defaultdict
+from decimal import Decimal
 from types import SimpleNamespace
 from unicodedata import normalize
 
-import frappe
-from frappe.permissions import get_role_permissions, has_user_permission
-from frappe.utils import date_diff, flt
 
-from bizhub_erp.bizhub_erp.doctype.vat_invoice.vat_invoice import cents
-from bizhub_erp.ledger_apply import EXPENSE, _PAIR, _paper_differs
-from bizhub_erp.native_attention import settings_for
-from bizhub_erp.shipment_business import WAYBILL_FIELDS, waybills
-from bizhub_erp.stock_batch_rules import batch_label
+# 站外预览和站内保存共用本文件。预览使用已按权限读出的单据，不加载站点和数据库。
+if __package__ == "bizhub_erp":
+	import frappe
+	from frappe.permissions import get_role_permissions, has_user_permission
+	from frappe.utils import date_diff, flt
+
+	from bizhub_erp.bizhub_erp.doctype.vat_invoice.vat_invoice import cents
+	from bizhub_erp.ledger_apply import EXPENSE, _PAIR, _paper_differs
+	from bizhub_erp.native_attention import settings_for
+	from bizhub_erp.shipment_business import WAYBILL_FIELDS, waybills
+	from bizhub_erp.stock_batch_rules import batch_label
 
 # 往来方栏、日期栏、原件自己的号
 BOOKS = {
@@ -38,7 +42,9 @@ BOOKS = {
 }
 # 给了金额就只看钱：折让只看一共少收多少，不看货品，早先的折让单上写着货；货还没到先减应收的退货也记在销售单上，那种照货比
 MONEY = {"Payment Entry": "base_paid_amount", "Sales Invoice": "grand_total", "Purchase Invoice": "grand_total"}
+BILLED_FIRST = ("bos:invoice:", ":expense:")
 AUTO_BILL = "bizhub:subcontract_bill"  # 委外收货时自动开的应付，来源键这么开头
+VERIFIED_SOURCE_ROW = "verified_source_row"
 MESSAGE = "opening:wechat_messages:"  # 群消息在往来记录上的来源键
 
 
@@ -97,13 +103,13 @@ class _Books:
 
 	def read(self, lock=False, **filters) -> list:
 		"""``lock``：同一条消息同时在记的那笔刚提交，普通读看不见，要加锁读（C210a）；只许用在带索引的栏上，不然锁住整张表。"""
-		fields = ["name", "docstatus", "amended_from", self.party, self.day, *filter(None, (self.number, self.waybill, self.sold and "po_no")),
+		fields = ["name", "modified", "docstatus", "amended_from", self.party, self.day, *filter(None, (self.number, self.waybill, self.sold and "po_no")),
 			*(["bizhub_source_message"] if self.noted else []), *([self.money] if self.money else []), *(["return_against"] if self.where.get("is_return") else []), *(["bizhub_source_key"] if self.split or self.doctype == "Purchase Invoice" else [])]
 		options = {"filters": {**self.where, **filters}, "order_by": "creation asc, name asc"}
 		rows = (frappe.db.get_values(self.doctype, fieldname=fields, as_dict=True, for_update=True, **options) if lock
 			else frappe.get_list(self.doctype, fields=fields, limit_page_length=0, ignore_permissions=self.everyone, **options))
-		return [SimpleNamespace(doctype=self.doctype, order=plain(row.get("po_no")) if self.sold else "", against=row.get("return_against"), name=row.name, docstatus=row.docstatus, amended_from=row.amended_from, party=row[self.party], day=str(row[self.day])[:10],
-			spent=EXPENSE in str(row.get("bizhub_source_key") or ""), once=self.once(row) if self.split else row.name, message=str(row.get("bizhub_source_message") or next(iter(self.hung.get(row.name, ())), "")),
+		return [SimpleNamespace(doctype=self.doctype, order=plain(row.get("po_no")) if self.sold else "", against=row.get("return_against"), name=row.name, modified=str(row.modified), docstatus=row.docstatus, amended_from=row.amended_from, party=row[self.party], day=str(row[self.day])[:10],
+			ahead=any(mark in str(row.get("bizhub_source_key") or "") for mark in BILLED_FIRST), spent=EXPENSE in str(row.get("bizhub_source_key") or ""), once=self.once(row) if self.split else row.name, message=str(row.get("bizhub_source_message") or next(iter(self.hung.get(row.name, ())), "")),
 			**_numbers(_written(self.number, row.get(self.number)),
 				row.get(self.waybill), not self.waybill or row.get("bizhub_source_message")), what=abs(cents(row[self.money])) if self.money else None) for row in rows]
 
@@ -163,11 +169,12 @@ def _ask(kind, me, docs, doctype) -> dict:
 		doc.party != me.party and f"往来方那张是 {doc.party}，这次是 {me.party}",
 		doc.what != me.what and (f"金额那张是 {doc.what / 100:,.2f}，这次是 {me.what / 100:,.2f}" if money else "货品或数量不一样"),
 		_compare(me, doc) == "waybill" and "运单号不一样",
+		_compare(me, doc) == "number" and "单号不一样",
 		me.against and doc.against and me.against != doc.against and f"退的原单那张是 {doc.against}，这次是 {me.against}",
 		me.day != doc.day and f"日期那张是 {doc.day}，这次是 {me.day}"))) or "那张还没提交"
 	mend, other = "那张记错了就到那张单上改", f"是另外一{unit}，点“按原样入账”。"
 	fact, then = {
-		"changed": (f"这条消息已经记过 {names}，这次读出来的不一样（{differs}）。", f"就是那一{unit}，点“不入账”，{mend}；{other}"),
+		"changed": (f"这条消息已经记过 {names}，这次读出来的不一样（{differs}）。", f"就是那一{unit}，点“不入账”，{mend}。"),
 		"voided": (f"这一{unit}记过 {names}，后来作废了。", f"要重新记，点“按原样入账”；这{unit}不做了，点“不入账”。"),
 		"number": (f"同一个号已经记在 {names}，这次的不一样（{differs}）。", f"就是那一{unit}，点“不入账”，{mend}；不是同一{unit}，把号改对再入账。"),
 		"paper": (f"同一份原件已经记过 {names}，像是同一{unit}。", f"就是同一{unit}，点“不入账”；{other}"),
@@ -176,11 +183,38 @@ def _ask(kind, me, docs, doctype) -> dict:
 	}[kind]
 	if kind == "alike" and me.nos and doc.nos and not _compare(me, doc):
 		fact += "两边写的单号可能不是同一种（送货单号、运单号），单看号分不出是不是同一批。"
-	return {"status": "ask", "kind": kind, "doctype": doc.doctype, "names": [row.name for row in docs], "fact": fact, "then": then, "other": kind != "number",
+	return {"kind": kind, "doctype": doc.doctype, "names": [row.name for row in docs], "fact": fact, "then": then, "other": kind not in ("number", "changed"),
 		"numbered": kind in ("number", "changed", "voided") and bool(me.number) and all(row.number for row in docs)}
 
 
-def same_one(request: dict, *, lock=False, everyone=False) -> dict:
+def same_one(request=None, *, groups=None, lock=False, everyone=False, **evidence):
+	"""同源、硬号、明确指认、疑似依次交证。每组给出范围及其中已核实的对象，首个非空组只能认一张。"""
+	if evidence:
+		groups = _catalog_rows(**evidence)
+	if groups is None:
+		if "supplier" in request:
+			frappe.has_permission("Purchase Invoice", "read", throw=True)
+			facts = _fee_lines(request)
+		elif "doctypes" in request:
+			facts = _stock_lines(request)
+		else:
+			facts = _ledger_rows(request, lock=lock, everyone=everyone)
+		# 整组行可拼出几张实单。对上的几行不能盖掉余行冲突。
+		group = facts.get("docs") or facts.get("booked") or facts.get("names")
+		if not group and not facts.get("kind") and (prior := request.get("prior")) and set(prior["names"]) - set(request.get("distinct_from") or ()):
+			facts = {**prior, "kind": "alike"}
+		return {**facts, "status": "ask" if facts.get("kind") else "recorded" if group else "new"}
+	for basis, candidates, verified, *details in groups:
+		if not candidates:
+			continue
+		match = verified[0] if len(verified) == 1 else None
+		if details:
+			return details[0](match)
+		return {"status": "recorded" if match is not None else "ask", "basis": basis, "match": match, "candidates": candidates}
+	return None if evidence else {"status": "new"}
+
+
+def _ledger_rows(request, *, lock, everyone):
 	"""``rows`` 是同一次读出来的几笔（``index`` 是要记的这笔）：``{party, amount 或 goods, day（这笔要记在哪天）, number, waybill, against（退自哪张原单，说得出才带）, order（客户单号，只跟自己减库存的销售单比）, messages:[主消息, 引用的…], doc: 早先记成的那张，formal_refs: 读单指到的原单线索，paper: 待核的货单明细}``，
 	``days``：别的消息记的，日期差几天以内算像（不给就不查）；``distinct_from``：有人答过不是它们；``redo``：有人叫它重记，作废过的不再问；
 	``source_key``：同一个号（或同一次请求）固定的键；``where``：收还是付、是不是退货；``name``：正在看的这张草稿，不和自己比。
@@ -201,6 +235,17 @@ def same_one(request: dict, *, lock=False, everyone=False) -> dict:
 	docs = books.read(lock, docstatus=["!=", 0], bizhub_source_message=["in", list(numbers)]) if numbers and books.noted else []
 	more = {name for name, hung in books.hung.items() if numbers & {*hung}} | {row.doc for row in rows if row.doc}
 	docs += books.read(docstatus=["!=", 0], name=["in", list(more - {doc.name for doc in docs})]) if more else []
+	# 同消息只记应付的旧读法也占这笔。发票或付款先到的费用不占收货，照旧挂到货单（#5278）。
+	if doctype == "Purchase Receipt" and request.get("include_bills"):
+		frappe.has_permission("Purchase Invoice", "read", throw=True)
+		bills = _Books("Purchase Invoice", books.where, {**own, **twins}, None, everyone)
+		linked = {name for name, hung in bills.hung.items() if numbers.intersection(hung)}
+		invoices = bills.read(docstatus=["!=", 0], bizhub_source_message=["in", list(numbers)]) if numbers and bills.noted else []
+		if missing := linked - {d.name for d in invoices}:
+			invoices += bills.read(docstatus=["!=", 0], name=["in", list(missing)])
+		by_source = {d.message for d in docs}
+		docs += bills.fill([d for d in invoices if d.message not in by_source and not d.ahead])
+
 	pool, taken = books.chains(docs), {}
 
 	def alike(row, doc):   # 退货说得出退的是哪张原单的，退自另一张就不是同一笔
@@ -242,6 +287,21 @@ def same_one(request: dict, *, lock=False, everyone=False) -> dict:
 	# 收付款也可能是退货抵款，挂凭据前按红字单的往来方、有效状态、金额核实（#5281）。
 	refs = source.get("formal_refs") if books.pay or paper or books.money and books.where.get("is_return") else ()
 	named = {ref.removeprefix(doctype + ":") for ref in refs or () if ref.startswith(doctype + ":")} - denied
+	if paper and request.get("same_as"):
+		named = {request["same_as"]}
+	shelves = [books, *([_Books("Sales Invoice", {**(request.get("where") or {}), "update_stock": 1}, {}, None, everyone)] if doctype == "Delivery Note" and frappe.has_permission("Sales Invoice", "read") else [])]
+	theirs = {name for row_id, other in taken.items() if row_id != id(me) for name in other.names}   # 同一次读出来的另一笔已经认走的，不再拿来和这笔比
+	others = [doc for shelf in shelves for doc in shelf.read(**{shelf.party: me.party}) if doc.name != request.get("name")] if not chain or me.number else []
+	# 同号是硬约束：旧卡排除过，或人指了另一张空号单，也不能藏掉同号原件（#5281）。
+	numbered = books.fill([doc for doc in others if equal(me, doc)]) if me.number else []
+	if here := [doc for doc in numbered if doc.docstatus != 2]:
+		if len(here) > 1:
+			return {**_ask("number", me, here, doctype), "numbered": False,
+				"fact": "同号有多张单：" + "、".join(doc.name for doc in here) + "。", "then": "请核实哪一张是原单。"}
+		name = here[0].name
+		if name in theirs or (named and {name} != named) or (chain and name not in chain.names):
+			return {**_ask("number", me, here, doctype), "numbered": False,
+				"fact": f"这次写的号已在 {here[0].name}，与指明的原单或同批认领的行不符。", "then": "请核对原件和原单号后再办。"}
 	if named:
 		found = books.read(name=["in", list(named)], docstatus=1, **{books.party: me.party})
 		old = found[0] if len(found) == len(named) == 1 else None
@@ -252,37 +312,40 @@ def same_one(request: dict, *, lock=False, everyone=False) -> dict:
 			verified = goods.status != "Closed" and not _paper_differs(goods, paper)[0]
 		elif verified:
 			verified = same(me, old)
-		if not verified or any(old.name in other.names for row_id, other in taken.items() if row_id != id(me)):
-			return {"status": "ask", "kind": "changed", "doctype": doctype, "names": sorted(named), "numbered": False, "other": True,
+		if not verified or old.name in theirs:
+			if here or chain:
+				return _ask("number" if here else "changed", me, here or [chain.doc], doctype)
+			return {"kind": "changed", "doctype": doctype, "names": sorted(named), "numbered": False, "other": True,
 				"fact": f"没能从提到的原单（{'、'.join(sorted(named))}）中核实唯一一张相符的有效单。",
 				"then": "请核对原单和本次明细。已记过点“不入账”，确是另一笔才点“按原样入账”。"}
-	if chain and any(same(me, doc) for doc in chain.versions):
-		return {"status": "recorded", "names": [chain.doc.name], "own": True}
-	if chain and not chain.names & denied:
+	if chain and any(same(me, doc) and _compare(me, doc) != "number" for doc in chain.versions):
+		return {"names": [chain.doc.name], "own": True, "target": chain.doc.doctype}
+	if chain:
 		return _ask("number" if any(equal(me, doc) for doc in chain.versions) else "changed", me, [chain.doc], doctype)
 	# 付款时顺手记的费用（运费、维修），和同一条消息里买的东西是两回事，不算这条消息“还剩一张没对上”。
-	left = [chain.doc for chain in pool if not chain.doc.spent and chain not in taken.values() and (chain.message in me.messages[:1] or me.doc in chain.names) and not chain.names & denied]
+	left = [chain.doc for chain in pool if not chain.doc.spent and chain not in taken.values() and (chain.message in me.messages[:1] or me.doc in chain.names) and (chain.doc.docstatus == 1 or not chain.names & denied)]
 	for kind, docs in (("changed", [doc for doc in left if doc.docstatus == 1]), ("voided", [doc for doc in left if doc.docstatus == 2 and not redo])):
 		if docs:
 			return _ask(kind, me, docs, doctype)
-	shelves = [books, *([_Books("Sales Invoice", {**(request.get("where") or {}), "update_stock": 1}, {}, None, everyone)] if doctype == "Delivery Note" and frappe.has_permission("Sales Invoice", "read") else [])]
-	theirs = {name for chain in taken.values() for name in chain.names}   # 同一次读出来的另一笔已经认走的，不再拿来和这笔比
-	others = [doc for shelf in shelves for doc in shelf.read(**{shelf.party: me.party}) if doc.name != request.get("name") and doc.name not in theirs]
-	# 旧卡曾连不许另记的同号单一起排除。核清同号有几张以前，不能把任何一张藏掉（#5281）。
-	if paper and len(here := [doc for doc in others if equal(me, doc) and doc.docstatus != 2]) > 1:
-		return {**_ask("number", me, books.fill(here), doctype), "numbered": False,
-			"fact": "同号有多张货单，不能确定原单。", "then": "请核实哪一张是这批货再办。"}
-	others = [doc for doc in others if doc.name not in denied]
-	numbered = books.fill([doc for doc in others if equal(me, doc)])
-	if named and numbered and {doc.name for doc in numbered} != named:
-		return {**_ask("number", me, numbered, doctype), "numbered": False,
-			"fact": f"这次写的号与原单 {old.name} 指向不同的单。", "then": "请核对原件和原单号后再办。"}
-	if here := [doc for doc in numbered if doc.docstatus != 2]:
-		doc = min(here, key=lambda doc: (doc.docstatus != 1, doc.what != me.what))
-		return {"status": "recorded", "names": [doc.name], "own": False} if doc.docstatus == 1 and doc.what == me.what else _ask("number", me, [doc], doctype)
+	if here:
+		doc, = here
+		if doc.docstatus != 1 or not alike(me, doc):
+			return _ask("number", me, here, doctype)
+		return {"names": [doc.name], "own": False}
 	if numbered and not redo:
 		return _ask("voided", me, numbered, doctype)
+	if paper and request.get("same_as") and named:
+		return {"names": [old.name], "own": False}
+	others = [doc for doc in others if doc.name not in denied and doc.name not in theirs]
 	if days is not None or named:
+		# 发货编号在不同客户之间会重复。这里只看前面取到的同一客户、可见的发货单，按库存单位比数量。
+		marked = set()
+		if doctype == "Delivery Note" and source.get("shipment_markers"):
+			wanted = {(plain(number), flt(qty, 3)) for number, qty in source["shipment_markers"]}
+			names = [doc.name for doc in others if doc.doctype == doctype and doc.docstatus == 1]
+			marked = {row.parent for row in frappe.get_all("Delivery Note Item", filters={"parent": ["in", names],
+				"bizhub_customer_shipment_no": ["is", "set"]}, fields=["parent", "bizhub_customer_shipment_no", "stock_qty"])
+				if (plain(row.bizhub_customer_shipment_no), flt(row.stock_qty, 3)) in wanted} if names else set()
 		again = {doc.name for doc in others if {*twins.values()} & {doc.message, *books.hung.get(doc.name, ())}  # 几条消息记成一张的，登记的是打头那条
 			or request.get("pages") and doc.message not in me.messages and _compare(me, doc) != "waybill"  # 对账表一张图列几次发货，几张发货单上都挂着它：运单号不同的是各发各的（#5281）
 			and {*me.messages} & {*books.hung.get(doc.name, ())}}  # 这一页已经和后来那页合成那张了（#5267）
@@ -292,12 +355,15 @@ def same_one(request: dict, *, lock=False, everyone=False) -> dict:
 		dates = {me.day}
 		if books.pay:
 			dates.update(day for day in (source.get("payment_date"), source.get("message_date")) if day)
-		near = books.fill([doc for doc in others if doc.docstatus != 2 and (me.waybills & doc.waybills or (said := _compare(me, doc)) == "same" or said != "number" and doc.name in again
+		near = books.fill([doc for doc in others if doc.docstatus != 2 and (doc.name in marked or me.waybills & doc.waybills or (said := _compare(me, doc)) == "same" or said != "number" and doc.name in again
 			or (not said or books.pay and me.messages and not doc.message and me.day == doc.day) and (doc.name in again or doc.name in beside or days is not None and any(abs(date_diff(day, doc.day)) <= days for day in dates)))])
-		twin = sorted((doc for doc in near if doc.name in again or alike(me, doc)), key=lambda doc: (doc.name not in again, doc.name not in beside))
+		twin = sorted((doc for doc in near if doc.name in marked or doc.name in again or alike(me, doc) or doctype == "Delivery Note" and me.waybills & doc.waybills), key=lambda doc: (doc.name not in again, doc.name not in beside))
 		if named:
 			options = [old, *(doc for doc in twin if doc.name != old.name)]
 			return {**_ask("alike", me, options, doctype), "fact": f"请核对是否就是账上这次记过的（{'、'.join(doc.name for doc in options)}）。"}
+		if doctype == "Delivery Note" and twin and (marked or any(not alike(me, doc) for doc in twin)):
+			return {**_ask("alike", me, twin, doctype), "fact": "请核对发货单：" + "；".join(
+				f"{doc.name}（{'发货编号和数量相同' if doc.name in marked else '运单相同' if me.waybills & doc.waybills else '日期相近'}，{'明细相同' if alike(me, doc) else '明细不同'}）" for doc in twin)}
 		if twin:
 			return _ask("paper" if twin[0].name in again else "beside" if twin[0].name in beside else "alike", me, twin, doctype)
 	# 键只管不重样，认是不是同一笔不看它。页面上录的没有消息，同一次请求再交一遍键不变，写账口认得出是同一次。
@@ -308,10 +374,176 @@ def same_one(request: dict, *, lock=False, everyone=False) -> dict:
 	while fresh in used:
 		serial += 1
 		fresh = f"{key}%3Aslot%3A{serial}" if books.pay else f"{key}~{serial - 1}"
-	return {"status": "new", "names": [], "key": fresh, "siblings": sorted({name for chain in taken.values() for name in chain.names})}
+	return {"names": [], "key": fresh, "siblings": sorted({name for chain in taken.values() for name in chain.names})}
 
 
-def by_others(request: dict) -> dict:
+def resolved_answers(answers):
+	"""同一问的答复从新到旧。只排除答过的那些候选，新答复优先。"""
+	same, denied = {}, set()
+	for answer in answers:
+		if (name := answer.get("same_as")) and not same and name not in denied:
+			same = answer
+		for key in ("candidate_ids", "distinct_from", "recorded", "voided", "orders", "billed"):
+			denied.update(str(name) for name in answer.get(key) or () if name != same.get("same_as"))
+	return same, denied
+
+
+def _catalog_rows(*, rule=None, rows=(), documents=(), numbers=(), photos=None, day=None, carry=None,
+		decimal=None, refs=(), answers=(), identity="", sources=(), proof=None, correction=False):
+	"""站外只交可见单据和证据。已核实的同源重送直接认回，跨来源要有原图读者的引用或经办人选单。"""
+	answer, denied = resolved_answers(answers)
+	chosen = answer.get("same_as")
+	selected = {chosen} if chosen else set(refs) - denied
+	if proof and all(left == right for left, right in proof[1]):
+		doc = proof[0]
+		yield VERIFIED_SOURCE_ROW, [doc], [doc], lambda row: ("same_source", VERIFIED_SOURCE_ROW, row, f"原报这行与人工核过的 {row.document_id} 一致。")
+
+	def ask(basis, matches, reason, evidence=(), *, choose=True):
+		return ("amend", basis, matches[0] if len(matches) == 1 else None, reason, "", tuple(matches),
+			tuple(evidence), identity if choose else "", tuple(sorted(selected)) if choose else ())
+
+	# 正式更正的原单由写入方核差额，其他来源的单仍要比。普通改栏和“另记”不能跳过同源核对。
+	live = tuple(doc for status, doc in sources if status == 1)
+	if live and not correction:
+		yield "erpnext_formal_source", live, [live], lambda rows: ("recorded", "erpnext_formal_source", rows[0], "同来源已有正式单据，须核对内容。", "", rows)
+	voided = [doc for status, doc in sources if status != 1 and doc.document_type not in ("Stock Entry", "Delivery Note")]
+	if voided and not correction:
+		yield "cancelled_source", voided, [], lambda _: ask("cancelled_source", voided, "同来源单据未提交或已撤销，请核对原单。", choose=False)
+
+	def values(row, fields):
+		return tuple(n for field in fields if (n := decimal(row.get(field))) is not None and n > 0)
+
+	def quantity(row):
+		return next(iter(values(row, (rule.quantity_field,))), None) if rule.quantity_field else None
+
+	def fact(value):
+		if value is None or str(value).strip() in ("", "unknown"):
+			return None
+		number = decimal(value)
+		return number if number is not None else str(value).strip()
+
+	def lines(items, fields):
+		result = {}
+		for row in items:
+			key = rule.line_key(row)
+			if key is None:
+				continue
+			measures = values(row, fields) if fields else (Decimal(1),)
+			if not key or key in result or not measures:
+				return {}
+			result[key] = measures, quantity(row)
+		return result
+
+	def attach(doc, basis):
+		# 余料必须记在外发单自己身上，不能因实发行已齐就丢掉结转。
+		if rule and carry and carry > 0 and doc.document_type in rule.processor_outbound_types and doc.rows:
+			recorded = sum(next(iter(values(row, rule.formal_measures())), 0) for row in doc.rows)
+			shipped = sum(next(iter(values(row, rule.line_measure_fields)), 0) for row in rows if rule.line_key(row) is not None)
+			if recorded - shipped + rule.processor_input_tolerance < carry:
+				return ("amend", "carryover_unrecorded", doc,
+					f"来源写明带入上批余料 {carry:f} 克，原单 {doc.document_id} 只记了 {recorded:f} 克，请核对并补入余料行。",
+					"carryover_residual_weight_g")
+		if basis == "same_source":
+			return "same_source", basis, doc, f"本来源已记在 {doc.document_id}（{doc.label}），不重复写入。"
+		return "supplement", basis, doc, f"凭据已核对，补到原单 {doc.document_id}（{doc.label}）。"
+
+	def own(doc):
+		return doc.relation_type == rule.relation_type and doc.document_type in rule.document_types
+
+	same = [doc for doc in documents if doc.same_source and rule and own(doc)]
+	if same and not correction:
+		key = rule.same_source_line_key or rule.line_key
+		def covered_by(doc):
+			if not key or not doc.rows and rule.line_matching:
+				return True
+			free = list(doc.rows)
+			stock = [row for row in rows if rule.line_key(row) is not None]
+			for row in stock:
+				identity, qty = key(row), quantity(row)
+				for index, old in enumerate(free):
+					if not identity or key(old) != identity:
+						continue
+					# 逐件按已经确认的实物认。批量行还须核数量；一行用过即划掉。
+					if rule.line_matching or ((qty is None or quantity(old) in (None, qty)) and any(
+						abs(a-b) <= rule.measure_tolerance for a in values(row, rule.line_measure_fields)
+						for b in values(old, rule.formal_measures()))):
+						free.pop(index)
+						break
+				else:
+					return False
+			return bool(stock)
+
+		yield "same_source", same, [doc for doc in same if covered_by(doc)], lambda doc: (
+			attach(doc, "same_source") if doc else ask("same_source_conflict", same, "同来源已有单据，无法逐行核实唯一原单，请核对。", choose=False))
+
+	# 人工改答优先于旧图上的引用。候选只在这一次的原件和业务行内有效。
+	others = [doc for doc in documents if not doc.same_source]
+	pictures, latest = defaultdict(set), {}
+	for doc in others:
+		for source in doc.source_message_ids:
+			for token in (photos or {}).get(source, ()):
+				pictures[token].add(doc.reference)
+		# 同一器具回库后可再发，不能拿上一轮的出库拦这一次。跨方向取每一件最近的收发。
+		if rule and rule.line_key and doc.relation_type == rule.relation_type and doc.business_date:
+			for row in doc.rows:
+				key = rule.line_key(row)
+				if key and (key not in latest or doc.business_date > latest[key]):
+					latest[key] = doc.business_date
+	unique = {next(iter(names)) for names in pictures.values() if len(names) == 1}
+	observed = lines(rows, rule.line_measure_fields) if rule and rule.line_key else {}
+	options, reasons, picked = [], [], []
+	for doc in others:
+		if doc.reference in denied:
+			continue
+		named = selected.intersection(doc.references or (doc.reference,))
+		why = []
+		if named:
+			why.append("已指明原单")
+		if not rule:
+			why.append("同一天同一块的同一道工序")
+		if doc.identifiers.intersection(numbers):
+			why.append("凭证号相同")
+		if doc.reference in unique:
+			why.append("原图相同")
+		if rule and rows and rule.line_key:
+			formal = lines(doc.rows, rule.formal_measures())
+			covered = bool(observed and observed.keys() <= formal.keys())
+			exact = covered and all((qty is None or formal[k][1] in (None, qty)) and
+				any(abs(a - b) <= rule.measure_tolerance for a in weights for b in formal[k][0])
+				for k, (weights, qty) in observed.items())
+			gap = abs((doc.business_date - day).days) if day and doc.business_date else None
+			near = covered and gap is not None and gap <= rule.near_days and observed.keys() == formal.keys() and abs(
+				sum(v[0][0] for v in observed.values()) - sum(v[0][0] for v in formal.values())) <= rule.near_total_tolerance
+			if not why and not (own(doc) and rule.line_matching and gap is not None and gap <= rule.window_days
+					and (exact or near) and all(latest.get(k) == doc.business_date for k in observed)):
+				continue
+			why.append("逐行数量相符" if exact else "合计接近，明细不同" if near else "明细或数量对不上")
+			if not own(doc):
+				why.append("单据方向不同")
+			if covered and rule.fact_fields:
+				old = {rule.line_key(row): row for row in doc.rows}
+				for index, row in enumerate(rows, 1):
+					if (key := rule.line_key(row)) not in observed:
+						continue
+					for field in rule.fact_fields:
+						before, after = fact(old[key].get(field)), fact(row.get(field))
+						if before is not None and after is not None and before != after:
+							why.append(f"第{index}行原单是{before}，这次是{after}")
+							exact = False
+			if named and (chosen or own(doc) and exact):
+				picked.append(doc)
+		elif named:
+			picked.append(doc)
+		if why:
+			options.append(doc)
+			reasons.append("，".join(why))
+	basis = "confirmed" if chosen else "formal_reference"
+	yield basis, options or selected, [doc for doc in picked if selected <= set(doc.references or (doc.reference,))], lambda doc: (
+		attach(doc, basis) if doc else ask("identity_conflict", options, "请核对是补充凭据还是另一笔。" if options else
+			"指定的原单已不在有效候选中，请重新核对：" + "、".join(sorted(selected)), reasons))
+
+
+def _stock_lines(request: dict) -> dict:
 	"""库存：这条消息名下别的口记的有效单（人补的、从旧库搬来的），和这次要记的逐行比：一模一样、一行不多一行不少才算记过，其余停下来，看原文的人定。
 	为什么：那种单的来源键按键认不出，消息重读就再记一遍；合计一样就算记过，又会把真的那笔悄悄漏掉（#5224）。
 	``rows``：{要记的那张: [行]}，一张抵一张。``ours``：自己写的来源键怎么开头。
@@ -346,7 +578,7 @@ def by_others(request: dict) -> dict:
 	voided = [doc.name for doc in docs if doc.docstatus == 2]
 	fixed = {doc.name for doc in docs} & {*booked} - {*voided}
 	if not new or not (rest or voided or fixed):
-		return {"status": "recorded" if lines else "new", "docs": {key: there[0].parent for key, there in lines.items()}}
+		return {"docs": {key: there[0].parent for key, there in lines.items()}}
 	on_book = [one[0] for one in rest]
 	missing = [line for line in new if line not in on_book or on_book.remove(line)]
 	rest = rest + [(said({**row.as_dict(), "party": doc.get("customer") or doc.get("supplier")}), row) for doc in docs if doc.docstatus == 2 for row in doc.items] or every
@@ -354,12 +586,12 @@ def by_others(request: dict) -> dict:
 	there, now = ("；".join(" ".join(filter(None, (frappe.db.get_value("Item", item, "item_name") or item, *(batch_label(one, item) for one in more)))) for item, *more in rows) for rows in ([one[0] for one in rest], missing or new))
 	marked = "、".join(name + "（已作废）" * (name in voided) for name in names)
 	other = "点“按原样入账”改不了已经记的" if fixed else f"说的是另外的事{'，或作废了要重新记' if voided else ''}，点“按原样入账”"
-	return {"status": "ask", "kind": "alike", "doctype": rest[0][1].parenttype, "names": names, "other": False, "numbered": True, "voided": bool(voided),
+	return {"kind": "alike", "doctype": rest[0][1].parenttype, "names": names, "other": False, "numbered": True, "voided": bool(voided),
 		"fact": f"这条消息已经记过 {marked}：{there}。这次{'读出来、账上没有的是' if missing else '只读出'}：{now}。", "then": f"看原文和那几张单：都记全了，点“不入账”；{'记错了先到那张单上改，' if fixed else ''}缺哪行先补哪行，再点“不入账”；{other}。",
 		"answers": {"已经记过或不用记：不入账": {"disposition": "ignore_source"}, **({} if fixed else {f"是另外的，不是已记的 {marked}：照记": {"occurrence_decision": "distinct"}})}}
 
 
-def fees_booked(request: dict) -> dict:
+def _fee_lines(request: dict) -> dict:
 	"""外协加工费按收回来的片数自己算、当时就记了应付（#4914），后到的对账单又把它列一遍：消息和日期都对不上，照开就记两遍（拿真账试，两份多开 39 张，#5224）。
 	``rows``：这家的几行 ``{item_code, qty, uom, rate, amount, po_detail（委外订单上的哪一行，没认出来的空着）, said（给人看的那句）}``。
 	认出是哪张委外单的：同价、片数等于账上其中几趟加起来的就是记过，``booked`` 回 {第几行: 哪张应付}；账上有却凑不上的，停下来问。
@@ -389,8 +621,8 @@ def fees_booked(request: dict) -> dict:
 			+ (f"像 {like.name}（{like.posting_date}，{like.amount:,.2f} 元）" if like else "账上没有同样数的")))
 	names = {name for some, _said in asked for name in some}
 	if not names - denied:
-		return {"status": "new", "booked": booked}
-	return {"status": "ask", "kind": "alike", "doctype": bill, "names": sorted(names - {request["supplier"]}), "orders": sorted(names & {request["supplier"]}), "other": True, "numbered": False,
+		return {"booked": booked}
+	return {"kind": "alike", "doctype": bill, "names": sorted(names - {request["supplier"]}), "orders": sorted(names & {request["supplier"]}), "other": True, "numbered": False,
 		"fact": ("加工费没写是哪张委外单，先没记。和账上这家已有的应付逐行比：" if request.get("loose") else "这几行加工费和账上已经记的对不上，先没记：") + "\n" + "\n".join(said for _some, said in asked) + "\n",
 		"then": "看原文和这几张单：是对账单、是已经记过的那几趟，点“不入账”；只漏了几行，说清是哪几行，只补那几行；有委外单的，说清是哪张；都没记过，点“按原样入账”。"}
 
@@ -416,18 +648,162 @@ def _by_someone_else(doctype, name) -> dict | None:
 	return {"status": "ask", "names": [], "fact": f"账上已经有像是同一张的，{who} {when} 记的，问一下记的人。"}
 
 
-@frappe.whitelist(methods=["GET", "POST"])
-def look(payload=None) -> dict:
-	"""读单记货单、录入页先来问一声。只读，只看得到本人看得到的单；录入页核对草稿时多比一遍别人记的，见 ``_by_someone_else``。"""
-	request = json.loads(payload) if isinstance(payload, str) else payload
+def _scope(request, result):
+	"""只取可能碰到这笔的行和版本。锁内比较集合，不分配、不换号。"""
+	from bizhub_erp.money_common import _digest
+	from frappe.utils.verified_command import get_signed_params
+
+	anchors, versions = set(), set()
+	where = request.get("where") or {}
+	kind = request.get("doctype")
 	if "supplier" in request:
-		frappe.has_permission("Purchase Invoice", "read", throw=True)
-		return fees_booked(request)
-	for doctype in request.get("doctypes") or [request.get("doctype")]:
+		anchors.add(("Supplier", request["supplier"]))
+		items = {row["item_code"] for row in request["rows"]}
+		for row in frappe.get_list("Purchase Invoice", filters={"company": request["company"], "supplier": request["supplier"],
+				"is_return": 0, "docstatus": 1, "items.item_code": ["in", list(items)]}, fields=["name", "modified"], limit_page_length=0):
+			versions.add(("Purchase Invoice", row.name, str(row.modified)))
+	elif "doctypes" in request:
+		links = _messages(bizhub_source_key=MESSAGE + str(request["message"]))
+		anchors.update(("Communication", name) for name in links)
+		if not links:
+			anchors.update(("Item", row["item_code"]) for rows in request["rows"].values() for row in rows if row.get("item_code"))
+		for dt in request["doctypes"]:
+			for row in frappe.get_list(dt, filters={"company": request["company"], "bizhub_source_message": str(request["message"]),
+					"is_return": int(dt in request.get("returns", ()))}, fields=["name", "modified", "docstatus"], limit_page_length=0):
+				versions.add((dt, row.name, str(row.modified), row.docstatus))
+	else:
+		row = request["rows"][int(request.get("index") or 0)]
+		party, days = row["party"], request.get("days")
+		anchors.add((where.get("party_type") or BOOKS[kind][0].title(), party))
+		messages = {str(m) for r in request["rows"] for m in r.get("messages") or ()}
+		own = _messages(bizhub_source_key=["in", [MESSAGE + m for m in messages]]) if messages else {}
+		sources = {**own, **_resent(list(own))}
+		anchors.update(("Communication", name) for name in sources)
+		related = {*messages, *sources.values()}
+		dates = [row[k] for k in ("day", "payment_date", "message_date") if row.get(k)]
+		types = [kind]
+		if kind == "Delivery Note" and frappe.has_permission("Sales Invoice", "read"):
+			types.append("Sales Invoice")
+		if kind == "Purchase Receipt" and request.get("include_bills"):
+			types.append("Purchase Invoice")
+		for dt in types:
+			money = MONEY.get(dt) if dt == kind and all("amount" in line for r in request["rows"] for line in r.get("goods") or [r]) else None
+			book = _Books(dt, {**where, **({"update_stock": 1} if dt != kind == "Delivery Note" else {})}, sources, money)
+			me = SimpleNamespace(**_numbers(row.get("number"), row.get("waybill"), not book.waybill or row.get("messages")), order=plain(row.get("order")))
+			what = sum(cents(line["amount"]) for line in row.get("goods") or [row]) if money else _goods(row.get("goods") or [], book.digits)
+			rows = book.read(**{book.party: party})
+			if book.noted and related:
+				rows += book.read(bizhub_source_message=["in", list(related)])
+			linked = {r["doc"] for r in request["rows"] if r.get("doc")} | set(book.hung) | set(result.get("names") or ())
+			if missing := linked - {d.name for d in rows}:
+				rows += book.read(name=["in", list(missing)])
+			relevant = {d.name for d in rows if d.message in related or d.name in linked or me.number and me.number == d.number
+				or me.waybills & d.waybills or _compare(me, d) == "same"}
+			if markers := row.get("shipment_markers") if rows and dt == "Delivery Note" else None:
+				pairs = {(plain(n), flt(q, 3)) for n, q in markers}
+				relevant.update(line.parent for line in frappe.get_all("Delivery Note Item", {"parent": ["in", [d.name for d in rows]]},
+					["parent", "bizhub_customer_shipment_no", "stock_qty"]) if (plain(line.bizhub_customer_shipment_no), flt(line.stock_qty, 3)) in pairs)
+			near = {d.name: d for d in rows if days is not None and d.docstatus != 2 and d.name not in relevant
+				and any(abs(date_diff(day, d.day)) <= days for day in dates) and not (row.get("against") and d.against and row["against"] != d.against)
+				and (not _compare(me, d) or book.pay and not d.message and d.day == row.get("day"))}
+			relevant.update(d.name for d in book.fill(list(near.values())) if d.what == what)
+			versions.update((dt, d.name, d.modified, d.docstatus) for d in rows if d.name in relevant)
+	# 本批才会建的主档还没有可锁的行，改锁所属公司。建好后锚点不同，旧预览即失效。
+	missing = {(dt, name) for dt, name in anchors if dt in ("Customer", "Supplier", "Item") and not frappe.db.exists(dt, name)}
+	if missing:
+		anchors = (anchors - missing) | {("Company", where.get("company") or request.get("company"))}
+	# 签名只绑定当前人、原始入参、答复和碰撞集合，不授予读写权。
+	facts = {k: v for k, v in result.items() if k != "scope"}
+	return {"anchors": sorted(anchors), "seal": get_signed_params(_digest([frappe.session.user, request, json.loads(json.dumps(facts, default=str)), sorted(versions), sorted(anchors)]))}
+
+
+CHANGED = "原单或同笔候选已变化，请重新预览"
+
+
+def lock_rows(locks, *, page=False):
+	# 页面已结束登录快照并锁住 Comment，不能再回滚把确认锁放开。
+	tables = [(frappe.qb.DocType(dt), name) for dt, name in locks]
+	if not page:
+		if frappe.db.transaction_writes:
+			frappe.throw("外层写入已开始，无法核对原单，请重新预览")
+		frappe.db.rollback()
+	for table, name in tables:
+		try:
+			if not frappe.qb.from_(table).select(table.name).where(table.name == name).for_update(nowait=True).run():
+				frappe.throw(CHANGED)
+		except Exception as exc:
+			if exc.args[:1] == (3572,):
+				raise frappe.QueryTimeoutError from exc
+			raise
+
+
+def recheck(request, *, page=False):
+	"""先验完整批次，再写第一张。已在本事务验过的现结带回同一凭据，后步不再用前步的新收款验旧快照。"""
+	from bizhub_erp.money_common import _company, payment_query
+
+	actions = request.get("actions") or ()
+	checks = list(request.get("document_choices") or ())
+	payments = []
+	for action in actions:
+		if action.get("op") != "receive_payment":
+			continue
+		body = action["payload"]
+		if not (seen := body.get("payment_choice")) or isinstance(body.get("_checked_payment"), tuple):
+			continue
+		company = next((pair["request"]["where"]["company"] for pair in checks if pair["result"] == seen), None)
+		query = payment_query(body, "Customer", company or _company(), body["source_key"])
+		check = {"request": query, "result": seen}
+		if check not in checks:
+			checks.append(check)
+		payments.append((body, query, seen))
+	if not checks:
+		return
+	if not request.get("preview"):
+		steps = [(a["doctype"], a["name"]) for a in actions if a.get("expected_modified") and a.get("name")]
+		for check in checks:
+			q, seen = check["request"], check["result"]
+			if seen["status"] == "recorded" and q.get("doctype") in BOOKS:
+				target = seen.get("target") or q["doctype"]
+				if target not in BOOKS:
+					frappe.throw("请核对原单类型")
+				steps.extend((target, name) for name in seen.get("names", ()))
+		anchors = sorted({tuple(pair) for check in checks for pair in check["result"]["scope"]["anchors"]})
+		if not anchors or any(dt not in ("Customer", "Supplier", "Item", "Communication", "Company") or not name for dt, name in anchors):
+			frappe.throw("没有可锁定的原单、往来方或物品，请核对")
+		lock_rows([*steps, *anchors], page=page)
+	for check in checks:
+		if not valid_choice(check["request"], check["result"]):
+			frappe.throw(CHANGED)
+	for body, query, seen in payments:
+		body["_checked_payment"] = (query, seen)  # JSON 入参只能有列表，不能提供这个元组。
+
+
+def _permitted(request):
+	for doctype in (["Purchase Invoice"] if "supplier" in request else request.get("doctypes") or [request.get("doctype")]):
 		if doctype not in (*BOOKS, "Stock Entry"):
 			frappe.throw("这种单不在这里认")
 		frappe.has_permission(doctype, "read", throw=True)
-	if "doctypes" in request:
-		return by_others(request)
+
+
+def valid_choice(query, seen):
+	from hmac import compare_digest
+	_permitted(query)
+	scope = _scope(query, seen)
+	return list(map(list, scope["anchors"])) == list(map(list, seen["scope"]["anchors"])) and compare_digest(scope["seal"], seen["scope"]["seal"])
+
+
+def look(payload=None) -> dict:
+	"""读单记货单、录入页先来问一声。只读，只看得到本人看得到的单；录入页核对草稿时多比一遍别人记的，见 ``_by_someone_else``。"""
+	request = json.loads(payload) if isinstance(payload, str) else payload
+	if "check" in request:
+		return {"valid": bool(request["check"]) and all(valid_choice(c["request"], c["result"]) for c in request["check"])}
+	_permitted(request)
 	seen = same_one(request)
-	return seen if seen["status"] != "new" else _by_someone_else(request["doctype"], request.get("name")) or seen
+	if request.get("name") and seen["status"] == "new":
+		return _by_someone_else(request["doctype"], request["name"]) or seen
+	if request.get("rows") and not request.get("name"):
+		seen["scope"] = _scope(request, seen)
+	return seen
+
+if __package__ == "bizhub_erp":
+	look = frappe.whitelist(methods=["GET", "POST"])(look)

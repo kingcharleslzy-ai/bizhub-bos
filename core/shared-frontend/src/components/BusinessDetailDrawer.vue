@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Button } from 'frappe-ui'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ChevronLeft, X } from '@lucide/vue'
 import { useModalFocus } from '../composables/useModalFocus'
@@ -27,7 +28,7 @@ const props = withDefaults(defineProps<{
 }>(), { surface: 'desktop' })
 const emit = defineEmits<{ close: []; back: [] }>()
 const backdrop = ref<HTMLElement | null>(null)
-const closeButton = ref<HTMLButtonElement | null>(null)
+const closeButton = ref<InstanceType<typeof Button> | null>(null)
 const icon = computed(() => businessIconFor(props.typeIcon))
 const chipKey = computed(() => tagCategoryKey(props.chipCategory))
 const chipStyle = computed(() => (chipKey.value
@@ -41,7 +42,7 @@ function close() {
 }
 
 // 焦点进出、背景 inert、Tab 循环、Escape 关闭与焦点归还统一由 useModalFocus 负责。
-useModalFocus({ open: () => props.visible, container: backdrop, initialFocus: closeButton, onEscape: close })
+useModalFocus({ open: () => props.visible, container: backdrop, initialFocus: computed(() => closeButton.value?.$el ?? null), onEscape: close })
 
 watch(() => props.visible, (visible) => {
   if (visible) {
@@ -63,8 +64,8 @@ onBeforeUnmount(() => {
       <aside class="biz-detail-drawer" role="dialog" aria-modal="true" :aria-label="ariaLabel || title">
         <header class="biz-detail-head">
           <span class="biz-detail-grip" aria-hidden="true"></span>
-          <button v-if="backLabel" type="button" class="biz-detail-back" :aria-label="`返回 ${backLabel}`" @click="emit('back')"><ChevronLeft :size="16" aria-hidden="true" /><span>{{ backLabel }}</span></button>
-          <button ref="closeButton" type="button" class="biz-detail-close" aria-label="关闭" title="关闭" :disabled="closeDisabled" @click="close"><X :size="18" aria-hidden="true" /></button>
+          <Button variant="ghost" size="sm" v-if="backLabel" class="biz-detail-back" :icon-left="ChevronLeft" :aria-label="`返回 ${backLabel}`" @click="emit('back')">{{ backLabel }}</Button>
+          <Button variant="ghost" size="sm" ref="closeButton" class="biz-detail-close" aria-label="关闭" title="关闭" :disabled="closeDisabled" @click="close"><X :size="18" aria-hidden="true" /></Button>
           <div class="biz-detail-heading">
             <span v-if="icon" class="biz-detail-icon" aria-hidden="true"><component :is="icon" :size="18" /></span>
             <div class="biz-detail-heading__text">
@@ -104,7 +105,7 @@ onBeforeUnmount(() => {
 .biz-detail-grip{display:none}
 .biz-detail-type{color:var(--card-muted);font-size:var(--card-fs-caption);line-height:1.4}
 .biz-detail-back{display:inline-flex;align-items:center;gap:2px;justify-self:start;min-width:0;max-width:100%;min-height:28px;margin:-4px 0 0 -4px;padding:0 6px 0 0;border:0;background:transparent;color:var(--card-link);font:inherit;font-size:var(--card-fs-caption);cursor:pointer}
-.biz-detail-back span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.biz-detail-back:hover span{text-decoration:underline;text-underline-offset:3px}
+.biz-detail-back :deep(span){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.biz-detail-back:hover :deep(span){text-decoration:underline;text-underline-offset:3px}
 .biz-detail-close{position:absolute;top:12px;right:16px;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border:0;border-radius:var(--card-radius);background:transparent;color:var(--card-muted);cursor:pointer;transition:background var(--card-motion-fast) var(--card-ease),color var(--card-motion-fast) var(--card-ease)}
 .biz-detail-close:focus{outline:none}.biz-detail-close:focus-visible{outline:2px solid var(--card-line-strong);outline-offset:-2px}.biz-detail-close:hover:not(:disabled){background:var(--card-hover);color:var(--card-text)}.biz-detail-close:disabled{opacity:.5;cursor:wait}
 .biz-detail-heading{display:flex;align-items:flex-start;gap:12px;min-width:0}

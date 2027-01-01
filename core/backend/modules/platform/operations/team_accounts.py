@@ -43,7 +43,7 @@ PAGE_WRITE_ROLE = "BizHub 页面写账"
 QUERY_VIEWER_ROLE = "BizHub 只读查询"
 # ERPNext 自动给的角色，不算岗位（读角色行时可能带上）。“Employee”是员工档案里填了登录账号时它给的。
 _AUTOMATIC_ROLES = frozenset({"All", "Guest", "Desk User", "Employee"})
-# 普通岗位（FINAL-PLAN 3.5 表）：键 → (岗位名, 精确角色集合)。录单三岗和财务可以兼任（小公司常一人兼两样）；只读、电视号只能单独一个角色。
+# 普通岗位（FINAL-PLAN 3.5 表）：键 → (岗位名, 首次建包的角色, 岗位说明)。录单三岗和财务可以兼任（小公司常一人兼两样）；只读、电视号只能单独一个角色。
 # 财务（#4795）：网页门口认“BizHub 财务”，能记哪些账用 ERPNext 自带的“会计”，点得动入账按钮靠“页面写账”。
 # 不用“会计经理”：它能进账本后台、改公司和账务设置，那是老板的事。
 # 电视号必须单角色“BizHub 只读查看”：后端只在角色恰好等于它时才当大屏账号（auth.py dashboard_only）。
@@ -96,15 +96,6 @@ def post_for_roles(roles: frozenset[str]) -> list[str] | None:
     return None
 
 
-def roles_for_posts(posts: list[str]) -> frozenset[str]:
-    keys = list(dict.fromkeys(posts))
-    if not keys or any(key not in POSTS for key in keys):
-        raise TeamRefused("请选择一个普通岗位", 422)
-    if len(keys) > 1 and any(key not in _COMBINABLE_POSTS for key in keys):
-        raise TeamRefused("只读查看员、电视大屏号不能和别的岗位兼任", 422)
-    return frozenset().union(*(POSTS[key][1] for key in keys))
-
-
 def lock_reason(doc: Mapping[str, Any], me: str) -> str | None:
     """团队页不许动这个账号的原因；None＝可以停用/启用、改登录名、重置密码（FINAL-PLAN 3.5 绝对禁改名单）。"""
     name = str(doc.get("name") or "")
@@ -125,10 +116,24 @@ def lock_reason(doc: Mapping[str, Any], me: str) -> str | None:
     return None
 
 
+def _profiles(doc: Mapping[str, Any]) -> set[str]:
+    names = {row["role_profile"] for row in doc.get("role_profiles") or []}
+    if doc.get("role_profile_name"):
+        names.add(doc["role_profile_name"])
+    return names
+
+
+def _member_posts(doc: Mapping[str, Any]) -> list[str] | None:
+    if not (names := _profiles(doc)):
+        return post_for_roles(_roles_of(doc))
+    posts = [key for key, (name, _, _) in POSTS.items() if name in names]
+    return posts if len(posts) == len(names) else None
+
+
 def member_row(doc: Mapping[str, Any], me: str) -> dict[str, Any]:
     roles = _roles_of(doc)
     reason = lock_reason(doc, me)
-    posts = None if reason or doc.get("role_profiles") else post_for_roles(roles)
+    posts = None if reason else _member_posts(doc)
     return {
         "name": str(doc.get("name") or ""),
         "full_name": str(doc.get("full_name") or doc.get("first_name") or doc.get("name") or ""),
@@ -219,9 +224,11 @@ async def _members(erp, me: str) -> list[dict]:
     roles: dict[str, list[dict]] = {}
     for row in role_rows:
         roles.setdefault(row["parent"], []).append({"role": row["role"]})
-    profiles = {row["parent"] for row in profile_rows}
+    profiles: dict[str, list[dict]] = {}
+    for row in profile_rows:
+        profiles.setdefault(row["parent"], []).append(row)
     return [member_row({**user, "roles": roles.get(user["name"], []),
-                        "role_profiles": user["name"] in profiles or bool(user.get("role_profile_name"))}, me)
+                        "role_profiles": profiles.get(user["name"], [])}, me)
             for user in users]
 
 
@@ -275,20 +282,56 @@ async def _entry_roles_status(erp) -> dict:
             "cost_pending": bool(preview["cost_setters"] or any(op.get("permlevel") == 1 for op in preview["operations"]))}
 
 
-async def _open_posts(erp, roles: frozenset[str]) -> None:
-    """要给人的岗位角色都得在、权限都得开通。财务角色缺了就用老板本人的登录当场开通：
-    为什么不并进“开通录单角色”：并进去后，老客户升级完录单三岗会先变成“没开通”，得再点一次才能接着用。"""
+async def _open_posts(erp, posts: list[str], *, preview=False) -> tuple[list[dict], set[str]]:
+    """角色以账本现有岗位包为准，确认前只读，不开角色、不写包。"""
     from .public import opening_setup
 
-    if FINANCE_ROLE in roles:
+    keys = list(dict.fromkeys(posts))
+    if not keys or any(key not in POSTS for key in keys):
+        raise TeamRefused("请选择一个普通岗位", 422)
+    if len(keys) > 1 and any(key not in _COMBINABLE_POSTS for key in keys):
+        raise TeamRefused("只读查看员、电视大屏号不能和别的岗位兼任", 422)
+    if not preview and "finance" in keys:
         result = await opening_setup.finance_role_apply(erp)
         if result["problems"]:
             raise TeamRefused("财务岗位的权限没有开通成：" + "；".join(result["problems"]))
-    for role in roles:
-        if not await _role_exists(erp, role):
-            raise TeamRefused(f"本站还没有「{role}」这个岗位角色，请先点“准备录单岗位”，或在账本后台建好")
-    if roles & set(ENTRY_ROLES) and (await _entry_roles_status(erp))["status"] != "already_done":
-        raise TeamRefused("录单角色权限还没开通完，请先点“准备录单岗位”")
+    roles: set[str] = set()
+    profiles = []
+    for key in keys:
+        name, defaults, _ = POSTS[key]
+        actual = await opening_setup.prepare_profile(erp, name, defaults, preview=preview)
+        protected = _privileged_roles() | MACHINE_ROLES
+        if key == "finance" and FINANCE_ROLE in actual:
+            protected -= {PAGE_WRITE_ROLE}
+        if not actual or actual & protected:
+            raise TeamRefused(f"「{name}」没有角色或含管理、程序权限，请在账本后台核对")
+        if (key == "screen_viewer") != (ERPNEXT_VIEWER_ROLE in actual) or (key == "screen_viewer" and actual != defaults):
+            raise TeamRefused("电视大屏号只能有大屏只读权限")
+        roles.update(actual)
+        profiles.append({"role_profile": name})
+    if not preview:
+        for role in roles:
+            if not await _role_exists(erp, role):
+                raise TeamRefused(f"本站还没有可用的「{role}」角色，请先在账本后台核对")
+        if roles.intersection(ENTRY_ROLES) and (await _entry_roles_status(erp))["status"] != "already_done":
+            raise TeamRefused("录单角色权限还没开通完，请先点“准备录单岗位”")
+    return profiles, roles
+
+
+def _matches(doc, profiles, roles):
+    return (_profiles(doc) == {row["role_profile"] for row in profiles}
+            and {r["role"] for r in doc.get("roles", [])} == roles
+            and (ERPNEXT_VIEWER_ROLE not in roles or doc.get("user_type") == "Website User"))
+
+
+def _role_changes(roles):
+    # 只在整岗增加或移除时用岗位说明；部分变动、包外权限逐条显示账本角色名。
+    changes = []
+    for label, defaults, what in POSTS.values():
+        if defaults <= roles:
+            changes.append(f"{label}（{what}）")
+            roles = roles - defaults
+    return changes + sorted(roles)
 
 
 async def _role_exists(erp, role: str) -> bool:
@@ -384,18 +427,18 @@ async def team_create_member(payload: CreateMemberIn, request: Request, claims=D
         raise HTTPException(422, "邮箱格式不对")
     async with _admin_session(claims, request, write=True, phone=True) as erp:
         username = _check_username(payload.username.lower())
-        roles = roles_for_posts(payload.posts)
         site = str(settings.erpnext_site or "").strip()
         name = email or (f"{username}@{site}" if site else "")
         if not name:
             raise TeamRefused("本站没配站点地址，请填写员工邮箱", 422)
-        await _open_posts(erp, roles)
+        profiles, roles = await _open_posts(erp, payload.posts)
+        roles.difference_update({"Employee", "Employee Self Service"})
         if await _username_taken(erp, username) or await _username_taken(erp, name):
             raise TeamRefused("这个登录用户名或邮箱已经有人用了，请换一个")
         doc: dict[str, Any] = {
             "email": name, "first_name": payload.full_name, "username": username, "enabled": 0, "language": "zh",
             "send_welcome_email": 0, "new_password": payload.password,
-            "roles": [{"role": role} for role in sorted(roles)], "role_profiles": [],
+            "role_profiles": profiles,
         }
         if ERPNEXT_VIEWER_ROLE in roles:
             doc["simultaneous_sessions"] = SCREEN_SESSIONS
@@ -404,7 +447,7 @@ async def team_create_member(payload: CreateMemberIn, request: Request, claims=D
         problems = []
         if created.get("username") != username:
             problems.append("登录用户名没有存上（可能和别的账号重名）")
-        if _roles_of(created) != roles or created.get("role_profiles"):
+        if not _matches(created, profiles, roles):
             problems.append("岗位角色和所选的不一致")
         if "api_key" not in created or created.get("api_key"):
             problems.append("无法确认账号没有挂接口钥匙")
@@ -430,12 +473,16 @@ class UpdateMemberIn(BaseModel):
     modified: str = Field(min_length=1, max_length=40)
     username: str | None = Field(default=None, max_length=31)
     posts: list[str] | None = Field(default=None, max_length=4)
+    preview: bool = False
+    expected_preview_hash: str = Field(default="", max_length=64)
 
 
 @router.post("/update")
 async def team_update_member(payload: UpdateMemberIn, request: Request, claims=Depends(require_auth)):
-    """改登录名或换普通岗位。只有角色正好是普通岗位、没挂角色模板的账号才能换岗；别的账号岗位只读。"""
+    """改登录名或换普通岗位。普通岗位和岗位包一致的账号、未挂包的普通老账号才能换岗；别的账号岗位只读。"""
     me = str(claims["erpnext_user"])
+    if payload.preview and (payload.posts is None or payload.username is not None):
+        raise HTTPException(422, "只能预览岗位变动")
     if payload.username is None and payload.posts is None:
         raise HTTPException(422, "没有要改的内容")
     async with _admin_session(claims, request, write=True) as erp:
@@ -452,13 +499,22 @@ async def team_update_member(payload: UpdateMemberIn, request: Request, claims=D
         if payload.posts is not None:
             if not settings.team_self_service_enabled:
                 raise TeamRefused("本站岗位由管理员在账本后台维护", 403)
-            if doc.get("role_profiles") or doc.get("role_profile_name") or post_for_roles(_roles_of(doc)) is None:
+            if not _member_posts(doc):
                 raise TeamRefused("这个账号是自定义权限，请在账本后台维护岗位", 403)
-            roles = roles_for_posts(payload.posts)
-            await _open_posts(erp, roles)
-            if roles != _roles_of(doc):
-                kept = {row.get("role") for row in doc.get("roles") or []} & {"Employee"}  # 换岗不丢员工档案给的角色
-                values["roles"] = [{"role": role} for role in sorted(roles | kept)]
+            if not payload.preview and not payload.expected_preview_hash:
+                raise TeamRefused("请先核对岗位权限再确认")
+            profiles, roles = await _open_posts(erp, payload.posts, preview=payload.preview)
+            current = {r["role"] for r in doc.get("roles", [])}
+            if "Employee" not in current:
+                roles.difference_update({"Employee", "Employee Self Service"})
+            proof = _proof(claims, [doc["name"], doc["modified"], profiles, sorted(current), sorted(roles)])
+            if payload.preview:
+                return {"removed": _role_changes(current - roles), "added": _role_changes(roles - current),
+                        "preview_hash": proof, "legacy": not _profiles(doc)}
+            if not hmac.compare_digest(payload.expected_preview_hash, proof):
+                raise TeamRefused("岗位权限有变化，请重新预览")
+            if not _matches(doc, profiles, roles):
+                values["role_profiles"] = profiles
                 if ERPNEXT_VIEWER_ROLE in roles | _roles_of(doc):
                     # 换成电视号要放开 5 台同时在线；从电视号换走回到上游默认 2。
                     values["simultaneous_sessions"] = SCREEN_SESSIONS if ERPNEXT_VIEWER_ROLE in roles else 2
@@ -468,7 +524,7 @@ async def team_update_member(payload: UpdateMemberIn, request: Request, claims=D
         after = await _live_user(erp, payload.name)
         if username is not None and after.get("username") != username:
             raise TeamRefused("登录用户名没有改成，可能和别的账号重复，请刷新核对")
-        if roles is not None and _roles_of(after) != roles:
+        if roles is not None and not _matches(after, profiles, roles):
             raise TeamRefused("岗位没有按所选改成，请刷新核对")
     return {"status": "updated", "member": member_row(after, me)}
 

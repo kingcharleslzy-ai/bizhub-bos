@@ -178,7 +178,7 @@ async def supersede_stale_unfinished_source_clusters(
     code_version: str | None = None,
     now: datetime | None = None,
 ) -> int:
-    """各识别代理每轮开头的过期补跑（群消息代理和高义邮件共用这一处）。
+    """各识别代理每轮开头的过期补跑（群消息代理和邮件代理共用这一处）。
 
     只改 ERPNext 读单批次（当场比对再写），小库什么都不写，所以不开小库写锁、不提交小库。"""
 

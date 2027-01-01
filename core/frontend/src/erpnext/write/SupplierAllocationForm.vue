@@ -7,7 +7,7 @@ import { erpnextBoot } from '../session'
 import { siteToday, useModesOfPayment } from '@/erpnext/documents'
 import { purchaseLabel, rankPurchaseCandidates, usePurchaseCandidates, vatNumber, type PurchaseRow, type VatInvoiceRow, type PaymentRow } from '../procurement'
 import { formatDecimalMoney as money } from '@/utils/salesDisplay'
-import { payBasis, positiveAllocations, type MoneyAction } from './gate'
+import { payBasis, allocatePayment, positiveAllocations, type MoneyAction } from './gate'
 import WritePanel from './WritePanel.vue'
 import AllocationRows, { allocationErrors } from './AllocationRows.vue'
 import { useFormGuard, vClamp } from '@/utils/formGuard'
@@ -98,14 +98,15 @@ const summary = computed(() => {
     : creating ? `给${props.supplierName}补付款 ${money(available.value)} 元` : `这笔付款 ${money(available.value)} 元`
   return `${head}，挂接 ${allocations.value.length} 张采购应付单，共 ${money(total.value)} 元。`
 })
-const action = computed<MoneyAction>(() => ({
-  method: creating ? 'procurement_money.pay_supplier' : vat ? 'procurement_money.set_vat_allocations' : 'procurement_money.set_payment_allocations',
+const action = computed<MoneyAction>(() => props.payment
+  ? allocatePayment(props.payment, 'purchase_payment_allocations', allocations.value) : ({
+  method: creating ? 'procurement_money.pay_supplier' : 'procurement_money.set_vat_allocations',
   payload: {
     allocations: allocations.value,
     ...(creating ? { supplier: props.supplier, posting_date: date.value, amount: available.value,
       ...(mode.value ? { mode_of_payment: mode.value } : {}), ...(reference.value ? { reference_no: reference.value } : {}),
       ...payBasis(allocationRows.value, allocations.value) }
-      : vat ? { vat_invoice: props.vat } : { payment_entry: props.payment }),
+      : { vat_invoice: props.vat }),
   },
 }))
 

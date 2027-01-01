@@ -19,9 +19,8 @@ import AttentionMessageEvidence from './AttentionMessageEvidence.vue'
 import AttentionReference from './AttentionReference.vue'
 import AttentionReviewEntry from './AttentionReviewEntry.vue'
 import HandOver from './HandOver.vue'
-import { bookable, dutyReceiver, holderOf, tellDuty } from '@/erpnext/handover'
+import { holderOf, tellDuty } from '@/erpnext/handover'
 import { DIRECT_INTAKE_DECLARED } from '@/erpnext/directIntake'
-import { recordTypeName } from '../wechat-workbench/workbenchUtils'
 import EventCard from '../event/EventCard.vue'
 import { eventFromAttention } from '@/erpnext/eventCard'
 import { useAttentionSourceOrigin } from '@/erpnext/sourceOrigin'
@@ -30,12 +29,12 @@ import UiSplit from '@/components/ui/UiSplit.vue'
 import { RefreshCw } from '@lucide/vue'
 import UiPageHeader from '../ui/UiPageHeader.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
-import { ensureErpnextSession } from '@/erpnext/session'
+import { ensureErpnextSession, pageWrite } from '@/erpnext/session'
 import { hasPermission } from '@/stores/auth'
-import { markedJson, siteToday, usePeople } from '@/erpnext/documents'
+import { siteToday, usePeople } from '@/erpnext/documents'
 import {
-  DUTY_STALL_LIMIT, OTHER_MODULE, STILL_ASKED, actionError, attentionModules, devHandoffLabel, executeAttentionAction, groupTodos, isCrystalId, isMissingWaybill, linkedDocumentsOf,
-  attentionLine, messageSourceOf, moduleLabel, modulesOf, nativeActionKey, ownStepOf, ownerCloses, questionBody, readable, reviewActionOf, reviewQuestions, useAttentionTimeline, useDutyReview, useHistoryTodos, useSelfChanges,
+  DUTY_STALL_LIMIT, OTHER_MODULE, actionError, attentionModules, devHandoffLabel, executeAttentionAction, groupTodos, isCrystalId, isMissingWaybill, linkedDocumentsOf,
+  attentionLine, messageSourceOf, moduleLabel, modulesOf, nativeActionKey, ownStepOf, ownerCloses, questionBody, reviewActionOf, useAttentionTimeline, useDutyReview, useHistoryTodos, useSelfChanges,
   ATTENTION_LABELS, useSharedAttentionBoard, type AttentionItem, type AttentionTab, type Asking, type DutyWork,
 } from '@/erpnext/attention'
 
@@ -294,20 +293,6 @@ const people = usePeople(() => selected.value?.assignees || [])
 // 右边那张事件卡（六行写法照 erpnext/eventCard.ts）：说明只有一行的，经过取待办下的评论。
 // 这件事是哪条消息变成的（挂的往来记录，或说明原文里的消息号）：卡里“来源”一行摆原消息证据卡，不再单列“看原消息”链接。
 const dutyReview = useDutyReview(() => selected.value)
-// 快捷确认用眼前这张待审的原问和版本，值班台转来的也不能拿外层任务的时间代替。
-const shownReview = computed(() => {
-  const row = selected.value?.scope === 'duty' ? dutyReview.value?.row : selected.value?.rows[0]
-  const review = markedJson(row?.description || '', /data-bizhub-review="([^"]*)"/)
-  const suggestion = recordTypeName(String(review?.suggested_type || review?.decision_type || ''), '')
-  let question = ''
-  try {
-    const risks = JSON.parse(review?.suggested_data_json || '{}').risks
-    if (risks?.length === 1) question = risks[0]?.observed_value?.say || ''
-  } catch { /* 旧单只有读单建议 */ }
-  // 写了解释的，解释就在上面；没写的一条疑点列一句，不然看不到现在问的是什么（#5335）。
-  const questions = question ? [question] : dutyReview.value?.reason ? [] : reviewQuestions(row)
-  return { modified: row?.modified, suggestion, question, questions }
-})
 const attentionSource = useAttentionSourceOrigin(() => selected.value, () => dutyReview.value?.communication)
 const messageSource = computed(() => selected.value && (messageSourceOf(selected.value)
   || (dutyReview.value?.communication ? { name: dutyReview.value.communication } : null)))
@@ -315,8 +300,7 @@ const messageKey = computed(() => JSON.stringify(messageSource.value))
 const card = computed(() => {
   if (!selected.value) return null
   const model = eventFromAttention(selected.value, timeline.records.value)
-  if (dutyReview.value?.reason) model.why = dutyReview.value.reason
-  else if (dutyReceiver.value && selected.value.review) model.why = '' // 待审下的第一句是老板交出去时说的话，不是为什么要他看
+  if (reviewAction.value && selected.value.status === 'Open') model.why = ''
   if (messageSource.value && model.source?.link) {
     model.source = model.source.text === '原来那条消息' ? null : { text: model.source.text }
   }
@@ -412,37 +396,6 @@ async function say(item: AttentionItem, text: string, done: string, asking?: Ask
       failed.value = true
       message.value = actionError(reason) || '没记上，请再试一次。'
     }
-  } finally {
-    busy.value = false
-  }
-}
-
-async function settleReview(item: AttentionItem, actionId: string) {
-  const action = reviewActionOf(item)
-  if (!action || busy.value) return
-  busy.value = true
-  message.value = ''
-  messageItem.value = item.key
-  failed.value = false
-  try {
-    const result = await executeAttentionAction(action.key, actionId, undefined, undefined, shownReview.value.modified)
-    if (result?.status !== 'applied' || !(result.readback?.verified ?? result.readback?.formal_readback_verified)) {
-      if (result?.status === 'partial_resolution_recorded') {
-        // 先读回现在这一问，再说。
-        const read = await Promise.allSettled([dutyReview.value?.reload(), board.reload()])
-        message.value = read.some((one) => one.status === 'rejected') ? '还没入账。现在问的没读回来，请刷新后再看。' : STILL_ASKED
-        return
-      }
-      throw new Error(result?.reasons?.length ? `${result.reasons.map(readable).join('')}把缺的写一句交给记账员，补好就记。` : '账上没核到结果，这条还留着。')
-    }
-    settledReviews.value = new Set([...settledReviews.value, action.key])
-    toast.success(actionId === 'apply_as_is' ? '已入账，已核对正式记录。' : '已跳过，待审已结案。')
-    void board.reload().catch(() => {})
-  } catch (reason) {
-    failed.value = true
-    message.value = `“${actionId === 'apply_as_is' ? '按建议记' : '跳过不用记'}”没办成：${actionError(reason) || '请刷新后再试。'}`
-    if (selected.value?.key === item.key) void dutyReview.value?.reload()?.catch(() => {})
-    void board.reload().catch(() => {})
   } finally {
     busy.value = false
   }
@@ -626,6 +579,7 @@ onBeforeUnmount(() => {
             </template>
 
             <template #lead>
+              <AttentionReviewEntry v-if="reviewAction && selected.status === 'Open' && !historyMode && !current.asking" :key="reviewAction.key + selected.modified" :item-key="reviewAction.key" :readonly="holderOf(selected)?.duty" @settled="entrySettled(reviewAction.key)" />
               <section v-if="current.work" class="attention-workbench__work" aria-label="记账员在办">
                 <p class="attention-workbench__kicker">
                   <template v-if="current.work.state === 'working'">
@@ -636,13 +590,13 @@ onBeforeUnmount(() => {
                 </p>
                 <p v-if="current.work.text" class="attention-workbench__question">{{ current.work.text }}</p>
                 <p v-else class="attention-workbench__mute">记账员还没记进度。</p>
-                <Button variant="ghost" size="xs" @click="openCompose('reply')">自己写一句交代</Button>
+                <Button v-if="pageWrite" variant="ghost" size="xs" @click="openCompose('reply')">自己写一句交代</Button>
               </section>
 
               <section v-if="current.asking" class="attention-workbench__ask" aria-label="记账员问你">
                 <p class="attention-workbench__kicker">记账员问你 · {{ shortTime(current.asking.at) }}</p>
                 <p class="attention-workbench__question">{{ questionBody(selected, current.asking) }}</p>
-                <AskingAnswers :options="current.asking.suggestions" :disabled="busy" @pick="pickSuggestion" />
+                <AskingAnswers v-if="pageWrite" :options="current.asking.suggestions" :disabled="busy" @pick="pickSuggestion" />
               </section>
             </template>
 
@@ -664,13 +618,7 @@ onBeforeUnmount(() => {
               <AttentionMessageEvidence :key="messageKey" :source="messageSource" :pick="DIRECT_INTAKE_DECLARED && selected.review ? selected.reason : ''" @documents="messageDocs = $event" />
             </template>
 
-            <template v-if="selected.status === 'Open' && !historyMode" #actions>
-              <AttentionReviewEntry v-if="reviewAction && bookable(selected, current.asking)" :key="reviewAction.key" :item-key="reviewAction.key" @settled="entrySettled(reviewAction.key)" />
-              <div v-else-if="reviewAction && !holderOf(selected)?.duty" class="attention-workbench__reply">
-                <p v-for="question in shownReview.questions" :key="question">{{ question }}</p>
-                <Button variant="solid" size="md" :disabled="busy" @click="settleReview(selected, 'apply_as_is')">{{ shownReview.question ? '按原样入账' : shownReview.suggestion ? `按建议记成“${shownReview.suggestion}”` : '确认按建议入账' }}</Button>
-                <Button variant="outline" size="md" :disabled="busy" @click="settleReview(selected, reviewAction.skip)">{{ shownReview.question ? '不入账' : '跳过不用记' }}</Button>
-              </div>
+            <template v-if="pageWrite && selected.status === 'Open' && !historyMode" #actions>
               <p v-if="current.work?.state !== 'paused' && stall >= DUTY_STALL_LIMIT" class="attention-workbench__stall" role="status">
                 记账员查了几次还定不下来，先停下了。上面缺的你知道就写一句，它接着办；看得准也可以直接点。
               </p>

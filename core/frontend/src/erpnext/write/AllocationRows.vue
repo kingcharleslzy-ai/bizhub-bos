@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 import { ErrorMessage, TextInput } from 'frappe-ui'
 import { ref } from 'vue'
 import { fmtAmount, fmtMoney, formatDecimalMoney } from '@/utils/salesDisplay'
@@ -82,9 +83,7 @@ export function allocationErrors(candidates: Candidate[], amounts: Record<string
     </li>
   </ul>
   <template v-else-if="view === 'sales'">
-    <table v-if="candidates.length">
-      <thead><tr><th>{{ targetLabel || '销售单' }}</th><th v-if="roomLabel">{{ roomLabel }}</th><th>挂接金额</th></tr></thead>
-      <tbody>
+    <DataViewTable v-if="candidates.length" :headers="[targetLabel || '销售单', roomLabel ? roomLabel : null, '挂接金额']">
         <tr v-for="row in candidates" :key="row.key">
           <td>{{ row.text }}</td>
           <td v-if="roomLabel"><button v-if="row.room != null && fillable(row)" type="button" class="allocation-fill" :title="`填满 ${formatDecimalMoney(rowMax(row))}`" @click="fill(row)">{{ formatDecimalMoney(row.room) }}</button>
@@ -93,8 +92,7 @@ export function allocationErrors(candidates: Candidate[], amounts: Record<string
             <small v-if="clamped?.key === row.key" class="allocation-clamped" role="status">已按上限填入</small>
             <ErrorMessage v-if="guard" :id="guard.id(`alloc:${row.key}`)" :message="guard.message(`alloc:${row.key}`)" /></td>
         </tr>
-      </tbody>
-    </table>
+    </DataViewTable>
   </template>
   <template v-else-if="view === 'supplier'">
     <div v-for="row in candidates" :key="row.key" v-clamp="clampOf(row)" class="allocation">

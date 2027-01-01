@@ -6,7 +6,7 @@ from decimal import Decimal
 import frappe
 from frappe.utils import getdate, today
 
-from bizhub_erp.subcontracting import coating_transit
+from bizhub_erp.subcontracting import _read_rows, coating_transit
 
 ORDER = "Subcontracting Order"
 ENTRY = "Stock Entry"
@@ -18,16 +18,6 @@ BORROW_RETURN, BORROW_LOSS = "抵还原借入", "原抵还结算所记实损"
 
 def _number(value):
     return Decimal(str(value or 0))
-
-
-def _read_rows(doctype, child, header_fields, line_fields, filters):
-    return frappe.get_list(
-        doctype,
-        fields=["name", *header_fields, *(f"`tab{child}`.`{field}` as `line_{field}`" for field in line_fields)],
-        filters=filters,
-        limit_page_length=0,
-        order_by=f"`tab{doctype}`.name asc, `tab{child}`.idx asc",
-    )
 
 
 def _by_parent(rows):
@@ -93,10 +83,11 @@ def execute(filters=None):
     order_filters = [*submitted, ["supplier_warehouse", "in", warehouses], ["transaction_date", "<=", through]]
     if filters.order:
         order_filters.append(["name", "=", filters.order])
-    order_items = _by_parent(_read_rows(
-        ORDER, "Subcontracting Order Item", ["supplier_name", "transaction_date", "status"],
-        ["name", "item_code", "item_name", "qty", "stock_uom"], order_filters,
-    ))
+    # 先分摊整个仓的结存，再筛选单号，避免只查一张单时借到其他订单的货。
+    transit = {key: row for warehouse in warehouses
+               for key, row in coating_transit(filters.company, warehouse, as_of=through).items()
+               if not filters.order or row["order"].name == filters.order}
+    order_items = _by_parent(row["order"] for row in transit.values())
     borrowed = [] if filters.order else _borrow_settlements(filters.company, through, start, filters.item)
     if not order_items:
         return columns, borrowed
@@ -113,33 +104,6 @@ def execute(filters=None):
     billed = ({row.name: row.per_billed for row in frappe.get_list(
         "Purchase Order", fields=["name", "per_billed"], filters={"name": ["in", purchase_orders]}, limit_page_length=0,
     )} if purchase_orders and frappe.has_permission("Purchase Order", "read") else {})
-    by_order_filter = ["in", list(order_items)]
-    vouchers = [*submitted, ["posting_date", "<=", through]]
-    entry_lines = _read_rows(
-        ENTRY, "Stock Entry Detail",
-        ["posting_date", "posting_time", "subcontracting_order", "is_return", "stock_entry_type", "bizhub_stock_waybill", "remarks"],
-        ["name", "item_code", "item_name", "batch_no", "serial_and_batch_bundle", "transfer_qty",
-         "stock_uom", "s_warehouse", "t_warehouse", "sco_rm_detail"],
-        [*vouchers, ["subcontracting_order", *by_order_filter]],
-    )
-    receipt_lines = _read_rows(
-        RECEIPT, "Subcontracting Receipt Item", ["posting_date", "posting_time", "remarks"],
-        ["name", "item_code", "item_name", "batch_no", "serial_and_batch_bundle", "qty", "rejected_qty",
-         "received_qty", "process_loss_qty", "stock_uom", "subcontracting_order", "subcontracting_order_item",
-         # 收货进哪个仓、报废进哪个仓：页面逐张单列“进出”要用（12-08 真人验收 #3880 交回单进出栏是空的）。
-         "warehouse", "rejected_warehouse"],
-        [*vouchers, ["Subcontracting Receipt Item", "subcontracting_order", *by_order_filter]],
-    )
-
-    entries, receipts = defaultdict(list), defaultdict(list)
-    for line in entry_lines:
-        entries[line.subcontracting_order].append(line)
-    for line in receipt_lines:
-        receipts[line.line_subcontracting_order].append(line)
-    # 每张委外单还剩多少在外、回货里抵掉多少直发：用扩展包的共用读口（和收货过账同一份分配），报表不另算。
-    transit = {}
-    for warehouse in warehouses:
-        transit.update(coating_transit(filters.company, warehouse, as_of=through))
     direct_names = {name for line in transit.values() if not line.get("ambiguous_direct_shipments")
                     for name, qty in line.get("direct_shipments", {}).items() if qty > 0}
     direct_days = {row.name: getdate(row.posting_date) for row in frappe.get_list(
@@ -151,7 +115,9 @@ def execute(filters=None):
     result = []
     for name, items in order_items.items():
         head = items[0]
-        stock, received = entries[name], receipts[name]
+        lines = [transit[line.line_name] for line in items]
+        stock = lines[0]["stock"]
+        received = [detail for line in lines for detail in line["receipts"]]
         if start and getdate(head.transaction_date) < start and not any(
             getdate(line.posting_date) >= start for line in [*stock, *received]
         ):
@@ -160,7 +126,6 @@ def execute(filters=None):
         sent = [line for line in stock if line.line_sco_rm_detail in raw_names and not line.is_return]
         returned = [line for line in stock if line.line_sco_rm_detail in raw_names and line.is_return]
         ordered_qty = sum(_number(line.line_qty) for line in items)
-        lines = [transit.get(line.line_name) or {} for line in items]
         remaining = sum(_number(line.get("remaining_quantity")) for line in lines)
         offset = sum(_number(line.get("direct_ship_offset")) for line in lines)
         required_qty = sum(_number(line.line_required_qty) for line in raw_items[name])

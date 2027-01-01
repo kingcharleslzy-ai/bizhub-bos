@@ -4,7 +4,6 @@
     "kernel.runtime",
     "platform.agent_attention",
     "platform.evidence",
-    "platform.workflow",
     "trade_core"
   ],
   "metrics": [
@@ -58,11 +57,6 @@
         "entrypoint": "backend.modules.platform.agent_runtime.public:job_factory",
         "job_id": "sdk_stream_close",
         "runtime_ref": "create_task|backend/modules/platform/agent_runtime/sdk_runner.py|close_stream()"
-      },
-      {
-        "entrypoint": "backend.modules.platform.agent_runtime.public:job_factory",
-        "job_id": "review_case_explanation_backfill",
-        "runtime_ref": "create_task|backend/modules/platform/agent_runtime/review_case_explanation.py|backfill_review_case_explanations(agent_name=agent_name)"
       },
       {
         "entrypoint": "backend.modules.platform.agent_runtime.cloud_duty_worker:cloud_duty_desk_worker_loop",

@@ -172,7 +172,7 @@ def watch_until(rule_id: str = "", start: date | None = None) -> str:
     return max((start or today) + timedelta(days=days), today + timedelta(days=1)).isoformat()
 
 
-async def resolve_native_todo(key, *, outcome, note, opened_at=None, modified=None, until=None):
+async def resolve_native_todo(key, *, outcome, note, opened_at=None, modified=None, until=None, attribution=""):
     """Preview and apply the decision to the exact allocations the owner saw."""
     from .read_scope import allowed_read_modules
 
@@ -194,7 +194,7 @@ async def resolve_native_todo(key, *, outcome, note, opened_at=None, modified=No
     action = {"op": "resolve_todo", "key": key, "outcome": outcome, "note": note,
               "expected": {row["name"]: row["modified"] for row in target["rows"]},
               **({"date": until or watch_until()} if outcome == "watch" else {})}
-    await _ledger("apply_numbered_todo_resolution")(action)
+    await _ledger("apply_numbered_todo_resolution")(action, attribution)
     # 本进程刚改了待办：给人看的队列下次现算（kernel read_snapshot 的口径）。
     from backend.kernel.runtime.public import forget_snapshots
 
