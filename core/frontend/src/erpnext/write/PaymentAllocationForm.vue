@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Checkbox, Combobox, ErrorMessage, Select, TextInput } from 'frappe-ui'
 import UiDateField from '@/components/ui/UiDateField.vue'
 import { computed, reactive, ref } from 'vue'
 import { fmtAmount } from '@/utils/salesDisplay'
@@ -8,8 +9,8 @@ import { useDesktopList, useModesOfPayment, siteToday } from '@/erpnext/document
 import { erpnextBoot } from '../session'
 import AllocationRows, { allocationErrors } from './AllocationRows.vue'
 import WritePanel from './WritePanel.vue'
-import FieldError from '@/components/ui/FieldError.vue'
 import { useFormGuard, vClamp } from '@/utils/formGuard'
+import { returnFocus } from '@/utils/returnFocus'
 import { payBasis, positiveAllocations, type MoneyAction } from './gate'
 
 const props = defineProps<{ payment?: PaymentRow; supplier?: string }>()
@@ -17,16 +18,16 @@ const emit = defineEmits<{ close: []; saved: [] }>()
 const supplier = ref(props.payment?.party || props.supplier || '')
 const suppliers = props.payment ? null : useSuppliers('fresh', () => supplier.value)
 const date = ref(siteToday())
-const amount = ref<number | string>('')
+const amount = ref('')
 const mode = ref('')
 const reference = ref('')
-const amounts = reactive<Record<string, number | string>>({})
+const amounts = reactive<Record<string, string>>({})
 const current = new Map<string, number>()
 for (const row of props.payment?.references || []) {
   if (row.reference_doctype !== 'Purchase Invoice') continue
   current.set(row.reference_name, (current.get(row.reference_name) || 0) + Number(row.allocated_amount))
 }
-for (const [name, value] of current) amounts[name] = value
+for (const [name, value] of current) amounts[name] = String(value)
 
 // 办事前现场核对：只读正式账上同一供应商此刻还欠的应付单，以及原来挂着的单。
 const invoices = usePurchaseCandidates(
@@ -37,7 +38,9 @@ const linked = current.size ? useDesktopList<PurchaseRow>({
 }) : null
 // 办事前现场核对：付款方式取原生主数据。
 const modes = props.payment ? null : useModesOfPayment(true)
-function changeSupplier() {
+function changeSupplier(next: string) {
+  if (next === supplier.value) return
+  supplier.value = next
   for (const name of Object.keys(amounts)) delete amounts[name]
   void invoices.reload()
 }
@@ -86,20 +89,16 @@ const action = computed<MoneyAction | null>(() => {
     @close="emit('close')" @saved="emit('saved')">
     <template v-if="!payment && suppliers && modes">
       <ReadBlock :reads="suppliers" label="供应商">
-        <label>供应商 <select v-model="supplier" v-bind="guard.bind('supplier')" @change="changeSupplier"><option value="">请选择</option>
-          <option v-for="row in suppliers.data" :key="row.name" :value="row.name">{{ row.supplier_name }}</option>
-        </select><FieldError :guard="guard" name="supplier" /></label>
-        <label v-if="suppliers.hasDormant" class="purchase-check"><input v-model="suppliers.showDormant" type="checkbox"> 包含近两年无交易的供应商</label>
+        <label v-bind="guard.bind('supplier')">供应商 <Combobox trigger="button" @update:open="returnFocus" size="md" variant="outline" :model-value="supplier || null" placeholder="请选择" empty-text="没有这家"
+          :options="(suppliers.data || []).map((row) => ({ value: row.name, label: row.supplier_name }))" @update:model-value="changeSupplier(String($event || ''))" /><ErrorMessage :id="guard.id('supplier')" :message="guard.message('supplier')" /></label>
+        <Checkbox v-if="suppliers.hasDormant" v-model="suppliers.showDormant" label="包含近两年无交易的供应商" />
       </ReadBlock>
       <div class="purchase-fields">
-        <label>付款日期 <UiDateField v-model="date" v-bind="guard.bind('date')" /><FieldError :guard="guard" name="date" /></label>
-        <label>付款金额 <input v-model.number="amount" v-clamp="{ min: 0 }" type="number" min="0" step="0.01" v-bind="guard.bind('amount')"><FieldError :guard="guard" name="amount" /></label>
-        <label>对方流水号 <input v-model="reference"></label>
+        <label>付款日期 <UiDateField v-model="date" v-bind="guard.bind('date')" /><ErrorMessage :id="guard.id('date')" :message="guard.message('date')" /></label>
+        <label v-clamp="{ min: 0 }">付款金额 <TextInput size="md" variant="outline" v-model="amount" type="number" min="0" step="0.01" v-bind="guard.bind('amount')" /><ErrorMessage :id="guard.id('amount')" :message="guard.message('amount')" /></label>
+        <label>对方流水号 <TextInput size="md" variant="outline" v-model="reference" /></label>
         <ReadBlock :reads="modes" label="付款方式">
-          <label>付款方式 <select v-model="mode">
-            <option value="">未填</option>
-            <option v-for="row in modes.data" :key="row.name">{{ row.name }}</option>
-          </select></label>
+          <label>付款方式 <Select v-model="mode" size="md" variant="outline" placeholder="未填" :options="[{ value: '', label: '未填' }, ...(modes.data || []).map((row) => row.name)]" /></label>
         </ReadBlock>
       </div>
     </template>
@@ -107,7 +106,7 @@ const action = computed<MoneyAction | null>(() => {
       <p v-if="payment">付款 {{ fmtAmount(payment.paid_amount) }} · 未分配 {{ fmtAmount(payment.unallocated_amount) }}</p>
       <p v-if="!candidates.length">没有可分配的采购应付单。</p>
       <AllocationRows v-else v-model="amounts" :candidates="candidates" room-label="最多可挂" :budget="budget" :guard="guard" />
-      <FieldError :guard="guard" name="allocations" />
+      <ErrorMessage :id="guard.id('allocations')" :message="guard.message('allocations')" />
     </ReadBlock>
   </WritePanel>
 </template>

@@ -200,19 +200,31 @@
 
 /*
  * 官方零件（frappe-ui）的颜色名指到上面的设计变量：官方零件和我们的页面用同一套灰和黑白。
- * 上面的变量浅深两套会自己切换，所以这里一段就够；只指官方零件会用到的灰阶，彩色色系照官方。
+ * 上面的变量浅深两套会自己切换，所以这里一段就够；手机壳另有一套灰，也在这里一起指。
+ * 彩色只指小标签用的底（-2）和字（-7）两档，对到六种含义；其余彩色照官方。
  */
 :root,
-:root[data-theme='dark'] {
+:root[data-theme='dark'],
+:root .mobile-surface {
+  --surface-blue-2: var(--ds-plan-bg);
+  --ink-blue-7: var(--ds-plan);
+  --surface-green-2: var(--ds-success-bg);
+  --ink-green-7: var(--ds-success);
+  --surface-amber-2: var(--ds-warn-bg);
+  --ink-amber-7: var(--ds-warn);
+  --surface-red-2: var(--ds-danger-bg);
+  --ink-red-7: var(--ds-danger);
+  --surface-violet-2: var(--ds-watch-bg);
+  --ink-violet-7: var(--ds-watch);
   --surface-base: var(--ds-card);
   --surface-white: var(--ds-card);
   --surface-elevation-1: var(--ds-card);
   --surface-elevation-2: var(--ds-card);
-  --surface-elevation-3: var(--ds-card);
+  --surface-elevation-3: var(--ds-tab-on, var(--ds-accent)); /* 分段里选中那格：浅色黑底、深色白底 */
   --surface-modal: var(--ds-card);
   --surface-sidebar: var(--ds-sidebar);
   --surface-gray-1: var(--ds-bg);
-  --surface-gray-2: var(--ds-card-soft);
+  --surface-gray-2: var(--ds-button-soft, var(--ds-card-soft));
   --surface-gray-3: var(--ds-line);
   --surface-gray-4: var(--ds-line-strong);
   --surface-gray-5: var(--ds-line-strong);
@@ -243,15 +255,19 @@
   --outline-elevation-1: var(--ds-line);
   --outline-elevation-2: var(--ds-line-strong);
 }
+[data-slot='tab-button'][data-state='active'] { --ink-gray-8: var(--ds-tab-on-text, var(--ds-accent-contrast)); }
 
 /* 手机壳和同一主题下的门户。账页、原件和抽屉永远实底。 */
 .mobile-surface {
   --ds-bg: #f2f2f7;
   --ds-card: #fff;
   --ds-card-soft: #f2f2f7;
+  --ds-tab-on: var(--ds-card);
+  --ds-tab-on-text: var(--ds-link);
+  --ds-button-soft: var(--ds-selected); /* 灰按钮、灰标签要比页面底深一档，直接放在页面上才看得见 */
   --ds-text: #1c1c1e;
-  --ds-secondary: #67676c;
-  --ds-muted: #67676c;
+  --ds-secondary: #626267;
+  --ds-muted: #626267;
   --ds-line: #e5e5ea;
   --ds-line-strong: #c7c7cc;
   --ds-link: #005fc7;
@@ -302,8 +318,7 @@
   --ds-bg: #000; --ds-card: #1c1c1e; --ds-card-soft: #2c2c2e; --ds-selected: #3a3a3c;
   --ds-text: #fff; --ds-muted: #c7c7cc; --ds-secondary: #c7c7cc;
   --ds-line: #38383a; --ds-line-strong: #666669; --ds-link: #7ab9ff;
-  --ds-accent-contrast: #000; --m-title: #fff; --m-solid-edge: #98989d; --m-overdue: #ff908a;
-  --m-blue: #7ab9ff;
+  --ds-accent-contrast: #000; --m-blue: #7ab9ff; --m-title: #fff; --m-solid-edge: #98989d; --m-overdue: #ff908a;
 }
 .mobile-surface.m-keyboard { --m-clear: 8px; }
 .mobile-surface .m-glass { position: relative; border: 0; border-radius: 999px; background: var(--ds-card); box-shadow: 0 0 0 1px var(--m-solid-edge); }
@@ -331,7 +346,7 @@
   .mobile-surface :is(.m-glass,.m-lens)::before { display: none; }
 }
 @media (forced-colors: active) {
-  .mobile-surface { --ds-card: Canvas; --ds-text: CanvasText; --m-solid-edge: CanvasText; --ds-link: Highlight; }
+  .mobile-surface { --ds-card: Canvas; --ds-text: CanvasText; --m-solid-edge: CanvasText; --ds-link: Highlight; --m-blue: Highlight; }
   .mobile-surface .m-lens { outline: 2px solid Highlight; }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
+import { Button } from 'frappe-ui'
 import { ref } from 'vue'
-import UiButton from '@/components/ui/UiButton.vue'
 
 const props = defineProps<{ accept: string; multiple?: boolean; disabled?: boolean; button?: string }>()
 const emit = defineEmits<{ select: [files: File[]] }>()
@@ -18,7 +18,7 @@ function select(list?: FileList | null) {
     @dragleave.prevent="dragging = false" @drop.prevent="select($event.dataTransfer?.files)">
     <input ref="picker" class="intake__input" type="file" :disabled="disabled" :multiple="multiple"
       :accept="accept" aria-label="选原件" @change="select(picker?.files)">
-    <UiButton :disabled="disabled" @click="picker?.click()">{{ button || '选文件' }}</UiButton>
+    <Button variant="outline" size="md" :disabled="disabled" @click="picker?.click()">{{ button || '选文件' }}</Button>
     <p><slot /></p>
   </div>
 </template>

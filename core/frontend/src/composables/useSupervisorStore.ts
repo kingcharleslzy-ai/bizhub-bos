@@ -105,9 +105,9 @@ async function labelToolArgs(step: TraceStep, name: string, args: { doctype?: st
 
 const DISPLAY_KEY = 'bizhub.supervisor.reasoning-display.v1'
 const displayOptions = [
-  { key: 'minimal', label: '极简' },
-  { key: 'summary', label: '摘要' },
-  { key: 'full', label: '完整' },
+  { value: 'minimal', label: '极简' },
+  { value: 'summary', label: '摘要' },
+  { value: 'full', label: '完整' },
 ]
 const savedDisplay = readLocal(DISPLAY_KEY)
 const preferredDisplay = ref(savedDisplay === 'full' || savedDisplay === 'minimal' ? savedDisplay : 'summary')
@@ -115,7 +115,7 @@ const chineseReasoning = ref<boolean | null>(null)
 // 未声明时沿用摘要档的查账进度，不覆盖用户给中文模型选的档位。
 const displayMode = computed(() => chineseReasoning.value ? preferredDisplay.value : 'summary')
 function setDisplayMode(mode: string) {
-  if (!displayOptions.some(({ key }) => key === mode)) return
+  if (!displayOptions.some(({ value }) => value === mode)) return
   preferredDisplay.value = mode
   writeLocal(DISPLAY_KEY, mode)
 }

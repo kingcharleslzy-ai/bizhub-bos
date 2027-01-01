@@ -207,7 +207,7 @@ pyjwt==2.15.1
     #   mcp
 pymysql==1.2.4
     # via -r requirements.txt
-pypdf==6.21.4
+pypdf==7.4.2
     # via -r requirements.txt
 pysocks==1.7.1
     # via urllib3

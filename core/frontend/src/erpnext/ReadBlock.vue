@@ -3,6 +3,7 @@
 // 页面其余照常显示（不再像老读失败外壳那样一处没读到就盖住整页）。
 // 没登录 ERPNext 时说清楚是没登录，不当成读失败。桌面客户端登录时用同一个密码顺带登 ERPNext（客户端 0.1.27），
 // 登完还是没登上，多半是 ERPNext 那边的密码和 BizHub 不一致：只提示，不改任何人的密码。
+import { Button } from 'frappe-ui'
 import { computed, onBeforeUnmount, onMounted, watch } from 'vue'
 import { ensureErpnextSession, erpnextSessionState } from './session'
 import { preparedAgoText } from './documents'
@@ -65,13 +66,13 @@ function retry() {
   </div>
   <div v-else-if="failed" class="read-block read-block--failed" role="alert" :style="reserve ? { minHeight: reserve } : undefined">
     <span>{{ label }}没读到。</span>
-    <button type="button" class="read-block__retry" @click="retry">再读一次</button>
+    <Button variant="outline" size="xs" @click="retry">再读一次</Button>
   </div>
   <div v-else-if="computing" class="read-block--computing" role="status" aria-busy="true" :style="reserve ? { minHeight: reserve } : undefined">
     <p>{{ label === '这一块' ? '' : label }}正在算，算好自动换上。</p>
     <i></i><i class="w8"></i>
   </div>
-  <div v-else-if="waiting" class="read-block--loading" aria-busy="true" :style="reserve ? { minHeight: reserve } : undefined" :aria-label="`正在读${label === '这一块' ? '' : label}`">
+  <div v-else-if="waiting" class="read-block--loading" role="status" aria-busy="true" :style="reserve ? { minHeight: reserve } : undefined" :aria-label="`正在读${label === '这一块' ? '' : label}`">
     <i></i><i class="w8"></i><i class="w6"></i>
   </div>
   <template v-else>
@@ -95,18 +96,6 @@ function retry() {
 
 .read-block--failed { background: var(--ds-danger-bg); color: var(--ds-danger); }
 .read-block--notice { background: var(--ds-warn-bg); color: var(--ds-warn); }
-
-.read-block__retry {
-  height: 24px;
-  padding: 0 10px;
-  border: 1px solid currentColor;
-  border-radius: var(--ds-radius-tag);
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: var(--ds-fs-tag);
-  cursor: pointer;
-}
 
 /* 灰色占位条：0.3 秒内回来的就不出现 */
 .read-block--loading {

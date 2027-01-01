@@ -1,16 +1,16 @@
 <script setup lang="ts">
+import { Button, TabButtons } from 'frappe-ui'
 import { computed, onMounted, shallowRef, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { snapshotDateTime } from '@bizhub-shared/snapshotFreshness'
 import { ensureErpnextSession } from '../erpnext/session'
 import { attendanceEnabled as enabled, installedApps as apps, useAttendance, useAttendancePerson, type AttendancePerson, type AttendanceSummary } from '../erpnext/office'
-import UiButton from '../components/ui/UiButton.vue'
+import UiFold from '@/components/ui/UiFold.vue'
 import UiDetailPanel from '../components/ui/UiDetailPanel.vue'
 import UiPageHeader from '../components/ui/UiPageHeader.vue'
 import UiSourceTag from '../components/ui/UiSourceTag.vue'
 import type { SourceOrigin } from '@/erpnext/sourceOrigin'
 import UiStatRow from '../components/ui/UiStatRow.vue'
-import UiTabs from '../components/ui/UiTabs.vue'
 import { useListDetail } from '../composables/useListDetail'
 
 // 办公室 · 考勤（W54，原考勤汇总与考勤记录合成一页）。数据直读 ERPNext 扩展包报表 Office Attendance，每格怎么判在报表里。
@@ -207,7 +207,7 @@ const syncLine = computed(() => {
   return parts.join('；')
 })
 
-const WEEK_TABS = [{ key: 'week', label: '一周' }, { key: 'month', label: '整月' }]
+const WEEK_TABS = [{ value: 'week', label: '一周' }, { value: 'month', label: '整月' }]
 
 // ---------- 右侧：这个人这个月 ----------
 const drawerMonth = computed(() => (viewMode.value === 'month' ? monthKey.value : monthOfWeek(weekStart.value)))
@@ -266,21 +266,21 @@ function cellClass(cell: Cell) {
   <div class="att-page">
     <p v-if="!enabled" class="att-empty">
       {{ apps.error ? '未能确认考勤模块状态' : '正在读取' }}
-      <UiButton v-if="apps.error" @click="apps.reload()">刷新</UiButton>
+      <Button v-if="apps.error" variant="outline" size="md" @click="apps.reload()">刷新</Button>
     </p>
     <template v-else>
     <UiPageHeader title="考勤" refresh :refreshing="Boolean(attendance.loading)" @refresh="refresh">
       <template #actions>
-        <UiTabs :tabs="WEEK_TABS" :model-value="viewMode" aria-label="一周或整月" @update:model-value="setView" />
+        <TabButtons :options="WEEK_TABS" :model-value="viewMode" aria-label="一周或整月" @update:model-value="setView" />
         <span v-if="viewMode === 'week'" class="att-step" role="group" aria-label="切换周">
-          <UiButton @click="shiftWeek(-1)">‹ 上一周</UiButton>
-          <UiButton :disabled="weekStart === thisWeek" @click="shiftWeek(0)">本周</UiButton>
-          <UiButton :disabled="weekStart >= thisWeek" @click="shiftWeek(1)">下一周 ›</UiButton>
+          <Button variant="outline" size="md" @click="shiftWeek(-1)">‹ 上一周</Button>
+          <Button variant="outline" size="md" :disabled="weekStart === thisWeek" @click="shiftWeek(0)">本周</Button>
+          <Button variant="outline" size="md" :disabled="weekStart >= thisWeek" @click="shiftWeek(1)">下一周 ›</Button>
         </span>
         <span v-else class="att-step" role="group" aria-label="切换月份">
-          <UiButton aria-label="上个月" @click="shiftMonth(-1)">‹</UiButton>
+          <Button variant="outline" size="md" aria-label="上个月" @click="shiftMonth(-1)">‹</Button>
           <span class="att-step__label">{{ monthName(monthKey) }}</span>
-          <UiButton aria-label="下个月" :disabled="monthKey >= thisMonth" @click="shiftMonth(1)">›</UiButton>
+          <Button variant="outline" size="md" aria-label="下个月" :disabled="monthKey >= thisMonth" @click="shiftMonth(1)">›</Button>
         </span>
       </template>
     </UiPageHeader>
@@ -291,9 +291,9 @@ function cellClass(cell: Cell) {
       <div class="ui-stat" :class="{ 'is-notice': headerSummary.single > 0 }"><span>只打一次卡</span><b>{{ headerSummary.single }}<small>次</small></b></div>
       <div class="ui-stat" :class="{ 'is-notice': headerSummary.none > 0 }"><span>没打卡</span><b>{{ headerSummary.none }}<small>人次</small></b></div>
     </UiStatRow>
-    <p v-if="error" class="att-alert">{{ error }} <button type="button" class="att-text-button" @click="loadData">再试一次</button></p>
+    <p v-if="error" class="att-alert">{{ error }} <Button variant="ghost" size="xs" @click="loadData">再试一次</Button></p>
     <p v-if="syncLine" class="att-sync">{{ syncLine }}</p>
-    <p v-if="department" class="att-filter">只看{{ department }} <button type="button" class="att-text-button" @click="clearDepartment">看全部</button></p>
+    <p v-if="department" class="att-filter">只看{{ department }} <Button variant="ghost" size="xs" @click="clearDepartment">看全部</Button></p>
 
     <section v-if="!error" class="att-card" :class="{ 'is-loading': loading }" aria-label="考勤">
       <div v-if="loading && !overview" class="att-empty">正在读取</div>
@@ -372,10 +372,9 @@ function cellClass(cell: Cell) {
           <span><i class="is-normal"></i>正常</span><span><i class="is-late"></i>迟到、只打一次卡</span>
           <span><i class="is-night"></i>夜班</span><span><i class="is-none"></i>没打卡</span>
         </p>
-        <details class="att-more">
-          <summary>更多依据</summary>
+        <UiFold class="att-more" title="更多依据">
           <p v-for="line in drawer.evidence" :key="line">{{ line }}</p>
-        </details>
+        </UiFold>
       </template>
     </UiDetailPanel>
     </template>
@@ -388,7 +387,6 @@ function cellClass(cell: Cell) {
 .att-muted { color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .att-step { display: inline-flex; align-items: center; gap: var(--ds-space-1); white-space: nowrap; }
 .att-step__label { min-width: 48px; color: var(--ds-text); font-size: var(--ds-fs-caption); font-weight: var(--ds-weight-medium); text-align: center; }
-.att-text-button { border: 0; background: transparent; color: var(--ds-link); font: inherit; font-size: var(--ds-fs-caption); text-decoration: none; white-space: nowrap; cursor: pointer; }
 .att-alert, .att-sync, .att-filter { margin: 0; font-size: var(--ds-fs-caption); }
 .att-alert { color: var(--ds-danger); }
 .att-sync { align-self: flex-start; padding: 7px 12px; border-radius: var(--ds-radius); background: var(--ds-warn-bg); color: var(--ds-warn); font-weight: var(--ds-weight-medium); }
@@ -446,7 +444,6 @@ function cellClass(cell: Cell) {
 .att-cell.is-future, .att-cell.is-nodata { box-shadow: none; }
 
 .att-more { margin-top: var(--ds-space-3); color: var(--ds-muted); font-size: var(--ds-fs-caption); }
-.att-more summary { cursor: pointer; }
 .att-more p { margin: var(--ds-space-2) 0 0; }
 
 @media (max-width: 1024px) {

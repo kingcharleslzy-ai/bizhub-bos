@@ -1,10 +1,10 @@
 <script setup lang="ts">
 // 投一次走到哪一步。投单窗口、首页、工作台、手机都用这一块；每行说什么由后台一处判好（submission_results.py），这里只显示。
+import { Badge, Button } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import { computed, ref } from 'vue'
 import type { SubmissionDetail } from '@/api'
 import { ATTENTION_WORKBENCH_PATH } from '@/components/attention/attentionLinks'
-import UiButton from '@/components/ui/UiButton.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import { openErpDocument } from '@/erpnext/documentCard'
 
 const props = defineProps<{ detail: SubmissionDetail; mobile?: boolean; when?: string }>()
@@ -20,16 +20,16 @@ const answerAt = (key: string) => ({ path: props.mobile ? '/mobile/todo' : ATTEN
 <template>
   <ul class="intake-result" :class="{ 'intake-result--mobile': mobile }" aria-live="polite">
     <li v-for="(line, index) in shown" :key="index">
-      <UiTag :meaning="MEANING[line.state]">{{ line.word }}</UiTag>
+      <Badge :theme="tagTheme[MEANING[line.state]]">{{ line.word }}</Badge>
       <div :class="{ 'intake-result__ask': line.state === 'ask' }">
         <button v-if="line.doctype && line.name" type="button" @click="openErpDocument(line.doctype, line.name)">{{ line.text }}</button>
         <RouterLink v-else-if="mobile && line.key" :to="answerAt(line.key)">{{ line.text }}</RouterLink>
         <template v-else>{{ line.text }}</template>
       </div>
-      <UiButton v-if="!mobile && line.key" :to="answerAt(line.key)">{{ line.state === 'ask' ? '去回答' : '去处理' }}</UiButton>
+      <Button v-if="!mobile && line.key" variant="ghost" size="xs" :route="answerAt(line.key)" icon-right="lucide-arrow-right">{{ line.state === 'ask' ? '去回答' : '去处理' }}</Button>
       <small v-if="when && !index">{{ when }}</small>
     </li>
-    <li v-if="shown.length < lines.length"><UiButton variant="link" @click="whole = true">还有 {{ lines.length - shown.length }} 张，都列出来</UiButton></li>
+    <li v-if="shown.length < lines.length"><Button variant="ghost" size="xs" @click="whole = true">还有 {{ lines.length - shown.length }} 张，都列出来</Button></li>
     <li v-if="detail.note" class="intake-result__count">{{ detail.note }}</li>
   </ul>
 </template>
@@ -39,7 +39,7 @@ const answerAt = (key: string) => ({ path: props.mobile ? '/mobile/todo' : ATTEN
 .intake-result li { display: flex; align-items: center; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
 .intake-result li > div { min-width: 0; }
 .intake-result small { margin-left: auto; color: var(--ds-muted); font-size: var(--ds-fs-caption); white-space: nowrap; }
-.intake-result a:not(.ui-button), .intake-result div > button { color: inherit; text-decoration: underline; text-decoration-color: var(--ds-line-strong); text-underline-offset: 3px; }
+.intake-result div > :is(a, button) { color: inherit; text-decoration: underline; text-decoration-color: var(--ds-line-strong); text-underline-offset: 3px; }
 .intake-result div > button { padding: 0; border: 0; background: none; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .intake-result__ask { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .intake-result .intake-result__count { color: var(--ds-muted); font-size: var(--ds-fs-caption); }

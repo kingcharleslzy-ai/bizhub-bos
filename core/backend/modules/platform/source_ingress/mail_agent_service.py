@@ -53,6 +53,7 @@ from backend.modules.platform.agent_runtime.public import (
     plan_source_windows,
     promote_source_cluster_owner_effects,
     refresh_promotion_presentations_after_commit,
+    same_originals,
     source_catalog_from_manifest,
     stable_json,
 )
@@ -258,46 +259,11 @@ async def _prepare_mail_source_cluster_recovery(
         != str(member.source_sha256)
     ):
         stored_manifest = json.loads(cluster.manifest_json or "{}")
-        current_manifest = manifest.to_persisted_payload()
-
-        def current_mail_identity(snapshot: dict[str, Any]) -> str | None:
-            sources = snapshot.get("sources") or []
-            if len(sources) != 1 or sources[0].get("source_ref") != source_ref:
-                return None
-            raw_parts = []
-            has_body = False
-            for part in snapshot.get("parts") or []:
-                role = str(part.get("role") or "")
-                is_body = role in {"current:body_text", "current:body_html"} or (
-                    role.startswith("current:") and role.endswith(":raw_html_audit")
-                )
-                if is_body or role in {"current_subject", "current_direction"} or part.get("kind") in {"image", "attachment"}:
-                    has_body = has_body or is_body
-                    identity = {key: part.get(key) for key in (
-                        "source_ref", "kind", "role", "sha256", "size_bytes", "mime_type", "status", "text",
-                    )}
-                    if part.get("kind") in {"attachment", "image"}:
-                        metadata = part.get("metadata") or {}
-                        ref = metadata.get("attachment_ref")
-                        if (ref and ref == f"mail-attachment:{metadata.get('attachment_id')}"
-                                and role in {ref, "source_attachment", "source_image"}):
-                            # 图片和普通文件都是原信的这一份附件；旧 reader 曾把媒体分类写进角色。
-                            identity.update(kind="attachment", role=ref)
-                    raw_parts.append(identity)
-            if not has_body:
-                return None
-            return stable_json({
-                "source": {key: value for key, value in sources[0].items() if key not in {"part_refs", "ordinal"}},
-                "raw_parts": raw_parts,
-            })
-
-        stored_identity = current_mail_identity(stored_manifest)
         if (
             stored_manifest.get("manifest_hash") == cluster.manifest_hash
             and (stored_manifest.get("source_hashes") or {}).get(source_ref) == member.source_sha256
             and len(stored_manifest.get("parts") or []) == cluster.expected_part_count
-            and stored_identity is not None
-            and stored_identity == current_mail_identity(current_manifest)
+            and same_originals(stored_manifest, manifest.to_persisted_payload())
         ):
             # The original mail is unchanged, but later replies or a parser
             # update changed its context. Register the new complete manifest;
@@ -967,11 +933,7 @@ async def run_mail_agent_once(
                         agent_summary="technical_quarantine:model_retry_exhausted",
                     )
                 await refresh_mail_presentation_safely(db, message_id=message_id)
-    invoice_archive = None
-    if message_ids is None:
-        invoice_archive = await require_mail_channel_profile().sync_applied_invoices(db)
     return {
-        "invoice_archive": invoice_archive,
         "status": "ok" if not failures else "partial",
         "runtime_version": SEMANTIC_RUNTIME_VERSION,
         "processed": sum(

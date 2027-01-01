@@ -172,8 +172,8 @@ def channel_status() -> list[dict[str, Any]]:
     data = _read_json(_data_dir() / STATUS_FILE)
     rows = []
     for channel, label in CHANNEL_LABELS.items():
-        if channel == "wecom_archive" and not settings.generic_runtime:
-            continue  # 那家的会话存档由服务器上的定时收件在办，页面另有一行
+        if channel == "wecom_archive" and not settings.erpnext_ingress_user:
+            continue  # 没配收件账号的，会话存档由服务器上的定时收件在办，页面另有一行
         reason = channel_disabled_reason(channel)
         entry = data.get(channel) if isinstance(data.get(channel), dict) else {}
         state = "disabled" if reason else str(entry.get("state") or "connecting")

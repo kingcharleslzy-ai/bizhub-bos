@@ -14,7 +14,7 @@ from typing import Any
 @dataclass(frozen=True)
 class KeyProvider:
     label: str
-    group: str                            # model / intake
+    group: str                            # model / intake / ledger（账本自己用的，后台只知道谁哪天填的）
     record: str                           # 账本里那条的名字
     fields: tuple[tuple[str, str], ...]   # (Settings 栏名, 页面上的叫法)；收件的依次是编号、密钥
     site: str = ""                        # 那一家的开放平台
@@ -38,6 +38,7 @@ KEY_PROVIDERS: dict[str, KeyProvider] = {
         ("dingtalk_client_id", "应用编号（Client ID）"), ("dingtalk_client_secret", "应用密钥（Client Secret）")), "https://open.dingtalk.com"),
     "wecom_archive": KeyProvider("微信群（会话存档）", "intake", "微信群收单", (
         ("wecom_archive_corp_id", "企业编号（CorpID）"), ("wecom_archive_secret", "存档密钥（Secret）")), "https://work.weixin.qq.com"),
+    "lemon_invoice": KeyProvider("柠檬云", "ledger", "柠檬云取票", ()),
 }
 # 会话存档解密用的私钥由服务器生成，单独存一条：停用再接时不用重新登记公钥，页面只给得出公钥。
 ARCHIVE_PRIVATE_KEY = "微信群收单私钥"

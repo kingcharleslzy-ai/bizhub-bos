@@ -310,7 +310,8 @@
     "kernel.profile_registry",
     "master_data",
     "platform.agent_runtime",
-    "platform.operations"
+    "platform.operations",
+    "trade_core"
   ],
   "module_id": "electricity",
   "package": {

@@ -6,7 +6,7 @@ import { useStockBalance } from './inventory'
 import { usePayableSummary, purchaseSummary, unbilledPart, type PurchaseRow } from './procurement'
 import { sayDay, siteToday } from './documents'
 import { sayFinancialVoucher, sayLedgerMove } from './sayings'
-import { fmtNumber, formatDecimalMoney, displayLedgerName, sayCurrency } from '@/utils/salesDisplay'
+import { fmtFixed, fmtNumber, formatDecimalMoney, displayLedgerName, sayCurrency } from '@/utils/salesDisplay'
 import { getBossFigureLines } from '@/api'
 import { DOCUMENT_LABELS } from './attention'
 
@@ -190,14 +190,15 @@ export function originCutoffText(asOf?: OriginTarget['asOf']) {
   return `截至 ${sayDay(asOf.date)}${asOf.time ? '' : ' 收盘'}`
 }
 
-/** 等宽数字：负数用“−”，最多三位小数。 */
-export function originQtyText(qty: number, digits = 3) {
-  const text = fmtNumber(Math.abs(qty), digits)
+/** 等宽数字：负数用“−”；金额固定两位小数，其余最多三位。 */
+const originText = (qty: number, money: boolean) => (money ? fmtFixed(Math.abs(qty), 2) : fmtNumber(Math.abs(qty), 3))
+export function originQtyText(qty: number, money = false) {
+  const text = originText(qty, money)
   return qty < 0 && Math.abs(qty) >= precision ? `−${text}` : text
 }
-export function originSignedText(qty: number, digits = 3) {
+export function originSignedText(qty: number, money = false) {
   if (Math.abs(qty) < precision) return '0'
-  return `${qty > 0 ? '+' : '−'}${fmtNumber(Math.abs(qty), digits)}`
+  return `${qty > 0 ? '+' : '−'}${originText(qty, money)}`
 }
 
 interface LedgerRow {
@@ -219,7 +220,8 @@ export function originExpectedNote(statement: NumberOriginStatement) {
   if (statement.kind === 'forecast') return ''
   const { expected, total, unit } = statement
   if (expected == null || Math.abs(total - expected) < precision) return ''
-  return `和页面上的 ${originQtyText(expected)} 对不上，差 ${originSignedText(total - expected)} ${unit}。`
+  const money = unit === '元'
+  return `和页面上的 ${originQtyText(expected, money)} 对不上，差 ${originSignedText(total - expected, money)} ${unit}。`
 }
 
 const previewLimit = 10

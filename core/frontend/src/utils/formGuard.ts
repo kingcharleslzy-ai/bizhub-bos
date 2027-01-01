@@ -1,6 +1,6 @@
 // 全站手动输入表单共用的两件小事，只在这一处写：
 // 1. 有上限的数量、金额框，填超了当场改成上限（clampNumberValue + v-clamp）；
-// 2. 点“保存 / 预览”时把没填好的栏就地标红、旁边写原因，并滚到第一个错处聚焦（useFormGuard + FieldError）。
+// 2. 点“保存 / 预览”时把没填好的栏就地标红、旁边写原因，并滚到第一个错处聚焦（useFormGuard，字用官方 ErrorMessage）。
 // 为什么：以前按钮在没填全时静默灰掉、原因写在底部一行，员工要自己猜哪栏错了（所有者 12-14 拍板改成点了再就地提示）。
 // 做法照浏览器原生表单的无障碍写法：错的栏 aria-invalid="true"，原因用 aria-describedby 只在出错时挂上；
 // 提交失败把焦点移到第一个错栏，读屏会读出原因。不引第三方表单库。
@@ -31,19 +31,20 @@ export interface ClampBinding extends ClampOptions {
   onClamp?: (value: number, bound: 'max' | 'min') => void
 }
 
-const clampState = new WeakMap<HTMLInputElement, { options: ClampBinding; listener: () => void }>()
+const clampState = new WeakMap<HTMLElement, { options: ClampBinding; listener: (event: Event) => void }>()
 
-/** 数字框指令：v-clamp="{ max: 810 }"。改输入框的值后补发一次 input 事件，v-model 随之拿到改后的数。
+/** 数字框指令：v-clamp="{ max: 810 }"，挂在包着数字框的那一格（官方输入框自己挂不住指令）。改输入框的值后补发一次 input 事件，v-model 随之拿到改后的数。
  *  只挂在业务数量、金额这种有明确上限的框上；年份筛选这类边输边查的框不要挂，免得输 2026 时把中间的 2 改掉。 */
-export const vClamp: Directive<HTMLInputElement, ClampBinding | null | undefined> = {
+export const vClamp: Directive<HTMLElement, ClampBinding | null | undefined> = {
   mounted(el, binding) {
-    const state = { options: binding.value || {}, listener: () => {} }
-    state.listener = () => {
-      const raw = el.value
+    const state = { options: binding.value || {}, listener: (_: Event) => {} }
+    state.listener = (event) => {
+      const input = event.target as HTMLInputElement
+      const raw = input.value
       const fixed = clampNumberValue(raw, state.options)
       if (fixed === raw) return
-      el.value = String(fixed)
-      el.dispatchEvent(new Event('input', { bubbles: true }))
+      input.value = String(fixed)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
       if (typeof fixed === 'number') state.options.onClamp?.(fixed, Number(raw) > fixed ? 'max' : 'min')
     }
     clampState.set(el, state)
@@ -65,7 +66,7 @@ export type FieldErrors = Record<string, string | false | null | undefined>
 let guardCount = 0
 
 /** 字段级校验状态。errors 是“每栏现在错在哪”的实时计算，点过一次保存后才显示，改对了立刻消失。
- *  栏位用 v-bind="guard.bind('amount')" 挂上，原因用 <FieldError :guard="guard" name="amount" /> 写在框下。 */
+ *  栏位用 v-bind="guard.bind('amount')" 挂上，原因用 <ErrorMessage :id="guard.id('amount')" :message="guard.message('amount')" /> 写在框下。 */
 export function useFormGuard(...initial: Array<() => FieldErrors>) {
   const sources = reactive<Array<() => FieldErrors>>([...initial])
   const attempted = ref(false)

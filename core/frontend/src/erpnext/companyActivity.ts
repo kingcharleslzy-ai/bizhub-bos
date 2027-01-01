@@ -206,7 +206,7 @@ export function versionChanges(row: VersionRow, doctype = ''): { field: string; 
     // 有中文栏名的一栏一栏写“从什么改成什么”；没有中文名的（ERPNext 自带栏本站是英文）只记个数，不把程序栏名摆上页面。
     // 状态栏的值是 ERPNext 自带的英文（Draft、Return、Cancelled……）：走全站那一份状态中文对照。
     const say = (field: string, value: unknown) => (STATUS_FIELDS.has(field) && (typeof value === 'string' || typeof value === 'number')
-      ? sayStatus(value) || sayValue(value) : sayValue(/remark|description/.test(field) ? humanRemarks(String(value ?? '')) : value))
+      ? sayStatus(value, doctype || undefined) || sayValue(value) : sayValue(/remark|description/.test(field) ? humanRemarks(String(value ?? '')) : value))
     const named = real.map(([field, from, to]) => ({ field, label: fieldLabel(doctype, field), from: say(field, from), to: say(field, to) }))
       .filter((change) => change.label !== change.field && change.from !== change.to)
     const others = real.length - named.length

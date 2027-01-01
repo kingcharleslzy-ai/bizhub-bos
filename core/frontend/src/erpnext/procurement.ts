@@ -2,7 +2,8 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useCall, useDoc, useList, type UseListOptions, type UseListResponse } from 'frappe-ui'
 import { fmtAmount, fmtNumber, sayUom, sumAmount, formatDecimalMoney } from '@/utils/salesDisplay'
 import { justMade, siteToday, useDesktopList, useDesktopViewList, useReport, useViewList, viewListCall, viewSourceCall } from './documents'
-import { purchaseOrderAmount } from './sayings'
+import { lineSummary } from './lineDetails'
+import { amountOnly, openingDebt, purchaseOrderAmount } from './sayings'
 import { erpnextBoot, ensureErpnextSession } from './session'
 
 export type PurchaseDocType = 'Purchase Invoice' | 'Purchase Order'
@@ -10,6 +11,7 @@ export type LedgerDocType = PurchaseDocType | 'Purchase Receipt' | 'Payment Entr
 
 export interface PurchaseItem {
   name: string
+  item_code?: string
   item_name: string
   item_group?: string
   qty: number
@@ -53,6 +55,7 @@ export interface PurchaseRow extends LedgerHead {
   per_billed?: number
   is_subcontracted?: number
   is_return?: number
+  is_opening?: string
   return_against?: string | null
   status?: string
   // 开票预期：unknown 不确定、expected 会开票、not_available 开不了（另写原因）。
@@ -120,11 +123,11 @@ interface ItemGroup { name: string; parent_item_group?: string }
 
 export const allocationFields = ['reference_doctype', 'reference_name', 'allocated_amount']
 const ledgerAllocationFields = [allocationFields[1], allocationFields[0], allocationFields[2]]
-const itemFields = ['name', 'item_name', 'item_group', 'qty', 'uom', 'rate', 'amount', 'cost_center']
+const itemFields = ['name', 'item_code', 'item_name', 'item_group', 'qty', 'uom', 'rate', 'amount', 'cost_center']
 const purchaseHead = ['name', 'supplier', 'supplier_name', 'company', 'per_received', 'status',
   'grand_total']
 export const purchaseFields = [
-  ...purchaseHead, 'posting_date', 'bill_no', 'bill_date', 'remarks', 'is_return', 'return_against', 'payer_entity', 'outstanding_amount',
+  ...purchaseHead, 'posting_date', 'bill_no', 'bill_date', 'remarks', 'is_return', 'is_opening', 'return_against', 'payer_entity', 'outstanding_amount',
   'bizhub_invoice_expectation', 'bizhub_invoice_expectation_reason',
   { items: itemFields },
 ]
@@ -219,6 +222,10 @@ export function useProcurementTotals(year: number, supplier: string, part: 'purc
   ]
 }
 
+/** 现在所有还欠着的应付，不分年份：上年欠款不算今年采购，但还是欠着。电脑和手机同一个数。 */
+export const useUnpaidTotals = (supplier: string) => useDesktopViewList<LedgerTotals>(LEDGER, 'unpaid_totals', { supplier },
+  ['desktop-purchase-unpaid-totals', erpnextBoot.value?.default_company, supplier])
+
 // 采购流水上方的汇总条（所有者 11-30 批的台账改版）：本月采购（笔数、金额）、未付合计。
 // 都在 ERPNext 服务端数和求和；未付不分年份，是现在所有还欠着的应付。
 export function useProcurementStrip(year: number, supplier: string) {
@@ -227,7 +234,7 @@ export function useProcurementStrip(year: number, supplier: string) {
   const key = [erpnextBoot.value?.default_company, supplier]
   const period = { supplier, from_date: `${end.slice(0, 7)}-01`, to_date: end }
   const month = useDesktopViewList<LedgerTotals>(LEDGER, 'period_totals', period, ['desktop-purchase-month-totals', ...key, end])
-  const unpaid = useDesktopViewList<LedgerTotals>(LEDGER, 'unpaid_totals', { supplier }, ['desktop-purchase-unpaid-totals', ...key])
+  const unpaid = useUnpaidTotals(supplier)
   return {
     month, unpaid, end,
     yearFilters: viewListCall(LEDGER, 'invoices', { year, supplier }).filters,
@@ -489,9 +496,9 @@ export function usePurchaseRelations<T>(doctype: 'Payment Entry' | 'VAT Invoice'
 }
 
 export const supplierHistoryPurchaseFields = [
-  'name', 'posting_date', 'bill_no', 'grand_total', 'outstanding_amount', 'per_received', 'is_return',
+  'name', 'posting_date', 'bill_no', 'grand_total', 'outstanding_amount', 'per_received', 'is_return', 'is_opening',
   'payer_entity',
-  { items: ['item_name', 'qty', 'uom', 'rate', 'amount'] },
+  { items: ['item_code', 'item_name', 'qty', 'uom', 'rate', 'amount'] },
 ]
 
 // 办事前现场核对：候选从本次选定的公司和供应商直接读，不用页面里的历史列表。
@@ -555,7 +562,14 @@ export function purchaseGoods(doc: PurchaseRow) {
 }
 
 export function purchaseWords(doc: PurchaseRow) {
-  return purchaseGoods(doc).map((item) => `${item.item_name} × ${fmtNumber(item.qty, 3)} ${sayUom(item.uom)}`.trim()).join('、') || '采购'
+  return openingDebt(doc) || purchaseGoods(doc).map((item) => amountOnly(item) ? item.item_name
+    : `${item.item_name} × ${fmtNumber(item.qty, 3)} ${sayUom(item.uom)}`.trim()).join('、') || '采购'
+}
+
+/** 流水里的一行（电脑、手机共用）：几样货的合起来说，一样货或全是只有总额的加工费照 purchaseWords。 */
+export function purchaseBrief(doc: PurchaseRow) {
+  const goods = purchaseGoods(doc)
+  return goods.length > 1 && !openingDebt(doc) && !goods.every(amountOnly) ? lineSummary(goods) : purchaseWords(doc)
 }
 
 export function sayPurchase(doc: PurchaseRow) {
@@ -569,5 +583,5 @@ export function supplierLink(supplier: string) {
 export function purchaseLabel(doc: PurchaseRow) {
   const goods = purchaseGoods(doc)
   const first = goods[0]?.item_name
-  return [doc.is_return ? '退给供应方' : '采购', first, goods.length > 1 ? `等 ${goods.length} 项` : ''].filter(Boolean).join(' ')
+  return openingDebt(doc) || [doc.is_return ? '退给供应方' : '采购', first, goods.length > 1 ? `等 ${goods.length} 项` : ''].filter(Boolean).join(' ')
 }

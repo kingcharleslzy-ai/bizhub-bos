@@ -1,7 +1,7 @@
 <script setup lang="ts">
+import { Button } from 'frappe-ui'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import UiButton from '../components/ui/UiButton.vue'
 import UiCard from '../components/ui/UiCard.vue'
 import { safeLoginReturnPath } from '../loginRedirect'
 
@@ -10,7 +10,7 @@ import { clearLoadRecoveryAttempts, ERROR_PAGE_RETRY_SECONDS, failedPathForRetry
 const route = useRoute()
 const router = useRouter()
 const retryPath = computed(() => safeLoginReturnPath(route.query.retry))
-const reference = computed(() => String(route.query.ref || 'frontend-runtime'))
+const reference = computed(() => String(route.query.ref || '').split('-').pop())
 const retrySeconds = ref(ERROR_PAGE_RETRY_SECONDS)
 let retryTimer = 0
 
@@ -46,12 +46,12 @@ onBeforeUnmount(() => window.clearInterval(retryTimer))
 <template>
   <section class="fallback-page" aria-labelledby="app-error-title">
     <UiCard class="fallback-card" role="alert">
-      <span v-if="!retryPath" class="fallback-code">{{ reference }}</span>
+      <span v-if="!retryPath && reference" class="fallback-code">报错编号 {{ reference }}</span>
       <h1 id="app-error-title">{{ retryPath ? '暂时无法核对账号' : '页面加载失败' }}</h1>
       <p>{{ retrySeconds }} 秒后自动重试</p>
       <div class="fallback-actions">
-        <UiButton variant="primary" @click="retryFailedPage">立即重试</UiButton>
-        <UiButton to="/">回首页</UiButton>
+        <Button variant="solid" size="md" @click="retryFailedPage">立即重试</Button>
+        <Button variant="ghost" size="xs" route="/" icon-right="lucide-arrow-right">回首页</Button>
       </div>
     </UiCard>
   </section>

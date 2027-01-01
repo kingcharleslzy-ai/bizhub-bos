@@ -3,10 +3,11 @@
 // 点月份行在下面展开同列对齐的分品种子行和背后单据，点单据行打开右侧单据详情。数据直读 ERPNext 扩展包报表（Customer Monthly Sales Reconciliation）。
 // 跟页头年份走；还没发生任何发货、退货、开票的月份不列（将来的计划在“计划订单”看）。货品筛选 key 为 all 表示全部，其余按货品名包含匹配；
 // ?returns=1 只看有拒收退货的月份。
+import { Badge, Checkbox } from 'frappe-ui'
+import { tagCategoryStyle } from '@/components/ui/tagMeaning'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import LineExpandButton from '@/components/LineExpandButton.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { humanRemarks } from '@/erpnext/documents'
 import { useMonthlySalesReconciliation, type MonthlySalesRow, type RecordLink } from '@/erpnext/customerSales'
@@ -82,7 +83,7 @@ function documentsOf(month: Month) {
     <p v-if="!configured">本站还没配置该客户的月报货品，暂时读不到月度对账。</p>
     <ReadBlock v-else :reads="report" label="月度对账">
       <div class="sales-customer-toolbar">
-        <label><input v-model="onlyReturns" type="checkbox" /> 只看有拒收退货的月份</label>
+        <Checkbox v-model="onlyReturns" label="只看有拒收退货的月份" />
       </div>
       <p v-if="report.data && !months.length" class="sales-customer-note">{{ year }} 年没有符合条件的月度对账记录</p>
       <div v-else-if="months.length" class="sales-customer-scroll">
@@ -102,13 +103,13 @@ function documentsOf(month: Month) {
                 <td class="num">{{ invoiced(month.totals) }}</td>
                 <td class="num">
                   <span v-if="month.totals.unbilled_g > 0.05" class="monthly-table__due">{{ grams(month.totals.unbilled_g) }}</span>
-                  <UiTag v-else-if="month.totals.unbilled_g > -0.05" meaning="done" quiet>已清</UiTag>
+                  <Badge v-else-if="month.totals.unbilled_g > -0.05" theme="green" variant="ghost">已清</Badge>
                   <span v-else class="monthly-table__muted">补开 {{ grams(-month.totals.unbilled_g) }}</span>
                 </td>
               </tr>
               <template v-if="open.has(month.month)">
                 <tr v-for="row in month.active" :key="`${month.month}:${row.product}`" class="monthly-table__product">
-                  <td><UiTag :category="row.product">{{ row.product }}</UiTag></td>
+                  <td><Badge variant="outline" :style="tagCategoryStyle(row.product)">{{ row.product }}</Badge></td>
                   <td class="num">{{ grams(totalsOf([row]).shipped_g) }}</td>
                   <td class="num">{{ returned(totalsOf([row])).main }}<small v-if="returned(totalsOf([row])).claim">{{ returned(totalsOf([row])).claim }}</small></td>
                   <td class="num">{{ invoiced(totalsOf([row])) }}</td>

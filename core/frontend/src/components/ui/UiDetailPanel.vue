@@ -23,7 +23,7 @@ export function closeTopDetailPanel(): boolean {
 import { computed, inject, nextTick, onBeforeUnmount, provide, reactive, ref, shallowRef, watch } from 'vue'
 import { ChevronLeft, X } from '@lucide/vue'
 import MobileSheet from '@/components/mobile/MobileSheet.vue'
-import { providePortalTarget, Tooltip, usePortalTarget } from 'frappe-ui'
+import { Button, providePortalTarget, Tooltip, usePortalTarget } from 'frappe-ui'
 import { useModalFocus } from '@bizhub-shared/composables/useModalFocus'
 
 // 右侧详情抽屉：全站只有这一种。从右边滑进来（0.42 秒），点行不离开当前页；里面的内容依次浮上来。
@@ -68,7 +68,7 @@ if (!host) {
     push(layer) {
       scrolls.push(body.value?.scrollTop || 0)
       layers.value = [...layers.value, layer]
-      void nextTick(() => { body.value?.scrollTo({ top: 0 }); backButton.value?.focus({ preventScroll: true }) })
+      void nextTick(() => { body.value?.scrollTo({ top: 0 }); (backButton.value?.$el as HTMLElement | undefined)?.focus({ preventScroll: true }) })
     },
     remove(id) {
       const index = layers.value.findIndex((layer) => layer.id === id)
@@ -84,7 +84,7 @@ if (!host) {
   })
 }
 const top = computed(() => layers.value[layers.value.length - 1])
-const backButton = ref<HTMLButtonElement | null>(null)
+const backButton = ref<InstanceType<typeof Button> | null>(null)
 const ownLayer = shallowRef<DetailLayer | null>(null)
 function leaveHost() {
   if (ownLayer.value) host?.remove(ownLayer.value.id)
@@ -112,10 +112,13 @@ function dismiss() {
 }
 const shownTitle = computed(() => top.value?.title || props.title)
 const shownSubtitle = computed(() => top.value ? top.value.subtitle : props.subtitle)
+// 里面的下拉、日历开着时，这一下 Esc 或点遮罩只收它。点遮罩要在按下时就看：等松手，它已经自己收了。
+// 官方的分层关闭用不上：搜索下拉不独占点击，点外面会连外层一起关。
+const popupOpen = () => Boolean(panel.value?.querySelector("[data-reka-popper-content-wrapper], [role='listbox']"))
+const pressedWithPopup = ref(false)
 // 打开时焦点放在标题上，不放关闭按钮：放在按钮上会自己弹出“关闭详情”提示，还被屏幕右边裁掉（12-14 实拍）。
 useModalFocus({ open: () => props.open && !mobile.value && !nested.value, container: panel, initialFocus: heading,
-  // 里面的下拉、日历开着时，这一下 Esc 只收它。
-  onEscape: () => { if (!panel.value?.querySelector('[data-reka-popper-content-wrapper]')) dismiss() } })
+  onEscape: () => { if (!popupOpen()) dismiss() } })
 </script>
 
 <template>
@@ -127,20 +130,16 @@ useModalFocus({ open: () => props.open && !mobile.value && !nested.value, contai
   </template>
   <Teleport v-else :to="portal || 'body'">
     <div v-if="open" ref="panel" class="ui-detail-panel" role="dialog" aria-modal="true" :aria-label="shownTitle">
-      <div class="ui-detail-panel__scrim" @click="dismiss"></div>
+      <div class="ui-detail-panel__scrim" @pointerdown="pressedWithPopup = popupOpen()" @click="pressedWithPopup || dismiss()"></div>
       <aside class="ui-detail-panel__card">
         <header class="ui-detail-panel__head">
-          <button v-if="top" ref="backButton" type="button" class="ui-detail-panel__back" aria-label="返回上一层" @click="top.close()">
-            <ChevronLeft :size="16" aria-hidden="true" /><span>返回</span>
-          </button>
+          <Button v-if="top" ref="backButton" variant="ghost" :icon-left="ChevronLeft" label="返回上一层" @click="top.close()">返回</Button>
           <div class="ui-detail-panel__head-text">
             <span v-if="shownSubtitle">{{ shownSubtitle }}</span>
             <h2 ref="heading" tabindex="-1">{{ shownTitle }}</h2>
           </div>
           <Tooltip text="关闭详情" side="left" :hover-delay="300">
-            <button type="button" class="ui-detail-panel__close" aria-label="关闭详情" @click="dismiss">
-              <X :size="16" aria-hidden="true" />
-            </button>
+            <Button variant="ghost" :icon="X" label="关闭详情" @click="dismiss" />
           </Tooltip>
         </header>
         <div ref="body" class="ui-detail-panel__body" :class="{ 'ui-detail-panel__body--layered': top }">
@@ -193,27 +192,11 @@ useModalFocus({ open: () => props.open && !mobile.value && !nested.value, contai
 }
 
 .ui-detail-panel__head-text { display: grid; flex: 1 1 auto; gap: 2px; min-width: 0; }
-.ui-detail-panel__back {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 2px;
-  min-height: 30px;
-  padding: 0 8px 0 4px;
-  border: 0;
-  border-radius: var(--ds-radius);
-  background: transparent;
-  color: var(--ds-secondary);
-  font: inherit;
-  font-size: var(--ds-fs-caption);
-  cursor: pointer;
-}
-.ui-detail-panel__back:hover { background: var(--ds-hover); color: var(--ds-text); }
 
 /* 换到里层时，外层内容先收起（不卸载，返回时原样回来）。 */
 .ui-detail-panel__body--layered > :not(.ui-detail-panel__layer) { display: none !important; }
 .ui-detail-panel__layer, .ui-detail-panel__layer-content { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 18px; min-width: 0; }
-.ui-detail-panel__head span { color: var(--ds-muted); font-size: var(--ds-fs-tag); }
+.ui-detail-panel__head-text span { color: var(--ds-muted); font-size: var(--ds-fs-tag); }
 
 .ui-detail-panel__head h2:focus { outline: none; }
 .ui-detail-panel__head h2 {
@@ -224,23 +207,6 @@ useModalFocus({ open: () => props.open && !mobile.value && !nested.value, contai
   line-height: 1.25;
   overflow-wrap: anywhere;
 }
-
-.ui-detail-panel__close {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border: 0;
-  border-radius: var(--ds-radius);
-  background: transparent;
-  color: var(--ds-secondary);
-  cursor: pointer;
-  transition: background var(--ds-motion-fast) var(--ds-ease-out), transform var(--ds-motion-fast) var(--ds-ease-out);
-}
-
-.ui-detail-panel__close:hover { background: var(--ds-hover); color: var(--ds-text); }
-.ui-detail-panel__close:active { transform: scale(0.92); }
 
 .ui-detail-panel__body {
   --ui-detail-body-top: 18px;

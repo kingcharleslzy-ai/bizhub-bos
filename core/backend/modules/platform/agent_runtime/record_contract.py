@@ -8,7 +8,6 @@ from dataclasses import dataclass
 
 from typing import Any, Awaitable, Callable, Iterable, Literal
 
-from backend.config import settings
 
 AgentName = str
 
@@ -117,6 +116,8 @@ class RuntimeRecordSpec:
     canonical_owner: str | None = None
     # 负责方命令的语义版本：登记方声明（如 2），通用管线照登记写进命令和命令契约，不按编译键列名单。
     owner_semantic_version: int | None = None
+    # 这种单以前叫过的名字，由企业在 ``AgentRecordExtension`` 里登记。
+    formerly: tuple[str, ...] = ()
 
     @property
     def owner(self) -> str | None:
@@ -302,11 +303,13 @@ def _spec(
 
 
 def _movement_owner_schema(_spec, schema):
-    """认往来方那一步写回的编号，和人在卡上点的那几样（建档并记的勾、先来的票那笔应付怎么办）；模型看不到。"""
+    """认往来方那一步写回的编号，和人在卡上点的那几样（建档并记的勾、每行实际多少钱、这批货先记过的应付、先扣过钱的红字是哪张）；模型看不到。"""
     _extend_schema_object(schema, MASTER_DATA_ROOT_FIELDS)
-    _extend_schema_array_items(schema, "lines", {"new_item": _nullable("boolean")})
-    if _spec.record_type == "purchase_receipt":
-        _extend_schema_object(schema, {"billed": {"type": ["string", "null"], "enum": ["swap", "keep", None]}})
+    _extend_schema_array_items(schema, "lines", {"new_item": _nullable("boolean"), "actual_amount": _nullable("number")})
+    if _spec.record_type == "delivery":
+        _extend_schema_object(schema, {"bank_account": _nullable("string")})
+    if _spec.record_type in ("purchase_receipt", "sales_return"):
+        _extend_schema_object(schema, {"billed": _nullable("string")})
     return schema
 
 
@@ -317,18 +320,24 @@ _MOVEMENT_FIELDS = {
     "due_date": {**_TEXT, "description": f"交期，{_DAY}"},
     "action": {"type": "string", "enum": ["new", "change", "cancel"],
                "description": "new 新订单；change 改已有的订单（改数量、单价、交期，加一样，去掉一样）；cancel 整张不要了"},
-    "goods_received": {**_TEXT, "enum": ["yes", "no", None], "description": "退的货到我们手上了没有：到了 yes，还没到 no，看不出留空"},
+    "goods_received": {**_TEXT, "enum": ["yes", "damaged", "no", None],
+                       "description": "退的货到我们手上了没有：到了 yes，没提坏就算好的；到了、写明坏了或不能再卖 damaged；还没到 no。看不出到没到，或提了有毛病、说不准还能不能卖，留空"},
     "not_receipt": {**_TEXT, "enum": ["return_to_supplier", "subcontract", None],
                     "description": "是收货就留空。我们退给供应商的货写 return_to_supplier；我们出料、送出去给别家加工的货写 subcontract，加工费只有给这家加工方开过委外采购订单的才写；师傅、临时工来干活的工钱不是，留空"},
     "allowance_total": {**_NUMBER, "description": "整单一共少收多少钱；按件让的留空，写在行里"},
     "received_amount": {**_NUMBER, "description": "这张单上的货或活，当场收了多少钱；填了就别另交收款。赊着、月结留空；以前付的定金也留空，另交一条收款"},
     "paid_by": {**_TEXT, "description": "自己人先掏钱买的（“小陈垫的”），写垫钱的是谁；自己说“我垫的”就写发消息的人。公司付的、赊着的、没说的留空"},
     "reference_no": {**_TEXT, "description": "当场收的那笔钱的转账流水号；没写留空"},
+    "paper_total": {**_NUMBER, "description": "原件上写的这张单最后该付的数，照抄；写了几个的（合计、抹零后、折后、价税合计、实付），抄最后要付的那个。自己算着对不上也照抄，照样 write，系统会停下来问；一个都没写才留空，不要自己加。原件上两处说法打架（大写和小写不一样、写着待核），哪怕有一个算得平，也转人工问以哪个为准，这条加一项 review_field 写 paper_total。"
+                    "上期欠款、累计应付、扣掉定金以后的余款都不是这张单的。和各行加起来对不上，核过原图就是这么写的，照记，不要标成要问人，也不要凑数，程序会去问"},
+    "discount": {**_NUMBER, "description": "整单少收的钱，纸上写着抹零、优惠、打折这类字才填，写少收了多少元；只是合计比各行加起来少、没写为什么的留空，不许倒算。每行单价已经是折后价的、没有的留空；付过的定金不是优惠"},
+    "tax_added": {**_NUMBER, "description": "单价不含税、合计里另外加了税的，写加了多少元税，写到分；只写税率的照税率算。单价照原件写不含税的。单价本来就含税、没提税的留空"},
 }
 _MOVEMENT_LINE_FIELDS = {
     # 为什么：人工、安装建成了要管库存的货，干完活记不上，一律报“库存不够”（水电队头一个月 25 张，收入是 0，#5072）。
     "kind": {**_TEXT, "enum": ["goods", "service", None], "description": "能放进仓库、数得出还剩几件的写 goods；人工、安装、维修、运费、包工包料这类干活收的钱写 service；看不出留空，程序会问"},
     "rate": {**_NUMBER, "description": "原件写了单价才填，白送写 0；没写留空，不要自己找价补"},
+    "paper_amount": {**_NUMBER, "description": "原件上这一行写的金额，照抄；没写留空，不要自己乘"},
     "due_date": {**_TEXT, "description": f"这一行另写了交期才填，{_DAY}"},
     "allowance_rate": {**_NUMBER, "description": "每件让多少钱"},
     "warehouse": {**_TEXT, "description": "原件写了仓库才填"},
@@ -342,15 +351,14 @@ _MOVEMENT_LINE_FIELDS = {
 PAID_EARLIER_FIELD = {"type": ["boolean", "null"], "description": (
     "原件把这笔钱写成以前就付过的（“已预付”“此前已付”“已付定金”），又没写哪天付的，填 true，照常 write，不用自己停下问："
     "这家账上有收付款、退货的，先摆给值班台认是哪一笔，不会多记；一笔都没有的照记。"
-    "这次新付的、写明哪天付的、内部对账表上的已收款已付款、群里说的已收款已付款，都填 null")}
+    "无号又没写原日期的现金收付，确是新一笔填 false，补拍旧款填 true，拿不准填 null。其他写明哪天付的、对账或只说状态的填 null")}
 
 
-def payment_method_field(coded: dict[str, Any]) -> dict[str, Any]:
-    """收付款的付款方式：通用版照账本里的名字写，企业版照它自己说明里的 ``coded``。"""
-    return coded if not settings.generic_runtime else {**_TEXT, "description": (
-        "用什么付的：用 list_documents 查 Mode of Payment（enabled=1），照抄对得上的那个 name。微信里转的写微信，支付宝里转的写支付宝，"
-        "银行转的才写转账，付现钱的写现金，不要互相代替、也不要拿“其他”凑；公司有几个银行户、各有一种付款方式的（名字里带银行或账号尾号），"
-        "回单上本公司那一方的账号对得上哪种就写哪种，对不上的写转账；原件看不出是用什么付的写 null，不要猜，程序会停下来问")}
+# 收款、付款、当场收款共用：照账本“付款方式”里的名字写，账本里加一种就认得。
+PAYMENT_METHOD_FIELD = {**_TEXT, "description": (
+    "用什么付的：用 list_documents 查 Mode of Payment（enabled=1），照抄对得上的那个 name。微信里转的写微信，支付宝里转的写支付宝，"
+    "银行转的才写转账，付现钱的写现金（流水号空着），不要互相代替、也不要拿“其他”凑；公司有几个银行户、各有一种付款方式的（名字里带银行或账号尾号），"
+    "回单上本公司那一方的账号对得上哪种就写哪种，对不上的写转账；只说现金结算、没开票的不算已经付了；原件看不出是用什么付的写 null，不要猜")}
 
 
 def movement_record_specs(kinds: dict[str, str], *, party: str, fields: tuple[str, ...] = (), line_fields: tuple[str, ...] = (),
@@ -374,7 +382,7 @@ def movement_record_specs(kinds: dict[str, str], *, party: str, fields: tuple[st
         "original": {**_TEXT, "description": "要改、不要了的那张已入账订单的单号；新订单留空；没说是哪张、账上又不止一张对得上的也留空，不要挑最近、最像的" if ordering else "原单号；原件没写的，照原图、聊天和账上的单认，认准了就填；没说是哪张、账上又不止一张对得上的留空，不要挑最像的"},
         **({} if ordering else {"original_quoted": {**_TEXT, "description": "原件上写明的原单号（订单号；退货、折让是当初的送货单号或应收单号），照原件抄；没写留空，不要拿查到的单号填"}}),
         "voucher": {**_TEXT, "description": ("订单号，照原件写；改订单时原话提到的订单号也写这里；没有留空" if ordering else "原件上独立的真实凭证号（送货单号、退货单号等）；没有留空")},
-        **{name: payment_method_field(_TEXT) if name == "payment_method" else _MOVEMENT_FIELDS[name] for name in fields},
+        **{name: PAYMENT_METHOD_FIELD if name == "payment_method" else _MOVEMENT_FIELDS[name] for name in fields},
         "earlier_pages": {"type": ["array", "null"], "items": {"type": "integer"},
                           "description": "和本批合成这一张的前几页：照抄同群前文里那条 waiting 的 id；没有留空"},
         "lines": {"type": "array", "items": {
@@ -384,7 +392,7 @@ def movement_record_specs(kinds: dict[str, str], *, party: str, fields: tuple[st
         record_type, agents=("generic-reader",), owner=record_type, effect="write", compiler=record_type, context=(),
         identity=(f"{party}_name", "original", "voucher"), description=description,
         owner_schema_enricher=_movement_owner_schema, owner_master_data=owner_master_data,
-        answerable_relation_fields=("billed",) if record_type == "purchase_receipt" else (),
+        answerable_relation_fields=("bank_account",) if record_type == "delivery" else ("billed",) if record_type in ("purchase_receipt", "sales_return") else (),
         facts={"type": "object", "additionalProperties": False, "properties": facts, "required": list(facts)},
     ) for record_type, description in kinds.items())
 

@@ -2,8 +2,10 @@
 // 模板拿 ERPNext 原样字段直接拼一句“办了什么事”，不是把数据翻成老格式。
 // 内部单号（ACC-SINV-…、ACC-PAY-…）只在程序里当钥匙（点开、读详情），不上页面。
 // 单据说法模板只有这一份（原 ERPNext 网页版那份已随换版清理删掉）。
+import { effectScope } from 'vue'
 import type { TagMeaning } from '@/components/ui/tagMeaning'
-import { humanRemarks, sayDay } from './documents'
+import { humanRemarks, sayDay, thisYear, useViewList } from './documents'
+import { ensureErpnextSession } from './session'
 import { displayLedgerName, sayUom } from '@/utils/salesDisplay'
 import { PRIVACY_MASK_TEXT, maskMoneyText, privacyLocked } from '@/privacyMask'
 
@@ -25,6 +27,9 @@ export function sayMoney(value: number): string {
   if (abs >= 10000 && abs % 10000 === 0) return privacyLocked.value ? `${PRIVACY_MASK_TEXT} 元` : `${plain.format(abs / 10000)} 万`
   return maskMoneyText(`${plain.format(abs)} 元`)
 }
+
+/** 挂在订单上的收付款是定金，开票才冲掉。 */
+const onOrder = (ref: any) => /Order$/.test(ref.reference_doctype || '')
 
 function sayQty(value: number): string {
   return plain.format(value)
@@ -98,6 +103,33 @@ export function sayGoods(items: GoodsLine[] | undefined): string {
   }
   return `${names[0]} 等 ${names.length} 样`
 }
+
+interface PurchaseLine extends GoodsLine { item_code?: string | null }
+interface PurchaseDoc { is_opening?: string; is_return?: number | boolean; posting_date?: string; items?: PurchaseLine[] }
+
+/** 期初单（ERPNext 自带“是否期初”）是开账前欠下的钱，不是这次买的货，只说这几个字，不报数量、单价、收货。
+ *  为什么：付去年的欠款，页面写成“1 片镀膜费”（所有者 12-31，#5342）。年中开账、欠款也在今年的说“期初欠款”。 */
+export const openingDebt = (doc: PurchaseDoc) =>
+  doc.is_opening !== 'Yes' ? '' : (doc.posting_date || '') <= `${thisYear()}-01-01` ? '上年欠款' : '期初欠款'
+
+let services: ReturnType<typeof useViewList<{ name: string }>> | undefined
+/** 加工费、运费这类（货品自带的“是否管库存”没勾，或者没挂货品）没有收货这回事；名单没读到时照货品说。 */
+function isService(line: PurchaseLine) {
+  if (!line.item_code) return line.item_code !== undefined
+  if (!services) {
+    services = effectScope(true).run(() => useViewList<{ name: string }>('procurement.overview', 'service_items', undefined, { cacheKey: ['service-items'], immediate: false }))
+    // 等登录好了再读；没读成的下次用到时重读，不然这个标签页一直写“1 片”。
+    void ensureErpnextSession().then(state => state === 'ready' ? services?.reload() : Promise.reject(state)).catch(() => { services = undefined })
+  }
+  return Boolean(services?.data?.some((item) => item.name === line.item_code))
+}
+/** 只有总额的加工费按 1 记，不写“1 片”；有真实片数的照写。 */
+export const amountOnly = (line: PurchaseLine) => Number(line.qty) === 1 && isService(line)
+export const expectsReceipt = (doc: PurchaseDoc) => !openingDebt(doc) && !(doc.items?.length && doc.items.every(isService))
+const sayReceived = (doc: PurchaseDoc & { per_received?: number }) =>
+  !expectsReceipt(doc) || !doc.per_received ? '' : doc.per_received >= 100 ? '已到货' : '到了一部分'
+const sayPurchase = (doc: PurchaseDoc) => openingDebt(doc) || `${doc.is_return ? '退给供应方' : '采购'} ${
+  doc.items?.length === 1 && amountOnly(doc.items[0]!) ? doc.items[0]!.item_name : sayGoods(doc.items)}`.trim()
 
 /** 收货、委外回库一行里有次品时的那句：良品、次品各多少、进了哪个仓。没有次品回空，不多出一行。
  *  为什么：只写良品数，330 片看着成了 303 片，所有者以为次品没登记（12-24，#4863）。 */
@@ -204,13 +236,10 @@ const PURCHASE_FIELDS = [
   'outstanding_amount',
   'per_received',
   'is_return',
+  'is_opening',
   'payer_entity',
-  { items: ['item_name', 'qty', 'uom', 'rate', 'amount'] },
+  { items: ['item_code', 'item_name', 'qty', 'uom', 'rate', 'amount'] },
 ]
-
-export function purchaseGoods(doc: any): GoodsLine[] {
-  return doc.items || []
-}
 
 const invoiceNumbers = (doc: any): [string, string][] =>
   ([['客户订单号', doc.po_no]] as [string, string][]).filter(([, value]) => value)
@@ -282,18 +311,18 @@ export const SAYINGS = {
       'paid_amount',
       'unallocated_amount',
       'mode_of_payment',
-      { references: ['reference_name', 'allocated_amount'] },
+      { references: ['reference_doctype', 'reference_name', 'allocated_amount'] },
     ],
     icon: 'payment',
     family: 'money',
     say: (doc) => (doc.mode_of_payment ? `收款（${doc.mode_of_payment}）` : '收款'),
     detail: (doc) => {
-      const linked = (doc.references || []).filter((ref: any) => ref.allocated_amount).length
+      const linked = (doc.references || []).filter((ref: any) => ref.allocated_amount && !onOrder(ref)).length
       return linked ? `冲了 ${linked} 张销售单` : ''
     },
     short: (doc) => `收款 ${sayMoney(doc.paid_amount)}`,
     note: (doc) => {
-      if (!doc.unallocated_amount) return { label: '已冲完', tone: 'done' }
+      if (!doc.unallocated_amount) return { label: doc.references?.some(onOrder) ? '定金挂在订单上' : '已冲完', tone: 'done' }
       if (doc.unallocated_amount >= doc.paid_amount) return { label: '还没挂到销售单上', tone: 'notice' }
       return { label: `还有 ${money(doc.unallocated_amount)} 没挂`, tone: 'notice' }
     },
@@ -339,9 +368,9 @@ export const SAYINGS = {
     fields: PURCHASE_FIELDS,
     icon: 'procurement',
     family: 'buy',
-    say: (doc) => `${doc.is_return ? '退给供应方' : '采购'} ${sayGoods(purchaseGoods(doc))}`.trim(),
-    detail: (doc) => (doc.per_received >= 100 ? '已到货' : doc.per_received > 0 ? '到了一部分' : ''),
-    short: (doc) => `采购 ${sayGoods(purchaseGoods(doc))}`.trim(),
+    say: sayPurchase,
+    detail: sayReceived,
+    short: sayPurchase,
     note: (doc) => {
       if (!doc.outstanding_amount) return { label: '已付清', tone: 'done' }
       if (doc.outstanding_amount < doc.grand_total) return { label: `还欠 ${money(doc.outstanding_amount)}`, tone: 'notice' }
@@ -368,12 +397,12 @@ export const SAYINGS = {
   },
   purchaseOrder: {
     doctype: 'Purchase Order',
-    fields: ['name', 'transaction_date', 'supplier', 'supplier_name', 'per_received', 'grand_total', { items: ['item_name', 'qty', 'uom'] }],
+    fields: ['name', 'transaction_date', 'supplier', 'supplier_name', 'per_received', 'grand_total', { items: ['item_code', 'item_name', 'qty', 'uom'] }],
     icon: 'procurement',
     family: 'buy',
-    say: (doc) => `采购 ${sayGoods(doc.items)}`.trim(),
-    detail: (doc) => (doc.per_received >= 100 ? '已到货' : doc.per_received > 0 ? '到了一部分' : ''),
-    short: (doc) => `采购 ${sayGoods(doc.items)}`.trim(),
+    say: sayPurchase,
+    detail: sayReceived,
+    short: sayPurchase,
     note: (doc) => purchaseOrderAmount(doc) === null ? { label: '金额未定', tone: 'notice' } : { label: '订单金额', tone: 'info' },
     outsideNumbers: () => [],
     tally: '采购下单', // 订单和它后来的应付单是同一笔钱，合在“采购”里会算两遍。
@@ -393,18 +422,18 @@ export const SAYINGS = {
       'unallocated_amount',
       'mode_of_payment',
       'reference_no',
-      { references: ['reference_name', 'allocated_amount'] },
+      { references: ['reference_doctype', 'reference_name', 'allocated_amount'] },
     ],
     icon: 'payment',
     family: 'money',
     say: (doc) => (doc.mode_of_payment ? `付款（${doc.mode_of_payment}）` : '付款'),
     detail: (doc) => {
-      const linked = (doc.references || []).filter((ref: any) => ref.allocated_amount).length
+      const linked = (doc.references || []).filter((ref: any) => ref.allocated_amount && !onOrder(ref)).length
       return linked ? `冲了 ${linked} 张采购应付单` : ''
     },
     short: (doc) => `付款 ${sayMoney(doc.paid_amount)}`,
     note: (doc) => {
-      if (!doc.unallocated_amount) return { label: '已冲完', tone: 'done' }
+      if (!doc.unallocated_amount) return { label: doc.references?.some(onOrder) ? '定金挂在订单上' : '已冲完', tone: 'done' }
       if (doc.unallocated_amount >= doc.paid_amount) return { label: '还没挂到采购应付单上', tone: 'notice' }
       return { label: `还有 ${money(doc.unallocated_amount)} 没挂`, tone: 'notice' }
     },

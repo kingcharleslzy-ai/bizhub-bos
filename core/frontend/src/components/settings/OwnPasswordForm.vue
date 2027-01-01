@@ -1,11 +1,10 @@
 <script setup lang="ts">
 // 修改我的密码：电脑设置页和手机“账号与设置”共用。能不能改只认后端核过的 selfPasswordChangeAllowed（见 erpnext/accounts.ts）。
-import { Password } from 'frappe-ui'
+import { Button, Password } from 'frappe-ui'
 import { reactive } from 'vue'
 import { changeOwnPassword } from '../../erpnext/accounts'
 import { clearSession, selfPasswordChangeAllowed } from '../../stores/auth'
 import { loginUrlForCurrentPage } from '../../loginRedirect'
-import UiButton from '../ui/UiButton.vue'
 import { accountErrorText } from './accountPresentation'
 
 const emit = defineEmits<{ changed: [] }>()
@@ -56,8 +55,8 @@ function relogin() {
     <p v-if="password.error" class="own-password__error" role="alert">{{ password.error }}</p>
     <p v-if="password.done" class="own-password__done" role="status">{{ password.done }}</p>
     <div class="own-password__actions">
-      <UiButton v-if="password.relogin" variant="primary" @click="relogin">去登录</UiButton>
-      <UiButton v-else type="submit" variant="primary" :disabled="password.busy">{{ password.busy ? '正在保存…' : '保存密码' }}</UiButton>
+      <Button v-if="password.relogin" variant="solid" size="md" @click="relogin">去登录</Button>
+      <Button v-else variant="solid" size="md" type="submit" :disabled="password.busy">{{ password.busy ? '正在保存…' : '保存密码' }}</Button>
     </div>
   </form>
 </template>

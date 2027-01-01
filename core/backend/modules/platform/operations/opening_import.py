@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, Iterable
 
@@ -25,7 +25,7 @@ KINDS: dict[str, dict[str, str]] = {
     "customer": {"name": "客户名称*", "person": "联系人", "phone": "电话", "address": "地址"},
 }
 _PARTY = {"stock": "Item", "receivable": "Customer", "payable": "Supplier", "customer": "Customer"}
-_LABEL = {"Item": "货品", "UOM": "单位", "Warehouse": "仓库", "Customer": "客户", "Supplier": "供应商"}
+_LABEL = {"Fiscal Year": "年度", "Item": "货品", "UOM": "单位", "Warehouse": "仓库", "Customer": "客户", "Supplier": "供应商"}
 _SUM = re.compile(r"(合|总|共|小)计")
 _CENT = Decimal("0.01")
 MAX_LINES = 500  # 网关等 60 秒就断：实测五百笔欠款要四十多秒，一千笔就断了（账上照样录完，再发会跳过）
@@ -52,9 +52,9 @@ def _at(rows: Iterable[dict]) -> str:
     return "、".join(f"第 {row['line']} 行 {row['name']}".strip() for row in rows)
 
 
-async def _list(erp, doctype: str, fields: list[str], filters: list, order_by: str = "name asc") -> list[dict]:
+async def _list(erp, doctype: str, fields: list[str], filters: list, order_by: str = "name asc", limit: int = 0) -> list[dict]:
     """名字一多，筛选条件放网址里会超长，走官方取列表那个口的正文。"""
-    return await erp.read_method("frappe.client.get_list", doctype=doctype, fields=fields, filters=filters, order_by=order_by, limit_page_length=0) or []
+    return await erp.read_method("frappe.client.get_list", doctype=doctype, fields=fields, filters=filters, order_by=order_by, limit_page_length=limit) or []
 
 
 async def _held(erp, doctype: str, names: Iterable[str], *more: list) -> dict[str, str]:
@@ -88,7 +88,6 @@ async def plan(erp, *, company: str, kind: str, day: date, rows: list[dict]) -> 
         for row in await _list(erp, side, [party.lower(), "posting_date", "grand_total"], [
                 ["is_opening", "=", "Yes"], ["docstatus", "=", 1], ["company", "=", company]], "posting_date asc"):
             booked.setdefault((row[party.lower()], Decimal(str(row["grand_total"]))), []).append(str(row["posting_date"]))
-        years = await _list(erp, "Fiscal Year", ["year_start_date", "year_end_date"], [["disabled", "=", 0]])
     why: dict[str, list[dict]] = {}
     save, ask, sheet = [], [], Decimal(0)
     for row in body:
@@ -98,8 +97,6 @@ async def plan(erp, *, company: str, kind: str, day: date, rows: list[dict]) -> 
         gaps = {field: label[:-1] for field, label in KINDS[kind].items() if label.endswith("*") and not got.get(field, row[field])}
         ask += [{"line": row["line"], "field": field, "label": f"{row['name'] or '第 ' + row['line'] + ' 行'}：{label}"} for field, label in gaps.items()]
         code, when, dated = known.get(row["name"]), _day(row.get("date", ""), day), bool(row.get("date"))
-        if when and debt and not any(str(one["year_start_date"]) <= when.isoformat() <= str(one["year_end_date"]) for one in years):
-            when, dated = day, False  # 那一年还没在账上建，就按录的这天记，欠款数不变
         days = booked.get((code, got.get("amount")), [])
         note = ""
         if gaps:
@@ -136,6 +133,14 @@ async def plan(erp, *, company: str, kind: str, day: date, rows: list[dict]) -> 
                 create[-1].update(address_line1=row["address"], city=city[0] if city else row["address"][:10], country=about["country"])
         save.append({"line": row["line"], "name": row["name"], "worth": str(Decimal(worth).quantize(_CENT)), **(
             {"qty": str(got["qty"]), "uom": row["uom"], "rate": str(got["rate"]), "warehouse": place, "place": place.removesuffix(f" - {about['abbr']}")} if kind == "stock" else {"date": when.isoformat()})})
+    if kind != "customer":  # 日期照实记，那一年没建的照最早那个年度的起止补上；停用的不算没建，账本自己会拦
+        years = await _list(erp, "Fiscal Year", ["year_start_date", "year_end_date"], [], "year_start_date asc")
+        for when in sorted({date.fromisoformat(one.get("date") or day.isoformat()) for one in save}):
+            if years and not any(str(one["year_start_date"]) <= when.isoformat() <= str(one["year_end_date"]) for one in years):
+                first = date.fromisoformat(str(years[0]["year_start_date"]))
+                start = first.replace(year=when.year - ((when.month, when.day) < (first.month, first.day)))
+                years.append({"year_start_date": start.isoformat(), "year_end_date": (start.replace(year=start.year + 1) - timedelta(days=1)).isoformat()})
+                create.append({"doctype": "Fiscal Year", "year": "-".join(dict.fromkeys(value[:4] for value in years[-1].values())), **years[-1]})
     notes = [f"{note}（{len(at)} 行）：{_at(at)}" for note, at in why.items()]
     if (said := [value for row in rows if _SUM.match(row["name"]) and (value := _number(row.get("amount", "")))]) and sheet not in said:
         notes.insert(0, f"表上合计写的是 {said[-1]:,.2f}，各行加起来是 {sheet:,.2f}，差 {abs(said[-1] - sheet):,.2f}，先核一下是不是漏了行、看错了数")
@@ -148,7 +153,12 @@ async def apply(erp, preview: dict, *, company: str, kind: str, day: date) -> di
     """缺的档案建好，再记账，最后照账上读回来的逐行对：少了、差了都当场说是哪几行。"""
     create, save, party, notes, names = preview["create"], preview["save"], _PARTY[kind], [], []
     for start in range(0, len(create), 200):  # 官方一次最多收 200 条
-        await erp.call("frappe.client.insert_many", docs=create[start:start + 200])
+        try:
+            await erp.call("frappe.client.insert_many", docs=create[start:start + 200])
+        except LedgerError as exc:
+            if exc.status_code == 403 and (years := [one["year"] for one in create if one["doctype"] == "Fiscal Year"]):  # 建年度要管理员
+                raise ValueError(f"账上还没有 {'、'.join(years)} 年度，您的账号建不了，请老板来录这一份") from exc
+            raise
     known = await _held(erp, party, (one["name"] for one in save))
     if kind == "customer":
         lost = [one for one in save if one["name"] not in known]
@@ -178,7 +188,14 @@ async def apply(erp, preview: dict, *, company: str, kind: str, day: date) -> di
             else:
                 tool = {"doctype": "Opening Invoice Creation Tool", "name": "Opening Invoice Creation Tool", "__islocal": 1, "company": company,
                         "invoice_type": side, "invoices": lines[start:start + size]}
-                names += await erp._call_method("run_doc_method", {"docs": json.dumps(tool, ensure_ascii=False), "method": "make_invoices"}) or []
+                made = await erp._call_method("run_doc_method", {"docs": json.dumps(tool, ensure_ascii=False), "method": "make_invoices"}) or []
+                names += made
+                if lost := len(tool["invoices"]) - len(made):  # 官方工具单张录不进不报错，原因只写进错误日志，末行就是那句话
+                    try:
+                        logs = await _list(erp, "Error Log", ["error"], [["method", "=", "Opening invoice creation failed"]], "creation desc", lost)
+                    except LedgerError:  # 错误日志只有系统管理员看得到
+                        logs = [{"error": "原因记在错误日志里，请管理员来录一次就能看到"}]
+                    notes += [f"账本没收：{why}" for why in dict.fromkeys(refusal_text(str(row["error"]).strip().splitlines()[-1]) for row in logs)]
         except LedgerError as exc:
             notes.append(f"账本没收：{refusal_text(exc)}")
     landed: Counter = Counter()

@@ -4,18 +4,42 @@
  */
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
-/* 官方零件的全站默认值（official-ui.css）在这里收回成我们的：
- * 字形用 Inter 自带的光学尺寸，不用官方定死的 24 号；标题、图标、按钮和输入框的字号颜色、提示字、等宽字保持浏览器样子，由各页面零件自己定。
- * 官方零件自己的标题、图标都带了类名，不受这几行影响。 */
+/* 没写样式也有样子：标题、按钮、输入框、下拉、日期数字框的默认样子都在这里，跟着深浅和字号走，
+ * 忘了写的地方不会露出浏览器原样。只用标签名那一级的权重，页面和官方零件自己写的照样盖得过。
+ * 字形用 Inter 自带的光学尺寸，不用官方定死的 24 号。 */
 html, body, button, p, span, div { font-variation-settings: normal; }
-input::placeholder, textarea::placeholder { color: revert; opacity: revert; }
-code, kbd, samp, pre { font-family: revert; font-size: revert; font-feature-settings: revert; font-variation-settings: revert; }
-h1, h2, h3, h4, h5, h6 { font-size: revert; font-weight: revert; }
+code, kbd, samp, pre { font-family: ui-monospace, SFMono-Regular, Menlo, 'PingFang SC', monospace; font-size: 0.92em; font-feature-settings: normal; font-variation-settings: normal; }
+h1 { font-size: var(--ds-fs-title); font-weight: var(--ds-weight-strong); }
+h2 { font-size: var(--ds-fs-card); font-weight: var(--ds-weight-medium); }
+h3 { font-size: var(--ds-fs-body); font-weight: var(--ds-weight-medium); }
+h4, h5, h6 { font-size: var(--ds-fs-caption); font-weight: var(--ds-weight-medium); }
 img, svg, video, canvas, audio, iframe, embed, object { display: revert; vertical-align: revert; }
-button, input, optgroup, select, textarea { font-size: revert; font-weight: revert; line-height: revert; letter-spacing: revert; color: revert; }
-/* 链接颜色下划线、列表圆点只在电脑版外壳（含它弹出的抽屉、确认框）里收回：手机外壳的官方页签是不带下划线的链接 */
-:where(.app-layout, .ui-detail-panel, .card-action-backdrop) a { color: revert; text-decoration: revert; }
-:where(.app-layout, .ui-detail-panel, .card-action-backdrop) :is(ol, ul, menu) { list-style: revert; }
+input, select, textarea {
+  height: 32px; max-width: 100%; padding: 0 10px; border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius);
+  background-color: var(--ds-card); color: var(--ds-text); font-size: var(--ds-fs-caption);
+}
+textarea { height: auto; min-height: 64px; padding-block: 6px; line-height: 1.5; }
+input::placeholder, textarea::placeholder { color: var(--ds-muted); opacity: 1; }
+/* 勾选框、单选、滑杆、选文件用系统控件，只换主色。 */
+input:where([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'], [type='image'], [type='hidden']) {
+  height: auto; padding: 0; border: 0; background-color: transparent; accent-color: var(--ds-accent);
+}
+/* 什么类名、角色都没写的按钮：和细线白底的次按钮一个样。 */
+button:where(:not([class], [role], [data-slot])) {
+  min-height: 28px; padding: 0 12px; border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius);
+  background-color: var(--ds-card); color: var(--ds-text); font-size: var(--ds-fs-caption);
+}
+/* 官方没底色的小标签左右自带空，表格和句子里会和上下文字错开：收掉，跟文字对齐。 */
+.rounded-full.px-1\.5:not([class*='bg-'], .border) { padding-inline: 0; }
+/* 顺手的小动作（官方不带底色的最小号按钮）：字色和下划线照“链接不用颜色，靠下划线”，手机上是蓝字；
+   只占字那么大的地方，不撑高表格行、不和上下文字错开，悬停时底色往外多一圈。 */
+.inline-flex:where(button, a):where(.h-6:not(.w-6, [class*=' bg-surface'])) { width: fit-content; margin: -3px -6px; font-size: var(--ds-fs-caption); text-decoration: underline; text-decoration-color: var(--ds-line-strong); text-underline-offset: 3px; }
+.bg-transparent:where(button, a):where(.inline-flex.h-6:not(.w-6)) { color: var(--ds-link); }
+/* 官方分段自己不会滑：比外面宽时整条左右滑，不伸出屏幕。四边各让 2px，键盘走到时的框不被切掉。 */
+:where(:has(> [data-slot='tab-buttons'])) { max-width: calc(100% + 4px); margin: -2px; padding: 2px; overflow-x: auto; scrollbar-width: none; }
+/* 链接颜色下划线、列表圆点只在电脑版外壳（含它弹出的抽屉）里收回：手机外壳的官方页签是不带下划线的链接 */
+:where(.app-layout, .ui-detail-panel) a:where(:not(.inline-flex)) { color: revert; text-decoration: revert; }
+:where(.app-layout, .ui-detail-panel) :is(ol, ul, menu) { list-style: revert; }
 
 html,
 body,
@@ -44,6 +68,8 @@ body {
   outline: 2px solid var(--ds-beam);
   outline-offset: 2px;
 }
+/* 官方下拉弹层里的搜索框贴着边，弹层一开光标就在里面，不再画圈（画了会被弹层裁掉）。 */
+[data-slot='search'] input:focus-visible { outline: none; }
 
 /* ---------- 几种整页布局 ---------- */
 .app-layout {
@@ -190,8 +216,7 @@ body {
 
 .nav-item:hover { background: var(--ds-hover); color: var(--ds-text); }
 
-.nav-item.active,
-.nav-item.router-link-exact-active {
+.nav-item.active {
   background: var(--ds-selected);
   color: var(--ds-text);
   font-weight: var(--ds-weight-medium);
@@ -356,28 +381,15 @@ body {
 
 @keyframes ds-rise { from { opacity: 0; transform: translateY(10px); } }
 
-/* 页面里的基本元素：链接不用颜色，靠下划线；下拉、日期、数字框和按钮零件同一个样子 */
-.route-viewport a, .ui-detail-panel a { color: inherit; text-decoration: underline; text-decoration-color: var(--ds-line-strong); text-underline-offset: 3px; transition: text-decoration-color var(--ds-motion-fast) var(--ds-ease-out); }
+/* 页面里的链接不用颜色，靠下划线；做成链接的官方按钮（带 inline-flex）自己有样子，不盖。 */
+.route-viewport a:where(:not(.inline-flex)), .ui-detail-panel a:where(:not(.inline-flex)) { color: inherit; text-decoration: underline; text-decoration-color: var(--ds-line-strong); text-underline-offset: 3px; transition: text-decoration-color var(--ds-motion-fast) var(--ds-ease-out); }
 .route-viewport a:hover { text-decoration-color: var(--ds-muted); }
 /* 筛选栏的样子在 components/ui/UiFilterBar.vue（所有者 12-09 批：只占一行）。 */
 
-:is(.route-viewport, .ui-detail-panel, .ui-filter-bar__panel) select,
-:is(.route-viewport, .ui-detail-panel, .ui-filter-bar__panel) input[type='month'],
-:is(.route-viewport, .ui-detail-panel, .ui-filter-bar__panel) input[type='number'] {
-  height: 32px;
-  max-width: 100%;
-  padding: 0 10px;
-  border: 1px solid var(--ds-line-strong);
-  border-radius: var(--ds-radius);
-  background: var(--ds-card);
-  color: var(--ds-text);
-  font: inherit;
-  font-size: var(--ds-fs-caption);
-}
 /* 下拉不用系统箭头（系统箭头各平台不一样，和录入页也不是一个样子，12-14 实拍）：换成统一的图标箭头，展开后仍是系统菜单。
    日期一律用 components/ui/UiDateField.vue，不在这里给自带日期框写样子。
    用分开写的几项加较高的权重，各页自己给下拉写的 background、padding 也盖不掉箭头。 */
-:is(.route-viewport, .ui-detail-panel, .ui-filter-bar__panel) select:not([multiple]):not([size]) {
+:root select:not([multiple]):not([size]) {
   appearance: none;
   padding-right: 28px;
   background-image: var(--ds-select-chevron);
@@ -386,9 +398,6 @@ body {
   background-size: 14px 14px;
   cursor: pointer;
 }
-:is(.route-viewport, .ui-detail-panel, .ui-filter-bar__panel) select:focus,
-:is(.route-viewport, .ui-detail-panel, .ui-filter-bar__panel) input[type='month']:focus,
-:is(.route-viewport, .ui-detail-panel, .ui-filter-bar__panel) input[type='number']:focus { outline: 2px solid var(--ds-beam); outline-offset: 1px; }
 
 [data-scroll-owner] { scrollbar-width: thin; scrollbar-color: var(--ds-line-strong) transparent; }
 [data-scroll-owner]::-webkit-scrollbar { width: 8px; height: 8px; }
@@ -421,15 +430,7 @@ body {
 .main-topbar__privacy.is-visible { color: var(--ds-accent, currentColor); }
 .main-topbar__privacy svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 /* 右侧总管边栏的开合按钮：顶上这一条最右边 */
-.main-topbar__supervisor {
-  display: inline-flex; flex: none; align-self: center; align-items: center; gap: 6px;
-  height: 28px; margin: 0 14px 0 auto; padding: 0 10px;
-  border: 1px solid var(--ds-line); border-radius: var(--ds-radius); background: none;
-  color: var(--ds-secondary); font: inherit; font-size: var(--ds-fs-caption); cursor: pointer;
-  transition: background var(--ds-motion-fast) var(--ds-ease-out), color var(--ds-motion-fast) var(--ds-ease-out);
-}
-.main-topbar__supervisor:hover { background: var(--ds-hover); color: var(--ds-text); }
-.main-topbar__supervisor.active { background: var(--ds-selected); color: var(--ds-text); }
+.main-topbar__supervisor { align-self: center; margin: 0 14px 0 auto; }
 /* 只有 macOS 窗口态收起导航时，三个窗口按钮（78px）比 56px 的窄栏还宽、伸进这一条：展开按钮紧跟在它们右边 8 像素
    （和展开态收起按钮同一个位置），页签接在后面。其他情况展开按钮留在窄栏正中，这一条页签和下面页面标题左边对齐。 */
 .main-topbar--lead .section-nav { padding-left: 14px; }
@@ -521,8 +522,6 @@ body {
 
 .mobile-title { color: var(--ds-text); font-size: var(--ds-fs-body); font-weight: var(--ds-weight-strong); }
 .mobile-back { margin-left: auto; padding: 12px 0; color: var(--ds-link); font-size: var(--ds-fs-body); text-decoration: none; }
-.hamburger { padding: 6px; border: 0; background: none; cursor: pointer; }
-.hamburger span { display: block; width: 18px; height: 2px; margin: 4px 0; border-radius: 1px; background: var(--ds-text); }
 
 .sidebar-overlay {
   display: none;
@@ -675,7 +674,12 @@ html[data-privacy='masked'] button[data-sensitive='media'].message-evidence__fil
   filter: blur(6px);
 }
 
-/* 表单栏位出错（全站共用，useFormGuard 挂 aria-invalid）：柔和红框、淡红底，原因用 .field-error 紧贴框下一行小红字。
+/* 官方带框的按钮和下拉：名字再长也不撑出所在的格子，自己带省略号。 */
+:where(:is(a, button).inline-flex:is(.border, [data-slot='trigger'])) { max-width: 100%; }
+
+/* 整组停用（提交中）时，官方下拉自己不变灰，照浏览器自带下拉的样子淡一点。 */
+fieldset:disabled [data-slot='trigger'] { opacity: .7; }
+/* 表单栏位出错（全站共用，useFormGuard 挂 aria-invalid）：柔和红框、淡红底，原因用官方 ErrorMessage 写在框下。
  * 只认 aria-invalid="true"，没点过保存的空栏不会先红。 */
 :is(input, select, textarea)[aria-invalid='true'],
 [data-field][aria-invalid='true']:not(input, select, textarea) :is(input:not([data-slot='trigger'] input), select, textarea, [data-slot='trigger']) {
@@ -685,4 +689,3 @@ html[data-privacy='masked'] button[data-sensitive='media'].message-evidence__fil
 /* 搜索下拉（frappe-ui Combobox）整框标红，框里的小输入框保持透明，不出现框中框。 */
 [data-field][aria-invalid='true'] [data-slot='trigger'] input { background-color: transparent !important; }
 :is(input, select, textarea)[aria-invalid='true']:focus-visible { outline-color: var(--ds-danger) !important; }
-.field-error { display: block; margin-top: 2px; color: var(--ds-danger); font-size: var(--ds-fs-tag); line-height: 1.4; overflow-wrap: anywhere; }

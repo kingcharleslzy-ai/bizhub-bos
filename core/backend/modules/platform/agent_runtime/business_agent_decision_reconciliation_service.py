@@ -22,7 +22,7 @@ from .business_agent_history_projection_service import (
     ACTIVE_DECISION_STATES,
     decision_storage_payload_for_reconciliation,
 )
-from .business_agent_registry import stable_json
+from .business_agent_registry import record_names, stable_json
 from .source_cluster_store import (
     BLOB_FIELDS,
     SourceClusterMemberRecord,
@@ -508,7 +508,7 @@ async def _wechat_terminal_context(
     if message is None:
         return None
     reviews = await list_reviews(
-        "wechat", source_ids=[message.id], any_types=[record_type], newest_first=True,
+        "wechat", source_ids=[message.id], any_types=record_names(record_type), newest_first=True,
     )
     if any(
         str(item.review_status or "") in WECHAT_OPEN_REVIEW_STATUSES

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // 把一批旧文件一次交进来：选文件、选文件夹、直接拖都行。
+import { Button } from 'frappe-ui'
 import { ref } from 'vue'
 import { uploadOfficeDropFiles } from '../../api'
-import UiButton from '../ui/UiButton.vue'
 import UiCard from '../ui/UiCard.vue'
 import { errorText } from './connectors'
 
@@ -39,8 +39,8 @@ async function send(list?: FileList | null) {
 <template>
   <UiCard title="交一批旧文件">
     <div class="drop" :class="{ 'drop--over': over }" @dragover.prevent="over = true" @dragleave.prevent="over = false" @drop.prevent="send($event.dataTransfer?.files)">
-      <UiButton :disabled="busy" @click="picker?.click()">{{ busy ? '正在交…' : '选文件' }}</UiButton>
-      <UiButton :disabled="busy" @click="folder?.click()">选文件夹</UiButton>
+      <Button variant="outline" size="md" :disabled="busy" @click="picker?.click()">{{ busy ? '正在交…' : '选文件' }}</Button>
+      <Button variant="outline" size="md" :disabled="busy" @click="folder?.click()">选文件夹</Button>
       <span>也可以拖进来，一次最多 {{ LIMIT }} 份</span>
       <input ref="picker" type="file" multiple hidden @change="send(($event.target as HTMLInputElement).files)" />
       <input ref="folder" type="file" webkitdirectory multiple hidden @change="send(($event.target as HTMLInputElement).files)" />

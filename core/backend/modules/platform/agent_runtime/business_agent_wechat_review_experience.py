@@ -1,4 +1,4 @@
-"""微信审核收尾、来源覆盖与历史确认撤回。"""
+"""微信审核收尾与来源覆盖。"""
 
 from __future__ import annotations
 
@@ -15,10 +15,6 @@ from .original_source_read import SourceMessage, load_source_message, save_parse
 from backend.timeutils import utc_now
 from .business_agent_decision_v2_service import decision_row_payload
 from .business_agent_registry import REVIEW_VERSION
-from .business_agent_review_experience_event_service import (
-    ReviewExperienceTruthGateError,
-    invalidate_review_experience_event,
-)
 from .business_agent_source_cluster_service import (
     apply_source_review_closure_coverage,
 )
@@ -27,8 +23,6 @@ from .business_agent_terminal_state_service import (
     SourceWriteDecisionEvidence,
     reduce_source_terminal_status,
 )
-from . import review_experience_store as experience_store
-from .review_experience_store import ReviewExperienceEvent
 from .read_decision_store import DecisionRecord, list_decisions
 from .review_todo_store import WechatReview, get_wechat_review, insert_review, list_wechat_reviews, save_review
 
@@ -51,19 +45,6 @@ def wechat_agent_name_for_group(group_name: str | None) -> str | None:
 
     binding = binding_for_group(str(group_name or "").strip())
     return binding.agent_name if binding else None
-
-
-def wechat_review_invalidation_event_key(
-    *,
-    review_id: int,
-    target_event_id: str,
-) -> str:
-    """Stable identity for invalidating one confirmed Review event."""
-
-    return (
-        f"wechat-review:{int(review_id)}:retraction:invalidate:"
-        f"{str(target_event_id).strip()}"
-    )
 
 
 def _json_object(raw: str | None) -> dict[str, Any]:
@@ -178,56 +159,6 @@ async def _resolved_wechat_source_coverage(
         if coverage_status is not None:
             output[source_ref] = coverage_status
     return output
-
-
-async def append_wechat_review_retraction_experience_events(
-    db: AsyncSession,
-    *,
-    review: WechatReview,
-    message: SourceMessage,
-    record_type: str | None = None,
-    authenticated_actor: str | None = None,
-) -> tuple[ReviewExperienceEvent, ...]:
-    """逐条撤销历史确认，避免助手卡继续展示已撤回的记录。"""
-
-    review_id = str(int(review.id))
-    confirmed_events = await experience_store.list_for_review(
-        "wechat_parse_review", review_id, truth_status="confirmed"
-    )
-    invalidated_target_ids = set(
-        await experience_store.find_invalidations(
-            event.event_id for event in confirmed_events
-        )
-    ) if confirmed_events else set()
-    effective_confirmed_events = [
-        event
-        for event in confirmed_events
-        if event.event_id not in invalidated_target_ids
-    ]
-    if not effective_confirmed_events:
-        return ()
-    if not authenticated_actor:
-        # The central invalidation Owner performs the stronger actor-format
-        # validation.  Fail before appending a partial set of invalidations.
-        raise ReviewExperienceTruthGateError(
-            "wechat_review_retraction_authenticated_actor_required"
-        )
-
-    invalidations: list[ReviewExperienceEvent] = []
-    for target in effective_confirmed_events:
-        invalidations.append(
-            await invalidate_review_experience_event(
-                db,
-                event_key=wechat_review_invalidation_event_key(
-                    review_id=int(review.id),
-                    target_event_id=target.event_id,
-                ),
-                target_event_id=target.event_id,
-                authenticated_actor=authenticated_actor,
-                resolution_reason_code="wechat_review_retracted",
-            )
-        )
-    return tuple(invalidations)
 
 
 def _decision_evidence(rows: Sequence[DecisionRecord]) -> tuple[list[str], list[SourceWriteDecisionEvidence]]:

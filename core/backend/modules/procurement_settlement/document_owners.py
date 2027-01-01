@@ -116,13 +116,6 @@ class ProcurementBatchOwner(RecordDocumentOwner):
             raise DocumentKernelError("原采购版本的行引用不完整或重复，请先核对原单", ",".join(map(str, sorted(missing))))
         return found
 
-    async def legacy_digest(self, db, body, doc):
-        snapshot = [
-            self.shape.canonical_line(line) for line in (body.get("document") or {}).get("lines") or ()
-            if isinstance(line, Mapping) and line.get("table") == self.shape.table
-        ]
-        return record_digest(self.shape.doc_type, snapshot, BATCH_LEGACY_FIELDS)
-
     async def lines(self, db, payload, ctx):
         policy = procurement_settlement_policy()
         entries, error = await policy.normalize_purchase_batch_entries(db, dict(payload))
@@ -239,10 +232,6 @@ class ProcurementBatchOwner(RecordDocumentOwner):
                                             detail=f"entry:{index} 原字：{line.get('item_name')}", mode="review"))
         violations.extend(policy.validate_purchase_stock_doc(doc))
         return violations
-
-    def moves(self, doc):
-        return procurement_settlement_policy().purchase_batch_moves(doc)
-
 
 def _purchase_line_key(row: Mapping[str, Any]) -> str | None:
     supplier = _positive(row.get("supplier_party_id")) or str(row.get("supplier") or "").strip()

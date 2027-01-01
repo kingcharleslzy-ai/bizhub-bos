@@ -475,6 +475,17 @@ def build_connector_hub_payload(*, sources: list[dict[str, Any]], local_health_d
     return {"connectors": rows, "model_use": model_use(), "updated_at": sw.get("updated_at"), "updated_by": sw.get("updated_by")}
 
 
+async def tax_fetch_status() -> dict[str, Any]:
+    """自动取税票现在怎么样（账本 ``bizhub_erp.tax_fetch``）；没填钥匙、账本一时读不到都回空。"""
+    from .erpnext_client import LedgerError
+    from .supervisor_wechat_event_service import _with_erp
+
+    try:
+        return await _with_erp(lambda erp: erp.read_method_get("bizhub_erp.tax_fetch.status")) or {}
+    except LedgerError:
+        return {}
+
+
 async def _boss_wechat_row() -> dict[str, Any] | None:
     """老板微信：装了主动发微信的才有。通不通问发送那头，最近发过看发送记录。"""
     from backend.modules.platform.message_operations.public import connector_switch_enabled
@@ -517,6 +528,9 @@ async def build_external_sync_status_payload(
     hub = build_connector_hub_payload(sources=sources, local_health_dir=health_dir, archive_groups=await _server_archive_groups())
     if boss := await _boss_wechat_row():
         hub["connectors"].append(boss)
+    if tax := await tax_fetch_status():
+        hub["connectors"].append(_hub_row("lemon_invoice", "柠檬云", tax["state"], tax["note"], last_message_at=_iso(_parse_datetime(tax.get("at"))),
+                                          schedule=f"每月 {tax['day']} 号上午", **({"status_zh": "正在取"} if tax["state"] == "waiting" else {})))
     return _strip_local_paths({
         "checked_at": _iso(current),
         "status": _overall_status(sources),

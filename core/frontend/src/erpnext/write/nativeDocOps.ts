@@ -10,11 +10,11 @@ import { sayDuty } from '@/utils/businessText'
 import { displayLedgerName, fmtNumber, formatDecimalMoney, sayUom } from '@/utils/salesDisplay'
 import { erpnextBoot } from '../session'
 import { humanRemarks, sayStatus, useScopedRead, useViewList, viewListCall } from '../documents'
-import { sayRejected } from '../sayings'
+import { amountOnly, expectsReceipt, openingDebt, sayRejected } from '../sayings'
 import { readCurrentRoles } from '../accounts'
 import { linkTargets, type LinkTarget } from '../entry'
 import { dependsOn } from './dependsOn'
-import { pageWrite, writeReady } from './gate'
+import { newConfirmKey, pageConfirmation, pageWrite, writeReady, type PageRequest } from './gate'
 
 type Row = Record<string, unknown>
 export interface NativeDoc extends Row { doctype: string; name: string; docstatus: number; modified: string; items?: Row[] }
@@ -69,7 +69,7 @@ const editableKeys: Record<string, string> = {
   'Stock Entry': 'posting_date supplier remarks', 'Stock Reconciliation': 'posting_date',
   'Delivery Note': 'posting_date lr_no lr_date transporter_name po_no remarks',
   'Purchase Receipt': 'posting_date remarks', 'Payment Entry': 'posting_date reference_no user_remark remarks',
-  'VAT Invoice': 'posting_date invoice_no', 'Sales Order': '', 'Sales Invoice': 'remarks', 'Purchase Order': '', 'Purchase Invoice': '',
+  'VAT Invoice': 'posting_date invoice_no', 'Sales Order': '', 'Sales Invoice': 'remarks', 'Purchase Order': '', 'Purchase Invoice': '', 'Journal Entry': '',
 }
 const labels: Record<string, string> = {
   customer_name: '客户名称', supplier_name: '供应商名称', item_name: '货品名称', warehouse_name: '仓库名称', item_group: '货品分组', stock_uom: '库存单位',
@@ -78,7 +78,7 @@ const labels: Record<string, string> = {
   manufacturing_date: '生产/入库日期', description: '批次备注说明', title: '订单标题', awb_number: '快递单号', posting_date: '过账日期',
   lr_no: '快递运单号', lr_date: '寄件日', transporter_name: '承运方', supplier: '供应商', invoice_no: '税票号',
   reference_no: '对方流水/参考号', user_remark: '办理备注', remarks: '备注', po_no: '客户订单号',
-  qty: '数量', rate: '单价', basic_rate: '基本单价', valuation_rate: '估价', delivery_date: '交期',
+  warehouse: '退回仓库', qty: '数量', rate: '单价', basic_rate: '基本单价', valuation_rate: '估价', delivery_date: '交期',
   expected_delivery_date: '预计交付日',
 }
 const PROTECTED_COST_FIELDS: Record<string, ReadonlySet<string>> = {
@@ -97,15 +97,11 @@ const countUnits = new Set(['片', '条', '块', '件', '个', '支', '套', '�
 export const clearableNumber = (f: Field) => ['target_thickness_mm', 'crystal_weight_g'].includes(f.key)
 export const numeric = (f: Field) => f.type === 'number' || f.type === 'integer'
 export const editableStatus = (doc: NativeDoc) => doc.docstatus !== 2 && (doc.doctype !== 'Production Run' || doc.docstatus === 0)
+  && (doc.doctype !== 'Journal Entry' || String(doc.bizhub_source_key || '').includes(':expense:'))  // 工资、税、结转这些凭证只看，付款补记的上年欠款才能在这里作废（#5342）
 export const canEditType = (dt: string) => Object.prototype.hasOwnProperty.call(editableKeys, dt)
 export const moneyForm = (dt: string) => ['Sales Invoice', 'Purchase Invoice', 'Purchase Order'].includes(dt)
 export const safeText = (value: unknown) => String(value ?? '').replace(/<[^>]*>/g, '')
   .replace(/\b(?:MAT|ACC|SAL|SINV|PUR|STO|BOS|VAT|PROC|LOG|PAY|SHIP)-[\w:@.-]+/gi, '单据').trim()
-export function needsAmendment(doc: NativeDoc, changes: Change[]) {
-  if (doc.docstatus !== 1 || moneyForm(doc.doctype) || doc.doctype === 'Sales Order') return false
-  if (['Customer', 'Supplier', 'Item', 'Batch', 'Shipment', 'Processing Task', 'Production Run', 'Subcontracting Order'].includes(doc.doctype)) return false
-  return changes.some(f => f.row != null || !(f.direct || (doc.doctype === 'VAT Invoice' && f.key === 'bizhub_business_classification')))
-}
 export function errorText(error: unknown, amendment = false) {
   const e = error as { messages?: string[]; message?: string; exc_type?: string; status?: number; response?: Response }
   const status = e?.status ?? e?.response?.status
@@ -136,11 +132,13 @@ export async function followingDocs({ doctype, name }: NativeDoc): Promise<Nativ
   const { docs } = await call<{ docs: { doctype: string; name: string }[] }>('frappe.desk.form.linked_with.get_submitted_linked_docs', { doctype, name })
   return Promise.all(docs.map(row => readDoc(row.doctype, row.name)))
 }
-// 收货、发货、退货由系统连应收应付一次记成的，几张的来源键都是这个开头（后端 native_fulfillment 的 key）。
+// 收货、发货、退货由系统连应收应付一次记成的，几张的来源键沿用账本的 _PAIR_KEY 和 CARD_PAIR。
 // 付款也认：没发票的费用付款时一起记了费用，单独作废付款，费用还在。为什么要一起认：单独作废应收，货不回库存。改数量时账本自己会带着应收应付一起改（ledger_apply 的 bills_to_redo）。
-export const bookedAsPair = (doc: object | null | undefined) => String((doc as Row | null)?.bizhub_source_key || '').startsWith('bos:fulfillment:')
-export const bookedTogether = async ({ doctype, name, ...doc }: NativeDoc): Promise<NativeDoc[]> => bookedAsPair(doc) || doctype === 'Payment Entry' ? Promise.all(
-  (await call<{ doctype: string; name: string }[]>('bizhub_erp.ledger_apply.booked_with', { doctype, name })).map(row => readDoc(row.doctype, row.name))) : []
+// 发货单、退货单和退货红字不看键（期初带进来的没有），都问账本和哪几张是一起的。
+export const bookedAsPair = (doc: object | null | undefined) => /^(?:bos:(?:fulfillment|inventory:move)|ai_dialog_agent:erpnext_document:pair):/.test(String((doc as Row | null)?.bizhub_source_key || ''))
+  || (doc as Row | null)?.doctype === 'Delivery Note' || (doc as Row | null)?.doctype === 'Sales Invoice' && !!Number((doc as Row).is_return)
+export const bookedTogether = async (doc: NativeDoc): Promise<NativeDoc[]> => bookedAsPair(doc) || doc.doctype === 'Payment Entry' ? Promise.all(
+  (await call<{ doctype: string; name: string }[]>('bizhub_erp.ledger_apply.booked_with', { doctype: doc.doctype, name: doc.name })).map(row => readDoc(row.doctype, row.name))) : []
 export const blockedByFollowing = (error: unknown) => {
   const e = error as { messages?: string[]; message?: string; exc_type?: string }
   return e?.exc_type === 'LinkExistsError' || /has already been submitted/.test([...(e?.messages || []), e?.message].join())
@@ -227,7 +225,7 @@ export function fields(doc: NativeDoc, bundle: Layout[], values: Record<string, 
   for (const [i, row] of (doc.items || []).entries()) {
     const visible = (key: string) => items.fields.some(f => f.fieldname === key && (!f.depends_on || dependsOn(f.depends_on, row, current))) && row[key]
     const columns = doc.doctype === 'Subcontracting Order' ? ['expected_delivery_date'] : doc.doctype === 'Sales Order' ? ['delivery_date', 'qty', 'rate'] :
-      ['qty', doc.doctype === 'Stock Entry' ? 'basic_rate' : doc.doctype === 'Stock Reconciliation' ? 'valuation_rate' : 'rate']
+      ['qty', doc.doctype === 'Stock Entry' ? 'basic_rate' : doc.doctype === 'Stock Reconciliation' ? 'valuation_rate' : 'rate', ...(doc.doctype === 'Delivery Note' && Number(doc.is_return) ? ['warehouse'] : [])]
     const item = safeText(visible('item_name') || visible('item_code') || '')
     for (const key of columns.filter(key => key in row)) {
       const slice = doc.doctype === 'Stock Entry' && NATIVE_DOC_RULES.sliceLabel(doc, item)
@@ -238,7 +236,7 @@ export function fields(doc: NativeDoc, bundle: Layout[], values: Record<string, 
         : `第 ${i + 1} 行 ${item} · ${labels[key]}${qty && unit ? `（${unit}）` : ''}`
       const returns = qty && Number(doc.is_return) === 1 && ['Delivery Note', 'Purchase Receipt'].includes(doc.doctype)
       const meta = items.fields.find(m => m.fieldname === key)
-      if (meta) add(tableLocked ? { ...meta, read_only: 1 } : meta, { key, row: i, label, type: key.endsWith('_date') ? 'date' : qty && countUnits.has(String(row.uom || row.stock_uom)) ? 'integer' : 'number',
+      if (meta) add(tableLocked ? { ...meta, read_only: 1 } : meta, { key, row: i, label, link: key === 'warehouse' ? 'Warehouse' : undefined, type: key === 'warehouse' ? 'text' : key.endsWith('_date') ? 'date' : qty && countUnits.has(String(row.uom || row.stock_uom)) ? 'integer' : 'number',
         min: returns ? undefined : 0, step: key === 'valuation_rate' ? '0.01' : undefined }, row)
     }
     for (const key of childCustomKeys) {
@@ -289,84 +287,51 @@ function cleanRow(row: Row): Row {
   }
   return result
 }
-// 原单作废时批次包一并冲回，按原包明细重建；多批次数量变化必须先明确分摊。
-interface BundleCopy { row: number; key: string; data: Row }
-async function bundleCopies(doc: NativeDoc, changes: Change[]) {
-  const copies: BundleCopy[] = []
-  for (const [i, row] of (doc.items || []).entries()) {
-    for (const key of ['serial_and_batch_bundle', 'rejected_serial_and_batch_bundle']) {
-      if (!row[key]) continue
-      const source = await readDoc('Serial and Batch Bundle', String(row[key]))
-      const entries = source.entries as Row[]
-      const change = changes.find(c => c.row === i && c.key === 'qty')
-      const data = cleanRow(source)
-      Object.assign(data, { voucher_no: '', voucher_detail_no: '', is_cancelled: 0, docstatus: 0,
-        posting_date: doc.posting_date, posting_time: doc.posting_time })
-      delete data.posting_datetime
-      data.entries = entries.map(line => ({ batch_no: line.batch_no, serial_no: line.serial_no,
-        warehouse: line.warehouse, qty: line.qty }))
-      if (change && key === 'serial_and_batch_bundle') {
-        if (entries.length !== 1 || entries[0]!.serial_no) throw Error('请先核对每个批次或序列号的数量，原单仍有效。')
-        const line = (data.entries as Row[])[0]!
-        line.qty = Math.sign(Number(line.qty)) * Math.abs(Number(change.after)) * Number(row.conversion_factor || 1)
-      }
-      copies.push({ row: i, key, data })
+export interface Progress { written?: string; commented?: boolean; request?: PageRequest; revision?: boolean }
+export async function previewSubmitted(original: NativeDoc, mode: Mode, changes: Change[], reason: string, together: NativeDoc[]): Promise<Progress> {
+  if (original.docstatus !== 1 || mode === 'note' || mode === 'duty') return {}
+  const proposed: NativeDoc = JSON.parse(JSON.stringify(original))
+  applyChanges(proposed, changes)
+  const fields: Row = {}, rows: Record<string, Row> = {}
+  for (const { row, key } of changes) {
+    if (row == null) fields[key] = proposed[key]
+    else {
+      const item = proposed.items![row]!
+      const id = String(item.name)
+      const line = rows[id] ??= { row: id }
+      line[key] = item[key]
     }
   }
-  return copies
+  if (mode === 'edit' && original.doctype === 'Sales Order' && Object.keys(fields).length && Object.keys(rows).length)
+    throw Error('请将订单表头和明细分开办理。')
+  const patch = mode === 'edit' ? { fields, rows: Object.values(rows) } : { status: mode === 'close' ? 'Closed' : 'Open' }
+  const versions = Object.fromEntries([original, ...together].map(row => [row.doctype + ':' + row.name, row.modified]))
+  const request = { key: newConfirmKey(), reason, actions: [{ op: 'change', row_key: original.doctype + ':' + original.name,
+    versions, ...(mode === 'cancel' ? { void: true } : { patch }) }] }
+  const result = await pageConfirmation(request, true)
+  if (result.status !== 'preview') throw Error('原单已变化，请重新打开并预览。')
+  return { request, revision: mode === 'edit' && result.documents?.[0]?.name !== original.name }
 }
-export interface Progress { written?: string; commented?: boolean }
 export async function execute(original: NativeDoc, mode: Mode, changes: Change[], reason: string, step: Progress, together: NativeDoc[] = []) {
   if (!(original.name ? writeReady : pageWrite).value || !canEditType(original.doctype) || !editableStatus(original)) throw Error('当前账号不可办理。')
   const { doctype, name } = original
   if (mode === 'edit' && changes.some(f => f.readonly || (doctype === 'Sales Invoice' && Number(original.update_stock) === 1 && f.key === 'batch_no')))
     throw Error('不能直接修改只读栏或已出库批次。')
   if (!name && !canCreate(doctype)) throw Error('请从对应单据入口新建。')
-  const proposed: NativeDoc = JSON.parse(JSON.stringify(original))
-  applyChanges(proposed, changes)
-  const amend = mode === 'edit' && needsAmendment(original, changes)
+  const amend = step.revision
+  if (!step.written && original.docstatus === 1 && mode !== 'note') {
+    if (!step.request || (amend && !reason)) throw Error('请填写办理依据并重新预览。')
+    const result = await pageConfirmation(step.request, false)
+    step.written = result.documents?.find(row => row.doctype === doctype)?.name || name
+  }
   if (!step.written) {
-    const current = name && !amend ? await readDoc(doctype, name) : null
+    const proposed: NativeDoc = JSON.parse(JSON.stringify(original))
+    applyChanges(proposed, changes)
+    const current = name ? await readDoc(doctype, name) : null
     if (current && current.modified !== original.modified) throw Error('原单已变化，请重新打开并预览。')
-    if (amend) {
-      if ('set_posting_time' in proposed) proposed.set_posting_time = 1
-      const bundles = await bundleCopies(proposed, changes)
-      const saved = await call<{ name: string }>('bizhub_erp.ledger_apply.page_amend', {
-        payload: JSON.stringify({ doctype, name, expected_modified: original.modified, doc: cleanRow(proposed), bundles, reason }),
-      })
-      step.written = saved.name
-    } else if (mode === 'cancel' && current?.docstatus === 1) {
-      // 账本自带的“连着作废”：先后由它排，一张不成就都不动。它跳过收付款，付款带着的费用由账本的作废钩子带走。
-      if (together.length && doctype !== 'Payment Entry') await call('frappe.desk.form.linked_with.cancel_all_linked_docs', {
-        docs: [original, ...together].map(row => ({ doctype: row.doctype, name: row.name, docstatus: 1 })) })
-      else await call('frappe.client.cancel', { doctype, name })
-      step.written = name
-    } else if (!name) {
+    if (!name) {
       // 货品编码就用名称，和读单建档同一个做法；账本设成按编号规则起的，ERPNext 自己换成编号。
       step.written = (await call<NativeDoc>('frappe.client.insert', { doc: cleanRow({ ...proposed, ...(doctype === 'Item' && { item_code: proposed.item_name }) }) })).name
-    } else if (mode === 'close' || mode === 'reopen') {
-      // 原生订单用 Draft 解除关闭，再按履约进度计算业务状态；单据仍为已提交。
-      await call('erpnext.selling.doctype.sales_order.sales_order.update_status', { name, status: mode === 'close' ? 'Closed' : 'Draft' })
-      step.written = name
-    } else if (mode === 'edit' && doctype === 'Sales Order' && current?.docstatus === 1 && changes.some(f => f.row != null)) {
-      if (changes.some(f => f.row == null)) throw Error('请将订单表头和明细分开办理。')
-      const stdChildKeys = new Set(['qty', 'rate', 'uom', 'conversion_factor', 'delivery_date', 'description'])
-      if (changes.some(f => f.row != null && stdChildKeys.has(f.key))) {
-        const rows = (proposed.items || []).map(row => ({
-          docname: row.name, item_code: row.item_code, qty: row.qty, rate: row.rate, description: row.description,
-          uom: row.uom, conversion_factor: row.conversion_factor, delivery_date: row.delivery_date,
-        }))
-        await call('erpnext.controllers.accounts_controller.update_child_qty_rate', {
-          parent_doctype: doctype, parent_doctype_name: name, trans_items: JSON.stringify(rows), child_docname: 'items',
-        })
-      }
-      const customChildChanges = changes.filter(f => f.row != null && !stdChildKeys.has(f.key))
-      if (customChildChanges.length) {
-        const latest = await readDoc(doctype, name)
-        applyChanges(latest, customChildChanges)
-        await call('frappe.client.save', { doc: latest })
-      }
-      step.written = name
     } else {
       if (mode === 'edit') {
         const rowsChanged = changes.some(f => f.row != null)
@@ -391,7 +356,7 @@ export async function execute(original: NativeDoc, mode: Mode, changes: Change[]
     compare(saved, changes)
     if (doctype === 'Processing Task' && Number(saved.human_confirmed) !== 1) throw Error('回读未确认人工更正标记。')
   }
-  if (reason && !amend && !step.commented) {
+  if (reason && !step.request && !step.commented) {
     const user = erpnextBoot.value!.user
     for (const row of [saved, ...together]) await call('frappe.desk.form.utils.add_comment', { reference_doctype: row.doctype, reference_name: row.name,
       comment_email: user, comment_by: user, content: reason.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') })
@@ -480,13 +445,18 @@ export function useNativeDocContents(doctype: string, name: string) {
   async function readLayout() {
     layoutFailed.value = false
     try {
-      if (original.doc) layout.value = await readLayoutFor(original.doc)
+      // 每次都换一份新数组：重新读取时，下面翻栏名那一步跟着重来。
+      if (original.doc) layout.value = [...await readLayoutFor(original.doc)]
     } catch { layoutFailed.value = true }
   }
   watch(() => original.doc, readLayout, { immediate: true })
   const fieldsByType = computed(() => new Map(layout.value?.map(m => [m.name, new Map(m.fields.map(f => [f.fieldname, f]))])))
   // 未登记的栏照标准打印格式过滤，子表优先只列 in_list_view。
   const words = shallowRef(new Map<string, Record<string, string>>())
+  // 栏名靠翻译的单据：翻译没到、没取到时，值照样摆出来，只是栏名空着，不拿英文顶上（#5393）。
+  const wording = shallowRef<'waiting' | 'ready' | 'missed'>('waiting')
+  const nameOf = (said: Record<string, string>, label?: string) => said[label || '']
+    || (wording.value === 'ready' || /[\u4e00-\u9fff]/.test(label || '') ? label || '' : '')
   const registered = (rowType: string, isHeader = false) => registeredFields(rowType, isHeader).length > 0
   function shownFields(entry: Layout, isHeader: boolean) {
     const visible = entry.fields.filter(f => f.fieldname && !Number(f.report_hide)
@@ -499,7 +469,7 @@ export function useNativeDocContents(doctype: string, name: string) {
     const entry = layout.value?.find(item => item.name === rowType)
     if (!entry) return []
     const said = words.value.get(rowType) || {}
-    return shownFields(entry, isHeader).map(f => [f.fieldname, said[f.label || ''] || f.label || f.fieldname])
+    return shownFields(entry, isHeader).map(f => [f.fieldname, nameOf(said, f.label)])
   }
   function appendCustomFields(rowType: string, base: [string, string][]): [string, string][] {
     const extras = profileCustomFields(rowType)
@@ -514,7 +484,7 @@ export function useNativeDocContents(doctype: string, name: string) {
       const meta = entry.fields.find(f => f.fieldname === key && Number(f.permlevel || 0) === 0 && !tableTypes.has(f.fieldtype) && !noValueTypes.has(f.fieldtype))
       if (!meta) continue
       seen.add(key)
-      out.push([key, said[meta.label || ''] || meta.label || key])
+      out.push([key, nameOf(said, meta.label)])
     }
     return out
   }
@@ -547,13 +517,16 @@ export function useNativeDocContents(doctype: string, name: string) {
         if (isLedgerWord(field, row[field.fieldname])) add(rowType, row[field.fieldname])
       }
     }
+    wording.value = 'waiting'
     const results = await Promise.all([...byType].map(async ([context, list]) =>
       [context, await translateErpWords([...list], context)] as const))
-    if (original.doc === doc) words.value = new Map(results)
+    if (original.doc !== doc) return
+    words.value = new Map(results)
+    wording.value = results.some(([rowType, said]) => !registered(rowType, rowType === doctype) && !Object.keys(said).length) ? 'missed' : 'ready'
   }, { immediate: true })
   function saySelect(rowType: string, value: string) {
-    const said = sayStatus(value)
-    return said !== value ? said : words.value.get(rowType)?.[value] || value
+    const said = sayStatus(value, rowType)
+    return said !== value ? said : words.value.get(rowType)?.[value] || (wording.value === 'ready' || registered(rowType, rowType === doctype) ? value : '')
   }
 
   // 批次栏给人看批次说明里的编号（坩埚号、晶体号），不看 ERPNext 自动生成的批次号；一次读齐本单用到的批次。
@@ -575,12 +548,20 @@ export function useNativeDocContents(doctype: string, name: string) {
     return /^\d{10,}$/.test(label) ? '' : label
   }
 
+  /** 单据卡上不列的栏：上年欠款和只有总额的加工费没有数量、单价，也没有收货进度（#5342）。 */
+  function needless(key: string, row: Row) {
+    const doc = original.doc as Parameters<typeof expectsReceipt>[0] | null
+    if (!doc || (doctype !== 'Purchase Invoice' && doctype !== 'Purchase Order')) return false
+    return key === 'per_received' ? !expectsReceipt(doc)
+      : ['qty', 'uom', 'rate'].includes(key) && Boolean(openingDebt(doc) || amountOnly(row as unknown as Parameters<typeof amountOnly>[0]))
+  }
   type Cell = { key: string; label: string; text: string }
   function cells(row: Row, rowType: string, list = fieldList(rowType)): Cell[] {
     const schema = fieldsByType.value.get(rowType)
     if (!schema) return []
     const rejected = [row, ...(Array.isArray(row.items) ? row.items as Row[] : [])].some(line => Number(line.rejected_qty))
     return list.flatMap(([fieldname, said]) => {
+      if (needless(fieldname, row)) return []
       const field = schema.get(fieldname)
       const value = row[fieldname]
       // 收货行分良品、次品两栏，有次品时“数量”就是良品数；没有次品时实收和它一样，不重复列一行（#4863）。
@@ -610,7 +591,7 @@ export function useNativeDocContents(doctype: string, name: string) {
         : isLedgerWord(field, value) ? safeText(saySelect(rowType, value))
         : (fieldname === 'status' || fieldname === 'tracking_status'
           || fieldname === 'carrier' || statusLinkOptions.has(field.options || ''))
-          ? safeText(sayStatus(String(value)))
+          ? safeText(sayStatus(String(value), rowType))
         : safeText(value)
       return text ? [{ key: fieldname, label, text }] : []
     })
@@ -652,7 +633,7 @@ export function useNativeDocContents(doctype: string, name: string) {
       return detailRows.length ? [{ key: fieldname, label: tableLabel, rows: detailRows }] : []
     })
   })
-  return reactive({ original, header, tables, footer, readLayout, layout, layoutFailed })
+  return reactive({ original, header, tables, footer, readLayout, wording, layoutFailed })
 }
 
 // ---- 销项与进项增值税发票共用读取与六档挂接状态判定 ----

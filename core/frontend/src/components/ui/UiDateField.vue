@@ -3,14 +3,14 @@
 // 英文系统下露出“mm/dd/yyyy”，所有者 12-13 嫌看不懂。框上固定显示“2026-12-14 周一”，
 // 点框弹浏览器自带的日历（showPicker），不另引日期库（frappe-ui 的 DatePicker 月份、星期写死英文，不合用）。
 // 值仍是 YYYY-MM-DD；min、max、disabled、required 这些照样透传给底下的自带日期框。
-// size：普通页面 32 高，录入页 36 高。compact：筛选栏里只写“月-日”，不是今年的才带年份。
+// compact：筛选栏里只写“月-日”，不是今年的才带年份。
 import { computed, ref } from 'vue'
 import { CalendarDays } from '@lucide/vue'
 import { siteToday } from '@/erpnext/documents'
 
 defineOptions({ inheritAttrs: false })
 const value = defineModel<string>({ default: '' })
-const props = withDefaults(defineProps<{ ariaLabel?: string; placeholder?: string; size?: 32 | 36; compact?: boolean }>(), { size: 32 })
+const props = defineProps<{ ariaLabel?: string; placeholder?: string; compact?: boolean }>()
 
 const input = ref<HTMLInputElement | null>(null)
 const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
@@ -27,7 +27,7 @@ function open() {
 </script>
 
 <template>
-  <div class="ui-date" :class="{ 'ui-date--tall': props.size === 36 }" @click="open">
+  <div class="ui-date" @click="open">
     <CalendarDays :size="15" aria-hidden="true" class="ui-date__icon" />
     <span v-if="value" class="ui-date__text">{{ text }}<template v-if="!compact"><span class="ui-date__week">{{ weekday }}</span><span v-if="today" class="ui-date__today">今天</span></template></span>
     <span v-else class="ui-date__text ui-date__text--empty">{{ placeholder || (compact ? '某天' : '选日期') }}</span>
@@ -54,7 +54,6 @@ function open() {
   cursor: pointer;
   transition: border-color var(--ds-motion-fast) var(--ds-ease-out), box-shadow var(--ds-motion-fast) var(--ds-ease-out);
 }
-.ui-date--tall { height: 36px; }
 .ui-date:hover { border-color: color-mix(in oklch, var(--ds-line-strong) 60%, var(--ds-text)); }
 .ui-date:focus-within { border-color: var(--ds-accent); box-shadow: 0 0 0 3px var(--ds-selected); }
 .ui-date:has(.ui-date__native:disabled) { opacity: .55; cursor: default; }

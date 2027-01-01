@@ -138,4 +138,9 @@ def task_client():
     return _ledger()
 
 
-__all__.append("task_client")
+def duty_user():
+    from .duty_todo_store import service_user
+    return service_user()
+
+
+__all__ += ["task_client", "duty_user"]

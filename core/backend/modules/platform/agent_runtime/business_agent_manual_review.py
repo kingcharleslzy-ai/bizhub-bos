@@ -25,7 +25,6 @@ from .business_agent_decision_v2_service import (
     build_decision_v2_payload,
     decision_journal,
     _decision_row,
-    invalidate_decision_v2,
 )
 from .business_agent_deterministic_context import (
     close_deterministic_business_context,
@@ -545,6 +544,7 @@ async def apply_human_candidate_through_owner(
     reviewer: str,
     original_decision_id: str,
     target_wechat_review_id: int | None = None,
+    reassigned_from: DecisionRecord | None = None,
     not_reproducible_code: str = "human_owner_state_change_not_reproducible",
 ) -> HumanOwnerOutcome:
     """Preview, apply once, re-preview once on Owner drift, project a block.
@@ -553,20 +553,25 @@ async def apply_human_candidate_through_owner(
     and the still-blocked Review projection have one implementation.
     """
 
-    preview = await preview_owner_command(db, candidate=candidate)
-    try:
-        decision, final_preview, readback = await apply_human_candidate_once(
-            db, candidate=candidate, preview=preview, reviewer=reviewer,
-            original_decision_id=original_decision_id,
-        )
-    except BusinessAgentOwnerStateChanged:
-        refreshed = await preview_owner_command(db, candidate=candidate)
-        if refreshed.preview_token == preview.preview_token:
+    previous = None
+    for attempt in range(2):
+        preview = await preview_owner_command(db, candidate=candidate)
+        # 另一条消息的待核不能写回原卡。还没通过时就留在原卡重选，不先作废原决定。
+        if reassigned_from is not None and preview.status == "blocked":
+            return HumanOwnerOutcome(reassigned_from, preview, None, {
+                "status": "still_blocked", "decision_id": original_decision_id, "risks": list(preview.risks)})
+        if previous is not None and previous == preview.preview_token:
             raise BusinessAgentManualReviewError(not_reproducible_code)
-        decision, final_preview, readback = await apply_human_candidate_once(
-            db, candidate=candidate, preview=refreshed, reviewer=reviewer,
-            original_decision_id=original_decision_id,
-        )
+        try:
+            decision, final_preview, readback = await apply_human_candidate_once(
+                db, candidate=candidate, preview=preview, reviewer=reviewer,
+                original_decision_id=original_decision_id,
+            )
+            break
+        except BusinessAgentOwnerStateChanged:
+            if attempt:
+                raise
+            previous = preview.preview_token
     if decision.action != "review":
         return HumanOwnerOutcome(decision, final_preview, readback)
     projection_kwargs: dict[str, Any] = {}
@@ -776,7 +781,23 @@ async def prepare_business_agent_review_edit(
         if not isinstance(catalog, dict):
             catalog = {}
             evidence["source_catalog"] = catalog
-        catalog.update(source_catalog)
+        # 同一原信改选页签要留住部件和指纹。其他续办把已核的消息时间交给日期规则，换过来源不沿用旧附件。
+        keep_context = "owner_context" in original_command["payload"]
+        for ref, checked in source_catalog.items():
+            prior = catalog.get(ref) or {}
+            same_source = checked["source_message_id"] and checked["source_message_id"] == prior.get("source_message_id")
+            if keep_context and same_source:
+                continue
+            if not same_source and (keep_context or prior.get("source_message_id")):
+                prior = {}
+            timestamp = source_rows[checked["message_id"]].wechat_timestamp
+            catalog[ref] = {
+                **prior, **checked,
+                "attachment_refs": prior.get("attachment_refs") or [],
+                "occurred_at": timestamp.isoformat() if timestamp else prior.get("occurred_at"),
+            }
+    if original_command.get("evidence") != raw_original_command.get("evidence"):
+        original_command["payload"].pop("owner_context", None)
     business_date = str(
         edited_payload.get("business_date")
         or original_command.get("business_date")
@@ -858,6 +879,7 @@ async def apply_business_agent_review_edit(
         reviewer=reviewer,
         original_decision_id=original_decision.decision_id,
         target_wechat_review_id=int(review.id),
+        reassigned_from=original_decision if int(message.id) not in source_rows else None,
     )
     if outcome.still_blocked is not None:
         return outcome.still_blocked
@@ -1162,43 +1184,6 @@ async def apply_workbench_manual_edit(
         original_decision_id=None,
     )
     return {**_applied_result(outcome), **message_projection}
-
-
-async def review_retraction_decision(db: AsyncSession, *, review: WechatReview) -> DecisionRecord:
-    """撤回前先认出这张待审对应的读单决定（只读）：认不到就在作废 ERPNext 单据之前拒掉，不留半截。
-
-    作废写在 ERPNext，回滚不了；会失败的核对都要放在写之前。"""
-
-    review_payload = _json_object(review.suggested_data_json)
-    if review_payload.get("schema_version") != REVIEW_VERSION:
-        raise BusinessAgentManualReviewError(
-            "business_agent_review_contract_required"
-        )
-    return await _decision_for_review(
-        db,
-        review_payload=review_payload,
-    )
-
-
-async def invalidate_business_agent_review_after_retraction(
-    *,
-    db: AsyncSession,
-    review: WechatReview,
-    reviewer: str,
-    decision: DecisionRecord | None = None,
-) -> str:
-    """Invalidate the exact semantic Decision referenced by a retracted Review.
-
-    ``decision``：撤回前已由 :func:`review_retraction_decision` 认出的那一个；不给就当场认。"""
-
-    if decision is None:
-        decision = await review_retraction_decision(db, review=review)
-    await invalidate_decision_v2(
-        db,
-        decision_id=decision.decision_id,
-        reason=f"human_retracted:{reviewer}",
-    )
-    return decision.decision_id
 
 
 def _mail_edited_payload(

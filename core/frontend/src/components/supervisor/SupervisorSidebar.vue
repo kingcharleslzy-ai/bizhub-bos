@@ -4,7 +4,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Mic, PanelRightClose, SendHorizontal, Square } from '@lucide/vue'
-import { Tooltip } from 'frappe-ui'
+import { Button, TabButtons, Tooltip } from 'frappe-ui'
 import { VIEW_CATALOG } from '@bizhub-desktop-profile/generated/viewCatalog'
 import { getSupervisorViews } from '@/api'
 import { useHoldToTalk } from '@/composables/useHoldToTalk'
@@ -12,9 +12,6 @@ import { isOnlineTrial } from '@/productSurface'
 import { useSharedAttentionBoard } from '@/erpnext/attention'
 import { setPwaUpdateHold } from '@/pwaUpdate'
 import { authEpoch, getCurrentAccountName } from '@/stores/auth'
-import UiButton from '@/components/ui/UiButton.vue'
-import UiIconButton from '@/components/ui/UiIconButton.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
 import AskFiles from '@/components/intake/AskFiles.vue'
 import AssistantPicker from './AssistantPicker.vue'
 import SupervisorAsks from './SupervisorAsks.vue'
@@ -31,8 +28,8 @@ const board = useSharedAttentionBoard()
 const { busy, tab, activeRunCount, chineseReasoning, displayMode, sidebarWidth, focusSignal, draft, canAsk, assistant, who } = store
 
 const tabs = computed(() => [
-  { key: 'chat', label: '对话' },
-  { key: 'runs', label: '在办', count: activeRunCount.value || null },
+  { value: 'chat', label: '对话' },
+  { value: 'runs', label: '在办', count: activeRunCount.value || null },
 ])
 const input = ref<HTMLTextAreaElement | null>(null)
 const clip = ref<InstanceType<typeof AskFiles>>()
@@ -220,13 +217,11 @@ onBeforeUnmount(() => {
     ></div>
     <header class="sv-dock__head">
       <AssistantPicker class="sv-dock__title" />
-      <UiTabs v-if="!assistant" class="sv-dock__tabs" :tabs="tabs" :model-value="tab" aria-label="对话或在办" @update:model-value="store.selectTab($event === 'runs' ? 'runs' : 'chat')" />
-      <UiButton class="sv-dock__reset" variant="link" :disabled="!canAsk || store.unresolved.value" @click="askReset">
+      <TabButtons v-if="!assistant" class="sv-dock__tabs" :options="tabs" :model-value="tab" aria-label="对话或在办" @update:model-value="store.selectTab($event === 'runs' ? 'runs' : 'chat')"><template #suffix="{ button }">{{ button.count }}</template></TabButtons>
+      <Button variant="ghost" size="xs" class="sv-dock__reset" :disabled="!canAsk || store.unresolved.value" @click="askReset">
         {{ confirmingReset ? '确认清空' : '新会话' }}
-      </UiButton>
-      <UiIconButton class="sv-dock__close" label="收起（⌘J）" side="bottom" @click="store.setSidebarOpen(false)">
-        <PanelRightClose :size="16" :stroke-width="1.8" aria-hidden="true" />
-      </UiIconButton>
+      </Button>
+      <Button variant="ghost" :icon="PanelRightClose" label="收起（⌘J）" tooltip="收起（⌘J）" @click="store.setSidebarOpen(false)" />
     </header>
     <SupervisorAsks v-if="tab === 'chat'" :board="board" workbench="/messages/attention" />
     <div ref="body" class="sv-dock__body" data-scroll-owner="supervisor">
@@ -237,7 +232,7 @@ onBeforeUnmount(() => {
       <p v-if="!canAsk" class="sv-dock__note">当前账号不能问总管。</p>
       <div v-if="tab === 'chat' && chineseReasoning" class="sv-display">
         思考
-        <UiTabs :tabs="store.displayOptions" :model-value="displayMode" aria-label="思考显示" @update:model-value="store.setDisplayMode" />
+        <TabButtons :options="store.displayOptions" :model-value="displayMode" aria-label="思考显示" @update:model-value="store.setDisplayMode" />
       </div>
       <div data-ask-files></div>
       <div class="sv-dock__field">
@@ -257,20 +252,14 @@ onBeforeUnmount(() => {
         <span class="sv-dock__actions">
           <AskFiles v-if="canAsk && !assistant" ref="clip" :disabled="busy" />
           <Tooltip v-if="voiceAvailable" :text="voiceActive ? '再点一下结束，Esc 取消' : '点一下开始说，再点一下结束；也可按住说'" side="top" :hover-delay="300">
-            <button type="button" class="sv-dock__tool" :class="{ 'is-recording': voiceActive }" :aria-label="voiceLabel" :aria-pressed="voiceActive"
+            <Button class="sv-dock__mic" :variant="voiceActive ? 'solid' : 'ghost'" :theme="voiceActive ? 'red' : 'gray'" :icon="Mic" :label="voiceLabel" :aria-pressed="voiceActive"
               :disabled="voiceState === 'finishing'"
               @pointerdown="onMicPointerDown" @pointerup="onMicPointerUp" @pointercancel="onMicPointerUp"
-              @keydown.enter.prevent="onMicKey" @keydown.space.prevent="onMicKey" @contextmenu.prevent>
-              <Mic :size="16" aria-hidden="true" />
-            </button>
+              @keydown.enter.prevent="onMicKey" @keydown.space.prevent="onMicKey" @contextmenu.prevent />
           </Tooltip>
           <SupervisorModelPicker v-if="tab === 'chat'" variant="desktop" />
-          <button v-if="busy" type="button" class="sv-dock__send" aria-label="停下" @click="store.cancel()">
-            <Square :size="14" aria-hidden="true" />
-          </button>
-          <button v-else type="button" class="sv-dock__send" aria-label="发送" :disabled="!draft.trim() && !clip?.held || !canAsk" @click="submit">
-            <SendHorizontal :size="15" aria-hidden="true" />
-          </button>
+          <Button v-if="busy" variant="solid" :icon="Square" label="停下" @click="store.cancel()" />
+          <Button v-else variant="solid" :icon="SendHorizontal" label="发送" :disabled="!draft.trim() && !clip?.held || !canAsk" @click="submit" />
         </span>
       </div>
       <p v-if="voiceState === 'recording' || voiceState === 'starting'" class="sv-dock__voice" aria-live="polite">
@@ -305,9 +294,8 @@ onBeforeUnmount(() => {
 /* 总管顶栏同主顶栏：空白处和标题都能拖窗口，只有页签、按钮这些能点的不拖。 */
 .sv-dock__head :deep(:is(a, button, input, select, textarea, [role='button'], [role='tab'], [tabindex]:not([tabindex='-1']))) { -webkit-app-region: no-drag; }
 .sv-dock__title { flex: none; font-size: var(--ds-fs-body); font-weight: var(--ds-weight-medium); }
-.sv-dock__tabs { flex: none; align-self: center; margin-left: var(--ds-space-2); }
-.sv-dock__reset { flex: none; margin-left: auto; font-size: var(--ds-fs-caption); }
-.sv-dock__close { flex: none; }
+.sv-dock__tabs { flex: none; align-self: center; margin-left: calc(var(--ds-space-2) - 2px); }
+.sv-dock__reset { flex: none; margin-left: auto; }
 .sv-dock__body { grid-row: 3; min-width: 0; min-height: 0; padding: var(--ds-space-4); overflow-x: hidden; overflow-y: auto; overscroll-behavior-y: contain; }
 .sv-dock__compose { grid-row: 4; position: relative; display: grid; gap: var(--ds-space-2); padding: var(--ds-space-2) var(--ds-space-3) var(--ds-space-3); border-top: 1px solid var(--ds-line); }
 .sv-dock__note { margin: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
@@ -322,22 +310,8 @@ onBeforeUnmount(() => {
   font: inherit; font-size: var(--ds-fs-body); line-height: 1.5; resize: none;
 }
 .sv-dock__input::placeholder { color: var(--ds-muted); }
-.sv-dock__send {
-  display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: var(--ds-radius-tag);
-  background: var(--ds-accent); color: var(--ds-accent-contrast); cursor: pointer;
-}
-.sv-dock__send:disabled { opacity: .35; cursor: default; }
 .sv-dock__actions { display: flex; flex: none; align-items: center; gap: 2px; }
-.sv-dock__tool {
-  display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: var(--ds-radius-tag);
-  background: transparent; color: var(--ds-muted); cursor: pointer; touch-action: none;
-  transition: background var(--ds-motion-fast) var(--ds-ease-out), color var(--ds-motion-fast) var(--ds-ease-out);
-}
-.sv-dock__tool:hover { background: var(--ds-hover); color: var(--ds-text); }
-.sv-dock__tool:focus-visible { outline: 2px solid var(--ds-beam); outline-offset: 1px; }
-.sv-dock__tool:disabled { opacity: .5; cursor: default; }
-/* 录音中：红底白麦克风（正在收声，和总监浮层同一个样子）。 */
-.sv-dock__tool.is-recording, .sv-dock__tool.is-recording:hover { background: var(--ds-danger); color: var(--ds-card); }
+.sv-dock__mic { touch-action: none; }
 .sv-dock__voice { display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0; color: var(--ds-secondary); font-size: var(--ds-fs-caption); overflow-wrap: anywhere; }
 .sv-dock__voice.is-error { color: var(--ds-danger); }
 .sv-dock__voice-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--ds-danger); animation: sv-voice-pulse 1.2s var(--ds-ease-out) infinite; }

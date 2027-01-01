@@ -1,15 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { useList } from 'frappe-ui'
+import { Button, Select, TabButtons, useList } from 'frappe-ui'
 import InventoryLedgerFrame from '@/components/InventoryLedgerFrame.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import NumberOriginDrawer from '@/components/ui/NumberOriginDrawer.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
 import { useStockNumberOrigin } from '@/erpnext/numberOrigin'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { erpnextBoot } from '@/erpnext/session'
-import { siteToday as today } from '@/erpnext/documents'
+import { monthOptions, siteToday as today } from '@/erpnext/documents'
 import { useInventoryRoute } from '@/erpnext/inventoryRoute'
 import type { ConsumablesConfig, Item, Movement, Warehouse } from '@/erpnext/consumables'
 import ConsumablesBalances from './ConsumablesBalances.vue'
@@ -29,18 +27,17 @@ const month = computed(() => {
 const legacySections: Record<string, string> = { 'growth-workshop': '生长', 'processing-workshop': '加工', office: '办公室' }
 const selected = computed(() => config.warehouses.find((row) => row.name === current('warehouse')
   || row.label === (current('warehouse') || legacySections[current('section')]))?.name || config.warehouses[0]?.name)
-const view = computed(() => tabs.find((tab) => tab.key === current('view'))?.key || 'balance')
+const view = computed(() => tabs.find((tab) => tab.value === current('view'))?.value || 'balance')
 const movement = ref<Movement>()
 // 结存／期末那格点开看来源（截止页面那天）。
 const origin = useStockNumberOrigin()
-const pendingAttempt = ref<{ contents: string; sourceKey: string }>()
 const balances = ref<InstanceType<typeof ConsumablesBalances>>()
 const movements = ref<InstanceType<typeof ConsumablesMovements>>()
 // 整库搬迁的站逐月盘点本身就是原生盘点单，旧月结在“按月结存”里看。
 const tabs = [
-  { key: 'balance', label: '车间余额' },
-  { key: 'monthly', label: '按月结存' },
-  { key: 'movements', label: '流水' },
+  { value: 'balance', label: '车间余额' },
+  { value: 'monthly', label: '按月结存' },
+  { value: 'movements', label: '流水' },
 ]
 
 const warehouses = useList<Warehouse>({
@@ -102,7 +99,6 @@ const last = computed(() => {
 })
 watch([selected, month, view], () => { movement.value = undefined })
 
-
 const registration = computed(() => current('register') === '1' && Boolean(erpnextBoot.value?.bizhub_page_write))
 const catalogueReads = computed(() => [registered, ...(workshopList.value.length ? [bins] : []), ...(binCodes.value.length ? [legacy] : [])])
 function openRegistration() {
@@ -125,16 +121,16 @@ function refresh() {
     search-label="搜索耗材" search-placeholder="搜物料" :applied-query="search" v-model:query="draft" v-model:search-open="searchOpen"
     @apply-search="update({ q: draft.trim() })" @clear-search="update({ q: undefined })" refresh @refresh="refresh">
     <template #actions>
-      <UiButton v-if="erpnextBoot?.bizhub_page_write" variant="primary" :disabled="!warehouse" @click="openRegistration">登记耗材</UiButton>
+      <Button v-if="erpnextBoot?.bizhub_page_write" variant="solid" size="md" :disabled="!warehouse" @click="openRegistration">登记耗材</Button>
     </template>
     <template #filters>
-      <UiTabs :tabs="config.warehouses.map((row) => ({ key: row.name, label: row.label }))" :model-value="selected || ''"
+      <TabButtons :options="config.warehouses.map((row) => ({ value: row.name, label: row.label }))" :model-value="selected || ''"
         @update:model-value="update({ warehouse: $event, section: undefined, register: undefined })" />
-      <UiTabs :tabs="tabs" :model-value="view" @update:model-value="update({ view: $event })" />
+      <TabButtons :options="tabs" :model-value="view" @update:model-value="update({ view: $event })" />
     </template>
     <template v-if="view === 'monthly' || view === 'movements'" #filters-end>
-      <input type="month" aria-label="月份" :value="month" :max="currentMonth"
-        @change="update({ month: ($event.target as HTMLInputElement).value })" />
+      <Select size="md" variant="outline" :options="monthOptions(currentMonth, month)" :model-value="month" aria-label="月份"
+        @update:model-value="update({ month: String($event) })" />
     </template>
     <ReadBlock :reads="warehouses" label="耗材仓库">
       <p v-if="!warehouse" class="inv-empty">当前账号读不到这个仓库。</p>
@@ -150,7 +146,7 @@ function refresh() {
       <UiDetailPanel :open="registration && Boolean(warehouse)" :title="`登记耗材 · ${warehouse?.label || ''}`" @close="update({ register: undefined })">
         <ReadBlock v-if="registration && warehouse" :reads="catalogueReads" label="可登记的物料">
           <p v-if="catalogueReads.some((read) => read.loading)" class="inv-empty">正在核对可登记物料…</p>
-          <ConsumablesRegistration v-else :key="warehouse.name" v-model:attempt="pendingAttempt" :warehouse="warehouse.name" :targets="targets" :items="activeItems"
+          <ConsumablesRegistration v-else :key="JSON.stringify([erpnextBoot?.default_company, erpnextBoot?.user, warehouse.name])" :warehouse="warehouse.name" :targets="targets" :items="activeItems"
             :type-names="config.stockEntryTypes" @submitted="refresh" />
         </ReadBlock>
       </UiDetailPanel>

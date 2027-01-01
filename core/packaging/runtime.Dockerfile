@@ -18,7 +18,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends poppler-utils \
 COPY ${RUNTIME_LOCK} ./
 RUN python -m pip install --no-cache-dir --disable-pip-version-check --no-deps -r ${RUNTIME_LOCK} && python -m pip check
 COPY backend/ backend/
-# 定制目录（页面、总管和外部 AI 手册同一份）在通用扩展包的技能目录里，后端按仓库同样的相对位置读。
+# 待办编号、发票答复、原件解析和定制目录均复用通用扩展包的同一份，按仓库原路径读取。
+COPY erpnext_apps/bizhub_erp/bizhub_erp/attention_keys.py erpnext_apps/bizhub_erp/bizhub_erp/einvoice_carriers.py erpnext_apps/bizhub_erp/bizhub_erp/
 COPY erpnext_apps/bizhub_erp/skills/ erpnext_apps/bizhub_erp/skills/
 RUN install -d -m 0750 -o 10001 -g 10001 /var/lib/bizhub-runtime /var/lib/bizhub-runtime/data /var/lib/bizhub-runtime/runtime /var/lib/bizhub-runtime/state
 USER 10001:10001

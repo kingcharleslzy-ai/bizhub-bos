@@ -2,11 +2,11 @@
 
 客户订单不论从哪个渠道来，都直接记成原生 ``Sales Order``，不再先记一张本地计划单：
 
-- 写了客户订单号的：一个客户一个订单号一张订单（:func:`.plan_orders.order_identity`），一条计划是这张订单的一行，
-  行按“订单行 + 交货批次”认（订单号 + 订单行 + 批次号在有效计划里唯一）。
-- 没写订单号的（微信下单群这类）：一条计划一张订单，身份是计划的来源（:func:`.plan_orders.source_order_identity`）。
+- 怎么认单、写账、改行、关单都在共用的订单入口（``trade_core.record_movement``），这里只把计划行翻给它。
+- 写了客户订单号的：一个客户一个订单号一张订单，一条计划是这张订单的一行，行按“订单行 + 交货批次”认。
+- 没写订单号的（微信下单群这类）：一条消息一张订单。
 - 计划的来源（来源种类:来源编号）记在订单行的“来源明细键”（``bizhub_line_key``）上：一条微信消息是 ``msg:<消息号>``，
-  一封邮件订单的一个交货批次是 ``mail:<邮件号>:<订单行>:<批次>``。同来源再送零写入，同来源内容变了就地更正；
+  一封邮件订单的一个交货批次是 ``mail:<邮件号>:<订单行>:<批次>``。同来源再送零写入；写了订单号的，内容变了改原来那行，没写的停下来问；
   另一个来源带来同一订单行同一批次的，是补充证据（数量相同）或转人工。
 - 已发、剩余用订单自带的已发量（发货单行挂订单行，``so_detail``），不另记关联。
 
@@ -15,16 +15,16 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 from decimal import Decimal
-from types import SimpleNamespace
+from functools import partial
 from typing import Any, Iterable, Mapping
 from urllib.parse import unquote
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.kernel.runtime.public import PAGE_LINES_KEY, SourceKey, preview_only, record_canonical
+from backend.kernel.runtime.public import PAGE_LINES_KEY, SourceKey, record_canonical
 
+from .erpnext_ledger import LedgerError
 from .policy import settlement_policy
 
 LINE_FIELD = "bizhub_line_key"
@@ -80,7 +80,6 @@ def _plan_line(payload: Mapping[str, Any]) -> dict[str, Any]:
         or None,
         "order_no": str(payload.get("order_no") or "").strip() or None,
         "unit_price": record_canonical("number", payload.get("unit_price") or 0),
-        "closed": bool(payload.get("closed", False)),
     }
     for key in PLAN_OPTIONAL_FIELDS:
         value = str(payload.get(key) or "").strip()
@@ -134,39 +133,39 @@ async def apply_sales_plan(
     *,
     source: SourceKey,
     payload: Mapping[str, Any],
-    actor: str,
-    confirmed_correction: bool = False,
+    message: Any = None,
     supplement_of: str | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """一条计划记成原生销售订单；同来源重放零写入，同来源内容变了就地更正。
+    """一条计划记成原生销售订单，写账走共用的订单入口（``record_movement``）；同来源重放零写入。
 
     订单号 + 订单行 + 批次号认一条计划：另一个来源（如客户改版后重发的订单）带来同一条计划时，读单模型看过
     同订单号下已有的计划、判定“这就是那张的补充证据”传 ``supplement_of``（订单号）：只核对那张订单还在、订单号、
-    数量对得上，零写入；没这样判的转人工。``dry_run``：预览——ERPNext 只算不存。原生订单拦下（订单行对不上
-    库存货品这类）不抛出，回 ``error`` 和 ``risk_code``，交调用方转人工。``confirmed_correction`` 保留给调用方
-    传人工确认（同来源更正本来就照新内容改）。"""
+    数量对得上，零写入；没这样判的转人工。``message``：群消息来的带上那条消息，邮件来的没有。原生订单拦下（订单行对不上
+    库存货品这类）不抛出，回 ``error`` 和 ``risk_code``，交调用方转人工。"""
 
-    from backend.modules.platform.operations.public import LedgerError
-
-    del confirmed_correction
     try:
-        with preview_only() if dry_run else nullcontext():
-            return await _apply(db, source=source, payload=dict(payload or {}), supplement_of=supplement_of)
+        return await _apply(db, source=source, payload=dict(payload or {}), supplement_of=supplement_of, message=message, dry_run=dry_run)
     except LedgerError as exc:
-        return {"created": 0, "skipped": 1, "status": "blocked", "error": str(exc), "document_id": None,
+        return {"created": 0, "skipped": 1, "status": "blocked", "error": str(exc),
                 "risk_code": getattr(exc, "risk_code", None) or "source_required_field_missing",
                 "error_field": getattr(exc, "field", None) or "entries", "source": source.text()}
 
 
-def _review(code: str, source: SourceKey, document_id: str | None = None) -> dict[str, Any]:
-    return {"created": 0, "skipped": 1, "status": "review", "error": code, "document_id": document_id,
-            "source": source.text()}
+def _review(code: str, source: SourceKey, order: str | None = None) -> dict[str, Any]:
+    return {"created": 0, "skipped": 1, "status": "review", "error": code, "source": source.text(),
+            **({"erp_doctype": "Sales Order", "erp_docname": order} if order else {})}
 
 
-async def _apply(db, *, source: SourceKey, payload: dict[str, Any], supplement_of: str | None) -> dict[str, Any]:
+async def _apply(db, *, source: SourceKey, payload: dict[str, Any], supplement_of: str | None, message: Any, dry_run: bool) -> dict[str, Any]:
+    """计划行翻成共用订单入口认的样子。写了客户订单号、账上已有那张的，只交新来的和变了的行，改原来那张；其余新记一张。
+    认单、写账、改行、关单都在共用入口，这里只按“订单行 + 批次”认出哪几行是这次的。一行没变的也走一遍：
+    上回记完单、图和消息还没挂上就断了的，由共用入口补挂；记成哪张也由它回。"""
+
+    from backend.modules.trade_core.public import record_movement
+
     from .erpnext_ledger import Ledger
-    from .plan_orders import sync_order_lines, sync_source_plan_order
+    from .ledger_documents import party_name
 
     if not str(payload.get("order_no") or "").strip():
         # 各渠道订单号的字段名不同（微信读单写 customer_order_no）。
@@ -179,61 +178,57 @@ async def _apply(db, *, source: SourceKey, payload: dict[str, Any], supplement_o
     if lines[0].get("customer_party_id") is None:
         # 原生订单要有客户：客户还没认出来的不记，交值班台认客户。
         return _review("sales_plan_customer_unresolved", source)
-    numbered = [line for line in lines if line.get("order_no")]
+    party_id, asks, decision, result = int(lines[0]["customer_party_id"]), [], "same_source", {}
     ledger = Ledger.open()
     try:
         if supplement_of is not None:
-            return await _supplement(ledger, source, numbered, str(supplement_of))
-        decision, document_id = "same_source", None
-        by_order: dict[str, list[dict[str, Any]]] = {}
-        for line in numbered:
-            by_order.setdefault(str(line["order_no"]), []).append(line)
-        party_id = lines[0]["customer_party_id"]
-        for order_no, group in sorted(by_order.items()):
-            current = await _current_order_lines(ledger, int(party_id), order_no)
-            taken = {_identity_key(item.get("bizhub_customer_order_line"), item.get("bizhub_customer_delivery_batch")): item
-                     for item in current}
-            rewrite = []
+            if refused := await _supplement(ledger, source, [line for line in lines if line.get("order_no")], str(supplement_of)):
+                return refused
+            decision, asks, lines = "supplement", [(None, str(supplement_of), None, [])], []
+        customer = await party_name(db, party_id, payload.get("customer_name"))
+        for order_no in dict.fromkeys(line.get("order_no") for line in lines):
+            group = [line for line in lines if line.get("order_no") == order_no]
+            order = await _order_on_book(ledger, customer, order_no) if order_no else None
+            on_book = {_identity_key(item.get("bizhub_customer_order_line"), item.get("bizhub_customer_delivery_batch")): item
+                       for item in (order or {}).get("items") or ()}
+            wanted = []
             for line in group:
-                item = taken.get(_identity_key(line.get("order_line"), line.get("batch_no")))
+                item = on_book.get(_identity_key(line.get("order_line"), line.get("batch_no")))
                 owner = _plan_source_of(item)
-                if item is not None and owner and owner != line["line_source"]:
-                    return _review("sales_plan_order_batch_taken", source, item.get("parent"))
-                if item is not None and Decimal(str(item.get("delivered_qty") or 0)) > 0:
-                    # 已经发过货的行由发货单记已发（少发结清、按实发改过的行）：计划再送一遍不重写这一行。
+                if owner and owner != line["line_source"]:
+                    return _review("sales_plan_order_batch_taken", source, order["name"])
+                # 发过货的行由发货单记已发（少发结清、按实发改过的行），计划再送一遍不改；没变的不动，数量 0 的是这一批不要了。
+                if item is not None and (Decimal(str(item.get("delivered_qty") or 0)) > 0 or _same_line(item, line)):
                     continue
-                rewrite.append(line)
-                if item is None:
-                    decision = "new"
-                elif decision == "same_source" and not _same_line(item, line):
-                    decision = "amend"
-            ref = await sync_order_lines(db, ledger, int(party_id), order_no, rewrite) if rewrite else None
-            if ref is None and current:
-                ref = SimpleNamespace(name=current[0]["parent"])
-            document_id = document_id or (ref.name if ref else None)
-        unnumbered = [line for line in lines if not line.get("order_no")]
-        if unnumbered or not numbered:
-            from .plan_orders import source_order_identity
-
-            found = await ledger.current("Sales Order", source_order_identity(source.kind, source.ref))
-            if found is None:
-                decision = "new"
-            elif decision == "same_source":
-                doc = await ledger.erp.get("Sales Order", found["name"])
-                # 已经发过货的订单由发货单记已发（按块下单的那行已按实发改过）：计划再送一遍算同来源，不重写。
-                open_lines = [line for line in unnumbered if not line["closed"]]
-                if float(doc.get("per_delivered") or 0) <= 0 and (
-                        len(doc["items"]) != len(open_lines)
-                        or not all(_same_line(item, line) for item, line in zip(doc["items"], open_lines))):
-                    decision = "amend"
-            ref = await sync_source_plan_order(db, ledger, source_kind=source.kind, source_ref=source.ref, lines=unnumbered)
-            document_id = document_id or (ref.name if ref else None)
+                if item is not None or Decimal(str(line.get("planned_quantity") or 0)) > 0:
+                    wanted.append((line, item))
+            rows, hint, original = await _order_lines(db, ledger, wanted), None, (order or {}).get("name")
+            if not order_no and (own := await _own_order(ledger, customer, group, rows)):
+                # 发过货的不再改（发货时会照实发改行），认回那张；没发的给共用入口提个醒，变没变由它比。
+                hint, original, rows = (None, own["name"], []) if own["per_delivered"] else (own["name"], None, rows)
+            if rows or original:
+                asks.append((order_no, original, hint, rows))
     finally:
         await ledger.close()
-    created = int(decision == "new")
-    return {"created": created, "updated": int(decision == "amend"), "skipped": int(decision == "same_source"),
-            "status": "applied", "decision": decision,
-            "document_id": document_id, "source": source.text()}
+    # 微信订单没写下单日的，读单已补成发来那天，分不出是谁写的：等于发来那天的一律当没写，晚于最早交期时由共用入口取交期，不问（#5281）。
+    ordered = _iso(payload.get("business_date"))
+    if ordered and message.wechat_timestamp and ordered == message.wechat_timestamp.date().isoformat():
+        ordered = None
+    for order_no, original, hint, wanted in asks:
+        result = await record_movement(record_type="sales_order", message=message, db=db, dry_run=dry_run, batch={
+            "record_type": "customer_order", "own": [{"doc": hint} if hint else {}], "index": 0, "shape": partial(_said_order, message)}, payload={
+            "customer_party_id": party_id, "customer_code": customer, "voucher": order_no if wanted else None,
+            "business_date": ordered, "sent_on": next((line.get("ordered_at") for line in lines), None),
+            "source_message_ids": payload.get("source_message_ids"), "earlier_pages": payload.get("earlier_pages"),
+            **({"original": original, "action": "change"} if original else {}), "lines": wanted,
+            "remarks": "；".join(dict.fromkeys(line["delivery_date_note"] for line in lines if line.get("delivery_date_note"))) or None})
+        if result.get("error"):
+            field = {None: "entries", "lines": "entries", "original": "entries", "voucher": "customer_order_no"}
+            return {**result, "skipped": 1, "status": "blocked", "source": source.text(), "error_field": field.get(result.get("error_field"), result.get("error_field"))}
+        if not result.get("deduplicated"):
+            decision = "amend" if original else "new"
+    return {**{key: result[key] for key in ("erp_doctype", "erp_docname", "evidence") if result.get(key)}, "created": int(decision == "new"), "updated": int(decision == "amend"), "skipped": int(decision in ("same_source", "supplement")),
+            "status": "applied", "decision": decision, "source": source.text()}
 
 
 def _plan_source_of(item: Mapping[str, Any] | None) -> str:
@@ -246,12 +241,11 @@ def _plan_source_of(item: Mapping[str, Any] | None) -> str:
 def _same_line(item: Mapping[str, Any], line: Mapping[str, Any]) -> bool:
     return (str(item.get("delivery_date") or "") == str(line.get("business_date") or "")
             and Decimal(str(item.get("qty") or 0)) == Decimal(str(line.get("planned_quantity") or 0))
-            and Decimal(str(item.get("rate") or 0)) == Decimal(str(line.get("unit_price") or 0))
-            and not line.get("closed"))
+            and Decimal(str(item.get("rate") or 0)) == Decimal(str(line.get("unit_price") or 0)))
 
 
-async def _supplement(ledger, source: SourceKey, lines: list[dict[str, Any]], order_name: str) -> dict[str, Any]:
-    """模型指的那张订单：还开着、订单号对得上、同订单行同批次数量相同，才算它的补充证据（零写入）。"""
+async def _supplement(ledger, source: SourceKey, lines: list[dict[str, Any]], order_name: str) -> dict[str, Any] | None:
+    """模型指的那张订单：还开着、订单号对得上、同订单行同批次数量相同，才算它的补充证据（订单一个数不动，只挂图和消息）。对得上回空。"""
 
     try:
         doc = await ledger.erp.get("Sales Order", order_name)
@@ -269,18 +263,62 @@ async def _supplement(ledger, source: SourceKey, lines: list[dict[str, Any]], or
             return _review("sales_plan_supplement_quantity_mismatch", source, order_name)
     if not lines:
         return _review("sales_plan_supplement_order_no_mismatch", source, order_name)
-    return {"created": 0, "skipped": 1, "status": "applied", "decision": "supplement", "document_id": order_name,
-            "source": source.text()}
+    return None
 
 
-async def _current_order_lines(ledger, party_id: int, order_no: str) -> list[dict[str, Any]]:
-    from .plan_orders import order_identity
+def _said_order(message: Any, said: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """同一条消息另一份读数里报的那张订单，照账本认单的样子。"""
+    return [{"party": said.get("customer_canonical_name") or said.get("customer_name") or "", "number": said.get("customer_order_no") or said.get("order_no"),
+             "day": str(said.get("business_date") or message.wechat_timestamp.date())[:10], "goods": [
+                 {"item_code": entry.get("item_code") or entry.get("product_name") or entry.get("item_name"), "qty": str(entry.get("quantity") or entry.get("weight_g") or 0), "rejected_qty": "0"}
+                 for entry in said.get("entries") or ()]}]
 
-    found = await ledger.current("Sales Order", order_identity(party_id, order_no))
-    if found is None:
-        return []
-    doc = await ledger.erp.get("Sales Order", found["name"])
-    return [{**item, "parent": doc["name"]} for item in doc["items"]]
+
+async def _order_on_book(ledger, customer: str, order_no: str) -> dict[str, Any] | None:
+    """这家客户这个订单号、有效的那张订单。"""
+    found = await ledger.erp.list("Sales Order", fields=["name"], live=True, order_by="creation asc", filters=[
+        ["company", "=", ledger.config.company], ["docstatus", "=", 1], ["customer", "=", customer], ["po_no", "=", order_no]])
+    return await ledger.erp.get("Sales Order", found[-1]["name"], live=True) if found else None
+
+
+async def _own_order(ledger, customer: str, group: list[dict[str, Any]], rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """没写订单号的：这条消息自己记下、也是这几样货的那张。订单上没有“来源消息”一栏，按行上的来源明细键找；一条消息记了好几张同样货的，分不出是哪张，不猜。"""
+    child = "`tabSales Order Item`"
+    found: dict[str, dict[str, Any]] = {}
+    for row in await ledger.erp.list("Sales Order", fields=["name", "per_delivered", f"{child}.item_code as item_code"], live=True, filters=[
+            ["company", "=", ledger.config.company], ["docstatus", "=", 1], ["customer", "=", customer],
+            ["Sales Order Item", LINE_FIELD, "in", [line["line_source"] for line in group]]]):
+        found.setdefault(row["name"], {**row, "codes": set()})["codes"].add(row["item_code"])
+    same = [order for order in found.values() if order["codes"] == {row["item_code"] for row in rows}]
+    return same[0] if len(same) == 1 else None
+
+
+async def _order_lines(db, ledger, wanted) -> list[dict[str, Any]]:
+    """计划行 → 订单行：读单选定了货品的核在不在用，和企业发货记库存用的是不是同一件；没选的由企业按库存货品给。
+
+    不按品名、规格文字另算编码：货品改过名就是一个不存在的号（663.1，#4063）。两边不一致的不猜哪边对，发货会挂不上这一行，交人核对。"""
+
+    rows = []
+    for line, item in wanted:
+        row = {"qty": line.get("planned_quantity"), "rate": line.get("unit_price"), "due_date": line["business_date"], "source": line["line_source"],
+               "order_line": line.get("order_line"), "delivery_batch": line.get("batch_no"), "spec": line.get("spec_hint"),
+               "item_name": line.get("product_name") or line.get("spec_hint")}
+        if item is not None:
+            rows.append({**row, "line": item["name"]})
+            continue
+        code, stock = str(line.get("item_code") or "").strip(), await settlement_policy().plan_order_item(db, line)
+        if code:
+            found = next(iter(await ledger.erp.list("Item", fields=["name", "item_name", "stock_uom", "disabled", "is_stock_item"], filters=[["name", "=", code]], live=True)), {})
+            if not found or int(found.get("disabled") or 0) or not int(found.get("is_stock_item") or 0):
+                raise LedgerError(f"订单行选的货品 {code} 在 ERPNext 里没有、已停用或不是库存货品，请选库存里在用的那一件")
+            if stock and stock["item_code"] != code:
+                raise LedgerError(f"订单行选的货品 {code} 和发货记库存用的 {stock['item_code']}（{stock.get('item_name') or ''}）"
+                                  "不是同一件，发货挂不上这一行，请核对选哪一件")
+            stock = {"item_code": code, "item_name": found.get("item_name") or code, "uom": "块" if str(line.get("planned_unit") or "").strip() == "块" else found["stock_uom"]}
+        if not stock:
+            raise LedgerError("订单行没对上库存货品，不能按品名另建货品：" + " · ".join(filter(None, (line.get("product_name") or "未标货品", line.get("spec_hint")))))
+        rows.append({**row, "item_code": stock["item_code"], "item_name": stock["item_name"], "uom": stock["uom"]})
+    return rows
 
 
 # ------------------------------------------------------------------ 读计划行（只读 ERPNext）
@@ -342,9 +380,9 @@ async def load_sales_plan_lines(
             continue
         identity = identity_of(str(row.get("bizhub_source_key") or ""))
         own = _order_source(identity)
-        if not identity.startswith(ORDER_NAMESPACE + ":") and own is None:
-            continue
         line_key = _plan_source_of(row)
+        if not line_key and not identity.startswith(ORDER_NAMESPACE + ":") and own is None:
+            continue
         if line_key:
             kind, _, ref = line_key.partition(":")
         else:

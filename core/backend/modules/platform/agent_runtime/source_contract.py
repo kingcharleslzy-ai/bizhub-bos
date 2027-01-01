@@ -116,6 +116,49 @@ def persisted_manifest_source_hashes_v2(
     return output
 
 
+def same_originals(stored: dict[str, Any], current: dict[str, Any]) -> bool:
+    """两份清单是不是同一批原话、原件；程序从原件里抽出来的字和往来前文不算。
+
+    为什么：换读原件的组件，同一份 PDF 抽出来的空格会变，清单指纹跟着变，升级前没办完的批次就重排不了（#5334）。
+    邮件、微信、直接上传都只在指纹对不上时来问这一处；对得上就由调用方按新清单重读，不沿用旧批次读出的结果。
+    """
+
+    def identity(snapshot: dict[str, Any]) -> str | None:
+        raw_parts, identified = [], set()
+        for part in snapshot.get("parts") or []:
+            role, source_ref = str(part.get("role") or ""), str(part.get("source_ref") or "")
+            is_media = part.get("kind") in {"image", "attachment"}
+            is_body = role in {"current:body_text", "current:body_html", "wechat_message_text"} or (
+                role.startswith("current:") and role.endswith(":raw_html_audit")
+            )
+            if not (is_body or is_media or role in {"current_subject", "current_direction"}):
+                continue
+            # 邮件一定要有正文才认；微信和直接上传可以只有一份文件，没话。
+            if is_body or (source_ref.startswith("wechat:") and part.get("sha256")):
+                identified.add(source_ref)
+            item = {key: part.get(key) for key in (
+                "source_ref", "kind", "role", "sha256", "size_bytes", "mime_type", "status", "text",
+            )}
+            metadata = part.get("metadata") or {}
+            ref = metadata.get("attachment_ref")
+            if (is_media and ref and ref == f"mail-attachment:{metadata.get('attachment_id')}"
+                    and role in {ref, "source_attachment", "source_image"}):
+                # 图片和普通文件都是原信的这一份附件；旧 reader 曾把媒体分类写进角色。
+                item.update(kind="attachment", role=ref)
+            raw_parts.append(item)
+        sources = snapshot.get("sources") or []
+        if not sources or {str(source.get("source_ref") or "") for source in sources} != identified:
+            return None
+        return stable_json({
+            "sources": [{key: value for key, value in source.items() if key not in {"part_refs", "ordinal"}}
+                        for source in sources],
+            "raw_parts": raw_parts,
+        })
+
+    before = identity(stored)
+    return before is not None and before == identity(current)
+
+
 def stable_json(value: Any) -> str:
     return json.dumps(
         value,

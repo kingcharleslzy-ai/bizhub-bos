@@ -184,16 +184,21 @@ def compare_statement_sheet(statement, *, indexes, amount_tolerance="0.01", quan
     _match_batch_totals(result, [within(fact, identities[index], date_tolerance_days) for index, fact in enumerate(facts)],
                         quantity_tolerance=quantity_tolerance, amount_tolerance=amount_tolerance,
                         unit_price_tolerance=unit_price_tolerance, record_amount_tail=record_amount_tail)
-    summaries = []
-    for row in statement["summaries"]:
-        total = parse_statement_number(row.get("detail_amount_sum"))
-        matches = total is not None and row["amounts"] and all(
-            _close(parse_statement_number(amount), total, amount_tolerance) for amount in row["amounts"])
-        summaries.append({**row, "status": "source_sum_only" if matches else "needs_review"})
+    summaries = [{**row, "status": "source_sum_only" if statement_sum_matches(row) else "needs_review"}
+                 for row in statement["summaries"]]
     return {**statement, "rows": result, "summaries": summaries,
             "summary_difference_count": sum(row["status"] == "needs_review" for row in summaries),
             "matched_count": sum(r["status"] == "matched_existing" for r in result),
             "difference_count": sum(r["status"] == "needs_review" for r in result)}
+
+
+def statement_sum_matches(row):
+    # 同一份表的明细和合计按票面核到分。往来方的尾差只用于原表和账之间的比较。
+    from .public import money
+
+    total = parse_statement_number(row.get("detail_amount_sum"))
+    return total is not None and bool(row["amounts"]) and all(
+        (value := parse_statement_number(amount)) is not None and money(value) == money(total) for amount in row["amounts"])
 
 
 def _amount_tail(field, left, right):

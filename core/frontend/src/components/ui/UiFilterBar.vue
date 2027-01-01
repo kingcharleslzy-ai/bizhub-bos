@@ -12,9 +12,8 @@
 //   只有这些看得见的选了（clearable）时，下面只留一个“清除全部”。什么都没选就不占这一行。
 // 弹层用 frappe-ui 自带 Popover（点开、点外面或 Esc 关、焦点都由它管），不自己写浮层。
 import { computed, onBeforeUnmount, onMounted, ref, useSlots } from 'vue'
-import { Popover } from 'frappe-ui'
+import { Button, Popover } from 'frappe-ui'
 import { RefreshCw, SlidersHorizontal, X } from '@lucide/vue'
-import UiIconButton from './UiIconButton.vue'
 
 export interface AppliedFilter {
   /** 删掉这一项时回传给页面的键 */
@@ -77,26 +76,22 @@ const hasMore = computed(() => Boolean(slots.more) || (folded.value && Boolean(s
         <slot />
         <Popover v-if="hasMore" bare align="start" :offset="6">
           <template #trigger>
-            <button type="button" class="ui-filter-bar__more" :class="{ 'is-active': moreCount > 0, 'is-icon': folded }" :aria-label="moreLabel">
-              <SlidersHorizontal :size="14" aria-hidden="true" /><template v-if="!folded">{{ moreLabel }}</template><template v-else-if="moreCount">{{ moreCount }}</template>
-            </button>
+            <Button variant="outline" size="md" :icon="folded && !moreCount ? SlidersHorizontal : undefined" :icon-left="folded && !moreCount ? undefined : SlidersHorizontal" :label="moreLabel">{{ folded ? moreCount : moreLabel }}</Button>
           </template>
           <div class="ui-filter-bar__panel" :aria-label="`更多${label}`" role="group"><slot name="more" /><slot v-if="folded" name="end" /></div>
         </Popover>
       </div>
       <div v-if="(slots.end && !folded) || refresh" class="ui-filter-bar__end">
         <slot v-if="!folded" name="end" />
-        <UiIconButton v-if="refresh" label="再读一次" :disabled="refreshing" @click="emit('refresh')">
-          <RefreshCw :size="15" aria-hidden="true" />
-        </UiIconButton>
+        <Button v-if="refresh" variant="ghost" :icon="RefreshCw" label="再读一次" tooltip="再读一次" :disabled="refreshing" @click="emit('refresh')" />
       </div>
     </div>
     <div v-if="applied.length || clearable" class="ui-filter-bar__applied" aria-label="已选的筛选">
       <span v-for="item in applied" :key="item.key" class="ui-filter-bar__chip">
         {{ item.label }}
-        <button type="button" :aria-label="`去掉 ${item.label}`" @click="emit('remove', item.key)"><X :size="12" aria-hidden="true" /></button>
+        <Button variant="ghost" size="xs" :icon="X" :label="`去掉 ${item.label}`" @click="emit('remove', item.key)" />
       </span>
-      <button type="button" class="ui-filter-bar__clear" @click="emit('clear')">清除全部</button>
+      <Button variant="ghost" size="xs" @click="emit('clear')">清除全部</Button>
     </div>
   </section>
 </template>
@@ -117,30 +112,11 @@ const hasMore = computed(() => Boolean(slots.more) || (folded.value && Boolean(s
 .ui-filter-bar__lead > *,
 .ui-filter-bar__main > *,
 .ui-filter-bar__end > * { flex: none; }
-.ui-filter-bar .business-search-field { flex: 1 1 200px; width: auto; min-width: 200px; max-width: 320px; }
-.route-viewport .ui-filter-bar__main select { max-width: 10em; }
-.ui-filter-bar .ui-tabs { align-self: center; }
-
-.ui-filter-bar__more {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 12px;
-  border: 1px solid var(--ds-line-strong);
-  border-radius: var(--ds-radius);
-  background: var(--ds-card);
-  color: var(--ds-text);
-  font: inherit;
-  font-size: var(--ds-fs-caption);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--ds-motion-fast) var(--ds-ease-out);
-}
-.ui-filter-bar__more:hover,
-.ui-filter-bar__more[aria-expanded='true'] { background: var(--ds-card-soft); }
-.ui-filter-bar__more.is-active { border-color: var(--ds-text); }
-.ui-filter-bar__more.is-icon { gap: 4px; padding: 0 9px; }
+/* 类名写两遍：搜索框自己也写了最小宽度，权重一样时谁后加载听谁的。 */
+.ui-filter-bar .business-search-field.business-search-field { flex: 1 1 200px; width: auto; min-width: 200px; max-width: 320px; }
+.ui-filter-bar__main > [data-slot='trigger'] { max-width: 11em; }
+/* 官方输入框、下拉、按钮默认是正文字号，放进这一行就和旁边的控件一样大。 */
+:is(.ui-filter-bar__row, .ui-filter-bar__panel) :is(input, button, a) { font-size: var(--ds-fs-caption); }
 
 /* 弹层：浮在上面的东西才给框和阴影（设计规矩“间距、圆角、线”）。一项一行。 */
 .ui-filter-bar__panel {
@@ -158,7 +134,6 @@ const hasMore = computed(() => Boolean(slots.more) || (folded.value && Boolean(s
   font-size: var(--ds-fs-caption);
 }
 .ui-filter-bar__panel label { display: grid; gap: var(--ds-space-1); color: var(--ds-muted); font-size: var(--ds-fs-tag); }
-.ui-filter-bar__panel select,
 .ui-filter-bar__panel .ui-date { width: 100%; max-width: none; }
 
 .ui-filter-bar__applied { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-2); min-width: 0; }
@@ -175,27 +150,12 @@ const hasMore = computed(() => Boolean(slots.more) || (folded.value && Boolean(s
   font-size: var(--ds-fs-tag);
   white-space: nowrap;
 }
-.ui-filter-bar__chip button {
-  display: inline-grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: none;
-  color: var(--ds-muted);
-  cursor: pointer;
-}
-.ui-filter-bar__chip button:hover { background: var(--ds-hover); color: var(--ds-text); }
-.ui-filter-bar__clear { padding: 0 4px; border: 0; background: none; color: var(--ds-link); font: inherit; font-size: var(--ds-fs-tag); cursor: pointer; }
-.ui-filter-bar__clear:hover { text-decoration: underline; }
 
 /* 窄屏：组内也可以折行，搜索框占满一行。 */
 @media (max-width: 760px) {
   .ui-filter-bar__main,
   .ui-filter-bar__end { flex-wrap: wrap; }
   .ui-filter-bar__end { margin-left: 0; }
-  .ui-filter-bar .business-search-field { flex-basis: 100%; max-width: none; }
+  .ui-filter-bar .business-search-field.business-search-field { flex-basis: 100%; max-width: none; }
 }
 </style>

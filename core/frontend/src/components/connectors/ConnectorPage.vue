@@ -1,16 +1,14 @@
 <script setup lang="ts">
 // 一个连接器的页：没接时从上到下照着做完就通；接上以后先看通不通、收哪些群，教程收在“换”的后面。
 import { computed, ref } from 'vue'
-import { Switch } from 'frappe-ui'
+import { Badge, Button, Select, Switch, TabButtons } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import { desktopNotificationBridge } from '@bizhub-shared/pwaNotifications'
 import { snapshotDateTime } from '@bizhub-shared/snapshotFreshness'
 import { chooseKeyModel, setConnectorSwitch } from '../../api'
 import { actorDisplayName } from '../../utils/businessText'
-import UiButton from '../ui/UiButton.vue'
 import UiCard from '../ui/UiCard.vue'
 import UiFold from '../ui/UiFold.vue'
-import UiTabs from '../ui/UiTabs.vue'
-import UiTag from '../ui/UiTag.vue'
 import ConnectorSteps from './ConnectorSteps.vue'
 import IntakeGroups from './IntakeGroups.vue'
 import MailboxList from './MailboxList.vue'
@@ -55,10 +53,8 @@ function saved(message: string) {
 const mailboxes = ref<InstanceType<typeof MailboxList> | null>(null)
 
 const models = computed(() => (props.item.key?.state === 'saved' && props.item.channel?.picture_models) || [])
-function chooseModel(event: Event) {
-  const box = event.target as HTMLSelectElement
-  const wanted = box.value
-  box.value = model.value  // 试通了、重读回来才变
+// 试通了、重读回来才变。
+function chooseModel(wanted: string) {
   void run('model', async () => (await chooseKeyModel(about.value.key, wanted)).message)
 }
 
@@ -68,17 +64,17 @@ const toggle = (key: string, enabled: boolean) => run(key, async () => { await s
 <template>
   <div class="connector">
     <UiCard :title="about.name">
-      <template #head><UiTag :meaning="MEANING[state]">{{ state === item.state ? item.status : '正在连' }}</UiTag></template>
+      <template #head><Badge :theme="tagTheme[MEANING[state]]">{{ state === item.state ? item.status : '正在连' }}</Badge></template>
       <p v-if="item.note" class="connector__said" :class="{ 'connector__said--failed': item.state === 'error' }">{{ item.note }}</p>
       <dl class="connector__facts">
         <template v-for="fact in facts" :key="fact.t"><dt>{{ fact.t }}</dt><dd>{{ fact.d }}</dd></template>
         <template v-if="linked && models.length > 1 && canFill">
           <dt>型号</dt>
-          <dd><select :value="model" :disabled="Boolean(busy)" aria-label="用哪个型号" @change="chooseModel"><option v-for="id in models" :key="id" :value="id">{{ id }}</option></select></dd>
+          <dd><Select size="md" variant="outline" :options="models" :model-value="model" :disabled="Boolean(busy)" aria-label="用哪个型号" placeholder="选一个" @update:model-value="chooseModel(String($event))" /></dd>
         </template>
         <template v-if="!linked && about.cost">
           <dt>花费</dt>
-          <dd>{{ about.cost.t }} <UiButton v-if="about.cost.link" :href="about.cost.link[1]" target="_blank" rel="noopener">{{ about.cost.link[0] }}</UiButton></dd>
+          <dd>{{ about.cost.t }} <Button v-if="about.cost.link" variant="ghost" size="xs" :href="about.cost.link[1]" icon-right="lucide-arrow-right">{{ about.cost.link[0] }}</Button></dd>
         </template>
       </dl>
       <label v-for="one in row?.toggles" :key="one.key" class="connector__toggle">
@@ -86,10 +82,11 @@ const toggle = (key: string, enabled: boolean) => run(key, async () => { await s
         <Switch :model-value="one.enabled" :disabled="readOnly || Boolean(busy)" :aria-label="one.label" @update:model-value="toggle(one.key, $event)" />
       </label>
       <div v-if="canTry || canStop || (item.state === 'off' && canEdit) || (linked && canFill && walk.length && !about.built_in)" class="connector__acts">
-        <UiButton v-if="canTry" :disabled="Boolean(busy)" @click="tryIt">{{ busy === 'try' ? '正在试…' : about.key === 'popup' ? '弹一条试试' : '试一下' }}</UiButton>
-        <UiButton v-if="item.state === 'off' && canEdit && row?.switch" variant="primary" :disabled="Boolean(busy)" @click="on">重新打开</UiButton>
-        <UiButton v-if="linked && canFill && fields.length && !about.built_in && !halfway" @click="again = !again">{{ again ? '先不换了' : about.key === 'mail' ? '再加一个邮箱' : '换钥匙' }}</UiButton>
-        <UiButton v-if="canStop" @click="off">停用</UiButton>
+        <Button v-if="canTry" variant="outline" size="md" :disabled="Boolean(busy)" @click="tryIt">{{ busy === 'try' ? '正在试…' : about.key === 'popup' ? '弹一条试试' : '试一下' }}</Button>
+        <Button v-if="canTry && about.bank" variant="outline" size="md" :disabled="Boolean(busy)" @click="setup.pullBank">{{ about.bank }}</Button>
+        <Button v-if="item.state === 'off' && canEdit && row?.switch" variant="solid" size="md" :disabled="Boolean(busy)" @click="on">重新打开</Button>
+        <Button v-if="linked && canFill && fields.length && !about.built_in && !halfway" variant="outline" size="md" @click="again = !again">{{ again ? '先不换了' : about.key === 'mail' ? '再加一个邮箱' : '换钥匙' }}</Button>
+        <Button v-if="canStop" variant="outline" size="md" @click="off">停用</Button>
       </div>
       <p v-if="busy === 'model'" class="connector__said" role="status">正在让新型号看一张图，看得清才换…</p>
       <p v-if="said" class="connector__said" :class="{ 'connector__said--failed': !said.ok }" role="status">{{ said.text }}</p>
@@ -106,9 +103,9 @@ const toggle = (key: string, enabled: boolean) => run(key, async () => { await s
     <UiCard v-if="showSteps" :title="about.built_in ? '怎么用' : '一步步来'">
       <div v-if="about.ways" class="connector__ways">
         <span>{{ about.ways_title }}</span>
-        <UiTabs :tabs="about.ways.map((one, index) => ({ key: String(index), label: one.name }))" :model-value="String(way)" :aria-label="about.ways_title || ''" @update:model-value="way = Number($event)" />
+        <TabButtons :options="about.ways.map((one, index) => ({ value: String(index), label: one.name }))" :model-value="String(way)" :aria-label="about.ways_title || ''" @update:model-value="way = Number($event)" />
       </div>
-      <p v-if="tip" class="connector__said">{{ tip.t }} <UiButton v-if="tip.link" :href="tip.link[1]" target="_blank" rel="noopener">{{ tip.link[0] }}</UiButton></p>
+      <p v-if="tip" class="connector__said">{{ tip.t }} <Button v-if="tip.link" variant="ghost" size="xs" :href="tip.link[1]" icon-right="lucide-arrow-right">{{ tip.link[0] }}</Button></p>
       <ConnectorSteps :steps="walk" :setup="setup" @saved="saved" />
     </UiCard>
 
@@ -127,7 +124,6 @@ const toggle = (key: string, enabled: boolean) => run(key, async () => { await s
 .connector__facts { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: var(--ds-space-2) var(--ds-space-3); margin: 0; font-size: var(--ds-fs-caption); line-height: 1.6; }
 .connector__facts dt { color: var(--ds-muted); }
 .connector__facts dd { margin: 0; overflow-wrap: anywhere; }
-.connector__facts select { max-width: 100%; min-height: 32px; padding: 0 var(--ds-space-2); border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; }
 .connector__toggle { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-3); margin-top: var(--ds-space-3); padding-top: var(--ds-space-3); border-top: 1px solid var(--ds-line); font-size: var(--ds-fs-body); }
 .connector__acts { display: flex; flex-wrap: wrap; gap: var(--ds-space-2); margin-top: var(--ds-space-4); }
 .connector__said { margin: var(--ds-space-3) 0; color: var(--ds-secondary); font-size: var(--ds-fs-caption); line-height: 1.6; overflow-wrap: anywhere; }

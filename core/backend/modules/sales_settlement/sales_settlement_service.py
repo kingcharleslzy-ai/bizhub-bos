@@ -1,21 +1,15 @@
-"""Formal sales invoice owner and unified sales settlement projection."""
+"""销售结算共用的几样：收付两头认往来方、认本公司、发票号的写法。"""
 
 from __future__ import annotations
 
-from .policy import settlement_policy as _policy
-
-from backend.kernel.runtime.public import DecimalSpec, canonical_invoice_number, quantize_decimal
-from decimal import ROUND_HALF_EVEN
 from inspect import isawaitable
-
-
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from .sales_allocation_amendment_service import parse_sales_money
+from backend.kernel.runtime.public import canonical_invoice_number
+
+from .policy import settlement_policy as _policy
 
 
-RATE_SPEC_EVEN = DecimalSpec("sales_settlement_service_rate_spec_even", 6, rounding=ROUND_HALF_EVEN, signed_zero=True)
 class SalesSettlementError(ValueError):
     def __init__(self, message: str = "", *, risk_code: str | None = None) -> None:
         super().__init__(message)
@@ -23,25 +17,18 @@ class SalesSettlementError(ValueError):
         self.risk_code = risk_code
 
 
-def _money(value: Any, *, field: str, allow_zero: bool = False) -> Decimal:
-    return parse_sales_money(
-        value,
-        field=field,
-        error_type=SalesSettlementError,
-        allow_zero=allow_zero,
-    )
+async def structure_payment_party(db, *, payload: dict[str, Any], source_scope: str) -> dict[str, Any]:
+    """认准这笔钱是哪家客户付来的、付给哪家供应方；认不准停下问，不自己建。"""
+    from backend.modules.master_data.public import chosen_party, resolve_reference
 
-
-
-
-def _rate(value: Any) -> Decimal:
-    try:
-        parsed = quantize_decimal(Decimal(str(value)), RATE_SPEC_EVEN)
-    except (InvalidOperation, TypeError, ValueError) as exc:
-        raise SalesSettlementError("invoice_tax_rate_invalid") from exc
-    if parsed is None or not parsed.is_finite() or parsed < 0 or parsed > 1:
-        raise SalesSettlementError("invoice_tax_rate_invalid")
-    return parsed
+    role, names = ("customer", ("customer_name", "payer_name")) if "customer_name" in payload else ("supplier", ("supplier_name", "payee_name"))
+    known = payload.get(f"{role}_party_id") or None
+    party = await resolve_reference(
+        db, payload=payload, domain="party", raw_text=" ".join(next((str(payload[name]) for name in names if payload.get(name)), "").split()),
+        explicit_id=known, role=role, source_scope=source_scope, risk_field=f"{role}_name",
+        selected=None if known else await chosen_party(db, payload.get(f"{role}_code"), doctype=role.title(), field=f"{role}_code"))
+    payload.update({f"{role}_party_id": party.entity_id, f"{role}_canonical_name": party.label, "master_data_status": "resolved"})
+    return payload
 
 
 def normalize_invoice_number(value: Any) -> str:

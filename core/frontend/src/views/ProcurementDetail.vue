@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
-import { sayVatBusinessClassification, useVatDetailClassification, type VatClassifiedRow } from '@/erpnext/write/nativeDocOps'
+import { bookedAsPair, sayVatBusinessClassification, useVatDetailClassification, type VatClassifiedRow } from '@/erpnext/write/nativeDocOps'
 import { computed, ref } from 'vue'
-import { useList } from 'frappe-ui'
-import UiButton from '@/components/ui/UiButton.vue'
+import { Button, useList } from 'frappe-ui'
 import UiSourceTag from '@/components/ui/UiSourceTag.vue'
 import ProcurementAllocationsDetail from './ProcurementAllocationsDetail.vue'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
@@ -11,7 +10,7 @@ import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { useDocumentSourceOrigin } from '@/erpnext/sourceOrigin'
 import { humanRemarks, useDesktopList, useDocumentFiles, useScopedRead } from '@/erpnext/documents'
 import { purchaseAllocationTotal, purchaseGoods, supplierLink, useLedgerDoc, usePurchaseReceipts, usePurchaseRelations, type LedgerDocType, type PurchaseDocType, type PaymentRow, type PurchaseRow, type VatInvoiceRow } from '@/erpnext/procurement'
-import { purchaseOrderAmount, sayRejected } from '@/erpnext/sayings'
+import { amountOnly, expectsReceipt, openingDebt, purchaseOrderAmount, sayRejected } from '@/erpnext/sayings'
 import { writeReady } from '@/erpnext/write/gate'
 import AmendPurchasePriceForm from '@/erpnext/write/AmendPurchasePriceForm.vue'
 import LedgerDraftButton from '@/erpnext/write/LedgerDraftButton.vue'
@@ -42,6 +41,8 @@ const subcontract = order ? useDesktopList<{ name: string; per_received: number 
   doctype: 'Subcontracting Order', fields: ['name', 'per_received'], filters: { purchase_order: props.name, docstatus: 1 },
   limit: 20, cacheKey: ['desktop-subcontract-of-order', props.name],
 }) : null
+const opening = computed(() => purchase.value ? openingDebt(purchase.value) : '')
+const receiving = computed(() => Boolean(purchase.value && expectsReceipt(purchase.value)))
 const receivedPercent = computed(() => purchase.value?.is_subcontracted && subcontract?.data?.length
   ? Math.min(...subcontract.data.map((row) => Number(row.per_received || 0))) : Number(purchase.value?.per_received || 0))
 const payment = computed(() => pay ? doc.doc as PaymentRow | null : null)
@@ -53,7 +54,7 @@ const checking = ref(false)
 const supplier = computed(() => purchase.value?.supplier || payment.value?.party || invoice.value?.party || '')
 const supplierName = computed(() => purchase.value?.supplier_name || payment.value?.party_name || invoice.value?.party_name || '')
 const references = computed(() => (payment.value?.references || invoice.value?.allocations || [])
-  .filter((row) => row.reference_doctype === 'Purchase Invoice'))
+  .filter((row) => ['Purchase Invoice', 'Journal Entry'].includes(row.reference_doctype)))
 const previousOrders = computed(() => [...new Set((purchase.value?.items || []).map((item) => item.purchase_order).filter((name): name is string => Boolean(name)))])
 async function openForm(action: Action) {
   if (checking.value || !writeReady.value) return
@@ -97,14 +98,13 @@ function saved() {
     <template v-if="doc.doc">
       <AmendPurchasePriceForm v-if="write === 'amend' || write === 'price'" :key="write" :name="name" :doctype="receiptDoc ? 'Purchase Receipt' : purchaseType"
         :pricing="write === 'price'" @close="write = null" @saved="saved" />
-      <PurchaseReceivedForm v-else-if="write === 'received'" :name="name" :doctype="purchaseType"
-        :date="receipts?.data?.length === 1 ? receipts.data[0]?.posting_date : undefined"
-        :has-receipt="Boolean(receipts?.data?.length)" @close="write = null" @saved="saved" />
+      <PurchaseReceivedForm v-else-if="write === 'received'" :name="name" :doctype="purchaseType" @close="write = null" @saved="saved" />
       <PaymentAllocationForm v-else-if="write === 'payment' && payment" :payment="payment" @close="write = null" @saved="saved" />
       <PurchaseLineForm v-else-if="write === 'putPurchase' && payment" :payment="payment" @close="write = null" @saved="saved" />
       <div v-else class="purchase-detail">
-        <p v-if="sourceOrigin" class="purchase-detail__tags"><UiSourceTag :origin="sourceOrigin" /></p>
+        <p v-if="sourceOrigin"><UiSourceTag :origin="sourceOrigin" /></p>
         <dl>
+          <template v-if="opening"><dt>类型</dt><dd>{{ opening }}</dd></template>
           <dt>供应商</dt><dd><RouterLink v-if="supplier" :to="supplierLink(supplier)">{{ supplierName || supplier }}</RouterLink>
             <span v-else>{{ supplierName || '未填' }}</span></dd>
           <dt>{{ order ? '采购日期' : vat ? '开票日期' : '记账日期' }}</dt><dd>{{ purchase?.transaction_date || doc.doc.posting_date }}</dd>
@@ -113,7 +113,7 @@ function saved() {
             <dt>合计</dt><dd>{{ order && purchaseOrderAmount(purchase) === null ? '金额未定' : fmtAmount(purchase.grand_total) }}</dd>
             <template v-if="!order && !receiptDoc"><dt>未付</dt><dd>{{ fmtAmount(purchase.outstanding_amount) }}</dd></template>
             <template v-if="receiptDoc"><dt>已开应付单</dt><dd>{{ fmtNumber(purchase.per_billed, 2) }}%</dd></template>
-            <template v-else><dt>收货进度</dt><dd>{{ fmtNumber(receivedPercent, 2) }}%</dd></template>
+            <template v-else-if="receiving"><dt>收货进度</dt><dd>{{ fmtNumber(receivedPercent, 2) }}%</dd></template>
             <template v-if="purchase.schedule_date"><dt>预计到货</dt><dd>{{ purchase.schedule_date }}</dd></template>
             <template v-if="purchase.bill_date"><dt>开票日</dt><dd>{{ purchase.bill_date }}</dd></template>
           </template>
@@ -141,17 +141,21 @@ function saved() {
         </dl>
 
         <section v-if="purchase" class="purchase-detail-section">
-          <h3>货品明细</h3>
+          <h3>{{ opening ? '明细' : '货品明细' }}</h3>
           <ul>
             <li v-for="item in purchaseGoods(purchase)" :key="item.name">
-              {{ item.item_name }} · {{ sayRejected(item) ? `实收 ${fmtNumber(item.received_qty, 3)}` : fmtNumber(item.qty, 3) }} {{ sayUom(item.uom) }}
-              <template v-if="sayRejected(item)"> · {{ sayRejected(item) }}</template>
-              <template v-if="!order"> · 单价 {{ fmtAmount(item.rate) }}
-                · 小计 {{ fmtAmount(item.amount) }}</template>
+              <template v-if="opening || amountOnly(item)">{{ item.item_name }} · {{ fmtAmount(item.amount) }}</template>
+              <template v-else>
+                {{ item.item_name }} · {{ sayRejected(item) ? `实收 ${fmtNumber(item.received_qty, 3)}` : fmtNumber(item.qty, 3) }} {{ sayUom(item.uom) }}
+                <template v-if="sayRejected(item)"> · {{ sayRejected(item) }}</template>
+                <template v-if="!order"> · 单价 {{ fmtAmount(item.rate) }}
+                  · 小计 {{ fmtAmount(item.amount) }}</template>
+              </template>
             </li>
           </ul>
         </section>
-        <ReadBlock v-if="receipts" :reads="subcontractReceipts ? [receipts, subcontractReceipts] : receipts" label="收货单">
+        <!-- 加工费、上年欠款没有收货这回事；真挂着收货单、订单的照样能点进去。 -->
+        <ReadBlock v-if="receipts && (receiving || receiptRows.length || receivingLinks().length || previousOrders.length)" :reads="subcontractReceipts ? [receipts, subcontractReceipts] : receipts" label="收货单">
           <section class="purchase-detail-section">
             <h3>收货单</h3>
             <ul v-if="receiptRows.length || receivingLinks().length || previousOrders.length">
@@ -213,19 +217,20 @@ function saved() {
         <p v-if="checking" role="status">正在核对单据…</p>
         <div v-if="writeReady" class="purchase-actions">
           <template v-if="purchase && !purchase.is_return && !receiptDoc">
-            <UiButton :disabled="checking" @click="openForm('amend')">改单价、数量或日期</UiButton>
-            <UiButton v-if="order" :disabled="checking" @click="openForm('price')">订单定价</UiButton>
-            <UiButton :disabled="checking || !receipts?.data || !!receipts.error" @click="openForm('received')">
-              {{ receipts?.data?.length ? '改到货日' : '登记收货' }}
-            </UiButton>
+            <Button v-if="!opening" variant="outline" size="md" :disabled="checking" @click="openForm('amend')">{{ bookedAsPair(doc.doc) ? '改单价或日期' : '改单价、数量或日期' }}</Button>
+            <Button v-if="order" variant="outline" size="md" :disabled="checking" @click="openForm('price')">订单定价</Button>
+            <template v-for="receipt in receipts?.data || []" :key="receipt.name">
+              <NativeDocEditPanel doctype="Purchase Receipt" :name="receipt.name" label="改收货单" @saved="receipts?.reload(); saved()" />
+            </template>
+            <Button v-if="receiving && !receiptRows.length && !receivingLinks().length && !previousOrders.length" variant="outline" size="md" :disabled="checking || !receipts?.data || !!receipts.error" @click="openForm('received')">登记收货</Button>
           </template>
-          <UiButton v-if="purchase && receiptDoc && !purchase.is_return && purchase.status !== 'Closed' && Number(purchase.per_billed || 0) < 100"
-            :disabled="checking" @click="openForm('price')">开应付单</UiButton>
+          <Button v-if="purchase && receiptDoc && !purchase.is_return && purchase.status !== 'Closed' && Number(purchase.per_billed || 0) < 100" variant="outline" size="md"
+            :disabled="checking" @click="openForm('price')">开应付单</Button>
           <LedgerDraftButton v-if="purchase && receiptDoc && !purchase.is_return && purchase.status !== 'Return Issued'" label="退货" :from="{ doctype, name }"
             :target="doctype" :draft="{ return_against: name }" />
           <template v-if="payment">
-            <UiButton :disabled="checking" @click="openForm('payment')">改挂或撤挂</UiButton>
-            <UiButton v-if="payment.unallocated_amount > 0" :disabled="checking" @click="openForm('putPurchase')">补采购并挂上</UiButton>
+            <Button variant="outline" size="md" :disabled="checking" @click="openForm('payment')">改挂或撤挂</Button>
+            <Button v-if="payment.unallocated_amount > 0" variant="outline" size="md" :disabled="checking" @click="openForm('putPurchase')">补采购并挂上</Button>
           </template>
           <NativeDocEditPanel :doctype="doctype" :name="name" @saved="doc.reload(); vatDetail?.reloadAux(); saved()" />
         </div>
@@ -233,3 +238,18 @@ function saved() {
     </template>
   </ReadBlock>
 </template>
+
+<style>
+/* 详情自己带样式：电脑抽屉、手机卡片、单据卡都直接用这一份，不靠外面的流水页把样式捎进来。 */
+.purchase-detail { display: grid; gap: var(--ds-space-4); min-width: 0; overflow-wrap: anywhere; font-size: var(--ds-fs-caption); }
+.purchase-detail a { color: var(--ds-link); }
+.purchase-detail h3, .purchase-detail p, .purchase-detail ul { margin: 0; }
+.purchase-detail h3 { color: var(--ds-muted); font-size: var(--ds-fs-caption); font-weight: var(--ds-weight-medium); }
+.purchase-detail dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--ds-space-2) var(--ds-space-4); margin: 0; }
+.purchase-detail dt { color: var(--ds-muted); }
+.purchase-detail dd { margin: 0; font-variant-numeric: tabular-nums; }
+.purchase-detail-section { display: grid; gap: var(--ds-space-2); }
+.purchase-detail-section ul { display: grid; gap: var(--ds-space-1); padding: 0; list-style: none; }
+.purchase-detail-section li { padding: var(--ds-space-1) 0; border-bottom: 1px solid var(--ds-line); font-variant-numeric: tabular-nums; }
+.purchase-detail .purchase-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-2); padding-top: var(--ds-space-3); border-top: 1px solid var(--ds-line); }
+</style>

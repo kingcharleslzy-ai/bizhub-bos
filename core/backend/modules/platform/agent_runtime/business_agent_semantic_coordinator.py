@@ -19,7 +19,7 @@ from .business_agent_owner_execution import (
     _reconcile_execution_sources,
     _verify_multi_candidate_owner_effects,
 )
-from .business_agent_owner import READ_TOGETHER, preview_owner_candidates, preview_owner_command
+from .business_agent_owner import INVOICE_RECORDS, READ_TOGETHER, preview_owner_candidates, preview_owner_command
 from .business_agent_registry import runtime_fingerprint
 
 
@@ -127,7 +127,7 @@ async def execute_semantic_business_agent_batch(
     ordered.extend(c for c in compiled.candidates if c.candidate_ref in dependencies)
     # 付款、收款说付的是同一批里那张单的（原单号写的是来源号，漏写前缀的也认），等那张先写，写好了才有应付、应收可挂（#5041、#5142）。税票排最后，道理一样（#5134）。
     refs = {said for c in ordered for ref in c.source_refs for said in (ref, ref.removeprefix("wechat:"))}
-    ordered.sort(key=lambda c: 2 if c.record_type in ("procurement_invoice", "sales_invoice") else (c.command.get("payload") or {}).get("original") in refs)
+    ordered.sort(key=lambda c: 2 if c.record_type in INVOICE_RECORDS else (c.command.get("payload") or {}).get("original") in refs)
     READ_TOGETHER.set(tuple(ordered))
     recalled, settled_meanwhile = await _sources_settled_while_reading(db, {ref for c in ordered for ref in c.source_refs}, scoped_sources)
     for candidate in ordered:

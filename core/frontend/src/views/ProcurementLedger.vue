@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { Badge, Button, Combobox, Select, TabButtons } from 'frappe-ui'
+import { returnFocus } from '@/utils/returnFocus'
+import { tagCategoryStyle } from '@/components/ui/tagMeaning'
 import UiDateField from '@/components/ui/UiDateField.vue'
 import NumberOriginDrawer from '@/components/ui/NumberOriginDrawer.vue'
 import UiNumberOrigin from '@/components/ui/UiNumberOrigin.vue'
@@ -11,15 +14,12 @@ import { computed, ref, watch } from 'vue'
 import UiSearchToggle from '@/components/ui/UiSearchToggle.vue'
 import DataView from '@/components/DataView.vue'
 import MonthFoldList from '@/components/MonthFoldList.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import UiStatRow from '@/components/ui/UiStatRow.vue'
 import UiFilterBar, { type AppliedFilter } from '@/components/ui/UiFilterBar.vue'
 import LineDetailTable from '@/components/LineDetailTable.vue'
 import LineExpandButton from '@/components/LineExpandButton.vue'
-import { lineSummary, useExpandedRows, type DocLine } from '@/erpnext/lineDetails'
+import { useExpandedRows, type DocLine } from '@/erpnext/lineDetails'
 import { groupByMonth } from '@/composables/useMonthFold'
 import { useTableTransformFilter } from '@/composables/useDatasetColumns'
 import type { PresentSpec } from '@/dataView'
@@ -34,7 +34,7 @@ import {
 } from '@/erpnext/documents'
 import {
   purchaseGoods,
-  purchaseWords,
+  purchaseBrief,
   supplierLink,
   supplierPaymentFilters,
   ledgerSummary, purchaseFlow, purchasePayment, purchaseSummary,
@@ -53,6 +53,7 @@ import {
   type LedgerDocType,
   type PaymentRow,
 } from '@/erpnext/procurement'
+import { expectsReceipt } from '@/erpnext/sayings'
 import { useProcurementRoute } from '@/erpnext/procurementRoute'
 import { writeReady } from '@/erpnext/write/gate'
 import PurchaseLineForm from '@/erpnext/write/PurchaseLineForm.vue'
@@ -65,7 +66,7 @@ const props = defineProps<{ year: number; years: number[]; supplier: string; sec
 const emit = defineEmits<{ refresh: [saved?: boolean] }>()
 const paying = props.section === 'payments'
 const { value, set, channel, setChannel, search, draft, applySearch } = useProcurementRoute()
-const channelTitle = computed(() => LEDGER_CHANNEL_TABS.find((tab) => tab.key === channel.value)?.label || '全部')
+const channelTitle = computed(() => LEDGER_CHANNEL_TABS.find((tab) => tab.value === channel.value)?.label || '全部')
 const suppliers = useSuppliers()
 const purchases = paying ? null : usePurchases(props.year, props.supplier, 'Purchase Invoice')
 const orders = paying ? null : usePurchases(props.year, props.supplier, 'Purchase Order')
@@ -106,6 +107,9 @@ const paymentVatLinks = useScopedRead(
   () => paying && channel.value === 'vat' ? useInputVatChannelLinks() : undefined,
 )
 const status = computed(() => value('missing') === '1' ? 'missing' : value('status'))
+function change(key: string, value?: string | number | null) {
+  set({ [key]: String(value || '') || undefined, sel: undefined })
+}
 function selectStatus(next: string) {
   set({ status: next || undefined, missing: undefined, sel: undefined })
 }
@@ -219,7 +223,7 @@ function categoryFor(group: string | undefined) {
   return 'other'
 }
 function paymentState(row: PaymentRow) {
-  if (!Number(row.unallocated_amount)) return '已挂完'
+  if (!Number(row.unallocated_amount)) return row.references?.some((ref) => ref.reference_doctype === 'Purchase Order') ? '定金挂在订单上' : '已挂完'
   return Number(row.unallocated_amount) >= Number(row.paid_amount) ? '没挂' : `还剩 ${money(row.unallocated_amount)} 没挂`
 }
 
@@ -243,11 +247,11 @@ function purchaseRow({ doc: row, type, date, amount }: ReturnType<typeof purchas
     : ''
   return {
     key: `${type}:${row.name}`, name: row.name, type, date, supplier: row.supplier, supplierLabel: row.supplier_name || row.supplier,
-    words: lines.length > 1 ? lineSummary(lines) : purchaseWords(row), lines,
+    words: purchaseBrief(row), lines,
     amount, note: humanRemarks(row.remarks),
     categories: categories.length ? categories : ['other'], missing, isReturn: Boolean(row.is_return), expectation,
     workshops: [...new Set((row.items || []).map((item) => workshopLabel(item.cost_center)).filter(Boolean))],
-    state: received >= 100 ? '已收货' : received > 0 ? '部分收货' : '',
+    state: !expectsReceipt(row) ? '' : received >= 100 ? '已收货' : received > 0 ? '部分收货' : '',
     pay: order ? '订单' : receipt ? '收货未开应付' : purchasePayment(row),
     unpaid: !order && !receipt && !row.is_return && Number(row.outstanding_amount) > 0,
     effective_date: date, item_name: (row.items || []).map((item) => item.item_name).join('、'), supplier_label: row.supplier_name,
@@ -423,8 +427,8 @@ const spec: PresentSpec = { spec_version: 1, kind: 'table', title: '', columns: 
   { field: 'date', label: '日期', width: '92px' }, { field: 'supplierLabel', label: '供应商' }, { field: 'mode', label: '付款方式', width: '88px' },
   { field: 'words', label: '说明' }, { field: 'state', label: '挂接', width: '84px' }, { field: 'amount', label: '金额', format: 'decimal2', align: 'right', width: '120px' },
 ] : [
-  { field: 'date', label: '日期', width: '92px' }, { field: 'supplierLabel', label: '供应商' }, { field: 'category', label: '类别', width: '88px' },
-  { field: 'words', label: '品名 × 数量' }, { field: 'amount', label: '金额', format: 'decimal2', align: 'right', width: '120px' }, { field: 'pay', label: '付款', width: '84px' },
+  { field: 'date', label: '日期', width: '64px' }, { field: 'supplierLabel', label: '供应商' }, { field: 'category', label: '类别', width: '80px' },
+  { field: 'words', label: '品名 × 数量', width: '32%' }, { field: 'amount', label: '金额', format: 'decimal2', align: 'right', width: '108px' }, { field: 'pay', label: '付款', width: '84px' },
 ] }
 const rowKey = (row: Record<string, unknown>) => String(row.key)
 function open(row: Record<string, unknown>) {
@@ -445,7 +449,7 @@ function saved() {
   <section class="purchase-ledger">
     <!-- 补记按钮放在页头标题行（页头在外层 ProcurementView，按钮的表单在这里，用传送放过去）。 -->
     <Teleport defer to="#procurement-actions">
-      <UiButton :disabled="!writeReady" :title="writeReady ? undefined : '只读账号'" variant="primary" @click="adding = true">{{ paying ? '补记付款' : '补记采购' }}</UiButton>
+      <Button variant="solid" size="md" :disabled="!writeReady" :title="writeReady ? undefined : '只读账号'" @click="adding = true">{{ paying ? '补记付款' : '补记采购' }}</Button>
     </Teleport>
     <UiStatRow v-if="paying" label="付款汇总" class="purchase-strip">
       <div class="ui-stat"><span>{{ year }} 年付款</span>
@@ -504,7 +508,7 @@ function saved() {
             <small>{{ purchases.hasNextPage ? '至少 ' : '' }}{{ unregistered.length }} 笔待收进项票</small>
           </template>
           <template v-else-if="taxes.hasNextPage"><small>进项票尚未读完</small>
-            <UiButton :disabled="taxes.loading" @click="taxes.next()">继续读发票</UiButton></template>
+            <Button variant="outline" size="md" :disabled="taxes.loading" @click="taxes.next()">继续读发票</Button></template>
         </ReadBlock></div>
     </UiStatRow>
 
@@ -513,53 +517,30 @@ function saved() {
     <UiFilterBar label="采购筛选" :applied="appliedFilters" :clearable="Boolean(filtering || channel || supplier)" :more-count="appliedFilters.length" refresh
       @remove="removeFilter" @clear="clearFilters" @refresh="emit('refresh')">
       <template #lead>
-        <UiTabs :tabs="LEDGER_CHANNEL_TABS" :model-value="channel" aria-label="结算与发票范围" @update:model-value="setChannel" />
+        <TabButtons :options="LEDGER_CHANNEL_TABS" :model-value="channel" aria-label="结算与发票范围" @update:model-value="setChannel" />
         <UiSearchToggle v-model="draft" label="搜索采购" :applied="search" @clear="draft = ''; applySearch()" :placeholder="paying ? '搜索供应商或付款备注' : '搜索品名、供应商或备注'" @submit="applySearch" />
       </template>
-      <select :value="section" aria-label="采购台账" @change="set({ section: ($event.target as HTMLSelectElement).value === 'payments' ? 'payments' : undefined, sel: undefined })">
-        <option value="purchases">采购流水</option><option value="payments">付款</option>
-      </select>
+      <Select size="md" variant="outline" :model-value="section" aria-label="采购台账" :options="[{ value: 'purchases', label: '采购流水' }, { value: 'payments', label: '付款' }]"
+        @update:model-value="set({ section: $event === 'payments' ? 'payments' : undefined, sel: undefined })" />
       <template #more>
         <ReadBlock :reads="suppliers" label="供应商">
-          <label>供应商
-            <select :value="supplier" aria-label="供应商" @change="set({ supplier: ($event.target as HTMLSelectElement).value || undefined, sel: undefined })">
-              <option value="">全部供应商</option>
-              <option v-if="supplier && !suppliers.data?.some(row => row.name === supplier)" :value="supplier">{{ supplier }}</option>
-              <option v-for="row in suppliers.data" :key="row.name" :value="row.name">{{ row.supplier_name }}</option>
-            </select>
-          </label>
+          <Combobox trigger="button" @update:open="returnFocus" size="md" variant="outline" :model-value="supplier" label="供应商" placeholder="全部供应商" empty-text="没有这家" @update:model-value="change('supplier', $event)"
+            :options="[{ value: '', label: '全部供应商' }, ...(supplier && !suppliers.data?.some((row) => row.name === supplier) ? [supplier] : []), ...(suppliers.data || []).map((row) => ({ value: row.name, label: row.supplier_name }))]" />
         </ReadBlock>
-        <label>月份
-          <select :value="monthKey" @change="set({ month: ($event.target as HTMLSelectElement).value || undefined, sel: undefined })">
-            <option value="">全部月份</option>
-            <option v-for="m in 12" :key="m" :value="`${year}-${String(m).padStart(2, '0')}`">{{ m }} 月</option>
-          </select>
-        </label>
+        <Select size="md" variant="outline" label="月份" :model-value="monthKey" placeholder="全部月份" @update:model-value="change('month', $event)"
+          :options="[{ value: '', label: '全部月份' }, ...Array.from({ length: 12 }, (_, index) => ({ value: `${year}-${String(index + 1).padStart(2, '0')}`, label: `${index + 1} 月` }))]" />
         <template v-if="!paying">
           <ReadBlock v-if="groups" :reads="groups" label="货品分组">
-            <label>采购类别
-              <select :value="category" @change="set({ type: ($event.target as HTMLSelectElement).value, sel: undefined })">
-                <option v-for="tab in tabs" :key="tab.key" :value="tab.key">{{ tab.label }}</option>
-              </select>
-            </label>
+            <Select size="md" variant="outline" label="采购类别" :model-value="category" placeholder="采购类别" :options="tabs.map((tab) => ({ value: tab.key, label: tab.label }))" @update:model-value="change('type', $event)" />
           </ReadBlock>
-          <label>状态
-            <select :value="status" @change="selectStatus(($event.target as HTMLSelectElement).value)">
-              <option value="">全部状态</option><option value="unpaid">未付</option><option value="missing">待收票</option>
-            </select>
-          </label>
-          <label v-if="workshops.some((item) => item !== '未标车间')">车间
-            <select :value="workshop" @change="set({ workshop: ($event.target as HTMLSelectElement).value || undefined, sel: undefined })">
-              <option value="">全部车间</option>
-              <option v-for="item in workshops" :key="item">{{ item }}</option>
-            </select>
-          </label>
+          <Select size="md" variant="outline" label="状态" :model-value="status" placeholder="全部状态" @update:model-value="selectStatus(String($event || ''))"
+            :options="[{ value: '', label: '全部状态' }, { value: 'unpaid', label: '未付' }, { value: 'missing', label: '待收票' }]" />
+          <Select v-if="workshops.some((item) => item !== '未标车间')" size="md" variant="outline" label="车间" :model-value="workshop" placeholder="全部车间" :options="[{ value: '', label: '全部车间' }, ...workshops]"
+            @update:model-value="change('workshop', $event)" />
         </template>
       </template>
       <template #end>
-        <select :value="year" aria-label="年份" @change="set({ year: ($event.target as HTMLSelectElement).value, day: undefined, month: undefined, sel: undefined })">
-          <option v-for="item in years" :key="item" :value="item">{{ item }} 年</option>
-        </select>
+        <Select size="md" variant="outline" :options="years.map((item) => ({ value: item, label: `${item} 年` }))" :model-value="year" aria-label="年份" @update:model-value="set({ year: String($event), day: undefined, month: undefined, sel: undefined })" />
         <UiDateField v-model="dateInput" aria-label="查看某天" :min="`${year}-01-01`" :max="`${year}-12-31`" compact />
       </template>
     </UiFilterBar>
@@ -587,19 +568,19 @@ function saved() {
                 <span v-else>供应商未填</span>
               </template>
               <template #cell-category="{ row }">
-                <UiTag v-for="tab in tabs.filter((tab) => (row.categories as string[]).includes(tab.key))" :key="tab.key" :category="tab.label">{{ tab.label }}</UiTag>
+                <Badge v-for="tab in tabs.filter((tab) => (row.categories as string[]).includes(tab.key))" :key="tab.key" variant="outline" :style="tagCategoryStyle(tab.label)">{{ tab.label }}</Badge>
               </template>
               <template #cell-mode="{ row }"><span class="purchase-muted">{{ row.mode || '—' }}</span></template>
               <template #cell-words="{ row }">
                 <span class="purchase-words">
                   <LineExpandButton v-if="(row.lines as DocLine[]).length > 1" :open="expanded.isOpen(String(row.key))" @toggle="expanded.toggle(String(row.key))" />
-                  <UiTag v-if="row.isReturn" meaning="error">退货</UiTag>
+                  <Badge v-if="row.isReturn" theme="red">退货</Badge>
                   <span>{{ row.words }}</span>
                   <small v-if="paying && row.note" :title="String(row.note)">{{ row.note }}</small>
                   <template v-if="!paying">
-                    <UiTag v-if="row.state" :meaning="row.state === '已收货' ? 'done' : 'notice'" quiet>{{ row.state }}</UiTag>
-                    <UiTag v-if="row.missing" meaning="notice" quiet>待收票</UiTag>
-                    <UiTag v-if="row.expectation" meaning="info" quiet :title="String(row.expectation)">开不了票</UiTag>
+                    <Badge v-if="row.state" :theme="row.state === '已收货' ? 'green' : 'amber'" variant="ghost">{{ row.state }}</Badge>
+                    <Badge v-if="row.missing" theme="amber" variant="ghost">待收票</Badge>
+                    <Badge v-if="row.expectation" variant="ghost" :title="String(row.expectation)">开不了票</Badge>
                   </template>
                 </span>
               </template>
@@ -607,13 +588,13 @@ function saved() {
                 <span v-if="row.amount == null" class="purchase-muted">金额未定</span>
                 <span v-else :class="{ 'purchase-error': Number(row.amount) < 0 }">{{ money(Number(row.amount)) }}</span>
               </template>
-              <template #cell-pay="{ row }"><UiTag v-if="row.pay" :meaning="row.pay === '已付' ? 'done' : 'notice'" quiet>{{ row.pay }}</UiTag></template>
-              <template #cell-state="{ row }"><UiTag :meaning="row.state === '已挂完' ? 'done' : 'notice'" quiet>{{ row.state }}</UiTag></template>
+              <template #cell-pay="{ row }"><Badge v-if="row.pay" :theme="row.pay === '已付' ? 'green' : 'amber'" variant="ghost">{{ row.pay }}</Badge></template>
+              <template #cell-state="{ row }"><Badge :theme="row.state === '已挂完' ? 'green' : 'amber'" variant="ghost">{{ row.state }}</Badge></template>
               <template #row-detail="{ row }"><LineDetailTable :lines="row.lines as DocLine[]" /></template>
             </DataView>
           </template>
         </MonthFoldList>
-        <UiButton v-if="caps.length" :disabled="caps.some((read) => read.loading)" @click="caps.forEach((read) => read.next())">读取更多</UiButton>
+        <Button v-if="caps.length" variant="outline" size="md" :disabled="caps.some((read) => read.loading)" @click="caps.forEach((read) => read.next())">读取更多</Button>
         <p v-if="active && !selected && reads.every((read) => read.data)" class="purchase-meta" role="status">在已读取的采购记录中没有找到这笔。</p>
       </template>
     </section>

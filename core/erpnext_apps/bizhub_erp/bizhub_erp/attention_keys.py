@@ -3,8 +3,6 @@
 from hashlib import sha256
 from html import escape
 
-from .stock_batch_rules import batch_label
-
 
 PROCESSING_WATCH = "processing-watch"
 SALES_WATCH = "sales-watch"
@@ -12,7 +10,9 @@ PROCUREMENT_WATCH = "procurement-watch"
 
 DELIVERY_OVERDUE = "delivery_overdue"
 VAT_ALLOCATION_REMAINDER = "vat_allocation_remainder"
+VAT_LIST_REMAINDER = "vat_list_remainder"
 PAYMENT_ALLOCATION_REMAINDER = "payment_allocation_remainder"
+OPENING_DEBT_BOOKED = "opening_debt_booked"
 # 同一张增值税发票后到的说法和已记的对不上：原票没动，问所有者（待审，进“要你处理”）
 VAT_SOURCE_CONFLICT = "vat_invoice_source_conflict"
 SALES_DELIVERY_NOTIFICATION = "BizHub 交期过 7 天没发完"
@@ -31,6 +31,28 @@ def todo_key(scope, code, subject):
 
 def fingerprint(*parts):
     return sha256("\0".join(map(str, parts)).encode()).hexdigest()[:20]
+
+
+def invoice_exemptions(asked):
+    """免记只认本次问题给出的完整选项。显示票号，办事仍用原票单号。"""
+    if not isinstance(asked, dict) or not asked:
+        return {}
+    ids = list(asked)
+    choices = [(i,) for i in ids[:2]] + [tuple(ids)]
+    return {f"仅免记{'、'.join(asked[i] for i in scope)}，其余照常办": scope for scope in choices}
+
+
+def invoice_answers(timeline):
+    """同一轮按问题中列明的原票认答复。追问其他票、尚未答的新问题都不撤销旧答复。"""
+    current, ask = {}, None
+    for item in timeline:
+        if item["tag"] == "ask":
+            ask = item
+        elif item["tag"] == "owner" and item["text"].strip() and ask and isinstance(asked := ask["meta"].get("invoices"), dict):
+            exempt = invoice_exemptions(asked).get(item["text"], ())
+            for name in asked:
+                current[name] = (ask, item, exempt)
+    return current
 
 
 def alias_candidate_fingerprint(row):
@@ -76,4 +98,6 @@ def alias_candidate_description(row):
 
 
 def processing_watch_subject(batch):
+    from .stock_batch_rules import batch_label
+
     return batch_label(batch).partition("@")[0]

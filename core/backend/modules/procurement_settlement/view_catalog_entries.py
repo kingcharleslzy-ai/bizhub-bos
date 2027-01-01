@@ -29,8 +29,8 @@ _SUPPLIER_PAYMENTS = {**_SUBMITTED, "payment_type": "Pay", "party_type": "Suppli
                       "posting_date": _YEAR_RANGE}
 _SUPPLIER_VATS = {**_SUBMITTED, "direction": "进项", "party": "$param.supplier", "posting_date": _YEAR_RANGE}
 _SUPPLIER_UNPAID = {**_SUBMITTED, "supplier": "$param.supplier", "outstanding_amount": [">", 0]}
-_PURCHASE_FIELDS = ("name", "posting_date", "bill_no", "grand_total", "outstanding_amount", "per_received", "is_return",
-                    "payer_entity", {"items": ["item_name", "qty", "uom", "rate", "amount"]})
+_PURCHASE_FIELDS = ("name", "posting_date", "bill_no", "grand_total", "outstanding_amount", "per_received", "is_return", "is_opening",
+                    "payer_entity", {"items": ["item_code", "item_name", "qty", "uom", "rate", "amount"]})
 
 
 def _totals(column: str) -> tuple[dict[str, str], ...]:
@@ -43,7 +43,7 @@ _SUPPLIER_SOURCES = (
     _list("invoices", "这家供应商某年的采购应付单（含货品明细）", "Purchase Invoice", fields=_PURCHASE_FIELDS,
           filters=_SUPPLIER_INVOICES, order_by="posting_date desc, name desc", limit=200, params=(_SUPPLIER, _YEAR)),
     _list("unbilled_orders", "这家供应商某年还没开应付单的采购订单", "Purchase Order",
-          fields=("name", "transaction_date", "per_received", {"items": ["item_name", "qty", "uom"]}),
+          fields=("name", "transaction_date", "per_received", {"items": ["item_code", "item_name", "qty", "uom"]}),
           filters={**_SUBMITTED, "supplier": "$param.supplier", "per_billed": 0, "transaction_date": _YEAR_RANGE},
           order_by="transaction_date desc, name desc", limit=200, params=(_SUPPLIER, _YEAR)),
     # 到货先开收货单、年底按发票补应付单（所有者 11-13）：没开完应付单的收货单也是这家的采购，按没开票的部分
@@ -68,6 +68,10 @@ _SUPPLIER_SOURCES = (
           fields=_totals("outstanding_amount"), filters=_SUPPLIER_UNPAID, limit=1, params=(_SUPPLIER,)),
     _list("unpaid_bills", "还没付清的采购应付单明细", "Purchase Invoice", fields=_PURCHASE_FIELDS,
           filters=_SUPPLIER_UNPAID, order_by="posting_date desc, name desc", limit=100, params=(_SUPPLIER,)),
+    # 上年欠款不算当年采购，付清后也不在未付里，单列一条，不然付完就查不到（所有者 12-31，#5342）。
+    _list("settled_opening_bills", "已经付清的上年欠款（开账前的旧账，不算哪一年的采购）", "Purchase Invoice", fields=_PURCHASE_FIELDS,
+          filters={**_SUBMITTED, "supplier": "$param.supplier", "is_opening": "Yes", "outstanding_amount": 0},
+          order_by="posting_date desc, name desc", limit=100, params=(_SUPPLIER,)),
     _report("payables", "应付余额和未分配付款（账本自带的应付账款汇总，截至今天）", "Accounts Payable Summary",
             filters={"company": "$company", "report_date": "$today", "party_type": "Supplier", "party": ["$param.supplier"],
                      "ageing_based_on": "Posting Date", "range": "180"}, params=(_SUPPLIER,)),
@@ -103,9 +107,9 @@ _SUPPLIER_SOURCES = (
 # （frontend/src/erpnext/procurement.ts、write/nativeDocOps.ts 的进项税票台账）按这份登记读，总管照同一份取数。
 # 单据、栏位、筛选、排序、条数照页面原来的读法原样登记，没改口径；供应商不填就是全部供应商（筛选整项不传）。
 _ANY_SUPPLIER = _sparam("supplier", "string", "供应商（档案里的供应商名，不填就是全部）")
-_ITEM_FIELDS = ["name", "item_name", "item_group", "qty", "uom", "rate", "amount", "cost_center"]
+_ITEM_FIELDS = ["name", "item_code", "item_name", "item_group", "qty", "uom", "rate", "amount", "cost_center"]
 _PURCHASE_HEAD = ("name", "supplier", "supplier_name", "company", "per_received", "status", "grand_total")
-_LEDGER_PURCHASE_FIELDS = (*_PURCHASE_HEAD, "posting_date", "bill_no", "bill_date", "remarks", "is_return", "return_against",
+_LEDGER_PURCHASE_FIELDS = (*_PURCHASE_HEAD, "posting_date", "bill_no", "bill_date", "remarks", "is_return", "is_opening", "return_against",
                            "payer_entity", "outstanding_amount", "bizhub_invoice_expectation",
                            "bizhub_invoice_expectation_reason", {"items": _ITEM_FIELDS})
 _ALLOCATIONS = ["reference_name", "reference_doctype", "allocated_amount"]
@@ -125,6 +129,8 @@ _TO = _sparam("to_date", "date", "截止日期（含）", required=True)
 _LEDGER_PAGE = (_ANY_SUPPLIER, _YEAR)
 
 _OVERVIEW_SOURCES = (
+    _list("service_items", "不管库存的货品（加工费、运费这类，没有收货；页面据此不写收货进度和“1 片”）", "Item", fields=("name",),
+          filters={"is_stock_item": 0}, order_by="name asc", limit=2000),
     _list("invoices", "某年的采购应付单（含货品明细），可限一家供应商", "Purchase Invoice", fields=_LEDGER_PURCHASE_FIELDS,
           filters=_YEAR_INVOICES, order_by="posting_date desc, name desc", limit=2000, params=_LEDGER_PAGE),
     _list("unbilled_orders", "某年还没开应付单的采购订单，可限一家供应商", "Purchase Order",

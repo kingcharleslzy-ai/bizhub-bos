@@ -5,11 +5,9 @@ import UiDateField from '@/components/ui/UiDateField.vue'
 // 未开账、没权限、没读到分别说，不当成 0（审计 P1-9）。企业有自己库存页的回到企业库存首页。
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useList } from 'frappe-ui'
+import { Button, Select, TabButtons, TextInput, useList } from 'frappe-ui'
 import InventoryLedgerFrame from '@/components/InventoryLedgerFrame.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
 import DirectIntakePanel from '@/components/intake/DirectIntakePanel.vue'
 import { useInventoryRoute } from '@/erpnext/inventoryRoute'
 import { inventoryPages } from '@/erpnext/inventoryProfile'
@@ -72,22 +70,20 @@ const transferUrl = (row: { item_code: string; warehouse: string }) =>
 <template>
   <InventoryLedgerFrame title="库存" card-label="库存" :stats="stats" refresh :refreshing="stock.refreshing.value" @refresh="stock.refresh()">
     <template #filters>
-      <UiTabs :tabs="[{ key: 'balance', label: '结存' }, { key: 'ledger', label: '流水' }]" :model-value="tab" aria-label="结存或流水"
+      <TabButtons :options="[{ value: 'balance', label: '结存' }, { value: 'ledger', label: '流水' }]" :model-value="tab" aria-label="结存或流水"
         @update:model-value="update({ tab: $event === 'ledger' ? 'ledger' : undefined })" />
     </template>
     <template #filters-main>
-      <select :value="warehouse" aria-label="仓库" @change="update({ warehouse: ($event.target as HTMLSelectElement).value || undefined })">
-        <option value="">全部仓库</option>
-        <option v-for="row in warehouses.data || []" :key="row.name" :value="row.name">{{ displayLedgerName(row.warehouse_name) }}</option>
-      </select>
-      <input v-model="itemDraft" class="native-stock__item" list="native-stock-items" aria-label="货品" placeholder="全部货品"
+      <Select size="md" variant="outline" :model-value="warehouse" aria-label="仓库" placeholder="全部仓库" @update:model-value="update({ warehouse: String($event || '') || undefined })"
+        :options="[{ value: '', label: '全部仓库' }, ...(warehouses.data || []).map((row) => ({ value: row.name, label: displayLedgerName(row.warehouse_name) }))]" />
+      <TextInput v-model="itemDraft" class="native-stock__item" size="md" variant="outline" list="native-stock-items" aria-label="货品" placeholder="全部货品"
         @change="applyItem" @keydown.enter="applyItem" />
       <datalist id="native-stock-items">
         <option v-for="row in items.data || []" :key="row.name" :value="row.name">{{ row.item_name }}</option>
       </datalist>
     </template>
     <template #filters-end>
-      <UiButton v-if="canStock" variant="secondary" :href="stocktakeUrl" target="_blank" rel="noopener">盘点</UiButton>
+      <Button v-if="canStock" variant="outline" size="md" :href="stocktakeUrl" icon-right="lucide-arrow-right">盘点</Button>
       <label class="native-stock__date">从 <UiDateField :model-value="from" :max="to" @change="update({ from: ($event.target as HTMLInputElement).value || undefined })" compact /></label>
       <label class="native-stock__date">到 <UiDateField :model-value="to" :min="from" :max="today" @change="update({ to: ($event.target as HTMLInputElement).value || undefined })" compact /></label>
     </template>
@@ -95,8 +91,8 @@ const transferUrl = (row: { item_code: string; warehouse: string }) =>
     <div v-if="stock.state.value === 'loading'" class="native-stock__loading" aria-busy="true" aria-label="正在读库存"><i></i><i></i><i></i></div>
     <div v-else-if="stock.state.value !== 'ok'" class="native-stock__state" :class="`is-${stock.state.value}`" role="status">
       <p>{{ stateText }}</p>
-      <UiButton v-if="stock.state.value === 'failed'" @click="stock.refresh()">再读一次</UiButton>
-      <UiButton v-if="stock.state.value === 'unopened' && canDirectIntake" variant="primary" @click="intakeOpen = true">投一张送货单</UiButton>
+      <Button v-if="stock.state.value === 'failed'" variant="outline" size="md" @click="stock.refresh()">再读一次</Button>
+      <Button v-if="stock.state.value === 'unopened' && canDirectIntake" variant="solid" size="md" @click="intakeOpen = true">投一张送货单</Button>
     </div>
     <div v-else-if="tab === 'balance'" class="inventory-table-scroll">
       <table class="inventory-table" aria-label="库存结存">
@@ -107,7 +103,7 @@ const transferUrl = (row: { item_code: string; warehouse: string }) =>
             <td>{{ warehouseLabel(row.warehouse) }}</td>
             <td class="inv-num">{{ fmtNumber(Number(row.bal_qty), 6) }} {{ sayUom(row.stock_uom) }}</td>
             <td class="inv-num">{{ money(Number(row.bal_val)) }}</td>
-            <td v-if="canStock"><UiButton :href="transferUrl(row)" target="_blank" rel="noopener">调拨</UiButton></td>
+            <td v-if="canStock"><Button variant="ghost" size="xs" :href="transferUrl(row)" icon-right="lucide-arrow-right">调拨</Button></td>
           </tr>
         </tbody>
       </table>
@@ -138,7 +134,7 @@ const transferUrl = (row: { item_code: string; warehouse: string }) =>
 </template>
 
 <style scoped>
-.native-stock__item { width: 180px; }
+:deep(.native-stock__item) { width: 180px; }
 .native-stock__date { display: inline-flex; align-items: center; gap: 6px; color: var(--ds-secondary); font-size: var(--ds-fs-caption); }
 .native-stock__state { display: grid; justify-items: center; gap: var(--ds-space-3); min-height: 180px; align-content: center; padding: var(--ds-space-6) var(--ds-space-4); color: var(--ds-secondary); text-align: center; }
 .native-stock__state p { margin: 0; font-size: var(--ds-fs-body); }

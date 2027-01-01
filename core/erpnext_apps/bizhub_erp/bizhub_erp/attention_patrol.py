@@ -20,7 +20,7 @@ from bizhub_erp.native_attention import (
 )
 from bizhub_erp.production_config import term
 from bizhub_erp.stock_attention import _delivery_link_gap, quantity
-from bizhub_erp.subcontract_attention import billable_quantity
+from bizhub_erp.subcontract_attention import billable_quantity, close_finished
 
 STOCK_ENTRY = "Stock Entry"
 DELIVERY = "Delivery Note"
@@ -123,18 +123,20 @@ class Patrol:
             return
         doc = frappe._dict(doctype=doctype, name=name, posting_date=event_day)
         findings = due_findings(scope, doc, assessed, subject=subject, dates=dates, due_dates=due_dates, details=details)
+        related = {todo_key(scope, code, subject or name) for code in superseded}
         if discovery:
             findings = [row for row in findings if row["description"] and row["key"] not in self.open
-                        and not self._was_closed(scope, row["key"])]
+                        and (related & self.open or not self._was_closed(scope, row["key"]))]
         if not findings:
             return
         action = sync_action(scope, findings)
         if discovery:
             action["reopen_after"] = {}
         raised = {item["key"] for item in action["items"]}
-        # 只有新提醒真要写时，才在同一次同步里撤下被它替代的那条。
-        if raised:
-            action["keys"] += [todo_key(scope, code, subject or name) for code in superseded if code not in assessed]
+        # 同一件事换了类别，连原编号一起锁住，在原待办上更新，不能关掉再开。
+        if raised & related:
+            action["keys"] = sorted(set(action["keys"]) | related)
+            action["same_issue"] = [sorted(superseded)]
         keys = set(action["keys"])
         if raised or keys & self.open:
             self.actions.append((_sync_todos, action))
@@ -167,7 +169,10 @@ def run(method, scopes, *checks):
 
 
 def subcontracting():
-    return run("bizhub_erp.attention_patrol.subcontracting", ("procurement",), _subcontracting)
+    done = run("bizhub_erp.attention_patrol.subcontracting", ("procurement",), _subcontracting)
+    if not attention_paused():   # 每家都要关，不看配没配委外提醒；排在提醒后面，这一轮刚提出来的也算没办完
+        close_finished()
+    return done
 
 
 def _subcontracting(patrol, company):

@@ -3,10 +3,10 @@
 // 最后是起这个批次那张单及批次上的原图。
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import UiSourceTag from '@/components/ui/UiSourceTag.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import { useDocumentSourceOrigin } from '@/erpnext/sourceOrigin'
 import { computed, watch } from 'vue'
-import { useList } from 'frappe-ui'
+import { Badge, useList } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import { humanRemarks, sayDay } from '@/erpnext/documents'
@@ -263,7 +263,7 @@ const lines = computed(() => {
   <section class="inventory-detail-section">
     <p>{{ batch.item_name }}<template v-if="furnaceLabel"> · {{ furnaceLabel }}</template></p>
     <p v-if="summary || batchSourceOrigin" class="batch-detail-tags">
-      <UiTag v-if="summary" :meaning="summary.meaning">{{ summary.label }}</UiTag>
+      <Badge v-if="summary" :theme="tagTheme[summary.meaning]">{{ summary.label }}</Badge>
       <span v-if="summary">{{ summary.date }}</span>
       <UiSourceTag v-if="batchSourceOrigin" :origin="batchSourceOrigin" />
     </p>

@@ -12,6 +12,25 @@ import { erpnextBoot, erpnextSessionState, ensureErpnextSession } from './sessio
 import { VIEW_CATALOG } from '@bizhub-desktop-profile/generated/viewCatalog'
 import type { ViewSourceValue } from '@/profileContract'
 
+// 官方提交直接返回单据。只有没拿到已提交的原单时才需要另查，不能让后一次查询抹掉回执。
+export function useDocumentSubmit<T extends { doctype: string; name: string; docstatus: number }>() {
+  const submit = useCall<T, { doc: object }>({
+    url: '/api/v2/method/frappe.client.submit', method: 'POST', immediate: false, refetch: false,
+  })
+  return async (doc: T) => {
+    const timer = setTimeout(() => submit.abort(), 30000)
+    try {
+      const receipt = await submit.submit({ doc })
+      if (receipt?.name && receipt.name === doc.name && receipt.doctype === doc.doctype && receipt.docstatus === 1) return { receipt }
+      return {}
+    } catch (failure) {
+      return { failure }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+}
+
 /** ERPNext 评论和待办属性里的结构化资料。 */
 export function markedJson(content: string, marker: RegExp): Record<string, any> | null {
   const match = marker.exec(content)
@@ -395,11 +414,13 @@ const STATUS_WORDS: Record<string, string> = {
 }
 const DOCSTATUS_WORDS = ['草稿', '已提交', '已作废']
 
-/** 单据状态说成中文（ERPNext 自带的英文状态，或 docstatus 0/1/2）；本来就是中文或认不出的照原样。 */
-export function sayStatus(status?: string | number | null): string {
+/** 单据状态说成中文（ERPNext 自带的英文状态，或 docstatus 0/1/2）；本来就是中文或认不出的照原样。
+ * 收款付款 ERPNext 用同一批英文（Paid、Unpaid）：给了单据类型，销售这边说“收”，采购应付、报销这些说“付”。 */
+export function sayStatus(status?: string | number | null, doctype = 'Sales Invoice'): string {
   if (status === null || status === undefined || status === '') return ''
   if (typeof status === 'number') return DOCSTATUS_WORDS[status] || ''
-  return STATUS_WORDS[status] || status
+  const said = STATUS_WORDS[status] || status
+  return /paid/i.test(status) && doctype !== 'Sales Invoice' ? said.replace('已收清', '已付清').replace('收', '付') : said
 }
 
 /** 账号说成人（各页共用：待办派给谁、评论谁写的、单据谁记谁改）：读 ERPNext 用户的全名（读单、值班台这类服务账号的全名就是“读单”“值班台”）；自带管理员说“系统”。 */
@@ -448,7 +469,7 @@ export function useDocumentFiles(doctype: string, name?: string, view: DocumentF
   // 搬迁时把老系统的存档（legacy-….json）挂在单据上，那不是原图原件，各页都不列。
   const options = {
     ...base, fields: [...base.fields, 'thumbnail_url', 'content_hash', '_user_tags', 'folder'] as (keyof DocumentFile)[],
-    filters: { ...base.filters, is_folder: 0, file_name: ['not like', 'legacy-%.json'], file_url: ['not like', '%-source-file.json'] },
+    filters: { ...(doctype === 'File' && name ? { name, is_private: 1 } : base.filters), is_folder: 0, file_name: ['not like', 'legacy-%.json'], file_url: ['not like', '%-source-file.json'] },
   }
   return read<DocumentFile>(sourcePrefix ? {
     ...options, filters: { ...options.filters, bizhub_source_key: ['like', `${sourcePrefix}%`] },
@@ -749,10 +770,10 @@ export function useLinkedDocuments<T>(doctype: string, fields: (string | Record<
 // 为什么：方便分别按对公银行／票据资金链或增值税票链核对整年和各月购销，同时不漏掉尚未结算也未开票的在途新单，并把纯现金无票单隔离在「全部」档。
 export type LedgerChannel = '' | 'bank' | 'vat'
 
-export const LEDGER_CHANNEL_TABS: { key: LedgerChannel; label: string }[] = [
-  { key: '', label: '全部' },
-  { key: 'bank', label: '银行流水' },
-  { key: 'vat', label: '发票' },
+export const LEDGER_CHANNEL_TABS: { value: LedgerChannel; label: string }[] = [
+  { value: '', label: '全部' },
+  { value: 'bank', label: '银行流水' },
+  { value: 'vat', label: '发票' },
 ]
 
 export function normalizeLedgerChannel(raw: unknown): LedgerChannel {
@@ -1104,4 +1125,12 @@ export function useViewList<T>(
     filters: () => viewListCall(viewId, sourceId, params()).filters,
     ...options,
   })
+}
+
+/** 月份下拉的选项：从 last 往前五年，正看着更早的那个月也列上。浏览器自带的月份框跟着系统语言走，中文页会露英文，不用它。 */
+export function monthOptions(last: string, selected: string) {
+  const [year, month] = last.split('-').map(Number) as [number, number]
+  const months = Array.from({ length: 60 }, (_, back) => new Date(Date.UTC(year, month - 1 - back, 1)).toISOString().slice(0, 7))
+  if (!months.includes(selected)) months.push(selected)
+  return months.map((value) => ({ value, label: `${value.slice(0, 4)} 年 ${Number(value.slice(5))} 月` }))
 }

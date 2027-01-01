@@ -20,7 +20,7 @@ defineProps<{ label?: string }>()
 .ui-stat b { font-size: clamp(16px, 11cqi, var(--ds-fs-stat)); font-weight: var(--ds-weight-strong); line-height: 1.25; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ui-stat small { color: var(--ds-muted); font-size: var(--ds-fs-tag); }
 .ui-stat b small { margin-left: 4px; font-size: var(--ds-fs-caption); font-weight: var(--ds-weight-regular); letter-spacing: 0; }
-.ui-stat > button { justify-self: start; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ui-stat > button { justify-self: start; min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .ui-stat.is-notice b { color: var(--ds-warn); }
 /* 只剩一格：缩成一行“名称 数 单位 · 补充数”，正文字号。 */
 .ui-stats:has(> .ui-stat:only-child) { display: block; }

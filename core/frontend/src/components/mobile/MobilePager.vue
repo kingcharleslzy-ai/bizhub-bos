@@ -1,6 +1,6 @@
 <script setup lang="ts" generic="T">
+import { Button } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
-import UiButton from '@/components/ui/UiButton.vue'
 
 const props = withDefaults(defineProps<{ items: readonly T[]; pageSize?: number }>(), { pageSize: 10 })
 const page = ref(1)
@@ -12,9 +12,9 @@ const rows = computed(() => props.items.slice((page.value - 1) * props.pageSize,
 <template>
   <slot :rows="rows" />
   <nav v-if="pages > 1" class="mobile-pager" aria-label="翻页">
-    <UiButton :disabled="page === 1" @click="page--">上一页</UiButton>
+    <Button variant="outline" size="md" :disabled="page === 1" @click="page--">上一页</Button>
     <span aria-live="polite">第 {{ page }} / {{ pages }} 页（共 {{ items.length }} 项）</span>
-    <UiButton :disabled="page === pages" @click="page++">下一页</UiButton>
+    <Button variant="outline" size="md" :disabled="page === pages" @click="page++">下一页</Button>
   </nav>
 </template>
 

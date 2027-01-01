@@ -49,11 +49,10 @@ SOURCE_LAGGING = "source_lagging"
 JOB_FAILED = "job_failed"
 MAC_JOB_SILENT = "mac_job_silent"
 READ_OVERDUE = "read_overdue"
-WATCH_STALE = "watch_stale"
 PER_USE_CAPPED = "per_use_capped"
 
 _HINT = ("这是系统自己出的问题，不是业务数据错。先用只读工具查清原因：数据或 ERPNext 设置能自己改的按第 1 级办；"
-         "要改程序的按四级交开发写清依据；查下来不影响业务、只需留意的，finish outcome=watch 降为关注并写明原因。")
+         "要改程序的按四级交开发写清依据；不影响业务、等它自己恢复的，finish outcome=watch，写清等什么、最晚哪天。")
 
 # 规则清单：(类型, 中文名, 类, 类中文名, 对象, 默认通知等级, 怎样算解决)。同一类“系统”合成一组展示。
 RULE_CATALOG_ROWS = (
@@ -72,9 +71,6 @@ RULE_CATALOG_ROWS = (
     # 群消息收到后过了静默窗口还没读完：业务事实没入账，算异常不算一般告警（所有者 12-07：“这种没读单或读单失败为什么不报异常”）。
     (READ_OVERDUE, "群消息没读完", "system", "系统出问题", "群消息", "dashboard_only",
      "这些消息读完（入账、转待审或确认不用记）就自动结束。"),
-    # 默认归关注的系统问题挂了 6 小时还没自己好：多半是判法或链条有毛病，交值班台查（所有者 12-06：值班台要自理）。
-    (WATCH_STALE, "系统关注挂久了没自己好", "system", "系统出问题", "关注项", "dashboard_only",
-     "原来那条关注自己好了（关掉）就自动结束；值班台查下来确实只需留意的，转为关注写明原因。"),
     # 按量兜底每天 5 美元上限（所有者 12-08 原话“每天 5 美元 是我的原话”）：到了就停兜底，主通道多半一直在坏，交值班台查。
     (PER_USE_CAPPED, "按量兜底到了每天上限", "system", "系统出问题", "模型通道", "dashboard_only",
      "第二天花费从零算、自动恢复兜底，就自动结束。"),
@@ -85,7 +81,8 @@ RULE_CATALOG_ROWS = (
 _WATCH_BY_DEFAULT = (HEALTH_WARNING, SOURCE_LAGGING)
 NATIVE_RULE_BEHAVIOR = {
     **{code: {"duty_case_hint": _HINT} for code, *_ in RULE_CATALOG_ROWS if code not in _WATCH_BY_DEFAULT},
-    **{code: {"native_kind": "关注"} for code in _WATCH_BY_DEFAULT},
+    # 本该当天自己好的，过一天没好多半是判法或链条有毛病，同一条转异常交值班台查（所有者 12-06：值班台要自理）。
+    **{code: {"native_kind": "关注", "watch_days": 1} for code in _WATCH_BY_DEFAULT},
 }
 
 # 程序错误：没接住的这几类异常是程序本身的错（属性、类型、名字、取值越界这类），不是业务上“不能这样办”。
@@ -400,36 +397,6 @@ def _per_use_capped_items() -> list[dict[str, Any]] | None:
         来源="模型用量", 业务时间=day)}]
 
 
-_WATCH_STALE_HOURS = 6
-
-
-def _stale_watch_items(todos: list[dict[str, Any]], now: datetime | None = None) -> list[dict[str, Any]]:
-    """规则默认归关注的系统问题（告警、来源滞后）挂了 6 小时还开着、也没人写过关注原因：
-    本该自己好却没好，多半是判法或链条有毛病（12-06“群消息没读完”误报就是这样），另开一条异常交值班台查。
-    原来那条关掉，这条下一轮跟着关；值班台或所有者写过关注原因的（认定只需留意）不再升。"""
-    from zoneinfo import ZoneInfo
-
-    zone = ZoneInfo(settings.business_timezone)
-    now = (now or datetime.now(timezone.utc)).astimezone(zone).replace(tzinfo=None)
-    items = []
-    for todo in todos:
-        if todo["module"] != SCOPE or todo["kind"] != "attention" or todo["watch_reason"] or todo["code"] == WATCH_STALE:
-            continue
-        try:
-            opened = datetime.fromisoformat(str(todo["opened_at"])[:19])
-        except ValueError:
-            continue
-        hours = (now - opened).total_seconds() / 3600
-        if hours < _WATCH_STALE_HOURS:
-            continue
-        items.append({"key": _key(WATCH_STALE, todo["key"]), "reference_doctype": "ToDo",
-                      "reference_name": todo["rows"][0]["name"], "description": _description(
-                          对象=f"关注：{todo['label']}",
-                          原因=f"挂了 {int(hours)} 小时没自己好：{todo['reason']}"[:500],
-                          来源="健康巡检", 业务时间=str(todo["opened_at"])[:19])})
-    return items
-
-
 async def _close_fixed_program_errors(todos: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """开着的“程序报错”：记下的程序版本和现在跑的不一样（发了新版），新版上又没再报，就关掉。"""
     version = _code_version()
@@ -480,17 +447,26 @@ async def sync_system_issues(snapshot: dict[str, Any]) -> dict[str, int]:
         (READ_OVERDUE, read_overdue or [], read_overdue is None),
         (PER_USE_CAPPED, per_use or [], per_use is None),
     ]
-    # 开着的系统待办一轮只读一次，“程序报错发新版后关”和“关注挂久了升异常”共用。
     from backend.modules.platform.agent_attention.public import read_native_attention
 
     try:
         todos = [todo for todo in await read_native_attention() if todo["module"] == SCOPE]
-    except Exception as exc:  # noqa: BLE001 - 读不到这轮这两项不判
+    except Exception as exc:  # noqa: BLE001 - 读不到这轮不判“程序报错发新版后关”
         logger.warning("system todos unreadable: %s", exc)
         todos = None
-    stale = _stale_watch_items(todos) if todos is not None else None
-    plan.append((WATCH_STALE, stale or [], stale is None))
-    actions = [action for code, rows, partial in plan if (action := _projection(code, rows, partial=partial))]
+    # 告警变故障、滞后变中断时只是程度变了。两级一起同步，避免先关其中一级再开另一级。
+    # 快照不全的那一级只处理本轮明确见到的对象，不能因没读到就关掉。
+    actions = []
+    for pair in ((HEALTH_CRITICAL, HEALTH_WARNING), (SOURCE_DOWN, SOURCE_LAGGING)):
+        items = [item for code, rows, _ in plan if code in pair for item in rows]
+        complete = {code for code, _, partial in plan if code in pair and not partial}
+        keys = {todo["key"] for todo in todos or () if todo["code"] in complete}
+        keys.update(f"{SCOPE}:{code}:{item['key'].split(':', 2)[2]}" for item in items for code in pair)
+        if keys:
+            actions.append({"op": "sync_todos", "scope": SCOPE, "roles": _roles(), "keys": sorted(keys),
+                            "items": items, "same_issue": [list(pair)], "watch_codes": list(_WATCH_BY_DEFAULT)})
+    actions.extend(action for code, rows, partial in plan if code not in health and code not in sources
+                   and (action := _projection(code, rows, partial=partial)))
     actions.extend(await _close_fixed_program_errors(todos or []))
     # 整轮一次写（统一写入口一次事务），不逐类各调一次，免得给正式站加负担；写不进去这轮跳过，下一轮照当时情况再同步。
     try:

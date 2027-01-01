@@ -29,7 +29,6 @@ from .original_source_read import (
     source_message_store,
     submitted_whole,
 )
-from .agent_model_routing import kimi_model
 from .agent_bundle_path_service import (
     validate_agent_bundle_name,
 )
@@ -343,14 +342,7 @@ def deterministic_acknowledgement_inference(
 def semantic_group_model_config(
     adapter: SemanticGroupAgentAdapter,
 ) -> SemanticModelConfig:
-    """Resolve the three semantic group agents' model route.
-
-    Primary and CLIProxy blind-read/fallback models come from the group-scoped
-    ``business_agent_semantic_group_*`` settings, isolated from the shared
-    ``business_agent_semantic_*`` fields that the mail module and the supervisor answer
-    chain still consume. Legacy per-chain cliproxy models also stay unchanged. Kimi visual
-    reads use ``agent_model_routing.kimi_model``.
-    """
+    """Resolve the three semantic group agents' primary model route."""
 
     if settings.generic_runtime and adapter.role == "generic":
         from . import agent_model_routing as routing
@@ -360,12 +352,9 @@ def semantic_group_model_config(
             gateway_base_url=settings.supervisor_cliproxy_base_url,
             gateway_api_key=settings.supervisor_cliproxy_api_key,
         )
-        visual_provider = "cliproxy" if target.via_gateway else "kimi"  # “kimi”就是国内直连的那种发法，哪家都一样
         return SemanticModelConfig(
             base_url=target.base_url, api_key=target.api_key,
             primary_model=target.model, visual_model=settings.resolved_agent_visual_model if target.via_gateway else target.model,
-            visual_provider=visual_provider, visual_base_url=target.base_url,
-            visual_api_key=target.api_key, visual_region_tools_enabled=target.via_gateway,
             reasoning_effort=settings.business_agent_semantic_reasoning_effort if routing.model_spec(target.model).efforts else "",
             image_detail="high",
             timeout_seconds=settings.business_agent_semantic_request_timeout_seconds,
@@ -384,65 +373,17 @@ def semantic_group_model_config(
             category="runtime_configuration",
             retryable=False,
         )
-    visual_provider = str(
-        settings.business_agent_wechat_visual_provider or ""
-    ).strip().casefold()
-    if visual_provider not in {"cliproxy", "kimi"}:
-        raise SemanticGroupRuntimeError(
-            f"semantic_visual_provider_invalid:{adapter.role}:"
-            f"{visual_provider}",
-            category="runtime_configuration",
-            retryable=False,
-        )
     cliproxy_base_url = str(
         getattr(settings, f"{prefix}_cliproxy_base_url")
     ).strip()
     cliproxy_api_key = str(
         getattr(settings, f"{prefix}_cliproxy_api_key") or ""
     ).strip()
-    if visual_provider == "kimi":
-        visual_api_key = str(settings.kimi_code_api_key or "").strip()
-        if not visual_api_key:
-            raise SemanticGroupRuntimeError(
-                f"semantic_visual_kimi_key_missing:{adapter.role}",
-                category="runtime_configuration",
-                retryable=False,
-            )
-        visual_model = kimi_model()
-        visual_base_url = str(
-            settings.kimi_code_base_url or ""
-        ).strip()
-        fallback_enabled = bool(
-            settings.business_agent_wechat_visual_fallback_enabled
-        )
-    else:
-        visual_api_key = cliproxy_api_key
-        visual_model = settings.resolved_agent_visual_model
-        visual_base_url = cliproxy_base_url
-        fallback_enabled = False
     return SemanticModelConfig(
         base_url=cliproxy_base_url,
         api_key=cliproxy_api_key,
         primary_model=settings.agent_model,
-        visual_model=visual_model,
-        visual_provider=visual_provider,
-        visual_base_url=visual_base_url,
-        visual_api_key=visual_api_key,
-        visual_region_tools_enabled=(visual_provider == "cliproxy"),
-        visual_fallback_provider=(
-            "cliproxy" if fallback_enabled else None
-        ),
-        visual_fallback_base_url=(
-            cliproxy_base_url if fallback_enabled else None
-        ),
-        visual_fallback_api_key=(
-            cliproxy_api_key if fallback_enabled else None
-        ),
-        visual_fallback_model=(
-            settings.resolved_agent_visual_model
-            if fallback_enabled
-            else None
-        ),
+        visual_model=settings.resolved_agent_visual_model,
         reasoning_effort=str(
             settings.business_agent_semantic_reasoning_effort
         ).strip(),

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import UiTabs from '@/components/ui/UiTabs.vue'
+import { Button, TabButtons } from 'frappe-ui'
 import { compareByInventory, compareByRecentHotness, useItemHotness } from '@/erpnext/itemHotness'
 import { matrixStock } from '@/erpnext/inventoryProfile'
 import { computed, ref, toRef, watch } from 'vue'
@@ -263,7 +263,7 @@ const monthSales = computed(() => {
     @apply-search="update({ q: draft.trim(), sel: undefined })" @clear-search="update({ q: undefined, sel: undefined })"
     @open-calc="update({ calc: '1' })" @close-calc="update({ calc: undefined })" refresh :refreshing="refreshing" @refresh="refresh">
     <template #filters>
-      <UiTabs v-model="sort" aria-label="规格排序" :tabs="[{ key: 'heat', label: '按常卖热度' }, { key: 'stock', label: '按库存数' }]" />
+      <TabButtons v-model="sort" aria-label="规格排序" :options="[{ value: 'heat', label: '按常卖热度' }, { value: 'stock', label: '按库存数' }]" />
     </template>
     <template #filters-end>
       <InventoryAsOfPicker :model-value="date" @update:model-value="pickDate" />
@@ -278,7 +278,7 @@ const monthSales = computed(() => {
           <thead><tr><th>规格</th><th v-for="col in matrix.headers" :key="col.label" class="inv-num">{{ col.label }}</th><th class="inv-num">{{ countedLabel }}合计</th><th class="inv-num">总库存</th></tr></thead>
           <tbody>
             <tr v-for="row in shown" :key="row.item.name">
-              <th scope="row"><button type="button" class="inv-text-button" @click="update({ sel: row.item.name })">{{ row.label }}</button></th>
+              <th scope="row"><Button variant="ghost" size="xs" @click="update({ sel: row.item.name })">{{ row.label }}</Button></th>
               <td v-for="(cell, index) in row.cells" :key="index" class="inv-num">
                 <UiNumberOrigin :value="fmtNumber(cell, 2)" :label="`${row.label} · ${matrix.headers[index]?.label || ''}`" @open="openCellOrigin(row, index)" />
               </td>
@@ -315,11 +315,11 @@ const monthSales = computed(() => {
                   <dt>{{ monthTitle(row.month) }}</dt>
                   <dd>
                     <ReadBlock :reads="row.read" label="月底库存">
-                      <button v-if="row.read.data" type="button" class="inv-num-button" :class="{ 'is-open': openMonth === row.month }"
-                        :aria-label="`${monthTitle(row.month)}月底 ${fmtNumber(row.total, 2)} ${unit}，看当月切了什么、卖给谁`"
+                      <Button variant="ghost" size="xs" v-if="row.read.data"
+                        :label="`${monthTitle(row.month)}月底 ${fmtNumber(row.total, 2)} ${unit}，看当月切了什么、卖给谁`"
                         :aria-expanded="openMonth === row.month" @click="toggleMonth(row.month)">
                         {{ fmtNumber(row.total, 2) }} {{ unit }}
-                      </button>
+                      </Button>
                       <small v-if="row.read.data && selectedIsMain">
                         {{ STOCK_SPEC_FAMILY.primaryLabel }} {{ fmtNumber(row.own, 2) }} · {{ STOCK_SPEC_FAMILY.relatedLabel }} {{ fmtNumber(row.related, 2) }}
                       </small>
@@ -374,7 +374,7 @@ const monthSales = computed(() => {
       <section class="inventory-detail-section">
         <ul>
           <li v-for="(line, index) in calcLines" :key="line.key" class="inventory-detail-line">
-            <button type="button" class="inv-text-button" @click="update({ sel: line.item, calc: undefined })">{{ index ? '+ ' : '' }}{{ line.label }}</button>
+            <Button variant="ghost" size="xs" @click="update({ sel: line.item, calc: undefined })">{{ index ? '+ ' : '' }}{{ line.label }}</Button>
             <strong>{{ fmtNumber(line.qty, 2) }} {{ unit }}</strong>
           </li>
           <li class="inventory-detail-line"><span>= {{ countedLabel }}</span><strong>{{ fmtNumber(total, 2) }} {{ unit }}</strong></li>
@@ -383,7 +383,7 @@ const monthSales = computed(() => {
           <h3>另计（不算{{ countedLabel }}）</h3>
           <ul>
             <li v-for="line in asideLines" :key="line.key" class="inventory-detail-line">
-              <button type="button" class="inv-text-button" @click="update({ sel: line.item, calc: undefined })">{{ line.label }}</button>
+              <Button variant="ghost" size="xs" @click="update({ sel: line.item, calc: undefined })">{{ line.label }}</Button>
               <strong>{{ fmtNumber(line.qty, 2) }} {{ unit }}</strong>
             </li>
           </ul>

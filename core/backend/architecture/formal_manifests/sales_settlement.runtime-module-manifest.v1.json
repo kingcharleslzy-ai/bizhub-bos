@@ -76,10 +76,10 @@
   "ownership": {
     "record_types": [
       {
-        "canonical_writer": "backend/modules/sales_settlement/sales_money.py:receive_payment",
+        "canonical_writer": "backend/modules/procurement_settlement/native_payments.py:record_payment",
         "owner_ref": "sales_settlement:existing-owner-set",
         "record_type": "sales_payment",
-        "apply_entrypoint": "backend/modules/sales_settlement/trade_ledger_apply.py:apply_sales_payment_command",
+        "apply_entrypoint": "backend/modules/procurement_settlement/native_payments.py:record_payment",
         "business_write": {
           "domain": "trade",
           "auto_write_enabled": true,

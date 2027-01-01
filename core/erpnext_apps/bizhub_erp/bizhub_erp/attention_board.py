@@ -186,7 +186,7 @@ def group_todos(rows):
 
 
 def related_todo_keys(item):
-	keys = {row["bizhub_todo_key"] for row in item["rows"]}
+	keys = {key for row in item["rows"] if (key := row.get("bizhub_todo_key"))}  # 人在账本里直接派的待办没有编号
 	for row in item["rows"]:
 		for match in _REVIEW_REF.finditer(str(row.get("description") or "")):
 			keys.add(f"{match.group(1)}-review:pending:{match.group(2).split(':')[-1]}")
@@ -291,7 +291,8 @@ def duty_work_of(item, comments, sources, now):
 		return None
 	timeline = _timeline(item, comments, sources)
 	if paused_at := _stall(timeline):
-		return {"state": "paused", "text": "值班台连续尝试未推进，已暂停重领。", "at": paused_at}
+		text = next(comment["text"] for comment in reversed(timeline) if comment["at"] == paused_at and comment["tag"] == "release")
+		return {"state": "paused", "text": text, "at": paused_at}
 	latest = list(reversed(timeline))
 	result = next((comment for comment in latest if comment["tag"] == "result"), None)
 	reply = next((comment for comment in latest if comment["tag"] == "owner"), None)
@@ -339,8 +340,10 @@ def tab_of(item, work, asking, handled, with_todo=True):
 	if asking:
 		return "todo" if with_todo else None
 	state = (work or {}).get("state")
-	if item["technical"] or state in ("paused", "dev"):
+	if item["technical"] or state == "dev":
 		return "anomaly"
+	if state == "paused":  # 停了手的等老板说一句（#5313）
+		return "todo" if with_todo else None
 	if (work or {}).get("state") == "working":
 		return "duty" if with_todo else None
 	if item["watched"]:
@@ -349,7 +352,7 @@ def tab_of(item, work, asking, handled, with_todo=True):
 		return ("todo" if item.get("waiting") else "duty") if with_todo else None
 	# 老板自己交办的事不是系统查出来的异常：改派给财务、收回自己办的，就是等人办，和待审单改派以后摆在同一栏。
 	# 为什么：以前落到最后一律算异常，他每改派一件，大屏就多一个红点（样板机 12-27，#5043）。
-	if item["scope"] == "handover":
+	if item["scope"] in ("handover", "draft"):
 		return "todo" if with_todo else None
 	return "anomaly"
 
@@ -367,13 +370,13 @@ def _rows(doctype, fields, filters, order_by, limit):
 OWNER_ROLE = "BizHub 所有者"
 
 
-def owner_users():
+def owner_users(*, fallback=True):
 	"""所有者是谁：站点里分配了所有者角色、还在用的账号。为什么不认当前登录人：总管服务号、电视号来读时，
 	所有者已经回过的话也该算“已回话”，同一件事不能因为谁在看而一会儿在问你、一会儿不在（12-19 体检 P1-11，
 	所有者 12-01“三处统一读原生待办同一口径”）。站点没分配这个角色（通用试用站）才退回当前登录人。"""
 	users = frappe.get_all("Has Role", filters={"role": OWNER_ROLE, "parenttype": "User"}, pluck="parent")
 	enabled = set(frappe.get_all("User", filters={"name": ["in", users], "enabled": 1}, pluck="name")) if users else set()
-	return enabled or {frappe.session.user}
+	return enabled or ({frappe.session.user} if fallback else set())
 
 
 # 待审只派给老板、财务或值班台，认出值班台就够（企业站、通用站角色名不同），不用另抄一份程序账号名单。
@@ -390,7 +393,7 @@ _AWAY_CAUSES = {"no_model_key", "no_vision", "cli_auth_expired", "api_auth_expir
 
 def _awaits_click(row, chosen) -> bool:
 	"""这张只等人点一下，值班台不领：老板选了“每张都先给我看”的那类（``chosen`` 是他改过的开关），或单上写着要人看过、
-	不是收货。照单上本来就有的几栏和现在的开关判，不另记记号：另记的，换版前就停着的、他后来才改开关的都没有，就没人管了。
+	是委外的。照单上本来就有的几栏和现在的开关判，不另记记号：另记的，换版前就停着的、他后来才改开关的都没有，就没人管了。
 	和后台 review_todo_store.awaits_click 是同一条，改一处要一起改。"""
 	stored = marked_json(row.get("description"), _REVIEW_MARK) or {}
 	if float(chosen.get(f"agent_runtime/confirm_first:{stored.get('suggested_type') or stored.get('decision_type')}") or 0):
@@ -399,8 +402,8 @@ def _awaits_click(row, chosen) -> bool:
 		payload = json.loads(stored.get("suggested_data_json") or stored.get("final_data_json") or "{}")
 	except ValueError:
 		return False
-	return isinstance(payload, dict) and (bool(((payload.get("editable_owner_command") or {}).get("payload") or {}).get("not_receipt")) or any(
-		isinstance(risk, dict) and risk.get("code") == "confirm_before_write" for risk in payload.get("risks") or ()))
+	return isinstance(payload, dict) and (((payload.get("editable_owner_command") or {}).get("payload") or {}).get("not_receipt") == "subcontract" or any(
+		isinstance(risk, dict) and (risk.get("code") == "confirm_before_write" or risk.get("field") == "bank_account") for risk in payload.get("risks") or ()))
 
 
 def desk_away(now, owner, desk) -> bool:
@@ -429,14 +432,18 @@ def receivers() -> dict:
 
 
 @frappe.whitelist()
-def hand_over(todo: str, to: str, words: str) -> str:
+def hand_over(todo: str, to: str, words: str, note: str | None = None, opening: str | None = None) -> str:
 	"""老板把一件待办连同他的话交给 ``to``（收回来就是交给他自己），按点的人本人的权限一次办完；网页按钮、总管确认卡同一处。
 
 	官方“分派”会另开一条待办，这里要改派原来那条（来回说的话都挂在上面），它顺手共享来件那一步就得自己补：邮件只有
-	绑了那个邮箱的人看得到，不共享，接手的人连是哪封都不知道（#4823）。"""
+	绑了那个邮箱的人看得到，不共享，接手的人连是哪封都不知道（#4823）。
+
+	``note`` 是后台带来的整句，里头有它认的记号：同一张确认卡点两次只算一次、上次重读没办完不重复交，都靠它（#5303）。
+	``opening`` 是还没交到值班台的那件（编号、说明）：在这里开好，和记话、改派一次办完，不会话记上了、事没交出去。"""
 	from frappe.desk.form.utils import add_comment
 	from frappe.share import add
 	from bizhub_erp.api import active_role_recipients
+	from bizhub_erp.ledger_apply import markdown_safe
 
 	def share(name):
 		# 照官方“分派”：接手的人凭岗位看得到的不用再共享，老板岗位没有“共享”权限也交得出去；要共享的由官方核点的人自己有没有权（#5206）。
@@ -449,22 +456,29 @@ def hand_over(todo: str, to: str, words: str) -> str:
 		frappe.throw("只有老板能把事交出去", frappe.PermissionError)
 	if to != user and to not in active_role_recipients([OWNER_ROLE, "BizHub 财务", *_DUTY_ROLES], required=False):
 		frappe.throw("只能交给在用的老板、财务或值班台", frappe.PermissionError)
+	if not todo:
+		new = json.loads(opening or "{}")
+		todo = frappe.db.get_value("ToDo", {"bizhub_todo_key": new["bizhub_todo_key"]}, "name", order_by="creation desc") or frappe.get_doc(
+			{"doctype": "ToDo", **new, "allocated_to": to, "assigned_by": user}).insert().name
 	doc = frappe.get_doc("ToDo", todo, for_update=True)
 	doc.check_permission("write")  # 要在改派之前核：派了以后“谁派的”是他自己，存盘时官方就放行了（#5206）
+	if opening:
+		doc.update(new)  # 以前关过、又冒出来的，重开原来那条
 	if doc.status != "Open":
 		frappe.throw("这件事已经关了，请刷新后再看")
-	content = escape(words.strip()).replace("\n", "<br>")
+	content = markdown_safe(note) if note else escape(words.strip()).replace("\n", "<br>")
 	last = frappe.get_all("Comment", filters={"reference_doctype": "ToDo", "reference_name": todo, "comment_type": "Comment"},
 		fields=["name", "content"], order_by="creation desc, name desc", limit=1)
-	if doc.allocated_to == to and last and plain_text(last[0].content) == plain_text(content):
+	if not note and doc.allocated_to == to and last and plain_text(last[0].content) == plain_text(content):
 		return last[0].name  # 连点两下、两个窗口都点了，不重复记
 	if to != user and doc.reference_type == "Communication":
 		share(doc.reference_name)
 	said = add_comment("ToDo", todo, content, user, user)
 	# 值班台那件管着几张单的，连单一起派过去：单还挂在老板名下，接手的人看不到、也点不了；收回过的单还挂在他名下，值班台也不敢碰。
 	# 本来就在他名下的收回自己办，派给谁没变，所以“谁派的”在这里写明。
-	for name in frappe.get_all("ToDo", pluck="name", filters={"status": "Open", "name": ["!=", todo], "bizhub_todo_key": [
-			"in", [key for key in related_todo_keys({"rows": [doc.as_dict()]}) if _REVIEW_SOURCE.match(key)]]}):
+	keys = [key for key in related_todo_keys({"rows": [doc.as_dict()]}) if _REVIEW_SOURCE.match(key) or key.startswith("duty:")]
+	# 没管着单就不查：账本把“在空名单里”当成“没编号的都算”，会把不相干的待办一起派走（#5303）。
+	for name in frappe.get_all("ToDo", pluck="name", filters={"status": "Open", "name": ["!=", todo], "bizhub_todo_key": ["in", keys]}) if keys else ():
 		review = frappe.get_doc("ToDo", name)
 		review.check_permission("write")
 		if to != user and review.reference_type == "Communication":
@@ -474,6 +488,24 @@ def hand_over(todo: str, to: str, words: str) -> str:
 	doc.allocated_to, doc.assigned_by = to, user
 	doc.save()
 	return said.name
+
+
+def _drafts_to_book():
+	"""别人录好、派给他入账的草稿：账本自带的指派已经派了待办、发了提醒，只是没编号，不收进来工作台和首页就没人知道，等于漏记（#5310）。
+	自己派出去的不算自己的事；入账或丢弃了的，草稿没了，这里也就没了。"""
+	rows = [row for row in _rows("ToDo", TODO_FIELDS, {"status": "Open", "bizhub_todo_key": ["is", "not set"],
+		"reference_type": ["is", "set"], "allocated_to": ["is", "set"]}, "modified desc", OPEN_LIMIT)
+		if row["allocated_to"] == frappe.session.user or row.get("assigned_by") != frappe.session.user]
+	found = []
+	for row in rows:
+		meta = frappe.get_meta(row["reference_type"])
+		title = meta.get_title_field()
+		said = meta.is_submittable and frappe.db.get_value(row["reference_type"], row["reference_name"], ["docstatus", f"{title} as title"], as_dict=True)
+		if said and said.docstatus == 0:
+			who = frappe.utils.get_fullname(row["assigned_by"]) if row.get("assigned_by") else ""
+			found.append({**row, "bizhub_todo_key": f"draft:{row['reference_name']}",
+				"description": escape(f"{who}录好了一张{frappe._(row['reference_type'], 'zh')}，等人看过入账") + f"<br>对象：{escape(_str(said.title))}"})
+	return found
 
 
 def board(require_reference=False, *, owner=None, now=None):
@@ -493,7 +525,7 @@ def board(require_reference=False, *, owner=None, now=None):
 		{"reference_doctype": "ToDo", "comment_type": "Comment", "reference_name": ["in", names]},
 		"creation desc, name desc", COMMENT_LIMIT,
 	))) if names else []
-	raw = group_todos(opened)
+	raw = group_todos([*opened, *_drafts_to_book()])
 	keys = {item["key"] for item in raw}
 	canonical = {item["event_key"] for item in raw if item["event_key"] and not _DUTY_SOURCE_KEY.match(item["key"])}
 	items = []
@@ -541,11 +573,11 @@ def board(require_reference=False, *, owner=None, now=None):
 		work = None if asking else duty_work_of(item, comments, sources, now)
 		# 消息、邮件读出来停着的单一律挂在老板名下，摆不摆给人看值班台现在在不在办：在办的先由它去查，查不清会问；只等人点的、
 		# 它停了手的、不在办的、老板交给财务或收回自己办的，进“要你处理”，都能直接点（#4945、#5043）。
-		# 库存核对、办公文件这类待审是值班台去核的，派在谁名下都不算等人点；没有值班台在办的公司、老板收回自己办的（值班台不碰了，#5221）也得摆给人，不然停着没人看见（#5202）。员工报销、没收下的信从来就等老板看，他交给值班台的才先不摆。
+		# 库存核对、办公文件这类待审是值班台去核的，派在谁名下都不算等人点；没有值班台在办的公司、老板收回自己办的（值班台不碰了，#5221）也得摆给人，不然停着没人看见（#5202）。员工报销、没收下的信、要他亲自填的验证码从来就等老板，他交给值班台的才先不摆。
 		timeline = _timeline(item, comments, sources)
 		holders = {row["allocated_to"] for row in item["rows"] if row["status"] == "Open" and row.get("allocated_to")}
-		claim = item["key"].startswith(("expense-claim:", "mail-lost:"))
-		item["waiting"] = bool((claim or item["review"]) and (_REVIEW_SOURCE.match(item["key"]) or (away or item["kept"]) and item["scope"] != "duty") and not item["technical"] and not (work or {}).get("until") and (
+		claim = item["key"].startswith(("expense-claim:", "mail-lost:", "tax-fetch:login:"))
+		item["waiting"] = item["scope"] == "draft" or bool((claim or item["review"] and (_REVIEW_SOURCE.match(item["key"]) or (away or item["kept"]) and item["scope"] != "duty")) and not item["technical"] and not (work or {}).get("until") and (
 			away or item["kept"] or item["key"] in freed or _awaits_click(item["rows"][0], chosen)
 			or claim and not any(comment["tag"] == "result" for comment in timeline) and (asking or holders & owner)))
 		work = None if item["waiting"] else work

@@ -3,7 +3,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 
 from ..erpnext_ledger import (
-    InventoryLedger, NAMESPACE, LINE_FIELD, native_document_notes, atomic_stock_entry_plan, follow_deliveries, delivery_ref, batch_label, batch_number,
+    InventoryLedger, NAMESPACE, LINE_FIELD, native_document_notes, atomic_stock_entry_plan, batch_label, batch_number,
     build_plan, counted, document_group, entry_type, entry_type_location, inventory_source_links, inventory_wait_keys, map_row,
     masters, movement_reference, pending_plans, opening_quantities, posting_instant, quantity, reconciliation_parts,
     source_content, source_identity, stock_identity, stock_slots, unreadable, warehouse, DELIVERY_PRICES, item_registration,
@@ -16,7 +16,7 @@ from ..review_todos import (
 )
 
 __all__ = [
-    'InventoryLedger', 'NAMESPACE', 'LINE_FIELD', 'native_document_notes', 'atomic_stock_entry_plan', 'follow_deliveries', 'delivery_ref', 'batch_label', 'batch_number',
+    'InventoryLedger', 'NAMESPACE', 'LINE_FIELD', 'native_document_notes', 'atomic_stock_entry_plan', 'batch_label', 'batch_number',
     'build_plan', 'counted', 'document_group', 'entry_type', 'entry_type_location', 'inventory_source_links', 'inventory_wait_keys', 'map_row',
     'masters', 'movement_reference', 'pending_plans', 'opening_quantities', 'posting_instant', 'quantity', 'reconciliation_parts',
     'source_content', 'source_identity', 'stock_identity', 'stock_slots', 'unreadable', 'warehouse', 'DELIVERY_PRICES', 'item_registration',

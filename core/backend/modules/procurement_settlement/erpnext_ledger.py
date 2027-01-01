@@ -31,7 +31,6 @@ class LedgerConfig:
     site: str
     token: str
     company: str
-    expense_account: str
     bank_account: str
 
 
@@ -44,19 +43,10 @@ def ledger_config() -> LedgerConfig:
     if not (base_url and token and company):
         raise LedgerUnavailable("采购应付账本（ERPNext）没配置：ERPNEXT_BASE_URL／ERPNEXT_API_TOKEN／ERPNEXT_COMPANY")
     return LedgerConfig(base_url=base_url, site=str(settings.erpnext_site or "").strip(), token=token, company=company,
-                        expense_account=str(settings.erpnext_expense_account or "").strip(),
                         bank_account=str(settings.erpnext_bank_account or "").strip())
 
 
 # ------------------------------------------------------------------ 来源键
-
-
-def line_identity(doc_type: str, source_kind: str, source_ref: str, line_key: str) -> str:
-    """采购行身份 = 通用单据行引用，按单据的来源定（同一来源同类单据只有一张有效单；本地回滚后单据号被复用也认不错）。"""
-
-    from backend.kernel.runtime.public import source_line_ref
-
-    return source_line_ref(doc_type, source_kind, source_ref, line_key)
 
 
 def payment_identity(source_kind: str, source_ref: str) -> str:
@@ -72,12 +62,6 @@ def identity_of(source_key: str) -> str:
     if (legacy := legacy_row_of(source_key)) is not None and legacy[0] in ("procurements", "procurement_payments"):
         return legacy_row_ref(*legacy)
     return raw_identity_of(source_key)
-
-
-def legacy_line_identity(procurement_id: int) -> str:
-    from backend.kernel.runtime.public import legacy_row_ref
-
-    return legacy_row_ref("procurements", procurement_id)
 
 
 async def read_procurement_archive_original(erp, file, key, *, parents):
@@ -174,9 +158,6 @@ class Ledger:
     async def close(self) -> None:
         await self.erp.close()
 
-    async def _have(self, doctype: str, name: str) -> bool:
-        return bool(await self.erp.list(doctype, fields=["name"], filters=[["name", "=", name]]))
-
     # ---------------------------------------------------------- 认单
 
     async def current(self, doctype: str, identity: str) -> dict[str, Any] | None:
@@ -205,16 +186,3 @@ class Ledger:
             if row is not None:
                 return doctype, row
         return None
-
-async def source_revised(ledger: "Ledger", identities: Any) -> bool:
-    """这些采购行在账本里被后来的决定改过或撤过：原生修订链上有作废的旧版（更正、重搬、值班台修订、作废都会留下）。
-    只记过、没改过的不算；一张都没记过的更不算（切换前只在本地的来源照常补记）。"""
-
-    for doctype in ("Purchase Invoice", "Purchase Order"):
-        for identity in sorted(set(identities)):
-            rows = await ledger.erp.list(doctype, fields=["bizhub_source_key", "docstatus"], filters=[["docstatus", "=", 2]],
-                                         or_filters=[["bizhub_source_key", "like", pattern] for pattern in source_key_patterns(identity)])
-            if any(row.get("docstatus") == 2 and identity_of(row.get("bizhub_source_key") or "") == identity
-                   for row in rows):
-                return True
-    return False

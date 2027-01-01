@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import UiFold from '@/components/ui/UiFold.vue'
 import { computed } from 'vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { batchLabel } from '@/erpnext/inventory'
@@ -35,11 +36,11 @@ const batchRows = computed(() => props.rows.flatMap((row) => {
   <ReadBlock :reads="names.length ? bundles : []" label="盘点批次编号">
     <section v-if="batchRows.length" class="inventory-detail-section">
       <h3>编号核对</h3>
-      <details v-for="row in batchRows" :key="row.key">
-        <summary>{{ row.label }} · {{ row.warehouse }}</summary>
+      <UiFold v-for="row in batchRows" :key="row.key">
+        <template #title>{{ row.label }} · {{ row.warehouse }}</template>
         <p>系统{{ row.before.length ? ` · ${row.before.join('、')}` : '未列编号' }}</p>
         <p>实盘{{ row.counted.length ? ` · ${row.counted.join('、')}` : '未列编号' }}</p>
-      </details>
+      </UiFold>
     </section>
   </ReadBlock>
 </template>

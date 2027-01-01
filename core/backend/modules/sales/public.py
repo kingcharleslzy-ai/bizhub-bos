@@ -57,10 +57,10 @@ def agent_contracts(*, identifier_grammar):
 
     return AgentContribution(module_id="sales", records=(
         *movement_record_specs({"delivery": "销售发货，和已经干完的活（安装、维修、施工）；有销售订单的对订单，没有订单照原件记"}, party="customer",
-                               owner_master_data=structure_movement_party, fields=("tracking_no", "received_amount", "payment_method", "reference_no"),
-                               line_fields=("kind", "rate", "warehouse", "batch_no", "serial_nos")),
+                               owner_master_data=structure_movement_party, fields=("tracking_no", "received_amount", "payment_method", "reference_no", "paper_total", "discount", "tax_added"),
+                               line_fields=("kind", "rate", "paper_amount", "warehouse", "batch_no", "serial_nos")),
         *movement_record_specs({"sales_order": "客户订单：客户要我们供货或干活，还没做完的。新订单、改原来那张、整张不要了都用这一种"}, party="customer",
-                               owner_master_data=structure_movement_party, fields=("action", "due_date"), line_fields=("kind", "rate", "due_date")),
+                               owner_master_data=structure_movement_party, fields=("action", "due_date", "paper_total", "discount", "tax_added"), line_fields=("kind", "rate", "paper_amount", "due_date")),
         *movement_record_specs({"sales_return": "客户实物退回，或客户说要退"}, party="customer",
                                owner_master_data=structure_movement_party, fields=("goods_received",),
                                line_fields=("warehouse", "batch_no", "serial_nos")),

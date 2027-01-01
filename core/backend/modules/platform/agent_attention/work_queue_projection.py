@@ -699,7 +699,7 @@ async def _duty_board(db: AsyncSession | None) -> dict[str, dict[str, Any]]:
 
 
 _DUTY_TASK_KEY = "duty:"
-_PAUSED_LABEL = "已暂停重领"
+_PAUSED_LABEL = "等你说一句"
 
 
 def _standalone_duty_questions(board: Mapping[str, dict[str, Any]], items: list[dict[str, Any]], *,
@@ -843,14 +843,15 @@ def _with_duty_board(items: list[dict[str, Any]], board: Mapping[str, dict[str, 
 
 
 def _classify_item(item: dict[str, Any]) -> None:
-    """一行落在哪个标签：“要你处理”放值班台在待办下问所有者、还没回的那句（``duty_question``），和只等他点一下的单；
-    值班台卡住的进“异常”；其余由那件事本身决定。
+    """一行落在哪个标签：“要你处理”放值班台在待办下问所有者、还没回的那句（``duty_question``），只等他点一下的单，和值班台停了手等他说一句的；
+    交开发、办太久的进“异常”；其余由那件事本身决定。
 
     和客户端工作台 ``attentionTabOf`` 同一口径（工作台“要你处理的”只认 ``asking``）：没被提问的待审
     （微信、邮件）和沟通待回复进“进度”（值班台接手，或所有者在卡片上自己办），不再掉进“要你处理”；
     大屏“需要你看”、早报“要你拿主意”读的就是这里的类别。"""
 
-    if item.get("duty_question") or item["answer_binding"].get("status") == OWNER_CLICKS:
+    if (item.get("duty_question") or item["answer_binding"].get("status") == OWNER_CLICKS
+            or (item.get("duty_handoff") or {}).get("state") == "paused"):
         category = "processing_blocked"
     elif item.get("duty_handoff"):
         category = "business_anomaly"
@@ -934,7 +935,7 @@ async def _native_work_items(observed_at: str) -> list[dict[str, Any]]:
             route=module_route(module) or "/desk/todo", anomaly_type=todo["code"],
             evidence_refs=[reference], source_updated_at=todo["modified"], observed_at=observed_at,
             source_identity={"status": "known", "source_ref": reference, "todo_key": key, "opened_at": todo["opened_at"],
-                             "owner_resolution": todo["owner_resolution"]},
+                             "owner_resolution": todo["owner_resolution"], "date": str(row.get("date") or "")[:10]},
             answer_binding={"target": "business_anomaly" if kind == "anomaly" else kind,
                             "requires_judgment": False},
             retained_context={"subject_ref": "|".join(subject_refs), "business_time": todo["business_time"],

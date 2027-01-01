@@ -1,35 +1,22 @@
-"""把采购读单命令交给原生采购、收货、进项票和付款入口。"""
+"""把采购读单命令交给原生采购、收货入口。"""
 
 from __future__ import annotations
 
-import re
-from decimal import Decimal, ROUND_HALF_EVEN
+import json
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.config import settings
-from backend.kernel.runtime.public import DecimalSpec, canonical_decimal_text, finite_decimal, quantize_decimal
-from backend.modules.platform.agent_runtime.public import (
-    _to_int, read_together, require_trade_record_module_enabled, resolve_message_business_date,
-)
-from backend.modules.platform.operations.public import message_write_date, recorded_question, resolve_write_time
-from backend.modules.platform.source_ingress.public import SourceMessage, message_store
-from backend.modules.sales_settlement.public import SalesSettlementError, resolve_own_company_identity, sales_money
+from backend.kernel.runtime.public import finite_decimal
+from backend.modules.platform.agent_runtime.public import read_together
+from backend.modules.platform.operations.public import message_write_date, recorded_question
+from backend.modules.platform.source_ingress.public import SourceMessage
 
 from . import procurement_money
-from .erpnext_ledger import LedgerError, LedgerUnavailable
-from .native_invoices import _expense_account
-from .payment_evidence import payment_evidence_requirements, structure_payment_evidence
+from .erpnext_ledger import Ledger, LedgerError, LedgerUnavailable
+from .ledger_documents import purchase_lines
 from .policy import procurement_settlement_policy
-from .procurement_settlement_service import (
-    ProcurementSettlementError,
-    normalize_procurement_invoice_number,
-    normalize_procurement_payment_reference,
-    parse_procurement_signed_money,
-)
-
-_NUMERIC_SCALE_2_EVEN = DecimalSpec("scale_2", 2, rounding=ROUND_HALF_EVEN, signed_zero=True)
 
 
 def _procurement_batch_command(
@@ -104,16 +91,12 @@ async def apply_procurement_batch_payload(
 
 
 async def _put_procurement_batch_direct(*, payload, message, db, source_kind, confirmed_correction=False):
-    from backend.kernel.runtime.public import DocumentKernelError, document_intake, is_preview_only
-    from backend.modules.procurement_settlement.public import (
-        Ledger, match_direct_purchase, plan_direct_purchase, purchase_source_rows, purchase_source_snapshot, source_revised,
-        supplement_ledger_purchase,
-    )
-
-    from backend.kernel.runtime.public import document_catalog
+    """群里报的采购：把读出来的行翻成共用收货入口认的样子，按家交给它。查重、写账、挂图都在那边，这里不另做。"""
+    from backend.kernel.runtime.public import DocumentKernelError, document_catalog, is_preview_only
+    from backend.modules.trade_core.public import ROUNDING_TAIL
 
     preview = is_preview_only()
-    result_base = {"type": "procurement_batch", "created": 0}
+    result_base = {"type": "procurement_batch", "created": 0, **({"dry_run": True} if preview else {})}
     policy = procurement_settlement_policy()
     business_date = await message_write_date(db, payload, message, "procurement_batch", field="business_date", aliases=())
     if business_date is None:
@@ -122,468 +105,226 @@ async def _put_procurement_batch_direct(*, payload, message, db, source_kind, co
         payload=payload, message=message, business_date=business_date, source_kind=source_kind,
         confirmed_correction=confirmed_correction,
     )
-    batch_spec = document_catalog().spec(command.doc_type)
-    owner = batch_spec.owner
+    owner = document_catalog().spec(command.doc_type).owner
     try:
-        snapshot = await purchase_source_snapshot(db, command)
-        doc = await owner.normalize(db, command.payload, command, purchase_snapshot=snapshot)
-        if not doc.lines and ("entries" not in payload or payload["entries"] != []):
+        doc = await owner.normalize(db, command.payload, command)
+        if not doc.lines:
             return {**result_base, "error": "procurement_entries_missing"}
-        prior, legacy = await purchase_source_rows(db, command, owner, snapshot=snapshot)
-        stale = False
-        if prior and getattr(db, "bind", None) is None:
-            # 原版本来自 ERPNext 私有原件。改过内容的历史来源须核对，不覆盖已结采购。
-            body = snapshot[0]
-            digest = (await owner.legacy_digest(db, body, doc) if body.get("legacy_backfill")
-                      else (body.get("document") or {}).get("digest"))
-            if digest != doc.digest:
-                return {**result_base, "error": "procurement_batch_review_required",
-                        "violations": ["manual_correction_conflict"]}
-            stale = not confirmed_correction
-        elif prior:
-            # 切换前记过本地单据版本的来源：本地版本只说明这是不是来源说过的旧话（内核判过期输入）、人改没改过（转人工）；
-            # 账本里被后来的决定改过才零写入（见下），没记过的照常补记。切换后的来源由扩展包 put_purchase_lines 认。
-            original = await document_intake(db, command)
-            if any(item.code == "manual_correction_conflict" for item in original.violations):
-                return {**result_base, "error": "procurement_batch_review_required",
-                        "violations": ["manual_correction_conflict"]}
-            stale = original.decision == "same_source" and not confirmed_correction
-        violations = await owner.validate(db, doc, None)
-        review = sorted({item.code for item in violations if item.mode == "review"} -
-                        ({"procurement_batch_has_no_line"} if not doc.lines else set()))
-        if review:
+        if review := sorted({item.code for item in await owner.validate(db, doc, None) if item.mode == "review"}):
             return {**result_base, "error": "procurement_batch_review_required", "violations": review}
         stock_lines = await policy.purchase_stock_weights(db, doc.lines)
+        lines = await purchase_lines(db, doc.lines, expense_only=stock_lines)
+        if agreements := await _settle_fees(db, policy, doc.lines, lines, stock_lines, business_date=business_date, source=command.source.text(),
+                                            agreement_only=payload.get("procurement_stage") == "contract_only"):
+            # 价目表和委外单上已有这一价，只核对、不写账：报“已办过”，不报“可以写”，否则写后回读永远核不上（#4791）。
+            return {**result_base, "status": "already_fulfilled", "decision": "fee_agreement", "fee_agreements": agreements}
+        if stock_lines:
+            await policy.prepare_purchase_stock(db, business_date, doc.lines, lines, stock_lines)
+        await _late_receipts(lines)
+        if (off := [
+                f"{line['item_name']} {line['qty']} × {line['stated_rate']} 是 {Decimal(str(line['stated_rate'])) * Decimal(line['qty']):,.2f} 元，写的金额是 {line['amount']:,.2f} 元"
+                for line in lines if line["amount"] is not None and line.get("stated_rate") and line["qty"]
+                and abs(Decimal(str(line["stated_rate"])) * Decimal(line["qty"]) - line["amount"]) > ROUNDING_TAIL]) and not confirmed_correction:
+            # 单价乘数量不等于金额，多半是读错了一个数：对着原图核好再记，不照错的记（总管 12-29，和 #5274 同一条）。
+            said = "；".join(off) + "。对着原图看：读错的改过来；原件自己就这么写的，点“按原样入账”，照金额记"
+            return {**result_base, "error": said, "risk_code": "numeric_closure_failed", "error_field": "entries", "observed_value": {"say": said}}
         basis = "；".join(dict.fromkeys(str(value).strip() for value in (
+            *(f"{one}，按写的金额记" for one in off),  # 人看过原件、认了照金额记的，单上留一句按什么记的
             payload.get("summary"), payload.get("notes"), *(line.get("notes") for line in doc.lines)
         ) if str(value or "").strip()))
-        request, current = await plan_direct_purchase(
-            db, command, doc.lines, prior, legacy, basis=basis, expense_only=stock_lines,
-        )
-        from backend.modules.procurement_settlement.public import subcontract_fee_policy
-
-        # 读单认定只是合同或费用约定（还没回货、没开账）：加工费不计费，只核对约定单价已在委外价目表上，
-        # 回货后由结算按实收计费。
-        agreement_only = payload.get("procurement_stage") == "contract_only"
-        fee_agreements = []
-        for row, line in zip(doc.lines, request["lines"]):
-            if row.get("purchase_receipt_item") and row["line_key"] not in stock_lines:
-                raise DocumentKernelError(policy.receipt_item_mismatch_message, risk_code="reference_ambiguous")
-            order = row.get("subcontracting_order")
-            fee = subcontract_fee_policy([row["item_name"]])
-            if order and fee is None:
-                raise DocumentKernelError("subcontract_outbound_mismatch", order, risk_code="reference_ambiguous")
-            if fee is None:
-                continue
-            choices = await policy.fee_outbounds(db, vendor=line["supplier"], subcontracting_order=order)
-            spec = fee.spec_key(row.get("spec") or "")
-            matches = [item for item in choices if item["sent_date"] <= business_date
-                       and (not spec or fee.spec_key(item["spec"]) == spec)
-                       and (order or item["source"] == f"{fee.subcontract_doc_type}:{command.source.text()}")]
-            if len(matches) != 1:
-                if not order and not agreement_only:
-                    line["without_order"] = True   # 记没记过由账本逐行认（扩展包 _without_order）
-                    continue
-                raise DocumentKernelError("subcontract_outbound_mismatch",
-                                          "请核对加工费对应的委外订单和规格", risk_code="reference_ambiguous")
-            line.update(subcontracting_order=matches[0]["subcontracting_order"],
-                        purchase_order_item=matches[0]["purchase_order_item"])
-            if agreement_only:
-                fee_agreements.append(await policy.fee_agreement(
-                    db, vendor=line["supplier"], fee_name=row["item_name"], outbound=matches[0],
-                    agreed_rate=finite_decimal(row.get("unit_price")), agreed_spec=row.get("spec"),
-                    quantity=row.get("quantity"),
-                ))
-        if fee_agreements:
-            if len(fee_agreements) != len(request["lines"]) or request["retire"]:
-                raise DocumentKernelError("加工费约定和要记账的采购在同一份来源里，请分开核对",
-                                          risk_code="reference_ambiguous")
-            # 价目表和委外单上已有这一价，只核对、不写账：报“已办过”，不报“可以写”，否则写后回读永远核不上（#4791）。
-            return {**result_base, "status": "already_fulfilled", "decision": "fee_agreement",
-                    "fee_agreements": fee_agreements, **({"dry_run": True} if preview else {})}
-        if stock_lines:
-            await policy.prepare_purchase_stock(db, business_date, doc.lines, request["lines"], stock_lines)
-        if stale:
-            ledger = Ledger.open()
-            try:
-                stale = await source_revised(ledger, [*(line["source_key"] for line in request["lines"]), *request["retire"]])
-            finally:
-                await ledger.close()
-        if confirmed_correction:
-            request["reissue"] = True   # 人确认过的更正照这次内容记，不按“原样再交”挡
-        if not current and not prior and not any(line.get("purchase_receipt_item") or line.get("without_order") for line in request["lines"]):
-            supplement_note = f"采购补充凭据：来源消息 {message.id}"
-            match, duplicates = await match_direct_purchase(
-                batch_spec.match(), business_date, request["lines"],
-                evidence_note=supplement_note, hint_text=str(payload.get("hint_text") or ""),
-            )
-            amend = match is not None and match.outcome == "amend"
-            if amend or duplicates:
-                for line in request["lines"]:
-                    if not line.get("stock_receipt"):
-                        continue
-                    existing = await procurement_money.purchase_receipt_candidates({
-                        key: line[key] for key in ("supplier", "item_code", "receipt_match_window")
-                    }, db=db)
-                    if existing["candidates"]:
-                        break   # 有收货行，先交正式写入入口核对模型选择。
-                else:
-                    if amend:
-                        return {**result_base, "error": "procurement_batch_review_required",
-                                "violations": ["duplicate_identity_conflict"]}
-                    linked = not preview and await supplement_ledger_purchase(
-                        db, [("Purchase Invoice", name) for name in duplicates],
-                        message_id=message.id, note=supplement_note,
-                    )
-                    return {**result_base, "applied": True, "decision": "supplement",
-                            "linked": int(linked),
-                            "purchase_documents": {f"line{i}": name for i, name in enumerate(duplicates)},
-                            **({"dry_run": True} if preview else {})}
-        purchase_needed = not stale and bool(request["lines"] or request["retire"])
-        request["evidence_message_ids"] = _procurement_evidence_ids(payload, message)
-        request["source_message"] = str(message.id)
-        amount = canonical_decimal_text(sum((finite_decimal(line["amount"] or 0) for line in request["lines"]), Decimal(0)))
-        together = await read_together(message, record_type="procurement_batch", own={}, shape=lambda said: {}, amount=amount)
-        request.update(distinct_from=together["distinct_from"], unsure=len(together["rows"]) > 1)   # 一条消息拆成几份读的，一样也说不准是哪份
-        result = await procurement_money.put_purchase_lines(request, db=db) if purchase_needed else {"status": "already_done"}
-        if result.get("status") == "needs_review":
-            candidates = [f'{row["purchase_receipt"]} 第 {row["idx"]} 行（{row["purchase_receipt_item"]}，'
-                          f'{row["posting_date"]}，{row["qty"]:g} {row["uom"]}，估价 {row["estimated_rate"]:g}）'
-                          for rows in result["purchase_receipt_candidates"].values() for row in rows]
-            return {**result_base, **result, "error_field": "entries",
-                    "observed_value": {"source_original": policy.receipt_match_description, "formal_candidates": candidates},
-                    **({"dry_run": True} if preview else {})}
-        if result.get("status") == "ask":
-            question = recorded_question(result, amount=amount, orders=result.get("orders"))
-            return {**result_base, "error": question["say"], "risk_code": "formal_relation_ambiguous", "observed_value": question, **({"dry_run": True} if preview else {})}
-        accepted = {"preview", "applied", "already_done"} if preview else {"applied", "already_done"}
-        if result.get("status") not in accepted:
-            raise LedgerError("ERPNext 没有确认这批采购已记账，请核对后重交")
-        documents = result.get("docs") or {}
-        stale = stale or bool(result.get("superseded"))
-        stock_result = policy.purchase_stock_result(doc.lines, stock_lines, documents, preview=preview, stale=stale)
+        booked = await _as_receipts(lines, doc.lines, payload=payload, message=message, db=db, basis=basis, preview=preview)
+        return {**result_base, **booked, **({} if booked.get("error") else policy.purchase_stock_result(
+            doc.lines, stock_lines, booked["purchase_documents"], preview=preview, stale=False))}
     except (DocumentKernelError, LedgerError, LedgerUnavailable, ValueError) as exc:
         return {**result_base, "error": str(exc), "risk_code": getattr(exc, "risk_code", None)}
 
-    done = result.get("status") == "already_done"
-    inserted = sum(line["source_key"] not in current for line in request["lines"])
-    return {
-        "type": "procurement_batch", "created": 0 if done else len(request["lines"]), "applied": True,
-        "inserted": 0 if done else inserted,
-        "updated": 0 if done else len(request["lines"]) - inserted + len(request["retire"]),
-        "decision": "same_source" if done else "amend" if current else "new",
-        "purchase_line_refs": [line["source_key"] for line in request["lines"]],
-        "purchase_documents": documents,
-        **({"purchase_receipt_candidates": result["purchase_receipt_candidates"]}
-           if "purchase_receipt_candidates" in result else {}),
-        **stock_result,
-        **({"dry_run": True, "would_create_batch": not current}
-           if preview else {}),
-    }
+
+async def _settle_fees(db, policy, rows, lines, stock_lines, *, business_date, source: str, agreement_only: bool) -> list[dict[str, Any]]:
+    """外协加工费认到是哪张委外单的哪一行，写回 ``lines``；认不出的标上，由账本逐行摆给看原文的人。
+    只是合同或费用约定（还没回货、没开账）的不计费，只核对约定单价已在委外价目表上，回核对结果；回货后由结算按实收计费。"""
+    from backend.kernel.runtime.public import DocumentKernelError
+
+    from .subcontract_fees import subcontract_fee_policy
+
+    agreements = []
+    for row, line in zip(rows, lines, strict=True):
+        if row.get("purchase_receipt_item") and row["line_key"] not in stock_lines:
+            raise DocumentKernelError(policy.receipt_item_mismatch_message, risk_code="reference_ambiguous")
+        order, fee = row.get("subcontracting_order"), subcontract_fee_policy([row["item_name"]])
+        if order and fee is None:
+            raise DocumentKernelError("subcontract_outbound_mismatch", order, risk_code="reference_ambiguous")
+        if fee is None:
+            continue
+        choices, spec = await policy.fee_outbounds(db, vendor=line["supplier"], subcontracting_order=order), fee.spec_key(row.get("spec") or "")
+        matches = [item for item in choices if item["sent_date"] <= business_date and (not spec or fee.spec_key(item["spec"]) == spec)
+                   and (order or item["source"] == f"{fee.subcontract_doc_type}:{source}")]
+        if len(matches) == 1:
+            line.update(fee=True, subcontracting_order=matches[0]["subcontracting_order"], purchase_order_item=matches[0]["purchase_order_item"])
+            if agreement_only:
+                agreements.append(await policy.fee_agreement(
+                    db, vendor=line["supplier"], fee_name=row["item_name"], outbound=matches[0],
+                    agreed_rate=finite_decimal(row.get("unit_price")), agreed_spec=row.get("spec"), quantity=row.get("quantity")))
+        elif order or agreement_only:
+            raise DocumentKernelError("subcontract_outbound_mismatch", "请核对加工费对应的委外订单和规格", risk_code="reference_ambiguous")
+        else:
+            line["fee"] = True
+    if agreements and len(agreements) != len(lines):
+        raise DocumentKernelError("加工费约定和要记账的采购在同一份来源里，请分开核对", risk_code="reference_ambiguous")
+    return agreements
+
+
+async def _late_receipts(lines) -> None:
+    """货早收了、价后来才定的，先认准是哪张收货单；票上没写数量的，就是那一行收的数（单价乘数量要拿它核）。"""
+    if not (chosen := [line for line in lines if line.get("purchase_receipt_item")]):
+        return
+    ledger = Ledger.open()
+    try:
+        for line in chosen:
+            found = await ledger.erp.list("Purchase Receipt", fields=["name", "`tabPurchase Receipt Item`.qty as qty"], live=True, filters=[
+                ["docstatus", "=", 1], ["is_return", "=", 0], ["company", "=", ledger.config.company], ["supplier", "=", line["supplier"]],
+                ["Purchase Receipt Item", "name", "=", line["purchase_receipt_item"]], ["Purchase Receipt Item", "item_code", "=", line["item_code"]]])
+            if len(found) != 1:
+                raise LedgerError(f"选的那行收货不是{line['supplier']}的{line['item_name']}，或者已经作废、退了，请核对是哪张收货单")
+            line["receipt"], line["qty"] = found[0]["name"], line["qty"] or str(found[0]["qty"])
+    finally:
+        await ledger.close()
+
+
+async def _houses(lines, rows, *, payload, message, basis: str) -> list[dict[str, Any]]:
+    """一条消息报的几行采购，分成几张单：一家一张；货到没到、挂哪张原单不一样的再分开。"""
+    houses: dict[tuple, dict[str, Any]] = {}
+    ledger = Ledger.open()
+    try:
+        for at, (line, row) in enumerate(zip(lines, rows, strict=True)):
+            receipt, only, original = line.get("received") or {}, None, ""
+            if line.get("receipt"):  # 从那张收货单补开应付
+                only, original = "late_bill", line["receipt"]
+            elif order := line.get("subcontracting_order"):
+                only, original = "bill", (await ledger.erp.get("Subcontracting Order", order, live=True))["purchase_order"]
+            elif line.get("receipt_only_rate") is not None:
+                only = "goods"
+            elif line["arrived"] is False and not receipt:
+                only = "bill"
+            rate = line.get("receipt_only_rate") if only == "goods" else line.get("stated_rate") if line["amount"] is None else None
+            if line["amount"] is not None:
+                rate = (line["amount"] / Decimal(line["qty"])).quantize(Decimal("1e-9"))
+                if (rate * Decimal(line["qty"])).quantize(Decimal("0.01")) != line["amount"]:
+                    raise LedgerError(f"{line['item_name']} 金额 {line['amount']:,.2f} 按数量 {line['qty']} 除出的单价乘不回原金额，请改用合适的单位或数量")
+            day = line["posting_date"] if only in ("bill", "late_bill") else receipt.get("date") or line["posting_date"]
+            house = houses.setdefault((line["supplier"], only, original, day, line["bill_date"], bool(line.get("fee"))), {
+                "supplier_name": line["supplier"], "supplier_code": line["supplier"], "supplier_party_id": line.get("supplier_party_id") or row.get("supplier_party_id"),
+                "business_date": day, "bill_date": line["bill_date"], "only": only, "original": original or None, "billed": payload.get("billed"), "fee": bool(line.get("fee")), "at": [],
+                "remarks": "；".join(filter(None, (basis, line.get("receipt_only_note") if only == "goods" else ""))),
+                "source_message_ids": _procurement_evidence_ids(payload, message), "lines": []})
+            house["at"].append(at)
+            house["lines"].append({
+                "line": line.get("purchase_receipt_item") or line.get("purchase_order_item"), "item_code": line["item_code"], "item_name": line["item_name"],
+                "qty": line["qty"], "uom": line["uom"] or None, "rate": None if rate is None else str(rate),
+                "warehouse": receipt.get("warehouse"), "batch_no": receipt.get("batch_no"), "description": line.get("description")})
+    finally:
+        await ledger.close()
+    return list(houses.values())
+
+
+async def _as_receipts(lines, rows, *, payload, message, db, basis: str, preview: bool) -> dict[str, Any]:
+    """按家交共用的收货入口记。先全部预演，都能记才真记；几家的动作攒成一次交给账本，要么都记、要么都不记。"""
+    from backend.modules.trade_core.public import asked_goods, at_party, carry_out, goods_of, record_movement
+
+    for line in lines:
+        if line["qty"] is None and not line.get("purchase_receipt_item"):  # 票上没写克数：是哪次收的货，摆出来选
+            return await _unbilled_receipts([line], db=db) or {"error": f"{line['item_name']} 没写数量，请核对是哪次收的货", "risk_code": "source_required_field_missing", "error_field": "entries"}
+    houses = await _houses(lines, rows, payload=payload, message=message, basis=basis)
+    documents, asked, results = {}, {}, []
+
+    def mine():
+        return [{"at": house["at"], "party": house["supplier_name"], "goods": goods_of(house, "purchase_receipt"), "day": house["business_date"]} for house in houses]
+
+    own = mine()
+
+    def others(said):  # 同一条消息另一份读数里报的几家
+        found: dict[str, list] = {}
+        for entry in said.get("entries") or ():
+            found.setdefault(entry.get("supplier_canonical_name") or entry.get("supplier") or "", []).append({
+                "item_code": entry.get("item_code") or entry.get("material_canonical_name") or entry.get("item_name"), "qty": str(entry.get("quantity") or 1), "rejected_qty": "0",
+                **({"amount": str(entry["total_amount"])} if entry.get("total_amount") is not None else {})})
+        return [{"party": party, "goods": goods, "day": str(said.get("business_date") or own[0]["day"])[:10]} for party, goods in found.items()]
+
+    async def look(index: int, **more: Any) -> dict[str, Any]:
+        """外协加工费收货时就自己算过了，对账单又列一遍的，问账本那一处。"""
+        house, ledger = houses[index], Ledger.open()
+        goods = [{**line, "po_detail": line["line"], "said": lines[at]["description"], "amount": str(lines[at]["amount"])} for line, at in zip(house["lines"], house["at"], strict=True)]
+        try:
+            known = await read_together(message, record_type="procurement_batch", own=own, index=index, shape=others, goods=asked_goods(own[index]["goods"]))
+            seen = await ledger.erp.read_method("bizhub_erp.same_one.look", payload=json.dumps({
+                "company": ledger.config.company, "supplier": house["supplier_name"], "rows": goods, "distinct_from": known["distinct_from"], **more}, ensure_ascii=False))
+        finally:
+            await ledger.close()
+        if seen["status"] != "ask":
+            return seen
+        question = recorded_question(seen, goods=asked_goods(own[index]["goods"]), orders=seen["orders"], rows=[known["rows"][known["index"]]])
+        return {"error": question["say"], "risk_code": "formal_relation_ambiguous", "observed_value": question}
+
+    for index, house in enumerate(houses):
+        if house["fee"] and house["original"]:
+            if (seen := await look(index)).get("error"):
+                return {**at_party(seen, house["supplier_name"], len({one["supplier_name"] for one in houses})), "error_field": "entries"}
+            documents.update({house["at"][int(place)]: name for place, name in seen["booked"].items()})
+            house["at"], house["lines"] = ([one for place, one in enumerate(house[field]) if str(place) not in seen["booked"]] for field in ("at", "lines"))
+    houses = [house for house in houses if house["lines"]]
+    own = mine()
+    created, held = 0, []
+
+    async def each(dry_run: bool, **more: Any) -> dict[str, Any]:
+        """几家挨个过一遍，有一家停了就回它停下的话。"""
+        nonlocal asked
+        results.clear()
+        for index, house in enumerate(houses):
+            result = await record_movement(record_type="purchase_receipt", payload=house, message=message, db=db, dry_run=dry_run, batch={
+                "record_type": "procurement_batch", "own": own, "index": index, "shape": others, **more})
+            if dry_run and not result.get("error") and not result.get("deduplicated"):
+                if house["fee"] and not house["original"]:
+                    asked = await look(index, loose=True)
+                elif house["only"] is None:
+                    asked = await _unbilled_receipts([lines[at] for at in house["at"]], db=db)
+            if (stopped := next((one for one in (result, asked) if one.get("error")), None)):
+                return {**at_party(stopped, house["supplier_name"], len({one["supplier_name"] for one in houses})), "error_field": "entries" if stopped.get("error_field") in (None, "lines") else stopped["error_field"]}
+            results.append(result)
+            documents.update(dict.fromkeys(house["at"], result.get("erp_docname")))
+        return {}
+
+    if stopped := await each(True):
+        return stopped
+    if not preview:
+        if stopped := await each(False, **({"held": held} if len(houses) > 1 else {})):
+            return stopped
+        if held:
+            created, ledger = sum(row["created"] for row in results), Ledger.open()
+            try:
+                await carry_out(ledger.erp, [message.id, "houses", held], held, preview=False)
+            finally:
+                await ledger.close()
+            if stopped := await each(False):  # 账已记成，再过一遍只补挂原图
+                return stopped
+    created = created or sum(row["created"] for row in results)
+    return {"created": created, "applied": True, "decision": "new" if created else "same_source",
+            "purchase_documents": {f"line{at}": name for at, name in sorted(documents.items())},
+            **({key: results[0][key] for key in ("erp_doctype", "erp_docname")} if results else {}),
+            "no_write_right": any(row["no_write_right"] for row in results), "look_first": [text for row in results for text in row["look_first"] or ()],
+            **({"observed_value": said} if (said := next((row["observed_value"] for row in results if row.get("observed_value")), None)) else {}),
+            **({"evidence": "pending_evidence"} if any(row.get("evidence") == "pending_evidence" for row in results) else {})}
+
+
+async def _unbilled_receipts(lines, *, db) -> dict[str, Any]:
+    """这家同样的货早收过、还没开票的：多半就是那批货的票，照新到的记会把同一批货入两次库。停下来列出来，选上是哪一行再记。"""
+    found = [row for line in lines if line.get("stock_receipt") for row in (await procurement_money.purchase_receipt_candidates({
+        key: line[key] for key in ("supplier", "item_code", "receipt_match_window")}, db=db))["candidates"]]
+    if not found:
+        return {}
+    return {"error": "请确认这笔发票对应的未开票收货行", "risk_code": "formal_relation_ambiguous", "error_field": "entries", "observed_value": {
+        "source_original": procurement_settlement_policy().receipt_match_description, "formal_candidates": [
+            f'{row["purchase_receipt"]} 第 {row["idx"]} 行（{row["purchase_receipt_item"]}，{row["posting_date"]}，{row["qty"]:g} {row["uom"]}，估价 {row["estimated_rate"]:g}）' for row in found]}}
 
 
 def _procurement_evidence_ids(payload, message):
     values = (message.id, *(payload.get("source_message_ids") or ()), *(payload.get("linked_context_message_ids") or ()))
     return list(dict.fromkeys(int(value) for value in values if str(value).strip().isdigit()))
-
-
-async def _procurement_payment_core_preflight(
-    *,
-    payload: dict[str, Any],
-    message: SourceMessage,
-    db: AsyncSession,
-) -> dict[str, Any]:
-    require_trade_record_module_enabled("procurement_payment_evidence")
-    policy = procurement_settlement_policy()
-    currency = str(payload.get("currency") or "").strip().upper()
-    if currency and currency not in policy.payment_currencies:
-        invalid = ValueError("procurement_payment_currency_invalid")
-        invalid.risk_code = "numeric_closure_failed"
-        raise invalid
-    receipt_payer = str(payload.get("payer_name") or payload.get("payer") or "").strip()
-    on_behalf_of = str(payload.get("paid_on_behalf_of") or "").strip()
-    if on_behalf_of and not receipt_payer:
-        raise ValueError("procurement_payment_on_behalf_payer_missing")
-    try:
-        # 个人代付：法律付款方是人工认定的本方公司，回单上的个人付款人原名另行留存。
-        # 微信、支付宝的付款页不印付款方：没印就按账本这家公司认，以前停在“付款方看不清”，点入账也过不去（#4795）。
-        payer_name, _ = await resolve_own_company_identity(
-            on_behalf_of or receipt_payer or settings.erpnext_company, "" if on_behalf_of else payload.get("payer_tax_id"))
-    except SalesSettlementError as exc:
-        if not on_behalf_of and not receipt_payer:  # 一本账里有好几家主体、公司名不是其中哪一家：没写是谁付的，照“没写”问。
-            exc.risk_code = "source_required_field_missing"
-        raise
-    amount = finite_decimal(payload.get("amount"))
-    if amount is None or amount <= 0:
-        invalid = ValueError("procurement_payment_amount_invalid")
-        invalid.risk_code = "numeric_closure_failed"  # 写入程序自报的审核原因：金额写错
-        raise invalid
-    reference_no = normalize_procurement_payment_reference(
-        payload.get("transaction_no")
-        or payload.get("voucher_no")
-        or payload.get("bank_reference_no")
-        or payload.get("reference_no")
-        or ""
-    )
-    payment_method, bank_transfer = payment_evidence_requirements(
-        payload.get("payment_method"),
-    )
-    if bank_transfer and reference_no and len(re.sub(r"[^0-9A-Z]", "", reference_no)) < 6:
-        raise ValueError("流水号太短，认不出是哪一笔；凭证上没有流水号就空着")
-    message_ids = list(
-        dict.fromkeys(
-            [
-                int(message.id),
-                *[
-                    int(value)
-                    for value in (payload.get("source_message_ids") or [])
-                    if str(value).strip().isdigit()
-                ],
-            ]
-        )
-    )
-    existing_message_ids = set(await message_store.get_messages(message_ids))
-    if existing_message_ids != set(message_ids):
-        raise ValueError("procurement_payment_evidence_message_not_found")
-    payment_business_date = await message_write_date(db, payload, message, 'procurement_payment', field='payment_date', aliases=('business_date',))
-    if payment_business_date is None:
-        raise ValueError("procurement_payment_date_missing")
-    return {
-        "payer_name": payer_name,
-        "on_behalf_payer_name": receipt_payer if on_behalf_of else "",
-        "amount": amount,
-        "reference_no": reference_no,
-        "payment_method": payment_method,
-        "payment_business_date": payment_business_date,
-    }
-
-
-def _require_confirmed_on_behalf(payload: dict[str, Any], human_confirmed: bool) -> None:
-    """个人代付只能来自人工答复（Review 人工确认），模型读图不能自行认定。"""
-
-    if str(payload.get("paid_on_behalf_of") or "").strip() and not human_confirmed:
-        raise ValueError("procurement_payment_on_behalf_requires_human_confirmation")
-
-
-async def preview_procurement_payment_evidence_payload(
-    *,
-    payload: dict[str, Any],
-    message: SourceMessage,
-    db: AsyncSession,
-    human_confirmed: bool = False,
-    source_correction: bool = False,
-) -> dict[str, Any]:
-    """Query-only payment relation, identity, and allocation preflight."""
-
-    from backend.kernel.runtime.public import preview_only
-
-    with preview_only():
-        return await _procurement_payment_direct(
-            payload=payload, message=message, db=db, source_kind="trade_ledger_agent",
-            human_confirmed=human_confirmed, source_correction=source_correction,
-        )
-
-
-async def apply_procurement_payment_evidence_payload(
-    *,
-    payload: dict[str, Any],
-    message: SourceMessage,
-    db: AsyncSession,
-    source_kind: str = "trade_ledger_agent",
-    human_confirmed: bool = False,
-    source_correction: bool = False,
-    confirmed_correction: bool = False,
-) -> dict[str, Any]:
-    require_trade_record_module_enabled("procurement_payment_evidence")
-    """Book one supplier payment through the procurement settlement owner."""
-
-    return await _procurement_payment_direct(
-        payload=payload, message=message, db=db, source_kind=source_kind,
-        human_confirmed=human_confirmed, source_correction=source_correction,
-        confirmed_correction=confirmed_correction,
-    )
-
-
-async def _procurement_payment_direct(
-    *, payload, message, db, source_kind, human_confirmed, source_correction,
-    confirmed_correction=False,
-):
-    from backend.kernel.runtime.public import is_preview_only
-    from backend.modules.platform.operations.public import book_payment, chosen_payment_mode, payment_together, unverified_mode_note
-    from backend.modules.procurement_settlement.public import Ledger, party_name, payment_identity
-
-    preview = is_preview_only()
-    base = {"type": "procurement_payment_evidence", "created": 0}
-    errors = (SalesSettlementError, ProcurementSettlementError, TypeError, ValueError)
-    try:
-        _require_confirmed_on_behalf(payload, human_confirmed)
-        preflight = await _procurement_payment_core_preflight(payload=payload, message=message, db=db)
-        evidence = _procurement_evidence_ids(payload, message)
-        await structure_payment_evidence(db, payload=payload, source_scope=str(message.group_name or ""))
-        expense = None
-        if payload.get("business_classification") == "expense":  # 写明是费用的：没有应付可挂时账本当场记成费用，科目在这里先定好（#5047）
-            ledger = Ledger.open()
-            try:
-                account, _said = await _expense_account(ledger.erp, ledger.config.company, payload.get("expense_account"))
-                expense = {"account": account, "item_name": str(payload.get("item_name") or "").strip() or "经营费用"}
-            finally:
-                await ledger.close()
-        amount = preflight["amount"]
-        supplier, reference = await party_name(db, int(payload["supplier_party_id"])), preflight["reference_no"]
-        policy, notes = procurement_settlement_policy(), str(payload.get("notes") or "").strip()
-        look_first = payload.get("paid_earlier") is True and not reference
-        mode = await chosen_payment_mode(preflight["payment_method"], ask_unstated=policy.ask_unstated_payment_method and not look_first)
-        together = await payment_together(message, record_type="procurement_payment_evidence", role="supplier", original=payload.get("original"), own={
-            "party": supplier, "amount": str(amount), "day": preflight["payment_business_date"].isoformat(), "number": reference})
-        basis = "；".join(part for part in (
-            f"{preflight['on_behalf_payer_name']}个人代付" if preflight["on_behalf_payer_name"] else "",
-            notes, policy.cash_payment_note if preflight["payment_method"] == "cash" else "", unverified_mode_note(mode, notes, together),
-        ) if part)
-        result = await book_payment(procurement_money.pay_supplier, {
-            "supplier": supplier,
-            "posting_date": preflight["payment_business_date"].isoformat(), "amount": amount,
-            "mode_of_payment": mode,
-            "reference_no": reference, "entity": preflight["payer_name"],
-            "source_key": payment_identity("msg", f"{int(message.id)}:{reference}" if reference else str(int(message.id))), "source_message": str(int(message.id)),
-            "days": policy.payment_duplicate_window_days,
-            **together,
-            # 没说付的是哪张应付单：按应付单记账日期从早到晚自动挂、备注写明，挂不下的留作预付（所有者 11-19）。
-            "auto_allocate": True, "expense": expense,
-            "basis": basis, "evidence_message_ids": evidence,
-        }, db=db, ledger=Ledger, party=supplier, look_first=look_first, dry_run=preview, paying=True)
-        if result.get("status") == "ask":
-            question = recorded_question(result, amount=canonical_decimal_text(amount))
-            return {**base, "error": question["say"], "error_code": "procurement_payment_existing_relation_requires_confirmation", "observed_value": question}
-    except (*errors, LedgerError, LedgerUnavailable) as exc:
-        return {**base, "error": str(exc), "risk_code": getattr(exc, "risk_code", None),
-                "no_write_right": getattr(exc, "status_code", None) == 403, "refused": getattr(exc, "status_code", None) == 417,
-                **({"error_field": "payer_name"} if str(exc) == "invoice_issuer_is_not_own_company" else
-                   {"error_field": "payment_method", "observed_value": exc.observed_value} if getattr(exc, "field", None) == "payment_method" else {})}
-    done = result.get("status") == "already_done"
-    if not preview:
-        payload.update(payment_ref=result.get("name"), payer_canonical_name=preflight["payer_name"], payment_reference_no=preflight["reference_no"],
-                       financial_ledger_effect="procurement_payment_recorded", source_kind=source_kind)
-    return {**base, "payment_ref": result.get("name"), "created": 0 if done else 1, "updated": 0, "applied": True,
-            "deduplicated": done, "evidence_message_ids": evidence, **({"dry_run": True} if preview else {})}
-
-
-async def apply_procurement_invoice_payload(
-    *,
-    payload: dict[str, Any],
-    message: SourceMessage,
-    db: AsyncSession,
-    source_kind: str = "review",
-    confirmed_correction: bool = False,
-) -> dict[str, Any]:
-    require_trade_record_module_enabled("procurement_invoice")
-    """Create or route one invoice through the formal procurement owner."""
-    return await _put_procurement_invoice_direct(
-        payload=payload, message=message, db=db, confirmed_correction=confirmed_correction,
-    )
-
-
-async def _put_procurement_invoice_direct(*, payload, message, db, confirmed_correction):
-    from backend.kernel.runtime.public import is_preview_only
-    from backend.modules.platform.operations.public import invoice_status_text, invoice_type_option
-    from backend.modules.procurement_settlement.public import Ledger, direct_purchase_invoice, legacy_line_identity, party_name
-
-    preview = is_preview_only()
-    base = {"type": "procurement_invoice", "created": 0, **({"dry_run": True} if preview else {})}
-    policy = procurement_settlement_policy()
-    invoice_date = resolve_write_time(
-        payload.get("invoice_date") or payload.get("business_date"), semantic="history",
-    )[0] or resolve_message_business_date(message)
-    if invoice_date is None:
-        return {**base, "error": "invoice_date_missing"}
-    try:
-        await policy.structure_invoice(db, payload=payload, source_scope=str(message.group_name or ""))
-        plan = payload.get("invoice_match_plan") or {}
-        supplier_id = _to_int(payload.get("supplier_party_id"))
-        if supplier_id is None and plan.get("route") == "ordinary_procurement":
-            raise ValueError("进项发票需要确认供应方")
-        # 不是普通采购的票（费用、加工、红字等）不先认往来方：空着交账本，按票面税号、全称认，没有的按全称建档，和好会计票包同一处。
-        supplier = await party_name(db, supplier_id) if supplier_id is not None else ""
-        number = normalize_procurement_invoice_number(payload.get("invoice_number") or payload.get("invoice_no"))
-        entity, _tax_id = await resolve_own_company_identity(
-            payload.get("buyer_legal_name") or payload.get("buyer_name"), payload.get("buyer_tax_id"),
-        )
-        total = finite_decimal(payload.get("total_amount") or payload.get("tax_inclusive_amount") or payload.get("amount"))
-        net = finite_decimal(payload.get("amount_without_tax", payload.get("net_total")))
-        tax = finite_decimal(payload.get("tax_amount"))
-        if total is None or not total or (net is None and tax is None):
-            raise ValueError("请核对发票的不含税金额、税额和价税合计")
-        net = total - tax if net is None else net
-        tax = total - net if tax is None else tax
-        if quantize_decimal(net + tax, _NUMERIC_SCALE_2_EVEN) != quantize_decimal(total, _NUMERIC_SCALE_2_EVEN):
-            raise ValueError("发票的不含税金额加税额与价税合计不一致，请核对原票")
-        original = sales_money.vat_original_number(payload.get("notes")) if total < 0 else None
-        if total < 0 and not original:
-            raise ValueError("红字票的原票号没写或不止一张，请认清是冲哪张再记")
-        allocations = {}
-        if proposed := plan.get("proposed_allocations"):
-            ledger = Ledger.open()
-            try:
-                for allocation in proposed:
-                    target = allocation.get("target_id")
-                    ref = allocation.get("target_line_ref") or (
-                        legacy_line_identity(int(target)) if str(target).isdigit() else target)
-                    if not ref:
-                        raise ValueError("进项发票的挂接缺少采购行，请核对")
-                    name = await direct_purchase_invoice(ledger, str(ref))
-                    amount = parse_procurement_signed_money(allocation.get("allocated_amount"), field="invoice_allocated_amount")
-                    if (total > 0) != (amount > 0):
-                        raise ValueError("进项发票的挂接金额正负要与票面一致")
-                    allocations[name] = allocations.get(name, Decimal(0)) + amount
-            finally:
-                await ledger.close()
-        result = await procurement_money.put_vat_invoice({
-            "invoice_no": number, "payer_entity": entity, "party": supplier,
-            "party_name": payload.get("supplier_legal_name") or payload.get("seller_name") or supplier, "return_against": original,
-            "party_tax_id": payload.get("supplier_tax_id") or payload.get("seller_tax_id"),
-            "posting_date": invoice_date.isoformat(), "net_total": net, "tax_amount": tax, "grand_total": total,
-            "invoice_type": invoice_type_option(payload.get("invoice_type")),
-            "invoice_status": invoice_status_text(payload.get("invoice_face_status") or payload.get("invoice_status")),
-            # 没有分配建议时省略清单，更正票面时由税票写口继承原分配。
-            **({"allocations": [{"purchase_invoice": name, "amount": amount} for name, amount in allocations.items()]}
-               if allocations else {}),
-            # 看不出分到哪几张应付单：按记账日期从早到晚自动分、备注写明（所有者 11-19）。
-            "auto_allocate": not allocations and total > 0,
-            "merge_allocations": not confirmed_correction, "correction": bool(confirmed_correction),
-            # 人工确认的更正由更正链指明原票（C211a，#3760）：票号改了也修订这张原票、带上原分配，不另开一张。
-            **({"amends": str(payload["amends_ledger_document"])}
-               if confirmed_correction and payload.get("amends_ledger_document") else {}),
-            "basis": str(payload.get("notes") or "").strip(), "face_lines": payload.get("entries"),
-            "evidence_message_ids": _procurement_evidence_ids(payload, message),
-        }, db=db)
-    except (LedgerError, LedgerUnavailable, ProcurementSettlementError, SalesSettlementError,
-            TypeError, ValueError) as exc:
-        return {**base, "error": str(exc), "risk_code": getattr(exc, "risk_code", None)}
-    done = result.get("status") == "already_done" or bool(result.get("kept_recorded"))
-    # 回执的分没分完读票上实际的已分配、未分配（C229b，#3760）：自动分配、沿用原票分配时请求里没有分配行，
-    # 按请求说“未分配”会和票对不上。
-    allocated = Decimal(str(result.get("allocated_total") or 0)).quantize(Decimal("0.01"))
-    left = Decimal(str(result.get("unallocated_amount") or 0)).quantize(Decimal("0.01"))
-    return {**base, "applied": True, "created": 0 if done else 1, "updated": 0, "invoice_number": number,
-            "invoice_id": None, "invoice_document_id": None, "ledger_document": result.get("name"),
-            "allocation_count": len(allocations), "linked": 0 if done else len(allocations), "deduplicated": done,
-            "allocated_amount": f"{allocated:.2f}", "unallocated_amount": f"{left:.2f}",
-            "allocation_status": "unallocated" if not allocated else "partial" if left else "allocated",
-            "match_mode": "formal_owner"}
-
-
-async def preview_procurement_invoice_payload(
-    *,
-    payload: dict[str, Any],
-    message: SourceMessage,
-    db: AsyncSession,
-    source_kind: str = "business_agent_semantic_v1",
-    confirmed_correction: bool = False,
-) -> dict[str, Any]:
-    """Validate a procurement invoice route and allocations without writes."""
-
-    from backend.kernel.runtime.public import preview_only
-
-    with preview_only():
-        return await _put_procurement_invoice_direct(
-            payload=payload, message=message, db=db, confirmed_correction=confirmed_correction,
-        )

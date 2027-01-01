@@ -3,10 +3,10 @@
 // 消息里附的图（点开看大图，方便对单据上的数）。右上角“去消息页看上下文”到消息页点名那一条（?msg=）。
 // 进来的可能只是群消息号、邮件号、群待审号（erpnext/attention.ts 的 messageSourceOf），先换算成往来记录再读（换算照消息页 useLinkedMessage）。
 // 消息正文不在本机留存，读法照 erpnext/messages.ts：每次现读。
+import { Button } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 import EvidenceViewer from '@bizhub-shared/components/EvidenceViewer.vue'
 import type { BusinessEvidenceItem } from '@bizhub-shared/types/business-detail'
-import UiButton from '@/components/ui/UiButton.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import type { MessageSource } from '@/erpnext/attention'
 import { erpnextFileLoader, fileHref, thumbHref, useDocumentFiles, withAttachmentTitles } from '@/erpnext/documents'
@@ -81,15 +81,15 @@ const contextLink = computed(() => (name ? { path: '/messages/inbox', query: { m
         <span v-if="channel">{{ channel }}</span>
         <time v-if="when">{{ when }}</time>
       </p>
-      <UiButton v-if="contextLink" :to="contextLink" class="message-evidence__context">去消息页看上下文</UiButton>
+      <Button v-if="contextLink" variant="ghost" size="xs" :route="contextLink" class="message-evidence__context" icon-right="lucide-arrow-right">去消息页看上下文</Button>
     </header>
 
     <ReadBlock :reads="doc" label="原消息">
       <div v-if="lines.length" class="message-evidence__body">
         <p v-for="(line, index) in shownLines" :key="index">{{ line }}</p>
-        <UiButton v-if="lines.length > LINE_LIMIT" variant="link" @click="expanded = !expanded">
+        <Button v-if="lines.length > LINE_LIMIT" variant="ghost" size="xs" @click="expanded = !expanded">
           {{ expanded ? '收起' : `展开全文（共 ${lines.length} 行）` }}
-        </UiButton>
+        </Button>
       </div>
       <p v-else-if="message" class="message-evidence__mute">这条消息没有文字。</p>
     </ReadBlock>
@@ -108,7 +108,7 @@ const contextLink = computed(() => (name ? { path: '/messages/inbox', query: { m
           <button type="button" class="message-evidence__file" data-sensitive="media" :title="privacyLocked ? '隐私模式已隐藏原件' : file.title" @click="openEvidence(images.length + index)">{{ file.title }}</button>
         </li>
       </ul>
-      <UiButton v-if="files.hasNextPage" variant="link" :disabled="files.loading" @click="files.next()">再看更多附件</UiButton>
+      <Button v-if="files.hasNextPage" variant="ghost" size="xs" :disabled="files.loading" @click="files.next()">再看更多附件</Button>
     </ReadBlock>
   </section>
 
@@ -183,7 +183,7 @@ const contextLink = computed(() => (name ? { path: '/messages/inbox', query: { m
   overflow-wrap: anywhere;
 }
 
-.message-evidence__body :deep(.ui-button) {
+.message-evidence__body button {
   justify-self: start;
   margin-top: var(--ds-space-1);
 }

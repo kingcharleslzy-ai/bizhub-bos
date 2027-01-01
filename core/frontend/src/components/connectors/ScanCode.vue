@@ -1,10 +1,9 @@
 <script setup lang="ts">
 // 扫码建机器人：点一下出码，手机扫完确认，后台自己把编号和密钥验过存好；这里只画码、等结果。
 import { onBeforeUnmount, ref } from 'vue'
-import { call } from 'frappe-ui'
+import { Button, call } from 'frappe-ui'
 import { finishKeyScan, startKeyScan } from '../../api'
 import { isReactivePhoneSurface } from '../settings/settingsSurface'
-import UiButton from '../ui/UiButton.vue'
 import { errorText } from './connectors'
 
 const props = defineProps<{ target: string }>()
@@ -63,7 +62,7 @@ function stopped(error: unknown, fallback: string) {
     <img v-if="picture" :src="picture" alt="建机器人的二维码" />
     <p v-if="picture" role="status"><template v-if="isReactivePhoneSurface()">就用这部手机办：先截图，再到那边的“扫一扫”里选相册里的这张。</template>扫完、确认好，这里会自己接上。码过期了会自己换一张。</p>
     <p v-if="failed" class="scan__failed" role="alert">{{ failed }}</p>
-    <UiButton :variant="picture ? 'secondary' : 'primary'" :disabled="busy" @click="ask">{{ busy ? '正在出码…' : picture ? '换一张' : '扫码接上' }}</UiButton>
+    <Button :variant="picture ? 'outline' : 'solid'" size="md" :disabled="busy" @click="ask">{{ busy ? '正在出码…' : picture ? '换一张' : '扫码接上' }}</Button>
   </div>
 </template>
 

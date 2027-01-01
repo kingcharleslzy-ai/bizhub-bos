@@ -13,8 +13,6 @@ BUSINESS_DATE_FINAL_TYPES = {
     "procurement_batch",
     "sales_batch",
     "sales_payment",
-    "sales_invoice",
-    "procurement_invoice",
     "no_sales",
     "material_inventory_event",
     "sales_return_inbound",

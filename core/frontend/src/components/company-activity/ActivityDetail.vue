@@ -3,9 +3,8 @@
 // 内部单号不上页面，只写对外的号（客户订单号、运单号、票号这类，说法模板里登记）。
 import { OBJECT_PROFILE_LABELS } from '@bizhub-desktop-profile/pageConfig'
 import { computed, reactive } from 'vue'
-import { useList } from 'frappe-ui'
-import UiTag from '@/components/ui/UiTag.vue'
-import UiButton from '@/components/ui/UiButton.vue'
+import { Badge, Button, useList } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import UiFold from '@/components/ui/UiFold.vue'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
 import EventCard from '@/components/event/EventCard.vue'
@@ -105,10 +104,10 @@ const notes = computed(() => (comments?.data || []).map((row) => ({
 <template>
   <EventCard class="activity-detail" :model="card" :kicker="event.customerName || ''" :asking="false" :source-tag="activitySource">
     <template #tags>
-      <UiTag v-if="event.version !== '登记'" :meaning="event.version === '作废' ? 'error' : 'notice'">{{ event.version }}</UiTag>
-      <UiTag v-if="event.late" meaning="info">补记</UiTag>
-      <UiTag v-if="event.version !== '作废'" :meaning="event.tone">{{ event.note }}</UiTag>
-      <UiTag v-if="event.tag2" :meaning="event.tag2.tone">{{ event.tag2.label }}</UiTag>
+      <Badge v-if="event.version !== '登记'" :theme="event.version === '作废' ? 'red' : 'amber'">{{ event.version }}</Badge>
+      <Badge v-if="event.late">补记</Badge>
+      <Badge v-if="event.version !== '作废'" :theme="tagTheme[event.tone]">{{ event.note }}</Badge>
+      <Badge v-if="event.tag2" :theme="tagTheme[event.tag2.tone]">{{ event.tag2.label }}</Badge>
     </template>
 
     <template #involves>
@@ -154,7 +153,7 @@ const notes = computed(() => (comments?.data || []).map((row) => ({
     <!-- 几张合成的一条：每一张各列一行，点开哪张才读哪张。 -->
     <section v-if="event.parts" class="activity-detail__section">
       <UiFold v-for="part in event.parts" :key="part.key" :note="part.amount === null ? '' : money(part.amount)" @toggle="opened.add(part.key)">
-        <template #title><span>{{ part.text.startsWith(part.customerName || ' ') ? '' : part.customerName }} {{ part.text }}</span><UiTag v-if="part.version !== '登记'" :meaning="part.version === '作废' ? 'error' : 'notice'">{{ part.version }}</UiTag></template>
+        <template #title><span>{{ part.text.startsWith(part.customerName || ' ') ? '' : part.customerName }} {{ part.text }}</span><Badge v-if="part.version !== '登记'" :theme="part.version === '作废' ? 'red' : 'amber'">{{ part.version }}</Badge></template>
         <ActivityDetail v-if="opened.has(part.key)" :event="part" />
       </UiFold>
     </section>
@@ -185,7 +184,7 @@ const notes = computed(() => (comments?.data || []).map((row) => ({
     </section>
 
     <!-- 走全站同一张单据卡：以前收款、销售、发货只跳到当天的销售列表，客户看不到这一张，也找不到作废。 -->
-    <p v-if="event.name" class="activity-detail__open"><UiButton @click="openErpDocument(event.doctype, event.name)">打开这张单</UiButton></p>
+    <p v-if="event.name" class="activity-detail__open"><Button variant="outline" size="md" @click="openErpDocument(event.doctype, event.name)">打开这张单</Button></p>
   </EventCard>
 </template>
 

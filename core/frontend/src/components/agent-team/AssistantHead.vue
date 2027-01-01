@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 助手那一页的页头：像素头像、名字、哪来的。
+import { Badge } from 'frappe-ui'
 import { onMounted, ref, watch } from 'vue'
-import UiTag from '../ui/UiTag.vue'
 import { drawAvatar } from './officeScene'
 
 const props = defineProps<{ name: string; figure?: string | null; from?: string }>()
@@ -12,7 +12,7 @@ watch(() => props.figure, draw)
 </script>
 
 <template>
-  <h2 class="assistant-head"><canvas ref="avatar" width="24" height="24" aria-hidden="true"></canvas>{{ name }}<UiTag v-if="from" meaning="info" quiet>{{ from }}</UiTag></h2>
+  <h2 class="assistant-head"><canvas ref="avatar" width="24" height="24" aria-hidden="true"></canvas>{{ name }}<Badge v-if="from" variant="ghost">{{ from }}</Badge></h2>
 </template>
 
 <style scoped>

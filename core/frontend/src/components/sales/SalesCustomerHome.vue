@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { useSharedAttentionBoard, pendingReceipt } from '@/erpnext/attention'
+import { Badge, Button, Combobox, Select, TabButtons } from 'frappe-ui'
+import { returnFocus } from '@/utils/returnFocus'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import UiDateField from '@/components/ui/UiDateField.vue'
 import { loadMore } from '@/erpnext/write/nativeDocOps'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
@@ -15,11 +19,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 import BusinessSearchField from '@bizhub-shared/components/BusinessSearchField.vue'
 import MonthFoldList from '@/components/MonthFoldList.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import { groupByMonth } from '@/composables/useMonthFold'
 import { customerDebtOf, useAdvancePayments, useCustomerReceivables, useCustomerTotals, useEstimatedInvoices, useOutstandingInvoices } from '@/erpnext/customerDebt'
 import { labels, salesMonthlyProfile, useOpenSalesOrders, useCustomerLedger, type LedgerDoctype, type RecordLink } from '@/erpnext/customerSales'
@@ -79,9 +80,9 @@ function switchCustomer(customer: string) {
   void router.push({ path: target.path, query: { ...target.query, year: props.year } })
 }
 
-function filter(key: string, value: string) {
+function filter(key: string, value?: string | number | null) {
   const query = { ...route.query }
-  if (value) query[key] = value
+  if (value) query[key] = String(value)
   else delete query[key]
   delete query.open
   if (key === 'section') { delete query.returns; delete query.status }
@@ -108,6 +109,11 @@ const settled = usePastYearSettlements(props.year, props.customer)
 const pastYearPaid = computed(() => settled.byCustomer.value ? settled.byCustomer.value.get(props.customer) || 0 : null)
 const balanceReads = [totals, outstanding, advances]
 const name = computed(() => customerDoc.doc?.customer_name || props.customer)
+const board = useSharedAttentionBoard()
+const pendingBank = computed(() => board.items.value.some(item => item.waiting && item.rows.some(row => {
+  const receipt = pendingReceipt(row)
+  return receipt && (receipt.customer === props.customer || receipt.customer === name.value)
+})))
 const currentYear = thisYear()
 const years = computed(() => {
   const available = Array.from({ length: Math.max(2, currentYear - 2025) }, (_, index) => currentYear - index)
@@ -235,7 +241,7 @@ function listFor(key: string) {
   }
   return list
 }
-const sectionTabs = computed(() => tabs.value.map((tab) => ({ ...tab,
+const sectionTabs = computed(() => tabs.value.map((tab) => ({ value: tab.key, label: tab.label,
   count: ['plans', 'monthly', 'settlement'].includes(tab.key) ? null : sectionReadsOf(tab.key).every((read) => read.data)
     ? (tab.key === 'delivery' ? displayEntries(listFor(tab.key), tab.key) : listFor(tab.key)).length : null })))
 const rows = computed(() => {
@@ -432,20 +438,13 @@ function state(entry: Entry) {
   <div class="sales-customer-home desktop-sales-page">
     <UiPageHeader :title="name" refresh @refresh="customerDoc.reload(); readBack()">
       <template #actions>
-        <select aria-label="年份" :value="year" @change="filter('year', ($event.target as HTMLSelectElement).value)">
-          <option v-for="candidate in years" :key="candidate" :value="candidate">{{ candidate }} 年</option>
-        </select>
-        <select v-if="directory.data?.length" aria-label="切换客户" :value="customer"
-          @change="switchCustomer(($event.target as HTMLSelectElement).value)">
-          <option v-if="!directory.data.some((row) => row.name === customer)" :value="customer">{{ name }}</option>
-          <option v-for="row in directory.data" :key="row.name" :value="row.name">{{ row.customer_name || row.name }}</option>
-        </select>
-        <select v-if="productTabs?.length" aria-label="品类" :value="product" @change="filter('product', ($event.target as HTMLSelectElement).value)">
-          <option v-for="tab in productTabs" :key="tab.key" :value="tab.key">{{ tab.label }}</option>
-        </select>
+        <Select size="md" variant="outline" :options="years.map((item) => ({ value: item, label: `${item} 年` }))" :model-value="year" aria-label="年份" @update:model-value="filter('year', $event)" />
+        <Combobox v-if="directory.data?.length" trigger="button" @update:open="returnFocus" size="md" variant="outline" :model-value="customer" aria-label="切换客户" placeholder="切换客户" empty-text="没有这家" @update:model-value="$event && switchCustomer(String($event))"
+          :options="[...(directory.data.some((row) => row.name === customer) ? [] : [{ value: customer, label: name }]), ...directory.data.map((row) => ({ value: row.name, label: row.customer_name || row.name }))]" />
+        <Select v-if="productTabs?.length" size="md" variant="outline" :options="productTabs.map((tab) => ({ value: tab.key, label: tab.label }))" :model-value="product" aria-label="品类" placeholder="品类" @update:model-value="filter('product', $event)" />
         <NativeDocEditPanel doctype="Customer" :name="customer" label="改客户资料" @saved="customerDoc.reload(); directory.reload(); readBack()" />
-        <UiButton :disabled="!writeReady" @click="writing = { kind: 'serviceInvoice' }">补销售单</UiButton>
-        <UiButton :disabled="!writeReady" variant="primary" @click="writing = { kind: 'receipt' }">记收款</UiButton>
+        <Button variant="outline" size="md" :disabled="!writeReady" @click="writing = { kind: 'serviceInvoice' }">补销售单</Button>
+        <Button variant="solid" size="md" :disabled="!writeReady" @click="writing = { kind: 'receipt' }">记收款</Button>
       </template>
     </UiPageHeader>
     <ReadBlock v-if="directory.error" :reads="directory" label="客户名单" />
@@ -454,6 +453,7 @@ function state(entry: Entry) {
     <UiStatRow>
       <div class="ui-stat is-notice">
         <span>总欠款</span>
+        <small v-if="pendingBank">有一笔收款等确认进哪个户</small>
         <b><UiNumberOrigin :value="debt ? fmtMoney(debt.total) : null" label="总欠款" @open="expanded = true" /></b>
       </div>
       <div class="ui-stat">
@@ -479,7 +479,7 @@ function state(entry: Entry) {
     </ReadBlock>
     </UiDetailPanel>
     <NumberOriginDrawer :origin="origin" @close="origin.close()" />
-    <UiTabs :tabs="sectionTabs" :model-value="section" aria-label="客户详情分段" @update:model-value="filter('section', $event)" />
+    <TabButtons :options="sectionTabs" :model-value="section" aria-label="客户详情分段" @update:model-value="filter('section', $event)"><template #suffix="{ button }">{{ button.count }}</template></TabButtons>
     <ObjectHomeSection v-if="section === 'settlement'" title="欠款账龄（按开单日）" aria-label="欠款账龄">
       <ReadBlock :reads="receivables" label="欠款账龄">
         <dl v-if="aging" class="sales-customer-facts">
@@ -510,11 +510,11 @@ function state(entry: Entry) {
         <BusinessSearchField v-model="searchDraft" placeholder="搜日期、货品、业务或对方单号" @submit="filter('q', searchDraft)" />
         <label>从 <UiDateField :model-value="String(route.query.from_date || '')" @change="filter('from_date', ($event.target as HTMLInputElement).value)" compact /></label>
         <label>到 <UiDateField :model-value="String(route.query.to_date || '')" @change="filter('to_date', ($event.target as HTMLInputElement).value)" compact /></label>
-        <UiButton v-if="route.query.from_date || route.query.to_date"
-          @click="router.replace({ query: { ...route.query, from_date: undefined, to_date: undefined } })">清除日期</UiButton>
+        <Button v-if="route.query.from_date || route.query.to_date" variant="outline" size="md"
+          @click="router.replace({ query: { ...route.query, from_date: undefined, to_date: undefined } })">清除日期</Button>
       </div>
       <ReadBlock :reads="sectionReads" :label="tabs.find((tab) => tab.key === section)?.label">
-        <UiButton v-if="sectionReads.some(read => read.hasNextPage)" @click="loadMore(sectionReads)">加载更多记录</UiButton>
+        <Button v-if="sectionReads.some(read => read.hasNextPage)" variant="outline" size="md" @click="loadMore(sectionReads)">加载更多记录</Button>
         <MonthFoldList :groups="groups" :reference-year="year" :reset-key="section" :expand-all="Boolean(search || route.query.from_date || route.query.to_date)" empty-text="没有符合条件的记录">
           <template #summary="{ group }">
             <template v-if="section === 'return'">
@@ -553,10 +553,10 @@ function state(entry: Entry) {
                       </template>
                     </template>
                     <td><span class="customer-progress">
-                      <template v-for="(badge, index) in badges(entry)" :key="badge.label"><span v-if="index" class="customer-progress-sep" aria-hidden="true">·</span><UiTag :meaning="badge.meaning" quiet>{{ badge.label }}</UiTag></template>
+                      <template v-for="(badge, index) in badges(entry)" :key="badge.label"><span v-if="index" class="customer-progress-sep" aria-hidden="true">·</span><Badge :theme="tagTheme[badge.meaning]" variant="ghost">{{ badge.label }}</Badge></template>
                       <template v-if="entry.returnMark">
-                        <UiButton v-if="entry.returnMark.record" variant="link" class="customer-return-mark" title="查看退回单" @click.stop="open(entry.returnMark.record)"><UiTag meaning="error">{{ entry.returnMark.label }}</UiTag></UiButton>
-                        <UiTag v-else meaning="error" class="customer-return-mark">{{ entry.returnMark.label }}</UiTag>
+                        <Button v-if="entry.returnMark.record" variant="ghost" size="xs" class="customer-return-mark" title="查看退回单" @click.stop="open(entry.returnMark.record)"><Badge theme="red">{{ entry.returnMark.label }}</Badge></Button>
+                        <Badge v-else theme="red" class="customer-return-mark">{{ entry.returnMark.label }}</Badge>
                       </template>
                       </span></td>
                     <td class="num" :class="{ 'desktop-sales-error': entry.row.is_return }">{{ fmtMoney(entry.amount) }}</td>

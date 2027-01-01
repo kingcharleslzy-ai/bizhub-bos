@@ -11,15 +11,14 @@ import { useFinancialNumberOrigin } from '@/erpnext/numberOrigin'
 // 汇总数都在 ERPNext 服务端数和求和；每段按年读，读不完有“读取更多”。
 import UiStatRow from '@/components/ui/UiStatRow.vue'
 import { computed, ref } from 'vue'
-import { useDoc } from 'frappe-ui'
+import { Badge, Button, Checkbox, Combobox, Select, TabButtons, useDoc } from 'frappe-ui'
+import { returnFocus } from '@/utils/returnFocus'
 import BusinessSearchField from '@bizhub-shared/components/BusinessSearchField.vue'
 import DataView from './DataView.vue'
 import MonthFoldList from './MonthFoldList.vue'
 import ErpnextOriginals from './ErpnextOriginals.vue'
 import { SUPPLIER_HOME_CONFIG } from '@bizhub-desktop-profile/pageConfig'
-import UiButton from './ui/UiButton.vue'
-import UiTabs from './ui/UiTabs.vue'
-import UiTag from './ui/UiTag.vue'
+import UiFilterBar from '@/components/ui/UiFilterBar.vue'
 import SupplierRecordDrawer from './SupplierRecordDrawer.vue'
 import { groupByMonth } from '../composables/useMonthFold'
 import type { PresentSpec } from '../dataView'
@@ -27,7 +26,8 @@ import { siteToday } from '../erpnext/documents'
 import { erpnextBoot } from '../erpnext/session'
 import ReadBlock from '../erpnext/ReadBlock.vue'
 import { useSupplierHistory, useSupplierPayables } from '../erpnext/supplierHome'
-import { purchaseLabel, supplierLink, unbilledPart, useSuppliers, type Supplier, type LedgerDocType } from '../erpnext/procurement'
+import { purchaseLabel, supplierLink, unbilledPart, useSuppliers, type PurchaseRow, type Supplier, type LedgerDocType } from '../erpnext/procurement'
+import { expectsReceipt } from '../erpnext/sayings'
 import { displayLedgerName, formatDecimalMoney as money } from '@/utils/salesDisplay'
 
 const props = defineProps<{ supplier: string; year: number; currentYear: number }>()
@@ -66,14 +66,15 @@ type Row = { key: string; doctype: RecordType; name: string; date: string; [fiel
 const tab = ref('pays')
 const search = ref('')
 const appliedSearch = ref('')
-const received = (percent: number) => percent >= 100 ? '已到货' : percent > 0 ? '部分到货' : ''
+const received = (row: PurchaseRow) => !expectsReceipt(row) ? '' : row.per_received >= 100 ? '已到货' : row.per_received > 0 ? '部分到货' : ''
 const payRows = computed<Row[]>(() => (history?.payments.data || []).map((row) => ({
   key: `Payment Entry:${row.name}`, doctype: 'Payment Entry', name: row.name, date: row.posting_date,
   what: '付款', mode: row.mode_of_payment || '—', amount: Number(row.paid_amount), unallocated: Number(row.unallocated_amount),
 })))
-const dueRows = computed<Row[]>(() => (payables?.bills.data || []).map((row) => ({
+// 付清了的上年欠款不算当年采购、也不在未付里，接在后面，不然付完就找不到了。
+const dueRows = computed<Row[]>(() => [...payables?.bills.data || [], ...(payables?.settled.data || [])].map((row) => ({
   key: `Purchase Invoice:${row.name}`, doctype: 'Purchase Invoice', name: row.name, date: row.posting_date,
-  what: purchaseLabel(row), arrival: received(row.per_received), amount: Number(row.grand_total), outstanding: Number(row.outstanding_amount),
+  what: purchaseLabel(row), arrival: received(row), amount: Number(row.grand_total), outstanding: Number(row.outstanding_amount),
 })))
 const buyRows = computed<Row[]>(() => {
   const term = appliedSearch.value.toLocaleLowerCase()
@@ -86,7 +87,7 @@ const buyRows = computed<Row[]>(() => {
     .sort((a, b) => b.date.localeCompare(a.date))
     .map(({ row, doctype, date }) => ({
       key: `${doctype}:${row.name}`, doctype, name: row.name, date, what: purchaseLabel(row),
-      arrival: doctype === 'Purchase Receipt' ? '已到货' : received(row.per_received),
+      arrival: doctype === 'Purchase Receipt' ? '已到货' : received(row),
       // 收货单按没开应付单的部分记（所有者 11-13 到货先开收货单），未付等补了应付单再算。
       amount: doctype === 'Purchase Order' ? null : doctype === 'Purchase Receipt' ? unbilledPart(row) : Number(row.grand_total),
       outstanding: doctype === 'Purchase Invoice' ? Number(row.outstanding_amount) : null,
@@ -97,11 +98,11 @@ const vatRows = computed<Row[]>(() => (history?.vats.data || []).map((row) => ({
   what: '收到增值税发票', amount: Number(row.grand_total), unallocated: Number(row.unallocated_amount),
 })))
 const tabs = computed(() => [
-  { key: 'pays', label: '款项', count: history?.payments.data ? payRows.value.length : null },
-  { key: 'due', label: '应付', count: payables?.bills.data ? dueRows.value.length : null },
-  { key: 'buys', label: '历史采购', count: history?.invoices.data && history.orders.data && history.receipts.data ? buyRows.value.length : null },
-  { key: 'vat', label: '进项发票', count: history?.vats.data ? vatRows.value.length : null },
-  { key: 'info', label: '资料' },
+  { value: 'pays', label: '款项', count: history?.payments.data ? payRows.value.length : null },
+  { value: 'due', label: '应付', count: payables?.bills.data && payables.settled.data ? dueRows.value.length : null },
+  { value: 'buys', label: '历史采购', count: history?.invoices.data && history.orders.data && history.receipts.data ? buyRows.value.length : null },
+  { value: 'vat', label: '进项发票', count: history?.vats.data ? vatRows.value.length : null },
+  { value: 'info', label: '资料' },
 ])
 const money2 = (value: unknown) => value == null ? '' : money(Number(value))
 // 年度采购＝采购应付单＋还没开完应付单的收货单（没开票部分）。
@@ -140,25 +141,22 @@ function refreshed() {
 </script>
 
 <template>
-  <div class="supplier-controls">
-    <ReadBlock :reads="suppliers" label="供应商名单">
-      <BusinessSearchField v-model="supplierSearch" placeholder="搜索供应商" @submit="chooseMatch" />
-      <select :value="supplier" aria-label="切换供应商" @change="emit('select', ($event.target as HTMLSelectElement).value, year)">
-        <option :value="supplier">{{ profile?.doc?.supplier_name || (supplier ? '当前供应商' : '选一家供应商') }}</option>
-        <option v-for="row in supplierChoices.filter((item) => item.name !== supplier)" :key="row.name" :value="row.name">{{ row.supplier_name }}</option>
-      </select>
-      <label><input v-model="suppliers.showDormant" type="checkbox"> 显示无交易与已归档</label>
-    </ReadBlock>
-    <select :value="year" aria-label="年份" @change="emit('select', supplier, Number(($event.target as HTMLSelectElement).value) || currentYear)">
-      <option v-for="item in years" :key="item" :value="item">{{ item }} 年</option>
-    </select>
-  </div>
+  <!-- 名单读到再摆筛选栏：读着时的占位条很宽，会让筛选栏误当成放不下，把年份收起来。 -->
+  <ReadBlock :reads="suppliers" label="供应商名单">
+    <UiFilterBar label="供应商筛选">
+      <template #lead><BusinessSearchField v-model="supplierSearch" placeholder="搜索供应商" @submit="chooseMatch" /></template>
+      <Combobox trigger="button" @update:open="returnFocus" size="md" variant="outline" class="supplier-pick" :model-value="supplier || null" aria-label="切换供应商" placeholder="选一家供应商" empty-text="没有这家" @update:model-value="emit('select', String($event || ''), year)"
+        :options="[...(supplier && !supplierChoices.some((row) => row.name === supplier) ? [{ value: supplier, label: profile?.doc?.supplier_name || '当前供应商' }] : []), ...supplierChoices.map((row) => ({ value: row.name, label: row.supplier_name }))]" />
+      <Checkbox v-model="suppliers.showDormant" label="显示无交易与已归档" />
+      <template #end><Select size="md" variant="outline" :options="years.map((item) => ({ value: item, label: `${item} 年` }))" :model-value="year" aria-label="年份" @update:model-value="emit('select', supplier, Number($event) || currentYear)" /></template>
+    </UiFilterBar>
+  </ReadBlock>
   <p v-if="!supplier" class="supplier-empty">选一家供应商，看它的款项、应付、历史采购和进项发票。</p>
 
   <ReadBlock v-if="!supplier" :reads="suppliers" label="供应商应付余额">
     <DataView v-if="suppliers.records" :spec="directorySpec" :rows="supplierChoices" :row-key="row => String(row.name)" compact>
       <template #cell-supplier_name="{ row }"><RouterLink :to="supplierLink(row.name)">{{ row.supplier_name }}</RouterLink>
-        <UiTag v-if="!row.active" quiet>{{ row.disabled ? '已归档' : '近两年无交易' }}</UiTag></template>
+        <Badge v-if="!row.active" variant="ghost">{{ row.disabled ? '已归档' : '近两年无交易' }}</Badge></template>
       <template #cell-balance="{ row }"><UiNumberOrigin :value="money(row.balance)" :label="row.supplier_name + '应付余额'"
         @open="openBalance(row.name, row.supplier_name, row.balance)" /></template>
     </DataView>
@@ -167,12 +165,12 @@ function refreshed() {
   <template v-if="profile && history && payables">
     <div class="supplier-head">
       <h2>{{ profile.doc?.supplier_name || supplier }}</h2>
-      <UiButton v-if="erpnextBoot?.bizhub_page_write && profile.doc" variant="primary" @click="selected = null; newPayment = true">补付款</UiButton>
+      <Button v-if="erpnextBoot?.bizhub_page_write && profile.doc" variant="solid" size="md" @click="selected = null; newPayment = true">补付款</Button>
     </div>
 
     <UiStatRow>
       <div class="ui-stat">
-        <span>预付（未分配）</span>
+        <span>预付</span>
         <ReadBlock :reads="payables.report" label="未分配付款"><b>{{ money(balance?.advance) }}</b></ReadBlock>
       </div>
       <div class="ui-stat">
@@ -205,8 +203,8 @@ function refreshed() {
     </UiStatRow>
 
     <div class="supplier-controls supplier-tabs-row">
-      <UiTabs :tabs="tabs" :model-value="tab" aria-label="分段" @update:model-value="tab = $event" />
-      <UiButton v-if="tab === 'vat' && erpnextBoot?.bizhub_page_write" @click="entry = 'vat'">登记进项发票</UiButton>
+      <TabButtons :options="tabs" :model-value="tab" aria-label="分段" @update:model-value="tab = $event"><template #suffix="{ button }">{{ button.count }}</template></TabButtons>
+      <Button v-if="tab === 'vat' && erpnextBoot?.bizhub_page_write" variant="outline" size="md" @click="entry = 'vat'">登记进项发票</Button>
     </div>
 
     <section v-if="tab === 'info'" class="supplier-section" aria-label="资料">
@@ -225,17 +223,17 @@ function refreshed() {
         :source-prefix="SUPPLIER_HOME_CONFIG.archiveSourcePrefix" />
     </section>
 
-    <section v-else class="supplier-section" :aria-label="tabs.find((item) => item.key === tab)?.label">
+    <section v-else class="supplier-section" :aria-label="tabs.find((item) => item.value === tab)?.label">
       <div v-if="tab === 'buys'" class="supplier-controls">
         <BusinessSearchField v-model="search" placeholder="按日期、品名搜采购" @submit="appliedSearch = search.trim()" />
-        <UiButton v-if="erpnextBoot?.bizhub_page_write" @click="entry = 'purchase'">补采购</UiButton>
+        <Button v-if="erpnextBoot?.bizhub_page_write" variant="outline" size="md" @click="entry = 'purchase'">补采购</Button>
       </div>
-      <ReadBlock :reads="tab === 'pays' ? history.payments : tab === 'due' ? payables.bills : tab === 'buys' ? [history.invoices, history.orders, history.receipts] : history.vats"
+      <ReadBlock :reads="tab === 'pays' ? history.payments : tab === 'due' ? [payables.bills, payables.settled] : tab === 'buys' ? [history.invoices, history.orders, history.receipts] : history.vats"
         :label="tab === 'pays' ? '付款记录' : tab === 'due' ? '未付采购应付单' : tab === 'buys' ? '历史采购' : '进项发票'">
         <DataView v-if="tab === 'due'" :spec="specs.due" :rows="dueRows" :row-key="(row) => String(row.key)" :row-clickable="() => true" compact
           empty-text="没有未付的采购应付单" @row-activate="open($event.doctype as RecordType, String($event.name))">
-          <template #cell-date="{ row }">{{ String(row.date).slice(5) }}</template>
-          <template #cell-arrival="{ row }"><UiTag v-if="row.arrival" :meaning="row.arrival === '已到货' ? 'done' : 'notice'" quiet>{{ row.arrival }}</UiTag></template>
+          <template #cell-date="{ row }">{{ String(row.date).slice(Number(String(row.date).slice(0, 4)) < currentYear ? 0 : 5) }}</template>
+          <template #cell-arrival="{ row }"><Badge v-if="row.arrival" :theme="row.arrival === '已到货' ? 'green' : 'amber'" variant="ghost">{{ row.arrival }}</Badge></template>
           <template #cell-amount="{ row }">{{ money2(row.amount) }}</template>
           <template #cell-outstanding="{ row }">{{ money2(row.outstanding) }}</template>
         </DataView>
@@ -247,21 +245,21 @@ function refreshed() {
               @row-activate="open($event.doctype as RecordType, String($event.name))">
               <template #cell-date="{ row }">{{ String(row.date).slice(5) }}</template>
               <template #cell-mode="{ row }"><span class="supplier-muted">{{ row.mode }}</span></template>
-              <template #cell-arrival="{ row }"><UiTag v-if="row.arrival" :meaning="row.arrival === '已到货' ? 'done' : 'notice'" quiet>{{ row.arrival }}</UiTag></template>
+              <template #cell-arrival="{ row }"><Badge v-if="row.arrival" :theme="row.arrival === '已到货' ? 'green' : 'amber'" variant="ghost">{{ row.arrival }}</Badge></template>
               <template #cell-unallocated="{ row }">
-                <UiTag v-if="Number(row.unallocated)" meaning="notice" quiet>{{ tab === 'vat' ? '待挂接' : '预付' }} {{ money(Number(row.unallocated)) }}</UiTag>
-                <UiTag v-else meaning="done" quiet>{{ tab === 'vat' ? '已挂接' : '已挂完' }}</UiTag>
+                <Badge v-if="Number(row.unallocated)" theme="amber" variant="ghost">{{ tab === 'vat' ? '待挂接' : '预付' }} {{ money(Number(row.unallocated)) }}</Badge>
+                <Badge v-else theme="green" variant="ghost">{{ tab === 'vat' ? '已挂接' : '已挂完' }}</Badge>
               </template>
               <template #cell-amount="{ row }">{{ row.amount == null ? '未开采购应付单' : money2(row.amount) }}</template>
               <template #cell-outstanding="{ row }">{{ Number(row.outstanding) ? money2(row.outstanding) : '' }}</template>
             </DataView>
           </template>
         </MonthFoldList>
-        <UiButton v-if="tab === 'pays' && history.payments.hasNextPage" :disabled="history.payments.loading" @click="history.payments.next()">读取更多付款</UiButton>
-        <UiButton v-if="tab === 'due' && payables.bills.hasNextPage" :disabled="payables.bills.loading" @click="payables.bills.next()">读取更多未付单据</UiButton>
-        <UiButton v-if="tab === 'buys' && (history.invoices.hasNextPage || history.orders.hasNextPage)" :disabled="history.invoices.loading || history.orders.loading"
-          @click="history.invoices.hasNextPage && history.invoices.next(); history.orders.hasNextPage && history.orders.next()">读取更多采购</UiButton>
-        <UiButton v-if="tab === 'vat' && history.vats.hasNextPage" :disabled="history.vats.loading" @click="history.vats.next()">读取更多发票</UiButton>
+        <Button v-if="tab === 'pays' && history.payments.hasNextPage" variant="outline" size="md" :disabled="history.payments.loading" @click="history.payments.next()">读取更多付款</Button>
+        <Button v-if="tab === 'due' && payables.bills.hasNextPage" variant="outline" size="md" :disabled="payables.bills.loading" @click="payables.bills.next()">读取更多未付单据</Button>
+        <Button v-if="tab === 'buys' && (history.invoices.hasNextPage || history.orders.hasNextPage)" variant="outline" size="md" :disabled="history.invoices.loading || history.orders.loading"
+          @click="history.invoices.hasNextPage && history.invoices.next(); history.orders.hasNextPage && history.orders.next()">读取更多采购</Button>
+        <Button v-if="tab === 'vat' && history.vats.hasNextPage" variant="outline" size="md" :disabled="history.vats.loading" @click="history.vats.next()">读取更多发票</Button>
       </ReadBlock>
     </section>
 
@@ -278,7 +276,8 @@ function refreshed() {
 
 <style scoped>
 .supplier-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-2) var(--ds-space-3); }
-.supplier-controls select { max-width: 18rem; }
+/* 公司名常有十几个字，这一个下拉放宽到二十字。 */
+:deep(.supplier-pick.supplier-pick) { max-width: 20em; }
 .supplier-tabs-row { justify-content: space-between; }
 .supplier-empty { margin: 0; padding: var(--ds-space-8) 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); text-align: center; }
 .supplier-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--ds-space-3); }

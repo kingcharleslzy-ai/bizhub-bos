@@ -1,13 +1,13 @@
 <script setup lang="ts">
+import { Badge, Button } from 'frappe-ui'
+import { tagCategoryStyle } from '@/components/ui/tagMeaning'
 import NumberOriginStatement from '@/components/ui/NumberOriginStatement.vue'
 import UiNumberOrigin from '@/components/ui/UiNumberOrigin.vue'
 import { humanRemarks, shortDate } from '@/erpnext/documents'
 import { computed, onMounted, ref, watch } from 'vue'
 import BusinessImageViewer from '@/components/BusinessImageViewer.vue'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiSourceTag from '@/components/ui/UiSourceTag.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import { useDocumentSourceOrigin } from '@/erpnext/sourceOrigin'
 import { getMessageImageUrl } from '@/api'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
@@ -161,10 +161,10 @@ const runTodos = computed(() => groupTodos(props.todos.data || []))
     <ReadBlock v-else :reads="card" :label="labels.cardRead">
       <div v-if="data" class="workstation-run">
         <div class="workstation-run__tags">
-          <UiTag v-if="data.system" :category="data.system">{{ data.system }}</UiTag>
-          <UiTag meaning="plan">{{ data.status }}</UiTag>
-          <UiTag v-if="runTodos.some((item) => item.kind === '关注')" meaning="watch">关注</UiTag>
-          <UiTag v-if="runTodos.some((item) => item.kind !== '关注')" meaning="notice">有异常</UiTag>
+          <Badge v-if="data.system" variant="outline" :style="tagCategoryStyle(data.system)">{{ data.system }}</Badge>
+          <Badge theme="blue">{{ data.status }}</Badge>
+          <Badge v-if="runTodos.some((item) => item.kind === '关注')" theme="violet">关注</Badge>
+          <Badge v-if="runTodos.some((item) => item.kind !== '关注')" theme="amber">有异常</Badge>
           <UiSourceTag v-if="runSourceOrigin" :origin="runSourceOrigin" />
         </div>
 
@@ -233,9 +233,9 @@ const runTodos = computed(() => groupTodos(props.todos.data || []))
           </div>
           <p v-if="historyRows.length && historyRead?.loading && !historyRead.data && !historyRead.error" class="workstation-run__note" role="status">正在加载更早历史批次…</p>
           <nav v-if="pageCount > 1" class="workstation-run__pages" :aria-label="labels.pages">
-            <UiButton :disabled="page === 1" @click="page--">上一页</UiButton>
+            <Button variant="outline" size="md" :disabled="page === 1" @click="page--">上一页</Button>
             <span aria-live="polite">第 {{ page }} / {{ pageCount }} 页（共 {{ historyRows.length }} 批）</span>
-            <UiButton :disabled="page === pageCount" @click="page++">下一页</UiButton>
+            <Button variant="outline" size="md" :disabled="page === pageCount" @click="page++">下一页</Button>
           </nav>
         </section>
 
@@ -265,7 +265,7 @@ const runTodos = computed(() => groupTodos(props.todos.data || []))
             <p v-if="!runTodos.length" class="workstation-run__empty">{{ labels.noExceptions }}</p>
             <ul v-else class="workstation-run__todos">
               <li v-for="item in runTodos" :key="item.key">
-                <UiTag :meaning="item.kind === '关注' ? 'watch' : 'notice'">{{ item.kind || '异常' }}</UiTag>
+                <Badge :theme="item.kind === '关注' ? 'violet' : 'amber'">{{ item.kind || '异常' }}</Badge>
                 <span>{{ item.label }}</span>
                 <small>{{ humanRemarks(item.reason) }}</small>
               </li>

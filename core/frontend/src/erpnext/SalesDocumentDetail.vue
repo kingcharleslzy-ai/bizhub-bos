@@ -5,8 +5,7 @@ import { sayVatBusinessClassification, useVatDetailClassification, type VatClass
 import { useRouter } from 'vue-router'
 import { openDesktopCrystal } from '@/adapters/businessCardNavigation'
 import { computed, ref } from 'vue'
-import { useCall, useDoc, useList, usePortalTarget } from 'frappe-ui'
-import UiButton from '../components/ui/UiButton.vue'
+import { Button, useCall, useDoc, useList, usePortalTarget } from 'frappe-ui'
 import UiSourceTag from '../components/ui/UiSourceTag.vue'
 import ReadBlock from './ReadBlock.vue'
 import { useDocumentSourceOrigin } from './sourceOrigin'
@@ -20,7 +19,7 @@ import { humanRemarks, sayStatus, useScopedRead } from './documents'
 import { batchLabel, useErpTranslations } from './inventory'
 import { vatNumber } from './procurement'
 import './sales-ledger.css'
-import { formatDecimalMoney as money, fmtNumber, sayCurrency, sayUom } from '@/utils/salesDisplay'
+import { formatDecimalMoney as money, fmtNumber, sayCurrency, sayUom, sumAmount } from '@/utils/salesDisplay'
 import { isWeightUnit, crystalIdOf } from './lineDetails'
 import { writeReady } from './write/gate'
 
@@ -43,7 +42,7 @@ const write = ref<'receipt' | 'relink' | 'unlink' | 'amend' | 'vat' | 'service'>
 const relatedPayment = ref('')
 const unlinkSale = ref('')
 // 共用说法里没有的英文状态，照账本自带的中文翻译说。
-const statusWord = computed(() => sayStatus(doc.doc?.status))
+const statusWord = computed(() => sayStatus(doc.doc?.status, props.doctype))
 const ledgerWord = useErpTranslations(() => statusWord.value === doc.doc?.status ? [statusWord.value] : [], `${props.doctype}:${props.name}`)
 const canWrite = computed(() => Boolean(writeReady.value && doc.doc && Number(doc.doc.docstatus) === 1))
 
@@ -75,6 +74,12 @@ const returned = invoice || delivery || vat ? useList<SalesDocument>({
   limit: 100, cacheKey: ['desktop-sales-returned', props.doctype, props.name],
 }) : null
 const original = useScopedRead(() => doc.doc?.return_against || '', () => doc.doc?.return_against ? useDocumentsByName(props.doctype, [doc.doc.return_against]) : undefined)
+// 只扣钱的红字不挂发货单（账本开红字时清掉这一栏），顺着这批货的应收找。
+const owed = computed(() => doc.doc?.is_return ? [] : unique(callRows(billed?.data)).filter((row) => !row.is_return).map((row) => row.name))
+const credits = useScopedRead(() => owed.value.join(), () => owed.value.length ? useList<SalesDocument>({
+  doctype: 'Sales Invoice', fields: ['name', 'grand_total'], filters: { docstatus: 1, return_against: ['in', owed.value] }, limit: 100, cacheKey: ['desktop-sales-credited', ...owed.value],
+}) : undefined)
+const credited = computed(() => -sumAmount((credits.value?.data || []).map((row) => row.grand_total)))
 const paidRows = computed(() => unique(callRows(paid?.data)))
 const taxRows = computed(() => unique(callRows(taxes?.data)))
 function unique(rows: SalesDocument[]) {
@@ -187,24 +192,25 @@ const show = (value?: string) => value ? vatNumber(value) : value
             <section>
               <h3>逐块{{ OBJECT_PROFILE_LABELS.object }}</h3>
               <ul><li v-for="item in batchLines" :key="item.batch_no">
-                <UiButton v-if="item.batch_no" @click="showBatch(item.batch_no)">{{ batchLabels.get(item.batch_no) || '查看批次' }}</UiButton>
+                <Button v-if="item.batch_no" variant="outline" size="md" @click="showBatch(item.batch_no)">{{ batchLabels.get(item.batch_no) || '查看批次' }}</Button>
                 · {{ fmtNumber(Number(item.qty), 3, 'NaN') }} {{ sayUom(item.uom) }}
                 <template v-if="item.bizhub_customer_shipment_no"> · 客户出货号 {{ item.bizhub_customer_shipment_no }}</template>
               </li></ul>
             </section>
           </ReadBlock>
           <div v-if="canWrite" class="desktop-sales-actions">
-            <UiButton v-if="invoice && !doc.doc.is_return" :disabled="mayAmend?.data?.has_permission !== true" @click="write = 'amend'">改价</UiButton>
+            <Button v-if="invoice && !doc.doc.is_return" variant="outline" size="md" :disabled="mayAmend?.data?.has_permission !== true" @click="write = 'amend'">改价</Button>
             <ReadBlock v-if="invoice && mayAmend && !doc.doc.is_return" :reads="mayAmend" label="改价权限">
               <span v-if="mayAmend.data && !mayAmend.data.has_permission" class="desktop-sales-note">当前账号没有作废和修订这张销售单的权限。</span>
             </ReadBlock>
-            <UiButton v-if="invoice && customer && !doc.doc.is_return" @click="write = 'receipt'">补收款</UiButton>
-            <UiButton v-if="invoice && customer && !doc.doc.is_return" @click="write = 'service'">补销售单（不出货）</UiButton>
+            <Button v-if="invoice && customer && !doc.doc.is_return" variant="outline" size="md" @click="write = 'receipt'">补收款</Button>
+            <Button v-if="invoice && customer && !doc.doc.is_return" variant="outline" size="md" @click="write = 'service'">补销售单（不出货）</Button>
             <span v-if="vat && !customer && vatDetail?.classified.value?.matchState !== 'exempt' && vatDetail?.classified.value?.matchState !== 'offset'" class="desktop-sales-note">这张票未关联正式客户，请核对开票资料。</span>
-            <UiButton v-if="payment" @click="relatedPayment = name; write = 'relink'">换挂收款</UiButton>
-            <!-- 开过销售单的，提交退货单时 ERPNext 自带“同时开贷项单”一并冲应收；没开过的自己跳过。 -->
+            <Button v-if="payment" variant="outline" size="md" @click="relatedPayment = name; write = 'relink'">换挂收款</Button>
+            <!-- “同时开红字”不替人勾：说要退那天多半已经先减过应收，勾着会再减一遍。减过多少摆在旁边。 -->
             <LedgerDraftButton v-if="delivery && !doc.doc.is_return && doc.doc.status !== 'Return Issued'" label="退货" :from="{ doctype, name }" :target="doctype"
-              :draft="{ return_against: name }" :values="{ issue_credit_note: 1 }" />
+              :draft="{ return_against: name }" />
+            <span v-if="credited" class="desktop-sales-note">这批货的应收已经减过 {{ money(credited) }}</span>
             <NativeDocEditPanel :doctype="doctype" :name="name" @saved="updated => { vatDetail?.reloadAux(); saved(); if (updated !== name) emit('open', doctype, updated) }" />
           </div>
         </template>
@@ -212,19 +218,19 @@ const show = (value?: string) => value ? vatNumber(value) : value
       <ReadBlock v-if="deliveries" :reads="deliveries" label="发货">
         <section>
           <h3>发货</h3>
-          <ul><li v-for="row in deliveries.data" :key="row.name"><UiButton class="shipment-link" variant="link" @click="emit('open', 'Delivery Note', row.name)">{{ row.posting_date }} · {{ shipmentCount(row.items) }}</UiButton></li></ul>
+          <ul><li v-for="row in deliveries.data" :key="row.name"><Button variant="ghost" size="xs" class="shipment-link" @click="emit('open', 'Delivery Note', row.name)">{{ row.posting_date }} · {{ shipmentCount(row.items) }}</Button></li></ul>
         </section>
       </ReadBlock>
       <ReadBlock v-if="billed" :reads="billed" label="相关销售单">
         <section v-if="callRows(billed.data).length">
           <h3>相关销售单</h3>
-          <ul><li v-for="row in unique(callRows(billed.data))" :key="row.name"><UiButton class="shipment-link" variant="link" @click="emit('open', 'Sales Invoice', row.name)">{{ row.posting_date }} · {{ shipmentCount(row.items) }}</UiButton></li></ul>
+          <ul><li v-for="row in unique(callRows(billed.data))" :key="row.name"><Button variant="ghost" size="xs" class="shipment-link" @click="emit('open', 'Sales Invoice', row.name)">{{ row.posting_date }} · {{ shipmentCount(row.items) }}</Button></li></ul>
         </section>
       </ReadBlock>
       <ReadBlock v-if="taxes" :reads="taxes" label="开票">
         <section>
           <h3>开票</h3>
-          <ul v-if="taxRows.length"><li v-for="row in taxRows" :key="row.name"><UiButton variant="link" @click="emit('open', 'VAT Invoice', row.name)">{{ row.posting_date }} · {{ money(relatedAmount(row.allocations)) }}</UiButton></li></ul>
+          <ul v-if="taxRows.length"><li v-for="row in taxRows" :key="row.name"><Button variant="ghost" size="xs" @click="emit('open', 'VAT Invoice', row.name)">{{ row.posting_date }} · {{ money(relatedAmount(row.allocations)) }}</Button></li></ul>
           <p v-else class="desktop-sales-note">暂无挂接发票</p>
         </section>
       </ReadBlock>
@@ -233,8 +239,8 @@ const show = (value?: string) => value ? vatNumber(value) : value
           <h3>收款</h3>
           <ul v-if="paidRows.length">
             <li v-for="row in paidRows" :key="row.name">
-              <UiButton variant="link" @click="emit('open', 'Payment Entry', row.name)">{{ row.posting_date }} · {{ money(relatedAmount(row.references)) }}</UiButton>
-              <UiButton v-if="canWrite" @click="openUnlink(row.name, name)">撤挂</UiButton>
+              <Button variant="ghost" size="xs" @click="emit('open', 'Payment Entry', row.name)">{{ row.posting_date }} · {{ money(relatedAmount(row.references)) }}</Button>
+              <Button v-if="canWrite" variant="outline" size="md" @click="openUnlink(row.name, name)">撤挂</Button>
             </li>
           </ul>
           <p v-else class="desktop-sales-note">暂无挂接收款</p>
@@ -244,23 +250,23 @@ const show = (value?: string) => value ? vatNumber(value) : value
         <section>
           <h3>已挂销售单</h3>
           <ul><li v-for="line in linked" :key="line.reference_name + ':' + line.allocated_amount">
-            <UiButton variant="link" @click="emit('open', 'Sales Invoice', line.reference_name)">
+            <Button variant="ghost" size="xs" @click="emit('open', 'Sales Invoice', line.reference_name)">
               {{ targets.data?.find(row => row.name === line.reference_name)?.posting_date || '销售单' }} · {{ money(Number(line.allocated_amount)) }}
-            </UiButton>
-            <UiButton v-if="payment && canWrite" @click="openUnlink(name, line.reference_name)">撤挂</UiButton>
+            </Button>
+            <Button v-if="payment && canWrite" variant="outline" size="md" @click="openUnlink(name, line.reference_name)">撤挂</Button>
           </li></ul>
         </section>
       </ReadBlock>
       <ReadBlock v-if="original" :reads="original" label="退货原单">
         <section v-if="original.data?.length">
           <h3>{{ vat ? '原票' : '退货原单' }}</h3>
-          <UiButton v-for="row in original.data" :key="row.name" variant="link" @click="emit('open', doctype, row.name)">{{ row.posting_date }} · {{ money(Number(row.grand_total)) }}</UiButton>
+          <Button v-for="row in original.data" :key="row.name" variant="ghost" size="xs" @click="emit('open', doctype, row.name)">{{ row.posting_date }} · {{ money(Number(row.grand_total)) }}</Button>
         </section>
       </ReadBlock>
       <ReadBlock v-if="returned" :reads="returned" :label="vat ? '关联红字票' : '退货'">
         <section v-if="returned.data?.length">
           <h3>{{ vat ? '关联红字票' : '退货' }}</h3>
-          <UiButton v-for="row in returned.data" :key="row.name" variant="link" @click="emit('open', doctype, row.name)">{{ row.posting_date }} · {{ money(Number(row.grand_total)) }}</UiButton>
+          <Button v-for="row in returned.data" :key="row.name" variant="ghost" size="xs" @click="emit('open', doctype, row.name)">{{ row.posting_date }} · {{ money(Number(row.grand_total)) }}</Button>
         </section>
       </ReadBlock>
       <ErpnextOriginals view="sales" :doctype="doctype" :name="name" />
@@ -271,7 +277,9 @@ const show = (value?: string) => value ? vatNumber(value) : value
 <style scoped>
 .sales-document { container: sales-document / inline-size; min-width: 0; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .sales-source-tags { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-1); margin: 0 0 var(--ds-space-2); }
-.sales-document .shipment-link { max-width: 100%; white-space: normal; text-align: start; }
+.sales-document .shipment-link { max-width: 100%; height: auto; min-height: 24px; white-space: normal; text-align: start; }
+.shipment-link :deep(.truncate) { white-space: normal; }
+.mobile-surface .sales-document .shipment-link { min-height: 44px; }
 .sales-lines :is(th, td):not(:first-child) { text-align: right; }
 .line-label { display: none; }
 @container sales-document (max-width: 500px) {
@@ -289,7 +297,6 @@ const show = (value?: string) => value ? vatNumber(value) : value
   .sales-lines td:nth-child(2), .sales-lines td:nth-child(3) { color: var(--ds-secondary); }
   .sales-lines tr td:nth-child(2) { text-align: left; }
   .line-label { display: inline; }
-  .sales-document .shipment-link { min-height: 44px; }
 }
 .sales-document .m-sale dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; align-items: baseline; }
 .sales-document .m-sale dd { text-align: right; font-variant-numeric: tabular-nums; }

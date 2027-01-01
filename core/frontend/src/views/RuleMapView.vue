@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 规则页的“看全部”（所有者 12-12 的规则地图，12-24 收成第二层）：账本自带设置、账本事务防线、AI 技能与阈值三类，
 // 数全由后端现读（/api/attention/rule-map），页面只按类分、按词搜，不另算。
+import { TabButtons } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import BusinessSearchField from '@bizhub-shared/components/BusinessSearchField.vue'
@@ -8,7 +9,6 @@ import CustomizeRow from '../components/customize/CustomizeRow.vue'
 import UiCard from '../components/ui/UiCard.vue'
 import UiEmpty from '../components/ui/UiEmpty.vue'
 import UiFilterBar from '../components/ui/UiFilterBar.vue'
-import UiTabs from '../components/ui/UiTabs.vue'
 import type { RuleItem } from '../components/rule-map/ruleMapTypes'
 import { useRuleMap } from '../components/rule-map/useRuleMap'
 import { accountRoleLabel } from '@/components/settings/accountPresentation'
@@ -28,7 +28,7 @@ const applied = computed(() => String(route.query.q || '').trim())
 const draft = ref(applied.value)
 watch(applied, (value) => { draft.value = value })
 const setQuery = (patch: Record<string, string | undefined>) => router.replace({ query: { ...route.query, all: '1', ...patch } })
-const tabs = computed(() => [{ key: 'all', label: '全部' }, ...sources.value.map(source => ({ key: source.key, label: source.name_zh }))])
+const tabs = computed(() => [{ value: 'all', label: '全部' }, ...sources.value.map(source => ({ value: source.key, label: source.name_zh }))])
 const sections = computed(() => {
   const words = applied.value.toLowerCase().split(/\s+/).filter(Boolean)
   return sources.value.filter(source => ['all', source.key].includes(chosen.value)).map(source => ({ source,
@@ -47,7 +47,7 @@ function deskHref(rule: RuleItem) {
     <UiFilterBar label="规则筛选" :clearable="chosen !== 'all' || Boolean(applied)" refresh :refreshing="read.refreshing.value"
       @clear="setQuery({ src: undefined, q: undefined })" @refresh="read.refresh()">
       <template #lead>
-        <UiTabs :tabs="tabs" :model-value="chosen" aria-label="按哪一类看" @update:model-value="setQuery({ src: $event === 'all' ? undefined : $event })" />
+        <TabButtons :options="tabs" :model-value="chosen" aria-label="按哪一类看" @update:model-value="setQuery({ src: $event === 'all' ? undefined : $event })" />
         <BusinessSearchField v-model="draft" placeholder="搜规则、设置或阈值" @submit="setQuery({ q: draft.trim() || undefined })" />
       </template>
     </UiFilterBar>

@@ -7,9 +7,9 @@
 // 3. 其余：通用只读单据卡（ErpnextDocumentContents，登记过的按登记栏目，没登记的按 ERPNext 元数据显示中文）。
 // 不放“去 ERPNext 后台”的外跳链接：所有者 12-02 定“清退到后台办外跳链接”（owner-decisions 第十一节），
 // 后台在另一个网址要再登录，手机 App 里还会被踢去外部浏览器。
+import { Button } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import SalesDocumentDetail from '@/erpnext/SalesDocumentDetail.vue'
@@ -72,12 +72,12 @@ const title = computed(() => {
 
 <template>
   <UiDetailPanel v-if="current && shown?.kind !== 'page'" open :title="title" @close="closeErpDocument()">
-    <UiButton v-if="canGoBackErpDocument" variant="link" @click="backErpDocument">返回上一张</UiButton>
+    <Button v-if="canGoBackErpDocument" variant="ghost" size="xs" @click="backErpDocument">返回上一张</Button>
     <ReadBlock v-if="!shown" :reads="read || []" :label="title" />
     <SalesDocumentDetail v-else-if="shown.kind === 'sales'" :key="key" :doctype="current.doctype as SalesDocType" :name="current.name"
       @open="pushErpDocument" />
     <template v-else>
-      <p v-for="row in payableRows" :key="row.name"><UiButton variant="link" @click="pushErpDocument('Purchase Invoice', row.name)">记的应付 · {{ row.posting_date }} · {{ money(row.grand_total) }} 元</UiButton></p>
+      <p v-for="row in payableRows" :key="row.name"><Button variant="ghost" size="xs" @click="pushErpDocument('Purchase Invoice', row.name)">记的应付 · {{ row.posting_date }} · {{ money(row.grand_total) }} 元</Button></p>
       <ErpnextDocumentContents :key="key" :doctype="current.doctype" :name="current.name" />
     </template>
   </UiDetailPanel>

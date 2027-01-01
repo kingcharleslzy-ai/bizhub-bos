@@ -97,11 +97,15 @@ scheduler_events = {
             "bizhub_erp.attention_patrol.stock",
             "bizhub_erp.bank_proof_attention.patrol",
         ],
+        "*/10 8-20 * * *": ["bizhub_erp.tax_fetch.tick"],
     },
 }
 
 # 谁看过、下过什么的访问记录，官方支持清但默认不清，会一直长；留 90 天，和官方的操作记录一样长（#5240）。
 default_log_clearing_doctypes = {"Access Log": 90}
+
+# 换账本会清整站缓存；已发到微信、还没填的验证链接只存在缓存里，也不会再发一条，清缓存时留着，到期照样失效（#5321）。
+persistent_cache_keys = ["bizhub_tax_code:*"]
 
 has_permission = {
     "Prepared Report": "bizhub_erp.prepared_reports.has_permission",
@@ -123,6 +127,7 @@ extend_doctype_class = {
     "Sales Order Item": "bizhub_erp.native_attention.SalesOrderLine",
     "Payment Entry": "bizhub_erp.money_common.AllocationReminder",
     "Purchase Invoice": "bizhub_erp.money_common.SparedAdvances",
+    "Sales Invoice": "bizhub_erp.money_common.SparedAdvances",
     "VAT Invoice": "bizhub_erp.money_common.AllocationReminder",
 }
 
@@ -151,9 +156,12 @@ doc_events = {
           "before_insert": "bizhub_erp.ledger_apply.require_assistant_source_key"},
     "Payment Entry": {"validate": "bizhub_erp.money_common.check_duplicate_payment", "on_cancel": "bizhub_erp.ledger_apply.cancel_expense",
                       **dict.fromkeys(("on_submit", "on_update_after_submit"), "bizhub_erp.money_common.ask_overpaid")},
+    "Journal Entry": {"on_submit": "bizhub_erp.procurement_money.tell_opening_debt"},
+    "VAT Invoice": dict.fromkeys(("on_update_after_submit", "on_cancel"), "bizhub_erp.tax_list.list_loose"),
     "Company": {"on_update": "bizhub_erp.money_common.ensure_company_basics"},
     "Version": {"before_insert": "bizhub_erp.document_change.tell_why"},
-    "Unreconcile Payment": {"on_submit": "bizhub_erp.document_change.note_unlinked"},
+    "Unreconcile Payment": {"before_submit": "bizhub_erp.ledger_apply.recount_unlinked_advances",
+        "on_submit": ["bizhub_erp.ledger_apply.recount_unlinked_advances", "bizhub_erp.document_change.note_unlinked"]},
     # 助手改名：写给它的规矩“（只给某某）”在这里跟着改，页面、总管、外面的 AI 改名都走到（#4835）。
     "Flow Agent": {"after_rename": "bizhub_erp.assistants.follow_rename"},
     # 外面的 AI 用本人账号登录：登记时只收跳回本人电脑的地址，原因写在函数里（所有者 12-24，#4834）。
@@ -193,19 +201,21 @@ doc_events = {
     },
     "Sales Invoice": {
         "before_validate": "bizhub_erp.stock_attention.settle_unit_factor",
-        "before_cancel": "bizhub_erp.ledger_apply.guard_invoice_cancel_vat_allocations",
-        "on_submit": "bizhub_erp.return_claims.credit_changed",
-        "on_cancel": "bizhub_erp.return_claims.credit_changed",
+        "before_cancel": ["bizhub_erp.ledger_apply.guard_invoice_cancel_vat_allocations", "bizhub_erp.ledger_apply.recount_unlinked_advances"],
+        "on_submit": ["bizhub_erp.return_claims.credit_changed", "bizhub_erp.ledger_apply.no_vat_follows", "bizhub_erp.money_common.hang_waiting"],
+        "on_update_after_submit": "bizhub_erp.ledger_apply.no_vat_follows",
+        "on_cancel": ["bizhub_erp.ledger_apply.recount_unlinked_advances", "bizhub_erp.return_claims.credit_changed"],
     },
     "Purchase Invoice": {
         "before_validate": ["bizhub_erp.stock_attention.settle_unit_factor", "bizhub_erp.native_attention.follow_lent_bill"],
-        "on_submit": "bizhub_erp.native_attention.follow_lent_bill",
-        "on_cancel": "bizhub_erp.native_attention.follow_lent_bill",
+        "on_submit": ["bizhub_erp.native_attention.follow_lent_bill", "bizhub_erp.money_common.hang_waiting"],
+        "on_cancel": ["bizhub_erp.ledger_apply.recount_unlinked_advances", "bizhub_erp.native_attention.follow_lent_bill"],
         "before_submit": ["bizhub_erp.subcontract_attention.validate_invoice", "bizhub_erp.procurement_money.one_receipt"],
-        "before_cancel": "bizhub_erp.ledger_apply.guard_invoice_cancel_vat_allocations",
+        "before_cancel": ["bizhub_erp.ledger_apply.guard_invoice_cancel_vat_allocations", "bizhub_erp.subcontract_attention.reopen_finished", "bizhub_erp.ledger_apply.recount_unlinked_advances"],
     },
     "Stock Entry": {
         "before_validate": "bizhub_erp.stock_attention.settle_unit_factor",
+        "before_cancel": "bizhub_erp.subcontract_attention.reopen_finished",
         "validate": "bizhub_erp.stock_attention.validate_receipt",
         "before_submit": [
             "bizhub_erp.ledger_apply.validate_stock_entry_opening",
@@ -221,10 +231,12 @@ doc_events = {
         "before_validate": "bizhub_erp.stock_attention.settle_unit_factor",
         "before_submit": "bizhub_erp.stock_attention.validate_delivery",
         "on_submit": "bizhub_erp.subcontract_attention.bill_good_pieces",
+        "before_cancel": "bizhub_erp.ledger_apply.guard_invoice_cancel_vat_allocations",
         "on_cancel": "bizhub_erp.subcontract_attention.cancel_good_piece_bills",
         "on_change": "bizhub_erp.return_claims.delivery_changed",
     },
-    "Subcontracting Receipt": {"on_submit": "bizhub_erp.subcontract_attention.bill_good_pieces", "on_cancel": "bizhub_erp.subcontract_attention.cancel_good_piece_bills"},
+    "Subcontracting Receipt": {"on_submit": "bizhub_erp.subcontract_attention.bill_good_pieces", "on_cancel": "bizhub_erp.subcontract_attention.cancel_good_piece_bills",
+                               **dict.fromkeys(("before_submit", "before_cancel"), "bizhub_erp.subcontract_attention.reopen_finished")},
     "Notification Log": {"after_insert": "bizhub_erp.ledger_apply.remind_from_notification"},
     # 发货单提交／作废、关闭、少发结清都经原生 set_status 落到订单 on_change：当场关掉已发完行的交期关注（所有者 12-07）。
     "Sales Order": {"before_validate": "bizhub_erp.stock_attention.settle_unit_factor",

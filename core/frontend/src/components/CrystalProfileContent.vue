@@ -1,14 +1,13 @@
 <script setup lang="ts">
+import UiFold from '@/components/ui/UiFold.vue'
 import { ATTACHMENT_TAG_CONFIG, INPUT_MATERIAL_LABEL, OBJECT_PROFILE_LABELS } from '@bizhub-desktop-profile/pageConfig'
 import { readDoc } from '@/erpnext/write/nativeDocOps'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { toast, useCall, useDoc } from 'frappe-ui'
+import { Badge, Button, toast, useCall, useDoc } from 'frappe-ui'
 import ObjectHomeSection from './ObjectHomeSection.vue'
 import CrystalMovementList from './CrystalMovementList.vue'
 import ErpnextOriginals from './ErpnextOriginals.vue'
-import UiButton from './ui/UiButton.vue'
-import UiTag from './ui/UiTag.vue'
 import ReadBlock from '../erpnext/ReadBlock.vue'
 import { hasViewSource, siteToday, useLinkedDocuments, humanRemarks } from '../erpnext/documents'
 import {
@@ -253,9 +252,9 @@ watch(() => props.step, async (step) => {
   <div ref="root" class="crystal-profile">
     <div class="crystal-overview">
       <strong>{{ batchLabel(batch) }}</strong>
-      <UiTag>{{ batch.item_name }}</UiTag>
-      <UiTag v-if="batch.bizhub_crystal_size">{{ batch.bizhub_crystal_size }}</UiTag>
-      <UiTag v-if="liftScrapped">{{ liftScrapped.reason }}</UiTag>
+      <Badge>{{ batch.item_name }}</Badge>
+      <Badge v-if="batch.bizhub_crystal_size">{{ batch.bizhub_crystal_size }}</Badge>
+      <Badge v-if="liftScrapped">{{ liftScrapped.reason }}</Badge>
       <span v-if="batch.manufacturing_date">生产日期 {{ batch.manufacturing_date }}</span>
     </div>
     <p v-if="batchNote(batch)">{{ batchNote(batch) }}</p>
@@ -268,19 +267,19 @@ watch(() => props.step, async (step) => {
       <NativeDocEditPanel v-if="receipt" :doctype="receipt.move.voucher_type" :name="receipt.move.voucher_no" label="改入库单" @saved="reloadMovements" />
     </div>
     <div class="crystal-jumps" :aria-label="OBJECT_PROFILE_LABELS.jump">
-      <UiButton v-for="section in sections" :key="section.key" @click="goTo(section.key)">{{ section.label }}</UiButton>
+      <Button v-for="section in sections" :key="section.key" variant="outline" size="md" @click="goTo(section.key)">{{ section.label }}</Button>
     </div>
 
     <ObjectHomeSection id="crystal-growth" title="生长">
       <ReadBlock :reads="runs" label="生长轮次">
         <p v-if="!runs.data?.length">这个批次没有挂接生长轮次。</p>
-        <details v-for="run in runs.data" :key="run.name" :open="step === 'growth' && runs.data?.length === 1"
+        <UiFold v-for="run in runs.data" :key="run.name" :open="step === 'growth' && runs.data?.length === 1"
           @toggle="($event.target as HTMLDetailsElement).open && opened.add(run.name)">
-          <summary>
+          <template #title>
             {{ run.start_date }} · {{ run.workstation }}
             <span v-if="run.run_no && !run.run_no.startsWith('计划-')"> · {{ run.run_no }}</span>
-            <UiTag>{{ run.status }}</UiTag>
-          </summary>
+            <Badge>{{ run.status }}</Badge>
+          </template>
           <p>{{ [run.crystal_system, run.run_size, run.end_date ? `结束 ${run.end_date}` : '', run.grade,
             runWeight(run),
             run.historical_inbound_date ? `入库 ${run.historical_inbound_date}` : ''].filter(Boolean).join(' · ') }}</p>
@@ -293,8 +292,8 @@ watch(() => props.step, async (step) => {
           <NativeDocEditPanel v-if="!readonly" doctype="Production Run" :name="run.name" :label="OBJECT_PROFILE_LABELS.editRun" @saved="runs.reload()" />
           <RouterLink v-if="!readonly" :to="{ path: '/growth/current', query: { run: run.name, pane: run.crystal_system.toLowerCase() } }">{{ OBJECT_PROFILE_LABELS.runDetail }}</RouterLink>
           <ErpnextOriginals v-if="opened.has(run.name)" doctype="Production Run" :name="run.name" />
-        </details>
-        <UiButton v-if="runs.hasNextPage" :disabled="runs.loading" @click="runs.next()">加载更多轮次</UiButton>
+        </UiFold>
+        <Button v-if="runs.hasNextPage" variant="outline" size="md" :disabled="runs.loading" @click="runs.next()">加载更多轮次</Button>
       </ReadBlock>
     </ObjectHomeSection>
 
@@ -312,29 +311,29 @@ watch(() => props.step, async (step) => {
       <ReadBlock :reads="tasks" label="加工任务">
         <p v-if="!tasks.data?.length">没有挂接加工任务。</p>
         <div v-for="task in tasks.data" :key="task.name">
-          <details @toggle="($event.target as HTMLDetailsElement).open && opened.add(task.name)">
-            <summary>{{ task.business_date }} · {{ task.operation }} {{ task.operator }}</summary>
+          <UiFold @toggle="($event.target as HTMLDetailsElement).open && opened.add(task.name)">
+            <template #title>{{ task.business_date }} · {{ task.operation }} {{ task.operator }}</template>
             <p>{{ [task.spec, requirementLabels.get(task.requirement_kind || ''), task.target_thickness_mm ? `厚 ${task.target_thickness_mm} 毫米` : '',
               seedWords(task),
               humanRemarks(task.remarks), humanRemarks(task.source_detail)].filter(Boolean).join(' · ') }}</p>
-            <UiButton v-if="!readonly && task.requirement_kind === 'seed_cut' && pendingSeedTasks.has(task.name)" :disabled="registering" @click="registerOutput(task)">登记完工条数</UiButton>
+            <Button v-if="!readonly && task.requirement_kind === 'seed_cut' && pendingSeedTasks.has(task.name)" variant="outline" size="md" :disabled="registering" @click="registerOutput(task)">登记完工条数</Button>
             <NativeDocEditPanel view :readonly="readonly" doctype="Processing Task" :name="task.name" label="查看加工任务" @saved="tasks.reload(); moves.reload()" />
             <ErpnextOriginals v-if="opened.has(task.name)" doctype="Processing Task" :name="task.name" />
-          </details>
+          </UiFold>
           <NativeDocEditPanel v-if="!readonly" doctype="Processing Task" :name="task.name" label="改工序记录" @saved="tasks.reload(); moves.reload()" />
         </div>
-        <UiButton v-if="tasks.hasNextPage" :disabled="tasks.loading" @click="tasks.next()">加载更多加工任务</UiButton>
+        <Button v-if="tasks.hasNextPage" variant="outline" size="md" :disabled="tasks.loading" @click="tasks.next()">加载更多加工任务</Button>
       </ReadBlock>
       <ReadBlock :reads="cutReads" label="出片记录">
         <p v-if="!cutSummary.cuts.length">没有挂接出片记录。</p>
         <p v-else>切了 {{ cutSummary.cuts.length }} 次 · 合计 {{ cutSummary.totals.map((total) => `${total.item} ${fmtNumber(total.qty, 3)} ${total.uom}`).join('，') }}</p>
         <div v-for="{ entry, rows, order } in cutSummary.cuts" :key="entry.name">
-          <details :open="cutSummary.cuts.length <= 3" @toggle="($event.target as HTMLDetailsElement).open && opened.add(entry.name)">
-            <summary>第 {{ order }} 次 · {{ entry.posting_date }} · {{ rows.map((row) => `${row.item_name} ${fmtNumber(Number(row.qty), 3)} ${row.uom}`).join('，') }}{{ entry.bizhub_stock_operator ? ` · 出片 ${entry.bizhub_stock_operator}` : '' }}</summary>
+          <UiFold :open="cutSummary.cuts.length <= 3" @toggle="($event.target as HTMLDetailsElement).open && opened.add(entry.name)">
+            <template #title>第 {{ order }} 次 · {{ entry.posting_date }} · {{ rows.map((row) => `${row.item_name} ${fmtNumber(Number(row.qty), 3)} ${row.uom}`).join('，') }}{{ entry.bizhub_stock_operator ? ` · 出片 ${entry.bizhub_stock_operator}` : '' }}</template>
             <ul class="timeline"><li v-for="row in rows" :key="row.name">{{ row.item_name }} · {{ fmtNumber(Number(row.qty), 3) }} {{ row.uom }} · {{ originWarehouseLabel(row.t_warehouse || '') }}</li></ul>
             <NativeDocEditPanel view :readonly="readonly" doctype="Stock Entry" :name="entry.name" label="查看出片凭证" @saved="reloadMovements" />
             <ErpnextOriginals v-if="opened.has(entry.name)" doctype="Stock Entry" :name="entry.name" />
-          </details>
+          </UiFold>
           <NativeDocEditPanel v-if="!readonly" doctype="Stock Entry" :name="entry.name" label="改切割片数" @saved="reloadMovements" />
         </div>
       </ReadBlock>
@@ -383,8 +382,7 @@ watch(() => props.step, async (step) => {
 <style scoped>
 .crystal-overview, .crystal-jumps { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-3); margin-block: var(--ds-space-3); }
 .crystal-jumps { gap: var(--ds-space-2); }
-details { padding-block: var(--ds-space-2); border-bottom: 1px solid var(--ds-line); }
-summary { cursor: pointer; }
+details { border-bottom: 1px solid var(--ds-line); }
 .timeline { padding-left: 0; list-style: none; }
 .timeline small { display: block; color: var(--ds-secondary); }
 .timeline time { color: var(--ds-secondary); margin-right: var(--ds-space-2); }

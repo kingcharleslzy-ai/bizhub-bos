@@ -48,9 +48,9 @@ _MAIL_HOSTS = {"163.com": "imap.163.com", "126.com": "imap.126.com", "yeah.net":
 
 
 def _chat_only(key: str) -> bool:
-    """接了这家还读不了单：这家没有登记会看图的型号（会不会看图只在型号表里记），也没接别家会看图的。"""
+    """接了这家还读不了单：它默认给的型号看不了图，也没接别家会看图的。DeepSeek 默认是 V4 Pro，会看图的 V4.1 Flash 要自己到“助手”里选。"""
     return (saved_keys.KEY_PROVIDERS[key].group == "model" and not routing.model_ready(routing.GENERIC_READER)
-            and not (settings.other_model_vision if key == "other" else any(spec.vision for spec in routing.MODELS if spec.channel_id == key)))
+            and not (settings.other_model_vision if key == "other" else key == "kimi"))
 
 
 def list_keys() -> list[dict[str, Any]]:
@@ -80,6 +80,8 @@ async def save_key(key: str, submitted: Any, *, erp: Any, actor: str) -> str:
     """返回存好后要告诉管理员的一句话；不能存的抛 ``ValueError``，原因可直接给人看。"""
     if key == "mail":
         return await _save_mailbox(submitted, erp=erp, actor=actor)
+    if key == "lemon_invoice":
+        return await _tax_fetch(erp, "save", payload=json.dumps(submitted if isinstance(submitted, dict) else {}))
     provider = _editable(key)
     values = []
     for place, (name, label) in enumerate(provider.fields):
@@ -109,6 +111,8 @@ async def save_key(key: str, submitted: Any, *, erp: Any, actor: str) -> str:
 
 async def remove_key(key: str, *, erp: Any) -> str:
     """停用一家大模型：钥匙从账本里删掉。收件的停用只是暂停（见收件开关），钥匙留着，随时能再打开。"""
+    if key == "lemon_invoice":
+        return await _tax_fetch(erp, "remove")
     provider = _editable(key)
     if provider.group != "model":
         raise ValueError("没有这一项")
@@ -124,6 +128,8 @@ async def test_key(key: str, name: str, *, erp: Any) -> str:
     if key == "mail":
         await _login_mailbox(erp, name)
         return "通了：账本刚登录过这个邮箱，新来的带附件的邮件会自动读单"
+    if key == "lemon_invoice":
+        return await _tax_fetch(erp, "pull_bank" if name == "bank" else "save")
     provider = saved_keys.KEY_PROVIDERS.get(key)
     entry = settings.ledger_key(key) if provider else {}
     if provider is None or not entry and not settings.key_on_server(key):
@@ -260,6 +266,13 @@ async def _login_mailbox(erp: Any, name: str, values: dict[str, Any] | None = No
                          f"要重新生成）；再看网页邮箱里有没有打开 IMAP 收信，只打开 POP3 不行。邮箱那头的原话：{refusal_text(exc)[:160]}") from None
 
 
+async def _tax_fetch(erp: Any, action: str, **values: Any) -> str:
+    # 复用外层 _key_ledger 的权限、断线和业务拒绝处理。
+    message = await erp.call(f"bizhub_erp.tax_fetch.{action}", **values)
+    await _reload()
+    return str(message)
+
+
 async def _ask_wecom(name: str, *args: str) -> Any:
     from backend.modules.platform.source_ingress.public import wecom_archive_receiver
 
@@ -274,7 +287,7 @@ def _editable(key: str) -> saved_keys.KeyProvider:
     if provider is None:
         raise ValueError("没有这一项")
     if (settings.key_on_server(key) and not settings.ledger_key(key)
-            or key == "wecom_archive" and not settings.generic_runtime):
+            or key == "wecom_archive" and not settings.erpnext_ingress_user):
         raise ValueError(f"{provider.label}的钥匙写在服务器配置里，要在服务器上改")
     return provider
 

@@ -5,7 +5,6 @@ import './styles/official-ui.css'
 import { createApp } from 'vue'
 
 import App from './App.vue'
-import EmptyState from './components/EmptyState.vue'
 import './styles/fonts.css'
 import '@fontsource-variable/noto-sans-sc'
 import './styles/tokens.css'
@@ -57,7 +56,6 @@ function blockOuterPinchZoom(event: Event) {
 document.addEventListener('gesturestart', blockOuterPinchZoom, { passive: false })
 document.addEventListener('gesturechange', blockOuterPinchZoom, { passive: false })
 
-app.component('EmptyState', EmptyState)
 app.use(router)
 setupPerformanceTelemetry(router)
 setupPwaLifecycle()

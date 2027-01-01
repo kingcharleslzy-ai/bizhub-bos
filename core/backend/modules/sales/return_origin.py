@@ -256,7 +256,7 @@ async def read_origins(ledger, *, customer, item_codes, stock_unit, before, need
                 # 实测克重与原发货克重差值超过容差（默认 1.0g，偏轻或偏重均停下）：不静默入账，交上层转值班台问人（#4130）。
                 return []
             measured_weight = Decimal(str(needed))
-        elif remaining is None or (physical and (remaining < needed or
+        elif remaining is None or (physical and (remaining <= 0 or remaining < needed or
                                                  (crystal_id or customer_shipment_no) and returned > 0)):
             # An unavailable identity match cannot disambiguate an otherwise
             # identical line. A slice query without crystal evidence can skip it.
@@ -303,24 +303,6 @@ async def read_origins(ledger, *, customer, item_codes, stock_unit, before, need
                                           row["name"], row["detail_name"]), reverse=True)
 
 
-def stock_return_fields(origin):
-    """Carry the verified original line, batch, unit rate and linked invoices into posting."""
-    fields = {
-        "return_origin": origin["return_origin"],
-        "return_item_code": origin["item_code"], "return_batch": origin["batch_no"],
-        "return_source_warehouse": origin["warehouse"],
-        "return_rate": (str(Decimal(str(origin["rate"])) / Decimal(str(origin["conversion_factor"])))
-                        if origin.get("rate") is not None else None),
-        "return_invoice_lines": origin["invoice_lines"], "return_reference_notes": origin["reference_notes"],
-    }
-    if origin.get("booked_weight_g") is not None:
-        # 容差内（<=1g）按原发货克重记退货入库，单据备注已记实测克重（所有者 2026-12-10 拍板，#4130）。
-        fields["weight_g"] = str(origin["booked_weight_g"])
-        if origin.get("measured_weight_g") is not None:
-            fields["measured_weight_g"] = str(origin["measured_weight_g"])
-    return fields
-
-
 def case_claim_conflict(candidates, *, switching_to_physical):
     """An item may claim one outgoing line; switching an existing deduction is an explicit case action."""
     if len(candidates) != 1:
@@ -335,4 +317,34 @@ def case_claim_conflict(candidates, *, switching_to_physical):
     return None
 
 
-__all__ = ["read_origins", "returned_quantity"]
+async def own_returns(ledger, message_id) -> set[str]:
+    """这条消息自己记过的退货单和红字。同一条消息再读一遍时先把它们放开：退完了的那行没有余量，不放开就认不回原来那张。"""
+    return {row["name"] for doctype in ("Delivery Note", "Sales Invoice") for row in await ledger.erp.list(doctype, fields=["name"], live=True, filters=[
+        ["docstatus", "=", 1], ["is_return", "=", 1], ["bizhub_source_message", "=", str(message_id)]])} if message_id else set()
+
+
+async def available_origins(ledger, *, customer, customer_known, codes, unit, reference, return_date, needed,
+                            tracking, date_hint, batch_no, invoice_name, message_id=None):
+    """按件退的货：这家、这些规格还接得住这么多的原发货行。"""
+    delivery_names = ()
+    if tracking:
+        delivery_names = {row["name"] for row in await ledger.delivery_waybills([tracking])
+                          if row.get("customer") == customer and not row.get("is_return")}
+        if not delivery_names:
+            return [], "return_origin_missing"
+        if reference and reference["doctype"] == "Delivery Note" and reference["name"] not in delivery_names:
+            return [], "return_origin_missing"
+    if not codes or not customer_known:
+        return [], "return_origin_missing"
+    rows = await read_origins(ledger, customer=customer, item_codes=codes, stock_unit=unit, before=return_date, delivery_names=delivery_names,
+                              date_hint=date_hint, batch_no=batch_no, needed=needed, reference=reference, excluded=await own_returns(ledger, message_id))
+    if tracking:
+        rows = [row for row in rows if row["doctype"] == "Delivery Note" and row["name"] in delivery_names]
+    if invoice_name:
+        rows = [row for row in rows if any(invoice["name"] == invoice_name for invoice in row["invoice_lines"])]
+        for row in rows:
+            row["invoice_lines"] = [invoice for invoice in row["invoice_lines"] if invoice["name"] == invoice_name]
+    return rows, None if len(rows) == 1 else ("return_origin_ambiguous" if rows else "return_origin_missing")
+
+
+__all__ = ["available_origins", "own_returns", "read_origins", "returned_quantity"]

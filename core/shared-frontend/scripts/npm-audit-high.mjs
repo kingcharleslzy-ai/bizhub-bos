@@ -1,15 +1,10 @@
 // 前端依赖审计：照 `npm audit --audit-level=high` 拦高危和严重，只放过下面登记的告警，过了到期日自动不再放过。
 // 在要审计的前端目录（frontend）里运行：node ../shared-frontend/scripts/npm-audit-high.mjs
-// 登记在 handover tasks-20261117/transitional-removal-list.md；上游发了修好的版本、几份锁刷新后，删掉那一行。
+// 登记在 handover tasks-20261117/transitional-removal-list.md；上游发了修好的版本、锁刷新后，删掉那一行。
 import { execFileSync } from 'node:child_process'
 
-const ALLOWED = {
-  // picomatch ≤4.0.7 全部受影响、还没有修好的版本；只在构建工具里匹配我们自己写的路径规则，碰不到用户输入。
-  'GHSA-fc5q-39xc-vjpf': '2026-12-31',
-  // ws <8.23.0 的内存耗尽告警：上游 engine.io-client（12-01 最新 6.6.8）钉 ~8.21.0，锁内升不上去；
-  // ws 只在 socket.io-client 的 Node 传输里用，浏览器走原生 WebSocket，不进生产包。上游放开后删这行。
-  'GHSA-37g9-w4hg-h9qr': '2026-12-31',
-}
+// 写法：'GHSA-编号': '到期日'，上面一行写清为什么碰不到。现在一条都没有。
+const ALLOWED = {}
 
 let raw
 try {

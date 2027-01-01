@@ -1,17 +1,17 @@
 <script setup lang="ts">
+import { Badge, Button, Combobox, Select, TabButtons } from 'frappe-ui'
+import { returnFocus } from '@/utils/returnFocus'
+import { tagTheme, type TagMeaning } from '@/components/ui/tagMeaning'
 import UiDateField from '@/components/ui/UiDateField.vue'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DataView from '../components/DataView.vue'
 import MonthFoldList from '../components/MonthFoldList.vue'
-import UiButton from '../components/ui/UiButton.vue'
 import UiDetailPanel from '../components/ui/UiDetailPanel.vue'
 import UiFilterBar, { type AppliedFilter } from '@/components/ui/UiFilterBar.vue'
 import UiSearchToggle from '@/components/ui/UiSearchToggle.vue'
 import UiPageHeader from '../components/ui/UiPageHeader.vue'
 import UiStatRow from '../components/ui/UiStatRow.vue'
-import UiTabs from '../components/ui/UiTabs.vue'
-import UiTag from '../components/ui/UiTag.vue'
 import { groupByMonth } from '../composables/useMonthFold'
 import type { PresentSpec } from '../dataView'
 import ReadBlock from '../erpnext/ReadBlock.vue'
@@ -61,7 +61,7 @@ const businessLabels = computed(() =>
     .sort((a, b) => a[1].localeCompare(b[1], 'zh-CN')))
 
 const stateTabs = computed(() => VAT_MATCH_STATES.map((item) => ({
-  key: item.key,
+  value: item.key,
   label: item.label,
   count: vatReady.value
     ? allRows.value.filter((row) => !item.value || row.matchState === item.value).length
@@ -92,15 +92,15 @@ const rows = computed(() => allRows.value
 const monthly = computed(() => groupByMonth(rows.value, (row) => row.posting_date))
 const total = (group: { grand_total: number }[]) => group.reduce((sum, row) => sum + Number(row.grand_total), 0)
 const spec: PresentSpec = { spec_version: 1, kind: 'table', title: '', columns: [
-  { field: 'posting_date', label: '开票日期', format: 'date', width: '92px' },
-  { field: 'event', label: '发票', width: '76px' },
-  { field: 'payer_entity', label: '我方主体' },
+  { field: 'posting_date', label: '开票日期', format: 'date', width: '68px' },
+  { field: 'event', label: '发票', width: '68px' },
+  { field: 'payer_entity', label: '我方主体', width: '12.5%' },
   { field: 'party_name', label: '客户' },
-  { field: 'invoice_type', label: '票种', width: '128px' },
-  { field: 'business_label', label: '业务标签' },
-  { field: 'grand_total', label: '价税合计', format: 'decimal2', width: '112px' },
-  { field: 'match', label: '挂接状态', width: '84px' },
-  { field: 'original', label: '原件', width: '80px' },
+  { field: 'invoice_type', label: '票种', width: '162px' },
+  { field: 'business_label', label: '业务标签', width: '68px' },
+  { field: 'grand_total', label: '价税合计', format: 'decimal2', width: '104px' },
+  { field: 'match', label: '挂接状态', width: '80px' },
+  { field: 'original', label: '原件', width: '56px' },
 ] }
 const active = ref<{ doctype: SalesDocType; name: string }>()
 const trail = ref<{ doctype: SalesDocType; name: string }[]>([])
@@ -122,7 +122,7 @@ function refresh() {
   void vat.value?.reload()
   void files.value?.reload()
 }
-function filter(key: string, value: string) {
+function filter(key: string, value?: string | number | null) {
   void router.replace({ query: { ...route.query, ...(key === 'year' ? { day: undefined } : {}), [key]: value || undefined } })
 }
 function clearFilters() {
@@ -147,7 +147,7 @@ function clearFilters() {
   <div class="desktop-sales-page">
     <UiPageHeader title="销项发票">
       <template #actions>
-        <UiButton v-if="erpnextBoot?.bizhub_page_write" variant="primary" @click="registering = true">登记发票</UiButton>
+        <Button v-if="erpnextBoot?.bizhub_page_write" variant="solid" size="md" @click="registering = true">登记发票</Button>
       </template>
     </UiPageHeader>
     <UiStatRow v-if="vatReady" label="发票汇总" class="desktop-sales-strip">
@@ -160,46 +160,31 @@ function clearFilters() {
     <UiFilterBar label="发票筛选" :applied="appliedFilters" :more-count="appliedFilters.length" :clearable="filterActive" refresh
       :refreshing="Boolean(vat?.loading)" @remove="filter($event, '')" @clear="clearFilters" @refresh="refresh">
       <template #lead>
-        <UiTabs :tabs="stateTabs" :model-value="activeState || 'all'" aria-label="挂接状态"
-          @update:model-value="filter('state', $event === 'all' ? '' : $event)" />
+        <TabButtons :options="stateTabs" :model-value="activeState || 'all'" aria-label="挂接状态"
+          @update:model-value="filter('state', $event === 'all' ? '' : $event)"><template #suffix="{ button }">{{ button.count }}</template></TabButtons>
         <UiSearchToggle v-model="query" label="搜索发票" placeholder="搜索税票号、客户、税号或票面商品" :applied="String(route.query.q || '')"
           @submit="filter('q', query.trim())" @clear="query = ''; filter('q', '')" />
       </template>
-      <select :value="String(route.query.party || '')" aria-label="客户" @change="filter('party', ($event.target as HTMLSelectElement).value)">
-        <option value="">全部客户</option><option v-for="item in options('party_name')" :key="item">{{ item }}</option>
-      </select>
+      <Combobox trigger="button" @update:open="returnFocus" size="md" variant="outline" :options="[{ value: '', label: '全部客户' }, ...options('party_name')]" :model-value="String(route.query.party || '')"
+        aria-label="客户" placeholder="客户" empty-text="没有这家" @update:model-value="filter('party', $event)" />
       <template #more>
-        <label>票的状态
-          <select :value="String(route.query.status || '')" @change="filter('status', ($event.target as HTMLSelectElement).value)">
-            <option value="">全部票状态</option><option v-for="item in options('invoice_status')" :key="item">{{ item }}</option>
-          </select>
-        </label>
-        <label>公司
-          <select :value="String(route.query.entity || '')" @change="filter('entity', ($event.target as HTMLSelectElement).value)">
-            <option value="">全部公司</option><option v-for="item in options('payer_entity')" :key="item">{{ item }}</option>
-          </select>
-        </label>
-        <label>发票标签
-          <select :value="String(route.query.tag || '')" @change="filter('tag', ($event.target as HTMLSelectElement).value)">
-            <option value="">全部标签</option><option value="red">红字票</option><option v-for="item in options('invoice_type')" :key="item">{{ item }}</option>
-          </select>
-        </label>
-        <label>业务标签
-          <select :value="activeLabel" @change="filter('label', ($event.target as HTMLSelectElement).value)">
-            <option value="">全部业务标签</option><option v-for="[code, text] in businessLabels" :key="code" :value="code">{{ text }}</option>
-          </select>
-        </label>
+        <Select size="md" variant="outline" label="票的状态" :model-value="String(route.query.status || '')" placeholder="全部票状态" @update:model-value="filter('status', $event)"
+          :options="[{ value: '', label: '全部票状态' }, ...options('invoice_status')]" />
+        <Select size="md" variant="outline" label="公司" :model-value="String(route.query.entity || '')" placeholder="全部公司" @update:model-value="filter('entity', $event)"
+          :options="[{ value: '', label: '全部公司' }, ...options('payer_entity')]" />
+        <Select size="md" variant="outline" label="发票标签" :model-value="String(route.query.tag || '')" placeholder="全部标签" @update:model-value="filter('tag', $event)"
+          :options="[{ value: '', label: '全部标签' }, { value: 'red', label: '红字票' }, ...options('invoice_type')]" />
+        <Select size="md" variant="outline" label="业务标签" :model-value="activeLabel" placeholder="全部业务标签" @update:model-value="filter('label', $event)"
+          :options="[{ value: '', label: '全部业务标签' }, ...businessLabels.map(([value, label]) => ({ value, label }))]" />
       </template>
       <template #end>
-        <select :value="year" aria-label="年份" @change="filter('year', ($event.target as HTMLSelectElement).value)">
-          <option v-for="item in years" :key="item" :value="item">{{ item }} 年</option>
-        </select>
+        <Select size="md" variant="outline" :options="years.map((item) => ({ value: item, label: `${item} 年` }))" :model-value="year" aria-label="年份" @update:model-value="filter('year', $event)" />
         <UiDateField :model-value="String(route.query.day || '')" :min="yearRange(year)[0]" :max="yearRange(year)[1]" aria-label="查看某天"
           @change="filter('day', ($event.target as HTMLInputElement).value)" compact />
       </template>
     </UiFilterBar>
     <ReadBlock :reads="files || {}" label="发票原件状态">
-      <UiButton v-if="files?.hasNextPage" variant="link" :disabled="files.loading" @click="files.next()">读取更多原件状态</UiButton>
+      <Button v-if="files?.hasNextPage" variant="ghost" size="xs" :disabled="files.loading" @click="files.next()">读取更多原件状态</Button>
     </ReadBlock>
     <ReadBlock :reads="vat || {}" label="销项发票">
       <section v-if="vatReady" class="desktop-sales-card">
@@ -207,20 +192,20 @@ function clearFilters() {
           <template #summary="{ group }">· {{ group.rows.length }} 张 · {{ money(total(group.rows)) }}</template>
           <template #month="{ group }">
             <DataView :spec="spec" :rows="group.rows" :row-key="row => String(row.name)" :row-clickable="() => true" compact @row-activate="open('VAT Invoice', String($event.name))">
-              <template #cell-invoice_type="{ row }"><UiTag v-if="row.invoice_type || row.invoice_status" meaning="info">{{ [row.invoice_type, row.invoice_status].filter(Boolean).join(' · ') }}</UiTag></template>
+              <template #cell-invoice_type="{ row }"><Badge v-if="row.invoice_type || row.invoice_status">{{ [row.invoice_type, row.invoice_status].filter(Boolean).join(' · ') }}</Badge></template>
               <template #cell-business_label="{ row }"><span class="desktop-sales-note">{{ row.business_label || '—' }}</span></template>
-              <template #cell-match="{ row }"><UiTag :meaning="row.matchMeaning" quiet>{{ row.match }}</UiTag></template>
+              <template #cell-match="{ row }"><Badge :theme="tagTheme[row.matchMeaning as TagMeaning]" variant="ghost">{{ row.match }}</Badge></template>
               <template #cell-grand_total="{ row }"><span :class="{ 'desktop-sales-error': row.is_return && row.matchState !== 'offset' }">{{ money(Number(row.grand_total)) }}</span></template>
             </DataView>
           </template>
         </MonthFoldList>
-        <UiButton v-if="vat?.hasNextPage" :disabled="vat.loading" @click="vat.next()">读取更多发票</UiButton>
+        <Button v-if="vat?.hasNextPage" variant="outline" size="md" :disabled="vat.loading" @click="vat.next()">读取更多发票</Button>
       </section>
     </ReadBlock>
     <UiDetailPanel :open="Boolean(active || registering)" :title="registering ? '登记销项发票' : active ? salesDocLabel[active.doctype] : '发票详情'" @close="close">
       <div v-if="registering" class="desktop-sales-detail"><VatDocumentForm direction="销项" @close="close" @saved="refresh" /></div>
       <template v-else-if="active">
-        <UiButton v-if="trail.length" variant="link" @click="active = trail.pop()">返回上一张</UiButton>
+        <Button v-if="trail.length" variant="ghost" size="xs" @click="active = trail.pop()">返回上一张</Button>
         <SalesDocumentDetail :key="active.doctype + ':' + active.name" :doctype="active.doctype" :name="active.name"
           :vat-summary="active.doctype === 'VAT Invoice' ? vat?.byName.get(active.name) : undefined"
           @open="open" @saved="refresh" />

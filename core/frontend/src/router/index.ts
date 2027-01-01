@@ -1,4 +1,5 @@
-import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { ref } from 'vue'
+import { createRouter, createWebHistory, loadRouteLocation, type RouteRecordRaw } from 'vue-router'
 import { rememberFailedPath, scheduleAutomaticReload } from '../loadRecovery'
 import {
   canAccessPath,
@@ -108,7 +109,7 @@ function appRoutes(): RouteRecordRaw[] {
       path: '/access-denied',
       name: 'access-denied',
       component: NotFoundView,
-      props: () => ({ status: 403, landing: landingPath() }),
+      props: to => ({ status: 403, landing: landingPath(), closed: to.query.closed === '1' }),
     },
     {
       path: '/',
@@ -457,7 +458,34 @@ const router = createRouter({
   routes: withCustomizeFrame(withMobileFrame(resolveDesktopRoutes(appRoutes()))),
 })
 
+// 正要去的那一页：点下就记上，页面代码还在下载时菜单和页签先亮过去，不让人以为没点着。
+export const headingTo = ref('')
+
+// 菜单上各页的代码趁空一页一页先取好，头一次点开不用再等下载；鼠标移上去、手指按下的那页马上取。
+// 没取到不报错，真点进去时照常再取。
+const preloaded = new Set<string>()
+let preloading = Promise.resolve()
+function loadPage(path: string) {
+  return loadRouteLocation(router.resolve(path)).then(() => undefined, () => { preloaded.delete(path) })
+}
+export function preloadPage(path: string) {
+  preloaded.add(path)
+  void loadPage(path)
+}
+export function preloadPages(paths: string[]) {
+  if ((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData) return
+  for (const path of paths) {
+    if (preloaded.has(path)) continue
+    preloaded.add(path)
+    preloading = preloading
+      .then(() => new Promise<void>((resolve) => { (window.requestIdleCallback ?? window.setTimeout)(() => resolve()) }))
+      .then(() => loadPage(path))
+  }
+}
+
+router.afterEach(() => { headingTo.value = '' })
 router.onError((error, to) => {
+  headingTo.value = ''
   console.error('Router navigation failed', error)
   if (to.name === 'app-error') return
   if (scheduleAutomaticReload(error)) return
@@ -470,6 +498,7 @@ router.onError((error, to) => {
 })
 
 router.beforeEach(async (to, from) => {
+  headingTo.value = to.path
   if (to.name === 'dashboard-marvis' && window.innerWidth > 900 && !isBizHubDesktopShell() && !getNativeBridge()
     && (navigator.maxTouchPoints > 0 || window.matchMedia('(pointer: coarse)').matches)) {
     selectControlRoomProduct()
@@ -501,12 +530,14 @@ router.beforeEach(async (to, from) => {
     window.location.replace(desk)
     return false
   }
-  if (to.name === 'not-found') {
-    if (desktopDeskRole() && deskReturnPath('/desk' + to.path)) return true
-    return landingPath(preferred) || '/access-denied'
-  }
+  // 地址写错就停在“页面不存在”上说清楚，由人自己点回首页，不悄悄换成别的页。
+  if (to.name === 'not-found') return true
   if (home) return { path: landingPath(preferred) || '/access-denied', query: to.query, hash: to.hash }
-  if (to.name === 'login') return safeLoginReturnPath(to.query.returnTo) || landingPath(preferred) || true
+  if (to.name === 'login') {
+    // 换了账号登录，上一个人停的那页这个账号开不了，或那页已经没了：回自己的首页。
+    const back = safeLoginReturnPath(to.query.returnTo)
+    return back && router.resolve(back).name !== 'not-found' && canAccessPath(router.resolve(back).path) ? back : landingPath(preferred) || true
+  }
   if (to.name === 'settings') {
     // 连接器搬到“定制”了；在别的页里点设置只开小窗口、不离开那一页，直接打开地址才是整页。
     if (to.query.tab === 'connectors' && canAccessPath('/customize/connectors')) return '/customize/connectors'
@@ -515,12 +546,12 @@ router.beforeEach(async (to, from) => {
       return false
     }
   }
-  if (!canExposePathOnCurrentSurface(to.path)) return landingPath(preferred) || '/access-denied'
+  if (!canExposePathOnCurrentSurface(to.path)) return { name: 'access-denied', query: { closed: '1' } }
   // “定制”四个页签手机上也能直接看，旧的智能助手地址也就照常跳过去。
   if (preferred === '/mobile' && !to.path.startsWith('/mobile') && !to.path.startsWith('/customize/') && to.name !== 'settings' && to.name !== 'dashboard-marvis' && to.name !== 'ai-patrol' && to.name !== 'messages-inbox') {
     return mobileProductTarget(to.path, to.query)
   }
-  return canAccessPath(to.path) || landingPath(preferred) || '/access-denied'
+  return canAccessPath(to.path) || { name: 'access-denied' }
 })
 
 export default router

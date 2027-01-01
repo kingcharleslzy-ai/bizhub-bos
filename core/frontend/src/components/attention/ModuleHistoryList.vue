@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 模块历史异常列表（?history=<模块>）：读统一异常清单里已结束的记录，分页看原因与消除依据。
 // 各模块页（销售、采购、库存、运行预警……）和大屏共用这一份。
+import { Button } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { useReadResource } from '@bizhub-shared/composables/useReadResource'
@@ -49,7 +50,7 @@ watch(() => historyModule.value?.module, () => { offset.value = 0 })
   <section v-if="historyModule" class="anomaly-history" aria-label="模块历史异常">
     <header class="history-header">
       <div><h1>{{ historyModule.label }}历史异常</h1><p>查看已记录的异常原因与消除依据；被替代、过期和取消关注的记录分别标明。</p></div>
-      <RouterLink :to="historyModule.path" class="history-button">返回当前模块</RouterLink>
+      <Button variant="outline" size="md" :route="historyModule.path">返回当前模块</Button>
     </header>
     <div v-if="historyLoading" class="history-state" role="status">正在读取历史异常…</div>
     <template v-else>
@@ -63,9 +64,9 @@ watch(() => historyModule.value?.module, () => { offset.value = 0 })
         </dl>
       </article>
       <nav v-if="rows.length || offset" class="history-pages" aria-label="历史异常分页">
-        <button class="history-button" :disabled="offset === 0" @click="load(offset - pageSize)">上一页</button>
+        <Button variant="outline" size="md" :disabled="offset === 0" @click="load(offset - pageSize)">上一页</Button>
         <span>第 {{ Math.floor(offset / pageSize) + 1 }} 页</span>
-        <button class="history-button" :disabled="!hasMore" @click="load(offset + pageSize)">下一页</button>
+        <Button variant="outline" size="md" :disabled="!hasMore" @click="load(offset + pageSize)">下一页</Button>
       </nav>
     </template>
   </section>
@@ -79,8 +80,6 @@ h1 { font-size: 26px; margin: 0 0 8px; }
 h2 { font-size: 16px; margin: 0; }
 .history-header p, .history-time, .history-pages { color: var(--ds-muted); font-size: 13px; }
 .history-header p { margin: 0; }
-.history-button { font: inherit; font-size: 13px; color: inherit; text-decoration: none; background: var(--ds-card); border: 1px solid var(--ds-line-strong); border-radius: 6px; padding: 8px 12px; cursor: pointer; white-space: nowrap; }
-.history-button:disabled { opacity: .4; cursor: default; }
 .history-record, .history-state { background: var(--ds-card); border: 1px solid var(--ds-line); border-radius: 8px; padding: 18px; margin-bottom: 12px; }
 .history-status { background: var(--ds-card-soft); font-size: 12px; padding: 4px 8px; border-radius: 4px; flex-shrink: 0; }
 dl { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; font-size: 14px; line-height: 1.65; margin-bottom: 0; }

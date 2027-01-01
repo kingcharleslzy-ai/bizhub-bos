@@ -28,6 +28,7 @@ from .business_agent_source_cluster_service import (
     TERMINAL_CLUSTER_STATUSES,
     latest_source_technical_failures,
 )
+from .source_contract import same_originals
 from .source_journal import SOURCE_TECHNICAL_FAILURE_STATUSES
 from .business_agent_registry import REVIEW_VERSION, stable_json
 from .business_agent_terminal_state_service import (
@@ -251,20 +252,21 @@ async def _load_complete_cluster_messages(
     if (
         current_manifest.agent_name != cluster.agent_name
         or current_manifest.scope != cluster.source_scope
-        or current_manifest.cluster_id != cluster.cluster_id
-        or current_manifest.manifest_hash != cluster.manifest_hash
         or list(current_manifest.source_refs)
         != [str(member.source_ref) for member in members]
-        or len(current_manifest.parts)
-        != int(cluster.expected_part_count or 0)
     ):
         raise ValueError("current sources do not match persisted cluster manifest")
-    if any(
-        current_manifest.source_sha256(str(member.source_ref))
-        != str(member.source_sha256)
-        for member in members
-    ):
-        raise ValueError("current source hash does not match persisted member")
+    if (
+        current_manifest.cluster_id != cluster.cluster_id
+        or current_manifest.manifest_hash != cluster.manifest_hash
+        or len(current_manifest.parts) != int(cluster.expected_part_count or 0)
+        or any(
+            current_manifest.source_sha256(str(member.source_ref))
+            != str(member.source_sha256)
+            for member in members
+        )
+    ) and not same_originals(_payload, current_manifest.to_persisted_payload()):
+        raise ValueError("current sources do not match persisted cluster manifest")
     return messages, members
 
 

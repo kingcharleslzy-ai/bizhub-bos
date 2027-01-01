@@ -1,11 +1,10 @@
 <script setup lang="ts">
 // 总监主动发的微信（原“运行预警 · 微信推送”页）：一件事一行（主、备微信合并，同一天同类确认合并），按天折叠，
 // 可按类型看；点一行就地展开发到哪、几点发的，微信原文和发送出错记录收在“更多依据”。
+import { Badge, Button, TabButtons } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import { ChevronRight } from '@lucide/vue'
-import UiButton from '../ui/UiButton.vue'
 import UiFold from '../ui/UiFold.vue'
-import UiTabs from '../ui/UiTabs.vue'
-import UiTag from '../ui/UiTag.vue'
 import type { OpsBoard } from './opsBoard'
 
 const props = defineProps<{ board: OpsBoard }>()
@@ -19,8 +18,8 @@ function toggle(key: string) {
 <template>
   <div class="push">
     <div class="push__bar">
-      <UiTabs :tabs="board.TYPE_TABS" :model-value="board.typeFilter.value" aria-label="推送类型" @update:model-value="(key: string) => emit('type', key)" />
-      <UiButton variant="link" @click="board.reloadPush">刷新</UiButton>
+      <TabButtons :options="board.TYPE_TABS" :model-value="board.typeFilter.value" aria-label="推送类型" @update:model-value="(key: string) => emit('type', key)" />
+      <Button variant="ghost" size="xs" @click="board.reloadPush">刷新</Button>
     </div>
     <p v-if="board.wechatRecords.value?.error" class="push__muted">推送记录读取失败，稍后再试。</p>
     <p v-if="board.pushLoading.value" class="push__muted">正在读取</p>
@@ -35,7 +34,7 @@ function toggle(key: string) {
         <div v-for="item in entry.items" :key="item.key" class="push__item" :class="{ 'is-open': board.selectedKey.value === item.key }">
           <button type="button" class="push__row" :aria-expanded="board.selectedKey.value === item.key" @click="toggle(item.key)">
             <span class="push__time">{{ board.hm(item.time) }}<small v-if="board.pushTimeEnd(item)">～{{ board.pushTimeEnd(item) }}</small></span>
-            <UiTag :meaning="item.meaning">{{ item.tag }}</UiTag>
+            <Badge :theme="tagTheme[item.meaning]">{{ item.tag }}</Badge>
             <span class="push__text">
               {{ item.text }}
               <span v-if="item.muted" class="push__muted-inline">· {{ item.muted }}</span>
@@ -46,7 +45,7 @@ function toggle(key: string) {
             <p class="push__kicker">{{ board.pushSubtitle(item) }}</p>
             <p v-if="item.muted">{{ item.muted }}。</p>
             <p v-for="(line, index) in board.channelSummary(item)" :key="index">{{ line }}。</p>
-            <div v-if="item.jump" class="push__jump"><UiButton :to="item.jump.to">{{ item.jump.action }}</UiButton></div>
+            <div v-if="item.jump" class="push__jump"><Button variant="ghost" size="xs" :route="item.jump.to" icon-right="lucide-arrow-right">{{ item.jump.action }}</Button></div>
             <UiFold class="push__more" title="更多依据">
               <p class="push__muted">微信原文</p>
               <pre v-for="(text, index) in [...new Set(item.originals)]" :key="index">{{ text }}</pre>
@@ -60,9 +59,9 @@ function toggle(key: string) {
         </div>
       </template>
     </section>
-    <UiButton v-if="board.hasMorePush.value && !board.pushLoading.value" variant="secondary" :disabled="board.wechatRecords.value?.loading" @click="board.loadMore">
+    <Button v-if="board.hasMorePush.value && !board.pushLoading.value" variant="outline" size="md" :disabled="board.wechatRecords.value?.loading" @click="board.loadMore">
       {{ board.wechatRecords.value?.loading ? '正在读取' : '看更早的推送' }}
-    </UiButton>
+    </Button>
   </div>
 </template>
 

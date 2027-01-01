@@ -35,14 +35,6 @@ class SemanticModelConfig:
     api_key: str
     primary_model: str = field(default_factory=lambda: settings.agent_model)
     visual_model: str = field(default_factory=lambda: settings.resolved_agent_visual_model)
-    visual_provider: str = "cliproxy"
-    visual_base_url: str | None = None
-    visual_api_key: str | None = None
-    visual_region_tools_enabled: bool = True
-    visual_fallback_provider: str | None = None
-    visual_fallback_base_url: str | None = None
-    visual_fallback_api_key: str | None = None
-    visual_fallback_model: str | None = None
     reasoning_effort: str = "medium"
     image_detail: str = "high"
     timeout_seconds: int = 900

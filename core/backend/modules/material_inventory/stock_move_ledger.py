@@ -32,18 +32,6 @@ def _decimal(value: Any) -> Decimal:
     return Decimal(str(value if value is not None else 0))
 
 
-async def attach_moves(db: AsyncSession, model: Any, move_ids: Sequence[int], document_id: int, version: int | None) -> int:
-    """旧 SQLite 库存回填挂单已封存停用，返回 0。"""
-    _ = (db, model, move_ids, document_id, version)
-    return 0
-
-
-async def document_source_message_id(db: AsyncSession, document_id: int) -> int | None:
-    """旧 SQLite 单据头表已封存停用，返回 None。"""
-    _ = (db, document_id)
-    return None
-
-
 def stock_move_posted(row: Any, item_kind: str | None = None) -> PostedMove:
     return PostedMove(
         move_id=int(row.id),

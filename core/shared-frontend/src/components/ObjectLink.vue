@@ -44,6 +44,6 @@ function open() {
 </template>
 
 <style scoped>
-/* 对象编号链接：暗金文字链接（--ds-link），悬停下划线；页面可用 --crystal-link-* 覆盖旧色。 */
-.object-link{display:inline-flex;align-items:center;min-height:28px;padding:2px 6px;border:0;border-radius:var(--ds-radius,8px);background:transparent;color:var(--crystal-link-color,var(--ds-link,#7d6113));font:inherit;font-weight:var(--ds-weight-medium,500);line-height:1.25;cursor:pointer;text-decoration:underline;text-decoration-color:var(--crystal-link-decoration,transparent);text-underline-offset:3px;transition:background var(--ds-motion-fast,150ms) var(--ds-ease-out,ease),text-decoration-color var(--ds-motion-fast,150ms) var(--ds-ease-out,ease)}.object-link:hover,.object-link:focus-visible{background:var(--crystal-link-background,var(--ds-hover,rgba(31,27,21,.04)));outline:0;text-decoration-color:currentColor}.object-link--compact{min-height:24px;padding:1px 4px}
+/* 对象编号链接：文字链接（--ds-link），悬停下划线；页面可用 --crystal-link-* 覆盖。 */
+.object-link{display:inline-flex;align-items:center;min-height:28px;padding:2px 6px;border:0;border-radius:var(--ds-radius,8px);background:transparent;color:var(--crystal-link-color,var(--ds-link));font:inherit;font-weight:var(--ds-weight-medium,500);line-height:1.25;cursor:pointer;text-decoration:underline;text-decoration-color:var(--crystal-link-decoration,transparent);text-underline-offset:3px;transition:background var(--ds-motion-fast,150ms) var(--ds-ease-out,ease),text-decoration-color var(--ds-motion-fast,150ms) var(--ds-ease-out,ease)}.object-link:hover,.object-link:focus-visible{background:var(--crystal-link-background,var(--ds-hover));text-decoration-color:currentColor}.object-link--compact{min-height:24px;padding:1px 4px}
 </style>

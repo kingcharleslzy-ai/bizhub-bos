@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Badge, Checkbox, TabButtons } from 'frappe-ui'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import NumberOriginDrawer from '@/components/ui/NumberOriginDrawer.vue'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
@@ -12,8 +13,6 @@ import DataView from '../components/DataView.vue'
 import UiFilterBar from '@/components/ui/UiFilterBar.vue'
 import UiPageHeader from '../components/ui/UiPageHeader.vue'
 import UiStatRow from '../components/ui/UiStatRow.vue'
-import UiTag from '../components/ui/UiTag.vue'
-import UiTabs from '../components/ui/UiTabs.vue'
 import type { PresentSpec } from '../dataView'
 import ReadBlock from '../erpnext/ReadBlock.vue'
 import { useScopedRead } from '../erpnext/documents'
@@ -28,8 +27,8 @@ const router = useRouter()
 const year = computed(() => Number(today().slice(0, 4)))
 const search = ref(String(route.query.q || ''))
 watch(() => route.query.q, (value) => { search.value = String(value || '') })
-const tabs = [{ key: 'owed', label: '按欠款' }, { key: 'recent', label: '按最近交易' }, { key: 'sold', label: '按销售额' }]
-const sort = computed(() => tabs.find((tab) => tab.key === route.query.sort)?.key || 'owed')
+const tabs = [{ value: 'owed', label: '按欠款' }, { value: 'recent', label: '按最近交易' }, { value: 'sold', label: '按销售额' }]
+const sort = computed(() => tabs.find((tab) => tab.value === route.query.sort)?.value || 'owed')
 const directory = useScopedRead(today, () => useCustomers('list', true))
 const settled = useScopedRead(() => String(year.value), () => usePastYearSettlements(year.value))
 const showArchived = ref(false)
@@ -83,11 +82,11 @@ function filter(key: string, value: string) {
     </UiStatRow>
     <UiFilterBar label="客户筛选" refresh @refresh="refresh">
       <template #lead>
-        <UiTabs :tabs="tabs" :model-value="sort" aria-label="排序" @update:model-value="filter('sort', $event)" />
+        <TabButtons :options="tabs" :model-value="sort" aria-label="排序" @update:model-value="filter('sort', $event)" />
         <BusinessSearchField v-model="search" placeholder="搜索客户" @submit="filter('q', search.trim())" />
       </template>
       <template #end>
-        <label class="desktop-sales-check"><input v-model="showArchived" type="checkbox" /> 显示无交易与已归档<span v-if="hiddenCount != null">（{{ hiddenCount }}）</span></label>
+        <Checkbox v-model="showArchived" :label="`显示无交易与已归档${hiddenCount == null ? '' : `（${hiddenCount}）`}`" />
       </template>
     </UiFilterBar>
     <ReadBlock :reads="directory || {}" label="客户及往来" />
@@ -97,13 +96,13 @@ function filter(key: string, value: string) {
         @row-activate="router.push(customerTarget($event.customer as CustomerRow))">
         <template #cell-customer_name="{ row }">
           <RouterLink :to="customerTarget(row.customer)" @click.stop @keydown.stop>{{ row.customer_name }}</RouterLink>
-          <UiTag v-if="!row.active" quiet>{{ row.customer.disabled ? '已归档' : '近两年无交易' }}</UiTag>
+          <Badge v-if="!row.active" variant="ghost">{{ row.customer.disabled ? '已归档' : '近两年无交易' }}</Badge>
         </template>
         <template #cell-paid="{ row }">
           {{ row.paid == null ? '—' : money(row.paid) }}
           <small v-if="pastYear?.get(row.customer.name)" class="desktop-sales-note">其中冲往年账 {{ money(pastYear?.get(row.customer.name) || 0) }}</small>
         </template>
-        <template #cell-owed="{ row }"><component :is="row.owed < 0 ? UiTag : 'span'" :meaning="row.owed < 0 ? 'info' : undefined">
+        <template #cell-owed="{ row }"><component :is="row.owed < 0 ? Badge : 'span'">
           <UiNumberOrigin :value="row.owed == null ? null : row.owed < 0 ? '预收 ' + money(-row.owed) : money(row.owed)" :label="row.customer_name + '应收余额'"
             @open="origin.open({ kind: 'balance', label: row.customer_name + ' · 应收余额', partyType: 'Customer', party: row.customer.name, partyName: row.customer_name, expected: row.owed })" />
         </component></template>

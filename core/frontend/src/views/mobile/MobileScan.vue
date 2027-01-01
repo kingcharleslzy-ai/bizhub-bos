@@ -3,6 +3,7 @@
 // 企业开了扫码直提、本人在账本有这类单的提交权，大字核对后直提；否则存草稿，可交仓管或主管（不推所有者）。
 // 报工、质检默认不出，老板在“定制 → 插件 → 车间报工、质检”打开才有（做买卖的公司用不着）。取码四条路见 useBarcodeScanner；企业码（绑定站点用）和业务码分开，企业码不拿去查账。
 // 页面的数：查状态读视图目录 entry.workbench 登记的“可用批次”报表（后端转一手），写单全走 /api/entry/scan/* 的预览→执行→回读。
+import { Badge, Button } from 'frappe-ui'
 import { computed, nextTick, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Camera, ClipboardCheck, PackageSearch, ScanLine, Truck, Wrench } from '@lucide/vue'
@@ -10,13 +11,15 @@ import MobilePage from '@/components/mobile/MobilePage.vue'
 import MobilePageHead from '@/components/mobile/MobilePageHead.vue'
 import MobileSection from '@/components/mobile/MobileSection.vue'
 import MobileRow from '@/components/mobile/MobileRow.vue'
-import UiButton from '@/components/ui/UiButton.vue'
+import { tagTheme } from '@/components/ui/tagMeaning'
+import UiFold from '@/components/ui/UiFold.vue'
 import UiLinkPicker from '@/components/ui/UiLinkPicker.vue'
 import {
   entryError, getScanBoot, scanApply, scanLookup, scanPreview,
   type ScanBoot, type ScanLookup, type ScanResult, type ScanSceneKey,
 } from '@/api'
 import { isEnterpriseCode, useBarcodeScanner } from '@/composables/useBarcodeScanner'
+import { discardStockDraft, entryTitle, entryMeta, useStockEntries, type StockEntry } from '@/erpnext/consumables'
 import { closedPages } from '@/erpnext/session'
 import { sayUom } from '@/utils/salesDisplay'
 import { isEntryOnlyAccount } from '@/stores/auth'
@@ -75,11 +78,55 @@ function resetForms() {
   problem.value = ''
 }
 
+const { drafts, recent, problem: historyError, readFailed, refresh, start, pending, recheck } = useStockEntries('page:scan:', ['Material Transfer'])
+const selected = shallowRef<StockEntry>()
+async function transfers() {
+  if (!boot.value || action.value !== 'transfer' || !canDirect.value) return
+  const { user, company } = boot.value
+  if (!pending.value) return refresh(user, company)
+  const doc = await recheck(user, company)
+  if (!doc || action.value !== 'transfer') return
+  if (doc.docstatus === 1) {
+    resetForms()
+    selected.value = undefined
+    result.value = { status: 'recorded', doctype: doc.doctype, name: doc.name, docstatus: 1 }
+  } else if (!selected.value) problem.value = '草稿还未登记，请点“继续核对”。'
+}
+async function discard(row: StockEntry) {
+  const account = boot.value
+  if (!account || busy.value) return
+  busy.value = true
+  try {
+    if (!await discardStockDraft(row, account.user, account.company, () => boot.value === account && action.value === 'transfer')) return
+    if (pending.value?.name === row.name) pending.value = undefined
+    if (selected.value?.name === row.name) {
+      selected.value = undefined
+      clearPreview()
+    }
+    problem.value = ''
+  } catch {
+    problem.value = '未能确认草稿是否已丢弃，请重新核对我的移库。'
+  } finally {
+    await transfers()
+    busy.value = false
+  }
+}
+async function resume(row: StockEntry) {
+  const item = row.items[0]!
+  Object.assign(transfer, { item_code: item.item_code, item_name: item.item_name, batch_no: item.batch_no || '',
+    source: item.s_warehouse, target: item.t_warehouse, qty: String(item.qty), uom: sayUom(item.uom) })
+  await nextTick()
+  selected.value = row
+  await check()
+}
+
 function choose(key: Action) {
   action.value = key
   result.value = null
   resetForms()
+  selected.value = undefined
   newRequest()
+  void transfers()
   void nextTick(() => manualInput.value?.focus())
 }
 
@@ -168,6 +215,7 @@ async function check() {
   problem.value = ''
   busy.value = true
   try {
+    if (action.value === 'transfer' && pending.value && selected.value?.name !== pending.value.name) return await transfers()
     preview.value = await scanPreview(apiAction.value, payload())
     if (action.value === 'quality' && !readings.value.length) {
       readings.value = (preview.value.parameters || []).map((row: { specification: string }) => ({ specification: row.specification, value: '', status: 'Accepted' }))
@@ -183,22 +231,58 @@ function clearPreview() { preview.value = null }
 
 async function confirm() {
   const view = preview.value
-  if (!view) return
+  if (!view || busy.value || !boot.value) return
   problem.value = ''
   busy.value = true
+  result.value = null
+  const mode = apiAction.value
+  const data = { ...payload(), request_id: requestId.value, expected_preview_hash: view.preview_hash,
+    submit: canDirect.value, assign_to: canDirect.value ? '' : assignTo.value }
   try {
-    // 断线后再点同一个确认用同一个请求号，后端认回同一张单，不会重复扣库。
-    result.value = await scanApply(apiAction.value, {
-      ...payload(), request_id: requestId.value, expected_preview_hash: view.preview_hash,
-      submit: canDirect.value, assign_to: canDirect.value ? '' : assignTo.value,
-    })
+    if (mode === 'transfer' && data.submit) {
+      // 扫码后台按原单来源号认回草稿，并复核提交权和余量；不能绕过扫码预览直接交账本。
+      if (selected.value) {
+        pending.value = selected.value
+        data.request_id = selected.value.bizhub_source_key.split(':')[2] || ''
+        await transfers()
+        if (!pending.value || readFailed.value) return
+      } else if (pending.value) return await transfers()
+      else await start(boot.value.user, boot.value.company, 'Material Transfer', {
+        item_code: view.item_code, qty: Number(view.qty), s_warehouse: view.source, t_warehouse: view.target, batch_no: view.batch_no,
+      }, async () => {
+        if (view !== preview.value) return
+        const draft = await scanApply('transfer', { ...data, submit: false })
+        if (draft.doctype === 'Stock Entry' && draft.docstatus === 0) {
+          pending.value = { name: draft.name, bizhub_source_key: draft.source_key || '' }
+        } else if (draft.docstatus === 1) result.value = draft
+      })
+      if (pending.value && data.request_id && view === preview.value) {
+        const done = await scanApply('transfer', data)
+        if (done.name !== pending.value.name) throw new Error('请重新核对移库单。')
+        result.value = done
+      }
+      if (!result.value) return
+      if (result.value.docstatus === 1) {
+        pending.value = undefined
+        resetForms()
+      }
+    } else result.value = await scanApply(mode, data)
     clearPreview()
+    selected.value = undefined
     newRequest()
   } catch (error) {
     const reason = entryError(error)
-    problem.value = reason.message
-    if (reason.current) clearPreview()
+    if (mode === 'transfer' && data.submit) {
+      problem.value = /[一-龥]/.test(reason.message) ? reason.message : '请先核对我的移库，没交完的可点“继续核对”。'
+      clearPreview()
+      selected.value = undefined
+      newRequest()
+    } else {
+      problem.value = reason.message
+      if (reason.current) clearPreview()
+    }
   } finally {
+    if (mode === 'transfer' && data.submit && !historyError.value) await transfers()
     busy.value = false
   }
 }
@@ -216,8 +300,8 @@ const resultLine = computed(() => {
   return `${word}：${done.name}${done.assigned_to ? `，已交 ${boot.value?.supervisors.find(row => row.user === done.assigned_to)?.name || done.assigned_to}` : ''}${done.reason ? `（${done.reason}）` : ''}`
 })
 
-watch(() => [transfer.item_code, transfer.source, transfer.target, transfer.qty, job.job_card, job.employee, job.from_time, job.to_time,
-  job.completed_qty, job.loss_qty, job.finish, quality.reference_name, quality.item_code, quality.status, quality.sample_size], () => { preview.value = null })
+watch(() => [transfer.batch_no, transfer.item_code, transfer.source, transfer.target, transfer.qty, job.job_card, job.employee, job.from_time, job.to_time,
+  job.completed_qty, job.loss_qty, job.finish, quality.reference_name, quality.item_code, quality.status, quality.sample_size], () => { preview.value = null; selected.value = undefined })
 
 async function loadBoot() {
   bootError.value = ''
@@ -234,7 +318,7 @@ onMounted(loadBoot)
 <template>
   <MobilePage class="m-scan">
     <MobilePageHead :title="title" back @back="action ? (action = '', scanner.stop()) : router.push(isEntryOnlyAccount() ? '/mobile/entry' : '/mobile')" />
-    <p v-if="bootError" class="m-scan__error" role="alert">{{ bootError }} <UiButton variant="link" @click="loadBoot">再读一次</UiButton></p>
+    <p v-if="bootError" class="m-scan__error" role="alert">{{ bootError }} <Button variant="ghost" size="xs" @click="loadBoot">再读一次</Button></p>
 
     <div v-else-if="boot && !action" class="m-scan__actions">
       <button v-for="item in actions" :key="item.key" type="button" class="m-scan__big" @click="choose(item.key)">
@@ -243,13 +327,37 @@ onMounted(loadBoot)
     </div>
 
     <template v-else-if="boot">
+      <MobileSection v-if="action === 'transfer' && canDirect && (historyError || drafts.length || recent.length)" class="m-scan__history" label="我的移库">
+        <p v-if="historyError" class="m-scan__retry" role="alert">
+          {{ historyError }}
+          <Button v-if="readFailed" variant="outline" size="md" :disabled="busy" @click="transfers">重新核对</Button>
+        </p>
+        <template v-if="drafts.length">
+          <h3>没交完的 <Badge :theme="tagTheme.notice">{{ drafts.length }}</Badge></h3>
+          <MobileRow v-for="row in drafts" :key="row.name" wrap :title="entryTitle(row)" :sub="entryMeta(row)">
+            <template #below>
+              <span class="m-scan__draft-actions">
+                <Button variant="outline" size="md" :disabled="busy" @click="discard(row)">丢弃</Button>
+                <Button variant="subtle" size="md" :disabled="busy" @click="resume(row)">继续核对</Button>
+              </span>
+            </template>
+          </MobileRow>
+        </template>
+        <template v-if="recent.length">
+          <h3>今天已登记 <Badge :theme="tagTheme.done">{{ recent.length }}</Badge></h3>
+          <MobileRow v-for="row in recent.slice(0, 3)" :key="row.name" wrap :title="entryTitle(row)" :sub="entryMeta(row)" />
+          <UiFold v-if="recent.length > 3" :title="`查看全部 ${recent.length} 条`">
+            <MobileRow v-for="row in recent.slice(3)" :key="row.name" wrap :title="entryTitle(row)" :sub="entryMeta(row)" />
+          </UiFold>
+        </template>
+      </MobileSection>
       <!-- 取码：摄像头（自带识别或 jsQR）、拍照识别、扫码枪或手输 -->
       <section class="m-scan__reader">
         <video v-show="scanner.live.value" :ref="el => { scanner.video.value = el as HTMLVideoElement | null }" class="m-scan__video" muted playsinline />
         <div class="m-scan__tools">
-          <UiButton v-if="!scanner.live.value" variant="secondary" class="m-scan__tool" @click="scanner.start()"><ScanLine :size="18" aria-hidden="true" />开摄像头</UiButton>
-          <UiButton v-else variant="secondary" class="m-scan__tool" @click="scanner.stop()">关摄像头</UiButton>
-          <UiButton variant="secondary" class="m-scan__tool" @click="photo?.click()"><Camera :size="18" aria-hidden="true" />拍照识别</UiButton>
+          <Button v-if="!scanner.live.value" variant="outline" size="md" class="m-scan__tool" @click="scanner.start()" :icon-left="ScanLine">开摄像头</Button>
+          <Button v-else variant="outline" size="md" class="m-scan__tool" @click="scanner.stop()">关摄像头</Button>
+          <Button variant="outline" size="md" class="m-scan__tool" @click="photo?.click()" :icon-left="Camera">拍照识别</Button>
         </div>
         <input ref="photo" type="file" accept="image/*" capture="environment" hidden @change="onPhoto" />
         <label class="m-scan__field">扫码枪或手输，回车查
@@ -329,10 +437,10 @@ onMounted(loadBoot)
       <p v-if="resultLine" class="m-scan__done" role="status">{{ resultLine }}</p>
 
       <div v-if="action !== 'status'" class="m-scan__dock">
-        <UiButton v-if="!preview" variant="primary" class="m-scan__go" :disabled="busy || !ready" @click="check">{{ busy ? '正在核对…' : '核对' }}</UiButton>
-        <UiButton v-else variant="primary" class="m-scan__go" :disabled="busy || preview.blockers?.length" @click="confirm">
+        <Button v-if="!preview" variant="solid" size="md" class="m-scan__go" :disabled="busy || !ready" @click="check">{{ busy ? '正在核对…' : '核对' }}</Button>
+        <Button v-else variant="solid" size="md" class="m-scan__go" :disabled="busy || preview.blockers?.length" @click="confirm">
           {{ busy ? '正在办理…' : canDirect ? '确认提交' : '存草稿' }}
-        </UiButton>
+        </Button>
       </div>
     </template>
     <p v-else class="m-scan__mute">正在读取…</p>
@@ -341,6 +449,13 @@ onMounted(loadBoot)
 
 <style scoped>
 .m-scan { display: grid; align-content: start; gap: 12px; padding: 0 16px var(--m-tail); }
+.m-scan__history { min-width: 0; overflow-wrap: anywhere; }
+.m-scan__history h3 { display: flex; align-items: center; gap: var(--ds-space-2); margin: var(--ds-space-3) 0 0; font-weight: var(--ds-weight-medium); }
+.m-scan__history :deep(.m-row__title--wrap > span:last-child), .m-scan__history :deep(.m-row__sub--wrap) { display: block; overflow: visible; }
+.m-scan__history :deep(summary), .m-scan__history button { min-height: 44px; }
+.m-scan__draft-actions, .m-scan__retry { display: flex; align-items: center; justify-content: flex-end; gap: var(--ds-space-3); margin-top: var(--ds-space-2); }
+.m-scan__retry { margin-bottom: var(--ds-space-2); font-size: var(--ds-fs-caption); }
+.m-scan__retry button { flex: none; }
 .m-scan__actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .m-scan__big { display: grid; justify-items: center; align-content: center; gap: 8px; min-height: 120px; border: 0; border-radius: 18px; background: var(--ds-card); color: var(--ds-text); font: inherit; font-size: 20px; font-weight: var(--ds-weight-medium); }
 .m-scan__big:active { background: var(--ds-selected); }

@@ -25,6 +25,12 @@ async def read_native_attention(**kwargs):
     return await read(**kwargs)
 
 
+def watch_until(rule_id="", start=None):
+    from .native_todo_reader import watch_until as until
+
+    return until(rule_id, start)
+
+
 async def resolve_native_todo(key, **kwargs):
     from .native_todo_reader import resolve_native_todo as resolve
 
@@ -52,6 +58,7 @@ _ATTENTION_POLICY_EXPORTS = frozenset({
     "attention_policy",
     "check_attention_registry_install",
     "install_attention_registry",
+    "attention_rules",
     "attention_runtime_registry",
     "sync_attention_todos",
 })
@@ -203,10 +210,12 @@ __all__ = [
     "NativeAttentionUnavailable",
     "read_native_attention",
     "resolve_native_todo",
+    "watch_until",
     "read_work_queue",
     "module_is_enabled",
     "check_attention_registry_install",
     "install_attention_registry",
+    "attention_rules",
     "attention_runtime_registry",
     "sync_attention_todos",
     "assemble_urgent_business_anomaly_types",

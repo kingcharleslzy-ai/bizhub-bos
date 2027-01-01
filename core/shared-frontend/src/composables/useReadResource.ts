@@ -5,9 +5,18 @@ import { computed, onScopeDispose, ref, shallowRef, toValue, watch, type MaybeRe
 import { createResourceObserver, sharedReadCache, type ReadOptions, type ReadResourceCache } from '../readResourceCache'
 import { reportReadFailure } from '../readFailures'
 
-// 读失败给人看的一句话：服务器原话优先，其次请求本身的错误（如超时）。
+// 读失败给人看的一句话：服务器说的中文原话优先；英文报错和带接口地址的不给人看，按情形说成中文。
 export function readErrorText(err: any, fallback = '读取失败') {
-  return String(err?.response?.data?.detail || err?.message || fallback)
+  const said = [err?.response?.data?.detail, err?.message].find((text) =>
+    typeof text === 'string' && /[\u3400-\u9fff]/.test(text) && !/\/api\/|https?:/.test(text))
+  if (said) return said
+  const status = Number(err?.response?.status || 0)
+  if (status === 401) return '登录过期了，请重新登录。'
+  if (status === 403) return '这个账号没有权限看这一页的数。'
+  if (status) return `服务器没有答上来（${status}）。`
+  if (err?.code === 'ECONNABORTED' || /timeout/i.test(String(err?.message || ''))) return '等太久没有回应。'
+  if (/network|fetch/i.test(String(err?.message || ''))) return '连不上服务器，请看看网络。'
+  return fallback
 }
 
 export function useReadResource<T>(options: {

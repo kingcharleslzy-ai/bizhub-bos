@@ -156,7 +156,7 @@ def _project_to_schema(
     if schema_type == "object" and isinstance(value, dict):
         properties = schema.get("properties") or {}
         return {
-            key: _project_to_schema(value.get(key), child)
+            key: _project_to_schema(value.get(key, child.get("default")), child)
             for key, child in properties.items()
         }
     if schema_type == "array" and isinstance(value, list):
@@ -1364,8 +1364,8 @@ def _compile_payload(
     except ValueError as exc:
         raise BusinessAgentCompileError(str(exc), source_refs=source_refs, retryable=False,
                                         detail_zh=getattr(exc, "detail_zh", "")) from exc
-    if not payload.get("business_date"):
-        payload["business_date"] = business_date
+    if not payload.get("business_date"):  # 收付款只写了付款日的就用它：拿收到消息那天补，隔天才发的回单两个日子打架，整条记不成
+        payload["business_date"] = payload.get("payment_date") or business_date
     return payload
 
 
@@ -1859,47 +1859,6 @@ def _semantic_business_risks(
                     ),
                 }
             )
-    if (
-        record_type == "procurement_invoice"
-        and payload.get("business_classification_resolved") is None
-    ):
-        choices_zh = (
-            compiler_policy().typed.procurement_invoice_classification_choices_zh
-            or "普通采购、费用、专项物料、加工或红票"
-        )
-        risks.append(
-            {
-                "code": "source_required_field_missing",
-                "field": "business_classification",
-                "source_refs": list(source_refs),
-                "observed_value": "unknown",
-                "formal_context_summary": (
-                    f"来源与一轮正式上下文仍无法区分{choices_zh}。"
-                ),
-                "message_zh": "采购发票业务分类无法从来源闭合。",
-                "human_action_zh": (
-                    f"只需选择{choices_zh}。"
-                ),
-            }
-        )
-    if record_type == "procurement_payment_evidence":
-        currency = str(payload.get("currency") or "").strip().upper()
-        if currency and currency != "CNY":
-            risks.append(
-                {
-                    "code": "numeric_closure_failed",
-                    "field": "currency",
-                    "source_refs": list(source_refs),
-                    "observed_value": currency,
-                    "formal_context_summary": (
-                        "来源币种无法与当前仅支持 CNY 的正式采购付款账闭合。"
-                    ),
-                    "message_zh": "采购付款币种不是当前正式账支持的 CNY。",
-                    "human_action_zh": (
-                        "请确认币种；外币付款需先建设完整多币种正式链路。"
-                    ),
-                }
-            )
     if record_type == "sales_batch" and policy.provided("sales_document_closure_risks"):
         # 记账前核对：原件行金额等于单价 × 数量、明细之和等于原件合计（所有者 12-07）；算法归启用的销售模块。
         risks.extend(policy.sales_document_closure_risks(payload, source_refs))
@@ -2071,6 +2030,11 @@ def compile_human_review_edit(
         payload=merged_payload,
     )
     facts = _project_to_schema(merged_payload, spec.facts_schema)
+    # 以同一答复再编预览时，载荷可能已换成记账日。原话明确给的日期才是本次要核的原件值（#5281）。
+    dates = ("payment_date", "business_date") if "paid_earlier" in spec.facts_schema.get("properties", {}) else ()
+    answered_dates = {key: answered_review_field_updates[f"/{key}"] for key in dates
+                      if f"/{key}" in (answered_review_field_updates or {})}
+    facts.update(answered_dates)
     try:
         Draft202012Validator(spec.facts_schema).validate(facts)
     except ValidationError as exc:
@@ -2137,25 +2101,55 @@ def compile_human_review_edit(
     )
     if bind_formal_defaults:
         _enrich_facts_from_formal_context(spec=spec, facts=facts, formal_context=formal_context)
+    # 收付款的补日标记是服务端在载荷里写的，顶层没有。只改备注不能把补日变成原件日期，绕过查旧款（#5281）。
+    defaults, source_time = [], None
+    if dates:
+        changed = [key for key in dates if key in answered_dates or facts.get(key) != original_facts.get(key)]
+        if not changed:
+            defaults = [entry for entry in original_payload.get("formal_context") or ()
+                        if isinstance(entry, dict) and entry.get("business_time_defaults")]
+        else:
+            # 只编辑一个日期时同步旧别名。两栏都给的仍交给原入口验证一致性。
+            if len(changed) == 1:
+                facts.update(dict.fromkeys(dates, facts.get(changed[0])))
+            from .source_time_policy import apply_message_time, source_time_for
+
+            source_time = source_time_for(compiler_policy().semantic.source_time_rules, source_refs, source_catalog)
+            if source_time:
+                # 确实改了款日，重新生成这两栏的原件依据。先核别名，不能让统一写账日抹掉冲突。
+                from backend.modules.platform.operations.public import write_date_input
+                try:
+                    write_date_input(facts, dates[0], dates[1:])
+                except ValueError as exc:
+                    raise BusinessAgentCompileError(str(exc), source_refs=source_refs, retryable=False) from exc
+                times = {key: facts.get(key) for key in dates}
+                changes = apply_message_time(times, source_time)
+                evidence["deterministic_normalizations"] = [
+                    item for item in evidence.get("deterministic_normalizations") or ()
+                    if item.get("basis") != "message_time_is_business_date" or item.get("field") not in dates
+                ] + changes
+                facts.update(times)
+            business_date = facts.get("business_date") or business_date
     owner_payload = _compile_payload(
         spec=spec,
         facts=facts,
         business_date=business_date,
         source_refs=source_refs,
         source_catalog=source_catalog,
-        formal_context=formal_context,
+        formal_context=[*formal_context, *defaults],
         field_evidence=compiler_field_evidence,
+        operation_at=source_time.message_at if source_time else None,
     )
     _carry_chosen_identifiers(owner_payload, merged_payload, original_payload,
                               owner_payload_schema_for_record(record_type), spec.facts_schema)
-    # 只读核对记录（如 customer_statement）人工确认未改核对日期与附件时，从原命令透传已核对快照（不接收用户输入，#2008）。
+    # 只有原样确认才能沿用原核对。换了往来方、选表、明细等任一事实，原快照就不再是这次的依据。
     if (
         spec.effect == "context"
         and spec.owner_case_context_reader is not None
         and isinstance(original_payload.get("owner_context"), dict)
         and owner_payload.get("business_date") == original_payload.get("business_date")
-        and facts.get("message_date") == original_facts.get("message_date")
-        and facts.get("attachment_refs") == original_facts.get("attachment_refs")
+        and set(source_refs) == set(evidence.get("source_refs") or ())
+        and facts == original_facts
     ):
         owner_payload["owner_context"] = deepcopy(original_payload["owner_context"])
     if row_bound:

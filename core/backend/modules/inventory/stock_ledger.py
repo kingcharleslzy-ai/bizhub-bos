@@ -232,12 +232,6 @@ def stored_move(row: Any) -> LedgerMove:
     )
 
 
-async def read_moves(db: AsyncSession, rules: StockLedgerRules, *, start: date, end: date) -> list[LedgerMove]:
-    """旧 SQLite 库存流水表已封存停用，返回空列表（现行库存统一走 ERPNext 原生账本）。"""
-    _ = (db, rules, start, end)
-    return []
-
-
 def latest_counts(rules: StockLedgerRules, counts: Iterable[LedgerMove], *, as_of: date) -> Anchor:
     """截至 ``as_of`` 每个（组, 库位）最近一次盘点的盘后数量。"""
 
@@ -571,12 +565,6 @@ class OpeningLine:
     party_id: int | None = None
 
 
-async def opening_date(db: AsyncSession, item_kind: str) -> date | None:
-    """旧 SQLite 库存开账行已封存停用，返回 None。"""
-    _ = (db, item_kind)
-    return None
-
-
 def opening_window(query: Any, opening: date | None, *, as_of: date | None = None) -> Any:
     """旧 SQLite 库存开账过滤已封存停用，原样返回查询。"""
     _ = (opening, as_of)
@@ -888,7 +876,6 @@ __all__ = [
     "move_sort_key",
     "movement_kind",
     "net_quantity",
-    "opening_date",
     "opening_history",
     "opening_history_digest",
     "opening_window",
@@ -896,7 +883,6 @@ __all__ = [
     "post_counts",
     "post_opening",
     "post_opening_history",
-    "read_moves",
     "resolve",
     "roll",
     "settle_processing",

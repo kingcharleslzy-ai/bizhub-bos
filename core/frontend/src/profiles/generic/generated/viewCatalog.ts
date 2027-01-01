@@ -2,7 +2,7 @@
 // Source entries: backend/modules/*/view_catalog_entries.py
 import type { FactoryMenu, ViewCatalogEntry } from '@/profileContract'
 
-export const VIEW_CATALOG_VERSION = "47be4cfe72f541b5"
+export const VIEW_CATALOG_VERSION = "898e31167c0cfef4"
 
 // The left menu this profile's ERPNext app ships (erpnext_apps/<app>/<app>/sidebar/).
 export const FACTORY_MENU: FactoryMenu = {
@@ -4964,6 +4964,21 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
     "route_path": "/procurement",
     "sources": [
       {
+        "doctype": "Item",
+        "fields": [
+          "name"
+        ],
+        "filters": {
+          "is_stock_item": 0
+        },
+        "id": "service_items",
+        "kind": "list",
+        "limit": 2000,
+        "order_by": "name asc",
+        "params": [],
+        "title": "不管库存的货品（加工费、运费这类，没有收货；页面据此不写收货进度和“1 片”）"
+      },
+      {
         "doctype": "Purchase Invoice",
         "fields": [
           "name",
@@ -4978,6 +4993,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "bill_date",
           "remarks",
           "is_return",
+          "is_opening",
           "return_against",
           "payer_entity",
           "outstanding_amount",
@@ -4986,6 +5002,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           {
             "items": [
               "name",
+              "item_code",
               "item_name",
               "item_group",
               "qty",
@@ -5047,6 +5064,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           {
             "items": [
               "name",
+              "item_code",
               "item_name",
               "item_group",
               "qty",
@@ -5107,6 +5125,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           {
             "items": [
               "name",
+              "item_code",
               "item_name",
               "item_group",
               "qty",
@@ -5678,9 +5697,11 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "outstanding_amount",
           "per_received",
           "is_return",
+          "is_opening",
           "payer_entity",
           {
             "items": [
+              "item_code",
               "item_name",
               "qty",
               "uom",
@@ -5731,6 +5752,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "per_received",
           {
             "items": [
+              "item_code",
               "item_name",
               "qty",
               "uom"
@@ -6093,9 +6115,11 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "outstanding_amount",
           "per_received",
           "is_return",
+          "is_opening",
           "payer_entity",
           {
             "items": [
+              "item_code",
               "item_name",
               "qty",
               "uom",
@@ -6126,6 +6150,50 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           }
         ],
         "title": "还没付清的采购应付单明细"
+      },
+      {
+        "doctype": "Purchase Invoice",
+        "fields": [
+          "name",
+          "posting_date",
+          "bill_no",
+          "grand_total",
+          "outstanding_amount",
+          "per_received",
+          "is_return",
+          "is_opening",
+          "payer_entity",
+          {
+            "items": [
+              "item_code",
+              "item_name",
+              "qty",
+              "uom",
+              "rate",
+              "amount"
+            ]
+          }
+        ],
+        "filters": {
+          "company": "$company",
+          "docstatus": 1,
+          "is_opening": "Yes",
+          "outstanding_amount": 0,
+          "supplier": "$param.supplier"
+        },
+        "id": "settled_opening_bills",
+        "kind": "list",
+        "limit": 100,
+        "order_by": "posting_date desc, name desc",
+        "params": [
+          {
+            "label": "供应商（档案里的供应商名）",
+            "name": "supplier",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "title": "已经付清的上年欠款（开账前的旧账，不算哪一年的采购）"
       },
       {
         "filters": {

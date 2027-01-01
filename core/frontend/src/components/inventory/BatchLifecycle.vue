@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { Badge } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import { computed } from 'vue'
 import MonthFoldList from '@/components/MonthFoldList.vue'
 import { groupByMonth } from '@/composables/useMonthFold'
@@ -82,7 +83,7 @@ const months = computed(() => groupByMonth(rows.value, (row) => row.date))
           <li v-for="row in group.rows" :key="row.key">
             <button type="button" class="inv-row inventory-rough-row" @click="emit('select', row.batch.name)">
               <span class="inv-row__date">{{ sayDay(row.date) }}</span>
-              <span>{{ row.label }} <UiTag :meaning="row.meaning">{{ row.what }}</UiTag></span>
+              <span>{{ row.label }} <Badge :theme="tagTheme[row.meaning]">{{ row.what }}</Badge></span>
               <span>{{ row.side }}</span>
               <span class="inv-num">{{ row.qty }} {{ row.uom }}</span>
             </button>

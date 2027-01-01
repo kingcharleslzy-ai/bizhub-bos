@@ -26,6 +26,8 @@ export function useMobileReads(resources: () => Resources, allowed = () => true)
   // 绿点旁只写上次读成功的时刻；这次没读到另记 readFailed，旁边说“没读到、点了再读”，不把发起时刻当新鲜度（审计 P2-4）。
   const readAt = ref('')
   const readFailed = ref(false)
+  // 手点“再读一遍”以后读着没有：页头写“正在读…”，读完换回时刻，点了就看得出有反应。
+  const reading = ref(false)
   let active = true
   let timer: ReturnType<typeof setInterval>
   const types = [...new Set(Object.keys(resources()).flatMap(group => group.split('|')).filter(Boolean))]
@@ -58,7 +60,10 @@ export function useMobileReads(resources: () => Resources, allowed = () => true)
     readAt.value = snapshotClock(new Date())  // 北京时间，不随手机时区走（全站口径，所有者 12-08）
   }
   const online = useDocumentUpdates(types, enabled, changes => { void refresh(changes) })
-  const readAll = () => refresh(undefined, false, true)
+  const readAll = async () => {
+    reading.value = true
+    try { await refresh(undefined, false, true) } finally { reading.value = false }
+  }
   watch(allowed, ok => {
     if (ok) void refresh(undefined, true)
     else { enabled.value = false; readAt.value = ''; readFailed.value = false }
@@ -77,7 +82,7 @@ export function useMobileReads(resources: () => Resources, allowed = () => true)
     }, 60000)
   })
   onBeforeUnmount(() => { active = false; activeReadbacks.delete(readAll); clearInterval(timer); document.removeEventListener('visibilitychange', wake) })
-  return { readAll, readAt, readFailed }
+  return { readAll, readAt, readFailed, reading }
 }
 const boardKey: InjectionKey<ReturnType<typeof provideMobileBoard>> = Symbol('mobile-board')
 export const useMobileBoard = () => inject(boardKey)!
@@ -91,12 +96,12 @@ export function provideMobileBoard(scope: Ref<string>) {
     && companies.value.data[0]?.name === erpnextBoot.value?.default_company)
   const resource = useScopedRead(() => allowed.value ? scope.value : '', () => allowed.value ? useAttentionBoard() : null)
   const board = computed(() => allowed.value ? resource.value : null)
-  const { readAt, readAll, readFailed } = useMobileReads(() => ({ 'ToDo|Comment': [board.value] }), () => Boolean(board.value))
+  const { readAt, readAll, readFailed, reading } = useMobileReads(() => ({ 'ToDo|Comment': [board.value] }), () => Boolean(board.value))
   const ready = computed(() => Boolean(board.value?.complete.value && board.value.pending.value.filter((item) => board.value!.askings.value.has(item.key)).length === board.value.askings.value.size))
   const asks = computed(() => ready.value ? board.value!.pending.value : [])
   const replies = ref(new Map<string, { todo: string; text: string; before: Set<string>; actor: string }>())
   watch(board, () => replies.value.clear(), { flush: 'sync' })
-  const mobile = { replies, board, readAt, readFailed, readAll, ready, asks, companies }
+  const mobile = { replies, board, readAt, readFailed, reading, readAll, ready, asks, companies }
   provide(boardKey, mobile)
   return mobile
 }

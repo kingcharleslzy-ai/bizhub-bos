@@ -5,17 +5,16 @@ export { sortWorkQueueRows, type WorkQueueColumn, type WorkQueueColumnRole, type
 <script setup lang="ts" generic="T extends WorkQueueRow">
 // 在制队列（唯一通用形态骨架）：页头与品类切换 → 汇总条 → 状态分段＋搜索＋排序 → 可选图例 → 唯一在制队列表（DataView + 工序进度条）→ 右侧抽屉。
 // 列、说法、品类标签、状态含义、工序顺序全部由企业配置传入，通用骨架内不含任何企业专属词。
+import { Badge, Button, TabButtons, type TabButton } from 'frappe-ui'
+import { tagCategoryStyle, tagTheme } from '@/components/ui/tagMeaning'
 import { computed, ref, useSlots, watch } from 'vue'
 import DataView from '@/components/DataView.vue'
-import EmptyState from '@/components/EmptyState.vue'
+import UiEmpty from '@/components/ui/UiEmpty.vue'
 import StageSequenceInline from '@/components/production/StageSequenceInline.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiFilterBar from '@/components/ui/UiFilterBar.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
 import UiSearchToggle from '@/components/ui/UiSearchToggle.vue'
 import UiStatRow from '@/components/ui/UiStatRow.vue'
-import UiTabs, { type UiTabItem } from '@/components/ui/UiTabs.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import type { TagMeaning } from '@/components/ui/tagMeaning'
 import type { PresentRow, PresentSpec } from '@/dataView'
 import type { PageSize } from '@/dataView'
@@ -33,8 +32,8 @@ const props = defineProps<{
   computedFrom: unknown[]
   rows: T[]
   metrics?: WorkQueueMetric[]; metricsLabel?: string
-  panes?: UiTabItem[]; pane?: string
-  segments?: UiTabItem[]; segment?: string; loaded?: boolean
+  panes?: TabButton[]; pane?: string
+  segments?: TabButton[]; segment?: string; loaded?: boolean
   sorts?: WorkQueueSortOption<T>[]; defaultSort?: string; legend?: boolean
   columns?: WorkQueueColumn[]; datasetId?: string; transform?: unknown; tableClass?: string
   emptyText?: string; emptyStateMode?: 'visible' | 'source' | 'table'
@@ -56,9 +55,9 @@ const search = ref('')
 const searchOpen = ref(false)
 watch(searchOpen, (open) => { if (!open) search.value = '' })
 const sort = ref(props.defaultSort || 'smart')
-const sortTabs = computed(() => [{ key: 'smart', label: '智能优先' }, { key: 'id', label: '按编号' }, ...(props.sorts || [])])
+const sortTabs = computed(() => [{ value: 'smart', label: '智能优先' }, { value: 'id', label: '按编号' }, ...(props.sorts || []).map(({ key, label }) => ({ value: key, label }))])
 const segmentTabs = computed(() => (props.segments || []).map((tab) => ({
-  ...tab, count: !props.loaded ? '读取中' : tab.key === 'all' ? props.rows.length : props.rows.filter((row) => row.segment === tab.key).length,
+  ...tab, count: !props.loaded ? '读取中' : tab.value === 'all' ? props.rows.length : props.rows.filter((row) => row.segment === tab.value).length,
 })))
 const visibleRows = computed(() => {
   const needle = search.value.trim().toLowerCase()
@@ -97,7 +96,7 @@ const fmtMonthDay = (value?: string | null) => {
 <template>
   <div class="work-queue">
     <UiPageHeader :title="title" :computed-from="computedFrom">
-      <template #actions><UiTabs v-if="panes && pane" :tabs="panes" :model-value="pane" @update:model-value="emit('pane', $event)" /></template>
+      <template #actions><TabButtons v-if="panes && pane" :options="panes" :model-value="pane" @update:model-value="emit('pane', $event)"><template #suffix="{ button }">{{ button.count }}</template></TabButtons></template>
     </UiPageHeader>
     <UiStatRow v-if="metrics?.length" :label="metricsLabel">
       <div v-for="metric in metrics" :key="metric.label" class="ui-stat" :class="{ 'is-notice': metric.notice }">
@@ -109,11 +108,11 @@ const fmtMonthDay = (value?: string | null) => {
          不另挂“清除”字样、展开的搜索框定宽 160（够输晶体号）：右侧总管开着（内容区约 800 宽）展开搜索时，分段＋搜索＋排序仍排在一行。 -->
     <UiFilterBar label="队列筛选" refresh :refreshing="refreshing" @refresh="refresh">
       <template #lead>
-        <UiTabs v-if="segment && segmentTabs.length" :tabs="segmentTabs" :model-value="segment" @update:model-value="emit('segment', $event)" />
+        <TabButtons v-if="segment && segmentTabs.length" :options="segmentTabs" :model-value="segment" @update:model-value="emit('segment', $event)"><template #suffix="{ button }">{{ button.count }}</template></TabButtons>
         <UiSearchToggle v-model="search" v-model:open="searchOpen" label="搜索队列" placeholder="搜索队列" live @clear="search = ''" />
       </template>
       <template #end>
-        <UiTabs v-model="sort" :tabs="sortTabs" aria-label="队列排序" />
+        <TabButtons v-model="sort" :options="sortTabs" aria-label="队列排序" />
       </template>
     </UiFilterBar>
     <div v-if="legend" class="work-queue__legend" aria-hidden="true">
@@ -123,7 +122,7 @@ const fmtMonthDay = (value?: string | null) => {
       <div :key="pane || 'default'" class="work-queue__body">
         <slot name="before-table" :rows="visibleRows" />
         <template v-if="useBuiltInTable">
-          <EmptyState v-if="showEmptyState" compact icon="box" :title="emptyText || '暂无记录'" />
+          <UiEmpty v-if="showEmptyState" role="status" :text="emptyText || '暂无记录'" />
           <DataView v-else class="work-queue__table" :class="tableClass" :spec="tableSpec" :dataset-id="datasetId" :transform="transform"
             :rows="tableRows" :page-size="pageSize" :row-key="resolvedRowKey" :row-clickable="resolvedClickable" compact :empty-text="emptyText || '暂无记录'"
             @row-activate="emit('open', $event as T)" @clear-transform="emit('clear-transform')">
@@ -132,11 +131,11 @@ const fmtMonthDay = (value?: string | null) => {
             </template>
             <template v-if="hasBuiltinRole('unit')" #[`cell-${col('unit')!.field}`]="{ row }">
               <span class="work-queue__unit"><slot name="icon" /><span><strong>{{ row[col('unit')!.field] }}</strong>
-                <UiTag v-if="fields?.isNew && row[fields.isNew] && newBadgeText" meaning="plan">{{ newBadgeText }}</UiTag>
+                <Badge v-if="fields?.isNew && row[fields.isNew] && newBadgeText" theme="blue">{{ newBadgeText }}</Badge>
                 <small v-if="fields?.workshopLabel">{{ row[fields.workshopLabel] }}</small></span></span>
             </template>
             <template v-if="hasBuiltinRole('item')" #[`cell-${col('item')!.field}`]="{ row }">
-              <span class="work-queue__item"><UiTag v-if="row.tag" :category="row.tag.category">{{ row.tag.label }}</UiTag><b>{{ row.id }}</b></span>
+              <span class="work-queue__item"><Badge v-if="row.tag" variant="outline" :style="tagCategoryStyle(row.tag.category)">{{ row.tag.label }}</Badge><b>{{ row.id }}</b></span>
             </template>
             <template v-if="hasBuiltinRole('object')" #[`cell-${col('object')!.field}`]="{ row }">
               <span class="work-queue__num">{{ row[col('object')!.field] || '—' }}</span>
@@ -154,7 +153,7 @@ const fmtMonthDay = (value?: string | null) => {
               <span v-else class="work-queue__muted">{{ row.stageWord || '—' }}</span>
             </template>
             <template v-if="hasBuiltinRole('status')" #[`cell-${col('status')!.field}`]="{ row }">
-              <UiTag :meaning="statusMeaning?.(String(row[col('status')!.field])) || 'info'">{{ (fields?.statusLabel && row[fields.statusLabel]) || row[col('status')!.field] }}</UiTag>
+              <Badge :theme="tagTheme[statusMeaning?.(String(row[col('status')!.field])) || 'info']">{{ (fields?.statusLabel && row[fields.statusLabel]) || row[col('status')!.field] }}</Badge>
             </template>
             <template v-if="hasBuiltinRole('next')" #[`cell-${col('next')!.field}`]="{ row }">{{ row[col('next')!.field] || '—' }}</template>
             <template v-if="hasBuiltinRole('observed')" #[`cell-${col('observed')!.field}`]="{ row }">
@@ -162,7 +161,7 @@ const fmtMonthDay = (value?: string | null) => {
             </template>
             <template v-if="hasBuiltinRole('anomalies')" #[`cell-${col('anomalies')!.field}`]="{ row }">
               <span v-if="row[col('anomalies')!.field]?.length" class="work-queue__badges">
-                <UiTag v-for="anomaly in row[col('anomalies')!.field]" :key="anomaly.code" :meaning="anomalyMeaning?.(anomaly.code) || 'notice'">{{ anomaly.label }}</UiTag>
+                <Badge v-for="anomaly in row[col('anomalies')!.field]" :key="anomaly.code" :theme="tagTheme[anomalyMeaning?.(anomaly.code) || 'notice']">{{ anomaly.label }}</Badge>
               </span>
             </template>
             <template v-if="hasBuiltinRole('count')" #[`cell-${col('count')!.field}`]="{ row }">
@@ -178,7 +177,7 @@ const fmtMonthDay = (value?: string | null) => {
               <span class="work-queue__secondary work-queue__num">{{ row.dateLabel }}</span>
             </template>
             <template v-if="hasBuiltinRole('follow')" #[`cell-${col('follow')!.field}`]="{ row }">
-              <UiButton v-if="row.todo" variant="link" :to="{ path: '/messages/attention', query: { sel: row.todo } }" @click.stop @keydown.stop><UiTag meaning="notice">{{ row.risk }}</UiTag></UiButton>
+              <Button v-if="row.todo" variant="ghost" size="xs" :route="{ path: '/messages/attention', query: { sel: row.todo } }" @click.stop @keydown.stop icon-right="lucide-arrow-right"><Badge theme="amber">{{ row.risk }}</Badge></Button>
             </template>
           </DataView>
         </template>

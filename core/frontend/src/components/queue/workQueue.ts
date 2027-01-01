@@ -151,9 +151,9 @@ export function useStageQueueLedger<T extends StageQueueRecord>(config: StageQue
     return config.metrics.map(({ label, unit }) => ({ label, unit, value: fmtQueueNumber(summary.find((item) => item.label === label)?.value) }))
   })
   const segments = computed(() => [
-    { key: 'active', label: config.activeSegmentLabel ?? '在制' },
-    { key: 'completed', label: config.completedSegmentLabel ?? '已完结' },
-    { key: 'all', label: config.allSegmentLabel ?? '全部' },
+    { value: 'active', label: config.activeSegmentLabel ?? '在制' },
+    { value: 'completed', label: config.completedSegmentLabel ?? '已完结' },
+    { value: 'all', label: config.allSegmentLabel ?? '全部' },
   ])
   const columns = computed<WorkQueueColumn[]>(() => [
     { field: 'item', label: config.columns?.item ?? '在制批次', role: 'item' },

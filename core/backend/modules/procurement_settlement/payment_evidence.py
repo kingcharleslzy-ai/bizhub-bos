@@ -1,17 +1,8 @@
-"""付款凭证：认供应方、凭据要求、疑问整理。各企业同一套，写账在 :mod:`.trade_ledger_apply`。"""
+"""付款凭证：凭据要求、疑问整理。各企业同一套，写账在 :mod:`.native_payments`。"""
 
 from __future__ import annotations
 
-from datetime import date
 from typing import Any
-
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from backend.modules.master_data.public import chosen_party, resolve_reference
-
-
-def _text(value: Any) -> str:
-    return " ".join(str(value or "").split())
 
 
 def payment_evidence_requirements(payment_method: object) -> tuple[str, bool]:
@@ -27,66 +18,12 @@ def payment_evidence_requirements(payment_method: object) -> tuple[str, bool]:
 
 
 def payment_evidence_fields(
-    payment_method: object, required_fields: tuple[str, ...],
+    _payment_method: object, required_fields: tuple[str, ...],
 ) -> tuple[str, ...]:
-    """Resolve method-dependent evidence without duplicating the record schema."""
     # 凭证号从不必填：微信、支付宝的转账截图多半没有流水号，没有就由账本按凭证自动填一个，
     # 防重靠“同供应方、同金额、日子挨着”那道核对（#4795；没回单号也照记是所有者 12-10 定的）。
-    # A stated cash method must be evidenced; an unstated method stays unknown.
     # 没印付款方的到写账时再认：一家公司一本账就是本公司付的，认不出是哪家的那里停下问。
-    return tuple(
-        "payment_method" if field == "reference_no" else field
-        for field in required_fields if field != "payer_name" and (field != "reference_no" or payment_method == "cash")
-    )
-
-
-async def payment_source_day(message_id):
-    """恢复同一来源已入账付款的日期，供读单重放沿用。"""
-    from .erpnext_ledger import Ledger, payment_identity
-
-    ledger = Ledger.open()
-    try:
-        payment = await ledger.current("Payment Entry", payment_identity("msg", str(message_id)))
-        if payment is None:
-            return None
-        doc = await ledger.erp.get("Payment Entry", payment["name"])
-        return date.fromisoformat(str(doc["posting_date"])[:10])
-    finally:
-        await ledger.close()
-
-
-async def structure_payment_evidence(
-    db: AsyncSession,
-    *,
-    payload: dict[str, Any],
-    source_scope: str,
-) -> dict[str, Any]:
-    """Resolve an outbound supplier-payment voucher without booking payment."""
-
-    supplier = await resolve_reference(
-        db,
-        payload=payload,
-        domain="party",
-        raw_text=_text(
-            payload.get("supplier_name")
-            or payload.get("payee_name")
-            or payload.get("supplier")
-        ),
-        explicit_id=payload.get("supplier_party_id") or None,
-        selected=None if payload.get("supplier_party_id") else await chosen_party(
-            db, payload.get("supplier_code"), doctype="Supplier", field="supplier_code"),
-        role="supplier",
-        source_scope=source_scope,
-        risk_field="supplier_name",
-    )
-    payload.update(
-        {
-            "supplier_party_id": supplier.entity_id,
-            "supplier_canonical_name": supplier.label,
-            "master_data_status": "resolved",
-        }
-    )
-    return payload
+    return tuple(field for field in required_fields if field not in ("payer_name", "reference_no"))
 
 
 def payment_uncertainties_without_purchase_questions(

@@ -17,11 +17,11 @@ const onMobilePage = computed(() => {
 export const pageWrite = computed(() => Boolean(erpnextBoot.value?.bizhub_page_write))
 export const writeReady = computed(() => pageWrite.value && !onMobilePage.value)
 
-type SalesMethod = 'receive_payment' | 'set_payment_allocations' | 'amend_sales_invoice'
+type SalesMethod = 'receive_payment' | 'set_payment_allocations'
   | 'set_vat_allocations' | 'put_vat_invoice' | 'create_sales_invoice'
-type ProcurementMethod = 'pay_supplier' | 'set_payment_allocations' | 'put_purchase_lines' | 'amend_purchase'
-  | 'price_order' | 'set_received' | 'put_vat_invoice' | 'set_vat_allocations'
+type ProcurementMethod = 'pay_supplier' | 'set_payment_allocations' | 'put_vat_invoice' | 'set_vat_allocations'
 type MoneyMethod = `sales_money.${SalesMethod}` | `procurement_money.${ProcurementMethod}`
+  | 'ledger_apply.page_apply'  // 改单、作废、从来源单生成的共用入口：payload 只写 actions，编号和预览指纹这里带
 
 export interface MoneyAction {
   method: MoneyMethod
@@ -48,12 +48,16 @@ export interface PageRequest { key: string; actions: Record<string, unknown>[]; 
 export const newConfirmKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
   (byte) => byte.toString(16).padStart(2, '0')).join('')
 
-export async function pageApply(request: PageRequest, preview: boolean) {
-  const result = await call<{ status: 'preview' | 'applied' | 'already_done'; expect?: string }>('bizhub_erp.ledger_apply.page_apply',
+export async function pageConfirmation(request: PageRequest, preview: boolean) {
+  const result = await call<{ status: 'preview' | 'applied' | 'already_done'; expect?: string; documents?: { doctype: string; name: string }[] }>('bizhub_erp.ledger_apply.page_apply',
     { payload: JSON.stringify({ ...request, preview }) })
   if (preview) request.expect ??= result.expect
   else publishPageWrite()
-  return result.status
+  return result
+}
+
+export async function pageApply(request: PageRequest, preview: boolean) {
+  return (await pageConfirmation(request, preview)).status
 }
 
 export const refusalText = (error: unknown) => plain(resultMessage(error, '')).trim()
@@ -63,6 +67,7 @@ interface MoneyResult {
   docs?: Record<string, unknown>
   cancelled?: string[]
   name?: string
+  expect?: string
   names?: string[]  // needs_review：像是记过的那几张，答“是另一单”时带回去
   summary?: string
   error?: string
@@ -135,6 +140,7 @@ export function useMoneyPreview(
   const previewed = computed(() => Boolean(confirmed.value) && confirmed.value === input.value)
   const enabled = computed(() => writeReady.value && action() && reason.value && canSubmit() && !busy.value && !completed.value)
   const activeMethod = ref<MoneyMethod>()
+  let ticket = { key: '', expect: '' }
   const resource = view === 'supplier' || customer ? null : useCall<MoneyResult, { payload: string }>({
     url: computed(() => activeMethod.value ? `/api/v2/method/bizhub_erp.${activeMethod.value}` : ''),
     method: 'POST', immediate: false, refetch: false,
@@ -150,7 +156,9 @@ export function useMoneyPreview(
     const request = action()
     if (!enabled.value || !request || (!preview && !previewed.value)) return
     const snapshot = input.value
-    const payload = JSON.stringify({ ...request.payload, basis: reason.value, preview, ...(distinct.value.length && { distinct_from: distinct.value }) })
+    const change = request.method === 'ledger_apply.page_apply'
+    if (change && preview) ticket = { key: newConfirmKey(), expect: '' }
+    const payload = JSON.stringify(change ? { ...request.payload, ...ticket, reason: reason.value, preview } : { ...request.payload, basis: reason.value, preview, ...(distinct.value.length && { distinct_from: distinct.value }) })
     activeMethod.value = request.method
     phase.value = preview ? 'preview' : 'apply'
     changeBusy?.(true)
@@ -183,6 +191,7 @@ export function useMoneyPreview(
         if (sales) phase.value = 'done'
         saved(response?.name)
       } else if (input.value === snapshot) {
+        ticket.expect = response?.expect || ''
         confirmed.value = snapshot
         phase.value = 'confirm'
       }

@@ -684,7 +684,7 @@ function moneyText(card: TouchPrimaryCard, value: number) {
       </span>
 
       <span class="touch-module__metrics">
-        <span v-for="(metric, metricIndex) in card.metrics.slice(0, 2)" :key="metric.label" class="touch-module__metric" :class="{ 'is-noted': metricNoteRows[metricIndex] }">
+        <span v-for="(metric, metricIndex) in card.metrics.slice(0, 2)" :key="metric.label" class="touch-module__metric" :class="{ 'is-noted': metricNoteRows[metricIndex], 'is-long': metric.value.length > 9 }">
           <small>{{ metric.label }}</small>
           <strong>{{ metric.value }}<em v-if="metric.unit">{{ metric.unit }}</em></strong>
           <span v-if="metricNoteRows[metricIndex]" class="touch-module__metric-note">{{ metric.note || '\u00a0' }}</span>
@@ -970,9 +970,9 @@ function moneyText(card: TouchPrimaryCard, value: number) {
 
 .touch-module__metric {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(max-content, 1fr) auto;
   align-items: baseline;
-  gap: 0 12px;
+  gap: 0 10px;
   padding: 7px 0;
   border-bottom: 1px solid var(--tv-rule-2);
   font-size: 22px;
@@ -1009,6 +1009,9 @@ function moneyText(card: TouchPrimaryCard, value: number) {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+
+/* 一行放两个数的：数字小一号，左边的名字写全，不截成省略号；行高照旧，上面的图区不变。 */
+.touch-module__metric.is-long strong { font-size: 26px; line-height: 38px; letter-spacing: 0; }
 
 .touch-module__metric strong em {
   margin-left: 6px;

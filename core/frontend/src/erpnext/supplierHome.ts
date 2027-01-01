@@ -37,5 +37,6 @@ export function useSupplierPayables(supplier: string) {
     report: useViewSource<{ result: Payable[] }>(VIEW, 'payables', params, { cacheKey: ['desktop-supplier-payables', ...key, date] }),
     unpaid: useViewList<MoneyTotals>(VIEW, 'unpaid_totals', params, { cacheKey: ['desktop-supplier-unpaid', ...key] }),
     bills: useViewList<PurchaseRow>(VIEW, 'unpaid_bills', params, { cacheKey: ['desktop-supplier-unpaid-bills', ...key] }),
+    settled: useViewList<PurchaseRow>(VIEW, 'settled_opening_bills', params, { cacheKey: ['desktop-supplier-settled-opening', ...key] }),
   }
 }

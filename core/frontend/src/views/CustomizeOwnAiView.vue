@@ -2,14 +2,13 @@
 // 让我的 AI 来改（所有者 12-24 点头的样图）：客户自己的 AI 用他的账号连账本官方接口，照“怎么定制”手册改。
 // 登录、允许、收回都是账本官方的登录授权。只许跳回本人电脑（所有者 12-24，#4834）；弹不出登录页的用钥匙连。
 import { ref } from 'vue'
-import { call, toast, useCall } from 'frappe-ui'
+import { Button, call, toast, useCall } from 'frappe-ui'
 import { downloadWorkbuddyPluginZip } from '../api/bots'
 import { currentUser } from '../erpnext/accounts'
 import { deskSiteUrl } from '../erpnext/documents'
 import { errorText } from '../components/connectors/connectors'
 import CustomizeRow from '../components/customize/CustomizeRow.vue'
 import { isReactivePhoneSurface } from '../components/settings/settingsSurface'
-import UiButton from '../components/ui/UiButton.vue'
 import UiCard from '../components/ui/UiCard.vue'
 import UiFold from '../components/ui/UiFold.vue'
 
@@ -59,17 +58,17 @@ const EXAMPLE = [['名字', '仓库管家'], ['管什么', '盯库存。快没�
       <li>点左边“专家·技能·连接器”，点“连接器”，再点右上角“自定义连接器”，点“添加 MCP”。</li>
       <li>
         把框里的字全选删掉，贴上这一行，点“保存”。以前加过别的连接的先别删，把这一行发给 WorkBuddy，让它并好了给您贴。
-        <div class="own-ai__say"><span>{{ PASTE }}</span><UiButton @click="copy(PASTE, $event)">{{ copied.text === PASTE ? copied.word : '复制' }}</UiButton></div>
+        <div class="own-ai__say"><span>{{ PASTE }}</span><Button variant="outline" size="md" @click="copy(PASTE, $event)">{{ copied.text === PASTE ? copied.word : '复制' }}</Button></div>
       </li>
       <li>点“返回 MCP 列表”，在 bizhub 那一行点“信任”。</li>
       <li>浏览器会弹出来。没登录过的先用您的账号登录（标题是英文 Sign In，正常），再点“允许”（英文界面写着 Allow），看到“授权完成”就连上了。</li>
     </ol>
     <h3>连上以后，把这句话发给它</h3>
-    <div class="own-ai__say"><span>{{ SAY }}</span><UiButton @click="copy(SAY, $event)">{{ copied.text === SAY ? copied.word : '复制' }}</UiButton></div>
+    <div class="own-ai__say"><span>{{ SAY }}</span><Button variant="outline" size="md" @click="copy(SAY, $event)">{{ copied.text === SAY ? copied.word : '复制' }}</Button></div>
     <div class="own-ai__plugin"><span>用 Codex 这些别的 AI，不用贴上面那一行，直接发这句话，弹出登录页就登录、点“允许”。</span></div>
     <div v-if="!isReactivePhoneSurface()" class="own-ai__plugin">
       <span>只想让 WorkBuddy 查账、不让它改，装这个插件包。</span>
-      <UiButton :disabled="downloading" @click="download">{{ downloading ? '正在打包…' : '下载' }}</UiButton>
+      <Button variant="outline" size="md" :disabled="downloading" @click="download">{{ downloading ? '正在打包…' : '下载' }}</Button>
     </div>
     <UiFold title="怎么分清是您改的，还是它改的">
       <div class="own-ai__plugin"><span>到设置的“成员”里给它单开一个账号，“改过什么”里就写它的名字。</span></div>
@@ -77,14 +76,14 @@ const EXAMPLE = [['名字', '仓库管家'], ['管什么', '盯库存。快没�
     <UiFold title="没弹出登录页？用钥匙连">
       <div class="own-ai__plugin">
         <span>打开您的账号，在“更多信息”里展开“API访问”，点“生成密钥”，再点“复制令牌至剪贴板”。粘进它的连接设置，前面加上“token ”，别发在聊天里。以前生成过的，再点一次老的就作废了。</span>
-        <UiButton v-if="!isReactivePhoneSurface()" :href="deskSiteUrl(`/desk/user/${encodeURIComponent(currentUser())}`)">打开我的账号</UiButton>
+        <Button v-if="!isReactivePhoneSurface()" variant="ghost" size="xs" :href="deskSiteUrl(`/desk/user/${encodeURIComponent(currentUser())}`)" icon-right="lucide-arrow-right" target="_self">打开我的账号</Button>
       </div>
     </UiFold>
   </UiCard>
   <UiCard v-if="linked.data?.length" class="customize-card" title="连着的 AI" subtitle="用您的账号进来的">
     <ul>
       <CustomizeRow v-for="ai in linked.data" :key="ai.client" :title="ai.app_name" :note="`${ai.since.slice(5, 16)} 连上`">
-        <UiButton :disabled="Boolean(cutting)" @click="cut(ai.client)">{{ cutting === ai.client ? '正在收回…' : '收回' }}</UiButton>
+        <Button variant="outline" size="md" :disabled="Boolean(cutting)" @click="cut(ai.client)">{{ cutting === ai.client ? '正在收回…' : '收回' }}</Button>
       </CustomizeRow>
     </ul>
   </UiCard>
@@ -108,7 +107,6 @@ ol + h3 { margin-top: var(--ds-space-4); }
 li .own-ai__say { margin-top: var(--ds-space-2); }
 .own-ai__say { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ds-space-3); padding: var(--ds-space-3); border-radius: var(--ds-radius); background: var(--ds-hover); font-size: var(--ds-fs-body); line-height: 1.6; }
 .own-ai__say span { min-width: 0; overflow-wrap: anywhere; }
-.own-ai__say .ui-button, .own-ai__plugin .ui-button { flex: none; }
 .own-ai__plugin { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-3); margin-top: var(--ds-space-4); color: var(--ds-secondary); font-size: var(--ds-fs-caption); }
 .ui-fold { border-top: 1px solid var(--ds-line); }
 .own-ai__plugin + .ui-fold { margin-top: var(--ds-space-4); }

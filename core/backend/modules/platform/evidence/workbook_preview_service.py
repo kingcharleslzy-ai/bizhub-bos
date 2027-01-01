@@ -4,6 +4,7 @@ import json
 import re
 import zipfile
 from datetime import date, datetime, time
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -55,12 +56,12 @@ def workbook_cell_capacity(book: Any) -> int:
     return total
 
 
-def _load_formatted_workbook(path: Path, *, data_only: bool):
-    with zipfile.ZipFile(path) as archive:
+def _load_formatted_workbook(path: Path | bytes, *, data_only: bool):
+    with zipfile.ZipFile(BytesIO(path) if isinstance(path, bytes) else path) as archive:
         members = archive.infolist()
         if len(members) > 4096 or any(info.file_size > 128 * 1024 * 1024 for info in members) or sum(info.file_size for info in members) > 256 * 1024 * 1024:
             raise ValueError("document_workbook_expanded_size_exceeds_limit")
-    with path.open("rb") as source:
+    with (BytesIO(path) if isinstance(path, bytes) else path.open("rb")) as source:
         readonly = load_workbook(source, read_only=True, keep_links=False)
         try:
             workbook_cell_capacity(readonly)
@@ -203,17 +204,18 @@ def _fill_merged_dates(rows: list[list[Any]], ranges: list[tuple[int, int, int, 
                 row[column] = value
 
 
-def load_workbook_sheets(path: Path, *, data_only: bool = True, visible_only: bool = False, expand_merged_dates: bool = True) -> tuple[dict[str, list[list[Any]]], int]:
+def load_workbook_sheets(path: Path | bytes, *, data_only: bool = True, visible_only: bool = False, expand_merged_dates: bool = True) -> tuple[dict[str, list[list[Any]]], int]:
     """只读打开 canonical 原件，返回 (sheet 名 → 行列表, datemode)。"""
 
-    if path.stat().st_size > MAX_WORKBOOK_BYTES:
+    if (len(path) if isinstance(path, bytes) else path.stat().st_size) > MAX_WORKBOOK_BYTES:
         raise ValueError("document_exceeds_safe_file_limit")
-    with path.open("rb") as source:
+    with (BytesIO(path) if isinstance(path, bytes) else path.open("rb")) as source:
         is_legacy = source.read(8) == bytes.fromhex("d0cf11e0a1b11ae1")
     if is_legacy:
         import xlrd
 
-        book = xlrd.open_workbook(str(path), formatting_info=True, ragged_rows=True, on_demand=True)
+        source = {"file_contents": path} if isinstance(path, bytes) else {"filename": str(path)}
+        book = xlrd.open_workbook(**source, formatting_info=True, ragged_rows=True, on_demand=True)
         try:
             if sum(sheet.nrows * sheet.ncols for sheet in book.sheets()) > MAX_COMPLETE_WORKBOOK_CELLS:
                 raise ValueError("document_exceeds_complete_cell_limit")

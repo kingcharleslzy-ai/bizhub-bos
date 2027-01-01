@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { toast } from 'frappe-ui'
+import { Button, TextInput, toast } from 'frappe-ui'
 import { useRouter } from 'vue-router'
 import EvidenceViewer from '@bizhub-shared/components/EvidenceViewer.vue'
 import type { BusinessEvidenceItem } from '@bizhub-shared/types/business-detail'
@@ -267,12 +267,12 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
       <strong v-if="!pageMode" class="data-view__title">{{ title }}</strong>
       <div v-if="!rowsDropped && !compact" class="data-view__tools">
         <slot name="tools" />
-        <button v-if="meta?.catalog_hint" type="button" @click="openCatalogHint">在正式页打开</button>
-        <button type="button" :disabled="!filtering" @click="clearFilters">清除筛选</button>
-        <button type="button" @click="copyCsv">复制 CSV</button>
+        <Button v-if="meta?.catalog_hint" variant="outline" size="sm" @click="openCatalogHint">在正式页打开</Button>
+        <Button variant="outline" size="sm" :disabled="!filtering" @click="clearFilters">清除筛选</Button>
+        <Button variant="outline" size="sm" @click="copyCsv">复制 CSV</Button>
         <template v-if="!pageMode">
-          <button v-if="!expanded" type="button" @click="enlarged = true">放大</button>
-          <button v-else type="button" @click="emit('close')">关闭</button>
+          <Button v-if="!expanded" variant="outline" size="sm" @click="enlarged = true">放大</Button>
+          <Button v-else variant="outline" size="sm" @click="emit('close')">关闭</Button>
         </template>
       </div>
     </header>
@@ -280,11 +280,11 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
     <template v-else>
       <p v-if="applied" class="data-view__director" role="status">
         <span>总监筛选：{{ transformText || '指定列' }}</span>
-        <button type="button" @click="clearTransform">清除总监筛选</button>
+        <Button variant="ghost" size="xs" @click="clearTransform">清除总监筛选</Button>
       </p>
       <div v-if="!compact" class="data-view__filters">
-        <input v-model="keyword" type="search" placeholder="筛选关键字" aria-label="筛选表格" />
-        <button type="button" :aria-pressed="showColumnFilters" @click="showColumnFilters = !showColumnFilters">按列筛选</button>
+        <TextInput v-model="keyword" class="data-view__keyword" type="search" size="md" variant="outline" placeholder="筛选关键字" aria-label="筛选表格" />
+        <Button :variant="showColumnFilters ? 'solid' : 'outline'" size="md" :aria-pressed="showColumnFilters" @click="showColumnFilters = !showColumnFilters">按列筛选</Button>
       </div>
       <div ref="tableScroll" class="data-view__scroll">
         <table>
@@ -312,9 +312,10 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
             </tr>
             <tr v-if="showColumnFilters" class="data-view__column-filters">
               <th v-for="column in columns" :key="`filter-${column.field}`">
-                <input
+                <TextInput
                   v-model="columnFilters[column.field]"
-                  type="text"
+                  size="xs"
+                  variant="outline"
                   :placeholder="numeric[column.field] ? '>=100' : '包含'"
                   :aria-label="`筛选列 ${column.label || column.field}`"
                 />
@@ -329,7 +330,6 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
               :class="[{ 'is-clickable': clickable(row), 'is-selected': selected(row, index) }, rowClass?.(row)]"
               :aria-current="selected(row, index) || undefined"
               :tabindex="clickable(row) ? 0 : undefined"
-              :aria-expanded="rowExpanded ? rowExpanded(row) : undefined"
               @click="activate(row)"
               @keydown.enter="activate(row)"
             >
@@ -340,7 +340,7 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
                 <slot v-else :name="cellSlot(column)" :row="row" :value="cellValue(row, column)" :column="column">{{ display(row, column) }}</slot>
               </td>
               <td v-if="hasEvidence" class="is-center">
-                <button v-if="evidenceItemsFor(rowEvidence(row)).length" type="button" class="data-view__evidence" @click.stop="openEvidence(row)">原图</button>
+                <Button v-if="evidenceItemsFor(rowEvidence(row)).length" variant="ghost" size="xs" @click.stop="openEvidence(row)">原图</Button>
               </td>
               <td v-if="slots.actions" @click.stop @keydown.stop><slot name="actions" :row="row" /></td>
             </tr>
@@ -353,9 +353,9 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
         <p v-if="!visibleRows.length" class="data-view__state">{{ rows.length ? '没有符合筛选的行' : emptyText || '没有数据' }}</p>
       </div>
       <nav v-if="pages > 1" class="data-view__pager" aria-label="表格分页">
-        <button type="button" :disabled="page <= 1" @click="changePage(-1)">上一页</button>
+        <Button variant="outline" size="sm" :disabled="page <= 1" @click="changePage(-1)">上一页</Button>
         <span>第 {{ page }} / {{ pages }} 页</span>
-        <button type="button" :disabled="page >= pages" @click="changePage(1)">下一页</button>
+        <Button variant="outline" size="sm" :disabled="page >= pages" @click="changePage(1)">下一页</Button>
         <span>共 {{ visibleRows.length }} 行</span>
       </nav>
       <p v-if="spec?.note" class="data-view__note">{{ spec.note }}</p>
@@ -408,37 +408,7 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
 .data-view__title { flex: 1; min-width: 0; font-size: var(--ds-fs-card); font-weight: var(--ds-weight-medium); }
 .data-view__tools { display: flex; gap: 6px; }
 
-.data-view button {
-  height: 26px;
-  padding: 0 10px;
-  border: 1px solid var(--ds-line-strong);
-  border-radius: var(--ds-radius-tag);
-  background: var(--ds-card);
-  color: var(--ds-secondary);
-  font: inherit;
-  font-size: var(--ds-fs-tag);
-  cursor: pointer;
-  transition: background var(--ds-motion-fast) var(--ds-ease-out);
-}
-
-.data-view button:hover:not(:disabled) { background: var(--ds-card-soft); color: var(--ds-text); }
-.data-view button:disabled { opacity: 0.45; cursor: default; }
-.data-view button[aria-pressed='true'] { border-color: transparent; background: var(--ds-accent); color: var(--ds-accent-contrast); }
-
-.data-view input {
-  min-width: 0;
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--ds-line-strong);
-  border-radius: var(--ds-radius);
-  background: var(--ds-card);
-  color: var(--ds-text);
-  font: inherit;
-  font-size: var(--ds-fs-caption);
-}
-
-.data-view input:focus { outline: 2px solid var(--ds-beam); outline-offset: 1px; }
-.data-view__filters input { flex: 1; max-width: 240px; }
+:deep(.data-view__keyword) { flex: 1; max-width: 240px; }
 
 /* 只有总监对话里的表限高框内滚动；页面里的表（含按月折叠里的）随内容撑开。 */
 .data-view__scroll { overflow-x: auto; }
@@ -449,7 +419,7 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
 /* 固定列宽：长文字在格子里折行，数字栏不折；标签也跟着折，不被格子切掉。 */
 .data-view--fixed table { table-layout: fixed; }
 .data-view--fixed td:not(.is-right) { white-space: normal; overflow-wrap: anywhere; }
-.data-view--fixed td :deep(.ui-tag) { height: auto; min-height: 22px; padding-block: 3px; line-height: 1.3; white-space: normal; }
+.data-view--fixed td :deep(.rounded-full) { height: auto; min-height: 20px; padding-block: 2px; border-radius: 10px; line-height: 1.3; white-space: normal; }
 
 .data-view th,
 .data-view td {
@@ -463,6 +433,9 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
 /* 靠左的文字栏（货品清单、备注这类）最宽 36 字，超过就在格子里换行，不把整张表撑宽。 */
 .data-view__text { max-width: 36em; white-space: normal; word-break: keep-all; overflow-wrap: break-word; }
 
+/* 定了列宽的表列都多，左右各让出 2 像素给字。 */
+.data-view--fixed :is(th, td) { padding-inline: 8px; }
+
 .data-view thead th {
   position: sticky;
   top: 0;
@@ -475,13 +448,12 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
 }
 
 .data-view__column-filters th { top: 32px; padding: 4px; }
-.data-view__column-filters input { width: 100%; min-width: 56px; height: 26px; }
+.data-view__column-filters th > * { min-width: 56px; }
 
-.data-view .data-view__sort { height: auto; padding: 0; border: 0; background: none; color: inherit; font-size: inherit; }
-.data-view .data-view__sort:hover { background: none; color: var(--ds-text); }
+.data-view__sort { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.data-view__sort:hover { color: var(--ds-text); }
 .data-view .is-right { text-align: right; font-variant-numeric: tabular-nums; }
 .data-view .is-center { text-align: center; }
-.data-view .data-view__evidence { height: 22px; }
 
 .data-view__state,
 .data-view__note { margin: 0; padding: 12px 4px; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
@@ -507,7 +479,9 @@ watch(() => [props.datasetId, props.transform], applyTransform, { immediate: tru
 .data-view tbody tr { transition: background var(--ds-motion-fast) var(--ds-ease-out); }
 .data-view tbody tr.is-clickable { cursor: pointer; }
 .data-view tbody tr.is-clickable:hover,
-.data-view tbody tr.is-clickable:focus-visible { background: var(--ds-hover); outline: none; }
+.data-view tbody tr.is-clickable:focus-visible { background: var(--ds-hover); }
+/* 键盘走到哪一行：全站那圈绿框画在行里面，不被表格边裁掉。 */
+.data-view tbody tr.is-clickable:focus-visible { outline-offset: -2px; }
 
 /* 选中的那一行：极浅灰底，左边一道 532 绿细线（页面给 selected-key） */
 .data-view tbody tr.is-selected { background: var(--ds-selected); box-shadow: inset 2px 0 0 var(--ds-beam); }

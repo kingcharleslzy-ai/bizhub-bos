@@ -93,6 +93,7 @@ export function useConnectorSetup(props: { item: Live; data: Connectors; readOnl
     if (about.value.try) waitForOne()
     return message
   })
+  const pullBank = () => run('bank', async () => (await testWebKey(about.value.key, 'bank')).message)
   function stored(message: string) {
     said.value = { ok: true, text: message }
     void props.data.refresh()
@@ -123,9 +124,9 @@ export function useConnectorSetup(props: { item: Live; data: Connectors; readOnl
     },
   })
   const on = () => run('on', async () => { await turn(props.item, true); return ({ plugin: '重新打开了，到点自己会去取', pack: '打开了' } as Record<string, string>)[about.value.block] ?? '重新打开了，半分钟内会连上' })
-  const canStop = computed(() => canEdit.value && linked.value && props.item.state !== 'off' && Boolean(row.value?.switch || (about.value.block === 'model' && canFill.value)))
+  const canStop = computed(() => canEdit.value && linked.value && props.item.state !== 'off' && Boolean(row.value?.switch || ((about.value.block === 'model' || about.value.fields) && canFill.value)))
 
   return { about, row, state, linked, canEdit, canFill, cannotFill, way, walk, tip, server, model, fill, fields,
-    busy, said, run, newest, waiting, waitForOne, test, stored, byHand, register, prepare, off, on, canStop }
+    busy, said, run, newest, waiting, waitForOne, test, pullBank, stored, byHand, register, prepare, off, on, canStop }
 }
 export type ConnectorSetup = ReturnType<typeof useConnectorSetup>

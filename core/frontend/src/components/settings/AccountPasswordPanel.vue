@@ -1,15 +1,14 @@
 <script setup lang="ts">
 // 成员和权限（事项 #241）：读数和每一步修改都交后端 /api/ops/team-accounts/*（管理员本人会话、护栏、防并发、回读）。
 // 页面只显示、收输入、弹确认；哪个账号能动、能不能换岗由后端回的 lock_reason / posts 定，这里不另判。
-import { Avatar, Password, SettingsBody, SettingsHeader, TextInput, Tooltip } from 'frappe-ui'
+import UiFold from '@/components/ui/UiFold.vue'
+import { Avatar, Badge, Button, Checkbox, Password, SettingsBody, SettingsHeader, TextInput, Tooltip } from 'frappe-ui'
 import { computed, onMounted, reactive, ref } from 'vue'
 import { DESKTOP_ROLE_LANDINGS } from '@bizhub-desktop-profile/routes'
 import { getTeamContext, teamAccountsAction, type TeamContext, type TeamMember } from '../../api'
 import { requestCardAction } from '../../composables/useCardActions'
-import UiButton from '../ui/UiButton.vue'
 import UiCard from '../ui/UiCard.vue'
 import UiDetailPanel from '../ui/UiDetailPanel.vue'
-import UiTag from '../ui/UiTag.vue'
 import MemberForm from './MemberForm.vue'
 import { accountDate, accountRoleLabel, shownRoles, systemAccountUse } from './accountPresentation'
 import { settingsSurface } from './settingsSurface'
@@ -226,7 +225,7 @@ onMounted(() => void load())
 <template>
   <SettingsHeader class="settings-heading" title="成员和权限">
     <template v-if="editable && context?.can_create" #actions>
-      <UiButton variant="primary" @click="creating = true">新建成员</UiButton>
+      <Button variant="solid" size="md" @click="creating = true">新建成员</Button>
     </template>
   </SettingsHeader>
   <SettingsBody class="settings-body">
@@ -234,7 +233,7 @@ onMounted(() => void load())
       <p v-if="loading && !context" class="account-note" role="status">正在读取团队账号…</p>
       <div v-else-if="loadError && !context" class="account-actions">
         <p class="account-error" role="alert">{{ loadError }}</p>
-        <UiButton @click="load">再读一次</UiButton>
+        <Button variant="outline" size="md" @click="load">再读一次</Button>
       </div>
       <template v-else-if="context">
         <UiCard aria-label="员工录单">
@@ -242,12 +241,12 @@ onMounted(() => void load())
             <p>员工自己录单：<strong>{{ context.manual_entry_enabled ? '开着' : '没开' }}</strong></p>
             <template v-if="context.manual_entry_enabled && !entryRolesReady">
               <p class="account-note">要给员工开录单账号，先点一次“准备录单岗位”：系统刚装好时没有这几种岗位。录单的人只能存草稿，不能入账。</p>
-              <UiButton v-if="editable" :disabled="rolesBusy" @click="openEntryRoles()">准备录单岗位</UiButton>
+              <Button v-if="editable" variant="outline" size="md" :disabled="rolesBusy" @click="openEntryRoles()">准备录单岗位</Button>
             </template>
             <!-- “准备录单岗位”会连成本、毛利一起收好，两个按钮不同时摆；那一步卡住时才单独给这个。 -->
             <template v-if="context.entry_roles.cost_pending && (!context.manual_entry_enabled || ['already_done', 'blocked'].includes(context.entry_roles.status))">
               <p class="account-note">成本和毛利还没单独收起来，能看单据的人可能都看得到。</p>
-              <UiButton v-if="editable" :disabled="rolesBusy" @click="openEntryRoles(true)">只给管理员和经理看</UiButton>
+              <Button v-if="editable" variant="outline" size="md" :disabled="rolesBusy" @click="openEntryRoles(true)">只给管理员和经理看</Button>
             </template>
             <p v-if="rolesBusy" class="account-note" role="status">正在核对…</p>
             <p v-if="rolesMessage" class="account-note" role="status">{{ rolesMessage }}</p>
@@ -260,41 +259,41 @@ onMounted(() => void load())
             <li v-for="row in people" :key="row.name" class="member-row">
               <Avatar :label="row.full_name" size="lg" shape="square" />
               <div class="member-info">
-                <div class="member-name">{{ row.full_name }}<UiTag v-if="row.is_me">当前账号</UiTag></div>
+                <div class="member-name">{{ row.full_name }}<Badge v-if="row.is_me">当前账号</Badge></div>
                 <p class="account-note">{{ row.email || row.name }}<template v-if="row.username"> · {{ row.username }}</template></p>
                 <div class="account-tags">
-                  <UiTag v-if="row.posts" meaning="info">{{ postLabel(row.posts) }}</UiTag>
+                  <Badge v-if="row.posts">{{ postLabel(row.posts) }}</Badge>
                   <template v-else>
-                    <UiTag v-for="role in shownRoles(row.roles).slice(0, 2)" :key="role" :meaning="role === 'System Manager' ? 'plan' : 'info'">{{ accountRoleLabel(role) }}</UiTag>
+                    <Badge v-for="role in shownRoles(row.roles).slice(0, 2)" :key="role" :theme="role === 'System Manager' ? 'blue' : 'gray'">{{ accountRoleLabel(role) }}</Badge>
                     <Tooltip v-if="shownRoles(row.roles).length > 2" :text="shownRoles(row.roles).slice(2).map(accountRoleLabel).join('、')">
-                      <UiTag tabindex="0" :aria-label="shownRoles(row.roles).slice(2).map(accountRoleLabel).join('、')">+{{ shownRoles(row.roles).length - 2 }}</UiTag>
+                      <Badge tabindex="0" :aria-label="shownRoles(row.roles).slice(2).map(accountRoleLabel).join('、')">+{{ shownRoles(row.roles).length - 2 }}</Badge>
                     </Tooltip>
                     <span v-if="!shownRoles(row.roles).length" class="account-note">未分配角色</span>
                   </template>
                 </div>
                 <div class="account-tags">
-                  <UiTag :meaning="row.enabled ? 'done' : 'info'" quiet>{{ row.enabled ? '已启用' : '已停用' }}</UiTag>
+                  <Badge :theme="row.enabled ? 'green' : 'gray'" variant="ghost">{{ row.enabled ? '已启用' : '已停用' }}</Badge>
                   <span class="account-note">最近登录 {{ accountDate(row.last_login) }}</span>
                 </div>
               </div>
               <span v-if="row.lock_reason" class="account-note member-action">{{ row.lock_reason }}</span>
-              <UiButton v-else-if="editable" class="member-action" @click="openMember(row)">管理</UiButton>
+              <Button v-else-if="editable" variant="outline" size="md" class="member-action" @click="openMember(row)">管理</Button>
             </li>
           </ul>
         </section>
-        <details v-if="systemAccounts.length" class="system-accounts">
-          <summary>系统自己用的账号 {{ systemAccounts.length }} 个</summary>
+        <UiFold v-if="systemAccounts.length" class="system-accounts">
+          <template #title>系统自己用的账号 {{ systemAccounts.length }} 个</template>
           <ul class="account-list">
             <li v-for="row in systemAccounts" :key="row.name" class="member-row">
               <Avatar :label="row.full_name" size="lg" shape="square" />
               <div class="member-info">
-                <div class="member-name">{{ systemAccountUse(row) }}<UiTag v-if="!row.enabled" meaning="info" quiet>已停用</UiTag></div>
+                <div class="member-name">{{ systemAccountUse(row) }}<Badge v-if="!row.enabled" variant="ghost">已停用</Badge></div>
                 <p class="account-note">{{ row.full_name }} · {{ row.name }}</p>
               </div>
               <span class="account-note member-action">{{ row.lock_reason || '程序在用' }}</span>
             </li>
           </ul>
-        </details>
+        </UiFold>
         <p class="account-note">新增系统管理员、特殊权限请到底层账本管理后台办理。</p>
       </template>
     </div>
@@ -305,28 +304,25 @@ onMounted(() => void load())
       <section class="account-form" aria-label="账号状态">
         <h3>账号状态</h3>
         <div class="account-actions">
-          <UiTag :meaning="editing.enabled ? 'done' : 'info'" quiet>{{ editing.enabled ? '已启用' : '已停用' }}</UiTag>
-          <UiButton :disabled="change.busy" @click="toggleEnabled">{{ editing.enabled ? '停用账号' : '重新启用' }}</UiButton>
+          <Badge :theme="editing.enabled ? 'green' : 'gray'" variant="ghost">{{ editing.enabled ? '已启用' : '已停用' }}</Badge>
+          <Button variant="outline" size="md" :disabled="change.busy" @click="toggleEnabled">{{ editing.enabled ? '停用账号' : '重新启用' }}</Button>
         </div>
       </section>
       <form class="account-form section-form" @submit.prevent="saveUsername">
         <TextInput v-model="change.username" label="登录用户名" size="md" :disabled="change.busy" />
         <div class="account-actions">
-          <UiButton type="submit" :disabled="change.busy || !nextUsername || nextUsername === editing.username">保存用户名</UiButton>
+          <Button variant="outline" size="md" type="submit" :disabled="change.busy || !nextUsername || nextUsername === editing.username">保存用户名</Button>
         </div>
       </form>
       <section class="account-form section-form" aria-label="岗位">
         <h3>岗位</h3>
         <template v-if="context?.can_change_post && editing.posts">
           <div class="post-options">
-            <label v-for="post in postOptions" :key="post.key" class="post-option">
-              <input type="checkbox" :checked="change.posts.includes(post.key)" :disabled="change.busy || postDisabled(post.key)"
-                @change="togglePost(change.posts, post.key)" />
-              {{ post.label }}
-            </label>
+            <Checkbox v-for="post in postOptions" :key="post.key" :label="post.label" :model-value="change.posts.includes(post.key)" :disabled="change.busy || postDisabled(post.key)"
+              @update:model-value="togglePost(change.posts, post.key)" />
           </div>
           <div class="account-actions">
-            <UiButton :disabled="change.busy || !postsChanged" @click="savePosts">保存岗位</UiButton>
+            <Button variant="outline" size="md" :disabled="change.busy || !postsChanged" @click="savePosts">保存岗位</Button>
           </div>
         </template>
         <p v-else class="account-note">{{ editing.posts ? postLabel(editing.posts) : '自定义权限（在账本后台维护）' }}</p>
@@ -336,7 +332,7 @@ onMounted(() => void load())
         <Password v-model="change.next" label="新密码" autocomplete="new-password" size="md" :disabled="change.busy" />
         <Password v-model="change.again" label="确认新密码" autocomplete="new-password" size="md" :disabled="change.busy" />
         <div class="account-actions">
-          <UiButton type="submit" :disabled="change.busy">重置密码</UiButton>
+          <Button variant="outline" size="md" type="submit" :disabled="change.busy">重置密码</Button>
         </div>
       </form>
       <p v-if="change.error" class="account-error" role="alert">{{ change.error }}</p>
@@ -354,7 +350,7 @@ onMounted(() => void load())
 h3 { margin: 0; font-size: var(--ds-fs-card); font-weight: var(--ds-weight-medium); }
 .entry-status { display: grid; gap: var(--ds-space-2); justify-items: start; }
 .entry-status p { margin: 0; }
-.system-accounts > summary { color: var(--ds-secondary); font-size: var(--ds-fs-caption); cursor: pointer; }
+.system-accounts { color: var(--ds-secondary); font-size: var(--ds-fs-caption); }
 .account-list { margin: var(--ds-space-2) 0 0; padding: 0; list-style: none; }
 .member-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: var(--ds-space-3); padding-block: var(--ds-space-4); border-bottom: 1px solid var(--ds-line); }
 .member-info { display: grid; gap: var(--ds-space-1); min-width: 0; overflow-wrap: anywhere; }
@@ -368,7 +364,6 @@ h3 { margin: 0; font-size: var(--ds-fs-card); font-weight: var(--ds-weight-mediu
 .account-form { display: grid; gap: var(--ds-space-3); }
 .section-form { padding-block-start: var(--ds-space-4); border-top: 1px solid var(--ds-line); }
 .post-options { display: flex; flex-wrap: wrap; gap: var(--ds-space-2) var(--ds-space-4); }
-.post-option { display: inline-flex; align-items: center; gap: var(--ds-space-2); font-size: var(--ds-fs-caption); }
 @media (max-width: 480px) {
   .member-row { grid-template-columns: auto minmax(0, 1fr); }
   .member-action { grid-column: 2; justify-self: start; }

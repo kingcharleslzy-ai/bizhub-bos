@@ -16,10 +16,12 @@ def worktool_failure_status(exc: Exception) -> str:
         return "blocked_policy"
     if "not ready" in text:
         return "failed_bridge_unready"
-    if "timed out" in text:
-        return "failed_delivery_unconfirmed"
     if "duplicate send suppressed" in text:
         return "failed_duplicate"
+    if "did not deliver to tablet" in text or "execution_result failed" in text:
+        return "failed_not_delivered"
+    if "timed out" in text:
+        return "failed_delivery_unconfirmed"
     return "failed_send"
 
 
@@ -36,19 +38,23 @@ async def send_and_record_worktool_text(
     due_at: Any | None = None,
     meta: dict[str, Any] | None = None,
     idempotency_key: str | None = None,
+    recorded: str | None = None,
 ) -> list[str]:
+    """``recorded``：往来记录里改记这一句。正文带一次性链接时用，员工也看得到往来记录；没记上就不发，免得下一轮查不到又发一遍。"""
     event_id = await safe_record_wechat_event(
         event_type=event_type,
         direction="outbound",
         recipient_name=recipient_name or None,
         severity=severity,
         status="sending",
-        content=text,
+        content=recorded or text,
         source=source,
         due_at=due_at,
         meta=meta,
         idempotency_key=idempotency_key,
     )
+    if recorded and not event_id:
+        raise WorktoolBridgeError("往来记录没写进去，先不发")
     try:
         result = await send_worktool_text_to_recipient(
             recipient_name=recipient_name,

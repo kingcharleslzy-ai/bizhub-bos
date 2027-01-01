@@ -61,6 +61,30 @@
  },
  {
   "doctype": "Property Setter",
+  "name": "Purchase Receipt-lr_no-allow_on_submit",
+  "doc_type": "Purchase Receipt",
+  "doctype_or_field": "DocField",
+  "field_name": "lr_no",
+  "property": "allow_on_submit",
+  "property_type": "Check",
+  "value": "1",
+  "is_system_generated": 0,
+  "module": null
+ },
+ {
+  "doctype": "Property Setter",
+  "name": "Purchase Receipt-supplier_delivery_note-allow_on_submit",
+  "doc_type": "Purchase Receipt",
+  "doctype_or_field": "DocField",
+  "field_name": "supplier_delivery_note",
+  "property": "allow_on_submit",
+  "property_type": "Check",
+  "value": "1",
+  "is_system_generated": 0,
+  "module": null
+ },
+ {
+  "doctype": "Property Setter",
   "name": "Delivery Note-instructions-allow_on_submit",
   "doc_type": "Delivery Note",
   "doctype_or_field": "DocField",

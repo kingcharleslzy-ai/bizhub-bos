@@ -257,7 +257,7 @@ def _activity_group(doctype, doc, scope, hooks):
 			"Payment Entry": ("sales_payment", "收款", "") if scope == SALES else ("purchase_payment", "付供应商", ""),
 			"Sales Order": ("sales_order", "客户下单", ""),
 			# 对账拿红字票抵欠款时账本自动生成的凭证，没有钱退出去，自带翻译却叫“退款”；人记的退款照旧。
-			"Journal Entry": ("journal_entry", "红字抵欠款" if doc.get("is_system_generated") and "Note" in doc["voucher_type"] else frappe._(doc.get("voucher_type"), lang="zh"), ""),
+			"Journal Entry": ("journal_entry", "红字抵欠款" if doc.get("is_system_generated") and "Note" in doc["voucher_type"] else "补记上年欠款" if ":expense:" in str(doc.get("bizhub_source_key") or "") else frappe._(doc.get("voucher_type"), lang="zh"), ""),
 			# 仓库之间挪货不列（所有者 12-01：内部调拨隐藏）；委外发料和它挂的委外订单说的是同一次实物移动，只列订单。
 			"Stock Entry": None if doc.get("purpose") == "Material Transfer" or doc.get("subcontracting_order") else ("Stock Entry", frappe._(doc.get("stock_entry_type"), lang="zh"), ""),
 			"Stock Reconciliation": ("Stock Reconciliation", "库存调账", ""),
@@ -507,8 +507,8 @@ def _project_native(scope, module, records, hooks, vat, enhance_line, agent_kind
 				if movement["uom"] != line["uom"] and movement["uom"] == "克":
 					line["weight_g"] = abs(movement["qty"])
 			facts.append(line)
-			if not row.get("item_code"):
-				# 按票面补记的行没挂货品，只有名目和金额，数量是凑数的 1：标题不拿它当货的数量（不然写成“采购 · 2 Nos”）。
+			if not row.get("item_code") or dt in ("Purchase Invoice", "Purchase Order") and row.get("qty") == 1 and not frappe.get_cached_value("Item", row["item_code"], "is_stock_item"):
+				# 按票面补记的行没挂货品，只有总额的加工费（货品不管库存），数量都是凑数的 1：标题不拿它当货的数量（不然写成“采购 · 2 Nos”）。
 				amount_only.append(line)
 		if dt == doctype:
 			lines.extend(facts)

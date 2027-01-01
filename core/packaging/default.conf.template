@@ -16,10 +16,17 @@ map $uri $desk_eval {
     ~^/desk(/|$) "'unsafe-eval'";
 }
 
-# 表单只准交给本站；只有“允许外面的 AI 登录”那一页，点完要跳回本人电脑（只准跳回本机，#4834）。
+# 表单只准交给本站；只有“允许外面的 AI 登录”那一页，点完要跳回本人电脑（只准跳回本机，#4834）；取票填验证码那一页，点完跳去柠檬云的官方页面（#5321）。
 map $uri $form_action {
     default "'self'";
     ~^/api/method/frappe\.integrations\.oauth2\.authorize$ "'self' http://localhost:* http://127.0.0.1:*";
+    ~^/api/method/bizhub_erp\.tax_fetch\.open_code$ "'self' https://*.nmy.cn";
+}
+
+# 那一页的网址里带着一次性的串，打开和跳走都不带来源网址。
+map $uri $referrer_policy {
+    default "strict-origin-when-cross-origin";
+    ~^/api/method/bizhub_erp\.tax_fetch\.open_code$ "no-referrer";
 }
 
 # 平时打开 /login 去我们的登录页；外面的 AI 带人来登录授权时，用账本官方的登录页，登完接着回到“允许”那一页。
@@ -39,7 +46,7 @@ server {
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "SAMEORIGIN" always;
     add_header Content-Security-Policy $page_csp always;
-    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    add_header Referrer-Policy $referrer_policy always;
 
     location = /edge-health {
         access_log off;
@@ -186,6 +193,12 @@ server {
             auth_request /_desk_access;
             error_page 401 = @desk_login_redirect;
             error_page 403 = @no_desk;
+            proxy_pass http://${ERPNEXT_UPSTREAM};
+        }
+
+        # 网址里带着一次性的串，不记访问日志。
+        location ~ ^/api/method/bizhub_erp\.tax_fetch\.open_code$ {
+            access_log off;
             proxy_pass http://${ERPNEXT_UPSTREAM};
         }
     }

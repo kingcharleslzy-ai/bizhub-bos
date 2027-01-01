@@ -33,26 +33,14 @@ def _line_spec(line: Mapping[str, Any]) -> str:
     return str(line.get("spec") or "")
 
 
-async def _keep_invoice_customer(db: Any, *, payload: dict[str, Any], source_scope: str) -> None:
-    return None
-
-
 def _plan_entry_rate(entry, quantity, unit, rate, supplement):
     return rate, None
 
 
 _DEFAULT_THRESHOLDS = {
     "default_vat_rate": Decimal("0.13"),
-    "payment_duplicate_window_days": 3,
     "statement_amount_tolerance": Decimal("0"),
 }
-
-
-def _money_spec() -> Any:
-    from backend.kernel.runtime.public import DecimalSpec
-
-    return DecimalSpec("sales_single_money", 2, signed_zero=True, max_abs=Decimal("1000000000000"),
-                       range_error="金额异常，请核对")
 
 
 async def _registered_own_company(*values: Any) -> Any:
@@ -82,10 +70,6 @@ def _shipment_rules_missing(*_args: Any, **_kwargs: Any) -> Any:
 class SalesSettlementPolicy:
     # 按键名读这家客户的结算阈值（容差、默认税率、重复收款窗口等）。
     threshold: Callable[[str], Any] = _DEFAULT_THRESHOLDS.__getitem__
-    # 原件没写付款方式的收款要不要停下来问；不问的付款方式留空照记，备注写明没核实。
-    ask_unstated_payment_method: bool = True
-    # 单笔金额的精度与上限。
-    money_spec: Callable[[], Any] = _money_spec
     # 本公司是谁：(税号, 名称) → 带 canonical_name、tax_id 的主体，不是本公司回 None。
     match_own_company: Callable[..., Any] = _registered_own_company
     canonicalize_spec_text: Callable[[Any], Any] = lambda value: str(value or "").strip()
@@ -111,10 +95,9 @@ class SalesSettlementPolicy:
     # 一条销售行在库存里是哪个货品键（不分块号的货，如片按规格）：出货价目提示按它认发货单行，必须和库存写口那条移动的
     # 货品键同一个写法（别名、家族归一由企业给）。企业不给就按销售行的规格原文。
     shipment_price: Callable[[Mapping[str, Any]], Mapping[str, Any]] = lambda _line: {}
+    # 照发货单开的应收，表头另填的几栏；读单、总管卡、值班台、补开都用这一份。先收的钱默认自动抵上（现结客户总是先用已经收的）。
+    delivery_bill_terms: Mapping[str, Any] = field(default_factory=lambda: {"allocate_advances_automatically": 1})
     stock_item_key: Callable[[Mapping[str, Any]], str] = _line_spec
-    # 读单开票前按买方名认出唯一正式客户、把客户号补进 payload（企业主数据的认人做法）。企业不给就只认 payload 里已有的客户号，
-    # 没有客户号照样拦下。
-    close_invoice_customer: Callable[..., Any] = _keep_invoice_customer
     # 临时，切换当天删：企业客户页只读适配和已确认期初参数。
     statement_layouts: tuple[dict[str, Any], ...] = ()
     # 按总数核的客户对账单（企业给读法，如客户自己的收货表）：读得出就返回 {"customer": 原生客户名, "rows": [每行
