@@ -19,16 +19,18 @@
 3. 需在日常 `/app/` 新建与编辑抽屉展示选填自定义栏时（“录入”页开单时不显示），通过 `sudo ./bizhubctl set-profile <file.json>` 在 Python 内校验纯数据非密钥结构后增量写入 `bizhub_profile_pack`，等一分钟再刷新网页。
 4. 配置完成后回读核对 6 个成本与毛利栏位的 `permlevel=1` 保护锁以及四类核心履约单据无阻断性审批流。
 
-### 路径二：中重度定制报表与 `/ext/<slug>` 同源专页（`customer-pack` 离线 `.pth` 派生叠层）
+### 路径二：定制报表与客户自己的页面（`customer-pack` 离线 `.pth` 派生叠层）
 
-当企业确实需要多表关联查询报表、单据校验钩子、全新自定义业务单据或 `/ext/<slug>` 同源行业专属看板时，走宿主机受控离线派生镜像流程，**严禁在 `customer-pack` 内放置 `fixtures/`（避免升级迁移覆盖数据库现有栏位配置）**：
+只需要在业务菜单里加一页，请直接按[客户给自己加一页](../core/docs/generic-bos-kit/customization.md#客户给自己加一页)做。[发货与未收示例](../examples/customer-page.json)是整份配置，旧包只追加其中的一页。
+
+当企业确实需要多表关联查询报表、单据校验钩子、全新自定义业务单据或自带报表排不下的客户页面时，走宿主机受控离线派生镜像流程，**严禁在 `customer-pack` 内放置 `fixtures/`（避免升级迁移覆盖数据库现有栏位配置）**：
 
 1. **初始化标准骨架**：
    ```bash
    sudo ./bizhubctl custom init
    ```
    从仓库 `examples/customer-pack/` 拷贝纯静态骨架到 `/etc/bizhub/customer-pack/`，并自动合并保留站点已有的 `bizhub_profile_pack` 配置，绝不冲掉既有参数。
-2. **编写报表与同源专页**：
+2. **已带网页的旧包**沿用下面的检查。
    - `pyproject.toml` 保持 `dependencies = []`（零外部在线依赖）；
    - 自定义报表在 `execute()` 内显式核验登录身份、角色、唯一公司范围，严禁输出受保护成本列；
    - 同源专属页面放在 `customer_pack/www/ext/<slug>.html`，配套**下划线命名**的 Python 控制器 `<slug_underscored>.py`（显式声明 `no_cache = 1` 并核验角色权限，页头保留返回 `/app/` 链接，静态脚本与样式放在 `public/ext/`，严禁内联脚本，目标机零 Node/Vite 编译）；

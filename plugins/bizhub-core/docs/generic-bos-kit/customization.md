@@ -4,6 +4,90 @@
 
 接新企业的验收目标是通用底座改动 **0 行**。先选一条业务链，拿企业确认的样单、原页面和单据关系，逐项写清“谁在什么时候、按哪种单位、在哪个入口办什么”。把差异送进已有参数口。若确实缺少各企业都能用的能力，单独评审通用能力，再通过同一个接口接入客户。
 
+## 客户给自己加一页
+
+只想多一个入口，在 ERPNext 搜「工作区」，新建后加[快捷方式](https://docs.frappe.io/erpnext/workspace)，指向已有列表或报表。只换列、筛选或分组，打开单据列表，切到[报表生成器](https://docs.frappe.io/framework/user/en/desk/reports/report-builder)，选好后另存。按一张单据的选项栏分列，切到[看板](https://docs.frappe.io/framework/user/en/desk)并选那一栏。已有[查询报表](https://docs.frappe.io/framework/user/en/desk/reports/query-report)能算出需要的数，也可直接挂到工作区。[客户端脚本](https://docs.frappe.io/framework/user/en/desk/scripting/client-script)只管表单交互。
+
+**想在必知的侧栏里，按客户并排看本月发货和截至今天的未收，点任一数字看原单**，按下面做。两列分开取数，发货只取本月，未收包括上月。只适合公司本币和应收都用人民币的账本，换单位文字不会换算金额。
+
+### 第一次，从空目录到侧栏
+
+在安装必知的机器上，打开与当前站点同一版、已经核验的安装包目录（能看到 `bizhubctl` 和 `examples`），一直用这个终端。下面默认是没有旧定制的空白公司。**有旧包或改过企业设置的先看「已有配置怎么保留」，整包切换会替换旧设置。**
+
+1. 检查随包的完整示例 `examples/customer-page.json` 和可选项。预览包可能沿用上一版的版本号，以最后一句为准。看到「可以加页」再继续。否则先换配齐这项功能的整套安装包，不能单拷新工具给旧站点。
+
+   ```bash
+   if ./bizhubctl --version && test -f examples/customer-page.json && grep -qs '"groups"' core/erpnext_apps/bizhub_erp/skills/customize/catalog.json && cat examples/customer-page.json; then echo 可以加页; else echo 当前安装包不能加页; fi
+   ```
+
+2. 新建只属于这次的目录。记下打印的绝对路径，换终端时用 `export PACK='这里换成刚才的路径'` 找回来。
+
+   ```bash
+   export PACK="$(mktemp -d "$(cd "$HOME" && pwd -P)/customer-pack.XXXXXXXX")" && test -d "$PACK" && echo "$PACK"
+   ```
+
+3. 装入五个必需文件和填好的整份配置。最后应列出六个文件，其中 `profile_pack.json` 和 `pyproject.toml` 同层。用文本编辑器打开 `$PACK/profile_pack.json`，改 `title` 和 `nav.label` 就能换标题和菜单名。只加页就只改这份配置。其余五个文件必须保持随包原样，特别是 `.py` 里的代码会实际执行。
+
+   ```bash
+   (cd examples/customer-pack && tar cf - pyproject.toml customer_pack/__init__.py customer_pack/hooks.py customer_pack/modules.txt customer_pack/customer_pack/__init__.py) | tar xf - -C "${PACK:?}" && cp examples/customer-page.json "$PACK/profile_pack.json" && find "$PACK" -type f
+   ```
+
+   [普通应用目录](https://docs.frappe.io/framework/user/en/basics/apps)不会自动读取这个文件。安装器接收整个目录，切换时安装客户应用，把配置写到站点并回读。不用另建应用或手改站点文件。
+
+4. 在隔离账本试装，原站不变。看到 `tested` 和 `release_id`，只加页应看到 `schema_changed` 为 `false`（账本结构没变）。这里只试来源、栏名和读取权限，不会让原站多出菜单。报错按提示改，改过任何文件都重跑这步。
+
+   ```bash
+   sudo ./bizhubctl custom test --pack-dir "$PACK"
+   ```
+
+5. 首次加页先核对只有上述六个文件，五个原文件没改。确认是刚才试过的包，获准短暂停写后切换。看到 `applied`、相同的 `release_id` 和备份位置 `snapshot_path`。登录有销售查看权且能读两种原单的账号，直接点侧栏「发货与未收」，也可在同一站点打开 `/app/pages/customer-ship-receivable-month`。
+
+   ```bash
+   sudo ./bizhubctl custom apply --pack-dir "$PACK"
+   ```
+
+6. 点数字，按客户逐笔比已提交的发货单本币总额和销售发票未收额。例如本月发货 125.40 和 33.10，应看到 158.50 元。两张发票分别未收 75.09 和 33.01，应看到 108.10 元。退货和贷项保留负号。只有发货没有未收的客户，未收显示「—」。换无权账号，菜单、直接地址和两类原单都要核。没数据先查公司、日期和原单权限。
+
+7. 只在需要撤销且获准停写时执行。看到 `rolled_back` 后重新登录，首次安装的页应消失，改版则回到上一版。保留客户目录，下一次从上一版副本修改。若提示表结构变化，停下，保留新单，用修正包重新试装，别倒回旧账。
+
+   ```bash
+   sudo ./bizhubctl custom rollback
+   ```
+
+### 已有配置怎么保留
+
+优先复制上次留存、与当前站点一致的整个目录。在上次终端确认 `$PACK` 仍是它，再运行下面这条。切换不会把自选目录另存到默认目录。
+
+```bash
+OLD="${PACK:?}" && export PACK="$(mktemp -d "$(cd "$HOME" && pwd -P)/customer-pack.XXXXXXXX")" && cp -R "$OLD/." "${PACK:?}/" && echo "$PACK"
+```
+
+原目录找不到，改用当前生效包的归档。看到新目录路径再改，命令从站点读取当前版本号，用本人身份解包。
+
+```bash
+RID=$(sudo python3 -c 'import json; print(json.load(open("/var/lib/bizhub/custom-state.json"))["release_id"])') && export PACK="$(mktemp -d "$(cd "$HOME" && pwd -P)/customer-pack.XXXXXXXX")" && sudo tar cf - -C "/var/lib/bizhub/custom-releases/${RID:?}/pack" . | tar xf - -C "${PACK:?}" && echo "$PACK"
+```
+
+确认从未装过包、只改过企业设置，才用下面这条。看到 `initialized` 后核对旧设置。先清掉附带的外协排程示例页、示例报表和示例术语，保留自己的内容。
+
+```bash
+BASE="$(mktemp -d "$(cd "$HOME" && pwd -P)/customer-pack.XXXXXXXX")" && export PACK="$BASE/pack" && sudo ./bizhubctl custom init --pack-dir "$PACK" && sudo chown -R "$(id -u):$(id -g)" "${PACK:?}" && echo "$PACK"
+```
+
+用文本编辑器打开新目录的 `profile_pack.json`，只将示例 `customViews` 数组里的对象追加到原数组，各页间加逗号。没有这个键就加整项。保留旧页和其他文件，从第 4 步继续。
+
+### 换成自己的内容
+
+可选项见安装包 `core/erpnext_apps/bizhub_erp/skills/customize/catalog.json` 的 `pages`。另加一页要换唯一的 `view_id` 和 `route_path`。列表的 `params` 固定填 `[]`，表示无需另输参数。报表用带原单号的明细，不能用已汇总或截断的结果。
+
+- `nav.group` 选日常、业务、系统。查看权限从销售 `sales.read`、采购 `procurement.read`、库存 `inventory.read` 选一项，`"sales.read"` 和 `["sales.read"]` 都行。原单仍按登录人的权限读取。
+- 金额的 `unit` 填这一栏的三位大写币种代码，人民币填 `CNY` 或 `元`。发货的 `base_grand_total` 用公司本币。未收的 `outstanding_amount` 用应收账户币种，示例在发票的 `filters` 里限定 `"party_account_currency": "CNY"`。要看美元未收，把这项和未收列的 `unit` 都改成 `USD`。不同币种分别列，不能混加。数量单位自填，如「件」「千克」，避开金额写法。
+- `filters` 里 `docstatus` 为 0 草稿、1 已提交、2 已作废。「在制队列」另在每个来源内与 `group` 同层加 `status`（状态栏名）和 `stages`（按顺序列全筛选后可能出现的状态原值）。在单据列表筛选该栏查看选项，报表看返回原文。列表的 `fields` 也要写入状态栏名。
+
+### 可以直接发给自己的 AI
+
+> 请按同版《客户给自己加一页》给我做“客户发货与未收”。先看自带工作区、报表和看板够不够。我要必知侧栏里的双来源卡片，按客户并排看本月已提交发货和截至今天全部未收，能点到原单。核对公司、币种、栏名和权限，保留原设置，在副本只改 profile_pack.json，核对其他文件没变后用随包安装器试装。把差异、试装结果、停写影响和退回办法给我看，获准后才切换。逐笔核对、检查无权账号，告诉我哪些实际验过。不要索取密码。
+
 ## 五层分别放什么
 
 依赖只往下。能力、接口及单据类型取自现有模块登记。
@@ -55,6 +139,14 @@
 | 批次生命周期与流向 | 领料从原料库转到在制库；完工转待检，检验合格才入成品；退料按原批回原料库 | 从批次追每次移动的进出仓、数量和凭证，再反向追原单 |
 | 页面列、图标和状态 | 配置品类图标与深浅主题专色；“待检”映射到关注含义，“已入库”映射到完成 | 用现有品类和状态登记口，换主题后仍能通过文字区分两者 |
 | 统计与预测 | 本月合格率用合格重量／受检重量；同时给计量单位、跨月归属、分母为零时的显示、预测样本与周期 | 从一行月报点回原单并复算；零分母显示无可算比率，预计与实际分开 |
+
+## 增值税单独记
+
+小规模纳税人保持关闭。一般纳税人由老板或系统管理员在「定制 → 规则」按公司打开，确认销售税率。没有规则的供应商第一次记货时选专票税率或「不开专票」。出口、免税客户在本公司的销售税务规则上指定客户和「增值税 0%」模板。不要改共用客户或供应商的税务类别。混合税率无法对应的票按待办核对后改挂，已手工调账的先核销手工凭证。期初和外币单不分。关闭后新业务不再分，已分的按原单结清。
+
+含税 90.40 买、113 卖，都是 13% 时，成本 80、收入 100、毛利 20，应付仍是 90.40，应收仍是 113。暂估时应付含税，「待取得专票的进项税」借方正好抵掉税额。月末按净额列报时，从应付中扣掉对应过渡余额。
+
+专票挂上就转进进项税额。当月未勾选的由会计转待认证，不能抵扣的做进项税额转出。原来未分税、后来收到专票的，核对当期费用或成本调整，固定资产还要复核原值。未开票的销售先记待转销项税额，先到纳税时点的由会计转出，后来开票时冲回手工凭证，避免计两次。
 
 ## 关联旧账、读新单
 

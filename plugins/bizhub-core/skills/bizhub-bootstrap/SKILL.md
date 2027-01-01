@@ -176,9 +176,11 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
   2. 把预览条数、借贷总额与仓库/往来方汇总用大白话报给企业所有人核对；
   3. 所有人确认无误后，携带完全一致的 `expected_preview_hash` 调用 `POST /api/message-platform/opening/{kind}/apply` 正式入账并回读核平结果（或由所有人在 `/app/opening` 页面亲手点击确认）。
 
-### 第 6 步：中重度定制报表与 `/ext/<slug>` 同源行业专页（`bizhubctl custom` 离线叠层）
+### 第 6 步：定制报表和客户自己的页面（`bizhubctl custom` 离线叠层）
 
-仅当第 3～5 步的官方配置与数据库自定义栏位无法满足（例如需要多表关联查询报表、单据钩子或 `/ext/<slug>` 同源行业专属看板）时，才在宿主机使用受控离线 `.pth` 派生叠层（**严禁在包内放 `fixtures/`，栏位与打印模板唯一正本始终在数据库**）：
+只想在菜单加一页，先按[客户给自己加一页](../../docs/generic-bos-kit/customization.md#客户给自己加一页)从空目录做。完整示例见安装包 `examples/customer-page.json`，不必带入下面的外协排程示例。
+
+仅当第 3～5 步的官方配置与数据库自定义栏位无法满足（例如需要多表关联查询报表、单据钩子或单独一页）时，才在宿主机使用受控离线 `.pth` 派生叠层（**严禁在包内放 `fixtures/`，栏位与打印模板唯一正本始终在数据库**）：
 
 ```bash
 sudo ./bizhubctl custom init      # 拷贝 examples/customer-pack/ 标准骨架到 /etc/bizhub/customer-pack/（自动保留站内已有 profile_pack 配置）
@@ -187,7 +189,7 @@ sudo ./bizhubctl custom apply     # 班后窗口校验回执、留持久快照�
 sudo ./bizhubctl custom rollback  # 表结构未变时一键无损切回上一版镜像并保留新单；表结构已变时停站前零停机安全拦截
 ```
 
-编写同源专页时，`customer_pack/www/ext/<slug>.html` 必须配套**下划线命名**控制器 `<slug_underscored>.py`（设 `no_cache = 1`、校验登录角色权限、页头带返回 `/app/` 链接、静态脚本与样式放 `public/ext/` 禁内联脚本），并在 `profile_pack.json` 登记 `customViews`。
+已带同源专页的旧包，`customer_pack/www/ext/<slug>.html` 必须配套**下划线命名**控制器 `<slug_underscored>.py`（设 `no_cache = 1`、校验登录角色权限、页头带返回 `/app/` 链接、静态脚本与样式放 `public/ext/` 禁内联脚本），并在 `profile_pack.json` 登记 `customViews`。
 
 ---
 
