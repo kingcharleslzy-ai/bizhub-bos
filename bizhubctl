@@ -1335,7 +1335,10 @@ def verify_generic_rule_map(body: Any) -> int:
         elif source == "skill":
             # The generic registry ships manuals and its own modules' thresholds; a company's own modules are named *_extensions.
             generic = (tag in ("岗位手册", "技能手册") and re.fullmatch(r"skill:[a-z0-9][a-z0-9-]*", identifier)
-                       or tag.endswith("阈值") and re.fullmatch(r"threshold:(?!\w+_extensions:)[a-z_]+:[a-z_]+(?::[a-z_]+)?", identifier))
+                       or tag.endswith("阈值") and (
+                           re.fullmatch(r"threshold:(?!\w+_extensions:)[a-z_]+:[a-z_]+(?::[a-z_]+)?", identifier)
+                           or identifier in {"threshold:agent_runtime:watch_days:bizhub.system.health_warning.v1",
+                                             "threshold:agent_runtime:watch_days:bizhub.system.source_lagging.v1"}))
         else:
             generic = (source == "official" and tag in ("库存设置", "销售设置", "采购设置", "财务设置", "表单定制", "定价规则")
                        and re.fullmatch(r"official:[^:]+:.+", identifier))
