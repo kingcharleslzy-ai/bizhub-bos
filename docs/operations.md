@@ -293,16 +293,7 @@ sudo ./bizhubctl custom rollback
 
 **照着做**（在装系统的那台机器上；停站一到两分钟，账、附件、账号、钥匙都留着）：
 
-1. 新版放进新目录，和旧目录并排，旧的先别动。核对校验和：
-
-   ```bash
-   cd ~
-   git clone --branch v0.10.4 --depth 1 https://github.com/kingcharleslzy-ai/bizhub-bos.git bizhub-bos-v0.10.4
-   cd bizhub-bos-v0.10.4
-   python3 scripts/verify_checksums.py
-   ```
-
-   国内克隆卡住，照[安装说明](install.md#china-download)从加速站取，目录名一样写成 `bizhub-bos-v0.10.4`。
+1. 在服务器按[取固定版本](install.md#fetch-release)下载和核对新版。看到“已核对”并确认版本后，留在新目录 `~/bizhub-bos-v0.10.4` 继续。旧目录保留，下载失败就停在这一步。
 
 2. 出计划。装的时候填过什么不用记，下面这段会读出来，拼成一条命令打印在屏幕上：
 

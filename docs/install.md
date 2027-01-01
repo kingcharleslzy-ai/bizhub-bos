@@ -159,7 +159,7 @@ Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入
 
 助手会先把版本解析成 40 位提交号，核对 [`install/CHECKSUMS.sha256`](../install/CHECKSUMS.sha256) 和
 [`install/bootstrap.yaml`](../install/bootstrap.yaml)。**没有插件命令的助手（如 WorkBuddy）不用装插件**：
-在服务器上取好固定版本、核对完，直接读那份代码里的
+在服务器上按[取固定版本](#fetch-release)下载并核对，直接读那份代码里的
 `plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md` 照着做。
 
 <a id="workbuddy"></a>
@@ -216,15 +216,55 @@ codex plugin list --json
 最后的回读必须正好显示一个来自 `bizhub-public`、已启用、版本与固定版本一致的
 `bizhub-core`。不要把文件复制进全局技能目录，也不要再注册第二个 MCP。
 
-**也可以自己用命令行装**。在目标机通过已批准的 SSH 会话，从官方公开仓拉取固定标签。先核对标签、40 位提交号和校验和，再按[本版核验方法](../CHANGELOG.md#v0104)验签，通过后才运行预检。GitHub 发布页的源码包 ZIP 不含提交、标签与官方仓来源元数据，直接解压运行 `bizhubctl plan` 会被来源核验拦截。
+<a id="fetch-release"></a>
+#### 取固定版本（新装、升级和助手共用）
+
+通过已批准的 SSH 会话，在目标服务器的终端里整段运行。会在主目录新建 `bizhub-bos-v0.10.4`，已有目录不会覆盖。先从官方取指定标签，断线或长时间没有进展会自动换到第三方加速站再试。只对这次下载使用兼容协议，不改全机设置。
+
+助手已从[官方发布页](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.4)核对过完整提交号的，把下方 `expected=''` 的引号里填上那 40 位，尤其适合服务器连不上 GitHub 的情况。自己照做可以留空，使用加速站前会向 GitHub 查询，核不准就停。不要从加速站取核对用的号码。
 
 ```bash
-git clone --branch v0.10.4 --depth 1 https://github.com/kingcharleslzy-ai/bizhub-bos.git
-cd bizhub-bos
-git tag --points-at HEAD
-git rev-parse HEAD
-python3 scripts/verify_checksums.py
+bash <<'BASH' && cd "$HOME/bizhub-bos-v0.10.4"
+set -eu
+tag=v0.10.4
+expected=''
+repo=kingcharleslzy-ai/bizhub-bos
+origin=https://github.com/$repo.git
+dest="$HOME/bizhub-bos-$tag"
+if [[ -e $dest || -L $dest ]]; then echo "目录已存在，未改动 $dest" >&2; exit 1; fi
+tmp=$(mktemp -d "$HOME/.bizhub-fetch.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+export GIT_TERMINAL_PROMPT=0
+for url in "$origin" "https://ghproxy.net/$origin" "$origin" "https://ghproxy.net/$origin"; do
+  if [[ $url != "$origin" && -z $expected ]]; then
+    expected=$(curl -fsS --max-time 20 --retry 1 -H 'Accept: application/vnd.github.sha' \
+      "https://api.github.com/repos/$repo/commits/refs/tags/$tag") || { expected=''; continue; }
+  fi
+  attempt=$(mktemp -d "$tmp/try.XXXXXXXX")
+  git init -q "$attempt"
+  git -C "$attempt" remote add origin "$origin"
+  echo "正在下载 $tag  $url"
+  if timeout -k 10 900 git -C "$attempt" -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=40 \
+      -c protocol.version=0 -c http.version=HTTP/1.1 fetch --no-tags --depth=1 \
+      "$url" "refs/tags/$tag:refs/tags/$tag"; then
+    commit=$(git -C "$attempt" rev-parse "refs/tags/$tag^{commit}")
+    if [[ $url != "$origin" || -n $expected ]]; then
+      [[ $commit == "$expected" ]] || { echo '与官方提交不符，停止安装' >&2; exit 1; }
+    fi
+    git -C "$attempt" checkout -q --detach "$commit"
+    (cd "$attempt" && sha256sum --check --quiet install/CHECKSUMS.sha256)
+    mv -Tn "$attempt" "$dest"
+    [[ ! -d $attempt ]] || exit 1
+    echo "已核对 $tag  $commit  $dest"
+    exit 0
+  fi
+done
+echo '未取得并核实正式版，原目录未改动' >&2
+exit 1
+BASH
 ```
+
+看到“已核对”后，确认打印的 40 位提交号与官方发布页一致，按[本版核验方法](../CHANGELOG.md#v0104)验签。没有“已核对”就停下，不在原目录继续。不要直接解压发布页的源码 ZIP，里面没有安装器需要的 Git 标签和官方来源。
 
 验签要用 GitHub 的命令行工具 `gh`。没装，或者版本太旧（Ubuntu 24.04 自带的那版就没有验签命令），也能继续：出计划和升级时安装器会改按固定摘要核对镜像，提示一句英文的 `falling back to pinned offline SHA-256 digests`，这是正常的。
 机器上还没有 Docker 的，Ubuntu 24.04 直接用系统自带的包装，国内源就下得动：
@@ -307,18 +347,7 @@ ssh -N -L 127.0.0.1:8080:127.0.0.1:8080 ubuntu@<服务器公网地址>
 - **提示 Docker 是老的存放方式**：Docker 29 以上全新安装的才认这个设置，从旧版升上来的不认。机器上没有别的容器在用的，
   在 `/etc/docker/daemon.json` 里加 `{"features": {"containerd-snapshotter": true}}`，再 `sudo systemctl restart docker`；
   换了以后原来下好的镜像要重新下，已经在用本系统的不要自己换。
-- **源码克隆卡住**：国内连 GitHub 时快时慢，同一份 6 MB 的源码快时几秒，慢时几分钟不动。超过一分钟没动静，按 Ctrl+C 再来一次；
-  试两次还不行，从加速站克隆，再把来源改回官方：
-
-  ```bash
-  git clone --branch v0.10.4 --depth 1 https://ghproxy.net/https://github.com/kingcharleslzy-ai/bizhub-bos.git
-  cd bizhub-bos
-  git remote set-url origin https://github.com/kingcharleslzy-ai/bizhub-bos.git
-  git rev-parse HEAD
-  ```
-
-  最后打印的 40 位提交号要和 GitHub 发布页上的一模一样才能装；对上了，内容就是官方那份。加速站是别人办的，哪天不通换一个就行。
-- 发布页附件和 `raw.githubusercontent.com` 国内常打不开，安装用不到它们。
+- **下载源码**：新装和升级都用[取固定版本](#fetch-release)这一段。每次只取一个版本，断线后 Git 会重新请求，和镜像分层下载不同。四次都没取到会清掉临时目录，网络恢复后可以整段重跑。
 
 `domain` 和 `cloudflare` 让应用只监听本机回环地址，外面一律走 HTTPS；
 `private` 支持局域网地址与异地组网地址（`100.64.0.0/10`、`fc00::/7`）；`loopback` 只供本机或 SSH 端口转发访问。
