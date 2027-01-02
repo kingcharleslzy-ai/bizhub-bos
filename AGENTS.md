@@ -80,8 +80,8 @@ failed gate, or infer authority from this document.
 ### 改动与提交
 
 - 一个议题一件事，只改请求范围内的东西；顺手发现的问题写进议题，不顺手改。
-- 改了任何受跟踪文件，用 `python3 scripts/update_checksums.py` 重新生成 `install/CHECKSUMS.sha256`
-  并和改动一起提交；`python3 scripts/verify_checksums.py` 必须通过。
+- 改了任何受跟踪文件，用 `git ls-files -z | grep -zv '^install/CHECKSUMS\.sha256$' | LC_ALL=C sort -z | xargs -0 shasum -a 256 > install/CHECKSUMS.sha256` 重新生成 `install/CHECKSUMS.sha256`
+  并和改动一起提交；`shasum -a 256 -c -s install/CHECKSUMS.sha256` 必须通过。
 - 只跑受影响的测试（见 [README 维护者核验](README.md#维护者核验)）；不新增常驻工作流、门禁或测试，
   除非维护者在议题里明确同意。
 - 不打新的公开发布标签、不改容器镜像可见性；发布由维护者审批。

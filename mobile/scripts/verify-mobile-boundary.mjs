@@ -24,38 +24,6 @@ const SKIP_DIRS = new Set([
   "out",
 ]);
 
-const TEXT_EXTENSIONS = new Set([
-  ".cjs",
-  ".css",
-  ".d.ts",
-  ".ets",
-  ".gradle",
-  ".html",
-  ".java",
-  ".js",
-  ".json",
-  ".json5",
-  ".kt",
-  ".md",
-  ".mjs",
-  ".pbxproj",
-  ".plist",
-  ".properties",
-  ".sh",
-  ".storyboard",
-  ".swift",
-  ".ts",
-  ".txt",
-  ".xcconfig",
-  ".xml",
-]);
-
-const FORBIDDEN_SECRET_PATTERNS = [
-  /-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----/,
-  /gh[pousr]_[A-Za-z0-9]{30,}/,
-  /AKIA[0-9A-Z]{16}/,
-];
-
 const FORBIDDEN_BINARY_SECRET_EXTENSIONS = new Set([
   ".cer",
   ".jks",
@@ -81,13 +49,6 @@ async function collectFiles(dir) {
   return out;
 }
 
-function isInspectableTextFile(filePath) {
-  const base = path.basename(filePath);
-  if (base === "package-lock.json" || base === "LocalSigning.xcconfig") return false;
-  if (base.endsWith(".d.ts")) return true;
-  return TEXT_EXTENSIONS.has(path.extname(filePath).toLowerCase());
-}
-
 // 1. Scan mobile/ (including synced www/, ios/, android/, harmonyos-next/) and docs/mobile-internal-beta.md
 const mobileFiles = await collectFiles(MOBILE_ROOT);
 const docBetaFile = path.join(REPO_ROOT, "docs", "mobile-internal-beta.md");
@@ -103,25 +64,20 @@ for (const file of mobileFiles) {
   );
 }
 
-const textFiles = mobileFiles.filter(isInspectableTextFile);
-const secretFindings = [];
+const gitleaks = spawnSync(
+  "gitleaks",
+  ["dir", "--no-banner", "--redact", "--config", path.join(REPO_ROOT, ".gitleaks.toml"), MOBILE_ROOT],
+  { encoding: "utf8" },
+);
+assert.equal(gitleaks.status, 0, `gitleaks failed: ${(gitleaks.stdout || "") + (gitleaks.stderr || "")}`);
+
 const hardcodedTeamIdFindings = [];
-
-for (const file of textFiles) {
-  const rel = path.relative(REPO_ROOT, file).replaceAll("\\", "/");
+for (const file of mobileFiles.filter((f) => f.endsWith(".plist"))) {
   const content = await readFile(file, "utf8");
-
-  for (const secretPattern of FORBIDDEN_SECRET_PATTERNS) {
-    if (secretPattern.test(content)) {
-      secretFindings.push(rel);
-    }
-  }
-  if (rel.endsWith(".plist") && /<key>teamID<\/key>\s*<string>[A-Z0-9]{10}<\/string>/.test(content)) {
-    hardcodedTeamIdFindings.push(rel);
+  if (/<key>teamID<\/key>\s*<string>[A-Z0-9]{10}<\/string>/.test(content)) {
+    hardcodedTeamIdFindings.push(path.relative(REPO_ROOT, file).replaceAll("\\", "/"));
   }
 }
-
-assert.deepEqual(secretFindings, [], `Secret patterns detected: ${secretFindings.join(", ")}`);
 assert.deepEqual(hardcodedTeamIdFindings, [], `Hardcoded Apple teamID in plist: ${hardcodedTeamIdFindings.join(", ")}`);
 
 // 2. Ensure www/ stays pure lightweight neutral cloud guide shell (no cross-origin www/app bundle)
@@ -264,7 +220,7 @@ if (!process.argv.includes("--skip-tests")) {
 
 process.stdout.write(`${JSON.stringify({
   status: "ok",
-  scanned_files: textFiles.length,
+  scanned_files: mobileFiles.length,
   checked_capacitor_configs: checkedCapConfigs,
   ed25519_key_id: desktopKey.key_id,
   ed25519_spki_sha256: mobileComputedFp,
