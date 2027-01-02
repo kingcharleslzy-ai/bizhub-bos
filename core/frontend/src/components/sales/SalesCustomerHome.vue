@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { periodLabel, periodOptions, ledgerYears, useEarliestYear } from '@/erpnext/documents'
 import DataViewTable from '@/components/DataViewTable.vue'
 import { useSharedAttentionBoard, pendingReceipt } from '@/erpnext/attention'
 import { Badge, Button, Combobox, Select, TabButtons } from 'frappe-ui'
@@ -78,7 +79,7 @@ watch(search, (value) => { searchDraft.value = value })
 
 function switchCustomer(customer: string) {
   const target = customerTarget({ name: customer, customer_name: '' })
-  void router.push({ path: target.path, query: { ...target.query, year: props.year } })
+  void router.push({ path: target.path, query: { ...target.query, year: props.year || undefined } })
 }
 
 function filter(key: string, value?: string | number | null) {
@@ -105,7 +106,7 @@ const outstanding = useOutstandingInvoices(() => props.customer)
 const estimated = useEstimatedInvoices(() => props.customer)
 const advances = useAdvancePayments(() => props.customer, 'Customer', ['desktop-advances', props.customer])
 const receivables = useCustomerReceivables(props.customer)
-// 本年回款里冲往年账的部分：照收款单挂接明细挂到的销售单开票日期分（总管 11-28）。
+// 本年回款里冲前期账的部分：照收款单挂接明细挂到的销售单开票日期分（总管 11-28）。
 const settled = usePastYearSettlements(props.year, props.customer)
 const pastYearPaid = computed(() => settled.byCustomer.value ? settled.byCustomer.value.get(props.customer) || 0 : null)
 const balanceReads = [totals, outstanding, advances]
@@ -115,11 +116,8 @@ const pendingBank = computed(() => board.items.value.some(item => item.waiting &
   const receipt = pendingReceipt(row)
   return receipt && (receipt.customer === props.customer || receipt.customer === name.value)
 })))
-const currentYear = thisYear()
-const years = computed(() => {
-  const available = Array.from({ length: Math.max(2, currentYear - 2025) }, (_, index) => currentYear - index)
-  return [...new Set([...available, props.year])].sort((a, b) => b - a)
-})
+const earliest = useEarliestYear('Sales Invoice')
+const years = computed(() => ledgerYears(thisYear(), earliest.value, props.year))
 const debt = computed(() => customerDebtOf(totals.data?.result))
 const unbilledGrams = computed(() => debt.value?.unbilledRows.filter(row => ['克', 'Gram', 'g'].includes(row.stock_uom || '')
   && (product.value === 'all' || (row.item_name || row.item_code || '').toUpperCase().includes(product.value)))
@@ -129,7 +127,7 @@ function periodOrigin(receipt: boolean) {
   const filters = { company: company(), docstatus: 1, posting_date: ['between', yearRange(props.year)],
     ...(receipt ? { party: props.customer, party_type: 'Customer', payment_type: 'Receive' } : { customer: props.customer, is_opening: 'No' }) }
   // 口径不写在数字下面（所有者 12-09：数字下面只放数），点开后写在来源卡标题里。
-  const label = props.year + (receipt ? ' 年收款' + (pastYearPaid.value ? ` · 其中冲往年账 ${fmtMoney(pastYearPaid.value)}` : '') : ' 年销售 · 含红字贷项')
+  const label = periodLabel(props.year) + (receipt ? '收款' + (pastYearPaid.value ? ` · 其中冲前期账 ${fmtMoney(pastYearPaid.value)}` : '') : '销售 · 含红字贷项')
   void origin.open({kind: 'sum', doctype: receipt ? 'Payment Entry' : 'Sales Invoice', label,
     expected: receipt ? collected.value : sold.value, filters })
 }
@@ -439,7 +437,7 @@ function state(entry: Entry) {
   <div class="sales-customer-home desktop-sales-page">
     <UiPageHeader :title="name" refresh @refresh="customerDoc.reload(); readBack()">
       <template #actions>
-        <Select size="md" variant="outline" :options="years.map((item) => ({ value: item, label: `${item} 年` }))" :model-value="year" aria-label="年份" @update:model-value="filter('year', $event)" />
+        <Select size="md" variant="outline" :options="periodOptions(years)" :model-value="String(year)" aria-label="年份" @update:model-value="filter('year', Number($event) ? $event : undefined)" />
         <Combobox v-if="directory.data?.length" trigger="button" @update:open="returnFocus" size="md" variant="outline" :model-value="customer" aria-label="切换客户" placeholder="切换客户" empty-text="没有这家" @update:model-value="$event && switchCustomer(String($event))"
           :options="[...(directory.data.some((row) => row.name === customer) ? [] : [{ value: customer, label: name }]), ...directory.data.map((row) => ({ value: row.name, label: row.customer_name || row.name }))]" />
         <Select v-if="productTabs?.length" size="md" variant="outline" :options="productTabs.map((tab) => ({ value: tab.key, label: tab.label }))" :model-value="product" aria-label="品类" placeholder="品类" @update:model-value="filter('product', $event)" />
@@ -462,15 +460,15 @@ function state(entry: Entry) {
         <small v-if="unbilledGrams">{{ fmtNumber(unbilledGrams, 1) }} 克</small>
       </div>
       <div class="ui-stat">
-        <span>{{ year }} 年销售</span><b><UiNumberOrigin :value="invoices.data && !invoices.hasNextPage ? fmtMoney(sold) : null" @open="periodOrigin(false)" /></b>
+        <span>{{ periodLabel(year) }}销售</span><b><UiNumberOrigin :value="invoices.data && !invoices.hasNextPage ? fmtMoney(sold) : null" @open="periodOrigin(false)" /></b>
         <small v-if="invoices.data && !invoices.hasNextPage">{{ yearInvoices.length }} 笔</small>
       </div>
       <div class="ui-stat">
-        <span>{{ year }} 年收款</span><b><UiNumberOrigin :value="payments.data && !payments.hasNextPage ? fmtMoney(collected) : null" @open="periodOrigin(true)" /></b>
+        <span>{{ periodLabel(year) }}收款</span><b><UiNumberOrigin :value="payments.data && !payments.hasNextPage ? fmtMoney(collected) : null" @open="periodOrigin(true)" /></b>
         <small v-if="payments.data && !payments.hasNextPage">{{ payments.data.length }} 笔到账</small>
       </div>
     </UiStatRow>
-    <ReadBlock :reads="[settled.report]" label="冲往年账" />
+    <ReadBlock :reads="[settled.report]" label="冲前期账" />
     <UiDetailPanel :open="expanded" title="欠款构成" :subtitle="name" @close="expanded = false">
     <ReadBlock :reads="balanceReads" label="欠款构成">
       <section v-if="debt && expanded" class="sales-customer-panel" aria-label="欠款构成">
@@ -504,7 +502,7 @@ function state(entry: Entry) {
       <CustomerMonthlyReconciliation :customer="customer" :product="product" :year="year" :configured="monthlyConfigured" @open="open" />
       <CustomerReturnCases :names="[customer, name]" @open="open({doctype: 'ToDo', name: $event})" />
     </template>
-    <CustomerVatInvoicesPanel v-else-if="section === 'vat' && productTabs?.length" ref="vatPanel" :customer="customer" :year="route.query.year ? year : undefined" :product="product"
+    <CustomerVatInvoicesPanel v-else-if="section === 'vat' && productTabs?.length" ref="vatPanel" :customer="customer" :year="year" :product="product"
       :unbilled="debt?.unbilledRows || []" :totals="totals" @open="open" />
     <section v-else class="sales-customer-panel" :aria-label="tabs.find((tab) => tab.key === section)?.label">
       <div class="sales-customer-toolbar">

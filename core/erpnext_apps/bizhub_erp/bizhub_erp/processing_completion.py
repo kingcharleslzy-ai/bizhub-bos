@@ -10,6 +10,8 @@ from datetime import date
 
 import frappe
 
+from frappe.utils import add_months
+
 from bizhub_erp.native_attention import day
 from bizhub_erp.production_config import term
 
@@ -76,7 +78,12 @@ def cycle_output(cutting, seeds):
     return {"completed": False, "quantity": None, "unit": None, "seed_quantity": 0, "finished_date": None}
 
 
-def processing_cycles(pickups, cutting, seeds, through, year=None):
+def in_ledger_period(day_value, year, today):
+    """Keep the current month to date and eleven preceding calendar months by default."""
+    return day_value.year == year if year else add_months(today.replace(day=1), -11) <= day_value <= today
+
+
+def processing_cycles(pickups, cutting, seeds, through):
     """Shared pickup cycle, latest operation, and formal output projection."""
     tasks = records(TASK, {"docstatus": ["<", 2], "voided": 0, "batch": ["is", "set"],
                            "business_date": ["<=", through or date.max]},
@@ -98,8 +105,6 @@ def processing_cycles(pickups, cutting, seeds, through, year=None):
                    if start <= row["day"] and (end is None or row["day"] < end)) == 1
 
     for pickup in pickups:
-        if year is not None and pickup["day"].year != year:
-            continue
         start, end = cycle_window(pickups, pickup)
         own = cycle_cutting(cutting, pickup, start, end)
         own_seeds = cycle_seeds(seeds, pickup["reference_name"], pickup["batch"])

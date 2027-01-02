@@ -1,7 +1,8 @@
-// Pure rules for tables (the director's live table and page tables):
+// Shared rules for tables (the director's live table and page tables):
 // formatting, sort, filter, CSV, the column display dictionary and the
 // director's table transform. No totals are ever computed here; the rows are
-// the read tool's / page's rows. Only type imports so node --test can load it.
+// the read tool's / page's rows.
+import { shortDate } from './erpnext/documents'
 import type { ColumnDictionary, ColumnFieldEntry } from './profileContract'
 import { maskPageNumber } from './privacyMask'
 
@@ -118,11 +119,7 @@ export function formatCell(value: unknown, format?: PresentFormat, enumLabels?: 
   }
   // percent: the value is a ratio (0.25 → 25%).
   if (format === 'percent' && numeric) return `${(number * 100).toLocaleString('zh-CN', { maximumFractionDigits: 1 })}%`
-  // 日期：今年的写“月-日”，不是今年的带年份（设计规矩“字体和字号”）。
-  if (format === 'date') {
-    const day = String(value).slice(0, 10)
-    return day.startsWith(`${new Date().getFullYear()}-`) ? day.slice(5) : day
-  }
+  if (format === 'date') return shortDate(value)
   if (format === 'month') return String(value).slice(0, 7)
   if (format === 'datetime') return String(value).replace('T', ' ').slice(0, 16)
   if (!format && typeof value === 'number') return value.toLocaleString('zh-CN', { maximumFractionDigits: 3 })

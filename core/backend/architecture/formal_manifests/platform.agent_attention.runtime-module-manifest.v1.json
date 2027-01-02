@@ -112,7 +112,6 @@
         ],
         "service": "backend/modules/platform/agent_attention/native_todo_reader.py",
         "source_refs": {
-          "code_owner": "backend/modules/platform/operations/resident_ai_report_publish_service.py",
           "module_manifest": true
         },
         "sources": [

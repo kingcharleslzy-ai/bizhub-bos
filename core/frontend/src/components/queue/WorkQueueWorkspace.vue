@@ -20,7 +20,7 @@ import type { PresentRow, PresentSpec } from '@/dataView'
 import type { PageSize } from '@/dataView'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { ensureErpnextSession } from '@/erpnext/session'
-import { siteToday } from '@/erpnext/documents'
+import { shortDate, siteToday } from '@/erpnext/documents'
 import {
   compareQueueId, fmtQueueNumber, sortWorkQueueRows,
   type WorkQueueColumn, type WorkQueueColumnRole, type WorkQueueMetric, type WorkQueueRow, type WorkQueueSortOption,
@@ -87,11 +87,6 @@ const showEmptyState = computed(() => !props.transform && props.emptyStateMode !
   && (props.emptyStateMode === 'source' ? !props.rows.length : !visibleRows.value.length))
 const resolvedRowKey = (row: any) => (props.rowKey ? props.rowKey(row as T) : String(row.queueId))
 const resolvedClickable = (row: any) => (props.rowClickable ? props.rowClickable(row as T) : false)
-const fmtMonthDay = (value?: string | null) => {
-  if (!value) return ''
-  const [, month, day] = String(value).slice(0, 10).split('-')
-  return month && day ? `${month}-${day}` : ''
-}
 </script>
 
 <template>
@@ -102,6 +97,7 @@ const fmtMonthDay = (value?: string | null) => {
     <UiStatRow v-if="metrics?.length" :label="metricsLabel">
       <div v-for="metric in metrics" :key="metric.label" class="ui-stat" :class="{ 'is-notice': metric.notice }">
         <span>{{ metric.label }}</span><b>{{ metric.value }}<small v-if="metric.unit">{{ metric.unit }}</small></b>
+        <small v-if="metric.previous">上月 {{ metric.previous }}</small>
       </div>
     </UiStatRow>
     <!-- 一行筛选栏（UiFilterBar）：左边状态分段＋收起的搜索，右边排序。分段和排序都带字，整条搜索框会把右侧总管打开时的这一行挤成两行，
@@ -158,7 +154,7 @@ const fmtMonthDay = (value?: string | null) => {
             </template>
             <template v-if="hasBuiltinRole('next')" #[`cell-${col('next')!.field}`]="{ row }">{{ row[col('next')!.field] || '—' }}</template>
             <template v-if="hasBuiltinRole('observed')" #[`cell-${col('observed')!.field}`]="{ row }">
-              <span class="work-queue__muted work-queue__num">{{ fmtMonthDay(row[col('observed')!.field]) || '—' }}</span>
+              <span class="work-queue__muted work-queue__num">{{ shortDate(row[col('observed')!.field]) }}</span>
             </template>
             <template v-if="hasBuiltinRole('anomalies')" #[`cell-${col('anomalies')!.field}`]="{ row }">
               <span v-if="row[col('anomalies')!.field]?.length" class="work-queue__badges">

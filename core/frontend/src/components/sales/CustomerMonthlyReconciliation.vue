@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { periodLabel, yearRange } from '@/erpnext/documents'
 import DataViewTable from '@/components/DataViewTable.vue'
 // 客户主页“月度对账”段（通用骨架）：一月一行的五列小表——月份、发货重量、退货／拒收、已开票（重量 · 金额）、本月未开票（所有者 12-03 定）。
 // 点月份行在下面展开同列对齐的分品种子行和背后单据，点单据行打开右侧单据详情。数据直读 ERPNext 扩展包报表（Customer Monthly Sales Reconciliation）。
@@ -42,9 +43,10 @@ function totalsOf(rows: MonthlySalesRow[]): Totals {
 }
 
 const months = computed(() => {
+  const [start, end] = yearRange(props.year)
   const byMonth = new Map<string, MonthlySalesRow[]>()
   for (const row of report.data?.result || []) {
-    if (!row.month?.startsWith(`${props.year}-`)) continue
+    if (!row.month || row.month < start.slice(0, 7) || row.month > end.slice(0, 7)) continue
     if (props.product !== 'all' && !row.product.toUpperCase().includes(props.product)) continue
     byMonth.set(row.month, [...(byMonth.get(row.month) || []), row])
   }
@@ -86,7 +88,7 @@ function documentsOf(month: Month) {
       <div class="sales-customer-toolbar">
         <Checkbox v-model="onlyReturns" label="只看有拒收退货的月份" />
       </div>
-      <p v-if="report.data && !months.length" class="sales-customer-note">{{ year }} 年没有符合条件的月度对账记录</p>
+      <p v-if="report.data && !months.length" class="sales-customer-note">{{ periodLabel(year) }}没有符合条件的月度对账记录</p>
       <div v-else-if="months.length" class="sales-customer-scroll">
         <DataViewTable class="sales-customer-table monthly-table" :headers="['月份', { label: '发货重量', class: 'num' }, { label: '退货／拒收', class: 'num' }, { label: '已开票（重量 · 金额）', class: 'num' }, { label: '本月未开票', class: 'num' }]">
           <template #columns><colgroup><col class="monthly-table__month" /><col /><col /><col /><col /></colgroup></template>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { periodLabel, periodOptions, ledgerPeriod, thisYear } from '@/erpnext/documents'
 import { Badge, Button, Combobox, Select, TabButtons } from 'frappe-ui'
 import { returnFocus } from '@/utils/returnFocus'
 import { tagTheme, type TagMeaning } from '@/components/ui/tagMeaning'
@@ -22,10 +23,10 @@ import {
   VAT_MATCH_STATES,
   isVatOpenTodo,
   normalizeVatStateParam,
-  useVatLedger,
+  useVatLedger, vatRows,
   type VatClassifiedRow,
 } from '../erpnext/write/nativeDocOps'
-import { SYSTEM_COPY, fileHref, ledgerYears, siteToday as today, useDocumentFiles, useEarliestYear, useScopedRead } from '@/erpnext/documents'
+import { SYSTEM_COPY, fileHref, ledgerYears, useDocumentFiles, useEarliestYear, useScopedRead } from '@/erpnext/documents'
 import { includesSearch, salesDocLabel, yearRange, type SalesDocType } from '../erpnext/sales'
 import { formatDecimalMoney as money } from '@/utils/salesDisplay'
 import { pageWrite } from '../erpnext/session'
@@ -33,14 +34,14 @@ import '../erpnext/sales-ledger.css'
 
 const route = useRoute()
 const router = useRouter()
-const siteYear = computed(() => Number(today().slice(0, 4)))
+const siteYear = computed(thisYear)
 // 年份只列有数据的：从最早一张销项发票那年起。
 const earliestYear = useEarliestYear('VAT Invoice', 'posting_date', { direction: '销项' })
 // 年份只列有数据的（从最早一张销项发票那年起），放筛选行最右（12-09 从页头挪来，原“今年／去年／更早”滑块换成下拉，省出一行的地方）。
 const years = computed(() => ledgerYears(siteYear.value, earliestYear.value, year.value))
-const year = computed(() => /^\d{4}$/.test(String(route.query.year || '')) ? Number(route.query.year) : siteYear.value)
+const year = computed(() => ledgerPeriod(route.query.year, undefined, route.query.day).year)
 const ledger = useVatLedger('销项', () => year.value)
-const vat = useScopedRead(() => String(year.value), () => ledger.value && retain(ledger.value, ['vat', '销项', year.value]))
+const vat = useScopedRead(() => yearRange(year.value).join(), () => ledger.value && retain(ledger.value, ['vat', '销项', ...yearRange(year.value)]))
 const files = useScopedRead(() => '', () => useDocumentFiles('VAT Invoice', undefined, 'sales'))
 const withOriginal = computed(() => new Set(files.value?.data?.filter((file) => fileHref(file) && !SYSTEM_COPY.test(file.file_name)).flatMap((file) => file.attached_to_name ? [file.attached_to_name] : [])))
 const query = ref(String(route.query.q || ''))
@@ -66,15 +67,16 @@ const stateTabs = computed(() => VAT_MATCH_STATES.map((item) => ({
   value: item.key,
   label: item.label,
   count: vatReady.value
-    ? allRows.value.filter((row) => !item.value || row.matchState === item.value).length
+    ? vatRows(allRows.value, year.value, item.value).filter((row) => !item.value || row.matchState === item.value).length
     : null,
 })))
 // 页头三格跟着公司、客户筛选走（体检 P1-4），不再顶部全公司、下面单客户。
-const scopeRows = computed(() => allRows.value.filter((row) => (!route.query.entity || row.payer_entity === route.query.entity)
+const scope = computed(() => allRows.value.filter((row) => (!route.query.entity || row.payer_entity === route.query.entity)
   && (!route.query.party || row.party_name === route.query.party)))
-const openTodoCount = computed(() => scopeRows.value.filter((row) => isVatOpenTodo(row.matchState)).length)
+const scopeRows = computed(() => vatRows(scope.value, year.value, ''))
+const openTodoCount = computed(() => scope.value.filter((row) => isVatOpenTodo(row.matchState)).length)
 
-const rows = computed(() => allRows.value
+const rows = computed(() => vatRows(allRows.value, year.value, activeState.value)
   .filter((row) => (!route.query.entity || row.payer_entity === route.query.entity)
     && (!route.query.tag || (route.query.tag === 'red' ? Boolean(row.is_return) : row.invoice_type === route.query.tag))
     && (!activeLabel.value || rowLabelKey(row) === activeLabel.value)
@@ -153,7 +155,7 @@ function clearFilters() {
       </template>
     </UiPageHeader>
     <UiStatRow v-if="vatReady" label="发票汇总" class="desktop-sales-strip">
-      <div class="ui-stat"><span>{{ year }} 年开票</span><b>{{ money(total(scopeRows)) }}</b><small>{{ scopeRows.length }} 张</small></div>
+      <div class="ui-stat"><span>{{ periodLabel(year) }}开票</span><b>{{ money(total(scopeRows)) }}</b><small>{{ scopeRows.length }} 张</small></div>
       <div class="ui-stat" :class="{ 'is-notice': openTodoCount > 0 }"><span>没挂完</span><b>{{ openTodoCount }}<small>张</small></b></div>
       <div v-if="files?.data && !files.hasNextPage" class="ui-stat"><span>缺原件</span><b>{{ scopeRows.filter(row => !withOriginal.has(row.name)).length }}<small>张</small></b><small>有原件 {{ scopeRows.filter(row => withOriginal.has(row.name)).length }} 张</small></div>
     </UiStatRow>
@@ -180,7 +182,7 @@ function clearFilters() {
           :options="[{ value: '', label: '全部业务标签' }, ...businessLabels.map(([value, label]) => ({ value, label }))]" />
       </template>
       <template #end>
-        <Select size="md" variant="outline" :options="years.map((item) => ({ value: item, label: `${item} 年` }))" :model-value="year" aria-label="年份" @update:model-value="filter('year', $event)" />
+        <Select size="md" variant="outline" :options="periodOptions(years)" :model-value="String(year)" aria-label="年份" @update:model-value="filter('year', Number($event) ? $event : undefined)" />
         <UiDateField :model-value="String(route.query.day || '')" :min="yearRange(year)[0]" :max="yearRange(year)[1]" aria-label="查看某天"
           @change="filter('day', ($event.target as HTMLInputElement).value)" compact />
       </template>

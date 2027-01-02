@@ -1,4 +1,4 @@
-// 在制实物直读 ERPNext：扩展包报表 Processing Yield 的 queue 查法给今年每次领料一行（一件物料一个领料周期），
+// 在制实物直读 ERPNext：扩展包报表 Processing Yield 的 queue 查法保留全部在制和近 12 个月的已完工领料（一件物料一个领料周期），
 // 带最近一道工序（加工任务）、走到第几个进度点、完没完结和正式数量（产出凭证的数量或已登记的完工条数）、没完结的产出预估；
 // 这些都是报表按企业配置算的，页面只摆。
 import { sessionRead } from '@/readStorage'
@@ -92,6 +92,6 @@ export function useProcessingQueue() {
   // 报表名和条件登记在视图目录（processing.overview 的来源 queue），总管照同一份取数。
   return useViewSource<ReportReply<ProcessingQueueRow> | null>('processing.overview', 'queue', () => ({}), {
     immediate: false,
-    ...sessionRead('desktop-processing-queue', company(), siteToday().slice(0, 4)),
+    ...sessionRead('desktop-processing-queue', company(), siteToday()),
   })
 }

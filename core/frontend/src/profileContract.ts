@@ -83,8 +83,8 @@ export type ViewSource =
 
 export type CustomerPage = {
   layout: string
-  columns: { source: string; field: string; label: string; unit: string }[]
-  sources: (ViewSource & { doctype: string; group: string; date: string; document?: string; status?: string; stages?: string[] })[]
+  columns: { source: string; field: string; label: string; unit?: string; aggregate?: '最近一次' | '最早一次'; fieldtype?: string; options?: string }[]
+  sources: (ViewSource & { doctype: string; group: string; date: string; document?: string; status?: string; stages?: string[]; company_currency?: string })[]
 }
 
 export type ViewCatalogEntry = {

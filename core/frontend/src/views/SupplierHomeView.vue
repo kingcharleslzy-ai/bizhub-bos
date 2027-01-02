@@ -5,21 +5,18 @@ import UiPageHeader from '../components/ui/UiPageHeader.vue'
 import SupplierHomeContent from '../components/SupplierHomeContent.vue'
 import ReadBlock from '../erpnext/ReadBlock.vue'
 import { erpnextBoot } from '../erpnext/session'
-import { siteToday } from '@/erpnext/documents'
+import { ledgerPeriod, thisYear } from '@/erpnext/documents'
 
 const route = useRoute()
 const router = useRouter()
 const supplier = computed(() => typeof route.query.supplier === 'string' ? route.query.supplier.trim() : '')
-const currentYear = computed(() => Number(siteToday().slice(0, 4)))
-const year = computed(() => {
-  const value = Number(route.query.year)
-  return Number.isInteger(value) && value >= 1900 && value <= currentYear.value ? value : currentYear.value
-})
+const currentYear = computed(thisYear)
+const year = computed(() => ledgerPeriod(route.query.year).year)
 
 // 标题行最右的刷新小图标：主页那块换个键重新挂上，各份原地重读（不整页重载）。
 const revision = ref(0)
 function select(supplier: string, year: number) {
-  void router.push({ path: '/procurement/supplier', query: { supplier: supplier || undefined, year: String(year) } })
+  void router.push({ path: '/procurement/supplier', query: { supplier: supplier || undefined, year: year ? String(year) : undefined } })
 }
 </script>
 

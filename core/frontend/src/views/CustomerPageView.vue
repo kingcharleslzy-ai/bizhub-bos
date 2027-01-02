@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, h, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { Badge, Select } from 'frappe-ui'
+import { Badge, Button, Select } from 'frappe-ui'
 import { registeredTagMeaning, tagTheme } from '@/components/ui/tagMeaning'
 import { authEpoch, canAccessPath, customerPage } from '@/stores/auth'
 import { privacyLocked } from '@/privacyMask'
 import { erpnextBoot } from '@/erpnext/session'
 import { useScopedRead, thisYear } from '@/erpnext/documents'
+import { openErpDocument } from '@/erpnext/documentCard'
 import { useNumberOrigin } from '@/erpnext/numberOrigin'
 import { groupLines, readCustomerPage, type PageGroup } from '@/erpnext/customerPage'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
@@ -17,6 +18,7 @@ import UiPageHeader from '@/components/ui/UiPageHeader.vue'
 import UiCard from '@/components/ui/UiCard.vue'
 import UiSplit from '@/components/ui/UiSplit.vue'
 import UiEmpty from '@/components/ui/UiEmpty.vue'
+import MobileRow from '@/components/mobile/MobileRow.vue'
 import MobilePage from '@/components/mobile/MobilePage.vue'
 import MobilePageHead from '@/components/mobile/MobilePageHead.vue'
 import ObjectHomeSection from '@/components/ObjectHomeSection.vue'
@@ -42,45 +44,51 @@ const lines = computed(() => result.value?.lines.value)
 const selected = ref('')
 const segment = ref('all')
 type Cell = PageGroup['cells'][number]
-const origin = useNumberOrigin(async (target: Cell) => target.statement)
+const origin = useNumberOrigin(async (target: Cell) => target.statement!)
+function openCell(cell: Cell) {
+  if (cell.voucher) openErpDocument(cell.voucher.doctype, cell.voucher.name)
+  else if (cell.statement) void origin.open(cell)
+}
 watch(scope, () => { selected.value = ''; segment.value = 'all'; origin.close() }, { flush: 'sync' })
 watch(lines, () => origin.close())
 function refresh() {
   for (const read of reads.value) void read.reload()
 }
 
-const groups = computed(() => lines.value ? groupLines(result.value!.page, lines.value, line => line.group) : [])
+const groups = computed(() => lines.value ? groupLines(result.value!.page.value, lines.value, line => line.group) : [])
 const current = computed(() => groups.value.find(group => group.key === selected.value) || groups.value[0])
 const ledger = computed(() => ['对象主页', '工作台'].includes(layout.value || '') ? current.value?.items : lines.value)
-const total = computed(() => ledger.value && groupLines(result.value!.page, ledger.value, () => '合计')[0])
-const months = computed(() => !ledger.value ? [] : groupLines(result.value!.page, ledger.value, line => line.at.slice(0, 7))
-  .map(month => ({ ...month, rows: groupLines(result.value!.page, month.items,
-    (line, i) => layout.value === '按月统计' ? line.group : String(i)) })))
-const chart = computed(() => ({
-  rows: months.value.map(m => ({ month: m.key, values: [m.cells[0]!.statement.total] as [number] })),
-  label: view.value!.page!.columns[0]!.label, digits: total.value?.cells[0]?.statement.money ? 2 : 3,
-}))
-const queue = computed(() => groupLines(result.value!.page, lines.value || [], (_, i) => String(i)).map(group => {
+const total = computed(() => ledger.value && groupLines(result.value!.page.value, ledger.value, () => '合计')[0])
+const months = computed(() => !ledger.value ? [] : groupLines(result.value!.page.value, ledger.value, line => line.at.slice(0, 7))
+  .map(month => ({ ...month, rows: groupLines(result.value!.page.value, month.items,
+    (line, i) => layout.value === '按月统计' ? line.group : String(i), layout.value !== '按月统计') })))
+// 同一张图只画一个币种。日期列不画金额图。
+const chart = computed(() => total.value?.cells[0]?.statement && total.value.cells.length === view.value!.page!.columns.length ? ({
+  rows: months.value.map(m => ({ month: m.key, values: [m.cells[0]!.statement!.total] as [number] })),
+  label: view.value!.page!.columns[0]!.label, digits: total.value.cells[0].statement.money ? 2 : 3,
+}) : undefined)
+const queue = computed(() => groupLines(result.value!.page.value, lines.value || [], (_, i) => String(i), true).map(group => {
   const line = group.items[0]!
   return { ...group, queueId: line.name, segment: line.status, searchText: line.group, changedOn: line.at, line }
 }))
 const segments = computed(() => ['all', ...new Set(queue.value.map(row => row.segment))].map(value => ({ value, label: value === 'all' ? '全部' : value })))
 const cards = computed(() => total.value!.cells.map((cell, index) => ({
-  key: String(index), title: cell.label, shortTitle: '', status: '', statusText: '', primaryLabel: cell.statement.source || '',
-  primaryValue: cell.value || '—', primaryUnit: cell.statement.unit, summary: `${cell.statement.lines.length} 笔`, isPrimary: true, metrics: [], alertLabel: '',
+  key: String(index), title: cell.label, shortTitle: '', status: '', statusText: '', primaryLabel: cell.statement?.source || '',
+  primaryValue: cell.value || '—', primaryUnit: cell.statement?.unit || '', summary: cell.statement ? `${cell.statement.lines.length} 笔` : '', isPrimary: true, metrics: [], alertLabel: '',
   facts: {}, masked: privacyLocked.value, openable: Boolean(cell.value),
 })))
 
-// 固定的数值行。不同骨架用同一批来源，不接受客户给的组件名、模板或事件。
+// 固定的栏目。不同骨架用同一批来源，不接受客户给的组件名、模板或事件。
 function Figures({ group, summary }: { group: PageGroup; summary?: boolean }) {
   const values = group.cells.map(cell =>
     h('div', { class: summary ? 'ui-stat' : 'page-figure' }, [
       h('span', cell.label), h('b', [
-        h(UiNumberOrigin, { value: cell.value, label: cell.label, onOpen: () => origin.open(cell) }),
-        cell.value && h('small', cell.statement.unit),
+        cell.statement ? h(UiNumberOrigin, { value: cell.value, label: cell.label, onOpen: () => openCell(cell) })
+          : cell.voucher ? h(Button, { variant: 'ghost', size: 'xs', label: cell.value || '—', title: '查看单据', onClick: () => openCell(cell) }) : cell.value || '—',
+        cell.value && cell.statement && h('small', cell.statement.unit),
       ]),
     ]))
-  return summary ? h(UiStatRow, {}, () => values) : h('div', { class: 'page-figures' }, values)
+  return !values.length ? null : summary ? h(UiStatRow, {}, () => values) : h('div', { class: 'page-figures' }, values)
 }
 </script>
 
@@ -117,22 +125,22 @@ function Figures({ group, summary }: { group: PageGroup; summary?: boolean }) {
           <UiCard :key="current.key" :title="current.key"><Figures :group="current" /></UiCard>
         </UiSplit>
         <BigScreenCards v-else-if="layout === '大屏'" class="customer-screen" aria-label="四项合计" :cards="cards" :words="screen.words" :stage-tones="screen.stageTones"
-          @open="card => origin.open(total!.cells[Number(card.key)]!)" />
+          @open="card => openCell(total!.cells[Number(card.key)]!)" />
         <template v-else>
           <template v-if="layout === '对象主页' && current">
             <Select :model-value="current.key" :options="groups.map(g => ({ label: g.key, value: g.key }))" @update:model-value="selected = String($event)" />
             <Figures :group="current" :summary="true" />
           </template>
           <component :is="layout === '对象主页' ? ObjectHomeSection : 'div'" :title="layout === '对象主页' ? current?.key : undefined">
-            <MonthlyStatsReport v-if="layout === '按月统计' && !privacyLocked" :series="chart" />
+            <MonthlyStatsReport v-if="chart && layout === '按月统计' && !privacyLocked" :series="chart" />
             <MonthFoldList :groups="months" :reference-year="thisYear()" :reset-key="scope + selected">
               <template #summary="{ group }">{{ group.items.length }} 笔</template>
               <template #month="{ group }">
                 <Figures v-if="layout === '按月统计'" :group="group" />
-                <div v-for="row in group.rows" :key="row.key" class="customer-line">
-                  <span v-if="layout !== '按月统计'">{{ row.items[0]!.at }}</span>
-                  <strong>{{ row.items[0]!.group }}</strong><Figures :group="row" />
-                </div>
+                <MobileRow v-for="row in group.rows" :key="row.key" :data-scroll-key="row.key" :title="row.items[0]!.group" wrap>
+                  <template v-if="layout !== '按月统计'" #tag><time>{{ row.items[0]!.at }}</time></template>
+                  <template #fields><Figures :group="row" /></template>
+                </MobileRow>
               </template>
             </MonthFoldList>
           </component>
@@ -148,10 +156,10 @@ function Figures({ group, summary }: { group: PageGroup; summary?: boolean }) {
 .customer-cards { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,330px),1fr)); gap: var(--ds-space-3); }
 .customer-line { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ds-space-3); border-bottom: 1px solid var(--ds-line); padding-block: var(--ds-space-3); }
 .customer-line :deep(.page-figures) { flex: 1; }
-.customer-page :deep(.page-figures) { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(130px,100%),1fr)); gap: var(--ds-space-2); }
+.customer-page :deep(.page-figures) { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,var(--row-field-width,130px)),1fr)); gap: var(--ds-space-2); }
 .customer-page :deep(.page-figure) { display: grid; gap: 4px; font-variant-numeric: tabular-nums; }
 .customer-page :deep(.page-figure > span), .customer-page :deep(.page-figure small) { color: var(--ds-muted); font-size: var(--ds-fs-caption); }
-.customer-page :deep(.page-figure b) { font-size: 18px; }
+.customer-page :deep(.page-figure b) { font-size: 18px; overflow-wrap: anywhere; }
 .customer-page :deep(.ui-split__list button) { display: block; width: 100%; text-align: left; padding: var(--ds-space-3); }
 .customer-page :deep([aria-pressed=true]) { background: var(--ds-hover); }
 .customer-screen { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: var(--ds-space-4); }

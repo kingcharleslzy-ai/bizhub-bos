@@ -5,7 +5,7 @@ import { sessionRead } from '@/readStorage'
 import { frappeRequest, useCall, useList, type UseListOptions, type UseListResponse } from 'frappe-ui'
 import { fmtMoney, fmtNumber, sumAmount } from '@/utils/salesDisplay'
 import { completeRead as useCompleteList, readAllPartyPages, usePartyActivity, useExternalPartyList, viewListOptions, allocationFields, type Allocation, type VatFaceLine } from './procurement'
-import { humanRemarks, justMade, siteToday, useCompositeRead, useReport, useViewList, viewListCall, viewSourceCall } from './documents'
+import { yearRange, rollingYear, humanRemarks, justMade, siteToday, useCompositeRead, useReport, useViewList, viewListCall, viewSourceCall } from './documents'
 import { erpnextBoot } from './session'
 import { authEpoch } from '@/stores/auth'
 
@@ -143,9 +143,7 @@ export const salesDocLabel: Record<SalesDocType, string> = {
   'Sales Invoice': '销售单', 'Delivery Note': '发货', 'Payment Entry': '收款', 'VAT Invoice': '销项发票',
 }
 
-export function yearRange(year: number): [string, string] {
-  return [`${year}-01-01`, `${year}-12-31`]
-}
+export { yearRange } from './documents'
 
 const salesFields = {
   'Sales Invoice': invoiceFields, 'Delivery Note': deliveryFields, 'Payment Entry': paymentFields, 'VAT Invoice': vatFields,
@@ -196,7 +194,7 @@ function periodParams(range: [string, string], customer?: string) {
 export function useSalesMonthHeads(year: number, filter: { customer?: string; day?: string } = {}) {
   const params = periodParams(filter.day ? [filter.day, filter.day] : yearRange(year), filter.customer)
   return useViewList<{ m: number; n: number; total: number }>(SALES, 'month_heads', () => params, {
-    cacheKey: ['desktop-sales-month-heads', company(), year, filter.customer || '', filter.day || ''],
+    cacheKey: ['desktop-sales-month-heads', company(), ...yearRange(year), filter.customer || '', filter.day || ''],
   })
 }
 
@@ -216,8 +214,15 @@ export function useSalesMonthInvoices(month: string, filter: { customer?: string
 export { useCompleteList }
 
 export function useSalesYearAllInvoices(year: number) {
-  return useCompleteList(useViewList<SalesDocument>(SALES, 'year_invoices', () => ({ year }), {
-    cacheKey: ['desktop-sales-year-all-invoices', company(), year],
+  const params = periodParams(yearRange(year))
+  return useCompleteList(useViewList<SalesDocument>(SALES, 'month_invoices', () => params, {
+    cacheKey: ['desktop-sales-year-all-invoices', company(), ...yearRange(year)],
+  }))
+}
+
+export function useUnpaidInvoices() {
+  return useCompleteList(useViewList<SalesDocument>(SALES, 'unpaid_invoices', () => ({}), {
+    cacheKey: ['desktop-sales-unpaid', company()],
   }))
 }
 
@@ -278,7 +283,7 @@ export interface CustomerRow {
   customer_name: string
 }
 
-export function useCustomers(view: 'list' | 'fresh' | 'switch' = 'list', includeArchived = false) {
+export function useCustomers(view: 'list' | 'fresh' | 'switch' = 'list', includeArchived = false, year = rollingYear) {
   const immediate = view !== 'switch'
   type Master = CustomerRow & { disabled: number; is_internal_customer: number; creation: string }
   const master = useExternalPartyList<Master>(useList, {
@@ -286,7 +291,7 @@ export function useCustomers(view: 'list' | 'fresh' | 'switch' = 'list', include
     // 登记发票前的客户名单现场读取。
     cacheKey: view === 'fresh' ? undefined : ['desktop-external-customers', company(), includeArchived],
   } as UseListOptions<Master>, row => row.customer_name, CUSTOMERS)
-  const activity = useCustomerSales(Number(siteToday().slice(0, 4)), view)
+  const activity = useCustomerSales(year, view)
   const totals = viewSourceCall(CUSTOMERS, 'customer_totals')
   const balance = useReport<{ result: CustomerTotals[] }>(totals.report, () => totals.filters, { immediate,
     cacheKey: view === 'fresh' ? undefined : ['desktop-customer-totals', company()] })
@@ -318,10 +323,10 @@ export function useCustomers(view: 'list' | 'fresh' | 'switch' = 'list', include
   })
 }
 
-export function customerTarget(customer: CustomerRow) {
+export function customerTarget(customer: CustomerRow, year = rollingYear) {
   return SALES_CUSTOMER_PAGE_CONFIG.specialCustomerPath && customer.name === SALES_CUSTOMER_PAGE_CONFIG.specialCustomer
-    ? { path: SALES_CUSTOMER_PAGE_CONFIG.specialCustomerPath }
-    : { path: '/sales/customer', query: { customer: customer.name } }
+    ? { path: SALES_CUSTOMER_PAGE_CONFIG.specialCustomerPath, query: { year: year ? String(year) : undefined } }
+    : { path: '/sales/customer', query: { customer: customer.name, year: year ? String(year) : undefined } }
 }
 
 export interface CustomerTotals {
@@ -331,30 +336,30 @@ export interface CustomerTotals {
   receivable: number
 }
 
-// 客户名单（sales.customers）的档案、本年按客户的销售额和收款、客户总数对账按登记读，总管照同一份取数。
+// 客户名单（sales.customers）的档案、所选期间按客户的销售额和收款、客户总数对账按登记读，总管照同一份取数。
 const CUSTOMERS = 'sales.customers'
 
 function useCustomerSales(year: number, view: string) {
   const immediate = view !== 'switch'
   const transactions = usePartyActivity('Customer', useList, view)
   const sales = useViewList<{ customer: string; sold: number }>(CUSTOMERS, 'customer_sales', () => ({ year }),
-    { immediate, cacheKey: view === 'fresh' ? undefined : ['desktop-customer-sales', company(), year] })
+    { immediate, cacheKey: view === 'fresh' ? undefined : ['desktop-customer-sales', company(), ...yearRange(year)] })
   const paid = useViewList<{ party: string; paid: number }>(CUSTOMERS, 'customer_receipts', () => ({ year }),
-    { immediate, cacheKey: view === 'fresh' ? undefined : ['desktop-customer-paid', company(), year] })
+    { immediate, cacheKey: view === 'fresh' ? undefined : ['desktop-customer-paid', company(), ...yearRange(year)] })
   const saleFilters = viewListCall(CUSTOMERS, 'customer_sales', { year }).filters
   const paymentFilters = viewListCall(CUSTOMERS, 'customer_receipts', { year }).filters
   return { sales, paid, transactions, saleFilters, paymentFilters }
 }
 
-// 本年回款里“冲往年账”的那部分（总管 11-28）：按客户名单页登记的来源读账本自带报表“按开票日期看收款”
-// （sales.customers 的 past_year_settlements，客户详情页登记同一条），开票日期早于当年的金额按客户加总。
+// 所选期间回款里“冲前期账”的那部分（总管 11-28）：按客户名单页登记的来源读账本自带报表“按开票日期看收款”
+// （sales.customers 的 past_year_settlements，客户详情页登记同一条），开票日期早于所选期间的金额按客户加总。
 // customer 给了只看这一家。总管照同一份登记取数。
 export function usePastYearSettlements(year: number, customer?: string) {
   const viewId = customer ? 'sales.customer' : CUSTOMERS
   const { report: name, filters } = viewSourceCall(viewId, 'past_year_settlements', { year, customer: customer || '' })
   const report = useSalesReport<{ party?: string; invoice_posting_date?: string; amount?: number }>(name, filters)
-  const start = `${year}-01-01`
-  // 每家客户冲往年账的金额；报表还没读到时给 null。合计行不是对象，跳过。
+  const start = yearRange(year)[0]
+  // 每家客户冲前期账的金额；报表还没读到时给 null。合计行不是对象，跳过。
   const byCustomer = computed(() => {
     if (!report.data?.result) return null
     const sums = new Map<string, number>()
@@ -459,7 +464,7 @@ export function useSalesActivityTotals(year: number, customer?: string) {
   const monthPaid = useViewList<{ n: number; total: number }>(SALES, 'period_receipts',
     () => monthReceipts, sessionRead('desktop-sales-month-paid', company(), end, customer || ''))
   const months = useViewList<{ m: number; total: number }>(SALES, 'monthly_sales',
-    () => periodParams([start, end]), sessionRead('desktop-sales-monthly', company(), start, end))
+    () => yearPeriod, sessionRead('desktop-sales-monthly', company(), start, end, customer || ''))
   return {
     totals, monthSales, monthPaid, months, end,
     saleFilters: viewListCall(SALES, 'period_totals', yearPeriod).filters,

@@ -59,7 +59,7 @@ function refresh() {
           <Badge :theme="tagTheme[reconcileIssueMeaning(issue)]">{{ issue.label }}</Badge>
           <slot v-if="issue[comp.config.fields.object]" name="issue-object" :row="issue" />
           <strong v-else>{{ issue[comp.config.fields.station] ? `${issue[comp.config.fields.station]}${comp.config.stationSuffix}` : issue.monthLabel }}</strong>
-          <small>{{ comp.config.completedLabel }} {{ fmtStatDate(issue[comp.config.fields.completedDate]) }} · 入库 {{ fmtStatDate(issue.inbound_date) }}</small>
+          <small>{{ comp.config.completedLabel }} {{ fmtStatDate(issue[comp.config.fields.completedDate], issue.inbound_date) }} · 入库 {{ fmtStatDate(issue.inbound_date, issue[comp.config.fields.completedDate]) }}</small>
           <p>{{ issue.detail }}</p>
         </div>
       </section>
@@ -153,11 +153,11 @@ function refresh() {
             <div v-if="comp.isMonthExpanded(group.month)" class="monthly-group__scroll">
               <DataViewTable class="monthly-completed-table" :headers="['日期', comp.config.headings.station, comp.config.headings.object, comp.config.headings.category, '入库状态']">
                   <tr v-for="row in group.items" :key="row.id">
-                    <td class="monthly-completed-date">{{ fmtStatMonthDay(row[comp.config.fields.completedDate]) }}</td>
+                    <td class="monthly-completed-date">{{ fmtStatMonthDay(row[comp.config.fields.completedDate], row.inbound_date) }}</td>
                     <td><strong>{{ row[comp.config.fields.station] || '-' }}</strong></td>
                     <td><slot v-if="row[comp.config.fields.object]" name="item-object" :row="row" /><template v-else>{{ row.batch_no || '-' }}</template></td>
                     <td><Badge v-if="row[comp.config.fields.category]" variant="outline" :style="tagCategoryStyle(row[comp.config.fields.category])">{{ row[comp.config.fields.category] }}</Badge><template v-else>-</template></td>
-                    <td><div class="monthly-completed-inbound"><Badge :theme="tagTheme[inboundStatusMeaning(row.inbound_status)]" variant="ghost">{{ row.inbound_status_label || '—' }}</Badge><small v-if="row.inbound_date">{{ fmtStatMonthDay(row.inbound_date) }}</small></div></td>
+                    <td><div class="monthly-completed-inbound"><Badge :theme="tagTheme[inboundStatusMeaning(row.inbound_status)]" variant="ghost">{{ row.inbound_status_label || '—' }}</Badge><small v-if="row.inbound_date">{{ fmtStatMonthDay(row.inbound_date, row[comp.config.fields.completedDate]) }}</small></div></td>
                   </tr>
               </DataViewTable>
             </div>

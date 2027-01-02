@@ -18,7 +18,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_attendance/office_attendance.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/attendance/attendance_service.py:get_attendance_overview",
           "module_manifest": true
         },
         "sources": [
@@ -44,7 +43,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_attendance/office_attendance.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/attendance/attendance_service.py:get_attendance_overview",
           "module_manifest": true
         },
         "sources": [
@@ -71,7 +69,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_attendance/office_attendance.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/attendance/attendance_service.py:get_attendance_overview",
           "module_manifest": true
         },
         "sources": [
@@ -99,7 +96,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_attendance/office_attendance.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/attendance/attendance_service.py:get_attendance_overview",
           "module_manifest": true
         },
         "sources": [
@@ -125,7 +121,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_attendance/office_attendance.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/attendance/attendance_service.py:get_attendance_overview",
           "module_manifest": true
         },
         "sources": [
@@ -155,7 +150,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_attendance/office_attendance.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/attendance/attendance_service.py:_build_employee_summary",
           "module_manifest": true
         },
         "sources": [
@@ -184,7 +178,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_attendance/office_attendance.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/attendance/attendance_service.py:_build_employee_summary",
           "module_manifest": true
         },
         "sources": [
@@ -220,7 +213,6 @@
         ],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_attendance/office_attendance.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/attendance/attendance_service.py:get_attendance_overview",
           "module_manifest": true
         },
         "sources": [

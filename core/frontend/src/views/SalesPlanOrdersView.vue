@@ -13,7 +13,7 @@ import UiSearchToggle from '../components/ui/UiSearchToggle.vue'
 import ReadBlock from '../erpnext/ReadBlock.vue'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
 import { SYSTEM_COPY, fileHref, useDocumentFiles } from '@/erpnext/documents'
-import { useScopedRead } from '../erpnext/documents'
+import { shortDate, useScopedRead } from '../erpnext/documents'
 import { includesSearch, isPendingOrderLine, itemLabel, isPlanOrder, orderLineTag, salesOrderLines, useOrders, type SalesOrder, type SalesOrderLine } from '../erpnext/sales'
 import { fmtMoney, fmtNumber, sayUom } from '@/utils/salesDisplay'
 import { PLAN_ORDER_CONFIG } from '@bizhub-desktop-profile/pageConfig'
@@ -152,9 +152,10 @@ function clearFilters() {
       <section v-if="orders?.data" class="desktop-sales-card">
         <DataView dataset-id="sales.plans.orders" :transform="route.query.t" :rows="tableRows" :row-key="row => String(row.key)" :selected-key="active?.key || null" :row-clickable="() => true" compact
           @row-activate="openLine($event.line as SalesOrderLine)" @clear-transform="filter('t', '')">
+          <template #cell-business_date="{ row }">{{ shortDate(row.business_date, row.requested_delivery_date) }}</template>
           <template #cell-requested_delivery_date="{ row }">
-            <Badge v-if="row.lineStatus === 'due'" theme="amber">{{ row.requested_delivery_date || '未定' }}</Badge>
-            <template v-else>{{ row.requested_delivery_date || '未定' }}</template>
+            <Badge v-if="row.lineStatus === 'due'" theme="amber">{{ row.requested_delivery_date ? shortDate(row.requested_delivery_date, row.business_date) : '未定' }}</Badge>
+            <template v-else>{{ row.requested_delivery_date ? shortDate(row.requested_delivery_date, row.business_date) : '未定' }}</template>
           </template>
           <template #cell-fulfillment_text="{ row }">
             <Badge v-if="row.lineStatus === 'closed' || row.lineStatus === 'cancelled' || row.undated">{{ row.lineStatus === 'closed' ? '已关闭' : row.lineStatus === 'cancelled' ? '已取消' : '交期未定' }}</Badge>

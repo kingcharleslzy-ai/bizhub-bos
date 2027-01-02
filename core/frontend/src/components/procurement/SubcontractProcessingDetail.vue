@@ -9,7 +9,7 @@ import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
 import UiSourceTag from '@/components/ui/UiSourceTag.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
-import { humanRemarks } from '@/erpnext/documents'
+import { humanRemarks, shortDate } from '@/erpnext/documents'
 import { useDocumentSourceOrigin } from '@/erpnext/sourceOrigin'
 import { useStockEntryGroup, useSubcontractingOrderDocuments, warehouseName, type ProcessingDoc, type ProcessingDocLine } from '@/erpnext/subcontractProcessing'
 import { supplierLink } from '@/erpnext/procurement'
@@ -92,7 +92,7 @@ const fields = computed(() => {
     add('上次余料', term(equation.prior_residual_g))
     const others = (props.rows || []).filter((other) => equation.batches.includes(String(other.raw.name)) && other.key !== row.key)
     if (others.length) {
-      add('合并回库', `同一张回库单还收了 ${others.map((other) => `${other.date.slice(5)} 发出的 ${other.what}`).join('、')}`)
+      add('合并回库', `同一张回库单还收了 ${others.map((other) => `${shortDate(other.date, row.backDate)} 发出的 ${other.what}`).join('、')}`)
       add('几批合计', `发货 ${term(equation.dispatch_total_g)} + 上次余料 ${term(equation.prior_residual_total_g)}`)
     }
     if (equation.return_name) {
@@ -139,7 +139,7 @@ function documentTitle(doc: ProcessingDoc) {
   const who = row.to || '加工方'
   const what = order?.borrow_settlement ? `${who} ${props.borrowSettlementLabel ?? '借料结算'}`
     : doc.side === 'out' ? `${props.documentWords.out}给 ${who}` : `${who} ${props.documentWords.back}`
-  return `${day(doc.posting_date).slice(5)} ${what}`
+  return `${shortDate(day(doc.posting_date))} ${what}`
 }
 
 function lineQty(line: ProcessingDocLine) {

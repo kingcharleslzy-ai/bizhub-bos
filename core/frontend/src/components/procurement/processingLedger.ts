@@ -19,6 +19,7 @@ export interface ProcessingBatch {
   independent_loss_g: number | null
   difference_g: number | null
   return_date: string | null
+  settlement_status?: string | null
   external_direct?: boolean
   input_components: { component_role: string; weight_g: number | null }[]
   receipts: { name: string; posting_date: string }[]

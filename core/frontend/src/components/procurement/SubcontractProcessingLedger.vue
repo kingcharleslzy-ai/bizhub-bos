@@ -13,7 +13,7 @@ import type { PresentSpec } from '@/dataView'
 import { useTableTransformFilter } from '@/composables/useDatasetColumns'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { ensureErpnextSession } from '@/erpnext/session'
-import { siteToday } from '@/erpnext/documents'
+import { shortDate, siteToday } from '@/erpnext/documents'
 import { usePartyOfDocuments, type ProcessingDocLine } from '@/erpnext/subcontractProcessing'
 import { supplierLink } from '@/erpnext/procurement'
 import { fmtFixed, fmtNumber } from '@/utils/salesDisplay'
@@ -100,7 +100,7 @@ function batchWhat(batch: ProcessingBatch) {
 }
 
 function batchRow(batch: ProcessingBatch): ProcessingRow {
-  const out = !batch.return_date
+  const out = !batch.return_date || Boolean(batch.settlement_status && batch.settlement_status !== 'closed')
   return {
     key: `${props.config.rowKeyPrefix}:${batch.name}`,
     date: day(batch.posting_date),
@@ -290,14 +290,14 @@ function rowSide(row: ProcessingRow) {
   if (row.out) return row.sent == null && !equationOf(row) ? '' : daysOut(row)
   const place = equationPlace(row)
   if (place === 'first' || place === 'middle') return ''
-  const back = row.backDate ? String(row.backDate).slice(5) : ''
+  const back = row.backDate ? shortDate(row.backDate, row.date) : ''
   return back ? (place === 'last' ? `${back} 合并回库` : `${back} 回来`) : ''
 }
 
-const annualSummary = computed(() => {
+const batchSummary = computed(() => {
   if (!props.config.summaryLabel || loading.value) return null
   const summary = props.config.batches.data?.report_summary || []
-  const value = (label: string) => summary.find((item) => item.label === label.replace('{year}', year.value))?.value
+  const value = (label: string) => summary.find((item) => item.label === label)?.value
   // 批数只数加工批次；余料追加加工待结算是一笔约定，单列不算批（照老页）。
   const pending = outRows.value.filter((row) => row.commitment).length
   return {
@@ -305,7 +305,7 @@ const annualSummary = computed(() => {
     pending,
     // 报表没给的格不摆；待核说明挂在对应格下（如有报损待核的回库单）。
     cards: (props.config.summaryCards || []).map((card) => ({
-      title: card.title.replace('{year}', year.value),
+      title: card.title,
       value: value(card.label),
       pending: card.pending ? String(value(card.pending) || '') : '',
     })).filter((card) => card.value != null).map((card) => ({ ...card, value: fmtWeight(card.value) })),
@@ -365,11 +365,11 @@ watch([selectedName, allRows, waitingForReads], ([sel]) => {
   <div class="outsourcing-page">
     <UiPageHeader :title="config.title" />
 
-    <UiStatRow v-if="annualSummary" :label="config.summaryLabel" class="outsourcing-strip">
+    <UiStatRow v-if="batchSummary" :label="config.summaryLabel" class="outsourcing-strip">
       <!-- 数字下面只放数（所有者 12-09）：余料待结算、带入余料原来写成“另有…”小字，有数时各占一格。 -->
-      <div class="ui-stat"><span>在外面</span><b>{{ fmtNumber(annualSummary.out) }}<small>{{ config.groupCountUnit }}</small></b></div>
-      <div v-if="annualSummary.pending" class="ui-stat"><span>余料追加加工待结算</span><b>{{ fmtNumber(annualSummary.pending) }}<small>笔</small></b></div>
-      <div v-for="card in annualSummary.cards" :key="card.title" class="ui-stat">
+      <div class="ui-stat"><span>在外面</span><b>{{ fmtNumber(batchSummary.out) }}<small>{{ config.groupCountUnit }}</small></b></div>
+      <div v-if="batchSummary.pending" class="ui-stat"><span>余料追加加工待结算</span><b>{{ fmtNumber(batchSummary.pending) }}<small>笔</small></b></div>
+      <div v-for="card in batchSummary.cards" :key="card.title" class="ui-stat">
         <span>{{ card.title }}</span><b class="outsourcing-num">{{ card.value }}</b>
         <Badge v-if="card.pending" theme="amber" variant="ghost">有待核</Badge>
       </div>
@@ -404,7 +404,7 @@ watch([selectedName, allRows, waitingForReads], ([sel]) => {
             <DataView :spec="spec" :rows="tableRows(group.rows)" :row-key="(row) => String(row.key)" :row-clickable="() => true" compact
               :selected-key="selected?.key || null"
               @row-activate="openRow($event as unknown as ProcessingRow)">
-              <template #cell-date="{ row }"><time :datetime="String(row.date)">{{ String(row.date).slice(5) || '—' }}</time></template>
+              <template #cell-date="{ row }"><time :datetime="String(row.date)">{{ shortDate(row.date, row.backDate) }}</time></template>
               <template #cell-to="{ row }">
                 <RouterLink v-if="row.supplier" class="outsourcing-to" :to="supplierLink(String(row.supplier))" @click.stop @keydown.stop>{{ row.to || row.supplier }}</RouterLink>
                 <span v-else class="outsourcing-to">{{ row.to || '—' }}</span>

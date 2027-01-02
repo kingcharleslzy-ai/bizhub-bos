@@ -236,7 +236,7 @@ const touchPrimaryCards = computed<TouchPrimaryCard[]>(() =>
       label: metric.label,
       value: displayModuleMetricValue(module, metric),
       unit: metric.unit,
-      note: metric.note || '',
+      note: displayModuleMetricValue(module, metric, metric.note || ''),
     })),
     alertLabel: moduleVisibleAnomalyCount(module) ? moduleAnomalyLabel(module) : '',
     openable: canOpenModule(module),
@@ -630,17 +630,17 @@ function displayModulePrimaryValue(module: ControlRoomModule | null | undefined)
 function displayModuleSummary(module: ControlRoomModule | null | undefined) {
   const summary = String(module?.summary || '')
   if (!module || !shouldMaskTouchData()) return summary
-  if (module.key === 'growth' || module.key === 'sales') return maskMetricText(summary)
+  if (module.key === 'growth' || module.key === 'sales' || module.key === 'procurement') return maskMetricText(summary)
   return summary
 }
 
-function displayModuleMetricValue(module: ControlRoomModule | null | undefined, metric: ControlRoomMetric) {
+function displayModuleMetricValue(module: ControlRoomModule | null | undefined, metric: ControlRoomMetric, text = String(metric.value ?? '')) {
   const value = String(metric.value ?? '')
-  if (!module || !shouldMaskTouchData()) return value
+  if (!module || !shouldMaskTouchData()) return text
   const rule = cfg.value.maskedMetrics.find((item) => item.module === module.key
     && ((item.valueIncludes && (value.includes(item.valueIncludes) || String(metric.unit || '').includes(item.valueIncludes)))
       || item.labels?.includes(metric.label)))
-  return rule ? maskMetricText(value) : value
+  return rule ? maskMetricText(text) : text
 }
 
 function logisticsDetail(fallback?: string) {

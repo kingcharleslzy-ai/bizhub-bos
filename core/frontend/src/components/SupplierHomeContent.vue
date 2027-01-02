@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { periodReceipts } from '@/erpnext/procurement'
+import { shortDate, periodLabel, periodOptions, ledgerYears, useEarliestYear } from '@/erpnext/documents'
 import UiDetailPanel from './ui/UiDetailPanel.vue'
 import VatDocumentForm from '@/erpnext/write/VatDocumentForm.vue'
 import PurchaseLineForm from '@/erpnext/write/PurchaseLineForm.vue'
@@ -45,8 +47,8 @@ function chooseMatch() {
 }
 
 const { supplier, year } = props
-const years = computed(() => Array.from({ length: props.currentYear - Math.min(year, props.currentYear - 1) + 1 },
-  (_, index) => props.currentYear - index))
+const earliest = useEarliestYear('Purchase Invoice')
+const years = computed(() => ledgerYears(props.currentYear, earliest.value, year))
 const profile = supplier ? useDoc<Supplier>({ doctype: 'Supplier', name: supplier }) : null
 const profileRead = computed(() => ({ loading: profile?.loading, error: profile?.error, data: profile?.doc, reload: profile?.reload }))
 const history = supplier ? useSupplierHistory(supplier, year) : null
@@ -105,8 +107,9 @@ const tabs = computed(() => [
   { value: 'info', label: '资料' },
 ])
 const money2 = (value: unknown) => value == null ? '' : money(Number(value))
-// 年度采购＝采购应付单＋还没开完应付单的收货单（没开票部分）。
-const receiptTotal = computed(() => (history?.receipts.data || []).reduce((total, row) => total + unbilledPart(row), 0))
+// 期间采购＝采购应付单＋还没开完应付单的收货单（没开票部分）。
+const currentReceipts = computed(() => periodReceipts(history?.receipts.data || [], year))
+const receiptTotal = computed(() => currentReceipts.value.reduce((total, row) => total + unbilledPart(row), 0))
 const yearPurchase = computed(() => history?.purchaseTotals.data && history.receipts.data
   ? Number(history.purchaseTotals.data[0]?.total || 0) + receiptTotal.value : null)
 const sum = (rows: Row[]) => rows.reduce((total, row) => total + Number(row.amount || 0), 0)
@@ -148,7 +151,7 @@ function refreshed() {
       <Combobox trigger="button" @update:open="returnFocus" size="md" variant="outline" class="supplier-pick" :model-value="supplier || null" aria-label="切换供应商" placeholder="选一家供应商" empty-text="没有这家" @update:model-value="emit('select', String($event || ''), year)"
         :options="[...(supplier && !supplierChoices.some((row) => row.name === supplier) ? [{ value: supplier, label: profile?.doc?.supplier_name || '当前供应商' }] : []), ...supplierChoices.map((row) => ({ value: row.name, label: row.supplier_name }))]" />
       <Checkbox v-model="suppliers.showDormant" label="显示无交易与已归档" />
-      <template #end><Select size="md" variant="outline" :options="years.map((item) => ({ value: item, label: `${item} 年` }))" :model-value="year" aria-label="年份" @update:model-value="emit('select', supplier, Number($event) || currentYear)" /></template>
+      <template #end><Select size="md" variant="outline" :options="periodOptions(years)" :model-value="String(year)" aria-label="年份" @update:model-value="emit('select', supplier, Number($event))" /></template>
     </UiFilterBar>
   </ReadBlock>
   <p v-if="!supplier" class="supplier-empty">选一家供应商，看它的款项、应付、历史采购和进项发票。</p>
@@ -174,8 +177,8 @@ function refreshed() {
         <ReadBlock :reads="payables.report" label="未分配付款"><b>{{ money(balance?.advance) }}</b></ReadBlock>
       </div>
       <div class="ui-stat">
-        <span>{{ year }} 年付款</span>
-        <ReadBlock :reads="history.paid" label="年度付款合计"><b>{{ money(history.paid.data?.[0]?.total) }}</b></ReadBlock>
+        <span>{{ periodLabel(year) }}付款</span>
+        <ReadBlock :reads="history.paid" label="期间付款合计"><b>{{ money(history.paid.data?.[0]?.total) }}</b></ReadBlock>
         <small>{{ history.paid.data?.[0]?.n ?? 0 }} 笔</small>
       </div>
       <div class="ui-stat">
@@ -191,13 +194,13 @@ function refreshed() {
           @open="openBalance(supplier, profile.doc?.supplier_name || supplier, Number(balance?.outstanding || 0))" /></b></ReadBlock>
       </div>
       <div class="ui-stat">
-        <span>{{ year }} 年采购</span>
-        <ReadBlock :reads="[history.purchaseTotals, history.receipts]" label="年度采购合计"><b>{{ money(yearPurchase) }}</b></ReadBlock>
-        <small>{{ history.purchaseTotals.data?.[0]?.n ?? 0 }} 张采购应付单{{ history.receipts.data?.length ? ` · ${history.receipts.data.length} 张收货单` : '' }}</small>
+        <span>{{ periodLabel(year) }}采购</span>
+        <ReadBlock :reads="[history.purchaseTotals, history.receipts]" label="期间采购合计"><b>{{ money(yearPurchase) }}</b></ReadBlock>
+        <small>{{ history.purchaseTotals.data?.[0]?.n ?? 0 }} 张采购应付单{{ currentReceipts.length ? ` · ${currentReceipts.length} 张收货单` : '' }}</small>
       </div>
       <div class="ui-stat">
         <span>收到进项发票</span>
-        <ReadBlock :reads="history.vatTotals" label="年度进项发票合计"><b>{{ money(history.vatTotals.data?.[0]?.total) }}</b></ReadBlock>
+        <ReadBlock :reads="history.vatTotals" label="期间进项发票合计"><b>{{ money(history.vatTotals.data?.[0]?.total) }}</b></ReadBlock>
         <small>{{ history.vatTotals.data?.[0]?.n ?? 0 }} 张</small>
       </div>
     </UiStatRow>
@@ -232,7 +235,7 @@ function refreshed() {
         :label="tab === 'pays' ? '付款记录' : tab === 'due' ? '未付采购应付单' : tab === 'buys' ? '历史采购' : '进项发票'">
         <DataView v-if="tab === 'due'" :spec="specs.due" :rows="dueRows" :row-key="(row) => String(row.key)" :row-clickable="() => true" compact
           empty-text="没有未付的采购应付单" @row-activate="open($event.doctype as RecordType, String($event.name))">
-          <template #cell-date="{ row }">{{ String(row.date).slice(Number(String(row.date).slice(0, 4)) < currentYear ? 0 : 5) }}</template>
+          <template #cell-date="{ row }">{{ shortDate(String(row.date)) }}</template>
           <template #cell-arrival="{ row }"><Badge v-if="row.arrival" :theme="row.arrival === '已到货' ? 'green' : 'amber'" variant="ghost">{{ row.arrival }}</Badge></template>
           <template #cell-amount="{ row }">{{ money2(row.amount) }}</template>
           <template #cell-outstanding="{ row }">{{ money2(row.outstanding) }}</template>
@@ -243,7 +246,7 @@ function refreshed() {
           <template #month="{ group }">
             <DataView :spec="specs[tab]" :rows="group.rows" :row-key="(row) => String(row.key)" :row-clickable="() => true" compact
               @row-activate="open($event.doctype as RecordType, String($event.name))">
-              <template #cell-date="{ row }">{{ String(row.date).slice(5) }}</template>
+              <template #cell-date="{ row }">{{ shortDate(row.date) }}</template>
               <template #cell-mode="{ row }"><span class="supplier-muted">{{ row.mode }}</span></template>
               <template #cell-arrival="{ row }"><Badge v-if="row.arrival" :theme="row.arrival === '已到货' ? 'green' : 'amber'" variant="ghost">{{ row.arrival }}</Badge></template>
               <template #cell-unallocated="{ row }">

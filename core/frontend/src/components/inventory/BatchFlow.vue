@@ -15,7 +15,7 @@ import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
 import { Badge, useCall } from 'frappe-ui'
 import { tagTheme } from '@/components/ui/tagMeaning'
 import { useErpTranslations } from '@/erpnext/inventory'
-import { humanRemarks, thisYear } from '@/erpnext/documents'
+import { humanRemarks, thisYear, rollingYear, yearRange } from '@/erpnext/documents'
 import { sayLedgerMove } from '@/erpnext/sayings'
 import { useVoucherFields } from '@/erpnext/inventoryLifecycle'
 import { hasFlow, netWarehouseFlow, type FlowEntry, type FlowItem, type FlowRow, type WarehouseFlowRow } from '@/erpnext/inventoryWarehouseFlow'
@@ -24,6 +24,7 @@ const props = withDefaults(
   defineProps<{
   items: FlowItem[]
   warehouses: string[]
+  from?: string
   asOf: string
   piece: string
   /** 逐块的货品才数“几块”（一行流水一块）；按数量记的（如按片计数）不数。 */
@@ -41,7 +42,7 @@ const props = withDefaults(
   { countPieces: true, compact: false },
 )
 
-const scope = [erpnextBoot.value?.default_company || '', props.warehouses, props.asOf, props.items.map((item) => item.name), props.warehouseNet]
+const scope = [erpnextBoot.value?.default_company || '', props.warehouses, props.from, props.asOf, props.items.map((item) => item.name), props.warehouseNet]
 // 保留原生明细方向，投入和留料即便用了同一货品号也不会在取数时先相抵。
 const flowGroup = ['voucher_type', 'voucher_no', 'posting_date', 'item_code', 'warehouse',
   ...(props.warehouseNet ? ['voucher_detail_no'] : [])]
@@ -56,7 +57,7 @@ const flow = useCall<FlowRow[], Record<string, unknown>>({
       props.warehouseNet ? ['company', '=', erpnextBoot.value?.default_company || ''] : ['warehouse', 'in', props.warehouses],
       ['item_code', 'in', props.items.map((item) => item.name)],
       ['is_cancelled', '=', 0],
-      ['posting_date', 'between', [`${props.asOf.slice(0, 4)}-01-01`, props.asOf]],
+      ['posting_date', 'between', [props.from || yearRange(rollingYear, props.asOf)[0], props.asOf]],
     ],
     group_by: flowGroup.join(','),
     order_by: 'posting_date desc,voucher_no desc,item_code,warehouse',
@@ -187,7 +188,7 @@ function rowToggled(key: string, event: Event) {
 
 <template>
   <ReadBlock :reads="reads" label="库存流水">
-    <MonthFoldList :groups="months" :reference-year="thisYear()" :reset-key="asOf" empty-text="这一年没有进出记录。">
+    <MonthFoldList :groups="months" :reference-year="thisYear()" :reset-key="asOf" empty-text="这段时间没有进出记录。">
       <template #summary="{ group }">{{ group.summary }}</template>
       <template #month="{ group }">
         <ul class="inv-rows">

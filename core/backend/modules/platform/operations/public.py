@@ -352,6 +352,7 @@ def __getattr__(name: str):
         "load_view_catalog",
         "project_view_catalog",
         "read_session_profile_pack",
+        "ledger_start",
         "resolve_view_source",
         "view_visible",
     }:
@@ -389,6 +390,7 @@ __all__ = [
     "load_view_catalog",
     "project_view_catalog",
     "read_session_profile_pack",
+    "ledger_start",
     "resolve_view_source",
     "view_visible",
     "module_is_enabled",

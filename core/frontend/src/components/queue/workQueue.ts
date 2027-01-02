@@ -3,7 +3,7 @@
 import { computed, onMounted, ref } from 'vue'
 import type { BusinessCardType } from '@bizhub-shared/types/business-card'
 import type { PresentColumn } from '@/dataView'
-import type { ReportReply } from '@/erpnext/documents'
+import { shortDate, type ReportReply } from '@/erpnext/documents'
 import { ensureErpnextSession } from '@/erpnext/session'
 import { groupTodos, useOpenTodos } from '@/erpnext/attention'
 import { formatSpecText, normalizeSpec } from '@/utils/spec'
@@ -23,7 +23,7 @@ export type WorkQueueColumnRole =
   | 'item' | 'spec' | 'count' | 'date' | 'follow'
 
 export type WorkQueueColumn = PresentColumn & { role?: WorkQueueColumnRole }
-export type WorkQueueMetric = { label: string; value: string; unit?: string; notice?: boolean }
+export type WorkQueueMetric = { previous?: string; label: string; value: string; unit?: string; notice?: boolean }
 export type WorkQueueSortOption<T extends WorkQueueRow = WorkQueueRow> = { key: string; label: string; compare: (a: T, b: T) => number }
 
 const byId = new Intl.Collator('zh-CN', { numeric: true })
@@ -72,7 +72,6 @@ function specDisplayText(value: unknown, fallback = '-'): string {
   return isMultiSpecText(raw) ? '多规格' : (formatSpecText(normalizeSpec(raw)) || fallback)
 }
 const fmtIsoDate = (value?: string | null) => (value ? String(value).slice(0, 10) : '-')
-const fmtMonthDay = (value?: string | null) => (value ? String(value).slice(5, 10) : '—')
 export const fmtQueueNumber = (value: unknown) => (value == null || value === '' ? '-' : Number(value).toLocaleString('zh-CN'))
 
 export function useStageQueueLedger<T extends StageQueueRecord>(config: StageQueueLedgerConfig<T>) {
@@ -109,7 +108,7 @@ export function useStageQueueLedger<T extends StageQueueRecord>(config: StageQue
     const unit = row.unit || defaultUnit
     const stageWord = completed
       ? (config.completedStageLabel?.(unit, row) ?? '已完成')
-      : row.operation ? (known ? stages.value[row.stage_index] || row.operation : row.operation) : `已领料 ${fmtMonthDay(row.pickup_date)}`
+      : row.operation ? (known ? stages.value[row.stage_index] || row.operation : row.operation) : `已领料 ${shortDate(row.pickup_date, row.operation_date)}`
     const tag = config.categoryTag?.(id, row)
     const rawSpec = String(row.spec || '').trim()
     const todo = riskByItem.value.get(id.toUpperCase())
@@ -127,7 +126,7 @@ export function useStageQueueLedger<T extends StageQueueRecord>(config: StageQue
       stage: completed ? stages.value.length - 1 : row.operation && known ? row.stage_index : null,
       stageWord, completed,
       completedLabel: completed ? `${fmtQueueNumber(row.quantity)} ${unit}` : '',
-      dateLabel: fmtMonthDay(completed ? row.finished_date : row.operation_date || row.pickup_date),
+      dateLabel: shortDate(completed ? row.finished_date : row.operation_date || row.pickup_date, row.pickup_date),
       raw: row, risk, todo: todo?.key,
     }
   }
@@ -148,7 +147,11 @@ export function useStageQueueLedger<T extends StageQueueRecord>(config: StageQue
   const metrics = computed<WorkQueueMetric[]>(() => {
     const summary = config.queue.data?.report_summary || []
     if (!config.metrics) return summary.map(({ label, value }) => ({ label, value: fmtQueueNumber(value) }))
-    return config.metrics.map(({ label, unit }) => ({ label, unit, value: fmtQueueNumber(summary.find((item) => item.label === label)?.value) }))
+    return config.metrics.map(({ label, unit }) => {
+      const previous = label.startsWith('本月') && summary.find(item => item.label === label.replace('本月', '上月'))
+      return { label, unit, value: fmtQueueNumber(summary.find(item => item.label === label)?.value),
+        previous: previous ? fmtQueueNumber(previous.value) : undefined }
+    })
   })
   const segments = computed(() => [
     { value: 'active', label: config.activeSegmentLabel ?? '在制' },

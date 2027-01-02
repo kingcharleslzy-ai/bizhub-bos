@@ -226,7 +226,7 @@ const runTodos = computed(() => groupTodos(props.todos.data || []))
             <div v-for="row in visibleRows" :key="row.key" class="workstation-run__line workstation-run__line--runs" :class="{ 'is-this': row.current }">
               <span>{{ row.batch || '—' }}<small v-if="row.current">{{ labels.current }}</small></span>
               <span class="num">{{ shortDate(row.started) }}</span>
-              <span class="num">{{ shortDate(row.finished) }}<small v-if="row.inbound_date">{{ shortDate(row.inbound_date) }} 入库</small></span>
+              <span class="num">{{ shortDate(row.finished, row.inbound_date) }}<small v-if="row.inbound_date">{{ shortDate(row.inbound_date, row.finished) }} 入库</small></span>
               <span>{{ row.days != null ? row.days + ' 天' : '—' }}</span>
               <span><slot name="history-object" :row="row">{{ row.objectId || '—' }}</slot><small v-for="(note, index) in row.notes" :key="index">{{ note }}</small></span>
             </div>

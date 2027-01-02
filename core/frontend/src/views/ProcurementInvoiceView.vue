@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { shortDate, periodLabel, periodOptions, yearRange } from '@/erpnext/documents'
 import { Badge, Button, Combobox, Select, TabButtons } from 'frappe-ui'
 import { returnFocus } from '@/utils/returnFocus'
 import { tagTheme, type TagMeaning } from '@/components/ui/tagMeaning'
@@ -23,7 +24,7 @@ import {
   VAT_MATCH_STATES,
   isVatOpenTodo,
   normalizeVatStateParam,
-  useVatLedger,
+  useVatLedger, vatRows,
   type VatClassifiedRow,
 } from '@/erpnext/write/nativeDocOps'
 import VatDocumentForm from '@/erpnext/write/VatDocumentForm.vue'
@@ -34,8 +35,8 @@ const props = defineProps<{ year: number; years: number[]; supplier: string }>()
 const emit = defineEmits<{ refresh: [saved?: boolean] }>()
 const { value, set, draft, search, applySearch } = useProcurementRoute()
 const ledger = useVatLedger('进项', () => props.year)
-const invoices = useScopedRead(() => String(props.year), () => ledger.value && retain(ledger.value, ['vat', '进项', props.year]))
-// 页头年度收票总张数与价税合计在 ERPNext 服务端求和，保持与税局总额对齐。
+const invoices = useScopedRead(() => yearRange(props.year).join(), () => ledger.value && retain(ledger.value, ['vat', '进项', ...yearRange(props.year)]))
+// 页头期间收票总张数与价税合计在 ERPNext 服务端求和，保持与税局总额对齐。
 const [yearTotals] = useProcurementTotals(props.year, '', 'vat')
 const files = useDocumentFiles('VAT Invoice', undefined, 'procurement')
 const tableTransform = useTableTransformFilter(['procurement.invoices.tax_ledger'], { sort: true })
@@ -67,12 +68,12 @@ const stateTabs = computed(() => VAT_MATCH_STATES.map((item) => ({
   value: item.key,
   label: item.label,
   count: vatReady.value
-    ? rows.value.filter((row) => !item.value || row.matchState === item.value).length
+    ? vatRows(rows.value, props.year, item.value).filter((row) => !item.value || row.matchState === item.value).length
     : null,
 })))
 const openTodoCount = computed(() => rows.value.filter((row) => isVatOpenTodo(row.matchState)).length)
 
-const visible = computed(() => tableTransform.apply(rows.value.filter((row) => {
+const visible = computed(() => tableTransform.apply(vatRows(rows.value, props.year, activeState.value).filter((row) => {
   if (entity.value && entity.value !== row.payer_entity) return false
   if (tag.value && (tag.value === 'red' ? !row.is_return : tag.value !== row.invoice_type)) return false
   if (activeLabel.value && activeLabel.value !== rowLabelKey(row)) return false
@@ -132,7 +133,7 @@ const appliedFilters = computed<AppliedFilter[]>(() => [
 ])
 // 年份只列有数据的，放筛选行最右（12-09 从页头挪来）。
 function selectYear(key: string) {
-  if (/^\d{4}$/.test(key)) set({ year: key, day: undefined, sel: undefined })
+  set({ year: Number(key) ? key : undefined, day: undefined, sel: undefined })
 }
 function clear() {
   set({ q: undefined, entity: undefined, classification: undefined, label: undefined, status: undefined, state: undefined, supplier: undefined, day: undefined, t: undefined })
@@ -156,8 +157,8 @@ function saved() {
       <Button v-if="writeReady" variant="solid" size="md" @click="adding = true">登记进项发票</Button>
     </Teleport>
     <UiStatRow label="进项发票汇总" class="purchase-strip">
-      <div class="ui-stat"><span>{{ year }} 年收票</span>
-        <ReadBlock :reads="[yearTotals!]" label="年度进项发票合计"><template v-if="yearTotals?.data"><b>{{ money(yearTotals.data[0]?.total) }}</b><small>{{ yearTotals.data[0]?.n || 0 }} 张</small></template></ReadBlock></div>
+      <div class="ui-stat"><span>{{ periodLabel(year) }}收票</span>
+        <ReadBlock :reads="[yearTotals!]" label="期间进项发票合计"><template v-if="yearTotals?.data"><b>{{ money(yearTotals.data[0]?.total) }}</b><small>{{ yearTotals.data[0]?.n || 0 }} 张</small></template></ReadBlock></div>
       <div class="ui-stat" :class="{ 'is-notice': vatReady && openTodoCount > 0 }"><span>没挂完</span>
         <ReadBlock :reads="invoices || {}" label="没挂完的进项发票"><b v-if="vatReady">{{ openTodoCount }}<small>张</small></b></ReadBlock></div>
     </UiStatRow>
@@ -184,8 +185,8 @@ function saved() {
           :options="[{ value: '', label: '全部票面状态' }, ...statuses]" />
       </template>
       <template #end>
-        <Select size="md" variant="outline" :options="years.map((item) => ({ value: item, label: `${item} 年` }))" :model-value="year" aria-label="年份" @update:model-value="selectYear(String($event))" />
-        <UiDateField :model-value="day" aria-label="查看某天" :min="`${year}-01-01`" :max="`${year}-12-31`" @change="change('day', ($event.target as HTMLInputElement).value)" compact />
+        <Select size="md" variant="outline" :options="periodOptions(years)" :model-value="String(year)" aria-label="年份" @update:model-value="selectYear(String($event))" />
+        <UiDateField :model-value="day" aria-label="查看某天" :min="yearRange(year)[0]" :max="yearRange(year)[1]" @change="change('day', ($event.target as HTMLInputElement).value)" compact />
       </template>
     </UiFilterBar>
     <p v-if="tableTransform.active.value" class="purchase-meta">{{ tableTransform.description.value }}</p>
@@ -209,7 +210,7 @@ function saved() {
             <template #month="{ group }">
               <DataView :spec="table" :rows="group.rows" :row-key="(row) => String(row.name)" :row-clickable="() => true"
                 :selected-key="value('sel') || null" compact @row-activate="open($event.name)">
-                <template #cell-invoice_date="{ row }"><time :datetime="row.invoice_date">{{ String(row.invoice_date).slice(5) }}</time></template>
+                <template #cell-invoice_date="{ row }"><time :datetime="row.invoice_date">{{ shortDate(row.invoice_date) }}</time></template>
                 <template #cell-counterparty_legal_name="{ row }">
                   <RouterLink v-if="row.party" :to="supplierLink(String(row.party))" @click.stop @keydown.stop>{{ row.party_name || row.party }}</RouterLink>
                   <span v-else>{{ row.party_name || '未填' }}</span>
