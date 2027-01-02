@@ -4,10 +4,8 @@
 // 读不到写“读不到”、没登记写“未登记”，不写成 0；心跳超过十分钟没更新只标“没更新”，照样露上次时间。
 // 暂停/恢复值班走待办统一处理口（先预览后果、本人点确认再执行，服务端重核版本），三方合议 12-12 第 6.3 节。
 import { computed, onMounted, ref } from 'vue'
-import { toast } from 'frappe-ui'
+import { Badge, Button, TextInput, toast } from 'frappe-ui'
 import { parseServerTime } from '@bizhub-shared/snapshotFreshness'
-import UiButton from '../ui/UiButton.vue'
-import UiTag from '../ui/UiTag.vue'
 import { loadReceivers } from '@/erpnext/handover'
 import { applyWorkItemAction, getAgentTeamBoard, previewWorkItemAction, type TeamBoard, type TeamJob } from '@/api'
 
@@ -88,14 +86,14 @@ async function confirm() {
 <template>
   <section v-if="failed || jobs.length || board?.unreadable?.length" class="team-board" aria-label="进度">
     <h3>进度<small v-if="board?.as_of">{{ at(board.as_of) }}</small>
-      <UiButton class="team-board__more" variant="link" :disabled="loading" @click="load">刷新</UiButton></h3>
+      <Button variant="ghost" size="xs" class="team-board__more" :disabled="loading" @click="load">刷新</Button></h3>
     <p v-if="failed" class="team-board__error" role="alert">没读到：{{ failed }}</p>
     <ul v-else class="team-board__rows">
       <li v-for="job in jobs" :key="job.job">
         <div v-if="job.blocked_reason || job.stale || job.active_item" class="team-board__head">
-          <UiTag v-if="job.blocked_reason" :meaning="job.blocked_reason === '尚无回报' ? 'info' : 'notice'" quiet>{{ job.blocked_reason }}</UiTag>
-          <UiTag v-else-if="job.stale" meaning="notice" quiet>没更新</UiTag>
-          <UiTag v-else-if="job.active_item" meaning="plan" quiet>在办</UiTag>
+          <Badge v-if="job.blocked_reason" :theme="job.blocked_reason === '尚无回报' ? 'gray' : 'amber'" variant="ghost">{{ job.blocked_reason }}</Badge>
+          <Badge v-else-if="job.stale" theme="amber" variant="ghost">没更新</Badge>
+          <Badge v-else-if="job.active_item" theme="blue" variant="ghost">在办</Badge>
         </div>
         <dl class="team-board__facts">
           <div><dt>上次巡查</dt><dd>{{ job.last_success_at ? at(job.last_success_at) : '尚无回报' }}</dd></div>
@@ -104,8 +102,8 @@ async function confirm() {
         </dl>
         <p v-if="job.observed_at && job.stale" class="team-board__muted">最后一次回报 {{ at(job.observed_at) }}</p>
         <div v-if="canEdit && job.job === 'duty_desk' && job.control_state" class="team-board__actions">
-          <UiButton v-if="job.control_state === 'running'" variant="link" :disabled="busy" @click="start('pause_duty')">暂停领新件</UiButton>
-          <UiButton v-else variant="link" :disabled="busy" @click="start('resume_duty')">恢复值班</UiButton>
+          <Button v-if="job.control_state === 'running'" variant="ghost" size="xs" :disabled="busy" @click="start('pause_duty')">暂停领新件</Button>
+          <Button v-else variant="ghost" size="xs" :disabled="busy" @click="start('resume_duty')">恢复值班</Button>
         </div>
       </li>
     </ul>
@@ -113,15 +111,15 @@ async function confirm() {
     <div v-if="control" class="team-board__confirm" role="group" aria-label="确认">
       <label v-if="control.action === 'pause_duty' && !control.preview">
         <span>暂停原因</span>
-        <input v-model="control.note" maxlength="200" />
+        <TextInput size="md" variant="outline" v-model="control.note" maxlength="200" />
       </label>
       <ul v-if="control.preview" class="team-board__changes">
         <li v-for="change in control.preview.changes" :key="change.label">{{ change.label }}：{{ change.before }} → <b>{{ change.after }}</b></li>
       </ul>
       <div class="team-board__actions">
-        <UiButton v-if="!control.preview" variant="primary" :disabled="busy || (control.action === 'pause_duty' && !control.note.trim())" @click="preview">看看会怎样</UiButton>
-        <UiButton v-else variant="primary" :disabled="busy" @click="confirm">{{ busy ? '正在办…' : '确认' }}</UiButton>
-        <UiButton variant="link" :disabled="busy" @click="control = null">取消</UiButton>
+        <Button v-if="!control.preview" variant="solid" size="md" :disabled="busy || (control.action === 'pause_duty' && !control.note.trim())" @click="preview">看看会怎样</Button>
+        <Button v-else variant="solid" size="md" :disabled="busy" @click="confirm">{{ busy ? '正在办…' : '确认' }}</Button>
+        <Button variant="ghost" size="xs" :disabled="busy" @click="control = null">取消</Button>
       </div>
     </div>
   </section>
@@ -145,6 +143,5 @@ async function confirm() {
 .team-board__confirm { display: grid; gap: var(--ds-space-2); padding: var(--ds-space-3); border: 1px solid var(--ds-line); border-radius: var(--ds-radius); }
 .team-board__confirm label { display: grid; grid-template-columns: 5em minmax(0, 1fr); align-items: center; gap: var(--ds-space-3); }
 .team-board__confirm label span { color: var(--ds-secondary); }
-.team-board__confirm input { min-height: 34px; padding: 0 var(--ds-space-2); border: 1px solid var(--ds-line); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; }
 .team-board__changes { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: var(--ds-fs-caption); color: var(--ds-secondary); }
 </style>

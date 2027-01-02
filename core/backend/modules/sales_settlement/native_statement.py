@@ -12,11 +12,14 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from backend.modules.master_data.public import normalize_identity
 from backend.modules.platform.agent_runtime.public import (
     MASTER_DATA_ROOT_FIELDS, extend_object_schema, record_spec, strict_object_schema,
 )
 
-from .statement_reconciliation import read_statement_sheet
+from backend.modules.trade_core.public import statement_sum_matches
+
+from .statement_reconciliation import read_statement_sheet, statement_source
 
 WINDOW = timedelta(days=15)  # 对方按收到货那天写、我们按发出那天记，隔半个月以内都算可能是同一笔
 _SHOWN = 30
@@ -25,13 +28,10 @@ GENERAL_LAYOUT = {
     "name": "通用中文对账单", "required": ("date", "amount"), "customer_from_sheet": True, "carry_date": True, "any_year": True,
     "columns": {
         "date": ("日期", "单据日期", "业务日期", "发货日期", "送货日期", "出货日期", "出库日期", "销售日期", "收货日期", "入库日期", "采购日期", "交货日期", "开单日期", "制单日期", "记账日期", "时间"),
-        "number": ("单号", "单据号", "单据编号", "单据号码", "送货单号", "发货单号", "出货单号", "出库单号", "销售单号", "入库单号", "收货单号", "采购单号", "订单号", "订单编号", "凭证号", "编号"),
-        "item": ("品名", "货品", "货品名称", "商品", "商品名称", "产品", "产品名称", "物料名称", "名称", "品名规格", "摘要"),
         "spec": ("规格", "规格型号", "型号"),
         "quantity": ("数量", "发货数量", "送货数量", "出库数量", "实发数量", "收货数量", "入库数量"),
         "unit_price": ("单价", "含税单价", "价格"),
         "amount": ("金额", "总金额", "合计金额", "含税金额", "价税合计", "货款", "货款金额", "应收货款", "应付货款", "销售金额", "采购金额", "发货金额", "应收", "应收金额", "应付", "应付金额", "本期应收", "本期应付"),
-        "received": ("已收", "已收款", "已收金额", "收款", "收款金额", "回款", "回款金额", "已付", "已付款", "已付金额", "付款", "付款金额", "本期已收", "本期已付"),
         "balance": ("欠款", "余额", "结余", "未收", "未收款", "未收金额", "未付", "未付款", "未付金额", "应收余额", "应付余额", "期末余额", "累计欠款"),
     },
     "summary_labels": ("小计", "累计", "合计", "总计", "期初", "上期结余", "上期欠款", "承前页", "结转"),
@@ -46,7 +46,7 @@ def account_statement_spec():
         schema["properties"]["owner_context"] = {"type": "object"}
         return schema
 
-    return record_spec(
+    spec = record_spec(
         "account_statement", agents=("generic-reader", "trade-ledger-agent"), owner=None, effect="context", compiler="account_statement", context=(),
         identity=("customer_name", "supplier_name"), owner_schema_enricher=enrich, owner_case_context_reader=read_account_statement,
         risks=("source_required_field_missing", "source_text_conflict", "master_data_ambiguous", "owner_lifecycle_conflict"),
@@ -58,13 +58,19 @@ def account_statement_spec():
             "supplier_code": {**text, "description": "供应商在账上的档名（Supplier 的 name），查到才写"},
             "statement_date": {**text, "description": "对账截止日，写成 YYYY-MM-DD；没写留空"},
             "ending_balance": {**number, "description": "对账单最后写明的还欠多少（欠款、余额、累计未付）；只写了本期合计、本期已付的留空，不要自己算"},
-            "lines": {"type": "array", "description": "图片、PDF、正文里的对账单逐行照抄，一行都不要漏，小计、合计、期初行不抄；有表格附件的由程序自己读，这里留空", "items": strict_object_schema({
+            "lines": {"type": "array", "description": "图片、PDF、正文及另查原表的独立明细逐行照抄，有余额也交齐。不抄小计、合计、期初和本批 source_sheets 已含的行。分不清是否重复就 review", "items": strict_object_schema({
                 "date": {**text, "description": "这一行的日期，写成 YYYY-MM-DD"}, "number": {**text, "description": "这一行的单号"},
                 "item": {**text, "description": "品名规格"}, "quantity": number,
                 "amount": {**number, "description": "货款金额；退货写负数，收付款行留空"},
                 "paid": {**number, "description": "这一行收了（付了）多少钱；没有留空"}})},
         }),
     )
+    # 一封信可以有两家的表。复用看原件时的部件和页签，只描述这次核哪份，不是账本栏位。
+    extend_object_schema(spec.facts_schema, {
+        "attachment_refs": {"type": "array", "default": [], "items": {"type": "string"}, "description": "外查原件的 File:名称，明细仍交 lines"},
+        "source_sheets": {"type": "array", "default": [], "description": "本批交程序核的原表逐页列出 part_ref 和 sheet，未选填空列表，不会自动核其他附件",
+            "items": strict_object_schema({"part_ref": {"type": "string"}, "sheet": {"type": "string"}})}})
+    return spec
 
 
 def _decimal(value: Any) -> Decimal:
@@ -76,37 +82,72 @@ def _role(payload: dict[str, Any]) -> str:
 
 
 def _rows(payload: dict[str, Any], source_files: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
-    """（对账单的每一行，没认出表头的表）。有表格就读表格，没有才用读单照图抄的。"""
-    from backend.modules.platform.evidence.public import load_workbook_sheets, read_source_file
-
+    """只读选中的原表。另一来源的行不能被原表盖掉，也不能把同一行算两遍。"""
     from .policy import settlement_policy
 
     end = date.fromisoformat(str(payload.get("statement_date") or payload["business_date"])[:10])
     # 企业登记的版式是给客户对账表写的：套到供应商头上，去年的行和已付、单号都不读（#5224）
     layouts = (GENERAL_LAYOUT,) if _role(payload) == "supplier" else (*settlement_policy().statement_layouts, GENERAL_LAYOUT)
-    rows, unread = [], []
+    selected = {(s["part_ref"], s["sheet"]) for s in payload.get("source_sheets") or []}
+    remaining, rows, unread = selected.copy(), [], []
+    seen = []
+    def record(row, quantity, earlier, spec=""):
+        # 不同来源少抄品名、数量不能当第二笔。有明确区分的同号多行都照算。
+        detail = (row["number"].strip().upper(), row["date"], Decimal(str(quantity)) if quantity is not None else None)
+        # 抄行只有一栏，可能只写了原表的品名或规格。两边都写全时仍按完整品名规格区分。
+        parts = (normalize_identity(row["item"]), normalize_identity(spec))
+        row["item"] = " ".join(filter(None, (row["item"], spec)))
+        item = normalize_identity(row["item"])
+        money = (_decimal(row["amount"]), _decimal(row["paid"]))
+        # 一次补抄了已付，也不能把原货款再加一遍。只提示疑重，不改原文或删行。
+        if any(any(a and a == b for a, b in zip(money, prior, strict=True))
+               and all(not a or not b or a == b for a, b in zip(detail, other, strict=True))
+               and (not item or not label or item == label or item in fields or label in parts)
+               for prior, other, label, fields in seen[:earlier]):
+            unread.append(f"{row['where']}（{row['number'] or '无单号'}）与前面明细可能重复")
+        seen.append((money, detail, item, parts))
+        rows.append(row)
+
+    if payload.get("attachment_refs") and not payload.get("lines"):
+        unread.append("另查原件未交明细")
     for item in source_files:
+        ref = item.get("part_ref")
+        if not any(part == ref for part, _ in selected):
+            continue
         if Path(item["filename"]).suffix.lower() not in {".xls", ".xlsx", ".xlsm"}:
             continue
-        _, metadata = read_source_file(Path(item["path"]), filename=item["filename"])
-        if metadata["sha256"] != item["sha256"]:
-            raise ValueError("statement_source_file_hash_changed")
-        sheets, datemode = load_workbook_sheets(Path(item["path"]), data_only=True)
+        metadata, sheets, datemode = statement_source(item, unread)
         for name, values in sheets.items():
-            parsed = read_statement_sheet(name, values, layouts=layouts, year=end.year, datemode=datemode)
-            if parsed is None:
-                unread += [f"{item['filename']} 的“{name}”"] if sum(any(cell not in (None, "") for cell in row) for row in values) > 3 else []
+            if (ref, name) not in selected:
                 continue
+            remaining.discard((ref, name))
+            label = f"{item['filename']} 的“{name}”"
+            parsed = read_statement_sheet(name, values, layouts=layouts, year=end.year, datemode=datemode)
+            if not parsed or not parsed["rows"]:
+                unread.append(f"{label}没读出明细")
+                continue
+            if any(s.get("unverified_formula") and s["name"] == name for s in metadata["sheets"]):
+                unread.append(f"{label}公式未刷新")
+            for summary in parsed["summaries"]:
+                if summary["label"] in {"小计", "合计", "累计", "总计"} and not statement_sum_matches(summary):
+                    unread.append(f"{label}第 {summary['row']} 行{summary.get('column', '货款')}合计未核清")
+            earlier = len(seen)
             for row in parsed["rows"]:
+                where = f"{label}第 {row['row']} 行"
+                if any(key in row["reported_fields"] and row[key] is None for key in ("amount", "received")) and (row["amount"] or row["received"]):
+                    unread.append(f"{where}金额未读全")
                 day = row["date"]
                 if day and date.fromisoformat(day) > end + WINDOW:  # 没写年份的，十二月的行在一月对账时算上一年
                     day = f"{int(day[:4]) - 1}{day[4:]}"
-                rows.append({"where": f"“{name}”第 {row['row']} 行" if len(sheets) > 1 else f"第 {row['row']} 行", "date": day, "number": row.get("number") or "",
-                             "item": " ".join(filter(None, (row.get("item"), row["spec"]))), "amount": row["amount"], "paid": row["received"]})
-    if not rows:
-        rows = [{"where": f"第 {index} 行", "date": str(line.get("date") or "")[:10], "number": line.get("number") or "", "item": line.get("item") or "",
-                 "amount": line.get("amount"), "paid": line.get("paid")} for index, line in enumerate(payload.get("lines") or [], 1)]
-    return rows, unread
+                record({"where": where, "date": day, "number": row["number"], "item": row["item"],
+                        "amount": row["amount"], "paid": row["received"]}, row["quantity"], earlier, row["spec"])
+    unread.extend(f"{ref} 的“{name}”没有随单收到" for ref, name in sorted(remaining))
+    for index, line in enumerate(payload.get("lines") or [], 1):
+        number = (line.get("number") or "").strip().upper()
+        record({"where": f"第 {index} 行", "date": str(line.get("date") or "")[:10], "number": number, "item": line.get("item") or "",
+                     "amount": line.get("amount"), "paid": line.get("paid")}, line.get("quantity"), len(seen))
+    unread.extend(f"{r['where']}未读到金额" for r in rows if r["amount"] is None and r["paid"] is None)
+    return ([], unread) if unread else (rows, [])
 
 
 async def _ledger_entries(erp, *, party: str, role: str, company: str, start: date, end: date) -> tuple[list[dict], list[dict]]:
@@ -174,7 +215,8 @@ def _differences(rows: list[dict], entries: list[dict], *, first: str, last: str
                   for entry in entries if first <= entry["date"] <= last]
 
 
-async def read_account_statement(db, *, payload: dict[str, Any], source_files: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+async def read_account_statement(db, *, payload: dict[str, Any], source_files: list[dict[str, Any]] | None = None,
+                                 source_catalog=None, recheck=False) -> dict[str, Any]:
     """读单预览时核一遍；``recheck`` 是没核成的（没认出是哪一家），人改好再点会重核，核过的人点了就归档。"""
     from backend.architecture.profile_registry import get_runtime_registry
     from backend.config import settings
@@ -185,13 +227,13 @@ async def read_account_statement(db, *, payload: dict[str, Any], source_files: l
     before = payload.get("owner_context") or {}
     if source_files is None:
         return before
-    rows, unread = (before["rows"], []) if before.get("rows") else _rows(payload, source_files)
+    rows, unread = _rows(payload, source_files)
 
     def stop(say: str, code: str, **more) -> dict[str, Any]:
         return {"rows": rows, **more, "risks": [{"code": code, "field": "lines" if code == "source_required_field_missing" else "notes", "detail": say, "observed_value": {"say": say}}]}
 
-    if unread or not rows and payload.get("ending_balance") is None:
-        return stop("对账单没读全：" + (f"{'、'.join(unread)}没认出表头。把日期、金额两栏的表头写成“日期”“金额”重发一次" if unread else "没读出明细行，换一份清楚的重发")
+    if unread or not any(_decimal(r[key]) for r in rows for key in ("amount", "paid")) and payload.get("ending_balance") is None:
+        return stop("对账单没读全：" + ("、".join(unread) if unread else "没读出明细行，请核实原件是否有明细")
                     + "；自己已经核过的，点“归档”。对账单不改账。", "source_required_field_missing")
     role = _role(payload)
     erp = get_runtime_registry().resolve_capability("platform.operations.composition", "ErpClient").from_settings()
@@ -219,6 +261,8 @@ async def read_account_statement(db, *, payload: dict[str, Any], source_files: l
                 ["is_cancelled", "=", 0], ["posting_date", "<=", end]]) or [{}])[0]
             ours = (_decimal(booked.get("debit") or 0) - _decimal(booked.get("credit") or 0)) * (-1 if role == "supplier" else 1)
             theirs = _decimal(payload["ending_balance"])
+            if not total:
+                return {"checked": 0, **stop(f"未核到明细，只比较了余额（表上 {theirs:,}，账上 {ours:,}）。请核实原件是否有明细。", "source_required_field_missing")}
             if abs(ours - theirs) > tolerance:
                 found.append(f"对账单写截到 {end} 还欠 {theirs:,}，账上是 {ours:,}，差 {abs(ours - theirs):,}" + ("" if found else "；明细都对得上，差的在更早的账里"))
     finally:

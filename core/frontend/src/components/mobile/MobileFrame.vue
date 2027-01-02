@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, provide, ref, shallowReactive, shallowRef, watch, nextTick, onMounted, onBeforeUnmount, type Ref } from 'vue'
+import { computed, provide, ref, shallowReactive, shallowRef, watch, nextTick, onMounted, onBeforeUnmount, type Ref } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import { ChartNoAxesCombined, Factory, House, MessageCircle } from '@lucide/vue'
 import { BottomSheet, MobileNav, MobileNavItem, MobileShell, providePortalTarget } from 'frappe-ui'
@@ -12,10 +12,11 @@ import { activeErpDocument, closeErpDocument } from '@/erpnext/documentCard'
 import { erpnextBoot } from '@/erpnext/session'
 import { authEpoch, canAccessPath } from '@/stores/auth'
 import { provideMobileBoard } from './mobileRead'
+import { headingTo, lazyPanel } from '@/router'
 import { useClientPreferences, useReducedTransparency } from '@/composables/useClientPreferences'
 
-const CrystalProfileLookup = defineAsyncComponent(() => import('@/components/CrystalProfileLookup.vue'))
-const ErpnextDocumentCard = defineAsyncComponent(() => import('@/components/ErpnextDocumentCard.vue'))
+const CrystalProfileLookup = lazyPanel(() => import('@/components/CrystalProfileLookup.vue'))
+const ErpnextDocumentCard = lazyPanel(() => import('@/components/ErpnextDocumentCard.vue'))
 const route = useRoute()
 const router = useRouter()
 const root = ref<HTMLElement>()
@@ -37,7 +38,9 @@ const tabs = [
   { label: '经营', icon: ChartNoAxesCombined, to: '/mobile/business' },
 ]
 const visible = computed(() => tabs.filter(tab => canAccessPath(tab.to) && (tab.to !== '/mobile/production' || isProductionModuleEnabled())))
-const index = computed(() => visible.value.findIndex(tab => tab.to === route.path))
+// 点下当场滑过去，页面随后换上；几个页签的页面代码趁空先取好。
+const here = computed(() => headingTo.value.startsWith('/mobile') ? headingTo.value : route.path)
+const index = computed(() => visible.value.findIndex(tab => tab.to === here.value))
 // 问页、录入页（事项 #220，底部是自己的存草稿条）不显示底部页签。
 const ask = computed(() => route.name === 'mobile-ask' || route.name === 'mobile-entry' || route.name === 'mobile-scan')
 
@@ -263,7 +266,7 @@ function displacement(width: number, height: number) {
         <MobileNav v-show="!ask" class="m-nav m-glass" :class="{ 'm-refract': material === 3 && rim }"
           aria-label="主导航" :style="{ '--tab-count': visible.length }">
           <span v-show="index >= 0" aria-hidden="true" class="m-lens" :style="{ transform: 'translateX(' + index * 100 + '%)' }" />
-          <MobileNavItem v-for="tab in visible" :key="tab.to" :label="tab.label" :route="tab.to" :active="tab.to === route.path">
+          <MobileNavItem v-for="tab in visible" :key="tab.to" :label="tab.label" :route="tab.to" :active="tab.to === here">
             <component :is="tab.icon" :size="24" aria-hidden="true" />
           </MobileNavItem>
         </MobileNav>
@@ -301,12 +304,16 @@ body:has(.mobile-surface) .bizhub-pwa-notice[role="status"]:not(:has(button)) { 
 .m-nav [data-state='active'] span { color: var(--ds-link); }
 .m-lens { position: absolute; inset: 6px auto 6px 6px; width: calc((100% - 12px) / var(--tab-count)); border-radius: 999px; background: var(--m-lens); box-shadow: var(--m-edge); pointer-events: none; transition: transform var(--m-travel) cubic-bezier(.22,1,.36,1); }
 .m-optics { position: absolute; pointer-events: none; }
-.mobile-surface .ui-tabs { background: var(--ds-selected); border-radius: 16px; }
-.mobile-surface .ui-tabs .ui-tabs__thumb { background: var(--ds-card); border-radius: 13px; box-shadow: var(--m-card-shadow); }
-.mobile-surface .ui-tabs .ui-tabs__tab--active { color: var(--ds-link); }
+.mobile-surface [data-slot='tab-buttons'] { background: var(--ds-selected); }
 /* 手机上分段标签的可点高度至少 44（审计 P2-3）：各页、账号抽屉里的分段统一在这里，不再各页自己补。 */
-.mobile-surface .ui-tabs .ui-tabs__tab { min-height: 44px; }
-.mobile-surface .ui-tabs .ui-tabs__count { opacity: 1; }
+.mobile-surface [data-slot='tab-button'] { min-height: 44px; align-items: center; }
+/* 手机卡片是大圆角，官方按钮跟着用手机的控件圆角；一排分段放不下时按字数分宽，不裁字。 */
+.mobile-surface :is(button, a).rounded-4, .mobile-surface [data-slot='tab-buttons'] { border-radius: var(--ds-radius); }
+.mobile-surface :is([data-slot='tab-button'], [data-slot='tab-indicator']) { border-radius: calc(var(--ds-radius) - 2px); }
+.mobile-surface [data-slot='tab-button'].flex-1 { flex: 1 1 auto; }
+/* 铺满一行的分段不许把字裁掉：最窄的手机上收紧格子里的空，再放不下就整条左右滑（滑动在 shell.css）。 */
+.mobile-surface [data-slot='tab-buttons'].w-full { min-width: max-content; }
+@media (max-width: 374px) { .mobile-surface [data-slot='tab-button'].flex-1 > span { gap: 4px; padding-inline: 5px; } }
 .m-unavailable { padding: 24px; }
 #mobile-overlay-root { position: relative; z-index: 50; }
 #mobile-overlay-root .bottom-sheet-overlay { background: var(--m-scrim); }

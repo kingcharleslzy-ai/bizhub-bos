@@ -14,6 +14,7 @@ from typing import Any, Mapping
 from backend.routers.auth import COST_ROLES, FINANCE_ROLE, cost_restricted_role
 
 from .erpnext_client import LedgerError, document_label
+from .team_accounts import POSTS, _ENTRY_POSTS, ERPNEXT_VIEWER_ROLE
 
 ZERO_OPENING_MARKER = "bizhub:zero_opening_confirmed:v1"
 
@@ -195,11 +196,32 @@ async def zero_opening_apply(erp, preview: dict, *, user: str) -> dict:
 # - 不启用审批流（Workflow）：它的“只许谁改”服务器不核，还会改写单据状态（方案 1.5）；装了就停。
 # - 开完逐行回读：除录单角色外，受影响单据上所有角色的权限行逐栏不变；录单角色每单据恰好 1 行、逐栏和下表一致。
 
-ENTRY_ROLE_PROFILES = {
-    "销售录单员": "BizHub 销售录单",
-    "仓管收发货员": "BizHub 仓管录单",
-    "采购录单员": "BizHub 采购录单",
-}
+ENTRY_ROLE_PROFILES = {POSTS[key][0]: POSTS[key][1] for key in _ENTRY_POSTS}
+
+
+async def prepare_profile(erp, name: str, roles: frozenset[str], *, preview=False) -> frozenset[str]:
+    # 后绑职工会重存用户，未绑时原生自动摘 Employee。电视号不能带它，否则先被转为后台用户。
+    wanted = roles if ERPNEXT_VIEWER_ROLE in roles else roles | {"Employee"}
+    rows = [{"role": role} for role in sorted(wanted)]
+    try:
+        doc = await erp.get("Role Profile", name, live=True)
+    except LedgerError as exc:
+        if exc.status_code != 404:
+            raise
+        if not preview:
+            await erp.insert("Role Profile", {"role_profile": name, "roles": rows})
+        return wanted
+    actual = frozenset(row["role"] for row in doc.get("roles", []))
+    # 仅无人使用的开箱旧录单包补员工。客户定制包原样用，已挂人的包一律不改。
+    if (name in ENTRY_ROLE_PROFILES and actual == roles
+            and not await _rows(erp, "User", ["name"], [["role_profile_name", "=", name]])
+            and not await _rows(erp, "User", ["name"], [["User Role Profile", "role_profile", "=", name]])):
+        if not preview:
+            await erp.update("Role Profile", name, {"modified": doc["modified"], "roles": rows})
+        return wanted
+    return actual
+
+
 # 角色 → (单据, 给哪几项, 只看本人建的)。仓管要从全公司订单转发货、收货，订单读不限本人。
 # 工序卡三岗都给：手机扫码报工是给员工用的，卡是工单带出来的，不限本人建的（#4795）；工单里有成本，不给。
 ENTRY_ROLE_PERMISSIONS: dict[str, tuple[tuple[str, tuple[str, ...], bool], ...]] = {
@@ -407,7 +429,7 @@ async def entry_roles_apply(erp, preview: dict) -> dict:
         # 录单员要能登录我们的页面（拿防伪令牌靠后台会话），角色保留后台访问。
         await erp.insert("Role", {"role_name": role, "desk_access": 1})
     for name in preview["profiles_to_create"]:
-        await erp.insert("Role Profile", {"role_profile": name, "roles": [{"role": ENTRY_ROLE_PROFILES[name]}]})
+        await prepare_profile(erp, name, ENTRY_ROLE_PROFILES[name])
     for op in preview["operations"]:
         level = op.get("permlevel", 0)
         if op["action"] == "remove":

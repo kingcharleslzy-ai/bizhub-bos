@@ -33,13 +33,14 @@ VALID_SEVERITIES = {"info", "warning", "critical"}
 VALID_DIRECTIONS = {"inbound", "outbound", "internal"}
 _KEY_PREFIX = {"outbound": "wechat_out", "inbound": "wechat_in", "internal": "wechat_note"}
 _DIRECTION_OF_PREFIX = {prefix: direction for direction, prefix in _KEY_PREFIX.items()}
-# 细分的发送结果收成自带投递状态的几种：已发、发送中、确定没发（拦下或通道没准备好）、排着重发、出错。
+# 细分的发送结果收成自带投递状态的几种：已发、发送中、确定没发（拦下、通道没准备好、平板没收下或回执说没发成）、排着重发、出错。
 _DELIVERY_STATUS = {
     "sending": "Sending",
     "sent": "Sent",
     "retry_sent": "Sent",
     "blocked_policy": "Rejected",
     "failed_bridge_unready": "Rejected",
+    "failed_not_delivered": "Rejected",
     "retry_pending": "Scheduled",
     "retry_exhausted": "Expired",
     "received": "",
@@ -53,6 +54,7 @@ _EVENT_LABELS = {
     "evening_brief": "晚报",
     "morning_attendance": "考勤条",
     "runtime_alert": "运行告警",
+    "mail_watch": "客户来信",
     "outbound_reply": "回复",
     "inbound_user": "私聊问题",
     "ack": "回执",

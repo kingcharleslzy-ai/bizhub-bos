@@ -1,12 +1,10 @@
 <script setup lang="ts">
 // 手机“生产”：生产轮次、加工两段（叫法全随企业配置，仅启用单一子模块时自动收起切换条）。
 // 数都来自电脑版同一份报表，品类和工序叫法照企业配置，页面不推算。
+import { Badge, Button, TabButtons } from 'frappe-ui'
 import { OBJECT_PROFILE_LABELS, PRODUCTION_PAGE_CONFIG } from '@bizhub-desktop-profile/pageConfig'
 import { computed, ref, ref as vueRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import UiTabs from '@/components/ui/UiTabs.vue'
-import UiButton from '@/components/ui/UiButton.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import MobilePage from '@/components/mobile/MobilePage.vue'
 import MobilePageHead from '@/components/mobile/MobilePageHead.vue'
@@ -17,7 +15,7 @@ import MobileSheet from '@/components/mobile/MobileSheet.vue'
 import MobileFacts from '@/components/mobile/MobileFacts.vue'
 import MobileStats from '@/components/mobile/MobileStats.vue'
 import { monthDay, activityDocuments, useMobileReads } from '@/components/mobile/mobileRead'
-import { siteToday, useScopedRead } from '@/erpnext/documents'
+import { ledgerMonth, rollingYear, siteToday, useScopedRead } from '@/erpnext/documents'
 import {
   growthPageConfig,
   growthSystems,
@@ -25,13 +23,14 @@ import {
   isProcessingModuleEnabled,
   liftForecast,
   useGrowthBoard,
+  useLiftOutput,
   type GrowthBoardRow,
 } from '@/erpnext/production'
 import StageSequenceInline from '@/components/production/StageSequenceInline.vue'
 import { useProcessingMonths } from '@/erpnext/processing'
 import { processingPageTerms, processingStages, useProcessingQueue, type ProcessingQueueRow } from '@/erpnext/processingQueue'
 import { useDayActivity } from '@/erpnext/companyActivity'
-import { tagCategoryOfRef } from '@/components/ui/tagMeaning'
+import { tagCategoryOfRef, tagCategoryStyle, tagTheme } from '@/components/ui/tagMeaning'
 
 // 两段的动作词和叫法响应式读企业配置，通用默认使用中性生产词。
 const growthTerms = computed(() => growthPageConfig())
@@ -39,8 +38,8 @@ const terms = computed(() => processingPageTerms())
 const canGrowth = computed(() => isGrowthModuleEnabled())
 const canProcessing = computed(() => isProcessingModuleEnabled())
 const prodTabs = computed(() => [
-  ...(canGrowth.value ? [{ key: 'growth', label: growthTerms.value.section }] : []),
-  ...(canProcessing.value ? [{ key: 'processing', label: terms.value.section }] : []),
+  ...(canGrowth.value ? [{ value: 'growth', label: growthTerms.value.section }] : []),
+  ...(canProcessing.value ? [{ value: 'processing', label: terms.value.section }] : []),
 ])
 const route = useRoute()
 const router = useRouter()
@@ -52,15 +51,19 @@ const seg = computed(() => {
 function choose(key: string) { void router.replace({ query: { ...route.query, seg: key } }) }
 
 const today = computed(() => siteToday())
-const yearRef = vueRef(Number(today.value.slice(0, 4)))
+const yearRef = vueRef(rollingYear)
 const growth = useScopedRead(() => (canGrowth.value ? 'growth' : ''), () => (canGrowth.value ? useGrowthBoard() : null))
+const previousMonth = computed(() => ledgerMonth(-1, today.value))
+const past = useScopedRead(() => canGrowth.value && seg.value === 'growth' ? previousMonth.value : '', () =>
+  canGrowth.value && seg.value === 'growth' ? useLiftOutput(vueRef(Number(previousMonth.value.slice(0, 4)))) : null)
+const previousLifts = computed(() => past.value?.data?.result.filter(row => row.row_kind === 'lift' && row.month === previousMonth.value).length)
 const activity = useScopedRead(() => (canGrowth.value ? today.value : ''), () => (canGrowth.value ? useDayActivity(today.value) : null))
-const months = useScopedRead(() => (canProcessing.value ? 'months' : ''), () => (canProcessing.value ? useProcessingMonths(yearRef) : null))
+const months = useScopedRead(() => (canProcessing.value ? today.value : ''), () => (canProcessing.value ? useProcessingMonths(yearRef) : null))
 const queue = useScopedRead(() => (canProcessing.value ? 'queue' : ''), () => (canProcessing.value ? useProcessingQueue() : null))
-const { readAll, readAt, readFailed } = useMobileReads(() => {
+const { readAll, readAt, readFailed, reading } = useMobileReads(() => {
   const resources: Record<string, any[]> = {}
   if (canGrowth.value) {
-    resources['Production Run|Stock Entry'] = [growth.value]
+    resources['Production Run|Stock Entry'] = [growth.value, past.value]
     resources[activityDocuments] = activity.value?.reads || []
   }
   if (canProcessing.value) {
@@ -140,6 +143,7 @@ const lifted = computed(() => rows.value.filter((row) => row.row_kind === 'lift'
 const liftedWaiting = computed(() => lifted.value.filter((row) => !row.received && !row.scrapped).length)
 
 // ---- 加工 ----
+const previous = computed(() => months.value?.data?.result?.find(row => row.month === previousMonth.value))
 const month = computed(() => (months.value?.data?.result || []).find((row) => row.month === thisMonth.value))
 const stages = computed(() => processingStages())
 const cutting = computed(() => (queue.value?.data?.result || []).filter((row) => !row.completed))
@@ -156,13 +160,13 @@ const batchSheet = computed({ get: () => Boolean(activeBatch.value), set: (value
 
 <template>
   <MobilePage>
-    <MobilePageHead title="生产" :read-at="readAt" :read-failed="readFailed" @refresh="readAll" />
-    <UiTabs v-if="prodTabs.length > 1" class="m-segs" :tabs="prodTabs" :model-value="seg" @update:model-value="choose" />
+    <MobilePageHead title="生产" :read-at="readAt" :read-failed="readFailed" :reading="reading" @refresh="readAll" />
+    <TabButtons fluid v-if="prodTabs.length > 1" class="m-segs" :options="prodTabs" :model-value="seg" @update:model-value="choose" />
 
     <template v-if="seg === 'growth' && canGrowth">
       <ReadBlock :reads="growth || {}" :label="PRODUCTION_PAGE_CONFIG.station">
         <button v-for="kind in kinds" :key="kind.system" type="button" class="m-kind" @click="kindOpen = kind.system">
-          <span class="m-kind__top"><UiTag :category="kind.system">{{ kind.system }}</UiTag><b>{{ kind.grow }}<small>{{ growthTerms.activeStationSuffix }}</small></b></span>
+          <span class="m-kind__top"><Badge variant="outline" :style="tagCategoryStyle(kind.system)">{{ kind.system }}</Badge><b>{{ kind.grow }}<small>{{ growthTerms.activeStationSuffix }}</small></b></span>
           <span class="m-kind__bar" aria-hidden="true">
             <i class="m-kind__grow" :style="{ width: `${kind.all ? (kind.grow / kind.all) * 100 : 0}%` }"></i>
             <i class="m-kind__hand" :style="{ width: `${kind.all ? (kind.hand / kind.all) * 100 : 0}%` }"></i>
@@ -176,33 +180,33 @@ const batchSheet = computed({ get: () => Boolean(activeBatch.value), set: (value
         <ReadBlock :reads="activity?.reads || {}" :label="'今天的' + PRODUCTION_PAGE_CONFIG.run">
           <p v-if="!todayRuns.length" class="m-mute">今天还没有记{{ growthTerms.startStage }}、{{ growthTerms.stopStage }}、{{ growthTerms.liftStage }}</p>
           <MobileRow v-for="event in todayRuns" :key="event.key" :title="event.text" :sub="event.detail">
-            <template #tag><UiTag :meaning="event.tone">{{ event.note }}</UiTag></template>
+            <template #tag><Badge :theme="tagTheme[event.tone]">{{ event.note }}</Badge></template>
           </MobileRow>
         </ReadBlock>
       </MobileSection>
 
       <MobileSection :label="`接下来七天预计${growthTerms.liftStage} ${upcoming.length} 台`">
-        <button type="button" class="m-week" :aria-label="`看接下来七天预计${growthTerms.liftStage}的明细`" @click="liftOpen = true">
+        <button type="button" class="m-week" :title="`看接下来七天预计${growthTerms.liftStage}的明细`" @click="liftOpen = true">
           <span v-for="day in nextDays" :key="day.key"><b :class="{ 'm-week__zero': !day.count }">{{ day.count || '—' }}</b><span>{{ day.label }}</span></span>
         </button>
       </MobileSection>
 
       <MobileSection :label="`这个月已${growthTerms.liftStage}`">
-        <MobileRow :title="`已${growthTerms.liftStage}`" :right="`${lifted.length} 台`" :sub="liftedWaiting ? `其中 ${liftedWaiting} 台还没入库` : '没有等入库的'" />
+        <MobileRow :title="`已${growthTerms.liftStage}`" :right="`${lifted.length} 台`" :right-sub="previousLifts == null ? undefined : `上月 ${previousLifts} 台`" :sub="liftedWaiting ? `其中 ${liftedWaiting} 台还没入库` : '没有等入库的'" />
       </MobileSection>
     </template>
 
     <template v-else-if="canProcessing">
       <ReadBlock :reads="months || {}" :label="`这个月的${terms.section}`">
-        <MobileStats :stats="[{ label: terms.monthlyPickupLabel, value: String(month?.pickup_count || 0), unit: terms.pieceUnit }, { label: terms.monthlyOutputLabel, value: Number(month?.cut_quantity || 0).toLocaleString('zh-CN'), unit: terms.outputUnit }]" />
+        <MobileStats :stats="[{ label: terms.monthlyPickupLabel, value: String(month?.pickup_count || 0), unit: terms.pieceUnit, note: `上月 ${previous?.pickup_count || 0}` }, { label: terms.monthlyOutputLabel, value: Number(month?.cut_quantity || 0).toLocaleString('zh-CN'), unit: terms.outputUnit, note: `上月 ${previous?.cut_quantity || 0}` }]" />
       </ReadBlock>
       <MobileSection :title="`${terms.inProcessWord} ${cutting.length} ${terms.pieceUnit}`">
         <ReadBlock :reads="queue || {}" :label="`${terms.inProcessWord}的${terms.batchLabel}`">
-          <div v-if="byOperation.length" class="m-chips"><UiTag v-for="[operation, count] in byOperation" :key="operation">{{ operation }} {{ count }}</UiTag></div>
+          <div v-if="byOperation.length" class="m-chips"><Badge v-for="[operation, count] in byOperation" :key="operation">{{ operation }} {{ count }}</Badge></div>
           <MobilePager :items="recent" v-slot="{ rows }">
             <MobileRow v-for="row in rows" :key="row.batch" :title="row.crystal" :sub="[row.spec, row.weight_g ? `${row.weight_g} 克` : ''].filter(Boolean).join(' · ')"
               :right="row.operation || '没报工序'" :right-sub="monthDay(row.operation_date)" clickable @select="batchKey = row.batch">
-              <template #tag><UiTag v-if="tagCategoryOfRef(row.crystal)" :category="tagCategoryOfRef(row.crystal)">{{ tagCategoryOfRef(row.crystal) }}</UiTag></template>
+              <template #tag><Badge v-if="tagCategoryOfRef(row.crystal)" variant="outline" :style="tagCategoryStyle(tagCategoryOfRef(row.crystal))">{{ tagCategoryOfRef(row.crystal) }}</Badge></template>
               <template #below>
                 <span v-if="stages.length" class="m-steps" aria-hidden="true">
                   <i v-for="(stage, index) in stages" :key="stage" :class="{ 'm-steps__done': index < row.stage_index, 'm-steps__now': index === row.stage_index }"></i>
@@ -220,31 +224,30 @@ const batchSheet = computed({ get: () => Boolean(activeBatch.value), set: (value
     <MobileSheet v-model:open="liftSheet" :title="liftStation ? stationName(liftStation.workstation) : `接下来七天预计${growthTerms.liftStage} ${upcoming.length} 台`"
       :subtitle="liftStation ? '' : `${nextDays[0]?.label} 到 ${nextDays[nextDays.length - 1]?.label}`">
       <template v-if="liftStation">
-        <UiButton variant="link" @click="liftStation = null">返回预计{{ growthTerms.liftStage }}</UiButton>
+        <Button variant="ghost" size="xs" @click="liftStation = null">返回预计{{ growthTerms.liftStage }}</Button>
         <StageSequenceInline v-if="stationRow?.stage_steps?.length" :steps="stationRow.stage_steps" :label="stationRow.stage || ''" />
         <MobileFacts :facts="stationFacts" />
         <p v-if="stationForecast?.note" class="m-mute">{{ stationForecast.note }}</p>
       </template>
       <template v-else>
-        <div v-if="upcomingBySystem.length" class="m-chips"><UiTag v-for="[system, count] in upcomingBySystem" :key="system" :category="system">{{ system }} {{ count }} 台</UiTag></div>
+        <div v-if="upcomingBySystem.length" class="m-chips"><Badge v-for="[system, count] in upcomingBySystem" :key="system" variant="outline" :style="tagCategoryStyle(system)">{{ system }} {{ count }} 台</Badge></div>
         <p v-if="!upcoming.length" class="m-mute">这七天没有预计{{ growthTerms.liftStage }}的</p>
         <MobilePager :items="upcoming" :page-size="8" v-slot="{ rows: page }">
           <MobileRow v-for="row in page" :key="`${row.workstation}:${row.run}`" :title="stationName(row.workstation)" :sub="[row.batch, row.run_size].filter(Boolean).join(' · ')"
             :right="monthDay(row.event_date)" :right-sub="`预计${growthTerms.liftStage}`" clickable @select="liftStation = row">
-            <template #tag><UiTag :category="row.system">{{ row.system }}</UiTag></template>
+            <template #tag><Badge variant="outline" :style="tagCategoryStyle(row.system)">{{ row.system }}</Badge></template>
           </MobileRow>
         </MobilePager>
       </template>
     </MobileSheet>
     <MobileSheet v-model:open="batchSheet" :title="activeBatch?.crystal" :subtitle="activeBatch ? `正在${activeBatch.operation || '等工序'}` : ''">
-      <MobileFacts v-if="activeBatch" :facts="[[terms.targetSpecLabel, activeBatch.spec || '—'], [terms.inputWeightLabel, activeBatch.weight_g ? `${activeBatch.weight_g} 克` : '—'], [terms.pickupLabel, monthDay(activeBatch.pickup_date)], ['最近一步', `${activeBatch.operation || '—'} ${monthDay(activeBatch.operation_date)}`], ...(activeBatch.predicted_quantity ? [[terms.predictedOutputLabel, `${activeBatch.predicted_quantity} ${terms.outputUnit}（估）`] as [string, string]] : [])]" />
+      <MobileFacts v-if="activeBatch" :facts="[[terms.targetSpecLabel, activeBatch.spec || '—'], [terms.inputWeightLabel, activeBatch.weight_g ? `${activeBatch.weight_g} 克` : '—'], [terms.pickupLabel, monthDay(activeBatch.pickup_date, activeBatch.operation_date)], ['最近一步', `${activeBatch.operation || '—'} ${monthDay(activeBatch.operation_date, activeBatch.pickup_date)}`], ...(activeBatch.predicted_quantity ? [[terms.predictedOutputLabel, `${activeBatch.predicted_quantity} ${terms.outputUnit}（估）`] as [string, string]] : [])]" />
     </MobileSheet>
   </MobilePage>
 </template>
 
 <style scoped>
 .m-segs.m-segs { display: flex; align-self: stretch; }
-.m-segs :deep(.ui-tabs__tab) { flex: 1 1 0; justify-content: center; }
 .m-kind { display: flex; flex-direction: column; gap: 8px; width: 100%; padding: 18px; border: 0; border-radius: var(--ds-radius-card); background: var(--ds-card); box-shadow: var(--m-card-shadow); color: var(--ds-text); font: inherit; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .m-kind:active { background: var(--ds-selected); }
 .m-kind__top { display: flex; align-items: center; gap: 10px; }

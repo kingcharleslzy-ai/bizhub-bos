@@ -1,11 +1,11 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 // 公司动态详情复用业务事件的明细，凭证、原件和修改记录按当前账号直读 ERPNext。
 // 内部单号不上页面，只写对外的号（客户订单号、运单号、票号这类，说法模板里登记）。
 import { OBJECT_PROFILE_LABELS } from '@bizhub-desktop-profile/pageConfig'
 import { computed, reactive } from 'vue'
-import { useList } from 'frappe-ui'
-import UiTag from '@/components/ui/UiTag.vue'
-import UiButton from '@/components/ui/UiButton.vue'
+import { Badge, Button, useList } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import UiFold from '@/components/ui/UiFold.vue'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
 import EventCard from '@/components/event/EventCard.vue'
@@ -105,27 +105,24 @@ const notes = computed(() => (comments?.data || []).map((row) => ({
 <template>
   <EventCard class="activity-detail" :model="card" :kicker="event.customerName || ''" :asking="false" :source-tag="activitySource">
     <template #tags>
-      <UiTag v-if="event.version !== '登记'" :meaning="event.version === '作废' ? 'error' : 'notice'">{{ event.version }}</UiTag>
-      <UiTag v-if="event.late" meaning="info">补记</UiTag>
-      <UiTag v-if="event.version !== '作废'" :meaning="event.tone">{{ event.note }}</UiTag>
-      <UiTag v-if="event.tag2" :meaning="event.tag2.tone">{{ event.tag2.label }}</UiTag>
+      <Badge v-if="event.version !== '登记'" :theme="event.version === '作废' ? 'red' : 'amber'">{{ event.version }}</Badge>
+      <Badge v-if="event.late">补记</Badge>
+      <Badge v-if="event.version !== '作废'" :theme="tagTheme[event.tone]">{{ event.note }}</Badge>
+      <Badge v-if="event.tag2" :theme="tagTheme[event.tag2.tone]">{{ event.tag2.label }}</Badge>
     </template>
 
     <template #involves>
-      <table v-for="fact in event.facts" :key="fact.title" class="activity-detail__table">
-        <caption>{{ fact.title }}</caption>
-        <thead><tr><th v-for="column in fact.columns" :key="column" scope="col">{{ column }}</th></tr></thead>
-        <tbody>
+      <DataViewTable v-for="fact in event.facts" :key="fact.title" class="activity-detail__table">
+        <template #columns><caption>{{ fact.title }}</caption></template>
+        <template #head><tr><th v-for="column in fact.columns" :key="column" scope="col">{{ column }}</th></tr></template>
           <tr v-for="(row, index) in fact.rows" :key="index"><td v-for="(cell, i) in row" :key="i" :class="{ 'activity-detail__num': /金额|单价|数量/.test(fact.columns[i] || '') }">{{ /金额/.test(fact.columns[i] || '') ? maskMoneyText(cell) : cell }}</td></tr>
-        </tbody>
-      </table>
-      <table v-if="goods.length" class="activity-detail__table activity-detail__goods">
-        <caption>货品明细</caption>
-        <thead><tr>
+      </DataViewTable>
+      <DataViewTable v-if="goods.length" class="activity-detail__table activity-detail__goods">
+        <template #columns><caption>货品明细</caption></template>
+        <template #head><tr>
           <th scope="col">{{ OBJECT_PROFILE_LABELS.shortId }} / 批次</th><th scope="col">品名 / 规格</th><th scope="col">数量 / 重量</th>
           <th v-if="priced" scope="col">单价</th><th v-if="priced" scope="col">金额</th>
-        </tr></thead>
-        <tbody>
+        </tr></template>
           <template v-for="(line, index) in goods" :key="index">
             <tr :class="{ 'activity-detail__split': sayRejected(line) }">
               <td>{{ batchSuffixLabel(line.batch, '') || '—' }}</td>
@@ -136,8 +133,7 @@ const notes = computed(() => (comments?.data || []).map((row) => ({
             </tr>
             <tr v-if="sayRejected(line)" class="activity-detail__rejected"><td :colspan="priced ? 5 : 3">{{ sayRejected(line) }}</td></tr>
           </template>
-        </tbody>
-      </table>
+      </DataViewTable>
     </template>
 
     <template #source>
@@ -154,7 +150,7 @@ const notes = computed(() => (comments?.data || []).map((row) => ({
     <!-- 几张合成的一条：每一张各列一行，点开哪张才读哪张。 -->
     <section v-if="event.parts" class="activity-detail__section">
       <UiFold v-for="part in event.parts" :key="part.key" :note="part.amount === null ? '' : money(part.amount)" @toggle="opened.add(part.key)">
-        <template #title><span>{{ part.text.startsWith(part.customerName || ' ') ? '' : part.customerName }} {{ part.text }}</span><UiTag v-if="part.version !== '登记'" :meaning="part.version === '作废' ? 'error' : 'notice'">{{ part.version }}</UiTag></template>
+        <template #title><span>{{ part.text.startsWith(part.customerName || ' ') ? '' : part.customerName }} {{ part.text }}</span><Badge v-if="part.version !== '登记'" :theme="part.version === '作废' ? 'red' : 'amber'">{{ part.version }}</Badge></template>
         <ActivityDetail v-if="opened.has(part.key)" :event="part" />
       </UiFold>
     </section>
@@ -185,7 +181,7 @@ const notes = computed(() => (comments?.data || []).map((row) => ({
     </section>
 
     <!-- 走全站同一张单据卡：以前收款、销售、发货只跳到当天的销售列表，客户看不到这一张，也找不到作废。 -->
-    <p v-if="event.name" class="activity-detail__open"><UiButton @click="openErpDocument(event.doctype, event.name)">打开这张单</UiButton></p>
+    <p v-if="event.name" class="activity-detail__open"><Button variant="outline" size="md" @click="openErpDocument(event.doctype, event.name)">打开这张单</Button></p>
   </EventCard>
 </template>
 
@@ -201,8 +197,8 @@ const notes = computed(() => (comments?.data || []).map((row) => ({
 /* 全站手机表格至少 500 宽要横着拖；这里的明细栏少，按屏幕宽排（#4863）。 */
 .activity-detail__table { width: 100%; min-width: 0; border-collapse: collapse; text-align: left; overflow-wrap: anywhere; }
 .activity-detail__table caption { text-align: left; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
-.activity-detail__table :is(th, td) { padding: 6px; border-bottom: 1px solid var(--ds-line); }
-.activity-detail__table th { font-weight: var(--ds-weight-medium); }
+.activity-detail__table :deep(:is(th, td)) { padding: 6px; border-bottom: 1px solid var(--ds-line); }
+.activity-detail__table :deep(th) { font-weight: var(--ds-weight-medium); }
 .activity-detail__goods .activity-detail__split td { border-bottom: 0; }
 .activity-detail__goods .activity-detail__rejected td { padding-top: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .activity-detail__log li { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); gap: var(--ds-space-2); }

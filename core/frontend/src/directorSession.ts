@@ -3,7 +3,7 @@ import { call } from 'frappe-ui'
 import { reloadBusinessRules } from './api'
 import { pageApply, refusalText, type PageRequest } from './erpnext/write/gate'
 import { officialSaved, saveOfficial, undoOfficial, type OfficialStep } from './erpnext/write/official'
-import { erpnextBoot } from './erpnext/session'
+import { erpnextBoot, pageWrite } from './erpnext/session'
 import { dutyCommentMeta } from './erpnext/attention'
 import type { PresentedView } from './dataView'
 import { BEIJING_TIME_ZONE, parseServerTime } from '@bizhub-shared/snapshotFreshness'
@@ -170,7 +170,7 @@ export function directorCards(
     const { action_id: id, card } = confirm
     const retryRead = confirm.state === 'unverified'
     // 改定制由官方按本人权限把关，不看“页面写账”那个角色。
-    if (!retryRead && card.kind !== 'customize' && !erpnextBoot.value.bizhub_page_write) return
+    if (!retryRead && card.kind !== 'customize' && !pageWrite.value) return
     if (!retryRead && confirm.state !== 'pending' && confirm.state !== 'failed') return
     if (!retryRead && card.kind !== 'work_item_action' && card.warnings.length && !acknowledged) return
     const account = erpnextBoot.value

@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { shortDate } from '@/erpnext/documents'
+import { Badge, Button } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DataView from '@/components/DataView.vue'
 import type { PresentSpec } from '@/dataView'
 import MonthFoldList from '@/components/MonthFoldList.vue'
-import UiButton from '@/components/ui/UiButton.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import BusinessSearchField from '@bizhub-shared/components/BusinessSearchField.vue'
 import { groupByMonth } from '@/composables/useMonthFold'
 import type { useOpenSalesOrders, RecordLink } from '@/erpnext/customerSales'
@@ -57,7 +58,7 @@ const planGroups = computed(() => {
       <BusinessSearchField v-model="planSearch" placeholder="搜货品、交期、客户订单号或批号" @submit="applySearch" />
     </div>
     <ReadBlock :reads="orders" label="待履约订单">
-      <UiButton v-if="orders.hasNextPage" @click="orders.next()">读取更多待履约订单</UiButton>
+      <Button v-if="orders.hasNextPage" variant="outline" size="md" @click="orders.next()">读取更多待履约订单</Button>
       <MonthFoldList :groups="planGroups" :reference-year="year" :reset-key="product"
         :expand-all="Boolean(props.q)" empty-text="当前品种没有待履约的订单">
         <template #summary="{ group }">
@@ -70,7 +71,8 @@ const planGroups = computed(() => {
             <template #cell-order="{ row }">{{ row.order.po_no || '—' }}<small class="order-line">{{ [row.item.bizhub_customer_order_line, row.item.bizhub_customer_delivery_batch].filter(Boolean).join(' · ') }}</small></template>
             <template #cell-item="{ row }">{{ itemLabel(row.item) || row.item.item_name }}</template>
             <template v-for="key in quantities" :key="key" #[`cell-${key}`]="{ row }">{{ fmtNumber(row[key], 1) }} {{ gramUnits.has(row.item.uom) ? '克' : sayUom(row.item.uom) }}</template>
-            <template #cell-status="{ row }"><UiTag :meaning="orderLineTag(row).meaning" quiet>{{ row.status === 'due' ? '到期未发' : row.undated ? '交期未定' : '待履约' }}</UiTag></template>
+            <template #cell-due="{ row }">{{ shortDate(row.due, row.order.transaction_date) }}</template>
+            <template #cell-status="{ row }"><Badge :theme="tagTheme[orderLineTag(row).meaning]" variant="ghost">{{ row.status === 'due' ? '到期未发' : row.undated ? '交期未定' : '待履约' }}</Badge></template>
           </DataView>
         </template>
       </MonthFoldList>

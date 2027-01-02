@@ -1,53 +1,17 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { sharedReadCache } from '@bizhub-shared/readResourceCache'
-
-// 页面正在显示本机留存的上次内容时给一行提示：联网时很快会换新，只在超过一会儿还没换完时才出现；
-// 断网时一直显示（“不能提交”由应用壳的离线提示说）。
-const SHOW_AFTER_MS = 1500
-const oldest = ref<number | null>(null)
-const online = ref(typeof navigator === 'undefined' ? true : navigator.onLine)
-const waited = ref(false)
-let timer: ReturnType<typeof setTimeout> | null = null
-
-function sync() {
-  const next = sharedReadCache.oldestRestoredInUse()
-  if (next === null) {
-    if (timer) clearTimeout(timer)
-    timer = null
-    waited.value = false
-  } else if (!timer && !waited.value) {
-    timer = setTimeout(() => { waited.value = true; timer = null }, SHOW_AFTER_MS)
-  }
-  oldest.value = next
-}
-const setOnline = () => { online.value = navigator.onLine }
-let unsubscribe = () => {}
-
-onMounted(() => {
-  unsubscribe = sharedReadCache.subscribeAny(sync)
-  window.addEventListener('online', setOnline)
-  window.addEventListener('offline', setOnline)
-  sync()
-})
-onBeforeUnmount(() => {
-  unsubscribe()
-  window.removeEventListener('online', setOnline)
-  window.removeEventListener('offline', setOnline)
-  if (timer) clearTimeout(timer)
-})
-
-const text = computed(() => {
-  if (oldest.value === null || (online.value && !waited.value)) return ''
-  const at = new Date(oldest.value)
-  const clock = at.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
-  const when = at.toDateString() === new Date().toDateString() ? clock : `${at.getMonth() + 1}月${at.getDate()}日 ${clock}`
-  return online.value ? `显示的是 ${when} 的内容，正在更新…` : `显示的是 ${when} 的内容`
-})
+import { Button } from 'frappe-ui'
+import { snapshotClock } from '@bizhub-shared/snapshotFreshness'
+import { readNotice as notice, retryFailedReads as retry } from '@bizhub-shared/composables/useReadResource'
+defineProps<{ compact?: boolean }>()
 </script>
 
 <template>
-  <p v-if="text" class="restored-notice" role="status">{{ text }}</p>
+  <p v-if="notice" class="restored-notice" role="status">
+    <template v-if="compact">{{ snapshotClock(new Date(notice.at)) }} {{ notice.failed ? '没更新' : '更新中' }}</template>
+    <template v-else>{{ notice.failed ? '没更新成功' : '正在更新' }}，显示的是 {{ snapshotClock(new Date(notice.at)) }} 的内容</template>
+    <Button v-if="notice.failed" variant="ghost" size="xs" @click="retry">再读一次</Button>
+  </p>
+  <slot v-else />
 </template>
 
 <style scoped>

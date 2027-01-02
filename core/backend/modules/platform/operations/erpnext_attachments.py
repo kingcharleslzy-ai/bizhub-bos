@@ -480,7 +480,7 @@ def with_source_messages(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for action in actions:
         op, doc = action.get("op"), action.get("doc")
         doctype = str(action.get("doctype") or "")
-        if op not in ("submit", "invoice_from", "amend") or not isinstance(doc, dict) or (
+        if op not in ("submit", "invoice_from", "change") or not isinstance(doc, dict) or (
                 op != "invoice_from" and doctype not in SOURCE_MESSAGE_DOCTYPES):
             result.append(action)
             continue
@@ -499,9 +499,9 @@ def with_source_messages(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
-# 记成单的动作（建并提交、从发货单开销售单、改单、办公记录、导入单据、站内生产轮次与加工任务）；主数据、批次、改栏、评论不挂消息。
+# 记成单的动作（建并提交、从发货单开销售单、办公记录、导入单据、站内生产轮次与加工任务）；主数据、批次、改栏、评论不挂消息。
 _DOCUMENT_OPS = frozenset({
-    "submit", "invoice_from", "amend", "office_sync", "import_document",
+    "submit", "invoice_from", "office_sync", "import_document",
     "production_upsert", "production_growth_daily", "production_processing_tasks", "production_confirm_stage",
 })
 
@@ -523,7 +523,7 @@ def source_message_documents(actions: list[dict[str, Any]]) -> list[tuple[str, s
     found: list[tuple[str, str, list[int]]] = []
     for action in actions:
         doc = action.get("doc") if isinstance(action.get("doc"), dict) else {}
-        if action.get("op") not in _DOCUMENT_OPS:
+        if action.get("op") not in _DOCUMENT_OPS and not (action.get("op") == "change" and doc):
             continue
         ref = str(action.get("ref") or doc.get("bizhub_source_key") or action.get("bizhub_source_key") or action.get("name") or "")
         numbers = message_ids([*source_texts(str(doc.get("bizhub_source_key") or action.get("bizhub_source_key") or ""), action.get("sources") or ()),
@@ -716,7 +716,7 @@ async def with_source_attachments(
     declared = {id(action): sources for action, sources in pairs}
     plan = AttachmentPlan()
     submits = [action for action in actions
-               if ((action.get("op") == "submit" or (action.get("op") == "office_sync" and action.get("doctype") == "Note"))
+               if ((action.get("op") in ("submit", "change") or (action.get("op") == "office_sync" and action.get("doctype") == "Note"))
                    and (action.get("doc") or {}).get("bizhub_source_key"))
                or action.get("op") in {"production_upsert", "production_growth_daily", "production_processing_tasks", "production_confirm_stage"}]
     if not submits:
@@ -808,6 +808,22 @@ async def finish_source_attachments(erp: Any, plan: AttachmentPlan, result: dict
     for actions, files in _attach_batches([entry for entry in missing if entry[2]]):
         attached += len((await erp.apply(actions, files=files)).get("attached") or [])
     return attached
+
+
+async def attach_group_photos(erp: Any, messages: Iterable[int], documents: list[tuple[str, str]], mails: Iterable[int] = ()) -> None:
+    """微信群里的原图、来信的附件挂到刚记成的单上，挂过的跳过。账已经记成了，挂不上只记日志，不退账。"""
+    from backend.modules.platform.source_ingress.public import MailStoreUnavailable, mail_store
+
+    from .erpnext_client import LedgerError, LedgerUnavailable
+
+    plan = AttachmentPlan()
+    try:
+        letters = [await mail_store.get_mail(number, with_body=False) for number in mails]
+        if files := await load_files(None, SourceRefs(messages=list(messages), mail_attachments=[item.id for letter in letters if letter for item in letter.attachments]), erp=erp):
+            plan.entries = [(name, doctype, files, set()) for doctype, name in documents]
+        await finish_source_attachments(erp, plan, {"status": "applied", "created": {name: name for _, name in documents}})
+    except (LedgerError, LedgerUnavailable, MailStoreUnavailable):
+        logger.warning("group photos not attached to %s", documents, exc_info=True)
 
 
 # ---------------------------------------------------------------- 老单补挂（决定包：预览 → 执行 → 回读）

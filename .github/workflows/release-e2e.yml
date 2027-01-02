@@ -381,7 +381,7 @@ jobs:
                 --verify-tag \
                 --prerelease \
                 --title "BizHub $release_tag" \
-                --notes "Implementation preview $release_version delivering the immutable ERPNext + Generic BOS + prebuilt generic static frontend stack with zero target-host Node/Vite build. Clean Ubuntu 24.04 x86_64 rehearsal passed: checksums, single plugin/skill/MCP gate, zero-private-term generic surface & 3x3 rule-map (private_code=0), 9-step procurement/production/sales business flow with MariaDB tabGL Entry debit-credit diff 0.00 and exact stock ledger balances, cgroup v2 resource readback, backup/restore, update/rollback, idempotency, and retain-data uninstall. Stable remains v0.3.0."
+                --notes "Implementation preview $release_version delivering the immutable ERPNext + Generic BOS + prebuilt generic static frontend stack with zero target-host Node/Vite build. Clean Ubuntu 24.04 x86_64 rehearsal passed: checksums, single plugin/skill/MCP gate, generic surface & 3x3 rule-map (private_code=0), 9-step procurement/production/sales business flow with MariaDB tabGL Entry debit-credit diff 0.00 and exact stock ledger balances, cgroup v2 resource readback, backup/restore, update/rollback, idempotency, and retain-data uninstall. Stable remains v0.3.0."
             else
               # Final releases publish the reviewed CHANGELOG section verbatim.
               awk -v head="## $release_tag" '$0 == head {found=1; next} found && /^## / {exit} found {print}' CHANGELOG.md > "$RUNNER_TEMP/notes.md"

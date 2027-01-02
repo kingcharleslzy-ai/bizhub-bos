@@ -16,6 +16,15 @@ from datetime import timedelta
 import frappe
 from frappe.utils import getdate
 
+def refresh_unlinked_user(doc, method):
+    # 原生解绑在职工落库前先存用户，仍会从岗位包带回员工权。落库后再让原生按实际绑定摘权。
+    old = doc if method == "after_delete" else doc.get_doc_before_save()
+    if old and old.user_id and (method == "after_delete" or old.user_id != doc.user_id):
+        user = frappe.get_doc("User", old.user_id)
+        if any(r.role in ("Employee", "Employee Self Service") for r in user.roles):
+            user.save(ignore_permissions=True)
+
+
 ATTENDANCE_ROW_FIELDS = [
     "name", "employee", "employee_name", "department", "attendance_date", "status", "in_time", "out_time",
     "working_hours", "shift", "leave_type", "creation", "bizhub_source_key", "bizhub_attendance_identity",

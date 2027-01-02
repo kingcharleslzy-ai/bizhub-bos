@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
 
 from backend.modules.trade_core.public import TradeRuleError
 
-from .return_origin import native_reference, returned_quantity
+from .return_origin import native_reference
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -61,22 +61,13 @@ async def _shipment_candidates(ledger, rows, filters):
         by_customer[row["customer"]].append(row)
     enriched = {}
     for customer, deliveries in by_customer.items():
-        ids = {row["detail_name"] for row in deliveries}
-        codes = {row["item_code"] for row in deliveries}
-        names = {row["name"] for row in deliveries}
-        invoices = defaultdict(list)
-        for line in await ledger.return_invoice_lines(customer=customer, item_codes=codes, delivery_details=ids):
-            invoices[line["dn_detail"]].append(line)
-        originals = await ledger.shipment_lines(
-            end=None, customer=customer, item_codes=codes, names=names, origin_fields=True)
-        returned = await ledger.shipment_lines(
-            end=None, customer=customer, item_codes=codes, return_against=names, origin_fields=True)
-        capacities = returned_quantity(originals, returned, link="dn_detail", measure="stock_qty")
+        facts = {r["line"]: r for r in await ledger.erp.read_method("bizhub_erp.return_credits.origins",
+            company=ledger.config.company, customer=customer, names=sorted({r["name"] for r in deliveries}),
+            codes=sorted({r["item_code"] for r in deliveries}))}
         for row in deliveries:
             detail = row["detail_name"]
-            linked = invoices[detail]
-            rates = {Decimal(str(line["rate"])) for line in linked}
-            returned_qty, remaining_qty = capacities.get(detail, (None, None))
+            fact = facts.get(detail, {"unit_price": row.get("rate"), "invoice_lines": [],
+                                      "returned_quantity_before": None, "remaining_quantity_before": None})
             batch = await ledger.origin_batch_number(row)
             enriched[detail] = {
                 **row, "reference": native_reference(row), "business_date": row["posting_date"],
@@ -86,10 +77,8 @@ async def _shipment_candidates(ledger, rows, filters):
                 "quantity": row["stock_qty"], "spec": filters.get("target_spec") or row["item_name"],
                 "weight_g": row["stock_qty"] if row["stock_uom"] in {"克", "Gram", "g"} else None,
                 "crystal_id": str(batch or "").removeprefix(f'{row["item_code"]}:').partition("@")[0] or None,
-                "unit_price": next(iter(rates)) if len(rates) == 1 else row.get("rate") if not rates else None,
-                "invoice_lines": [{**native_reference(line), "rate": line["rate"], "qty": line["qty"]}
-                                  for line in linked],
-                "returned_quantity_before": returned_qty, "remaining_quantity_before": remaining_qty,
+                "unit_price": fact["unit_price"], "invoice_lines": fact["invoice_lines"],
+                "returned_quantity_before": fact["returned_quantity_before"], "remaining_quantity_before": fact["remaining_quantity_before"],
             }
     return [enriched[row["detail_name"]] for row in rows]
 

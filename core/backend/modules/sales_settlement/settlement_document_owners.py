@@ -71,7 +71,6 @@ def sales_batch_match_rule() -> ExistingDocumentRule:
         window_days=0,
         near_days=-1,  # 不启用"邻日总量"补充：四字段逐行都相同才是同一笔
         identifier_fields=(),
-        partial_overlap_review=True,
         fact_fields=SALES_BATCH_FACT_FIELDS,
     )
 

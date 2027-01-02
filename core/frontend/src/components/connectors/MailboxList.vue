@@ -1,10 +1,9 @@
 <script setup lang="ts">
 // 收单的邮箱：账本官方的“邮箱账户”，一个一行。开关就是官方的“收信”，打开时账本会当场登录一遍。
 import { computed, ref } from 'vue'
-import { Switch, useList } from 'frappe-ui'
+import { Button, Switch, useList } from 'frappe-ui'
 import { testWebKey } from '../../api'
 import { saveOfficial } from '../../erpnext/write/official'
-import UiButton from '../ui/UiButton.vue'
 import UiCard from '../ui/UiCard.vue'
 import { errorText } from './connectors'
 
@@ -42,7 +41,7 @@ defineExpose({ reload: () => list.reload() })
           <span>{{ box.email_id }}</span>
           <small v-if="said?.name === box.name" :class="{ 'boxes__failed': !said.ok }" role="status">{{ said.text }}</small>
         </div>
-        <UiButton v-if="box.enable_incoming" :disabled="Boolean(busy)" @click="test(box)">{{ busy === box.name ? '正在试…' : '试一下' }}</UiButton>
+        <Button v-if="box.enable_incoming" variant="outline" size="md" :disabled="Boolean(busy)" @click="test(box)">{{ busy === box.name ? '正在试…' : '试一下' }}</Button>
         <Switch :model-value="Boolean(box.enable_incoming)" :disabled="Boolean(busy)" :aria-label="`收${box.email_id}`" @update:model-value="toggle(box, $event)" />
       </li>
     </ul>

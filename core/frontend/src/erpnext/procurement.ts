@@ -1,8 +1,9 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useCall, useDoc, useList, type UseListOptions, type UseListResponse } from 'frappe-ui'
 import { fmtAmount, fmtNumber, sayUom, sumAmount, formatDecimalMoney } from '@/utils/salesDisplay'
-import { justMade, siteToday, useDesktopList, useDesktopViewList, useReport, useViewList, viewListCall, viewSourceCall } from './documents'
-import { purchaseOrderAmount } from './sayings'
+import { yearRange, justMade, siteToday, useDesktopList, useDesktopViewList, useReport, useViewList, viewListCall, viewSourceCall } from './documents'
+import { lineSummary } from './lineDetails'
+import { amountOnly, openingDebt, purchaseOrderAmount } from './sayings'
 import { erpnextBoot, ensureErpnextSession } from './session'
 
 export type PurchaseDocType = 'Purchase Invoice' | 'Purchase Order'
@@ -10,6 +11,7 @@ export type LedgerDocType = PurchaseDocType | 'Purchase Receipt' | 'Payment Entr
 
 export interface PurchaseItem {
   name: string
+  item_code?: string
   item_name: string
   item_group?: string
   qty: number
@@ -53,6 +55,7 @@ export interface PurchaseRow extends LedgerHead {
   per_billed?: number
   is_subcontracted?: number
   is_return?: number
+  is_opening?: string
   return_against?: string | null
   status?: string
   // 开票预期：unknown 不确定、expected 会开票、not_available 开不了（另写原因）。
@@ -120,11 +123,11 @@ interface ItemGroup { name: string; parent_item_group?: string }
 
 export const allocationFields = ['reference_doctype', 'reference_name', 'allocated_amount']
 const ledgerAllocationFields = [allocationFields[1], allocationFields[0], allocationFields[2]]
-const itemFields = ['name', 'item_name', 'item_group', 'qty', 'uom', 'rate', 'amount', 'cost_center']
+const itemFields = ['name', 'item_code', 'item_name', 'item_group', 'qty', 'uom', 'rate', 'amount', 'cost_center']
 const purchaseHead = ['name', 'supplier', 'supplier_name', 'company', 'per_received', 'status',
   'grand_total']
 export const purchaseFields = [
-  ...purchaseHead, 'posting_date', 'bill_no', 'bill_date', 'remarks', 'is_return', 'return_against', 'payer_entity', 'outstanding_amount',
+  ...purchaseHead, 'posting_date', 'bill_no', 'bill_date', 'remarks', 'is_return', 'is_opening', 'return_against', 'payer_entity', 'outstanding_amount',
   'bizhub_invoice_expectation', 'bizhub_invoice_expectation_reason',
   { items: itemFields },
 ]
@@ -154,7 +157,7 @@ const INVOICES = 'procurement.invoices'
 
 export function usePurchases(year: number, supplier: string, type: PurchaseDocType) {
   return useDesktopViewList<PurchaseRow>(LEDGER, type === 'Purchase Order' ? 'unbilled_orders' : 'invoices', { year, supplier },
-    ['desktop-purchases', erpnextBoot.value?.default_company, type, year, supplier])
+    ['desktop-purchases', erpnextBoot.value?.default_company, type, ...yearRange(year), supplier])
 }
 
 export interface LedgerTotals { n: number; total: number; outstanding?: number; unallocated?: number }
@@ -162,7 +165,7 @@ export interface LedgerTotals { n: number; total: number; outstanding?: number; 
 // 到货先开收货单、年底按发票补应付单（所有者 11-13）：没开完应付单的收货单按没开票部分算进采购（体检 12-19）。
 export function useUnbilledReceipts(year: number, supplier: string) {
   return completeRead(useDesktopViewList<PurchaseRow>(LEDGER, 'unbilled_receipts', { year, supplier },
-    ['desktop-unbilled-receipts', erpnextBoot.value?.default_company, year, supplier]))
+    ['desktop-unbilled-receipts', erpnextBoot.value?.default_company, ...yearRange(year), supplier]))
 }
 export const unbilledPart = (row: Pick<PurchaseRow, 'grand_total' | 'per_billed'>) =>
   Math.round(Number(row.grand_total || 0) * (100 - Number(row.per_billed || 0))) / 100
@@ -178,6 +181,8 @@ export function purchaseFlow(invoices: PurchaseRow[], orders: PurchaseRow[], rec
   return [...invoices.map(doc => line(doc, 'Purchase Invoice')), ...orders.map(doc => line(doc, 'Purchase Order')),
     ...receipts.map(doc => line(doc, 'Purchase Receipt'))].sort((a, b) => b.date.localeCompare(a.date) || b.key.localeCompare(a.key))
 }
+
+export { periodRows as periodReceipts } from './documents'
 
 export function purchaseSummary(invoices: LedgerTotals, receipts: PurchaseRow[]) {
   const receiptTotal = sumAmount(receipts.map(unbilledPart))
@@ -200,18 +205,17 @@ export function purchasePayment(row: PurchaseRow) {
 // 委外采购单的收货进度认对应委外单（委外收货不回写采购单的收货比例）。
 export function useSubcontractProgress(year: number, supplier: string) {
   return useDesktopViewList<{ name: string; purchase_order: string; per_received: number }>(LEDGER, 'subcontract_progress', { year, supplier },
-    ['desktop-subcontract-progress', erpnextBoot.value?.default_company, year, supplier])
+    ['desktop-subcontract-progress', erpnextBoot.value?.default_company, ...yearRange(year), supplier])
 }
 
 // 页头年度合计：在 ERPNext 服务端数和求和，不拿整年单据到页面里加（和下面按年读的流水同一组筛选）。
 export function useProcurementTotals(year: number, supplier: string, part: 'purchases' | 'payments' | 'vat') {
-  const key = [erpnextBoot.value?.default_company, year, supplier]
+  const key = [erpnextBoot.value?.default_company, ...yearRange(year), supplier]
   const params = { year, supplier }
   if (part === 'payments') return [useDesktopViewList<LedgerTotals>(LEDGER, 'payment_totals', params,
     ['desktop-supplier-payment-year-totals', ...key])]
   if (part === 'vat') return [
-    useDesktopViewList<LedgerTotals>(INVOICES, 'vat_totals', { year }, ['desktop-received-vat-year-totals', year]),
-    useDesktopViewList<LedgerTotals>(INVOICES, 'vat_open_totals', { year }, ['desktop-received-vat-year-open', year]),
+    useDesktopViewList<LedgerTotals>(INVOICES, 'vat_totals', { year }, ['desktop-received-vat-year-totals', ...yearRange(year)]),
   ]
   return [
     useDesktopViewList<LedgerTotals>(LEDGER, 'invoice_totals', params, ['desktop-purchase-year-totals', ...key]),
@@ -219,15 +223,19 @@ export function useProcurementTotals(year: number, supplier: string, part: 'purc
   ]
 }
 
+/** 现在所有还欠着的应付，不分年份：上年欠款不算今年采购，但还是欠着。电脑和手机同一个数。 */
+export const useUnpaidTotals = (supplier: string) => useDesktopViewList<LedgerTotals>(LEDGER, 'unpaid_totals', { supplier },
+  ['desktop-purchase-unpaid-totals', erpnextBoot.value?.default_company, supplier])
+
 // 采购流水上方的汇总条（所有者 11-30 批的台账改版）：本月采购（笔数、金额）、未付合计。
 // 都在 ERPNext 服务端数和求和；未付不分年份，是现在所有还欠着的应付。
 export function useProcurementStrip(year: number, supplier: string) {
   const today = siteToday()
-  const end = year === Number(today.slice(0, 4)) ? today : `${year}-12-31`
+  const end = year === Number(today.slice(0, 4)) ? today : yearRange(year)[1]
   const key = [erpnextBoot.value?.default_company, supplier]
   const period = { supplier, from_date: `${end.slice(0, 7)}-01`, to_date: end }
   const month = useDesktopViewList<LedgerTotals>(LEDGER, 'period_totals', period, ['desktop-purchase-month-totals', ...key, end])
-  const unpaid = useDesktopViewList<LedgerTotals>(LEDGER, 'unpaid_totals', { supplier }, ['desktop-purchase-unpaid-totals', ...key])
+  const unpaid = useUnpaidTotals(supplier)
   return {
     month, unpaid, end,
     yearFilters: viewListCall(LEDGER, 'invoices', { year, supplier }).filters,
@@ -258,7 +266,7 @@ export function useItemGroups() {
 
 export function useSupplierPayments(year: number, supplier: string) {
   return useDesktopViewList<PaymentRow>(LEDGER, 'payments', { year, supplier },
-    ['desktop-supplier-payments', erpnextBoot.value?.default_company, year, supplier])
+    ['desktop-supplier-payments', erpnextBoot.value?.default_company, ...yearRange(year), supplier])
 }
 
 // 进项发票挂到哪些应付单（不分年份），页面用来标哪笔采购还没收到发票。
@@ -277,7 +285,7 @@ export function completeRead<T>(list: UseListResponse<T>) {
   const pages = list as typeof list & { hasPreviousPage: boolean; previous(): void }
   readAllPartyPages(pages)
   return reactive({
-    data: computed(() => pages.isFinished && !pages.hasNextPage && !pages.error ? pages.data : null),
+    data: computed(() => !pages.hasNextPage ? pages.data : null),
     loading: computed(() => pages.loading || (!pages.error && pages.hasNextPage)),
     error: computed(() => pages.error),
     reload: () => {
@@ -297,19 +305,31 @@ export function useInputVatChannelLinks() {
     { cacheKey: ['desktop-purchase-channel-vats', company] }))
 }
 
+export function useOpenPurchases(supplier: string) {
+  return completeRead(useDesktopViewList<PurchaseRow>(LEDGER, 'channel_unpaid', { supplier },
+    ['desktop-purchase-unpaid', erpnextBoot.value?.default_company, supplier]))
+}
+
+export function usePurchaseStatus(supplier: string) {
+  return useDesktopViewList<PurchaseRow>(LEDGER, 'invoice_status', { supplier },
+    ['desktop-purchase-status', erpnextBoot.value?.default_company, supplier])
+}
+
+export function useUnallocatedPayments(supplier: string) {
+  return completeRead(useDesktopViewList<PaymentRow>(LEDGER, 'unallocated', { supplier },
+    ['desktop-unallocated-payments', erpnextBoot.value?.default_company, supplier]))
+}
+
 export function usePurchaseChannelLinks(supplier: string) {
   const company = erpnextBoot.value?.default_company || ''
   const payments = completeRead(useViewList<PaymentRow>(LEDGER, 'channel_payments', () => ({}),
     { cacheKey: ['desktop-purchase-channel-payments', company] }))
   const journalEntries = completeRead(useViewList<{ name: string; against_voucher_no: string }>(LEDGER, 'channel_journal_links',
     () => ({}), { cacheKey: ['desktop-purchase-channel-je', company] }))
-  const unpaid = completeRead(useViewList<PurchaseRow>(LEDGER, 'channel_unpaid', () => ({ supplier }),
-    { cacheKey: ['desktop-purchase-channel-unpaid', company, supplier] }))
   const allVats = supplier ? useInputVatChannelLinks() : null
   return {
     payments,
     journalEntries,
-    unpaid,
     allVats,
   }
 }
@@ -328,7 +348,7 @@ export function viewListOptions(viewId: string, sourceId: string, params: Record
   return { doctype, fields, filters, limit, ...(orderBy ? { orderBy } : {}), ...(groupBy ? { groupBy } : {}) }
 }
 
-export function usePartyActivity(partyType: 'Customer' | 'Supplier', list = useList, immediate = true) {
+export function usePartyActivity(partyType: 'Customer' | 'Supplier', list: typeof useList, scope: string) {
   const today = siteToday()
   const anniversary = new Date(today + 'T00:00:00Z')
   anniversary.setUTCFullYear(anniversary.getUTCFullYear() - 2)
@@ -340,7 +360,7 @@ export function usePartyActivity(partyType: 'Customer' | 'Supplier', list = useL
     const options = viewListOptions(view, source, { since })
     const field = String(options.groupBy)
     return list<{ party_name: string; last: string; unallocated?: number }>({
-      ...options, immediate, cacheKey: ['desktop-party-activity', company, today, partyType, options.doctype],
+      ...options, immediate: scope !== 'switch', cacheKey: scope === 'fresh' ? undefined : ['desktop-party-activity', company, today, partyType, options.doctype],
       // 分组栏（客户、供应商或往来方）统一叫 party_name，三四条来源才能合在一起看。
       transform: (rows: Record<string, unknown>[]) => rows.map(row => ({ ...row, party_name: row[field] })),
     } as unknown as UseListOptions<{ party_name: string; last: string; unallocated?: number }>)
@@ -362,12 +382,12 @@ export function useExternalPartyList<T extends { name: string }>(
   list: typeof useList, options: UseListOptions<T>, title: (row: T) => string, viewId: string,
 ) {
   const own = list<{ name: string }>({ ...viewListOptions(viewId, 'own_entities'),
-    immediate: options.immediate, cacheKey: ['desktop-own-party-names', erpnextBoot.value?.default_company] } as UseListOptions<{ name: string }>)
+    immediate: options.immediate, cacheKey: options.cacheKey ? ['desktop-own-party-names', erpnextBoot.value?.default_company] : undefined } as UseListOptions<{ name: string }>)
   const master = list<T>(options)
   readAllPartyPages(own)
   const names = computed(() => new Set([erpnextBoot.value?.default_company, ...(own.data || []).map(row => row.name)]))
   return reactive({
-    data: computed(() => own.data && !own.hasNextPage && !own.error && master.data
+    data: computed(() => own.data && !own.hasNextPage && master.data
       ? master.data.filter(row => !names.value.has(row.name) && !names.value.has(title(row))) : null),
     loading: computed(() => own.loading || master.loading),
     error: computed(() => own.error || master.error),
@@ -396,16 +416,16 @@ export function useSuppliers(scope: 'ledger' | 'home' | 'fresh' = 'ledger', sele
     ...viewListOptions(SUPPLIER, 'suppliers', { disabled: scope === 'home' ? '' : 0 }),
     cacheKey: scope === 'fresh' ? undefined : ['desktop-supplier-directory', scope, erpnextBoot.value?.default_company],
   } as UseListOptions<Supplier & { disabled: number; creation: string }>, row => row.supplier_name, SUPPLIER)
-  const activity = usePartyActivity('Supplier', list)
+  const activity = usePartyActivity('Supplier', list, scope)
   const { report, filters } = viewSourceCall(SUPPLIER, 'payables_all')
   const balance = useReport<{ result: Payable[] }>(report, () => filters,
-    { cacheKey: ['desktop-supplier-payables', erpnextBoot.value?.default_company || '', '', siteToday()] })
+    { cacheKey: scope === 'fresh' ? undefined : ['desktop-supplier-payables', erpnextBoot.value?.default_company || '', '', siteToday()] })
   const showDormant = ref(false)
   const lists = [master, ...activity.lists]
   lists.forEach(readAllPartyPages)
   const reads = [...lists, balance]
   const records = computed(() => {
-    if (lists.some(read => !read.data || read.hasNextPage || read.error) || !balance.data?.result || balance.error) return null
+    if ((scope === 'fresh' && reads.some(r => r.error || r.loading)) || lists.some(read => !read.data || read.hasNextPage) || !balance.data?.result) return null
     const amounts = new Map(balance.data.result.filter(row => row?.party).map(row => [row.party, row]))
     return master.data!.map(row => {
       const amount = amounts.get(row.name)
@@ -489,9 +509,9 @@ export function usePurchaseRelations<T>(doctype: 'Payment Entry' | 'VAT Invoice'
 }
 
 export const supplierHistoryPurchaseFields = [
-  'name', 'posting_date', 'bill_no', 'grand_total', 'outstanding_amount', 'per_received', 'is_return',
+  'name', 'posting_date', 'bill_no', 'grand_total', 'outstanding_amount', 'per_received', 'is_return', 'is_opening',
   'payer_entity',
-  { items: ['item_name', 'qty', 'uom', 'rate', 'amount'] },
+  { items: ['item_code', 'item_name', 'qty', 'uom', 'rate', 'amount'] },
 ]
 
 // 办事前现场核对：候选从本次选定的公司和供应商直接读，不用页面里的历史列表。
@@ -555,7 +575,14 @@ export function purchaseGoods(doc: PurchaseRow) {
 }
 
 export function purchaseWords(doc: PurchaseRow) {
-  return purchaseGoods(doc).map((item) => `${item.item_name} × ${fmtNumber(item.qty, 3)} ${sayUom(item.uom)}`.trim()).join('、') || '采购'
+  return openingDebt(doc) || purchaseGoods(doc).map((item) => amountOnly(item) ? item.item_name
+    : `${item.item_name} × ${fmtNumber(item.qty, 3)} ${sayUom(item.uom)}`.trim()).join('、') || '采购'
+}
+
+/** 流水里的一行（电脑、手机共用）：几样货的合起来说，一样货或全是只有总额的加工费照 purchaseWords。 */
+export function purchaseBrief(doc: PurchaseRow) {
+  const goods = purchaseGoods(doc)
+  return goods.length > 1 && !openingDebt(doc) && !goods.every(amountOnly) ? lineSummary(goods) : purchaseWords(doc)
 }
 
 export function sayPurchase(doc: PurchaseRow) {
@@ -569,5 +596,5 @@ export function supplierLink(supplier: string) {
 export function purchaseLabel(doc: PurchaseRow) {
   const goods = purchaseGoods(doc)
   const first = goods[0]?.item_name
-  return [doc.is_return ? '退给供应方' : '采购', first, goods.length > 1 ? `等 ${goods.length} 项` : ''].filter(Boolean).join(' ')
+  return openingDebt(doc) || [doc.is_return ? '退给供应方' : '采购', first, goods.length > 1 ? `等 ${goods.length} 项` : ''].filter(Boolean).join(' ')
 }

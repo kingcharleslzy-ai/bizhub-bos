@@ -1,17 +1,15 @@
 <script setup lang="ts">
 import UiDateField from '@/components/ui/UiDateField.vue'
 import { computed, reactive, ref, watch } from 'vue'
-import { useDoc, useList } from 'frappe-ui'
+import { Button, ErrorMessage, Select, TextInput, useDoc, useList } from 'frappe-ui'
 import ReadBlock from '../ReadBlock.vue'
 import { erpnextBoot } from '../session'
 import { siteToday, useModesOfPayment } from '@/erpnext/documents'
 import { purchaseLabel, rankPurchaseCandidates, usePurchaseCandidates, vatNumber, type PurchaseRow, type VatInvoiceRow, type PaymentRow } from '../procurement'
 import { formatDecimalMoney as money } from '@/utils/salesDisplay'
-import { payBasis, positiveAllocations, type MoneyAction } from './gate'
+import { payBasis, allocatePayment, positiveAllocations, type MoneyAction } from './gate'
 import WritePanel from './WritePanel.vue'
 import AllocationRows, { allocationErrors } from './AllocationRows.vue'
-import UiButton from '@/components/ui/UiButton.vue'
-import FieldError from '@/components/ui/FieldError.vue'
 import { useFormGuard, vClamp } from '@/utils/formGuard'
 
 // advanceRoom：从“用已有未分配付款抵扣”进来时，这笔付款按付款台账真实还剩多少（日记账冲掉的已扣），能分的不超过它。
@@ -24,10 +22,10 @@ const document = vat || payment
 const party = computed(() => creating ? props.supplier : document?.doc?.party || '')
 const company = computed(() => creating ? erpnextBoot.value?.default_company || '' : document?.doc?.company || '')
 const date = ref(siteToday())
-const amount = ref<number | string>('')
+const amount = ref('')
 const mode = ref('')
 const reference = ref('')
-const amounts = reactive<Record<string, number | string>>({})
+const amounts = reactive<Record<string, string>>({})
 const current = computed(() => {
   const rows = payment?.doc?.references || vat?.doc?.allocations || []
   const result = new Map<string, number>()
@@ -49,7 +47,7 @@ const linked = useList<PurchaseRow>({
 const modes = creating ? useModesOfPayment() : null
 watch(() => (creating || document?.isFinished && !document.error) && party.value && company.value, (loaded) => {
   if (!loaded) return
-  for (const [name, value] of current.value) amounts[name] = value
+  for (const [name, value] of current.value) amounts[name] = String(value)
   void invoices.reload()
   if (current.value.size) void linked.reload()
 }, { immediate: true })
@@ -100,14 +98,15 @@ const summary = computed(() => {
     : creating ? `给${props.supplierName}补付款 ${money(available.value)} 元` : `这笔付款 ${money(available.value)} 元`
   return `${head}，挂接 ${allocations.value.length} 张采购应付单，共 ${money(total.value)} 元。`
 })
-const action = computed<MoneyAction>(() => ({
-  method: creating ? 'procurement_money.pay_supplier' : vat ? 'procurement_money.set_vat_allocations' : 'procurement_money.set_payment_allocations',
+const action = computed<MoneyAction>(() => props.payment
+  ? allocatePayment(props.payment, 'purchase_payment_allocations', allocations.value) : ({
+  method: creating ? 'procurement_money.pay_supplier' : 'procurement_money.set_vat_allocations',
   payload: {
     allocations: allocations.value,
     ...(creating ? { supplier: props.supplier, posting_date: date.value, amount: available.value,
       ...(mode.value ? { mode_of_payment: mode.value } : {}), ...(reference.value ? { reference_no: reference.value } : {}),
       ...payBasis(allocationRows.value, allocations.value) }
-      : vat ? { vat_invoice: props.vat } : { payment_entry: props.payment }),
+      : { vat_invoice: props.vat }),
   },
 }))
 
@@ -122,22 +121,19 @@ const ready = computed(() => loaded.value && reads.value.every((read) => !read.e
   <WritePanel view="supplier" :title="title" :action="action" :problem="problem" :summary="summary" :ready="ready" :guard="guard" :closable="false"
     @busy="emit('busy', $event)" @saved="emit('saved')">
     <div v-if="creating" class="payment-fields">
-      <label>付款日期<UiDateField v-model="date" v-bind="guard.bind('date')" /><FieldError :guard="guard" name="date" /></label>
-      <label>付款金额<input v-model="amount" v-clamp="{ min: 0 }" type="number" min="0" step="0.01" inputmode="decimal" v-bind="guard.bind('amount')" /><FieldError :guard="guard" name="amount" /></label>
+      <label>付款日期<UiDateField v-model="date" v-bind="guard.bind('date')" /><ErrorMessage :id="guard.id('date')" :message="guard.message('date')" /></label>
+      <label v-clamp="{ min: 0 }">付款金额<TextInput size="md" variant="outline" v-model="amount" type="number" min="0" step="0.01" inputmode="decimal" v-bind="guard.bind('amount')" /><ErrorMessage :id="guard.id('amount')" :message="guard.message('amount')" /></label>
       <label>付款方式
-        <select v-model="mode">
-          <option value="">未填写</option>
-          <option v-for="row in modes?.data" :key="row.name">{{ row.name }}</option>
-        </select>
+        <Select v-model="mode" size="md" variant="outline" placeholder="未填写" :options="[{ value: '', label: '未填写' }, ...(modes?.data || []).map((row) => row.name)]" />
       </label>
-      <label>回单号<input v-model="reference" /></label>
+      <label>回单号<TextInput size="md" variant="outline" v-model="reference" /></label>
     </div>
     <h4>挂到采购应付单</h4>
     <ReadBlock :reads="reads" label="办理依据和候选单">
       <p v-if="loaded && !candidates.length">{{ creating ? '没有未付采购应付单。这笔款会留作预付。' : '没有可挂接的采购应付单。' }}</p>
       <AllocationRows v-model="amounts" :candidates="allocationRows" view="supplier" :budget="available" :guard="guard" />
-      <FieldError :guard="guard" name="allocations" />
-      <UiButton v-if="invoices.hasNextPage && invoices.data" @click="invoices.next()">读取更多候选单</UiButton>
+      <ErrorMessage :id="guard.id('allocations')" :message="guard.message('allocations')" />
+      <Button v-if="invoices.hasNextPage && invoices.data" variant="outline" size="md" @click="invoices.next()">读取更多候选单</Button>
     </ReadBlock>
   </WritePanel>
 </template>

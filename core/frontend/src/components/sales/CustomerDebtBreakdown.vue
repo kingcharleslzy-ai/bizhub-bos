@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
+import { Button } from 'frappe-ui'
 import NumberOriginDrawer from '@/components/ui/NumberOriginDrawer.vue'
 import UiNumberOrigin from '@/components/ui/UiNumberOrigin.vue'
+import UiFold from '@/components/ui/UiFold.vue'
 import { useFinancialNumberOrigin } from '@/erpnext/numberOrigin'
 
 // 客户总欠款构成：三项——发票欠款、已发货没开票（估）、合计；下面明细：
@@ -60,65 +63,53 @@ const weight = (row: { remaining_qty?: number | null; stock_uom?: string | null 
     <div class="debt__details">
       <section :aria-label="`未回款${documentLabel}明细`">
         <h3>未回款{{ documentLabel }}（按年份）</h3>
-        <details v-for="group in invoiceYears" :key="group.label" class="debt__fold">
-          <summary>{{ group.label }} · {{ fmtNumber(group.rows.length, 0) }} 张 · <strong>{{ fmtMoney(group.amount) }}</strong></summary>
-          <table v-if="group.rows.length" class="debt__table">
-            <thead><tr><th>开单日期</th><th>详情</th><th class="num">未回款</th></tr></thead>
-            <tbody>
+        <UiFold v-for="group in invoiceYears" :key="group.label" class="debt__fold">
+          <template #title>{{ group.label }} · {{ fmtNumber(group.rows.length, 0) }} 张 · <strong>{{ fmtMoney(group.amount) }}</strong></template>
+          <DataViewTable v-if="group.rows.length" class="debt__table" :headers="['开单日期', '详情', { label: '未回款', class: 'num' }]">
               <tr v-for="row in group.rows" :key="row.name">
                 <td class="num">{{ row.posting_date }}</td>
-                <td><button type="button" @click="emit('openInvoice', row.name)">看这张单</button></td>
+                <td><Button variant="ghost" size="xs" @click="emit('openInvoice', row.name)">看这张单</Button></td>
                 <td class="num"><strong>{{ fmtMoney(row.outstanding_amount) }}</strong></td>
               </tr>
-            </tbody>
-          </table>
+          </DataViewTable>
           <p v-else>这段没有未回款{{ documentLabel }}。</p>
-        </details>
+        </UiFold>
         <ReadBlock :reads="estimatedInvoices" label="旧金额待定">
-          <details v-if="estimatedInvoices.data" class="debt__fold">
-            <summary>旧金额待定 · {{ fmtNumber(estimatedInvoices.data.length, 0) }} 张 · 估价合计 <strong>{{ fmtMoney(estimatedAmount) }}</strong></summary>
-            <table v-if="estimatedInvoices.data.length" class="debt__table">
-              <thead><tr><th>开单日期</th><th>详情</th><th class="num">估价金额</th></tr></thead>
-              <tbody>
+          <UiFold v-if="estimatedInvoices.data" class="debt__fold">
+            <template #title>旧金额待定 · {{ fmtNumber(estimatedInvoices.data.length, 0) }} 张 · 估价合计 <strong>{{ fmtMoney(estimatedAmount) }}</strong></template>
+            <DataViewTable v-if="estimatedInvoices.data.length" class="debt__table" :headers="['开单日期', '详情', { label: '估价金额', class: 'num' }]">
                 <tr v-for="row in estimatedInvoices.data" :key="row.name">
                   <td class="num">{{ row.posting_date }}</td>
-                  <td><button type="button" @click="emit('openInvoice', row.name)">看这张单</button></td>
+                  <td><Button variant="ghost" size="xs" @click="emit('openInvoice', row.name)">看这张单</Button></td>
                   <td class="num"><strong>{{ fmtMoney(row.grand_total) }}</strong></td>
                 </tr>
-              </tbody>
-            </table>
+            </DataViewTable>
             <p v-else>当前没有仍标记为估价的销售单。</p>
-          </details>
+          </UiFold>
         </ReadBlock>
       </section>
       <section v-if="advances.length" aria-label="预收明细">
         <h3>预收（已到账、还没分配）</h3>
-        <table class="debt__table">
-          <thead><tr><th>到账日期</th><th>详情</th><th class="num">还没挂的</th></tr></thead>
-          <tbody>
+        <DataViewTable class="debt__table" :headers="['到账日期', '详情', { label: '还没挂的', class: 'num' }]">
             <tr v-for="row in advances" :key="row.name">
               <td class="num">{{ row.posting_date }}</td>
-              <td><button type="button" @click="emit('openPayment', row.name)">查看收款</button></td>
+              <td><Button variant="ghost" size="xs" @click="emit('openPayment', row.name)">查看收款</Button></td>
               <td class="num">
                 <strong>{{ fmtMoney(row.unallocated_amount) }}</strong>
                 <small v-if="Math.abs(row.unallocated_amount - row.paid_amount) > 0.005"><br>原到账 {{ fmtMoney(row.paid_amount) }}</small>
               </td>
             </tr>
-          </tbody>
-        </table>
+        </DataViewTable>
       </section>
       <section aria-label="未开税票明细">
         <h3>未开税票</h3>
-        <table v-if="debt.unbilledRows.length" class="debt__table">
-          <thead><tr><th>货品</th><th class="num">剩余未开票</th><th class="num">未开票金额</th></tr></thead>
-          <tbody>
+        <DataViewTable v-if="debt.unbilledRows.length" class="debt__table" :headers="['货品', { label: '剩余未开票', class: 'num' }, { label: '未开票金额', class: 'num' }]">
             <tr v-for="row in debt.unbilledRows" :key="row.item_code || row.item_name || ''">
               <td><strong>{{ row.item_name || row.item_code }}</strong></td>
               <td class="num"><strong>{{ weight(row) }}</strong></td>
               <td class="num"><strong>{{ row.remaining_amount == null ? '待定' : fmtMoney(row.remaining_amount) }}</strong></td>
             </tr>
-          </tbody>
-        </table>
+        </DataViewTable>
         <p v-else>{{ debt.detailNote || "当前没有剩余未开票明细。" }}</p>
       </section>
     </div>
@@ -177,10 +168,8 @@ const weight = (row: { remaining_qty?: number | null; stock_uom?: string | null 
   margin-top: var(--ds-space-2);
 }
 
-.debt__fold summary {
-  padding: var(--ds-space-2);
+.debt__fold {
   border-bottom: 1px solid var(--ds-line);
-  cursor: pointer;
 }
 
 .debt__table {
@@ -189,7 +178,7 @@ const weight = (row: { remaining_qty?: number | null; stock_uom?: string | null 
   font-size: var(--ds-fs-caption);
 }
 
-.debt__table th {
+.debt__table :deep(th) {
   padding: 6px var(--ds-space-2);
   border-bottom: 1px solid var(--ds-line-strong);
   color: var(--ds-muted);
@@ -204,7 +193,7 @@ const weight = (row: { remaining_qty?: number | null; stock_uom?: string | null 
   vertical-align: top;
 }
 
-.debt__table .num {
+.debt__table :deep(.num) {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   text-align: right;

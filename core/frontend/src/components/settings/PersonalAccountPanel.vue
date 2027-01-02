@@ -1,41 +1,27 @@
 <script setup lang="ts">
-import { Avatar, SettingsBody, SettingsHeader } from 'frappe-ui'
-import { computed, onMounted, ref } from 'vue'
-import { ADMIN_ROLE, readOwnAccount, type OwnAccount } from '../../erpnext/accounts'
+import { Avatar, Badge, Button, SettingsBody, SettingsHeader } from 'frappe-ui'
+import { computed } from 'vue'
+import { ADMIN_ROLE, currentUser, readOwnAccount } from '../../erpnext/accounts'
+import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import UiCard from '../ui/UiCard.vue'
-import UiButton from '../ui/UiButton.vue'
-import UiTag from '../ui/UiTag.vue'
 import OwnPasswordForm from './OwnPasswordForm.vue'
-import { accountDate, accountErrorText, accountRoleLabel, shownRoles } from './accountPresentation'
+import { accountDate, accountRoleLabel, shownRoles } from './accountPresentation'
 
-const account = ref<OwnAccount>()
+const { data: account, failed, refresh: load } = useReadResource({
+  key: () => currentUser() && `own-account:${currentUser()}`,
+  fetcher: readOwnAccount, background: true, readOptions: { ttlMs: 0 },
+})
 const roles = computed(() => shownRoles(account.value?.roles ?? []).filter((role) => role !== ADMIN_ROLE))
-const loading = ref(true)
-const loadError = ref('')
-
-async function load() {
-  loading.value = true
-  loadError.value = ''
-  try {
-    account.value = await readOwnAccount()
-  } catch (error) {
-    loadError.value = accountErrorText(error, '个人账号没读到，请再试一次。')
-  } finally {
-    loading.value = false
-  }
-}
-
-onMounted(() => void load())
 </script>
 
 <template>
   <SettingsHeader class="settings-heading" title="我的账号" />
   <SettingsBody class="settings-body">
     <div class="personal-account">
-      <p v-if="loading" class="account-note" role="status">正在读取个人账号…</p>
-      <div v-else-if="loadError" class="account-actions">
-        <p class="account-error" role="alert">{{ loadError }}</p>
-        <UiButton @click="load">再读一次</UiButton>
+      <p v-if="!account && !failed" class="account-note" role="status">正在读取个人账号…</p>
+      <div v-else-if="failed" class="account-actions">
+        <p class="account-error" role="alert">个人账号没读到，请再试一次。</p>
+        <Button variant="outline" size="md" @click="load">再读一次</Button>
       </div>
       <template v-else-if="account">
         <UiCard aria-label="账号资料">
@@ -43,14 +29,14 @@ onMounted(() => void load())
             <div class="account-name">
               <Avatar :label="account.fullName" size="lg" shape="square" />
               <h3>{{ account.fullName }}</h3>
-              <UiTag v-if="account.roles.includes(ADMIN_ROLE)" meaning="plan">系统管理员</UiTag>
+              <Badge v-if="account.roles.includes(ADMIN_ROLE)" theme="blue">系统管理员</Badge>
             </div>
             <dl>
               <dt>邮箱</dt><dd>{{ account.email || '未记录' }}</dd>
               <dt>用户名</dt><dd>{{ account.username || '未设置' }}</dd>
               <dt v-if="roles.length || !account.roles.length">角色</dt>
               <dd v-if="roles.length || !account.roles.length" class="account-roles">
-                <UiTag v-for="role in roles" :key="role">{{ accountRoleLabel(role) }}</UiTag>
+                <Badge v-for="role in roles" :key="role">{{ accountRoleLabel(role) }}</Badge>
                 <span v-if="!account.roles.length">未分配</span>
               </dd>
               <dt>最近登录</dt><dd>{{ accountDate(account.lastLogin) }}</dd>

@@ -1,30 +1,9 @@
-"""单据层：已有单据匹配——补充证据挂原单 / 更正 / 新单据（平台唯一执行点）。
-
-用户口径（09-21、09-27）：补发的明细、重复发的单据是已有单据的补充，挂到原单上，
-不新写、不推人；与原单事实不同才走更正。判定 ``decide_existing_document`` 在单据内核
-（``backend.kernel.runtime.documents``），正式单据的加载器也由各域在目录条目里声明
-（``ExistingDocumentRule.document_loader``，B12/B14：判定与加载各只有一份，平台不直读
-客户表）；哪些单据类型参与、用哪些关键字段比对、窗口与容差、文字提示词，同样来自
-``document.catalog.<module_id>``，这里只做风险闸与证据装配，不认任何公司名、消息号或审核号。
-
-Owner 预览（有 db）在风险闸之前调用 :func:`match_existing_document`，结果三态：
-
-- ``supplement``：外部单号（如运单号）唯一命中一张正式单据且明细不冲突；或逐行
-  关键字段与数值在窗口内唯一对上"这些物品的最新一张正式单据"（候选逐件都在原单里、
-  重量在容差内即可，原单多出的余料等行不影响；或邻近日编号相同、总量在容差内）。
-  候选比原单多出有编号的新物品才算新单或更正。预览状态 ``duplicate``，零业务写入，
-  结果 ``existing_document`` 记下挂到哪张原单，已有疑问全部关闭。
-- ``amend``：运单号命中但明细不同，或来源写明补发/更正而同一批物品最新单据的数值
-  不同。追加 ``duplicate_identity_conflict``，由人按既有更正路径处理。
-- ``same_source``：同一来源消息已写出这一类正式单据（重处理/重跑），已记录，零写入、
-  不推人；只有人工/来源更正命令才照常交给写入方更新。
-- ``new``：其余情况照原路径预览；人工已确认要写的命令不再判更正。
-"""
+"""装配单据目录、原件和已核过的来源，交扩展包 same_one 核对。另处理待审补证和投入数量。"""
 
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 import hashlib
@@ -34,17 +13,16 @@ from typing import Any, Iterable, Mapping
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from erpnext_apps.bizhub_erp.bizhub_erp.same_one import same_one
+
 from backend.kernel.runtime.public import (
     CONFLICT_RISK_CODE,
-    NEW_DOCUMENT,
+    VERIFIED_SOURCE_ROW,
     ZERO_WRITE_OUTCOMES,
-    ExistingDocumentCatalog,
     ExistingDocumentMatch,
     ExistingDocumentRule,
     FormalDocument,
-    decide_existing_document,
-    document_catalog,
-    hint_date_references,
+    document_catalog, document_choices,
     normalized_identifier,
     canonical_crystal_id,
     find_crystal_ids,
@@ -68,9 +46,8 @@ from .review_todo_store import list_reviews
 READING_RISK_CODES = frozenset(
     {"visual_value_unreadable", "visual_value_conflict", "source_text_conflict"}
 )
-HUMAN_AUTHORED_EVIDENCE_KEYS = ("human_override", "source_correction")
-# 带这些留痕的命令本身就是对既有单据的更正，同源单据交给写入方更新。
-CORRECTION_EVIDENCE_KEYS = (*HUMAN_AUTHORED_EVIDENCE_KEYS, "agent_correction")
+# 改过的命令不与别人的待审项合并，但仍要查正式原单。
+CORRECTION_EVIDENCE_KEYS = ("human_override", "source_correction", "agent_correction")
 
 _PENDING_NON_FACT_FIELDS = frozenset({
     "formal_context", "source_message_ids", "source_refs", "notes",
@@ -670,7 +647,7 @@ async def _processor_carryover(db: AsyncSession, record_type: str, prior: Mappin
     return await rule.processor_carryover(db, payloads=(prior, incoming), business_date=business_date)
 
 
-async def supplement_pending_fact_candidate(db: AsyncSession, *, candidate: Any,
+async def pending_fact_evidence(db: AsyncSession, *, candidate: Any,
                                           review_id: int | None = None,
                                           supplementary_review_id: int | None = None,
                                           current_preview: Any = None) -> Any:
@@ -747,24 +724,23 @@ async def supplement_pending_fact_candidate(db: AsyncSession, *, candidate: Any,
         alignment = pending_fact_row_alignment(record_type=candidate.record_type, prior=command["payload"], incoming=incoming["payload"], prior_risks=payload.get("risks") or [], same_media=bool(old_media & new_media), carryover_g=carryover)
         if alignment is not None:
             matches.append((review, original, command, alignment, payload, bool(answered), carryover))
+    if not matches and review_id is None and supplementary_review_id is None:
+        return candidate
     supplementary = None
     own = [match for match in matches if set(match[2].get("source_refs") or []) <= set(candidate.source_refs)]
-    if review_id is None and supplementary_review_id is None and len(own) == 1 and len(matches) == 2:
-        # 后到的来源自己已有一张开着的审核单，又唯一对上另一张更早的：并进那一张，关掉自己这张。
-        supplementary, matches = own[0][0], [match for match in matches if match is not own[0]]
-    elif review_id is not None or supplementary_review_id is not None:
+    if review_id is not None or supplementary_review_id is not None:
         requested = {review_id, supplementary_review_id}
         if None in requested or len(requested) != 2 or {match[0].id for match in matches} != requested:
             return PendingFactEvidenceAmbiguous(tuple(row[0].id for row in matches))
-        supplementary = next(match[0] for match in matches if match[0].id == supplementary_review_id)
-        matches = [match for match in matches if match[0].id == review_id]
-    if len(matches) != 1:
-        if len(matches) > 1:
-            # No arbitrary target selection and no silent adoption while
-            # more than one human-visible case may own this fact.
-            return PendingFactEvidenceAmbiguous(tuple(row[0].id for row in matches))
-        return candidate
-    review, original, prior, alignment, payload, answered, carryover = matches[0]
+        supplementary = next(match for match in matches if match[0].id == supplementary_review_id)
+    elif len(own) == 1 and len(matches) == 2:
+        supplementary = own[0]
+    # 后到方也必须未答，不能自动关闭一张有人正在处理的卡。
+    chosen = same_one(groups=[("pending", matches, [row for row in matches if row is not supplementary])])
+    if chosen["status"] == "ask" or supplementary and supplementary[5]:
+        return PendingFactEvidenceAmbiguous(tuple(row[0].id for row in matches))
+    supplementary = supplementary[0] if supplementary else None
+    review, original, prior, alignment, payload, answered, carryover = chosen["match"]
     # Owner rejections in the Review describe formal state at that preview,
     # not source facts: never carry them; the current Owner re-decides below.
     owner_signatures = await _owner_writer_risk_signatures(db, original) | _formal_state_signatures(payload.get("risks"))
@@ -816,63 +792,14 @@ def _json_value(raw: Any) -> Any:
 
 
 
-async def _with_source_identity(
-    db: AsyncSession,
-    catalog: ExistingDocumentCatalog,
-    *,
-    own_source_ids: frozenset[int],
-    documents: list[FormalDocument],
-) -> tuple[frozenset[str], list[FormalDocument]]:
-    """同一原图（字节/媒体号相同）即同一张单据：把原图身份并入外部单号。"""
-
-    if catalog.source_identity_tokens is None or not own_source_ids:
-        return frozenset(), documents
-    message_ids = set(own_source_ids).union(
-        *(document.source_message_ids for document in documents)
-    )
-    tokens: dict[int, frozenset[str]] = {}
-    for message in (await load_source_messages(db, message_ids)).values():
-        if message.msg_type != "image":
-            continue
-        tokens[int(message.id)] = frozenset(
-            normalized_identifier(f"IMG{token}")
-            for token in catalog.source_identity_tokens(message)
-        ) - {""}
-    own = frozenset().union(*(tokens.get(value, frozenset()) for value in own_source_ids))
-    shared = {
-        document.document_id: matched
-        for document in documents
-        if not document.same_source
-        and (
-            matched := own
-            & frozenset().union(
-                *(tokens.get(value, frozenset()) for value in document.source_message_ids)
-            )
-        )
-    }
-    # 只在唯一一张单据共用原图时才据此认定；多张共用（如同一张上下文图）不作数。
-    if len(shared) != 1:
-        return frozenset(), documents
-    (document_id, matched), = shared.items()
-    return matched, [
-        replace(document, identifiers=document.identifiers | matched)
-        if document.document_id == document_id
-        else document
-        for document in documents
-    ]
-
-
-async def _hint_text(
-    db: AsyncSession,
-    *,
-    agent_name: str,
-    source_ids: frozenset[int],
-) -> str:
-    if not source_ids or is_semantic_agent_of_kind(agent_name, "mail"):
-        return ""
-    found = await load_source_messages(db, source_ids)
-    contents = [found[number].content for number in sorted(found) if found[number].msg_type == "text"]
-    return "\n".join(str(value or "") for value in contents)
+async def _photo_tokens(db, catalog, own_ids, documents):
+    if not catalog.source_identity_tokens or not own_ids or not documents:
+        return {}
+    ids = own_ids.union(*(doc.source_message_ids for doc in documents))
+    tokens = {int(msg.id): set(catalog.source_identity_tokens(msg)) - {"", None}
+              for msg in (await load_source_messages(db, ids)).values() if msg.msg_type == "image"}
+    own = set().union(*(tokens.get(key, ()) for key in own_ids))
+    return {key: values & own for key, values in tokens.items()}
 
 
 def _as_date(value: Any) -> date | None:
@@ -896,49 +823,14 @@ def _key_values_uncertain(
     return False
 
 
-async def _registered_on_any_document(
-    db: AsyncSession,
-    catalog: ExistingDocumentCatalog,
-    rule: ExistingDocumentRule,
-    payload: Mapping[str, Any],
-    own_source_ids: frozenset[int],
-) -> ExistingDocumentMatch | None:
-    """只有外部单号、没有自己明细的来源（如运单存根）：单号已登记在任何一类正式单据上
-    （不只本类），且只登记在一张上，就是那张单据的补充证据。"""
-
-    if any(row for row in payload.get(rule.line_collection) or () if isinstance(row, dict)):
-        return None
-    wanted = frozenset(normalized_identifier(payload.get(name)) for name in rule.identifier_fields) - {""}
-    if not wanted:
-        return None
-    hits: dict[tuple[str, int], FormalDocument] = {}
-    for other in catalog.rules:
-        found: list[FormalDocument] = []
-        if other.relation_type == rule.relation_type and other.document_loader is not None:
-            continue  # 本类自己的加载器已在本类判定里查过
-        if other.document_loader is not None:
-            found = [document for document in await other.document_loader(
-                db, business_date=None, window_days=other.window_days, identifiers=wanted,
-                own_source_ids=own_source_ids,
-            ) if document.identifiers & wanted and not document.same_source]
-        elif other.formal_identifiers is not None:
-            found = [FormalDocument(relation_type=other.relation_type, document_type=other.document_types[0],
-                                    document_id=int(document_id), business_date=None, identifiers=frozenset(ids))
-                     for document_id, ids in (await other.formal_identifiers(db, wanted)).items()]
-        for document in found:
-            hits[(document.relation_type, int(document.document_id))] = document
-    # 落在本类单据上的由本类的写入方认（它还要挂证据）；这里只接别类单据上的。
-    if len(hits) != 1 or next(iter(hits.values())).relation_type == rule.relation_type:
-        return None
-    document, = hits.values()
-    return ExistingDocumentMatch(
-        "supplement", "identifier", document,
-        f"外部单号已登记在既有正式单据 {document.relation_type} #{document.document_id} 上，"
-        "本来源只作其补充证据。",
-    )
+def evidence_identity(kind, command):
+    """答复只跟原来源、同一批业务行走。备注和查账上下文会随重读变化。"""
+    ids = sorted(str(value) for value in command.get("source_message_ids") or ())
+    facts = {k: v for k, v in (command.get("payload") or {}).items() if k not in ("formal_context", "source_refs", "notes")}
+    return hashlib.sha256(stable_json([kind, ids, command.get("business_date"), facts]).encode()).hexdigest()
 
 
-async def match_existing_document(
+async def read_document_evidence(
     db: AsyncSession,
     *,
     candidate: Any,
@@ -947,140 +839,100 @@ async def match_existing_document(
 ) -> ExistingDocumentMatch | None:
     """Owner preview entry; None when not catalogued or key values are uncertain."""
 
-    if candidate.record_type == "processing_tasks":
-        from .business_agent_source_correction_service import exact_source_owner_commands
+    from .answered_review_execution_service import distinct_answers
+    from .business_agent_source_correction_service import exact_source_owner_commands
 
-        matched = await compiler_policy().owner.match_recorded_processing_task(
-            db, command=command, candidate=candidate, read_prior_commands=exact_source_owner_commands,
-        )
-        if matched is not None:
-            return matched
-    spec = document_catalog().spec_for(str(candidate.record_type or ""))
-    if spec is not None and spec.native_source_reader is not None:
+    kind = str(candidate.record_type or "")
+    spec = document_catalog().spec_for(kind)
+    payload = command.get("payload") or {}
+    evidence = command.get("evidence") or {}
+    own_ids = frozenset(int(value) for value in command.get("source_message_ids") or () if str(value).isdigit())
+    if not spec or not isinstance(payload, dict):
+        return None
+    proof = await spec.source_confirmation_reader(db, command=command, candidate=candidate,
+        read_prior_commands=exact_source_owner_commands) if spec.source_confirmation_reader else None
+    identity = evidence_identity(kind, command)
+    # 正式原单更正的预览和执行都从原消息重取已办决定或人工核单。普通待审改栏不能借用旧更正的留痕。
+    edit = evidence.get("source_correction")
+    original = edit.get("original_authority") if isinstance(edit, dict) else None
+    correction = isinstance(original, dict) and original.get("authority") in (
+        "exact_prior_consumed_decision", "exact_prior_human_review"
+    ) and "human_override" not in evidence and "agent_correction" not in evidence
+
+    async def compare(docs, *, rule=None, **kwargs):
+        answers = await distinct_answers(kind, own_ids) if own_ids and (rule or spec.native_identifier_reader) else ()
+        # 预览后只对比原件和候选快照。任何变化作废预览；绝不在写口另选一张。
+        if (choices := document_choices.get()) is not None:
+            def snapshot(doc):
+                return {**asdict(doc), "identifiers": sorted(doc.identifiers), "source_message_ids": sorted(doc.source_message_ids)}
+            facts = ([snapshot(doc) for doc in docs], [(status, snapshot(doc)) for status, doc in kwargs.get("sources", ())],
+                     {str(k): sorted(v) for k, v in (kwargs.get("photos") or {}).items()}, proof and (snapshot(proof[0]), proof[1:]),
+                     kwargs.get("carry"), answers)
+            version = hashlib.sha256(stable_json(facts).encode()).hexdigest()
+            if not isinstance(choices, dict):
+                if choices.get("catalog", {}).get("version") != version:
+                    from .business_agent_owner import BusinessAgentOwnerStateChanged
+                    raise BusinessAgentOwnerStateChanged("owner_state_changed_after_preview:catalog")
+                return None
+            choices["catalog"] = {"version": version}
+        result = same_one(rule=rule, documents=docs, proof=proof, identity=identity, correction=correction,
+            answers=(a for a in answers if a.get("evidence_only") and a.get("goods") == identity),
+            decimal=finite_decimal, **kwargs)
+        if result and result[1] == VERIFIED_SOURCE_ROW:
+            payload.update(proof[2])
+            evidence["reused_owner_confirmation"] = {**proof[3], "fields": list(proof[2])}
+        return ExistingDocumentMatch(*result) if result else None
+
+    if spec.native_source_reader:
         from backend.kernel.runtime.public import SourceKey
 
-        evidence = command.get("evidence") or {}
-        if any(isinstance(evidence.get(key), dict) for key in CORRECTION_EVIDENCE_KEYS):
-            return None
-        own_ids = frozenset(int(value) for value in command.get("source_message_ids") or () if str(value).isdigit())
         if not own_ids:
             return None
-        rows = await spec.native_source_reader(
-            db, doc_type=spec.doc_type, sources=[SourceKey("msg", str(value)) for value in sorted(own_ids)],
-            payload=command.get("payload") or {},
-        )
-        documents = tuple(FormalDocument(
+        rows = await spec.native_source_reader(db, doc_type=spec.doc_type,
+            sources=[SourceKey("msg", str(value)) for value in sorted(own_ids)], payload=payload)
+        sources = [(row["docstatus"], FormalDocument(
             spec.doc_type, row["doctype"], row["name"], _as_date(row.get("posting_date")),
             same_source=True, source_message_ids=own_ids,
-        ) for row in rows if row["docstatus"] == 1)
-        if documents:
-            return ExistingDocumentMatch("recorded", "erpnext_formal_source", documents[0],
-                "ERPNext 已有同来源正式单据，请由原负责方核对内容。", related_documents=documents)
-        if rows and rows[0]["doctype"] not in ("Stock Entry", "Delivery Note"):  # 库存单作废过的由库存写账口问，那一句答了就过
-            row = rows[0]
-            document = FormalDocument(spec.doc_type, row["doctype"], row["name"], _as_date(row.get("posting_date")))
-            return ExistingDocumentMatch("amend", "cancelled_source", document,
-                "ERPNext 上同来源单据已撤销，请走正式更正。")
-        if spec.native_identifier_reader is not None:
-            candidates = await spec.native_identifier_reader(db, payload=command.get("payload") or {})
-            if candidates:
-                refs = tuple(FormalDocument(spec.doc_type, row["doctype"], row["name"],
-                                            _as_date(row.get("posting_date"))) for row in candidates)
-                return ExistingDocumentMatch("amend", "erpnext_identifier", refs[0],
-                    "ERPNext 上已有这个号码或同样内容的单据，请核对要关联的原凭证。", related_documents=refs)
+        )) for row in rows]
+        live = {(doc.document_type, doc.document_id) for status, doc in sources if status == 1}
+        found = await spec.native_identifier_reader(db, payload=payload) if spec.native_identifier_reader and (correction or not live) else ()
+        return await compare([FormalDocument(spec.doc_type, row["doctype"], row["name"], _as_date(row.get("posting_date")))
+                              for row in found if (row["doctype"], row["name"]) not in live], sources=sources)
+
+    catalog = document_catalog().existing_document_catalog()
+    rule = catalog.rule_for(kind)
+    if rule is None:
         return None
-
-    own = await _match_own_type(db, candidate=candidate, command=command, risks=risks)
-    if own is not None and own.outcome != "new":
-        return own
-    catalog = document_catalog().existing_document_catalog()
-    rule = catalog.rule_for(str(candidate.record_type or ""))
-    payload = command.get("payload")
-    if rule is None or not isinstance(payload, dict) or _key_values_uncertain(rule, risks):
-        return own
-    registered = await _registered_on_any_document(
-        db, catalog, rule, payload,
-        frozenset(int(value) for value in command.get("source_message_ids") or [] if str(value or "").isdigit()),
-    )
-    return registered or own
-
-
-async def _match_own_type(
-    db: AsyncSession,
-    *,
-    candidate: Any,
-    command: dict[str, Any],
-    risks: Iterable[Mapping[str, Any]] = (),
-) -> ExistingDocumentMatch | None:
-    # 没有启用模块在单据目录里声明匹配口径时，单据层不参与（不是错误）。
-    catalog = document_catalog().existing_document_catalog()
-    rule = catalog.rule_for(str(candidate.record_type or ""))
-    payload = command.get("payload")
-    if rule is not None and rule.line_key is not None and rule.document_loader is None:
-        # 登记了逐行查重却没说账上怎么查旧单（按来源读在上面已处理）：是程序登记缺失，不能当新单，也不是业务疑问。
-        # 为什么：原来这里回“重复但内容不同”转人工，先后三类单据各漏登记一次，最后一类两周多没有一条自动入账，
-        # 也没人看出是程序的错（#4761）。
+    if rule.line_key and not rule.document_loader:
+        # 没登记读法是程序错误，不能把每一张真单都送去问人（#4761）。
         from .business_agent_owner import BusinessAgentOwnerTechnicalError
-
-        raise BusinessAgentOwnerTechnicalError(f"existing_document_lookup_missing:{rule.record_type}")
-    if (
-        rule is None
-        or rule.document_loader is None
-        or not isinstance(payload, dict)
-        or _key_values_uncertain(rule, risks)
-    ):
+        raise BusinessAgentOwnerTechnicalError(f"existing_document_lookup_missing:{kind}")
+    if _key_values_uncertain(rule, risks):
         return None
-    business_date = _as_date(payload.get("business_date")) or _as_date(
-        command.get("business_date")
-    )
-    identifiers = frozenset(
-        normalized_identifier(payload.get(name)) for name in rule.identifier_fields
-    ) - {""}
-    own_source_ids = frozenset(
-        int(value)
-        for value in command.get("source_message_ids") or []
-        if str(value or "").isdigit()
-    )
-    documents = await rule.document_loader(
-        db,
-        business_date=business_date,
-        window_days=rule.window_days,
-        identifiers=identifiers,
-        own_source_ids=own_source_ids,
-    )
-    if not documents:
-        return NEW_DOCUMENT
-    image_identifiers, documents = await _with_source_identity(
-        db, catalog, own_source_ids=own_source_ids, documents=documents
-    )
-    evidence = command.get("evidence")
-    evidence = evidence if isinstance(evidence, dict) else {}
-    human_authored = any(
-        isinstance(evidence.get(key), dict) for key in HUMAN_AUTHORED_EVIDENCE_KEYS
-    )
-    correction = any(
-        isinstance(evidence.get(key), dict) for key in CORRECTION_EVIDENCE_KEYS
-    )
-    return decide_existing_document(
-        rule=rule,
-        catalog=catalog,
-        rows=[
-            row
-            for row in payload.get(rule.line_collection) or []
-            if isinstance(row, dict)
-        ],
-        identifiers=identifiers | image_identifiers,
-        business_date=business_date,
-        documents=documents,
-        hint_text=await _hint_text(
-            db,
-            agent_name=str(candidate.agent_name or ""),
-            source_ids=own_source_ids,
-        ),
-        allow_amend=not human_authored,
-        allow_same_source=not correction,
-        carryover_g=_stated_carryover(payload),
-    )
+    rows = [row for row in payload.get(rule.line_collection) or () if isinstance(row, dict)]
+    wanted = frozenset(normalized_identifier(payload.get(key)) for key in rule.identifier_fields) - {""}
+    day = _as_date(payload.get("business_date")) or _as_date(command.get("business_date"))
+    refs = {ref for entry in command.get("formal_context") or () if isinstance(entry.get("formal_refs"), dict)
+            for path, ref in entry["formal_refs"].items() if (path == "linked_formal_record"
+            or path.startswith(rule.line_collection + "[")) and ref.startswith("Stock Entry:")}
+    documents = {}
+    # 只有运单存根没有货品时，还要查其它类型。单号可以是原生字符串，不能强转旧库整数。
+    for other in catalog.rules:
+        if other != rule and (rows or not wanted or other.relation_type == rule.relation_type and rule.document_loader):
+            continue
+        if other.document_loader:
+            loaded = await other.document_loader(db, business_date=day if other == rule else None,
+                window_days=other.window_days, identifiers=wanted, own_source_ids=own_ids, **({"references": refs} if refs else {}))
+        elif other.formal_identifiers and wanted and not rows:
+            loaded = [FormalDocument(other.relation_type, other.document_types[0], key, None, identifiers=frozenset(ids))
+                      for key, ids in (await other.formal_identifiers(db, wanted)).items()]
+        else:
+            continue
+        for doc in loaded:
+            documents[doc.relation_type, doc.document_id] = doc
+    docs = list(documents.values())
+    return await compare(docs, rule=rule, rows=rows, numbers=wanted, refs=refs, day=day,
+        photos=await _photo_tokens(db, catalog, own_ids, docs), carry=_stated_carryover(payload))
 
 
 def _stated_carryover(payload: Mapping[str, Any]) -> Decimal | None:
@@ -1092,13 +944,9 @@ def _stated_carryover(payload: Mapping[str, Any]) -> Decimal | None:
     return value
 
 
-# ---------------------------------------------------------------- AI 认已有单据
-# 编译阶段（落库前）按服务端绑定的正式关系查询结果认已有单据：精确外部单号的查询结果
-# （查空也算）优先于按客户的宽查询；精确单号对不上、查到的旧单又都已有自己的运单或
-# 已不走默认快递时，旧单不是候选，按新的一笔。各域只声明行身份字段与匹配键字段。
-
-# 物流要求本身不走默认快递：这类旧单不会再等一张快递面单。
-SHIPMENT_SETTLED_LOGISTICS_REQUIREMENTS = frozenset({"no_sf", "pickup", "other_carrier"})
+# 只验证明确选中的关联对象是否来自当前来源的正式候选。
+MODEL_LINKED_RECORD_PATTERN = re.compile(r"^([a-z][a-z_]*):(\d+)$")
+MODEL_NEW_RECORD = "new"
 
 
 def compact_identifier(value: Any) -> str:
@@ -1139,77 +987,6 @@ def bound_relation_rows(
                 rows[row_id] = {**rows.get(row_id, {}), **{key: value for key, value in row.items()
                                                           if value is not None or key not in rows.get(row_id, {})}}
     return list(rows.values())
-
-
-def row_awaits_shipment(row: Mapping[str, Any], identifiers: Iterable[Mapping[str, Any]]) -> bool:
-    """旧单是否仍可能是本次发货的候选（还没发货）。
-
-    已有自己的运单（且不是本次原件上的运单）、或物流要求不走默认快递的旧单已经发完，
-    不是候选。历史查询结果未带运单字段时无法证明已发货，按候选保留，照旧提问。
-    """
-
-    if "own_waybill_nos" not in row:
-        return True
-    current = {compact_identifier(item.get("value")) for item in identifiers if item.get("kind") == "sf_waybill"}
-    if any(compact_identifier(waybill) not in current for waybill in row.get("own_waybill_nos") or []):
-        return False
-    return str(row.get("logistics_requirement") or "") not in SHIPMENT_SETTLED_LOGISTICS_REQUIREMENTS
-
-
-def select_relation_rows(
-    rows: list[dict[str, Any]],
-    *,
-    bound_results: list[dict[str, Any]],
-    identifiers: Iterable[Mapping[str, Any]],
-    id_field: str,
-    identifier_fields: Mapping[str, str],
-) -> tuple[str, list[dict[str, Any]], list[Mapping[str, Any]]]:
-    """按原件上的精确外部单号筛已绑定的正式关系行。
-
-    返回 ``(结论, 行, 未核实的单号)``：``new`` 旧单都不是候选、按新的一笔；
-    ``ambiguous`` 原件单号未全部核实、要问人；``rows`` 剩下的候选行。
-    ``identifier_fields`` 是 {单号种类: 行上的字段}，由各域声明。
-    """
-
-    identifiers = list(identifiers)
-    has_query_provenance = any("formal_query" in result for result in bound_results)
-    exact_sets: list[set[int]] = []
-    unmatched: list[Mapping[str, Any]] = []
-    for identifier in identifiers:
-        field = identifier_fields.get(str(identifier.get("kind") or ""))
-        value = compact_identifier(identifier.get("value"))
-        if field is None or identifier.get("confidence") != "exact" or not value:
-            continue
-        if has_query_provenance:
-            queried = [result for result in bound_results
-                       if compact_identifier((result.get("formal_query") or {}).get(field)) == value]
-            if not queried:
-                continue
-            queried_ids = {str(row.get(id_field)) for result in queried for row in result.get("rows") or []}
-            matches = {index for index, row in enumerate(rows) if str(row.get(id_field)) in queried_ids}
-        else:
-            # 历史查询结果没留查询来源：行上没有该字段时证明不了"精确查询为空"。
-            if not any(field in row for row in rows):
-                continue
-            matches = {index for index, row in enumerate(rows) if value in {
-                compact_identifier(part) for part in re.split(r"[,，;；/\s]+", str(row.get(field) or ""))}}
-        exact_sets.append(matches)
-        if not matches:
-            unmatched.append(identifier)
-    if rows and unmatched and not any(exact_sets) and not any(row_awaits_shipment(row, identifiers) for row in rows):
-        return "new", [], unmatched
-    if rows and unmatched:
-        return "ambiguous", rows, unmatched
-    if exact_sets:
-        selected = set.intersection(*exact_sets) or set.union(*exact_sets)
-        rows = [row for index, row in enumerate(rows) if index in selected]
-    return "rows", rows, unmatched
-
-
-# 模型在工具给出的正式候选里选关联对象：linked_formal_record 写成“类型:编号”，看过候选判断是新的一笔写 new，
-# 理由写进 semantic_note。业务判断（补货还是正常发货、挂哪张原单、按什么价）交给模型；这里只核对所选对象在正式候选里。
-MODEL_LINKED_RECORD_PATTERN = re.compile(r"^([a-z][a-z_]*):(\d+)$")
-MODEL_NEW_RECORD = "new"
 
 
 def model_linked_record(candidate: Mapping[str, Any]) -> str | None:
@@ -1279,19 +1056,14 @@ def finalize_merged_candidate(*, kept: Any, incoming: Any, command: dict[str, An
 
 
 __all__ = [
-    "SHIPMENT_SETTLED_LOGISTICS_REQUIREMENTS",
     "bound_relation_results",
     "bound_relation_rows",
     "compact_identifier",
-    "row_awaits_shipment",
-    "select_relation_rows",
     "check_model_linked_record",
     "CONFLICT_RISK_CODE",
     "ZERO_WRITE_OUTCOMES",
     "FormalDocument",
-    "decide_existing_document",
-    "hint_date_references",
-    "match_existing_document",
+    "read_document_evidence",
     "finalize_merged_candidate",
     "has_repeat_intent",
     "merge_pending_fact_commands",

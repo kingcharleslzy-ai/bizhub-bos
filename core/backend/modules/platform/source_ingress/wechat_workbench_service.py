@@ -22,9 +22,6 @@ from backend.modules.platform.agent_runtime.public import (
 from . import message_store
 from .message_store import SourceMessage
 from .review_payload_normalization import normalize_final_payload_business_date
-from .wechat_context_relation_registry import (
-    WECHAT_CONFIRMED_CONTEXT_OVERRIDES,
-)
 from .workbench_policy import (
     HeadlineSource,
     WorkbenchRecordFetchContext,
@@ -41,7 +38,6 @@ from backend.modules.platform.agent_runtime.public import (
     historical_wechat_review_ai_summary,
     historical_wechat_review_issue_projection,
     latest_owner_payload,
-    v3_review_issue_projection,
 )
 from .business_message_presentations import (
     PRESENTATION_SCHEMA_VERSION,
@@ -211,7 +207,8 @@ def _review_problem(review: WechatReview) -> tuple[str, str]:
 
     payload = _review_payload(review)
     if payload.get("schema_version") == REVIEW_VERSION:
-        issues = v3_review_issue_projection(payload)
+        questions = review_todo_store.review_questions(payload)
+        return "\n".join(questions), next(iter(questions), "")
     else:
         issues = historical_wechat_review_issue_projection(
             payload=payload,
@@ -675,21 +672,6 @@ def _wechat_ids_from_source_refs(raw_refs: Any) -> list[int]:
     return result
 
 
-def _confirmed_context_override_source_ids(
-    cluster_id: str,
-) -> list[int]:
-    override = WECHAT_CONFIRMED_CONTEXT_OVERRIDES.get(str(cluster_id or ""))
-    if not override:
-        return []
-    return _wechat_ids_from_source_refs(
-        [
-            step.get("source_ref")
-            for step in override.get("steps") or []
-            if isinstance(step, dict)
-        ]
-    )
-
-
 def _wechat_prior_context_ids(cluster: Any) -> list[int]:
     prior = _json_loads(cluster.result_json).get("prior_context")
     return _wechat_ids_from_source_refs(prior.get("source_refs")) if isinstance(prior, dict) else []
@@ -733,8 +715,7 @@ def _wechat_cluster_relation_groups(
     A SourceCluster bounds one model run; it is not itself proof that every
     source belongs to one business event.  The Agent's context_groups are the
     cross-candidate authority. Candidate source_refs remain the relation for a
-    single candidate, while a narrow owner-confirmed override can preserve a
-    historical decision made before context_groups existed.
+    single candidate.
     """
 
     member_set = set(member_source_ids)
@@ -860,28 +841,6 @@ def _wechat_cluster_relation_groups(
             }
         )
 
-    confirmed_override = WECHAT_CONFIRMED_CONTEXT_OVERRIDES.get(
-        str(cluster.cluster_id or "")
-    )
-    if confirmed_override:
-        steps = [dict(step) for step in confirmed_override.get("steps") or []]
-        relation_key = tuple(
-            source_id
-            for source_id in _wechat_ids_from_source_refs(
-                [step.get("source_ref") for step in steps]
-            )
-            if source_id in member_set
-        )
-        if len(relation_key) > 1 and relation_key not in seen:
-            seen.add(relation_key)
-            groups.append(
-                {
-                    "source_ids": list(relation_key),
-                    "basis": "business_owner_confirmed",
-                    "context_steps": steps,
-                }
-            )
-
     for candidate in candidate_rows:
         relation_ids = [
             source_id
@@ -904,43 +863,19 @@ def _wechat_cluster_relation_groups(
     return groups
 
 
-async def _wechat_relation_clusters(
-    frontier_source_ids: set[int],
-    override_cluster_ids: list[str],
-) -> list[Any]:
-    """还没结束的读单批次里：有群消息成员属于这些来源的，加上点名确认过关联的那几批（要有群消息成员）。
-    原来是“成员 join 批次 where 群消息 and (来源在内 or 批次号在内) and 状态不是终态”。"""
-
-    terminal = tuple(WECHAT_PRESENTATION_TERMINAL_CLUSTER_STATUSES)
-    found: dict[int, Any] = {}
-    if frontier_source_ids:
-        members = await source_cluster_store.list_members(
-            source_kind="wechat",
-            source_ids=[str(value) for value in sorted(frontier_source_ids)],
-        )
-        for cluster in await source_cluster_store.list_clusters(
-            ids={member.cluster_id for member in members},
-            exclude_statuses=terminal,
-            blobs=("result_json",),
-        ) if members else []:
-            found[int(cluster.id)] = cluster
-    if override_cluster_ids:
-        named = await source_cluster_store.list_clusters(
-            cluster_ids=override_cluster_ids,
-            exclude_statuses=terminal,
-            blobs=("result_json",),
-        )
-        with_wechat = {
-            member.cluster_id
-            for member in await source_cluster_store.list_members(
-                cluster_ids=[int(cluster.id) for cluster in named],
-                source_kind="wechat",
-            )
-        } if named else set()
-        for cluster in named:
-            if int(cluster.id) in with_wechat:
-                found.setdefault(int(cluster.id), cluster)
-    return list(found.values())
+async def _wechat_relation_clusters(frontier_source_ids: set[int]) -> list[Any]:
+    """只取包含这些群消息的有效读单批次。"""
+    members = await source_cluster_store.list_members(
+        source_kind="wechat",
+        source_ids=[str(value) for value in sorted(frontier_source_ids)],
+    )
+    if not members:
+        return []
+    return await source_cluster_store.list_clusters(
+        ids={member.cluster_id for member in members},
+        exclude_statuses=tuple(WECHAT_PRESENTATION_TERMINAL_CLUSTER_STATUSES),
+        blobs=("result_json",),
+    )
 
 
 async def _wechat_event_packages(
@@ -951,26 +886,15 @@ async def _wechat_event_packages(
     normalized_ids = sorted({int(value) for value in source_ids if int(value) > 0})
     if not normalized_ids:
         return {}
-    override_cluster_ids = [
-        cluster_id
-        for cluster_id in WECHAT_CONFIRMED_CONTEXT_OVERRIDES
-        if set(_confirmed_context_override_source_ids(cluster_id))
-        & set(normalized_ids)
-    ]
     selected_cluster_by_source: dict[int, Any] = {}
     clusters_by_row_id: dict[int, Any] = {}
     members_by_cluster: dict[int, list[Any]] = defaultdict(list)
     explored_source_ids: set[int] = set()
     business_dates: dict[int, str] = {}
     frontier_source_ids = set(normalized_ids)
-    include_overrides = True
-    while frontier_source_ids or include_overrides:
-        cluster_rows = await _wechat_relation_clusters(
-            frontier_source_ids,
-            override_cluster_ids if include_overrides else [],
-        )
+    while frontier_source_ids:
+        cluster_rows = await _wechat_relation_clusters(frontier_source_ids)
         explored_source_ids.update(frontier_source_ids)
-        include_overrides = False
         new_cluster_ids: list[int] = []
         for cluster in cluster_rows:
             cluster_row_id = int(cluster.id)
@@ -1016,10 +940,6 @@ async def _wechat_event_packages(
                     next_frontier.update(relation_ids - explored_source_ids)
         frontier_source_ids = next_frontier
 
-    selected_cluster_by_key = {
-        str(cluster.cluster_id or ""): cluster
-        for cluster in clusters_by_row_id.values()
-    }
     clusters_by_source: dict[int, list[Any]] = defaultdict(list)
     for cluster_row_id, members in members_by_cluster.items():
         cluster = clusters_by_row_id[cluster_row_id]
@@ -1032,14 +952,6 @@ async def _wechat_event_packages(
             clusters,
             key=lambda cluster: int(cluster.id),
         )
-    for cluster_id in override_cluster_ids:
-        cluster = selected_cluster_by_key.get(cluster_id)
-        if cluster is None:
-            continue
-        for override_source_id in _confirmed_context_override_source_ids(
-            cluster_id
-        ):
-            selected_cluster_by_source.setdefault(override_source_id, cluster)
     # Every non-terminal cluster touching the target set contributes only its
     # Agent/Owner-confirmed relation edges.  A newer singleton execution must
     # not erase a relation already confirmed by an older execution.
@@ -1068,11 +980,6 @@ async def _wechat_event_packages(
             for members in members_by_cluster.values()
             for member in members
             if str(member.source_id or "").isdigit()
-        }
-        | {
-            source_id
-            for cluster_id in override_cluster_ids
-            for source_id in _confirmed_context_override_source_ids(cluster_id)
         }
         | explicit_cluster_relation_source_ids
     )
@@ -1197,9 +1104,6 @@ async def _wechat_event_packages(
                     for member in source_members
                     if str(member.source_id or "").isdigit()
                 ]
-                + _confirmed_context_override_source_ids(
-                    str(cluster.cluster_id or "")
-                )
             )
         )
         for raw_group in _wechat_cluster_relation_groups(
@@ -1246,7 +1150,6 @@ async def _wechat_event_packages(
     basis_priority = {
         "agent_context_group": 0,
         "agent_historical_context_group": 1,
-        "business_owner_confirmed": 2,
         "owner_decision_relation": 3,
         "explicit_payload_relation": 4,
         "semantic_candidate": 5,
@@ -1370,8 +1273,7 @@ async def _wechat_event_packages(
         coverage_by_source: dict[int, str] = {}
         # 每条来源的覆盖取它所在的最新一次读单批次（和上面 selected_cluster_by_source 同一口径）。
         # 为什么：同一条消息常有多次读单批次，前几次超时、隔离、挂待审，最后一次读成。以前按发现顺序取第一个，
-        # 旧批次的“隔离”“等审核”盖过了最新批次的“完成”，展示摘要一直停在没办完，巡检就报“群消息没读完”
-        # （12-07 消息 20799 旧批次 184 隔离、最新 227 完成；20826 旧批次 211 待审、最新 228 完成）。
+        # 旧批次的“隔离”“等审核”盖过了最新批次的“完成”，展示摘要一直停在没办完，巡检就报“群消息没读完”。
         for cluster_row_id, cluster_members in sorted(
             members_by_cluster.items(), key=lambda item: int(item[0]), reverse=True
         ):
@@ -1767,7 +1669,7 @@ def _skipped_lines(decisions: list[dict[str, Any]]) -> list[dict[str, str]]:
 async def _unrecorded_lines(source_ids: list[int]) -> dict[int, list[dict[str, str]]]:
     """读单交单时写下的“原文提到、没记成单据”的句子和理由，取最近真记了账的那次；重读只当参考的那次没有这份交代。
 
-    为什么：读单自己先跳过的到不了写账那一步，决定里没有跳过明细，消息页就一个字没有（21256 的 K5-253，#4791）。"""
+    为什么：读单自己先跳过的到不了写账那一步，决定里没有跳过明细，消息页就一个字没有。"""
     lines: dict[int, list[dict[str, str]]] = {}
     recorded: set[int] = set()
     for member, batch in await source_cluster_store.source_history(
@@ -1911,7 +1813,6 @@ def _wechat_presentation_payload(
         headline = f"{date_label}{headline_category_label}，内容待核对"
     relation_basis_labels = {
         "agent_context_group": "系统已核实上下文关联",
-        "business_owner_confirmed": "业务负责人已确认的上下文关系",
         "owner_decision_relation": "系统已核实来源关联",
         "explicit_payload_relation": "系统已核实上下文关联",
         "semantic_candidate": "同一业务候选的来源关系",
@@ -2363,6 +2264,7 @@ async def relay_owner_workbench_entry(
         "record_type": record_type,
         "attribution": {"reviewer": reviewer, "basis": basis},
         "owner_status": preview.status,
+        "document_changes": (preview.preview_result or {}).get("document_changes", []),
         "normalized_payload": normalized_payload,
         "risks": list(preview.risks),
         "existing_reviews": [{"review_id": int(review_id), "status": status} for review_id, status in reviews],
@@ -2384,7 +2286,7 @@ async def relay_owner_workbench_entry(
         result = await apply_workbench_manual_edit(
             db=db, review=review, message=message, record_type=record_type,
             edited_payload=edited_payload, reviewer=reviewer,
-            terminal_review_status="approved", authenticated_actor=reviewer,
+            terminal_review_status="approved", authenticated_actor=reviewer, expected_changes=summary["document_changes"],
         )
     except BusinessAgentManualReviewError as exc:
         await db.rollback()
@@ -2424,8 +2326,6 @@ async def run_owner_workbench_entry_relay(
 ) -> dict[str, Any]:
     """消息补记的事务编排入口（MCP 与云端值班台进程内直调共用）。"""
 
-    from backend.database import begin_write_transaction
-
     if mode not in {"preview", "apply"}:
         raise WorkbenchEntryRelayError("mode_invalid", "mode must be preview or apply")
     if not str(owner_quote or "").strip():
@@ -2439,8 +2339,6 @@ async def run_owner_workbench_entry_relay(
             "run mode=preview first and pass its preview_hash as expected_preview_hash",
         )
     async with session_factory() as session:
-        if mode == "apply":
-            await begin_write_transaction(session)
         try:
             result = await relay_owner_workbench_entry(
                 session,

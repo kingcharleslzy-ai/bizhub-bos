@@ -46,7 +46,6 @@ class LedgerConfig:
     income_account: str
     bank_account: str
     marker: str
-    tax_account: str = ""
 
 
 def ledger_config() -> LedgerConfig:
@@ -67,8 +66,7 @@ def ledger_config() -> LedgerConfig:
         raise LedgerUnavailable("销售应收账本没配置：ERPNEXT_SALES_BASE_URL／SITE／API_TOKEN／COMPANY／MARKER")
     return LedgerConfig(values["BASE_URL"].rstrip("/"), values["SITE"], values["API_TOKEN"], values["COMPANY"],
                         os.environ.get("ERPNEXT_SALES_INCOME_ACCOUNT", "").strip(),
-                        os.environ.get("ERPNEXT_SALES_BANK_ACCOUNT", "").strip(), values["MARKER"],
-                        tax_account=os.environ.get("ERPNEXT_SALES_TAX_ACCOUNT", "").strip())
+                        os.environ.get("ERPNEXT_SALES_BANK_ACCOUNT", "").strip(), values["MARKER"])
 
 
 # ------------------------------------------------------------------ 来源键
@@ -117,17 +115,6 @@ def item_code(item_name: str, unit: str) -> tuple[str, str]:
     return "BH-S-" + fingerprint({"name": name, "uom": unit, "is_stock_item": True}), name
 
 
-@dataclass(frozen=True)
-class LedgerRef:
-    doctype: str
-    name: str
-    source_key: str
-    identity: str
-
-    def to_json(self) -> list[str]:
-        return [self.doctype, self.name, self.source_key, self.identity]
-
-
 # ------------------------------------------------------------------ 账本
 
 
@@ -135,8 +122,6 @@ class Ledger:
     def __init__(self, client: ErpClient, config: LedgerConfig):
         self.erp = client
         self.config = config
-        self._accounts: dict[str, str] | None = None
-        self._masters: dict[str, set[str]] = {}
 
     @classmethod
     def open(cls) -> "Ledger":
@@ -150,39 +135,6 @@ class Ledger:
         """只读范围里走共用的账本只读副本（分好组的结果）；不在只读范围或连接不支持时返回 None，照旧逐个问。"""
         reader = getattr(self.erp, "read_index", None)
         return await reader(doctype, **kwargs) if reader is not None else None
-
-    # ---------------------------------------------------------- 科目和主数据（往来方、物料仍归咱们写，这里照抄过去）
-
-    async def accounts(self) -> dict[str, str]:
-        if self._accounts is None:
-            company = await self.erp.get("Company", self.config.company)
-            self._accounts = {
-                "receivable": company.get("default_receivable_account") or "",
-                "bank": self.config.bank_account or company.get("default_bank_account") or "",
-                "income": self.config.income_account or company.get("default_income_account") or "",
-            }
-        return self._accounts
-
-    async def _have(self, doctype: str, name: str) -> bool:
-        known = self._masters.setdefault(doctype, set())
-        if name in known:
-            return True
-        if await self.erp.list(doctype, fields=["name"], filters=[["name", "=", name]]):
-            known.add(name)
-            return True
-        return False
-
-    async def _first_leaf_group(self, doctype: str) -> str:
-        return (await self.erp.list(doctype, fields=["name"], filters=[["is_group", "=", 0]]))[0]["name"]
-
-    async def _new_customer_placement(self) -> tuple[str, str]:
-        """新客户放哪个客户组、哪个区域：用销售设置里的默认客户组、默认区域（原生），没填才照旧取第一个叶子。
-        客户组也表示客户的结算口径（如按验收定价），不能让新客户按排序落进别的组。"""
-        async def default(field: str) -> str:
-            return await self.erp.read_method("frappe.client.get_single_value", doctype="Selling Settings", field=field)
-
-        return (await default("customer_group") or await self._first_leaf_group("Customer Group"),
-                await default("territory") or await self._first_leaf_group("Territory"))
 
     # ---------------------------------------------------------- 认单
 
@@ -206,16 +158,6 @@ class Ledger:
             raise LedgerError(f"{identity} 在账本里有 {len(rows)} 张有效单，先查清")
         return rows[0] if rows else None
 
-    async def _fresh_key(self, doctype: str, key: str) -> str:
-        taken = {row["bizhub_source_key"] for row in await self.erp.list(
-            doctype, fields=["bizhub_source_key"], filters=[["bizhub_source_key", "like", f"{key}%"]])}
-        if key not in taken:
-            return key
-        n = 1
-        while f"{key}~{n}" in taken:
-            n += 1
-        return f"{key}~{n}"
-
     async def _run(self, actions: list[dict[str, Any]]) -> dict[str, str]:
         """把这一串动作一次交给它（在“只预览”里就只算不存），返回 新单的引用名 → 单号。"""
 
@@ -227,19 +169,6 @@ class Ledger:
             raise LedgerError("销售站点标记不可读，停止")
         result = await self.erp.apply(actions, preview=is_preview_only())
         return dict(result.get("created") or {})
-
-    # ---------------------------------------------------------- 主数据：缺的随同一次请求补上（预览时也不真建）
-
-    async def customer_actions(self, customer: str) -> list[dict[str, Any]]:
-        """缺客户就建：销售单、发货单、收款凡引用客户的写入都用这一处，排在同一请求里引用它的单据前面。
-
-        客户按往来方现在的正式名认（发货单、销售单引用的就是它）。全量历史站上客户由主档入口先建好，
-        这里只会认到已有；不带编号新建会被扩展包拒。"""
-        if not customer or await self._have("Customer", customer):
-            return []
-        group, territory = await self._new_customer_placement()
-        return [{"op": "ensure", "doctype": "Customer", "name": customer, "doc": {
-            "customer_name": customer, "customer_type": "Company", "customer_group": group, "territory": territory}}]
 
     async def settles_in_cash(self, customer: str) -> bool:
         """客户档勾了“现结”：出货当单收款，收的一律是现金。新客户还没有档案，回否。"""
@@ -259,7 +188,7 @@ class Ledger:
 
 
 __all__ = [
-    "ErpClient", "Ledger", "LedgerConfig", "LedgerError", "LedgerRef", "LedgerUnavailable",
+    "ErpClient", "Ledger", "LedgerConfig", "LedgerError", "LedgerUnavailable",
     "UNSPECIFIED_ENTITY", "base_key", "digest", "identity_of", "item_code", "ledger_config",
     "payment_identity",
 ]

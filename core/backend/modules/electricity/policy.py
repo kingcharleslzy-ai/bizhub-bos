@@ -8,6 +8,7 @@
 - 电费货品：应付行用的原生货品编码（非库存货品）。
 - 供电单位：主档里供应方的名称，必须正好一家在用。
 付款主体不在这里：按通用主数据的本公司主体登记认（``MasterDataPolicy.own_company_label``）。
+定时取数没有人登录，通用版要在值班台身份（``acting_agent("duty_desk")``）里调电费同步：不带身份，连读数都记不进账本。
 """
 
 from __future__ import annotations

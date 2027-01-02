@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 // 加工台账点一行出的右侧详情：加工方（点开供应商主页）、这批的数（都照报表，页面只排版），
 // 下面逐张列往返单据（库存单、委外收货单），单上每件货可点（件号就在货品名里：按件管理的贵金属逐件一个货品、加工品按规格一个货品，
 // 批次号是系统编的，不当编号摆，12-08 真人验收 #3880）：按件货品在同一层换成件卡，按规格货品去库存规格详情。
@@ -8,7 +9,7 @@ import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
 import UiSourceTag from '@/components/ui/UiSourceTag.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
-import { humanRemarks } from '@/erpnext/documents'
+import { humanRemarks, shortDate } from '@/erpnext/documents'
 import { useDocumentSourceOrigin } from '@/erpnext/sourceOrigin'
 import { useStockEntryGroup, useSubcontractingOrderDocuments, warehouseName, type ProcessingDoc, type ProcessingDocLine } from '@/erpnext/subcontractProcessing'
 import { supplierLink } from '@/erpnext/procurement'
@@ -91,7 +92,7 @@ const fields = computed(() => {
     add('上次余料', term(equation.prior_residual_g))
     const others = (props.rows || []).filter((other) => equation.batches.includes(String(other.raw.name)) && other.key !== row.key)
     if (others.length) {
-      add('合并回库', `同一张回库单还收了 ${others.map((other) => `${other.date.slice(5)} 发出的 ${other.what}`).join('、')}`)
+      add('合并回库', `同一张回库单还收了 ${others.map((other) => `${shortDate(other.date, row.backDate)} 发出的 ${other.what}`).join('、')}`)
       add('几批合计', `发货 ${term(equation.dispatch_total_g)} + 上次余料 ${term(equation.prior_residual_total_g)}`)
     }
     if (equation.return_name) {
@@ -138,7 +139,7 @@ function documentTitle(doc: ProcessingDoc) {
   const who = row.to || '加工方'
   const what = order?.borrow_settlement ? `${who} ${props.borrowSettlementLabel ?? '借料结算'}`
     : doc.side === 'out' ? `${props.documentWords.out}给 ${who}` : `${who} ${props.documentWords.back}`
-  return `${day(doc.posting_date).slice(5)} ${what}`
+  return `${shortDate(day(doc.posting_date))} ${what}`
 }
 
 function lineQty(line: ProcessingDocLine) {
@@ -176,9 +177,7 @@ const target = (line: ProcessingDocLine, doc: ProcessingDoc) => props.itemTarget
       <section v-for="doc in documents.data || []" :key="doc.name" class="processing-doc">
         <h3>{{ documentTitle(doc) }}</h3>
         <div v-if="doc.lines.length" class="processing-table">
-          <table>
-            <thead><tr><th scope="col">货品</th><th scope="col">数量</th><th scope="col">进出</th></tr></thead>
-            <tbody>
+          <DataViewTable :headers="['货品', '数量', '进出']">
               <tr v-for="line in doc.lines" :key="line.key">
                 <td>
                   <button v-if="target(line, doc) === 'piece'" type="button" class="processing-link" @click="emit('piece', line)">{{ line.item_name || line.item_code }}</button>
@@ -188,8 +187,7 @@ const target = (line: ProcessingDocLine, doc: ProcessingDoc) => props.itemTarget
                 <td class="processing-num">{{ lineQty(line) }}</td>
                 <td class="processing-muted">{{ lineWhere(line) }}</td>
               </tr>
-            </tbody>
-          </table>
+          </DataViewTable>
         </div>
         <p v-if="humanRemarks(doc.remarks)" class="processing-remarks">{{ humanRemarks(doc.remarks) }}</p>
         <ErpnextOriginals :doctype="doc.doctype" :name="doc.name" view="inventory" />
@@ -213,7 +211,7 @@ const target = (line: ProcessingDocLine, doc: ProcessingDoc) => props.itemTarget
 .processing-doc h3 { margin: 0; font-size: var(--ds-fs-caption); font-weight: var(--ds-weight-medium); }
 .processing-table { overflow-x: auto; }
 .processing-table table { width: 100%; border-collapse: collapse; text-align: left; }
-.processing-table th { height: 28px; padding: 0 var(--ds-space-2) 0 0; border-bottom: 1px solid var(--ds-line); color: var(--ds-muted); font-size: var(--ds-fs-tag); font-weight: var(--ds-weight-regular); }
+.processing-table :deep(th) { height: 28px; padding: 0 var(--ds-space-2) 0 0; border-bottom: 1px solid var(--ds-line); color: var(--ds-muted); font-size: var(--ds-fs-tag); font-weight: var(--ds-weight-regular); }
 .processing-table td { padding: 7px var(--ds-space-2) 7px 0; border-bottom: 1px solid var(--ds-line); vertical-align: top; }
 .processing-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .processing-muted { color: var(--ds-muted); }

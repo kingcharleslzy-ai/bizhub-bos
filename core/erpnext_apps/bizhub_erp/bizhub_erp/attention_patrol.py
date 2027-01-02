@@ -20,7 +20,7 @@ from bizhub_erp.native_attention import (
 )
 from bizhub_erp.production_config import term
 from bizhub_erp.stock_attention import _delivery_link_gap, quantity
-from bizhub_erp.subcontract_attention import billable_quantity
+from bizhub_erp.subcontract_attention import billable_quantity, close_finished
 
 STOCK_ENTRY = "Stock Entry"
 DELIVERY = "Delivery Note"
@@ -123,18 +123,20 @@ class Patrol:
             return
         doc = frappe._dict(doctype=doctype, name=name, posting_date=event_day)
         findings = due_findings(scope, doc, assessed, subject=subject, dates=dates, due_dates=due_dates, details=details)
+        related = {todo_key(scope, code, subject or name) for code in superseded}
         if discovery:
             findings = [row for row in findings if row["description"] and row["key"] not in self.open
-                        and not self._was_closed(scope, row["key"])]
+                        and (related & self.open or not self._was_closed(scope, row["key"]))]
         if not findings:
             return
         action = sync_action(scope, findings)
         if discovery:
             action["reopen_after"] = {}
         raised = {item["key"] for item in action["items"]}
-        # 只有新提醒真要写时，才在同一次同步里撤下被它替代的那条。
-        if raised:
-            action["keys"] += [todo_key(scope, code, subject or name) for code in superseded if code not in assessed]
+        # 同一件事换了类别，连原编号一起锁住，在原待办上更新，不能关掉再开。
+        if raised & related:
+            action["keys"] = sorted(set(action["keys"]) | related)
+            action["same_issue"] = [sorted(superseded)]
         keys = set(action["keys"])
         if raised or keys & self.open:
             self.actions.append((_sync_todos, action))
@@ -167,7 +169,10 @@ def run(method, scopes, *checks):
 
 
 def subcontracting():
-    return run("bizhub_erp.attention_patrol.subcontracting", ("procurement",), _subcontracting)
+    done = run("bizhub_erp.attention_patrol.subcontracting", ("procurement",), _subcontracting)
+    if not attention_paused():   # 每家都要关，不看配没配委外提醒；排在提醒后面，这一轮刚提出来的也算没办完
+        close_finished()
+    return done
 
 
 def _subcontracting(patrol, company):
@@ -283,56 +288,53 @@ def _round_trips(docs, items):
         key = (day(row.posting_date), row.item_code, row.warehouse)
         if key in wanted:
             ledger[key].append(row)
-    vouchers = grouped((row for entries in ledger.values() for row in entries), "voucher_type")
-    # 盘点只改单价（数量没变）的不算出入。
-    counted = defaultdict(list)
-    for row in rows("Stock Reconciliation Item", {
-            "parent": ["in", sorted({row.voucher_no for row in vouchers[RECONCILIATION]})]},
-            ["parent", "item_code", "warehouse", "qty", "current_qty"]) if vouchers[RECONCILIATION] else ():
-        counted[row.parent, row.item_code, row.warehouse].append(
-            row.current_qty is not None and quantity(row.qty) == quantity(row.current_qty))
+    records = [row for entries in ledger.values() for row in entries]
+    stocks = {row.voucher_no for row in records if row.voucher_type == STOCK_ENTRY}
     paired = set(frappe.get_all(STOCK_ENTRY, filters={
-        "name": ["in", sorted({row.voucher_no for row in vouchers[STOCK_ENTRY]})],
-        "purpose": ["in", ROUND_TRIP_COUNTERPART]}, pluck="name")) if vouchers[STOCK_ENTRY] else set()
-
-    def internal(row):
-        same = counted.get((row.voucher_no, row.item_code, row.warehouse))
-        return (row.voucher_type in (STOCK_ENTRY, RECONCILIATION) and row.voucher_no not in paired
-                and not (row.voucher_type == RECONCILIATION and same and all(same)))
-
-    bundles = bundle_batches(row for entries in ledger.values() for row in entries)
+        "name": ["in", sorted(stocks)], "purpose": ["in", ROUND_TRIP_COUNTERPART]}, pluck="name")) if stocks else set()
+    bundles = {row.serial_and_batch_bundle for row in records if row.serial_and_batch_bundle}
+    batches = grouped(rows("Serial and Batch Entry", {"parent": ["in", sorted(bundles)], "batch_no": ["is", "set"]},
+                           ["parent", "batch_no", "qty"]) if bundles else (), "parent")
     found = {}
     for key, entries in ledger.items():
-        if sum(map(internal, entries)) < 2:  # 一出一进至少两笔
-            continue
         posted, item_code, warehouse = key
+        steps = {i: (row.voucher_no, None if row.voucher_type == RECONCILIATION else i)
+                 for i, row in enumerate(entries) if row.voucher_type == RECONCILIATION
+                 or (row.voucher_type == STOCK_ENTRY and row.voucher_no not in paired)}
+        if len(set(steps.values())) < 2:
+            continue
         balance = quantity(frappe.db.get_value("Stock Ledger Entry", {
             "item_code": item_code, "warehouse": warehouse, "is_cancelled": 0, "posting_date": ["<", posted],
         }, "qty_after_transaction", order_by="posting_datetime desc, creation desc, name desc"))
-        moves = []
-        for row in entries:
+        # 官方盘点把旧数全出、新数全入。按批次包的有符号数量先轧同单净差，避免把重估或跨批增减当成出回。
+        moves = defaultdict(Counter)
+        for index, row in enumerate(entries):
             after = quantity(row.qty_after_transaction)
-            if internal(row) and after != balance:
-                moves.append((row, after - balance))
+            if index in steps:
+                step = steps[index]
+                if details := batches.get(row.serial_and_batch_bundle):
+                    for detail in details:
+                        moves[detail.batch_no][step] += quantity(detail.qty)
+                else:
+                    moves[row.batch_no or ""][step] += after - balance
             balance = after
-        out_rows, back_rows = [row for row, change in moves if change < 0], [row for row, change in moves if change > 0]
-        # 都是库存单时，出和进的批次要一样才算照原样记回。
-        if all(row.voucher_type != RECONCILIATION for row, _ in moves) and (
-                {batch for row in out_rows for batch in row_batches(row, bundles)}
-                != {batch for row in back_rows for batch in row_batches(row, bundles)}):
-            continue
-        out = -sum((change for _, change in moves if change < 0), quantity(0))
-        back = sum((change for _, change in moves if change > 0), quantity(0))
-        running = lowest = quantity(0)
-        for _, change in moves:
-            running += change
-            lowest = min(lowest, running)
-        if out > 0 and out == back and lowest < 0:
-            found[key] = f"{item_code}（{warehouse}）出 {out}、又入 {back}"
+        out = Counter()
+        for amounts in moves.values():
+            running = lowest = quantity(0)
+            for change in amounts.values():
+                running += change
+                lowest = min(lowest, running)
+            if not running and lowest < 0:
+                # 同日同仓别的批次可能真有出回，只提醒这一批实际参与的单。
+                total = -sum(change for change in amounts.values() if change < 0)
+                for voucher in {number for (number, _), change in amounts.items() if change}:
+                    out[voucher] += total
+        for voucher, amount in out.items():
+            found[voucher, item_code, warehouse] = f"{item_code}（{warehouse}）出 {amount}、又入 {amount}"
     reasons = {}
     for doc in docs:
         hits = [found[key] for place in sorted(places.get(doc.name, ()))
-                if (key := (day(doc.posting_date), *place)) in found]
+                if (key := (doc.name, *place)) in found]
         if hits:
             more = f" 等 {len(hits)} 处" if len(hits) > 10 else ""
             reasons[doc.name] = f"{day(doc.posting_date)} 同一天先出再照原数记回：" + "；".join(hits[:10]) + more + "。"

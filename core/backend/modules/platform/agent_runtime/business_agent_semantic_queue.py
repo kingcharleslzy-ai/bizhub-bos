@@ -28,6 +28,7 @@ from .business_agent_source_cluster_service import (
     TERMINAL_CLUSTER_STATUSES,
     latest_source_technical_failures,
 )
+from .source_contract import same_originals
 from .source_journal import SOURCE_TECHNICAL_FAILURE_STATUSES
 from .business_agent_registry import REVIEW_VERSION, stable_json
 from .business_agent_terminal_state_service import (
@@ -64,7 +65,7 @@ _RECALLED_PARSE_STATUSES = frozenset({"recalled", "recalled_review"})
 
 def _is_recalled_message(message: SourceMessage) -> bool:
     """已撤回消息是不可逆事实（#4210）：任何队列重排或投影恢复入口一律跳过，
-    严禁将其重新拉回 agent_pending 或抹除 _source_recall（2026-12-11 20925 反噬事故）。"""
+    严禁将其重新拉回 agent_pending 或抹除 _source_recall。"""
     return (
         str(message.parse_status or "").strip() in _RECALLED_PARSE_STATUSES
         or str(message.parsed_type or "").strip() == "source_recall"
@@ -251,20 +252,21 @@ async def _load_complete_cluster_messages(
     if (
         current_manifest.agent_name != cluster.agent_name
         or current_manifest.scope != cluster.source_scope
-        or current_manifest.cluster_id != cluster.cluster_id
-        or current_manifest.manifest_hash != cluster.manifest_hash
         or list(current_manifest.source_refs)
         != [str(member.source_ref) for member in members]
-        or len(current_manifest.parts)
-        != int(cluster.expected_part_count or 0)
     ):
         raise ValueError("current sources do not match persisted cluster manifest")
-    if any(
-        current_manifest.source_sha256(str(member.source_ref))
-        != str(member.source_sha256)
-        for member in members
-    ):
-        raise ValueError("current source hash does not match persisted member")
+    if (
+        current_manifest.cluster_id != cluster.cluster_id
+        or current_manifest.manifest_hash != cluster.manifest_hash
+        or len(current_manifest.parts) != int(cluster.expected_part_count or 0)
+        or any(
+            current_manifest.source_sha256(str(member.source_ref))
+            != str(member.source_sha256)
+            for member in members
+        )
+    ) and not same_originals(_payload, current_manifest.to_persisted_payload()):
+        raise ValueError("current sources do not match persisted cluster manifest")
     return messages, members
 
 
@@ -531,7 +533,7 @@ _LIVE_CLUSTER_STATUSES = ("pending", "retry_pending", "running", "awaiting_owner
 async def recover_abandoned_decision_applies(db: AsyncSession, *, agent_name: str) -> list[int]:
     """只管发现：写账写到一半进程没了（发布重启、断电）、超时还停在“写入中”的来源，交给重做入口接着读完。
 
-    为什么：12-07 16:43 发布重启打断 20828 的写入，决定一直“写入中”，没人来重做就永远停着（#3865）。
+    发布重启打断写入时，决定会停在“写入中”，需要有人接续。
     协调员 12-09 定：保留自动发现，不再自己判断决定状态、不再自己作废和重排——没有在跑或等写账的批次、
     也没进待审的，按来源最近那一批交 ``requeue_business_agent_semantic_cluster``（技术补救），
     作废和重读都由那里的同一条规则办。每个读单程序领活前和清过期批次一起跑。返回重排的消息号。
@@ -716,10 +718,10 @@ async def _prepare_cluster_requeue(
 async def superseded_source_decisions(source_ids: Iterable[int], *, rereading: set[int]) -> list[Any]:
     """重做入口唯一的一条规则：一条来源以最近一次真读成功的那批为准，停着没办完的其余旧决定一律作废。
 
-    为什么（所有者 12-09“是不是一直打补丁”，同意改成一条）：技术故障后的重做三天补过三次，每次旧记录多出
-    一种状态就加一段——12-07 发布重启打断 20828 写入，决定停在“写入中”（#3865 领活前扫一遍作废重排）；
-    12-09 20881 写账抛错，决定放回“有效”（#4011 重排前作废失败来源的；#4015 结案判断认“后来读成功的那批”）。
-    三处都是同一件事：旧的、没办完的决定挡着来源收尾。三段各自的判断都已删（#3865 的扫描只留发现），只留这一条，
+    技术故障后的重做曾针对不同状态分别处理。
+    例如重启打断写入，决定停在“写入中”，
+    或写账抛错后决定回到“有效”。
+    这些旧的、没办完的决定都会挡住来源收尾。这里统一处理，
     每次重排（技术补救、待审带提示重做、改类重读、写到一半没了的接续）都先过它：
     - 这次要重读的来源（``rereading``）：重读会重新出决定，旧的“有效”和超时“写入中”都作废；
     - 不重读的：以最近一次读完（completed / completed_with_quarantine）、这条来源没被隔离的那批为准，
@@ -790,7 +792,7 @@ async def requeue_business_agent_semantic_cluster(
             rerun_review_id=rerun_review_id, unfinished_source_ids=unfinished_source_ids,
         )
     except _NoTechnicalFailure:
-        # 同一条规则的另一半：没有要重读的来源，就以最近一次读成功的那批为准，经结案判断重新收尾（12-09 20881）。
+        # 同一条规则的另一半：没有要重读的来源，就以最近一次读成功的那批为准，经结案判断重新收尾。
         restored = await restore_source_cluster_projection(db=db, cluster_row_id=cluster_row_id, adapter=adapter)
         if not restored["restored"]:
             raise
@@ -970,7 +972,7 @@ async def requeue_review_with_hint(
     ``source_message_ids``：提示里点名、要一起取证的同群来源消息（不在原来这批里的才加进来）。
     点名的是同群另一天的来源：只作参考写进提示，不把那天的批次放回队列重读。为什么（#4179，12-14）：
     原来让那天的批次带同一段提示先重读、本单等它读完再读，那天一停在待审本单就永远等着；
-    今天的提示带进那天的批次，还凭空开出假待审（20923 上的 8527）。员工要核那天的单据用只读工具查。
+    今天的提示带进那天的批次，还凭空开出假待审。员工要核那天的单据用只读工具查。
     """
 
     from .agent_runtime_bindings import binding_for_agent

@@ -3,6 +3,8 @@
 // 企业开了扫码直提、本人在账本有这类单的提交权，大字核对后直提；否则存草稿，可交仓管或主管（不推所有者）。
 // 报工、质检默认不出，老板在“定制 → 插件 → 车间报工、质检”打开才有（做买卖的公司用不着）。取码四条路见 useBarcodeScanner；企业码（绑定站点用）和业务码分开，企业码不拿去查账。
 // 页面的数：查状态读视图目录 entry.workbench 登记的“可用批次”报表（后端转一手），写单全走 /api/entry/scan/* 的预览→执行→回读。
+import { Badge, Button, Checkbox, Select, TabButtons, TextInput, TimePicker } from 'frappe-ui'
+import UiDateField from '@/components/ui/UiDateField.vue'
 import { computed, nextTick, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { Camera, ClipboardCheck, PackageSearch, ScanLine, Truck, Wrench } from '@lucide/vue'
@@ -10,13 +12,15 @@ import MobilePage from '@/components/mobile/MobilePage.vue'
 import MobilePageHead from '@/components/mobile/MobilePageHead.vue'
 import MobileSection from '@/components/mobile/MobileSection.vue'
 import MobileRow from '@/components/mobile/MobileRow.vue'
-import UiButton from '@/components/ui/UiButton.vue'
+import { tagTheme } from '@/components/ui/tagMeaning'
+import UiFold from '@/components/ui/UiFold.vue'
 import UiLinkPicker from '@/components/ui/UiLinkPicker.vue'
 import {
   entryError, getScanBoot, scanApply, scanLookup, scanPreview,
   type ScanBoot, type ScanLookup, type ScanResult, type ScanSceneKey,
 } from '@/api'
 import { isEnterpriseCode, useBarcodeScanner } from '@/composables/useBarcodeScanner'
+import { discardStockDraft, entryTitle, entryMeta, useStockEntries, type StockEntry } from '@/erpnext/consumables'
 import { closedPages } from '@/erpnext/session'
 import { sayUom } from '@/utils/salesDisplay'
 import { isEntryOnlyAccount } from '@/stores/auth'
@@ -29,7 +33,7 @@ const action = ref<Action | ''>('')
 const problem = ref('')
 const busy = ref(false)
 const manual = ref('')
-const manualInput = ref<HTMLInputElement | null>(null)
+const manualInput = ref<InstanceType<typeof TextInput> | null>(null)
 const photo = ref<HTMLInputElement | null>(null)
 const found = shallowRef<ScanLookup | null>(null)
 const preview = shallowRef<Record<string, any> | null>(null)
@@ -75,15 +79,66 @@ function resetForms() {
   problem.value = ''
 }
 
+const { drafts, recent, problem: historyError, readFailed, refresh, start, pending, recheck } = useStockEntries('page:scan:', ['Material Transfer'])
+const selected = shallowRef<StockEntry>()
+async function transfers() {
+  if (!boot.value || action.value !== 'transfer' || !canDirect.value) return
+  const { user, company } = boot.value
+  if (!pending.value) return refresh(user, company)
+  const doc = await recheck(user, company)
+  if (!doc || action.value !== 'transfer') return
+  if (doc.docstatus === 1) {
+    resetForms()
+    selected.value = undefined
+    result.value = { status: 'recorded', doctype: doc.doctype, name: doc.name, docstatus: 1 }
+  } else if (!selected.value) problem.value = '草稿还未登记，请点“继续核对”。'
+}
+async function discard(row: StockEntry) {
+  const account = boot.value
+  if (!account || busy.value) return
+  busy.value = true
+  try {
+    if (!await discardStockDraft(row, account.user, account.company, () => boot.value === account && action.value === 'transfer')) return
+    if (pending.value?.name === row.name) pending.value = undefined
+    if (selected.value?.name === row.name) {
+      selected.value = undefined
+      clearPreview()
+    }
+    problem.value = ''
+  } catch {
+    problem.value = '未能确认草稿是否已丢弃，请重新核对我的移库。'
+  } finally {
+    await transfers()
+    busy.value = false
+  }
+}
+async function resume(row: StockEntry) {
+  const item = row.items[0]!
+  Object.assign(transfer, { item_code: item.item_code, item_name: item.item_name, batch_no: item.batch_no || '',
+    source: item.s_warehouse, target: item.t_warehouse, qty: String(item.qty), uom: sayUom(item.uom) })
+  await nextTick()
+  selected.value = row
+  await check()
+}
+
 function choose(key: Action) {
   action.value = key
   result.value = null
   resetForms()
+  selected.value = undefined
   newRequest()
+  void transfers()
   void nextTick(() => manualInput.value?.focus())
 }
 
 // —— 取码：认出来按当前动作填到该填的格子 ——
+// 读码时只读，不能禁用失焦，否则输入框的 change 会把刚清掉的码填回去。
+async function enterCode() {
+  if (busy.value) return
+  await onCode(manual.value)
+  await nextTick()
+  manualInput.value?.focus()
+}
 async function onCode(raw: string) {
   const code = raw.trim()
   manual.value = ''
@@ -147,7 +202,7 @@ async function onPhoto(event: Event) {
 // —— 核对：后端预览，出大字核对条 ——
 const ready = computed(() => {
   if (action.value === 'transfer') return Boolean(transfer.item_code && transfer.source && transfer.target && Number(transfer.qty) > 0)
-  if (action.value === 'job_card') return Boolean(job.job_card && job.employee && job.from_time && job.to_time)
+  if (action.value === 'job_card') return Boolean(job.job_card && job.employee && job.from_time.length === 16 && job.to_time.length === 16)
   if (action.value === 'quality') return Boolean(quality.reference_type && quality.reference_name && quality.item_code && Number(quality.sample_size) > 0)
   return false
 })
@@ -168,6 +223,7 @@ async function check() {
   problem.value = ''
   busy.value = true
   try {
+    if (action.value === 'transfer' && pending.value && selected.value?.name !== pending.value.name) return await transfers()
     preview.value = await scanPreview(apiAction.value, payload())
     if (action.value === 'quality' && !readings.value.length) {
       readings.value = (preview.value.parameters || []).map((row: { specification: string }) => ({ specification: row.specification, value: '', status: 'Accepted' }))
@@ -183,22 +239,58 @@ function clearPreview() { preview.value = null }
 
 async function confirm() {
   const view = preview.value
-  if (!view) return
+  if (!view || busy.value || !boot.value) return
   problem.value = ''
   busy.value = true
+  result.value = null
+  const mode = apiAction.value
+  const data = { ...payload(), request_id: requestId.value, expected_preview_hash: view.preview_hash,
+    submit: canDirect.value, assign_to: canDirect.value ? '' : assignTo.value }
   try {
-    // 断线后再点同一个确认用同一个请求号，后端认回同一张单，不会重复扣库。
-    result.value = await scanApply(apiAction.value, {
-      ...payload(), request_id: requestId.value, expected_preview_hash: view.preview_hash,
-      submit: canDirect.value, assign_to: canDirect.value ? '' : assignTo.value,
-    })
+    if (mode === 'transfer' && data.submit) {
+      // 扫码后台按原单来源号认回草稿，并复核提交权和余量；不能绕过扫码预览直接交账本。
+      if (selected.value) {
+        pending.value = selected.value
+        data.request_id = selected.value.bizhub_source_key.split(':')[2] || ''
+        await transfers()
+        if (!pending.value || readFailed.value) return
+      } else if (pending.value) return await transfers()
+      else await start(boot.value.user, boot.value.company, 'Material Transfer', {
+        item_code: view.item_code, qty: Number(view.qty), s_warehouse: view.source, t_warehouse: view.target, batch_no: view.batch_no,
+      }, async () => {
+        if (view !== preview.value) return
+        const draft = await scanApply('transfer', { ...data, submit: false })
+        if (draft.doctype === 'Stock Entry' && draft.docstatus === 0) {
+          pending.value = { name: draft.name, bizhub_source_key: draft.source_key || '' }
+        } else if (draft.docstatus === 1) result.value = draft
+      })
+      if (pending.value && data.request_id && view === preview.value) {
+        const done = await scanApply('transfer', data)
+        if (done.name !== pending.value.name) throw new Error('请重新核对移库单。')
+        result.value = done
+      }
+      if (!result.value) return
+      if (result.value.docstatus === 1) {
+        pending.value = undefined
+        resetForms()
+      }
+    } else result.value = await scanApply(mode, data)
     clearPreview()
+    selected.value = undefined
     newRequest()
   } catch (error) {
     const reason = entryError(error)
-    problem.value = reason.message
-    if (reason.current) clearPreview()
+    if (mode === 'transfer' && data.submit) {
+      problem.value = /[一-龥]/.test(reason.message) ? reason.message : '请先核对我的移库，没交完的可点“继续核对”。'
+      clearPreview()
+      selected.value = undefined
+      newRequest()
+    } else {
+      problem.value = reason.message
+      if (reason.current) clearPreview()
+    }
   } finally {
+    if (mode === 'transfer' && data.submit && !historyError.value) await transfers()
     busy.value = false
   }
 }
@@ -216,8 +308,8 @@ const resultLine = computed(() => {
   return `${word}：${done.name}${done.assigned_to ? `，已交 ${boot.value?.supervisors.find(row => row.user === done.assigned_to)?.name || done.assigned_to}` : ''}${done.reason ? `（${done.reason}）` : ''}`
 })
 
-watch(() => [transfer.item_code, transfer.source, transfer.target, transfer.qty, job.job_card, job.employee, job.from_time, job.to_time,
-  job.completed_qty, job.loss_qty, job.finish, quality.reference_name, quality.item_code, quality.status, quality.sample_size], () => { preview.value = null })
+watch(() => [transfer.batch_no, transfer.item_code, transfer.source, transfer.target, transfer.qty, job.job_card, job.employee, job.from_time, job.to_time,
+  job.completed_qty, job.loss_qty, job.finish, quality.reference_name, quality.item_code, quality.status, quality.sample_size], () => { preview.value = null; selected.value = undefined })
 
 async function loadBoot() {
   bootError.value = ''
@@ -234,7 +326,7 @@ onMounted(loadBoot)
 <template>
   <MobilePage class="m-scan">
     <MobilePageHead :title="title" back @back="action ? (action = '', scanner.stop()) : router.push(isEntryOnlyAccount() ? '/mobile/entry' : '/mobile')" />
-    <p v-if="bootError" class="m-scan__error" role="alert">{{ bootError }} <UiButton variant="link" @click="loadBoot">再读一次</UiButton></p>
+    <p v-if="bootError" class="m-scan__error" role="alert">{{ bootError }} <Button variant="ghost" size="xs" @click="loadBoot">再读一次</Button></p>
 
     <div v-else-if="boot && !action" class="m-scan__actions">
       <button v-for="item in actions" :key="item.key" type="button" class="m-scan__big" @click="choose(item.key)">
@@ -243,17 +335,41 @@ onMounted(loadBoot)
     </div>
 
     <template v-else-if="boot">
+      <MobileSection v-if="action === 'transfer' && canDirect && (historyError || drafts.length || recent.length)" class="m-scan__history" label="我的移库">
+        <p v-if="historyError" class="m-scan__retry" role="alert">
+          {{ historyError }}
+          <Button v-if="readFailed" variant="outline" size="md" :disabled="busy" @click="transfers">重新核对</Button>
+        </p>
+        <template v-if="drafts.length">
+          <h3>没交完的 <Badge :theme="tagTheme.notice">{{ drafts.length }}</Badge></h3>
+          <MobileRow v-for="row in drafts" :key="row.name" wrap :title="entryTitle(row)" :sub="entryMeta(row)">
+            <template #below>
+              <span class="m-scan__draft-actions">
+                <Button variant="outline" size="md" :disabled="busy" @click="discard(row)">丢弃</Button>
+                <Button variant="subtle" size="md" :disabled="busy" @click="resume(row)">继续核对</Button>
+              </span>
+            </template>
+          </MobileRow>
+        </template>
+        <template v-if="recent.length">
+          <h3>今天已登记 <Badge :theme="tagTheme.done">{{ recent.length }}</Badge></h3>
+          <MobileRow v-for="row in recent.slice(0, 3)" :key="row.name" wrap :title="entryTitle(row)" :sub="entryMeta(row)" />
+          <UiFold v-if="recent.length > 3" :title="`查看全部 ${recent.length} 条`">
+            <MobileRow v-for="row in recent.slice(3)" :key="row.name" wrap :title="entryTitle(row)" :sub="entryMeta(row)" />
+          </UiFold>
+        </template>
+      </MobileSection>
       <!-- 取码：摄像头（自带识别或 jsQR）、拍照识别、扫码枪或手输 -->
       <section class="m-scan__reader">
         <video v-show="scanner.live.value" :ref="el => { scanner.video.value = el as HTMLVideoElement | null }" class="m-scan__video" muted playsinline />
         <div class="m-scan__tools">
-          <UiButton v-if="!scanner.live.value" variant="secondary" class="m-scan__tool" @click="scanner.start()"><ScanLine :size="18" aria-hidden="true" />开摄像头</UiButton>
-          <UiButton v-else variant="secondary" class="m-scan__tool" @click="scanner.stop()">关摄像头</UiButton>
-          <UiButton variant="secondary" class="m-scan__tool" @click="photo?.click()"><Camera :size="18" aria-hidden="true" />拍照识别</UiButton>
+          <Button v-if="!scanner.live.value" variant="outline" size="md" class="m-scan__tool" @click="scanner.start()" :icon-left="ScanLine">开摄像头</Button>
+          <Button v-else variant="outline" size="md" class="m-scan__tool" @click="scanner.stop()">关摄像头</Button>
+          <Button variant="outline" size="md" class="m-scan__tool" @click="photo?.click()" :icon-left="Camera">拍照识别</Button>
         </div>
         <input ref="photo" type="file" accept="image/*" capture="environment" hidden @change="onPhoto" />
         <label class="m-scan__field">扫码枪或手输，回车查
-          <input ref="manualInput" v-model="manual" enterkeyhint="search" autocomplete="off" :disabled="busy" @keydown.enter.prevent="onCode(manual)" />
+          <TextInput size="lg" variant="outline" ref="manualInput" v-model="manual" enterkeyhint="search" autocomplete="off" :readonly="busy" @keydown.enter.prevent="enterCode" />
         </label>
         <p v-if="scanner.problem.value" class="m-scan__mute" role="status">{{ scanner.problem.value }}</p>
       </section>
@@ -280,7 +396,7 @@ onMounted(loadBoot)
         </div>
         <div class="m-scan__field">来源仓<UiLinkPicker v-model="transfer.source" doctype="Warehouse" :company="boot.company" :label="transfer.source" aria-label="来源仓" placeholder="扫仓库码或搜仓库" /></div>
         <div class="m-scan__field">目的仓<UiLinkPicker v-model="transfer.target" doctype="Warehouse" :company="boot.company" :label="transfer.target" aria-label="目的仓" placeholder="扫仓库码或搜仓库" /></div>
-        <label class="m-scan__field">数量{{ transfer.uom ? `（${transfer.uom}）` : '' }}<input v-model="transfer.qty" inputmode="decimal" /></label>
+        <label class="m-scan__field">数量{{ transfer.uom ? `（${transfer.uom}）` : '' }}<TextInput size="lg" variant="outline" v-model="transfer.qty" inputmode="decimal" /></label>
       </MobileSection>
 
       <!-- 报工 -->
@@ -292,27 +408,29 @@ onMounted(loadBoot)
           </button>
         </div>
         <div class="m-scan__field">人员<UiLinkPicker v-model="job.employee" doctype="Employee" :label="job.employee_name" aria-label="人员" :placeholder="boot?.employee ? '搜员工' : '没有您？请老板在员工档案填您的账号'" @picked="job.employee_name = $event.label || ''" /></div>
-        <label class="m-scan__field">开始<input v-model="job.from_time" type="datetime-local" /></label>
-        <label class="m-scan__field">结束<input v-model="job.to_time" type="datetime-local" /></label>
-        <div class="m-scan__pair">
-          <label class="m-scan__field">完成数<input v-model="job.completed_qty" inputmode="decimal" /></label>
-          <label class="m-scan__field">损耗数<input v-model="job.loss_qty" inputmode="decimal" /></label>
+        <div v-for="(label, key) in { from_time: '开始', to_time: '结束' }" :key="key" class="m-scan__field">
+          <label :for="key">{{ label }}时间</label>
+          <div class="m-scan__pair m-scan__time">
+            <UiDateField :aria-label="label + '日期'" :model-value="job[key].split('T')[0]" @update:model-value="job[key] = $event + 'T' + (job[key].split('T')[1] || '')" />
+            <TimePicker size="lg" variant="outline" :id="key" placeholder="选时间" :model-value="job[key].split('T')[1]" @update:model-value="job[key] = job[key].split('T')[0] + 'T' + $event.slice(0, 5)" />
+          </div>
         </div>
-        <label class="m-scan__check"><input v-model="job.finish" type="checkbox" />这道工序做完了</label>
+        <div class="m-scan__pair">
+          <label class="m-scan__field">完成数<TextInput size="lg" variant="outline" v-model="job.completed_qty" inputmode="decimal" /></label>
+          <label class="m-scan__field">损耗数<TextInput size="lg" variant="outline" v-model="job.loss_qty" inputmode="decimal" /></label>
+        </div>
+        <Checkbox v-model="job.finish" size="md" class="m-scan__check" label="这道工序做完了" />
       </MobileSection>
 
       <!-- 质检 -->
       <MobileSection v-if="action === 'quality'" label="质检">
         <MobileRow title="参考单" :right="quality.reference_name ? `${quality.reference_type} ${quality.reference_name}` : '先扫收货单、库存单或工序卡'" />
         <div class="m-scan__field">货品<UiLinkPicker v-model="quality.item_code" doctype="Item" :label="quality.item_code" aria-label="货品" placeholder="扫货品码或搜货品" /></div>
-        <label class="m-scan__field">批次<input v-model="quality.batch_no" /></label>
-        <label class="m-scan__field">抽样数<input v-model="quality.sample_size" inputmode="decimal" /></label>
-        <div class="m-scan__chips" role="radiogroup" aria-label="判定">
-          <button type="button" class="m-scan__chip" :class="{ 'm-scan__chip--on': quality.status === 'Accepted' }" role="radio" :aria-checked="quality.status === 'Accepted'" @click="quality.status = 'Accepted'">合格</button>
-          <button type="button" class="m-scan__chip" :class="{ 'm-scan__chip--on': quality.status === 'Rejected' }" role="radio" :aria-checked="quality.status === 'Rejected'" @click="quality.status = 'Rejected'">不合格</button>
-        </div>
-        <label v-for="row in readings" :key="row.specification" class="m-scan__field">{{ row.specification }}<input v-model="row.value" /></label>
-        <label class="m-scan__field">备注<input v-model="quality.remarks" maxlength="500" /></label>
+        <label class="m-scan__field">批次<TextInput size="lg" variant="outline" v-model="quality.batch_no" /></label>
+        <label class="m-scan__field">抽样数<TextInput size="lg" variant="outline" v-model="quality.sample_size" inputmode="decimal" /></label>
+        <TabButtons v-model="quality.status" aria-label="判定" :options="[{ label: '合格', value: 'Accepted' }, { label: '不合格', value: 'Rejected' }]" />
+        <label v-for="row in readings" :key="row.specification" class="m-scan__field">{{ row.specification }}<TextInput size="lg" variant="outline" v-model="row.value" /></label>
+        <label class="m-scan__field">备注<TextInput size="lg" variant="outline" v-model="quality.remarks" maxlength="500" /></label>
       </MobileSection>
 
       <!-- 大字核对条：人点确认才交 -->
@@ -322,17 +440,17 @@ onMounted(loadBoot)
         <p v-if="preview.already" class="m-scan__mute">这一条已经记过，确认只会认回原来那条</p>
         <p v-for="text in preview.blockers" :key="text" class="m-scan__error" role="alert">{{ text }}</p>
         <label v-if="!canDirect && boot.supervisors.length" class="m-scan__field">交给谁（可不选）
-          <select v-model="assignTo"><option value="">先不交</option><option v-for="row in boot.supervisors" :key="row.user" :value="row.user">{{ row.name }}</option></select>
+          <Select v-model="assignTo" size="lg" variant="outline" placeholder="先不交" empty-text="没有可选的人" :options="[{ value: '', label: '先不交' }, ...boot.supervisors.map(row => ({ value: row.user, label: row.name }))]" />
         </label>
         <p class="m-scan__mute">{{ canDirect ? '你有提交权，确认后直接提交' : '确认后存成草稿，由有提交权的人提交' }}</p>
       </section>
       <p v-if="resultLine" class="m-scan__done" role="status">{{ resultLine }}</p>
 
       <div v-if="action !== 'status'" class="m-scan__dock">
-        <UiButton v-if="!preview" variant="primary" class="m-scan__go" :disabled="busy || !ready" @click="check">{{ busy ? '正在核对…' : '核对' }}</UiButton>
-        <UiButton v-else variant="primary" class="m-scan__go" :disabled="busy || preview.blockers?.length" @click="confirm">
+        <Button v-if="!preview" variant="solid" size="md" class="m-scan__go" :disabled="busy || !ready" @click="check">{{ busy ? '正在核对…' : '核对' }}</Button>
+        <Button v-else variant="solid" size="md" class="m-scan__go" :disabled="busy || preview.blockers?.length" @click="confirm">
           {{ busy ? '正在办理…' : canDirect ? '确认提交' : '存草稿' }}
-        </UiButton>
+        </Button>
       </div>
     </template>
     <p v-else class="m-scan__mute">正在读取…</p>
@@ -341,6 +459,13 @@ onMounted(loadBoot)
 
 <style scoped>
 .m-scan { display: grid; align-content: start; gap: 12px; padding: 0 16px var(--m-tail); }
+.m-scan__history { min-width: 0; overflow-wrap: anywhere; }
+.m-scan__history h3 { display: flex; align-items: center; gap: var(--ds-space-2); margin: var(--ds-space-3) 0 0; font-weight: var(--ds-weight-medium); }
+.m-scan__history :deep(.m-row__title--wrap > span:last-child), .m-scan__history :deep(.m-row__sub--wrap) { display: block; overflow: visible; }
+.m-scan__history :deep(summary), .m-scan__history button { min-height: 44px; }
+.m-scan__draft-actions, .m-scan__retry { display: flex; align-items: center; justify-content: flex-end; gap: var(--ds-space-3); margin-top: var(--ds-space-2); }
+.m-scan__retry { margin-bottom: var(--ds-space-2); font-size: var(--ds-fs-caption); }
+.m-scan__retry button { flex: none; }
 .m-scan__actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .m-scan__big { display: grid; justify-items: center; align-content: center; gap: 8px; min-height: 120px; border: 0; border-radius: 18px; background: var(--ds-card); color: var(--ds-text); font: inherit; font-size: 20px; font-weight: var(--ds-weight-medium); }
 .m-scan__big:active { background: var(--ds-selected); }
@@ -349,15 +474,14 @@ onMounted(loadBoot)
 .m-scan__tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .m-scan__tool { min-height: 48px; }
 .m-scan__field { display: grid; gap: 4px; padding: 6px 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
-.m-scan input:not([type='file']):not([type='checkbox']), .m-scan select {
-  box-sizing: border-box; width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--ds-line-strong);
-  border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; font-size: 16px;
-}
+.m-scan :deep(input[data-slot='control']:not([type=checkbox])), .m-scan__field :deep([data-slot='trigger']), .m-scan__pair :deep(.ui-date) { min-height: 44px; font-size: 16px; }
 .m-scan :deep(.entry-picker [data-slot='trigger']) { min-height: 44px; border-radius: var(--ds-radius); }
 .m-scan :deep(.entry-picker [data-slot='input']) { font-size: 16px; }
 .m-scan__pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .m-scan__check { display: flex; align-items: center; gap: 8px; min-height: 44px; color: var(--ds-text); font-size: var(--ds-fs-body); }
-.m-scan__check input { width: 22px; height: 22px; }
+.m-scan__time { display: flex; flex-wrap: wrap; }
+.m-scan__time > :first-child { flex: 1 1 202px; }
+.m-scan__time > :last-child { flex: 1 1 104px; min-width: 0; }
 .m-scan__chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 0; }
 .m-scan__chip { min-height: 44px; padding: 0 14px; border: 1px solid var(--ds-line-strong); border-radius: 22px; background: var(--ds-card); color: var(--ds-text); font: inherit; font-size: var(--ds-fs-body); }
 .m-scan__chip--on { border-color: var(--ds-text); background: var(--ds-selected); font-weight: var(--ds-weight-medium); }

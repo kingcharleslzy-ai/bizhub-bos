@@ -1,24 +1,20 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 // 员工手动录入工作台（事项 #220，方案 FINAL-PLAN 4.1，工作台形态）：四类场景，员工只存草稿，有入账权的人预览后入账。
 // 能不能建、改、入账都由 ERPNext 按本人角色判（页面按钮只是体验）；入账走后端 /api/entry，整单带版本提交、回读。
 // 第二期（事项 #225）：拍照、按住说、贴文字、数电票、表格快速预填（只填人没改过的格子）；原件存草稿后挂上；报销页签只交待办不记账。
 // 事项 #238（所有者 12-13 嫌界面粗糙）：去掉左右分栏，单据居中当主角；草稿与待入账收进右侧抽屉；往来方、货品用 frappe-ui 搜索下拉替掉原生 datalist。
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
-import { call, Tooltip, useCall } from 'frappe-ui'
+import { Badge, Button, call, ErrorMessage, Select, TabButtons, TextInput, Tooltip, useCall } from 'frappe-ui'
 import {
-  AlertTriangle, ChevronRight, Copy, FilePlus2, Inbox, OctagonX, Plus, ScanBarcode, Search, Trash2,
+  AlertTriangle, ChevronDown, ChevronRight, Copy, FilePlus2, Inbox, OctagonX, Plus, ScanBarcode, Search, Trash2,
 } from '@lucide/vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
-import UiButton from '@/components/ui/UiButton.vue'
-import UiIconButton from '@/components/ui/UiIconButton.vue'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import UiEmpty from '@/components/ui/UiEmpty.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import UiLinkPicker from '@/components/ui/UiLinkPicker.vue'
 import UiDateField from '@/components/ui/UiDateField.vue'
 import EntryPrefillCard, { type EntryPhoto } from '@/components/entry/EntryPrefillCard.vue'
-import FieldError from '@/components/ui/FieldError.vue'
 import { useFormGuard, vClamp } from '@/utils/formGuard'
 import { useEntryPrefill } from '@/composables/useEntryPrefill'
 import { useSupervisorStore } from '@/composables/useSupervisorStore'
@@ -37,11 +33,12 @@ import {
 import { logout, isEntryOnlyAccount } from '@/stores/auth'
 import { originWarehouseLabel } from '@/erpnext/numberOrigin'
 import { displayLedgerName, fmtNumber, formatDecimalMoney, sayCurrency, sayUom } from '@/utils/salesDisplay'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 type DraftRow = Record<string, any> & { name: string; owner: string; modified: string; grand_total?: number }
 
 const router = useRouter()
+const route = useRoute()
 const boot = shallowRef<EntryBootFull | null>(null)
 const bootError = ref('')
 const sceneKey = ref<EntrySceneKey | 'expense' | ''>('')
@@ -50,8 +47,8 @@ const scenes = computed(() => (boot.value?.scenes || []).filter(scene => scene.c
 const scene = computed<EntryScene | null>(() => scenes.value.find(item => item.key === sceneKey.value) || null)
 const expenseMode = computed(() => sceneKey.value === 'expense')
 const sceneTabs = computed(() => [
-  ...scenes.value.map(item => ({ key: item.key, label: item.label })),
-  ...(boot.value?.expense ? [{ key: 'expense', label: '报销' }] : []),
+  ...scenes.value.map(item => ({ value: item.key, label: item.label })),
+  ...(boot.value?.expense ? [{ value: 'expense', label: '报销' }] : []),
 ])
 const supervisor = computed(() => Boolean(scene.value?.can_submit))
 const entryOnly = computed(() => isEntryOnlyAccount())
@@ -62,7 +59,10 @@ async function loadBoot() {
   bootError.value = ''
   try {
     boot.value = await getEntryBoot()
-    if (!sceneTabs.value.some(item => item.key === sceneKey.value)) sceneKey.value = (sceneTabs.value[0]?.key || '') as typeof sceneKey.value
+    // 从工作台“看过入账”点过来：直接翻到那一类单、打开待入账，不用自己找（#5310）。
+    const asked = !sceneKey.value && scenes.value.find(item => item.can_submit && item.doctype === route.query.doctype)
+    if (asked) { sceneKey.value = asked.key; await nextTick(); listTab.value = 'pending'; drawer.value = true }
+    if (!sceneTabs.value.some(item => item.value === sceneKey.value)) sceneKey.value = (sceneTabs.value[0]?.value || '') as typeof sceneKey.value
   } catch (error) {
     bootError.value = entryError(error).message
   }
@@ -90,8 +90,8 @@ const mineRows = computed(() => mineList.value?.data || [])
 const pendingRows = computed(() => (supervisor.value ? pendingList.value?.data || [] : []))
 const draftCount = computed(() => new Set([...mineRows.value, ...pendingRows.value].map(row => row.name)).size)
 const listTabs = computed(() => [
-  { key: 'mine', label: '我的草稿', count: mineRows.value.length },
-  ...(supervisor.value ? [{ key: 'pending', label: '待入账', count: pendingRows.value.length }] : []),
+  { value: 'mine', label: '我的草稿', count: mineRows.value.length },
+  ...(supervisor.value ? [{ value: 'pending', label: '待入账', count: pendingRows.value.length }] : []),
 ])
 const drawer = ref(false)
 const readAt = ref<number | null>(null)
@@ -128,7 +128,7 @@ const chips = ref<LinkOption[]>([])
 const scanText = ref('')
 // 扫码框平时收起，点单据卡右上的扫码图标才展开（不再常驻占表头三分之一）。
 const scanOpen = ref(false)
-const scanInput = ref<HTMLInputElement | null>(null)
+const scanInput = ref<InstanceType<typeof TextInput> | null>(null)
 const formRef = ref<HTMLElement | null>(null)
 // 抽屉里点开的那张草稿（高亮用）
 const selected = ref('')
@@ -158,7 +158,7 @@ const aiCounts = computed(() => {
     red: marks.filter(mark => mark === 'red').length }
 })
 const shownTotal = computed(() => total.value ?? localTotal.value)
-const dirty = computed(() => Boolean(form.party || lines.value.some(line => line.item_code) || orderRows.value.some(row => row.qty)))
+const dirty = computed(() => Boolean(form.party || lines.value.some(line => line.item_code) || orderRows.value.some(row => Number(row.qty))))
 
 function newRequestId() {
   return typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : boot.value?.request_id || ''
@@ -210,7 +210,7 @@ async function choseParty() {
   try {
     const defaults = await partyDefaults(scene.value, form.party, boot.value.company)
     Object.assign(form, { priceList: defaults.price_list, currency: defaults.currency, partyName: defaults.party_name })
-    for (const line of lines.value) if (line.item_code && !line.rate) await fillItem(line)
+    for (const line of lines.value) if (line.item_code && !Number(line.rate)) await fillItem(line)
   } catch (error) {
     problem.value = entryError(error).message
   }
@@ -371,7 +371,7 @@ function movement(): EntryMovement | null {
   return {
     record_type: scene.value.key as EntryMovement['record_type'], original: order.value.name, voucher: voucher.value.trim() || autoNo.value,
     ...(trackingNo.value.trim() ? { tracking_no: trackingNo.value.trim() } : {}),
-    lines: picked.map(row => ({ line: row.line, qty: String(row.qty), ...(row.warehouse ? { warehouse: row.warehouse } : {}),
+    lines: picked.map(row => ({ line: row.line, qty: String(Number(row.qty)), ...(row.warehouse ? { warehouse: row.warehouse } : {}),
       ...(row.batch_no ? { batch_no: row.batch_no } : {}) })),
   }
 }
@@ -532,7 +532,7 @@ const confirmPost = () => run(async () => {
   const done = result.status === 'recorded'
   reloadList()
   resetForm()
-  message.value = done ? '已入账' : result.message || '结果待核，请打开单据核对'
+  message.value = done ? result.message || '已入账' : result.message || '结果待核，请打开单据核对'
 })
 const assignOnly = () => run(async () => {
   if (!scene.value || !form.name || !assignTo.value) { problem.value = '选交给谁'; return }
@@ -661,7 +661,7 @@ const rowTitle = (row: DraftRow) => String(row.customer_name || row.supplier_nam
 const rowTime = (row: DraftRow) => String(row.transaction_date || row.posting_date || row.modified || '').slice(5, 10)
 async function signOut() {
   await logout()
-  await router.push('/login')
+  window.location.replace(router.resolve('/login').href)
 }
 </script>
 
@@ -670,40 +670,40 @@ async function signOut() {
     <div class="entry-page__inner">
       <UiPageHeader title="录入" :reading="listLoading" :read-at="readAt" :refresh="Boolean(mineList)" @refresh="reloadList">
         <template #actions>
-          <UiButton v-if="entryOnly && canAsk" variant="link" :to="{ path: '/ask', query: { assistant: who } }">问{{ who }}</UiButton>
-          <UiButton v-if="entryOnly" variant="link" @click="signOut">退出</UiButton>
+          <Button v-if="entryOnly && canAsk" variant="ghost" size="xs" :route="{ path: '/ask', query: { assistant: who } }" icon-right="lucide-arrow-right">问{{ who }}</Button>
+          <Button v-if="entryOnly" variant="ghost" size="xs" @click="signOut">退出</Button>
         </template>
       </UiPageHeader>
-      <p v-if="bootError" class="entry-banner entry-banner--error" role="alert">{{ bootError }} <UiButton variant="link" @click="loadBoot">再读一次</UiButton></p>
+      <p v-if="bootError" class="entry-banner entry-banner--error" role="alert">{{ bootError }} <Button variant="ghost" size="xs" @click="loadBoot">再读一次</Button></p>
       <UiEmpty v-else-if="boot && !sceneTabs.length" text="这个账号还没开录单权限" />
       <template v-else-if="boot && (scene || expenseMode)">
         <!-- 顶上一行：场景切换 + 草稿与待入账 -->
         <div class="entry-toolbar">
-          <UiTabs v-model="sceneKey" :tabs="sceneTabs" />
+          <TabButtons v-model="sceneKey" :options="sceneTabs" />
           <span class="entry-toolbar__spacer" />
-          <UiButton v-if="scene" class="entry-toolbar__drafts" :class="{ 'entry-toolbar__drafts--on': drawer }" @click="drawer = true">
-            <Inbox :size="15" aria-hidden="true" />{{ supervisor ? '草稿与待入账' : '我的草稿' }}
+          <Button v-if="scene" variant="outline" size="md" class="entry-toolbar__drafts" :class="{ 'entry-toolbar__drafts--on': drawer }" @click="drawer = true" :icon-left="Inbox">
+            {{ supervisor ? '草稿与待入账' : '我的草稿' }}
             <span v-if="draftCount" class="entry-count">{{ draftCount }}</span>
-          </UiButton>
+          </Button>
         </div>
 
         <!-- 单据画布 -->
         <article ref="formRef" class="entry-sheet" @keydown.enter="onFieldEnter">
           <header class="entry-sheet__head">
             <h2>{{ sheetTitle }}</h2>
-            <UiTag v-if="form.name && !expenseMode" meaning="notice">草稿</UiTag>
-            <UiTag v-if="preview || review" meaning="plan">核对中</UiTag>
+            <Badge v-if="form.name && !expenseMode" theme="amber">草稿</Badge>
+            <Badge v-if="preview || review" theme="blue">核对中</Badge>
             <span class="entry-sheet__spacer" />
             <template v-if="scene && !expenseMode && !preview && !review">
-              <UiButton v-if="!form.name && isOrderScene(scene)" variant="link" :disabled="busy" @click="copyLast">
-                <Copy :size="14" aria-hidden="true" />复制上一张
-              </UiButton>
-              <UiIconButton v-if="isOrderScene(scene)" class="entry-sheet__icon" :class="{ 'entry-sheet__icon--on': scanOpen }" :pressed="scanOpen"
-                label="扫码录货" @click="toggleScan"><ScanBarcode :size="16" /></UiIconButton>
+              <Button v-if="!form.name && isOrderScene(scene)" variant="ghost" size="xs" :disabled="busy" @click="copyLast" :icon-left="Copy">
+                复制上一张
+              </Button>
+              <Button v-if="isOrderScene(scene)" variant="ghost" :icon="ScanBarcode" class="entry-sheet__icon" :class="{ 'entry-sheet__icon--on': scanOpen }" :aria-pressed="scanOpen"
+                label="扫码录货" tooltip="扫码录货" @click="toggleScan" />
             </template>
             <template v-if="form.name && !expenseMode">
-              <UiButton variant="link" :disabled="busy" @click="resetForm"><FilePlus2 :size="14" aria-hidden="true" />新录一张</UiButton>
-              <UiIconButton class="entry-sheet__icon entry-sheet__icon--danger" label="丢弃草稿" :disabled="busy" @click="discard"><Trash2 :size="16" /></UiIconButton>
+              <Button variant="ghost" size="xs" :disabled="busy" @click="resetForm" :icon-left="FilePlus2">新录一张</Button>
+              <Button variant="ghost" :icon="Trash2" class="entry-sheet__icon entry-sheet__icon--danger" label="丢弃草稿" tooltip="丢弃草稿" :disabled="busy" @click="discard" />
             </template>
           </header>
 
@@ -715,32 +715,28 @@ async function signOut() {
               <div class="entry-fields entry-fields--two">
                 <label class="entry-field">
                   <span class="entry-field__label">报销金额</span>
-                  <span class="entry-money" :class="{ 'entry-ai--green': expense.amount && !expense.touched.amount }">
-                    <i>¥</i><input v-model="expense.amount" data-entry-field inputmode="decimal" placeholder="0.00" v-bind="guard.bind('expenseAmount')" @input="expense.touched.amount = true" />
-                  </span>
-                  <FieldError :guard="guard" name="expenseAmount" />
+                  <TextInput v-model="expense.amount" size="md" variant="outline" :class="{ 'entry-ai--green': expense.amount && !expense.touched.amount }"
+                    data-entry-field inputmode="decimal" placeholder="0.00" v-bind="guard.bind('expenseAmount')" @input="expense.touched.amount = true"><template #prefix>¥</template></TextInput>
+                  <ErrorMessage :id="guard.id('expenseAmount')" :message="guard.message('expenseAmount')" />
                 </label>
                 <div class="entry-field">
                   <span class="entry-field__label">发生日期</span>
-                  <UiDateField :size="36" v-model="expense.date" data-entry-field aria-label="发生日期" @input="expense.touched.date = true" />
+                  <UiDateField v-model="expense.date" data-entry-field aria-label="发生日期" @input="expense.touched.date = true" />
                 </div>
                 <label class="entry-field">
                   <span class="entry-field__label">收款方</span>
-                  <input v-model="expense.payee" class="entry-input" data-entry-field placeholder="谁收的钱，如：滴滴出行" @input="expense.touched.payee = true" />
+                  <TextInput v-model="expense.payee" size="md" variant="outline" data-entry-field placeholder="谁收的钱，如青屿出行" @input="expense.touched.payee = true" />
                 </label>
-                <label class="entry-field">
+                <label v-bind="guard.bind('expenseApprover')" class="entry-field">
                   <span class="entry-field__label">审批人</span>
-                  <select v-model="assignTo" class="entry-input" aria-label="审批人" v-bind="guard.bind('expenseApprover')">
-                    <option value="" disabled>选审批人</option>
-                    <option v-for="item in boot.supervisors" :key="item.user" :value="item.user">{{ item.name }}</option>
-                  </select>
-                  <FieldError :guard="guard" name="expenseApprover" />
+                  <Select size="md" variant="outline" v-model="assignTo" aria-label="审批人" placeholder="选审批人" empty-text="还没有能审批的账号" :options="boot.supervisors.map(item => ({ value: item.user, label: item.name }))" />
+                  <ErrorMessage :id="guard.id('expenseApprover')" :message="guard.message('expenseApprover')" />
                 </label>
                 <label class="entry-field entry-field--wide">
                   <span class="entry-field__label">报销事由</span>
-                  <input v-model="expense.reason" class="entry-input" :class="{ 'entry-ai--green': expense.reason && !expense.touched.reason }"
+                  <TextInput v-model="expense.reason" size="md" variant="outline" :class="{ 'entry-ai--green': expense.reason && !expense.touched.reason }"
                     data-entry-field maxlength="140" placeholder="为什么花的钱，如：送货打车" v-bind="guard.bind('expenseReason')" @input="expense.touched.reason = true" />
-                  <FieldError :guard="guard" name="expenseReason" />
+                  <ErrorMessage :id="guard.id('expenseReason')" :message="guard.message('expenseReason')" />
                 </label>
               </div>
             </template>
@@ -757,56 +753,46 @@ async function signOut() {
                     :label="form.partyName" :candidates="partyAi === 'yellow' ? partyCandidates : undefined" :tone="partyAi"
                     :placeholder="partyRaw ? `原文：${partyRaw}` : `搜${partyLabel(scene)}名称`" :aria-label="partyLabel(scene)"
                     @typed="touchParty" @picked="touchParty(); pickParty($event)" />
-                  <FieldError :guard="guard" name="party" />
+                  <ErrorMessage :id="guard.id('party')" :message="guard.message('party')" />
                 </div>
                 <div class="entry-field">
                   <span class="entry-field__label">{{ dateLabel(scene.doctype) }}</span>
-                  <UiDateField :size="36" v-model="form.date" data-entry-field :aria-label="dateLabel(scene.doctype)" />
+                  <UiDateField v-model="form.date" data-entry-field :aria-label="dateLabel(scene.doctype)" />
                 </div>
               </div>
 
-              <label v-if="scanOpen" class="entry-scan">
-                <ScanBarcode :size="16" aria-hidden="true" />
-                <input ref="scanInput" v-model="scanText" data-entry-scan inputmode="text" autocomplete="off" placeholder="扫条码，同一货品再扫数量加 1"
-                  @keydown.enter.prevent.stop="scan" />
-              </label>
+              <TextInput v-if="scanOpen" ref="scanInput" v-model="scanText" size="md" variant="outline" inputmode="text" placeholder="扫条码，同一货品再扫数量加 1"
+                @keydown.enter.prevent.stop="scan"><template #prefix><ScanBarcode :size="16" aria-hidden="true" /></template></TextInput>
 
-              <button type="button" class="entry-more" :aria-expanded="more" @click="more = !more">
-                <ChevronRight :size="15" aria-hidden="true" class="entry-more__arrow" />
+              <Button variant="ghost" size="xs" :aria-expanded="more" :icon-left="more ? ChevronDown : ChevronRight" @click="more = !more">
                 {{ more ? '收起更多信息' : `更多信息（仓库${scene.doctype === 'Sales Order' ? '、客户订单号' : ''}、价目表、币种）` }}
-              </button>
+              </Button>
               <div v-if="more" class="entry-fields entry-fields--four">
                 <div class="entry-field">
                   <span class="entry-field__label">仓库</span>
                   <UiLinkPicker :model-value="form.warehouse" @update:model-value="setWarehouse" doctype="Warehouse" :company="boot?.company" placeholder="默认按货品" aria-label="仓库" />
                 </div>
                 <label v-if="scene.doctype === 'Sales Order'" class="entry-field">
-                  <span class="entry-field__label">客户订单号</span><input v-model="form.poNo" class="entry-input" />
+                  <span class="entry-field__label">客户订单号</span><TextInput size="md" variant="outline" v-model="form.poNo" />
                 </label>
                 <label class="entry-field">
-                  <span class="entry-field__label">价目表</span><input :value="displayLedgerName(form.priceList)" class="entry-input" readonly placeholder="选了客户自动带" />
+                  <span class="entry-field__label">价目表</span><TextInput size="md" variant="outline" :model-value="displayLedgerName(form.priceList)" readonly placeholder="选了客户自动带" />
                 </label>
                 <label class="entry-field">
-                  <span class="entry-field__label">币种</span><input :value="sayCurrency(form.currency)" class="entry-input" readonly placeholder="选了客户自动带" />
+                  <span class="entry-field__label">币种</span><TextInput size="md" variant="outline" :model-value="sayCurrency(form.currency)" readonly placeholder="选了客户自动带" />
                 </label>
               </div>
 
               <div v-if="chips.length" class="entry-chips">
                 <span class="entry-chips__label">常用货品</span>
-                <button v-for="chip in chips" :key="chip.value" type="button" class="entry-chip" @click="addChip(chip)">
-                  <Plus :size="12" aria-hidden="true" />{{ String(chip.description || chip.value).split(/,\s*/)[0] }}
-                </button>
+                <Button v-for="chip in chips" :key="chip.value" variant="outline" size="md" :icon-left="Plus" @click="addChip(chip)">{{ String(chip.description || chip.value).split(/,\s*/)[0] }}</Button>
               </div>
 
               <div class="entry-table-wrap">
-                <table class="entry-lines" @paste="paste">
-                  <colgroup>
+                <DataViewTable class="entry-lines" @paste="paste" :headers="[{ label: '#', class: 'entry-no' }, '货品', { label: '数量', class: 'num' }, { label: '单位', class: 'mid' }, { label: '单价', class: 'num' }, { label: '金额', class: 'num' }, '']">
+                  <template #columns><colgroup>
                     <col class="entry-col-no" /><col /><col class="entry-col-qty" /><col class="entry-col-uom" /><col class="entry-col-rate" /><col class="entry-col-amount" /><col class="entry-col-del" />
-                  </colgroup>
-                  <thead>
-                    <tr><th class="entry-no">#</th><th>货品</th><th class="num">数量</th><th class="mid">单位</th><th class="num">单价</th><th class="num">金额</th><th /></tr>
-                  </thead>
-                  <tbody>
+                  </colgroup></template>
                     <tr v-for="(line, index) in lines" :key="line.key" data-entry-row
                       :class="{ 'entry-line--flash': line.flash, [`entry-line--${line.ai}`]: line.ai }"
                       @animationend="line.flash = undefined" @input="touchLine(line)">
@@ -817,30 +803,29 @@ async function signOut() {
                           @picked="choseItem(line, $event)" />
                         <small v-if="line.item_code && (line.sellable_qty != null || form.priceList)" class="entry-line__meta">
                           <template v-if="line.sellable_qty != null">可卖 {{ fmtNumber(line.sellable_qty, 2) }} {{ sayUom(line.uom) }}</template>
-                          <template v-if="line.sellable_qty != null && form.priceList && line.rate"> · </template>
-                          <template v-if="form.priceList && line.rate">{{ displayLedgerName(form.priceList) }}</template>
+                          <template v-if="line.sellable_qty != null && form.priceList && Number(line.rate)"> · </template>
+                          <template v-if="form.priceList && Number(line.rate)">{{ displayLedgerName(form.priceList) }}</template>
                         </small>
                         <small v-if="line.doubt" class="entry-line__meta entry-line__doubt" role="alert">{{ line.doubt }}</small>
                         <UiLinkPicker v-if="line.item_code && more" doctype="Warehouse" :company="boot.company"
                           :model-value="line.warehouse" :placeholder="form.warehouse || '默认按货品'" :aria-label="`第 ${index + 1} 行仓库`"
                           @update:model-value="setLineWarehouse(line, $event, true)" />
-                        <FieldError :guard="guard" :name="`item:${line.key}`" />
+                        <ErrorMessage :id="guard.id(`item:${line.key}`)" :message="guard.message(`item:${line.key}`)" />
                       </td>
-                      <td class="num"><input v-model.number="line.qty" v-clamp="{ min: 0, decimals: 6 }" class="entry-input entry-input--num" data-entry-field type="number" min="0" step="any" inputmode="decimal" :aria-label="`第 ${index + 1} 行数量`"
-                        v-bind="guard.bind(`qty:${line.key}`)" /><FieldError :guard="guard" :name="`qty:${line.key}`" /></td>
+                      <td v-clamp="{ min: 0, decimals: 6 }" class="num"><TextInput size="md" variant="outline" :model-value="String(line.qty)" @update:model-value="line.qty = $event" data-entry-field type="number" min="0" step="any" inputmode="decimal" :aria-label="`第 ${index + 1} 行数量`"
+                        v-bind="guard.bind(`qty:${line.key}`)" /><ErrorMessage :id="guard.id(`qty:${line.key}`)" :message="guard.message(`qty:${line.key}`)" /></td>
                       <td class="mid" :class="{ 'entry-dim': !line.uom }">{{ sayUom(line.uom) || '—' }}</td>
-                      <td class="num"><input v-model.number="line.rate" v-clamp="{ min: 0, decimals: 6 }" class="entry-input entry-input--num" data-entry-field type="number" min="0" step="any" inputmode="decimal" :aria-label="`第 ${index + 1} 行单价`" /></td>
+                      <td v-clamp="{ min: 0, decimals: 6 }" class="num"><TextInput size="md" variant="outline" :model-value="String(line.rate)" @update:model-value="line.rate = $event" data-entry-field type="number" min="0" step="any" inputmode="decimal" :aria-label="`第 ${index + 1} 行单价`" /></td>
                       <td class="num entry-amount">{{ money((Number(line.qty) || 0) * (Number(line.rate) || 0)) }}</td>
                       <td class="mid">
-                        <UiIconButton class="entry-del" :label="lines.length > 1 ? '删掉这行' : '清空这行'" @click="removeLine(line)"><Trash2 :size="15" /></UiIconButton>
+                        <Button variant="ghost" :icon="Trash2" class="entry-del" :label="lines.length > 1 ? '删掉这行' : '清空这行'" :tooltip="lines.length > 1 ? '删掉这行' : '清空这行'" @click="removeLine(line)" />
                       </td>
                     </tr>
-                  </tbody>
-                </table>
+                </DataViewTable>
               </div>
               <div class="entry-under">
                 <Tooltip text="也可以从 Excel 复制多行（货品、数量、单价），点进表格直接粘贴" :hover-delay="300">
-                  <button type="button" class="entry-add" @click="addLine"><Plus :size="15" aria-hidden="true" />添加一行</button>
+                  <Button variant="ghost" size="xs" :icon-left="Plus" @click="addLine">添加一行</Button>
                 </Tooltip>
                 <dl class="entry-sum">
                   <div class="entry-sum__line"><dt>共</dt><dd>{{ filledLines.length }} 行</dd>
@@ -858,24 +843,21 @@ async function signOut() {
                     <span class="entry-check__eyebrow">入账前核对</span>
                     <strong>{{ preview.party_name || preview.party }}</strong>
                   </div>
-                  <UiTag :meaning="previewBlocked ? 'error' : preview.warnings?.length ? 'notice' : 'done'">
+                  <Badge :theme="previewBlocked ? 'red' : preview.warnings?.length ? 'amber' : 'green'">
                     {{ previewBlocked ? `${preview.blockers.length} 处要改` : preview.warnings?.length ? `${preview.warnings.length} 处留意` : '可以入账' }}
-                  </UiTag>
+                  </Badge>
                 </header>
                 <ul v-if="preview.blockers?.length || preview.warnings?.length" class="entry-check__issues">
                   <li v-for="text in preview.blockers || []" :key="`b-${text}`" class="entry-issue entry-issue--danger"><OctagonX :size="15" aria-hidden="true" />{{ text }}</li>
                   <li v-for="text in preview.warnings || []" :key="`w-${text}`" class="entry-issue entry-issue--warn"><AlertTriangle :size="15" aria-hidden="true" />{{ text }}</li>
                 </ul>
-                <table class="entry-lines entry-lines--read">
-                  <thead><tr><th>货品</th><th class="num">数量</th><th class="mid">单位</th><th class="num">单价</th><th class="num">金额</th></tr></thead>
-                  <tbody>
+                <DataViewTable class="entry-lines entry-lines--read" :headers="['货品', { label: '数量', class: 'num' }, { label: '单位', class: 'mid' }, { label: '单价', class: 'num' }, { label: '金额', class: 'num' }]">
                     <tr v-for="(row, index) in preview.lines || []" :key="index">
                       <td>{{ row.item_name || row.item_code }}<small v-if="row.warehouse" class="entry-line__meta">{{ originWarehouseLabel(row.warehouse || '') }}</small></td>
                       <td class="num">{{ fmtNumber(row.qty, 2) }}</td><td class="mid">{{ sayUom(row.uom) || '—' }}</td>
                       <td class="num">{{ money(row.rate) }}</td><td class="num">{{ money(row.amount) }}</td>
                     </tr>
-                  </tbody>
-                </table>
+                </DataViewTable>
                 <div class="entry-under entry-under--end">
                   <dl class="entry-sum">
                     <div class="entry-sum__line"><dt>共</dt><dd>{{ (preview.lines || []).length }} 行</dd></div>
@@ -888,11 +870,8 @@ async function signOut() {
             <!-- 发货出库、到货入库：选未发完订单 → 本次数量、凭证号 -->
             <template v-else-if="scene && !review">
               <div v-if="!order" class="entry-orders">
-                <FieldError :guard="guard" name="order" />
-                <label class="entry-search">
-                  <Search :size="15" aria-hidden="true" />
-                  <input v-model="orderSearch" data-entry-field v-bind="guard.bind('order')" :placeholder="`按${partyLabel(scene)}名称找${scene.key === 'delivery' ? '没发完' : '没收完'}的订单`" />
-                </label>
+                <ErrorMessage :id="guard.id('order')" :message="guard.message('order')" />
+                <TextInput v-model="orderSearch" size="md" variant="outline" data-entry-field v-bind="guard.bind('order')" :placeholder="`按${partyLabel(scene)}名称找${scene.key === 'delivery' ? '没发完' : '没收完'}的订单`"><template #prefix><Search :size="15" aria-hidden="true" /></template></TextInput>
                 <!-- 卡上不写内部单号（SAL-ORD-…），客户、下单日和进度就认得出（设计规矩：页面不露内部单号）。 -->
                 <div v-if="orders.length" class="entry-order-grid">
                   <button v-for="item in orders" :key="item.name" type="button" class="entry-order" @click="pickOrder(item)">
@@ -902,9 +881,9 @@ async function signOut() {
                   </button>
                 </div>
                 <p v-if="orderLoading" role="status">正在查询订单…</p>
-                <UiButton v-else-if="orderError" variant="link" @click="loadOrders(orders.length > 0)">查询失败，点此重试</UiButton>
+                <Button v-else-if="orderError" variant="ghost" size="xs" @click="loadOrders(orders.length > 0)">查询失败，点此重试</Button>
                 <p v-else-if="!orders.length">没有未办完的订单</p>
-                <UiButton v-else-if="hasMore" variant="link" @click="loadOrders(true)">已显示 {{ orders.length }} 笔，加载更多</UiButton>
+                <Button v-else-if="hasMore" variant="ghost" size="xs" @click="loadOrders(true)">已显示 {{ orders.length }} 笔，加载更多</Button>
               </div>
               <template v-else>
                 <div class="entry-picked">
@@ -912,38 +891,33 @@ async function signOut() {
                     <strong>{{ order.party_name }}</strong>
                     <span>{{ order.date?.slice(5) }} · {{ scene.key === 'delivery' ? '已发' : '已收' }} {{ fmtNumber(order.percent, 0) }}%</span>
                   </div>
-                  <UiButton variant="link" @click="order = null; orderRows = []">换一张订单</UiButton>
+                  <Button variant="ghost" size="xs" @click="order = null; orderRows = []">换一张订单</Button>
                 </div>
                 <div class="entry-table-wrap">
-                  <table class="entry-lines">
-                    <thead><tr><th>货品</th><th class="num">订购</th><th class="num">{{ scene.key === 'delivery' ? '已发' : '已收' }}</th><th class="num">还剩</th><th class="num">本次</th><th class="mid">单位</th><th v-if="more">批号</th></tr></thead>
-                    <tbody>
+                  <DataViewTable class="entry-lines" :headers="['货品', { label: '订购', class: 'num' }, { label: scene.key === 'delivery' ? '已发' : '已收', class: 'num' }, { label: '还剩', class: 'num' }, { label: '本次', class: 'num' }, { label: '单位', class: 'mid' }, more ? '批号' : null]">
                       <tr v-for="row in orderRows" :key="row.line" data-entry-row>
                         <td>{{ row.item_name }}<small v-if="row.warehouse" class="entry-line__meta">{{ originWarehouseLabel(row.warehouse || '') }}</small></td>
                         <td class="num">{{ fmtNumber(row.ordered, 2) }}</td>
                         <td class="num entry-dim">{{ fmtNumber(row.done, 2) }}</td>
                         <td class="num">{{ fmtNumber(row.left, 2) }}</td>
-                        <td class="num"><input v-model.number="row.qty" v-clamp="{ min: 0, max: row.left, decimals: 6 }" class="entry-input entry-input--num" data-entry-field type="number" min="0" :max="row.left" step="any" inputmode="decimal" :aria-label="`${row.item_name} 本次数量`"
-                          v-bind="guard.bind(`qty:${row.line}`)" /><FieldError :guard="guard" :name="`qty:${row.line}`" /></td>
+                        <td v-clamp="{ min: 0, max: row.left, decimals: 6 }" class="num"><TextInput size="md" variant="outline" :model-value="String(row.qty)" @update:model-value="row.qty = $event" data-entry-field type="number" min="0" :max="row.left" step="any" inputmode="decimal" :aria-label="`${row.item_name} 本次数量`"
+                          v-bind="guard.bind(`qty:${row.line}`)" /><ErrorMessage :id="guard.id(`qty:${row.line}`)" :message="guard.message(`qty:${row.line}`)" /></td>
                         <td class="mid">{{ sayUom(row.uom) || '—' }}</td>
-                        <td v-if="more"><input v-model="row.batch_no" class="entry-input" :aria-label="`${row.item_name} 批号`" /></td>
+                        <td v-if="more"><TextInput v-model="row.batch_no" size="md" variant="outline" :aria-label="`${row.item_name} 批号`" /></td>
                       </tr>
-                    </tbody>
-                  </table>
+                  </DataViewTable>
                 </div>
                 <div class="entry-fields entry-fields--two">
                   <label class="entry-field">
                     <span class="entry-field__label">{{ scene.key === 'delivery' ? '送货单号' : '供应商送货单号' }}</span>
-                    <input v-model="voucher" class="entry-input" data-entry-field :placeholder="`不填就用 ${autoNo}`" />
+                    <TextInput v-model="voucher" size="md" variant="outline" data-entry-field :placeholder="`不填就用 ${autoNo}`" />
                   </label>
                   <label class="entry-field">
                     <span class="entry-field__label">快递单号</span>
-                    <input v-model="trackingNo" class="entry-input" data-entry-field maxlength="140" placeholder="没走快递不用填" />
+                    <TextInput v-model="trackingNo" size="md" variant="outline" data-entry-field maxlength="140" placeholder="没走快递不用填" />
                   </label>
                   <div class="entry-field entry-field--end">
-                    <button type="button" class="entry-more" :aria-expanded="more" @click="more = !more">
-                      <ChevronRight :size="15" aria-hidden="true" class="entry-more__arrow" />{{ more ? '不填批号' : '填批号' }}
-                    </button>
+                    <Button variant="ghost" size="xs" :aria-expanded="more" :icon-left="more ? ChevronDown : ChevronRight" @click="more = !more">{{ more ? '不填批号' : '填批号' }}</Button>
                   </div>
                 </div>
               </template>
@@ -956,19 +930,16 @@ async function signOut() {
                   <span class="entry-check__eyebrow">{{ scene?.key === 'delivery' ? '发货前核对' : '收货前核对' }}</span>
                   <strong>{{ review.original }}</strong>
                 </div>
-                <UiTag :meaning="review.problems?.length ? 'error' : review.warnings?.length ? 'notice' : 'done'">{{ review.problems?.length ? `${review.problems.length} 处要改` : review.warnings?.length ? '像是记过' : '可以入账' }}</UiTag>
+                <Badge :theme="review.problems?.length ? 'red' : review.warnings?.length ? 'amber' : 'green'">{{ review.problems?.length ? `${review.problems.length} 处要改` : review.warnings?.length ? '像是记过' : '可以入账' }}</Badge>
               </header>
               <ul v-if="review.problems?.length || review.warnings?.length" class="entry-check__issues">
                 <li v-for="text in review.problems" :key="text" class="entry-issue entry-issue--danger"><OctagonX :size="15" aria-hidden="true" />{{ text }}</li>
                 <li v-for="text in review.warnings || []" :key="`w-${text}`" class="entry-issue entry-issue--warn"><AlertTriangle :size="15" aria-hidden="true" />{{ text }}同一批就别再入账，退回去丢弃这张；真是另一批再点下面的“是另一批，照记”。</li>
               </ul>
-              <table class="entry-lines entry-lines--read">
-                <thead><tr><th>货品</th><th class="num">本次</th><th class="mid">单位</th><th>仓库</th><th class="num">办完还剩</th></tr></thead>
-                <tbody>
+              <DataViewTable class="entry-lines entry-lines--read" :headers="['货品', { label: '本次', class: 'num' }, { label: '单位', class: 'mid' }, '仓库', { label: '办完还剩', class: 'num' }]">
                   <tr v-for="row in review.lines || []" :key="row.line"><td>{{ row.item_name || row.item_code }}</td><td class="num">{{ fmtNumber(row.qty, 2) }}</td>
                     <td class="mid">{{ sayUom(row.uom) || '—' }}</td><td>{{ originWarehouseLabel(row.warehouse || '') }}</td><td class="num">{{ fmtNumber(row.remaining, 2) }}</td></tr>
-                </tbody>
-              </table>
+              </DataViewTable>
               <div class="entry-under">
                 <span class="entry-dim">凭证 {{ review.movement?.voucher || '—' }}{{ review.movement?.tracking_no ? `，快递单号 ${review.movement.tracking_no}` : '' }}</span>
                 <dl class="entry-sum"><div class="entry-sum__total"><dt>合计金额</dt><dd>¥{{ money(review.total) }}</dd></div></dl>
@@ -985,38 +956,32 @@ async function signOut() {
               <span class="entry-dim">{{ !boot.supervisors.length ? '店里还没有别的账号能审批' : photos.length ? `原件 ${photos.length} 张` : '' }}</span>
               <span class="entry-sheet__spacer" />
               <span v-if="busy" class="entry-dim" role="status">正在处理…</span>
-              <UiButton variant="primary" :disabled="busy || !boot.supervisors.length" @click="submitExpense">交给审批人</UiButton>
+              <Button variant="solid" size="md" :disabled="busy || !boot.supervisors.length" @click="submitExpense">交给审批人</Button>
             </template>
             <template v-else-if="supervisor && (preview || review)">
-              <UiButton :disabled="busy" @click="preview = null; review = null">返回修改</UiButton>
+              <Button variant="outline" size="md" :disabled="busy" @click="preview = null; review = null">返回修改</Button>
               <span class="entry-sheet__spacer" />
               <span v-if="busy" class="entry-dim" role="status">正在处理…</span>
-              <UiButton v-if="previewReady" variant="primary" :disabled="busy" @click="confirmPost">{{ review?.warnings?.length ? '是另一批，照记' : '确认正式入账' }}</UiButton>
+              <Button v-if="previewReady" variant="solid" size="md" :disabled="busy" @click="confirmPost">{{ review?.warnings?.length ? '是另一批，照记' : '确认正式入账' }}</Button>
             </template>
             <template v-else-if="supervisor">
-              <UiButton :disabled="busy" @click="saveDraft">存草稿</UiButton>
+              <Button variant="outline" size="md" :disabled="busy" @click="saveDraft">存草稿</Button>
               <span class="entry-sheet__spacer" />
               <span v-if="busy" class="entry-dim" role="status">正在处理…</span>
-              <UiButton variant="primary" :disabled="busy" @click="previewPost">预览入账</UiButton>
+              <Button variant="solid" size="md" :disabled="busy" @click="previewPost">预览入账</Button>
             </template>
             <template v-else-if="review">
               <span class="entry-sheet__spacer" />
-              <select v-if="boot.supervisors.length > 1" v-model="assignTo" class="entry-input entry-input--who" aria-label="交给谁">
-                <option value="" disabled>交给谁</option>
-                <option v-for="item in boot.supervisors" :key="item.user" :value="item.user">{{ item.name }}</option>
-              </select>
+              <Select size="md" variant="outline" v-if="boot.supervisors.length > 1" v-model="assignTo" class="entry-who" aria-label="交给谁" placeholder="交给谁" :options="boot.supervisors.map(item => ({ value: item.user, label: item.name }))" />
               <span v-if="busy" class="entry-dim" role="status">正在处理…</span>
-              <UiButton v-if="boot.supervisors.length" variant="primary" :disabled="busy" @click="assignOnly">交主管</UiButton>
+              <Button v-if="boot.supervisors.length" variant="solid" size="md" :disabled="busy" @click="assignOnly">交主管</Button>
             </template>
             <template v-else>
-              <UiButton :disabled="busy" @click="saveDraft">存草稿</UiButton>
+              <Button variant="outline" size="md" :disabled="busy" @click="saveDraft">存草稿</Button>
               <span class="entry-sheet__spacer" />
-              <select v-if="boot.supervisors.length > 1" v-model="assignTo" class="entry-input entry-input--who" aria-label="交给谁">
-                <option value="" disabled>交给谁</option>
-                <option v-for="item in boot.supervisors" :key="item.user" :value="item.user">{{ item.name }}</option>
-              </select>
+              <Select size="md" variant="outline" v-if="boot.supervisors.length > 1" v-model="assignTo" class="entry-who" aria-label="交给谁" placeholder="交给谁" :options="boot.supervisors.map(item => ({ value: item.user, label: item.name }))" />
               <span v-if="busy" class="entry-dim" role="status">正在处理…</span>
-              <UiButton v-if="boot.supervisors.length" variant="primary" :disabled="busy" @click="saveAndAssign">存好交主管</UiButton>
+              <Button v-if="boot.supervisors.length" variant="solid" size="md" :disabled="busy" @click="saveAndAssign">存好交主管</Button>
             </template>
           </footer>
         </article>
@@ -1027,9 +992,9 @@ async function signOut() {
     <UiDetailPanel :open="drawer" :title="supervisor ? '草稿与待入账' : '我的草稿'" :subtitle="scene?.label" @close="drawer = false">
       <div class="entry-drawer">
         <div class="entry-drawer__bar">
-          <UiTabs v-if="listTabs.length > 1" v-model="listTab" :tabs="listTabs" />
+          <TabButtons v-if="listTabs.length > 1" v-model="listTab" :options="listTabs"><template #suffix="{ button }">{{ button.count }}</template></TabButtons>
           <span class="entry-sheet__spacer" />
-          <UiButton :disabled="busy" @click="drawer = false; resetForm()"><Plus :size="14" aria-hidden="true" />新录一张</UiButton>
+          <Button variant="outline" size="md" :disabled="busy" @click="drawer = false; resetForm()" :icon-left="Plus">新录一张</Button>
         </div>
         <UiEmpty v-if="list && !list.loading && !rows.length" :text="listTab === 'pending' ? '没有待入账的' : '没有草稿'" />
         <div v-else class="entry-drawer__list" role="list">
@@ -1081,10 +1046,8 @@ async function signOut() {
 }
 .entry-sheet__head { display: flex; align-items: center; gap: var(--ds-space-2); min-height: 32px; padding: 18px 24px 14px; border-bottom: 1px solid var(--ds-line); }
 .entry-sheet__head h2 { margin: 0; color: var(--ds-text); font-size: var(--ds-fs-card); font-weight: var(--ds-weight-medium); font-variant-numeric: tabular-nums; }
-.entry-sheet__head :deep(.ui-button svg) { flex: none; }
-.entry-sheet__icon { width: 32px; height: 32px; }
-.entry-sheet__icon--on { background: var(--ds-selected); color: var(--ds-text); }
-.entry-sheet__icon--danger:hover { background: var(--ds-danger-bg); color: var(--ds-danger); }
+:deep(.entry-sheet__icon--on) { background: var(--ds-selected); color: var(--ds-text); }
+:deep(.entry-sheet__icon--danger:hover) { background: var(--ds-danger-bg); color: var(--ds-danger); }
 .entry-sheet__body { display: grid; gap: var(--ds-space-4); padding: 20px 24px 24px; min-width: 0; }
 .entry-sheet__foot {
   display: flex;
@@ -1095,7 +1058,6 @@ async function signOut() {
   border-radius: 0 0 var(--ds-radius-card) var(--ds-radius-card);
   background: var(--ds-card-soft);
 }
-.entry-sheet__foot :deep(.ui-button) { min-height: 36px; padding: 0 18px; }
 
 /* 字段 */
 .entry-fields { display: grid; gap: var(--ds-space-4); min-width: 0; }
@@ -1105,92 +1067,15 @@ async function signOut() {
 .entry-field--wide { grid-column: 1 / -1; }
 .entry-field--end { align-content: end; justify-items: end; }
 .entry-field__label { color: var(--ds-secondary); font-size: var(--ds-fs-tag); font-weight: var(--ds-weight-medium); }
-.entry-input {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  height: 36px;
-  padding: 0 10px;
-  border: 1px solid var(--ds-line-strong);
-  border-radius: var(--ds-radius);
-  background: var(--ds-card);
-  color: var(--ds-text);
-  font: inherit;
-  font-size: var(--ds-fs-caption);
-  transition: border-color var(--ds-motion-fast) var(--ds-ease-out), box-shadow var(--ds-motion-fast) var(--ds-ease-out);
-}
-.entry-input:hover { border-color: color-mix(in oklch, var(--ds-line-strong) 60%, var(--ds-text)); }
-.entry-input:focus-visible { outline: none; border-color: var(--ds-accent); box-shadow: 0 0 0 3px var(--ds-selected); }
-.entry-input[readonly] { background: var(--ds-card-soft); color: var(--ds-secondary); }
-.entry-input::placeholder { color: var(--ds-muted); }
-.entry-input--num { text-align: right; font-variant-numeric: tabular-nums; }
-.entry-input--num::-webkit-inner-spin-button, .entry-input--num::-webkit-outer-spin-button { margin: 0; -webkit-appearance: none; }
-.entry-input--num { -moz-appearance: textfield; }
-.entry-input--who { width: auto; min-width: 120px; }
-.entry-money { display: flex; align-items: center; height: 44px; border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius); background: var(--ds-card); }
-.entry-money:focus-within { border-color: var(--ds-accent); box-shadow: 0 0 0 3px var(--ds-selected); }
-.entry-money i { padding: 0 4px 0 12px; color: var(--ds-secondary); font-size: var(--ds-fs-card); font-style: normal; }
-.entry-money input { flex: 1; min-width: 0; height: 100%; padding: 0 12px 0 2px; border: 0; background: transparent; color: var(--ds-text); font: inherit; font-size: var(--ds-fs-title); font-weight: var(--ds-weight-medium); font-variant-numeric: tabular-nums; outline: none; }
-.entry-money.entry-ai--green { border-color: color-mix(in oklch, var(--ds-success) 35%, var(--ds-line-strong)); background: var(--ds-success-bg); }
-.entry-input.entry-ai--green { border-color: color-mix(in oklch, var(--ds-success) 35%, var(--ds-line-strong)); background: var(--ds-success-bg); }
-
-/* 扫码、更多信息 */
-.entry-scan, .entry-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 36px;
-  padding: 0 12px;
-  border: 1px solid var(--ds-line-strong);
-  border-radius: var(--ds-radius);
-  background: var(--ds-card);
-  color: var(--ds-muted);
-  animation: entry-rise var(--ds-motion-mid) var(--ds-ease-out);
-}
-.entry-scan { border-style: dashed; background: var(--ds-card-soft); }
-.entry-scan:focus-within, .entry-search:focus-within { border-color: var(--ds-accent); box-shadow: 0 0 0 3px var(--ds-selected); }
-.entry-scan input, .entry-search input { flex: 1; min-width: 0; height: 100%; border: 0; background: transparent; color: var(--ds-text); font: inherit; font-size: var(--ds-fs-caption); outline: none; }
-.entry-search { animation: none; }
-@keyframes entry-rise { from { opacity: 0; transform: translateY(-4px); } }
-.entry-more {
-  display: inline-flex;
-  align-items: center;
-  justify-self: start;
-  gap: 4px;
-  min-height: 28px;
-  padding: 0 6px 0 2px;
-  border: 0;
-  border-radius: var(--ds-radius-tag);
-  background: transparent;
-  color: var(--ds-secondary);
-  font: inherit;
-  font-size: var(--ds-fs-caption);
-  cursor: pointer;
-}
-.entry-more:hover { background: var(--ds-hover); color: var(--ds-text); }
-.entry-more__arrow { transition: transform var(--ds-motion-fast) var(--ds-ease-out); }
-.entry-more[aria-expanded='true'] .entry-more__arrow { transform: rotate(90deg); }
+.entry-sheet :deep(input[type='number']) { text-align: right; font-variant-numeric: tabular-nums; -moz-appearance: textfield; }
+.entry-sheet :deep(input[type='number'])::-webkit-inner-spin-button, .entry-sheet :deep(input[type='number'])::-webkit-outer-spin-button { margin: 0; -webkit-appearance: none; }
+.entry-sheet :deep(input[readonly]) { background: var(--ds-card-soft); color: var(--ds-secondary); }
+.entry-sheet :deep(.entry-ai--green input) { border-color: color-mix(in oklch, var(--ds-success) 35%, var(--ds-line-strong)); background: var(--ds-success-bg); }
+.entry-sheet :deep(.entry-who) { width: auto; min-width: 120px; }
 
 /* 常用货品 */
 .entry-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-2); }
 .entry-chips__label { margin-right: 4px; color: var(--ds-secondary); font-size: var(--ds-fs-tag); font-weight: var(--ds-weight-medium); }
-.entry-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 28px;
-  padding: 0 10px 0 8px;
-  border: 1px solid var(--ds-line-strong);
-  border-radius: 14px;
-  background: var(--ds-card);
-  color: var(--ds-text);
-  font: inherit;
-  font-size: var(--ds-fs-tag);
-  cursor: pointer;
-  transition: background var(--ds-motion-fast) var(--ds-ease-out), border-color var(--ds-motion-fast) var(--ds-ease-out);
-}
-.entry-chip svg { color: var(--ds-muted); }
-.entry-chip:hover { border-color: var(--ds-accent); background: var(--ds-hover); }
 
 /* 明细表：列宽固定，格子垂直居中，数字等宽右对齐 */
 .entry-table-wrap { min-width: 0; overflow-x: auto; border: 1px solid var(--ds-line); border-radius: var(--ds-radius); }
@@ -1201,7 +1086,7 @@ async function signOut() {
 .entry-col-rate { width: 112px; }
 .entry-col-amount { width: 120px; }
 .entry-col-del { width: 44px; }
-.entry-lines th {
+.entry-lines :deep(th) {
   height: 36px;
   padding: 0 10px;
   border-bottom: 1px solid var(--ds-line);
@@ -1217,9 +1102,9 @@ async function signOut() {
 .entry-lines tbody tr:last-child td { border-bottom: 0; }
 .entry-lines tbody tr { transition: background var(--ds-motion-fast) var(--ds-ease-out); }
 .entry-lines tbody tr:hover { background: color-mix(in oklch, var(--ds-hover) 60%, transparent); }
-.entry-lines .num { text-align: right; }
-.entry-lines .mid { text-align: center; }
-.entry-no { color: var(--ds-muted); text-align: center !important; font-size: var(--ds-fs-tag); }
+.entry-lines :deep(.num) { text-align: right; }
+.entry-lines :deep(.mid) { text-align: center; }
+.entry-lines :deep(.entry-no) { color: var(--ds-muted); text-align: center !important; font-size: var(--ds-fs-tag); }
 .entry-amount { font-weight: var(--ds-weight-medium); }
 .entry-line__meta { display: block; margin-top: 4px; overflow: hidden; color: var(--ds-muted); font-size: var(--ds-fs-tag); text-overflow: ellipsis; white-space: nowrap; }
 .entry-line__doubt { color: var(--ds-warn); white-space: normal; }
@@ -1230,26 +1115,10 @@ async function signOut() {
 .entry-lines--read td { height: 44px; }
 .entry-line--flash { animation: entry-flash var(--ds-motion-slide) var(--ds-ease-out); }
 @keyframes entry-flash { from { background: var(--ds-success-bg); } to { background: transparent; } }
-@media (prefers-reduced-motion: reduce) { .entry-line--flash, .entry-scan { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .entry-line--flash { animation: none; } }
 
 .entry-under { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--ds-space-4); margin-top: calc(-1 * var(--ds-space-2)); }
 .entry-under--end { justify-content: flex-end; margin-top: 0; }
-.entry-add {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 32px;
-  padding: 0 10px 0 6px;
-  border: 0;
-  border-radius: var(--ds-radius);
-  background: transparent;
-  color: var(--ds-link);
-  font: inherit;
-  font-size: var(--ds-fs-caption);
-  font-weight: var(--ds-weight-medium);
-  cursor: pointer;
-}
-.entry-add:hover { background: var(--ds-hover); color: var(--ds-text); }
 .entry-sum { display: grid; justify-items: end; gap: 4px; margin: 0; padding-top: 4px; font-variant-numeric: tabular-nums; }
 .entry-sum > div { display: flex; align-items: baseline; gap: 6px; }
 .entry-sum dt { color: var(--ds-muted); font-size: var(--ds-fs-caption); }

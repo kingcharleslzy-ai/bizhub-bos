@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field, replace
+from copy import deepcopy
 from datetime import datetime, timedelta
 import hashlib
 import json
@@ -29,7 +30,6 @@ from .original_source_read import (
     source_message_store,
     submitted_whole,
 )
-from .agent_model_routing import kimi_model
 from .agent_bundle_path_service import (
     validate_agent_bundle_name,
 )
@@ -58,7 +58,6 @@ from .business_agent_semantic_inference import (
 )
 from .contributions import with_clarifications
 from .simple_reader import owner_preview_feedback, run_simple_reader, simple_reader_fingerprint
-from .business_agent_typed_command_compiler import CompiledBatchV1
 from .business_agent_owner_execution import (
     _execution_partition_payload,
     _is_recalled_wechat_message,
@@ -255,7 +254,7 @@ async def _prior_owner_words(db: AsyncSession, messages: list[SemanticSourceMess
     """所有者在这批来源以前各张待审上说过的原话。
 
     重读（带提示、按来源照原消息、发新版重做都一样）都把它们当这批来源的澄清交给员工：
-    答过的事不因重读开了新待审或没开待审就丢掉（20591：8429 上“重报，不算新的”）。
+    答过的事不因重读开了新待审或没开待审就丢掉。
     """
     from backend.architecture.profile_registry import get_runtime_registry
     from .review_todo_store import list_wechat_reviews
@@ -343,14 +342,7 @@ def deterministic_acknowledgement_inference(
 def semantic_group_model_config(
     adapter: SemanticGroupAgentAdapter,
 ) -> SemanticModelConfig:
-    """Resolve the three semantic group agents' model route.
-
-    Primary and CLIProxy blind-read/fallback models come from the group-scoped
-    ``business_agent_semantic_group_*`` settings, isolated from the shared
-    ``business_agent_semantic_*`` fields that the mail module and the supervisor answer
-    chain still consume. Legacy per-chain cliproxy models also stay unchanged. Kimi visual
-    reads use ``agent_model_routing.kimi_model``.
-    """
+    """Resolve the three semantic group agents' primary model route."""
 
     if settings.generic_runtime and adapter.role == "generic":
         from . import agent_model_routing as routing
@@ -360,12 +352,9 @@ def semantic_group_model_config(
             gateway_base_url=settings.supervisor_cliproxy_base_url,
             gateway_api_key=settings.supervisor_cliproxy_api_key,
         )
-        visual_provider = "cliproxy" if target.via_gateway else "kimi"  # “kimi”就是国内直连的那种发法，哪家都一样
         return SemanticModelConfig(
             base_url=target.base_url, api_key=target.api_key,
             primary_model=target.model, visual_model=settings.resolved_agent_visual_model if target.via_gateway else target.model,
-            visual_provider=visual_provider, visual_base_url=target.base_url,
-            visual_api_key=target.api_key, visual_region_tools_enabled=target.via_gateway,
             reasoning_effort=settings.business_agent_semantic_reasoning_effort if routing.model_spec(target.model).efforts else "",
             image_detail="high",
             timeout_seconds=settings.business_agent_semantic_request_timeout_seconds,
@@ -384,65 +373,17 @@ def semantic_group_model_config(
             category="runtime_configuration",
             retryable=False,
         )
-    visual_provider = str(
-        settings.business_agent_wechat_visual_provider or ""
-    ).strip().casefold()
-    if visual_provider not in {"cliproxy", "kimi"}:
-        raise SemanticGroupRuntimeError(
-            f"semantic_visual_provider_invalid:{adapter.role}:"
-            f"{visual_provider}",
-            category="runtime_configuration",
-            retryable=False,
-        )
     cliproxy_base_url = str(
         getattr(settings, f"{prefix}_cliproxy_base_url")
     ).strip()
     cliproxy_api_key = str(
         getattr(settings, f"{prefix}_cliproxy_api_key") or ""
     ).strip()
-    if visual_provider == "kimi":
-        visual_api_key = str(settings.kimi_code_api_key or "").strip()
-        if not visual_api_key:
-            raise SemanticGroupRuntimeError(
-                f"semantic_visual_kimi_key_missing:{adapter.role}",
-                category="runtime_configuration",
-                retryable=False,
-            )
-        visual_model = kimi_model()
-        visual_base_url = str(
-            settings.kimi_code_base_url or ""
-        ).strip()
-        fallback_enabled = bool(
-            settings.business_agent_wechat_visual_fallback_enabled
-        )
-    else:
-        visual_api_key = cliproxy_api_key
-        visual_model = settings.resolved_agent_visual_model
-        visual_base_url = cliproxy_base_url
-        fallback_enabled = False
     return SemanticModelConfig(
         base_url=cliproxy_base_url,
         api_key=cliproxy_api_key,
         primary_model=settings.agent_model,
-        visual_model=visual_model,
-        visual_provider=visual_provider,
-        visual_base_url=visual_base_url,
-        visual_api_key=visual_api_key,
-        visual_region_tools_enabled=(visual_provider == "cliproxy"),
-        visual_fallback_provider=(
-            "cliproxy" if fallback_enabled else None
-        ),
-        visual_fallback_base_url=(
-            cliproxy_base_url if fallback_enabled else None
-        ),
-        visual_fallback_api_key=(
-            cliproxy_api_key if fallback_enabled else None
-        ),
-        visual_fallback_model=(
-            settings.resolved_agent_visual_model
-            if fallback_enabled
-            else None
-        ),
+        visual_model=settings.resolved_agent_visual_model,
         reasoning_effort=str(
             settings.business_agent_semantic_reasoning_effort
         ).strip(),
@@ -1115,20 +1056,15 @@ def _review_partition_results_payload(
     return {key: results} if key is not None else {}
 
 
+def _failure_payload(category, reason, refs, retryable):
+    return {"category": category, "reason": reason, "source_refs": list(refs), "retryable": retryable,
+            "failure_fingerprint": _failure_fingerprint(category=category, reason=reason, source_refs=refs)}
+
+
 def _compile_failure_payload(
     failure: SemanticCandidateFailure | SemanticExecutionFailure,
 ) -> dict[str, Any]:
-    payload = {
-        "category": failure.category,
-        "reason": failure.reason,
-        "source_refs": list(failure.source_refs),
-        "retryable": failure.retryable,
-        "failure_fingerprint": _failure_fingerprint(
-            category=failure.category,
-            reason=failure.reason,
-            source_refs=failure.source_refs,
-        ),
-    }
+    payload = _failure_payload(failure.category, failure.reason, failure.source_refs, failure.retryable)
     detail = getattr(failure, "detail", None)
     if detail:
         payload["detail"] = detail
@@ -1209,60 +1145,54 @@ class _GroupPreparation:
             source_role=self.adapter.role, visual_view_dir=self.artifact_dir / "sdk-preview-visual-views",
             check_candidates=self.check_candidates, group_title=self.group_title)
         return InferenceCheckpoint(inference, {}, inference.model_call_count)
-    async def check_candidates(self, semantic_payload, tool_bundle):
-        """读单交单时按下面 compile 同一套步骤（读确定性上下文、编译）试整理，返回整理不过的候选（#3668）。
+    async def _prepare(self, payload, catalog):
+        # 试交和正式交单都要见到最新的主档和关联。输入、上下文、来源全部没变才复用编译结果。
+        try:
+            context = await close_deterministic_business_context(
+                self.db, agent_name=self.adapter.agent_name, semantic_payload=payload, source_catalog=catalog,
+                source_scope=" / ".join(self.adapter.runtime_spec.group_names))
+        finally:
+            await self.db.rollback()
+        failures = tuple(SemanticCandidateFailure(candidate_ref=ref, source_refs=f.source_refs, category=f.category,
+                         reason=f.reason, retryable=f.retryable) for f in context.failures for ref in f.candidate_refs)
+        failed = {f.candidate_ref for f in failures}
+        selected = {**payload, "candidates": [item for item in payload.get("candidates") or []
+                    if not isinstance(item, dict) or str(item.get("candidate_ref") or "") not in failed]}
+        merged = merge_deterministic_context_results(context)
+        inputs = (selected, merged.tool_bundle, catalog)
+        previous = getattr(self, "_trial", None)
+        if previous and inputs == previous[0]:
+            catalog.update(deepcopy(previous[1]))
+            compiled = previous[2]
+        else:
+            original = deepcopy(inputs) if catalog is not self.source_catalog else None
+            compiled = compile_semantic_candidate_payload(require_visual_identity_evidence=False,
+                agent_name=self.adapter.agent_name, semantic_payload=deepcopy(selected), source_catalog=catalog,
+                tool_bundle=deepcopy(merged.tool_bundle))
+            if original:
+                self._trial = (original, deepcopy(catalog), compiled)
+        return selected, merged, compiled, (*failures, *compiled.failures)
 
-        只给读单退回模型改用，不留结果、不改写账判断；正式整理照旧在读单结束后跑。来源目录拷一份用，编译会往里写。"""
-        from copy import deepcopy
+    async def check_candidates(self, semantic_payload, tool_bundle):
         catalog = deepcopy(self.source_catalog)
         prepared = semantic_preparation().prepare_checkpoint_payload(
             semantic_payload, agent_name=self.adapter.agent_name, source_catalog=catalog)
-        try:
-            context = await close_deterministic_business_context(
-                self.db, agent_name=self.adapter.agent_name, semantic_payload=prepared, source_catalog=catalog,
-                source_scope=" / ".join(self.adapter.runtime_spec.group_names))
-        finally:
-            await self.db.rollback()  # 不占着读事务等模型
-        context_failed = {ref for failure in context.failures for ref in failure.candidate_refs}
-        for_compile = {**prepared, "candidates": [
-            candidate for candidate in prepared.get("candidates") or []
-            if not isinstance(candidate, dict) or str(candidate.get("candidate_ref") or "") not in context_failed]}
-        compiled = compile_semantic_candidate_payload(
-            require_visual_identity_evidence=False, agent_name=self.adapter.agent_name, semantic_payload=for_compile,
-            source_catalog=catalog,
-            tool_bundle=context.tool_bundle)
-        # 编译过了的再按负责方预览只预览一遍，读法类错因一并退回模型（#3992）。
-        owner_failures = await owner_preview_feedback(self.db, compiled.compiled)
-        return [*(SemanticCandidateFailure(candidate_ref=ref, source_refs=failure.source_refs, category=failure.category,
-                                           reason=failure.reason, retryable=failure.retryable)
-                  for failure in context.failures for ref in failure.candidate_refs), *compiled.failures, *owner_failures]
+        _, _, result, failures = await self._prepare(prepared, catalog)
+        return [*failures, *await owner_preview_feedback(self.db, result.compiled)]
+
     def failure(self, exc, manifest):
         wrapped = _wrap_cluster_failure(exc, source_refs=manifest.source_refs if manifest is not None else ())
-        return {"category": wrapped.category, "reason": str(wrapped), "source_refs": list(wrapped.source_refs), "retryable": wrapped.retryable,
-            "failure_fingerprint": _failure_fingerprint(category=wrapped.category, reason=str(wrapped), source_refs=wrapped.source_refs)}
+        return _failure_payload(wrapped.category, str(wrapped), wrapped.source_refs, wrapped.retryable)
+
     def sanitize(self, checkpoint, manifest):
-        inference=checkpoint.value
-        adapter=self.adapter
-        source_catalog=self.source_catalog
-        semantic_candidates = semantic_preparation().prepare_checkpoint_payload(
-            inference.semantic_candidates,
-            agent_name=adapter.agent_name,
-            source_catalog=source_catalog,
-        )
+        inference = checkpoint.value
+        prepare = semantic_preparation().prepare_checkpoint_payload
+        options = {"agent_name": self.adapter.agent_name, "source_catalog": self.source_catalog}
+        semantic_candidates = prepare(inference.semantic_candidates, **options)
         sanitized_window_results = [
-            {
-                **dict(window_result),
-                "semantic_candidates": semantic_preparation().prepare_checkpoint_payload(
-                    window_result.get("semantic_candidates") or {},
-                    agent_name=adapter.agent_name,
-                    source_catalog=source_catalog,
-                    window_result=True,
-                ),
-            }
-            for window_result in inference.window_results
+            {**window, "semantic_candidates": prepare(window.get("semantic_candidates") or {}, window_result=True, **options)}
+            for window in inference.window_results
         ]
-        self.semantic_candidates=semantic_candidates
-        self.sanitized_window_results=sanitized_window_results
         return InferenceCheckpoint(inference, {"inference_model": inference.model, "inference_runtime_version": inference.runtime_version,
             "inference_tool_trace": inference.tool_bundle, "semantic_candidates": semantic_candidates,
             "processed_part_refs": list(inference.processed_part_refs), "window_results": sanitized_window_results,
@@ -1270,55 +1200,11 @@ class _GroupPreparation:
             "historical_context_groups": list(inference.historical_context_groups),
             "prior_context": self.prior_context.audit_payload() if self.prior_context is not None else getattr(self, "prior_context_audit", None)}, checkpoint.model_call_count)
     async def compile(self, checkpoint):
-        db=self.db
-        adapter=self.adapter
-        manifest=self.manifest
-        source_catalog=self.source_catalog
-        model_config=self.model_config
-        artifact_dir=self.artifact_dir
-        business_date=manifest.business_date
-        inference=checkpoint.value
-        semantic_candidates=self.semantic_candidates
-        sanitized_window_results=self.sanitized_window_results
-        prior_context=self.prior_context
-        deterministic_context = await close_deterministic_business_context(
-            db,
-            agent_name=adapter.agent_name,
-            semantic_payload=semantic_candidates,
-            source_catalog=source_catalog,
-            source_scope=" / ".join(adapter.runtime_spec.group_names),
-        )
-        await db.rollback()
-        context_failures = tuple(
-            SemanticCandidateFailure(
-                candidate_ref=candidate_ref,
-                source_refs=failure.source_refs,
-                category=failure.category,
-                reason=failure.reason,
-                retryable=failure.retryable,
-            )
-            for failure in deterministic_context.failures
-            for candidate_ref in failure.candidate_refs
-        )
-        context_failed_candidate_refs = {failure.candidate_ref for failure in context_failures}
-        semantic_candidates_for_final_compile = {
-            **semantic_candidates,
-            "candidates": [
-                candidate
-                for candidate in semantic_candidates.get("candidates") or []
-                if not isinstance(candidate, dict)
-                or str(candidate.get("candidate_ref") or "") not in context_failed_candidate_refs
-            ],
-        }
-        merged_context = merge_deterministic_context_results(deterministic_context)
-        final_compile = compile_semantic_candidate_payload(
-            require_visual_identity_evidence=False,
-            agent_name=adapter.agent_name,
-            semantic_payload=semantic_candidates_for_final_compile,
-            source_catalog=source_catalog,
-            tool_bundle=merged_context.tool_bundle,
-        )
-        compile_failures = (*context_failures, *final_compile.failures)
+        db, adapter, source_catalog = self.db, self.adapter, self.source_catalog
+        business_date, inference = self.manifest.business_date, checkpoint.value
+        semantic_candidates_for_final_compile, merged_context, final_compile, compile_failures = await self._prepare(
+            checkpoint.updates["semantic_candidates"], source_catalog)
+        self._trial = None
         runnable_compiled = final_compile.compiled
         semantic_policy = compiler_policy().semantic
         correction_compile = (
@@ -1333,35 +1219,19 @@ class _GroupPreparation:
             else SemanticCorrectionCompileResult(candidates=(), failures=())
         )
         if correction_compile.candidates:
-            retained_candidates = tuple(
-                candidate
-                for candidate in runnable_compiled.candidates
-                if candidate.candidate_ref not in correction_compile.absorbed_candidate_refs
-            )
-            correction_covered_refs = {
-                source_ref
-                for candidate in correction_compile.candidates
-                for source_ref in candidate.source_refs
-            }
-            runnable_compiled = CompiledBatchV1(
-                candidates=(
-                    *retained_candidates,
-                    *correction_compile.candidates,
-                ),
-                covered_source_refs=tuple(
-                    sorted(
-                        set(runnable_compiled.covered_source_refs)
-                        | correction_covered_refs
-                    )
-                ),
-                non_business_source_refs=tuple(sorted(set(runnable_compiled.non_business_source_refs))),
-                source_retry_refs=runnable_compiled.source_retry_refs,
-            )
+            added = correction_compile.candidates
+            retained = (c for c in runnable_compiled.candidates if c.candidate_ref not in correction_compile.absorbed_candidate_refs)
+            refs = set(runnable_compiled.covered_source_refs) | {ref for c in added for ref in c.source_refs}
+            runnable_compiled = replace(runnable_compiled, candidates=(*retained, *added), covered_source_refs=tuple(sorted(refs)))
         combined_usage = {
             key: int(inference.usage.get(key) or 0)
             for key in ("input_tokens", "output_tokens", "cached_tokens")
         }
-        return PreparedBatch(SimpleNamespace(runnable_compiled=runnable_compiled, semantic_candidates_for_final_compile=semantic_candidates_for_final_compile, merged_context=merged_context, combined_usage=combined_usage, compile_failures=compile_failures, correction_compile=correction_compile, final_compile=final_compile, inference=inference, semantic_candidates=semantic_candidates, sanitized_window_results=sanitized_window_results, prior_context=prior_context))
+        return PreparedBatch(SimpleNamespace(
+            runnable_compiled=runnable_compiled, selected=semantic_candidates_for_final_compile,
+            merged_context=merged_context, usage=combined_usage, compile_failures=compile_failures,
+            corrections=correction_compile.failures, checkpoint=checkpoint))
+
 
 async def _project_group_source_failure(db, source_ids, failure):
     if not failure.get("retryable"):
@@ -1397,24 +1267,10 @@ class _GroupConsumer:
         await _project_group_source_failure(self.db, self.source_ids, failure)
     async def consume(self, prepared, claim):
         self.claim=claim
-        runnable_compiled=prepared.value.runnable_compiled
-        semantic_candidates_for_final_compile=prepared.value.semantic_candidates_for_final_compile
-        merged_context=prepared.value.merged_context
-        combined_usage=prepared.value.combined_usage
-        compile_failures=prepared.value.compile_failures
-        correction_compile=prepared.value.correction_compile
-        final_compile=prepared.value.final_compile
-        inference=prepared.value.inference
-        semantic_candidates=prepared.value.semantic_candidates
-        sanitized_window_results=prepared.value.sanitized_window_results
-        prior_context=prepared.value.prior_context
-        db=self.preparation.db
-        adapter=self.preparation.adapter
-        manifest=self.preparation.manifest
-        source_catalog=self.preparation.source_catalog
-        model_config=self.preparation.model_config
-        artifact_dir=self.preparation.artifact_dir
-        business_date=manifest.business_date
+        batch, prep = prepared.value, self.preparation
+        inference, audit = batch.checkpoint.value, batch.checkpoint.updates
+        runnable_compiled, merged_context = batch.runnable_compiled, batch.merged_context
+        db, adapter, manifest, source_catalog = self.db, prep.adapter, prep.manifest, prep.source_catalog
         dependencies = same_batch_dependencies(runnable_compiled)
         refreshed_context_calls = 0
         current_tool_bundle = merged_context.tool_bundle
@@ -1424,8 +1280,7 @@ class _GroupConsumer:
             # Do not rerun inference or the preparation method
             # (which releases read transactions). These reads must see the
             # preceding verified Owner effects in this very transaction.
-            from copy import deepcopy
-            selected = deepcopy(semantic_candidates_for_final_compile)
+            selected = deepcopy(batch.selected)
             selected["candidates"] = [raw for raw in selected.get("candidates") or []
                                       if raw.get("candidate_ref") == candidate.candidate_ref]
             fresh = await close_deterministic_business_context(
@@ -1443,16 +1298,19 @@ class _GroupConsumer:
                                  if not (r.get("binding_origin") == "server_deterministic"
                                          and candidate.candidate_ref in (r.get("candidate_refs") or []))]
             bundle["results"].extend((fresh.tool_bundle or {}).get("results") or [])
+            if bundle == current_tool_bundle:
+                return candidate, fresh.context_call_count
             refreshed = compile_semantic_candidate_payload(
                 require_visual_identity_evidence=False,
                 agent_name=adapter.agent_name,
-                semantic_payload=semantic_candidates_for_final_compile,
+                semantic_payload=batch.selected,
                 source_catalog=source_catalog, tool_bundle=bundle,
+                refresh_ref=candidate.candidate_ref, previous=runnable_compiled.candidates,
             )
             matching = next((c for c in refreshed.compiled.candidates
                              if c.candidate_ref == candidate.candidate_ref), None)
             if matching is None:
-                raise SemanticInferenceError(refreshed.failures[0].reason,
+                raise SemanticInferenceError(refreshed.failures[0].reason if refreshed.failures else "relation_candidate_missing",
                     category="candidate_contract_or_compile", retryable=False,
                     source_refs=candidate.source_refs)
             current_tool_bundle = bundle
@@ -1462,7 +1320,7 @@ class _GroupConsumer:
             ref for failure in inference.technical_failures
             for ref in failure.get("source_refs") or ()
         } | {
-            ref for failure in (*compile_failures, *correction_compile.failures)
+            ref for failure in (*batch.compile_failures, *batch.corrections)
             for ref in failure.source_refs
         }
         async with adapter.runtime_spec.write_lock:
@@ -1480,101 +1338,34 @@ class _GroupConsumer:
                     }
                     if self.preparation.scoped_sources is not None else None
                 ),
-                semantic_payload=semantic_candidates_for_final_compile,
+                semantic_payload=batch.selected,
                 tool_bundle=merged_context.tool_bundle,
                 model=inference.model,
-                usage=combined_usage,
+                usage=batch.usage,
                 model_call_count=inference.model_call_count,
                 context_call_count=(
                     inference.context_call_count
                     + merged_context.context_call_count
                 ),
             )
-        inference_failures = []
-        for raw_failure in inference.technical_failures:
-            source_refs = tuple(
-                str(item)
-                for item in raw_failure.get("source_refs") or []
-            )
-            category = str(
-                raw_failure.get("category")
-                or "semantic_window"
-            )
-            reason = str(
-                raw_failure.get("reason")
-                or "semantic_window_technical_failure"
-            )
-            inference_failures.append(
-                {
-                    **dict(raw_failure),
-                    "category": category,
-                    "reason": reason,
-                    "source_refs": list(source_refs),
-                    "retryable": bool(
-                        raw_failure.get("retryable")
-                    ),
-                    "failure_fingerprint": _failure_fingerprint(
-                        category=category,
-                        reason=reason,
-                        source_refs=source_refs,
-                    ),
-                }
-            )
-        failures = [
-            *inference_failures,
-            *[_compile_failure_payload(item) for item in compile_failures],
-            *[
-                _compile_failure_payload(item)
-                for item in correction_compile.failures
-            ],
-            *[_compile_failure_payload(item) for item in coordinated.failures],
-        ]
-        compiled_failure_refs = {
-            source_ref
-            for item in inference_failures
-            for source_ref in item["source_refs"]
-        } | {
-            source_ref
-            for item in compile_failures
-            for source_ref in item.source_refs
-        }
-        for source_ref in sorted(
-            set(final_compile.compiled.source_retry_refs)
-            - compiled_failure_refs
-        ):
-            failures.append(
-                {
-                    "category": "source_coverage_uncompiled",
-                    "reason": "semantic_source_observed_without_compiled_candidate",
-                    "source_refs": [source_ref],
-                    "retryable": False,
-                    "failure_fingerprint": _failure_fingerprint(
-                        category="source_coverage_uncompiled",
-                        reason=(
-                            "semantic_source_observed_without_compiled_candidate"
-                        ),
-                        source_refs=(source_ref,),
-                    ),
-                }
-            )
+        failures = []
+        for raw in inference.technical_failures:
+            refs = tuple(map(str, raw.get("source_refs") or ()))
+            category = str(raw.get("category") or "semantic_window")
+            reason = str(raw.get("reason") or "semantic_window_technical_failure")
+            failures.append({**raw, **_failure_payload(category, reason, refs, bool(raw.get("retryable")))})
+        failures.extend(map(_compile_failure_payload, batch.compile_failures))
+        compiled_failure_refs = {ref for item in failures for ref in item["source_refs"]}
+        failures.extend(map(_compile_failure_payload, (*batch.corrections, *coordinated.failures)))
+        for ref in sorted(set(runnable_compiled.source_retry_refs) - compiled_failure_refs):
+            failures.append(_failure_payload("source_coverage_uncompiled",
+                "semantic_source_observed_without_compiled_candidate", (ref,), False))
         review_source_refs = {
             source_ref
             for item in coordinated.executions
             if item.action == "review"
             for source_ref in item.candidate.source_refs
         }
-        prior_context_audit = (
-            prior_context.audit_payload()
-            if prior_context is not None
-            else (
-                dict(self.claim.reused_result.get("prior_context") or {})
-                if isinstance(self.claim.reused_result, dict)
-                and isinstance(
-                    self.claim.reused_result.get("prior_context"), dict
-                )
-                else None
-            )
-        )
         output = {
             "runtime_version": SEMANTIC_RUNTIME_VERSION,
             "manifest_hash": manifest.manifest_hash,
@@ -1587,21 +1378,8 @@ class _GroupConsumer:
                     claim, "reuse_source_cluster_id", None
                 ),
             },
-            "inference_model": inference.model,
-            "inference_runtime_version": inference.runtime_version,
-            "stage_results": list(inference.stage_results),
-            "inference_failures": list(inference.technical_failures),
-            "semantic_candidates": semantic_candidates,
-            "historical_context_groups": list(
-                inference.historical_context_groups
-            ),
-            "prior_context": prior_context_audit,
+            **audit,
             "tool_bundle": current_tool_bundle,
-            **(
-                {"inference_tool_trace": inference.tool_bundle}
-                if inference.tool_bundle is not None
-                else {}
-            ),
             "compiled": [
                 next((e.candidate for e in coordinated.executions
                       if e.candidate.candidate_ref == item.candidate_ref
@@ -1626,20 +1404,18 @@ class _GroupConsumer:
             "technical_failures": failures,
             "source_retry_refs": [],
             "source_quarantined_refs": [],
-            "usage": combined_usage,
+            "usage": batch.usage,
             "model_call_count": inference.model_call_count,
             "context_call_count": (
                 inference.context_call_count
                 + merged_context.context_call_count
                 + refreshed_context_calls
             ),
-            "processed_part_refs": list(inference.processed_part_refs),
-            "window_results": sanitized_window_results,
         }
-        if self.preparation.use_sdk:
-            output["inference_tool_trace"] = inference.tool_bundle
+        if not self.preparation.use_sdk and inference.tool_bundle is None:
+            output.pop("inference_tool_trace", None)
         self.coordinated=coordinated
-        return PendingSourceCommit(SourceCoverageOutcome(semantic_candidates, tuple(inference.processed_part_refs), tuple(failures), tuple(review_source_refs)), output)
+        return PendingSourceCommit(SourceCoverageOutcome(audit["semantic_candidates"], tuple(inference.processed_part_refs), tuple(failures), tuple(review_source_refs)), output)
     async def project_pending(self, pending):
         db=self.db
         source_ids=self.source_ids

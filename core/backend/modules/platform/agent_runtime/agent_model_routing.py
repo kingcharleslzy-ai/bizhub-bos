@@ -130,6 +130,8 @@ MODELS: tuple[ModelSpec, ...] = (
               efforts=_GPT_EFFORTS, per_use=True),
     ModelSpec("deepseek-v4-flash", "DeepSeek V4 Flash", "deepseek", ("国内高速", "工具调用"), False,
               efforts=_DEEPSEEK_EFFORTS, chinese_reasoning=True),
+    ModelSpec("deepseek-flash", "DeepSeek V4.1 Flash", "deepseek", ("多模态认图", "国内高速", "工具调用"), True,
+              efforts=_DEEPSEEK_EFFORTS),
     ModelSpec("deepseek-v4-pro", "DeepSeek V4 Pro", "deepseek", ("深度推理", "国内直连", "工具调用"), False,
               efforts=_DEEPSEEK_EFFORTS, chinese_reasoning=True),
     # Kimi 排第一的就是默认型号（所有者 12-28：“其他正在用 kimi 的模型的地方 也换成 3.2 flash”，#5181），换代只改这一行。
@@ -301,7 +303,7 @@ ASSISTANT_ID = "assistant:"  # 老板自己加的助手（账本里的官方助�
 AGENT_ROUTES: tuple[AgentRouteSpec, ...] = (
     AgentRouteSpec("supervisor", "总管", False, True, _ALL_CHANNELS),
     # 走外部命令行工具时，模型由那个工具自己的配置定，在页面上换了不起作用，所以不给换。
-    # 值班台要自己对原图，只给会看图的型号；DeepSeek 看不了图，单子停着也没人看得出为什么（#4823）。
+    # 值班台要自己对原图，只给会看图的型号；看不了图的（如 DeepSeek V4 Pro）接上，单子停着也没人看得出为什么（#4823）。
     AgentRouteSpec("duty-desk", "值班台", True, True, _ALL_CHANNELS, switchable=settings.duty_desk_track != "acp_cli"),
     AgentRouteSpec("director", "值班总监问答助手", False, True, _ALL_CHANNELS),
     AgentRouteSpec("director-brief", "简报", False, False, ("us_gateway", "gemini", "deepseek")),
@@ -309,8 +311,7 @@ AGENT_ROUTES: tuple[AgentRouteSpec, ...] = (
       for reader in settings.agent_team_readers),
     *(() if any(r.get("agent_id") == GENERIC_READER for r in settings.agent_team_readers)
       else (AgentRouteSpec(GENERIC_READER, "读单助手", True, True, _ALL_CHANNELS),)),
-    # 看图复核的发送口只接美国网关和 Kimi 两种。
-    AgentRouteSpec("visual-verifier", "复核", True, False, ("us_gateway", "gemini", "kimi")),
+    AgentRouteSpec("visual-verifier", "复核", True, False, _ALL_CHANNELS),
     # 办公归档在后台主机发起、正式机代发：此前设 switchable=False（只跟主模型走、无后备），12-07 后台主机两次因单槽主通道偶发拥堵
     # 无后备直接整轮崩溃退出；按所有者 12-07 拍板（owner-decisions 第十二节）一并放开主备切换并默认以官方按量通道应急兜底。
     AgentRouteSpec("office-archive", "档案", False, False, ("us_gateway", "gemini")),
@@ -382,13 +383,10 @@ def default_route(agent_id: str) -> tuple[str, str | None]:
         if channel_configured("deepseek"):
             return DEFAULT_SUPERVISOR_DEEPSEEK_MODEL, None
         return settings.resolved_agent_visual_model, None
-    if agent_id == "visual-verifier":
-        if settings.business_agent_wechat_visual_provider == "kimi":
-            return kimi_model(), (
-                settings.resolved_agent_visual_model if settings.business_agent_wechat_visual_fallback_enabled else None)
-        primary = settings.resolved_agent_visual_model
-        return primary, _emergency_gateway_fallback(primary)
-    primary = settings.agent_model
+    primary = settings.resolved_agent_visual_model if agent_id == "visual-verifier" else settings.agent_model
+    if agent_id == "visual-verifier" and channel_of(primary) in GATEWAY_CHANNELS and channel_configured("kimi"):
+        # 复核要另一家独立再读一遍，同一个型号重读容易错在同一处；主力留着作后备。
+        return kimi_model(), primary if channel_configured("us_gateway") else None
     if not channel_configured(channel_of(primary)):
         if channel_configured("kimi"):
             return kimi_model(), None
@@ -1083,46 +1081,21 @@ async def routed_sdk_model_binding(*, agent_id: str, model_config: Any, deadline
                            model_api=primary.model_api)
 
 
-def routed_visual_model_config(model_config: Any, *, agent_id: str = "visual-verifier") -> Any:
-    """看图复核按调度换主备（只认美国网关和 Kimi 两种发送口）；默认后备亦一并注入。"""
+def send_to_target(to: RouteTarget, *, reasoning_effort: str | None = None, **options: Any) -> Any:
+    """往一个连接器发一次单轮请求：各家的思考档位、看不看图、回答格式的差别都在这里抹平。"""
+    from .model_client import ModelCallError, call_model
 
-    route = effective_route(agent_id)
-    if route["effort_customized"] and hasattr(model_config, "reasoning_effort"):
-        model_config = replace(model_config, reasoning_effort=effort_for(
-            route["primary_model"] if route["models_customized"] else getattr(model_config, "model", None),
-            route["reasoning_effort"]) or model_config.reasoning_effort)
-    if not route["models_customized"] and not route["fallback_model"]:
-        return model_config
-    if str(getattr(model_config, "provider", "cliproxy")) == "cliproxy":
-        gateway = (model_config.base_url, model_config.api_key)
-    else:
-        gateway = (settings.supervisor_cliproxy_base_url, settings.supervisor_cliproxy_api_key)
-
-    def provider_fields(model_id: str | None) -> tuple[str | None, str | None, str | None, str | None]:
-        if not model_id:
-            return None, None, None, None
-        target = route_target(model_id, gateway_base_url=gateway[0], gateway_api_key=gateway[1])
-        provider = "cliproxy" if target.via_gateway else "kimi" if target.channel_id == "kimi" else None
-        if provider is None:
-            raise AgentRouteError("看图复核只能用美国网关或 Kimi 的模型")
-        return provider, target.base_url, target.api_key, target.model
-
-    fallback_provider, fallback_base_url, fallback_api_key, fallback_model = provider_fields(route["fallback_model"])
-    if not route["models_customized"]:
-        if getattr(model_config, "fallback_model", None):
-            return model_config
-        return replace(
-            model_config,
-            fallback_provider=fallback_provider,
-            fallback_base_url=fallback_base_url,
-            fallback_api_key=fallback_api_key,
-            fallback_model=fallback_model,
-        )
-    provider, base_url, api_key, model = provider_fields(route["primary_model"])
-    return replace(model_config, provider=provider, base_url=base_url, api_key=api_key, model=model,
-                   region_tools_enabled=provider == "cliproxy" and bool(getattr(model_config, "region_tools_enabled", True)),
-                   fallback_provider=fallback_provider, fallback_base_url=fallback_base_url,
-                   fallback_api_key=fallback_api_key, fallback_model=fallback_model)
+    effort, extra = _sdk_effort_params(to.model, to.model_api, reasoning_effort, None)
+    if options.get("image_paths") and not model_spec(to.model).vision:
+        raise ModelCallError("model_vision_not_supported", category="runtime_configuration")
+    if to.channel_id in {"deepseek", "other"} and (wanted := options.get("text_format")):
+        # DeepSeek 官方只写了认 json_object，别家认不认 json_schema 说不准，都用通用的；格式改在提示里说，不说它就自己起栏名。
+        options["text_format"] = {"type": "json_object"}
+        if wanted.get("schema"):
+            options["instructions"] = (f"{options.get('instructions') or ''}\n只回一个 JSON 对象，照这份 JSON Schema："
+                                       f"{json.dumps(wanted['schema'], ensure_ascii=False)}")
+    return call_model(model=to.model, base_url=to.base_url, api_key=to.api_key, model_api=to.model_api,
+                      reasoning_effort=effort, extra_body=extra, **options)
 
 
 def call_routed_model(agent_id: str, *, base_url: str = "", api_key: str = "", model: str | None = None,
@@ -1133,7 +1106,7 @@ def call_routed_model(agent_id: str, *, base_url: str = "", api_key: str = "", m
     ``gateway_only``：票据归类、办公归档按 JSON Schema 严格输出，只认网关模型；页面上给这位助手选了国内模型
     （读单能用）时，这里照旧用调用方的型号。录单预填两边都能用，传 False。
     """
-    from .model_client import ModelCallError, call_model
+    from .model_client import ModelCallError
 
     gateway = {"gateway_base_url": base_url or settings.supervisor_cliproxy_base_url,
                "gateway_api_key": api_key or settings.supervisor_cliproxy_api_key}
@@ -1150,14 +1123,7 @@ def call_routed_model(agent_id: str, *, base_url: str = "", api_key: str = "", m
     labels = {"agent_id": agent_id, **(metadata or {}), "route_agent_id": agent_id}
 
     def send(to: RouteTarget) -> Any:
-        options = dict(kwargs)
-        effort, extra = _sdk_effort_params(to.model, to.model_api, reasoning_effort, None)
-        if options.get("image_paths") and not model_spec(to.model).vision:
-            raise ModelCallError("model_vision_not_supported", category="runtime_configuration")
-        if to.channel_id in {"deepseek", "other"} and options.get("text_format"):
-            options["text_format"] = {"type": "json_object"}     # DeepSeek 不认 json_schema；别家认不认说不准，都用通用的
-        return call_model(model=to.model, base_url=to.base_url, api_key=to.api_key, model_api=to.model_api,
-                          reasoning_effort=effort, extra_body=extra, metadata=labels, **options)
+        return send_to_target(to, reasoning_effort=reasoning_effort, metadata=labels, **kwargs)
 
     try:
         return send(target)

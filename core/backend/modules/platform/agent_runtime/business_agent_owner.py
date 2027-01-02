@@ -8,14 +8,16 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from functools import wraps
 import hashlib
+from inspect import isawaitable
 import json
-import logging
+from types import MappingProxyType
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.config import settings
+from backend.kernel.runtime.public import document_choices
 from backend.kernel.runtime.public import DocumentKernelError, TradeMasterDataError, acting_agent, ledger_read_round
 from backend.modules.platform.agent_attention.public import attention_policy
 from backend.modules.platform.operations.public import LedgerQuestion
@@ -40,6 +42,7 @@ from .business_agent_registry import (
     review_partition_scope,
     is_owner_answerable_review_field,
     read_materialized_field_value,
+    record_names,
     stable_json,
 )
 from .agent_host import get_business_write_owner, installed_agent_host
@@ -47,11 +50,14 @@ from .trade_ledger_apply_service import apply_trade_ledger_result
 from .business_agent_existing_document_match import (
     CONFLICT_RISK_CODE,
     ZERO_WRITE_OUTCOMES,
-    match_existing_document,
+    evidence_identity,
+    read_document_evidence,
 )
 from .owner_threshold_defaults import NO_WRITE_RIGHT, confirms_first
 from .read_decision_store import DecisionRecord, get_decision, list_decisions
 
+# 两种税票：同一批里排最后记，更正时改原来那张。
+INVOICE_RECORDS = ("issued_invoice", "received_invoice")
 
 RETIRED_MODEL_COMMAND_KEYS = {
     "business_outcome",
@@ -189,52 +195,6 @@ class OwnerReadbackV1:
 
 def _hash(value: Any) -> str:
     return hashlib.sha256(stable_json(value).encode("utf-8")).hexdigest()
-
-
-def _json_diff(
-    expected: Any,
-    actual: Any,
-    *,
-    path: str = "$",
-    limit: int = 20,
-) -> list[dict[str, Any]]:
-    """Leaf-level expected/actual differences, capped for failure logs."""
-
-    if isinstance(expected, dict) and isinstance(actual, dict):
-        diffs: list[dict[str, Any]] = []
-        for key in sorted(set(expected) | set(actual), key=str):
-            diffs.extend(
-                _json_diff(
-                    expected.get(key),
-                    actual.get(key),
-                    path=f"{path}.{key}",
-                    limit=limit - len(diffs),
-                )
-            )
-            if len(diffs) >= limit:
-                break
-        return diffs
-    if (
-        isinstance(expected, list)
-        and isinstance(actual, list)
-        and len(expected) == len(actual)
-    ):
-        diffs = []
-        for index, (left, right) in enumerate(zip(expected, actual)):
-            diffs.extend(
-                _json_diff(
-                    left,
-                    right,
-                    path=f"{path}[{index}]",
-                    limit=limit - len(diffs),
-                )
-            )
-            if len(diffs) >= limit:
-                break
-        return diffs
-    if stable_json(expected) == stable_json(actual) or limit <= 0:
-        return []
-    return [{"path": path, "expected": expected, "actual": actual}]
 
 
 def _retired_keys(value: Any, *, path: str = "$") -> list[str]:
@@ -377,7 +337,7 @@ def _owner_answerable_risks(
 ) -> tuple[dict[str, Any], ...]:
     """Every Owner preview risk lands on a field the Owner can formally answer.
 
-    Live 2026-10-27..30 (wechat 20009/20044): host relation projection and
+    Host relation projection and
     Owner error mapping produced ``linked_formal_record`` / missing fields that
     the record type cannot answer, so the whole window was quarantined and the
     shipment never recorded. Such a risk moves to the record's registered facts
@@ -757,9 +717,30 @@ async def _normalize_owner_command(
         and not (_human_confirmed(command) and isinstance(payload.get("owner_context"), dict)
                  and not payload["owner_context"].get("recheck"))  # 没核成的（如没认出是哪一家），答了再核一遍
     ):
-        source_files =[item for source in command.get("evidence", {}).get("source_catalog", {}).values()
-                        for item in source.get("source_files", [])]
-        context = await spec.owner_case_context_reader(db, payload=payload, source_files=source_files)
+        from .original_source_read import statement_choice, statement_originals, statement_parts
+
+        recheck = _overridden(command, "human_override", "agent_correction", "source_correction")
+        if recheck:
+            from backend.modules.platform.operations.public import ErpClient, LedgerUnavailable
+
+            # 选页与整件选择只在这里投影为部件。即使只改了别的来源，也须按现有身份重取。
+            choices = payload.get(statement_choice(spec.facts_schema["properties"]))
+            selected = None if choices is None else {s["part_ref"] if isinstance(s, dict) else s for s in choices}
+            source_files = []
+            if selected is None or selected:
+                try:
+                    erp = ErpClient.from_settings()
+                    try:
+                        source_files = [{**f, "content": raw} async for f, raw in statement_originals(erp, command, selected=selected)]
+                    finally:
+                        await erp.close()
+                except LedgerUnavailable:
+                    pass  # 下游按未取得的所选部件留待核
+        else:
+            source_files = [file for _, _, file in statement_parts(command)]
+        catalog = command.get("evidence", {}).get("source_catalog") or {}
+        context = await spec.owner_case_context_reader(db, payload=payload, source_files=source_files,
+                                                       source_catalog=catalog, recheck=recheck)
         payload["owner_context"] = context
         normalization_risks.extend(_risk(code=risk["code"], field=risk.get("field"),
             detail=risk["detail"], source_refs=list(candidate.source_refs),
@@ -832,7 +813,7 @@ def _result_is_duplicate(
         return True
     if str(result.get("decision") or "").strip() == "same_source":
         return True
-    # 库存写口回“新记 0、没变 N、什么都没发”就是账上已有。为什么不分类型：退货入库不写 duplicate，记过的一直被当成“还能写”（21090）。
+    # 库存写口回“新记 0、没变 N、什么都没发”就是账上已有。为什么不分类型：退货入库不写 duplicate，记过的一直被当成“还能写”。
     stock = result.get("inventory_stock") or {}
     return bool(not result.get("created") and stock.get("unchanged", 0) > 0
                 and (record_type == "material_inventory_event" or not stock.get("requests")))
@@ -881,10 +862,10 @@ def _result_blocking_detail(result: dict[str, Any]) -> str | None:
             return value
     # Row-level Owner rejections (e.g. a sales return whose weight disagrees
     # with the prior sale, or a crystal already returned) are business
-    # reasons; dropping them turned live wechat 19999/20000 into a technical
+    # reasons. Dropping them turns a business rejection into a technical
     # ``owner_preview_no_effect`` failure instead of a Review.  Rows the Owner
     # skipped with a stated reason are the same kind of business result
-    # (live wechat 20436/20619: every row skipped, the source was isolated).
+    # even when every row was skipped.
     reasons = [
         str(row.get("reason") if isinstance(row, dict) else row or "").strip()
         for row in _owner_row_outcomes(result)
@@ -916,49 +897,178 @@ def _result_blocking_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
 # 同一次读出来的几笔、正在办的那一笔、这一轮刚写成的（{来源键: 回执}）。写入口只拿到自己那一笔，“账上记过没有”要几笔一起对（#4985）。
 READ_TOGETHER: ContextVar[tuple[CompiledCandidateV1, ...]] = ContextVar("read_together", default=())
 _BOOKING: ContextVar[tuple[Any, CompiledCandidateV1, dict[str, Any]] | None] = ContextVar("booking", default=None)
+_REVIEWED: ContextVar[set[tuple[str, str]] | None] = ContextVar("reviewed_documents", default=None)
 _JUST_BOOKED: ContextVar[dict[str, Any]] = ContextVar("just_booked", default={})
 
 
-async def read_together(message: Any, *, record_type: str, own: dict[str, Any], shape: Any, beside: str = "", **content: Any) -> dict[str, Any]:
+def _originals(command, lines, index, doctype):
+    """一条读数能拆成几张，原单只随它指到的明细走。整条只成一张时也接旧的无行号引用。"""
+    from .business_agent_registry import MATERIALIZED_FIELD_SEGMENT_RE
+
+    found = {}
+    for entry in command.get("formal_context") or ():
+        refs = entry.get("formal_refs") or {}
+        paths = refs.items() if isinstance(refs, dict) else (("", value) for value in refs)
+        for path, ref in paths:
+            if not ref.startswith(doctype + ":"):
+                continue
+            head = MATERIALIZED_FIELD_SEGMENT_RE.fullmatch(path.partition(".")[0])
+            at = head["index"] if head and head["name"] in ("entries", "lines") else None
+            matches = [0] if len(lines) == 1 else [i for i, line in enumerate(lines) if at is not None and int(at) in line.get("at", ())]
+            if len(matches) != 1 or ref in found and found[ref] != matches[0]:
+                raise LedgerQuestion({"kind": "changed", "names": [], "other": False, "numbered": False,
+                    "fact": "这次报了几张单，分不清提到的原单是哪几行的。", "then": "请核对原件，按各行指明原单再办。"}, rows=lines)
+            found[ref] = matches[0]
+    return sorted(ref for ref, owner in found.items() if owner == index)
+
+
+def _payment_row(row, command):
+    from .source_time_policy import payment_facts
+
+    details = payment_facts(command["payload"], (command.get("evidence") or {}).get("deterministic_normalizations") or ())
+    return {**row, **details}
+
+
+def _payment_slots(batch, key, command, previous, booked, lines):
+    """旧卡编号仍指向原问题。改答后用原编译的业务事实重认各笔，不能按 #2 这样的次序分配回执（#5281）。"""
+    from .business_agent_typed_command_compiler import _identity_payload
+
+    group = {k: command if k == key else item for k, item in batch if item.get("record_type") == command["record_type"]
+             and set(item["source_refs"]) == set(command["source_refs"])}
+    if len(group) < 2 or key not in group:
+        return
+    spec = get_runtime_record_spec(command["record_type"])
+    if not spec or "paid_earlier" not in spec.facts_schema.get("properties", {}):
+        return
+
+    def facts(item):
+        identity = _identity_payload(spec, facts=item["payload"], source_refs=tuple(item["source_refs"]), canonical_numbers=True)
+        identity["formal_refs"] = _originals(item, [{}], 0, "Payment Entry")
+        return _payment_row(identity, item)
+
+    def unclear():
+        raise LedgerQuestion({"kind": "changed", "names": [], "other": False, "numbered": False,
+            "fact": "同一来源有几笔收付款，分不清各自的原单和回执。", "then": "请核对每笔的原单、款日或流水号再办。"}, rows=lines)
+
+    # 只有业务事实本来就唯一的键能直接用刚办好的回执。老的序号键须回到已核实的原命令。
+    repeated = {k.partition("#")[0] for k in group if "#" in k}
+    receipts = {}
+    for k, decision in previous:
+        receipt = decision.get("readback") or {}
+        if k not in group or not receipt.get("verified") or not (name := (receipt.get("owner_result") or {}).get("payment_ref")):
+            continue
+        original = decision.get("owner_command")
+        if not original:
+            unclear()
+        booked.pop(k, None)
+        receipts[name] = facts(original)
+        # 旧卡的同批快照在答复之前。另一张卡已核准办结的补充事实也要带回，不能只刷新眼前一笔。
+        if k != key and _human_confirmed(original) and original.get("source_key") == k:
+            group[k] = original
+    identities = {k: facts(item) for k, item in group.items()}
+    if list(identities.values()).count(identities[key]) != 1:
+        unclear()
+    for k in group:
+        if k.partition("#")[0] in repeated:
+            booked.pop(k, None)
+    for name, was in receipts.items():
+        matches = [slot for slot, now in identities.items() if now == was]
+        if len(matches) != 1 or booked.get(matches[0], name) != name:
+            unclear()
+        booked[matches[0]] = name
+    batch[:] = [(k, group.get(k, item)) for k, item in batch]
+
+
+async def read_together(message: Any, *, record_type: str, doctype: str = "", own: dict[str, Any] | list[dict[str, Any]], shape: Any, index: int = 0, beside: str = "", asker: str = "", **content: Any) -> dict[str, Any]:
     """问账本“这笔记过没有”（扩展包 ``same_one``）时要带的：``rows`` 同一次读出来的同类几笔、``index`` 是哪一笔；``distinct_from`` 有人答过不是哪几张
-    （答的时候数不一样的不算，``content``）；``redo`` 有人叫它重记；``correct`` 人要更正的那张。``own`` 是这一笔，别的几笔用 ``shape`` 从读数里取，回 None 的不算。``beside`` 一起摆的另一种：钱有单独一条收款的、有写在货单上当场收的。两张货单各收各的，都记；一条收款、一张当场收钱的单，多半是拍了单子又跟一句“收现金 200”，标出来由账本去问（#5072）。"""
+    （答的时候数不一样的不算，``content``）；``redo`` 有人叫它重记；``correct`` 人要更正的那张。``own`` 是这一笔，别的几笔用 ``shape`` 从读数里取，回 None 的不算；一条读数里报了几家采购的，``own`` 和 ``shape`` 都给一串，``index`` 是正在记的第几家。``beside`` 一起摆的另一种：钱有单独一条收款的、有写在货单上当场收的。两张货单各收各的，都记；一条收款、一张当场收钱的单，多半是拍了单子又跟一句“收现金 200”，标出来由账本去问（#5072）。
+    ``asker`` 是谁读出来的那种单子（群里报的发货是一整批的那种），人答过的话记在它名下。"""
+    from erpnext_apps.bizhub_erp.bizhub_erp.same_one import resolved_answers
     from .answered_review_execution_service import distinct_answers
     from .business_agent_decision_v2_service import decision_row_payload
     from .source_cluster_store import source_history
 
-    denied = {str(name) for answer in await distinct_answers(record_type, int(message.id))
-              if all(answer.get(key) in (None, value) for key, value in content.items())
-              for key in ("candidate_ids", "recorded", "voided", "orders", "billed") for name in answer.get(key) or ()}
-    if (booking := _BOOKING.get()) is None:
-        return {"rows": [{**own, "messages": [str(message.id)]}], "index": 0, "distinct_from": sorted(denied), "redo": False, "correct": None}
+    booking = _BOOKING.get()
+    lines = [own] if isinstance(own, dict) else list(own)
+    current = lines[index] = dict(lines[index])
+    # 行定位只在一张读数实际拆成多组时才要带给答复。一组多行也仍是一张（#5281）。
+    if len(lines) == 1:
+        current.pop("at", None)
+    if booking:
+        current["source_key"] = booking[1].source_key
+    if doctype and booking:
+        if doctype == "Payment Entry":
+            from .trade_ledger_apply_shared import resolve_message_business_date
+            current = lines[index] = _payment_row(current, booking[2])
+            if message_day := resolve_message_business_date(message):
+                current["message_date"] = message_day.isoformat()
+        if refs := _originals(booking[2], lines, index, doctype):
+            current["formal_refs"] = refs
+
+    def applies(answer):
+        if answer.get("doctype") and "distinct_from" in answer:
+            return False  # 旧卡冲突号曾直接当排除号保存，无法证明当时允许另记，重新核（#5281）。
+        if not all(answer.get(key) in (None, value) for key, value in content.items()):
+            return False
+        # 同源、同金额或同货量不是同一问。答复要能还原到原来的那笔和候选，不能拿甲的“另一笔”排掉乙的原单。
+        if asked := answer.get("rows"):
+            return len(asked) == 1 and all(asked[0].get(k) == current.get(k) for k in (
+                "source_key", "at", "party", "day", "number", "waybill", "shipment_markers", "against", "amount", "goods", "formal_refs", "paid_earlier", "original", "payment_date"))
+        return not (doctype and booking and any(answer.get(k) for k in ("same_as", "recorded", "candidate_ids", "distinct_from", "voided")))
+
+    # 同一来源同一行按新到旧认每个候选。重问后改答“另一张”，不能还要求命中那张；反过来也一样（#5281）。
+    answers = await distinct_answers(asker or record_type, int(message.id))
+    same, denied = resolved_answers(answer for answer in answers if not answer.get("evidence_only") and applies(answer))
+    if booking and doctype and any(answer.get("evidence_only") for answer in answers):
+        identity = evidence_identity(booking[1].record_type, booking[2])
+        _, excluded = resolved_answers(answer for answer in answers if answer.get("evidence_only") and answer.get("goods") == identity)
+        denied.update(ref.partition(":")[2] for ref in excluded if ref.startswith(doctype + ":"))
+    same_as = same.get("same_as", "")
+    if booking is None:
+        return {"rows": [{**line, "messages": [str(message.id)]} for line in lines], "index": index, "distinct_from": sorted(denied), "same_as": same_as, "redo": False, "correct": None}
     db, candidate, command = booking
+    own = lines
+    # 同批快照、旧回执和答复必须认同一组类型名。原来的来源键照用，不能按序号重配。
+    kinds = record_names(record_type)
+    adjacent = record_names(beside) if beside else []
     batch = [(candidate.source_key if item.candidate_ref == candidate.candidate_ref else item.source_key, item.command) for item in READ_TOGETHER.get()
-             if item.effect == "write" and (item.record_type == beside or item.record_type == record_type and {*item.source_refs} & {*candidate.source_refs})]
+             if item.effect == "write" and (item.record_type in adjacent or item.record_type in kinds and {*item.source_refs} & {*candidate.source_refs})]
     for _member, cluster in [] if candidate.source_key in dict(batch) else await source_history(
             source_refs=[f"wechat:{message.id}"], blobs=("result_json",)):  # 人在卡上点的只有这一笔：同批的几笔从读完存下的那份里取
         batch = [(item["source_key"], item["command"]) for item in json.loads(cluster.result_json or "{}").get("compiled") or ()
-                 if item["record_type"] in (record_type, beside) and item["effect"] == "write"]
+                 if item["record_type"] in (*kinds, *adjacent) and item["effect"] == "write"]
         if candidate.source_key in dict(batch):
             break
-    booked, earlier = {}, await list_decisions(source_keys={candidate.source_key, *dict(batch)}, record_types=[record_type, beside], state="consumed")
-    for key, written in [*((row.source_key, (decision_row_payload(row).get("readback") or {}).get("owner_result") or {}) for row in earlier), *_JUST_BOOKED.get().items()]:
-        booked[key] = written.get("payment_ref") or written.get("cash_ref" if beside else "erp_docname") or booked.get(key)
+    booked, earlier = {}, await list_decisions(source_keys={candidate.source_key, *dict(batch)}, record_types=[*kinds, *adjacent], state="consumed")
+    previous = [(row.source_key, decision_row_payload(row)) for row in earlier]
+    for key, written in [*((k, (decision.get("readback") or {}).get("owner_result") or {}) for k, decision in previous), *_JUST_BOOKED.get().items()]:
+        booked[key] = written.get("payment_ref") or written.get("cash_ref" if beside else "erp_docname") or written.get("document_id") or booked.get(key)  # 订单早先回的是 document_id
+    if doctype == "Payment Entry" and not current.get("number") and candidate.source_key in dict(batch):
+        _payment_slots(batch, candidate.source_key, command, previous, booked, lines)
     rows, mine = [], {*map(str, command["source_message_ids"])}
     for key, said in batch if candidate.source_key in dict(batch) else [(candidate.source_key, command)]:
         other = bool(beside) and ("lines" in said["payload"]) != ("lines" in command["payload"])
         if (other or mine & {*map(str, said["source_message_ids"])}) and (line := own if key == candidate.source_key else shape(said["payload"])) is not None:
+            line = await line if isawaitable(line) else line
+            lines = [line] if isinstance(line, dict) else line
+            if doctype == "Payment Entry" and key != candidate.source_key and not other:
+                lines = [_payment_row(line, said) for line in lines]
             if key == candidate.source_key:
-                index = len(rows)
+                at = len(rows) + index
             elif not other and beside and booked.get(key) and "lines" in command["payload"]:
                 denied.add(booked[key])
-            rows.append({"doc": booked.get(key), "beside": other, **line, "messages": [*map(str, said["source_message_ids"])]})
+            rows += [{"doc": booked.get(key) if len(lines) == 1 else None, "beside": other, **line, "messages": [*map(str, said["source_message_ids"])]} for line in lines]
     clicked = await _fresh_human_confirmation(db, candidate=candidate, command=command, confirmed=_overridden(command, "human_override", "source_correction"))
     try:
         hinted = (json.loads(message.parsed_data_json or "{}").get("reprocess_audit") or {}).get("owner_hint")
     except (AttributeError, ValueError):
         hinted = None
-    return {"rows": rows, "index": index, "distinct_from": sorted(denied), "redo": bool(clicked or hinted),
-            "correct": await _corrected_ledger_document(db, candidate=candidate, command=command) if clicked else None}
+    # 已确认是另一笔、或这张原件按行拆了几笔，不把整条消息认作一张改单。
+    if (reviewed := _REVIEWED.get()) and (denied or len(own) > 1):
+        reviewed.difference_update({pair for pair in reviewed if (not doctype or pair[0] == doctype)
+                                    and (pair[1] in denied or len(own) > 1)})
+    return {"rows": rows, "index": at, "distinct_from": sorted(denied), "same_as": same_as, "fills": same.get("fills"), "redo": bool(clicked or hinted),
+            "correct": await _corrected_ledger_document(db, candidate=candidate, command=command, exclude=denied) if clicked and len(own) == 1 else None}
 
 
 async def paid_in_batch() -> bool:
@@ -1066,7 +1176,7 @@ async def _invoke_writer(
     fresh_confirmation = await _fresh_human_confirmation(
         db, candidate=candidate, command=command, confirmed=human_override or source_correction
     )
-    if record_type == "procurement_invoice" and fresh_confirmation:
+    if record_type in INVOICE_RECORDS and fresh_confirmation:
         amends = await _corrected_ledger_document(db, candidate=candidate, command=command)
         if amends:
             payload = {**payload, "amends_ledger_document": amends}
@@ -1159,16 +1269,6 @@ async def _invoke_writer(
             ),
             **scope_options,
         )
-    if record_type == "procurement_payment_evidence":
-        return await policy.apply_procurement_payment_evidence_payload(
-            payload=payload,
-            message=message,
-            db=db,
-            source_kind="review_approved" if human_override or source_correction else "trade_ledger_agent",
-            human_confirmed=human_override or source_correction,
-            source_correction=source_correction,
-            confirmed_correction=fresh_confirmation,
-        )
     if record_type in policy.TRADE_ADAPTER_RECORD_TYPES:
         return await policy.apply_trade_record(
             record_type=record_type,
@@ -1199,6 +1299,7 @@ async def _invoke_writer(
                if "owner_semantic_version" in command else {}),
         semantic_observations=True,
         confirmed_correction=fresh_confirmation,
+        human_confirmed=_human_confirmed(command),
         owner_confirmation=_verified_answer_owner_confirmation(command) if record_type in _warehouse_event_types(policy) else None,
     )
 
@@ -1217,7 +1318,24 @@ async def _processing_fresh_confirmation(
 
 
 @_asks
-async def _simulate_writer(
+async def _simulate_writer(db, *, candidate, command):
+    from backend.modules.platform.operations.public import document_changes
+
+    reviewed = await _reviewed_documents(db, candidate, command) if _overridden(command, "human_override", "source_correction") else set()
+    token = _REVIEWED.set(reviewed)
+    try:
+        with document_changes() as plans:
+            result = await _preview_writer(db, candidate=candidate, command=command)
+    finally:
+        _REVIEWED.reset(token)
+    if plans:
+        result = {**result, "document_changes": plans}
+    if reviewed:
+        result = {**result, "reviewed_documents": sorted(f"{kind}:{name}" for kind, name in reviewed)}
+    return result
+
+
+async def _preview_writer(
     db: AsyncSession,
     *,
     candidate: CompiledCandidateV1,
@@ -1347,29 +1465,6 @@ async def _simulate_writer(
                 db, candidate=candidate, command=command, confirmed=_human_confirmed(command)
             ),
         )
-    if candidate.record_type == "procurement_invoice":
-        confirmed = await _fresh_human_confirmation(
-            db, candidate=candidate, command=command, confirmed=_human_confirmed(command)
-        )
-        payload = deepcopy(command["payload"])
-        # 预览和写入指同一张原票（见 _corrected_ledger_document）。
-        if confirmed and (amends := await _corrected_ledger_document(db, candidate=candidate, command=command)):
-            payload["amends_ledger_document"] = amends
-        return await policy.preview_procurement_invoice_payload(
-            payload=payload,
-            message=await _wechat_message(db, command),
-            db=db,
-            source_kind="business_agent_semantic_v1",
-            confirmed_correction=confirmed,
-        )
-    if candidate.record_type == "procurement_payment_evidence":
-        return await policy.preview_procurement_payment_evidence_payload(
-            payload=deepcopy(command["payload"]),
-            message=await _wechat_message(db, command),
-            db=db,
-            human_confirmed=_human_confirmed(command),
-            source_correction=_overridden(command, "source_correction"),
-        )
     if candidate.record_type in _warehouse_event_types(policy):
         return await policy.preview_warehouse_event_payload(
             record_type=candidate.record_type,
@@ -1404,18 +1499,23 @@ async def _simulate_writer(
             db, policy, command, command["payload"], await _wechat_message(db, command), dry_run=True,
         )
     # 其余类型：预览就是登记的写入口本身带“只预览”（写入口没声明只预览的照旧报技术错误）。
+    payload = deepcopy(command["payload"])
+    confirmed = await _fresh_human_confirmation(db, candidate=candidate, command=command, confirmed=_human_confirmed(command))
+    # 预览和写入指同一张原票（见 _corrected_ledger_document）。
+    if candidate.record_type in INVOICE_RECORDS and confirmed and (
+            amends := await _corrected_ledger_document(db, candidate=candidate, command=command)):
+        payload["amends_ledger_document"] = amends
     try:
         return await apply_trade_ledger_result(
             record_type=candidate.record_type,
-            payload=deepcopy(command["payload"]),
+            payload=payload,
             message=await _wechat_message(db, command),
             db=db,
             source_kind="business_agent_semantic_v1",
             dry_run=True,
             semantic_observations=True,
-            confirmed_correction=await _fresh_human_confirmation(
-                db, candidate=candidate, command=command, confirmed=_human_confirmed(command)
-            ),
+            confirmed_correction=confirmed,
+            human_confirmed=_human_confirmed(command),
         )
     except ValueError as exc:
         if str(exc).startswith("trade_handler_query_only_unsupported:"):
@@ -1460,39 +1560,65 @@ def _material_move_args(policy: Any, command: dict[str, Any], payload: dict[str,
     }
 
 
-async def _corrected_ledger_document(
-    db: AsyncSession,
-    *,
-    candidate: CompiledCandidateV1,
-    command: dict[str, Any],
-) -> str | None:
-    """人工确认的更正改的是哪张已记的单：按更正链指明的原决定（来源更正的原决定号，或复核答复的原命令号对应的
-    已办决定）读它当时回读核实的单号。
-
-    为什么（C211a，#3760）：票号读错、人工改正后按新票号查不到原票，写口会另开一张，错号票和它的分配仍有效。
-    原票只能由更正链按决定号指明，不按往来方、金额或消息内容猜；原决定没写成单、没核实回读就不指，照常按票号认。"""
-
+async def _reviewed_documents(db, candidate, command):
+    """只认核实过的同一笔写账回执。提到的订单、退货原单和同消息里的别笔都不当成要改的单。"""
+    from backend.modules.platform.operations.public import ErpClient, current_amendment
     from .business_agent_decision_v2_service import decision_row_payload
+    from .business_agent_owner_execution import _filter_submitted_source_reference_documents
 
-    evidence = command.get("evidence") if isinstance(command.get("evidence"), dict) else {}
-    for key in ("source_correction", "human_override"):
-        override = evidence.get(key)
-        if not isinstance(override, dict):
+    evidence = command.get("evidence") or {}
+    override = evidence.get("source_correction") or evidence.get("human_override") or {}
+    authority = override.get("original_authority") or {}
+    decision_id = authority.get("decision_id") or authority.get("original_decision_id")
+    original_hash = override.get("original_command_hash")
+    original = (await get_decision(str(decision_id)) if decision_id else
+                await _prior_consumed_decision(db, candidate=candidate, command_hash=original_hash) if original_hash else None)
+    kinds = record_names(candidate.record_type)
+    # 工作台补审核单的键含审核单号，与最初读单不同。只取完全同一组原件、同一类的已核实写账回执。
+    workbench = candidate.source_key.startswith("manual-workbench:")
+    if original and original.state == "consumed" and original.action == "write":
+        decisions = [original]
+    else:
+        where = (dict(source_kind="wechat", source_ids=command["source_message_ids"]) if workbench
+                 else dict(source_key=candidate.source_key))
+        decisions = await list_decisions(**where, record_types=list(kinds), state="consumed", action="write")
+    pairs = set()
+    for decision in decisions:
+        if decision.record_type not in kinds:
             continue
-        authority = override.get("original_authority") if isinstance(override.get("original_authority"), dict) else {}
-        decision_id = str(authority.get("decision_id") or authority.get("original_decision_id") or "")
-        original_hash = str(override.get("original_command_hash") or "")
-        decision = (await get_decision(decision_id) if decision_id
-                    else await _prior_consumed_decision(db, candidate=candidate, command_hash=original_hash)
-                    if original_hash else None)
-        if decision is None or decision.state != "consumed" or decision.record_type != candidate.record_type:
+        saved = decision_row_payload(decision)
+        if workbench and set((saved.get("owner_command") or {}).get("source_refs", ())) != set(candidate.source_refs):
             continue
-        readback = decision_row_payload(decision).get("readback") or {}
-        written = (readback.get("owner_result") or {}) if readback.get("verified") is True else {}
-        name = written.get("ledger_document") or written.get("payment_ref")
-        if name:
-            return str(name)
-    return None
+        readback = saved.get("readback") or {}
+        if readback.get("verified") is not True:
+            continue
+        written = readback.get("owner_result") or {}
+        kind = written.get("erp_doctype") or ("VAT Invoice" if candidate.record_type in INVOICE_RECORDS else None)
+        if written.get("payment_ref") and not written.get("erp_docname"):
+            pairs.add(("Payment Entry", written["payment_ref"]))
+        elif kind and (name := written.get("erp_docname") or written.get("ledger_document")):
+            pairs.add((kind, name))
+        pairs.update(("Delivery Note", name) for name in written.get("delivery_notes") or ())
+        pairs.update((dt, name) for dt, name in written.get("erp_documents") or ())
+    active = set(await _filter_submitted_source_reference_documents(sorted(pairs)))
+    # 回执可能仍写的是修订前的号。纯作废可重记，修订过的必须锁当前单，多条后继由翻号入口拒绝。
+    if pairs - active:
+        erp = ErpClient.from_settings()
+        try:
+            for kind, name in sorted(pairs - active):
+                if latest := await current_amendment(erp, (kind,), name, allow_void=True):
+                    active.add(latest)
+        finally:
+            await erp.close()
+    return active
+
+
+async def _corrected_ledger_document(db, *, candidate, command, exclude=()):
+    reviewed = _REVIEWED.get()
+    if reviewed is None:
+        reviewed = await _reviewed_documents(db, candidate, command)
+    names = {name for _, name in reviewed if name not in exclude}
+    return next(iter(names)) if len(names) == 1 else None
 
 
 async def _prior_consumed_decision(
@@ -1593,37 +1719,13 @@ def _formal_state_version(
     risks: tuple[dict[str, Any], ...],
     preview_result: dict[str, Any] | None,
 ) -> str:
-    stable_result = {
-        key: value
-        for key, value in (preview_result or {}).items()
-        if not key.endswith("_id")
-        and not key.endswith("_ids")
-        and key not in {"stock_ids"}
-    }
-    return _hash(
-        {
-            "command_hash": command["command_hash"],
-            "status": status,
-            "risks": risks,
-            "preview_result": stable_result,
-        }
-    )
+    stable_result = {key: value for key, value in (preview_result or {}).items() if not key.endswith(("_id", "_ids"))}
+    return _hash({"command_hash": command["command_hash"], "status": status, "risks": risks, "preview_result": stable_result})
 
 
-def _preview_token(
-    *,
-    command_hash: str,
-    formal_state_version: str,
-    status: str,
-) -> str:
-    return _hash(
-        {
-            "command_hash": command_hash,
-            "formal_state_version": formal_state_version,
-            "status": status,
-            "runtime_fingerprint": runtime_fingerprint(),
-        }
-    )
+def _preview_token(*, command_hash: str, formal_state_version: str, status: str) -> str:
+    return _hash({"command_hash": command_hash, "formal_state_version": formal_state_version,
+                  "status": status, "runtime_fingerprint": runtime_fingerprint()})
 
 
 def _normalized_owner_risks(
@@ -1637,14 +1739,46 @@ def _normalized_owner_risks(
     return risks
 
 
+async def _choice_scope(candidate, command):
+    from .answered_review_execution_service import distinct_answers, refused_answers
+    from .review_todo_store import list_reviews
+    from backend.modules.platform.agent_attention.public import read_resident_case
+
+    ids = frozenset(int(n) for n in command.get("source_message_ids") or () if str(n).isdigit())
+    answers = await distinct_answers(candidate.record_type, ids) if ids else []
+    previous = {item.source_key: _JUST_BOOKED.get()[item.source_key] for item in READ_TOGETHER.get()
+                if item.source_key in _JUST_BOOKED.get() and set(item.source_refs).intersection(candidate.source_refs)}
+    ignored = [answer for n in sorted(ids) for answer in await refused_answers(candidate.record_type, n)]
+    pending = await list_reviews("wechat", source_ids=sorted(ids), types=record_names(candidate.record_type),
+                                 statuses=["pending"], newest_first=True) if ids else ()
+    # 改答与只核过几个栏的答复也要作废旧分配，不取会随界面刷新的展示字段。
+    partial = []
+    for row in pending:
+        data = json.loads(row.suggested_data_json or "{}")
+        case = await read_resident_case(f"REV-{row.id}", scope="codex_patrol") or {}
+        partial.append((row.id, data.get("editable_owner_command"), data.get("minimum_edit_fields"),
+                        case.get("latest_answer"), case.get("answer_status")))
+    return _hash([command["command_hash"], candidate.command_hash, candidate.business_risks, answers, ignored, partial, previous])
+
+
 @ledger_read_round()
-async def preview_owner_command(
+async def preview_owner_command(db: AsyncSession, *, candidate: CompiledCandidateV1) -> OwnerPreviewV1:
+    choices = {}
+    token = document_choices.set(choices)
+    try:
+        return await _preview(db, candidate=candidate, choices=choices)
+    finally:
+        document_choices.reset(token)
+
+
+async def _preview(
     db: AsyncSession,
     *,
-    candidate: CompiledCandidateV1,
+    candidate: CompiledCandidateV1, choices,
 ) -> OwnerPreviewV1:
     policy = compiler_policy().owner
     command = await _normalize_owner_command(db, candidate=candidate)
+    source_scope = await _choice_scope(candidate, command)
     spec = get_runtime_record_spec(
         candidate.record_type,
         agent_name=candidate.agent_name,
@@ -1664,13 +1798,12 @@ async def preview_owner_command(
     material_source_unresolved = candidate.record_type == "material_inventory_event" and any(
         risk["code"] == "formal_relation_ambiguous" and risk.get("field") == "source_record_key" for risk in risks)
     before_match = stable_json({key: value for key, value in command.items() if key != "command_hash"})
-    # 单据层唯一执行点：补充证据挂原单 / 同源重处理已记录（零写入、关闭疑问）/
-    # 事实不同走更正。
+    # 收发货和订单连同缺开的票、当场收款一起核。已有货单或旧回执都不能替代本次履约预演。
     existing = (
-        await match_existing_document(
+        await read_document_evidence(
             db, candidate=candidate, command=command, risks=risks
         )
-        if candidate.effect == "write" and not material_source_unresolved
+        if candidate.effect == "write" and not spec.is_movement and not material_source_unresolved
         and not review_partition_scope(
             candidate.record_type, command, agent_name=candidate.agent_name
         )
@@ -1729,6 +1862,10 @@ async def preview_owner_command(
         status = "duplicate"
     elif risks:
         status = "blocked"
+        if candidate.effect == "write" and len(risks) == 1 and risks[0]["code"] == "source_text_conflict" and risks[0].get("field") == "paper_total":
+            # 读单说了是问合计的（没说问哪栏的，可能是日期、仓库、货品，得单独答），也当没标的走一遍（标了的不认往来方，直接试写会缺供应商）：写账程序问得出每行多少钱的，就问它那句，带上格子；读单说的接在后面（#5273）。
+            asked = next((risk for risk in (await preview_owner_command(db, candidate=replace(candidate, business_risks=()))).risks if isinstance(risk.get("observed_value"), dict) and risk["observed_value"].get("asks")), None)
+            risks = ({**asked, "observed_value": {**asked["observed_value"], "say": f"{asked['observed_value']['say']}。读单另外说：{str(risks[0].get('formal_context_summary') or '').partition('（核到 ')[0]}"}},) if asked else risks
     elif (
         is_semantic_agent_of_kind(candidate.agent_name, "mail")
         and candidate.record_type == "business_note"
@@ -1812,7 +1949,7 @@ async def preview_owner_command(
                     "mail_owner_blocked_without_answerable_risk_field:"
                     f"{candidate.record_type}:{mail_preview['detail']}"
                 )
-    elif not review_partition_scope(
+    elif not spec.is_movement and not review_partition_scope(
         candidate.record_type, command, agent_name=candidate.agent_name
     ) and (prior := await _prior_consumed_decision(
         db,
@@ -1953,11 +2090,6 @@ async def preview_owner_command(
                 )
                 if kernel_risk is not None:
                     mapped_risks = [kernel_risk]
-            if not mapped_risks and settings.generic_runtime and preview_result.get("refused"):
-                # 账本看过这笔、说了原因不收（如没设收款账户，417）：单是读对了的，停下来把那句话给人看，弄好再点；
-                # 以前算“没读成”，隔离重试，老板看不到原因（#4795 走查）。
-                mapped_risks = [_risk(code="confirm_before_write", field="notes", detail="", source_refs=list(candidate.source_refs),
-                                      observed_value={"say": f"这张读好了，还没记：{error.rstrip('。')}。弄好以后回来再点一次。"})]
             if not mapped_risks:
                 raise BusinessAgentOwnerTechnicalError(
                     f"owner_preview_unclassified_error:{error}"
@@ -2004,6 +2136,13 @@ async def preview_owner_command(
                 )
             risks = (mapped,)
             status = "blocked"
+    if status == "ready" and (anchors := (preview_result or {}).get("reviewed_documents")):
+        targets = {name for plan in preview_result.get("document_changes", ()) for name in plan["targets"]}
+        if len(anchors) != 1 or anchors[0] not in targets:
+            say = f"已入账的原单是{'、'.join(anchors)}。这次不能唯一对应到原单，请从单据更正入口核对办理，未另建单。"
+            risks = (_risk(code="formal_relation_ambiguous", field="notes", detail=say,
+                           source_refs=list(candidate.source_refs), observed_value={"say": say}),)
+            status = "blocked"
     if status == "ready" and ((unpriced := preview_result.get("look_first")) or confirms_first(candidate.record_type)) and (
             not _human_confirmed(command) or unpriced and not await _saw_price(candidate, command, unpriced)):
         # 单读好了、账也记得进，只是这种单拨成了先给人点一下，或者写入程序说有一处是账上补的、要人看过（look_first，如没写单价）：
@@ -2013,6 +2152,8 @@ async def preview_owner_command(
                        observed_value=preview_result.get("observed_value")),)
         status = "blocked"
     risks = _owner_answerable_risks(candidate=candidate, command=command, risks=risks)
+    if status in {"ready", "context_reconcile_ready"} and source_scope:
+        preview_result = {**(preview_result or {}), "document_choices": {"scope": source_scope, "found": choices}}
     state_version = _formal_state_version(
         command=command,
         status=status,
@@ -2206,39 +2347,36 @@ async def preview_consumed_decision_recovery(
     )
 
 
-async def _resend_waiting(db: AsyncSession, candidate: CompiledCandidateV1) -> None:
-    """这张单刚记上：早先说了付的是它、只能先留作预付的付款，拿存着的原话再送一次，由账本补挂过来（#5041）。为什么：合同在卡上答完才记上，
-    没有别处会再送那笔付款，应付就一直显示没付。先试算，认回的是原来那笔才送：作废过的不能又记出一笔。付款是记账员记的，答卡的人不一定有付款权限。"""
-    from .business_agent_owner_execution import _candidate_from_persisted_decision
-    for named in (*candidate.source_refs, *(ref.rpartition(":")[2] for ref in candidate.source_refs)):  # 读单写消息号，带不带前缀都有
-        for row in await list_decisions(record_type="procurement_payment_evidence", state="consumed", action="write", json_contains=f'"original":"{named}"'):
-            waiting, result = _candidate_from_persisted_decision(row), (json.loads(row.decision_json).get("readback") or {}).get("owner_result") or {}
-            with acting_agent("reader_agent"):
-                sent = await _simulate_writer(db, candidate=waiting, command=waiting.command)
-                if sent.get("payment_ref") == (result.get("payment_ref") or ""):
-                    sent = await _invoke_writer(db, candidate=waiting, command=waiting.command)
-            if error := _result_error(sent):
-                logging.getLogger(__name__).warning("早先留作预付的付款没补挂上 %s：%s", waiting.source_refs, error)
-
-
 async def apply_owner_command(
     db: AsyncSession,
     *,
     candidate: CompiledCandidateV1,
     preview: OwnerPreviewV1,
 ) -> OwnerApplyResultV1:
-    current = await preview_owner_command(db, candidate=candidate)
-    if (
-        current.preview_token != preview.preview_token
-        or current.command_hash != preview.command_hash
-    ):
-        raise BusinessAgentOwnerStateChanged(
-            "owner_state_changed_after_preview:"
-            f"command_hash={preview.command_hash}|{current.command_hash},"
-            f"formal_state_version={preview.formal_state_version}"
-            f"|{current.formal_state_version}",
-            risks=current.risks,
-        )
+    current = preview
+    saved = (current.preview_result or {}).get("document_choices") or {}
+    found = MappingProxyType(saved["found"]) if saved else None
+    if current.status in {"ready", "context_reconcile_ready"} and not current.readback_plan.get("authorized_consumed_decision_id"):
+        command = await _normalize_owner_command(db, candidate=candidate)
+        if (current.contract_fingerprint != runtime_fingerprint() or
+                current.preview_token != _preview_token(command_hash=current.command_hash, status=current.status,
+                                                        formal_state_version=current.formal_state_version) or
+                current.formal_state_version != _formal_state_version(command=current.normalized_command,
+                    status=current.status, risks=current.risks, preview_result=current.preview_result) or
+                saved.get("scope") != await _choice_scope(candidate, command)):
+            raise BusinessAgentOwnerStateChanged("owner_state_changed_after_preview:source_or_answers")
+        token = document_choices.set(found)
+        try:
+            if not any(c.get("result", {}).get("scope") for c in found.values()):
+                # 原生独立写口的版本仍由负责方预演验证。目录、退货案只验留存范围，不再认单。
+                probe = await _preview(db, candidate=candidate, choices=dict(found))
+                if probe.preview_token != current.preview_token:
+                    raise BusinessAgentOwnerStateChanged("owner_state_changed_after_preview:writer")
+            elif "catalog" in found:
+                await read_document_evidence(db, candidate=candidate, command=command,
+                                             risks=_normalized_owner_risks(candidate=candidate, command=command))
+        finally:
+            document_choices.reset(token)
     if current.status == "blocked":
         return OwnerApplyResultV1(
             schema_version="owner_apply_result.v1",
@@ -2259,12 +2397,14 @@ async def apply_owner_command(
 
     nested = await db.begin_nested()
     try:
-        result = await _invoke_writer(
-            db,
-            candidate=candidate,
-            command=current.normalized_command,
-        )
-        _JUST_BOOKED.set({**_JUST_BOOKED.get(), candidate.source_key: result})
+        from backend.modules.platform.operations.public import document_changes
+
+        token = document_choices.set(found)
+        try:
+            with document_changes((current.preview_result or {}).get("document_changes", [])):
+                result = await _invoke_writer(db, candidate=candidate, command=current.normalized_command)
+        finally:
+            document_choices.reset(token)
         await db.flush()
         error = _result_error(result)
         if error:
@@ -2331,10 +2471,6 @@ async def apply_owner_command(
         if nested.is_active:
             await nested.rollback()
         raise
-    try:
-        await _resend_waiting(db, candidate)
-    except Exception:  # 单子已经记上了，补挂没成只记日志：卡上显示失败，老板会再报一遍
-        logging.getLogger(__name__).exception("早先留作预付的付款没补挂上，刚记上的是 %s", candidate.source_refs)
     return OwnerApplyResultV1(
         schema_version="owner_apply_result.v1",
         status="applied",
@@ -2368,79 +2504,37 @@ async def readback_owner_apply(
     formal_probe: dict[str, Any]
     formal_verified: bool | None = None
     formal_mismatches: list[dict[str, Any]] = []
-    if (
-        is_semantic_agent_of_kind(candidate.agent_name, "mail")
-        and candidate.record_type == "business_note"
-    ):
+    if is_semantic_agent_of_kind(candidate.agent_name, "mail"):
         message = await _mail_message(db, preview.normalized_command)
-        post_apply_preview = await owner_policy.preview_mail_business_note_source_link(
-            db,
-            candidate=candidate,
-            command=preview.normalized_command,
-        )
-        owner_readback = apply_result.owner_result.get("readback")
-        source_state = {
-            "source_kind": "mail",
-            "message_id": message.id,
-            "status": message.status,
-            "review_status": message.review_status,
-        }
-        formal_probe = {
-            "strategy": "sales_return_case_source_link",
-            "status": (
-                post_apply_preview.get("status")
-                if post_apply_preview is not None
-                else None
-            ),
-            "return_case_id": apply_result.owner_result.get(
-                "return_case_id"
-            ),
-            "source_id": (
-                post_apply_preview.get("existing_source_id")
-                if post_apply_preview is not None
-                else None
-            ),
-            "source_link_command_hash": apply_result.owner_result.get(
-                "source_link_command_hash"
-            ),
-            "expected_tables": list(preview.expected_tables),
-        }
-        formal_verified = bool(
-            isinstance(owner_readback, dict)
-            and owner_readback.get("verified") is True
-            and post_apply_preview is not None
-            and post_apply_preview.get("status") == "duplicate"
-            and post_apply_preview.get("command_hash")
-            == apply_result.owner_result.get("source_link_command_hash")
-        )
-    elif is_semantic_agent_of_kind(candidate.agent_name, "mail") and apply_result.owner_result.get("native_mail"):
-        message = await _mail_message(db, preview.normalized_command)
-        evidence = await owner_policy.preview_mail_evidence_link(
-            db, message=message, record_type=candidate.record_type, command=preview.normalized_command,
-        )
-        targets = set(map(tuple, evidence.get("communication_targets") or ()))
-        expected = set(map(tuple, apply_result.owner_result.get("communication_targets") or ()))
-        name = evidence.get("communication")
-        # 回读看往来记录确实挂上了这次的单据；退货类邮件的预览总报“就绪”（交退货案再核一遍），不看预览状态。
-        formal_verified = bool(evidence.get("native_mail") and evidence["status"] in {"duplicate", "ready"}
-                               and name == apply_result.owner_result.get("communication")
-                               and expected and expected.issubset(targets))
+        result = apply_result.owner_result
         source_state = {"source_kind": "mail", "message_id": message.id, "status": message.status,
                         "review_status": message.review_status}
-        formal_probe = {"strategy": "erpnext_communication", "name": name, "references": sorted(targets),
-                        "status": "Linked" if formal_verified else evidence["status"]}
-    elif is_semantic_agent_of_kind(candidate.agent_name, "mail"):
-        # 邮件挂接只记在 ERPNext 往来记录上（老挂接表不再写）：不是往来记录挂接的结果，回读一律不通过。
-        message = await _mail_message(db, preview.normalized_command)
-        source_state = {
-            "source_kind": "mail",
-            "message_id": message.id,
-            "status": message.status,
-            "review_status": message.review_status,
-        }
-        formal_probe = {"strategy": "erpnext_communication", "name": None, "references": [],
-                        "status": "not_native_mail"}
-        formal_verified = False
+        if candidate.record_type == "business_note":
+            link = await owner_policy.preview_mail_business_note_source_link(
+                db, candidate=candidate, command=preview.normalized_command) or {}
+            receipt = result.get("readback")
+            formal_probe = {"strategy": "sales_return_case_source_link", "status": link.get("status"),
+                            "return_case_id": result.get("return_case_id"), "source_id": link.get("existing_source_id"),
+                            "source_link_command_hash": result.get("source_link_command_hash"),
+                            "expected_tables": list(preview.expected_tables)}
+            formal_verified = bool(isinstance(receipt, dict) and receipt.get("verified") is True
+                                   and link.get("status") == "duplicate"
+                                   and link.get("command_hash") == result.get("source_link_command_hash"))
+        elif result.get("native_mail"):
+            evidence = await owner_policy.preview_mail_evidence_link(
+                db, message=message, record_type=candidate.record_type, command=preview.normalized_command)
+            targets = set(map(tuple, evidence.get("communication_targets") or ()))
+            expected = set(map(tuple, result.get("communication_targets") or ()))
+            name = evidence.get("communication")
+            # 退货类邮件的预览总报就绪，必须核对实际挂接的往来记录和所有目标。
+            formal_verified = bool(evidence.get("native_mail") and evidence["status"] in {"duplicate", "ready"}
+                                   and name == result.get("communication") and expected and expected.issubset(targets))
+            formal_probe = {"strategy": "erpnext_communication", "name": name, "references": sorted(targets),
+                            "status": "Linked" if formal_verified else evidence["status"]}
+        else:
+            formal_probe = {"strategy": "erpnext_communication", "name": None, "references": [],
+                            "status": "not_native_mail"}
+            formal_verified = False
     else:
         message = await _wechat_message(db, preview.normalized_command)
         source_state = {
@@ -2498,61 +2592,14 @@ async def readback_owner_apply(
                 preview.expected_tables
             )
             formal_verified = bool(formal_probe.get("verified"))
-        elif apply_result.status == "applied" and (documents := await _submitted_documents(apply_result.owner_result)):
-            # 账本收下就回了单号，认单号，不再把整单重排一遍来比。为什么：重排答的是“现在还会不会这么写”，不是“写成了没有”，
-            # 单写对了也报“没读成”，值班台会照着再办一遍（21072 发货、20900 赠样、21090 退货）。
-            formal_probe = {"strategy": "ledger_receipt", "status": "duplicate", "command_hash": preview.command_hash,
-                            "documents": documents}
+        elif apply_result.status == "applied":
+            documents = await _submitted_documents(apply_result.owner_result, message.id, candidate.source_refs)
+            formal_verified = bool(documents)
+            formal_probe = {"strategy": "ledger_receipt", "status": "duplicate" if documents else "missing",
+                            "documents": documents, "command_hash": preview.command_hash}
         else:
-            post_apply_preview = await preview_owner_command(
-                db,
-                candidate=candidate,
-            )
-            formal_probe = {
-                "strategy": "owner_repreview",
-                "status": post_apply_preview.status,
-                "formal_state_version": (
-                    post_apply_preview.formal_state_version
-                ),
-                "command_hash": post_apply_preview.command_hash,
-                "expected_tables": list(
-                    post_apply_preview.expected_tables
-                ),
-                "preview_result": post_apply_preview.preview_result,
-            }
-            required_statuses = (
-                ("duplicate",)
-                if review_partition_scope(
-                    candidate.record_type,
-                    preview.normalized_command,
-                    agent_name=candidate.agent_name,
-                )
-                else _REPREVIEW_VERIFIED_STATUSES
-            )
-            if (
-                apply_result.status == "applied"
-                and post_apply_preview.status == "ready"
-                and candidate.record_type == "return_dispatch"
-                and not review_partition_scope(
-                    candidate.record_type,
-                    preview.normalized_command,
-                    agent_name=candidate.agent_name,
-                )
-            ):
-                applied_case_id = (apply_result.owner_result or {}).get("return_case_id")
-                repreview_case_id = (
-                    ((post_apply_preview.preview_result or {}).get("return_case_preview") or {})
-                    .get("preview")
-                    or {}
-                ).get("target_case_id")
-                if applied_case_id is not None and repreview_case_id == applied_case_id:
-                    formal_probe["return_case_id"] = applied_case_id
-                    required_statuses = (*required_statuses, "ready")
-            formal_mismatches = _repreview_readback_mismatches(
-                preview,
-                post_apply_preview,
-                required_statuses=required_statuses,
-            )
+            formal_verified = apply_result.status in {"duplicate", "context_only"} and preview.status == apply_result.status
+            formal_probe = {"strategy": "non_write", "status": apply_result.status}
     if formal_verified is False:
         formal_mismatches.append(
             {
@@ -2576,91 +2623,59 @@ async def readback_owner_apply(
     )
 
 
-# 写后回读严禁将未幂等落库的 "ready" / "context_reconcile_ready" 当成已验证通过（#4129）：
-# 仅认已落库幂等态（duplicate / context_only）。只有写入口没交回账本单号的（生长日报、报工这类）才走到重新预览。
-_REPREVIEW_VERIFIED_STATUSES = (
-    "duplicate",
-    "context_only",
-)
-
-
-async def _submitted_documents(owner_result: dict[str, Any]) -> list[str]:
-    """这次写成、账本上已提交的单号。库存写口交回的是写完按来源从账本重读、只留已提交的，不用再查；其余拿交回的单号现查一次。"""
-    if documents := (owner_result.get("inventory_stock") or {}).get("documents"):
-        return list(documents)
+async def _submitted_documents(result: dict[str, Any], message_id, source_refs) -> list[str]:
+    """按回执核完整集合。库存写口已回读，任务、生产和便笺不走提交态。缺一张都不能报成功。"""
+    from backend.modules.platform.operations.public import ErpClient
     from .business_agent_owner_execution import _filter_submitted_source_reference_documents
 
-    name = str(owner_result.get("erp_docname") or owner_result.get("payment_ref") or "").strip()
-    pairs = [(owner_result.get("erp_doctype") or "Payment Entry", name)] if name else []
-    return [name for _, name in await _filter_submitted_source_reference_documents(pairs)]
+    if case := result.get("return_case_id"):
+        receipt = result.get("readback") or {}
+        return [str(case)] if receipt.get("id") == case and any(
+            f"{row['source_channel']}:{row['source_id']}" in source_refs and str(row["source_id"]) == str(message_id)
+            for row in receipt.get("sources") or ()) else []
+    stock = result.get("inventory_stock") or {}
+    pairs = [tuple(pair) for pair in result.get("erp_documents") or stock.get("erp_documents") or ()]
+    if not pairs and (name := result.get("erp_docname") or result.get("payment_ref")):
+        pairs.append((result.get("erp_doctype") or "Payment Entry", name))
+    if not pairs:
+        return list(stock.get("documents") or ())
+    special = {"Processing Task", "Production Run", "Note", "ToDo"}
+    submitted = [pair for pair in pairs if pair[0] not in special]
+    if submitted != await _filter_submitted_source_reference_documents(submitted):
+        return []
+    if len(submitted) < len(pairs):
+        erp = ErpClient.from_settings()
+        try:
+            for kind, name in pairs:
+                if kind not in special:
+                    continue
+                doc = await erp.get(kind, name, live=True)
+                # 撤回计划必须读到已作废；仅补证据的日报仍保留前次工序的来源消息。
+                cancelled = kind == "Production Run" and name in result.get("cancelled_plans", ())
+                if not doc or (doc.get("docstatus") == 2) != cancelled or doc.get("voided") or doc.get("bizhub_office_voided"):
+                    return []
+                if kind == "Note" and (str(doc.get("bizhub_office_message")) != str(message_id)
+                        or str(doc.get("bizhub_office_date")) != result.get("business_date")):
+                    return []
+                if kind == "Production Run" and not result.get("plan_write") and name not in result.get("linked_runs", ()) and not any(
+                        not row.get("voided") and str(row.get("source_message")) == str(message_id) for row in doc.get("stages") or ()):
+                    return []
+                if (kind == "Processing Task" and doc.get("bizhub_source_key") not in result.get("task_keys", ())
+                        and doc.get("source_detail") != f"message:{message_id}"):
+                    return []
+        finally:
+            await erp.close()
+    return [name for _, name in pairs]
 
 
 def _apply_readback_mismatches(
     preview: OwnerPreviewV1,
     apply_result: OwnerApplyResultV1,
 ) -> list[dict[str, Any]]:
-    mismatches: list[dict[str, Any]] = []
-    if apply_result.command_hash != preview.command_hash:
-        mismatches.append(
-            {
-                "check": "apply_command_hash",
-                "expected": preview.command_hash,
-                "actual": apply_result.command_hash,
-            }
-        )
-    if apply_result.status not in {"applied", "duplicate", "context_only"}:
-        mismatches.append(
-            {
-                "check": "apply_status",
-                "expected": ["applied", "duplicate", "context_only"],
-                "actual": apply_result.status,
-            }
-        )
-    if apply_result.owner_result.get("error"):
-        mismatches.append(
-            {
-                "check": "owner_result_error",
-                "expected": None,
-                "actual": apply_result.owner_result.get("error"),
-            }
-        )
-    return mismatches
-
-
-def _repreview_readback_mismatches(
-    preview: OwnerPreviewV1,
-    repreview: OwnerPreviewV1,
-    *,
-    required_statuses: tuple[str, ...],
-) -> list[dict[str, Any]]:
-    mismatches: list[dict[str, Any]] = []
-    if repreview.status not in required_statuses:
-        mismatches.append(
-            {
-                "check": "repreview_status",
-                "expected": list(required_statuses),
-                "actual": repreview.status,
-                "risks": list(repreview.risks),
-            }
-        )
-    if repreview.command_hash != preview.command_hash:
-        mismatches.append(
-            {
-                "check": "repreview_command_hash",
-                "expected": preview.command_hash,
-                "actual": repreview.command_hash,
-                "normalized_command_diff": _json_diff(
-                    preview.normalized_command,
-                    repreview.normalized_command,
-                ),
-            }
-        )
-    if repreview.expected_tables != preview.expected_tables:
-        mismatches.append(
-            {
-                "check": "repreview_expected_tables",
-                "expected": list(preview.expected_tables),
-                "actual": list(repreview.expected_tables),
-            }
-        )
-    return mismatches
+    statuses = ["applied", "duplicate", "context_only"]
+    checks = (
+        ("apply_command_hash", preview.command_hash, apply_result.command_hash, preview.command_hash != apply_result.command_hash),
+        ("apply_status", statuses, apply_result.status, apply_result.status not in statuses),
+        ("owner_result_error", None, apply_result.owner_result.get("error"), bool(apply_result.owner_result.get("error"))),
+    )
+    return [{"check": key, "expected": expected, "actual": actual} for key, expected, actual, failed in checks if failed]

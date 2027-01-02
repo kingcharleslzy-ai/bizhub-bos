@@ -3,10 +3,10 @@
 // 用 frappe-ui 自带的 Combobox 做服务器搜索（官方用法：绑 query、filterable=false、选中项留在选项里），不自己写下拉。
 // 搜索仍走 erpnext/entry.ts 的 searchLink（官方 search_link，本人会话现取，权限由 ERPNext 判）。
 // AI 预填给了几个候选（黄）时，点开先列候选；人一打字就改成搜索。
-import { computed, defineAsyncComponent, ref, useAttrs, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, useAttrs, watch } from 'vue'
 import { originWarehouseLabel } from '@/erpnext/numberOrigin'
 import { displayLedgerName, sayUom } from '@/utils/salesDisplay'
-import { Combobox } from 'frappe-ui'
+import { Button, Combobox } from 'frappe-ui'
 import { itemName, searchLink, type LinkOption, type LinkTarget } from '@/erpnext/entry'
 
 // 搜不到就地新建：页面里现成的新建面板，照本人在账本里的权限。原来链去账本后台，那边只放管理员和财务主管进，别人一点就被送回首页（#5186）。
@@ -133,12 +133,16 @@ function selectAll(event: FocusEvent) {
 }
 // 外面换了值（预填、打开草稿）：框里跟着显示中文名。
 watch(() => [props.modelValue, props.label] as const, () => { if (!open.value) query.value = selected.value?.label || '' }, { immediate: true })
+// 右边箭头的读屏名字在依赖里写死成英文“Show popup”，没有开口可传，装好后换成中文。
+const root = ref<HTMLElement>()
+onMounted(() => root.value?.querySelector('[data-slot="chevron"]')?.setAttribute('aria-label', '展开选项'))
 </script>
 
 <template>
-  <div class="entry-picker" :class="rootClass" :data-tone="tone || undefined">
+  <div ref="root" class="entry-picker" :class="rootClass" :data-tone="tone || undefined">
     <Combobox
       v-bind="inputAttrs"
+      class="box-border w-full"
       :model-value="modelValue || null"
       :options="options"
       :query="query"
@@ -157,7 +161,7 @@ watch(() => [props.modelValue, props.label] as const, () => { if (!open.value) q
     >
       <template v-if="making && (maker?.editable || maker?.denied)" #footer>
         <span v-if="maker.denied" class="entry-picker__new">{{ doctype === 'Bank' ? '请管理员来建' : '请老板来建' }}</span>
-        <button v-else type="button" class="entry-picker__new" @mousedown.prevent @click="make">{{ NEW[doctype] }}</button>
+        <Button v-else variant="ghost" size="md" @mousedown.prevent @click="make">{{ NEW[doctype] }}</Button>
       </template>
     </Combobox>
     <NativeDocEditPanel v-if="making" ref="maker" quiet :doctype="doctype" :label="NEW[doctype]" @saved="made" />
@@ -165,26 +169,10 @@ watch(() => [props.modelValue, props.label] as const, () => { if (!open.value) q
 </template>
 
 <style scoped>
-/* 框的样子对齐录入页其它输入框：高 36、8 圆角、细线；AI 标记用底色（绿对上、黄待选、红没对上）。 */
+/* AI 标记用底色（绿对上、黄待选、红没对上）。 */
 .entry-picker { min-width: 0; }
-.entry-picker :deep([data-slot='trigger']) {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 36px;
-  border: 1px solid var(--ds-line-strong);
-  border-radius: var(--ds-radius);
-  background: var(--ds-card);
-  box-shadow: none;
-  transition: border-color var(--ds-motion-fast) var(--ds-ease-out), background var(--ds-motion-fast) var(--ds-ease-out);
-}
-.entry-picker :deep([data-slot='trigger']:hover) { border-color: color-mix(in oklch, var(--ds-line-strong) 60%, var(--ds-text)); }
-.entry-picker :deep([data-slot='trigger']:focus-within) { border-color: var(--ds-accent); box-shadow: 0 0 0 3px var(--ds-selected); }
-.entry-picker :deep([data-slot='input']) { color: var(--ds-text); font: inherit; font-size: var(--ds-fs-caption); }
-.entry-picker :deep([data-slot='input']::placeholder) { color: var(--ds-muted); }
 .entry-picker[data-tone='green'] :deep([data-slot='trigger']) { border-color: color-mix(in oklch, var(--ds-success) 35%, var(--ds-line-strong)); background: var(--ds-success-bg); }
 .entry-picker[data-tone='yellow'] :deep([data-slot='trigger']) { border-color: color-mix(in oklch, var(--ds-warn) 40%, var(--ds-line-strong)); background: var(--ds-warn-bg); }
 .entry-picker[data-tone='red'] :deep([data-slot='trigger']) { border-color: color-mix(in oklch, var(--ds-danger) 35%, var(--ds-line-strong)); background: var(--ds-danger-bg); }
-.entry-picker__new { width: 100%; padding: 8px 12px; border: 0; border-top: 1px solid var(--ds-line); background: none; color: var(--ds-link); font: inherit; font-size: var(--ds-fs-caption); text-align: left; cursor: pointer; }
-button.entry-picker__new:hover { background: var(--ds-selected); }
-span.entry-picker__new { display: block; color: var(--ds-muted); cursor: default; }
+.entry-picker__new { display: block; padding: 8px 12px; color: var(--ds-muted); }
 </style>

@@ -73,7 +73,7 @@ from bizhub_erp.attention_keys import (
 )
 from bizhub_erp.business_rule_errors import BusinessRuleRejected
 from bizhub_erp.office_records import sync_office_record
-from bizhub_erp.stock_batch_rules import keeping_ledger_position, revising_voucher
+from bizhub_erp.stock_batch_rules import keeping_ledger_position
 
 WRITER_ROLE = "BizHub Ledger Writer"
 # 新前端写入页点得动按钮的角色（先只给所有者）：页面直接调直写方法，方法按它或接口账号放行。
@@ -126,30 +126,55 @@ def _allowing_vat_invoice_replacement(doctype: str, name: str):
 
 
 def guard_invoice_cancel_vat_allocations(doc, method=None):
-	"""作废销售单、采购应付单之前核对：还有增值税发票核销在这张单上的，先去那张发票解开核销，再来作废。
+	"""作废之前核对还挂在这张单上的增值税发票：应付的，票上那几行放开，票留着等挂到对的那张；销售单的，先去那张发票解开核销，再来作废。
 
-	为什么（所有者 2026-12-10，#4127）：防止税票还挂在一张已作废的单上。同一事务里修订、替换重开的不拦。"""
+	为什么（所有者 2026-12-10，#4127）：防止税票还挂在一张已作废的单上。应付放在这里放开，网页、确认卡、值班台点作废都不用先去改票（#5281）。
+	同一事务里修订、替换重开的不管，挂接会搬到新单上。
+	从发货单作废也在这里说：账本自己只说“销售发票已提交过”，人不知道是哪张税票、去哪里解（#5310）。"""
 	if _is_frozen_migration(doc):
 		return
 	if _replacing_vat_invoice.get() == (doc.doctype, doc.name):
 		return
-	if _invoice_allocations(doc.doctype, doc.name):
-		frappe.throw("该单据仍关联已提交的增值税发票核销，请先在增值税发票解绑核销后再作废")
+	if doc.doctype == "Purchase Invoice":
+		for name in sorted({parent for parent, _ in _invoice_allocations(doc.doctype, doc.name)}):
+			vat = frappe.get_doc("VAT Invoice", name, for_update=True)
+			vat.set("allocations", [row for row in vat.allocations if (row.reference_doctype, row.reference_name) != (doc.doctype, doc.name)])
+			vat.save()
+		return
+	bill, link, _row_link = _PAIR.get(doc.doctype, (doc.doctype, "", ""))
+	names = set(frappe.get_all(f"{bill} Item", filters={link: doc.name, "docstatus": 1}, pluck="parent")) if link else {doc.name}
+	taxes = sorted({row[0] for name in sorted(names) for row in _invoice_allocations(bill, name)})
+	if taxes:
+		said = "、".join(frappe.db.get_value("VAT Invoice", tax, "invoice_no") or tax for tax in taxes)
+		frappe.throw(f"这笔账上挂着增值税发票 {said}，先解开再作废：跟总管说“把发票 {said} 从这笔账上解开”；"
+			"发票也不要了，就打开那张发票，在“更正或作废”里作废它")
+
+
+def no_vat_follows(doc, method=None):
+	"""销售单改了开不开票，它挂的发货单行跟着改，不然两张单说法不一。挂在账本的保存钩子上：网页、值班台、账本后台改都一样。
+	跟着发货单一起重开的应收，挂的是新发货单，行上本来就对，不动。"""
+	before = frappe.get_doc(doc.doctype, doc.amended_from) if method == "on_submit" and doc.amended_from else doc.get_doc_before_save()
+	flag = cint(doc.get("bizhub_no_vat_invoice"))
+	if not before or cint(before.get("bizhub_no_vat_invoice")) == flag:
+		return
+	lines = ({row.dn_detail for row in before.items} & {row.dn_detail for row in doc.items}) - {None, ""}
+	for name in sorted({row.delivery_note for row in doc.items if row.dn_detail in lines}):
+		delivery = frappe.get_doc("Delivery Note", name, for_update=True)
+		for row in delivery.items:
+			if row.name in lines:
+				row.update({"bizhub_no_vat_invoice": flag, **({} if flag else {"bizhub_no_vat_invoice_basis": None})})
+		delivery.flags.update(ignore_permissions=True, updater_reference={"doctype": doc.doctype, "docname": doc.name})
+		delivery.save()
+
+
 # 销售和采购的钱直写用同一个执行器：
 # - invoice_from：从来源行开销售单 {"ref","op":"invoice_from","lines":[{"dn_detail"|"so_detail": 行号或"$引用.items.N","qty","rate"?}],"doc":{来源键、日期、备注…}}
 #   发货单行用自带“从发货单生成”、订单行用自带“从订单生成”，拼成一张提交；行上来源栏原生带，开超原生量就拦。
-# - amend：作废＋修订 {"ref","op":"amend","doctype":"Sales Invoice","name","items":[{"sales_invoice_item","qty"?,"rate"?}],"doc":{来源键…}}
-#   原单挂着的收款、增值税发票分配在同一事务里改指新单（不再另发请求）。带 ``align_delivery_rates`` 时，
-#   挂着的发货单行单价和销售单（改后）不一样的，发货单同一事务作废＋修订成同一单价（ERPNext 改已提交发货单单价就是这么办），
-#   新销售单挂新发货单；不带就不动发货单（两边本来可以不同，由改的人挑）。
-# - vat_mode：销售单开不开票（提交后可改）{"op","doctype":"Sales Invoice","name","no_vat_invoice","basis"?}，它挂的发货单行一起改，不作废
 # - vat_allocations：改一张增值税发票的整份分配行（提交后可改）{"op","doctype":"VAT Invoice","name","allocations":[…]}
 # - vat_face_lines：改一张增值税发票的整份票面货品行（提交后可改，同分配行）{"op","doctype":"VAT Invoice","name","face_lines":[…]}
 # - comment：时间线记一句（改单、改挂、作废的理由）{"op","doctype","name"|"$引用","note"}；同样文字记过就不再记
-# - delivery_deduction：开票前确认不计费量，按来源保存在原发货行，数量用库存单位。
 # - link_order_lines：已提交（含已开销售单）的发货行补挂原订单行 {"op","doctype":"Delivery Note","name","customer",
 #   "lines":{发货行: 订单行}}；只补关联、不动库存和金额，挂完按原生办法重算订单已发、已开票和状态。
-INVOICE_OPS = ("invoice_from", "amend")
 PAYMENT_ORDER_DOCTYPES = ("Sales Order", "Purchase Order")
 PAYMENT_REFERENCE_DOCTYPES = ("Sales Invoice", "Purchase Invoice", *PAYMENT_ORDER_DOCTYPES)
 
@@ -158,9 +183,32 @@ PAYMENT_REFERENCE_DOCTYPES = ("Sales Invoice", "Purchase Invoice", *PAYMENT_ORDE
 def apply(payload: str | None = None) -> dict:
 	request = json.loads(payload or "{}")
 	roles = set(frappe.get_roles())
-	if WRITER_ROLE not in roles and not (PAGE_WRITER_ROLE in roles and _only_person_decisions(request)):
+	if any(not isinstance(a, dict) for a in request.get("actions") or ()):
+		frappe.throw("动作不完整，请重新预览")
+	if WRITER_ROLE not in roles and not (PAGE_WRITER_ROLE in roles and _only_person_decisions(request)) and not _only_comments(request):
 		frappe.throw("这个口子只给值班台／读单的接口账号用", frappe.PermissionError)
-	return execute(request)
+	if any(a.get("op") in ("link_order_lines", "confirm_separate_delivery") for a in request.get("actions") or ()):
+		frappe.throw("补挂订单和独立发货请从改单预览办理")
+	if any(a.get("op") == "reconcile" and (a.get("advances") or a.get("restore")) for a in request.get("actions") or []):
+		frappe.throw("订单定金结转请从改单预览办理")
+	from bizhub_erp.document_change import execute_batch
+	result = execute_batch(request, caller="apply")
+	if request.get("preview") and any("attendance_version" in a for a in request["actions"]):
+		result["attendance_versions"] = {a["ref"]: a["attendance_version"] for a in request["actions"] if "attendance_version" in a}
+	return result
+
+
+def _only_comments(request: dict) -> bool:
+	"""整批只是在单上留一句话：照账本自带评论的权限，本人能建评论、看得到那张单才行，纯只读的账号不行。页面确认的记号不收：带了，那张卡真来办会被当成办过。
+
+	为什么：公司选“先给人点一下”时，读单账号没有写账的角色，读到哪一步、卡在哪还是要留在时间线上。"""
+	from bizhub_erp.api import readonly_side_table_permission
+
+	actions = request.get("actions")
+	return (isinstance(actions, list) and bool(actions) and not request.get("files")
+		and frappe.has_permission("Comment", "create") and readonly_side_table_permission(None, "create")
+		and all(isinstance(action, dict) and action.get("op") == "comment" and "data-bizhub-confirm" not in str(action.get("note")).lower()
+			and frappe.has_permission(action.get("doctype"), "read", doc=action.get("name")) for action in actions))
 
 
 def _only_person_decisions(request: dict) -> bool:
@@ -184,47 +232,6 @@ def _party_step(action: dict) -> bool:
 		or op == "master_rows" and table == "bizhub_aliases" and not action.get("remove"))
 
 
-@frappe.whitelist(methods=["POST"])
-def page_amend(payload: str | None = None) -> dict:
-	"""Lock the previewed voucher and amend it within Frappe's request transaction."""
-	if not ({WRITER_ROLE, PAGE_WRITER_ROLE} & set(frappe.get_roles())):
-		frappe.throw("当前账号不可办理单据修订", frappe.PermissionError)
-	request = json.loads(payload or "{}")
-	doctype, name, doc = request.get("doctype"), request.get("name"), request.get("doc")
-	if not doctype or not name or not isinstance(doc, dict):
-		frappe.throw("缺少原单或修订内容，请重新打开并预览")
-	original = frappe.get_doc(doctype, name, for_update=True)
-	for ptype in ("cancel", "create", "submit", "amend"):
-		if not frappe.has_permission(doctype, ptype, doc=original):
-			frappe.throw("当前账号缺少作废或提交修订版的权限", frappe.PermissionError)
-	if not original.meta.is_submittable or original.docstatus != 1 or request.get("expected_modified") != str(original.modified):
-		frappe.throw("原单已变化，请重新打开并预览")
-
-	items = doc.get("items") or []
-	original_items = original.get("items") or []
-	# Native stock reconciliation queues cancellation and submission beyond this size.
-	if doctype == "Stock Reconciliation" and max(len(original_items), len(items)) > 100:
-		frappe.throw("这张盘点单明细过多，请到原生盘点单页面办理")
-	for copy in request.get("bundles") or ():
-		row, key = copy.get("row"), copy.get("key")
-		if (key not in ("serial_and_batch_bundle", "rejected_serial_and_batch_bundle")
-				or type(row) is not int or not 0 <= row < min(len(items), len(original_items))
-				or not original_items[row].get(key) or items[row].get(key) != original_items[row].get(key)):
-			frappe.throw("修订版批次包与原单明细不一致，请重新打开并预览")
-		bundle = frappe.get_doc(dict(copy["data"], doctype="Serial and Batch Bundle", docstatus=0,
-			voucher_type=doctype, voucher_no=None, voucher_detail_no=None, is_cancelled=0))
-		bundle.insert()
-		items[row][key] = bundle.name
-
-	cancelled = [original.name]
-	with write_gate():
-		new_doc = _amend_in_place(original, doc, cancelled=cancelled)
-	if reason := str(request.get("reason") or "").strip():
-		for voucher in (original, new_doc, *new_doc.flags.bills):
-			_timeline_note(voucher.doctype, voucher.name, escape(reason, quote=False), execute=True)
-	return {"name": new_doc.name, "cancelled": original.name}
-
-
 # 页面确认口认的动作。对冲、拆批和按来源键建账这些不在页面确认里办；作废只认站内自己规划出来的（带一起记的那几张、先预览）。
 _PAGE_WRITES = frozenset({"edit", "revise", "submit_draft", "rename", "files", *ORDER_OPS, *LINK_OPS})
 _PAGE_FOLLOWUPS = frozenset({"attach", "verify", "comment"})
@@ -237,49 +244,60 @@ def page_apply(payload: str | None = None) -> dict:
 
 	为什么在站内（#4749 起替掉外部后台的改单中转）：请求就是本人的登录会话，权限、版本冲突、同一事务、时间线署名都由
 	ERPNext 按本人算，不再由外部后台用接口账号代写、自己再判一遍权限。预览和确认交同一串动作，预览整体回滚。
-	- 逐单核本人权限；已提交的单要有作废、新建、提交、修订四样（同 ``page_amend``）。
+	- 逐单核本人权限；修订要有作废、新建、提交、修订四样，只原地改的要写和提交。
 	- 改前快照（attach 只给 ``file_name``）按库里现单生成，不收页面传来的文件。
 	- 时间线那句带确认卡编号：同一张卡再交一次认作已办过，零写入；没收到回执时再预览一次就知道写没写成。
 	- 动作写 ``{"op": "change", "row_key", "patch" | "void"}`` 时只说改成什么，怎么办由 ``document_change.plan`` 照现单定；
 	  预览回改前改后（``changes``）和指纹（``expect``），真办要带回来，单据版本或内容变了就拦。
 	- 接口钥匙只有值班台那把（写账角色）能用，而且只能交 ``change``；对冲、拆批只有它能办，页面和总管不行。
-	  作废本人也能办（#5068）：记错的单老板自己撤，照样逐张核本人的作废权限。
+	  作废本人也能办（#5068）：记错的单老板自己撤，退货时撤以前只扣一部分的红字，照样逐张核本人的作废权限。
 	"""
 	from bizhub_erp.api import api_token_call
-	from bizhub_erp.document_change import for_people, plan, said_by, step_errors
+	from bizhub_erp.document_change import digest, for_people, plan, said_by, step_errors
 
 	request, roles, desk = json.loads(payload or "{}"), set(frappe.get_roles()), api_token_call()
 	key, actions, preview = str(request.get("key") or ""), request.get("actions"), bool(request.get("preview"))
-	change = isinstance(actions, list) and bool(actions) and all(action.get("op") == "change" for action in actions)
+	if not re.fullmatch(r"[0-9a-f]{16,40}", key) or not isinstance(actions, list) or not actions or any(not isinstance(a, dict) for a in actions):
+		frappe.throw("确认内容不完整，请重新预览")
+	change = all(action.get("op") == "change" and "items" not in action and "values" not in action for action in actions)
 	if not (change and WRITER_ROLE in roles if desk else {WRITER_ROLE, PAGE_WRITER_ROLE, "System Manager"} & roles):
 		frappe.throw("当前账号不可在这里确认改单", frappe.PermissionError)
-	if not re.fullmatch(r"[0-9a-f]{16,40}", key) or not isinstance(actions, list) or not actions:
-		frappe.throw("确认内容不完整，请重新预览")
 	# 同时点两次、同样内容的两张卡、没等到回执又重新预览：排队办。先结束登录核对时的旧快照再锁，后一个才看得到前一个刚写的。
 	frappe.db.rollback()
 	frappe.db.get_value("DocType", "Comment", "name", for_update=True)
-	mark = _CONFIRM_MARK.format(key)
-	done = frappe.get_all("Comment", filters={"comment_type": "Comment", "content": ["like", f"%{mark}%"]},
-		fields=["reference_doctype as doctype", "reference_name as name"])
+	from bizhub_erp.same_one import recheck
+	recheck(request, page=True)
+	tax_invoice = request.get("tax_invoice") if desk and change else None
+	mark = digest([key, tax_invoice[:2], tax_invoice[-1], actions])[:32] if tax_invoice else key
+	# 原确认凭据带实际步骤；同一步的两张回执都认该步，不能按评论先后分配来源。
+	done = [{"doctype": row.reference_doctype, "name": row.reference_name, "bills": int(found[1] or 1)} for row in frappe.get_all("Comment",
+		filters={"comment_type": "Comment", "content": ["like", f'%data-bizhub-confirm="{mark}%']}, fields=["reference_doctype", "reference_name", "content"])
+		if (found := re.search(rf'data-bizhub-confirm="{mark}(?::(\d+))?"', row.content))]
 	# 办过的单后来又作废了就不算（同样内容可以再建）；作废本身重交，由规划认出单已作废。
-	if done := [row for row in done if cint(frappe.db.get_value(row.doctype, row.name, "docstatus")) != 2]:
+	if done := [row for row in done if cint(frappe.db.get_value(row["doctype"], row["name"], "docstatus")) != 2]:
 		return {"status": "already_done", "created": {}, "cancelled": [], "set": [], "documents": done}
 	planned = {}
+	native = change and not desk and len(actions) == 1 and actions[0].get("versions") is not None
 	if change:
 		actor, reason = str(request.get("actor") or "") if desk else "", str(request.get("reason") or "")
 		frappe.flags.updater_reference = said_by(actor, reason, note=frappe.generate_hash(length=10), matter=str(desk and request.get("matter") or ""))
-		planned = plan([{name: value for name, value in action.items() if name != "op"} for action in actions], actor=actor, reason=reason)
+		planned = plan([{name: value for name, value in action.items() if name != "op"} for action in actions], actor=actor, reason=reason, tax_invoice=tax_invoice, bill_terms=request.get("bill_terms"))
 		actions = planned.pop("actions")
 		if not actions:
 			return {"status": "already_done", "created": {}, "cancelled": [], "set": [], **planned}
 		if not preview and request.get("expect") != planned["expect"]:
 			frappe.throw("预览之后单据变了，或还没预览过，请重新预览")
 
+	elif any(a.get("op") == "change" for a in actions):
+		actions = plan(actions, caller="page")["actions"]
+
 	targets, desk_only = {}, ("cancel", "offset", "split_batch") if desk else ()
 	for action in actions:
-		if action.get("op") in _PAGE_WRITES or action.get("op") == "cancel" and change:
-			targets.update(_page_targets(action))
-		elif action.get("op") not in ("create", "resolve_todo", "receive_payment", *_PAGE_FOLLOWUPS, *desk_only):
+		if not change and action.get("op") == "reconcile" and (action.get("advances") or action.get("restore")):
+			frappe.throw("订单定金结转请从改单预览办理")
+		if action.get("op") in (*_PAGE_WRITES, "cancel") or (change and action.get("op") in ("link_order_lines", "confirm_separate_delivery")):
+			targets.update(_page_targets(action, native=native))
+		elif action.get("op") not in ("create", "resolve_todo", "receive_payment", "take_bill", "bill_goods", *_PAGE_FOLLOWUPS, *desk_only):
 			frappe.throw(f"页面确认不办这个动作 {action.get('op')}")
 	files, noted = {}, False
 	for index, action in enumerate(actions):
@@ -292,34 +310,51 @@ def page_apply(payload: str | None = None) -> dict:
 		if action["op"] == "attach":
 			if doc is None:
 				frappe.throw("改前快照要指明原单，请重新预览")
-			content = json.dumps(doc.as_dict(), ensure_ascii=False, indent=1, default=str).encode()
-			files[f"before{index}"] = {"file_name": action.get("file_name"), "content": base64.b64encode(content).decode()}
-			action["attachments"] = [f"before{index}"]
+			_snapshot_file(action, doc, files)
 		elif action["op"] == "comment":
 			again = _CONFIRM_MARK.format(action.pop("key")) if action.get("key") else ""  # 新建、对冲、拆批的重放键
-			action["note"], noted = escape(str(action.get("note") or ""), quote=False) + again + mark, True
+			action["note"], noted = escape(str(action.get("note") or ""), quote=False) + again + _CONFIRM_MARK.format(f"{mark}:{action.get('step') or 1}"), True
 	if not noted:
 		frappe.throw("页面确认要在时间线留一句，请重新预览")
 	with step_errors():
-		result = execute({"actions": actions, "preview": preview, "files": files})
+		result = execute({"actions": actions, "preview": preview, "files": files, "tax_invoice": tax_invoice})
 	for row in planned.get("documents") or ():
 		row["name"] = result["created"].get(row["name"][1:], row["name"])
+	if planned:   # 退的货开在几张应收上的，红字有几张
+		planned["documents"] += [{**row, "name": name} for row in list(planned["documents"]) if "bills" in row for ref, name in result["created"].items() if re.fullmatch(rf"s{row['bills']}b\d+", ref)]
+		planned["documents"] += [{"doctype": "Payment Entry", "name": name, "bills": int(ref[1:-2])} for ref, name in result["created"].items() if re.fullmatch(r"s\d+bc", ref)]   # 现结客户当场记的收款
+	if planned:   # 没有要开的应收应付（白送的、订单上早开过的），不列
+		planned["documents"] = [row for row in planned["documents"] if "bills" not in row or not row["name"].startswith("$")]
 	made = result.pop("made", {})
 	for row in [row for row in planned.get("changes") or () if row["label"].endswith("来源")]:   # 从来源单生成的那步没写明细，补上开了几个、多少钱
 		more = "".join(f"；{one['after']}" for one in made.get(row["ref"], ()) if one["label"] in ("货品", "收到", "付出"))
 		row.update({key: row[key] + more for key in ("after", "said") if key in row})
 	if planned:
-		planned["changes"] = [*planned["changes"], *result.get("moved", ())] if desk else for_people(planned["changes"], made)
+		planned["changes"] = [*([*planned["changes"], *result.get("moved", ())] if desk else for_people(planned["changes"], made)), *result.pop("alike", ())]
 	return {**result, **planned}
 
 
-def _page_targets(action) -> dict:
+def _page_targets(action, *, native=False) -> dict:
 	"""这一步要改的单（改名另认新名），逐张核本人原生权限。新建由 ``insert`` / ``submit`` 自己核。"""
 	doctype, name, new_name = action.get("doctype"), action.get("name"), action.get("new_name")
 	doc = frappe.get_doc(doctype, name)
 	if not _own_threshold_note(doc):
-		for ptype in ("write", *(("cancel", "create", "submit", "amend") if doc.docstatus == 1
-				else ("submit",) if action["op"] == "submit_draft" else ())):
+		# 原地改“提交后可改”的栏，账本自己保存时也只查“写”和“提交”，别的栏 ``_edit`` 会拦。为什么不照样查四样：银行流水这类单自带没有“修订”权，谁都改不了（#5281）。
+		op = action["op"]
+		required = ("write", "submit") if doc.docstatus == 1 or op == "submit_draft" else ("write",)
+		if op in LINK_OPS:
+			# 有改单版本不代表有核销权。与官方付款对账一致，解除时另由解除核销单核本人权限。
+			frappe.has_permission("Payment Reconciliation", "write", throw=True)
+			required = ("write",)
+		elif doc.docstatus == 1 and op not in ("edit", "link_order_lines"):
+			required = ("write", "cancel", "create", "submit", "amend")
+			# 原生单据面板只交版本和改动，由站内规划。作废、改订单行和开关订单各沿用原生权限。
+			if native:
+				if op == "revise" and not {WRITER_ROLE, PAGE_WRITER_ROLE}.intersection(frappe.get_roles()):
+					frappe.throw("当前账号不可办理单据修订", frappe.PermissionError)
+				required = {"revise": required[1:], "cancel": ("cancel",), "order_items": ("write",),
+					"close_order": ("submit",), "reopen_order": ("submit",)}.get(op, required)
+		for ptype in required:
 			doc.check_permission(ptype)
 	if action.get("merge"):
 		frappe.get_doc(doctype, new_name).check_permission("write")
@@ -330,6 +365,13 @@ def _own_threshold_note(doc) -> bool:
 	"""业务阈值存在接口账号名下的私有笔记里，本人原生打不开；能改系统设置的人可以经确认卡改它。"""
 	return (doc.doctype == "Note" and doc.get("bizhub_source_key") == "owner-thresholds:v1"
 		and bool(frappe.has_permission("System Settings", "write")))
+
+
+def _snapshot_file(action, doc, files):
+	content = json.dumps(doc.as_dict(), ensure_ascii=False, indent=1, default=str).encode()
+	key = frappe.generate_hash(length=24)
+	files[key] = {"file_name": action["file_name"], "content": base64.b64encode(content).decode()}
+	action["attachments"] = [key]
 
 
 def _snapshot_payment_references(original, after_doc: dict | None = None) -> list:
@@ -348,7 +390,7 @@ def _snapshot_payment_references(original, after_doc: dict | None = None) -> lis
 	payments = frappe.get_all(
 		"Payment Entry Reference",
 		filters={"reference_doctype": doctype, "reference_name": original.name, "docstatus": 1},
-		fields=["parent", "allocated_amount", "account"],
+		fields=["parent", "allocated_amount", "account", "advance_voucher_type", "advance_voucher_no", "payment_request"],
 		order_by="creation asc, idx asc",
 	)
 	if payments and isinstance(after_doc, dict):
@@ -390,14 +432,13 @@ def _reconcile_order_advance(payment, doctype: str, order_doc, amount: float) ->
 	为什么要有：开启作废订单解绑预付款（unlink_advance_payment_on_cancelation_of_order=1）后，原单作废会摘掉预收预付引用；
 	自带 Payment Reconciliation 单据只面向发票、原 _amend 曾跳过订单收付款导致修订后预付款脱落，故直调官方底层
 	reconcile_against_document 与独立预收预付科目下的 repost_advance_payment_ledger + set_total_advance_paid 完整重挂。"""
-	from erpnext.accounts.utils import reconcile_against_document, repost_advance_payment_ledger
+	from erpnext.accounts.utils import reconcile_against_document
 
-	party_account = payment.paid_from if payment.payment_type == "Receive" else payment.paid_to
+	payment.reload()   # 同一次里刚挂过别的单，余额变了
+	party_account = home_account(payment.paid_from if payment.payment_type == "Receive" else payment.paid_to)
 	unallocated = flt(payment.unallocated_amount)
 	if unallocated + 0.005 < amount:
 		frappe.throw(f"收付款单 {payment.name} 可挂余额不足，无法重挂到 {order_doc.name}", BusinessRuleRejected)
-	alloc = min(amount, unallocated) if abs(amount - unallocated) < 0.005 else amount
-	dr_or_cr = "credit_in_account_currency" if payment.payment_type == "Receive" else "debit_in_account_currency"
 	entry = frappe._dict(
 		voucher_type="Payment Entry",
 		voucher_no=payment.name,
@@ -407,20 +448,72 @@ def _reconcile_order_advance(payment, doctype: str, order_doc, amount: float) ->
 		account=party_account,
 		party_type=payment.party_type,
 		party=payment.party,
-		dr_or_cr=dr_or_cr,
+		dr_or_cr="credit_in_account_currency" if payment.payment_type == "Receive" else "debit_in_account_currency",
 		unreconciled_amount=unallocated,
 		unadjusted_amount=unallocated,
-		allocated_amount=alloc,
+		allocated_amount=min(amount, unallocated),
 		exchange_rate=payment.get_exchange_rate(),
 		difference_amount=0,
 		difference_posting_date=payment.posting_date,
 		difference_account=frappe.get_cached_value("Company", payment.company, "exchange_gain_loss_account"),
 	)
 	reconcile_against_document([entry])
+	_recount_advance(payment, {(doctype, order_doc.name)})
+
+
+def recount_unlinked_advances(doc, method):
+	"""解除核销和发票作废（含修订）都经官方解绑。解绑会抹掉来源，先记下本次涉及的订单，再按收付款重算一次。"""
+	if method in ("on_submit", "on_cancel"):
+		for payment, orders in (doc.flags.unlinked_orders or {}).items():
+			_recount_advance(frappe.get_doc("Payment Entry", payment), orders)
+		return
+	orders = doc.flags.unlinked_orders = defaultdict(set)
+	filters = {"parenttype": "Payment Entry", "docstatus": 1}
+	if method == "before_submit":
+		if doc.voucher_type != "Payment Entry":
+			return
+		targets = {(r.reference_doctype, r.reference_name) for r in doc.allocations}
+		filters["parent"] = doc.voucher_no
+	else:
+		if not frappe.get_single_value("Accounts Settings", "unlink_payment_on_cancellation_of_invoice"):
+			return
+		targets = {(doc.doctype, doc.name)}
+		filters.update(reference_doctype=doc.doctype, reference_name=doc.name, advance_voucher_type=["in", PAYMENT_ORDER_DOCTYPES])
+	for row in frappe.get_all("Payment Entry Reference", filters=filters,
+			fields=["parent", "reference_doctype", "reference_name", "advance_voucher_type", "advance_voucher_no"]):
+		key = row.reference_doctype, row.reference_name
+		if key in targets:
+			if key[0] in PAYMENT_ORDER_DOCTYPES:
+				orders[row.parent].add(key)
+			elif row.advance_voucher_type in PAYMENT_ORDER_DOCTYPES and row.advance_voucher_no:
+				orders[row.parent].add((row.advance_voucher_type, row.advance_voucher_no))
+
+
+def _recount_advance(payment, orders) -> None:
+	"""预收预付单独记账时，自带挂订单、从订单撤下都不重算订单的已收付预款：撤下剩的那截，连早就转到发票上的也一起不算了（关单后已预收变 0，#5367）。照自带不单独记账时那步补算。"""
+	from erpnext.accounts.utils import get_payment_ledger_entries, repost_advance_payment_ledger
 	if payment.book_advance_payments_in_separate_party_account:
-		repost_advance_payment_ledger(frappe.get_doc("Payment Entry", payment.name))
-		order_doc.reload()
-		order_doc.set_total_advance_paid()
+		current = frappe.get_doc("Payment Entry", payment.name)
+		repost_advance_payment_ledger(current)
+		# 官方重算只还原基础分录。照收付款提交再结转一次，只补预付台账，否则已抵发票的金额会重新挂回订单。
+		current.set_transaction_currency_and_rate()
+		transfers = []
+		current.add_advance_gl_entries(transfers, None)
+		for entry in get_payment_ledger_entries(transfers):
+			if entry.doctype == "Advance Payment Ledger Entry":
+				advance = frappe.get_doc(entry)
+				advance.flags.ignore_permissions = True
+				advance.submit()
+		for key in sorted(orders):
+			frappe.get_doc(*key).set_total_advance_paid()
+
+
+def home_account(account: str) -> str:
+	"""这个往来科目是公司本位币的才往下办。外币的收付、挂接有汇差，要记汇兑损益，这里不算；记收付款、挂订单、挂应收应付都从这里过（#5367）。"""
+	currency, company = frappe.get_cached_value("Account", account, ["account_currency", "company"])
+	if currency != frappe.get_cached_value("Company", company, "default_currency"):
+		frappe.throw(f"科目 {account} 是外币，有汇差要记汇兑损益，请在 ERPNext 的收付款单、付款对账页办")
+	return account
 
 
 def _restore_payment_references(new_doc, payments: list, *, strict_full: bool = True) -> dict[str, float]:
@@ -429,16 +522,14 @@ def _restore_payment_references(new_doc, payments: list, *, strict_full: bool = 
 		return {}
 	doctype = new_doc.doctype
 	total_wanted = flt(sum(flt(row.allocated_amount) for row in payments))
-	if doctype in PAYMENT_ORDER_DOCTYPES:
-		order_total = flt(new_doc.get("rounded_total") or new_doc.get("grand_total"))
-		capacity = max(0.0, order_total - flt(new_doc.get("advance_paid")))
-	else:
-		capacity = flt(new_doc.get("outstanding_amount"))
+	capacity = max(0.0, _deposit_room(doctype, new_doc.name)) if doctype in PAYMENT_ORDER_DOCTYPES else flt(new_doc.get("outstanding_amount"))
 	if strict_full and total_wanted > capacity + 0.005:
 		frappe.throw(
 			f"修订后的单据可核销金额 {flt(capacity, 2)} 小于原单已核销收付款金额 {flt(total_wanted, 2)}，请先撤挂或调整收付款后再修订",
 			BusinessRuleRejected,
 		)
+	from bizhub_erp.document_change import invoice_orders
+	sources = set(invoice_orders(doctype, new_doc.name))
 	left = capacity
 	expected_by_parent: dict[str, float] = {}
 	why, frappe.flags.updater_reference = frappe.flags.updater_reference, {"doctype": doctype, "docname": new_doc.name}
@@ -447,12 +538,15 @@ def _restore_payment_references(new_doc, payments: list, *, strict_full: bool = 
 		amount = wanted if strict_full else min(wanted, left)
 		if amount > 0.005:
 			payment = frappe.get_doc("Payment Entry", row.parent)
-			if doctype in PAYMENT_ORDER_DOCTYPES:
-				_reconcile_order_advance(payment, doctype, new_doc, amount)
-			else:
-				_reconcile_one(payment, doctype, new_doc.name, amount)
+			origin = row.get("advance_voucher_type"), row.get("advance_voucher_no")
+			# 新票还来自同一张订单才带回定金。带付款请求的，官方解绑时已还回订单。
+			if origin in sources and not row.get("payment_request"):
+				_reconcile_order_advance(payment, origin[0], frappe.get_doc(*origin), amount)
+			_allocate_sources(payment, doctype, new_doc.name, amount, {origin[1]: amount} if origin in sources else {}, row.get("payment_request") or "")
 			expected_by_parent[row.parent] = flt(expected_by_parent.get(row.parent, 0.0) + amount)
 			left -= amount
+		if doctype in PAYMENT_ORDER_DOCTYPES and wanted - amount > 0.005:
+			_timeline_note("Payment Entry", row.parent, f"{new_doc.name} 改低或关了，定金松开 {wanted - max(amount, 0):,.2f}，留作没挂的", execute=True)
 	frappe.flags.updater_reference = why
 	new_doc.reload()
 	problems = _check_payment_references_restored(new_doc, expected_by_parent)
@@ -460,6 +554,30 @@ def _restore_payment_references(new_doc, payments: list, *, strict_full: bool = 
 		frappe.throw("收付款重挂回读对不上，整笔撤回：" + "；".join(problems), BusinessRuleRejected)
 	new_doc.flags.expected_payment_allocations = dict(expected_by_parent)
 	return expected_by_parent
+
+
+def _deposits(order, name):
+	return frappe.get_all("Payment Entry Reference", {"reference_doctype": order, "reference_name": name, "docstatus": 1, "allocated_amount": [">", 0]},
+		["parent", "allocated_amount"], order_by="creation asc, idx asc")
+
+
+def _deposit_room(order: str, name: str, own: float = 0) -> float:
+	"""这张订单还能挂多少定金，按本位币（往来科目只收本位币的，见 ``home_account``）：不超过总额减已收付的，也不超过还没开票的部分；关了的不挂。``own``：正在算的这笔自己占着的。"""
+	rounded, grand, paid, billed, status = frappe.db.get_value(order, name, ["base_rounded_total", "base_grand_total", "advance_paid", "per_billed", "status"])
+	# 已转发票的定金仍计入 advance_paid。未开票部分只扣还挂在订单上的参考行，重送不能再占一遍（#5371）。
+	total = flt(rounded or grand)
+	reserved = sum(row.allocated_amount for row in _deposits(order, name)) - own if billed else 0
+	return 0 if status == "Closed" else flt(min(total - flt(paid) + own, total * (1 - flt(billed) / 100) - reserved), 2)
+
+
+def _free_deposits(doctype: str, name: str) -> None:
+	"""订单改低、关闭以后，挂着的定金超过还用得上的，多的松开（自带不管，会一直挂在这张订单上，后来的单抵不到，#5367）。"""
+	hung = _deposits(doctype, name)
+	if not hung or (total := flt(sum(row.allocated_amount for row in hung), 2)) <= _deposit_room(doctype, name, total):
+		return
+	for parent in dict.fromkeys(row.parent for row in hung):
+		_link_action({"op": "unreconcile", "doctype": "Payment Entry", "name": parent, "references": [{"reference_doctype": doctype, "reference_name": name}]}, {}, execute=True)
+	_restore_payment_references(frappe.get_doc(doctype, name), hung, strict_full=False)
 
 
 _BUNDLE_FIELDS = ("serial_and_batch_bundle", "rejected_serial_and_batch_bundle")
@@ -538,9 +656,9 @@ def _clone_revision_bundles(doctype: str, doc: dict, queued: list[tuple[dict, st
 		new_stock_qty = abs(new_qty * new_cf)
 		entries = [dict(entry, warehouse=wh or entry.get("warehouse")) for entry in snap["entries"]]
 		if abs(new_stock_qty - old_stock_qty) > 1e-6:
-			if len(entries) != 1:
+			if len(entries) != 1 or entries[0].get("serial_no"):
 				frappe.throw(
-					f"明细行批次包 {snap['name']} 含多条分录，改数量时无法自动拆分，请先核对各批数量",
+					f"明细行批次包 {snap['name']} 无法自动拆分，请先核对各批次或序列号的数量",
 					BusinessRuleRejected,
 				)
 			entries[0]["qty"] = -new_stock_qty if snap["type_of_transaction"] == "Outward" else new_stock_qty
@@ -565,10 +683,13 @@ def _clone_revision_bundles(doctype: str, doc: dict, queued: list[tuple[dict, st
 			new_row["use_serial_batch_fields"] = 0
 
 
-# 发货、收货、退货由系统连应收应付一次记成的几张：来源键都是这个开头（后端 native_fulfillment 的 key）。
+# 发货、收货、退货由系统连应收应付一次记成的几张：来源键都是这两个开头（后端 native_fulfillment 的 key；后一个是早先的写法，老单还在用）。
 # 为什么账本里也要认（#4823）：值班台改单不经网页，只改或只作废其中一张，库存和应收应付就对不上。
-_PAIR_KEY = "bos:fulfillment:"
-EXPENSE = ":expense:"   # 付费用时当场补记的应付（procurement_money.pay_supplier），来源键里带这一段
+# 第三个是总管卡、值班台、网页登记收货从改单口开的货单（``document_change``），应收应付也是当场跟着开的。
+CARD_PAIR = "ai_dialog_agent:erpnext_document:pair:"
+_PAIR_KEY = ("bos:fulfillment:", "bos:inventory:move:", CARD_PAIR)
+EXPENSE = ":expense:"   # 付费用时当场补记的应付、付开账前欠款时补记的凭证（procurement_money.pay_supplier），来源键里带这一段
+_BILLS = ("Sales Invoice", "Purchase Invoice")
 _PAIR = {"Delivery Note": ("Sales Invoice", "delivery_note", "dn_detail"),
 	"Purchase Receipt": ("Purchase Invoice", "purchase_receipt", "pr_detail")}
 
@@ -576,33 +697,189 @@ _PAIR = {"Delivery Note": ("Sales Invoice", "delivery_note", "dn_detail"),
 def booked_together(doc) -> list:
 	"""和这张一起记成、还有效的另几张，应收应付在前、货单在后（作废照这个先后）。"""
 	if doc.doctype == "Payment Entry":
-		# 付费用时当场补记的应付。已经配上发票的、这笔只付了一部分的不算：那是真有这笔费用，付款没了就还欠着（#5047）。
-		bills = [frappe.get_doc("Purchase Invoice", row.reference_name) for row in doc.references
-			if row.reference_doctype == "Purchase Invoice" and 0 < flt(row.total_amount) <= flt(row.allocated_amount)]
+		# 付费用时当场补记的应付。已经配上发票的、挂上收货单的（#5278）、这笔只付了一部分的不算：那是真有这笔费用，付款没了就还欠着（#5047）。
+		bills = [frappe.get_doc(row.reference_doctype, row.reference_name) for row in doc.references
+			if row.reference_doctype in ("Purchase Invoice", "Journal Entry") and 0 < flt(row.total_amount) <= flt(row.allocated_amount)]
 		return [bill for bill in bills if bill.docstatus == 1 and EXPENSE in str(bill.get("bizhub_source_key") or "") and not frappe.db.exists(
-			"VAT Invoice Allocation", {"reference_doctype": bill.doctype, "reference_name": bill.name, "docstatus": 1})]
+			"VAT Invoice Allocation", {"reference_doctype": bill.doctype, "reference_name": bill.name, "docstatus": 1}) and not frappe.db.exists(
+			"Purchase Receipt Item", {"purchase_invoice": bill.name, "docstatus": 1})]
 	goods_type = next((goods for goods, pair in _PAIR.items() if doc.doctype in (goods, pair[0])), None)
 
 	def find(doctype, key, linked=()):
-		names = frappe.get_all(doctype, filters={"bizhub_source_key": ["like", key.split("~", 1)[0] + "%"]}, pluck="name")
+		names = frappe.get_all(doctype, filters={"bizhub_source_key": ["like", re.split("~|:bill", key, maxsplit=1)[0] + "%"]}, pluck="name")
 		found = [frappe.get_doc(doctype, name) for name in sorted({*names, *filter(None, linked)})]
 		return [item for item in found if item.docstatus == 1 and cint(item.is_return) == cint(doc.is_return)
 			and str(item.get("bizhub_source_key") or "").startswith(_PAIR_KEY)]
 
-	if doc.doctype == "Delivery Note" and cint(doc.is_return) and cint(doc.issue_credit_note) and (auto := set(frappe.get_all(
-			"Sales Invoice Item", filters={"delivery_note": doc.name, "docstatus": 1}, pluck="parent"))):
-		# 自带退货单勾了“退款”，提交时 ERPNext 当场自动开的红字（make_return_invoice）没有来源键，按明细行上挂的退货单认。
-		return [frappe.get_doc("Sales Invoice", name) for name in sorted(auto)]
+	if goods_type == "Delivery Note" and (doc.doctype == goods_type and not cint(doc.is_return) or not str(doc.get("bizhub_source_key") or "").startswith(_PAIR_KEY)):
+		# 只挂着这一张发货单的应收都算，不看来源键：期初带进来的没有这种键，有的还开了开票、不开票两张；来源键认不出的退货单也这样认。几张货单合开的那种不动，账本自己会拦。
+		# 退货从红字那边点也一样：红字行上挂的是退货单的，就从那张退货单认；只扣钱的红字挂的是原发货，不算。
+		held = {doc.name} if doc.doctype == goods_type else {row.delivery_note for row in doc.items} if cint(doc.is_return) else set()
+		goods = frappe.get_doc(goods_type, held.pop()) if len(held) == 1 and None not in held else None
+		if not goods or goods.docstatus != 1 or cint(goods.is_return) != cint(doc.is_return):
+			return []
+		bills = [frappe.get_doc("Sales Invoice", name) for name in sorted(set(frappe.get_all(
+			"Sales Invoice Item", filters={"delivery_note": goods.name, "docstatus": 1}, pluck="parent")))]
+		return [item for item in (*(bill for bill in bills if cint(bill.is_return) == cint(doc.is_return) and {row.delivery_note for row in bill.items} == {goods.name}), goods)
+			if (item.doctype, item.name) != (doc.doctype, doc.name)]
 	if not goods_type or not str(doc.get("bizhub_source_key") or "").startswith(_PAIR_KEY):
 		return []
 	bill_type, link, _row_link = _PAIR[goods_type]
-	# 改过价的应收应付换了来源键，按明细行上挂的货单认；退货的红字单行上挂的是原货单，只按来源键认（上面按是不是退货筛掉）。
-	goods = [doc] if doc.doctype == goods_type else find(goods_type, doc.bizhub_source_key, (row.get(link) for row in doc.items))
-	if len(goods) != 1:
+	# 改过价的应收应付换了来源键，按明细行上挂的货单认；退货的红字单行上挂的是原货单，只按来源键认（上面按是不是退货筛掉；早先的应收是货单的键后面加 :invoice）。
+	goods = [doc] if doc.doctype == goods_type else find(goods_type, doc.bizhub_source_key.split(":invoice")[0], (row.get(link) for row in doc.items))
+	if len(goods) > 1 or not goods and not cint(doc.is_return):
 		return []
-	bills = find(bill_type, goods[0].bizhub_source_key,
-		frappe.get_all(f"{bill_type} Item", filters={link: goods[0].name, "docstatus": 1}, pluck="parent"))
+	# 货没到、只先减应收的，没有货单，开在几张应收上就有几张红字。
+	bills = find(bill_type, (goods or [doc])[0].bizhub_source_key,
+		frappe.get_all(f"{bill_type} Item", filters={link: goods[0].name, "docstatus": 1}, pluck="parent") if goods else ())
 	return [item for item in (*bills, *goods) if (item.doctype, item.name) != (doc.doctype, doc.name)]
+
+
+def billed_ahead(goods_type: str, lines, but: str = "") -> dict:
+	"""订单每一行开过票、货还没走（没到）的净数量，按库存单位：开过的减收发过的，红字、退货都算进去；没有剩的不回。``but`` 是正在开票的那张货单，它自己和退它的都不算（``_bill_due`` 直接减）。
+
+	为什么按行自己减（#5171）：看整张订单开满没满、直接开过没有，都漏开、重开过。账本自带的两种摊法也用不上：按金额摊的，应收价和订单价
+	一不一样就摊错；按数量摊的照货单日期先后，补记早日子的货会占掉别张的份，也认不出我们不带货单行的红字。"""
+	lines, buying, left = list(filter(None, lines)), goods_type == "Purchase Receipt", defaultdict(float)
+	for doctype, link, sign, only in ((_PAIR[goods_type][0], "po_detail" if buying else "so_detail", 1, {"update_stock": 0}), (
+			goods_type, "purchase_order_item" if buying else "so_detail", -1, {"name": ["!=", but], **({"return_against": ["!=", but]} if but else {}), **({"items.return_qty_from_rejected_warehouse": 0} if buying else {})})):
+		for row in frappe.get_list(doctype, filters={"docstatus": 1, f"items.{link}": ["in", lines], **only}, limit_page_length=0,
+				fields=["items.name as row", f"items.{link} as line", "items.stock_qty as qty"]) if lines else ():
+			left[row.line] += sign * flt(row.qty)
+	return {line: flt(qty, 9) for line, qty in left.items() if flt(qty, 9) > 0}
+
+
+def _bill_due(goods) -> dict | None:
+	"""这张发货单、收货单该开的应收应付：一张货单只开一张，订单上早开过的、已经退回的数先抵掉。开过的（有草稿的也算）、挂在先记的应付上的、退货的、关了的，回 None；
+	全是白送的、订单上早开满的，``amount`` 是 0，不开。读单、总管卡、录入页、补开都只在这里算（#5281）。"""
+	from erpnext.stock.doctype.delivery_note.delivery_note import get_returned_qty_map
+	from erpnext.stock.doctype.purchase_receipt.purchase_receipt import get_item_wise_returned_qty
+
+	bill_type, link, _row_link = _PAIR[goods.doctype]
+	if goods.docstatus != 1 or cint(goods.is_return) or goods.status == "Closed" or goods.name and frappe.db.exists(f"{bill_type} Item", {link: goods.name, "docstatus": ["<", 2]}):
+		return None
+	order_line = "purchase_order_item" if goods.doctype == "Purchase Receipt" else "so_detail"
+	left, rows, owed, plain, less = billed_ahead(goods.doctype, [row.get(order_line) for row in goods.items], goods.name or ""), [], 0, set(), False
+	ahead = bool(left)
+	back = {} if not goods.name else get_returned_qty_map(goods.name) if goods.doctype == "Delivery Note" else get_item_wise_returned_qty(goods)   # 没开应收就退过的，下面数量写死，要自己减（#5318 审查）
+	for row in goods.items:
+		line, factor = row.get(order_line), flt(row.conversion_factor) or 1
+		opened = flt(row.qty) if row.get("purchase_invoice") or row.get("against_sales_invoice") else min(flt(row.qty), left.get(line, 0) / factor)
+		if line in left:
+			left[line] -= opened * factor
+		qty = max(flt(row.qty - opened - flt(back.get(row.name)), 9), 0)
+		owed += flt(qty * flt(row.rate), 2)
+		if qty > 0 and flt(row.rate):
+			plain.add(bool(cint(row.get("bizhub_no_vat_invoice"))))
+		less = less or qty != flt(row.qty, 9) or bool(flt(row.get("rejected_qty")))
+		# 拒收的不付钱：账本默认按到货总数开应付，这里只留合格数。单价照货单写死，不许再套一次价规（#5273）；写死时账本会清掉批号，照货单填回，挂退货要靠它认是哪块。
+		rows.append({"table": "items", "row": row.name, **({"values": {"qty": qty, "rate": flt(row.rate), **({"batch_no": row.batch_no} if row.get("batch_no") else {})}} if qty else {"delete": True})})
+	if len(plain) > 1:   # “不开发票”只记在应收单头，混在一张里，不开票的钱会算进该开的票（总管 12-29）
+		frappe.throw("这张发货单里又有开票的货，又有不开票的货，应收要分两张：先留下开票的那几样，不开票的另记一张")
+	return {"doctype": bill_type, "amount": flt(owed if less or not goods.name else goods.get("rounded_total") or goods.grand_total, 2), "rows": rows, "ahead": ahead,
+		"doc": {"bizhub_no_vat_invoice": 1} if plain == {True} and bill_type == "Sales Invoice" else {}}
+
+
+def _paper_differs(goods, paper: dict) -> tuple[str, bool]:
+	"""账上这张货单和纸上写的对不对得上：每样货的数（按库存单位）和钱，拒收的另比。回（哪里不一样，纸上有没有没写价的）；没写价的只比数，钱照账上的。
+	``paper``：``lines`` 那几行，``total`` 该付的合计。合计对上了就只比数：优惠、税摊进过单价的，照订单价记的，每行的价本来就和纸上不一样；合计对不上的一律算不一样。
+
+	为什么（#5281 审查）：总管先按 100 一个记了，送货单写的是 120，答“是同一张”就悄悄照账上的少开了应收。整单优惠的同理，照原价记的 400、纸上实收 360，不能照 400 补开（#5273）。"""
+	from erpnext.stock.get_item_details import get_conversion_factor
+
+	sides, names, unpriced = ({}, {}), {row.item_code: row.item_name for row in goods.items}, False
+	near = lambda money: flt(abs(flt(money) - flt(paper["total"])), 2) <= 0.1  # noqa: E731
+	counts = paper.get("total") is not None and near(goods.grand_total)
+	# 合计连拒收的一起印的：逐行再比。
+	even = counts or paper.get("total") is None or any(flt(row.get("rejected_qty")) for row in paper["lines"]) and near(sum(flt(row["rate"]) * (flt(row["qty"]) + flt(row.get("rejected_qty"))) for row in paper["lines"]))
+	for side, rows in zip(sides, (goods.items, map(frappe._dict, paper["lines"])), strict=True):
+		for row in rows:
+			code, uom = row.item_code or row.item_name, row.uom
+			factor = flt(row.get("conversion_factor")) or next((flt(one.conversion_factor) for one in goods.items if one.item_code == code and uom in (None, "", one.uom)), 0) or (
+				flt(get_conversion_factor(code, uom)["conversion_factor"]) if frappe.db.exists("Item", code) else 0) or 1
+			total = side.setdefault(code, [0, 0, 0])
+			total[0] += flt(row.qty) * factor
+			total[1] += flt(row.get("rejected_qty")) * factor
+			if row.rate is None or counts and side is sides[1]:
+				total[2], unpriced = None, not counts
+			elif total[2] is not None:
+				total[2] += flt(flt(row.qty) * flt(row.rate), 2)
+	said = lambda one: "没有" if not one else f"{one[0]:.12g}" + (f"（拒收 {one[1]:.12g}）" if one[1] else "") + ("" if one[2] is None else f"、{one[2]:.12g} 元")  # noqa: E731
+	differs = [f"“{names.get(code) or code}”账上 {said(book)}，纸上 {said(own)}" for code in dict.fromkeys([*sides[0], *sides[1]]) for book, own in [[side.get(code) for side in sides]]
+		if not book or not own or flt(book[0] - own[0], 4) or flt(book[1] - own[1], 4) or own[2] is not None and abs(book[2] - own[2]) > 0.1]   # 一毛以内是逐行四舍五入的尾差
+	return "；".join(differs or ([] if even else [f"账上合计 {flt(goods.grand_total):.12g} 元，纸上 {flt(paper['total']):.12g} 元"])), unpriced
+
+
+@frappe.whitelist()
+def bill_due(goods=None, doctype: str = "", name: str = "", paper=None, spot=None, coming=0) -> dict | None:
+	"""读单先问：账上那张货单（``doctype``、``name``）还差多少应收应付没开；``paper`` 是纸上写的（见 ``_paper_differs``），对不上的写在 ``differs``。
+	``goods`` 是还没记进去的那张，照它算要开多少。``spot``：来源没说收没收钱的发货，再问要不要替现结客户记现金（见 ``_spot_cash``）。"""
+	if goods:
+		said = frappe.parse_json(goods)
+		frappe.has_permission(said["doctype"], "read", throw=True)
+		goods = frappe.new_doc(said["doctype"]).update({**said, "docstatus": 1})
+	else:
+		goods = frappe.get_doc(doctype, name, check_permission="read")
+	if not (due := _bill_due(goods)) or goods.name and not due["amount"]:
+		return None
+	differs, unpriced = _paper_differs(goods, frappe.parse_json(paper)) if paper else ("", False)
+	return {**due, "differs": differs, "unpriced": unpriced, "spot": _spot_cash(goods, cint(coming)) if cint(spot) and due["amount"] else None}
+
+
+def _spot_cash(goods, coming=False) -> str | None:
+	"""客户档案勾了“现结”的，发货就付了现金：该替他记一笔现金收款的回空串，不能替他记的回为什么，没勾的回 None。只在这里判（#5281）。
+	现结是账上两清、发一票收一票。还有没挂完的收款（钱先到，或订单上先付了定金）、没收清的应收，就不是当场付清：只用已经收的，差的留作应收。
+	``coming``：一起读到的另有一笔收款写明付的就是这张，还没记到（#5142）；同一条消息里已经记了收款的一样。
+	为什么：群里先说“已收款”记了一张，发货又记一张，同一笔钱两张，值班台还把对的那张作废了（12-18，#5041）；定金分几次发货的，自动补差额会造出没收过的钱。
+	退过货、欠款成了负数的同样不算两清。"""
+	if goods.doctype != "Delivery Note" or not frappe.db.get_value("Customer", goods.customer, "bizhub_cash_settlement"):
+		return None
+	theirs = {"docstatus": 1, "company": goods.company}
+	got = {**theirs, "payment_type": "Receive", "party_type": "Customer", "party": goods.customer}
+	orders, source = [row.against_sales_order for row in goods.items if row.get("against_sales_order")], goods.get("bizhub_source_message")
+	if (coming or frappe.db.exists("Payment Entry", {**got, "unallocated_amount": [">", 0]})
+			or orders and frappe.db.exists("Payment Entry Reference", {"docstatus": 1, "reference_doctype": "Sales Order", "reference_name": ["in", orders], "allocated_amount": [">", 0]})
+			or source and frappe.db.exists("Payment Entry", {**got, "bizhub_source_message": source, "bizhub_source_key": ["not like", "%:cash:%"]})
+			or frappe.db.exists("Sales Invoice", {**theirs, "customer": goods.customer, "outstanding_amount": ["!=", 0]})):
+		return "现结客户，但发货前账上有没挂完的收款或没收清的应收，或者一起发来的有这票的收款：先用已经收的，差额留作应收，没自动记现金"
+	return ""
+
+
+def _bill_goods(goods, action, created, created_docs) -> tuple:
+	"""货单记好，当场照它开应收、应付（账本自带的“从货单生成”），记在同一天。回（开的那张，接着要办的动作，要在卡上说的一句）；没有要开的都是空。
+	``spot``：来源没说收没收钱的，现结客户当场跟着记一笔现金收款。
+
+	为什么在账本里（#5281）：总管的卡一次提交好几步，货单的号、订单的行这时才有。原来靠总管自己多写一步开票，漏写没人知道，
+	样板机上发了 1760 的货、账上不欠钱，送货单再来答“是同一张”，应收和当场收的 500 都没了（12-29）。"""
+	if not (due := _bill_due(goods)) or not due["amount"]:
+		return None, [], ""
+	if action.get("paper") and (differs := _paper_differs(goods, action["paper"])[0]):   # 问和答之间，账上那张又被改过
+		frappe.throw(f"{goods.name} 和纸上对不上：{differs}。先把那张改对再补开")
+	key, source = str(action.get("key") or goods.get("bizhub_source_key") or ""), goods.get("bizhub_source_message")
+	spot = _spot_cash(goods, action.get("coming")) if action.get("spot") else None
+	# 只补原单的答复不能跨过退货、撤票或现结变化。用账本此刻的来源行、金额和收现动作复核（#5281）。
+	if action.get("fills") and action["fills"] != {**{key: due[key] for key in ("doctype", "amount", "rows")}, "spot": spot, "differs": ""}:
+		frappe.throw(f"{goods.name} 现在要补开的明细或收款有变化，请重新核对。")
+	# 表头填什么由叫开的一方带来，这里不替企业定抵不抵预收；现结客户不能替他记现金的，先用已经收的。
+	doc = _create({"doctype": due["doctype"], "from": {"doctype": goods.doctype, "name": goods.name}, "rows": due["rows"],
+		"paid_now": action.get("paid_now"), "doc": {**({"allocate_advances_automatically": 1} if due["doctype"] == "Purchase Invoice" else {}), "posting_date": str(goods.posting_date), "set_posting_time": 1, **due["doc"],
+			**({"bizhub_source_key": _fresh_key(due["doctype"], key)} if key else {}), **({"bizhub_source_message": source} if source else {}), **(action.get("doc") or {}), **({"allocate_advances_automatically": 1, "only_include_allocated_payments": 0} if spot else {})}}, created, created_docs)
+	_timeline_note(doc.doctype, doc.name, "；".join(filter(None, (str(action.get("note") or ""), spot))), execute=True)
+	if spot != "" or flt(doc.outstanding_amount) <= 0:
+		return doc, [], spot or ""
+	# 收款的来源键跟着货单，隔几天原件再来认得出收过（和后台 native_direct.cash_key 同一把）。
+	paid = goods.get("bizhub_source_key") or f"bos:fulfillment:{goods.name}"
+	day, amount = str(goods.posting_date), doc.outstanding_amount
+	others = [row for own in ({"party": goods.customer, "paid_amount": amount}, *([{"bizhub_source_message": source}] if source else [])) for row in frappe.get_all("Payment Entry",
+		filters={"docstatus": 1, "payment_type": "Receive", "party_type": "Customer", **own}, fields=["name", "party", "paid_amount", "posting_date", "bizhub_source_message"])]
+	# 以前的收款都挂完了，收的是别的单的钱：隔两天又买同样多、一条消息报两张现结的，都不算这笔。同一条消息里已经收的和这笔一起报，各认各的：
+	# 只报这一笔，同客户同额的第二张会被认成第一张那笔，现金少记、应收一直挂着（#5318 审查）。
+	rows = [*({"party": row.party, "amount": row.paid_amount, "day": str(row.posting_date), "messages": [source], "doc": row.name} for row in {row.name: row for row in others}.values() if source and row.bizhub_source_message == source),
+		{"party": goods.customer, "amount": amount, "day": day, "messages": [source] if source else []}]
+	return doc, [{"op": "receive_payment", "ref": f"{action['ref']}c", "step": action.get("step"), "payload": {
+		"customer": goods.customer, "posting_date": day, "amount": amount, "mode_of_payment": "现金", "source_message": source,
+		"source_key": f"{paid.partition('~')[0] if goods.amended_from else paid}:cash", "basis": "现结客户，照发货当场记收现金",
+		"allocations": [{"sales_invoice": doc.name, "amount": amount}], "distinct_from": [row.name for row in others], "rows": rows, "index": len(rows) - 1, "redo": True}}], ""
 
 
 def cancel_expense(doc, method=None):
@@ -621,8 +898,8 @@ def booked_with(doctype: str, name: str) -> list:
 
 
 def bills_to_redo(doc) -> list:
-	"""改这张货单要跟着重开的应收应付。退货的红字单挂在原销售单上，不能照退货单重开，所以退货不在内。"""
-	return booked_together(doc) if doc.doctype in _PAIR and not cint(doc.is_return) else []
+	"""改这张货单要跟着重开的应收应付、红字。"""
+	return booked_together(doc) if doc.doctype in _PAIR else []
 
 
 def _guard_booked_together(original, doc) -> None:
@@ -631,10 +908,11 @@ def _guard_booked_together(original, doc) -> None:
 		return source.get("customer") or source.get("supplier"), [
 			(row.get("item_code"), flt(row.get("qty")), row.get("uom")) for row in source.get("items") or ()]
 
-	if said(original) != said(doc) and (others := booked_together(original)):
+	if said(original) != said(doc) and not original.flags.part and (others := booked_together(original)):
 		names = "、".join(item.name for item in others)
 		frappe.throw(f"{original.name} 和 {names} 是一起记的，数量、货品、往来方不能只改这一张：" + (
-			"退货请两张一起作废，再照原件重记" if cint(original.is_return) else f"请改 {others[-1].name}，这张会跟着改"), BusinessRuleRejected)
+			"退货请两张一起作废，再照原件重记" if cint(original.is_return) else f"请改 {others[-1].name}，这张会跟着改"
+			+ ("。货没少发、只是少收钱的，别改数量，对这张开一张红字销售单" if original.doctype == "Sales Invoice" else "")), BusinessRuleRejected)
 
 
 def _take_down_bills(original, doc: dict, bills: list, cancelled: list | None) -> list:
@@ -643,7 +921,8 @@ def _take_down_bills(original, doc: dict, bills: list, cancelled: list | None) -
 	for bill in bills:
 		payments = list(dict.fromkeys(row.parent for row in _snapshot_payment_references(bill, doc)))
 		with _allowing_vat_invoice_replacement(bill.doctype, bill.name):
-			bill.cancel()
+			from bizhub_erp.document_change import cancel_document
+			cancel_document(bill)
 		if cancelled is not None:
 			cancelled.append(bill.name)
 		taken.append((bill, payments))
@@ -654,23 +933,47 @@ def _take_down_bills(original, doc: dict, bills: list, cancelled: list | None) -
 	return taken
 
 
-def _redo_bill(bill, payments: list, old, new):
-	"""照改好的货单重开应收应付，和当初一起记时同一个官方“从货单生成”；单独改过的单价、对方票号和来源照旧，收付款挂回来。"""
+def _redo_bill(bill, payments: list, old, new, bills: list):
+	"""照改好的货单重开应收应付，和当初一起记时同一个官方“从货单生成”；单独改过的单价、对方票号和来源、单头的几个勾照旧，收付款挂回来。
+	``bills`` 是这张货单原来开的全部几张：都没开进去的数（订单上早开过票的）照旧不开，不然同一批货开两遍；分开票、不开票两张的，各开各的行。"""
+	moved = str(old.posting_date) != str(new.posting_date) and str(bill.posting_date) == str(old.posting_date)
+	if cint(bill.is_return):   # 退货的红字挂在原应收上，不是照退货单生成的：照抄重开，行指到改好的退货单
+		redone, lines = frappe.copy_doc(bill), {was.name: now.name for was, now in zip(old.items, new.items)}
+		redone.update({"amended_from": bill.name, "bizhub_source_key": bill.bizhub_source_key and _fresh_key(bill.doctype, bill.bizhub_source_key), "set_posting_time": 1,
+			"posting_date": new.posting_date if moved else bill.posting_date, "due_date": None, "payment_schedule": []})
+		for row in redone.items:
+			if row.get(_PAIR[old.doctype][1]) == old.name:
+				row.update({_PAIR[old.doctype][1]: new.name, _PAIR[old.doctype][2]: lines[row.get(_PAIR[old.doctype][2])]})
+		_submit_revision(redone)
+		return redone
+	order_link = "so_detail" if old.doctype == "Delivery Note" else "purchase_order_item"
+	opened, ahead = defaultdict(float), defaultdict(float)
+	for row in (row for one in bills for row in one.items):
+		opened[row.get(_PAIR[old.doctype][2])] += flt(row.qty)
+	for row in old.items:
+		ahead[row.get(order_link) or row.item_code] += max(flt(row.qty) - opened[row.name], 0) * flt(row.conversion_factor or 1)
 	billed = {row.get(_PAIR[old.doctype][2]): flt(row.rate) for row in bill.items}
-	repriced = {(row.item_code, flt(row.rate)): billed[row.name] for row in old.items if billed.get(row.name, flt(row.rate)) != flt(row.rate)}
+	# 单独改过的价跟着原来那一行走，同货同价的几行不串；新加的行照货单上的价。
+	came, own = new.flags.rows_from or {}, {row.name: (row.item_code, flt(row.rate), billed.get(row.name, flt(row.rate))) for row in old.items}
+	if not any(came.values()) and any(was != now for _item, was, now in own.values()):
+		frappe.throw(f"{bill.name} 上有单独改过的价，这次增删了行又没带着改自哪一行，分不清哪行是哪个价。请一行一行改，或两张一起作废，再照原件重记")
 	rows = []
 	for row in new.items:
-		values = {}
-		if (rate := repriced.get((row.item_code, flt(row.rate)))) is not None:
-			values = {"rate": rate, "price_list_rate": rate, "discount_percentage": 0, "discount_amount": 0, "margin_rate_or_amount": 0}
-		if flt(row.get("rejected_qty")):   # 拒收的不付钱：官方底稿按到货总数开，这里只留合格数（同 native_direct.invoice_for）
-			values["qty"] = flt(row.qty)
+		item, was, now = own.get(came.get(row.name)) or (row.item_code, 0, 0)
+		values = {"rate": now} if now != was and (item, was) == (row.item_code, flt(row.rate)) else {}
+		line, factor = row.get(order_link) or row.item_code, flt(row.conversion_factor or 1)
+		skipped = min(flt(row.qty), flt(ahead[line] / factor, 6))
+		ahead[line] -= skipped * factor
+		left = 0 if len(bills) > 1 and cint(row.get("bizhub_no_vat_invoice")) != cint(bill.get("bizhub_no_vat_invoice")) else flt(row.qty - skipped, 6)
+		if flt(row.get("rejected_qty")) or left != flt(row.qty):   # 拒收的不付钱：官方底稿按到货总数开，这里只留合格数（同 _bill_due）
+			values["qty"] = left
 		if values:
-			rows.append({"table": "items", "row": row.name, **({"values": values} if flt(row.qty) else {"delete": True})})
-	moved = str(old.posting_date) != str(new.posting_date) and str(bill.posting_date) == str(old.posting_date)
+			rows.append({"table": "items", "row": row.name, **({"values": values} if left else {"delete": True})})
+	if len([row for row in rows if row.get("delete")]) == len(new.items):
+		frappe.throw(f"照这样改，{bill.name} 上一样货都不剩了。请整张作废，再照原件重记")
 	redone, _source = _mapped_draft({"doctype": bill.doctype, "from": {"doctype": new.doctype, "name": new.name}, "rows": rows, "doc": {
-		**{key: bill.get(key) for key in ("remarks", "bill_no", "bill_date", "bizhub_source_message") if bill.meta.has_field(key)},
-		"amended_from": bill.name, "bizhub_source_key": _fresh_key(bill.doctype, bill.bizhub_source_key), "set_posting_time": 1,
+		**{key: bill.get(key) for key in ("remarks", "bill_no", "bill_date", "bizhub_source_message", "payer_entity", "bizhub_no_vat_invoice", "bizhub_estimated") if bill.meta.has_field(key)},
+		"amended_from": bill.name, "bizhub_source_key": bill.bizhub_source_key and _fresh_key(bill.doctype, bill.bizhub_source_key), "set_posting_time": 1,
 		"posting_date": new.posting_date if moved else bill.posting_date, "due_date": None if moved else bill.due_date,
 		"payment_schedule": [], "allocate_advances_automatically": 0}}, {}, None)
 	_submit_revision(redone)
@@ -692,12 +995,16 @@ def _amend_in_place(original, doc: dict, *, cancelled: list | None = None):
 	if doctype == "Purchase Receipt":   # 收到数＝合格＋拒收：自带网页靠页面脚本代算，这里不算的话到货单一改数量就被拒收（#4823）
 		for row in doc.get("items") or ():
 			row["received_qty"] = flt(row.get("qty")) + flt(row.get("rejected_qty"))
-	bills = _take_down_bills(original, doc, bills, cancelled) if (bills := bills_to_redo(original)) else []
-	if not bills:
+	bills = bills_to_redo(original)
+	if not bills or cint(original.is_return):   # 红字是照原应收开的，退货单改了数量它跟不了，只跟日期、仓库、批号
 		_guard_booked_together(original, doc)
+	if bills and cint(original.is_return):
+		doc["issue_credit_note"] = 0   # 红字由下面照原样重开，自带的“退款”勾不许再开一张
+	bills = _take_down_bills(original, doc, bills, cancelled) if bills else []
 	queued_bundles = _snapshot_revision_bundles(original, doc)
 	payments = _snapshot_payment_references(original, doc)
 	receipts = _purchase_receipts(doctype, original.name) if doctype in PURCHASE_RECEIPT_LINKS else []
+	from bizhub_erp.document_change import cancel_document
 	receipt_copies = []
 	if receipts:
 		after_items = doc.get("items") or []
@@ -710,16 +1017,16 @@ def _amend_in_place(original, doc: dict, *, cancelled: list | None = None):
 		}
 		receipt_copies = [_copy_purchase_receipt(receipt, original, changes) for receipt in receipts]
 		for receipt in receipts:
-			receipt.cancel()
+			cancel_document(receipt)
 			if cancelled is not None and receipt.name not in cancelled:
 				cancelled.append(receipt.name)
 		original.reload()
 	checks = _stock_revision_checks(original, {"op": "submit", "doctype": doctype, "doc": doc})
 	if doctype in ("Sales Invoice", "Purchase Invoice"):
 		with _allowing_vat_invoice_replacement(doctype, original.name):
-			_cancel_for_revision(original, checks)
+			cancel_document(original, checks)
 	else:
-		_cancel_for_revision(original, checks)
+		cancel_document(original, checks)
 	if original.flags.expenses:   # 付款原地改了日期、金额：当场补记的费用照改后的重开
 		from bizhub_erp.procurement_money import redo_expense
 		redo_expense(original, doc)
@@ -750,21 +1057,23 @@ def _amend_in_place(original, doc: dict, *, cancelled: list | None = None):
 		_submit_revision(new_doc)
 	if checks:
 		_settle_stock_revision(checks, new_doc)
-	expected_payments = _restore_payment_references(new_doc, payments, strict_full=True)
+	# 销售单、订单改低了价，收付过的款挂满为止，多的留作预收预付；别的单少挂一分都不行。
+	expected_payments = _restore_payment_references(new_doc, payments, strict_full=doctype not in ("Sales Invoice", *PAYMENT_ORDER_DOCTYPES))
 	for copy in receipt_copies:
 		_restore_purchase_receipt(copy, original, new_doc)
 	if receipt_copies:
 		new_doc.reload()
 		if expected_payments:
 			new_doc.flags.expected_payment_allocations = expected_payments
-	new_doc.flags.bills = [_redo_bill(bill, names, original, new_doc) for bill, names in bills]
+	new_doc.flags.bills = [_redo_bill(bill, names, original, new_doc, [one for one, _ in bills]) for bill, names in bills]
 	return new_doc
 
 
 # 通用更正（所有者 12-07：「为什么不把这种权限全部放开给值班台？？ 非要碰到事情一点一点补吗？」「好的 就这样做」）：
 # 值班台对任意单据改栏位、作废重做、作废，不再按单据类型逐个登记写口。只守三条底线：改前整份备份成私有附件（``attach``）、
 # 改完在同一事务里回读并核总账借贷（``verify``，对不上整个请求回滚，库里什么都不留）、原单和新单时间线各留一句（``comment``）。
-# - revise：已提交的单原生作废＋修订 {"ref","op":"revise","doctype","name","expected_modified","doc":{改好的整份单据}}
+# - revise：已提交的单原生作废＋修订 {"ref","op":"revise","doctype","name","expected_modified","doc":{改好的整份单据}}；
+#   只去掉几行、其余照旧的，不给 ``doc``，给 ``without``：[明细行号]（退货时撤红字上只扣一部分的那几行）
 # - edit：没提交的单（不能提交的单、草稿）原单原生保存；已提交的单只改“提交后允许修改”的栏时原生提交后修改
 #   {"op":"edit","doctype","name","expected_modified",
 #   "values":{表头栏: 值},"rows":[{"table","row":原单行号,"values":{栏: 值}}]}
@@ -788,7 +1097,13 @@ def _revise(action, cancelled: list | None = None):
 	if (not original.meta.is_submittable or original.docstatus != 1
 			or str(original.modified) != str(action.get("expected_modified") or "")):
 		frappe.throw("原单已变化，请重新预览")
-	return original, _amend_in_place(original, action.get("doc") or {}, cancelled=cancelled)
+	doc = action.get("doc") or {}
+	if gone := action.get("without"):
+		from bizhub_erp.document_change import _amended_copy
+		original.flags.part, kept = True, {**json.loads(frappe.as_json(original.as_dict())), "set_posting_time": 1,
+			"due_date": None, "payment_schedule": [], "grand_total": 0, "rounded_total": 0}  # 少了几行，旧合计作废，账本自己重算
+		doc = _amended_copy({**kept, "items": [row for row in kept["items"] if row["name"] not in gone]})
+	return original, _amend_in_place(original, doc, cancelled=cancelled)
 
 
 def _edit_rows(doc, rows):
@@ -906,8 +1221,13 @@ def _created_by_key(action):
 def _create(action, created=None, created_docs=None):
 	if not action.get("from"):
 		doc = frappe.get_doc(dict(_resolve(action.get("doc") or {}, created or {}, created_docs), doctype=action["doctype"]))
-	else:
+		for index, was in (action.get("fixed") or {}).items():   # 票面优惠、税摊进了单价的行（#5273）：{第几行: 原价}
+			row, doc.ignore_pricing_rule = doc.items[cint(index)], 1
+			row.update({**fixed_price(row.rate, moves_stock=True), "price_list_rate": flt(was), "discount_percentage": 0 if flt(row.rate) else 100, "discount_amount": max(flt(was) - flt(row.rate), 0)})  # 账本自动存价目表时存的是折前的价
+	else:  # 来源行可以写 ``$goods.items.<第几行>``：指同一次请求里刚建的那张单，同一批号、同一订单行分几行的也分得清
+		action = {**action, "rows": _resolve(action.get("rows") or [], created or {}, created_docs)}
 		doc, source_name = _mapped_draft(action, created or {}, created_docs)
+	_prepare_voucher(doc)
 	doc.flags.updater_reference = frappe.flags.updater_reference  # 新建自带不记修改记录，给了这一格才记一条“谁叫建的”
 	doc.insert()
 	if paid := flt(action.get("paid_now")):
@@ -945,10 +1265,18 @@ _MAPPERS = {
 	("Purchase Receipt", "Purchase Invoice"): "erpnext.stock.doctype.purchase_receipt.purchase_receipt.make_purchase_invoice",
 	("Purchase Receipt", "Purchase Receipt"): "erpnext.stock.doctype.purchase_receipt.purchase_receipt.make_purchase_return",
 	("Purchase Receipt", "Stock Entry"): "erpnext.stock.doctype.purchase_receipt.purchase_receipt.make_stock_entry",
+	("Purchase Invoice", "Purchase Receipt"): "erpnext.accounts.doctype.purchase_invoice.purchase_invoice.make_purchase_receipt",
 	("Purchase Invoice", "Purchase Invoice"): "erpnext.accounts.doctype.purchase_invoice.purchase_invoice.make_debit_note",
 }
 # 收付款单按官方 get_payment_entry 从这几种单生成（带好往来方、科目和核销行）。
 _PAYMENT_SOURCES = ("Sales Order", "Sales Invoice", "Purchase Order", "Purchase Invoice")
+
+
+def fixed_price(rate, *, moves_stock: bool) -> dict:
+	"""写明了单价的行就照它记：来源单抄来的折扣、加价、价目价会把它改掉，应收应付还会按抄来的批号重新取价，都清掉；动库存的单批号留着。"""
+	return {"price_list_rate": flt(rate), "discount_percentage": 0, "discount_amount": 0, "margin_type": None, "margin_rate_or_amount": 0,
+		"mapped_additional_discount_amount": 0,
+		**({} if moves_stock else {"use_serial_batch_fields": 0, "batch_no": None, "serial_no": None, "serial_and_batch_bundle": None})}
 
 
 def _source_line(doc, table, line):
@@ -977,18 +1305,29 @@ def _mapped_draft(action, created, created_docs):
 		if doc.get("is_return") and target in ("Sales Invoice", "Purchase Invoice"):
 			# 冲红连订单的已开票数一起退回（官方只有从退货发货单开红字时自带这样做，采购没有）：不退，同一张订单补发、补收会报超额。
 			doc.set("update_billed_amount_in_" + ("sales_order" if target == "Sales Invoice" else "purchase_order"), 1)
+		if source_doctype == target and doc.get("is_return") and target in _BILLS:
+			# 红字减在原单上。旧合计要清掉：账本重算之前先拿它比原单没收的数，照整张退的合计比，会改成另挂、原单不减。
+			# “估价”和税票号是原单自己的：原单定了价、红字还会一直挂在“还没定价”里。钟点照原单：隔天才说昨天退的，按现在的钟点会早过原单，账本不收。
+			doc.update({"posting_time": frappe.db.get_value(target, source_name, "posting_time"), "update_outstanding_for_self": 0, "grand_total": 0, "rounded_total": 0, "bizhub_estimated": 0, "bizhub_tax_invoice_no": ""})
 	for key, value in (action.get("doc") or {}).items():
 		doc.set(key, value)
 	if target in ("Sales Invoice", "Purchase Invoice") and source_doctype != target and not (action.get("doc") or {}).get("due_date"):
 		doc.update({"due_date": None, "payment_schedule": []})   # 来源单抄来的是按开单那天算的，补记以前日子会被拦；清掉，账本存单时自己按这张单的日期重算
+	doc.flags.dont_auto_add_taxes = (action.get("doc") or {}).get("taxes") == []   # 说了不带税的，自带存单时别又补上
 	for item in action.get("rows") or ():
 		row = _source_line(doc, item.get("table"), item.get("row"))
+		if row is None and item.get("delete"):
+			continue  # 早开完的行官方本来就不带出，不用去掉
 		if row is None:
 			frappe.throw(f"官方底稿 {item.get('table')} 里没有来自来源明细行 {item.get('row')} 的行（已发完、已开完的行官方不带出）")
 		if item.get("delete"):
 			doc.remove(row)
 		else:
-			row.update(item.get("values") or {})
+			values = item.get("values") or {}
+			if values.get("rate") is not None:
+				doc.ignore_pricing_rule = 1
+				row.update(fixed_price(values["rate"], moves_stock=target not in ("Sales Invoice", "Purchase Invoice") or bool(cint(doc.get("update_stock")))))
+			row.update(values)
 	for table in {item.get("table") for item in action.get("rows") or ()}:
 		for idx, row in enumerate(doc.get(table) or (), 1):
 			row.idx = idx
@@ -1009,8 +1348,8 @@ def _check_mapped(doc, source_name, rows):
 			wrong.append(f"来源行 {item.get('row')} 不见了")
 		else:
 			wrong += [f"来源行 {item.get('row')} 的 {key} 要 {value}，存成 {row.get(key)}"
-				for key, value in (item.get("values") or {}).items()
-				if not _same_field_value(row.meta.get_field(key), row.get(key), value)]
+				for key, value in (item.get("values") or {}).items() if key != "description"   # 说明文字存单时会清掉尖括号，不拿它判
+				and not _same_field_value(row.meta.get_field(key), row.get(key), value)]
 	if wrong:
 		frappe.throw("生成回读对不上，整笔撤回、什么都没改：" + "；".join(wrong))
 
@@ -1100,8 +1439,6 @@ def _offset(action):
 		frappe.throw(f"冲账单 {voucher_no} 要是已提交的有效单")
 	if voucher_type == invoice_type and not cint(frappe.db.get_value(voucher_type, voucher_no, "is_return")):
 		frappe.throw(f"{voucher_no} 不是红字票，不能拿来冲发票")
-	if invoice.get("currency") and invoice.currency != frappe.get_cached_value("Company", invoice.company, "default_currency"):
-		frappe.throw(f"{invoice_no} 是外币发票，对冲有汇差要记汇兑损益，请在 ERPNext 付款对账页办")
 	# 锁住被冲的发票再查一次重放键：两个进程同时交同一笔对冲，后一个等前一个提交后认出已办过（#4596 审查）。
 	frappe.db.get_value(invoice_type, invoice_no, "name", for_update=True)
 	if _done_by_key(invoice_type, invoice_no, action.get("key")):
@@ -1116,10 +1453,10 @@ def _offset(action):
 	else:
 		recon = frappe.new_doc("Payment Reconciliation")
 		recon.update({"company": invoice.company, "party_type": party_type, "party": party,
-			"receivable_payable_account": account, "payment_name": voucher_no})
+			"receivable_payable_account": home_account(account), "payment_name": voucher_no})
 	before = (_outstanding(invoice_type, invoice_no, party_type, party),
 		_outstanding(voucher_type, voucher_no, party_type, party), _party_balance(party_type, party, invoice.company))
-	_reconcile_pair(recon, voucher_type, voucher_no, invoice_type, invoice_no, amount, free_only=True)
+	_reconcile_pair(recon, voucher_type, voucher_no, invoice_type, invoice_no, amount)
 	after = (_outstanding(invoice_type, invoice_no, party_type, party),
 		_outstanding(voucher_type, voucher_no, party_type, party), _party_balance(party_type, party, invoice.company))
 	wrong = []
@@ -1224,6 +1561,11 @@ def _stale_link_refs(doctype: str, name: str) -> list[str]:
 	return stale
 
 
+def guard_document_rename(doctype):
+	if doctype in ("Customer", "Supplier", "Item", "UOM"):
+		frappe.throw("往来单位、货品和计量单位请到主档入口办理改名或合并，货品合并还需按账本要求重算库存")
+
+
 def _rename_document(action):
 	"""ERPNext 自带的改名、合并（``frappe.rename_doc``），全站指向它的链接栏（含已提交单据的明细、批次包明细）一次改掉。
 
@@ -1240,8 +1582,7 @@ def _rename_document(action):
 	merge = bool(action.get("merge"))
 	if not doctype or not old or not new or old == new:
 		frappe.throw("改名要写明单据类型、原名和新名，且新名和原名不同")
-	if merge and doctype == "Item":
-		frappe.throw("货品不在这里合并：合并要后台重算库存，请在 ERPNext 货品页办")
+
 	batch = doctype == "Batch"
 	if batch:
 		entries = frappe.db.count("Serial and Batch Entry", {"batch_no": old})
@@ -1295,12 +1636,10 @@ def _verify(action, created, created_docs):
 		for key, value in (item.get("values") or {}).items():
 			check(rows[index], key, value, f"第 {index + 1} 行")
 	if (expected_refs := action.get("payment_references")) is not None and doc.doctype == "Payment Entry":
-		actual_by_pair = defaultdict(float)
-		for row in doc.get("references") or ():
-			actual_by_pair[(row.reference_doctype, row.reference_name)] += flt(row.allocated_amount)
+		actual_by_pair = payment_balances(doc)
 		wanted_by_pair = defaultdict(float)
 		for row in expected_refs:
-			wanted_by_pair[(row["reference_doctype"], row["reference_name"])] += flt(row["allocated_amount"])
+			wanted_by_pair[(row["reference_doctype"], _resolve(row["reference_name"], created))] += flt(row["allocated_amount"])
 		for pair in sorted(set(actual_by_pair) | set(wanted_by_pair)):
 			if abs(flt(actual_by_pair.get(pair, 0.0)) - flt(wanted_by_pair.get(pair, 0.0))) >= 0.005:
 				wrong.append(
@@ -1329,6 +1668,8 @@ def execute(request: dict) -> dict:
 
 
 def _execute(request: dict) -> dict:
+	from bizhub_erp.same_one import recheck
+	recheck(request)
 	actions = request.get("actions") or []
 	preview = bool(request.get("preview"))
 	if not actions:
@@ -1341,16 +1682,14 @@ def _execute(request: dict) -> dict:
 		return {"status": "already_done", "created": created, "cancelled": [], "set": []}
 
 	created_docs = {ref: frappe.get_doc(doctype, name) for ref, (doctype, name) in existing.items() if name}
-	cancelled, changed, suppliers, attached, by_date = [], [], set(), [], []
+	cancelled, changed, attached, by_date = [], [], [], []
 	production_docs, production_result, production_active = [], None, False
 	non_production_executed = False
 	deferred_stock_checks = ()
-	replaced_invoices = {}
-	cancelled_deliveries = set()
-	amended_invoices = []
+	doubts = []
 	steps = any(action.get("step") for action in actions)
 	if steps:
-		from bizhub_erp.document_change import brief, moved
+		from bizhub_erp.document_change import _shown, brief, like_booked, moved
 
 		_lock_steps(actions)
 		stood = moved() if preview else {}
@@ -1360,7 +1699,7 @@ def _execute(request: dict) -> dict:
 		frappe.flags.bizhub_change_step = action.get("step") if many else None
 		if steps and action.get("expected_modified"):
 			action["expected_modified"] = str(frappe.db.get_value(action["doctype"], action["name"], "modified"))
-		if op not in production_apply.PRODUCTION_OPS:
+		if op != "receive_payment" and op not in production_apply.PRODUCTION_OPS:
 			non_production_executed = True
 		if op == "office_sync":
 			name, new_files, _ = sync_office_record(action, files, write=True, preview=preview)
@@ -1388,7 +1727,8 @@ def _execute(request: dict) -> dict:
 				# ERPNext 服务端不按付款方式补这个账户（只在网页表单脚本里补），所以在这里补。
 				from bizhub_erp.money_common import _bank_side
 				values.update(_bank_side(values.get("company"), values.get("mode_of_payment"),
-					receive=values.get("payment_type") == "Receive", entity=values.get("payer_entity")))
+					receive=values.get("payment_type") == "Receive", entity=values.get("payer_entity"),
+					evidence={values["bank_account"]} if bank_side == "paid_to" and values.get("bank_account") else None))
 			doc = frappe.get_doc(values)
 			doc.bizhub_source_key = _fresh_key(doc.doctype, doc.get("bizhub_source_key"))
 			repack = action.get("repack_output_grams")
@@ -1400,8 +1740,12 @@ def _execute(request: dict) -> dict:
 				frappe.db.get_value("Delivery Note", doc.return_against, "name", for_update=True)
 				for row in doc.items:  # 退货挂回原发货那行的订单行（官方从原单开退货就带）：退了的变回没发完，补货才挂得回去（所有者 12-28）
 					row.update(frappe.db.get_value("Delivery Note Item", row.dn_detail, ["against_sales_order", "so_detail"], as_dict=True) or {})
-			_prepare_voucher(doc)
-			doc.insert()
+			transfers = _prepare_payment_transfers(doc)
+			if doc.get("amended_from"):
+				_insert_amended(doc)
+			else:
+				_prepare_voucher(doc)
+				doc.insert()
 			if repack is not None:
 				loss_value = _allocate_repack_cost(doc, finished, repack)
 			if preview and doc.doctype == "Stock Reconciliation" and len(doc.items) > 100:
@@ -1410,6 +1754,7 @@ def _execute(request: dict) -> dict:
 			else:
 				with keeping_ledger_position(doc, deferred_stock_checks):
 					doc.submit()
+				_finish_payment_transfers(doc, transfers)
 			if deferred_stock_checks:
 				_settle_stock_revision(deferred_stock_checks, doc)
 				deferred_stock_checks = ()
@@ -1418,10 +1763,10 @@ def _execute(request: dict) -> dict:
 			ref = action.get("ref") or doc.bizhub_source_key
 			created[ref] = doc.name
 			created_docs[ref] = doc
-			suppliers.add(doc.get("supplier") or doc.get("party") or "")
 			if not preview:
 				attached += _attach(doc.doctype, doc.name, action.get("attachments"), files)
 		elif op == "cancel":
+			from bizhub_erp.document_change import cancel_document
 			expected = action.get("expected_modified")
 			doc = frappe.get_doc(action["doctype"], action["name"], for_update=True)
 			# 草稿单据尚未提交，不能走作废并假报成功（所有者 2026-12-10 拍板，#4127）；要丢弃草稿的写明 ``draft``，走自带的“丢弃”。
@@ -1430,32 +1775,21 @@ def _execute(request: dict) -> dict:
 					frappe.throw("草稿单据尚未提交，不能执行作废")
 				if str(doc.modified) != str(expected):
 					frappe.throw("单据已变化，请重新预览")
-				doc.discard()
+				cancel_document(doc)
 			if action.get("require_active") and doc.docstatus != 1:
 				frappe.throw("原单已不再有效，请重新预览")
 			if doc.docstatus == 1:
 				if expected and str(doc.modified) != str(expected):
 					frappe.throw("单据已变化，请重新预览")
 				next_action = actions[index + 1] if index + 1 < len(actions) else {}
-				replacing_sales_invoice = doc.doctype == "Sales Invoice" and "replacement_invoice_ref" in action
-				if replacing_sales_invoice:
-					replaced_invoices[doc.name] = action["replacement_invoice_ref"]
-				if doc.doctype == "Delivery Note":
-					cancelled_deliveries.add(doc.name)
 				deferred_stock_checks = _stock_revision_checks(doc, next_action)
-				if replacing_sales_invoice:
-					with _allowing_vat_invoice_replacement(doc.doctype, doc.name):
-						_cancel_for_revision(doc, deferred_stock_checks)
-				else:
-					_cancel_for_revision(doc, deferred_stock_checks)
+				cancel_document(doc, deferred_stock_checks)
 			cancelled.append(doc.name)
-			suppliers.add(doc.get("supplier") or doc.get("party") or "")
 		elif op == "set":
 			stock_remarks = action["doctype"] == "Stock Entry" and set(action["values"]) == {"bizhub_correction_remarks"}
-			item_price = action["doctype"] == "Item Price"
-			expected = action.get("expected_modified") if stock_remarks or item_price or action["doctype"] == "Workstation" else None
-			doc = frappe.get_doc(action["doctype"], action["name"], for_update=True) if expected else (
-				frappe.get_doc(action["doctype"], action["name"]))
+			# 传了读取时的版本就锁后比对，否则两次请求中间的改动会被直接覆盖。
+			expected = action.get("expected_modified")
+			doc = frappe.get_doc(action["doctype"], action["name"], for_update=bool(expected))
 			if stock_remarks and doc.docstatus != 1:
 				frappe.throw("库存凭证已变化，请重新预览")
 			if expected:
@@ -1481,6 +1815,7 @@ def _execute(request: dict) -> dict:
 			if not found:
 				master_apply.guard_unnumbered_ensure(action)
 				frappe.get_doc(dict(action["doc"], doctype=action["doctype"])).insert()
+				frappe.flags.setdefault("bizhub_made", []).append((doctype, action["name"]))
 		elif op in master_apply.MASTER_OPS:
 			master_apply.run(action, created, created_docs)
 		elif op in production_apply.PRODUCTION_OPS:
@@ -1495,6 +1830,7 @@ def _execute(request: dict) -> dict:
 		elif op in ORDER_OPS:
 			_sales_order_action(action, created, execute=True)
 			changed.append(_resolve(action["name"], created, created_docs))
+			_free_deposits(action["doctype"], changed[-1])
 		elif op == "remind":
 			_remind(action, created, created_docs, execute=True)
 		elif op == "sync_todos":
@@ -1502,7 +1838,7 @@ def _execute(request: dict) -> dict:
 		elif op == "resolve_todo":
 			_resolve_todo(action, execute=True)
 		elif op == "attach":
-			if not frappe.db.exists(action["doctype"], action["name"]):
+			if not frappe.db.get_value(action["doctype"], action["name"], "name", for_update=not preview):  # 带锁读：另一条消息刚记好的那张，不带锁看不见
 				frappe.throw("要补挂附件的单不存在 " + str(action["name"]))
 			if "source_key" in action:
 				if not preview and (file_name := _attach_by_source(action, files, execute=True)):
@@ -1527,18 +1863,12 @@ def _execute(request: dict) -> dict:
 		elif op == "vat_face_lines":
 			_vat_face_lines(_resolve(action, created, created_docs), execute=True)
 			changed.append(action["name"])
-		elif op == "vat_mode":
-			_vat_mode(_resolve(action, created, created_docs), execute=True)
-			changed.append(action["name"])
 		elif op == "comment":
 			_comment(action, created, created_docs, execute=True)
 		elif op == "confirm_separate_delivery":
 			from bizhub_erp.stock_attention import submit_separate_delivery
 
 			if submit_separate_delivery(action):
-				changed.append(action["name"])
-		elif op == "delivery_deduction":
-			if not _delivery_deduction(action, execute=True):
 				changed.append(action["name"])
 		elif op == "link_order_lines":
 			if not _link_order_lines(action, execute=True):
@@ -1557,15 +1887,41 @@ def _execute(request: dict) -> dict:
 			doc = _create(action, created, created_docs)
 			created[action.get("ref") or "created"] = doc.name
 			created_docs[action.get("ref") or "created"] = doc
+		elif op == "bill_goods":
+			goods = frappe.get_doc(action["doctype"], _resolve(action["name"], created, created_docs))
+			if cint(goods.is_return):   # 退货：接着照原应收应付开红字，减在原单上
+				from bizhub_erp.return_credits import credit_steps
+
+				actions[index + 1:index + 1], said = credit_steps(goods, action)
+				doubts += [("以前像是减过", said)] if said else []
+			else:
+				doc, actions[index + 1:index + 1], said = _bill_goods(goods, action, created, created_docs)
+				doubts += [("没记收款", said)] if said else []
+				if doc:
+					created[action["ref"]], created_docs[action["ref"]] = doc.name, doc
+		elif op == "take_bill":
+			from bizhub_erp.procurement_money import take_bill
+
+			take_bill(action["name"])
+			changed.append(action["name"])
 		elif op == "receive_payment":   # 当场收的钱和货单同成同败（#5278：分两次提交，断在中间货记了、钱没记）。谁能收仍由收款那个写账口自己核，和单独调它一样
 			from bizhub_erp.sales_money import receive_payment
 
 			mine = {flag: frappe.flags.get(flag) for flag in ("bizhub_distinct_from", "updater_reference")}
-			done = receive_payment({**_resolve(action["payload"], created, created_docs), "preview": False})  # 只预览的，最后整体回滚
+			payload = _resolve(action["payload"], created, created_docs)
+			done = receive_payment({**payload, "preview": False})  # 只预览的，最后整体回滚
 			frappe.flags.update(mine)
-			if done["status"] == "ask":
-				frappe.throw(done["fact"])
-			created[action["ref"]] = done["name"]
+			if done["status"] in ("ask", "choose_bank"):
+				frappe.throw(done.get("fact") or "请先选收款户，货单和收款一起记")
+			payment = frappe.get_doc("Payment Entry", done["name"])
+			if done["status"] == "already_done":
+				# 同号旧款可能冲的是另一张单。只有已经挂在本单上，才算整组重送。
+				linked = _linked(payment)
+				if any(flt(linked.get(("Sales Invoice", row["sales_invoice"])), 2) != flt(row["amount"], 2) for row in payload.get("allocations") or ()):
+					frappe.throw("这笔款已记过，挂接与本次销售单不同，请核对原收款")
+			else:
+				non_production_executed = True
+			created[action["ref"]], created_docs[action["ref"]] = done["name"], payment
 		elif op == "rename":
 			_rename_document(action)
 			changed.append(action["new_name"])
@@ -1580,41 +1936,45 @@ def _execute(request: dict) -> dict:
 			created[action.get("ref") or "split"] = action["new_batch_id"]
 		elif op == "verify":
 			_verify(action, created, created_docs)
-		elif op == "amend":
-			doc = _amend(action, created, created_docs, cancelled)
-			if doc.doctype in ("Purchase Invoice", "Sales Invoice"):
-				amended_invoices.append(doc)
-			ref = action.get("ref") or doc.bizhub_source_key
-			created[ref] = doc.name
-			created_docs[ref] = doc
-			if not preview and doc.doctype in PURCHASE_RECEIPT_LINKS:
-				attached += _attach(doc.doctype, doc.name, action.get("attachments"), files)
 
-	for old_name, ref in replaced_invoices.items():
-		_move_invoice_allocations("Sales Invoice", old_name, created_docs.get(ref), cancelled_deliveries)
-	for doc in amended_invoices:
-		_check_invoice_capacity(doc)
-
+	if request.get("tax_invoice"):
+		from bizhub_erp.tax_list import allocate_invoice
+		allocate_invoice(request["tax_invoice"][-1], created_docs)
 	status = (
 		"already_done"
 		if not non_production_executed and not production_active
 		else ("preview" if preview else "applied")
 	)
 	result = {"status": status, "created": created, "cancelled": cancelled,
-		"set": changed, "attached": attached, "payable": _supplier_payable(suppliers),
+		"set": changed, "attached": attached,
 		**({"auto_allocated": by_date} if by_date else {}),
 		**({"production_result": production_result} if production_result is not None else {}),
 		**({"production_documents": production_docs} if production_docs else {})}
 	if preview:
 		# 只预览：全做一遍算出结果，然后整体回滚，库里什么都不留
+		result["totals"] = {ref: [doc.grand_total, *(row.amount for row in doc.get("items") or ())] for ref, doc in created_docs.items() if doc.get("grand_total") is not None}  # 核票面合计用账本算的（#5273）
 		if steps:
 			result["moved"] = moved(stood)
-			result["made"] = {action["ref"]: brief(created_docs[action["ref"]]) for action in actions if action.get("step") and action["op"] == "create"}
+			result["made"] = {action["ref"]: brief(created_docs[action["ref"]]) for action in actions if action.get("step") and action["op"] in ("create", "bill_goods", "receive_payment") and action["ref"] in created_docs}
+			result["alike"] = [row for action in actions if action.get("step") and action["op"] == "create" for row in like_booked(created_docs[action["ref"]])]
+			result["alike"] += [_shown(label, None, said) for label, said in doubts]
 		frappe.db.rollback()
 	return result
 
 
 def _prepare_voucher(doc):
+	if doc.doctype == "Payment Entry" and doc.payment_type in ("Receive", "Pay"):
+		# 这里按等额记本币，银行侧是外币也会凭空产生汇兑损益。
+		for account in (doc.paid_from, doc.paid_to):
+			if account:
+				home_account(account)
+		side = doc.paid_to if doc.payment_type == "Receive" else doc.paid_from
+		if side:
+			# 原生银行档案一户一科目。按实际科目反查，不能让公司默认户盖过回单，也不能把它带到现金单。
+			doc.bank_account = frappe.db.get_value("Bank Account",
+				{"company": doc.company, "account": side, "is_company_account": 1, "disabled": 0}, "name")
+			doc.bank = doc.bank_account_no = None
+			doc.set_bank_account_data()
 	if doc.doctype == "Sales Invoice" and cint(doc.get("is_return")) and not cint(doc.get("update_stock")):
 		# A physical return delivery has its own billing progress.
 		deliveries = {row.delivery_note for row in doc.items if row.get("delivery_note")}
@@ -1630,11 +1990,30 @@ def _prepare_voucher(doc):
 				row.delivery_note = row.dn_detail = None
 
 
+def _prepare_payment_transfers(doc):
+	from bizhub_erp.document_change import payment_transfers
+	return payment_transfers(doc)
+
+
+def _finish_payment_transfers(doc, transfers):
+	if transfers:
+		_link_action({**transfers, "name": doc.name}, {}, execute=True)
+		balances = payment_balances(doc.reload())
+		for row in transfers["allocations"]:
+			if flt(balances.get((row["reference_doctype"], row["reference_name"])), 2) != row["allocated_amount"]:
+				frappe.throw("修订后发票核销金额与原挂接不符")
+
+
 def _submit_revision(doc):
-	if doc.doctype == "Purchase Invoice":   # 原来抵的随后原样挂回，照抄会抢同一笔预付
+	if doc.doctype in ("Sales Invoice", "Purchase Invoice"):   # 原来抵的随后原样挂回，照抄会抢同一笔预付、留给下一批的定金
 		doc.update({"advances": [], "allocate_advances_automatically": 0})
+		# 新单自带重算每期应付和未付，重挂收付款时再累加实付。沿用原分期和到期日，不带上次的实付和折扣（#4752）。
+		for term in doc.payment_schedule:
+			term.paid_amount = term.base_paid_amount = term.discounted_amount = 0
+	transfers = _prepare_payment_transfers(doc)
 	_insert_amended(doc)
 	doc.submit()
+	_finish_payment_transfers(doc, transfers)
 	if doc.doctype not in ("Sales Invoice", "Purchase Invoice"):
 		return
 	_move_invoice_allocations(doc.doctype, doc.amended_from, doc)
@@ -1652,17 +2031,12 @@ def _check_invoice_capacity(doc, transferring=()):
 		frappe.throw("增值税发票匹配金额超过新单金额，请先在对应税票调整分配")
 
 
-def _move_invoice_allocations(doctype, old_name, target, cancelled_deliveries=None):
+def _move_invoice_allocations(doctype, old_name, target):
 	from bizhub_erp.bizhub_erp.doctype.vat_invoice.vat_invoice import invoice_replacement
 
 	rows = _invoice_allocations(doctype, old_name)
 	if not rows:
 		return
-	if cancelled_deliveries is not None:
-		old_sources = set(frappe.db.get_values("Sales Invoice Item", {"parent": old_name},
-			"delivery_note", pluck=True, for_update=True))
-		if not old_sources or not old_sources.issubset(cancelled_deliveries):
-			target = None
 	if not target or target.doctype != doctype or target.docstatus != 1 or target.get("bizhub_no_vat_invoice"):
 		frappe.throw(f"{old_name} 已有增值税发票匹配记录，请先在对应税票调整分配后再办理拆单更正")
 	# 开了票又降价：挂接跟着降到新金额，从最后开的那张减起，多出来的留在票上等红字票。为什么：原来整张退回、叫人先去改税票的
@@ -1697,30 +2071,6 @@ def _point_revision_links(checks, target):
 	# 同 Frappe 改名（rename_doc.update_link_field_values）：只换链接值，不动对方的修改时间。
 	for (doctype, field), names in checks.links.items():
 		frappe.db.set_value(doctype, {"name": ["in", names]}, field, target, update_modified=False)
-
-
-def _cancel_for_revision(doc, checks):
-	if not checks:
-		doc.cancel()
-		return
-	from erpnext.stock.serial_batch_bundle import update_batch_qty
-	from erpnext.stock.stock_ledger import make_sl_entries
-
-	def post_reversal(sl_entries, **_):
-		# Only the original voucher's reversal can cross the temporary stock gap. The flag on update_batch_qty only
-		# skips its negative check; submitting the replacement (same batches) runs that check on the final quantity.
-		make_sl_entries(sl_entries, allow_negative_stock=True)
-		update_batch_qty(doc.doctype, doc.name, doc.docstatus, via_landed_cost_voucher=True)
-
-	_point_revision_links(checks, None)
-	post_entries = doc.make_sl_entries
-	doc.make_sl_entries = post_reversal
-	token = revising_voucher.set((doc.doctype, doc.name))
-	try:
-		doc.cancel()
-	finally:
-		revising_voucher.reset(token)
-		doc.make_sl_entries = post_entries
 
 
 def _tracking_keys(rows):
@@ -1980,6 +2330,24 @@ def _sync_todos(action: dict, *, execute: bool = False) -> bool:
 	key_filter = ["in", keys] if keys is not None else ["like", pattern]
 	rows = frappe.db.get_values("ToDo", {"bizhub_todo_key": key_filter, "status": "Open"},
 		fields, as_dict=True, for_update=True, order_by="creation asc, name asc")
+	# 只认检查方明确互斥的规则。编号第三段含轮次、行号等完整对象；同单不同事不能互相顶替。
+	# 仍按旧编号找经办人和打开时间，保存原文档时才换号，评论、到期日和人工指派都留在原处。
+	families = {code: group for group in action.get("same_issue", ()) for code in group}
+	open_refs = defaultdict(set)
+	if families:
+		for row in rows:
+			open_refs[row.bizhub_todo_key].add((row.reference_type or None, row.reference_name or None))
+	for key, values in list(entries.items()) if families else ():
+		_, code, subject = (key.split(":", 2) + ["", ""])[:3]
+		if not subject or code not in families or key in open_refs or values["status"] != "Open":
+			continue
+		previous = {todo_key(scope, other, subject) for other in families[code]} & open_refs.keys()
+		if len(previous) != 1:
+			continue
+		old = previous.pop()
+		if old in entries or open_refs[old] != {(values["reference_type"], values["reference_name"])}:
+			continue
+		entries[old] = {**entries.pop(key), "bizhub_todo_key": key}
 	open_events = {}
 	watch_reasons = {}
 	assigned = {}
@@ -2014,9 +2382,13 @@ def _sync_todos(action: dict, *, execute: bool = False) -> bool:
 		else:
 			values = {**values, "bizhub_attention_since": open_events.get(row.bizhub_todo_key),
 				"bizhub_watch_reason": watch_reasons.get(row.bizhub_todo_key)}
+			continuing = row.bizhub_todo_key.split(":", 2)[1] in families
+			if continuing and row.date:
+				values.pop("date", None)
 			# 值班台问人和收到答复都沿用这一张，换收件人时不再重建一份。老板亲手派给财务、派给值班台的，别的巡检不抢回来：
 			# 在谁手上只看派给谁，抢回来就等于他没派过（#5098）。
 			if row.allocated_to not in recipients and values["status"] == "Open" and (
+					not continuing or not frappe.db.get_value("User", row.allocated_to, "enabled")) and (
 					scope == "duty" or row.assigned_by not in owner_users()):
 				values["allocated_to"] = default_recipient
 		if all((row.get(field) or None) == value for field, value in values.items()):
@@ -2028,6 +2400,18 @@ def _sync_todos(action: dict, *, execute: bool = False) -> bool:
 			doc.flags.bizhub_close_reason = ("这件事另有一份开着，这份收掉" if row.bizhub_todo_key in entries
 				else "程序复核过，提醒的条件已经不成立")
 			doc.save(ignore_permissions=True)
+			if doc.bizhub_todo_key != row.bizhub_todo_key:
+				from bizhub_erp.native_attention import todo_kind, write_todo_kind
+
+				# 由等材料升级为需要核实的异常，旧说明留给值班台复核，不能让它继续静默等待。
+				# 通用站可能没有企业分类表，巡检自己登记的默认关注也要认。
+				watch_codes = action.get("watch_codes")
+				if watch_codes is None:
+					escalated = todo_kind(row.bizhub_todo_key) == "关注" and todo_kind(doc.bizhub_todo_key) != "关注"
+				else:
+					escalated = row.bizhub_todo_key.split(":", 2)[1] in watch_codes and doc.bizhub_todo_key.split(":", 2)[1] not in watch_codes
+				if escalated:
+					write_todo_kind(doc, todo_kind(doc.bizhub_todo_key))
 			if (row.reference_type or None, row.reference_name or None) != (
 					doc.reference_type or None, doc.reference_name or None):
 				doc.get_doc_before_save().update_in_reference()
@@ -2045,7 +2429,7 @@ def _sync_todos(action: dict, *, execute: bool = False) -> bool:
 					doc = frappe.get_doc("ToDo", row.name, for_update=True)
 					doc.description = description
 					doc.save(ignore_permissions=True)
-	if keys is not None and desired:
+	if (keys is not None or not reopen_closed) and desired:
 		reopen_after = action.get("reopen_after", {})
 		closed = frappe.db.get_values("ToDo", {
 			"bizhub_todo_key": ["in", sorted({key for key, _ in desired})], "status": ["!=", "Open"],
@@ -2085,6 +2469,8 @@ def _sync_todos(action: dict, *, execute: bool = False) -> bool:
 				doc = frappe.get_doc("ToDo", row.name, for_update=True)
 				doc.update(values)
 				doc.bizhub_attention_since = open_events.get(row.bizhub_todo_key, event_time)
+				if row.bizhub_todo_key.split(":", 2)[1] in families and "date" not in values:
+					doc.date = getdate(nowdate())  # 新一轮不能沿用上次的等待日
 				doc.assigned_by = doc.assigned_by_full_name = None   # 又来一回是新的一轮：上回老板收回自己办的不算到这回，仍由值班台先看（#5221）
 				doc.bizhub_watch_reason = watch_reasons.get(row.bizhub_todo_key)
 				doc.save(ignore_permissions=True)
@@ -2234,7 +2620,8 @@ def _resolve_todo(action, *, execute=False):
 	调用方只看得到分给自己的那几份副本（ToDo 自带权限按人分），``expected`` 只核对它看到的那几份没变；
 	同一来源键下其余人的副本一起处理，不要求调用方列全。
 
-	``watch`` 转为关注（原因记在 ``bizhub_watch_reason``）；``restore`` 清掉关注原因、回到异常（分类标签写“异常”，
+	``watch`` 转为关注（原因记在 ``bizhub_watch_reason``，最晚等到哪天记在待办自带的到期日 ``date``，没写日子的不收：
+	所有者 12-31“放进关注的要写清等什么、等到哪天”，没日子的一搁就没人管）；到期没等来的 ``restore`` 带 ``overdue``，规则本身是“待审”的也回“异常”；``restore`` 清掉关注原因、回到异常（分类标签写“异常”，
 	原因有字就记一条评论）——天生默认就是关注的待办也是走它升成异常；但规则本身是“待审”的只清原因、标签仍是“待审”，值班台到期复核走这条路时不会把暂挂的待审改成异常；``close`` 结案；
 	``cancel`` 取消（看过了，根本不是公司的事）。"""
 	from bizhub_erp.native_attention import todo_kind, todo_kind_tag, write_todo_kind
@@ -2245,9 +2632,10 @@ def _resolve_todo(action, *, execute=False):
 	if (not isinstance(key, str) or ":" not in key or not isinstance(expected, dict) or not expected
 			or outcome not in ("watch", "restore", "close", "cancel") or (outcome != "restore" and not note)):
 		frappe.throw("需要待办编号、原记录版本和处理原因")
+	until = getdate(action["date"]) if outcome == "watch" and action.get("date") else None
 	ended = {"close": "Closed", "cancel": "Cancelled"}.get(outcome)
 	rows = frappe.db.get_values("ToDo", {"bizhub_todo_key": key, "status": "Open"},
-		["name", "modified", "bizhub_watch_reason", "_user_tags"], as_dict=True, for_update=True, order_by="name")
+		["name", "modified", "bizhub_watch_reason", "_user_tags", "date", "bizhub_attention_since", "creation"], as_dict=True, for_update=True, order_by="name")
 	if ended and not rows:
 		# 同一笔重送：这几条就是上一次连着账一起关的（时间线上那句理由一样），不再办；是别人关的就停，免得账记两遍。
 		if action.get("require_open") and not set(expected) <= {row.reference_name for row in frappe.get_all("Comment",
@@ -2263,6 +2651,12 @@ def _resolve_todo(action, *, execute=False):
 	# 整组处理只给看得到这件事的人：列的副本里至少一份是当前账号按自带权限能读的，才连同同一来源键的其余副本一起办。
 	if not any(frappe.has_permission("ToDo", "read", doc=name) for name in expected):
 		frappe.throw("当前账号看不到这件待办，不能处理")
+	# 早上复核只撤了关注，原期限仍在。当天新建或重开的待办自带今天，不能当作续等。
+	if outcome == "watch":
+		today = getdate(nowdate())
+		if not until or until < today or (until == today and not all(
+				row.date == until and getdate(row.bizhub_attention_since or row.creation) < until for row in rows)):
+			frappe.throw("转为关注要写今天以后的日期，只有今天到期的原等待能放回今天")
 	watch_reason = note if outcome == "watch" else None
 
 	def decided_kind(row):
@@ -2271,12 +2665,16 @@ def _resolve_todo(action, *, execute=False):
 		if outcome != "restore":
 			return None
 		# 规则本身是“待审”的（暂挂时标签可能已被改成“关注”，所以不看当前标签，只看规则默认）恢复成“待审”；其余一律回“异常”。
-		return "待审" if todo_kind(key) == "待审" else "异常"
+		return "待审" if todo_kind(key) == "待审" and not action.get("overdue") else "异常"
 
-	if not ended and all((row.bizhub_watch_reason or None) == watch_reason
+	if not ended and all((row.bizhub_watch_reason or None) == watch_reason and (not until or row.date == until)
 			and todo_kind_tag(row._user_tags) == decided_kind(row) for row in rows):
 		return True
 	if execute:
+		from bizhub_erp.tax_list import MONTH, list_loose
+		if ended == "Closed" and key.startswith(MONTH):
+			list_loose(answered_key=key)
+			return False
 		closed_refs = set()
 		for row in rows:
 			doc = frappe.get_doc("ToDo", row.name, for_update=True)
@@ -2284,7 +2682,7 @@ def _resolve_todo(action, *, execute=False):
 			if ended:
 				doc.status, doc.flags.bizhub_close_reason = ended, note
 			else:
-				doc.bizhub_watch_reason = watch_reason
+				doc.bizhub_watch_reason, doc.date = watch_reason, until or doc.date
 			doc.save(ignore_permissions=True)
 			if ended and doc.reference_type and doc.reference_name and doc.reference_type != "ToDo":
 				ref = (doc.reference_type, doc.reference_name)
@@ -2326,12 +2724,13 @@ def _alert_for_todo(user, values):
 
 def _pending_actions(actions: list, files: dict) -> tuple[list, dict]:
 	"""逐项保留还需执行的动作，并给后续动作提供已办单据的引用。"""
-	# 同一次更正里要作废的原单（含 cancel、amend 及通用修订 revise），即使占着同一个来源键，在预览与动作审计判重时也不能当作修订后的有效单据。
-	retiring = {(action["doctype"], action["name"]) for action in actions if action.get("op") in ("cancel", "amend", "revise")}
+	# 同一次更正里要作废的原单（含 cancel 及通用修订 revise），即使占着同一个来源键，在预览与动作审计判重时也不能当作修订后的有效单据。
+	retiring = {(action["doctype"], action["name"]) for action in actions if action.get("op") in ("cancel", "revise")}
 	pending, existing, refs, links, comments, verifies = {}, {}, {}, {}, {}, {}
 	# 同一请求里前面要改的主档子表（同一张档、同一张子表）：后面的子表动作按前面改完的样子办，不按请求前的样子判“已办过”
 	# （改名再改回：前一步删掉的那一行和后一步要加的写法同一个归一写法，按请求前判会把要加的那一行当成已有而跳过）。
 	changing_rows = set()
+	merge_reviews = []
 	for index, action in enumerate(actions):
 		op = action.get("op")
 		if op == "office_sync":
@@ -2348,15 +2747,18 @@ def _pending_actions(actions: list, files: dict) -> tuple[list, dict]:
 			name, same = _sync_return_case(action)
 			if same:
 				existing[action["key"]] = ("ToDo", name)
-		elif op in ("submit", *INVOICE_OPS):
+		elif op in ("submit", "invoice_from"):
 			key = (action.get("doc") or {}).get("bizhub_source_key")
 			if not key:
 				frappe.throw("要建的单必须带来源键")
-			doctype = _invoice_doctype(action) if op == "invoice_from" else action["doctype"]
+			doctype = "Sales Invoice" if op == "invoice_from" else action["doctype"]
 			name = _active_by_key(doctype, key)
-			same = name and (doctype, name) not in retiring and not (op == "amend" and doctype in PURCHASE_RECEIPT_LINKS and
-					frappe.db.get_value(doctype, action["name"], "docstatus") != 2)
+			same = name and (doctype, name) not in retiring
 			if same:
+				# 页面没填流水号时按经办人和内容认回。补填的账号不能让另一户的旧收款显示为已办。
+				if doctype == "Payment Entry" and action["doc"].get("payment_type") == "Receive" and (
+						action["doc"].get("paid_to") and action["doc"]["paid_to"] != frappe.db.get_value(doctype, name, "paid_to")):
+					frappe.throw("新回单的收款户和原单不符，请核对我方收款户后再办")
 				ref = action.get("ref") or key
 				refs[ref] = name
 				existing[ref] = (doctype, name)
@@ -2367,7 +2769,7 @@ def _pending_actions(actions: list, files: dict) -> tuple[list, dict]:
 		elif op == "ensure":
 			same = frappe.db.exists(action["doctype"], action["name"])
 		elif op in master_apply.MASTER_OPS:
-			same, name = master_apply.pending(action, refs)
+			same, name = master_apply.pending(action, refs, merge_reviews)
 			if name:
 				ref = action.get("ref") or action["doc"]["bizhub_source_key"]
 				refs[ref] = name
@@ -2410,16 +2812,12 @@ def _pending_actions(actions: list, files: dict) -> tuple[list, dict]:
 			same = _vat_allocations(_resolve(action, refs))
 		elif op == "vat_face_lines":
 			same = _vat_face_lines(_resolve(action, refs))
-		elif op == "vat_mode":
-			same = _vat_mode(_resolve(action, refs))
 		elif op == "comment":
 			if not _comment(action, refs):
 				comments[index] = action
 			continue
 		elif op == "confirm_separate_delivery":
 			same = False  # The draft and its receipt must be read together under lock.
-		elif op == "delivery_deduction":
-			same = _delivery_deduction(action)
 		elif op == "link_order_lines":
 			same = _link_order_lines(action)
 		elif op == "revise":
@@ -2428,9 +2826,12 @@ def _pending_actions(actions: list, files: dict) -> tuple[list, dict]:
 			same = _edit_same(action)
 		elif op == "submit_draft":
 			same = frappe.db.get_value(action["doctype"], action["name"], "docstatus") == 1
-		elif op == "receive_payment":
+		elif op in ("receive_payment", "take_bill", "bill_goods"):
 			same = False  # 办没办过，由那个口子自己认
+			if op == "bill_goods" and action.get("key") and (name := frappe.db.get_value(_PAIR[action["doctype"]][0], {"bizhub_source_key": action["key"], "docstatus": 1})):   # 重发的，认回开过的那张
+				same, refs[action["ref"]], existing[action["ref"]] = True, name, (_PAIR[action["doctype"]][0], name)
 		elif op == "rename":
+			guard_document_rename(action["doctype"])
 			same = _renamed_already(action)
 		elif op == "files":
 			same = _files_same(action)
@@ -2486,7 +2887,7 @@ def remind_from_notification(log, method=None):
 		if line:
 			_sync_sales_delivery_todos(log.document_name, line_idx=int(line[1]), recipient=log.for_user)
 		return
-	description = frappe.utils.strip_html_tags(log.email_content or "").strip() or subject.strip()
+	description = re.sub(r"<(?!/?a\b)[^>]*>", "", log.email_content or "").strip() or subject.strip()   # 只留链接，点得进说到的档案
 	if description:
 		_lock_todo_keys()
 		party_type = frappe.db.get_value(doctype, log.document_name, "party_type", for_update=True)
@@ -2976,6 +3377,15 @@ def _same_field_value(field, current, value):
 	return str(current or "") == str(value or "")
 
 
+def _order_entry(row, date_field, changes):
+	# 原生更新会直接取委外成品和成品数量；服务数量变化不能替人推算成品数量。
+	entry = {"docname": row.name, "item_code": row.item_code, "qty": row.qty, "rate": row.rate, "uom": row.uom,
+		"conversion_factor": row.conversion_factor, "description": row.description, date_field: str(row.get(date_field) or "")}
+	if row.get("fg_item"):
+		entry.update(fg_item=row.fg_item, fg_item_qty=row.fg_item_qty)
+	return {**entry, **changes}
+
+
 def _update_order_lines(order, changes: dict) -> None:
 	"""已提交的销售、采购订单改行，统一走 ERPNext 自带的“更新明细”（update_child_qty_rate）。
 
@@ -2984,9 +3394,7 @@ def _update_order_lines(order, changes: dict) -> None:
 	from erpnext.controllers.accounts_controller import update_child_qty_rate
 
 	date_field = "delivery_date" if order.doctype == "Sales Order" else "schedule_date"
-	items = [{"docname": row.name, "item_code": row.item_code, "qty": row.qty, "rate": row.rate, "uom": row.uom,
-		"conversion_factor": row.conversion_factor, "description": row.description,
-		date_field: str(row.get(date_field) or ""), **changes.get(row.name, {})} for row in order.items]
+	items = [_order_entry(row, date_field, changes.get(row.name, {})) for row in order.items]
 	update_child_qty_rate(parent_doctype=order.doctype, trans_items=json.dumps(items),
 		parent_doctype_name=order.name, child_docname="items")
 
@@ -3107,6 +3515,13 @@ def _sales_order_action(action: dict, created: dict, execute: bool = False) -> b
 		requested = action.get("items") or []
 	date_field = "delivery_date" if doctype == "Sales Order" else "schedule_date"
 	fields = ("qty", "rate", "uom", "conversion_factor", "description", date_field)
+	if order.get("is_subcontracted"):
+		fields += ("fg_item_qty",)
+	elif any({"fg_item", "fg_item_qty"} & item.keys() for item in requested):
+		frappe.throw("只有委外订单能填写成品和成品数量")
+	for item in requested:
+		if "fg_item" in item and item.get("docname") and not any(row.name == item["docname"] and row.fg_item == item["fg_item"] for row in order.items):
+			frappe.throw("原订单行不能更换成品")
 	if action.get("allow_structural"):
 		from erpnext.controllers.accounts_controller import update_child_qty_rate
 
@@ -3121,14 +3536,7 @@ def _sales_order_action(action: dict, created: dict, execute: bool = False) -> b
 					frappe.throw("改订单行须提供有效且不重复的现有行号")
 				seen_existing.add(docname)
 				row = existing_by_name[docname]
-				entry = {
-					"docname": row.name, "item_code": row.item_code, "qty": row.qty, "rate": row.rate,
-					"uom": row.uom, "conversion_factor": row.conversion_factor, "description": row.description,
-					date_field: str(row.get(date_field) or ""),
-				}
-				for key in fields:
-					if key in item and item[key] is not None:
-						entry[key] = item[key]
+				entry = _order_entry(row, date_field, {k: item[k] for k in fields if item.get(k) is not None})
 				trans_items.append(entry)
 			else:
 				structural_change = True
@@ -3139,13 +3547,18 @@ def _sales_order_action(action: dict, created: dict, execute: bool = False) -> b
 			structural_change = True
 		same = not structural_change and all(
 			(flt(existing_by_name[entry["docname"]].get(key)) == flt(entry[key]))
-			if key in ("qty", "rate", "conversion_factor")
+			if key in ("qty", "rate", "conversion_factor", "fg_item_qty")
 			else str(existing_by_name[entry["docname"]].get(key) or "") == str(entry[key] or "")
 			for entry in trans_items for key in fields
 		)
 		if execute and not same:
 			update_child_qty_rate(parent_doctype=doctype, trans_items=json.dumps(trans_items),
 				parent_doctype_name=order.name, child_docname="items")
+			# 自带的更新明细只认数量、单价、交期：新加的行，客户自己的行号、批次和这行从哪来补上，下回才认得出是哪一行。
+			order.reload()
+			for row, item in zip([row for row in order.items if row.name not in existing_by_name], [item for item in requested if not item.get("docname")], strict=True):
+				if marks := {key: item[key] for key in ("bizhub_customer_order_line", "bizhub_customer_delivery_batch", "bizhub_line_key") if item.get(key)}:
+					row.db_set(marks)
 		return same
 	by_name = {row["docname"]: row for row in requested}
 	if len(by_name) != len(requested) or set(by_name) != {row.name for row in order.items}:
@@ -3155,7 +3568,7 @@ def _sales_order_action(action: dict, created: dict, execute: bool = False) -> b
 	# 每行可另给 uom、conversion_factor、description、交期（按块下单、按实发克数改行时用）；没给的照这一行现在的（见 _update_order_lines）。
 	asked = {row.name: {key: by_name[row.name][key] for key in fields if by_name[row.name].get(key) is not None}
 		for row in order.items}
-	same = all((flt(row.get(key)) == flt(value)) if key in ("qty", "rate", "conversion_factor")
+	same = all((flt(row.get(key)) == flt(value)) if key in ("qty", "rate", "conversion_factor", "fg_item_qty")
 		else str(row.get(key) or "") == str(value or "") for row in order.items for key, value in asked[row.name].items())
 	if execute and not same:
 		_update_order_lines(order, asked)
@@ -3172,6 +3585,17 @@ def _linked(payment) -> dict:
 	for row in get_linked_payments_for_doc(company=payment.company, doctype="Payment Entry", docname=payment.name):
 		key = (row.get("reference_doctype"), row.get("reference_name"))
 		linked[key] = linked.get(key, 0) + flt(row.get("allocated_amount"))
+	return linked
+
+
+def payment_balances(payment):
+	"""单据和付款台账任一边少一行都不能当作可用余额，否则会重复核销。"""
+	actual, linked = defaultdict(float), _linked(payment)
+	for row in payment.references:
+		actual[row.reference_doctype, row.reference_name] += flt(row.allocated_amount)
+	for key in actual.keys() | linked.keys():
+		if abs(actual.get(key, 0) - linked.get(key, 0)) >= 0.005:
+			frappe.throw(f"{payment.name} 挂到 {key[1]} 的金额与付款台账不一致，请先核对")
 	return linked
 
 
@@ -3218,9 +3642,7 @@ def _link_action(action: dict, created: dict, created_docs: dict | None = None, 
 		same = not any(linked.get(key) for key in targets)
 		if execute and not same:
 			doc = frappe.new_doc("Unreconcile Payment")
-			doc.company = payment.company
-			doc.voucher_type = "Payment Entry"
-			doc.voucher_no = payment.name
+			doc.update({"company": payment.company, "voucher_type": "Payment Entry", "voucher_no": payment.name})
 			doc.add_references()
 			doc.allocations = [row for row in doc.allocations if (row.reference_doctype, row.reference_name) in targets]
 			doc.save()
@@ -3233,16 +3655,34 @@ def _link_action(action: dict, created: dict, created_docs: dict | None = None, 
 	same = all(abs(linked.get(key, 0) - amount) < 0.005 for key, amount in wanted.items())
 	if not execute or same:
 		return same
+	for order, value in action.get("restore", {}).items():
+		kind = "Sales Order" if payment.payment_type == "Receive" else "Purchase Order"
+		_reconcile_order_advance(payment, kind, frappe.get_doc(kind, order), flt(value, 2))
 	for (doctype, invoice), amount in wanted.items():
 		if abs(linked.get((doctype, invoice), 0) - amount) < 0.005:
 			continue
 		if linked.get((doctype, invoice)):
 			frappe.throw("已挂着别的数，先撤这一对再挂 " + str(invoice))
-		if doctype in PAYMENT_ORDER_DOCTYPES:
-			_reconcile_order_advance(payment, doctype, frappe.get_doc(doctype, invoice), amount)
-		else:
-			_reconcile_one(payment, doctype, invoice, amount)
+		_allocate_sources(payment, doctype, invoice, amount, action.get("advances", {}).get(invoice, {}))
 	return False
+
+
+def _allocate_sources(payment, doctype, invoice, amount, advances, request=None):
+	for order, portion in advances.items():
+		# 官方核销要指明定金行。上一步可能刚拆过这笔定金，按此刻的行号取，不借别的订单。
+		payment.reload()
+		rows = [r for r in payment.references if request is None or (r.payment_request or "") == request]
+		rows.sort(key=lambda r: flt(r.allocated_amount, 2) != portion)   # 优先用还原的整行，别拆同订单另一截定金。
+		for row in rows:
+			if row.reference_doctype not in PAYMENT_ORDER_DOCTYPES or row.reference_name != order or portion <= 0:
+				continue
+			take = min(portion, flt(row.allocated_amount))
+			_reconcile_one(payment, doctype, invoice, take, row.name)
+			amount, portion = flt(amount - take, 2), flt(portion - take, 2)
+		if portion or amount < 0:
+			frappe.throw("订单定金已变化，请重新核对")
+	if amount:
+		_reconcile_one(payment, doctype, invoice, amount)
 
 
 def _reconciliation(payment, account: str | None):
@@ -3252,7 +3692,7 @@ def _reconciliation(payment, account: str | None):
 	recon.party_type = payment.party_type
 	recon.party = payment.party
 	party_account = payment.paid_from if payment.payment_type == "Receive" else payment.paid_to
-	recon.receivable_payable_account = account or party_account
+	recon.receivable_payable_account = home_account(account or party_account)
 	if account and party_account != account:
 		# 预收／预付记在单独的往来科目（公司“预收预付单独记账”开着时，没挂单的收付款落在那个科目）：
 		# 按单据的应收／应付科目找单，预收预付科目给原生的“默认预付科目”栏
@@ -3264,13 +3704,12 @@ def _reconciliation(payment, account: str | None):
 def _allocate_by_date(action: dict, created: dict, created_docs: dict | None = None, execute: bool = False) -> list:
 	"""按先后挂满（所有者 11-19）。返回挂了（``execute=False`` 时是会挂）哪些 ``[[单据类型, 单号, 金额]]``，挂上的记一句时间线。
 	- 收付款：用自带付款对账取这家往来方还欠钱的单（按记账日期排好），跑它自带的“分配”（allocate_entries，一张张从早到晚
-	  挂满）再对账；挂不下的留在收付款上（预收／预付）。
-	- 增值税发票（现成的票）：按 ``money_common.vat_rows_by_date`` 把还没分的部分从早到晚分满。
+	  挂满）再对账；挂不下的留在收付款上（预收／预付）。写明是另一个主体的单不挂。
 	不挂：供应方勾了“这家付款先挂着”（``bizhub_no_unallocated_reminder``，所有者自己勾）的；付款日在账本冻结日及以前的
 	收付款——预收预付单独记账时挂接要在冻结期记总账，不绕过冻结（总管 11-19）。"""
 	from erpnext.accounts.party import get_party_account
 
-	from bizhub_erp.money_common import held
+	from bizhub_erp.money_common import held, other_debts
 
 	name = _resolve(action["name"], created, created_docs)
 	if str(name).startswith("$"):
@@ -3286,10 +3725,13 @@ def _allocate_by_date(action: dict, created: dict, created_docs: dict | None = N
 	recon = _reconciliation(payment, get_party_account(payment.party_type, payment.party, payment.company))
 	recon.invoice_limit = recon.payment_limit = 1000      # 和自带“自动对账”（Process Payment Reconciliation）同一上限
 	recon.get_unreconciled_entries()
-	payments = [row.as_dict() for row in recon.payments if row.reference_name == payment.name]
-	if not payments or not recon.invoices:
+	payments = [row.as_dict() for row in recon.payments if row.reference_name == payment.name and not row.reference_row]   # 有这一格的是挂在订单上的定金
+	other = other_debts(payment, [row.invoice_number for row in recon.invoices],
+		[account for account in (recon.receivable_payable_account, recon.default_advance_account) if account])
+	invoices = [row.as_dict() for row in recon.invoices if (row.invoice_type, row.invoice_number) not in other]
+	if not payments or not invoices:
 		return []
-	recon.allocate_entries(frappe._dict(payments=payments, invoices=[row.as_dict() for row in recon.invoices]))
+	recon.allocate_entries(frappe._dict(payments=payments, invoices=invoices))
 	rows = [[row.invoice_type, row.invoice_number, flt(row.allocated_amount)] for row in recon.allocation]
 	if not rows or not execute:
 		return rows
@@ -3300,20 +3742,21 @@ def _allocate_by_date(action: dict, created: dict, created_docs: dict | None = N
 	return rows
 
 
-def _reconcile_one(payment, doctype: str, invoice: str, amount: float) -> None:
-	"""用它自带的付款对账把这张收付款单挂到一张单上，挂 ``amount``（同币种，没有汇差）。"""
+def _reconcile_one(payment, doctype: str, invoice: str, amount: float, reference_row=None) -> None:
+	"""把这张收付款单挂到一张单上，挂 ``amount``：发票用自带的付款对账，订单它不认，走 ``_reconcile_order_advance``。"""
+	if doctype in PAYMENT_ORDER_DOCTYPES:
+		return _reconcile_order_advance(payment, doctype, frappe.get_doc(doctype, invoice), amount)
 	account = frappe.db.get_value(doctype, invoice, "debit_to" if doctype == "Sales Invoice" else "credit_to")
-	_reconcile_pair(_reconciliation(payment, account), "Payment Entry", payment.name, doctype, invoice, amount)
+	_reconcile_pair(_reconciliation(payment, account), "Payment Entry", payment.name, doctype, invoice, amount, reference_row)
 
 
-def _reconcile_pair(recon, voucher_type: str, voucher_no: str, doctype: str, invoice: str, amount: float,
-		free_only: bool = False) -> None:
+def _reconcile_pair(recon, voucher_type: str, voucher_no: str, doctype: str, invoice: str, amount: float, reference_row=None) -> None:
 	"""在一张填好往来方和科目的付款对账上，把冲账单（收付款、日记账、红字票）这一笔挂到一张单上 ``amount``。
-	``free_only``：只用没挂订单的那部分（官方候选里挂着订单的预收行带 reference_row，对冲不能划走别的订单的预收）。"""
+	只用明确指定的订单定金行；未指定时只用未分配的部分。"""
 	recon.invoice_name = invoice
 	recon.get_unreconciled_entries()
 	mine = [row for row in recon.payments if row.reference_type == voucher_type and row.reference_name == voucher_no
-		and not (free_only and voucher_type == "Payment Entry" and row.get("reference_row"))]
+		and (voucher_type != "Payment Entry" or (row.get("reference_row") or None) == reference_row)]
 	pay = next((row for row in mine if flt(row.amount) + 0.005 >= amount), None) or next(iter(mine), None)
 	inv = next((row for row in recon.invoices if row.invoice_type == doctype and row.invoice_number == invoice), None)
 	if pay is None or inv is None:
@@ -3329,300 +3772,15 @@ def _reconcile_pair(recon, voucher_type: str, voucher_no: str, doctype: str, inv
 	recon.reconcile_allocations()
 
 
-def _supplier_payable(suppliers: set) -> dict:
-	"""回读：每家供应方现在的应付（应付单还欠减没挂完的付款）。"""
-	payable = {}
-	for supplier in suppliers:
-		if not supplier:
-			continue
-		owed = frappe.db.sql("select coalesce(sum(outstanding_amount),0) from `tabPurchase Invoice` "
-			"where docstatus=1 and supplier=%s", supplier)[0][0]
-		unallocated = frappe.db.sql("select coalesce(sum(unallocated_amount),0) from `tabPayment Entry` "
-			"where docstatus=1 and party_type='Supplier' and party=%s", supplier)[0][0]
-		payable[supplier] = str(flt(owed) - flt(unallocated))
-	return payable
-
-
 # ---------------------------------------------------------------- 销售的钱直写（T9）
 
-def _invoice_doctype(action: dict) -> str:
-	return "Purchase Invoice" if any(row.get("po_detail") or row.get("pr_detail")
-		for row in action.get("lines") or ()) else "Sales Invoice"
-
-
-def _reprice_order(name, wanted):
-	"""用 ERPNext 自带的“更新明细”把订单行改成定下的价，再从订单开应付单。"""
-	order = frappe.get_doc("Purchase Order", name)
-	changes = {row.name: {"rate": flt(line["rate"])} for row in order.items
-		if (line := wanted.get(row.name)) is not None and line.get("rate") is not None
-		and flt(line["rate"], 9) != flt(row.rate, 9)}
-	if changes:
-		_update_order_lines(order, changes)
-
-
-def _purchase_invoice_from(lines, values):
-	from erpnext.buying.doctype.purchase_order.purchase_order import make_purchase_invoice
-
-	wanted, parents = {}, {}
-	for line in lines:
-		row = line.get("po_detail")
-		parent = frappe.db.get_value("Purchase Order Item", row, "parent") if row else None
-		if not parent or row in wanted:
-			frappe.throw("请填写存在且不重复的采购订单行")
-		wanted[row] = line
-		parents.setdefault(parent, []).append(row)
-	parties = {frappe.db.get_value("Purchase Order", parent, ["supplier", "company"]) for parent in parents}
-	if len(parties) != 1:
-		frappe.throw("采购订单的供应方和公司要相同，才能开在一张应付单上")
-	for parent, rows in parents.items():
-		if not frappe.db.get_value("Purchase Order", parent, "is_subcontracted"):
-			_reprice_order(parent, {row: wanted[row] for row in rows})
-	target = None
-	for parent, rows in parents.items():
-		target = make_purchase_invoice(parent, target_doc=target, args={"filtered_children": rows})
-	for row in target.items:
-		line = wanted.pop(row.po_detail)
-		if line.get("qty") is not None:
-			qty = flt(line["qty"])
-			if qty <= 0 or qty > flt(row.qty) + 1e-9:
-				frappe.throw(f"{row.item_name or row.item_code} 还能开 {flt(row.qty)}，这次要开 {qty}")
-			row.qty = qty
-		row.rate = row.price_list_rate = flt(line.get("rate", row.rate))
-	if wanted:
-		frappe.throw("这几行已经开过应付单：" + "、".join(wanted))
-	return _submit_purchase_invoice(target, values)
-
-
-def _purchase_invoice_from_receipt(lines, values):
-	from erpnext.stock.doctype.purchase_receipt.purchase_receipt import make_purchase_invoice
-
-	wanted = {line["pr_detail"]: line for line in lines}
-	parents = {frappe.db.get_value("Purchase Receipt Item", name, "parent") for name in wanted}
-	if len(wanted) != len(lines) or len(parents) != 1 or not all(parents):
-		frappe.throw("要开票的收货行找不到、重复或不在同一张收货单上，请重新核对")
-	receipt = frappe.get_doc("Purchase Receipt", parents.pop(), for_update=True, check_permission="read")
-	if (receipt.docstatus != 1 or receipt.supplier != values["supplier"]
-			or receipt.company != values["company"] or receipt.is_return):
-		frappe.throw("原收货单的供应方、公司或收货方向不符，请重新核对")
-	for name in sorted(wanted):
-		if flt(frappe.db.get_value("Purchase Receipt Item", name, "billed_amt", for_update=True)):
-			frappe.throw("原收货行已开票，请重新核对")
-	target = make_purchase_invoice(receipt.name, args={"filtered_children": list(wanted)})
-	if len(target.items) != len(wanted) or {row.pr_detail for row in target.items} != set(wanted):
-		frappe.throw("原收货行已变化，请重新核对")
-	expected_total = 0
-	for row in target.items:
-		line = wanted[row.pr_detail]
-		if flt(row.qty, 9) != flt(line["qty"], 9):
-			frappe.throw("原收货行的可开票数量已变化，请重新核对")
-		expected_total += flt(_set_receipt_invoice_price(target, row, line["rate"]), 2)
-	return _submit_purchase_invoice(target, values, expected_total=expected_total)
-
-
-def _set_receipt_invoice_price(invoice, row, rate):
-	# set_missing_item_details can reapply the source rate through the mapped
-	# batch fields. Stock stays on the receipt, which remains linked by pr_detail.
-	row.update({
-		"rate": flt(rate), "price_list_rate": flt(rate),
-		"use_serial_batch_fields": 0, "batch_no": None, "serial_no": None, "serial_and_batch_bundle": None,
-		"discount_amount": 0, "discount_percentage": 0, "margin_type": None, "margin_rate_or_amount": 0,
-		"mapped_additional_discount_amount": 0,
-	})
-	invoice.flags.dont_auto_add_taxes = True
-	invoice.disable_rounded_total = 1
-	invoice.discount_amount = invoice.additional_discount_percentage = 0
-	return flt(rate) * flt(row.qty)
-
-
-def _check_receipt_invoice_total(invoice, expected_total):
-	if expected_total is not None and flt(invoice.grand_total, 2) != flt(expected_total, 2):
-		frappe.throw("应付单金额与发票金额不符，请核对收货发票后重交")
-
-
-def _submit_purchase_invoice(target, values, *, expected_total=None, keep_taxes=False):
+def _submit_purchase_invoice(target, values):
 	target.update({**values, "ignore_pricing_rule": 1, "update_stock": 0, "due_date": None, "payment_schedule": []})
-	if not keep_taxes:
-		target.update({"taxes_and_charges": "", "taxes": []})
 	target.bizhub_source_key = _fresh_key("Purchase Invoice", target.bizhub_source_key)
 	target.run_method("calculate_taxes_and_totals")
 	target.insert()
 	target.submit()
-	_check_receipt_invoice_total(target, expected_total)
 	return target
-
-
-def _credit_sales_return(lines, values):
-	"""Create a native credit for confirmed amounts under the original invoice lock."""
-	from erpnext.controllers.sales_and_purchase_return import make_return_doc
-
-	original = frappe.get_doc("Sales Invoice", values["return_against"], for_update=True)
-	if (original.docstatus != 1 or original.is_return
-			or (values.get("customer") and original.customer != values["customer"])
-			or (values.get("company") and original.company != values["company"])):
-		frappe.throw("原销售单不是有效的同客户销售单")
-	key = values["bizhub_source_key"]
-	if existing := frappe.db.get_value("Sales Invoice", {"bizhub_source_key": key, "docstatus": 1},
-			"name", for_update=True):
-		return frappe.get_doc("Sales Invoice", existing)
-	wanted = {row["sales_invoice_item"]: row for row in lines}
-	if not wanted or len(wanted) != len(lines):
-		frappe.throw("请逐行确认原销售行和退货数量")
-	# Read after taking the same lock as stock returns and credits made from
-	# return deliveries. Include all submitted credits against the invoice.
-	credits = frappe.db.get_values("Sales Invoice",
-		{"return_against": original.name, "docstatus": 1, "is_return": 1},
-		["name", "grand_total", "bizhub_source_key"], as_dict=True, for_update=True)
-	identity = key.rsplit(":", 1)[0]
-	if identity.startswith("bizhub:sales_return:"):
-		for credit in credits:
-			active_key = str(credit.bizhub_source_key or "").split("~", 1)[0]
-			if active_key == key:
-				return frappe.get_doc("Sales Invoice", credit.name)
-			if active_key.rsplit(":", 1)[0] == identity:
-				frappe.throw("同一来源的扣款已提交，改金额或明细请先走更正")
-
-	credited_by_line = {}
-	for credit in credits:
-		doc = frappe.get_doc("Sales Invoice", credit.name, for_update=True)
-		for row in doc.items:
-			detail = row.sales_invoice_item
-			if not detail and row.dn_detail:
-				delivery = frappe.db.get_value("Delivery Note Item", row.dn_detail, "dn_detail")
-				matches = [item.name for item in original.items if delivery and item.dn_detail == delivery]
-				if len(matches) == 1:
-					detail = matches[0]
-			if not detail:
-				matches = [item.name for item in original.items if item.item_code == row.item_code]
-				if len(matches) == 1:
-					detail = matches[0]
-				elif set(matches) & wanted.keys():
-					frappe.throw("以前的红字无法核到原销售行，请核对可冲余额")
-			credited_by_line[detail] = credited_by_line.get(detail, 0) + abs(flt(row.net_amount))
-
-	target = make_return_doc("Sales Invoice", original.name)
-	kept = []
-	originals = {row.name: row for row in original.items}
-	for row in target.items:
-		line = wanted.pop(row.sales_invoice_item, None)
-		if line is None:
-			continue
-		source = originals[row.sales_invoice_item]
-		qty = flt(line["qty"])
-		if qty >= 0 or (line.get("item_code") and line["item_code"] != source.item_code):
-			frappe.throw("红字数量或货品与原销售行不一致")
-		row.qty = qty
-		row.delivery_note = row.dn_detail = None
-		row.batch_no = row.serial_and_batch_bundle = None
-		if "confirmed_amount" in line:
-			amount = flt(line["confirmed_amount"], 2)
-			if amount <= 0 or amount > flt(flt(source.net_amount) - credited_by_line.get(source.name, 0), 2):
-				frappe.throw("确认扣款超过原销售行可冲余额，或金额不完整")
-			row.rate = row.price_list_rate = amount / abs(qty)
-			row.discount_percentage = row.discount_amount = 0
-		kept.append(row)
-	if wanted or not kept:
-		frappe.throw("找不到选定的原销售行")
-	target.set("items", kept)
-	target.update(values)
-	target.update({"update_stock": 0, "ignore_pricing_rule": 1, "update_outstanding_for_self": 0,
-		"update_billed_amount_in_delivery_note": 0})
-	amounts = [flt(line["confirmed_amount"], 2) for line in lines if "confirmed_amount" in line]
-	if amounts:
-		if len(amounts) != len(lines):
-			frappe.throw("同张折价红字的每行都须确认扣款金额")
-		target.update({"taxes_and_charges": "", "discount_amount": 0, "additional_discount_percentage": 0,
-			"disable_rounded_total": 1})
-		target.set("taxes", [])
-		target.flags.dont_auto_add_taxes = True
-	target.bizhub_source_key = _fresh_key("Sales Invoice", key)
-	target.run_method("calculate_taxes_and_totals")
-	total = abs(flt(target.grand_total, 2))
-	if amounts and total != flt(sum(amounts), 2):
-		frappe.throw("红字总金额与确认扣款不符")
-	if total > flt(flt(original.grand_total) - sum(abs(flt(doc.grand_total)) for doc in credits), 2):
-		frappe.throw("红字金额超过原销售单可冲余额")
-	target.insert()
-	target.submit()
-	if amounts and abs(flt(target.grand_total, 2)) != total:
-		frappe.throw("提交后的红字金额与确认扣款不符")
-	return target
-
-
-def _stock_sales_return(lines, values):
-	"""Use the native return mapper for the exact stock-updating invoice lines."""
-	from erpnext.controllers.sales_and_purchase_return import make_return_doc
-
-	original = frappe.get_doc("Sales Invoice", values["return_against"], for_update=True)
-	if (original.docstatus != 1 or original.is_return or not original.update_stock
-			or original.customer != values["customer"] or original.company != values["company"]):
-		frappe.throw("原销售单不是有效的同客户出库销售单")
-	target = make_return_doc("Sales Invoice", original.name)
-	wanted = {row["sales_invoice_item"]: row for row in lines}
-	kept = []
-	for row in target.items:
-		line = wanted.pop(row.sales_invoice_item, None)
-		if line is None:
-			continue
-		if row.item_code != line["item_code"] or row.get("dn_detail") or row.get("delivery_note"):
-			frappe.throw("退货行与所选销售出库行不一致")
-		row.update({key: line[key] for key in ("qty", "warehouse", "batch_no", "use_serial_batch_fields")})
-		row.serial_and_batch_bundle = None
-		kept.append(row)
-	if wanted or not kept:
-		frappe.throw("找不到选定的原销售行")
-	target.set("items", kept)
-	target.update(values)
-	target.update_billed_amount_in_sales_order = 1
-	target.bizhub_source_key = _fresh_key("Sales Invoice", target.get("bizhub_source_key"))
-	target.run_method("calculate_taxes_and_totals")
-	target.insert()
-	target.submit()
-	return target
-
-
-def delivery_deductions(row):
-	return json.loads(row.get("bizhub_billing_deductions") or "{}")
-
-
-def _delivery_deduction(action, *, execute=False):
-	delivery = frappe.get_doc("Delivery Note", action["name"], for_update=execute)
-	row = next((item for item in delivery.items if item.name == action["line"]), None)
-	if (delivery.docstatus != 1 or delivery.is_return or delivery.customer != action["customer"]
-			or row is None or row.item_code != action["item_code"]):
-		frappe.throw("扣重必须挂到同客户、同货品的有效原发货行")
-	if action.get("withdraw") is True:
-		return _withdraw_delivery_deduction(delivery, row, action, execute=execute)
-	qty, source = flt(action["qty"]), str(action["source"]).strip()
-	day = getdate(action["date"])
-	if not source or not isfinite(qty) or qty <= 0 or day < getdate(delivery.posting_date):
-		frappe.throw("请核对扣重数量、日期和来源")
-	events = delivery_deductions(row)
-	event = {"date": str(day), "qty": qty, "note": str(action.get("note") or "").strip()}
-	if previous := events.get(source):
-		if previous["date"] != event["date"] or previous["qty"] != qty:
-			frappe.throw("同一来源已记扣重，改数量或日期请先更正")
-		return True
-	frappe.throw("商业扣重请按已提交的原销售单开具贷项。")
-
-
-def _withdraw_delivery_deduction(delivery, row, action, *, execute):
-	"""撤回某个来源记在这一行上的扣重（同一块从扣重改成整块退回时用）：没记过就是零变化；
-	这一行已开票的要走红字。"""
-
-	source = str(action.get("source") or "").strip()
-	events = delivery_deductions(row)
-	if not source or source not in events:
-		return True
-	if frappe.db.exists("Sales Invoice Item", {"dn_detail": row.name, "docstatus": 1, "qty": [">", 0]}):
-		frappe.throw("原发货行已开票，撤扣重请走红字")
-	if not execute:
-		return False
-	removed = events.pop(source)
-	row.bizhub_billing_deductions = json.dumps(events, ensure_ascii=False, sort_keys=True) if events else None
-	delivery.save()
-	note = str(action.get("note") or "").strip()
-	delivery.add_comment("Comment", f"撤回来源 {source} 记的扣重 {flt(removed.get('qty')):g}" + (f"：{note}" if note else ""))
-	return False
 
 
 # 补挂后由原生状态更新器重算的订单栏：发货单行 → 订单行已发量，销售单行 → 订单行已开票金额。
@@ -3630,7 +3788,7 @@ _ORDER_LINK_FIELDS = {"Delivery Note Item": ("against_sales_order", "so_detail")
 	"Sales Invoice Item": ("sales_order", "so_detail")}
 
 
-def _link_order_lines(action, *, execute=False):
+def _link_order_lines(action, *, execute=False, versions=None):
 	"""已提交发货行补挂原订单行，返回是否已经挂好（零变化）。
 
 	为什么：读单认不出订单行时，发货单和销售单入了账却没挂订单（12-07 有几票整行订单就是这样），
@@ -3660,6 +3818,10 @@ def _link_order_lines(action, *, execute=False):
 			frappe.throw(f"订单行 {so_detail} 不是同客户、同货品的有效订单行，不能补挂")
 		if row.so_detail and row.so_detail != so_detail:
 			frappe.throw(f"发货行 {dn_detail} 已挂订单行 {row.so_detail}，和这次不同，请交人核对")
+		if versions is not None:
+			linked_order = frappe.get_doc("Sales Order", target.parent, for_update=True, check_permission="write")
+			versions[f"@Sales Order:{target.parent}"] = str(linked_order.modified)
+			versions[f"@Delivery Note Item:{dn_detail}"] = row.so_detail
 		if not row.so_detail:
 			pending.append((row, target.parent, so_detail))
 		reserve.add((target.item_code, target.warehouse))
@@ -3667,6 +3829,9 @@ def _link_order_lines(action, *, execute=False):
 				fields=["name", "parent", "sales_order", "so_detail"]):
 			if invoice_row.so_detail and invoice_row.so_detail != so_detail:
 				frappe.throw(f"销售单 {invoice_row.parent} 的这行已挂订单行 {invoice_row.so_detail}，和这次不同，请交人核对")
+			if versions is not None:
+				invoice = frappe.get_doc("Sales Invoice", invoice_row.parent, for_update=True, check_permission="write")
+				versions[f"@Sales Invoice:{invoice.name}:{invoice_row.name}"] = [str(invoice.modified), invoice_row.so_detail]
 			if not invoice_row.so_detail:
 				invoice_rows.append((invoice_row, target.parent, so_detail))
 	stale = _stale_reserved(reserve)
@@ -3699,9 +3864,10 @@ def _link_order_lines(action, *, execute=False):
 			# 原生销售单提交时紧跟着这一步：零金额订单（单价 0）按数量算开票进度，不然按金额算永远 0%、一直“待开票”
 			# （12-07 补挂后两张零价订单就这样）。
 			doc.update_billing_status_for_zero_amount_refdoc("Sales Order")
-	note = str(action.get("note") or "").strip()
-	linked = "、".join(f"第 {row.idx} 行→{order_name}" for row, order_name, _ in pending) or "发货行已挂，补销售单行"
-	delivery.add_comment("Comment", f"补挂订单行：{linked}" + (f"。{note}" if note else ""))
+	for kind, rows in (("Delivery Note Item", pending), ("Sales Invoice Item", invoice_rows)):
+		for row, order_name, detail in rows:
+			if tuple(frappe.db.get_value(kind, row.name, list(_ORDER_LINK_FIELDS[kind])) or ()) != (order_name, detail):
+				frappe.throw("发货行或销售单行补挂后回读不一致")
 	return False
 
 
@@ -3726,15 +3892,6 @@ def _invoice_from(action: dict, created: dict, created_docs: dict):
 	"""从来源行开一张销售单：发货单行走自带“从发货单生成”，订单行（不出发货单的，如期初未开票）走自带“从订单生成”，
 	拼进同一张；只留要开的那几行，数量、单价按给的（不给单价照来源行）。开超（比来源行还没开的多）、几个来源不是同一客户都拦。"""
 	lines = _resolve(action.get("lines") or [], created, created_docs)
-	if _invoice_doctype(action) == "Purchase Invoice":
-		if any(line.get("pr_detail") for line in lines):
-			if any(not line.get("pr_detail") or line.get("po_detail") for line in lines):
-				frappe.throw("从收货单开应付单，每一行都要指明收货行")
-			return _purchase_invoice_from_receipt(lines, action.get("doc") or {})
-		return _purchase_invoice_from(lines, action.get("doc") or {})
-	if any(line.get("sales_invoice_item") for line in lines):
-		values = action.get("doc") or {}
-		return (_stock_sales_return if values.get("update_stock") else _credit_sales_return)(lines, values)
 	from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice as from_order
 	from erpnext.stock.doctype.delivery_note.delivery_note import make_sales_invoice as from_delivery
 
@@ -3768,22 +3925,6 @@ def _invoice_from(action: dict, created: dict, created_docs: dict):
 		row.qty = qty
 		if line.get("rate") is not None:
 			row.rate = row.price_list_rate = flt(line["rate"])
-		if original_item := line.get("return_invoice_item"):
-			original_name = (action.get("doc") or {}).get("return_against")
-			original = frappe.get_doc("Sales Invoice", original_name, for_update=True)
-			original_row = next((item for item in original.items if item.name == original_item), None)
-			origin_detail = frappe.db.get_value("Delivery Note Item", row.dn_detail, "dn_detail")
-			if (not target.is_return or original.docstatus != 1 or original.is_return
-					or original.customer != target.customer or original.company != target.company
-					or original_row is None or not origin_detail or original_row.dn_detail != origin_detail
-					or row.item_code != original_row.item_code):
-				frappe.throw("贷项行与所选原销售行不一致")
-			stock_qty = qty * flt(row.conversion_factor)
-			row.qty = stock_qty / flt(original_row.conversion_factor)
-			row.uom = original_row.uom
-			row.conversion_factor = original_row.conversion_factor
-			row.rate = row.price_list_rate = original_row.rate
-			row.sales_invoice_item = original_item
 		kept.append(row)
 	if wanted:
 		frappe.throw("这几行已经开完票或不属于这张单：" + "、".join(str(key[1]) for key in wanted))
@@ -3832,17 +3973,17 @@ def _purchase_receipts(doctype, name):
 	return [frappe.get_doc("Purchase Receipt", receipt) for receipt in sorted(names)]
 
 
-def _copy_receipt_bundles(receipt, transaction="Inward"):
+def _copy_receipt_bundles(receipt):
 	from erpnext.stock.serial_batch_bundle import SerialBatchCreation
 
 	for row in receipt.items:
 		for field, warehouse in (("serial_and_batch_bundle", row.warehouse),
-				("rejected_serial_and_batch_bundle", row.get("rejected_warehouse"))):   # 发货单行没有拒收仓库
+				("rejected_serial_and_batch_bundle", row.get("rejected_warehouse"))):
 			if not row.get(field):
 				continue
 			bundle = SerialBatchCreation({
 				"item_code": row.item_code, "serial_and_batch_bundle": row.get(field),
-				"warehouse": warehouse, "type_of_transaction": transaction, "do_not_save": True,
+				"warehouse": warehouse, "type_of_transaction": "Inward", "do_not_save": True,
 				"posting_date": receipt.posting_date, "posting_time": receipt.posting_time,
 			}).duplicate_package()
 			bundle.voucher_detail_no = None
@@ -3903,7 +4044,10 @@ def _copy_purchase_receipt(receipt, old, changes):
 	for before, after in zip(receipt.items, copy.items):
 		if before.get(field) == old.name:
 			change = changes.get(before.get(row_field), {})
-			after.item_code = change.get("item_code", before.item_code)
+			# 应付先记、货后到的（#5278）：应付那行写的不是这样货，应付怎么改都只换挂的单号，货单上的货、数量、单价、批号不动
+			after.flags.own_goods = next((row.item_code for row in old.items if row.name == before.get(row_field)), before.item_code) != before.item_code
+			if not after.flags.own_goods:
+				after.item_code = change.get("item_code", before.item_code)
 		carry_receipt_row(before, after, copy_rate=False)
 	_copy_receipt_bundles(copy)
 	return copy
@@ -3919,29 +4063,16 @@ def _restore_purchase_receipt(copy, old, new):
 	for after in copy.items:
 		if after.get(field) == old.name:
 			row = rows[after.get(row_field)]
-			after.update({field: new.name, row_field: row.name, "item_code": row.item_code,
-				"uom": row.uom, "conversion_factor": row.conversion_factor})
-		_receipt_row_rate(after)
+			after.update({field: new.name, row_field: row.name, **({} if after.flags.own_goods else {
+				"item_code": row.item_code, "uom": row.uom, "conversion_factor": row.conversion_factor})})
+		if not after.flags.own_goods:
+			_receipt_row_rate(after)
 	identity = _identity_of(copy.bizhub_source_key) or f"bizhub:procurement_money:receipt:{copy.amended_from}"
 	key = _source_key({"source_key": identity}, "Purchase Receipt",
 		{"from": copy.amended_from, "purchase": new.name, "purchase_key": new.get("bizhub_source_key")})
 	copy.bizhub_source_key = _fresh_key("Purchase Receipt", key)
 	_insert_amended(copy)
 	copy.submit()
-
-
-def invoice_delivery_rates(invoice, changes=None) -> list:
-	"""销售单挂着发货单的行里，发货单行单价和销售单（改后）单价不一样的，两边的价都列出来。
-	两边本来就可以不同（如按税票价开销售单、发货单记发货价），对不对齐由改的人挑，不自动对齐。"""
-	pairs = []
-	for row in invoice.items:
-		change = (changes or {}).get(row.name) or {}
-		rate = flt(change["rate"]) if change.get("rate") is not None else flt(row.rate)
-		delivery_rate = frappe.db.get_value("Delivery Note Item", row.dn_detail, "rate") if row.get("dn_detail") else None
-		if delivery_rate is not None and flt(delivery_rate) != rate:
-			pairs.append({"sales_invoice_item": row.name, "delivery_note": row.delivery_note, "dn_detail": row.dn_detail,
-				"delivery_rate": flt(delivery_rate), "invoice_rate": rate})
-	return pairs
 
 
 def _insert_amended(doc):
@@ -3967,147 +4098,7 @@ def _insert_amended(doc):
 			for old, new in zip(*rows):
 				new._amended_from = old.name
 	doc.insert()
-
-
-def _copy_invoice_deliveries(invoice, changes):
-	"""改的人选了发货单单价跟着销售单：作废前先照现在的样子抄好发货单（批次包作废会清掉），换成销售单（改后）的单价。"""
-	rates = {}
-	for pair in invoice_delivery_rates(invoice, changes):
-		rates.setdefault(pair["delivery_note"], {})[pair["dn_detail"]] = pair["invoice_rate"]
-	copies = []
-	for delivery_name in sorted(rates):
-		delivery = frappe.get_doc("Delivery Note", delivery_name)
-		if delivery.docstatus != 1:
-			frappe.throw("销售单挂的发货单不是有效单 " + delivery_name)
-		copy = frappe.copy_doc(delivery)
-		copy.amended_from = delivery.name
-		copy.set_posting_time = 1
-		copy.per_billed = 0
-		for before, after in zip(delivery.items, copy.items):
-			after.billed_amt = 0
-			if before.name in rates[delivery_name]:
-				after.rate = after.price_list_rate = rates[delivery_name][before.name]
-				after.discount_percentage = after.discount_amount = after.margin_rate_or_amount = 0
-			if after.get("use_serial_batch_fields"):
-				after.serial_and_batch_bundle = None   # 按行上的批号提交时由 ERPNext 重建
-		_copy_receipt_bundles(copy, "Outward")
-		copies.append((delivery, copy))
-	return copies
-
-
-def _redo_invoice_deliveries(copies, cancelled) -> dict:
-	"""销售单作废后再作废原发货单、提交修订的发货单；回 {原发货行: (新发货单, 新发货行)} 给新销售单改挂。"""
-	moved = {}
-	for delivery, copy in copies:
-		delivery.reload()   # 销售单作废回写了开票进度，按最新那一版作废
-		delivery.cancel()
-		cancelled.append(delivery.name)
-		copy.bizhub_source_key = _fresh_key("Delivery Note", copy.get("bizhub_source_key"))
-		_insert_amended(copy)
-		copy.submit()
-		moved.update({before.name: (copy.name, after.name) for before, after in zip(delivery.items, copy.items)})
-	return moved
-
-
-def _vat_mode(action: dict, execute: bool = False) -> bool:
-	"""销售单开不开票（栏位登记里放开了提交后可改）：销售单和它挂的发货单行一起改，不作废。
-	``execute=False`` 只判断是不是已经是这样。"""
-	if action.get("doctype") != "Sales Invoice":
-		frappe.throw("改开不开票只给销售单用")
-	flag = 1 if action.get("no_vat_invoice") else 0
-	invoice = frappe.get_doc("Sales Invoice", action["name"])
-	if invoice.docstatus != 1:
-		frappe.throw("只有已提交的销售单能改开不开票 " + str(action["name"]))
-	rows = {}
-	for item in invoice.items:
-		if item.get("delivery_note") and item.get("dn_detail"):
-			rows.setdefault(item.delivery_note, set()).add(item.dn_detail)
-	deliveries = [frappe.get_doc("Delivery Note", delivery_name) for delivery_name in sorted(rows)]
-	same = int(invoice.get("bizhub_no_vat_invoice") or 0) == flag and all(
-		int(row.get("bizhub_no_vat_invoice") or 0) == flag
-		for delivery in deliveries for row in delivery.items if row.name in rows[delivery.name])
-	if execute and not same:
-		basis = str(action.get("basis") or "").strip()
-		for delivery in deliveries:
-			for row in delivery.items:
-				if row.name in rows[delivery.name]:
-					row.bizhub_no_vat_invoice = flag
-					row.bizhub_no_vat_invoice_basis = basis if flag else None
-			delivery.save()
-		invoice.bizhub_no_vat_invoice = flag
-		invoice.save()
-	return same
-
-
-def _amend(action: dict, created: dict, created_docs: dict, cancelled: list):
-	"""作废后在同一事务修订，恢复付款和采购收货。"""
-	doctype, name = action.get("doctype"), _resolve(action["name"], created, created_docs)
-	is_purchase = doctype in PURCHASE_RECEIPT_LINKS
-	if doctype not in ("Sales Invoice", *PURCHASE_RECEIPT_LINKS):
-		frappe.throw("只能修订销售单、采购应付单或采购订单")
-	old = frappe.get_doc(doctype, name, for_update=True)
-	if old.docstatus != 1:
-		frappe.throw("只有已提交的单据能修订 " + str(name))
-	payments = _snapshot_payment_references(old, action.get("doc"))
-	receipts = _purchase_receipts(doctype, name) if is_purchase else []
-	row_field = "row" if is_purchase else "sales_invoice_item"
-	changes = {row[row_field]: row for row in action.get("items") or []}
-	receipt_copies = [_copy_purchase_receipt(receipt, old, changes) for receipt in receipts] if not action.get("replace_receipts") else []
-	delivery_copies = _copy_invoice_deliveries(old, changes) if doctype == "Sales Invoice" and action.get("align_delivery_rates") else []
-	for receipt in receipts:
-		receipt.cancel()
-		cancelled.append(receipt.name)
-	if receipts:
-		old.reload()   # 撤收货单会回写原单的到货进度，作废前按最新的那一版来（不然 ERPNext 报“打开后被改过”）
-	if doctype in ("Sales Invoice", "Purchase Invoice"):
-		with _allowing_vat_invoice_replacement(doctype, old.name):
-			old.cancel()
-	else:
-		old.cancel()
-	cancelled.append(old.name)
-	moved_rows = _redo_invoice_deliveries(delivery_copies, cancelled)
-	new = frappe.copy_doc(old)
-	new.amended_from = old.name
-	for row in new.items:
-		if row.get("dn_detail") in moved_rows:
-			row.delivery_note, row.dn_detail = moved_rows[row.dn_detail]
-	receipt_rate = None
-	for old_row, new_row in zip(old.items, new.items):
-		row = changes.pop(old_row.name, None)
-		if row is None:
-			continue
-		for field in ("item_code", "description", "uom"):
-			if is_purchase and field in row:
-				new_row.set(field, row[field])
-		if is_purchase and any(field in row and row[field] != old_row.get(field) for field in ("uom", "item_code")):
-			new_row.conversion_factor = None
-		if row.get("qty") is not None:
-			new_row.qty = flt(row["qty"])
-		if row.get("rate") is not None:
-			new_row.rate = new_row.price_list_rate = flt(row["rate"])
-			if doctype == "Purchase Invoice" and len(new.items) == 1 and not old.get("update_stock") and new_row.get("pr_detail"):
-				receipt_rate = row["rate"]
-	if changes:
-		frappe.throw("这几行不在原单上：" + "、".join(changes))
-	new.update(dict(action.get("doc") or {}, ignore_pricing_rule=1))
-	expected_total = _set_receipt_invoice_price(new, new.items[0], receipt_rate) if receipt_rate is not None else None
-	new.update({"due_date": None, "payment_schedule": []})   # 金额、日期可能变了：清掉，账本存单时自己按付款条件重算
-	if is_purchase:
-		if "remarks" not in action["doc"]:
-			new.remarks = old.remarks
-		if doctype == "Purchase Invoice":
-			new.bill_no = old.bill_no
-			if "bill_date" not in action["doc"]:
-				new.bill_date = old.bill_date
-		new.bizhub_source_key = _fresh_key(doctype, new.get("bizhub_source_key"))
-		new.run_method("set_missing_values")
-	new.run_method("calculate_taxes_and_totals")
-	_submit_revision(new)
-	_check_receipt_invoice_total(new, expected_total)
-	_restore_payment_references(new, payments, strict_full=is_purchase)
-	for copy in receipt_copies:
-		_restore_purchase_receipt(copy, old, new)
-	return new
+	doc.flags.rows_from = {row.name: row.get("_amended_from") for row in doc.get("items") or ()}   # 提交时从库里重读一遍，行上就没有这一栏了
 
 
 def _vat_allocations(action: dict, execute: bool = False) -> bool:
@@ -4169,7 +4160,7 @@ def _vat_face_lines(action: dict, execute: bool = False) -> bool:
 def _comment(action: dict, created: dict, created_docs: dict | None = None, execute: bool = False) -> bool:
 	"""时间线记一句；同一张单同样文字已记过就不再记。``execute=False`` 只判断记过没有。"""
 	name = _resolve(action["name"], created, created_docs)
-	note = str(action.get("note") or "").strip()
+	note = re.sub(r"\$(s\d+)\b", lambda ref: created.get(ref[1], ref[0]), str(action.get("note") or "").strip())   # 挂到同一次刚开的单上，写它的单号
 	if not note:
 		return True
 	if str(name).startswith("$") or not frappe.db.exists(action["doctype"], name):
@@ -4183,14 +4174,18 @@ _MARKDOWN_ACTIVE = re.compile(r"([\\`*_])")
 _TIMELINE_TAG = re.compile(r"""(</?[a-zA-Z][\w:-]*(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>)""")
 
 
+def markdown_safe(note: str) -> str:
+	"""标签属性可带原始 JSON；Markdown 转义只用于人看的正文。"""
+	parts = _TIMELINE_TAG.split(note)
+	parts[::2] = [_MARKDOWN_ACTIVE.sub(r"\\\1", text) for text in parts[::2]]
+	return "".join(parts)
+
+
 def _timeline_note(doctype: str, name: str, note: str, *, execute: bool) -> bool:
 	"""时间线记一句（记过就不再记）。时间线按 markdown 显示评论（get_docinfo 里 frappe.utils.markdown），规格里的“*”
 	会被吃掉、排成斜体（“9*9*5”显示成斜体的“995”）：存之前把 markdown 的格式字符转义，人看到的就是原文。
 	同一张单上已有没转义的旧版（转义前写的）就原地改成转义后的，不再加一条。返回“已经记好了”。"""
-	# 标签属性可带原始 JSON；Markdown 转义只用于人看的正文。
-	parts = _TIMELINE_TAG.split(note)
-	parts[::2] = [_MARKDOWN_ACTIVE.sub(r"\\\1", text) for text in parts[::2]]
-	stored = "".join(parts)
+	stored = markdown_safe(note)
 	filters = {"reference_doctype": doctype, "reference_name": name, "comment_type": "Comment"}
 	if frappe.db.exists("Comment", {**filters, "content": stored}):
 		return True

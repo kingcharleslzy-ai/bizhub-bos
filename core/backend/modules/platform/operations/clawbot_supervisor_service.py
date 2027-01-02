@@ -6,6 +6,7 @@ import logging
 import os
 import subprocess
 from datetime import datetime, time, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -13,9 +14,11 @@ from backend.config import settings
 from backend.kernel.runtime.public import repository_root
 from backend.modules.platform.agent_attention.public import business_history_session
 from .clawbot_supervisor_brief_state import LOCAL_TZ, due_briefs, local_now
+from .mail_watch import watch_mail
 from .supervisor_policy import supervisor_policy
 from .supervisor_service import run_supervisor_chat
 from .supervisor_wechat_event_service import (
+    _with_erp,
     delivery_identity,
     find_wechat_events,
     list_open_archive_qa,
@@ -25,6 +28,7 @@ from .supervisor_wechat_event_service import (
 )
 from .supervisor_worktool_send_service import send_and_record_worktool_text
 from backend.modules.platform.source_ingress.public import (
+    WorktoolBridgeClient,
     send_worktool_text_to_recipient,
     _is_daily_report_request,
     worktool_recipient_is_policy_allowed,
@@ -541,6 +545,42 @@ async def _run_scheduled_brief_tick() -> None:
             _schedule_morning_attendance_followup(recipient_name=recipient_name, due_at=due_at)
 
 
+async def _tell_boss(kind: str, ref: str, text: str, recorded: str, link: str = "") -> bool:
+    """跟早报同一份接收人，一句一人只发一回，都有着落了回 True。平板没连上就先不动，连上再发；确定没发出去的隔十分钟补发；
+    发到一半重启的马上再发（微信桥十分钟内认得同一句，收过的会挡下）；别的说不准送没送到，不重发。"""
+    told = bool(recipients := _scheduled_recipient_aliases())
+    for recipient_name in recipients:
+        key = f"{kind}:{recipient_name}:{ref}"
+        try:
+            old = await find_wechat_events(direction="outbound", identity=delivery_identity(key), limit=1)
+            status = old[0]["status"] if old else ""
+            ago = local_now() - datetime.fromisoformat(old[0]["updated_at"]) if old else timedelta.max
+            if not status or status == "sending" and ago < timedelta(minutes=8) or status == "not_sent" and ago > timedelta(minutes=10):
+                await WorktoolBridgeClient().require_ready()
+                words = text
+                if link:  # 微信里的换成不用登录的链接，一人一条
+                    words = text.replace(link, await _with_erp(lambda erp: erp.call("bizhub_erp.tax_fetch.code_link", id=ref)))
+                await send_and_record_worktool_text(recipient_name=recipient_name, text=words, recorded=recorded, event_type=kind,
+                                                    source=kind, idempotency_key=key)
+            elif status == "not_sent":
+                told = False
+        except Exception:  # 一条没发成，别的照发
+            told = False
+            logger.exception("%s notice failed", kind)
+    return told
+
+
+async def _run_tax_fetch_tick() -> None:
+    """账本取税票要跟老板说的话（填验证码、结果、换钥匙）照原样发到老板微信。"""
+    from backend.modules.platform.message_operations.public import connector_switch_enabled
+    from .external_sync_service import tax_fetch_status
+
+    if not connector_switch_enabled("ext:boss_wechat"):
+        return
+    for line in (await tax_fetch_status()).get("say") or []:
+        await _tell_boss("tax_fetch", line["id"], line["text"], line["text"], line.get("link") or "")
+
+
 async def _scheduled_brief_loop() -> None:
     logger.info("supervisor scheduled brief loop starting")
     while True:
@@ -548,6 +588,14 @@ async def _scheduled_brief_loop() -> None:
             await _run_scheduled_brief_tick()
         except Exception:
             logger.exception("supervisor scheduled brief loop tick failed")
+        try:
+            await _run_tax_fetch_tick()
+        except Exception:
+            logger.exception("tax fetch notice failed")
+        try:
+            await watch_mail(partial(_tell_boss, "mail_watch"))
+        except Exception:
+            logger.exception("mail watch failed")
         await asyncio.sleep(max(int(settings.clawbot_scheduled_brief_poll_seconds), 10))
 
 

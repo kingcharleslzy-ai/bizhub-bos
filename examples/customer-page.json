@@ -1,0 +1,54 @@
+{
+  "customViews": [
+    {
+      "view_id": "customer_ship_receivable_month",
+      "title": "客户发货与未收",
+      "route_path": "/pages/customer-ship-receivable-month",
+      "nav": {"group": "业务", "label": "发货与未收"},
+      "permissions": "sales.read",
+      "layout": "卡片看板",
+      "sources": [
+        {
+          "id": "dn_month",
+          "title": "本月已提交发货",
+          "kind": "list",
+          "doctype": "Delivery Note",
+          "group": "customer",
+          "date": "posting_date",
+          "filters": {
+            "company": "$company",
+            "posting_date": ["between", ["$month_start", "$today"]],
+            "docstatus": 1
+          },
+          "fields": ["name", "customer", "posting_date", "base_grand_total"],
+          "limit": 200,
+          "order_by": "name asc",
+          "params": []
+        },
+        {
+          "id": "si_receivable",
+          "title": "目前未收发票",
+          "kind": "list",
+          "doctype": "Sales Invoice",
+          "group": "customer",
+          "date": "posting_date",
+          "filters": {
+            "company": "$company",
+            "posting_date": ["<=", "$today"],
+            "docstatus": 1,
+            "outstanding_amount": ["!=", 0]
+          },
+          "fields": ["name", "customer", "posting_date", "outstanding_amount"],
+          "limit": 200,
+          "order_by": "name asc",
+          "params": []
+        }
+      ],
+      "columns": [
+        {"source": "dn_month", "field": "base_grand_total", "label": "本月发货"},
+        {"source": "dn_month", "field": "posting_date", "label": "最近发货日", "aggregate": "最近一次"},
+        {"source": "si_receivable", "field": "outstanding_amount", "label": "目前未收"}
+      ]
+    }
+  ]
+}

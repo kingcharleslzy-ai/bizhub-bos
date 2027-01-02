@@ -152,7 +152,7 @@ async def _default_selling_price_list(erp) -> str:
 async def item_details(erp, *, company: str, doctype: str, item_code: str, party: str = "", qty: Any = 1,
                        uom: str = "", warehouse: str = "", transaction_date: str = "", price_list: str = "",
                        currency: str = "") -> dict:
-    if doctype not in (*ORDER_PARTY, *FULFILLMENT_TARGET.values()):
+    if doctype not in (*ORDER_PARTY, *FULFILLMENT_TARGET.values(), "Purchase Invoice"):  # 买不管库存的东西只开应付（#5281）
         raise EntryRefused("不认这类单据")
     from backend.modules.platform.operations.public import LedgerError
 
@@ -413,7 +413,8 @@ async def order_preview(erp, *, company: str, doctype: str, name: str) -> dict:
         blockers.append("没写交期")
     if doctype == "Purchase Order" and not doc.get("schedule_date"):
         blockers.append("没写到货日期")
-    if settings.manual_entry_strip_taxes and (doc.get("taxes") or doc.get("taxes_and_charges")):
+    if (doc.get("taxes") or doc.get("taxes_and_charges")) and not await erp.read_method_get(
+            "bizhub_erp.vat_split.order_taxes", doctype=doctype, name=name):
         blockers.append("本企业收入不拆税，草稿上不要带税表")
     meta = await erp.doctype_meta(doctype)
     for field in meta.get("fields") or []:

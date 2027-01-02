@@ -1,12 +1,15 @@
 <script setup lang="ts">
+import { periodLabel, yearRange } from '@/erpnext/documents'
+import DataViewTable from '@/components/DataViewTable.vue'
 // 客户主页“月度对账”段（通用骨架）：一月一行的五列小表——月份、发货重量、退货／拒收、已开票（重量 · 金额）、本月未开票（所有者 12-03 定）。
 // 点月份行在下面展开同列对齐的分品种子行和背后单据，点单据行打开右侧单据详情。数据直读 ERPNext 扩展包报表（Customer Monthly Sales Reconciliation）。
 // 跟页头年份走；还没发生任何发货、退货、开票的月份不列（将来的计划在“计划订单”看）。货品筛选 key 为 all 表示全部，其余按货品名包含匹配；
 // ?returns=1 只看有拒收退货的月份。
+import { Badge, Checkbox } from 'frappe-ui'
+import { tagCategoryStyle } from '@/components/ui/tagMeaning'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import LineExpandButton from '@/components/LineExpandButton.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { humanRemarks } from '@/erpnext/documents'
 import { useMonthlySalesReconciliation, type MonthlySalesRow, type RecordLink } from '@/erpnext/customerSales'
@@ -40,9 +43,10 @@ function totalsOf(rows: MonthlySalesRow[]): Totals {
 }
 
 const months = computed(() => {
+  const [start, end] = yearRange(props.year)
   const byMonth = new Map<string, MonthlySalesRow[]>()
   for (const row of report.data?.result || []) {
-    if (!row.month?.startsWith(`${props.year}-`)) continue
+    if (!row.month || row.month < start.slice(0, 7) || row.month > end.slice(0, 7)) continue
     if (props.product !== 'all' && !row.product.toUpperCase().includes(props.product)) continue
     byMonth.set(row.month, [...(byMonth.get(row.month) || []), row])
   }
@@ -82,16 +86,12 @@ function documentsOf(month: Month) {
     <p v-if="!configured">本站还没配置该客户的月报货品，暂时读不到月度对账。</p>
     <ReadBlock v-else :reads="report" label="月度对账">
       <div class="sales-customer-toolbar">
-        <label><input v-model="onlyReturns" type="checkbox" /> 只看有拒收退货的月份</label>
+        <Checkbox v-model="onlyReturns" label="只看有拒收退货的月份" />
       </div>
-      <p v-if="report.data && !months.length" class="sales-customer-note">{{ year }} 年没有符合条件的月度对账记录</p>
+      <p v-if="report.data && !months.length" class="sales-customer-note">{{ periodLabel(year) }}没有符合条件的月度对账记录</p>
       <div v-else-if="months.length" class="sales-customer-scroll">
-        <table class="sales-customer-table monthly-table">
-          <colgroup><col class="monthly-table__month" /><col /><col /><col /><col /></colgroup>
-          <thead>
-            <tr><th>月份</th><th class="num">发货重量</th><th class="num">退货／拒收</th><th class="num">已开票（重量 · 金额）</th><th class="num">本月未开票</th></tr>
-          </thead>
-          <tbody>
+        <DataViewTable class="sales-customer-table monthly-table" :headers="['月份', { label: '发货重量', class: 'num' }, { label: '退货／拒收', class: 'num' }, { label: '已开票（重量 · 金额）', class: 'num' }, { label: '本月未开票', class: 'num' }]">
+          <template #columns><colgroup><col class="monthly-table__month" /><col /><col /><col /><col /></colgroup></template>
             <template v-for="month in months" :key="month.month">
               <tr class="is-clickable monthly-table__row" :class="{ 'is-open': open.has(month.month) }" tabindex="0" :aria-expanded="open.has(month.month)"
                 @click="toggle(month.month)" @keydown.enter.self="toggle(month.month)">
@@ -102,13 +102,13 @@ function documentsOf(month: Month) {
                 <td class="num">{{ invoiced(month.totals) }}</td>
                 <td class="num">
                   <span v-if="month.totals.unbilled_g > 0.05" class="monthly-table__due">{{ grams(month.totals.unbilled_g) }}</span>
-                  <UiTag v-else-if="month.totals.unbilled_g > -0.05" meaning="done" quiet>已清</UiTag>
+                  <Badge v-else-if="month.totals.unbilled_g > -0.05" theme="green" variant="ghost">已清</Badge>
                   <span v-else class="monthly-table__muted">补开 {{ grams(-month.totals.unbilled_g) }}</span>
                 </td>
               </tr>
               <template v-if="open.has(month.month)">
                 <tr v-for="row in month.active" :key="`${month.month}:${row.product}`" class="monthly-table__product">
-                  <td><UiTag :category="row.product">{{ row.product }}</UiTag></td>
+                  <td><Badge variant="outline" :style="tagCategoryStyle(row.product)">{{ row.product }}</Badge></td>
                   <td class="num">{{ grams(totalsOf([row]).shipped_g) }}</td>
                   <td class="num">{{ returned(totalsOf([row])).main }}<small v-if="returned(totalsOf([row])).claim">{{ returned(totalsOf([row])).claim }}</small></td>
                   <td class="num">{{ invoiced(totalsOf([row])) }}</td>
@@ -127,8 +127,7 @@ function documentsOf(month: Month) {
                 </tr>
               </template>
             </template>
-          </tbody>
-        </table>
+        </DataViewTable>
       </div>
       <p v-if="report.data?.message" class="sales-customer-note">{{ report.data.message }}</p>
     </ReadBlock>
@@ -138,7 +137,7 @@ function documentsOf(month: Month) {
 <style scoped>
 .monthly-table { table-layout: fixed; }
 .monthly-table__month { width: 200px; }
-.monthly-table :is(th, td) { vertical-align: middle; }
+.monthly-table :deep(:is(th, td)) { vertical-align: middle; }
 .monthly-table__label { white-space: nowrap; }
 .monthly-table .num small { display: block; color: var(--ds-muted); font-size: var(--ds-fs-tag); }
 .monthly-table__due { color: var(--ds-warn); font-weight: var(--ds-weight-medium); }

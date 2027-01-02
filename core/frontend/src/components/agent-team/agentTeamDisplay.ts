@@ -1,5 +1,6 @@
 // “定制 → 助手”页的读数说法：数字、时间、状态各一处写法。
 import type { ComputedRef, InjectionKey } from 'vue'
+import { sharedReadCache } from '@bizhub-shared/readResourceCache'
 import type { AgentActivity, AgentChannel, AgentEffort, AgentModelOption, AgentSummary, AgentUsageTotal } from '@/api'
 import type { NavBadge } from '@/composables/useNavBadges'
 import { dutyReceiver } from '@/erpnext/handover'
@@ -56,9 +57,14 @@ export function channelTone(status: string | undefined): 'done' | 'error' | 'not
   return 'info'
 }
 
+function checkingText() {
+  return sharedReadCache.peek('agent-channels')?.error ? '通道没读到，请再读一次' : '正在核对通道'
+}
+
 export function agentState(agent: AgentSummary): { label: string; tone: 'done' | 'error' | 'notice' | 'info' } {
   const primary = agent.route.primary
   if (!primary) return { label: '未设主模型', tone: 'error' }
+  if (primary.channel_status === 'checking') return { label: checkingText(), tone: 'info' }
   if (primary.channel_status === 'ok') return { label: '主模型渠道正常', tone: 'done' }
   if (agent.route.fallback?.channel_status === 'ok') return { label: '主模型不通，走备用', tone: 'notice' }
   return { label: `主模型${primary.channel_status_zh || '不通'}`, tone: 'error' }
@@ -145,7 +151,8 @@ export function roomState(agent: AgentSummary, activity: AgentActivity | null | 
 }
 
 // 设备间房牌：接过的模型通道通不通（“5 条通道，5 条通”读着像没写完，改成都通 / 几条不通）。
-export function channelText(summary: { channels_total: number; channels_connected: number }): string {
+export function channelText(summary: { channels_total: number; channels_connected: number | null }): string {
+  if (summary.channels_connected == null) return checkingText()
   if (!summary.channels_total) return '还没接模型'
   const down = summary.channels_total - summary.channels_connected
   return down > 0 ? `${summary.channels_total} 条通道，${down} 条不通` : `${summary.channels_total} 条通道都通`

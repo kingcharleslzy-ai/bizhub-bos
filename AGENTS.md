@@ -73,9 +73,9 @@ failed gate, or infer authority from this document.
 
 - 本仓所有文件、文档、截图、样例和提交说明都**不得出现任何真实企业的名称、产品、物料、往来方、
   人员、内部 IP、主机名、账号、凭据或原始单据**；样例只用虚构公司（如 `examples/qingyu-trading/`）。
-- 改动后必须跑 `tests/test_public_boundary.py`（零私有词与疑似密钥扫描，0 命中才算过）；
+- 改动后必须跑 `tests/test_public_boundary.py`（公开边界与疑似密钥扫描，0 命中才算过）；
   改手机端另跑 `mobile/scripts/verify-mobile-boundary.mjs`。
-- 不在仓库里写出要屏蔽的私有词本身；扫描名单只以摘要形式保存在 `desktop/test/support/private-markers.json`。
+- 私有词和可反推原文的摘要名单都不放进公开仓。
 
 ### 改动与提交
 

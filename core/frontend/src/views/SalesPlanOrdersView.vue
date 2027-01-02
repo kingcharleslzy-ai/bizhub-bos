@@ -1,19 +1,19 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
+import { Badge, Button, Select, TabButtons } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import DataView from '../components/DataView.vue'
-import UiButton from '../components/ui/UiButton.vue'
 import UiDetailPanel from '../components/ui/UiDetailPanel.vue'
 import UiPageHeader from '../components/ui/UiPageHeader.vue'
 import UiFilterBar, { type AppliedFilter } from '../components/ui/UiFilterBar.vue'
 import UiSearchToggle from '../components/ui/UiSearchToggle.vue'
-import UiTabs from '../components/ui/UiTabs.vue'
-import UiTag from '../components/ui/UiTag.vue'
 import ReadBlock from '../erpnext/ReadBlock.vue'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
 import { SYSTEM_COPY, fileHref, useDocumentFiles } from '@/erpnext/documents'
-import { useScopedRead } from '../erpnext/documents'
+import { shortDate, useScopedRead } from '../erpnext/documents'
 import { includesSearch, isPendingOrderLine, itemLabel, isPlanOrder, orderLineTag, salesOrderLines, useOrders, type SalesOrder, type SalesOrderLine } from '../erpnext/sales'
 import { fmtMoney, fmtNumber, sayUom } from '@/utils/salesDisplay'
 import { PLAN_ORDER_CONFIG } from '@bizhub-desktop-profile/pageConfig'
@@ -54,14 +54,14 @@ function closeDetail() {
   showFullOrder.value = false
 }
 watch(() => route.query, closeDetail)
-const sourceOptions = [{ key: '', label: '全部来源' }, { key: 'attached', label: '有原件' }, { key: 'unmarked', label: '已读附件中未找到' }]
+const sourceOptions = [{ value: '', label: '全部来源' }, { value: 'attached', label: '有原件' }, { value: 'unmarked', label: '已读附件中未找到' }]
 // 下单渠道：通用的下单群，加企业配置的其他渠道；按订单上的“下单来源”栏认（一张单可有两个来源）。
 const channelOptions = [
-  { key: '', label: '全部渠道' }, { key: 'wechat_order_group', label: '下单群' },
-  ...PLAN_ORDER_CONFIG.extraSources.map(({ key, label }) => ({ key, label })),
+  { value: '', label: '全部渠道' }, { value: 'wechat_order_group', label: '下单群' },
+  ...PLAN_ORDER_CONFIG.extraSources.map(({ key, label }) => ({ value: key, label })),
 ]
 const channelsOf = (order: SalesOrder) => new Set((order.bizhub_order_sources || '').split('\n').map((line) => (line.split(':')[0] || '').trim()).filter(Boolean))
-const channelLabel = (order: SalesOrder) => channelOptions.filter((option) => option.key && channelsOf(order).has(option.key)).map((option) => option.label).join('、')
+const channelLabel = (order: SalesOrder) => channelOptions.filter((option) => option.value && channelsOf(order).has(option.value)).map((option) => option.label).join('、')
 const filteredOrders = computed(() => (orders.value?.data || []).filter((row) => {
   const source = route.query.source
   if (!isPlanOrder(row)) return false
@@ -71,7 +71,7 @@ const filteredOrders = computed(() => (orders.value?.data || []).filter((row) =>
 }))
 const allLines = computed(() => salesOrderLines(filteredOrders.value))
 const segmentTabs = computed(() => segments.map((tab) => ({
-  ...tab,
+  value: tab.key, label: tab.label,
   count: orders.value?.hasNextPage
     ? null
     : (tab.key === 'all' ? allLines.value : allLines.value.filter((line) => line.status === tab.key)).length,
@@ -113,12 +113,12 @@ const activeBatchMeta = computed(() => (active.value ? batchMetaOf(active.value.
 const activePending = computed(() => Boolean(active.value && isPendingOrderLine(active.value)))
 const contractHasRate = computed(() => contractLines.value.some((line) => line.item.rate != null))
 const contractHasAmount = computed(() => contractLines.value.some((line) => line.item.amount != null))
-function filter(key: string, value: string) {
+function filter(key: string, value?: string | number | null) {
   void router.replace({ query: { ...route.query, ...(key === 'status' ? { state: undefined } : {}), [key]: value || undefined } })
 }
 // 收进“筛选 (N)”的来源附件，选了就在筛选栏下面列成可删小标签。
 const appliedFilters = computed<AppliedFilter[]>(() => {
-  const source = sourceOptions.find((option) => option.key && option.key === route.query.source)
+  const source = sourceOptions.find((option) => option.value && option.value === route.query.source)
   return source ? [{ key: 'source', label: `来源：${source.label}` }] : []
 })
 function clearFilters() {
@@ -136,21 +136,15 @@ function clearFilters() {
       :clearable="['q', 'channel', 'source'].some((key) => route.query[key])" refresh :refreshing="Boolean(orders?.loading)"
       @remove="filter($event, '')" @clear="clearFilters" @refresh="orders?.reload(); originals?.reload()">
       <template #lead>
-        <UiTabs :tabs="segmentTabs" :model-value="segment" aria-label="发货状态" @update:model-value="filter('status', $event)" />
+        <TabButtons :options="segmentTabs" :model-value="segment" aria-label="发货状态" @update:model-value="filter('status', $event)"><template #suffix="{ button }">{{ button.count }}</template></TabButtons>
         <UiSearchToggle v-model="query" label="搜索待发货" placeholder="搜客户、产品、规格或客户订单号" :applied="String(route.query.q || '')"
           @submit="filter('q', query.trim())" @clear="query = ''; filter('q', '')" />
       </template>
-      <select :value="String(route.query.channel || '')" aria-label="下单渠道" @change="filter('channel', ($event.target as HTMLSelectElement).value)">
-        <option v-for="option in channelOptions" :key="option.key" :value="option.key">{{ option.label }}</option>
-      </select>
+      <Select size="md" variant="outline" :options="channelOptions" :model-value="String(route.query.channel || '')" aria-label="下单渠道" placeholder="下单渠道" @update:model-value="filter('channel', $event)" />
       <template #more>
         <ReadBlock :reads="originals || {}" label="来源附件">
-          <label>来源附件
-            <select :value="String(route.query.source || '')" @change="filter('source', ($event.target as HTMLSelectElement).value)">
-              <option v-for="option in sourceOptions" :key="option.key" :value="option.key">{{ option.label }}</option>
-            </select>
-          </label>
-          <UiButton v-if="originals?.hasNextPage" variant="link" @click="originals.next()">读取更多附件</UiButton>
+          <Select size="md" variant="outline" :options="sourceOptions" :model-value="String(route.query.source || '')" label="来源附件" placeholder="来源附件" @update:model-value="filter('source', $event)" />
+          <Button v-if="originals?.hasNextPage" variant="ghost" size="xs" @click="originals.next()">读取更多附件</Button>
         </ReadBlock>
       </template>
     </UiFilterBar>
@@ -158,19 +152,20 @@ function clearFilters() {
       <section v-if="orders?.data" class="desktop-sales-card">
         <DataView dataset-id="sales.plans.orders" :transform="route.query.t" :rows="tableRows" :row-key="row => String(row.key)" :selected-key="active?.key || null" :row-clickable="() => true" compact
           @row-activate="openLine($event.line as SalesOrderLine)" @clear-transform="filter('t', '')">
+          <template #cell-business_date="{ row }">{{ shortDate(row.business_date, row.requested_delivery_date) }}</template>
           <template #cell-requested_delivery_date="{ row }">
-            <UiTag v-if="row.lineStatus === 'due'" meaning="notice">{{ row.requested_delivery_date || '未定' }}</UiTag>
-            <template v-else>{{ row.requested_delivery_date || '未定' }}</template>
+            <Badge v-if="row.lineStatus === 'due'" theme="amber">{{ row.requested_delivery_date ? shortDate(row.requested_delivery_date, row.business_date) : '未定' }}</Badge>
+            <template v-else>{{ row.requested_delivery_date ? shortDate(row.requested_delivery_date, row.business_date) : '未定' }}</template>
           </template>
           <template #cell-fulfillment_text="{ row }">
-            <UiTag v-if="row.lineStatus === 'closed' || row.lineStatus === 'cancelled' || row.undated" meaning="info">{{ row.lineStatus === 'closed' ? '已关闭' : row.lineStatus === 'cancelled' ? '已取消' : '交期未定' }}</UiTag>
+            <Badge v-if="row.lineStatus === 'closed' || row.lineStatus === 'cancelled' || row.undated">{{ row.lineStatus === 'closed' ? '已关闭' : row.lineStatus === 'cancelled' ? '已取消' : '交期未定' }}</Badge>
             {{ row.fulfillment_text }}
           </template>
           <template #cell-source_label="{ row }">
             <span class="desktop-sales-note">{{ [channelLabel(row.order), row.source_label].filter(Boolean).join(' · ') }}</span>
           </template>
         </DataView>
-        <UiButton v-if="orders.hasNextPage" :disabled="orders.loading" @click="orders.next()">读取更多订单</UiButton>
+        <Button v-if="orders.hasNextPage" variant="outline" size="md" :disabled="orders.loading" @click="orders.next()">读取更多订单</Button>
       </section>
     </ReadBlock>
     <UiDetailPanel :open="Boolean(active)" :title="active?.order.customer_name || '销售订单'" :subtitle="showFullOrder ? '原合同全部批次' : '交货批次'" @close="closeDetail">
@@ -182,18 +177,7 @@ function clearFilters() {
           <template v-if="!showFullOrder && activePending"><dt>待发剩余</dt><dd>{{ fmtNumber(active.remaining, 3, 'NaN') }} {{ sayUom(active.item.uom) }}</dd></template>
           <dt v-if="active.order.po_no">客户订单号</dt><dd v-if="active.order.po_no">{{ active.order.po_no }}</dd>
         </dl>
-        <table v-if="!showFullOrder">
-          <thead>
-            <tr>
-              <th>货品</th>
-              <th>交期</th>
-              <th>已发 / 订货</th>
-              <th v-if="activePending">待发剩余</th>
-              <th v-if="active.item.rate != null">单价</th>
-              <th v-if="active.item.amount != null">金额</th>
-            </tr>
-          </thead>
-          <tbody>
+        <DataViewTable v-if="!showFullOrder" :headers="['货品', '交期', '已发 / 订货', activePending ? '待发剩余' : null, active.item.rate != null ? '单价' : null, active.item.amount != null ? '金额' : null]">
             <tr>
               <td>{{ itemLabel(active.item) || '—' }}<small v-if="activeBatchMeta">{{ activeBatchMeta }}</small></td>
               <td>{{ active.due || '未定' }}</td>
@@ -202,32 +186,19 @@ function clearFilters() {
               <td v-if="active.item.rate != null">{{ fmtMoney(active.item.rate) }}</td>
               <td v-if="active.item.amount != null">{{ fmtMoney(active.item.amount) }}</td>
             </tr>
-          </tbody>
-        </table>
-        <table v-else>
-          <thead>
-            <tr>
-              <th>货品</th>
-              <th>交期</th>
-              <th>已发 / 订货</th>
-              <th>状态</th>
-              <th v-if="contractHasRate">单价</th>
-              <th v-if="contractHasAmount">金额</th>
-            </tr>
-          </thead>
-          <tbody>
+        </DataViewTable>
+        <DataViewTable v-else :headers="['货品', '交期', '已发 / 订货', '状态', contractHasRate ? '单价' : null, contractHasAmount ? '金额' : null]">
             <tr v-for="line in contractLines" :key="line.key" :class="{ 'is-selected': line.key === active.key }">
               <td>{{ itemLabel(line.item) || '—' }}<small v-if="batchMetaOf(line.item)">{{ batchMetaOf(line.item) }}</small></td>
               <td>{{ line.due || '未定' }}</td>
               <td>{{ lineFulfillment(line) || '—' }}</td>
-              <td><UiTag :meaning="orderLineTag(line).meaning" quiet>{{ orderLineTag(line).label }}</UiTag></td>
+              <td><Badge :theme="tagTheme[orderLineTag(line).meaning]" variant="ghost">{{ orderLineTag(line).label }}</Badge></td>
               <td v-if="contractHasRate">{{ fmtMoney(line.item.rate) }}</td>
               <td v-if="contractHasAmount">{{ fmtMoney(line.item.amount) }}</td>
             </tr>
-          </tbody>
-        </table>
+        </DataViewTable>
         <div v-if="(active.order.items?.length || 0) > 1">
-          <UiButton variant="link" @click="showFullOrder = !showFullOrder">{{ showFullOrder ? '返回当前交货批次' : `查看整张原合同（共 ${active.order.items.length} 批）` }}</UiButton>
+          <Button variant="ghost" size="xs" @click="showFullOrder = !showFullOrder">{{ showFullOrder ? '返回当前交货批次' : `查看整张原合同（共 ${active.order.items.length} 批）` }}</Button>
         </div>
         <ErpnextOriginals view="sales" :key="active.order.name" doctype="Sales Order" :name="active.order.name" label="下单原消息" />
         <NativeDocEditPanel doctype="Sales Order" :name="active.order.name" label="更正、关闭或作废订单" @saved="closeDetail(); orders?.reload()" />

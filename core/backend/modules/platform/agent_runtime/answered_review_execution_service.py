@@ -36,6 +36,7 @@ from .business_agent_registry import (
     is_owner_answerable_review_field,
     normalize_materialized_field_path,
     owner_payload_schema_for_record,
+    record_names,
 )
 from .business_agent_typed_command_compiler import BusinessAgentCompileError
 from .public import (
@@ -46,7 +47,7 @@ from .semantic_fact_helpers import MASTER_ID_FIELD_NAME_FIELDS, MODEL_FORMAL_REF
 from .business_agent_wechat_review_experience import (
     close_wechat_review_for_source_recall, is_source_recall_review_payload, source_recall_review_message_ids,
 )
-from .review_todo_store import AnsweredReviewOperation, WechatReview, get_wechat_review, list_reviews, save_review
+from .review_todo_store import AnsweredReviewOperation, ReviewStoreConflict, WechatReview, get_wechat_review, list_reviews, save_review
 
 
 def finalize_binding_for_review(message: SourceMessage, record_type: str) -> Any | None:
@@ -534,8 +535,17 @@ def _seed_registered_missing_master_binding(
 
 
 def _payload_matches_field_updates(
-    payload: dict[str, Any], field_updates: dict[str, Any]
+    payload: dict[str, Any], field_updates: dict[str, Any], *, decision=None, command_hash=None,
 ) -> bool:
+    # 同一答复重送时，终态存的是记账日。原回执、原决定、终态都相符才还原被替换的原件日期（#5281）。
+    if decision and command_hash:
+        from .source_time_policy import payment_document_dates
+
+        command = decision.get("owner_command") or {}
+        evidence = command.get("evidence") or {}
+        if (command.get("payload") == payload and command.get("command_hash") == decision.get("owner_command_hash") == command_hash
+                and (evidence.get("answered_review_resolution") or {}).get("field_updates") == field_updates):
+            payload = {**payload, **payment_document_dates(evidence.get("deterministic_normalizations") or ())}
     for pointer, expected in field_updates.items():
         try:
             _, _, current = _pointer_target(payload, pointer)
@@ -576,7 +586,7 @@ async def answer_case_event_keys(db: AsyncSession, event_key: str) -> list[str]:
     if review is None or not record_type:
         return [key]
     ids = [row.id for row in await list_reviews(
-        "wechat", source_ids=[review.wechat_message_id], id_at_most=review.id, any_types=[record_type],
+        "wechat", source_ids=[review.wechat_message_id], id_at_most=review.id, any_types=record_names(record_type),
     )] if review.wechat_message_id is not None else []
     return [f"wechat-review:{int(value)}" for value in ids] or [key]
 
@@ -985,6 +995,17 @@ async def _bind_answered_master_data(
     return master_data_readback
 
 
+def permits_distinct(observed: Any) -> bool:
+    """只认当时实际给出的答法。旧卡也可能带全套候选号，不能把这些号当成允许排除的授权（#5281）。"""
+    identity = observed.get("occurrence_identity") if isinstance(observed, dict) else None
+    if not isinstance(identity, dict) or not identity.keys() & {"recorded", "distinct_from", "voided", "orders", "candidate_ids"}:
+        return True  # 其他问题的按原样入账不排除旧单。
+    return any(
+        isinstance(answer, dict) and answer.get("occurrence_decision") == "distinct"
+        for key in ("answers", "owner_answers") for answer in (observed.get(key) or {}).values()
+    )
+
+
 async def execute_answered_wechat_review(
     db: AsyncSession,
     *,
@@ -1067,6 +1088,9 @@ async def execute_answered_wechat_review(
             "answered_review_not_found",
             f"Review not found: {review_id}",
         )
+    # 从点办口核完指纹到这里再读原单，不能把原来的答复套到后来问的另一组候选上。
+    if owner_action is not None and owner_action.get("modified") != review.modified:
+        raise ReviewStoreConflict("这张单的提问已更新，请看过再答")
     # 来源消息号可不传：待审单自己的来源就是它；传了必须一致。
     source_message_id = source_message_id or int(review.wechat_message_id)
     if int(review.wechat_message_id) != source_message_id:
@@ -1111,7 +1135,6 @@ async def execute_answered_wechat_review(
             written = await answered_owner_written(db, receipt=state) if state.get("decision_id") else False
             if written is False:
                 await operation.restart()
-                db.info["answered_review_operation"] = operation
             else:
                 recovered = (await recover_answered_owner(db, receipt=state, review=review, message=message,
                                                           reviewer=actor) if written else None)
@@ -1122,8 +1145,6 @@ async def execute_answered_wechat_review(
                     normalized_answer_id=normalized_answer_id, normalized_answer=normalized_answer,
                     answer_authority=answer_authority, actor=actor, **state["completion"],
                 )
-        else:
-            db.info["answered_review_operation"] = operation
     if review.review_status != "pending":
         if review.review_status in {"approved", "modified"}:
             if operation is not None and completed_result is None:
@@ -1144,6 +1165,15 @@ async def execute_answered_wechat_review(
                     terminal_payload,
                     requested_field_updates,
                 )
+                if (not terminal_fields_match and completed_result and completed_result.get("formal_readback_verified")
+                        and "paid_earlier" in terminal_payload and {"/payment_date", "/business_date"} & requested_field_updates.keys()):
+                    from .business_agent_decision_v2_service import read_prepared_decision
+
+                    saved = await read_prepared_decision(db, decision_id=completed_result.get("decision_id"))
+                    terminal_fields_match = _payload_matches_field_updates(
+                        terminal_payload, requested_field_updates,
+                        decision=(saved or {}).get("decision"), command_hash=completed_result.get("owner_command_hash"),
+                    )
             if resolution.get("customer_sales_policy") is not None and not same_answer:
                 raise AnsweredReviewExecutionError("answered_review_not_pending",
                                                    "customer policy requires the original applied answer")
@@ -1272,23 +1302,42 @@ async def execute_answered_wechat_review(
     field_updates = resolution.get("field_updates") or {}
     master_data_resolutions = resolution.get("master_data") or []
     occurrence_decision = resolution.get("occurrence_decision")
+    risks = review_payload.get("risks") or []
+    observed = risks[0].get("observed_value") if len(risks) == 1 and isinstance(risks[0], dict) else None
+    identity = observed.get("occurrence_identity") if isinstance(observed, dict) else None
+    if disposition == "ignore_source" and isinstance(identity, dict) and any("at" in row for row in identity.get("rows") or ()):
+        raise AnsweredReviewExecutionError("answered_review_occurrence_confirmation_invalid",
+            "这条来源分成了几张单，不能一起忽略。请先核实这张原单，其他单据各自办。")
     if occurrence_decision is not None:
-        risks = review_payload.get("risks") or []
-        identity = ((risks[0].get("observed_value") or {}).get("occurrence_identity")
-                    if len(risks) == 1 and isinstance(risks[0], dict) else None)
         # 是不是“另一笔”由值班按所有者原话判断；只认单条风险、不改业务身份。
         # 这张单另有疑点时不是办不了：其余疑点先用 field_updates 答掉（会先记下、摘掉答过的），
         # 只剩重复这一条再交本确认。提示里说清顺序，免得被读成此路不通。
-        if (occurrence_decision != "distinct" or not isinstance(identity, dict)
+        recorded = (identity.get("recorded") or []) if isinstance(identity, dict) else []
+        selected = resolution.get("same_as") or (recorded[0] if len(recorded) == 1 else None)
+        same = occurrence_decision == "same" and selected in recorded and (
+            identity.get("evidence_only") or len(recorded) == 1 and identity.get("fills")) and selected
+        if (occurrence_decision != "distinct" and not same or not isinstance(identity, dict)
                 or reclassifying or disposition != "apply" or field_updates or master_data_resolutions
                 or resolution.get("customer_sales_policy")):
             raise AnsweredReviewExecutionError("answered_review_occurrence_confirmation_invalid",
-                "确认另一笔须在这张单只剩重复这一条疑点时单独提交：其余疑点请先答复，且不得同时修改业务身份")
+                "确认另一笔、同一张须在这张单只剩重复这一条疑点时单独提交：其余疑点请先答复，且不得同时修改业务身份")
+        if same:
+            identity = {"same_as": same, **{key: identity.get(key) for key in ("goods", "rows", "where", "doctype", "fills", "evidence_only")}}
+        elif not permits_distinct(observed):
+            raise AnsweredReviewExecutionError("answered_review_occurrence_confirmation_invalid", "这次不能另记一笔，请先核对原单、改对后再办")
+        elif identity.get("doctype") and "distinct_from" in identity:
+            # 旧卡中冲突号和可排除号混在一起，只在本次真答过后才转成已核准的候选。
+            identity = dict(identity)
+            identity["candidate_ids"] = identity.pop("distinct_from")
         if owner_action is not None or preview_only:  # 只预览时没存下，读不回来
             _CLICKED_DISTINCT.set(deepcopy(identity))
-        review_payload["confirmed_distinct_occurrence"] = {  # 前面答过的留着：一张单能停两问（又切一次、手工补过），只留最后一句就来回问，永远记不上
+        slot = "confirmed_same_occurrence" if same else "confirmed_distinct_occurrence"
+        # 同一张和另一张可能是同一问的前后两次答复。按答复顺序一起保存，仍保留其他行、其他候选的答复（#5281）。
+        earlier = list(filter(None, _distinct_identities(review_payload)))
+        review_payload.pop("confirmed_distinct_occurrence" if same else "confirmed_same_occurrence", None)
+        review_payload[slot] = {
             "identity": deepcopy(identity), "answer_id": normalized_answer_id, "answer_text": normalized_answer,
-            "earlier": [*filter(None, _distinct_identities(review_payload))]}
+            "earlier": earlier}
         review.suggested_data_json = json.dumps(review_payload, ensure_ascii=False)
         if not preview_only:
             if operation is not None:
@@ -1449,6 +1498,9 @@ async def execute_answered_wechat_review(
         deepcopy(owner_payload) if disposition == "apply" else None
     )
     _apply_answered_field_updates(owner_payload, record_type, field_updates)
+    if any(path.endswith(("/qty", "/rate", "/rejected_qty", "/original")) for path in field_updates) and not any(path.endswith("/actual_amount") for path in field_updates):
+        for line in owner_payload.get("lines") or []:  # 前一问填的每行实际多少钱是照旧数量、旧价填的，改了数量、单价、换了订单就作废重核，不许拿旧金额除新数量、盖掉订单上谈好的价（#5273）
+            line.pop("actual_amount", None)
     if not attention_policy().desk_settles_price and actor.startswith("ai-duty-desk:source-evidence:") and field_updates and any(was.get("rate") is None and now.get("rate") is not None for was, now in zip(
             alias_original_payload.get("lines") or [], owner_payload.get("lines") or [])):  # 填上就不算“用账上的价”，也就不停下来给人看了（#4945）
         raise AnsweredReviewExecutionError("answered_review_field_value_invalid", "原件没写的单价你不能替它填。老板说过价的，answer_id 换成领到的那个再填；没说过的，别的补好就交，价会停给老板看")
@@ -1517,6 +1569,7 @@ async def execute_answered_wechat_review(
             "review_id": review_id, "source_message_id": source_message_id,
             "record_type": terminal_record_type, "disposition": disposition, "confirmed_field_updates": field_updates,
             "business_action": action_evidence, "owner_preview": preview.to_payload(),
+            "document_changes": (preview.preview_result or {}).get("document_changes", []),
             **({"master_data_preview": master_data_preview} if master_data_preview else {}),
             **({"customer_sales_policy_preview": customer_policy_preview} if customer_policy_preview is not None else {}),
             **({"confirmed_distinct_occurrence": True} if occurrence_decision is not None else {}),
@@ -1636,7 +1689,7 @@ async def execute_answered_wechat_review(
 
     try:
         result = await apply_business_agent_review_edit(
-            db=db,
+            db=db, operation=operation, expected_changes=resolution.get("document_changes"),
             review=review,
             message=message,
             record_type=terminal_record_type,
@@ -1795,24 +1848,26 @@ def _asked_on(source_message_id: int) -> list[int]:
     return sorted({source_message_id, *(map(int, booking[2].get("source_message_ids") or ()) if booking else ())})
 
 
-async def distinct_answers(record_type: str, source_message_id: int) -> list[dict[str, Any]]:
-    """这条消息的这种单，有人答过“是另一笔”的都算，收过口、换过卡的也算。
+async def distinct_answers(record_type: str, source_message_id: int | frozenset[int]) -> list[dict[str, Any]]:
+    """这条消息的这种单，有人答过“是另一笔”的都算，收过口、换过卡的也算；答过“是同一张，补缺的”也在里面，写在 ``same_as``。
     为什么：答复核过是谁说的才存下，不用再核；以前只看还开着的卡，点卡存下的答复再核又一定核不过，所以答过又问（#4985）。"""
-    reviews = await list_reviews("wechat", source_ids=_asked_on(source_message_id), types=[record_type], exclude_statuses=("skipped", "rejected"))
+    ids = (source_message_id,) if isinstance(source_message_id, int) else source_message_id
+    reviews = await list_reviews("wechat", source_ids=sorted({key for value in ids for key in _asked_on(value)}),
+                                 types=record_names(record_type), exclude_statuses=("skipped", "rejected"), newest_first=True)
     stored = [identity for review in reviews for identity in _distinct_identities(json.loads(review.suggested_data_json or "{}"))]
     return [identity for identity in (_CLICKED_DISTINCT.get(), *stored) if isinstance(identity, dict)]
 
 
 async def refused_answers(record_type: str, source_message_id: int) -> list[dict[str, Any]]:
     """同上，那一问答了“不入账”的。"""
-    reviews = await list_reviews("wechat", source_ids=_asked_on(source_message_id), types=[record_type], final_types=["ignore"])
+    reviews = await list_reviews("wechat", source_ids=_asked_on(source_message_id), types=record_names(record_type), final_types=["ignore"])
     seen = [risk.get("observed_value") for review in reviews for risk in json.loads(review.suggested_data_json or "{}").get("risks") or ()]
     return [value["occurrence_identity"] for value in seen if isinstance(value, dict) and isinstance(value.get("occurrence_identity"), dict)]
 
 
 def _distinct_identities(payload: dict[str, Any]) -> list[Any]:
-    answered = payload.get("confirmed_distinct_occurrence") or {}
-    return [answered.get("identity"), *(answered.get("earlier") or [])]
+    answered, same = (payload.get(f"confirmed_{kind}_occurrence") or {} for kind in ("distinct", "same"))
+    return [same.get("identity"), answered.get("identity"), *(answered.get("earlier") or []), *(same.get("earlier") or [])]
 
 
 async def run_answered_wechat_review_transaction(

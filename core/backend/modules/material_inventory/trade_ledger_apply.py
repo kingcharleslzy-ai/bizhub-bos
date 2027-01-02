@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from copy import deepcopy
 from typing import Any
@@ -18,12 +19,13 @@ from .policy import material_policy
 
 async def _apply_native_shipment(db, *, payload, message, business_date, source_kind, dry_run,
                                  confirmed_correction, semantic_observations):
-    from backend.kernel.runtime.public import DocumentCommand, DocumentKernelError, SourceKey, document_intake, is_preview_only
-    from backend.modules.inventory.public.erpnext import follow_deliveries, posting_instant
-    from backend.modules.material_inventory.public import InventoryLedger
-    from backend.modules.material_inventory.public import apply_inventory_stock_command, stock_posting_clock
-    from backend.modules.platform.operations.public import LedgerError, LedgerUnavailable
+    """按批号、按克重认出每家发的是哪几块、哪几片，拼好发货单，一家一张交共用收发货入口去记（查重、应收、现结、写账都在那里，#5281）。"""
+    from backend.kernel.runtime.public import DocumentCommand, DocumentKernelError, SourceKey, document_catalog, document_intake, is_preview_only
+    from backend.modules.inventory.public.erpnext import posting_instant, sync_inventory_review_todos
+    from backend.modules.material_inventory.public import InventoryLedger, stock_posting_clock
+    from backend.modules.platform.operations.public import LedgerError, LedgerStockShortage, LedgerUnavailable
     from backend.modules.sales_settlement.public import sales_money, shipment_prices
+    from backend.modules.trade_core.public import Prepared, at_party, carry_out, record_movement
 
     policy = settlement_policy()
     dry_run = dry_run or is_preview_only()
@@ -45,12 +47,6 @@ async def _apply_native_shipment(db, *, payload, message, business_date, source_
     # 同源更正沿用原单时刻，首发用当地消息时刻，逐件预览和过账读同一个值。
     when = min((posting_instant(doc).time().isoformat() for _, doc in prior if doc.get("posting_time")),
                default=stock_posting_clock(getattr(message, "wechat_timestamp", None)))
-
-    async def validate_shipment(wanted):
-        conflicts = await policy.shipment_outbound_conflicts(db, wanted, business_date, message)
-        if conflicts:
-            raise DocumentKernelError(";".join(conflicts), risk_code="owner_lifecycle_conflict")
-
     command = DocumentCommand(
         doc_type="sales_batch", source=source, idempotency_key=f"sales-batch:{source.text()}",
         owner_context={"stock_posting_time": when},
@@ -62,33 +58,91 @@ async def _apply_native_shipment(db, *, payload, message, business_date, source_
     )
     try:
         preview = await document_intake(db, command, native_ledger=True)
-        if error := policy.document_violation_error("sales_batch", preview.violations):
-            return error
-        basis = str(payload.get("notes") or "")
-        if preview.decision not in {"same_source", "supplement"} and not preview.planned_moves:
+        broken = policy.document_violation_error("sales_batch", preview.violations)
+        if broken and not prior:  # 这条消息记过的先认出“记过”，没记过才说为什么记不了
+            return broken
+        if not preview.planned_moves:
             raise DocumentKernelError("sales_shipment_rows_unresolved", "没有闭合到库存出货的明细",
                                       risk_code="reference_ambiguous")
-        estimated = _shipment_has_estimated_price(payload)
-        follow = policy.shipment_reported_attention(sales_money.delivery_follow(basis=basis, estimated=estimated, db=db), preview)
-        with follow_deliveries(follow):
-            # 读单挑中的下单群计划（linked_formal_record=sales_plan:<计划消息号>）带到每行，发货单行挂那张计划的订单行。
-            plan = re.fullmatch(r"sales_plan:(\d+)", str(payload.get("linked_formal_record") or "").strip())
-            lines = [{**line, "plan_source": f"msg:{plan.group(1)}"} for line in preview.document.lines] if plan \
-                else preview.document.lines
-            async with shipment_prices(db, f"sales_batch:{source.text()}", lines):
-                result = await apply_inventory_stock_command(db, preview, dry_run=dry_run, basis=basis,
-                                                             posting_time=when, validate_plan=validate_shipment)
+        # 读单挑中的下单群计划（linked_formal_record=sales_plan:<计划消息号>）带到每行，发货单行挂那张计划的订单行。
+        plan = re.fullmatch(r"sales_plan:(\d+)", str(payload.get("linked_formal_record") or "").strip())
+        lines = [{**line, "plan_source": f"msg:{plan.group(1)}"} for line in preview.document.lines] if plan \
+            else preview.document.lines
+        async with shipment_prices(db, f"sales_batch:{source.text()}", lines):
+            documents = await document_catalog().adapter(preview.planned_moves[0].item_kind).shipment_documents(
+                db, preview, basis=str(payload.get("notes") or ""), posting_time=when)
     except (DocumentKernelError, LedgerError, LedgerUnavailable, ValueError) as exc:
         return {"type": "sales_batch", "created": 0, "error": str(exc), "risk_code": getattr(exc, "risk_code", None)}
-    return {"type": "sales_batch", "applied": True, "created": len(preview.document.lines) if result["created"] else 0,
-            "duplicate": bool(result.get("unchanged") and not result.get("requests")),
-            "delivery_notes": result.get("documents", []), "inventory_stock": result, "dry_run": dry_run}
+
+    async def nothing(*_):
+        return {}
+
+    def prepare(doc, before, after):
+        async def settle():
+            if broken:
+                return broken
+            # 补记、期初下限都可能改变过账时刻，直接核对最终发货单上的每一块。
+            if conflicts := await policy.shipment_outbound_conflicts(db, {"goods": {"doctype": "Delivery Note", "doc": doc}}, business_date, message):
+                return {"error": ";".join(conflicts), "risk_code": "owner_lifecycle_conflict"}
+            await sales_money.price_no_vat_rows(doc)
+            reported = await policy.shipment_reported_attention(nothing, preview)([{"ref": "goods", "doc": doc}], [])
+            prepared.after = [*after, *(reported.get("after") or ())]
+
+        doc["ignore_pricing_rule"] = 1
+        prepared = Prepared(doc, settle, before, after, {"bizhub_estimated": int(_shipment_has_estimated_price(payload))})
+        return prepared
+
+    houses = [(prepare(*document), {
+        "customer_name": document[0]["customer"], "tracking_no": document[0].get("lr_no"), "business_date": document[0]["posting_date"],
+        "voucher": payload.get("packing_slip_no"),
+        "remarks": "\n".join(dict.fromkeys(filter(None, (row.get("bizhub_no_vat_invoice_basis") for row in document[0]["items"])))) or None,
+        "source_message_ids": sorted({int(value) for value in (message.id, payload.get("source_image_id"), payload.get("context_message_id"), *(payload.get("source_message_ids") or ()))
+                                      if str(value or "").isdigit()}),
+        "lines": [{"item_code": row["item_code"], "qty": str(row["qty"]), "uom": row["uom"], "rate": row.get("rate")} for row in document[0]["items"]],
+    }) for document in documents]
+    own = [{"party": house["customer_name"], "goods": [{"item_code": row["item_code"], "qty": row["qty"], "rejected_qty": "0"} for row in house["lines"]],
+            "day": house["business_date"], "waybill": house["tracking_no"],
+            "shipment_markers": [[row["bizhub_customer_shipment_no"], str(row.get("stock_qty") or row["qty"])]
+                                 for row in prepared.doc["items"] if row.get("bizhub_customer_shipment_no")] or None,
+            "at": [i for i, entry in enumerate(payload["entries"]) if house["customer_name"] in (
+                entry.get("customer_canonical_name"), entry.get("customer_name"), entry.get("customer_party_id"))]} for prepared, house in houses]
+    held, results = [], []
+    try:
+        more = {"held": held} if len(houses) > 1 and not dry_run else {}
+        for index, (prepared, house) in enumerate(houses):
+            result = await record_movement(record_type="delivery", payload=house, message=message, db=db, source_kind=source_kind, dry_run=dry_run, prepared=prepared, batch={
+                "record_type": "sales_batch", "own": own, "index": index, "days": 0, **more})
+            if result.get("error"):
+                return {**at_party(result, house["customer_name"], len(houses)), "type": "sales_batch", "created": 0, "error_field": "entries"}
+            results.append(result)
+        if held:
+            books = InventoryLedger(settings=material_policy().shadow_settings())
+            try:
+                created = (await carry_out(books.erp, [message.id, "houses", held], held, preview=False))["created"]
+                for row in results:
+                    if finish := row.pop("finish", None):
+                        row.update(await finish(books.erp, created))
+            finally:
+                await books.close()
+    except LedgerStockShortage as exc:  # 同一根毛坯再入一次库批号后缀会变，按不带后缀的也叫得醒
+        keys = [json.loads(key) for key in exc.detail["inventory_keys"]]
+        exc.detail["inventory_keys"] = sorted({json.dumps([code, name]) for code, batch in keys for name in (batch, batch.rpartition("@")[0] or batch)})
+        raise
+    except LedgerError as exc:
+        return {"type": "sales_batch", "created": 0, "error": str(exc), "error_field": "entries", "risk_code": getattr(exc, "risk_code", None) or "owner_lifecycle_conflict"}
+    if keys := [] if dry_run else [item["key"] for prepared, _ in houses for action in prepared.after if action.get("op") == "sync_todos"
+                                   for item in action.get("items", ()) if ":delivery_order_line_review:" in item.get("key", "")]:
+        await sync_inventory_review_todos(None, keys=keys)  # 正式单号提交后才有，待办这时才挂得上原单
+    created, names = sum(bool(row["created"]) for row in results), [row["erp_docname"] for row in results if row.get("erp_docname")]
+    return {**results[0], "type": "sales_batch", "applied": True, "created": len(preview.document.lines) if created else 0, "deduplicated": not created,
+            "duplicate": not created, "delivery_notes": names, "dry_run": dry_run,
+            "erp_documents": [pair for row in results for pair in row.get("erp_documents", ())],
+            "inventory_stock": {"created": created, "cancelled": 0, "unchanged": len(results) - created, "requests": created, "documents": names},
+            **({"evidence": "pending_evidence"} if any(row.get("evidence") == "pending_evidence" for row in results) else {})}
 
 
 def _shipment_has_estimated_price(payload):
-    return any(str(entry.get("price_source") or "") == "price_candidate"
-               or (all(entry.get(field) in (None, "") for field in ("unit_price", "line_amount", "price_expression"))
-                   and not entry.get("commercial_purpose"))
+    return any(str(entry.get("price_source") or "") == "price_candidate"  # 没写价、照价目表补的由 ``open_prices`` 打勾
                for entry in payload.get("entries") or () if isinstance(entry, dict))
 
 

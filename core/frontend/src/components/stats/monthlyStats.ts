@@ -5,7 +5,7 @@ import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 import type { TagMeaning } from '@/components/ui/tagMeaning'
 import { useDatasetColumns } from '@/composables/useDatasetColumns'
 import { decodeTableTransform } from '@/dataView'
-import { siteToday, useEarliestYear } from '@/erpnext/documents'
+import { ledgerPeriod, ledgerYears, periodLabel, periodOptions, rollingYear, siteToday, thisYear, useEarliestYear } from '@/erpnext/documents'
 import { ensureErpnextSession } from '@/erpnext/session'
 
 export type ReportRow = Record<string, any>
@@ -46,12 +46,7 @@ export interface CompletedLedgerConfig {
   }
 }
 
-export function fmtStatDate(value?: string | null) {
-  if (!value) return '—'
-  const text = String(value).slice(0, 10)
-  return text.slice(0, 4) === String(new Date().getFullYear()) ? text.slice(5) : text
-}
-export const fmtStatMonthDay = (value?: string | null) => (value ? String(value).slice(5, 10) : '—')
+export { shortDate as fmtStatDate, shortDate as fmtStatMonthDay } from '@/erpnext/documents'
 export const fmtStatNumber = (value: unknown, digits = 0) => (value == null || value === '' ? '-'
   : Number(value).toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits }))
 export function inboundStatusMeaning(status?: string | null): TagMeaning {
@@ -85,7 +80,7 @@ function useMonthlyState(hasTransform: () => boolean) {
 export function useMonthlyDrilldown(config: MonthlyDrilldownConfig) {
   const { route, router, expandedMonths, isMonthExpanded, toggleMonth: baseToggle, clearTableTransform } =
     useMonthlyState(() => config.transform.value !== undefined)
-  const year = ref(Number(siteToday().slice(0, 4)))
+  const year = ref(rollingYear)
   const months = config.useMonths(year)
   const groups = config.useGroups(year)
   const dayMonth = ref('')
@@ -111,7 +106,7 @@ export function useMonthlyDrilldown(config: MonthlyDrilldownConfig) {
     outputs: [sum.outputs[0] + row.outputCounts[0], sum.outputs[1] + row.outputCounts[1]] as [number, number],
   }), { input: 0, outputs: [0, 0] as [number, number] }))
   const stats = computed(() => [
-    { label: `${year.value} 年${config.inputMetric.label}`, value: fmtStatNumber(totals.value.input), unit: config.inputMetric.unit },
+    { label: `${periodLabel(year.value)}${config.inputMetric.label}`, value: fmtStatNumber(totals.value.input), unit: config.inputMetric.unit },
     { label: config.outputMetrics[0].label, value: fmtStatNumber(totals.value.outputs[0]), unit: config.outputMetrics[0].unit },
     { label: config.outputMetrics[1].label, value: fmtStatNumber(totals.value.outputs[1]), unit: config.outputMetrics[1].unit },
   ])
@@ -158,7 +153,6 @@ export function useMonthlyDrilldown(config: MonthlyDrilldownConfig) {
   onMounted(async () => {
     void ensureErpnextSession().then((state) => {
       if (state !== 'ready') return
-      year.value = Number(siteToday().slice(0, 4))
       void months.reload(); void groups.reload()
     })
     if (loading.value) await new Promise<void>((resolve) => { const stop = watch(loading, (v) => { if (!v) { stop(); resolve() } }) })
@@ -173,7 +167,7 @@ export function useMonthlyDrilldown(config: MonthlyDrilldownConfig) {
 
   return {
     config, reads: [months, groups], alertMessage: computed(() => months.data?.message || null), loading, currentMonth,
-    monthRows, stats, statsLabel: computed(() => `${year.value} 年${config.totalsNoun}合计`), chartRows,
+    monthRows, stats, statsLabel: computed(() => `${periodLabel(year.value)}${config.totalsNoun}合计`), chartRows,
     seriesLabels: [config.outputMetrics[0].label, config.outputMetrics[1].label] as [string, string],
     chartLabel: `各月${config.outputMetrics[0].label}和${config.outputMetrics[1].label}${config.outputMetrics[1].unit}数`,
     groupRowsByMonth, dayRows, activeGroup, isMonthExpanded, toggleMonth, clearTableTransform,
@@ -193,40 +187,36 @@ export function useCompletedMonthlyLedger(config: CompletedLedgerConfig) {
   watch(() => route.query, (query) => { if (route.name === viewRouteName) viewQuery.value = query }, { flush: 'sync' })
   const params = computed(() => config.readQuery(viewQuery))
 
-  const thisYear = Number(siteToday().slice(0, 4))
-  const yearOptions = [thisYear, thisYear - 1, thisYear - 2, thisYear - 3]
-  const readUrlYear = () => { const t = String(params.value.year ?? '').trim(); const v = /^\d{4}$/.test(t) ? Number(t) : null; return v !== null && yearOptions.includes(v) ? v : thisYear }
+  const readUrlYear = () => {
+    const { year } = ledgerPeriod(params.value.year, params.value.month)
+    return year >= 1900 && year <= thisYear() ? year : rollingYear
+  }
   const readUrlMonth = () => { const t = String(params.value.month ?? '').trim(); return /^\d{4}-\d{2}$/.test(t) ? t : null }
 
   const selectedYear = ref(readUrlYear())
   const { report, payload } = config.useData(selectedYear)
-  const reloadReport = () => { void ensureErpnextSession().then((state) => { if (state === 'ready') void report.reload() }) }
-  watch(selectedYear, reloadReport)
-  onMounted(reloadReport)
-
   const loading = computed(() => !payload.value)
   const summary = computed<ReportRow>(() => payload.value?.summary ?? { year: selectedYear.value, current_month: '', current_month_count: 0, year_total: 0 })
   const monthGroups = computed(() => payload.value?.months || [])
   const reconciliation = computed(() => payload.value?.reconciliation || null)
   const reconciliationOpen = ref(false)
-  const reconcileIssueCount = computed(() => config.reconcileSummaryKeys.reduce((sum, key) => sum + Number(reconciliation.value?.summary?.[key] || 0), 0))
   const reconciliationMonths = computed(() => reconciliation.value?.months || [])
+  const reconcileIssueCount = computed(() => reconciliationMonths.value.reduce((total, row) =>
+    total + config.reconcileSummaryKeys.reduce((sum, key) => sum + Number(row[key] || 0), 0), 0))
   const reconciliationIssues = computed(() => reconciliationMonths.value.filter((m) => m.issue_count)
     .flatMap((m) => m.issues.map((issue: ReportRow) => ({ ...issue, monthLabel: m.label }))))
   const chartRows = computed<MonthlyChartRow[]>(() => monthGroups.value.map((group) => ({ month: group.month, values: [group.count] as [number] })))
   const monthIssues = (month: string) => Number(reconciliationMonths.value.find((row) => row.month === month)?.issue_count || 0)
 
   const earliestYear = useEarliestYear(config.earliestDoctype, config.earliestDateField)
-  const yearTabs = computed(() => yearOptions
-    .filter((y) => earliestYear.value === null || y >= earliestYear.value || y === selectedYear.value)
-    .map((y) => ({ key: String(y), label: `${y} 年` })))
+  const yearTabs = computed(() => periodOptions(ledgerYears(thisYear(), earliestYear.value, selectedYear.value)))
 
   function selectYearTab(key: string) {
     const year = Number(key)
     if (year === selectedYear.value) return
     selectedYear.value = year
     const query = { ...route.query }
-    if (year !== thisYear) query.year = String(year)
+    if (year) query.year = String(year)
     else delete query.year
     if (query.month && !String(query.month).startsWith(String(year))) delete query.month
     void router.replace({ query })
@@ -257,11 +247,11 @@ export function useCompletedMonthlyLedger(config: CompletedLedgerConfig) {
 
   return {
     config, params, selectedYear, yearTabs, selectYearTab, reads: report, payload, loading, summary, monthGroups, chartRows,
-    summaryLine: computed(() => config.annualSummary(summary.value.year, fmtStatNumber(summary.value.year_total))),
+    summaryLine: computed(() => config.annualSummary(selectedYear.value, fmtStatNumber(summary.value.year_total))),
     reconcileIssueCount, reconciliationMonths, reconciliationIssues, reconciliationOpen, monthIssues,
     isMonthExpanded, toggleMonth: (month: string) => baseToggle(month), directorDataset, allItemRows, clearTableTransform,
     stationCell: `cell-${config.fields.station}`, objectCell: `cell-${config.fields.object}`,
     itemRowKey: (row: ReportRow) => String(row.id), monthRowKey: (row: ReportRow) => String(row.month),
-    emptyTitle: computed(() => `${selectedYear.value === thisYear ? '今年' : `${selectedYear.value} 年`}还没有可展示的${config.completedLabel}记录`),
+    emptyTitle: computed(() => `${periodLabel(selectedYear.value)}还没有可展示的${config.completedLabel}记录`),
   }
 }

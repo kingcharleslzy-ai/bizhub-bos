@@ -54,6 +54,7 @@
   },
   "capabilities": {
     "provides": [
+      "procurement_settlement.read",
       "procurement_settlement.payments",
       "procurement_settlement.invoices",
       "procurement_settlement.allocations",
@@ -66,10 +67,10 @@
   "ownership": {
     "record_types": [
       {
-        "canonical_writer": "backend/modules/platform/agent_runtime/trade_ledger_apply_service.py:apply_trade_ledger_result",
+        "canonical_writer": "backend/modules/procurement_settlement/native_payments.py:record_payment",
         "owner_ref": "procurement_settlement:existing-owner-set",
         "record_type": "procurement_payment_evidence",
-        "apply_entrypoint": "backend/modules/procurement_settlement/trade_ledger_apply.py:apply_procurement_payment_evidence_payload",
+        "apply_entrypoint": "backend/modules/procurement_settlement/native_payments.py:record_payment",
         "business_write": {
           "domain": "trade",
           "auto_write_enabled": true,

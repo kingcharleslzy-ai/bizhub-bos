@@ -22,19 +22,14 @@ from .material_inventory_event_service import (
     EVENT_TYPES,
     FORMAL_STOCKTAKE_STATUSES,
     MaterialInventoryEventError,
-    assert_material_balances,
     check_material_move,
     convert_material_quantity,
     get_material_current_balance,
-    read_material_monthly_record,
-    material_month_receipts,
     list_material_current_balances,
     list_material_inventory_events,
     material_event_movement_kind,
     material_message_source,
     material_registration_context,
-    parse_current_material_card_key,
-    release_material_receipt_allocations,
     submit_material_move,
     validate_material_event_direction,
 )
@@ -44,13 +39,10 @@ from .stock_move_ledger import (
     DOCUMENT_SOURCE_MODEL,
     MaterialLedgerAdapter,
     StockMoveLedgerAdapter,
-    attach_moves,
-    document_source_message_id,
     stock_move_posted,
 )
 from .material_semantic_normalization import _normalize_material_inventory_semantics
 from .materials_service import (
-    get_material_issues,
     get_material_overview,
 )
 

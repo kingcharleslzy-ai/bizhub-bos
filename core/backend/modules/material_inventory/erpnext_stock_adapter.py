@@ -5,7 +5,7 @@ import json
 import logging
 import re
 from dataclasses import replace
-from collections import Counter, defaultdict
+from collections import defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -15,12 +15,12 @@ from functools import partial
 
 from backend.kernel.runtime.public import DocumentKernelError, PostedMove, business_aware
 from backend.modules.platform.operations.public import (
-    LedgerCancellationPermissionDenied, LedgerError, LedgerUnavailable, MIGRATION_KEY_PREFIX, base_key, fingerprint, identity_of,
-    remap_prior_names, resolve_prior_reference,
+    LedgerCancellationPermissionDenied, LedgerError, LedgerUnavailable, MIGRATION_KEY_PREFIX, base_key, fingerprint,
+    remap_prior_names,
 )
 from backend.modules.inventory.public.erpnext import InventoryLedger, NAMESPACE, LINE_FIELD, native_document_notes, map_row, quantity, source_identity, warehouse
 from .policy import material_policy
-from backend.modules.inventory.public.erpnext import batch_number, batch_label, source_content, inventory_wait_keys, native_virtual_location, counted, pending_plans
+from backend.modules.inventory.public.erpnext import batch_number, batch_label, source_content, inventory_wait_keys, native_virtual_location, counted
 from backend.modules.inventory.public.erpnext import document_group, entry_type, posting_instant
 
 # 来源键这样开头的是程序或搬迁写的；别的（空着的也算）是别的口记的：值班台手工补的、员工在账本自己记的。
@@ -51,11 +51,6 @@ async def _migrated_vouchers(ledger, db, document_id, body):
     if any(not doc.get('modified') for doc in originals):
         raise LedgerError('切换前的老单在新站没认到唯一有效的正式单，请转值班台人工核对，账未改动。')
     return originals
-
-
-def _stock_entry_inputs(doc, identity):
-    return Counter((row['item_code'], row[identity], row['s_warehouse'], Decimal(str(row['qty'])))
-                   for row in doc['items'] if row.get('s_warehouse') and row.get(identity))
 
 
 def stock_replay_result(documents):
@@ -656,12 +651,7 @@ class ErpStockAdapter:
             key = str(raw['_move']['item_key'])
             base = key.partition('@')[0]
             refs = raw['_move'].get('refs') or {}
-            if refs.get('return_origin') and refs.get('return_batch'):
-                item_code = map_row(raw, settings, 'to')['item_code']
-                target_key = batch_label(refs['return_batch'], item_code)
-                if refs.get('return_item_code') != item_code or target_key.partition('@')[0] != base:
-                    raise DocumentKernelError('inventory_batch_identity_unresolved', key, risk_code='reference_ambiguous')
-            elif freeze and base in frozen:
+            if freeze and base in frozen:
                 target_key = base + '@' + str(frozen[base])
             elif freeze and '@' in key:
                 target_key = key
@@ -681,17 +671,6 @@ class ErpStockAdapter:
                                                  and row['from'] not in rules[row['kind']]):
                         for found, moves in ((history, await self.native_events(db, keys)), (positions, await self.load(db, keys))):
                             found.update((one, [m for m in moves if m.item_key.partition('@')[0] == one]) for one in keys)
-                    from types import SimpleNamespace
-                    for pending in InventoryLedger.pending_rows():
-                        values = pending.get('_move') or {}
-                        pending_base = str(values.get('item_key') or '').partition('@')[0]
-                        if pending['kind'] != raw['kind'] or pending_base not in history:
-                            continue
-                        proof = SimpleNamespace(**{**values, 'quantity': Decimal(str(pending['quantity'])),
-                            'move_id': move_number(pending['source_label'] + ':' + values['line_key']),
-                            'document_id': pending.get('_document_id')})
-                        history[pending_base].append(proof)
-                        positions[pending_base].append(proof)
                 matched = raw['_move'].get('refs', {}).get('matched_inbound_movement_id')
                 explicit = {m.item_key for m in history[base]
                     if m.move_id == matched or m.refs.get('_legacy_movement_id') == matched} if matched else set()
@@ -769,31 +748,6 @@ class ErpStockAdapter:
                 if len({carrier for carrier, _number in waybills}) == 1:
                     # 这家客户这一票的运单都记在发货单运单栏；分几个包裹走时几个号用逗号写在同一栏。
                     row['waybill'] = [waybills[0][0], ','.join(sorted({number for _carrier, number in waybills}))]
-        # Each return Owner supplies the verified native line to the stock plan.
-        input_lines = getattr(document, 'lines', ())
-        doc_type = getattr(document, 'doc_type', None)
-        origin_rule = settings.get('return_origin_lines', {}).get(doc_type)
-        key_field = origin_rule and origin_rule.get('line_key_field')
-        first_origin = input_lines[0] if origin_rule is not None and not key_field and input_lines else None
-        keyed_origins = {line[key_field]: line for line in input_lines} if key_field else {}
-        for row in rows:
-            move = row.get('_move') or {}
-            selected = first_origin or keyed_origins.get(move.get('line_key'))
-            if not selected or not selected.get('return_origin'):
-                continue
-            if selected.get('return_batch'):
-                row['native_batch_no'] = selected['return_batch']
-            party = move.get('party_id')
-            if not party or 'count' in row or row.get('from') != deliveries.get(row['kind']) or not warehouse(settings, row['kind'], row.get('to')):
-                continue
-            if map_row(row, settings, 'to')['item_code'] != selected['return_item_code']:
-                raise LedgerError('退货库存货品与选定的原销售行不一致')
-            origin = selected['return_origin']
-            row.update(customer=selected['customer_name'], return_against=origin['name'],
-                       return_detail=origin['line'], return_doctype=origin['doctype'],
-                       return_rate=selected['return_rate'], return_invoices=selected['return_invoice_lines'])
-            if notes := selected.get('return_reference_notes'):
-                row['note'] = '；'.join(filter(None, [row.get('note'), *notes]))
         return rows
 
     async def prepare_whole_piece_rows(self, ledger, label, rows, *, originals=()):
@@ -808,7 +762,7 @@ class ErpStockAdapter:
         if not slots:
             return rows
         balances = await ledger.whole_batch_quantity(f'{NAMESPACE}:move:{source_identity(label)}:',
-                                                     set(slots.values()), originals=originals)
+                                                     set(slots.values()), originals=originals, label=label)
         measured_kinds = settings.get('measured_piece_kinds', {})
         prepared = []
         for index, row in enumerate(rows):
@@ -875,7 +829,7 @@ class ErpStockAdapter:
                 for review, customer, line_keys in deliveries.values():
                     actions.append(await inventory_review_action(db, None, kind='delivery_order_line_review', erp=ledger.erp,
                         identity=review['identity'], message=f"{customer}，来源 {label}。{review['message']}", points=review['points'],
-                        proof={'source': source_prefix(label), 'customer': customer, 'po': '', 'lines': sorted(line_keys)}))
+                        proof={'source': source_prefix(label), 'message': label.rpartition(':msg:')[2], 'customer': customer, 'po': '', 'lines': sorted(line_keys)}))
                 return [*{action['keys'][0]: action for action in actions}.values(), *todo_actions]
 
             if document is not None and (correction := document.header.get('stock_correction')):
@@ -1011,12 +965,6 @@ class ErpStockAdapter:
         for kind, name, doc in found:
             if doc.get('docstatus') == 2 and (kind, name) in replaced:
                 continue
-            if cmd.doc_type == 'sales_return_inbound' and kind in {'Delivery Note', 'Sales Invoice'} and not doc.get('is_return'):
-                origins = [ref for line in preview.document.lines
-                           for ref in (line.get('return_origin'), *(line.get('return_invoice_lines') or ())) if ref]
-                if not any(ref['doctype'] == kind and ref['name'] == name for ref in origins):
-                    raise conflict
-                continue
             if kind == 'Sales Invoice' and not doc.get('update_stock'):
                 continue
             source = ledger.stock_source_label(doc)
@@ -1065,7 +1013,7 @@ class ErpStockAdapter:
 
     async def apply_stock_command(self, db, preview, *, basis='', submitted_at=None, posting_time=None,
                                   dry_run=None, master_updates=(), before_apply=None, match_only=False, todo_actions=(),
-                                  verify_native_source=False, validate_plan=None, siblings=()):
+                                  verify_native_source=False, siblings=()):
         """Post an already validated Owner plan without persisting a document version."""
         command = preview.command
         label = f'{command.doc_type}:{command.source.kind}:{command.source.ref}'
@@ -1077,13 +1025,6 @@ class ErpStockAdapter:
         if preview.decision == 'supplement':
             return {'created': 0, 'cancelled': 0, 'unchanged': 1, 'requests': 0}
         if preview.decision == 'same_source':
-            from backend.kernel.runtime.public import document_catalog
-
-            recognize = getattr(document_catalog().spec(command.doc_type).owner, "posted_native_documents", None)
-            if recognize and (posted := await recognize(db, preview.document, command.source)):
-                if master_updates or before_apply or todo_actions:
-                    raise LedgerError("历史凭证重送含有额外写入，请重新核对。")
-                return stock_replay_result(posted)
             ledger = await self.ledger(db)
             try:
                 active = await ledger.source_documents(label)
@@ -1160,15 +1101,37 @@ class ErpStockAdapter:
                 result = await self.replace_stock_source(db, label, lines, ledger=ledger, when=when, rows=replay_rows,
                     document=preview.document, basis=basis, direct=True,
                     evidence_sources=evidence, timeline_note=command.reason if active else '', preview=dry_run,
-                    master_updates=master_updates, before_apply=before_apply, match_only=match_only, todo_actions=todo_actions,
-                    validate_plan=validate_plan)
+                    master_updates=master_updates, before_apply=before_apply, match_only=match_only, todo_actions=todo_actions)
             if match_only:
                 return active if result is True else None
-            if not dry_run and pending_plans() is None:
+            if not dry_run:
                 result['documents'] = [doc['name'] for _, doc in await ledger.source_documents(label)] or result.get('documents', [])
             return result
         finally:
             await ledger.close()
+
+    async def shipment_documents(self, db, preview, *, basis, posting_time):
+        """这票货要记的发货单，一家一张，连同订单改行、待办：只拼好交给共用收发货入口，这里不查重、不写（#5281）。"""
+        command, documents = preview.command, []
+        with self.intake_context(command):
+            wanted = await self.replace_stock_source(
+                db, f'{command.doc_type}:{command.source.text()}', preview.planned_moves, when=posting_time, document=preview.document,
+                basis=basis, direct=True, preview=True, compile_only=True)
+        for spec, doc, reviews in wanted:
+            if spec['doctype'] != 'Delivery Note':
+                raise LedgerError(f"这票货除了发货还要记一张 {spec['doctype']}，这里记不了，请核对重量和批次")
+            before = list({(action['op'], action['doctype'], action['name']): action for action in sorted(spec['masters'], key=lambda one: one['op'] == 'set')}.values())
+            conversions = defaultdict(dict)
+            for request in spec.get('before_delivery', ()):
+                lines = conversions[request['name']]
+                if lines.setdefault(request['docname'], request['conversion']) != request['conversion']:
+                    raise LedgerError('同一订单行的发货换算不一致，请重新核对')
+            before += [{'op': 'order_items', 'doctype': 'Sales Order', 'name': name, 'conversions': lines} for name, lines in conversions.items()]
+            after = [{'op': 'comment', 'doctype': 'Delivery Note', 'name': '$goods', 'note': f'发货前把订单 {name} 的对应明细按实发数量换算，原下单块数留在订单行说明里'}
+                     for name in conversions]
+            after += [*{json.dumps(action, sort_keys=True): action for action in spec.get('after_delivery', ())}.values(), *reviews]
+            documents.append((doc, before, after))
+        return documents
 
     async def replace_document(self, db, document_id, version, lines, *, document=None):
         _ = (db, version, lines, document)
@@ -1354,7 +1317,6 @@ class ErpStockAdapter:
                 return
             stocks = {(row['item_code'], row.get('batch_no') or '', row['warehouse']): row['quantity']
                       for row in await self.stock_balances(db, ledger, {row['_move']['item_key'] for row in raw})}
-            stocks = await ledger.with_pending_effects(stocks)
             excluded_moves = [move for target in exclude_document_ids for move in await self.document_moves(db, int(target))]
             excluded_moves.extend(await self.context_moves(db, exclude_document_ids,
                 item_keys={row['_move']['item_key'] for row in raw}))
@@ -1551,7 +1513,6 @@ class ErpStockAdapter:
             current_refs = {}
             message_id = None
             unit_weights = {}   # 原生货品 → 按件记时的单件预估克重（按克记的为 None），本次读回里每个货品只问一次
-            return_origins = None
             for dt, row in rows:
                 if row['docstatus'] != 1 and not (include_cancelled and row['docstatus'] == 2):
                     continue
@@ -1564,24 +1525,6 @@ class ErpStockAdapter:
                 posting_type = doc.get('stock_entry_type')
                 for index, detail in enumerate(doc.get('items') or []):
                     selected, _ = self.native_stock_line(ledger.settings, kind, fallback, detail, posting_type)
-                    if selected is None and dt == 'Sales Invoice':
-                        if return_origins is None:
-                            return_origins = {}
-                            for key, move in fallback.items():
-                                ref = move['_move']['refs'].get('return_origin')
-                                if not isinstance(ref, str):
-                                    continue
-                                doctype, _, tail = ref.partition(':')
-                                name, _, line = tail.partition(':')
-                                if doctype == 'Sales Invoice' and name and line:
-                                    return_origins[key] = await resolve_prior_reference(
-                                        ledger.erp, {'doctype': doctype, 'name': name, 'line': line})
-                        candidates = [fallback[key] for key, origin in return_origins.items()
-                                      if origin['name'] == doc['return_against']
-                                      and origin['line'] == detail.get('sales_invoice_item')
-                                      and fallback[key]['from'] == ledger.settings['delivery_locations'].get(fallback[key]['kind'])]
-                        if len(candidates) == 1:
-                            selected = candidates[0]
                     if selected is None and row['docstatus'] == 2 and document_id is not None:
                         # 已作废的旧单：来源行可能只在本单更早的版本里（改单换了行键），按版本从新到旧找
                         if earlier is None:
@@ -1994,12 +1937,9 @@ class ErpStockAdapter:
             'cycle': key.partition('@')[2] or None} for (key, location), qty in sorted(quantities.items()) if qty]
         contexts = await self.native_batch_context(db, {row['location'] for row in current} | {location for move in moves for location in (move.from_location, move.to_location)}, as_of=as_of)
         current = [{**row, **contexts.get(row['location'], {})} for row in current]
-        from backend.modules.inventory.public import opening_history
-        history = await opening_history(db, self.item_kind)
         return {'as_of': as_of, 'item_keys': keys, 'moves': moves, 'counts': counts, 'positions': current,
             'position_moves': positions, 'processing_batches': contexts,
-            'historical_snapshot': None if history is None else {'as_of': history.day,
-                'pack_version': history.pack_version, 'sha256': history.sha256, 'payload': history.payload},
+            'historical_snapshot': None,
             'batches': [{**entry, 'documents': sorted(entry['documents']), 'source_labels': sorted(entry['source_labels'])}
                         for entry in batches.values()]}
 
@@ -2346,17 +2286,18 @@ class ErpStockAdapter:
         """出货改记原生发货单（T2）以后：发货单出库就是“出到客户”，退货发货单就是“客户退回”。
 
         T2 只加这一段最小读法，让库存页三处（已卖、卖给谁、退货认原出库）认发货单；整体读法由 T4 改。
-        单据和客户从发货单来源键认（库存写入记的）：``bos:inventory:move:<来源>:<日>:Delivery Note:<客户编号>:<摘要>``。"""
+        客户从发货单的客户栏认，是哪一笔来源记的见 ``delivery_source``。"""
         target = ledger.settings.get('delivery_locations', {}).get(kind)
         if not target:
             return []
         batch_item_key = kind in ledger.settings.get('batch_item_key_kinds', ())
         wanted = self.wanted_keys(keys)
-        from backend.modules.platform.operations.public import identity_of
+        from backend.modules.inventory.public.erpnext import delivery_source
         documents = {source_identity(f"{c['head'].doc_type}:{c['head'].source_kind}:{c['head'].source_ref}"): c['head'].id
                      for c in contexts.values()}
         child = 'tabDelivery Note Item'
-        fields = ['name', 'posting_date', 'posting_time', 'creation', 'is_return', 'bizhub_source_key']
+        fields = ['name', 'posting_date', 'posting_time', 'creation', 'is_return', 'bizhub_source_key', 'bizhub_source_message',
+                  'customer.bizhub_party_id as party_id']
         fields += [f'`{child}`.{key} as {key}' for key in ('item_code', 'batch_no', 'qty', 'uom', 'stock_qty', 'warehouse', 'idx')]
         fields += [f'`{child}`.name as detail_name', f'`{child}`.{LINE_FIELD} as line_key']
         filters = [['company', '=', ledger.config.company], ['docstatus', '=', 1], ['items.item_code', 'in', list(codes)]]
@@ -2383,11 +2324,7 @@ class ErpStockAdapter:
             label = batch_label(row.get('batch_no'), row['item_code'])
             if not self.wants_label(batch_item_key, label, wanted):
                 continue
-            source_key = str(row.get("bizhub_source_key") or "")
-            # 整库搬迁的发货单（opening:<老表>:<老行号>）不带单据和客户编号，不按位置拆（老行号不是客户号）
-            key_parts = [''] if source_key.startswith(MIGRATION_KEY_PREFIX) else identity_of(source_key).split(':')
-            identity = key_parts[3] if len(key_parts) > 3 else ''
-            party = key_parts[6] if len(key_parts) > 6 and row.get('is_return') else key_parts[-1]
+            identity = delivery_source(row)
             document_id = documents.get(identity)
             place = self.locations_for_warehouse(ledger.settings, kind, row['warehouse'])
             if not place:
@@ -2411,17 +2348,19 @@ class ErpStockAdapter:
                     values['item_key'] = label
                 side, field = ('to', 'to_location') if row.get('is_return') else ('from', 'from_location')
                 values[field] = self.native_location(ledger.settings, kind, label, row['warehouse'], values.get(field), side, None)
+            noted = str(row.get('bizhub_source_message') or '')   # 共用收发货入口记的，发货单上登记着是哪条消息
+            said = source_messages.get(document_id) or (int(noted) if noted.isdecimal() else None)
             identity_detail = {'detail_name': row['detail_name'], 'item_code': row['item_code'],
                                'batch_no': row.get('batch_no'), 'warehouse': row['warehouse']}
             output.append(PostedMove(move_id=native_move_number(row.get('bizhub_source_key') or '', identity_detail, values),
                 item_kind=self.item_kind, item_key=str(key),
                 from_location=origin, to_location=destination, quantity=count, weight_g=weight,
                 move_date=date.fromisoformat(str(row['posting_date'])[:10]), document_id=document_id,
-                party_id=int(party) if party.isdigit() else None,
+                party_id=int(row['party_id']) if row.get('party_id') else None,
                 # 行键和原出货移动同一写法：逐件的用编号，其余按“货品:从>到:日期”。
                 line_key=(label.partition('@')[0] if kind in ledger.settings.get('batch_kinds', {})
                           else f'{key}:{origin}>{destination}:{str(row["posting_date"])[:10]}'),
-                refs={**({'source_wechat_message_id': source_messages[document_id]} if source_messages.get(document_id) else {}),
+                refs={**({'source_wechat_message_id': said} if said else {}),
                       **(((selected or {}).get('_move') or {}).get('refs') or {}),   # 本单这一行自己记的引用（如退货的原销售单），和出库凭证那一路同一读法
                       **source_refs.get((document_id, str(key).partition('@')[0]), {}),   # 原单引用（如销售行号），和出库凭证那一路同一份
                       '_erpnext_detail_name': row['detail_name'], '_erpnext_source_key': row.get('bizhub_source_key') or '',

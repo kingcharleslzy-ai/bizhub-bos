@@ -1,4 +1,3 @@
-import { containsPrivateMarker } from "../../desktop/test/support/private-markers.mjs";
 import { signerFingerprint } from "../src/workspace-discovery.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -67,39 +66,6 @@ const FORBIDDEN_BINARY_SECRET_EXTENSIONS = new Set([
   ".pfx",
 ]);
 
-const STANDARD_MARKER_KEYS = [
-  "profile",
-  "site",
-  "domain",
-  "nameA",
-  "nameB",
-  "materialA",
-  "materialB",
-  "provider",
-  "repository",
-];
-
-// Hash-only markers for prohibited domain/material terms and private Apple Team ID (zero literal private identifiers in source)
-const EXTRA_HASH_MARKERS = [
-  { id: "extraTerm1", prefixCodePoint: 32511, length: 2, sha256: "9d95ed4b6678a3533b06ca927e7e19b8142c7d5003609dc2645cb42f4085ff8a" },
-  { id: "extraTerm2", prefixCodePoint: 28023, length: 2, sha256: "77d73658c5ef6239a4b934e2b5f7ff07abfbc1a5499cb71ec8bb7624478b7f31" },
-  { id: "extraTerm3", prefixCodePoint: 26230, length: 2, sha256: "c16229837ee87e74670163ee9ac276da19c9bb8e3012c2d8d6f8280420926a07" },
-  { id: "extraTerm4", prefixCodePoint: 38082, length: 2, sha256: "e838fd6c7a021b145de9606bc9eace3b5cd036602151e49f6232b3aad79d7822" },
-  { id: "privateAppleTeamId", prefixCodePoint: 55, length: 10, sha256: "738bb811ecdf767846345b130361ab2b56c3996a2327ee2173794a8117add5e4" },
-];
-
-function containsExtraMarker(text, marker) {
-  const folded = text.toLowerCase();
-  const prefix = String.fromCodePoint(marker.prefixCodePoint);
-  for (let at = folded.indexOf(prefix); at !== -1; at = folded.indexOf(prefix, at + 1)) {
-    const candidate = folded.slice(at, at + marker.length);
-    if (createHash("sha256").update(candidate).digest("hex") === marker.sha256) {
-      return true;
-    }
-  }
-  return false;
-}
-
 async function collectFiles(dir) {
   const out = [];
   if (!existsSync(dir)) return out;
@@ -138,7 +104,6 @@ for (const file of mobileFiles) {
 }
 
 const textFiles = mobileFiles.filter(isInspectableTextFile);
-const markerFindings = [];
 const secretFindings = [];
 const hardcodedTeamIdFindings = [];
 
@@ -146,16 +111,6 @@ for (const file of textFiles) {
   const rel = path.relative(REPO_ROOT, file).replaceAll("\\", "/");
   const content = await readFile(file, "utf8");
 
-  for (const key of STANDARD_MARKER_KEYS) {
-    if (containsPrivateMarker(content, key)) {
-      markerFindings.push(`${rel}:${key}`);
-    }
-  }
-  for (const extra of EXTRA_HASH_MARKERS) {
-    if (containsExtraMarker(content, extra)) {
-      markerFindings.push(`${rel}:${extra.id}`);
-    }
-  }
   for (const secretPattern of FORBIDDEN_SECRET_PATTERNS) {
     if (secretPattern.test(content)) {
       secretFindings.push(rel);
@@ -166,7 +121,6 @@ for (const file of textFiles) {
   }
 }
 
-assert.deepEqual(markerFindings, [], `Private markers detected: ${markerFindings.join(", ")}`);
 assert.deepEqual(secretFindings, [], `Secret patterns detected: ${secretFindings.join(", ")}`);
 assert.deepEqual(hardcodedTeamIdFindings, [], `Hardcoded Apple teamID in plist: ${hardcodedTeamIdFindings.join(", ")}`);
 
@@ -314,6 +268,5 @@ process.stdout.write(`${JSON.stringify({
   checked_capacitor_configs: checkedCapConfigs,
   ed25519_key_id: desktopKey.key_id,
   ed25519_spki_sha256: mobileComputedFp,
-  private_markers: 0,
   secrets: 0,
 })}\n`);

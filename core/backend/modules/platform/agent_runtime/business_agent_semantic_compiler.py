@@ -501,7 +501,7 @@ NOTES_NUMERIC_GUARD_RECORD_TYPES = (
 )
 
 # 单据文字里的"数值+单位"片段。数值前不能紧跟字母/数字/连字符等编号字符，
-# 单位后不能紧跟字母数字，这样 ``A368``、``K30-357``、``NO 0007094`` 不会被
+# 单位后不能紧跟字母数字，这样 ``A001``、``A01-001``、``NO 0000001`` 不会被
 # 当成业务数值。
 _NOTES_NUMERIC_FRAGMENT_RE = re.compile(
     r"(?<![0-9A-Za-z_./\-#＃])"
@@ -681,7 +681,7 @@ def _notes_numeric_fragments(text: Any) -> list[_NotesNumericFragment]:
             continue
         integer_part = digits.split(".")[0]
         if len(integer_part) > 1 and integer_part.startswith("0"):
-            # ``NO 0007094`` 之类补零编号不是业务数值。
+            # ``NO 0000001`` 之类补零编号不是业务数值。
             continue
         value = _notes_decimal(digits)
         if value is None:
@@ -1181,6 +1181,7 @@ def _compile_one_candidate(
     operation_at=None,
     require_visual_identity_evidence: bool = True,
     repeat: str = "",
+    formal_refs: dict[str, str] | None = None,
 ) -> CompiledCandidateV1:
     policy = compiler_policy().semantic
     party_alias_canonical_map = _party_alias_map_from_bundle(tool_bundle)
@@ -1265,6 +1266,8 @@ def _compile_one_candidate(
         source_refs=source_refs,
     )
     formal_context = [trace_index[item] for item in tool_trace_refs]
+    if formal_refs:  # 只留在本条核对上下文；答复后重编也沿用。不能填进订单、退货或更正的原单栏。
+        formal_context.append({"formal_refs": formal_refs})
     # 低风险工序只按员工纯文字纠号；图片/OCR 工序号不接受台账改写。
     if spec.compiler_key in policy.PROCESSING_COMPILER_KEYS and not (
         spec.compiler_key == "processing_tasks"
@@ -1310,6 +1313,10 @@ def _compile_one_candidate(
     source_time = source_time_for(policy.source_time_rules, (primary_ref,) if primary_ref else source_refs, source_catalog)
     # 对账单每行是对方哪天的账，照原件日期去比，不换成消息日期（#5224）
     message_time_references = apply_message_time(facts, source_time) if source_time and spec.compiler_key != "account_statement" else []
+    # 原件日期已保留，系统默认值还没补。只在这里用实填的业务日补空着的收付日，避免把默认日期当原件依据（#5281）。
+    payment = "paid_earlier" in spec.facts_schema.get("properties", {})
+    if payment and not facts.get("payment_date") and facts.get("business_date"):
+        facts["payment_date"] = facts["business_date"]
     if source_time is not None:
         operation_at = source_time.message_at
     _enrich_facts_from_formal_context(
@@ -1330,10 +1337,16 @@ def _compile_one_candidate(
         source_refs=source_refs,
         canonical_numbers=True,
     )
+    spelled_identity = _identity_payload(spec, facts=facts, source_refs=source_refs)
+    # 同源无号同额的几笔换序，不能让第几行决定复用谁的回执（#5281）。只用结构化的款项事实，不读备注。
+    if payment and not facts.get("reference_no") and shared_source_refs.intersection(source_refs):
+        from .source_time_policy import payment_facts
+        for version in (identity, spelled_identity):
+            version.update(payment_facts(facts, message_time_references))
+            version["formal_refs"] = sorted(ref for ref in (formal_refs or {}).values() if ref.startswith("Payment Entry:"))
     observation_key, source_key = _identity_keys(
         agent_name=agent_name, record_type=record_type, identity=identity, source_refs=source_refs, repeat=repeat,
     )
-    spelled_identity = _identity_payload(spec, facts=facts, source_refs=source_refs)
     legacy_keys = (
         _identity_keys(
             agent_name=agent_name, record_type=record_type, identity=spelled_identity, source_refs=source_refs, repeat=repeat,
@@ -1547,7 +1560,6 @@ def _compile_one_candidate(
             source_refs=source_refs,
         )
     )
-    risks.extend(policy.invoice_direction_risks(record_type, payload, source_refs))
     dated = [risk for risk in risks if is_message_time_field(risk.get("field"), source_time)]
     if dated:
         # 日期已按来源规则取消息时间：识别、原文比对在日期上的分歧都不推人。
@@ -1693,6 +1705,7 @@ def compile_semantic_candidate_payload(
     source_catalog: dict[str, dict[str, Any]],
     tool_bundle: dict[str, Any] | None,
     require_visual_identity_evidence: bool = True,
+    refresh_ref: str = "", previous: tuple[CompiledCandidateV1, ...] = (),
 ) -> SemanticCompileResult:
     """Compile candidates independently; a deterministic bad candidate is isolated."""
     from .business_agent_visual_verifier import verified_source_form
@@ -1750,8 +1763,15 @@ def compile_semantic_candidate_payload(
 
     # Materialize one candidate at a time so a bad model field cannot block
     # unrelated siblings in the same cluster.
+    known = {c.candidate_ref: c for c in previous}
     for raw in raw_candidates:
         candidate_ref = str(raw.get("candidate_ref") or "")
+        if refresh_ref and candidate_ref != refresh_ref:
+            # 保留原有同批行位和重复序号，不能把一条无流水号的第二笔款编成第一笔。
+            if prior := known.get(candidate_ref):
+                candidates.append(prior)
+                covered_sources.update(prior.source_refs)
+            continue
         source_refs = tuple(
             sorted(set(str(item) for item in raw.get("source_refs") or []))
         )
@@ -1774,6 +1794,7 @@ def compile_semantic_candidate_payload(
                 source_catalog=source_catalog,
                 source_coverage=coverage,
                 tool_bundle=tool_bundle,
+                formal_refs=raw.get("formal_refs"),
                 effect_coverage=effect_coverage,
                 context_source_refs=context_source_refs,
                 shared_source_refs=shared_source_refs,
@@ -1810,7 +1831,7 @@ def compile_semantic_candidate_payload(
         covered_sources.update(compiled.source_refs)
 
     # A source classified not-business still gets a durable ignore Decision.
-    for source_ref, item in coverage.items():
+    for source_ref, item in (() if refresh_ref else coverage.items()):
         if item.get("status") != "not_business" or source_ref in covered_sources:
             continue
         synthetic = MaterializedSemanticCandidate(

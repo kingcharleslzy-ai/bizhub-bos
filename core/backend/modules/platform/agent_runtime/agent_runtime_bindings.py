@@ -146,7 +146,7 @@ def intake_shift(
 
 
 async def intake_loop(binding: AgentRuntimeBinding) -> None:
-    """企业读单员的常驻循环：模块关着不起；岗位被插件关掉时不读、单子留着；顺带补待审说明。"""
+    """企业读单员的常驻循环：模块关着不起；岗位被插件关掉时不读、单子留着。"""
     from functools import partial
     from backend.database import async_session
     from .business_agent_semantic_gate import log_business_agent_semantic_fingerprints

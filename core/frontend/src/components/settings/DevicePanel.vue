@@ -1,15 +1,14 @@
 <script setup lang="ts">
 // 这台电脑（手机上叫“这台手机”）：只管手上这一台的通知、客户端和更新，换一台要另设。
+import UiFold from '@/components/ui/UiFold.vue'
 import { computed, inject, onMounted, ref } from 'vue'
-import { SettingsBody, SettingsHeader, SettingsRow, Switch } from 'frappe-ui'
+import { Button, SettingsBody, SettingsHeader, SettingsRow, Switch, TabButtons } from 'frappe-ui'
 import { desktopNotificationBridge } from '@bizhub-shared/pwaNotifications'
 import NotificationSwitchPanel from '../company-operations/NotificationSwitchPanel.vue'
 import RemoteProbePanel from './RemoteProbePanel.vue'
 import { settingsShellKey } from '../../composables/settingsShell'
 import { useClientPreferences } from '../../composables/useClientPreferences'
 import { hasPermission } from '../../stores/auth'
-import UiButton from '../ui/UiButton.vue'
-import UiTabs from '../ui/UiTabs.vue'
 
 const props = defineProps<{ title: string; probeOpen?: boolean }>()
 const shell = inject(settingsShellKey)!
@@ -22,8 +21,8 @@ const disabled = computed(() => busy.value || !preferencesSupported)
 const supportsNotifications = isDesktop ? !!desktopNotificationBridge()
   : 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window
 const closeOptions = [
-  { key: 'background', label: '留在后台' },
-  { key: 'quit', label: '退出应用' },
+  { value: 'background', label: '留在后台' },
+  { value: 'quit', label: '退出应用' },
 ]
 // 通用 BizHub BOS 客户端动态最新安装入口（所有者 12-09、12-10 给出）：各企业共用同一通用客户端，属于通用平台，不放企业配置。
 const MACOS_APP_INSTALL_URL = 'https://qilinshuzhi.com/bizhub/download/macos'
@@ -34,11 +33,11 @@ const ALL_DOWNLOADS_URL = 'https://qilinshuzhi.com/bizhub#download'
 
 // 语音与遥控器检测（事项 #241）默认折叠：?tab=remote 打开时自动展开；收起即卸下检测。
 const probeExpanded = ref(Boolean(props.probeOpen))
-const probeSection = ref<HTMLDetailsElement | null>(null)
+const probeSection = ref<InstanceType<typeof UiFold> | null>(null)
 
 onMounted(() => {
   void refreshDesktopInfo()
-  if (props.probeOpen) probeSection.value?.scrollIntoView({ block: 'start' })
+  if (props.probeOpen) (probeSection.value?.$el as HTMLElement | undefined)?.scrollIntoView({ block: 'start' })
 })
 </script>
 
@@ -46,17 +45,17 @@ onMounted(() => {
   <SettingsHeader class="settings-heading" :title="title" />
   <SettingsBody class="settings-body">
     <SettingsRow title="系统通知" :description="supportsNotifications ? shell.notificationState.value.message : '当前设备不支持系统通知'">
-      <UiButton v-if="supportsNotifications" @click="shell.openNotificationSettings">通知设置</UiButton>
+      <Button v-if="supportsNotifications" variant="outline" size="md" @click="shell.openNotificationSettings">通知设置</Button>
     </SettingsRow>
     <NotificationSwitchPanel v-if="hasPermission('messages.review') && !hasPermission('operations.read')" />
     <template v-if="isDesktop">
       <SettingsRow title="关闭窗口时">
         <fieldset class="preference-options" :disabled="disabled">
-          <UiTabs
+          <TabButtons
             aria-label="关闭窗口时"
-            :tabs="closeOptions"
+            :options="closeOptions"
             :model-value="preferences.closeBehavior"
-            @update:model-value="value => setPreference({ closeBehavior: value as BizHubDesktopPreferences['closeBehavior'] })"
+            @update:model-value="(value: string) => setPreference({ closeBehavior: value as BizHubDesktopPreferences['closeBehavior'] })"
           />
         </fieldset>
       </SettingsRow>
@@ -79,68 +78,47 @@ onMounted(() => {
         {{ desktopInfo?.appVersion || (busy ? '读取中…' : '未知') }}
       </SettingsRow>
       <SettingsRow title="客户端更新" :description="desktopUpdateLabel">
-        <UiButton :disabled="busy" @click="checkDesktopUpdate">检查更新</UiButton>
+        <Button variant="outline" size="md" :disabled="busy" @click="checkDesktopUpdate">检查更新</Button>
       </SettingsRow>
       <p v-if="error" class="device-error" role="alert">{{ error }}</p>
     </template>
     <SettingsRow v-else title="网页更新" description="网页会自动检查更新。">
-      <UiButton @click="checkWebUpdate">检查更新</UiButton>
+      <Button variant="outline" size="md" @click="checkWebUpdate">检查更新</Button>
     </SettingsRow>
     <h3 class="device-title">客户端下载</h3>
     <SettingsRow title="macOS 电脑端（Apple 芯片）" description="固定地址下载最新苹果电脑安装包，装好后自动更新。">
-      <UiButton
-        variant="secondary"
-        :href="MACOS_APP_INSTALL_URL"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
+      <Button variant="outline" size="md"
+        :href="MACOS_APP_INSTALL_URL" icon-right="lucide-arrow-right">
         下载 macOS 版
-      </UiButton>
+      </Button>
     </SettingsRow>
     <SettingsRow title="Windows 电脑端（64 位）" description="固定地址下载最新 Windows 安装包，装好后自动更新。">
-      <UiButton
-        variant="secondary"
-        :href="WINDOWS_APP_INSTALL_URL"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
+      <Button variant="outline" size="md"
+        :href="WINDOWS_APP_INSTALL_URL" icon-right="lucide-arrow-right">
         下载 Windows 版
-      </UiButton>
+      </Button>
     </SettingsRow>
     <SettingsRow title="苹果手机 / iPad" description="通过苹果 TestFlight 安装，自动同步最新内测版。">
-      <UiButton
-        variant="secondary"
-        :href="IOS_APP_INSTALL_URL"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
+      <Button variant="outline" size="md"
+        :href="IOS_APP_INSTALL_URL" icon-right="lucide-arrow-right">
         打开 TestFlight
-      </UiButton>
+      </Button>
     </SettingsRow>
     <SettingsRow title="安卓手机 / 平板" description="固定地址随时下载最新安卓安装包，装好后自动检查更新。">
-      <UiButton
-        variant="secondary"
-        :href="ANDROID_APP_INSTALL_URL"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
+      <Button variant="outline" size="md"
+        :href="ANDROID_APP_INSTALL_URL" icon-right="lucide-arrow-right">
         下载最新安卓版
-      </UiButton>
+      </Button>
     </SettingsRow>
     <SettingsRow title="全部安装包下载页" description="电脑版与手机版安装包汇总，方便转发给团队成员。">
-      <UiButton
-        variant="secondary"
-        :href="ALL_DOWNLOADS_URL"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
+      <Button variant="outline" size="md"
+        :href="ALL_DOWNLOADS_URL" icon-right="lucide-arrow-right">
         打开官网下载页
-      </UiButton>
+      </Button>
     </SettingsRow>
-    <details ref="probeSection" class="probe-section" :open="probeExpanded" @toggle="probeExpanded = ($event.target as HTMLDetailsElement).open">
-      <summary class="device-title">语音与遥控器检测</summary>
+    <UiFold ref="probeSection" class="probe-section" :open="probeExpanded" @toggle="probeExpanded = ($event.target as HTMLDetailsElement).open" title="语音与遥控器检测">
       <RemoteProbePanel v-if="probeExpanded" />
-    </details>
+    </UiFold>
   </SettingsBody>
 </template>
 
@@ -168,7 +146,7 @@ onMounted(() => {
   font-weight: var(--ds-weight-medium);
 }
 
-.probe-section > summary { cursor: pointer; }
+.probe-section :deep(> summary) { font-weight: var(--ds-weight-medium); }
 .device-note, .device-error { margin: var(--ds-space-3) 0; font-size: var(--ds-fs-caption); }
 .device-note { color: var(--ds-muted); }
 .device-error { color: var(--ds-danger); }

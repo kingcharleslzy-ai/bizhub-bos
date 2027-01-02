@@ -7,7 +7,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Any
 
-from .native_direct import NeedsAnswer, carry_out, draft, new_masters, same_party
+from .native_direct import NeedsAnswer, carry_out, draft, new_masters, order_marks, same_party
 
 # 目标单 →（交期栏，已办数量栏，怎么说已办的）
 ORDERS = {"Sales Order": ("delivery_date", "delivered_qty", "发了"), "Purchase Order": ("schedule_date", "received_qty", "到了")}
@@ -33,9 +33,13 @@ def compare(request, order: dict[str, Any], *, target: str, applied: bool = Fals
     rows = {row["name"]: row for row in order["items"]}
     edits: dict[str, dict[str, Any]] = {name: {} for name in rows}
     fresh, shown = [], []
+    agreed = request.paper_total is not None and request.paper_total == Decimal(str(order["grand_total"]))  # 合计没变、优惠摊进过单价的，原件上还是原价，不算改价（#5273）
     for line in request.lines:
         what = line.item_name or line.item_code
-        hits = [row for row in rows.values() if (row["name"] == line.line if line.line else row["item_code"] == (line.item_code or line.item_name))]
+        # 客户的订单写了行号、批次的，同一样货会分几行几批，只按这两样认。
+        hits = [row for row in rows.values() if (row["name"] == line.line if line.line else line.customer_line == (
+            row.get("bizhub_customer_order_line") or "", row.get("bizhub_customer_delivery_batch") or "") if any(line.customer_line) else
+            row["item_code"] == (line.item_code or line.item_name))]
         if not hits and line.qty and not line.line:
             fresh.append(line)
             continue
@@ -50,7 +54,7 @@ def compare(request, order: dict[str, Any], *, target: str, applied: bool = Fals
             raise NeedsAnswer(f"“{what}”订单 {order['name']} 上按“{row['uom']}”算，这次写的是“{line.uom}”，把数量和单位改成订单上的再入账")
         if line.qty is not None and line.qty < sent:
             raise NeedsAnswer(f"“{what}”已经{did} {sent.normalize():f}，不能改成 {line.qty.normalize():f}。剩下的不要了，就把数量改成 {sent.normalize():f}")
-        edits[row["name"]] = {name: value for name, value in (("qty", line.qty), ("rate", line.rate)) if value is not None and value != Decimal(str(row[name]))}
+        edits[row["name"]] = {name: value for name, value in (("qty", line.qty), ("rate", line.rate)) if value is not None and value not in {Decimal(str(row[key] or 0)) for key in (name, *(["price_list_rate"] if agreed and name == "rate" else []))}}
         date = line.due_date or request.due_date
         if date and str(date) != str(row[due]):
             edits[row["name"]][due] = str(date)
@@ -111,6 +115,8 @@ async def change(erp, request, *, target: str, company: str, party: str | None, 
     if order.get("company") != company or order.get("docstatus") != 1:
         raise NeedsAnswer(f"{name} 不是本公司已入账的订单，请核对是哪一张")
     same_party(said, order, field)
+    if request.action != "cancel" and not request.lines and not request.due_date:  # 没说要改什么：同一张再送一次，只补挂图和消息
+        return name, True, "", []
     if order["status"] == "Closed" and (request.action == "cancel" or request.lines and not any(line.qty != 0 for line in request.lines)):
         return name, True, "", []
     if order["status"] in ("Closed", "On Hold"):
@@ -118,29 +124,22 @@ async def change(erp, request, *, target: str, company: str, party: str | None, 
     kept, fresh, shown = ([], [], []) if request.action == "cancel" else compare(request, order, target=target, applied=applied)
     if request.action != "cancel" and not shown:
         return name, True, "", []
-    actions = []
+    actions, rows = [], []
     if not kept and not fresh:  # 整张不要了，或者每一样都不要了
         sent = "、".join(f"“{row.get('item_name') or row['item_code']}”{Decimal(str(row[done])).normalize():f}" for row in order["items"] if row.get(done))
         shown = ["整张不要了，关掉它" + (f"；已经{did}的 {sent} 不动，剩下的不再办" if sent else "")]
-        actions = [{"op": "close_order", "doctype": target, "name": name}]
-    else:
-        rows = []
-        if fresh:
-            doc, masters = await draft(erp, request.model_copy(update={"lines": fresh}), target=target, company=company,
-                                       party=order[field], day=str(order["transaction_date"]))
-            actions = new_masters(f"{name}:{order['modified']}", masters)
-            rows = [{**{key: row[key] for key in ("item_code", "qty", "rate", "uom", "conversion_factor", "warehouse") if row.get(key) is not None},
-                     "description": line.item_name or line.item_code, due: str(line.due_date or request.due_date or order[due])}
-                    for line, row in zip(fresh, doc["items"], strict=True)]
-            shown[-len(fresh):] = [f"{text}，单价 {row['rate']:g}" + ("（原件没写，用的是账上的）" if line.rate is None else "")
-                                   for text, line, row in zip(shown[-len(fresh):], fresh, rows, strict=True)]
-        actions.append({"op": "order_items", "doctype": target, "name": name, "items": [*kept, *rows], "allow_structural": True,
-                        "expected_modified": str(order["modified"])})
-        actions.append({"op": "verify", "doctype": target, "name": name, "rows": [
-            {"table": "items", "index": index, "values": {key: row[key] for key in ("qty", "rate", due) if key in row}}
-            for index, row in enumerate([*kept, *rows])]})
+    elif fresh:
+        doc, masters = await draft(erp, request.model_copy(update={"lines": fresh}), target=target, company=company,
+                                   party=order[field], day=str(order["transaction_date"]))
+        actions = new_masters(f"{name}:{order['modified']}", masters)
+        rows = [{**{key: row[key] for key in ("item_code", "qty", "rate", "uom", "conversion_factor", "warehouse") if row.get(key) is not None},
+                 "description": line.item_name or line.item_code, **order_marks(line, row.get("item_name")), due: str(line.due_date or request.due_date or order[due])}
+                for line, row in zip(fresh, doc["items"], strict=True)]
+        shown[-len(fresh):] = [f"{text}，单价 {row['rate']:g}" + ("（原件没写，用的是账上的）" if line.rate is None else "")
+                               for text, line, row in zip(shown[-len(fresh):], fresh, rows, strict=True)]
     told = "；".join(shown)
-    actions.append({"op": "comment", "doctype": target, "name": name, "note": f"照后来的消息改：{told}"})
+    actions.append({"op": "change", "doctype": target, "name": name, "items": [*kept, *rows],
+                    "expected_modified": str(order["modified"]), "note": f"照后来的消息改：{told}"})
     if grant:
         await carry_out(erp, [name, str(order["modified"]), told], actions, preview=preview)
     return name, False, f"{found}这是改订单 {name}：{told}" + ("。没提到的行不动" if kept or fresh else ""), [text for text in shown if "用的是账上的" in text]

@@ -19,7 +19,7 @@ from .business_agent_owner_execution import (
     _reconcile_execution_sources,
     _verify_multi_candidate_owner_effects,
 )
-from .business_agent_owner import READ_TOGETHER, preview_owner_candidates, preview_owner_command
+from .business_agent_owner import INVOICE_RECORDS, READ_TOGETHER, _JUST_BOOKED, preview_owner_candidates, preview_owner_command
 from .business_agent_registry import runtime_fingerprint
 
 
@@ -121,13 +121,21 @@ async def execute_semantic_business_agent_batch(
     executions: list[CandidateExecution] = []
     failures: list[SemanticExecutionFailure] = []
     dependencies = relation_dependencies or {}
-    # Independent commands retain their order. Dependents get one fresh
-    # preparation after all their prerequisites have verified Owner effects.
-    ordered = [c for c in compiled.candidates if c.candidate_ref not in dependencies]
-    ordered.extend(c for c in compiled.candidates if c.candidate_ref in dependencies)
+    _JUST_BOOKED.set({})
+    ordered = list(compiled.candidates)
     # 付款、收款说付的是同一批里那张单的（原单号写的是来源号，漏写前缀的也认），等那张先写，写好了才有应付、应收可挂（#5041、#5142）。税票排最后，道理一样（#5134）。
     refs = {said for c in ordered for ref in c.source_refs for said in (ref, ref.removeprefix("wechat:"))}
-    ordered.sort(key=lambda c: 2 if c.record_type in ("procurement_invoice", "sales_invoice") else (c.command.get("payload") or {}).get("original") in refs)
+    ordered.sort(key=lambda c: 2 if c.record_type in INVOICE_RECORDS else (c.command.get("payload") or {}).get("original") in refs)
+    # 先排依赖层，再照层内的收付款顺序。前件未回读通过的仍留原疑问，不能换成另一个订单。
+    pending, ordered = ordered, []
+    while pending:
+        ready = [item for item in pending if not set(dependencies.get(item.candidate_ref, ())).intersection(
+            other.candidate_ref for other in pending)]
+        if not ready:
+            ordered.extend(pending)
+            break
+        ordered.extend(ready)
+        pending = [item for item in pending if item not in ready]
     READ_TOGETHER.set(tuple(ordered))
     recalled, settled_meanwhile = await _sources_settled_while_reading(db, {ref for c in ordered for ref in c.source_refs}, scoped_sources)
     for candidate in ordered:
@@ -172,6 +180,8 @@ async def execute_semantic_business_agent_batch(
                 failures.append(_failure(child, exc))
                 continue
             executions.append(execution)
+            if execution.readback and execution.readback.get("verified") and execution.apply_result:
+                _JUST_BOOKED.set({**_JUST_BOOKED.get(), child.source_key: execution.apply_result["owner_result"]})
 
     # Same-source Processing siblings can only be re-checked after every
     # candidate has applied; the failing sources join the technical failure

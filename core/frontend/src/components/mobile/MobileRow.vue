@@ -17,12 +17,13 @@ const emit = defineEmits<{ (event: 'select'): void }>()
 </script>
 
 <template>
-  <component :is="clickable ? 'button' : 'div'" :type="clickable ? 'button' : undefined" class="m-row" :data-scroll-key="title + sub" :class="{ 'm-row--click': clickable }" @click="clickable && emit('select')">
+  <component :is="clickable ? 'button' : 'div'" :type="clickable ? 'button' : undefined" class="m-row" :data-scroll-key="title + sub" :class="{ 'm-row--click': clickable, 'm-row--fields': $slots.fields }" @click="clickable && emit('select')">
     <span class="m-row__main">
       <span class="m-row__title" :class="{ 'm-row__title--wrap': wrap }"><slot name="tag" /><span>{{ title }}</span></span>
       <span v-if="sub" class="m-row__sub" :class="{ 'm-row__sub--wrap': wrap }">{{ sub }}</span>
       <slot name="below" />
     </span>
+    <div v-if="$slots.fields" class="m-row__fields"><slot name="fields" /></div>
     <span v-if="right || rightSub || $slots.right" class="m-row__right">
       <slot name="right"><span :class="rightTone ? `m-row__tone--${rightTone}` : ''">{{ right }}</span></slot>
       <small v-if="rightSub">{{ rightSub }}</small>
@@ -33,6 +34,9 @@ const emit = defineEmits<{ (event: 'select'): void }>()
 
 <style scoped>
 .m-row { display: flex; align-items: center; gap: var(--ds-space-3); width: 100%; min-height: 56px; padding: 10px 0; border: 0; border-bottom: 1px solid var(--ds-line); background: none; color: var(--ds-text); font: inherit; text-align: left; transition: background var(--ds-motion-fast) var(--ds-ease-out); }
+.m-row--fields { flex-wrap: wrap; }
+.m-row--fields .m-row__main { flex: 1 1 16rem; }
+.m-row__fields { flex: 3 1 40rem; min-width: 0; --row-field-width: clamp(156px, 34%, 200px); }
 .m-row--click { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .m-row--click:active { background: var(--ds-selected); }
 .m-row__main { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 0; }

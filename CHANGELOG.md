@@ -1,5 +1,163 @@
 # Changelog
 
+## v0.12.1
+
+**装过 v0.12.0 的，请先查红字票**
+
+同一张红字税票再次送来，如果原蓝票号填错，旧版可能把已入账的红票改成“已作废”。销项、进项都受影响。新版先核对同一主体、同一方向的原蓝票。号码缺失、对不上或无法认定唯一有效原单时，系统会先问你，旧票保持原样。升级不会自动改回历史记录。
+
+只查看，不用重送或改票。用有查票权限的账号，分别打开“销项发票”和“进项发票”，清空其他筛选，按红票的开票年份逐年查，包括以前年度。销项在“发票标签”选“红字票”，“票的状态”选“已作废”。进项在“票种”选“红字票”，“票面状态”选“已作废”。筛选项收起时展开更多。
+
+逐张对照红票原件、原蓝票号和实际作废记录。查到的只是待核对的票，确实作废的不用改。原票仍有效的，请交财务核实后处理。
+
+**另外五处修复**
+
+- 同一批货既有少结，又有红字和实物退回，月度对账不再把同一笔退货重复抵扣。
+- 去年已经开始收日报，今年第一份还没来，日历也能标出已经过期的缺报工作日。
+- 更正加工确认日时，同批同次领料的耗用日期跟着修正，最早到领料时刻。日常巡查不会重改旧账。
+- 等待事项到期当天复核，事情还没办好，可以放回去继续等到当天结束。
+- 电费读数已记下，哪怕只有一户应付单没开成，同步也会报错。跨年补账单时保留已有的抄表日期。
+
+[安装手册](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.12.1/docs/install.md)的核验链接已随版本走。从 v0.12.0 [升级](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.12.1/docs/operations.md#generic-upgrade)请保留旧目录，在新目录核验后按计划升级。切换时会短暂停写。
+
+安装器使用[官方托管机构建的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/53259219601)，对应本仓提交 `781b7ff931894305e2c2b8dd23d19df8abfa04f5`。镜像地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `fbf1208005fdcc086654c721f159f9b2d890caa15cf1e4e503766bf31f7208c8`。
+
+**核验方法**
+
+在官方仓库的固定版本目录中运行。两份证明都应来自发布标签对应的提交。
+
+```bash
+git checkout --detach refs/tags/v0.12.1 &&
+python3 scripts/verify_checksums.py &&
+gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.12.1 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners &&
+gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.12.1 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
+```
+
+## v0.12.0
+
+**自己加一页**
+
+- [发货与未收示例](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.12.0/plugins/bizhub-core/docs/generic-bos-kit/customization.md)多了最近发货日，点日期能找到原单。按客户汇总时也能选最早一次。逐单台账可放文字、日期、勾选和关联单据。
+- 栏目类型和币种从原单或报表读取。不同币种分开算，缺币种时列出要补的栏目和单据。旧页面已填的单位可以保留。
+- 试装前先在本站只读核对栏目和权限，填错会提示怎么改。试装、切换和退回都有分步提示。窗口拉窄后侧栏收起，台账行首单独排一行。
+
+**跨年查账**
+
+- 跨年后，未结事项仍能查到，期间流水按所选日期显示。交期和原单不在同一年时会显示年份。
+
+**安装与升级**
+
+- [安装](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.12.0/docs/install.md)时，即使镜像各层已经下完，附带内容长时间停住也会换站，仍按同一份固定摘要核验。
+- 从 v0.11.0 [升级](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.12.0/docs/operations.md#generic-upgrade)时保留旧目录，在新目录核对校验和，按计划升级。升级期间会短暂停写，请先告知正在录单的同事。
+
+安装器使用[官方托管机构建的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/53238278933)，对应本仓提交 `4fba947c81630b3142a2a4b5810e2263e60d986b`。镜像地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `ede4a628ce28f06a69c092790f3f85c97d99c7ccde7b966b97a9efc5fcd58a75`。
+
+**核验方法**
+
+在官方仓库的固定版本目录中运行。两份证明都应来自发布标签对应的提交。
+
+```bash
+git checkout --detach refs/tags/v0.12.0 &&
+python3 scripts/verify_checksums.py &&
+gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.12.0 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners &&
+gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.12.0 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
+```
+
+## v0.11.0
+
+**单据、库存和税票**
+
+- 改错和重投会先核对原单。退货和委外在途按同一套记录计算，提炉时可以一次登记，盘点只记净差。
+- 一般纳税人可以在「定制 → 规则」按公司开启分税。收货按净价入库，取得专票后再转税，仍可手工录单。进项、销项科目不齐时，备用科目只认“应交增值税”。没找到会提示先设置。
+- 合并重复的往来单位前可以预览影响。报表减少重复读取，再次打开页面会先显示已有内容，随后更新。待审卡把要补的内容和答复放在一起。
+
+**账号和客户自助加页**
+
+- 新建团队成员按岗位包分配角色。升级后，请核对旧账号权限和自定义岗位包，按原有税务规则试一张单。没有开启分税的公司保持原设置。
+- [客户给自己加一页](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.11.0/plugins/bizhub-core/docs/generic-bos-kit/customization.md)提供“发货与未收”示例。可以先在副本试装，再切换到原站。菜单和原单沿用登录人的权限。
+
+**安装与升级**
+
+- [安装说明](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.11.0/docs/install.md)分开列出安装包标签和镜像底座号，补充从零开账、首单录入和样板下载说明。安装时使用本版标签，底座号只作核对。
+- 从 v0.10.5 [升级](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.11.0/docs/operations.md#generic-upgrade)时，保留旧目录，在新目录核对校验和，按计划升级。需要短暂停写，请先告知正在录单的同事。
+
+安装器使用[官方托管机构建的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/53213274607)，对应本仓提交 `0df2c46f5fbfafa3bbae64206673622e63b67146`。镜像地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `aeb78054ad65fced49eb32a792ebfb6a879dd894d7bbcd3838b8657b013d81ff`。
+
+**核验方法**
+
+在官方仓库的固定版本目录中运行。两份证明都应来自发布标签对应的提交。
+
+```bash
+git checkout --detach refs/tags/v0.11.0 &&
+python3 scripts/verify_checksums.py &&
+gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.11.0 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners &&
+gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.11.0 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
+```
+
+## v0.10.5
+
+**收款、付款和改单**
+
+- 有几个银行账户时，先按凭据核对收付款账户。分不清就停下来问。销售现结和随货收款也按同一套办法选账户。
+- 订单定金按来源订单抵扣。关单释放剩余定金时，已经抵过发票的部分保留。撤销一张发票的核销，其他订单和发票上的金额不变。
+- 一笔钱付几张票时按实际金额分配，钱不够就停在付到的那一张。重送同一笔款只补没挂上的部分。不同付款主体的欠款分开核对。
+- 页面更正和消息撤回先核对原单，改错重开时不把已经收付的金额算两次。
+- 付上年欠款时可以补记上年欠账，不把这笔支出算成今年的新采购。
+
+**待办和库存**
+
+- 同一件事换了提醒类别，原答复、跟进人和约定日期都还在。到期需要再核对时，能看到上次说了什么。
+- 登记耗材、手机扫码移库时，断线后先核对原单。原页还留着单号，过了零点也能查。已提交的不用重交，草稿可以接着办。
+- 录入、开箱和财务页面换用统一的按钮、下拉框和输入框。抽屉里下拉框开着时，按 Esc 先收起下拉框。
+
+**新装和首单**
+
+- 安装和升级共用一段下载命令，断线后自动重试、换站，核对官方提交和文件校验和后再使用。
+- 样板安装时，验签工具的状态文件存进隔离目录。检查失败会显示子进程报错。
+
+- 从 WorkBuddy 的免费试用转到自己公司用，切回通用版，新建任务，按[安装引导](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.5/docs/install.md#workbuddy-start)连接自己的空服务器。试用数据不会带过去。
+- 新公司按自己的时区建会计年度，元旦早上装好就有当年的年度。已建的年度不变。
+- 按[安装说明](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.5/docs/install.md)录第一张进货单，先确认应付草稿，再按实际到货入库。整箱买、拆包卖的，建货品时先填一箱几包。
+
+**升级上来的请留意**
+
+- 按[升级与回退](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.5/docs/operations.md#generic-upgrade)在新目录升级，保留旧目录。升级不会替你重记历史单据。
+- 收付款用现金或电子钱包时，先检查账本的“付款方式”有没有为本公司设置默认科目。没配好会提示补齐。
+- 本版仍按含税金额记账，专用发票的进项税不单独分出。其他限制见[上一版说明](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.10.5/CHANGELOG.md#v0103)。
+
+安装器使用[官方托管机构建的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/53153154501)，对应本仓提交 `9477a32c8b6fef9fbe9b36862b4a9010cdcacdb0`。镜像地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `2f0233085e287dfd0d7253e15b8362176f06452ba8f72747999c91827dd36972`。
+
+**核验方法**
+
+在官方仓库的固定版本目录中运行。两份证明都应来自发布标签对应的提交。
+
+```bash
+git checkout --detach refs/tags/v0.10.5 &&
+python3 scripts/verify_checksums.py &&
+gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.10.5 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners &&
+gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.10.5 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
+```
+
+## v0.10.4（未发布）
+
+样板安装检查未通过。保留标签供核对，请使用 v0.10.5。
+
 ## v0.10.3
 
 这一版补的是：不是管理员的老板也能把单子办完，投了单当场看得到走到哪一步，先收货后来票、价钱不一样也记得进，银行流水表能直接导，页面上点了没用的按钮和看不懂的英文清掉一批。v0.9.3 到 v0.10.2 都能直接升，账不动。

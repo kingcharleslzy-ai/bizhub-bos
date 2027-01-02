@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 一步步来：去哪、点什么、抄什么；要扫、要填、要取的那一步把格子放在原地，不用来回翻。
 // 连接器页一次列全，聊天里的流程卡一次给一步，同一份。
-import UiButton from '../ui/UiButton.vue'
+import { Button } from 'frappe-ui'
 import ConnectorForm from './ConnectorForm.vue'
 import CopyText from './CopyText.vue'
 import ScanCode from './ScanCode.vue'
@@ -19,14 +19,14 @@ const { about, canFill, cannotFill, way, server, fields, fill, busy, said, regis
       <div>
         <b>{{ step.t }}</b>
         <p v-if="step.d">{{ step.d }}</p>
-        <UiButton v-if="step.link" :href="step.link[1]" target="_blank" rel="noopener">{{ step.link[0] }}</UiButton>
-        <UiButton v-if="step.go" :to="step.go[1]">{{ step.go[0] }}</UiButton>
+        <Button v-if="step.link" variant="ghost" size="xs" :href="step.link[1]" icon-right="lucide-arrow-right">{{ step.link[0] }}</Button>
+        <Button v-if="step.go" variant="ghost" size="xs" :route="step.go[1]" icon-right="lucide-arrow-right">{{ step.go[0] }}</Button>
         <CopyText v-if="step.copy" :text="step.copy" />
         <template v-if="step.register && register">
           <CopyText label="服务器地址" :text="register.address" />
           <CopyText label="公钥" :text="register.public_key" />
         </template>
-        <UiButton v-else-if="step.register && canFill" :disabled="Boolean(busy)" @click="prepare">{{ busy === 'register' ? '正在取…' : '取出这两样' }}</UiButton>
+        <Button v-else-if="step.register && canFill" variant="outline" size="md" :disabled="Boolean(busy)" @click="prepare">{{ busy === 'register' ? '正在取…' : '取出这两样' }}</Button>
         <p v-if="(step.form || step.scan) && !canFill">{{ cannotFill }}</p>
         <ConnectorForm v-else-if="step.form" :key="`${about.key}-${way}`" :target="about.key" :fields="fields" :also="server ? { server } : undefined" :fill="fill" @start="said = null" @saved="emit('saved', $event)" />
         <ScanCode v-else-if="step.scan" :key="about.key" :target="about.key" @start="said = null" @saved="emit('saved', $event)" @unsupported="byHand" />

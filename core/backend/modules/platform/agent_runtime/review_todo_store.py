@@ -657,12 +657,49 @@ def _duplicate(exc: BaseException) -> bool:
     return "Duplicate entry" in text or "DuplicateEntryError" in text or "UniqueValidationError" in text
 
 
+def review_questions(raw: Any, risks: list[dict] | None = None) -> list[str]:
+    """取待审、队列和写入被拦都只在这里读人话。新拦截不能沿用上一问的历史建议。"""
+    from .business_agent_review_v2_service import enrich_review_risk_presentation
+    from .review_reason_presentation import ReviewSentenceContext, clean_chinese_note, risk_audit_summary
+
+    try:
+        stored = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return []
+    if not isinstance(stored, dict):
+        return []
+    command, previous = stored.get("editable_owner_command"), stored.get("case_explanation")
+    context = ReviewSentenceContext(record_type=stored.get("record_type") or "", owner_payload=command.get("payload") if isinstance(command, dict) else None)
+    saved = previous.get("decision_needed_zh") if risks is None and isinstance(previous, dict) else None
+    rows = (stored.get("risks") or []) if risks is None else risks
+    questions = []
+    for risk in rows:
+        if not isinstance(risk, dict):
+            continue
+        seen = risk.get("observed_value")
+        said = clean_chinese_note(seen.get("say")) if isinstance(seen, dict) else None
+        note = clean_chinese_note(risk_audit_summary(risk)) or ""
+        why = clean_chinese_note(risk.get("why_not_closed_zh")) or ""
+        direct = next((line for line in (note, why) if "？" in line or "?" in line), "")
+        question = said or direct or (len(rows) == 1 and saved and clean_chinese_note(re.split(r"甲（|\n", str(saved))[0]))
+        if not question and isinstance(seen, dict) and "customers" in seen and any(char.isdigit() for char in note):
+            question = note
+        if not question:
+            shown = enrich_review_risk_presentation(risk, context=context)
+            reason = clean_chinese_note(shown["why_not_closed_zh"]) or ""
+            action = clean_chinese_note(shown["minimum_human_action_zh"])
+            question = reason if "？" in reason or reason.startswith("请") else "。".join(dict.fromkeys(x.rstrip("。") for x in (reason, action) if x))
+        if question and question not in questions:
+            questions.append(question)
+    return questions
+
+
 def awaits_click(review: Review) -> bool:
     """这张只等人点一下（老板选了“每张都先给我看”，或账上有一处要人看过）：派给老板，值班台不领。
 
     为什么：值班台领了会替他点“按原样入账”，老板选的“您点了才记账”就成了摆设（所有者 12-24 点头的样图，#4834）。
     这种单因为别的疑点停下来的也算：疑点补上就该他点了，值班台补完替他记掉，等于没选。
-    委外、退给供应商的（not_receipt）也只等他去账本办：值班台领了会答应“新建委外订单”，读单员照着记成一张没人下过的采购订单（#4795）。
+    委外的（not_receipt 写 subcontract）也只等他去账本办：值班台领了会答应“新建委外订单”，读单员照着记成一张没人下过的采购订单（#4795）。
     页面摆不摆给老板是同一条，在账本里照单上这几栏判（attention_board._awaits_click），改这里要一起改。"""
     if confirms_first(review.record_type or ""):
         return True
@@ -670,8 +707,8 @@ def awaits_click(review: Review) -> bool:
         payload = json.loads(review.payload_json or "{}")
     except ValueError:
         return False
-    return isinstance(payload, dict) and (bool(((payload.get("editable_owner_command") or {}).get("payload") or {}).get("not_receipt")) or any(
-        isinstance(risk, dict) and risk.get("code") == "confirm_before_write" for risk in payload.get("risks") or ()))
+    return isinstance(payload, dict) and (((payload.get("editable_owner_command") or {}).get("payload") or {}).get("not_receipt") == "subcontract" or any(
+        isinstance(risk, dict) and (risk.get("code") == "confirm_before_write" or risk.get("field") == "bank_account") for risk in payload.get("risks") or ()))
 
 
 async def insert_review(review: Review) -> Review:
@@ -905,5 +942,5 @@ __all__ = [
     "get_mail_review", "get_review", "get_wechat_review", "insert_review", "is_open", "latest_review",
     "list_reviews", "list_wechat_reviews", "native_status", "next_review_number",
     "review_number", "save_review", "save_review_where", "save_reviews", "source_key",
-    "todo_key",
+    "todo_key", "review_questions",
 ]

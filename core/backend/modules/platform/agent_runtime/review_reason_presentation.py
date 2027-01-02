@@ -119,6 +119,8 @@ GENERIC_FIELD_LABELS_ZH: dict[str, str] = {
     "original": "原单号",
     "voucher": "凭证号",
     "due_date": "交期",
+    "paper_total": "合计",
+    "actual_amount": "实际多少钱",
     "goods_received": "货退回来了没有",
     "allowance_total": "一共少收多少",
     "received_amount": "当场收了多少",
@@ -173,7 +175,7 @@ GENERIC_FIELD_LABELS_ZH: dict[str, str] = {
     "grand_total": "价税合计",
     "original_invoice_number": "红字票冲的原发票号",
     "payable": "这张票记到哪",
-    "billed": "先来的那张票",
+    "billed": "先记的那一笔",
     "expense_account": "费用科目",
     "part_number": "料号",
     "line_no": "行号",
@@ -490,7 +492,7 @@ def row_subject_zh(
     owner_payload: Mapping[str, Any] | None = None,
     exclude_leaf: str | None = None,
 ) -> str:
-    """“第 N 条 K20-237”式的行身份；没有行或没有身份时退回“第 N 条”。"""
+    """“第 N 条 A01-001”式的行身份；没有行或没有身份时退回“第 N 条”。"""
 
     collection, index, _leaf = _row_and_leaf(field)
     if not collection or index is None:
@@ -539,9 +541,9 @@ def row_subject_zh(
 class ReviewSubject:
     """主句的主语：行身份 + 字段中文名，或记录级“这条记录”。"""
 
-    subject: str  # “第5条 K20-237”或“这条记录”
+    subject: str  # “第5条 A01-001”或“这条记录”
     label: str  # 具体字段中文名；记录级为空
-    head: str  # “第5条 K20-237的重量”/“重量”/“这条记录”
+    head: str  # “第5条 A01-001的重量”/“重量”/“这条记录”
     has_field: bool
 
 
@@ -1182,6 +1184,8 @@ def _duplicate_identity_sentence(
     context: ReviewSentenceContext,
     observed: Mapping[str, Any],
 ) -> tuple[str, str] | None:
+    if observed.get("candidates") and observed.get("say"):
+        return observed["say"], "请核对原件和上面列出的单据。"
     subject = review_subject(
         risk.get("field"),
         record_type=context.record_type,
@@ -1210,37 +1214,6 @@ def _duplicate_identity_sentence(
         f"{head}和已有记录重复但内容不一样：{detail}。",
         "",
     )
-
-
-def _business_direction_sentence(
-    *,
-    risk: Mapping[str, Any],
-    context: ReviewSentenceContext,
-    observed: Mapping[str, Any],
-) -> tuple[str, str] | None:
-    """进/出（收/付）分不清时，把两方的名字带进主句。"""
-
-    subject = review_subject(
-        risk.get("field"),
-        record_type=context.record_type,
-        owner_payload=context.owner_payload,
-    )
-    seller = format_review_value(
-        observed.get("seller_name"), record_type=context.record_type
-    )
-    buyer = format_review_value(
-        observed.get("buyer_name"), record_type=context.record_type
-    )
-    if not seller and not buyer:
-        return None
-    head = subject.head if subject.has_field else RECORD_SUBJECT_ZH
-    reason = f"{head}分不清是进还是出（收还是付）"
-    if seller and buyer:
-        reason += f"：销售方是“{seller}”，购买方是“{buyer}”"
-    else:
-        reason += f"：对方是“{seller or buyer}”"
-    reason += "。"
-    return reason, "请确认这条是进还是出（收还是付）。"
 
 
 def render_owner_lifecycle_observed(
@@ -1327,6 +1300,18 @@ def render_generic_sentences(
             "请确认以哪边为准；都不对就直接写正确的。",
         )
 
+    if code == "source_required_field_missing" and str(field).endswith(".unit_price"):
+        row = _payload_value(context.owner_payload, str(field).rsplit(".", 1)[0])
+        if isinstance(row, Mapping) and row.get("quantity"):
+            item = row.get("item_name") or row.get("product_name") or ""
+            amount = f"{row['quantity']}{row.get('unit') or row.get('quantity_unit') or ''}"
+            return f"{row.get('customer_name') or ''}这笔{amount}{item}，成交单价是多少，按什么单位计价？", ""
+
+    if code == "owner_lifecycle_conflict" and field == "notes" and (context.owner_payload or {}).get("summary"):
+        summary = clean_chinese_note(context.owner_payload["summary"])
+        if summary:
+            return f"请确认这笔差异以哪一边为准？{summary}", ""
+
     if code == "visual_value_unreadable":
         seen = _evidence_seen_text(context, field)
         head = (
@@ -1411,11 +1396,6 @@ def render_generic_sentences(
             risk=risk, context=context, observed=observed
         )
 
-    if code == "business_direction_conflict":
-        return _business_direction_sentence(
-            risk=risk, context=context, observed=observed
-        )
-
     return None
 
 
@@ -1426,7 +1406,7 @@ def clean_chinese_note(text: Any) -> str | None:
     """
 
     value = re.sub(r"^(?:[a-z_]+:)+", "", str(text or "").partition(FORMAL_REFS_TAIL_ZH)[0].strip())
-    if not value or not _CHINESE_NOTE_RE.search(value):
+    if not value or not _CHINESE_NOTE_RE.search(value) or any(term in value for term in ("原生查法", "未完整闭合", "缺少可核对的原件/版式")):
         return None
     if "{" in value or "[" in value or "]" in value or "}" in value:
         return None

@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import calendar
 import json
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -56,14 +55,6 @@ def _decimal(value: Any) -> Decimal:
     return result
 
 
-def _month_end(period_month: str) -> date:
-    try:
-        year, month = (int(part) for part in str(period_month).split("-", 1))
-        return date(year, month, calendar.monthrange(year, month)[1])
-    except (TypeError, ValueError) as exc:
-        raise MaterialInventoryEventError("stocktake_period_invalid") from exc
-
-
 def _unit_label(unit: Any | None) -> str:
     return str(unit.display_name if unit else "")
 
@@ -101,60 +92,6 @@ async def convert_material_quantity(
     )
 
 
-def _closed_period(until: date) -> str:
-    """截止日不晚于 ``until`` 的最后一个月盘期间。"""
-
-    period = until.strftime("%Y-%m")
-    if _month_end(period) <= until:
-        return period
-    return f"{until.year - 1}-12" if until.month == 1 else f"{until.year}-{until.month - 1:02d}"
-
-
-async def read_material_monthly_record(key: int):
-    """Read the historical monthly row preserved with its native count or warehouse."""
-    from types import SimpleNamespace
-    from backend.modules.master_data.public import entity_record
-    from backend.modules.platform.operations.public import ErpClient
-
-    erp = ErpClient.from_settings()
-    identity = f"material_monthly_stocktakes:{key}"
-    stem = f"legacy-material_monthly_stocktakes-{key}"
-    try:
-        files = await erp.list("File", fields=["file_url"], filters=[
-            ["is_private", "=", 1], ["file_name", "in", [stem + suffix for suffix in
-             (".json", "-no-change.json", "-source-file.json")]]])
-        original = None
-        for url in sorted({f["file_url"] for f in files}):
-            content = await erp.read_private_file(url)
-            if content is None:
-                raise MaterialInventoryEventError("material_monthly_original_missing")
-            envelope = json.loads(content)
-            if envelope.get("key") not in ("opening:" + identity, "opening:" + identity + ":no-change"):
-                raise MaterialInventoryEventError("material_monthly_original_mismatch")
-            for source in envelope.get("sources") or ():
-                row = source.get("original") or {}
-                if source.get("key") == identity and str(row.get("id")) == str(key):
-                    if original is not None and original != row:
-                        raise MaterialInventoryEventError("material_monthly_original_conflict")
-                    original = row
-        if original is None:
-            return None
-        for field in ("opening_qty", "purchase_qty", "transfer_in_qty", "usage_qty",
-                      "transfer_out_qty", "closing_qty", "formula_diff"):
-            if original.get(field) is not None:
-                original[field] = Decimal(str(original[field]))
-        return SimpleNamespace(**original, item=await entity_record(None, "material", original["item_id"]))
-    finally:
-        await erp.close()
-
-
-async def _latest_stocktake(
-    db: AsyncSession, *, item_id: int, location_key: str, baseline_until: date | None = None
-) -> Any | None:
-    _ = (db, item_id, location_key, baseline_until)
-    return None
-
-
 def material_event_movement_kind(event_type: str) -> str:
     try:
         return movement_kind(event_type)
@@ -169,19 +106,6 @@ def validate_material_event_direction(
         check_direction(event_type, from_location_id, to_location_id)
     except MovementWriteError as exc:
         raise MaterialInventoryEventError(exc.code, risk_code=exc.risk_code) from exc
-
-
-async def _target_unit_for_location(
-    db: AsyncSession,
-    *,
-    item: Any,
-    location: Any,
-    baseline_until: date | None = None,
-) -> tuple[Any | None, Any | None, date | None]:
-    _ = db
-    until = baseline_until or material_policy().business_write_now().date()
-    _, _, target_unit, baseline, cutoff = await _native_balance_target(int(item.id), int(location.id), until)
-    return target_unit, baseline, cutoff
 
 
 async def _location_effects(
@@ -308,28 +232,6 @@ async def _native_balance_target(item_id, location_id, until):
         baseline = SimpleNamespace(id=latest["name"], period_month=str(cutoff)[:7], closing_qty=None,
                                    unit=unit.display_name) if latest else None
         return item, location, unit, baseline, cutoff
-    finally:
-        await ledger.close()
-
-
-async def material_month_receipts(monthly):
-    from backend.modules.inventory.public.erpnext import warehouse
-    from .stock_move_ledger import MaterialLedgerAdapter
-
-    adapter = MaterialLedgerAdapter()
-    ledger = await adapter.ledger(None)
-    try:
-        codes, _ = await adapter.item_codes(None, [str(monthly.item_id)], ledger)
-        if not codes:
-            return []
-        place = warehouse(await ledger.read_warehouse_settings(), "material", monthly.location_key)
-        return await ledger.erp.list("Stock Entry", fields=["name", "posting_date", "supplier_name",
-            "`tabStock Entry Detail`.name as detail_name", "`tabStock Entry Detail`.qty as quantity",
-            "`tabStock Entry Detail`.uom as unit"], filters=[
-                ["company", "=", ledger.config.company], ["docstatus", "=", 1], ["purpose", "=", "Material Receipt"],
-                ["posting_date", "between", [monthly.period_month + "-01", str(_month_end(monthly.period_month))]],
-                ["Stock Entry Detail", "item_code", "in", sorted(codes)], ["Stock Entry Detail", "t_warehouse", "=", place]],
-                order_by="posting_date asc, posting_time asc, creation asc")
     finally:
         await ledger.close()
 
@@ -578,59 +480,6 @@ async def check_material_move(
                 raise exc
         finally:
             await ledger.close()
-
-
-async def assert_material_balances(db: AsyncSession, item_ids: set[str], location_keys: set[str]) -> None:
-    """记账或作废后复核：受影响的物料 + 实库位余额任何一天都不为负。"""
-
-    from .stock_move_ledger import MaterialLedgerAdapter
-    from backend.modules.platform.operations.public import LedgerStockShortage
-    from backend.modules.inventory.public.erpnext import warehouse
-    adapter = MaterialLedgerAdapter()
-    ledger = await adapter.ledger(db)
-    try:
-        codes, _units = await adapter.item_codes(db, item_ids, ledger)
-        rows = await ledger.balances(codes=tuple(codes)) if codes else []
-        warehouses = {warehouse(ledger.settings, 'material', key) for key in location_keys if key not in MATERIAL_VIRTUAL_LOCATIONS}
-        if any(row['warehouse'] in warehouses and row['quantity'] < 0 for row in rows):
-            raise LedgerStockShortage('物料库存不足，等同货品入库后重试')
-    finally:
-        await ledger.close()
-
-
-async def release_material_receipt_allocations(
-    db: AsyncSession, move_ids: list[int], *, reason: str, actor: str
-) -> int:
-    """作废物料收货前：有发票或付款挂着的采购认领拒绝；其余确认认领随之撤销（认领行的写入方是采购 Owner）。
-
-    否则旧认领继续占用采购额度，重新登记的有效收货无法再认领（#986）。"""
-
-    # 采购结算依赖库存，静态导入会成环，调用时再取。
-    from backend.modules.procurement_settlement.public import (
-        procurement_receipt_reversal_blockers,
-        reverse_procurement_receipt_allocation,
-        receipt_allocations_for_events,
-    )
-
-    receipts = sorted(set(map(int, move_ids)))
-    count = 0
-    for move_id in receipts:
-        blockers = await procurement_receipt_reversal_blockers(db, receipt_event_id=move_id)
-        if blockers:
-            raise MaterialInventoryEventError("trade_reversal_requires_manual_review:" +
-                "；".join(dict.fromkeys(item["message"] for item in blockers)))
-        allocations = await receipt_allocations_for_events(db, [move_id])
-        for allocation in allocations:
-            await reverse_procurement_receipt_allocation(
-                db,
-                procurement_id=int(allocation['procurement_id']),
-                allocation_id=int(allocation['allocation_id']),
-                reversed_by=str(actor or "system")[:120],
-                notes=f"收货作废失效认领：{str(reason).strip()}",
-                commit=False,
-            )
-            count += 1
-    return count
 
 
 async def _material_registration_key(command, message, outbound_returns):
@@ -932,17 +781,3 @@ async def list_material_inventory_events(
         "page": page,
         "page_size": page_size,
     }
-
-
-def parse_current_material_card_key(key: str) -> dict[str, Any] | None:
-    if not str(key).startswith("current:"):
-        return None
-    try:
-        payload = json.loads(str(key)[len("current:") :])
-        return {
-            "item_id": int(payload["item_id"]),
-            "location_id": int(payload["location_id"]),
-            "as_of": date.fromisoformat(str(payload["as_of"])),
-        }
-    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-        raise MaterialInventoryEventError("material_card_ref_invalid") from exc

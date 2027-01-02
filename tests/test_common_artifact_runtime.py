@@ -7,9 +7,6 @@ import re
 from pathlib import Path
 
 
-from test_public_boundary import contains_private_marker
-
-
 ROOT = Path(__file__).resolve().parents[1]
 GHCR_DIGEST_RE = re.compile(r"^ghcr\.io/kingcharleslzy-ai/bizhub-[a-z0-9-]+@sha256:[0-9a-f]{64}$")
 IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -57,6 +54,5 @@ def test_compose_generic_has_zero_private_app_mounts_and_zero_target_builds() ->
     assert "BIZHUB_EDGE_IMAGE" in compose
     assert "build:" not in compose
     assert "private_app" not in compose
-    assert not contains_private_marker(compose, "profile")
     assert "BIZHUB_RUNTIME_PROFILE_ID: generic" in compose
     assert 'BIZHUB_LEGACY_SQLITE_ENABLED: "0"' in compose

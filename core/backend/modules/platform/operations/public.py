@@ -86,7 +86,7 @@ _PUBLIC_SCRUB_EXPORTS = frozenset({
 # 上传表格读成文字行（资金明细、期初资料共用）；期初开箱进度与六类期初官方工具预览续办（合议 6.4）。
 _TABULAR_EXPORTS = frozenset({"SUMMARY_ROW", "TableRejected", "is_formula", "read_table"})
 # 数电票原件的纯解析（不碰账本）：和表格读取一样放在底层共用，财务凭证收票和员工录入预填都从这里读（事项 #225）。
-_EINVOICE_EXPORTS = frozenset({"Carrier", "CarrierRejected", "InvoiceFace", "Ticket", "face_dict", "group_tickets",
+_EINVOICE_EXPORTS = frozenset({"Carrier", "CarrierRejected", "InvoiceFace", "Ticket", "active_payers", "face_dict", "group_tickets",
                                "read_carrier"})
 _OPENING_SETUP_EXPORTS = frozenset({"opening_setup", "opening_import"})
 
@@ -161,13 +161,13 @@ _ERPNEXT_SHADOW_EXPORTS = frozenset({"fresh_key", "fingerprint", "source_key"})
 _ERPNEXT_CLIENT_EXPORTS = frozenset({
     "read_attention_board", "read_numbered_todos", "apply_numbered_todo_resolution",
     "erpnext_token", "AgentLedgerKeyMissing",
-    "ErpClient", "document_label", "call_ledger_method", "refusal_text", "LedgerUnavailable", "LedgerError", "LedgerBusinessRuleRejected",
+    "ErpClient", "document_label", "call_ledger_method", "document_changes", "refusal_text", "LedgerUnavailable", "LedgerError", "LedgerBusinessRuleRejected",
     "LedgerCancellationPermissionDenied",
     "LedgerFutureNegative", "LedgerStockShortage", "LedgerQuestion", "_server_message", "_TRANSIENT_STATUS",
     "digest", "base_key", "identity_of", "legacy_row_of", "source_key_patterns", "MIGRATION_KEY_PREFIX", "clock_text", "native_history_from", "full_history_reader", "full_history_writer",
     "entity_dimension", "entity_of", "UNSPECIFIED_ENTITY",
     "payment_mode_name", "enabled_payment_modes", "chosen_payment_mode", "unverified_mode_note",
-    "payment_together", "recorded_question", "book_payment",
+    "payment_together", "recorded_question",
     "item_group_for", "item_group_tree_actions", "expire_item_price_action", "free_line_fields",
     "native_revision_actions",
     "current_amendment", "current_amendment_lines", "with_amendments", "prior_name_target", "prior_line_target", "resolve_prior_name", "resolve_prior_reference", "remap_prior_names",
@@ -185,7 +185,7 @@ _ERPNEXT_ATTACHMENT_EXPORTS = frozenset({
     "CLASSIFICATION_FIELDS", "CLASSIFICATION_FILTERS", "PRODUCTION_DOCUMENTS", "apply_attachment_classifications",
     "attachment_classification", "classify_existing_attachments",
     "link_mail_communication", "with_source_attachments", "without_declared_sources", "finish_source_attachments", "source_refs",
-    "SourceRefs", "load_files", "with_source_messages", "source_attachment_payload",
+    "SourceRefs", "load_files", "attach_group_photos", "link_source_messages", "with_source_messages", "source_attachment_payload",
     "SOURCE_MESSAGE_DOCTYPES", "SOURCE_MESSAGE_FIELD", "read_source_message_documents", "document_message_ids", "message_ids",
 })
 
@@ -193,11 +193,8 @@ _ERPNEXT_ATTACHMENT_EXPORTS = frozenset({
 
 # 增值税发票（扩展包单据）的账本口径：销售、采购结算负责方写，税票负责方和读口共用。
 _ERPNEXT_VAT_EXPORTS = frozenset({
-    "DOCTYPE", "DIRECTION", "REFERENCE_DOCTYPE", "PARTY_TYPE", "invoice_key", "vat_invoice_identity",
-    "signed_amount", "vat_invoice_doc", "current_vat_invoice", "vat_invoice_actions", "allocation_index", "printed_face_lines",
-    "with_tax_fields", "invoice_type_text", "invoice_type_option", "INVOICE_TYPES",
-    "invoice_status_option",
-    "invoice_status_text",
+    "DIRECTION", "allocation_index", "printed_face_lines", "with_tax_fields", "invoice_type_text", "invoice_type_option",
+    "INVOICE_TYPES", "INVOICE_STATUSES", "invoice_status_option",
 })
 
 
@@ -212,7 +209,7 @@ _ERPNEXT_TABLE_DISPLAY_EXPORTS = frozenset({
 
 
 def __getattr__(name: str):
-    if name in {"erpnext_document_dataset", "page_apply"}:
+    if name in {"change_request", "erpnext_document_dataset", "page_apply"}:
         from . import erpnext_document_dataset as _document_dataset
 
         return getattr(_document_dataset, name)
@@ -270,7 +267,7 @@ def __getattr__(name: str):
 
         return getattr(_tabular_files, name)
     if name in _EINVOICE_EXPORTS:
-        from . import einvoice_carriers as _einvoice_carriers
+        from erpnext_apps.bizhub_erp.bizhub_erp import einvoice_carriers as _einvoice_carriers
 
         return getattr(_einvoice_carriers, name)
     if name in _OPENING_SETUP_EXPORTS:
@@ -355,6 +352,7 @@ def __getattr__(name: str):
         "load_view_catalog",
         "project_view_catalog",
         "read_session_profile_pack",
+        "ledger_start",
         "resolve_view_source",
         "view_visible",
     }:
@@ -392,6 +390,7 @@ __all__ = [
     "load_view_catalog",
     "project_view_catalog",
     "read_session_profile_pack",
+    "ledger_start",
     "resolve_view_source",
     "view_visible",
     "module_is_enabled",

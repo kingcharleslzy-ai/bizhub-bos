@@ -10,13 +10,10 @@
 
 from __future__ import annotations
 
-import json
 import re
-from collections import defaultdict
-from typing import Any, Iterable, Mapping
+from typing import Any, Mapping
 
-METHODS = ("receive_payment", "set_payment_allocations", "create_sales_invoice", "amend_sales_invoice",
-           "cancel", "set_vat_allocations", "put_vat_invoice",
+METHODS = ("receive_payment", "create_sales_invoice", "set_vat_allocations",
            "set_vat_face_lines")
 
 
@@ -39,20 +36,8 @@ async def receive_payment(payload: Mapping[str, Any], *, db: Any = None) -> dict
     return await call("receive_payment", payload, db=db)
 
 
-async def set_payment_allocations(payload: Mapping[str, Any], *, db: Any = None) -> dict[str, Any]:
-    return await call("set_payment_allocations", payload, db=db)
-
-
 async def create_sales_invoice(payload: Mapping[str, Any], *, db: Any = None) -> dict[str, Any]:
     return await call("create_sales_invoice", payload, db=db)
-
-
-async def amend_sales_invoice(payload: Mapping[str, Any], *, db: Any = None) -> dict[str, Any]:
-    return await call("amend_sales_invoice", payload, db=db)
-
-
-async def cancel(payload: Mapping[str, Any], *, db: Any = None) -> dict[str, Any]:
-    return await call("cancel", payload, db=db)
 
 
 async def set_vat_allocations(payload: Mapping[str, Any], *, db: Any = None) -> dict[str, Any]:
@@ -78,61 +63,6 @@ def vat_original_number(notes: Any) -> str | None:
     return next(iter(originals)) if len(originals) == 1 else None
 
 
-async def put_vat_invoice(
-    *,
-    invoice_number: str,
-    issuer_name: str,
-    issuer_tax_id: str,
-    invoice_date: Any,
-    buyer_name: str,
-    buyer_tax_id: str,
-    net_total: Any,
-    tax_amount: Any,
-    grand_total: Any,
-    invoice_type: Any = None,
-    invoice_status: Any = None,
-    basis: Any = "",
-    party: str = "",
-    return_against: str | None = None,
-    original: Any = "",
-    face_lines: Iterable[Any] | None = None,
-    evidence_message_ids: Iterable[int] = (),
-    correction: bool = False,
-    db: Any = None,
-) -> dict[str, Any]:
-    """按票号、税号、票面和原件归档销项票。"""
-    from backend.modules.platform.operations.public import invoice_status_option, invoice_type_option, printed_face_lines
-
-    from .sales_settlement_service import normalize_invoice_number, resolve_own_company_identity
-
-    number = normalize_invoice_number(invoice_number)
-    entity, _ = await resolve_own_company_identity(issuer_name, issuer_tax_id)
-    payload = {
-        "invoice_no": number, "payer_entity": entity, "posting_date": str(invoice_date)[:10],
-        "party_name": buyer_name, "party_tax_id": buyer_tax_id,
-        "net_total": str(net_total), "tax_amount": str(tax_amount), "grand_total": str(grand_total),
-        "source_key": f"bizhub:vat_invoice:销项-{entity}-{number}", "basis": str(basis or ""),
-        # 票从哪来、哪家客户都一样挂：只挂到已有的销售单，不生成销售单；认得出开的是哪几张就只挂那几张，一张都认不出的按先后。12-03 先停过
-        # （“发票是发票”，怕把发票当成销售），同日更晚所有者定“我希望所有的发票都能匹配上”，12-28 又定按月对总数的也挂，别再改回去。
-        "auto_allocate": True, "original": str(original or ""),
-    }
-    if correction:
-        payload["correction"] = True
-    if invoice_kind := invoice_type_option(invoice_type):
-        payload["invoice_type"] = invoice_kind
-    if status := invoice_status_option(invoice_status):
-        payload["invoice_status"] = status
-    if party:
-        payload["party"] = party
-    if return_against:
-        payload["return_against"] = normalize_invoice_number(return_against)
-    if faces := printed_face_lines(face_lines):
-        payload["face_lines"] = faces
-    if evidence_ids := list(evidence_message_ids):
-        payload["evidence_message_ids"] = evidence_ids
-    return await call("put_vat_invoice", payload, db=db)
-
-
 async def recorded_vat_invoices(invoice_number: Any) -> list[dict[str, Any]]:
     """读单问到的票号在 ERPNext 已经记过的增值税发票（读单关系里摆出来，由模型认是不是同一张）。"""
     from .erpnext_ledger import Ledger
@@ -151,7 +81,7 @@ async def recorded_vat_invoices(invoice_number: Any) -> list[dict[str, Any]]:
 
 async def read_crystal_return_origins(
     *, customer, posting_date, crystal_id=None, external_crystal_id=None, original_weight=None,
-    reference=None, needed=0, physical=True, exclude_source=None, po_number=None, shipment_num=None,
+    reference=None, needed=0, physical=True, message_id=None, po_number=None, shipment_num=None,
     posted_before=None,
 ):
     from backend.modules.inventory.public.erpnext import InventoryLedger
@@ -163,190 +93,51 @@ async def read_crystal_return_origins(
         refs = {"return_origin": reference}
         if reference:
             await remap_prior_names(refs, names={}, references=frozenset(refs), erp=ledger.erp)
-        returns = [(kind, doc) for kind, doc in await ledger.source_documents(exclude_source)
-                   if doc.get("is_return")] if exclude_source else []
-        excluded = {doc["name"] for _, doc in returns}
-        returned_details = {detail["name"] for kind, doc in returns if kind == "Delivery Note"
-                            for detail in doc["items"]}
-        if returned_details:
-            credits = await ledger.return_invoice_lines(
-                customer=customer, item_codes=(), delivery_details=returned_details, returns_only=True)
-            excluded.update(credit["name"] for credit in credits)
         return await return_origin.read_origins(
             ledger, customer=customer, item_codes=(), stock_unit="克", before=posting_date,
             crystal_id=crystal_id, customer_shipment_no=external_crystal_id, original_weight=original_weight,
-            reference=refs["return_origin"], needed=needed, physical=physical, excluded=excluded,
+            reference=refs["return_origin"], needed=needed, physical=physical, excluded=await return_origin.own_returns(ledger, message_id),
             po_number=po_number, shipment_number=shipment_num, posted_before=posted_before,
         )
     finally:
         await ledger.close()
 
 
-async def apply_sales_return(
-    db, *, customer=None, posting_date=None, source_key=None, deductions=(),
-    physical_write=None, basis="", dry_run=False, defer=False, withdrawals=(),
-):
-    """Submit the stock return and the confirmed financial-only rows through the same transaction.
+# ---------------------------------------------------------------- 发货单行的价、更正退货时跟着换的红字
 
-    ``withdrawals``：同一块从扣重改成整块退回时，撤回原发货行上这些来源记的扣重
-    （每项 ``return_origin`` 原发货行、``sources`` 可能记过的来源键、``note`` 理由）；没记过的不发。"""
-    from collections import defaultdict
-    from decimal import Decimal, InvalidOperation
-
-    from backend.kernel.runtime.public import is_preview_only
-    from backend.modules.inventory.public.erpnext import InventoryLedger, follow_deliveries
-    from backend.modules.platform.operations.public import digest, remap_prior_names
-    from backend.modules.sales.public import return_origin, return_writes
-
-    preview = dry_run or is_preview_only()
-    actions = []
-    selected_origins, notes = [], []
-    if deductions or withdrawals:
-        if not customer or not posting_date or not source_key:
-            return {"status": "review_required", "reason": "请确认退货客户、日期和来源"}
-        ledger = InventoryLedger()
-        try:
-            for withdrawal in withdrawals:
-                original = withdrawal["return_origin"]
-                shipment = await ledger.erp.get("Delivery Note", original["name"])
-                row = next((row for row in shipment["items"] if row["name"] == original["line"]), None)
-                if row is None:
-                    return {"status": "review_required", "reason": "请核对原发货行"}
-                recorded = json.loads(row.get("bizhub_billing_deductions") or "{}")
-                actions.extend({
-                    "op": "delivery_deduction", "withdraw": True, "doctype": "Delivery Note", "name": original["name"],
-                    "line": original["line"], "customer": customer, "item_code": row["item_code"], "source": source,
-                    "note": withdrawal.get("note") or basis,
-                } for source in sorted(set(withdrawal["sources"]) & recorded.keys()))
-            grouped = defaultdict(dict)
-            for item in deductions:
-                try:
-                    weight = Decimal(str(item["weight_g"]))
-                    original_weight = item.get("original_weight_g")
-                    if not weight.is_finite() or weight <= 0:
-                        raise ValueError
-                except (KeyError, ValueError, InvalidOperation):
-                    return {"status": "review_required", "reason": "请确认扣减重量"}
-                refs = {"return_origin": item.get("return_origin")}
-                if refs["return_origin"]:
-                    await remap_prior_names(refs, names={}, references=frozenset(refs), erp=ledger.erp)
-                origins = await return_origin.read_origins(
-                    ledger, customer=customer, item_codes=item.get("item_codes") or (), stock_unit=item.get("stock_unit") or "克",
-                    before=posting_date, crystal_id=item.get("crystal_id"),
-                    customer_shipment_no=item.get("external_crystal_id"), original_weight=original_weight,
-                    reference=refs["return_origin"], physical=False,
-                    po_number=item.get("po_number"), shipment_number=item.get("shipment_num"),
-                )
-                if len(origins) != 1:
-                    return {"status": "review_required", "reason": "请核对原发货行",
-                            "candidates": origins}
-                origin, = origins
-                selected_origins.append(origin["return_origin"])
-                if weight > origin["sold_quantity"]:
-                    return {"status": "review_required", "reason": "扣减重量超过原发重量"}
-                notes.extend(origin["reference_notes"])
-                recorded = next((row for row in origin["recorded_deductions"] if row["source"] == source_key), None)
-                if recorded:
-                    if Decimal(str(recorded["qty"])) != weight or str(recorded["date"]) != str(posting_date):
-                        return {"status": "review_required", "reason": "原已确认的扣重日期或重量不同"}
-                    continue
-                matches = origin["invoice_lines"]
-                if len(matches) != 1:
-                    return {"status": "review_required", "reason": "请核对原销售行", "candidates": matches}
-                invoice, = matches
-                qty = weight / Decimal(str(invoice["conversion_factor"]))
-                lines = grouped[invoice["name"]]
-                if invoice["line"] in lines:
-                    return {"status": "review_required", "reason": "同一原销售行重复，请核对退货明细"}
-                line = {"sales_invoice_item": invoice["line"], "item_code": origin["item_code"], "qty": -float(qty)}
-                if item.get("confirmed_amount") is not None:
-                    try:
-                        amount = Decimal(str(item["confirmed_amount"]))
-                        if not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal("0.01")):
-                            raise ValueError
-                    except (ValueError, InvalidOperation):
-                        return {"status": "review_required", "reason": "请核对记录中的扣款金额"}
-                    line["confirmed_amount"] = str(amount)
-                lines[invoice["line"]] = line
-            for invoice, items in sorted(grouped.items()):
-                lines = [items[key] for key in sorted(items)]
-                # A stable identity per source and invoice makes replay a no-op.
-                fingerprint = digest([customer, str(posting_date), invoice, lines], length=16)
-                identity = digest(source_key, length=24)
-                key = f"bizhub:sales_return:{identity}:{invoice}:{fingerprint}"
-                actions.append({"op": "invoice_from", "doctype": "Sales Invoice", "ref": key, "lines": lines,
-                                "doc": {"customer": customer, "return_against": invoice,
-                                        "company": ledger.config.company, "posting_date": str(posting_date),
-                                        "set_posting_time": 1, "update_stock": 0, "bizhub_source_key": key,
-                                        "remarks": "商业扣重，按原销售单冲减应收。"}})
-            # Take shipment locks in the same order as billing.
-            actions.sort(key=lambda action: (action["op"] != "delivery_deduction", action.get("name", "")))
-        finally:
-            await ledger.close()
-
-    async def post_credits():
-        from backend.modules.platform.operations.public import call_ledger_method
-
-        return await call_ledger_method(InventoryLedger, "bizhub_erp.ledger_apply.apply",
-                                        {"actions": actions}, preview=preview, db=db)
-
-    if physical_write is None:
-        if not actions and withdrawals and not deductions:
-            return {"status": "ready", "return_origins": [], "reference_notes": []}
-        if not actions:
-            return {"status": "review_required", "reason": "请确认逐行退货方式"}
-        if defer and not preview and return_writes.collect_case_actions(actions):
-            # 退货案件的待办写在同一个 ERPNext 请求里一起办（成就一起成）。
-            result = {"status": "ready"}
-        else:
-            result = await post_credits()
-        return {**result, "return_origins": selected_origins, "reference_notes": list(dict.fromkeys(notes))}
-
-    follow = delivery_follow(basis=basis)
-
-    async def follow_return(submitted, cancelled):
-        extra = await follow(submitted, cancelled)
-        extra["after"].extend(actions)
-        return extra
-
-    with follow_deliveries(follow_return):
-        result = await physical_write()
-    if actions and result.get("created") == 0:
-        # The physical rows are already on the ledger. The same sources on
-        # the credits make this branch safe for a retry of the full command.
-        result["credit_result"] = await post_credits()
-    return result
-
-
-# ---------------------------------------------------------------- 读单出货：发货单和它开的销售单同一请求（T4 库存口子）
-
-async def _price_no_vat_rows_from_generic(ledger: Any, doc: dict[str, Any], customer: str, items: list[dict]) -> None:
+async def price_no_vat_rows(doc: dict[str, Any]) -> None:
     """不开票、单价留空的发货行：这家客户没有专属价、只能取通用价时，按通用价折回未税价写进单价。
 
     价目表存的是最终成交价（开票价），通用价没有不开票的版本；不开票成交按 N 记（所有者 11-27“N×1.13 的 N 是未税价”，
-    12-06 定不开票带未税价）。有客户专属价的留空，照 ERPNext 原生带客户价。"""
+    12-06 定不开票带未税价）。有客户专属价的留空，照账本自带的取价带客户价。"""
     from decimal import ROUND_HALF_UP, Decimal
 
     from .buyer_prices import item_price_is_valid, selling_price_list
+    from .erpnext_ledger import Ledger
     from .policy import settlement_policy
 
-    rows = [row for row in items if row.get("rate") is None and row.get("price_list_rate") is None
+    customer = doc["customer"]
+    rows = [row for row in doc["items"] if row.get("rate") is None and row.get("price_list_rate") is None
             and int(row.get("bizhub_no_vat_invoice") or 0) and row.get("item_code")]
     if not rows:
         return
-    price_list = await selling_price_list(ledger)
-    if not price_list:
-        return
-    on = str(doc.get("posting_date") or "")
-    listed = await ledger.erp.list("Item Price", fields=[
-        "item_code", "uom", "price_list_rate", "customer", "valid_from", "valid_upto",
-    ], filters=[
-        ["price_list", "=", price_list], ["selling", "=", 1], ["item_code", "in", sorted({r["item_code"] for r in rows})],
-        ["batch_no", "is", "not set"], ["packing_unit", "=", 0],
-    ], live=True)
-    listed = [price for price in listed if price.get("price_list_rate") is not None and (not on or item_price_is_valid(price, on))]
-    stock_uoms = {item["name"]: str(item.get("stock_uom") or "") for item in await ledger.erp.list(
-        "Item", fields=["name", "stock_uom"], filters=[["name", "in", sorted({r["item_code"] for r in rows})]])}
+    ledger = Ledger.open()
+    try:
+        price_list = await selling_price_list(ledger)
+        if not price_list:
+            return
+        on = str(doc.get("posting_date") or "")
+        listed = await ledger.erp.list("Item Price", fields=[
+            "item_code", "uom", "price_list_rate", "customer", "valid_from", "valid_upto",
+        ], filters=[
+            ["price_list", "=", price_list], ["selling", "=", 1], ["item_code", "in", sorted({r["item_code"] for r in rows})],
+            ["batch_no", "is", "not set"], ["packing_unit", "=", 0],
+        ], live=True)
+        listed = [price for price in listed if price.get("price_list_rate") is not None and (not on or item_price_is_valid(price, on))]
+        stock_uoms = {item["name"]: str(item.get("stock_uom") or "") for item in await ledger.erp.list(
+            "Item", fields=["name", "stock_uom"], filters=[["name", "in", sorted({r["item_code"] for r in rows})]])}
+    finally:
+        await ledger.close()
     factor = Decimal(1) + Decimal(str(settlement_policy().threshold("default_vat_rate")))
     for row in rows:
         code = row["item_code"]
@@ -366,207 +157,6 @@ async def _price_no_vat_rows_from_generic(ledger: Any, doc: dict[str, Any], cust
             continue   # 没有或不止一个通用价：照旧留空交原生
         base, = generic
         row["rate"] = float((base / factor).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
-
-
-async def _has_list_price(ledger: Any, customer: str, posting_date: Any, item_codes: set[str]) -> bool:
-    """这几样货品在销售默认价目表上有没有 ERPNext 开单时会带出来的价（这家客户的价或通用价，开单日有效、大于 0）。"""
-    from .buyer_prices import item_price_is_valid, selling_price_list
-
-    price_list = await selling_price_list(ledger) or "Standard Selling"
-    on = str(posting_date or "")
-    listed = await ledger.erp.list("Item Price", fields=[
-        "item_code", "price_list_rate", "customer", "valid_from", "valid_upto",
-    ], filters=[["price_list", "=", price_list], ["selling", "=", 1], ["item_code", "in", sorted(item_codes)]], live=True)
-    return any(float(price.get("price_list_rate") or 0) > 0 and price.get("customer") in (None, "", customer)
-               and (not on or item_price_is_valid(price, on)) for price in listed)
-
-
-def delivery_follow(*, basis: str = "", cash: Mapping[str, Mapping[str, Any]] | None = None, estimated: bool = False,
-                    db: Any = None):
-    """给库存写口的 ``follow_deliveries`` 用（T4 #2500）：发货单提交的同一请求里接着开销售单。
-
-    - 作废的发货单（更正出货）：挂在它上面的销售单先作废（排在发货单作废前，ERPNext 不让作废已开票的发货单）；
-      作废时 ERPNext 自己把收款摘下留作预收，这里记下来，新单开好后用付款对账挂回（收款单号不变）。
-    - 新提交的发货单：按行分开票和不开票，用原生“从发货单生成”，单价照发货单行。开票组沿用 :invoice；
-      不开票组固定用 :invoice:no-vat，即使只有这一组。
-    - 退货发货单（``is_return``）：同一请求从它开退货销售单（数量为负，原生挂回原销售单、按原单价，冲减原单欠款）；
-      已有原销售单的行才冲红，勾选沿用原销售单。
-    - 现结：客户栏“现结”（``bizhub_cash_settlement``）勾了的，同一请求按现金再建收款挂上这张单；``cash``（客户名 →
-      ``{"mode_of_payment", "reference_no"?}``）给了的以它为准。
-    ``basis`` 只放给人看的话。``estimated``：这笔出货里有行是模型从候选挑的价或按价目表取的价（总管 11-18），
-    开出的销售单标“估价”（``bizhub_estimated``）；正式价来了走 ``amend_sales_invoice``（``estimated=False``）清掉。"""
-
-    async def follow(submitted, cancelled):
-        from decimal import Decimal
-
-        from backend.modules.platform.agent_runtime.public import paid_in_batch
-
-        from .erpnext_ledger import Ledger, LedgerError
-
-        before: list[dict[str, Any]] = []
-        after: list[dict[str, Any]] = []
-        ledger = Ledger.open()
-        try:
-            invoice_sources = defaultdict(set)
-            replacements = defaultdict(list)
-            moved: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
-            for name in cancelled:
-                for invoice in await ledger.erp.list("Sales Invoice", fields=["name", "customer"], filters=[
-                        ["Sales Invoice Item", "delivery_note", "=", name], ["docstatus", "=", 1]]):
-                    invoice_sources[invoice["name"]].add(name)
-                    if any(action.get("name") == invoice["name"] for action in before):
-                        continue
-                    for payment in await ledger.erp.list("Payment Entry", fields=[
-                            "name", "`tabPayment Entry Reference`.allocated_amount as allocated_amount"], filters=[
-                            ["Payment Entry Reference", "reference_name", "=", invoice["name"]], ["docstatus", "=", 1]]):
-                        moved[invoice["customer"]][payment["name"]] += float(payment.get("allocated_amount") or 0)
-                    before.append({"op": "cancel", "doctype": "Sales Invoice", "name": invoice["name"]})
-            # 新客户第一票发货：缺的客户在同一请求里排在发货单前面先建（和销售单、收款同一处建法），
-            # 发货单、销售单都只引用建好的客户；预览、执行都是这一个请求，成就一起成，不成一起退。
-            for customer in dict.fromkeys(str(entry["doc"].get("customer") or "") for entry in submitted):
-                before.extend(await ledger.customer_actions(customer))
-            for index, entry in enumerate(submitted):
-                doc = entry["doc"]
-                customer = str(doc.get("customer") or "")
-                origins = entry.get("return_invoices")
-                ref = f"inv{index}"
-                origin = doc.get("amended_from") or (cancelled[0] if len(cancelled) == len(submitted) == 1 else None)
-                items = list(doc.get("items") or ())
-                if not doc.get("is_return"):
-                    await _price_no_vat_rows_from_generic(ledger, doc, customer, items)
-                lines = [{"dn_detail": f"${entry['ref']}.items.{row}"} for row in range(len(items))]
-                if origins is not None:
-                    if len(origins) != len(lines) or any(len(matches) > 1 for matches in origins):
-                        raise LedgerError("原退货发货行不能唯一对应原销售行，请核对原单")
-                    credit_groups = {}
-                    for item, line, matches in zip(items, lines, origins, strict=True):
-                        if not matches:
-                            continue
-                        original, = matches
-                        wanted = abs(Decimal(str(item["qty"]))) / Decimal(str(original["conversion_factor"]))
-                        # 退货确认时已对这行提前冲红（所有者 12-16「退货立刻就冲红」，按月对账的客户同样适用）：
-                        # 实物到仓只记退货入库，不再冲一次应收；只冲了一部分的说不清哪部分，停下交人核。
-                        ahead = Decimal(str(original.get("credited_ahead") or 0))
-                        if ahead >= wanted:
-                            continue
-                        if ahead:
-                            raise LedgerError("这块退货原销售行已提前冲红一部分，请核对后只冲尚未冲减的部分")
-                        if original["remaining_quantity"] is None or wanted > original["remaining_quantity"]:
-                            raise LedgerError("原销售行可冲红余量不足或不能确认")
-                        credit_groups.setdefault(original["name"], []).append(
-                            {**line, "return_invoice_item": original["line"]})
-                    for part, (original_invoice, credit_lines) in enumerate(sorted(credit_groups.items())):
-                        replacements[origin].append(f"{ref}-return{part}")
-                        after.append({"ref": f"{ref}-return{part}", "op": "invoice_from", "lines": credit_lines,
-                            "doc": {"posting_date": doc.get("posting_date"), "set_posting_time": 1,
-                                    "return_against": original_invoice, "update_outstanding_for_self": 0,
-                                    "bizhub_source_key": f"{doc['bizhub_source_key']}:invoice" +
-                                        (f":{part}" if len(credit_groups) > 1 else "")}})
-                    continue
-                groups = defaultdict(list)
-                for item, line in zip(items, lines, strict=True):
-                    groups[bool(int(item.get("bizhub_no_vat_invoice") or 0))].append((item, line))
-                balances = {}
-                unpriced_refs = set()
-                for no_vat, rows in sorted(groups.items()):
-                    # 0 元单防线（事项 #230，所有者 12-14“堵住 0 元销售单放行漏洞”）：一张非退货销售单没有一行有价、
-                    # 留空的行价目表也带不出价，开出来就是 0 元、原生记成“已收”，应收凭空没了。拦下交值班台补价；
-                    # 明写 0 价的行（赠样、免费，原生全额折扣）和“有一行有价、另一行价格待定”的单照旧放行。
-                    open_codes = {str(item.get("item_code") or "") for item, _ in rows if item.get("rate") is None}
-                    if not doc.get("is_return") and open_codes and not any(float(item.get("rate") or 0) for item, _ in rows) \
-                            and not await _has_list_price(ledger, customer, doc.get("posting_date"), open_codes):
-                        raise LedgerError(f"{customer} 这票出货开出的销售单一行价都没有（来源没写价，价目表也没有这家客户"
-                                          "或通用价），不能记成 0 元已收：补上价再记；确是赠样、免费的写明后再记")
-                    invoice_ref = f"{ref}-no-vat" if no_vat else ref
-                    replacements[origin].append(invoice_ref)
-                    source_key = f"{doc['bizhub_source_key']}:invoice" + (":no-vat" if no_vat else "")
-                    remarks = "\n".join(dict.fromkeys(filter(None, [
-                        *(item.get("bizhub_no_vat_invoice_basis") for item, _ in rows),
-                    ])))
-                    after.append({"ref": invoice_ref, "op": "invoice_from", "lines": [line for _, line in rows],
-                                  "doc": {"posting_date": doc.get("posting_date"), "set_posting_time": 1,
-                                          "payer_entity": doc.get("payer_entity") or "", "bizhub_estimated": int(estimated),
-                                          **({"update_outstanding_for_self": 0} if doc.get("is_return") else {}),
-                                          "bizhub_source_key": source_key,
-                                          **({"bizhub_no_vat_invoice": 1} if no_vat else {}),
-                                          **({"remarks": remarks} if remarks else {})}})
-                    if any(item.get("rate") is None for item, _ in rows):
-                        unpriced_refs.add(f"${invoice_ref}")
-                    balances[f"${invoice_ref}"] = round(sum(
-                        float(item.get("qty") or 0) * float(item.get("rate") or 0) for item, _ in rows), 2)
-                if not balances:
-                    continue
-                held = moved[customer]      # 作废旧单摘下来的收款，没挂完的留给同一位客户的下一张新单
-                for payment, amount in held.items():
-                    allocations = []
-                    for invoice_ref, balance in balances.items():
-                        applied = round(min(amount, balance), 2)
-                        if applied > 0:
-                            allocations.append({"reference_doctype": "Sales Invoice", "reference_name": invoice_ref,
-                                                "allocated_amount": applied})
-                            balances[invoice_ref] = round(balance - applied, 2)
-                            amount = held[payment] = round(amount - applied, 2)
-                    if allocations:
-                        after.append({"op": "reconcile", "doctype": "Payment Entry", "name": payment,
-                                      "allocations": allocations})
-                # 现结：调用方给了名单按名单；没给就读客户栏“现结”（第 3 步 #2507，勾了的按现金同一请求建收款）；
-                # 发货行单价留空靠价目表自动带价时，直接引用新销售单的实时未付额（$ref.outstanding_amount）。
-                mode = dict((cash or {}).get(customer) or ({"mode_of_payment": "现金"} if await ledger.settles_in_cash(customer) else {}))
-                if mode and not doc.get("is_return"):
-                    # 现结是账上两清、发一票收一票。还有没挂完的收款（钱先到，或先付了定金），或还有没收清的应收，就不是当场付清：
-                    # 只把已经收的按先后挂上，差的留作应收，不替客户记现金。为什么：群里先说“已收款”记了一张，发货又记一张，同一笔钱
-                    # 两张，值班台还把对的那张作废了（12-18，#5041）；定金分几次发货的，自动补差额会造出没收过的钱，余款来了又记重。
-                    # 更正时要作废的旧单也看：它没收清就是没当场付清。退过货、欠款成了负数的同样不算两清。
-                    theirs = [["docstatus", "=", 1], ["company", "=", ledger.config.company]]
-                    early = await ledger.erp.list("Payment Entry", fields=["name"], order_by="posting_date asc, name asc", live=True, filters=[
-                        *theirs, ["payment_type", "=", "Receive"], ["party_type", "=", "Customer"], ["party", "=", customer], ["unallocated_amount", ">", 0]])
-                    owed = await ledger.erp.list("Sales Invoice", fields=["name"], live=True, filters=[
-                        *theirs, ["customer", "=", customer], ["outstanding_amount", "!=", 0]])
-                    # 更正摘下来的收款也一起挂：靠价目表带价的新单，上面还不知道要挂多少，不挂就会照全额再记一张现金。
-                    after.extend({"op": "allocate_by_date", "doctype": "Payment Entry", "name": name, "note": "发货时先用已经收的钱"}
-                                 for name in dict.fromkeys([*(row["name"] for row in early), *held]))
-                    if held:
-                        unpriced_refs.update(balances)      # 挂完还差多少，以新单的实时未付额为准
-                        moved[customer] = dict.fromkeys(held, 0.0)
-                    if early or owed or await paid_in_batch():
-                        after.append({"op": "comment", "doctype": "Sales Invoice", "name": next(iter(balances)),
-                                      "note": "现结客户，但发货前账上有没挂完的收款或没收清的应收，或者一起发来的有这票的收款：先用已经收的，差额留作应收，没自动记现金"})
-                        continue
-                    cash_refs = [
-                        {"reference_doctype": "Sales Invoice", "reference_name": invoice_ref,
-                         "allocated_amount": f"{invoice_ref}.outstanding_amount" if invoice_ref in unpriced_refs else balance}
-                        for invoice_ref, balance in balances.items()
-                        if invoice_ref in unpriced_refs or balance > 0
-                    ]
-                    has_dynamic = any(isinstance(row["allocated_amount"], str) for row in cash_refs)
-                    left = None if has_dynamic else round(sum(row["allocated_amount"] for row in cash_refs), 2)
-                    if cash_refs and (has_dynamic or left > 0):
-                        # 收款账户不在这里定：不写 paid_to，扩展包按付款方式取默认账户（现金进库存现金），
-                        # 和页面、读单收款同一个认法。原来写死公司默认银行，现金现结记进了银行（#3924）。
-                        accounts = await ledger.accounts()
-                        after.append({"op": "submit", "doctype": "Payment Entry", "doc": {
-                            "payment_type": "Receive", "company": ledger.config.company, "party_type": "Customer",
-                            "party": customer, "posting_date": doc.get("posting_date"), "set_posting_time": 1,
-                            "paid_from": accounts["receivable"], "paid_amount": left,
-                            "received_amount": left, "mode_of_payment": mode.get("mode_of_payment") or None,
-                            "reference_no": mode.get("reference_no") or None,
-                            "reference_date": doc.get("posting_date"),
-                            **({"custom_remarks": 1, "remarks": basis} if basis else {}),
-                            "bizhub_source_key": f"{doc['bizhub_source_key']}:cash",
-                            "references": cash_refs}})
-            candidates = {old: {ref for source in sources for ref in replacements[source]}
-                          for old, sources in invoice_sources.items()}
-            for action in before:
-                if action.get("op") == "cancel" and action.get("doctype") == "Sales Invoice":
-                    refs = candidates[action["name"]] if not replacements[None] else set()
-                    action["replacement_invoice_ref"] = next(iter(refs)) if len(refs) == 1 and all(
-                        not refs.intersection(others) for old, others in candidates.items() if old != action["name"]
-                    ) else None
-        finally:
-            await ledger.close()
-        return {"before": before, "after": after}
-
-    return follow
 
 
 # ---------------------------------------------------------------- 切换后读钱：发货单行开出的销售单

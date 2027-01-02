@@ -171,14 +171,6 @@ async def linked_document_refs(db: AsyncSession, document_id: int) -> list[Docum
     return []
 
 
-async def document_for_row(
-    db: AsyncSession, doc_type: str, row: tuple[str, int], *, header_model: str | None = None
-) -> int | None:
-    """旧 SQLite 单据头表已封存，返回 None。"""
-    _ = (db, doc_type, row, header_model)
-    return None
-
-
 def rows_of(rows: Iterable[Any]) -> frozenset[tuple[str, int]]:
     """ORM 行 → ``(表名, 行号)``（Owner 物化行引用用）。"""
 
@@ -226,7 +218,7 @@ async def intake(db: AsyncSession, cmd: DocumentCommand, *, native_ledger: bool 
 
 
 async def _intake(db: AsyncSession, cmd: DocumentCommand, *, native_ledger: bool = False) -> LifecyclePreview:
-    """判定 new / same_source，并给出违规与计划移动（不写库）。"""
+    """判定 new，并给出违规与计划移动（不写库）。"""
 
     catalog = document_catalog()
     spec = catalog.spec(cmd.doc_type)
@@ -248,16 +240,6 @@ async def _intake(db: AsyncSession, cmd: DocumentCommand, *, native_ledger: bool
     if cmd.action_hint in ("supplement", "amend"):
         raise DocumentKernelError("target_document_missing", spec.doc_type)
     decision, target = "new", None
-    if cmd.action_hint != "new" and native_ledger:
-        recognize = getattr(owner, "posted_native_documents", None)
-        if recognize is not None:
-            try:
-                if await recognize(db, doc, cmd.source):
-                    decision = "same_source"
-                    violations.extend(await owner.validate(db, doc, None))
-            except DocumentKernelError as exc:
-                violations.append(Violation(invariant="native_replay", code=exc.code, detail=exc.detail,
-                                            mode="review", risk_code=exc.risk_code))
     planned: tuple[MoveLine, ...] = ()
     if decision == "new":
         violations.extend(await owner.validate(db, doc, None))

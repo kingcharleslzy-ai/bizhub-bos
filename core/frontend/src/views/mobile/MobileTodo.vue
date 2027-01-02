@@ -1,11 +1,10 @@
 <script setup lang="ts">
 // 手机“待办”：要你处理的、异常、关注、值班台在办四段切换，每段一列；点一件升起详情，当场回答或交值班台办。
 // 哪件落在哪一段和电脑工作台同一份认法（erpnext/attention.ts 的 useAttentionBoard）。
+import { Badge, Button, TabButtons } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { CircleCheck } from '@lucide/vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import MobilePage from '@/components/mobile/MobilePage.vue'
 import MobilePageHead from '@/components/mobile/MobilePageHead.vue'
@@ -25,7 +24,7 @@ function goBack() {
   else void router.replace('/mobile')
 }
 
-const { board: resource, readAll, readAt, readFailed, ready, asks } = useMobileBoard()
+const { board: resource, readAll, readAt, readFailed, reading, ready, asks } = useMobileBoard()
 const board = resource.value!
 
 type Seg = AttentionTab
@@ -41,7 +40,7 @@ const seg = computed<Seg>(() => route.query.seg === 'review' ? 'duty' : (SEGS.fi
 function choose(key: string) { void router.replace({ query: { ...route.query, seg: key } }) }
 
 const listOf = (key: Seg) => key === 'todo' ? asks.value : board.items.value.filter((item) => board.tabOf(item) === key)
-const tabs = computed(() => SEGS.map((item) => ({ key: item.key, label: item.label, count: ready.value ? listOf(item.key).length : null })))
+const tabs = computed(() => SEGS.map((item) => ({ value: item.key, label: item.label, count: ready.value ? listOf(item.key).length : null })))
 const rows = computed(() => listOf(seg.value))
 
 const selectedKey = ref(String(route.query.sel || '')) // 从总管那张卡点过来的，直接打开那一件
@@ -55,11 +54,11 @@ function sub(item: AttentionItem) {
 
 <template>
   <MobilePage>
-    <MobilePageHead title="待办" back @back="goBack" :read-at="readAt" :read-failed="readFailed" @refresh="readAll" />
-    <UiTabs class="m-segs" :tabs="tabs" :model-value="seg" @update:model-value="choose" />
+    <MobilePageHead title="待办" back @back="goBack" :read-at="readAt" :read-failed="readFailed" :reading="reading" @refresh="readAll" />
+    <TabButtons fluid class="m-segs" :options="tabs" :model-value="seg" @update:model-value="choose"><template #suffix="{ button }">{{ button.count }}</template></TabButtons>
     <IntakeRecent v-if="canDirectIntake && seg === 'todo'" mobile />
     <ReadBlock :reads="board.open" label="待办">
-      <button v-if="!ready" type="button" class="m-empty" @click="readAll">待同步，点此重读</button>
+      <Button variant="outline" size="lg" v-if="!ready" class="m-empty" @click="readAll">待同步，点此重读</Button>
       <div v-else-if="!rows.length" class="m-empty">
         <CircleCheck :size="28" aria-hidden="true" />
         <b>{{ SEGS.find((item) => item.key === seg)?.empty }}</b>
@@ -67,7 +66,7 @@ function sub(item: AttentionItem) {
       <MobileRow v-for="item in ready ? rows : []" :data-scroll-key="item.key" :key="item.key" :title="item.label" :sub="sub(item)" wrap clickable @select="selectedKey = item.key">
         <template #tag>
           <span v-if="seg === 'todo' && board.deadline(item) && board.deadline(item) < siteToday()" class="m-late">已超回复期</span>
-          <UiTag v-else :meaning="seg === 'watch' ? 'watch' : seg === 'anomaly' ? 'notice' : 'plan'">{{ ATTENTION_LABELS[seg] }}</UiTag>
+          <Badge v-else :theme="seg === 'watch' ? 'violet' : seg === 'anomaly' ? 'amber' : 'blue'">{{ ATTENTION_LABELS[seg] }}</Badge>
         </template>
       </MobileRow>
     </ReadBlock>
@@ -80,7 +79,6 @@ function sub(item: AttentionItem) {
 <style scoped>
 .m-late { color: var(--m-overdue); font-size: var(--ds-fs-tag); }
 .m-segs.m-segs { display: flex; align-self: stretch; }
-.m-segs :deep(.ui-tabs__tab) { flex: 1 1 0; justify-content: center; padding: 0 6px; }
 .m-empty { width: 100%; background: var(--ds-card); border-radius: var(--ds-radius-card); display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 56px 24px; color: var(--ds-muted); text-align: center; }
 .m-empty b { color: var(--ds-text); font-size: var(--ds-fs-card); font-weight: var(--ds-weight-medium); }
 .m-empty span { font-size: var(--ds-fs-caption); }

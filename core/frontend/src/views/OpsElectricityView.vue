@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { monthTitle as monthLabel } from '@/composables/useMonthFold'
+import DataViewTable from '@/components/DataViewTable.vue'
+import { Badge } from 'frappe-ui'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
@@ -14,11 +17,11 @@ import {
   type ElectricitySummary,
 } from '@/erpnext/electricity'
 import UiDetailPanel from '../components/ui/UiDetailPanel.vue'
+import UiFold from '@/components/ui/UiFold.vue'
 import UiPageHeader from '../components/ui/UiPageHeader.vue'
 import UiSourceTag from '../components/ui/UiSourceTag.vue'
-import UiTag from '../components/ui/UiTag.vue'
 import type { SourceOrigin } from '@/erpnext/sourceOrigin'
-import { type TagMeaning } from '../components/ui/tagMeaning'
+import { type TagMeaning, tagTheme } from '../components/ui/tagMeaning'
 import { useListDetail } from '../composables/useListDetail'
 import { maskMoneyText } from '@/privacyMask'
 
@@ -85,10 +88,6 @@ function md(date: unknown) {
   return matched ? `${Number(matched[1])}/${Number(matched[2])}` : '-'
 }
 
-function monthLabel(month: string) {
-  const matched = /^\d{4}-(\d{2})$/.exec(month)
-  return matched ? `${Number(matched[1])} 月` : month
-}
 
 function daysBetween(from: string, to: string) {
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000)
@@ -349,7 +348,7 @@ onBeforeUnmount(() => chartObserver?.disconnect())
     <ReadBlock :reads="page" label="用电">
     <div class="elec-body">
     <div v-if="banner" class="elec-banner">
-      <UiTag :meaning="banner.meaning">该交电费了</UiTag>
+      <Badge :theme="tagTheme[banner.meaning]">该交电费了</Badge>
       <span>{{ banner.text }}</span>
     </div>
 
@@ -376,7 +375,7 @@ onBeforeUnmount(() => chartObserver?.disconnect())
         <span class="elec-balance__value">
           余额 <b :class="{ 'is-negative': (row.balance ?? 0) < 0 }">{{ yuan(row.balance) }} 元</b>
           <span class="elec-muted"> · {{ md(row.date) }}</span>
-          <UiTag v-if="row.state.label" :meaning="row.state.meaning" class="elec-balance__tag">{{ row.state.label }}</UiTag>
+          <Badge v-if="row.state.label" :theme="tagTheme[row.state.meaning]" class="elec-balance__tag">{{ row.state.label }}</Badge>
           <small v-if="row.perDay" class="elec-balance__sub">每天扣约 {{ yuan(row.perDay ? Math.round(row.perDay / 100) * 100 : null, 0) }} 元</small>
         </span>
         <span class="elec-balance__per elec-muted">{{ row.perDay ? `每天扣约 ${yuan(Math.round(row.perDay / 100) * 100, 0)} 元` : '' }}</span>
@@ -388,7 +387,7 @@ onBeforeUnmount(() => chartObserver?.disconnect())
     <section ref="chartBox" class="elec-card" aria-label="每天用电">
       <div class="elec-card__head">
         <h2 class="elec-card__title">每天用电 <small>度<template v-if="dailyChart"> · 最近 30 天，国网晚两天出数，最新到 {{ md(dailyChart.latest) }}</template></small></h2>
-        <UiTag v-if="usageStale" meaning="notice">{{ usageStale }}</UiTag>
+        <Badge v-if="usageStale" theme="amber">{{ usageStale }}</Badge>
         <span v-if="dailyChart" class="elec-legend">
           <span v-for="line in dailyChart.lines" :key="line.key"><i :style="{ background: line.color }"></i>{{ line.name }}</span>
         </span>
@@ -410,8 +409,8 @@ onBeforeUnmount(() => chartObserver?.disconnect())
 
     <section class="elec-card" aria-label="每月电费">
       <h2 class="elec-card__title">每月电费</h2>
-      <table v-if="monthRows.length" class="elec-table">
-        <thead>
+      <DataViewTable v-if="monthRows.length" class="elec-table">
+        <template #head>
           <tr>
             <th>月份</th>
             <template v-for="(company, index) in companies" :key="companyKeys[index]">
@@ -421,8 +420,7 @@ onBeforeUnmount(() => chartObserver?.disconnect())
             <th class="is-num">两家电费</th>
             <th class="elec-col-caret"></th>
           </tr>
-        </thead>
-        <tbody>
+        </template>
           <tr
             v-for="row in monthRows"
             :key="row.month"
@@ -439,8 +437,7 @@ onBeforeUnmount(() => chartObserver?.disconnect())
             <td class="is-num"><b>{{ yuan(row.total) }} 元</b><small v-if="row.missing.length" class="elec-cell-sub">缺表，不全</small></td>
             <td class="elec-col-caret elec-caret">›</td>
           </tr>
-        </tbody>
-      </table>
+      </DataViewTable>
       <div v-else-if="!loading" class="elec-empty">还没有每月电费</div>
     </section>
     </div>
@@ -449,43 +446,37 @@ onBeforeUnmount(() => chartObserver?.disconnect())
     <UiDetailPanel :open="Boolean(selectedBalance)" :title="selectedBalance?.title || ''" :subtitle="selectedBalance ? `${selectedBalance.name} · 余额` : ''" @close="clearSelection">
       <template v-if="selectedBalance">
         <UiSourceTag :origin="ELECTRICITY_ORIGIN" />
-        <table class="elec-table elec-table--panel">
-          <tbody>
+        <DataViewTable class="elec-table elec-table--panel">
             <tr v-for="row in selectedBalance.rows" :key="row.key">
               <td class="elec-muted">{{ md(row.date) }}</td>
               <td class="is-num" :class="{ 'is-negative': (row.value ?? 0) < 0 }">{{ yuan(row.value) }} 元</td>
               <td class="is-num" :class="row.topUp ? 'is-positive' : 'elec-muted'">{{ row.note }}</td>
             </tr>
-          </tbody>
-        </table>
+        </DataViewTable>
         <p v-for="gap in selectedBalance.gaps" :key="gap" class="elec-panel-note">{{ gap }}（用电量没断）。</p>
-        <details class="elec-more">
-          <summary>更多依据</summary>
+        <UiFold class="elec-more" title="更多依据">
           <p>户名 {{ selectedBalance.company.account_label_masked || '-' }} · 户号尾号 {{ selectedBalance.company.user_id_tail || '-' }}</p>
           <p>余额是国网页面上的账户余额，每天早上拉一次；每天扣多少是最近 7 天的平均电费（国网没给日电费时按上个月单价折算）。</p>
-        </details>
+        </UiFold>
       </template>
     </UiDetailPanel>
 
     <UiDetailPanel :open="Boolean(selectedMonth)" :title="selectedMonth?.title || ''" :subtitle="selectedMonth ? `${monthLabel(selectedMonth.row.month)} · 国网账单` : ''" @close="clearSelection">
       <template v-if="selectedMonth">
         <UiSourceTag :origin="ELECTRICITY_ORIGIN" />
-        <table class="elec-table elec-table--panel">
-          <tbody>
+        <DataViewTable class="elec-table elec-table--panel">
             <tr v-for="entry in selectedMonth.companies" :key="entry.key">
               <td>{{ entry.name }}</td>
               <td class="is-num">{{ kwh(entry.cell?.usage) }} 度</td>
               <td class="is-num">{{ yuan(entry.cell?.charge, 2) }} 元</td>
               <td class="is-num elec-muted">{{ entry.perKwh ? `每度 ${yuan(entry.perKwh, 2)}` : '' }}</td>
             </tr>
-          </tbody>
-        </table>
-        <details class="elec-more">
-          <summary>更多依据</summary>
+        </DataViewTable>
+        <UiFold class="elec-more" title="更多依据">
           <ReadBlock :reads="monthDetail" label="国网账单明细">
             <p v-for="entry in selectedMonth.companies" :key="entry.key">{{ entry.name }}：{{ billFacts(entry).join(' · ') }}</p>
           </ReadBlock>
-        </details>
+        </UiFold>
       </template>
     </UiDetailPanel>
   </div>
@@ -698,7 +689,7 @@ onBeforeUnmount(() => chartObserver?.disconnect())
   font-variant-numeric: tabular-nums;
 }
 
-.elec-table th,
+.elec-table :deep(th),
 .elec-table td {
   padding: 8px var(--ds-space-2);
   border-bottom: 1px solid var(--ds-line);
@@ -706,12 +697,12 @@ onBeforeUnmount(() => chartObserver?.disconnect())
   white-space: nowrap;
 }
 
-.elec-table thead,
+.elec-table :deep(thead),
 .elec-table tbody td {
   background: transparent;
 }
 
-.elec-table th {
+.elec-table :deep(th) {
   color: var(--ds-muted);
   font-weight: var(--ds-weight-regular);
 }
@@ -758,10 +749,6 @@ onBeforeUnmount(() => chartObserver?.disconnect())
   font-size: var(--ds-fs-caption);
 }
 
-.elec-more summary {
-  cursor: pointer;
-}
-
 .elec-more p {
   margin: var(--ds-space-2) 0 0;
   overflow-wrap: anywhere;
@@ -803,7 +790,7 @@ onBeforeUnmount(() => chartObserver?.disconnect())
     display: block;
   }
 
-  .elec-table th,
+  .elec-table :deep(th),
   .elec-table td {
     padding: 8px 4px;
   }

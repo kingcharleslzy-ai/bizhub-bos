@@ -248,7 +248,10 @@ class WorktoolBridgeClient:
         return payload
 
     async def require_ready(self) -> dict[str, Any]:
-        payload = await self.check_health()
+        try:
+            payload = await self.check_health()
+        except httpx.HTTPError as exc:
+            raise WorktoolBridgeError(f"WorkTool bridge is not ready: {exc!r}") from exc
         if not payload.get("worktoolReady"):
             warnings = payload.get("warnings") if isinstance(payload.get("warnings"), list) else []
             raise WorktoolBridgeError(f"WorkTool bridge is not ready: {warnings}")
@@ -274,7 +277,13 @@ class WorktoolBridgeClient:
             body["idempotencyKey"] = idempotency_key
         if allow_duplicate:
             body["allowDuplicate"] = True
-        response = await self._request("POST", "/api/send-text", json=body, timeout=20.0)
+        try:
+            response = await self._request("POST", "/api/send-text", json=body, timeout=20.0)
+        except (httpx.ConnectError, httpx.HTTPStatusError) as exc:
+            answer = getattr(exc, "response", None)
+            if answer is not None and answer.status_code >= 500:
+                raise  # 桥收下以后自己出错：说不准发没发
+            raise WorktoolBridgeError(f"WorkTool bridge did not deliver to tablet: {answer.text[:300] if answer is not None else exc!r}") from exc
         payload = response.json()
         if not isinstance(payload, dict):
             raise WorktoolBridgeError("WorkTool bridge send response is not an object")

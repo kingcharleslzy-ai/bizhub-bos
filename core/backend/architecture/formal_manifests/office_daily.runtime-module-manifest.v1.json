@@ -64,9 +64,7 @@
   "package": {
     "backend": "backend.modules.office_daily",
     "public_api": "backend.modules.office_daily.public:module_is_enabled",
-    "source_paths": [
-      "backend/schemas/office.py"
-    ]
+    "source_paths": []
   },
   "schema_version": "bizhub.runtime-module-manifest.v1",
   "surfaces": {

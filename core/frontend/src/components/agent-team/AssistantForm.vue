@@ -2,7 +2,7 @@
 // 加一位助手、改老板另加的那位（所有者 12-24 点头的样图）。单子是账本的官方助手单，由本人登录走官方保存，存好能撤回；
 // 总管出的确认卡、客户自己的 AI 加的也是这种单，这里照样看得到、改得了。
 import { computed, onMounted, reactive, ref } from 'vue'
-import { call, toast } from 'frappe-ui'
+import { Button, Radio, RadioGroup, Select, TextInput, Textarea, call, toast } from 'frappe-ui'
 import type { AssistantForm } from '@/api'
 import { requestCardAction } from '@/composables/useCardActions'
 import { loadAssistants, type Assistant } from '@/composables/useAssistants'
@@ -10,7 +10,6 @@ import { deskRole } from '@/stores/auth'
 import { saveOfficial, undoOfficial, type OfficialStep } from '@/erpnext/write/official'
 import CustomizeField from '../customize/CustomizeField.vue'
 import { savedToast } from '../customize/savedToast'
-import UiButton from '../ui/UiButton.vue'
 
 const props = defineProps<{
   form: AssistantForm
@@ -50,6 +49,7 @@ const roleNames = computed(() => {
 // 账本官方规定：不是系统管理员的，只存得进自己也能找的助手，所以“老板”那格点不掉。
 const kept = (role: string) => deskRole.value !== 'System Manager' && draft.roles.includes(role) && props.form.fields.roles.default.includes(role)
 const toggleRole = (role: string) => {
+  if (kept(role)) return
   draft.roles = draft.roles.includes(role) ? draft.roles.filter(item => item !== role) : [...draft.roles, role]
 }
 
@@ -125,30 +125,32 @@ const remove = (row: Assistant) => requestCardAction({
   <fieldset class="assistant" :disabled="!canEdit || busy">
     <CustomizeField v-if="!base" label="从哪开始">
       <div class="assistant__chips">
-        <button v-for="item in [...form.templates.map(({ title }) => title), '']" :key="item" type="button" :aria-pressed="template === item" @click="startFrom(item)">{{ item || '自己写' }}</button>
+        <Button v-for="item in [...form.templates.map(({ title }) => title), '']" :key="item" size="md" :variant="template === item ? 'solid' : 'outline'" :aria-pressed="template === item" @click="startFrom(item)">{{ item || '自己写' }}</Button>
       </div>
     </CustomizeField>
-    <CustomizeField label="名字" for="assistant-title"><input id="assistant-title" v-model="draft.title" type="text" maxlength="20" placeholder="比如：售后助手" /></CustomizeField>
+    <CustomizeField label="名字" for="assistant-title"><TextInput id="assistant-title" v-model="draft.title" size="md" variant="outline" maxlength="20" placeholder="比如：售后助手" /></CustomizeField>
     <CustomizeField label="管什么" for="assistant-duty">
-      <textarea id="assistant-duty" v-model="draft.instructions" placeholder="用平常说话的写法，写清它盯什么、怎么回答"></textarea>
+      <Textarea id="assistant-duty" v-model="draft.instructions" size="md" variant="outline" placeholder="用平常说话的写法，写清它盯什么、怎么回答" />
     </CustomizeField>
     <CustomizeField label="能做什么">
-      <label class="assistant__can"><input v-model="draft.change" type="radio" name="assistant-can" :value="false" />只查账、回答</label>
-      <label class="assistant__can"><input v-model="draft.change" type="radio" name="assistant-can" :value="true" /><span>查账；要改的先给我看<small>您点了才改</small></span></label>
+      <RadioGroup v-model="draft.change" size="md" :disabled="!canEdit || busy" aria-label="能做什么">
+        <Radio :value="false" label="只查账、回答" />
+        <Radio :value="true" label="查账；要改的先给我看" description="您点了才改" />
+      </RadioGroup>
     </CustomizeField>
     <CustomizeField label="用哪个模型" for="assistant-model">
-      <select id="assistant-model" v-model="draft.model"><option v-for="item in modelChoices" :key="item.name" :value="item.name">{{ item.label }}</option></select>
+      <Select id="assistant-model" v-model="draft.model" size="md" variant="outline" placeholder="选一个" empty-text="还没有能用的模型" :options="modelChoices.map((item) => ({ value: item.name, label: item.label }))" />
     </CustomizeField>
     <CustomizeField label="谁能找它">
       <div class="assistant__chips">
-        <button v-for="[role, name] in roleNames" :key="role" type="button" :aria-pressed="draft.roles.includes(role!)" :disabled="kept(role!)" :title="kept(role!) ? '您自己得能找到它' : undefined" @click="toggleRole(role!)">{{ name }}</button>
+        <Button v-for="[role, name] in roleNames" :key="role" size="md" :variant="draft.roles.includes(role!) ? 'solid' : 'outline'" :aria-pressed="draft.roles.includes(role!)" :aria-disabled="kept(role!) || undefined" :title="kept(role!) ? '您自己得能找到它' : undefined" @click="toggleRole(role!)">{{ name }}</Button>
       </div>
     </CustomizeField>
     <div v-if="canEdit" class="assistant__foot">
-      <UiButton variant="primary" :disabled="busy || Boolean(problem)" @click="save">{{ base ? '保存' : '加上' }}</UiButton>
+      <Button variant="solid" size="md" :disabled="busy || Boolean(problem)" @click="save">{{ base ? '保存' : '加上' }}</Button>
       <template v-if="row">
-        <UiButton :disabled="busy" @click="setOnDuty(row)">{{ row.enabled ? '先停用' : '重新上岗' }}</UiButton>
-        <UiButton :disabled="busy" @click="remove(row)">删掉</UiButton>
+        <Button variant="outline" size="md" :disabled="busy" @click="setOnDuty(row)">{{ row.enabled ? '先停用' : '重新上岗' }}</Button>
+        <Button variant="outline" size="md" :disabled="busy" @click="remove(row)">删掉</Button>
       </template>
       <span v-if="problem" class="assistant__muted">{{ problem }}</span>
     </div>
@@ -158,12 +160,6 @@ const remove = (row: Assistant) => requestCardAction({
 <style scoped>
 .assistant { min-width: 0; margin: 0; padding: 0; border: 0; }
 .assistant__chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.assistant__chips button { min-height: 32px; padding: 0 12px; border: 1px solid var(--ds-line-strong); border-radius: 16px; background: var(--ds-card); color: var(--ds-text); font: inherit; font-size: var(--ds-fs-caption); cursor: pointer; }
-.assistant__chips button:hover { background: var(--ds-hover); }
-.assistant__chips button[aria-pressed='true'] { border-color: var(--ds-accent); background: var(--ds-accent); color: var(--ds-accent-contrast); }
-.assistant__can { display: flex; align-items: flex-start; gap: var(--ds-space-2); padding: 4px 0; cursor: pointer; }
-.assistant__can input { flex: none; margin-top: 4px; accent-color: var(--ds-accent); }
-.assistant__can small { display: block; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .assistant__muted { color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .assistant__foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-3); padding-top: var(--ds-space-3); border-top: 1px solid var(--ds-line); }
 </style>

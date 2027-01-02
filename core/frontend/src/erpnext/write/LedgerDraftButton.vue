@@ -2,8 +2,7 @@
 // 退货、冲应付：用 ERPNext 自带的“从原单生成”存一张草稿（原单、货品、数量、仓库都带好），接着在它自带的页面改数量、提交，不另写表单。
 // 只在自带页面和这里同一网址时给：不同网址要再登录一次，那种外跳所有者 12-02 已清退。
 import { computed, ref } from 'vue'
-import { useCall, useList } from 'frappe-ui'
-import UiButton from '@/components/ui/UiButton.vue'
+import { Button, useCall, useList } from 'frappe-ui'
 import { deskDocument, deskInSite } from '../documents'
 import { newConfirmKey, pageApply, refusalText, writeReady } from './gate'
 
@@ -11,7 +10,6 @@ const props = defineProps<{
   label: string; from: { doctype: string; name: string }; target: string
   /** 已存过的草稿怎么认：点第二次接着办那一张，不再生成。 */
   draft: Record<string, unknown>
-  values?: Record<string, unknown>
 }>()
 const usable = deskInSite && writeReady.value
 const allowed = useCall<{ has_permission: boolean }, { doctype: string; docname: string; perm_type: string }>({
@@ -33,7 +31,7 @@ async function open() {
     if (!drafts.error && !drafts.data?.length) {
       const key = newConfirmKey()
       await pageApply({ key, actions: [
-        { op: 'create', ref: 'draft', key, doctype: props.target, from: props.from, submit: false, ...(props.values && { doc: props.values }) },
+        { op: 'create', ref: 'draft', key, doctype: props.target, from: props.from, submit: false },
         { op: 'comment', doctype: props.target, name: '$draft', note: `从原单带出的${props.label}草稿` },
       ] }, false)
       await drafts.reload()
@@ -49,7 +47,7 @@ async function open() {
 </script>
 
 <template>
-  <UiButton v-if="shown" :disabled="busy" @click="open">{{ busy ? '正在带出原单…' : label }}</UiButton>
+  <Button v-if="shown" variant="outline" size="md" :disabled="busy" @click="open">{{ busy ? '正在带出原单…' : label }}</Button>
   <p v-if="problem" class="write-panel__error" role="alert">{{ problem }}</p>
 </template>
 

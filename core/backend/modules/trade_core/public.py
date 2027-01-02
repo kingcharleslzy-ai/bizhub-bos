@@ -378,18 +378,20 @@ __all__ = [
 
 
 __all__ += ["PROCESSING_OPERATIONS", "processing_output_state"]
-from .tax_invoice_effectiveness import tax_invoice_is_effective
-from .statement_reconciliation import compare_statement_sheet, parse_statement_number
+from .statement_reconciliation import compare_statement_sheet, parse_statement_number, statement_sum_matches
 
 
 def __getattr__(name):
+    if name in {"deduct", "hang_originals", "record_returns"}:
+        from . import native_returns
+        return getattr(native_returns, name)
     if name in {"Movement", "NativeAction", "record_movement"}:
         from . import native_fulfillment
         return getattr(native_fulfillment, name)
-    if name in {"AS_ASKED", "NOT_BOOKED", "NeedsAnswer", "ROUNDING_TAIL", "book", "carry_out", "filled", "ledger_party", "record_waybill", "refused", "structure_movement_party"}:
+    if name in {"AS_ASKED", "NOT_BOOKED", "NeedsAnswer", "Prepared", "ROUNDING_TAIL", "asked_goods", "at_party", "book", "carry_out", "companion_goods", "filled", "goods_of", "ledger_party", "record_waybill", "refused", "structure_movement_party"}:
         from . import native_direct
         return getattr(native_direct, name)
     raise AttributeError(name)
 
 
-__all__ += ["AS_ASKED", "Movement", "NOT_BOOKED", "NativeAction", "NeedsAnswer", "ROUNDING_TAIL", "book", "carry_out", "filled", "ledger_party", "refused", "record_movement", "record_waybill", "structure_movement_party", "tax_invoice_is_effective"]
+__all__ += ["AS_ASKED", "Movement", "NOT_BOOKED", "NativeAction", "NeedsAnswer", "Prepared", "ROUNDING_TAIL", "asked_goods", "at_party", "book", "carry_out", "companion_goods", "deduct", "filled", "goods_of", "hang_originals", "ledger_party", "refused", "record_movement", "record_returns", "record_waybill", "structure_movement_party"]

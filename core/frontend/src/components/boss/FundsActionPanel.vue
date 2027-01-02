@@ -6,16 +6,16 @@ import UiDateField from '@/components/ui/UiDateField.vue'
 // 一律先预览（后端当场重读科目、流水和原单给出将要办的事和指纹），本人看过再确认；确认时带回指纹，
 // 中间有变化后端回 409，这里重新预览请本人再核一遍，绝不跳过预览直接写。手机上没有这个入口（写账门禁 writeReady）。
 import { computed, ref, watch } from 'vue'
-import { useList } from 'frappe-ui'
-import UiButton from '@/components/ui/UiButton.vue'
+import { Button, Combobox, useList } from 'frappe-ui'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import { applyFunds, previewFunds, type FundsAction } from '@/api'
 import { writeReady } from '@/erpnext/write/gate'
 import { erpnextBoot } from '@/erpnext/session'
-import { authEpoch, hasPermission } from '@/stores/auth'
+import { hasPermission } from '@/stores/auth'
 import { originWarehouseLabel } from '@/erpnext/numberOrigin'
 import { formatDecimalMoney as money, sayCurrency } from '@/utils/salesDisplay'
 import { maskMoneyText } from '@/privacyMask'
+import { returnFocus } from '@/utils/returnFocus'
 
 const emit = defineEmits<{ done: [] }>()
 // 预览里的金额照后端十进制原值写全（超过两位小数不四舍五入），本人确认的就是要写进账的那个数。
@@ -30,7 +30,6 @@ const canWrite = computed(() => writeReady.value && hasPermission('sales.write')
 
 const action = ref<FundsAction | ''>('')
 const company = computed(() => erpnextBoot.value?.default_company || '')
-const scope = () => [location.host, erpnextBoot.value?.user, authEpoch.value, company.value]
 
 // 候选从本人账本直读（只列能办的：未核的支出流水、费用明细科目、未清算的内部划转单），点开对应办理才读。
 const transactions = useList<{ name: string; date: string; bank_account: string; withdrawal: number; deposit: number; unallocated_amount: number; currency: string; description?: string; reference_number?: string }>({
@@ -38,19 +37,16 @@ const transactions = useList<{ name: string; date: string; bank_account: string;
   fields: ['name', 'date', 'bank_account', 'withdrawal', 'deposit', 'unallocated_amount', 'currency', 'description', 'reference_number'],
   filters: () => ({ company: company.value, docstatus: 1, status: ['in', ['Pending', 'Unreconciled']] }),
   orderBy: 'date desc, name desc', limit: 100, immediate: false,
-  cacheKey: ['funds-transactions', ...scope()],
 })
 const feeAccounts = useList<{ name: string; account_name: string }>({
   doctype: 'Account', fields: ['name', 'account_name'],
   filters: () => ({ company: company.value, root_type: 'Expense', is_group: 0, disabled: 0 }),
   orderBy: 'account_name asc', limit: 300, immediate: false,
-  cacheKey: ['funds-fee-accounts', ...scope()],
 })
 const transfers = useList<{ name: string; posting_date: string; paid_from: string; paid_to: string; paid_amount: number; paid_from_account_currency: string }>({
   doctype: 'Payment Entry', fields: ['name', 'posting_date', 'paid_from', 'paid_to', 'paid_amount', 'paid_from_account_currency'],
   filters: () => ({ company: company.value, docstatus: 1, payment_type: 'Internal Transfer', clearance_date: ['is', 'not set'] }),
   orderBy: 'posting_date desc, name desc', limit: 100, immediate: false,
-  cacheKey: ['funds-transfers', ...scope()],
 })
 
 const bankTransaction = ref('')
@@ -142,40 +138,32 @@ const titles: Record<FundsAction, string> = { fee: '记一笔手续费', transfe
 
 <template>
   <div v-if="canWrite" class="funds-actions">
-    <UiButton @click="open('fee')">记一笔手续费</UiButton>
-    <UiButton @click="open('transfer')">核内部划转</UiButton>
+    <Button variant="outline" size="md" @click="open('fee')">记一笔手续费</Button>
+    <Button variant="outline" size="md" @click="open('transfer')">核内部划转</Button>
   </div>
   <UiDetailPanel v-if="action" open :title="titles[action]" @close="!busy && (action = '')">
     <section class="funds-form">
       <template v-if="action === 'fee'">
         <label>资金支出流水
-          <select v-model="bankTransaction" :disabled="busy">
-            <option value="">{{ transactions.loading ? '正在读…' : withdrawals.length ? '选一条' : '没有未核的支出流水' }}</option>
-            <option v-for="row in withdrawals" :key="row.name" :value="row.name">{{ txLabel(row) }}</option>
-          </select>
+          <Combobox trigger="button" @update:open="returnFocus" size="md" variant="outline" :model-value="bankTransaction || null" :disabled="busy" empty-text="没有这条流水"
+            :placeholder="transactions.loading ? '正在读…' : withdrawals.length ? '选一条' : '没有未核的支出流水'"
+            :options="withdrawals.map((row) => ({ value: row.name, label: txLabel(row) }))" @update:model-value="bankTransaction = String($event || '')" />
         </label>
         <label>手续费科目
-          <select v-model="feeAccount" :disabled="busy">
-            <option value="">{{ feeAccounts.loading ? '正在读…' : '选一个' }}</option>
-            <option v-for="row in feeAccounts.data || []" :key="row.name" :value="row.name">{{ row.account_name || originWarehouseLabel(row.name) }}</option>
-          </select>
+          <Combobox trigger="button" @update:open="returnFocus" size="md" variant="outline" :model-value="feeAccount || null" :disabled="busy" :placeholder="feeAccounts.loading ? '正在读…' : '选一个'" empty-text="没有这个科目"
+            :options="(feeAccounts.data || []).map((row) => ({ value: row.name, label: row.account_name || originWarehouseLabel(row.name) }))" @update:model-value="feeAccount = String($event || '')" />
         </label>
         <label>过账日期（不填按扣款日）<UiDateField v-model="postingDate" :disabled="busy" /></label>
       </template>
       <template v-else>
         <label>内部划转付款单
-          <select v-model="paymentEntry" :disabled="busy">
-            <option value="">{{ transfers.loading ? '正在读…' : (transfers.data || []).length ? '选一张' : '没有待核的内部划转' }}</option>
-            <option v-for="row in transfers.data || []" :key="row.name" :value="row.name">
-              {{ [row.posting_date, `${originWarehouseLabel(row.paid_from)} → ${originWarehouseLabel(row.paid_to)}`, money(Number(row.paid_amount)) + ' ' + sayCurrency(row.paid_from_account_currency)].join(' · ') }}
-            </option>
-          </select>
+          <Combobox trigger="button" @update:open="returnFocus" size="md" variant="outline" :model-value="paymentEntry || null" :disabled="busy" empty-text="没有这张"
+            :placeholder="transfers.loading ? '正在读…' : (transfers.data || []).length ? '选一张' : '没有待核的内部划转'" @update:model-value="paymentEntry = String($event || '')"
+            :options="(transfers.data || []).map((row) => ({ value: row.name, label: [row.posting_date, `${originWarehouseLabel(row.paid_from)} → ${originWarehouseLabel(row.paid_to)}`, money(Number(row.paid_amount)) + ' ' + sayCurrency(row.paid_from_account_currency)].join(' · ') }))" />
         </label>
         <label v-for="(side, index) in ['付出方流水', '收到方流水']" :key="side">{{ side }}
-          <select v-model="sideTransactions[index]" :disabled="busy">
-            <option value="">不选（这侧已核或还没到）</option>
-            <option v-for="row in transactions.data || []" :key="row.name" :value="row.name">{{ txLabel(row) }}</option>
-          </select>
+          <Combobox trigger="button" @update:open="returnFocus" size="md" variant="outline" :model-value="sideTransactions[index]" :disabled="busy" placeholder="不选（这侧已核或还没到）" empty-text="没有这条流水"
+            :options="[{ value: '', label: '不选（这侧已核或还没到）' }, ...(transactions.data || []).map((row) => ({ value: row.name, label: txLabel(row) }))]" @update:model-value="sideTransactions[index] = String($event || '')" />
         </label>
       </template>
       <p v-if="transactions.error || feeAccounts.error || transfers.error" class="funds-error" role="alert">候选没读到，请关掉再打开。</p>
@@ -221,10 +209,10 @@ const titles: Record<FundsAction, string> = { fee: '记一笔手续费', transfe
     <p v-if="error" class="funds-error" role="alert">{{ error }}</p>
 
     <div class="funds-buttons">
-      <UiButton v-if="!preview" variant="primary" :disabled="busy || !ready" @click="runPreview">{{ busy ? '正在核…' : '预览' }}</UiButton>
+      <Button v-if="!preview" variant="solid" size="md" :disabled="busy || !ready" @click="runPreview">{{ busy ? '正在核…' : '预览' }}</Button>
       <template v-else>
-        <UiButton variant="primary" :disabled="busy || !confirmable" @click="confirm">{{ busy ? '正在办…' : '确认办理' }}</UiButton>
-        <UiButton :disabled="busy" @click="reset">返回修改</UiButton>
+        <Button variant="solid" size="md" :disabled="busy || !confirmable" @click="confirm">{{ busy ? '正在办…' : '确认办理' }}</Button>
+        <Button variant="outline" size="md" :disabled="busy" @click="reset">返回修改</Button>
       </template>
     </div>
   </UiDetailPanel>
@@ -234,7 +222,6 @@ const titles: Record<FundsAction, string> = { fee: '记一笔手续费', transfe
 .funds-actions { display: flex; flex-wrap: wrap; gap: var(--ds-space-2); }
 .funds-form { display: grid; gap: var(--ds-space-3); }
 .funds-form label { display: grid; gap: var(--ds-space-1); color: var(--ds-secondary); font-size: var(--ds-fs-caption); }
-.funds-form select, .funds-form input { box-sizing: border-box; width: 100%; min-width: 0; min-height: 34px; padding: 0 var(--ds-space-2); border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; font-size: var(--ds-fs-body); }
 .funds-preview { display: grid; gap: var(--ds-space-2); padding: var(--ds-space-3); border-radius: var(--ds-radius); background: var(--ds-card-soft); }
 .funds-preview dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--ds-space-1) var(--ds-space-3); margin: 0; font-size: var(--ds-fs-caption); }
 .funds-preview dt { color: var(--ds-muted); }

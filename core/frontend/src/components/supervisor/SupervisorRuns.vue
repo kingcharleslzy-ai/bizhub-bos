@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 唯一总管窗口的“在办”：本人交给总管团队在后台办的事（进行中、已完成），点“对话”回到对话流。
-import UiTag from '@/components/ui/UiTag.vue'
+import { Badge, Button } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import type { TagMeaning } from '@/components/ui/tagMeaning'
 import { BEIJING_TIME_ZONE } from '@bizhub-shared/snapshotFreshness'
 import { useSupervisorStore } from '@/composables/useSupervisorStore'
@@ -40,13 +41,13 @@ const plain = (text: string) => sayDuty(text).replace(/[#*_`>|]/g, '').replace(/
   <div class="sv-runs">
     <p v-if="runsState === 'loading' && !runs.length" class="sv-runs__muted">正在读取…</p>
     <p v-else-if="runsState === 'error'" class="sv-runs__muted">
-      在办的事暂时没读到。<button type="button" class="sv-runs__link" @click="store.loadRuns()">再读一次</button>
+      在办的事暂时没读到。<Button variant="ghost" size="xs" @click="store.loadRuns()">再读一次</Button>
     </p>
     <p v-else-if="!runs.length" class="sv-runs__muted">现在没有在办的事。</p>
     <ul v-if="runs.length" class="sv-runs__list">
       <li v-for="run in runs" :key="run.run_id" class="sv-runs__item">
         <div class="sv-runs__head">
-          <UiTag :meaning="statusOf(run.status).meaning">{{ statusOf(run.status).text }}</UiTag>
+          <Badge :theme="tagTheme[statusOf(run.status).meaning]">{{ statusOf(run.status).text }}</Badge>
           <time class="sv-runs__time">{{ when(run.created_at) }}</time>
         </div>
         <strong class="sv-runs__title">{{ run.input || '交给总管的事' }}</strong>
@@ -59,7 +60,6 @@ const plain = (text: string) => sayDuty(text).replace(/[#*_`>|]/g, '').replace(/
 <style scoped>
 .sv-runs { display: grid; gap: var(--ds-space-2); min-width: 0; }
 .sv-runs__muted { margin: 0; padding: var(--ds-space-4) 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); text-align: center; }
-.sv-runs__link { margin-left: 4px; padding: 0; border: 0; background: none; color: var(--ds-link); font: inherit; text-decoration: underline; cursor: pointer; }
 .sv-runs__list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
 .sv-runs__item { display: grid; gap: 4px; min-width: 0; padding: var(--ds-space-3) 0; border-bottom: 1px solid var(--ds-line); }
 .sv-runs__item:last-child { border-bottom: 0; }

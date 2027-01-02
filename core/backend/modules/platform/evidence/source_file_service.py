@@ -256,14 +256,18 @@ def _render_workbook_text(path: Path, *, filename: str, sheet: str | None = None
     for sname, rows in val_sheets.items():
         frows, max_col, nonempty = (fml_sheets.get(sname) or ()), max(map(len, rows), default=0), []
         total_rows, total_cells = total_rows + len(rows), total_cells + len(rows) * max_col
+        unverified = False
         for r_idx, row in enumerate(rows, 1):
             frow = frows[r_idx - 1] if r_idx - 1 < len(frows) else ()
+            unverified |= any(isinstance(v, str) and v.startswith("=") and (i >= len(row) or row[i] in (None, "")) for i, v in enumerate(frow))
             cells = [(c_idx, ct) for c_idx in range(max(len(row), len(frow)))
                      if (ct := _fmt_wb_cell(row[c_idx] if c_idx < len(row) else None, frow[c_idx] if c_idx < len(frow) else None))]
             if cells:
                 parts = [f"{get_column_letter(c + 1)}:{t}" for c, t in cells if c < WORKBOOK_WINDOW_MAX_COLUMNS]
                 nonempty.append((r_idx, f"第{r_idx}行: " + " | ".join(parts), len(cells) - len(parts)))
         shapes.append({"name": sname, "rows": len(rows), "columns": max_col, "nonempty_rows": len(nonempty)})
+        if unverified:
+            shapes[-1]["unverified_formula"] = True
         indexed[sname] = nonempty
     roster, parser = "、".join(f"{s['name']}({s['rows']}行/非空{s['nonempty_rows']}行)" for s in shapes), ("openpyxl" if is_ooxml else "xlrd")
     if windowed:

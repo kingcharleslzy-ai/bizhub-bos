@@ -63,6 +63,8 @@ class AttentionRule:
     # 所有者对这类事项定过的“查不到就先挂着”的原话：值班台查不到时按它 finish shelved，不再逐件问所有者。
     duty_standing_hold: str = ""
     auto_close_progress_reminder: bool = False
+    # 规则直接生成的关注最多等几天，到期没自己好就转成异常（所有者 12-31）；0 用统一的 ``watch_days``。等什么就是 ``close_hint_zh``。
+    watch_days: int = 0
 
 
 def rule_catalog(
@@ -91,6 +93,8 @@ def rule_catalog(
     unknown = set(behavior or {}) - {key.split(".")[2] for key in rules}
     if unknown:
         raise ValueError(f"attention_rule_behavior_without_catalog:{sorted(unknown)}")
+    if vague := sorted(key for key, rule in rules.items() if rule.native_kind == "关注" and not (rule.close_hint_zh or rule.duty_case_hint)):
+        raise ValueError(f"attention_watch_rule_without_close_hint:{vague}")
     return rules
 
 
@@ -308,7 +312,7 @@ _PLATFORM_DEFAULTS = {
     "open_mail_review_statuses": (),
     "read_module_permissions": {
         "wechat": "messages.review", "message_platform": "messages.review", "source_ingress": "messages.review",
-        "platform": "messages.review", "system": "alerts.read", "ops": "operations.read", "procurement": "procurement.read",
+        "platform": "messages.review", "office-sync": "messages.review", "system": "alerts.read", "ops": "operations.read", "procurement": "procurement.read",
     },
 }
 

@@ -3,16 +3,14 @@
 import re
 from unicodedata import normalize
 
-from backend.kernel.runtime.public import find_waybills, fold_waybill_text, is_preview_only
+from backend.kernel.runtime.public import find_waybills, fold_waybill_text
 from backend.modules.inventory.public.erpnext import DELIVERY_LOGISTICS_PREFIX, delivery_instructions, waybill_numbers
 from backend.modules.platform.evidence.public import BusinessEditError, DatasetSpec
 from backend.modules.platform.operations.public import ErpClient, LedgerError, resolve_prior_name
-from backend.schemas.source_trace import BusinessEditImpactOut
 
 from .erpnext_ledger import Ledger
 
 DOCTYPE = "Delivery Note"
-LINE_DOCTYPE = "Delivery Note Item"
 SHIPMENT_NO = "bizhub_customer_shipment_no"
 REQUIREMENT = "logistics_requirement"
 ORDER_LINES = "order_lines"
@@ -109,8 +107,7 @@ async def late_waybill_actions(rows, *, tracking_no, logistics_requirement):
             values, note = {"instructions": delivery_instructions(row.get("instructions"), requirement)}, f"后到的消息补物流要求 {requirement}"
         else:
             continue
-        actions += [{"op": "edit", "doctype": doctype, "name": row["name"], "expected_modified": row["modified"], "values": values},
-                    {"op": "comment", "doctype": doctype, "name": row["name"], "note": note}]
+        actions.append({"op": "change", "doctype": doctype, "name": row["name"], "expected_modified": row["modified"], "values": values, "note": note})
     return actions, ""
 
 
@@ -260,90 +257,24 @@ def _at_target(doc, patch):
         return False
 
 
-async def _link_order_lines(ledger, doc, patch, *, reason, actor):
-    """已提交发货单（含已开销售单的）补挂原订单行：扩展包只补关联栏，再按原生办法重算订单已发、已开票和状态。
-
-    为什么：读单漏挂订单行时，原生只能把下游销售单和发货单都作废重开（库存流水、收款和税票挂接全部重做），
-    现有更正又不收订单行，值班台每轮核清了也办不了、只能反复交开发（所有者 12-07 催办）。
-    """
-    lines = normalize_order_lines(patch[ORDER_LINES])
-    missing = set(lines) - {line["name"] for line in doc.get("items", ())}
-    if missing:
-        raise BusinessEditError(f"发货单 {doc['name']} 找不到明细行 {'、'.join(sorted(missing))}，请核对原单和行号",
-                                code="delivery_note_line_missing")
-    try:
-        await ledger._run([{"op": "link_order_lines", "doctype": DOCTYPE, "name": doc["name"],
-                            "customer": doc["customer"], "lines": lines, "note": f"{actor}：{reason}"}])
-    except LedgerError as exc:
-        raise BusinessEditError(str(exc), code="delivery_order_link_rejected") from exc
-
-
-async def _require_after_submit(erp, doctype, fields):
-    meta = await erp.doctype_meta(doctype)
-    allowed = {field["fieldname"] for field in meta["fields"] if field.get("allow_on_submit") in (1, "1")}
-    for field in fields:
-        if field not in allowed:
-            raise BusinessEditError(f"当前账本的{LABELS.get(field, '说明')}栏提交后不能补，请交人核对",
-                                    code="delivery_note_field_locked")
-
-
-async def _edit(db, ref, patch, *, reason, actor):
+async def _delivery_patch(ref, patch):
     ledger = Ledger.open()
     try:
         doc = await _delivery_note(ledger, ref)
         if doc is None:
             raise BusinessEditError("找不到这张有效的销售发货单，请核对单号和单据状态")
-        if ORDER_LINES in patch:
-            await _link_order_lines(ledger, doc, patch, reason=reason, actor=actor)
-            if is_preview_only():
-                return BusinessEditImpactOut(
-                    level="info", code="delivery_order_link",
-                    message="将给 " + "、".join(f"发货行 {line} 挂订单行 {detail}" for line, detail
-                                              in normalize_order_lines(patch[ORDER_LINES]).items())
-                            + "；已开的销售单同行一起补挂，订单已发和开票进度按原生重算",
-                )
-            current = await _delivery_note(ledger, ref)
-            if current is None or not _order_lines_at_target(current, patch):
-                raise BusinessEditError("补挂订单行后回读对不上，请核对发货单现值", code="delivery_note_readback_mismatch")
-            # 为什么：“发货挂不上订单行”的复核待办只在这里重核才会关（以前只有所有者点“处理”时顺带核一次），
-            # 补挂完不重核，值班台交结果时来源还开着，又只能交开发。
-            from backend.modules.inventory.public.erpnext import sync_inventory_review_todos
-
-            await sync_inventory_review_todos(db, module="sales")
-            if set(patch) == {ORDER_LINES}:
-                return
-            doc = current
         headers, lines = _changes(doc, patch)
-        erp = ledger.erp
-        if headers:
-            await _require_after_submit(erp, DOCTYPE, headers)
-        if lines:
-            await _require_after_submit(erp, LINE_DOCTYPE, (SHIPMENT_NO,))
-        if (headers or lines) and not doc.get("modified"):
-            raise BusinessEditError("发货单缺少更新时间，请重新读取原单")
-        if is_preview_only():
-            planned = [f"物流要求 {normalize_logistics_requirement(patch[REQUIREMENT])}"
-                       if field == "instructions"
-                       else f"{LABELS[field]} {value}" for field, value in headers.items()]
-            planned.extend(f"明细行 {line} 的客户发货编号 {value}" for line, value in lines.items())
-            return BusinessEditImpactOut(
-                level="info", code="delivery_note_number_fill",
-                message="将补写 " + "、".join(planned) if planned else "这些编号已齐，无需补写",
-            )
-        if not headers and not lines:
-            return
-        # 原生保存按原单 modified 核对并发。明细仍随父单一起保存，保留全量原行及顺序。
-        if lines:
-            headers["items"] = [{**line, SHIPMENT_NO: lines[line["name"]]} if line["name"] in lines else line
-                                for line in doc["items"]]
-        await erp.update(DOCTYPE, doc["name"], {**headers, "modified": doc["modified"]})
-        # 改前改后 ERPNext 保存时自己记修改记录；谁、为什么补的写进这张单的评论。
-        await erp.production_reason(DOCTYPE, doc["name"], f"{actor} 补发货编号或物流要求：{reason}", preview=False)
-        current = await _delivery_note(ledger, ref)
-        if current is None or current["name"] != doc["name"] or not _at_target(current, patch):
-            raise BusinessEditError("补号后回读对不上，请核对发货单现值", code="delivery_note_readback_mismatch")
+        return {"fields": headers, "rows": [{"row": name, SHIPMENT_NO: value} for name, value in lines.items()],
+                **({ORDER_LINES: normalize_order_lines(patch[ORDER_LINES])} if ORDER_LINES in patch else {})}
     finally:
         await ledger.close()
+
+
+async def _after_delivery(db, ref, patch):
+    if ORDER_LINES in patch:
+        from backend.modules.inventory.public.erpnext import sync_inventory_review_todos
+
+        await sync_inventory_review_todos(db, module="sales")
 
 
 async def _replay(db, ref, patch, *, reason, actor):
@@ -360,7 +291,8 @@ def delivery_note_dataset():
     return DatasetSpec(
         key="sales_money.delivery_note", rows=reader, row_prefix=reader.table, ref_rows=True,
         allowed_fields=frozenset(FIELDS), field_kinds=FIELDS, field_labels_zh=LABELS,
-        patch_mapping_fields=frozenset({SHIPMENT_NO, ORDER_LINES}), owner_edit=_edit, owner_replay=_replay,
+        patch_mapping_fields=frozenset({SHIPMENT_NO, ORDER_LINES}), document_type=DOCTYPE, document_patch=_delivery_patch,
+        after_change=_after_delivery, owner_replay=_replay,
         label_zh="已提交的销售发货单", write_permissions=("sales.write",),
         risk_label="只补原发货单的空号、物流要求和漏挂的订单行，已有不同的交人核对。物流按发货单运单号关联现有运单记录。"
                    "补挂订单行不动库存和金额，已开的销售单同行一起补挂，订单已发、开票进度和状态按原生重算。",
@@ -422,20 +354,12 @@ class SeparateDeliveryReader:
             await ledger.close()
 
 
-async def _confirm_delivery(db, ref, patch, *, reason, actor):
-    confirmation = normalize_delivery_confirmation(patch.get(CONFIRMATION))
-    ledger = Ledger.open()
-    try:
-        await ledger._run([{"op": "confirm_separate_delivery", "doctype": DOCTYPE, "name": ref,
-                            "company": ledger.config.company, "confirmation": confirmation,
-                            "actor": actor, "reason": reason}])
-    finally:
-        await ledger.close()
-    if not is_preview_only() and not await _confirmed_delivery(db, ref, patch, reason=reason, actor=actor):
+async def _after_confirmation(db, ref, patch):
+    if not await _confirmed_delivery(db, ref, patch):
         raise BusinessEditError("独立发货提交后，原单或确认依据回读不一致，请核对单据")
 
 
-async def _confirmed_delivery(db, ref, patch, *, reason, actor):
+async def _confirmed_delivery(db, ref, patch, **_):
     row = await SeparateDeliveryReader()(db, ref, fresh=True)
     return bool(row and row[CONFIRMATION] and row[CONFIRMATION] == patch.get(CONFIRMATION))
 
@@ -445,7 +369,7 @@ def separate_delivery_dataset():
     return DatasetSpec(
         key="sales_money.separate_delivery", rows=reader, row_prefix=reader.table, ref_rows=True,
         allowed_fields=frozenset({CONFIRMATION}), field_kinds={CONFIRMATION: "text"},
-        field_labels_zh={CONFIRMATION: "第二笔独立发货依据"}, owner_edit=_confirm_delivery,
+        field_labels_zh={CONFIRMATION: "第二笔独立发货依据"}, document_type=DOCTYPE, after_change=_after_confirmation,
         owner_replay=_confirmed_delivery, label_zh="确认同日同量的第二笔发货", write_permissions=("sales.write",),
         risk_label="确认后提交这张草稿并独立出库。",
         agent_hint="先从第二笔订单或运单保存原生发货草稿，行号填草稿单号。独立依据填 original 原发货单、"

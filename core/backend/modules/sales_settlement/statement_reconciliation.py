@@ -13,6 +13,13 @@ from backend.modules.master_data.public import normalize_identity
 from backend.modules.trade_core.public import compare_statement_sheet, parse_statement_number as _number
 
 
+_OPTIONAL_COLUMNS = {
+    "number": ("单号", "单据号", "单据编号", "单据号码", "送货单号", "发货单号", "出货单号", "出库单号", "销售单号", "入库单号", "收货单号", "采购单号", "订单号", "订单编号", "凭证号", "编号"),
+    "item": ("品名", "货品", "货品名称", "商品", "商品名称", "产品", "产品名称", "物料名称", "名称", "品名规格", "摘要"),
+    "received": ("已收", "已收款", "已收金额", "收款", "收款金额", "回款", "回款金额", "已付", "已付款", "已付金额", "付款", "付款金额", "本期已收", "本期已付"),
+}
+
+
 def _text(value):
     return "" if value is None else str(value).strip()
 
@@ -55,11 +62,17 @@ def read_statement_sheet(sheet, values, *, layouts, year, datemode=0):
     """Layout parameters identify columns; every supplied detail stays separate."""
     for layout in layouts:
         for header_index, header in enumerate(values[:10]):
-            columns = {key: next((i for i, cell in enumerate(header)
-                if normalize_identity(cell) in {normalize_identity(a) for a in aliases}), -1)
-                for key, aliases in layout["columns"].items()}
+            def column(aliases):
+                names = {normalize_identity(alias) for alias in aliases}
+                return next((i for i, cell in enumerate(header) if normalize_identity(cell) in names), -1)
+
+            columns = {key: column(aliases) for key, aliases in layout["columns"].items()}
             if any(columns.get(key, -1) < 0 for key in layout["required"]):
                 continue
+            # 旧版式只定规格、货款等列。漏掉单号、品名会把重述当两笔，也会把不同货的付款当重复。
+            for key, aliases in _OPTIONAL_COLUMNS.items():
+                if columns.get(key, -1) < 0:
+                    columns[key] = column(aliases)
             customer = sheet if layout.get("customer_from_sheet") else ""
             if not customer:
                 title = " ".join(_text(cell) for row in values[:header_index] for cell in row)
@@ -79,13 +92,21 @@ def read_statement_sheet(sheet, values, *, layouts, year, datemode=0):
                 if labels:
                     label = labels[0] if len(labels) == 1 else None
                     start, before, missing = (segment_start, prior_sum, prior_missing) if label == "小计" else (0, 0, 0)
-                    complete = label in {"小计", "累计", "合计"} and start < len(rows) and missing_amounts == missing
+                    complete = label in {"小计", "累计", "合计", "总计"} and start < len(rows) and missing_amounts == missing
                     summaries.append({"sheet": sheet, "row": offset, "label": label,
                         "detail_amount_sum": str(amount_sum - before) if complete else None,
                         "detail_first_row": rows[start]["row"] if start < len(rows) else None,
                         "detail_last_row": rows[-1]["row"] if start < len(rows) else None,
                         "amounts": [str(amount) for column in layout.get("summary_amount_columns", (columns["amount"],))
-                                    if column < len(row) and (amount := _number(row[column])) is not None]})
+                                    if column != columns["received"] and column < len(row) and (amount := _number(row[column])) is not None]})
+                    # 已收付和货款是两列独立合计，空列不用凑零，写了却读不出仍须待核。
+                    if _text(cell("received")):
+                        summary = summaries[-1]
+                        if not summary["amounts"] and not _text(cell("amount")) and not any("amount" in r["reported_fields"] for r in rows[start:]):
+                            summaries.pop()
+                        paid = _number(cell("received"))
+                        summaries.append({**summary, "column": "已收付", "amounts": [] if paid is None else [str(paid)],
+                            "detail_amount_sum": str(sum(Decimal(r["received"] or 0) for r in rows[start:])) if complete else None})
                     if label == "小计":
                         segment_start, prior_sum, prior_missing = len(rows), amount_sum, missing_amounts
                     continue
@@ -102,7 +123,7 @@ def read_statement_sheet(sheet, values, *, layouts, year, datemode=0):
                     missing_amounts += 1
                     continue
                 fact = {"sheet": sheet, "row": offset, "customer": customer, "date": observed_date,
-                        **{key: _text(cell(key)) for key in ("number", "item") if key in columns},
+                        "number": _text(cell("number")), "item": _text(cell("item")),
                         "spec": _text(cell("spec")), "payment_date": _date(cell("payment_date"), year=year, datemode=datemode)}
                 for key in ("quantity", "weight", "unit_price", "amount", "received", "balance"):
                     number = _statement_value(key, cell(key))
@@ -114,11 +135,11 @@ def read_statement_sheet(sheet, values, *, layouts, year, datemode=0):
                                                  if label in fact["spec"]), None)
                 fact["identity_spec"] = next((fact["spec"].replace(label, "").strip("()（） ")
                                               for label, _ in layout.get("treatment_labels", ()) if label in fact["spec"]), fact["spec"])
-                if not fact["spec"] and not fact["reported_fields"]:
+                if not fact["spec"] and not fact["reported_fields"] and not fact.get("number"):
                     continue
                 rows.append(fact)
                 if fact["amount"] is None:
-                    missing_amounts += 1
+                    missing_amounts += fact["received"] is None or "amount" in fact["reported_fields"]
                 else:
                     amount_sum += Decimal(fact["amount"])
             return {"customer": customer, "sheet": sheet, "rows": rows, "summaries": summaries,
@@ -144,81 +165,45 @@ async def _statement_shipments(db, statements, name_ids, *, policy, year):
     try:
         for party_id in sorted(party_ids):
             customer = await party_name(db, party_id)
-            deliveries = await inventory.shipment_lines(
-                start=start, end=end, customer=customer, origin_fields=True)
-            if not deliveries:
-                continue
-            codes = {row["item_code"] for row in deliveries}
-            shipment_names = {row["name"] for row in deliveries}
-            details = {row["detail_name"] for row in deliveries}
-            originals = await inventory.return_invoice_lines(
-                customer=customer, item_codes=codes, delivery_details=details)
-            delivered_back = await inventory.shipment_lines(
-                end=None, customer=customer, item_codes=codes, origin_fields=True, return_against=shipment_names)
-            invoice_names = {row["name"] for row in originals}
-            credited = await inventory.return_invoice_lines(
-                customer=customer, item_codes=codes, return_against=invoice_names) if invoice_names else []
-            physical_links = {row["detail_name"]: row.get("dn_detail") for row in delivered_back}
-            original_links = {row["detail_name"]: row["dn_detail"] for row in originals}
-            candidate_links = defaultdict(set)
-            original_by_delivery, credit_by_delivery = defaultdict(list), defaultdict(list)
-            for row in originals:
-                original_by_delivery[row["dn_detail"]].append(row)
-                candidate_links[row["name"], row["item_code"]].add(row["dn_detail"])
-            uncertain = set()
-            for row in credited:
-                detail = original_links.get(row.get("sales_invoice_item")) or physical_links.get(row.get("dn_detail"))
-                if detail:
-                    credit_by_delivery[detail].append(row)
-                else:
-                    uncertain.update(candidate_links[row["return_against"], row["item_code"]])
-            docs = {}
-            statement_reports_received = any(
-                "received" in line["reported_fields"] for statement in statements for line in statement["rows"]
-                if party_id in name_ids.get(normalize_identity(statement["customer"]), set()))
-            for row in deliveries:
-                detail = row["detail_name"]
+            received = any("received" in line["reported_fields"] for statement in statements for line in statement["rows"]
+                           if party_id in name_ids.get(normalize_identity(statement["customer"]), set()))
+            for row in await inventory.erp.read_method("bizhub_erp.return_credits.origins", company=inventory.config.company,
+                    customer=customer, start=str(start), before=str(end), payments=received):
                 key = return_origin.reference_key(reference := return_origin.native_reference(row))
-                billed = original_by_delivery[detail]
-                credits = credit_by_delivery[detail]
-                rates = {Decimal(str(line["rate"])) for line in billed}
                 grams = row["stock_uom"] in {"克", "Gram", "g"}
-                fact = {
-                    "id": key, "reference": reference, "customer_party_id": party_id, "customer_name": customer,
+                result[key] = {"id": key, "reference": reference, "customer_party_id": party_id, "customer_name": customer,
                     "business_date": row["posting_date"], "ship_date": row["posting_date"],
                     "spec": row["item_name"], "product_name": row["item_name"],
                     "quantity_num": (1 if row.get("batch_no") else None) if grams else row["stock_qty"],
                     "rough_detail_weight_g": row["stock_qty"] if grams else None,
-                    "unit_price": next(iter(rates)) if len(rates) == 1 else row.get("rate") if not rates else None,
-                    "net_receivable": sum(Decimal(str(line["amount"])) for line in [*billed, *credits])
-                                      if billed and detail not in uncertain else None,
-                }
-                if len(billed) == 1:
-                    name = billed[0]["name"]
-                    if name not in docs:
-                        docs[name] = await inventory.erp.get("Sales Invoice", name)
-                    invoice = docs[name]
-                    if len(invoice["items"]) == 1:
-                        fact["remaining_receivable"] = invoice["outstanding_amount"]
-                        if statement_reports_received:
-                            payments = await inventory.erp.list("Payment Entry", fields=[
-                                "posting_date", "`tabPayment Entry Reference`.allocated_amount as allocated_amount",
-                            ], filters=[["docstatus", "=", 1], ["company", "=", inventory.config.company],
-                                        ["party_type", "=", "Customer"], ["party", "=", customer],
-                                        ["Payment Entry Reference", "reference_doctype", "=", "Sales Invoice"],
-                                        ["Payment Entry Reference", "reference_name", "=", name]])
-                            fact["payment_allocations"] = [
-                                {"business_date": payment["posting_date"], "allocated_amount": payment["allocated_amount"]}
-                                for payment in payments]
-                result[key] = fact
+                    "net_receivable": row.get("net_receivable"),
+                    **{k: row[k] for k in ("unit_price", "remaining_receivable", "payment_allocations") if k in row}}
     finally:
         await inventory.close()
     return result
 
 
-async def read_customer_statement_context(db, *, payload, source_files=None):
-    """The reference Owner reads original rows and the existing settlement projection."""
+def _workbook_input(item):
+    return item["content"] if "content" in item else Path(item["path"])
+
+
+def statement_source(item, unread):
+    """两种对账都按编译时的指纹取原件。附件已变或失效时保留未核来源，不能用余额代替。"""
     from backend.modules.platform.evidence.public import load_workbook_sheets, read_source_file
+
+    try:
+        path = _workbook_input(item)
+        _, metadata = read_source_file(path, filename=item["filename"])
+        if metadata["sha256"] == item["sha256"]:
+            return metadata, *load_workbook_sheets(path, data_only=True)
+    except (OSError, ValueError):
+        pass
+    unread.append(f"{item['filename']} 无法重读或与原件不一致")
+    return {}, {}, 0
+
+
+async def read_customer_statement_context(db, *, payload, source_files=None, source_catalog=None, recheck=False):
+    """The reference Owner reads original rows and the existing settlement projection."""
     from .erpnext_ledger import Ledger
     from .policy import settlement_policy
 
@@ -226,21 +211,26 @@ async def read_customer_statement_context(db, *, payload, source_files=None):
         return payload.get("owner_context") or {}
     policy = settlement_policy()
     statements, files, unsupported, totals_sheets = [], [], [], []
+    # 同信可有多家的表。明确空选只看正文或截图，旧缺栏沿用原来的随单原件。
+    if "attachment_refs" in payload:
+        selected = {ref for ref in payload["attachment_refs"] if not ref.startswith("Communication:")}
+        source_files = [item for item in source_files if item.get("part_ref") in selected]
+        unsupported.extend(f"原件 {ref} 未随单核到明细" for ref in sorted(selected - {item["part_ref"] for item in source_files}))
     year = date.fromisoformat(payload["business_date"]).year
     for item in source_files:
         if Path(item["filename"]).suffix.lower() not in {".xls", ".xlsx", ".xlsm"}:
             unsupported.append(item["filename"])
             continue
-        _, metadata = read_source_file(Path(item["path"]), filename=item["filename"])
-        if metadata["sha256"] != item["sha256"]:
-            raise ValueError("statement_source_file_hash_changed")
-        totals = await policy.statement_totals_sheet(db, Path(item["path"])) if policy.statement_totals_sheet else None
+        metadata, sheets, datemode = statement_source(item, unsupported)
+        if not metadata:
+            continue
+        unsupported.extend(f"{item['filename']} / {s['name']} 公式未刷新" for s in metadata["sheets"] if s.get("unverified_formula"))
+        totals = await policy.statement_totals_sheet(db, _workbook_input(item)) if policy.statement_totals_sheet else None
         if totals:
             # 按总数核的客户对账单：不逐笔配，按货品合计和我方“按总数对账”的剩余未开比。
             totals_sheets.append({**totals, "filename": item["filename"]})
             files.append({key: metadata[key] for key in ("source_file_ref", "sha256", "filename", "size_bytes")})
             continue
-        sheets, datemode = load_workbook_sheets(Path(item["path"]), data_only=True)
         for name, rows in sheets.items():
             parsed = read_statement_sheet(name, rows, layouts=policy.statement_layouts, year=year, datemode=datemode)
             if parsed is None:
@@ -278,6 +268,12 @@ async def read_customer_statement_context(db, *, payload, source_files=None):
                             unsupported.append(title)
                 files.append({"source_file_ref": f"Communication:{name}", "filename": name,
                               "sha256": hashlib.sha256(content.encode()).hexdigest(), "size_bytes": len(content.encode())})
+    if not statements and not totals_sheets and not unsupported and "attachment_refs" in payload:
+        # 邮件原来只有正文、截图时，精简证据不含正文和图。不能把这个旧口径用于改空原表或失效的引用。
+        sources = (source_catalog or {}).values()
+        original_mail = not recheck and sources and all(s.get("msg_type") == "mail" and not s.get("attachment_refs") for s in sources)
+        if payload["attachment_refs"] or not (original_mail or any(s.get("source_text") or s.get("media_sha256s") for s in sources)):
+            unsupported.append("没有可核的明细，请核实所选原件")
     results = await _detail_statement_results(db, statements, policy, year) if statements else []
     details = []
     for result in results:
@@ -344,7 +340,7 @@ _TOTALS_ROWS_SHOWN = 40
 
 async def _totals_statement_context(sheets, payload, policy):
     """客户按总数对账的对账单：每个货品表上可开票的合计，和我方“按总数对账”截到对账日的剩余未开比；
-    差多少、表上是哪几行（运单号、收货日、克数）交值班台，为什么差由读单按最可能的写备注。不改钱账。"""
+    差多少、表上是哪几行（运单号、收货日、克数）交值班台，查到是哪一批再记。不改钱账。"""
     from .erpnext_ledger import Ledger
 
     as_of = date.fromisoformat(payload["business_date"])
@@ -383,7 +379,7 @@ async def _totals_statement_context(sheets, payload, policy):
                 "detail": f"{customer}对账单按总数核（截至 {as_of.isoformat()}）：" + "；".join(
                     f"{item['product']} 表上可开 {item['statement_billable']}、我方未开 {item['our_unbilled']}、"
                     f"差 {item['difference']}" for item in differing)
-                    + "。差在哪几行见核对结果里表上的行（运单号、收货日、克数），为什么差请按最可能的写备注；不自动改钱账。",
+                    + "。核对结果里有表上每一行（运单号、收货日、克数），请逐行查出差在哪张收货单、哪一批、差几克，再问老板；差额不自己抹平，不自动改钱账。",
                 "source_refs": payload.get("source_refs", []),
                 "observed_value": {"customers": [{"customer": customer, "products": [
                     {key: item[key] for key in ("product", "statement_billable", "our_unbilled", "difference")}

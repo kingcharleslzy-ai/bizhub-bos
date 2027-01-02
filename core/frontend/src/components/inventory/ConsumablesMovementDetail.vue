@@ -3,9 +3,8 @@ import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { computed } from 'vue'
 import UiSourceTag from '@/components/ui/UiSourceTag.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
-import { useDoc } from 'frappe-ui'
+import { Badge, useDoc } from 'frappe-ui'
 import { humanRemarks, sayDay } from '@/erpnext/documents'
 import { useDocumentSourceOrigin } from '@/erpnext/sourceOrigin'
 import { fmtNumber, sayUom } from '@/utils/salesDisplay'
@@ -43,7 +42,7 @@ const remarks = computed(() => humanRemarks(doc.doc?.remarks))
   <ReadBlock :reads="{ data: doc.doc, error: doc.error, loading: doc.loading, reload: doc.reload }" label="流水原单">
     <section v-if="doc.doc" class="inventory-detail-section">
       <p class="consumables-detail-tags">
-        <UiTag :meaning="movement.actual_qty > 0 ? 'done' : 'plan'">{{ doc.doc.stock_entry_type || '盘点' }}</UiTag>
+        <Badge :theme="movement.actual_qty > 0 ? 'green' : 'blue'">{{ doc.doc.stock_entry_type || '盘点' }}</Badge>
         <UiSourceTag :origin="sourceOrigin" />
       </p>
       <dl class="inv-detail-grid">

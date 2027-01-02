@@ -110,6 +110,7 @@ async def preview_work_item_action_route(
         with intake_as_person():
             return await preview_work_item_action(
                 db, item_key=payload.item_key, action_id=payload.action_id, note=payload.note, edits=payload.edits,
+                expected_modified=payload.expected_modified or "",
             )
     except WorkItemActionError as exc:
         raise HTTPException(status_code=409 if exc.code.endswith(("not_open", "mismatch")) else 400,
@@ -394,11 +395,10 @@ async def _attach(request: Request, claims, apply: bool):
         async def plan():
             result = await einvoice_intake.intake_preview(erp, company=settings.erpnext_company, files=files)
             # 整批都得是这张已记税票的同票原件：夹带需补件、拒收或重复的文件整批不收，免得把没确认的材料挂上去。
-            if (result["needs_supplement"] or result["duplicate_files"] or len(result["tickets"]) != 1
-                    or result["tickets"][0].get("vat_invoice") != vat_invoice
-                    or result["tickets"][0]["status"] != "recorded"):
+            ticket = next((t for t in result["tickets"] if t.get("vat_invoice") == vat_invoice and t["status"] == "recorded"), None)
+            if not ticket or len(ticket["carriers"]) != len(files):
                 raise HTTPException(409, "这批文件不全是这张已记税票的同票原件，不能补挂")
-            return {"vat_invoice": vat_invoice, "files": sorted(c["sha256"] for c in result["tickets"][0]["carriers"])}
+            return {"vat_invoice": vat_invoice, "files": sorted(c["sha256"] for c in ticket["carriers"])}
 
         async def execute(preview):
             import hashlib
@@ -436,18 +436,15 @@ async def _statement(request: Request, claims, apply: bool):
         form, files = await _form(request, fields={"bank_account", "currency", "expected_preview_hash"}, max_files=1)
         name, content = files[0]
 
-        async def plan():
+        async def plan(approved=None):
             try:
-                return await fund_statement_import.statement_preview(
+                return await fund_statement_import.statement(
                     erp, company=settings.erpnext_company, bank_account=str(form.get("bank_account") or ""),
-                    currency=str(form.get("currency") or ""), file_name=name, content=content)
+                    currency=str(form.get("currency") or ""), file_name=name, content=content, approved=approved)
             except TableRejected as exc:
                 raise HTTPException(422, str(exc)) from exc
-
-        async def execute(preview):
-            return await fund_statement_import.statement_apply(erp, preview, user=claims["erpnext_user"])
         return await _confirm(claims, apply=apply, expected=str(form.get("expected_preview_hash") or ""),
-                              plan=plan, execute=execute)
+                              plan=plan, execute=plan)
 
 
 @router.post("/funds/statement/preview")

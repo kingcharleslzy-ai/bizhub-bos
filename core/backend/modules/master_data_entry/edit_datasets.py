@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,7 +41,21 @@ _LABELS = {"display_name": "名称", "dimension": "量纲", "factor_to_base": "�
            "status": "状态", _MERGE_FIELD: "并进单位"}
 
 
+async def _check_unit(db, row_id, _original, patch):
+    if set(patch) != {_MERGE_FIELD}:
+        return []
+    try:
+        impact = await merge_unit_into(db, unit_id=int(row_id), target=patch[_MERGE_FIELD], reviewer="", note="")
+    except RuntimeError as exc:
+        return [_impact("block", "unit_merge_refused", str(exc))]
+    if "versions" in impact:
+        patch["_owner_expect"] = impact["versions"]
+        return [_impact("warn", "unit_merge", "单位合并后不能撤回")]
+    return []
+
+
 async def _edit_unit(db: AsyncSession, row_id: int, patch: dict[str, Any], *, reason: str, actor: str) -> RowNow | None:
+    expect = patch.pop("_owner_expect", {})
     unknown = set(patch) - _FIELDS - {"status", _MERGE_FIELD}
     if unknown:
         raise BusinessEditError(f"单位不能改这些字段：{sorted(unknown)}")
@@ -50,7 +65,7 @@ async def _edit_unit(db: AsyncSession, row_id: int, patch: dict[str, Any], *, re
             raise BusinessEditError("单位合并要单独交，不和别的改动一起")
         try:
             await merge_unit_into(db, unit_id=int(row_id), target=str(patch[_MERGE_FIELD] or ""),
-                                  reviewer=actor, note=reason)
+                                  reviewer=actor, note=reason, expect=expect)
         except MasterDataError as exc:
             raise BusinessEditError(f"单位合并被主数据拒收：{exc.message}", code=exc.code) from exc
         if is_preview_only():
@@ -202,12 +217,6 @@ async def _edit_material(db: AsyncSession, row_id: int, patch: dict[str, Any], *
 
 # 合并往来方：把这一家并到“接替方”那一家（单据改指、写法联系人搬过去、这一家停用，旧名记成写法）。
 MERGE_FIELD = "successor_party_id"
-_MERGE_ERRORS = {
-    "source and target parties must differ": "不能并到自己",
-    "party canonical reference is missing or inactive": "要合并的两家必须都存在且在用",
-    "source canonical name is already owned by a third party alias": "这一家的名字已经是第三家的写法，先处理那条写法再合并",
-    "party references changed after preview; refresh before applying": "预览后单据有变化，请重新预览",
-}
 
 
 def _merge_refs(row_id: int, patch: dict[str, Any]) -> tuple[str, str]:
@@ -224,26 +233,31 @@ async def _party_numbers(db: AsyncSession, docs: dict[str, str]) -> set[int]:
         number for kind, name in docs.items() if (number := master_source(connection).party_id_of(kind, name)) is not None})
 
 
+async def _replayed_party(db, row_id, patch, **_):
+    # 统一更正还会核当前继任编号等于请求目标。原号必须已经挂在该目标的老编号子表上。
+    return set(patch) == {MERGE_FIELD} and await run_standard_read(
+        db, lambda c: row_id in master_source(c).merged_numbers(patch[MERGE_FIELD]))
+
+
 async def _merge_party(db: AsyncSession, row_id: int, patch: dict[str, Any], *, reason: str, actor: str) -> RowNow | None:
-    if set(patch) != {MERGE_FIELD}:
+    token = patch.pop("_owner_expect", None)
+    if set(patch) != {MERGE_FIELD} or not token:
         raise BusinessEditError("合并往来方时不能同时改别的资料，分两次做")
     source, target = _merge_refs(row_id, patch)
     try:
-        gone, kept = await run_standard_read(db, lambda connection: [
-            master_source(connection).party_names(int(ref.removeprefix("party:"))) for ref in (source, target)])
-        preview = await preview_business_party_merge(db, source_canonical_ref=source, target_canonical_ref=target)
-        await apply_business_party_merge(
-            db, source_canonical_ref=source, target_canonical_ref=target, preview_token=preview["previewToken"],
+        result = await apply_business_party_merge(
+            db, source_canonical_ref=source, target_canonical_ref=target, preview_token=json.dumps(token),
             reviewer=actor, review_note=reason, commit=False,
         )
     except (ValueError, RuntimeError) as exc:
-        raise BusinessEditError(f"合并被拒收：{_MERGE_ERRORS.get(str(exc), str(exc))}") from exc
+        raise BusinessEditError(f"合并被拒收：{exc}") from exc
     if is_preview_only():
         return None
+    gone, kept = ({kind: row[0] for kind, row in token[side].items()} for side in ("source", "target"))
     now = await _party_numbers(db, kept)
     if len(now) != 1 or await _party_numbers(db, gone) - now:
         raise MasterDataError("master_data_erpnext_readback_drift", "并掉的那家还在，或留下的那家认不出", committed=True)
-    return RowNow(now.pop(), {"canonical_name": preview["targetCanonicalLabel"]})
+    return RowNow(now.pop(), {"canonical_name": result["targetCanonicalLabel"]})
 
 
 async def _edit_party(db: AsyncSession, row_id: int, patch: dict[str, Any], *, reason: str, actor: str) -> RowNow | None:
@@ -276,11 +290,8 @@ async def _edit_party(db: AsyncSession, row_id: int, patch: dict[str, Any], *, r
     return RowNow(now.pop(), patch) if len(now) == 1 else None
 
 
-_COUNT_LABELS = {"salesOrders": "销售单", "salesPayments": "收款", "procurements": "采购", "coatingOrders": "镀膜单"}
-
-
 async def _check_party(db: AsyncSession, row_id: Any, _original: Any, patch: dict[str, Any]) -> list[Any]:
-    """合并往来方的预览：先用合并负责方算一遍，把要改指的单据和要搬的资料说清楚；算不过就拦下。"""
+    """关联单据由账本原生改名改指，不把新增单据当成主档变化。"""
 
     if ALIAS_FIELD in patch:
         return await check_aliases("party", db, row_id, patch)
@@ -294,20 +305,13 @@ async def _check_party(db: AsyncSession, row_id: Any, _original: Any, patch: dic
                                                      target_canonical_ref=target)
     except BusinessEditError as exc:
         return [_impact("block", "party_merge_invalid", str(exc))]
-    except ValueError as exc:
-        return [_impact("block", "party_merge_refused", _MERGE_ERRORS.get(str(exc), str(exc)))]
-    counts = "、".join(f"{_COUNT_LABELS.get(key, key)} {value} 条"
-                      for key, value in preview["referenceCounts"].items() if value) or "没有单据"
-    moves = f"写法 {preview['aliasCount']} 条、联系人 {len(preview['contactMoves'])} 个"
+    except (ValueError, RuntimeError) as exc:
+        return [_impact("block", "party_merge_refused", str(exc))]
+    patch["_owner_expect"] = json.loads(preview["previewToken"])
     roles = "、".join(preview["rolesAdded"])
-    return [
-        _impact("warn", "party_merge_documents",
-                f"“{preview['sourceCanonicalLabel']}”名下的{counts}改指到“{preview['targetCanonicalLabel']}”，金额和数量不变"),
-        _impact("warn", "party_merge_master_data",
-                f"{moves}搬到“{preview['targetCanonicalLabel']}”" + (f"，补上角色：{roles}" if roles else "")
-                + f"；“{preview['sourceCanonicalLabel']}”停用，旧名记成“{preview['targetCanonicalLabel']}”的写法"),
-        _impact("warn", "party_merge_irreversible", "合并做完不能在页面上撤回；税号电话留在旧的那家，需要再逐个改归属"),
-    ]
+    return [_impact("warn", "party_merge_irreversible",
+                    f"“{preview['sourceCanonicalLabel']}”并入“{preview['targetCanonicalLabel']}”，旧名保留为写法，"
+                    + (f"补上角色：{roles}，" if roles else "") + "相关单据随之改指，合并后不能撤回")]
 
 
 async def _create_material(db: AsyncSession, values: dict[str, Any], *, reason: str, actor: str) -> int:
@@ -458,11 +462,11 @@ def edit_datasets() -> EditDatasetContribution:
                 row_prefix="party",
                 allowed_fields=frozenset({"canonical_name", "legal_name", MERGE_FIELD, ALIAS_FIELD}),
                 field_kinds={"canonical_name": "text", "legal_name": "text", MERGE_FIELD: "int", ALIAS_FIELD: "names"},
-                risk_label="改往来方的名称，单据和报表上显示的名字跟着变；旧名记成它的写法。合并时这一家停用。",
+                risk_label="改往来方的名称，单据和报表上显示的名字跟着变；旧名记成它的写法。合并时原档并入。",
                 label_zh="往来方",
                 field_labels_zh={"canonical_name": "简称", "legal_name": "全称", MERGE_FIELD: "合并到（往来方编号）",
                                  ALIAS_FIELD: "写法"},
-                owner_edit=_edit_party, check=_check_party,
+                owner_edit=_edit_party, owner_replay=_replayed_party, check=_check_party, owner_checked_field=MERGE_FIELD,
                 agent_hint=f"合并到另一家 patch {{{MERGE_FIELD}: 那一家的编号}}；加写法 patch {{\"{ALIAS_FIELD}\": 现有写法后接“{ALIAS_SEP}新写法”}}",
                 write_permissions=("operations.write",),
             ),
@@ -509,7 +513,7 @@ def edit_datasets() -> EditDatasetContribution:
                 risk_label="改单位的名称或换算，按这个单位记的数量换算会跟着变；新增的单位以后读单、记账都认得出。",
                 label_zh="计量单位",
                 field_labels_zh=_LABELS,
-                owner_edit=_edit_unit,
+                owner_edit=_edit_unit, check=_check_unit, owner_checked_field=_MERGE_FIELD,
                 owner_create=_create_unit,
                 create_fields=frozenset({"display_name", "canonical_code", "dimension", "factor_to_base"}),
                 create_required_fields=frozenset({"display_name", "canonical_code", "dimension"}),

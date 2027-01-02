@@ -232,12 +232,6 @@ def stored_move(row: Any) -> LedgerMove:
     )
 
 
-async def read_moves(db: AsyncSession, rules: StockLedgerRules, *, start: date, end: date) -> list[LedgerMove]:
-    """旧 SQLite 库存流水表已封存停用，返回空列表（现行库存统一走 ERPNext 原生账本）。"""
-    _ = (db, rules, start, end)
-    return []
-
-
 def latest_counts(rules: StockLedgerRules, counts: Iterable[LedgerMove], *, as_of: date) -> Anchor:
     """截至 ``as_of`` 每个（组, 库位）最近一次盘点的盘后数量。"""
 
@@ -571,12 +565,6 @@ class OpeningLine:
     party_id: int | None = None
 
 
-async def opening_date(db: AsyncSession, item_kind: str) -> date | None:
-    """旧 SQLite 库存开账行已封存停用，返回 None。"""
-    _ = (db, item_kind)
-    return None
-
-
 def opening_window(query: Any, opening: date | None, *, as_of: date | None = None) -> Any:
     """旧 SQLite 库存开账过滤已封存停用，原样返回查询。"""
     _ = (opening, as_of)
@@ -588,45 +576,6 @@ async def post_opening(
 ) -> dict[str, Any]:
     """期初沿用原生账本，整组合计相同原样认回。"""
     return await _external_adapter(item_kind).post_opening(db, day=day, opening_location=opening_location, lines=lines, preview=preview)
-
-
-# 开账前只读底数：开账日之前的历史汇总（批次的投入与结案、结案件、器具履历、月度数字……）冻结成一份，
-# 存在开账旁边（``stock_opening_histories``，一类库存一行）。页面读开账日之前的数读这份底数，读开账日之后的数
-# 读逐单记的账；开账日之前的单据和流水原样留着，照常能查，只是不再参与计算。底数里放什么由客户的读账规则决定
-# （本模块只管存取，不解读内容）；写入走客户的决策包（预览 → 执行 → 回读），取开账那天系统给出的数。
-
-
-@dataclass(frozen=True)
-class OpeningHistory:
-    day: date
-    pack_version: str
-    payload: Mapping[str, Any]
-    sha256: str
-
-
-def opening_history_digest(payload: Mapping[str, Any]) -> str:
-    import hashlib
-    import json
-
-    text = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-async def opening_history(db: AsyncSession, item_kind: str) -> OpeningHistory | None:
-    """旧 SQLite 开账底数表已封存停用，返回 None。"""
-    _ = (db, item_kind)
-    return None
-
-
-async def post_opening_history(
-    db: AsyncSession, *, item_kind: str, day: date, pack_version: str, payload: Mapping[str, Any]
-) -> str:
-    """已冻结的历史只读，不为切换重复开本地底数。"""
-    from backend.kernel.runtime.public import DocumentKernelError
-    old = await opening_history(db, item_kind)
-    if old and old.day == day and old.sha256 == opening_history_digest(payload):
-        return 'unchanged'
-    raise DocumentKernelError('inventory_opening_history_readonly', '开账前底数已冻结，请查原生库存账')
 
 
 # ---------------------------------------------------------------------------
@@ -870,7 +819,6 @@ __all__ = [
     "StockSourceRule",
     "stock_source_spec",
     "OPENING_SOURCE",
-    "OpeningHistory",
     "OpeningLine",
     "OutboundCheck",
     "OutboundStockRule",
@@ -888,15 +836,10 @@ __all__ = [
     "move_sort_key",
     "movement_kind",
     "net_quantity",
-    "opening_date",
-    "opening_history",
-    "opening_history_digest",
     "opening_window",
     "outbound_checks",
     "post_counts",
     "post_opening",
-    "post_opening_history",
-    "read_moves",
     "resolve",
     "roll",
     "settle_processing",

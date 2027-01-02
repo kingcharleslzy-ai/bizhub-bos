@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Checkbox, Password, TextInput } from 'frappe-ui'
+import { Button, Checkbox, Password, TextInput } from 'frappe-ui'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { deskLoginReturn, safeLoginReturnPath } from '../loginRedirect'
 import BosMark from '../components/BosMark.vue'
-import UiButton from '../components/ui/UiButton.vue'
 import { loginWithDeviceCode, loginWithErpnext } from '../stores/auth'
 import { getNativeBridge } from '../erpnext/session'
 
@@ -44,9 +43,8 @@ const route = useRoute()
 const returnPath = computed(() => safeLoginReturnPath(route.query.returnTo) || safeLoginReturnPath(route.redirectedFrom?.fullPath))
 
 function enterApp(target = '/') {
-  // 根地址先转到当前登录页。身份已变，须让路由重新执行守卫选首页。
-  const { path, query, hash } = router.resolve(target)
-  return router.replace({ path, query, hash, force: true })
+  // 登录后重建整页，销毁上一账号的内存及在途请求。
+  window.location.replace(router.resolve(target).href)
 }
 
 // 扫码登录（议题 #3990）：已登录手机出示的二维码就是本页网址带 device_key。打开本页不用码，点“确认登录”才用：
@@ -133,12 +131,12 @@ async function handleLogin() {
       <p v-if="t('app.shell.companyName')" class="login-company">{{ t('app.shell.companyName') }}</p>
       <p class="login-device-lead">扫码登录这台设备</p>
       <p v-if="error" id="login-error" class="login-error" role="alert">{{ error }}</p>
-      <UiButton variant="primary" class="login-btn" :disabled="loading" @click="handleDeviceLogin">
+      <Button variant="solid" size="md" class="login-btn" :disabled="loading" @click="handleDeviceLogin">
         {{ loading ? '正在登录…' : '确认登录' }}
-      </UiButton>
-      <UiButton v-if="canRescan && error" variant="secondary" class="login-btn" :disabled="rescanning" @click="rescanInApp">
+      </Button>
+      <Button v-if="canRescan && error" variant="outline" size="md" class="login-btn" :disabled="rescanning" @click="rescanInApp">
         重新扫码
-      </UiButton>
+      </Button>
     </section>
     <form v-else class="login-panel" novalidate @submit.prevent="handleLogin">
       <BosMark class="login-mark" />
@@ -179,12 +177,12 @@ async function handleLogin() {
         @update:model-value="setRememberAccount"
       />
       <p v-if="error" id="login-error" class="login-error" role="alert">{{ error }}</p>
-      <UiButton variant="primary" type="submit" class="login-btn" :disabled="loading">
+      <Button variant="solid" size="md" type="submit" class="login-btn" :disabled="loading">
         {{ loading ? '正在登录…' : '进入工作台' }}
-      </UiButton>
-      <UiButton v-if="canRescan" variant="secondary" class="login-btn" :disabled="rescanning" @click="rescanInApp">
+      </Button>
+      <Button v-if="canRescan" variant="outline" size="md" class="login-btn" :disabled="rescanning" @click="rescanInApp">
         扫码登录
-      </UiButton>
+      </Button>
       <p class="login-foot">登录即代表同意内部数据保密约定</p>
     </form>
   </main>

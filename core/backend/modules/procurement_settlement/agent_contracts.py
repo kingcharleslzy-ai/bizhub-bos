@@ -12,10 +12,9 @@ from backend.modules.platform.agent_runtime.public import (
     MASTER_DATA_ROOT_FIELDS,
     AgentContribution,
     CompilerPolicyContribution,
-    OwnerPolicy,
     SemanticCompilePolicy,
     TypedCompilePolicy,
-    PAID_EARLIER_FIELD, extend_object_schema, payment_method_field,
+    PAID_EARLIER_FIELD, extend_object_schema, PAYMENT_METHOD_FIELD,
     record_spec,
     strict_object_schema,
 )
@@ -24,12 +23,8 @@ from .native_invoices import EXPENSE_ACCOUNT_FIELD, invoice_record_specs
 from .payment_evidence import (
     payment_evidence_fields,
     payment_uncertainties_without_purchase_questions,
-    structure_payment_evidence,
 )
-from .trade_ledger_apply import (
-    apply_procurement_payment_evidence_payload,
-    preview_procurement_payment_evidence_payload,
-)
+from backend.modules.sales_settlement.public import structure_payment_party
 
 _TEXT = {"type": ["string", "null"]}
 
@@ -42,7 +37,7 @@ SUPPLIER_CODE_FIELD = {**_TEXT, "description": (
 
 def _enrich_owner_schema(_spec, schema):
     extend_object_schema(schema, {
-        **MASTER_DATA_ROOT_FIELDS, "procurement_id": {"type": ["integer", "null"]},
+        **MASTER_DATA_ROOT_FIELDS, "bank_account": _TEXT, "procurement_id": {"type": ["integer", "null"]},
         "purchase_line_ref": _TEXT, "evidence_kind": _TEXT, "quantity": {"type": ["number", "null"]}, "unit": _TEXT,
     })
     # 负责方也接收没有这几栏、或还带着老栏的旧命令、待审和页面命令。
@@ -51,18 +46,13 @@ def _enrich_owner_schema(_spec, schema):
 
 
 def agent_contracts(*, identifier_grammar) -> AgentContribution:
-    from backend.modules.trade_core.public import structure_movement_party
-
     return AgentContribution(
         module_id="procurement_settlement",
-        owner_shape_errors=(
-            ("procurement_payment_existing_relation_requires_confirmation", "formal_relation_ambiguous", "amount", ()),
-        ),
         deterministic_source_hashes=tuple(
             (name, sha256(Path(__file__).with_name(name).read_bytes()).hexdigest())
-            for name in ("trade_ledger_apply.py", "payment_evidence.py")
+            for name in ("trade_ledger_apply.py", "payment_evidence.py", "native_payments.py")
         ),
-        records=(*invoice_record_specs(structure_movement_party), record_spec(
+        records=(*invoice_record_specs(), record_spec(
             "procurement_payment_evidence",
             agents=("trade-ledger-agent", "generic-reader"),
             facts=strict_object_schema({
@@ -72,33 +62,33 @@ def agent_contracts(*, identifier_grammar) -> AgentContribution:
                 "supplier_name": {**_TEXT, "description": "回单上收款人的全称照写；付款摘要里的批号、物料只是摘要"},
                 "supplier_code": SUPPLIER_CODE_FIELD,
                 "item_name": {**_TEXT, "description": "这笔钱买的是什么：回单摘要、同组消息写了就照写，没写留空"},
-                # 付的是哪张由读单认，跟收款的 original 一个说法；说不出的才由账本按先后挂（所有者 11-19）。为什么：12-10 #4083 一笔尾款、
-                # 12-10 昌昊 2,000 元（同一批里就带着合同，#5041）都被按先后挂到了旧应付上；原来靠货品、数量去猜，漏填一个数就猜不出。
+                # 由读单识别付款对应的原单，没指定时才按先后挂账。否则同批已有合同的付款也可能挂到旧应付上。
+                # 单凭货品、数量去猜，漏填一个数就认不出。
                 "original": {**_TEXT, "description": (
                     "这笔钱付的是哪张单：群里说了、回单摘要或同组消息写了是哪张，或者同一批来源里就带着那张合同、送货单时填。"
                     "同一批里的那张还没有单号，写它的来源号（照 source_refs 里的写法，一张单占几条来源的写第一条）；以前记过的，"
                     "在这家没付清的采购发票（Purchase Invoice，docstatus=1、outstanding_amount>0）里按货品、“尾款”“首付”这些说法对上唯一一张，写它的 name；"
                     "说的是还没开应付的订单的定金，写那张采购订单（Purchase Order）的 name；notes 写对上的依据。"
-                    "没说是哪张、对不上、有几张都可能就留空，不要只凭金额自己挑，程序会按先后挂")},
+                    "没说是哪张、有几张都可能就留空，不要只凭金额自己挑，程序会按先后挂")},
                 "amount": {"type": ["number", "null"]},
                 "currency": {**_TEXT, "description": "人民币、RMB、人民币元或 ¥ 都写 CNY；回单没写币种按 CNY，明确写了外币才照写"},
                 "reference_no": {**_TEXT, "description": "银行回单上的流水号；现金付款留空"},
                 "payment_date": _TEXT,
-                "payment_method": payment_method_field({
-                    **_TEXT, "enum": ["bank_transfer", "bank_acceptance", "cash", "other", "unknown", None],
-                    "description": "银行回单写 bank_transfer；明确已付的现金写 cash（流水号空，不要发票）；只说现金结算或没开票不算已付款"}),
+                "payment_method": PAYMENT_METHOD_FIELD,
                 "paid_earlier": PAID_EARLIER_FIELD,
                 "notes": _TEXT,
                 "business_classification": {
-                    **_TEXT, "enum": ["ordinary_procurement", "expense", "unknown", None],
+                    **_TEXT, "enum": ["ordinary_procurement", "expense", "opening_debt", "unknown", None],
                     "description": "实际采购货款写 ordinary_procurement；写明了是房租、水电、快递、油费、维修这类经营费用的写 expense，没有发票也当时记成费用；"
                                    "收款的是分公司，先查总公司名下有没有一张同样金额、还没付的账单（Purchase Invoice）：有就写 unknown，notes 写上是哪张，不然费用记两遍，没有或金额对不上照写 expense；"
+                                   "写明付的是这家公司开账以前欠的钱（如“付 2025 年 7-12 月加工费欠款”，那时账上还没开始记）写 opening_debt，货款、费用都算，expense_account 改填未分配利润科目（root_type=Equity，不是实收资本、本年利润）；只写“付货款”、没写是哪时候欠的，不算；"
                                    "看不出是货还是费用的（如“网上购物”）写 unknown，照样记这笔付款，先挂预付，发票来了再定，不用停下来问"},
                 "expense_account": EXPENSE_ACCOUNT_FIELD,
             }),
             identity=("supplier_name", "amount", "reference_no"),
+            answerable_relation_fields=("bank_account",),
             owner_schema_enricher=_enrich_owner_schema,
-            owner_master_data=structure_payment_evidence,
+            owner_master_data=structure_payment_party,
             compiler="procurement_payment",
             owner="procurement_payment_evidence",
             effect="write",
@@ -116,9 +106,5 @@ def compiler_policy_contribution() -> CompilerPolicyContribution:
             _procurement_payment_uncertainties_without_purchase_relation_questions=(
                 payment_uncertainties_without_purchase_questions
             ),
-        ),
-        owner=OwnerPolicy(
-            apply_procurement_payment_evidence_payload=apply_procurement_payment_evidence_payload,
-            preview_procurement_payment_evidence_payload=preview_procurement_payment_evidence_payload,
         ),
     )

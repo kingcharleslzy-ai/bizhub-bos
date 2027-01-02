@@ -1,27 +1,31 @@
 <script setup lang="ts">
+import { clearReadState } from '@/clientState'
 import { computed, inject, ref, type Ref } from 'vue'
 import { Bell, ChevronLeft } from '@lucide/vue'
-import { PageHeaderBase, Switch } from 'frappe-ui'
+import { Button, PageHeaderBase, Switch, TabButtons } from 'frappe-ui'
+import { readNotice, retryFailedReads } from '@bizhub-shared/composables/useReadResource'
+import { snapshotClock } from '@bizhub-shared/snapshotFreshness'
 import { useMobileBoard } from './mobileRead'
 import MobileDeviceLogin from '@/components/mobile/MobileDeviceLogin.vue'
 import MobileSheet from '@/components/mobile/MobileSheet.vue'
 import OwnPasswordForm from '@/components/settings/OwnPasswordForm.vue'
-import UiButton from '@/components/ui/UiButton.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
+import UiFold from '@/components/ui/UiFold.vue'
 import { FONT_SIZE_OPTIONS, useClientPreferences, type ClientFontSize } from '@/composables/useClientPreferences'
 import { settingsShellKey } from '@/composables/settingsShell'
 import { erpnextBoot, getNativeBridge } from '@/erpnext/session'
 import { isPwaStandalone, requestPwaInstall } from '@/pwaUpdate'
 import { canAccessPath, getCurrentAccountName, selfPasswordChangeAllowed } from '@/stores/auth'
 
-const props = defineProps<{ title: string; readAt?: string; readFailed?: boolean; mark?: boolean; back?: boolean; runs?: number; inRuns?: boolean }>()
+const props = defineProps<{ title: string; readAt?: string; readFailed?: boolean; reading?: boolean; mark?: boolean; back?: boolean; runs?: number; inRuns?: boolean }>()
 const emit = defineEmits<{ refresh: []; back: []; toggleRuns: [] }>()
 
 const { board, ready, asks, readAll } = useMobileBoard()
 const reduced = inject<Ref<boolean>>('mobile-reduced')!
 const showBell = computed(() => (!props.back || props.runs != null) && canAccessPath('/mobile/todo') && board.value)
 const askCount = computed(() => asks.value.length)
+const shownAt = computed(() => readNotice.value ? snapshotClock(new Date(readNotice.value.at)) : props.readAt)
 function refresh() {
+  if (readNotice.value?.failed && !props.readFailed) return retryFailedReads()
   emit('refresh')
   if (board.value && !props.back) void readAll()
 }
@@ -29,9 +33,9 @@ function refresh() {
 const shell = inject(settingsShellKey, null)
 const { preferences, setPreference } = useClientPreferences()
 const themeOptions = [
-  { key: 'light', label: '浅色' },
-  { key: 'dark', label: '深色' },
-  { key: 'system', label: '跟随系统' },
+  { value: 'light', label: '浅色' },
+  { value: 'dark', label: '深色' },
+  { value: 'system', label: '跟随系统' },
 ]
 const fontSizeOptions = [...FONT_SIZE_OPTIONS]
 const accountOpen = ref(false)
@@ -73,6 +77,7 @@ async function switchWorkspace() {
   if (switchingWorkspace.value || typeof switcher !== 'function') return
   switchingWorkspace.value = true
   try {
+    await clearReadState(true)
     await switcher()
     accountOpen.value = false
   } finally {
@@ -121,8 +126,9 @@ async function leave() {
       <h1>{{ title }}</h1>
       <span v-if="mark && companyName" class="m-head__company">{{ companyName }}</span>
       <div class="m-head__end">
-        <button v-if="readFailed" type="button" class="m-head__fresh m-head__fresh--failed"
-          :aria-label="readAt ? `这次没读到，上次读到 ${readAt}，再读一遍` : '这次没读到，再读一遍'" @click="refresh">{{ readAt ? `${readAt} · 没读到` : '没读到' }}</button>
+        <span v-if="reading || (readNotice && !readNotice.failed)" class="m-head__fresh m-head__fresh--reading" role="status">{{ shownAt }} 正在读</span>
+        <button v-else-if="readFailed || readNotice?.failed" type="button" class="m-head__fresh m-head__fresh--failed"
+          :aria-label="shownAt ? `这次没读到，上次读到 ${shownAt}，再读一遍` : '这次没读到，再读一遍'" @click="refresh">{{ shownAt }} 没读到</button>
         <button v-else-if="readAt" type="button" class="m-head__fresh" :aria-label="`${readAt} 读到，再读一遍`" @click="refresh">{{ readAt }}</button>
         <div v-if="runs != null || showBell" class="m-head__group m-glass">
           <button v-if="runs != null" type="button" class="m-head__runs" :aria-pressed="inRuns" @click="emit('toggleRuns')">
@@ -151,64 +157,64 @@ async function leave() {
 
     <section v-if="isNativeApp && canSwitchWorkspace" class="m-acct__row">
       <h4>企业工作区</h4>
-      <UiButton variant="secondary" class="m-acct__btn" :disabled="switchingWorkspace" @click="switchWorkspace">
+      <Button variant="outline" size="md" class="m-acct__btn" :disabled="switchingWorkspace" @click="switchWorkspace">
         {{ switchingWorkspace ? '正在切换…' : '切换企业工作区' }}
-      </UiButton>
+      </Button>
     </section>
 
-    <UiButton v-if="canAccessPath('/customize/assistants')" variant="secondary" class="m-acct__btn" to="/customize">定制：助手、规则、连接器</UiButton>
+    <Button v-if="canAccessPath('/customize/assistants')" variant="outline" size="md" class="m-acct__btn" route="/customize" icon-right="lucide-arrow-right">定制：助手、规则、连接器</Button>
 
     <MobileDeviceLogin :active="accountOpen" :open-in-app="isPhoneBrowser && !isNativeApp" />
 
     <!-- 本人改密码：后端核过没挂接口钥匙、不是程序号和电视共用号才出现（事项 #241）。 -->
-    <details v-if="selfPasswordChangeAllowed" class="m-acct__row m-acct__fold">
-      <summary><h4>修改我的密码</h4></summary>
+    <UiFold v-if="selfPasswordChangeAllowed" class="m-acct__row">
+      <template #title><h4>修改我的密码</h4></template>
       <OwnPasswordForm />
-    </details>
+    </UiFold>
 
     <section class="m-acct__row">
       <h4>外观显示</h4>
       <label class="m-head__setting">降低透明度<Switch v-model="reduced" aria-label="降低透明度" /></label>
-      <UiTabs
+      <TabButtons
         aria-label="外观显示"
-        :tabs="themeOptions"
+        :options="themeOptions"
         :model-value="preferences.theme"
-        @update:model-value="value => setPreference({ theme: value as BizHubDesktopPreferences['theme'] })"
+        @update:model-value="(value: string) => setPreference({ theme: value as BizHubDesktopPreferences['theme'] })"
       />
     </section>
 
     <section class="m-acct__row">
       <h4>字体大小</h4>
-      <UiTabs
+      <TabButtons
         aria-label="字体大小"
-        :tabs="fontSizeOptions"
+        :options="fontSizeOptions"
         :model-value="preferences.fontSize || 'md'"
-        @update:model-value="value => setPreference({ fontSize: value as ClientFontSize })"
+        @update:model-value="(value: string) => setPreference({ fontSize: value as ClientFontSize })"
       />
     </section>
 
     <section v-if="isIosBrowser && !isNativeApp" class="m-acct__row">
       <h4>安装苹果 App</h4>
-      <UiButton class="m-acct__btn" @click="openIosAppInstall">用 TestFlight 安装</UiButton>
+      <Button variant="outline" size="md" class="m-acct__btn" @click="openIosAppInstall">用 TestFlight 安装</Button>
     </section>
 
     <section v-if="isAndroidBrowser && !isNativeApp" class="m-acct__row">
       <h4>安装安卓 App</h4>
       <p class="m-acct__note">下载最新安卓安装包，装好后自动检查更新，语音输入更顺手。</p>
-      <UiButton class="m-acct__btn" @click="openAndroidAppInstall">下载最新安卓版</UiButton>
+      <Button variant="outline" size="md" class="m-acct__btn" @click="openAndroidAppInstall">下载最新安卓版</Button>
     </section>
 
     <section v-if="!installed && !isNativeApp" class="m-acct__row">
       <h4>安装到手机桌面</h4>
       <p class="m-acct__note">装好后从桌面图标打开，全屏使用，没有地址栏。</p>
-      <UiButton class="m-acct__btn" :disabled="installing" @click="install">{{ installing ? '正在打开…' : '安装到桌面' }}</UiButton>
+      <Button variant="outline" size="md" class="m-acct__btn" :disabled="installing" @click="install">{{ installing ? '正在打开…' : '安装到桌面' }}</Button>
       <p v-if="installGuide" class="m-acct__guide" role="status">
         这个浏览器不能直接安装。苹果手机点浏览器底部分享，选“添加到主屏幕”；安卓与鸿蒙手机建议用微软浏览器打开本页，点菜单里的“安装应用”，即可全屏无地址栏使用。
       </p>
     </section>
 
     <template #footer>
-      <UiButton class="m-acct__btn" :disabled="leaving || !shell" @click="leave">{{ leaving ? '正在退出…' : '退出登录，换个账号' }}</UiButton>
+      <Button variant="outline" size="md" class="m-acct__btn" :disabled="leaving || !shell" @click="leave">{{ leaving ? '正在退出…' : '退出登录，换个账号' }}</Button>
     </template>
   </MobileSheet>
 </template>
@@ -223,7 +229,8 @@ async function leave() {
 .m-head__end { margin-left: auto; }
 .m-head__group { gap: 0; }
 .m-head__fresh, .m-head__runs, .m-head__icon { min-height: 44px; color: var(--ds-text); cursor: pointer; }
-.m-head__fresh { min-width: 44px; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
+.m-head__fresh { width: 4em; line-height: 1.3; white-space: normal; text-align: center; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
+.m-head__fresh--reading { display: inline-flex; align-items: center; justify-content: center; cursor: default; }
 .m-head__fresh--failed { color: var(--m-overdue, var(--ds-warn)); }
 .m-head__runs { padding-inline: 14px; font-size: var(--ds-fs-body); font-weight: 500; }
 .m-head__runs + a::before { content: ''; position: absolute; left: 0; height: 18px; width: 1px; background: var(--ds-line-strong); }
@@ -240,9 +247,6 @@ async function leave() {
 .m-acct__company { overflow: hidden; color: var(--ds-secondary); font-size: var(--ds-fs-caption); text-overflow: ellipsis; white-space: nowrap; }
 .m-acct__name small { overflow: hidden; color: var(--ds-muted); font-size: var(--ds-fs-caption); text-overflow: ellipsis; white-space: nowrap; }
 .m-acct__row { display: flex; flex-direction: column; gap: var(--ds-space-2); }
-.m-acct__fold > summary { display: flex; align-items: center; min-height: 44px; cursor: pointer; list-style: none; }
-.m-acct__fold > summary::after { content: '›'; margin-left: auto; color: var(--ds-muted); transition: transform var(--ds-motion-fast, 0.15s); }
-.m-acct__fold[open] > summary::after { transform: rotate(90deg); }
 .m-acct__row h4 { margin: 0; color: var(--ds-secondary); font-size: var(--ds-fs-caption); font-weight: var(--ds-weight-medium); }
 .m-acct__note, .m-acct__guide { margin: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); line-height: 1.5; }
 .m-acct__guide { padding: var(--ds-space-2) var(--ds-space-3); border-radius: var(--ds-radius); background: var(--ds-card-soft); color: var(--ds-secondary); }

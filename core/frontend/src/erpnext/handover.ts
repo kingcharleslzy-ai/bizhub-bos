@@ -4,7 +4,6 @@ import { call } from 'frappe-ui'
 import { getReceivers, type Receiver } from '@/api'
 import { sayDuty } from '@/utils/businessText'
 import { answerDuty, executeAttentionAction, nativeActionKey, replyTodoOf, reviewActionOf, type Asking, type AttentionItem } from './attention'
-import { DIRECT_INTAKE_DECLARED } from './directIntake'
 
 const book = shallowRef<{ me: string; people: Receiver[] }>({ me: '', people: [] })
 export const receivers = computed(() => book.value.people)
@@ -17,9 +16,6 @@ export async function loadReceivers() {
 }
 /** 这件事现在在谁手上（只说财务、值班台；在老板自己手上的不说）。 */
 export const holderOf = (item: AttentionItem) => receivers.value.find((row) => item.assignees.includes(row.user))
-
-/** 待审单在等您定：在您手上，或值班台正拿着问您——两种都摆“按原样入账”那张卡（通用版才有这张卡，企业版用原来那两个按钮）。 */
-export const bookable = (item: AttentionItem, asking?: Asking | null) => Boolean(DIRECT_INTAKE_DECLARED && (item.waiting || asking && reviewActionOf(item)))
 
 /** 交出去（收回来就是交给自己）：共享来件、记话、改派由账本一次办完，总管出的确认卡走同一处。 */
 const give = (todo: string, to: string, words: string) => call('bizhub_erp.attention_board.hand_over', { todo, to, words })

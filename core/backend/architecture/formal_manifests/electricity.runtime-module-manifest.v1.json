@@ -19,7 +19,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/electricity/electricity_service.py",
           "module_manifest": true
         },
         "sources": [
@@ -45,7 +44,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/electricity/electricity_service.py",
           "module_manifest": true
         },
         "sources": [
@@ -70,7 +68,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
           "module_manifest": true
         },
         "sources": [
@@ -95,7 +92,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
           "module_manifest": true
         },
         "sources": [
@@ -119,7 +115,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
           "module_manifest": true
         },
         "sources": [
@@ -143,7 +138,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
           "module_manifest": true
         },
         "sources": [
@@ -167,7 +161,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
           "module_manifest": true
         },
         "sources": [
@@ -191,7 +184,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
           "module_manifest": true
         },
         "sources": [
@@ -216,7 +208,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
           "module_manifest": true
         },
         "sources": [
@@ -241,7 +232,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
           "module_manifest": true
         },
         "sources": [
@@ -267,7 +257,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
           "module_manifest": true
         },
         "sources": [
@@ -292,7 +281,6 @@
         "read_apis": [],
         "service": "erpnext_apps/bizhub_erp/bizhub_erp/bizhub_erp/report/office_electricity/office_electricity.py:execute",
         "source_refs": {
-          "code_owner": "backend/modules/electricity/electricity_service.py:build_electricity_overview",
           "module_manifest": true
         },
         "sources": [
@@ -310,15 +298,14 @@
     "kernel.profile_registry",
     "master_data",
     "platform.agent_runtime",
-    "platform.operations"
+    "platform.operations",
+    "trade_core"
   ],
   "module_id": "electricity",
   "package": {
     "backend": "backend.modules.electricity",
     "public_api": "backend.modules.electricity.public:module_is_enabled",
-    "source_paths": [
-      "backend/schemas/electricity.py"
-    ]
+    "source_paths": []
   },
   "schema_version": "bizhub.runtime-module-manifest.v1",
   "surfaces": {

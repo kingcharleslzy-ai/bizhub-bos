@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { OBJECT_PROFILE_LABELS } from '@bizhub-desktop-profile/pageConfig'
 import { computed } from 'vue'
+import { Select } from 'frappe-ui'
 import { batchLabel } from '../erpnext/inventory'
 import { useCrystalBatches } from '../erpnext/crystalProfile'
 import ReadBlock from '../erpnext/ReadBlock.vue'
@@ -19,14 +20,8 @@ const batch = computed(() => matches.value.find((row) => row.name === props.sele
 <template>
   <ReadBlock :reads="batches" :label="OBJECT_PROFILE_LABELS.object + '批次'">
     <p v-if="!matches.length">没有找到这个{{ OBJECT_PROFILE_LABELS.object }}的批次。</p>
-    <label v-if="matches.length > 1">选择批次
-      <select :value="batch?.name || ''" @change="emit('select', ($event.target as HTMLSelectElement).value)">
-        <option value="">请选择</option>
-        <option v-for="(row, index) in matches" :key="row.name" :value="row.name">
-          {{ index + 1 }}. {{ row.item_name }} {{ row.manufacturing_date || '' }}
-        </option>
-      </select>
-    </label>
+    <Select v-if="matches.length > 1" size="md" variant="outline" label="选择批次" :model-value="batch?.name || null" placeholder="请选择" @update:model-value="emit('select', String($event || ''))"
+      :options="matches.map((row, index) => ({ value: row.name, label: `${index + 1}. ${row.item_name} ${row.manufacturing_date || ''}` }))" />
     <CrystalProfileContent v-if="batch" :key="batch.name" :batch="batch" :step="step" :readonly="readonly" @batch-saved="batches.reload()" />
   </ReadBlock>
 </template>

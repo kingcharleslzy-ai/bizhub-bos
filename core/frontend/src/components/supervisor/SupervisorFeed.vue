@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Button } from 'frappe-ui'
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ExternalLink, FileText } from '@lucide/vue'
@@ -63,18 +64,18 @@ const isLast = (message: SupervisorMessage) => messages.value[messages.value.len
        这是给有权的人挡旁人的显示保护，不是权限；解锁后原样显示。 -->
   <div class="sv-feed" :aria-live="privacyLocked ? 'off' : 'polite'">
     <p v-if="sessionState === 'loading' && !messages.length" class="sv-feed__muted">正在读取对话…</p>
-    <p v-else-if="sessionState === 'error' && !messages.length" class="sv-feed__muted">
-      对话记录暂时没读到。<button type="button" class="sv-feed__link" @click="store.loadSession(true)">再读一次</button>
+    <p v-else-if="sessionState === 'error'" class="sv-feed__muted">
+      对话记录暂时没读到。<Button variant="ghost" size="xs" @click="store.loadSession(true)">再读一次</Button>
     </p>
     <template v-else-if="!messages.length">
       <p class="sv-feed__empty">今天想查什么？</p>
       <div v-if="canAsk && !assistant && !privacyLocked" class="sv-actions__pills">
-        <button v-for="ask in ASKS" :key="ask" type="button" class="sv-action-pill" :disabled="busy" @click="store.send(ask)">{{ ask }}</button>
+        <Button variant="outline" v-for="ask in ASKS" :key="ask" :disabled="busy" @click="store.send(ask)">{{ ask }}</Button>
       </div>
     </template>
     <p v-if="store.interrupted.value && sessionState !== 'loading'" class="sv-feed__muted" role="status">
       上次确认结果待核对。请先查阅原单和会话，避免重复提交。
-      <button type="button" class="sv-feed__link" @click="store.finishManualReview()">已自行核对，关闭提醒</button>
+      <Button variant="ghost" size="xs" @click="store.finishManualReview()">已自行核对，关闭提醒</Button>
     </p>
     <template v-for="message in messages" :key="message.key">
       <div v-if="privacyLocked" class="sv-msg sv-msg--masked" :class="{ 'is-user': message.role === 'user' }">已遮住，解锁后显示</div>
@@ -113,24 +114,10 @@ const isLast = (message: SupervisorMessage) => messages.value[messages.value.len
         <div v-if="message.uiActions?.length" class="sv-actions">
           <div class="sv-actions__pills">
             <template v-for="(action, idx) in message.uiActions" :key="`pill-${idx}`">
-              <button
-                v-if="action.kind === 'navigate' && canAccessPath(action.path)"
-                type="button"
-                class="sv-action-pill"
-                @click="openActionView(action)"
-              >
-                <ExternalLink :size="13" aria-hidden="true" />
-                <span>{{ isMobileRoute ? `打开对应页 · ${action.label} →` : `重新打开 · ${action.label}` }}</span>
-              </button>
-              <button
-                v-else-if="action.kind === 'open_doc'"
-                type="button"
-                class="sv-action-pill"
-                @click="openErpDocument(action.doctype, action.name)"
-              >
-                <FileText :size="13" aria-hidden="true" />
-                <span>{{ action.label || action.name }}</span>
-              </button>
+              <Button v-if="action.kind === 'navigate' && canAccessPath(action.path)" variant="outline" class="sv-action-pill" :icon-left="ExternalLink" @click="openActionView(action)">
+                {{ isMobileRoute ? `打开对应页 · ${action.label} →` : `重新打开 · ${action.label}` }}
+              </Button>
+              <Button v-else-if="action.kind === 'open_doc'" variant="outline" :icon-left="FileText" @click="openErpDocument(action.doctype, action.name)">{{ action.label || action.name }}</Button>
             </template>
           </div>
           <template v-for="action in message.uiActions" :key="`card-${'card_id' in action ? action.card_id : ''}`">
@@ -151,7 +138,7 @@ const isLast = (message: SupervisorMessage) => messages.value[messages.value.len
             <div v-if="action.kind === 'show_evidence'" class="sv-evidence-card">
               <div class="sv-evidence-card__head">
                 <strong>{{ action.title || action.name }}</strong>
-                <button type="button" class="sv-feed__link" @click="openErpDocument(action.doctype, action.name)">查看单据</button>
+                <Button variant="ghost" size="xs" @click="openErpDocument(action.doctype, action.name)">查看单据</Button>
               </div>
               <ErpnextOriginals :doctype="action.doctype" :name="action.name" readonly />
             </div>
@@ -160,7 +147,7 @@ const isLast = (message: SupervisorMessage) => messages.value[messages.value.len
         <p v-if="message.cancelled && !message.streaming" class="sv-feed__muted">已停下</p>
         <p v-if="message.error" class="sv-feed__error" role="alert">
           {{ message.error }}
-          <button v-if="failedQuestion && isLast(message) && !busy" type="button" class="sv-feed__link" @click="store.retry()">重试</button>
+          <Button v-if="failedQuestion && isLast(message) && !busy" variant="ghost" size="xs" @click="store.retry()">重试</Button>
         </p>
       </div>
     </template>
@@ -172,7 +159,6 @@ const isLast = (message: SupervisorMessage) => messages.value[messages.value.len
 .sv-feed__muted, .sv-feed__empty { margin: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .sv-feed__empty { padding: var(--ds-space-6) 0; text-align: center; }
 .sv-feed__error { margin: 4px 0 0; color: var(--ds-danger); font-size: var(--ds-fs-caption); }
-.sv-feed__link { margin-left: 4px; padding: 0; border: 0; background: none; color: var(--ds-link); font: inherit; text-decoration: underline; cursor: pointer; }
 .sv-msg { min-width: 0; overflow-wrap: anywhere; }
 .sv-msg--user {
   align-self: flex-end; max-width: 86%; padding: 7px 12px; border-radius: 12px 12px 4px 12px;
@@ -230,14 +216,6 @@ const isLast = (message: SupervisorMessage) => messages.value[messages.value.len
 .sv-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; min-width: 0; }
 .sv-actions__pills { display: flex; flex-wrap: wrap; gap: 6px; }
 .sv-actions__pills:empty { display: none; }
-.sv-action-pill {
-  display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 5px 10px;
-  border: 1px solid var(--ds-line-strong); border-radius: 999px; background: var(--ds-card-soft);
-  color: var(--ds-text); font: inherit; font-size: var(--ds-fs-caption); cursor: pointer;
-  transition: background var(--ds-motion-fast) var(--ds-ease-out), border-color var(--ds-motion-fast) var(--ds-ease-out);
-}
-.sv-action-pill:hover { background: var(--ds-hover); border-color: var(--ds-text); }
-.sv-action-pill span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sv-stub { padding: 6px 10px; border: 1px dashed var(--ds-line-strong); border-radius: var(--ds-radius); }
 .sv-evidence-card {
   display: flex; flex-direction: column; gap: 6px; padding: 10px;
@@ -245,5 +223,4 @@ const isLast = (message: SupervisorMessage) => messages.value[messages.value.len
 }
 .sv-evidence-card__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--ds-fs-caption); }
 .sv-evidence-card__head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--ds-weight-medium); }
-.sv-evidence-card__head .sv-feed__link { white-space: nowrap; flex-shrink: 0; }
 </style>

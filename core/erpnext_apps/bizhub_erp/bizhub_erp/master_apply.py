@@ -182,11 +182,73 @@ def _unassigned_as_null(doctype, names) -> None:
 			frappe.db.set_value(doctype, name, "_assign", None, update_modified=False)
 
 
-def _rename(action, *, execute=False) -> bool:
+def _check_units(old, new):
+	# 同一货品及同一对单位合并后不能留下两种换算率。只查换算设置，不锁历史单据。
+	units = ["in", [old, new]]
+	factors = {}
+	for item, rate in frappe.db.get_values("UOM Conversion Detail", {"uom": units}, ["parent", "conversion_factor"]):
+		if factors.setdefault(item, rate) != rate:
+			frappe.throw(f"货品 {item} 的两个单位换算率不同，不能合并")
+	rates = {}
+	for field in ("from_uom", "to_uom"):
+		for a, b, rate in frappe.db.get_values("UOM Conversion Factor", {field: units}, ["from_uom", "to_uom", "value"]):
+			pair = (new if a == old else a, new if b == old else b)
+			if (pair[0] == pair[1] and rate != 1) or rates.setdefault(pair, rate) != rate:
+				frappe.throw("两个单位换算率不同，不能合并")
+
+
+def _check_merge(action, kind, old, new, reviews):
+	# pending 在本批首次写入前跑完，兼客商共享同一份校验。晚到的单据由原生改名一起改指。
+	versions = action.get("versions") or {}
+	source, target = versions.get("source", {}), versions.get("target", {})
+	if (not source or not target or kind not in NUMBERED_ON_FULL_SITE or source.get(kind, [None])[0] != old or bool(action.get("merge")) != (kind in target)
+			or kind in target and target[kind][0] != new):
+		frappe.throw("合并对象与预览不符，请重新看一遍")
+	if not frappe.db.get_value(kind, old, "name", for_update=True):
+		# 超时重送，目标已接过原编号才算办过。
+		number = action.get("source_number")
+		table = "measurement_units" if kind == "UOM" else "business_parties"
+		refs = {"parenttype": kind, "parent": new, "parentfield": "bizhub_master_refs", "ref_table": table, "ref_id": number}
+		current = frappe.db.get_value(kind, new, ID_FIELDS[kind], for_update=True)
+		if number and current is not None and (current == number or frappe.db.exists("BizHub Master Ref", refs)):
+			return True
+		frappe.throw("原档不在，目标档也没有对应的老编号，请重新看一遍")
+	if versions in reviews:
+		return False
+	types, taxes = set(), set()
+	unit = kind == "UOM"
+	for side in (source, target):
+		for dt, (name, modified) in sorted(side.items()):
+			if dt not in (("UOM",) if unit else ("Customer", "Supplier")):
+				frappe.throw("合并的主档类型不符")
+			# get_doc(for_update=True) 连空子表间隙也锁，两个无关合并会互相挡。子表保存由主档时间覆盖。
+			fields = ["modified", "category"] if unit else ["modified", dt.lower() + "_type", "tax_id", "disabled"]
+			row = frappe.db.get_value(dt, name, fields, for_update=True)
+			if not row or str(row[0]) != modified or (not unit and row[3]):
+				frappe.throw("这两家的资料在您看过以后又改过，请重新看一遍")
+			if row[1]:
+				types.add(row[1])
+			if not unit:
+				filters = {"parenttype": dt, "parent": name, "parentfield": "bizhub_aliases", "origin": "tax_id"}
+				tax = [row[2], *(r[0] for r in frappe.db.get_values("BizHub Alias", filters, "alias"))]
+				taxes.update(t.strip().upper() for t in tax if t and t.strip())
+	if len(types) > 1:
+		frappe.throw("计量单位的量纲冲突" if unit else "合并两边的客商身份冲突")
+	if len(taxes) > 1:
+		frappe.throw("两边的税号不一致，不能合并")
+	if unit:
+		_check_units(old, new)
+	reviews.append(versions)
+	return False
+
+
+def _rename(action, *, execute=False, reviews=None) -> bool:
 	doctype, old, new = action.get("doctype"), action.get("name"), action.get("new_name")
 	if doctype not in RENAME_DOCTYPES or not old or not new or old == new:
 		frappe.throw("主档改名要写明单据类型、原名和新名")
 	merge = bool(action.get("merge"))
+	if not execute and (merge or "versions" in action):
+		return _check_merge(action, doctype, old, new, reviews)
 	if not frappe.db.exists(doctype, old):
 		if frappe.db.exists(doctype, new):
 			return True
@@ -205,7 +267,7 @@ def _rename(action, *, execute=False) -> bool:
 	return False
 
 
-def pending(action, refs) -> tuple[bool, str | None]:
+def pending(action, refs, reviews) -> tuple[bool, str | None]:
 	"""这一步是否已办过；建档已有时返回原档名供后面的步骤引用。"""
 	op = action["op"]
 	if op == "master_allocate":
@@ -216,7 +278,7 @@ def pending(action, refs) -> tuple[bool, str | None]:
 	if op == "master_rows":
 		from bizhub_erp.ledger_apply import _resolve
 		return _rows(action, refs, None, _resolve), None
-	return _rename(action), None
+	return _rename(action, reviews=reviews), None
 
 
 def run(action, created, created_docs) -> None:

@@ -5,9 +5,10 @@ import { erpnextBoot } from './session'
 // 库存页读 ERPNext 原生：货品按货品分组认，结存读批次余额（get_batch_qty，可带截至日期）、仓库余额（Bin），
 // 一件物料的来龙去脉读批次的“序列号和批号”记录（Serial and Batch Bundle）。页面不重放流水、不在我们这边推算结存。
 import { computed, reactive, toValue, watch, type MaybeRefOrGetter, type Ref } from 'vue'
+import { sessionRead } from '@/readStorage'
 import { useCall, useList } from 'frappe-ui'
 import type { BatchPageConfig, CategoryPageConfig, InventoryPageConfig, MatrixPageConfig } from './inventoryProfile'
-import { humanRemarks, siteToday, useReport, useViewList, viewSourceCall } from './documents'
+import { humanRemarks, rollingYear, yearRange, siteToday, useReport, useViewList, viewSourceCall } from './documents'
 import { useCompleteList } from './sales'
 
 export interface GroupItem {
@@ -28,7 +29,7 @@ export function useGroupItems(itemGroup: string, complete = false) {
     filters: { item_group: ['descendants of (inclusive)', itemGroup] } as never,
     ...(complete ? { orderBy: 'name asc' } : {}),
     limit: 5000,
-    cacheKey: [complete ? 'desktop-matrix-items' : 'desktop-group-items', itemGroup],
+    ...sessionRead(complete ? 'desktop-matrix-items' : 'desktop-group-items', itemGroup),
   })
   return complete ? useCompleteList(list) : list
 }
@@ -43,7 +44,7 @@ export function usePageWarehouses(page: InventoryPageConfig) {
     filters: { company, ...scope } as never,
     ...(page.form === 'matrix' ? { orderBy: 'name asc' } : {}),
     limit: page.form === 'matrix' ? 5000 : 100,
-    cacheKey: ['desktop-page-warehouses', company, page.key],
+    ...sessionRead('desktop-page-warehouses', company, page.key),
   })
   return page.form === 'matrix' ? useCompleteList(list) : list
 }
@@ -140,7 +141,7 @@ export function useBatchBalances(warehouses: Ref<string[]>, asOf: Ref<string>, c
   return reactive({
     data: computed<BatchBalance[] | null>(() => {
       const active = calls.slice(0, warehouses.value.length)
-      if (active.some((call) => !call.data || call.loading)) return null
+      if (active.some((call) => !call.data)) return null
       // 合计行不是对象，跳过；报表一行是“货品＋仓库＋批次”，和原来按批次给的一样。
       return active.flatMap((call) => (call.data?.result || []).flatMap((row) => !Array.isArray(row) && row && typeof row === 'object' && row.batch
         ? [{ batch_no: row.batch, warehouse: row.warehouse || '', qty: Number(row.balance_qty || 0) }] : []))
@@ -330,7 +331,7 @@ export function useLifecycleMoves(items: string[], warehouses: string[], date: s
         ['warehouse', 'in', warehouses],
         ['docstatus', '=', 1],
         ['is_cancelled', '=', 0],
-        ['posting_datetime', 'between', [`${date.slice(0, 4)}-01-01 00:00:00`, `${date} 23:59:59`]],
+        ['posting_datetime', 'between', [`${yearRange(rollingYear, date)[0]} 00:00:00`, `${date} 23:59:59`]],
         ['voucher_type', 'in', ['Stock Entry', 'Delivery Note', 'Sales Invoice', 'Stock Reconciliation']],
       ]),
       order_by: 'posting_datetime desc, name desc',

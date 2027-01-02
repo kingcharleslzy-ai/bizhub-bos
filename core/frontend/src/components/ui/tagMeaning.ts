@@ -1,4 +1,4 @@
-import type { TagMeaningName } from '@bizhub-shared/businessIcons'
+import { tagCategoryKey, type TagMeaningName } from '@bizhub-shared/businessIcons'
 
 // 小标签颜色只有一套含义，全站通用（所有者 2026-11-12）。页面只报“这是哪种意思”，
 // 颜色在这里一处决定；不在页面里按状态挑颜色。
@@ -12,5 +12,14 @@ import type { TagMeaningName } from '@bizhub-shared/businessIcons'
 // （@bizhub-shared/businessIcons 的 tagCategories），通用层不写具体品类。
 // 企业自己的状态词/工序名的含义也由企业登记（tagMeanings），页面用 registeredTagMeaning 取。
 export type TagMeaning = TagMeaningName
+
+/** 含义对到官方小标签（frappe-ui Badge）的六种颜色名。 */
+export const tagTheme = { info: 'gray', plan: 'blue', done: 'green', notice: 'amber', error: 'red', watch: 'violet' } as const
+
+/** 品类专色：官方小标签没有自定颜色，品类用它的细框样子（outline）加企业登记的颜色；没登记的照灰色。 */
+export function tagCategoryStyle(category: string | null | undefined) {
+  const key = tagCategoryKey(category)
+  return key ? { color: `var(--ds-${key})`, borderColor: 'currentColor' } : undefined
+}
 
 export { registeredTagMeaning, tagCategoryKey, tagCategoryOfRef } from '@bizhub-shared/businessIcons'

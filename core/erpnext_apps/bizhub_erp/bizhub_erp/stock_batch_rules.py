@@ -4,8 +4,6 @@ from collections import defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-import frappe
-
 # 正在“作废＋修订”的那张单（单据类型, 单号），只在 ledger_apply._cancel_for_revision 作废它的那一下有值。
 revising_voucher = ContextVar("revising_voucher", default=None)
 _ledger_position = ContextVar("ledger_position", default=None)
@@ -93,6 +91,8 @@ def guard_batch_rename(doc, method=None, old=None, new=None, merge=False):
 	2. 库存流水上还有老式纯文字批号（``Stock Ledger Entry.batch_no`` 是文字栏，改名不会跟着改）写着原名的不许改：
 	   不然那几条流水就和批次断开了。16.61 新单据都挂批次包，这一栏空着。
 	"""
+	import frappe
+
 	if merge:
 		frappe.throw("批次不能合并：两个批次的进出和估值会混在一起")
 	if old and frappe.db.exists("Stock Ledger Entry", {"batch_no": old}):

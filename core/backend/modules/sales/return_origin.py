@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from collections import defaultdict
 from datetime import date
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    pass
 
 
 def native_reference(row: Mapping[str, Any]) -> dict[str, str]:
@@ -33,48 +30,6 @@ def recorded_deductions(row: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 def reference_key(reference: Mapping[str, str]) -> str:
     return ":".join(reference[key] for key in ("doctype", "name", "line"))
-
-
-def returned_quantity(originals, returns, *, link, measure, excluded=(), delivery_origins=None):
-    """Compute per-line returns and the remaining document/item cap ERPNext checks on submit."""
-    groups = defaultdict(list)
-    for row in originals:
-        groups[row["name"], row["item_code"]].append(row)
-    by_line, by_item = defaultdict(Decimal), defaultdict(Decimal)
-    uncertain = set()
-    for row in returns:
-        if row["name"] in excluded:
-            continue
-        group = row["return_against"], row["item_code"]
-        lines = groups.get(group, ())
-        if not lines:
-            continue
-        amount = abs(Decimal(str(row[measure])))
-        detail = row.get(link)
-        if not detail and delivery_origins is not None:
-            original_delivery = delivery_origins.get(row.get("dn_detail"))
-            matched = [line["detail_name"] for line in lines if original_delivery and
-                       line.get("dn_detail") == original_delivery]
-            if len(matched) == 1:
-                detail = matched[0]
-        if not detail and len(lines) == 1:
-            detail = lines[0]["detail_name"]
-        if detail not in {line["detail_name"] for line in lines}:
-            uncertain.add(group)
-        else:
-            by_line[detail] += amount
-        by_item[group] += amount
-
-    result = {}
-    for group, lines in groups.items():
-        if group in uncertain:
-            continue
-        group_remaining = sum(Decimal(str(row[measure])) for row in lines) - by_item[group]
-        for row in lines:
-            sold = Decimal(str(row[measure]))
-            returned = by_line[row["detail_name"]]
-            result[row["detail_name"]] = (returned, max(Decimal(0), min(sold - returned, group_remaining)))
-    return result
 
 
 def _number(value):
@@ -128,84 +83,12 @@ async def read_origins(ledger, *, customer, item_codes, stock_unit, before, need
     selected = reference if evidence else None
     if selected:
         reference = None
-    named_delivery = reference and reference["doctype"] == "Delivery Note"
     named_invoice = reference and reference["doctype"] == "Sales Invoice"
-    if named_invoice:
-        invoices = await ledger.return_invoice_lines(
-            customer=customer, item_codes=item_codes, names=[reference["name"]], before=before)
-        delivery_names = {row["delivery_note"] for row in invoices if row.get("delivery_note")}
-    else:
-        invoices = []
-    deliveries = [] if named_invoice and not delivery_names else await ledger.shipment_lines(
-        end=before, customer=customer, item_codes=item_codes,
-        names=[reference["name"]] if named_delivery else delivery_names, origin_fields=True)
-    # Keep siblings on a matched document for ERPNext's document/item cap.
-    # Query linked invoices only for the rows that can match this evidence.
-    delivery_ids = {row["detail_name"] for row in deliveries}
-    if evidence:
-        relevant = []
-        for row in deliveries:
-            if row.get("stock_uom") != stock_unit:
-                continue
-            if not row.get("batch_no") and row.get("serial_and_batch_bundle"):
-                row["batch_no"] = await ledger.origin_batch_number(row)
-            if _origin_evidence(row, crystal_id=crystal_id, customer_shipment_no=customer_shipment_no,
-                                original_weight=original_weight, po_number=po_number,
-                                shipment_number=shipment_number) is not None:
-                relevant.append(row)
-        delivery_ids = {row["detail_name"] for row in relevant}
-        documents = {row["name"] for row in relevant}
-        deliveries = [row for row in deliveries if row["name"] in documents]
-    if not named_invoice and delivery_ids:
-        invoices = await ledger.return_invoice_lines(
-            customer=customer, item_codes=item_codes, delivery_details=delivery_ids, before=before)
-    direct = []
-    if named_invoice:
-        direct = [row for row in invoices if row.get("update_stock") and
-                  not row.get("delivery_note") and not row.get("dn_detail")]
-    elif not named_delivery and not delivery_names and (item_codes or evidence):
-        direct = await ledger.return_invoice_lines(
-            customer=customer, item_codes=item_codes, stock_only=True, before=before)
-    delivery_returns = []
-    if deliveries:
-        delivery_returns = await ledger.shipment_lines(
-            end=None, customer=customer, item_codes=item_codes,
-            return_against={row["name"] for row in deliveries}, origin_fields=True)
-    delivery_qty = returned_quantity(deliveries, delivery_returns, link="dn_detail", measure="stock_qty", excluded=excluded)
-    invoice_qty, invoice_stock_qty = {}, {}
-    invoice_names = {row["name"] for row in [*invoices, *direct]}
-    if invoice_names:
-        invoice_returns = await ledger.return_invoice_lines(
-            customer=customer, item_codes=item_codes, return_against=invoice_names)
-        invoice_originals = await ledger.return_invoice_lines(
-            customer=customer, item_codes=item_codes, names=invoice_names, before=before)
-        delivery_links = {row["detail_name"]: row.get("dn_detail") for row in delivery_returns}
-        other_returns = {row["delivery_note"] for row in invoice_returns
-                         if row.get("delivery_note") and row.get("dn_detail") not in delivery_links
-                         and not row.get("sales_invoice_item")}
-        if other_returns:
-            other_rows = await ledger.shipment_lines(end=None, customer=customer, item_codes=item_codes,
-                names=other_returns, include_returns=True, origin_fields=True)
-            delivery_links.update({row["detail_name"]: row.get("dn_detail") for row in other_rows if row.get("is_return")})
-        invoice_qty = returned_quantity(
-            invoice_originals, invoice_returns, link="sales_invoice_item", measure="qty", excluded=excluded,
-            delivery_origins=delivery_links,
-        )
-        invoice_stock_qty = returned_quantity(
-            direct, [row for row in invoice_returns if row.get("update_stock")],
-            link="sales_invoice_item", measure="stock_qty", excluded=excluded,
-        )
-    by_delivery = defaultdict(list)
-    for row in invoices:
-        if row.get("dn_detail") in delivery_ids:
-            by_delivery[row["dn_detail"]].append(row)
-    selected_deliveries = {
-        row["dn_detail"] for row in invoices
-        if named_invoice and row.get("dn_detail") and (not reference.get("line") or
-                                                       row["detail_name"] == reference["line"])
-    }
+    names = [reference["name"]] if reference and not named_invoice else sorted(delivery_names)
+    rows = await ledger.erp.read_method("bizhub_erp.return_credits.origins", company=ledger.config.company,
+        customer=customer, codes=sorted(item_codes or ()), names=names, before=str(before), excluded=sorted(excluded))
     result = []
-    for row in [*deliveries, *direct]:
+    for row in rows:
         detail = row["detail_name"]
         if ((item_codes and row["item_code"] not in item_codes) or row.get("stock_uom") != stock_unit
                 or row.get("customer") != customer or str(row["posting_date"]) > str(before)):
@@ -217,25 +100,24 @@ async def read_origins(ledger, *, customer, item_codes, stock_unit, before, need
             continue
         if batch_no and not await ledger.origin_batch(row, batch_no):
             continue
-        if named_invoice and row["doctype"] == "Delivery Note":
-            if detail not in selected_deliveries:
+        if named_invoice:
+            row["invoice_lines"] = [b for b in row["invoice_lines"] if b["name"] == reference["name"]
+                                    and (not reference.get("line") or b["line"] == reference["line"])]
+            if not row["invoice_lines"]:
                 continue
         elif reference and reference.get("line") and detail != reference["line"]:
             continue
-        from_delivery = row["doctype"] == "Delivery Note"
-        if evidence and not from_delivery and not row.get("batch_no") and row.get("serial_and_batch_bundle"):
+        if evidence and not row.get("batch_no") and row.get("serial_and_batch_bundle"):
             row["batch_no"] = await ledger.origin_batch_number(row)
         match = _origin_evidence(row, crystal_id=crystal_id, customer_shipment_no=customer_shipment_no,
                                  original_weight=original_weight, po_number=po_number,
                                  shipment_number=shipment_number)
         if match is None:
             continue
-        stock_capacity = delivery_qty if from_delivery else invoice_stock_qty
-        returned, remaining = stock_capacity.get(detail, (None, None))
-        if not from_delivery:
-            financial_capacity = invoice_qty.get(detail)
-            remaining = (min(remaining, financial_capacity[1] * Decimal(str(row["conversion_factor"])))
-                         if remaining is not None and financial_capacity else None)
+        for field in ("returned_quantity_before", "remaining_quantity_before", "credited_quantity", "credited_ahead"):
+            if row.get(field) is not None:
+                row[field] = Decimal(str(row[field]))
+        returned, remaining = row["returned_quantity_before"], row["remaining_quantity_before"]
         booked_weight = None
         measured_weight = None
         tolerance_note = None
@@ -256,41 +138,21 @@ async def read_origins(ledger, *, customer, item_codes, stock_unit, before, need
                 # 实测克重与原发货克重差值超过容差（默认 1.0g，偏轻或偏重均停下）：不静默入账，交上层转值班台问人（#4130）。
                 return []
             measured_weight = Decimal(str(needed))
-        elif remaining is None or (physical and (remaining < needed or
+        elif remaining is None or (physical and (remaining <= 0 or remaining < needed or
                                                  (crystal_id or customer_shipment_no) and returned > 0)):
             # An unavailable identity match cannot disambiguate an otherwise
             # identical line. A slice query without crystal evidence can skip it.
             if evidence:
                 return []
             continue
-        linked = by_delivery[detail] if from_delivery else [row]
-        # 退货一经确认就先对原销售行开红字冲减应收，实物到仓只入库（所有者 12-16「退货立刻就冲红 应收就减掉」，
-        # 按月对账的客户同样适用）。整块按编号认的退货才算：这一行唯一那张原销售行上已冲的量（提前冲的、到仓冲的、
-        # 扣重的都算），减去已退回的量，就是还没被实物用掉的提前冲红量。按件按规格退的行几块共用一行，分不清是哪次冲的，不算。
-        credited = credited_ahead = None
-        if evidence and len(linked) == 1:
-            factor = Decimal(str(linked[0]["conversion_factor"] or 1))
-            credit = invoice_qty.get(linked[0]["detail_name"])
-            if credit is not None and returned is not None:
-                credited = credit[0] * factor
-                credited_ahead = max(Decimal(0), credited - returned)
         reference_notes = list(match.get("reference_notes") or ())
         if tolerance_note:
             reference_notes.append(tolerance_note)
         result.append({**row, **match, "reference_notes": reference_notes, "return_origin": native_reference(row),
                        "recorded_deductions": recorded_deductions(row),
-                       "sold_quantity": Decimal(str(row["stock_qty"])), "returned_quantity_before": returned,
-                       "remaining_quantity_before": remaining,
-                       "credited_quantity": credited, "credited_ahead": credited_ahead or Decimal(0),
+                       "sold_quantity": Decimal(str(row["stock_qty"])),
                        **({"booked_weight_g": booked_weight, "measured_weight_g": measured_weight}
-                          if tolerance_note and booked_weight is not None else {}),
-                       "invoice_lines": [
-                           {**native_reference(invoice), "rate": invoice["rate"],
-                            "conversion_factor": invoice["conversion_factor"], "uom": invoice["uom"],
-                            "remaining_quantity": invoice_qty.get(invoice["detail_name"], (None, None))[1],
-                            "credited_ahead": (credited_ahead or Decimal(0)) / Decimal(str(invoice["conversion_factor"] or 1))}
-                           for invoice in linked
-                       ]})
+                          if tolerance_note and booked_weight is not None else {})})
     if selected:
         if len(result) != 1:
             return []
@@ -301,24 +163,6 @@ async def read_origins(ledger, *, customer, item_codes, stock_unit, before, need
             return []
     return sorted(result, key=lambda row: (str(row["posting_date"]), str(row.get("posting_time") or ""),
                                           row["name"], row["detail_name"]), reverse=True)
-
-
-def stock_return_fields(origin):
-    """Carry the verified original line, batch, unit rate and linked invoices into posting."""
-    fields = {
-        "return_origin": origin["return_origin"],
-        "return_item_code": origin["item_code"], "return_batch": origin["batch_no"],
-        "return_source_warehouse": origin["warehouse"],
-        "return_rate": (str(Decimal(str(origin["rate"])) / Decimal(str(origin["conversion_factor"])))
-                        if origin.get("rate") is not None else None),
-        "return_invoice_lines": origin["invoice_lines"], "return_reference_notes": origin["reference_notes"],
-    }
-    if origin.get("booked_weight_g") is not None:
-        # 容差内（<=1g）按原发货克重记退货入库，单据备注已记实测克重（所有者 2026-12-10 拍板，#4130）。
-        fields["weight_g"] = str(origin["booked_weight_g"])
-        if origin.get("measured_weight_g") is not None:
-            fields["measured_weight_g"] = str(origin["measured_weight_g"])
-    return fields
 
 
 def case_claim_conflict(candidates, *, switching_to_physical):
@@ -335,4 +179,34 @@ def case_claim_conflict(candidates, *, switching_to_physical):
     return None
 
 
-__all__ = ["read_origins", "returned_quantity"]
+async def own_returns(ledger, message_id) -> set[str]:
+    """这条消息自己记过的退货单和红字。同一条消息再读一遍时先把它们放开：退完了的那行没有余量，不放开就认不回原来那张。"""
+    return {row["name"] for doctype in ("Delivery Note", "Sales Invoice") for row in await ledger.erp.list(doctype, fields=["name"], live=True, filters=[
+        ["company", "=", ledger.config.company], ["docstatus", "=", 1], ["is_return", "=", 1], ["bizhub_source_message", "=", str(message_id)]])} if message_id else set()
+
+
+async def available_origins(ledger, *, customer, customer_known, codes, unit, reference, return_date, needed,
+                            tracking, date_hint, batch_no, invoice_name, message_id=None):
+    """按件退的货：这家、这些规格还接得住这么多的原发货行。"""
+    delivery_names = ()
+    if tracking:
+        delivery_names = {row["name"] for row in await ledger.delivery_waybills([tracking])
+                          if row.get("customer") == customer and not row.get("is_return")}
+        if not delivery_names:
+            return [], "return_origin_missing"
+        if reference and reference["doctype"] == "Delivery Note" and reference["name"] not in delivery_names:
+            return [], "return_origin_missing"
+    if not codes or not customer_known:
+        return [], "return_origin_missing"
+    rows = await read_origins(ledger, customer=customer, item_codes=codes, stock_unit=unit, before=return_date, delivery_names=delivery_names,
+                              date_hint=date_hint, batch_no=batch_no, needed=needed, reference=reference, excluded=await own_returns(ledger, message_id))
+    if tracking:
+        rows = [row for row in rows if row["doctype"] == "Delivery Note" and row["name"] in delivery_names]
+    if invoice_name:
+        rows = [row for row in rows if any(invoice["name"] == invoice_name for invoice in row["invoice_lines"])]
+        for row in rows:
+            row["invoice_lines"] = [invoice for invoice in row["invoice_lines"] if invoice["name"] == invoice_name]
+    return rows, None if len(rows) == 1 else ("return_origin_ambiguous" if rows else "return_origin_missing")
+
+
+__all__ = ["available_origins", "own_returns", "read_origins"]

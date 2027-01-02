@@ -5,7 +5,7 @@
   企业自己的物品类别继承它，按需声明随行引用列、派生缓存与旧台账条目。
 - :class:`MaterialLedgerAdapter`（``material``，按量、带单位）：数量可带小数并记单位。写前校验
   在物料单据 Owner，记账与作废后按月盘基准复核余额（内核 I6 不认月盘基准，对物料只宜配成
-  ``report``）；作废收货先撤采购认领。库位表的写入仍由其负责方经 :mod:`.policy` 交进来。
+  ``report``）。库位表的写入仍由其负责方经 :mod:`.policy` 交进来。
 """
 
 from __future__ import annotations
@@ -19,9 +19,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.kernel.runtime.public import PostedMove
 
-from .material_inventory_event_service import (
-    release_material_receipt_allocations,
-)
 from .material_moves import MATERIAL_VIRTUAL_LOCATIONS
 from .erpnext_stock_adapter import ErpStockAdapter
 
@@ -30,18 +27,6 @@ DOCUMENT_SOURCE_MODEL = "business_document"
 
 def _decimal(value: Any) -> Decimal:
     return Decimal(str(value if value is not None else 0))
-
-
-async def attach_moves(db: AsyncSession, model: Any, move_ids: Sequence[int], document_id: int, version: int | None) -> int:
-    """旧 SQLite 库存回填挂单已封存停用，返回 0。"""
-    _ = (db, model, move_ids, document_id, version)
-    return 0
-
-
-async def document_source_message_id(db: AsyncSession, document_id: int) -> int | None:
-    """旧 SQLite 单据头表已封存停用，返回 None。"""
-    _ = (db, document_id)
-    return None
 
 
 def stock_move_posted(row: Any, item_kind: str | None = None) -> PostedMove:
@@ -110,15 +95,3 @@ class MaterialLedgerAdapter(StockMoveLedgerAdapter):
 
     async def virtual_locations(self, db: AsyncSession) -> frozenset[str]:
         return frozenset(MATERIAL_VIRTUAL_LOCATIONS) | {"erpnext_opening", "erpnext_external"}
-
-    async def before_replace(self, db, document_id, lines):
-        # 已有采购认领仍由采购 Owner 处理，直接基于原生移动判定变更。
-        from collections import Counter
-        def signature(move):
-            return (move.item_key, move.from_location, move.to_location, Decimal(str(move.quantity)), move.refs.get('unit_id'))
-        wanted = Counter(signature(line) for line in lines if line.item_kind == self.item_kind)
-        current = await self.document_moves(db, document_id)
-        previous = Counter(signature(move) for move in current)
-        if previous != wanted:
-            receipts = [move.move_id for move in current if move.from_location == 'material_supplier']
-            await release_material_receipt_allocations(db, receipts, reason='原生库存整单更正或撤账', actor='document-kernel')

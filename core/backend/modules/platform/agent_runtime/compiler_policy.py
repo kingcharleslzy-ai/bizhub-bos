@@ -184,8 +184,6 @@ class _PolicyGroup:
 
 @dataclass(frozen=True, repr=False)
 class TypedCompilePolicy(_PolicyGroup):
-    procurement_invoice_required_route: Callable[..., Any] | None = _slot(_PROCUREMENT)
-    procurement_invoice_classification_choices_zh: str | None = _slot(_PROCUREMENT)
     procurement_batch_evidence_fields: Callable[..., Any] | None = _slot(_PROCUREMENT)
     procurement_payment_evidence_fields: Callable[..., Any] | None = _slot(_PROCUREMENT_SETTLEMENT)
     canonicalize_spec_text: Callable[..., Any] | None = _slot(_MASTER_DATA, absent=_spec_as_written)
@@ -312,10 +310,6 @@ class SemanticCompilePolicy(_PolicyGroup):
     _normalize_procurement_contract_receipt_uncertainty: Callable[..., Any] | None = _slot(
         _PROCUREMENT
     )
-    _normalize_procurement_payment_semantic_enums: Callable[..., Any] | None = _slot(
-        _PROCUREMENT
-    )
-    invoice_direction_risks: Callable[..., Any] | None = _slot(_PROCUREMENT, absent=_no_risks)
     normalize_mail_schedule_review_context: Callable[..., Any] | None = _slot(_MAIL)
     normalize_materialized_mail_context_uncertainties: Callable[..., Any] | None = _slot(
         _MAIL, absent=_same_candidate
@@ -363,7 +357,6 @@ class AgentServicesPolicy(_PolicyGroup):
     is_coating_outbound_text: Callable[..., Any] | None = _slot(_CRYSTAL_MATERIALS)
     is_coating_return_event: Callable[..., Any] | None = _slot(_CRYSTAL_MATERIALS)
     procurement_amount_candidates: Callable[..., Any] | None = _slot(_PROCUREMENT)
-    build_invoice_agent_match_plan: Callable[..., Any] | None = _slot(_PROCUREMENT)
     LOGISTICS_REQUIREMENTS: Any = _slot(_SALES)
     resolve_descriptive_customer: Callable[..., Awaitable[Any]] | None = _slot(_SALES)
     # ``(agent_name, record_type, field_path)`` triples whose Review field has a
@@ -450,7 +443,6 @@ class OwnerPolicy(_PolicyGroup):
     processing_correction_override: Callable[..., Any] | None = _slot(_PROCESSING)
     processing_pickup_confirmed_crystal_ids: Callable[..., Any] | None = _slot(_PROCESSING)
     partition_processing_owner_preview: Callable[..., Awaitable[Any]] | None = _slot(_PROCESSING, absent=None)
-    match_recorded_processing_task: Callable[..., Awaitable[Any]] | None = _slot(_PROCESSING)
     processing_source_row_keys: Callable[..., Any] | None = _slot(_PROCESSING)
     normalize_low_risk_processing_tasks: Callable[..., Awaitable[Any]] | None = (
         _slot(_PROCESSING)
@@ -471,15 +463,6 @@ class OwnerPolicy(_PolicyGroup):
     preview_mail_business_note_source_link: Callable[..., Awaitable[Any]] | None = (
         _slot(_SALES)
     )
-    apply_procurement_payment_evidence_payload: (
-        Callable[..., Awaitable[Any]] | None
-    ) = _slot(_PROCUREMENT_SETTLEMENT)
-    preview_procurement_invoice_payload: Callable[..., Awaitable[Any]] | None = _slot(
-        _PROCUREMENT
-    )
-    preview_procurement_payment_evidence_payload: (
-        Callable[..., Awaitable[Any]] | None
-    ) = _slot(_PROCUREMENT_SETTLEMENT)
     normalize_material_command: Callable[..., Awaitable[Any]] | None = _slot(
         _INVENTORY
     )
@@ -514,14 +497,12 @@ class CompilerPolicyContribution:
     services: AgentServicesPolicy = AgentServicesPolicy()
     owner: OwnerPolicy = OwnerPolicy()
     answered_review_actions: dict[str, dict[str, AnsweredReviewAction]] = field(default_factory=dict)
-    formal_fact_types_by_record_type: dict[str, frozenset[str]] = field(default_factory=dict)
     preparation: SemanticPreparation | None = None
     compile_owner_payload: Callable[..., None] | None = None
 
 
 @dataclass(frozen=True)
 class CompilerPolicy:
-    spec_only: bool
     typed: TypedCompilePolicy
     deterministic: DeterministicContextPolicy
     context_data: ContextDataPolicy
@@ -529,7 +510,6 @@ class CompilerPolicy:
     services: AgentServicesPolicy
     owner: OwnerPolicy
     answered_review_actions: dict[tuple[str, str], dict[str, AnsweredReviewAction]] = field(default_factory=dict)
-    formal_fact_types_by_record_type: dict[str, frozenset[str]] = field(default_factory=dict)
     preparation: SemanticPreparation | None = None
     compile_owner_payload: Callable[..., None] | None = None
 
@@ -569,7 +549,6 @@ def assemble_compiler_policy(registry: Any) -> CompilerPolicy:
     mail_provider = next(iter(mail_owners), _MAIL)
     enabled_providers: set[str] = set()
     answered_review_actions: dict[tuple[str, str], dict[str, AnsweredReviewAction]] = {}
-    formal_fact_types: dict[str, set[str]] = {}
     from .contributions import agent_provider_modules
 
     for module in agent_provider_modules(registry):
@@ -596,11 +575,6 @@ def assemble_compiler_policy(registry: Any) -> CompilerPolicy:
                 if not owner:
                     raise ValueError(f"answered_review_actions_foreign_owner:{module_id}:{record_type}")
                 answered_review_actions[owner, record_type] = dict(actions)
-        if contribution.formal_fact_types_by_record_type:
-            for record_type, fact_types in contribution.formal_fact_types_by_record_type.items():
-                formal_fact_types.setdefault(str(record_type), set()).update(
-                    str(item) for item in fact_types if str(item)
-                )
         if contribution.compile_owner_payload is not None:
             if not callable(contribution.compile_owner_payload):
                 raise ValueError(f"compiler_policy_compile_owner_payload_invalid:{module_id}")
@@ -647,12 +621,8 @@ def assemble_compiler_policy(registry: Any) -> CompilerPolicy:
             values[slot.name] = value
         assembled[group] = group_type(**values)
     return CompilerPolicy(
-        spec_only="platform.agent_runtime" in enabled_providers,
         **assembled, preparation=preparation, compile_owner_payload=compile_owner_payload,
         answered_review_actions=answered_review_actions,
-        formal_fact_types_by_record_type={
-            key: frozenset(values) for key, values in formal_fact_types.items()
-        },
     )
 
 

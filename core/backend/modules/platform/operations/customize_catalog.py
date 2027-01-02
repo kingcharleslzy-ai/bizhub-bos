@@ -54,7 +54,7 @@ def catalog_hint() -> str:
             lines.append(f"  - {name}＝{spec['label']}（{'；'.join(filter(None, (picks, spec.get('note'), usual)))}）")
         for sample in item.get("templates") or ():
             lines.append(f"  - 现成的：{sample['title']}，{sample['instructions']}给{value_text(item['fields']['roles'], sample['roles'])}")
-    lines += [f"- {part['key']}：{part['label']}（{part['note']}）" for part in (customize_catalog()["menu"], customize_catalog()["rules"])]
+    lines += [f"- {part['key']}：{part['label']}（{part['note']}）" for part in (customize_catalog()["menu"], customize_catalog()["rules"], customize_catalog()["vat"])]
     lines += [f"- 插件“{one['name']}”：装好时关着，不在这里改，用 show_setup_card 弹卡（connector 填 {one['key']}），"
               f"开没开卡上写着，请老板点“打开”。{one['gain']}" for one in plugins() if one.get("starts_off")]
     return "\n".join(lines)
@@ -164,6 +164,20 @@ async def plan_customize_card(erp: Any, changes: Sequence[Mapping[str, Any]]) ->
             shown.append({"field": key, "label": item["label"], "before": value_text(item, before), "after": value_text(item, raw)})
             warnings.append(item["impact"].get(str(raw)) or item["impact"].get("*") or "")
             titles.append(f"改“{item['label']}”")
+        elif key == customize_catalog()["vat"]["key"]:
+            item = customize_catalog()["vat"]
+            enabled = bool(_setting_raw(item, change.get("value")))
+            state = await erp.read_method_get("bizhub_erp.vat_split.configure")
+            if state["enabled"] == enabled:
+                continue
+            if enabled and state["rate"] is None:
+                raise CustomizeRefused("请先到定制的规则页选销售税率")
+            steps.append({"op": "vat", "doctype": "Tax Rule", "name": state["company"], "modified": state["modified"],
+                          "values": {"enabled": enabled, "rate": state["rate"]}, "before": state})
+            shown.append({"field": key, "label": state["company"] + " · " + item["label"], "before": "关" if enabled else "开", "after": "开" if enabled else "关"})
+            titles.append(item["label"])
+            if enabled:
+                warnings.append(f"销售 {state['rate']}%。库存、成本和收入不含税，欠款不变。供应商首次记单时确认。")
         elif key == customize_catalog()["menu"]["key"]:
             layer = "user" if change.get("scope") == "me" else "site"
             if layer not in singles:

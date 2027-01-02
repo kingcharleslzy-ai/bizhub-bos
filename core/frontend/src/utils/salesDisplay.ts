@@ -34,8 +34,7 @@ export function specText(value: unknown): string {
   return formatSpecText(value)
 }
 
-// 金额：和账务金额同一写法，一律两位小数，负数前置“−”（设计规矩“金额两位小数带千分位，负数用−”；
-// 12-14 实拍：客户页“¥58,466.2”少一位小数，和同页“¥95,558.45”上下对不齐）。
+// 金额统一保留两位小数，负数前置“−”，便于逐行对齐。
 export function fmtMoney(value: unknown, empty = '-'): string {
   return fmtAmount(value, empty)
 }
@@ -92,10 +91,7 @@ export function fmtMonthDay(value: unknown): string {
   return matched ? `${Number(matched[1])}/${Number(matched[2])}` : (text || '-')
 }
 
-export function monthTitle(month: string): string {
-  const matched = /^(\d{4})-(\d{2})$/.exec(month)
-  return matched ? `${Number(matched[2])} 月` : month
-}
+export { monthTitle } from '@/composables/useMonthFold'
 
 // 只替换账本标准名称，保留科目编号和公司后缀，编辑和提交仍用原值。后三行是货品、客户、供应商的默认分组：
 // 装站时账本语言必须是英文，自带的按语言起名就没生效；导入样板和后端都按英文名认，所以不改名，只按自带译名显示。

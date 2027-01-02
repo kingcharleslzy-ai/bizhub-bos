@@ -2,7 +2,7 @@
 // Source entries: backend/modules/*/view_catalog_entries.py
 import type { FactoryMenu, ViewCatalogEntry } from '@/profileContract'
 
-export const VIEW_CATALOG_VERSION = "47be4cfe72f541b5"
+export const VIEW_CATALOG_VERSION = "9b6950f514837f86"
 
 // The left menu this profile's ERPNext app ships (erpnext_apps/<app>/<app>/sidebar/).
 export const FACTORY_MENU: FactoryMenu = {
@@ -4964,6 +4964,21 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
     "route_path": "/procurement",
     "sources": [
       {
+        "doctype": "Item",
+        "fields": [
+          "name"
+        ],
+        "filters": {
+          "is_stock_item": 0
+        },
+        "id": "service_items",
+        "kind": "list",
+        "limit": 2000,
+        "order_by": "name asc",
+        "params": [],
+        "title": "不管库存的货品（加工费、运费这类，没有收货；页面据此不写收货进度和“1 片”）"
+      },
+      {
         "doctype": "Purchase Invoice",
         "fields": [
           "name",
@@ -4978,6 +4993,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "bill_date",
           "remarks",
           "is_return",
+          "is_opening",
           "return_against",
           "payer_entity",
           "outstanding_amount",
@@ -4986,6 +5002,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           {
             "items": [
               "name",
+              "item_code",
               "item_name",
               "item_group",
               "qty",
@@ -5003,8 +5020,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "posting_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ],
           "supplier": "$param.supplier"
@@ -5021,14 +5038,14 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           },
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "某年的采购应付单（含货品明细），可限一家供应商"
+        "title": "所选期间的采购应付单（含货品明细），可限一家供应商"
       },
       {
         "doctype": "Purchase Order",
@@ -5047,6 +5064,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           {
             "items": [
               "name",
+              "item_code",
               "item_name",
               "item_group",
               "qty",
@@ -5061,12 +5079,16 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "company": "$company",
           "docstatus": 1,
           "per_billed": 0,
+          "status": [
+            "!=",
+            "Closed"
+          ],
           "supplier": "$param.supplier",
           "transaction_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ]
         },
@@ -5082,14 +5104,14 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           },
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "某年还没开应付单的采购订单，可限一家供应商"
+        "title": "还没开应付单的采购订单，可限一家供应商"
       },
       {
         "doctype": "Purchase Receipt",
@@ -5107,6 +5129,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           {
             "items": [
               "name",
+              "item_code",
               "item_name",
               "item_group",
               "qty",
@@ -5128,9 +5151,13 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "posting_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
+          ],
+          "status": [
+            "!=",
+            "Closed"
           ],
           "supplier": "$param.supplier"
         },
@@ -5146,14 +5173,14 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           },
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "某年还没开完应付单的采购收货单（没开票部分＝价税合计×(100−已开票%)÷100，算进年度、当月采购），可限一家供应商"
+        "title": "还没开完应付单的采购收货单（没开票部分＝价税合计×(100−已开票%)÷100，算进期间、当月采购），可限一家供应商"
       },
       {
         "doctype": "Subcontracting Order",
@@ -5166,14 +5193,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         "filters": {
           "company": "$company",
           "docstatus": 1,
-          "supplier": "$param.supplier",
-          "transaction_date": [
-            "between",
-            [
-              "$param.year-01-01",
-              "$param.year-12-31"
-            ]
-          ]
+          "supplier": "$param.supplier"
         },
         "id": "subcontract_progress",
         "kind": "list",
@@ -5185,16 +5205,9 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "name": "supplier",
             "required": false,
             "type": "string"
-          },
-          {
-            "default": "$this_year",
-            "label": "年份",
-            "name": "year",
-            "required": false,
-            "type": "int"
           }
         ],
-        "title": "某年委外单对应的采购单和收货进度（委外采购单的收货进度看这条），可限一家供应商"
+        "title": "委外单对应的采购单和收货进度（委外采购单的收货进度看这条），可限一家供应商"
       },
       {
         "doctype": "Payment Entry",
@@ -5228,8 +5241,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "posting_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ]
         },
@@ -5245,14 +5258,14 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           },
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "某年付给供应商的付款单（含挂到哪些应付单），可限一家供应商"
+        "title": "所选期间付给供应商的付款单（含挂到哪些应付单），可限一家供应商"
       },
       {
         "doctype": "VAT Invoice",
@@ -5310,8 +5323,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "posting_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ],
           "supplier": "$param.supplier"
@@ -5327,14 +5340,14 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           },
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "年度采购合计：采购应付单张数、金额、未付"
+        "title": "期间采购合计：采购应付单张数、金额、未付"
       },
       {
         "doctype": "Purchase Order",
@@ -5352,12 +5365,16 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "company": "$company",
           "docstatus": 1,
           "per_billed": 0,
+          "status": [
+            "!=",
+            "Closed"
+          ],
           "supplier": "$param.supplier",
           "transaction_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ]
         },
@@ -5372,14 +5389,62 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           },
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "年度没开应付单的采购订单张数和金额"
+        "title": "没开应付单的采购订单张数和金额"
+      },
+      {
+        "doctype": "Payment Entry",
+        "fields": [
+          "name",
+          "company",
+          "posting_date",
+          "payment_type",
+          "party",
+          "party_name",
+          "paid_amount",
+          "unallocated_amount",
+          "remarks",
+          "mode_of_payment",
+          "paid_from_account_type",
+          "reference_no",
+          {
+            "references": [
+              "reference_name",
+              "reference_doctype",
+              "allocated_amount"
+            ]
+          }
+        ],
+        "filters": {
+          "company": "$company",
+          "docstatus": 1,
+          "party": "$param.supplier",
+          "party_type": "Supplier",
+          "payment_type": "Pay",
+          "unallocated_amount": [
+            "!=",
+            0
+          ]
+        },
+        "id": "unallocated",
+        "kind": "list",
+        "limit": 500,
+        "order_by": "posting_date desc, name desc",
+        "params": [
+          {
+            "label": "供应商（档案里的供应商名，不填就是全部）",
+            "name": "supplier",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "title": "还没有分配完的付款（所有年份）"
       },
       {
         "doctype": "Payment Entry",
@@ -5391,10 +5456,6 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           {
             "SUM": "paid_amount",
             "as": "total"
-          },
-          {
-            "SUM": "unallocated_amount",
-            "as": "unallocated"
           }
         ],
         "filters": {
@@ -5406,8 +5467,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "posting_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ]
         },
@@ -5422,14 +5483,14 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           },
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "年度付款合计：笔数、金额、没挂完的金额"
+        "title": "期间付款合计：笔数、金额"
       },
       {
         "doctype": "Purchase Invoice",
@@ -5566,11 +5627,83 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         "doctype": "Purchase Invoice",
         "fields": [
           "name",
-          "posting_date",
+          "supplier",
+          "supplier_name",
+          "company",
+          "per_received",
+          "status",
           "grand_total",
-          "outstanding_amount",
+          "posting_date",
+          "bill_no",
+          "bill_date",
+          "remarks",
           "is_return",
-          "return_against"
+          "is_opening",
+          "return_against",
+          "payer_entity",
+          "outstanding_amount",
+          "bizhub_invoice_expectation",
+          "bizhub_invoice_expectation_reason"
+        ],
+        "filters": {
+          "company": "$company",
+          "docstatus": 1,
+          "grand_total": [
+            ">",
+            0
+          ],
+          "is_opening": "No",
+          "is_return": 0,
+          "supplier": "$param.supplier"
+        },
+        "id": "invoice_status",
+        "kind": "list",
+        "limit": 2000,
+        "order_by": "posting_date desc, name desc",
+        "params": [
+          {
+            "label": "供应商（档案里的供应商名，不填就是全部）",
+            "name": "supplier",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "title": "待收进项票候选表头（跨年扣除已挂票和开不了票的单）"
+      },
+      {
+        "doctype": "Purchase Invoice",
+        "fields": [
+          "name",
+          "supplier",
+          "supplier_name",
+          "company",
+          "per_received",
+          "status",
+          "grand_total",
+          "posting_date",
+          "bill_no",
+          "bill_date",
+          "remarks",
+          "is_return",
+          "is_opening",
+          "return_against",
+          "payer_entity",
+          "outstanding_amount",
+          "bizhub_invoice_expectation",
+          "bizhub_invoice_expectation_reason",
+          {
+            "items": [
+              "name",
+              "item_code",
+              "item_name",
+              "item_group",
+              "qty",
+              "uom",
+              "rate",
+              "amount",
+              "cost_center"
+            ]
+          }
         ],
         "filters": {
           "company": "$company",
@@ -5583,7 +5716,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         },
         "id": "channel_unpaid",
         "kind": "list",
-        "limit": 500,
+        "limit": 2000,
         "order_by": "posting_date desc, name desc",
         "params": [
           {
@@ -5593,7 +5726,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           }
         ],
-        "title": "按渠道筛时读的还没付清的采购应付单"
+        "title": "未付采购应付单（跨年含期初）"
       },
       {
         "doctype": "VAT Invoice",
@@ -5678,9 +5811,11 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "outstanding_amount",
           "per_received",
           "is_return",
+          "is_opening",
           "payer_entity",
           {
             "items": [
+              "item_code",
               "item_name",
               "qty",
               "uom",
@@ -5696,8 +5831,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "posting_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ],
           "supplier": "$param.supplier"
@@ -5714,14 +5849,14 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           },
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "这家供应商某年的采购应付单（含货品明细）"
+        "title": "这家供应商所选期间的采购应付单（含货品明细）"
       },
       {
         "doctype": "Purchase Order",
@@ -5731,6 +5866,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "per_received",
           {
             "items": [
+              "item_code",
               "item_name",
               "qty",
               "uom"
@@ -5741,12 +5877,16 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "company": "$company",
           "docstatus": 1,
           "per_billed": 0,
+          "status": [
+            "!=",
+            "Closed"
+          ],
           "supplier": "$param.supplier",
           "transaction_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ]
         },
@@ -5762,14 +5902,14 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           },
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "这家供应商某年还没开应付单的采购订单"
+        "title": "这家供应商还没开应付单的采购订单"
       },
       {
         "doctype": "Purchase Receipt",
@@ -5799,9 +5939,13 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "posting_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
+          ],
+          "status": [
+            "!=",
+            "Closed"
           ],
           "supplier": "$param.supplier"
         },
@@ -5817,14 +5961,14 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           },
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "这家供应商某年还没开完应付单的采购收货单（没开票部分＝价税合计×(100−已开票%)÷100，算进年度采购）"
+        "title": "这家供应商还没开完应付单的采购收货单（没开票部分＝价税合计×(100−已开票%)÷100，算进期间采购）"
       },
       {
         "doctype": "Payment Entry",
@@ -5844,8 +5988,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "posting_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ]
         },
@@ -5861,14 +6005,14 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           },
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "某年付给这家供应商的付款单（含没挂完的金额）"
+        "title": "所选期间付给这家供应商的付款单（含没挂完的金额）"
       },
       {
         "doctype": "VAT Invoice",
@@ -5887,8 +6031,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "posting_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ]
         },
@@ -5904,14 +6048,14 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           },
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "某年从这家供应商取得的进项发票"
+        "title": "所选期间从这家供应商取得的进项发票"
       },
       {
         "doctype": "Purchase Invoice",
@@ -5932,8 +6076,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "posting_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ],
           "supplier": "$param.supplier"
@@ -5949,14 +6093,14 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           },
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "年度采购合计：采购应付单张数和金额"
+        "title": "期间采购合计：采购应付单张数和金额"
       },
       {
         "doctype": "Payment Entry",
@@ -5979,8 +6123,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "posting_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ]
         },
@@ -5995,14 +6139,14 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           },
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "年度付款合计：付款笔数和金额"
+        "title": "期间付款合计：付款笔数和金额"
       },
       {
         "doctype": "VAT Invoice",
@@ -6024,8 +6168,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "posting_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ]
         },
@@ -6040,14 +6184,14 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           },
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "年度进项发票合计：张数和金额"
+        "title": "期间进项发票合计：张数和金额"
       },
       {
         "doctype": "Purchase Invoice",
@@ -6093,9 +6237,11 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "outstanding_amount",
           "per_received",
           "is_return",
+          "is_opening",
           "payer_entity",
           {
             "items": [
+              "item_code",
               "item_name",
               "qty",
               "uom",
@@ -6126,6 +6272,50 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           }
         ],
         "title": "还没付清的采购应付单明细"
+      },
+      {
+        "doctype": "Purchase Invoice",
+        "fields": [
+          "name",
+          "posting_date",
+          "bill_no",
+          "grand_total",
+          "outstanding_amount",
+          "per_received",
+          "is_return",
+          "is_opening",
+          "payer_entity",
+          {
+            "items": [
+              "item_code",
+              "item_name",
+              "qty",
+              "uom",
+              "rate",
+              "amount"
+            ]
+          }
+        ],
+        "filters": {
+          "company": "$company",
+          "docstatus": 1,
+          "is_opening": "Yes",
+          "outstanding_amount": 0,
+          "supplier": "$param.supplier"
+        },
+        "id": "settled_opening_bills",
+        "kind": "list",
+        "limit": 100,
+        "order_by": "posting_date desc, name desc",
+        "params": [
+          {
+            "label": "供应商（档案里的供应商名）",
+            "name": "supplier",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "title": "已经付清的上年欠款（开账前的旧账，不算哪一年的采购）"
       },
       {
         "filters": {
@@ -6420,8 +6610,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "posting_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ]
         },
@@ -6431,14 +6621,64 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         "order_by": "posting_date desc, name desc",
         "params": [
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "某年取得的进项发票（含挂接和票面品名）"
+        "title": "所选期间的进项发票"
+      },
+      {
+        "doctype": "VAT Invoice",
+        "fields": [
+          "name",
+          "company",
+          "posting_date",
+          "invoice_no",
+          "payer_entity",
+          "party",
+          "party_name",
+          "party_tax_id",
+          "invoice_status",
+          "invoice_type",
+          "is_return",
+          "return_against",
+          "grand_total",
+          "net_total",
+          "tax_amount",
+          "allocated_total",
+          "allocated_before_cutover",
+          "unallocated_amount",
+          "bizhub_business_classification",
+          {
+            "allocations": [
+              "reference_doctype",
+              "reference_name",
+              "allocated_amount"
+            ]
+          },
+          {
+            "face_lines": [
+              "printed_item_name"
+            ]
+          }
+        ],
+        "filters": {
+          "direction": "进项",
+          "docstatus": 1,
+          "unallocated_amount": [
+            "!=",
+            0
+          ]
+        },
+        "id": "vat_open",
+        "kind": "list",
+        "limit": 500,
+        "order_by": "posting_date desc, name desc",
+        "params": [],
+        "title": "跨年核进项发票未挂完的候选票（另扣红蓝抵消、免挂和尾差）"
       },
       {
         "doctype": "VAT Invoice",
@@ -6458,8 +6698,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "posting_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ]
         },
@@ -6468,55 +6708,14 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         "limit": 1,
         "params": [
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "年度取得进项发票张数和金额"
-      },
-      {
-        "doctype": "VAT Invoice",
-        "fields": [
-          {
-            "COUNT": "name",
-            "as": "n"
-          },
-          {
-            "SUM": "unallocated_amount",
-            "as": "total"
-          }
-        ],
-        "filters": {
-          "direction": "进项",
-          "docstatus": 1,
-          "posting_date": [
-            "between",
-            [
-              "$param.year-01-01",
-              "$param.year-12-31"
-            ]
-          ],
-          "unallocated_amount": [
-            "!=",
-            0
-          ]
-        },
-        "id": "vat_open_totals",
-        "kind": "list",
-        "limit": 1,
-        "params": [
-          {
-            "default": "$this_year",
-            "label": "年份",
-            "name": "year",
-            "required": false,
-            "type": "int"
-          }
-        ],
-        "title": "年度还没挂完的进项发票张数和没挂的金额"
+        "title": "期间取得进项发票张数和金额"
       }
     ],
     "surface": {
@@ -6882,29 +7081,18 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         "filters": {
           "company": "$company",
           "docstatus": 1,
-          "is_opening": "No",
-          "posting_date": [
-            "between",
-            [
-              "$param.year-01-01",
-              "$param.year-12-31"
-            ]
+          "is_return": 0,
+          "outstanding_amount": [
+            ">",
+            0
           ]
         },
-        "id": "year_invoices",
+        "id": "unpaid_invoices",
         "kind": "list",
         "limit": 500,
         "order_by": "posting_date desc, name desc",
-        "params": [
-          {
-            "default": "$this_year",
-            "label": "年份",
-            "name": "year",
-            "required": false,
-            "type": "int"
-          }
-        ],
-        "title": "某年全部销售单（按收款渠道筛时读）"
+        "params": [],
+        "title": "所有未收清的销售单（含期初，不分年份）"
       },
       {
         "doctype": "Sales Invoice",
@@ -6960,7 +7148,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "type": "string"
           }
         ],
-        "title": "一段日期内销售单和退货各自的张数、价税合计、未收（页头的年度合计传 1 月 1 日到今天；两行相加是净销售；可限一个客户）"
+        "title": "一段日期内销售单和退货各自的张数、价税合计、未收（页头合计传所选期间；两行相加是净销售；可限一个客户）"
       },
       {
         "doctype": "Sales Invoice",
@@ -7079,6 +7267,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         ],
         "filters": {
           "company": "$company",
+          "customer": "$param.customer",
           "docstatus": 1,
           "is_opening": "No",
           "posting_date": [
@@ -7105,6 +7294,12 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
             "name": "to_date",
             "required": true,
             "type": "date"
+          },
+          {
+            "label": "客户（账本里的客户名，不填就是全部）",
+            "name": "customer",
+            "required": false,
+            "type": "string"
           }
         ],
         "title": "一段日期内按月的净销售额（已减退货）"
@@ -7141,9 +7336,9 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         "filters": {
           "company": "$company",
           "doc_type": "Sales Invoice",
-          "from_date": "$param.year-01-01",
+          "from_date": "$param.year-start",
           "range": "Monthly",
-          "to_date": "$param.year-12-31",
+          "to_date": "$param.year-end",
           "tree_type": "Item",
           "value_quantity": "$param.value_quantity"
         },
@@ -7151,8 +7346,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         "kind": "report",
         "params": [
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
@@ -7169,7 +7364,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           }
         ],
         "report_name": "Sales Analytics",
-        "title": "某年按货品按月的销售额或数量（账本自带的销售分析）"
+        "title": "所选期间按货品按月的销售额或数量（账本自带的销售分析）"
       },
       {
         "doctype": "Payment Entry",
@@ -7480,7 +7675,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
       "全部客户",
       "customers"
     ],
-    "description": "本年全部客户的销售额、已回款、欠款、未开票与最近一笔，默认按欠款排序，点客户进客户详情。",
+    "description": "所选期间全部客户的销售额、已回款、欠款、未开票与最近一笔，默认按欠款排序，点客户进客户详情。",
     "discover": {
       "default_for": [],
       "searchable": true,
@@ -7515,6 +7710,13 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         "name": "sort",
         "required": false,
         "type": "string"
+      },
+      {
+        "applied_by_page": true,
+        "in": "query",
+        "name": "year",
+        "required": false,
+        "type": "int"
       }
     ],
     "permissions": [
@@ -7581,8 +7783,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "posting_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ]
         },
@@ -7593,14 +7795,14 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         "order_by": "customer asc",
         "params": [
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "某年按客户的销售额（价税合计，不含期初）"
+        "title": "所选期间按客户的销售额（价税合计，不含期初）"
       },
       {
         "doctype": "Payment Entry",
@@ -7619,8 +7821,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "posting_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ]
         },
@@ -7631,14 +7833,14 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         "order_by": "party asc",
         "params": [
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "某年按客户的收款"
+        "title": "所选期间按客户的收款"
       },
       {
         "doctype": "Sales Invoice",
@@ -7761,18 +7963,18 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
       {
         "filters": {
           "company": "$company",
-          "from_date": "$param.year-01-01",
+          "from_date": "$param.year-start",
           "party": "$param.customer",
           "party_type": "Customer",
           "payment_type": "Incoming",
-          "to_date": "$param.year-12-31"
+          "to_date": "$param.year-end"
         },
         "id": "past_year_settlements",
         "kind": "report",
         "params": [
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
@@ -7785,7 +7987,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           }
         ],
         "report_name": "Payment Period Based On Invoice Date",
-        "title": "某年每笔客户收款挂到的销售单和开票日期（开票日期早于当年的就是冲往年账，可限一个客户）"
+        "title": "所选期间每笔客户收款挂到的销售单和开票日期（开票日期早于所选期间的就是冲前期账，可限一个客户）"
       }
     ],
     "surface": {
@@ -7936,8 +8138,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           "posting_date": [
             "between",
             [
-              "$param.year-01-01",
-              "$param.year-12-31"
+              "$param.year-start",
+              "$param.year-end"
             ]
           ]
         },
@@ -7947,14 +8149,64 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
         "order_by": "posting_date desc, name desc",
         "params": [
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
           }
         ],
-        "title": "某年开出的销项发票（含挂接和票面品名）"
+        "title": "所选期间的销项发票"
+      },
+      {
+        "doctype": "VAT Invoice",
+        "fields": [
+          "name",
+          "company",
+          "posting_date",
+          "invoice_no",
+          "payer_entity",
+          "party",
+          "party_name",
+          "party_tax_id",
+          "invoice_status",
+          "invoice_type",
+          "is_return",
+          "return_against",
+          "grand_total",
+          "net_total",
+          "tax_amount",
+          "allocated_total",
+          "allocated_before_cutover",
+          "unallocated_amount",
+          "bizhub_business_classification",
+          {
+            "allocations": [
+              "reference_doctype",
+              "reference_name",
+              "allocated_amount"
+            ]
+          },
+          {
+            "face_lines": [
+              "printed_item_name"
+            ]
+          }
+        ],
+        "filters": {
+          "direction": "销项",
+          "docstatus": 1,
+          "unallocated_amount": [
+            "!=",
+            0
+          ]
+        },
+        "id": "vat_open",
+        "kind": "list",
+        "limit": 500,
+        "order_by": "posting_date desc, name desc",
+        "params": [],
+        "title": "跨年核销项发票未挂完的候选票（另扣红蓝抵消、免挂和尾差）"
       },
       {
         "doctype": "Customer",
@@ -8039,18 +8291,18 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
       {
         "filters": {
           "company": "$company",
-          "from_date": "$param.year-01-01",
+          "from_date": "$param.year-start",
           "party": "$param.customer",
           "party_type": "Customer",
           "payment_type": "Incoming",
-          "to_date": "$param.year-12-31"
+          "to_date": "$param.year-end"
         },
         "id": "past_year_settlements",
         "kind": "report",
         "params": [
           {
-            "default": "$this_year",
-            "label": "年份",
+            "default": 0,
+            "label": "年份（不填为近 12 个月）",
             "name": "year",
             "required": false,
             "type": "int"
@@ -8063,7 +8315,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
           }
         ],
         "report_name": "Payment Period Based On Invoice Date",
-        "title": "某年每笔客户收款挂到的销售单和开票日期（开票日期早于当年的就是冲往年账，可限一个客户）"
+        "title": "所选期间每笔客户收款挂到的销售单和开票日期（开票日期早于所选期间的就是冲前期账，可限一个客户）"
       }
     ],
     "surface": {

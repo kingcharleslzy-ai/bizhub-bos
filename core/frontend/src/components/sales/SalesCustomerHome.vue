@@ -1,4 +1,10 @@
 <script setup lang="ts">
+import { periodLabel, periodOptions, ledgerYears, useEarliestYear } from '@/erpnext/documents'
+import DataViewTable from '@/components/DataViewTable.vue'
+import { useSharedAttentionBoard, pendingReceipt } from '@/erpnext/attention'
+import { Badge, Button, Combobox, Select, TabButtons } from 'frappe-ui'
+import { returnFocus } from '@/utils/returnFocus'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import UiDateField from '@/components/ui/UiDateField.vue'
 import { loadMore } from '@/erpnext/write/nativeDocOps'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
@@ -15,11 +21,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 import BusinessSearchField from '@bizhub-shared/components/BusinessSearchField.vue'
 import MonthFoldList from '@/components/MonthFoldList.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import { groupByMonth } from '@/composables/useMonthFold'
 import { customerDebtOf, useAdvancePayments, useCustomerReceivables, useCustomerTotals, useEstimatedInvoices, useOutstandingInvoices } from '@/erpnext/customerDebt'
 import { labels, salesMonthlyProfile, useOpenSalesOrders, useCustomerLedger, type LedgerDoctype, type RecordLink } from '@/erpnext/customerSales'
@@ -76,12 +79,12 @@ watch(search, (value) => { searchDraft.value = value })
 
 function switchCustomer(customer: string) {
   const target = customerTarget({ name: customer, customer_name: '' })
-  void router.push({ path: target.path, query: { ...target.query, year: props.year } })
+  void router.push({ path: target.path, query: { ...target.query, year: props.year || undefined } })
 }
 
-function filter(key: string, value: string) {
+function filter(key: string, value?: string | number | null) {
   const query = { ...route.query }
-  if (value) query[key] = value
+  if (value) query[key] = String(value)
   else delete query[key]
   delete query.open
   if (key === 'section') { delete query.returns; delete query.status }
@@ -101,18 +104,20 @@ const allPayments = useCustomerLedger('Payment Entry', props.customer)
 const totals = useCustomerTotals(() => props.customer)
 const outstanding = useOutstandingInvoices(() => props.customer)
 const estimated = useEstimatedInvoices(() => props.customer)
-const advances = useAdvancePayments(() => props.customer)
+const advances = useAdvancePayments(() => props.customer, 'Customer', ['desktop-advances', props.customer])
 const receivables = useCustomerReceivables(props.customer)
-// 本年回款里冲往年账的部分：照收款单挂接明细挂到的销售单开票日期分（总管 11-28）。
+// 本年回款里冲前期账的部分：照收款单挂接明细挂到的销售单开票日期分（总管 11-28）。
 const settled = usePastYearSettlements(props.year, props.customer)
 const pastYearPaid = computed(() => settled.byCustomer.value ? settled.byCustomer.value.get(props.customer) || 0 : null)
 const balanceReads = [totals, outstanding, advances]
 const name = computed(() => customerDoc.doc?.customer_name || props.customer)
-const currentYear = thisYear()
-const years = computed(() => {
-  const available = Array.from({ length: Math.max(2, currentYear - 2025) }, (_, index) => currentYear - index)
-  return [...new Set([...available, props.year])].sort((a, b) => b - a)
-})
+const board = useSharedAttentionBoard()
+const pendingBank = computed(() => board.items.value.some(item => item.waiting && item.rows.some(row => {
+  const receipt = pendingReceipt(row)
+  return receipt && (receipt.customer === props.customer || receipt.customer === name.value)
+})))
+const earliest = useEarliestYear('Sales Invoice')
+const years = computed(() => ledgerYears(thisYear(), earliest.value, props.year))
 const debt = computed(() => customerDebtOf(totals.data?.result))
 const unbilledGrams = computed(() => debt.value?.unbilledRows.filter(row => ['克', 'Gram', 'g'].includes(row.stock_uom || '')
   && (product.value === 'all' || (row.item_name || row.item_code || '').toUpperCase().includes(product.value)))
@@ -122,7 +127,7 @@ function periodOrigin(receipt: boolean) {
   const filters = { company: company(), docstatus: 1, posting_date: ['between', yearRange(props.year)],
     ...(receipt ? { party: props.customer, party_type: 'Customer', payment_type: 'Receive' } : { customer: props.customer, is_opening: 'No' }) }
   // 口径不写在数字下面（所有者 12-09：数字下面只放数），点开后写在来源卡标题里。
-  const label = props.year + (receipt ? ' 年收款' + (pastYearPaid.value ? ` · 其中冲往年账 ${fmtMoney(pastYearPaid.value)}` : '') : ' 年销售 · 含红字贷项')
+  const label = periodLabel(props.year) + (receipt ? '收款' + (pastYearPaid.value ? ` · 其中冲前期账 ${fmtMoney(pastYearPaid.value)}` : '') : '销售 · 含红字贷项')
   void origin.open({kind: 'sum', doctype: receipt ? 'Payment Entry' : 'Sales Invoice', label,
     expected: receipt ? collected.value : sold.value, filters })
 }
@@ -235,7 +240,7 @@ function listFor(key: string) {
   }
   return list
 }
-const sectionTabs = computed(() => tabs.value.map((tab) => ({ ...tab,
+const sectionTabs = computed(() => tabs.value.map((tab) => ({ value: tab.key, label: tab.label,
   count: ['plans', 'monthly', 'settlement'].includes(tab.key) ? null : sectionReadsOf(tab.key).every((read) => read.data)
     ? (tab.key === 'delivery' ? displayEntries(listFor(tab.key), tab.key) : listFor(tab.key)).length : null })))
 const rows = computed(() => {
@@ -432,20 +437,13 @@ function state(entry: Entry) {
   <div class="sales-customer-home desktop-sales-page">
     <UiPageHeader :title="name" refresh @refresh="customerDoc.reload(); readBack()">
       <template #actions>
-        <select aria-label="年份" :value="year" @change="filter('year', ($event.target as HTMLSelectElement).value)">
-          <option v-for="candidate in years" :key="candidate" :value="candidate">{{ candidate }} 年</option>
-        </select>
-        <select v-if="directory.data?.length" aria-label="切换客户" :value="customer"
-          @change="switchCustomer(($event.target as HTMLSelectElement).value)">
-          <option v-if="!directory.data.some((row) => row.name === customer)" :value="customer">{{ name }}</option>
-          <option v-for="row in directory.data" :key="row.name" :value="row.name">{{ row.customer_name || row.name }}</option>
-        </select>
-        <select v-if="productTabs?.length" aria-label="品类" :value="product" @change="filter('product', ($event.target as HTMLSelectElement).value)">
-          <option v-for="tab in productTabs" :key="tab.key" :value="tab.key">{{ tab.label }}</option>
-        </select>
+        <Select size="md" variant="outline" :options="periodOptions(years)" :model-value="String(year)" aria-label="年份" @update:model-value="filter('year', Number($event) ? $event : undefined)" />
+        <Combobox v-if="directory.data?.length" trigger="button" @update:open="returnFocus" size="md" variant="outline" :model-value="customer" aria-label="切换客户" placeholder="切换客户" empty-text="没有这家" @update:model-value="$event && switchCustomer(String($event))"
+          :options="[...(directory.data.some((row) => row.name === customer) ? [] : [{ value: customer, label: name }]), ...directory.data.map((row) => ({ value: row.name, label: row.customer_name || row.name }))]" />
+        <Select v-if="productTabs?.length" size="md" variant="outline" :options="productTabs.map((tab) => ({ value: tab.key, label: tab.label }))" :model-value="product" aria-label="品类" placeholder="品类" @update:model-value="filter('product', $event)" />
         <NativeDocEditPanel doctype="Customer" :name="customer" label="改客户资料" @saved="customerDoc.reload(); directory.reload(); readBack()" />
-        <UiButton :disabled="!writeReady" @click="writing = { kind: 'serviceInvoice' }">补销售单</UiButton>
-        <UiButton :disabled="!writeReady" variant="primary" @click="writing = { kind: 'receipt' }">记收款</UiButton>
+        <Button variant="outline" size="md" v-if="writeReady" @click="writing = { kind: 'serviceInvoice' }">补销售单</Button>
+        <Button variant="solid" size="md" v-if="writeReady" @click="writing = { kind: 'receipt' }">记收款</Button>
       </template>
     </UiPageHeader>
     <ReadBlock v-if="directory.error" :reads="directory" label="客户名单" />
@@ -454,22 +452,23 @@ function state(entry: Entry) {
     <UiStatRow>
       <div class="ui-stat is-notice">
         <span>总欠款</span>
-        <b><UiNumberOrigin :value="debt ? fmtMoney(debt.total) : null" label="总欠款" @open="expanded = true" /></b>
+        <small v-if="pendingBank">有一笔收款等确认进哪个户</small>
+        <b v-if="!debt">{{ totals.error || totals.preparedError ? '没读到' : '读取中' }}</b><b v-else><UiNumberOrigin :value="fmtMoney(debt.total)" label="总欠款" @open="expanded = true" /></b>
       </div>
       <div class="ui-stat">
-        <span>未开税票</span><b><UiNumberOrigin :value="debt ? fmtMoney(debt.unbilledEstimate) : null" label="未开税票" @open="expanded = true" /></b>
+        <span>未开税票</span><b v-if="!debt">{{ totals.error || totals.preparedError ? '没读到' : '读取中' }}</b><b v-else><UiNumberOrigin :value="fmtMoney(debt.unbilledEstimate)" label="未开税票" @open="expanded = true" /></b>
         <small v-if="unbilledGrams">{{ fmtNumber(unbilledGrams, 1) }} 克</small>
       </div>
       <div class="ui-stat">
-        <span>{{ year }} 年销售</span><b><UiNumberOrigin :value="invoices.data && !invoices.hasNextPage ? fmtMoney(sold) : null" @open="periodOrigin(false)" /></b>
+        <span>{{ periodLabel(year) }}销售</span><b><UiNumberOrigin :value="invoices.data && !invoices.hasNextPage ? fmtMoney(sold) : null" @open="periodOrigin(false)" /></b>
         <small v-if="invoices.data && !invoices.hasNextPage">{{ yearInvoices.length }} 笔</small>
       </div>
       <div class="ui-stat">
-        <span>{{ year }} 年收款</span><b><UiNumberOrigin :value="payments.data && !payments.hasNextPage ? fmtMoney(collected) : null" @open="periodOrigin(true)" /></b>
+        <span>{{ periodLabel(year) }}收款</span><b><UiNumberOrigin :value="payments.data && !payments.hasNextPage ? fmtMoney(collected) : null" @open="periodOrigin(true)" /></b>
         <small v-if="payments.data && !payments.hasNextPage">{{ payments.data.length }} 笔到账</small>
       </div>
     </UiStatRow>
-    <ReadBlock :reads="[settled.report]" label="冲往年账" />
+    <ReadBlock :reads="[settled.report]" label="冲前期账" />
     <UiDetailPanel :open="expanded" title="欠款构成" :subtitle="name" @close="expanded = false">
     <ReadBlock :reads="balanceReads" label="欠款构成">
       <section v-if="debt && expanded" class="sales-customer-panel" aria-label="欠款构成">
@@ -479,7 +478,7 @@ function state(entry: Entry) {
     </ReadBlock>
     </UiDetailPanel>
     <NumberOriginDrawer :origin="origin" @close="origin.close()" />
-    <UiTabs :tabs="sectionTabs" :model-value="section" aria-label="客户详情分段" @update:model-value="filter('section', $event)" />
+    <TabButtons :options="sectionTabs" :model-value="section" aria-label="客户详情分段" @update:model-value="filter('section', $event)"><template #suffix="{ button }">{{ button.count }}</template></TabButtons>
     <ObjectHomeSection v-if="section === 'settlement'" title="欠款账龄（按开单日）" aria-label="欠款账龄">
       <ReadBlock :reads="receivables" label="欠款账龄">
         <dl v-if="aging" class="sales-customer-facts">
@@ -503,18 +502,18 @@ function state(entry: Entry) {
       <CustomerMonthlyReconciliation :customer="customer" :product="product" :year="year" :configured="monthlyConfigured" @open="open" />
       <CustomerReturnCases :names="[customer, name]" @open="open({doctype: 'ToDo', name: $event})" />
     </template>
-    <CustomerVatInvoicesPanel v-else-if="section === 'vat' && productTabs?.length" ref="vatPanel" :customer="customer" :year="route.query.year ? year : undefined" :product="product"
+    <CustomerVatInvoicesPanel v-else-if="section === 'vat' && productTabs?.length" ref="vatPanel" :customer="customer" :year="year" :product="product"
       :unbilled="debt?.unbilledRows || []" :totals="totals" @open="open" />
     <section v-else class="sales-customer-panel" :aria-label="tabs.find((tab) => tab.key === section)?.label">
       <div class="sales-customer-toolbar">
         <BusinessSearchField v-model="searchDraft" placeholder="搜日期、货品、业务或对方单号" @submit="filter('q', searchDraft)" />
         <label>从 <UiDateField :model-value="String(route.query.from_date || '')" @change="filter('from_date', ($event.target as HTMLInputElement).value)" compact /></label>
         <label>到 <UiDateField :model-value="String(route.query.to_date || '')" @change="filter('to_date', ($event.target as HTMLInputElement).value)" compact /></label>
-        <UiButton v-if="route.query.from_date || route.query.to_date"
-          @click="router.replace({ query: { ...route.query, from_date: undefined, to_date: undefined } })">清除日期</UiButton>
+        <Button v-if="route.query.from_date || route.query.to_date" variant="outline" size="md"
+          @click="router.replace({ query: { ...route.query, from_date: undefined, to_date: undefined } })">清除日期</Button>
       </div>
       <ReadBlock :reads="sectionReads" :label="tabs.find((tab) => tab.key === section)?.label">
-        <UiButton v-if="sectionReads.some(read => read.hasNextPage)" @click="loadMore(sectionReads)">加载更多记录</UiButton>
+        <Button v-if="sectionReads.some(read => read.hasNextPage)" variant="outline" size="md" @click="loadMore(sectionReads)">加载更多记录</Button>
         <MonthFoldList :groups="groups" :reference-year="year" :reset-key="section" :expand-all="Boolean(search || route.query.from_date || route.query.to_date)" empty-text="没有符合条件的记录">
           <template #summary="{ group }">
             <template v-if="section === 'return'">
@@ -526,12 +525,8 @@ function state(entry: Entry) {
           </template>
           <template #month="{ group }">
             <div class="sales-customer-scroll">
-              <table class="sales-customer-table">
-                <colgroup><col style="width: 92px"><col style="width: 72px"><col v-if="showOrderNo"><template v-if="section !== 'vat' && section !== 'payment'"><col><col style="width: 140px"><col style="width: 96px"></template><col><col style="width: 112px"></colgroup>
-                <thead><tr><th>日期</th><th>业务</th><th v-if="showOrderNo">客户订单号</th><th v-if="section !== 'vat' && section !== 'payment'">货品／规格</th>
-                  <th v-if="section !== 'vat' && section !== 'payment'">数量</th><th v-if="section !== 'vat' && section !== 'payment'">单价</th>
-                  <th>进度</th><th class="num">金额（元）</th></tr></thead>
-                <tbody>
+              <DataViewTable class="sales-customer-table" :headers="['日期', '业务', showOrderNo ? '客户订单号' : null, section !== 'vat' && section !== 'payment' ? '货品／规格' : null, section !== 'vat' && section !== 'payment' ? '数量' : null, section !== 'vat' && section !== 'payment' ? '单价' : null, '进度', { label: '金额（元）', class: 'num' }]">
+                <template #columns><colgroup><col style="width: 92px"><col style="width: 72px"><col v-if="showOrderNo"><template v-if="section !== 'vat' && section !== 'payment'"><col><col style="width: 140px"><col style="width: 96px"></template><col><col style="width: 112px"></colgroup></template>
                   <template v-for="entry in group.entries" :key="`${entry.doctype}:${entry.name}`">
                   <tr class="is-clickable"
                     :class="{ 'is-selected': active?.doctype === entry.doctype && active?.name === entry.name }" tabindex="0"
@@ -553,10 +548,10 @@ function state(entry: Entry) {
                       </template>
                     </template>
                     <td><span class="customer-progress">
-                      <template v-for="(badge, index) in badges(entry)" :key="badge.label"><span v-if="index" class="customer-progress-sep" aria-hidden="true">·</span><UiTag :meaning="badge.meaning" quiet>{{ badge.label }}</UiTag></template>
+                      <template v-for="(badge, index) in badges(entry)" :key="badge.label"><span v-if="index" class="customer-progress-sep" aria-hidden="true">·</span><Badge :theme="tagTheme[badge.meaning]" variant="ghost">{{ badge.label }}</Badge></template>
                       <template v-if="entry.returnMark">
-                        <UiButton v-if="entry.returnMark.record" variant="link" class="customer-return-mark" title="查看退回单" @click.stop="open(entry.returnMark.record)"><UiTag meaning="error">{{ entry.returnMark.label }}</UiTag></UiButton>
-                        <UiTag v-else meaning="error" class="customer-return-mark">{{ entry.returnMark.label }}</UiTag>
+                        <Button v-if="entry.returnMark.record" variant="ghost" size="xs" class="customer-return-mark" title="查看退回单" @click.stop="open(entry.returnMark.record)"><Badge theme="red">{{ entry.returnMark.label }}</Badge></Button>
+                        <Badge v-else theme="red" class="customer-return-mark">{{ entry.returnMark.label }}</Badge>
                       </template>
                       </span></td>
                     <td class="num" :class="{ 'desktop-sales-error': entry.row.is_return }">{{ fmtMoney(entry.amount) }}</td>
@@ -565,8 +560,7 @@ function state(entry: Entry) {
                     <td :colspan="showOrderNo ? 8 : 7"><LineDetailTable :lines="entry.row.items || []" show-rate @invoice="open({doctype: 'Sales Invoice', name: $event})" @delivery="open({doctype: 'Delivery Note', name: $event})"  /></td>
                   </tr>
                   </template>
-                </tbody>
-              </table>
+              </DataViewTable>
             </div>
           </template>
         </MonthFoldList>

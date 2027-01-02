@@ -8,7 +8,7 @@ from decimal import Decimal, InvalidOperation
 from html import escape, unescape
 
 from backend.kernel.runtime.public import decode_comment_payload
-from backend.modules.platform.operations.public import ErpClient, LedgerError, LedgerUnavailable, fingerprint
+from backend.modules.platform.operations.public import LedgerError, LedgerUnavailable, fingerprint
 
 from .erpnext_ledger import LINE_FIELD, InventoryLedger, ledger_config
 
@@ -69,14 +69,6 @@ async def inventory_review_action(db, document_id, *, kind, identity, message, p
     return _action(rule, key, [item])
 
 
-async def defer_inventory_review(db, document_id, **finding):
-    from backend.kernel.runtime.public import defer_external_batch, is_preview_only
-
-    if not is_preview_only():
-        action = await inventory_review_action(db, document_id, **finding)
-        defer_external_batch(db, "inventory-review-todos", [action], ErpClient.apply_configured)
-
-
 def stocktake_review_proof(points):
     return {"points": [[point["item_code"], point["warehouse"], point["batch_no"] or ""]
                        for point in points],
@@ -120,11 +112,15 @@ async def _review_lines(erp, company, proof):
     lines = {tuple(line) for line in proof["lines"]} if delivery else {(proof.get("line"), proof.get("item"))}
     if any(len(line) != 2 or not all(line) for line in lines):
         return {}
-    filters = [["company", "=", company], ["docstatus", "=", 1], ["bizhub_source_key", "like", source + "%"]]
-    matches = {}
+    mine = [["company", "=", company], ["docstatus", "=", 1]]
+    keyed, matches = [["bizhub_source_key", "like", source + "%"]], {}
     for kind in (("Delivery Note",) if delivery else ("Delivery Note", "Stock Entry")):
         scope = [["is_return", "=", int(not delivery)], ["customer", "=", proof["customer"]]] if kind == "Delivery Note" else []
-        for head in await erp.list(kind, fields=["name"], filters=filters + scope, live=True):
+        heads = await erp.list(kind, fields=["name"], filters=[*mine, *keyed, *scope], live=True)
+        if delivery and not heads and proof.get("message"):  # 共用收发货入口记的，认消息号（#5281）
+            heads = await erp.list(kind, fields=["name"], live=True, filters=[
+                *mine, ["bizhub_source_message", "=", proof["message"]], ["bizhub_source_key", "like", "bos:fulfillment:%"], *scope])
+        for head in heads:
             doc = await erp.get(kind, head["name"], live=True)
             rows = [row for row in doc["items"] if (row.get(LINE_FIELD), row["item_code"]) in lines]
             if rows:

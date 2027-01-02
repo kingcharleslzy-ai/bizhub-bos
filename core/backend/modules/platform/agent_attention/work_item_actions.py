@@ -138,7 +138,8 @@ def work_item_actions(item: Mapping[str, Any]) -> list[dict[str, Any]]:
         if item["kind"] == "anomaly":
             specs.insert(0, {"action_id": "as_is", "label": "持续关注", "kind": "owner", "writes": True, "needs_note": True})
         elif item["kind"] == "attention":
-            specs.insert(0, {"action_id": "restore", "label": "转为异常", "kind": "owner", "writes": True})
+            specs[:0] = ({"action_id": "restore", "label": "转为异常", "kind": "owner", "writes": True},
+                         {"action_id": "as_is", "label": "先放着", "kind": "owner", "writes": True, "needs_note": True})
         return [{**spec, "target": target, "version": WORK_ITEM_ACTIONS_VERSION} for spec in [*specs, _CLOSE]]
     if target == "wechat_review":
         entry = item.get("entry") or {}

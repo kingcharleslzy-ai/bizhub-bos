@@ -95,7 +95,15 @@ async def write_subcontracting(db, open_ledger, prepare, *, dry_run, submitted_a
                    "evidence_message_ids": [message_id] if message_id else []}
     finally:
         await ledger.close()
+    from backend.kernel.runtime.public import document_choices
+    choices = document_choices.get()
+    if not dry_run and choices:
+        request["document_choices"] = [c for c in choices.values() if c.get("result", {}).get("scope")]
+        if "receipt" in choices:
+            request["receipt_choice"] = choices["receipt"]
     result = await call_ledger_method(open_ledger, METHOD, request, preview=dry_run, db=db)
+    if isinstance(choices, dict) and result.get("receipt_choice"):
+        choices["receipt"] = result["receipt_choice"]
     if result.get("status") == "needs_review":
         return result
     docs = result["docs"]
@@ -106,6 +114,10 @@ async def write_subcontracting(db, open_ledger, prepare, *, dry_run, submitted_a
         "requests": 0 if unchanged else 1, "documents": [name for group in groups for name in group.values()],
         "subcontracting_order": docs.get("subcontracting_order"), "native_documents": docs,
     }
+    if not dry_run:
+        kinds = {"purchase_order": "Purchase Order", "subcontracting_order": ORDER, "stock_entry": "Stock Entry",
+                 "subcontracting_receipt": RECEIPT}
+        output["erp_documents"] = [(kinds[field.removeprefix("next_")], name) for group in groups for field, name in group.items()]
     if "receipt_plan" in result:
         output["receipt_plan"] = result["receipt_plan"]
     return output
@@ -141,77 +153,30 @@ async def read_sources(open_ledger, *, sources, receipt, receipt_suffix):
 async def read_order_lines(ledger, *, supplier_warehouse, outcomes_by_warehouse, outstanding_method,
                            vendor=None, order=None, waybills=None, business_date=None):
     """One native projection for candidates, cards, fees, logistics and the dashboard."""
-    company = ledger.config.company
-    filters = [["company", "=", company], ["docstatus", "=", 1], ["supplier_warehouse", "=", supplier_warehouse]]
-    if vendor:
-        filters.append(["supplier", "=", vendor])
-    if order:
-        filters.append(["name", "=", order])
-    if business_date:
-        filters.append(["transaction_date", "<=", str(business_date)])
-    stocks = await ledger.erp.list("Stock Entry", fields=[
-        "name", "subcontracting_order", "bizhub_stock_waybill", "remarks",
-    ], filters=[["company", "=", company], ["docstatus", "=", 1], ["purpose", "=", "Send to Subcontractor"],
-                ["subcontracting_order", "is", "set"], *([["subcontracting_order", "=", order]] if order else [])])
-    sent = defaultdict(list)
-    for stock in stocks:
-        sent[stock["subcontracting_order"]].append(stock)
-    if waybills is not None:
-        wanted = {str(value).strip().upper() for value in waybills}
-        names = sorted(name for name, rows in sent.items()
-                       if any(wanted.intersection(waybill_numbers(row.get("bizhub_stock_waybill"))) for row in rows))
-        if not names:
-            return []
-        filters.append(["name", "in", names])
-    child = "`tabSubcontracting Order Item`"
-    details = ("item_code", "qty", "received_qty", "warehouse", "purchase_order_item")
-    rows = await ledger.erp.list(ORDER, fields=[
-        "name", "supplier", "transaction_date", "status", "purchase_order", "bizhub_source_key", "bizhub_source",
-        f"{child}.name as order_item", *(f"{child}.{field} as {field}" for field in details),
-    ], filters=filters, order_by="transaction_date desc, name desc")
-    if not rows:
-        return []
-    transit = await ledger.erp.call(outstanding_method, warehouse=supplier_warehouse,
-                                    as_of=str(business_date) if business_date else None)
-    child = "`tabSubcontracting Receipt Item`"
-    receipts = await ledger.erp.list(RECEIPT, fields=[
-        "name", "posting_date", f"{child}.name as receipt_item",
-        *(f"{child}.{field} as {field}" for field in (
-            "subcontracting_order_item", "warehouse", "qty", "rejected_qty", "rejected_warehouse", "process_loss_qty")),
-    ], filters=[["company", "=", company], ["docstatus", "=", 1],
-                ["Subcontracting Receipt Item", "subcontracting_order", "in", sorted({row["name"] for row in rows})],
-                *([["posting_date", "<=", str(business_date)]] if business_date else [])])
-    by_line = defaultdict(list)
-    for row in receipts:
-        by_line[row["subcontracting_order_item"]].append(row)
+    lines = await ledger.erp.call(outstanding_method, warehouse=supplier_warehouse, company=ledger.config.company,
+                                  as_of=str(business_date) if business_date else None)
+    wanted = {str(value).strip().upper() for value in waybills} if waybills is not None else None
     result = []
-    for row in rows:
-        outstanding = transit.get(row["order_item"])
-        if outstanding is None:
+    for row in lines.values():
+        if (vendor and row["supplier"] != vendor) or (order and row["name"] != order):
             continue
-        order_stocks = sent[row["name"]]
-        waybill_stock_entries = defaultdict(list)
-        for stock in order_stocks:
-            for number in waybill_numbers(stock.get("bizhub_stock_waybill")):
-                waybill_stock_entries[number].append(stock["name"])
-        notes = "；".join(dict.fromkeys(stock["remarks"] for stock in order_stocks if stock.get("remarks")))
+        sent = row["sent"]
+        numbers = defaultdict(list)
+        for name, (tracking, _) in sent.items():
+            for number in waybill_numbers(tracking):
+                numbers[number].append(name)
+        if wanted is not None and not wanted.intersection(numbers):
+            continue
         outcomes = defaultdict(Decimal)
-        related = by_line[row["order_item"]]
-        for received in related:
-            for quantity, target in (("qty", "warehouse"), ("rejected_qty", "rejected_warehouse")):
-                if outcome := outcomes_by_warehouse.get(received.get(target)):
-                    outcomes[outcome] += Decimal(str(received.get(quantity) or 0))
-            outcomes["loss"] += Decimal(str(received.get("process_loss_qty") or 0))
+        for target, qty in row["outcomes"].items():
+            if outcome := outcomes_by_warehouse.get(target, target if target == "loss" else None):
+                outcomes[outcome] += Decimal(str(qty))
         result.append({
-            **row, "subcontracting_order": row["name"], "sent_quantity": Decimal(str(row["qty"] or 0)),
-            "remaining_quantity": Decimal(str(outstanding["remaining_quantity"])),
-            "reported_quantity_limit": Decimal(str(outstanding["reported_quantity_limit"])),
-            "direct_ship_offset": Decimal(str(outstanding["direct_ship_offset"])), "outcomes": outcomes,
-            "received_date": max((receipt["posting_date"] for receipt in related), default=None),
-            "receipt_ids": sorted({receipt["name"] for receipt in related}),
-            "waybills": list(waybill_stock_entries), "waybill_stock_entries": dict(waybill_stock_entries),
-            "notes": notes or None, "source": row.get("bizhub_source"),
-            "stock_entry": order_stocks[0]["name"] if len(order_stocks) == 1 else None,
+            **row, "subcontracting_order": row["name"], "outcomes": outcomes,
+            **{key: Decimal(str(row[key])) for key in ("sent_quantity", "remaining_quantity", "reported_quantity_limit", "direct_ship_offset")},
+            "waybills": list(numbers), "waybill_stock_entries": dict(numbers),
+            "notes": "；".join(dict.fromkeys(note for _, note in sent.values() if note)) or None,
+            "source": row.get("bizhub_source"), "stock_entry": next(iter(sent)) if len(sent) == 1 else None,
             "output_treatment_state": outcomes_by_warehouse.get(row["warehouse"]),
         })
     return result

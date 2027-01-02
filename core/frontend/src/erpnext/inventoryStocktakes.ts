@@ -1,7 +1,7 @@
-import { erpnextBoot } from './session'
+import { erpnextBoot, pageWrite } from './session'
 import { call, useCall, useDoc, useList } from 'frappe-ui'
 import { computed, reactive, ref, toValue, watch, type MaybeRefOrGetter } from 'vue'
-import { siteToday, useViewList } from './documents'
+import { siteToday, useDocumentSubmit, useViewList } from './documents'
 import type { OriginTarget } from './numberOrigin'
 import { fmtNumber, sayUom } from '@/utils/salesDisplay'
 
@@ -71,7 +71,6 @@ export interface StocktakeSheet {
   groupsFrom?: 'countOnlyGroups' | 'weightOnlyGroups'
   unit: string
   decimal?: boolean
-  valuation: 'zero' | 'current'
   batchSuffix?: string
   limitRule?: string
   lines?: (StocktakePlace & { item: string; label: string })[]
@@ -104,6 +103,7 @@ interface StocktakeBalance {
   item_code: string
   warehouse: string
   qty: number
+  valuation_rate: number
   batch_no: string | null
 }
 
@@ -111,13 +111,14 @@ interface CountedStock {
   item_code: string
   warehouse: string
   qty: number
-  valuation_rate?: number | null
+  valuation_rate: null
   allow_zero_valuation_rate: 0 | 1
   batch_no?: string
   use_serial_batch_fields?: 1
 }
 
 export interface StocktakeDraft {
+  doctype: string
   name: string
   docstatus: 0 | 1 | 2
   modified: string
@@ -140,14 +141,12 @@ function useStocktakeEntryData(company: string, groups: string[], warehouseNames
       disabled: 0, is_stock_item: 1, has_variants: 0,
     },
     limit: 5000,
-    cacheKey: ['desktop-stocktake-items', company, groups.join()],
   })
   const warehouses = useList<{ name: string; warehouse_name: string }>({
     doctype: 'Warehouse',
     fields: ['name', 'warehouse_name'],
     filters: { company, warehouse_name: ['in', warehouseNames], is_group: 0, disabled: 0 },
     limit: warehouseNames.length,
-    cacheKey: ['desktop-stocktake-warehouses', company, warehouseNames.join()],
   })
 
   // 办事前现场核对：使用原生盘点取数，每个仓库按过账时刻读一次。
@@ -174,9 +173,7 @@ export function useStocktakeDrafts(company: MaybeRefOrGetter<string>) {
   const save = useCall<StocktakeDraft, { doc: Record<string, unknown> }>({
     url: '/api/v2/method/frappe.client.save', method: 'POST', immediate: false, refetch: false,
   })
-  const submit = useCall<StocktakeDraft, { doc: StocktakeDraft }>({
-    url: '/api/v2/method/frappe.client.submit', method: 'POST', immediate: false, refetch: false,
-  })
+  const submit = useDocumentSubmit<StocktakeDraft>()
   const addComment = useCall<unknown, Record<string, string>>({
     url: '/api/v2/method/frappe.desk.form.utils.add_comment', method: 'POST', immediate: false, refetch: false,
   })
@@ -245,7 +242,7 @@ export function useStocktakeDrafts(company: MaybeRefOrGetter<string>) {
     return rows
   }
 
-  return { listDrafts, read, saveDraft, writeComment, getBatches, submit: (doc: StocktakeDraft) => submit.submit({ doc }) }
+  return { listDrafts, read, saveDraft, writeComment, getBatches, submit }
 }
 
 export function useStocktakeEntry(props: {
@@ -335,7 +332,7 @@ export function useStocktakeEntry(props: {
   const preview = computed(() => draft.value && signature.value === savedForm.value && !pendingComment.value && !outside.value.length ? draft.value : undefined)
   const closed = computed(() => draft.value?.docstatus === 1)
   const locked = computed(() => Boolean(phase.value || closed.value || awaitingReadback.value))
-  const writable = computed(() => Boolean(erpnextBoot.value?.bizhub_page_write))
+  const writable = pageWrite
   const entered = computed(() => rows.value.flatMap((row) => row.places.flatMap((place, index) => {
     const qty = actual(row, index)
     return row.item && qty !== '' ? [{ row, item: row.item, place, qty: Number(qty) }] : []
@@ -496,11 +493,11 @@ export function useStocktakeEntry(props: {
       const key = JSON.stringify([item.name, warehouse])
       if (used.has(key)) throw new Error(`${row.label}的货品和仓库重复，请核对盘点表配置。`)
       used.add(key)
-      // 片材沿用库存写单的零估价。保留账面估价的货品交服务器填写当前单价。
-      const base: CountedStock = {
-        item_code: item.name, warehouse, qty, allow_zero_valuation_rate: sheet.valuation === 'zero' ? 1 : 0,
-        valuation_rate: sheet.valuation === 'zero' ? 0 : null,
-      }
+      // 盘点只改数量：单价空着，账本照现价算；写 0 会把有价的货冲成亏损。
+      // 只有不计价的才标“许 0 元”，只看这个仓：它在这里没有价，同一组的货（或它自己）在这里又有 0 元的（卖空又盘出来、头一回盘到的晶片）。
+      const free = !balances.some((line) => Number(line.valuation_rate))
+        && itemList.value.some((other) => atWarehouse(other, name).some((line) => Number(line.qty) && !Number(line.valuation_rate)))
+      const base: CountedStock = { item_code: item.name, warehouse, qty, allow_zero_valuation_rate: free ? 1 : 0, valuation_rate: null }
       if (!item.has_batch_no) return [base]
       const nonzero = balances.filter((line) => Number(line.qty) !== 0)
       if (nonzero.some((line) => !line.batch_no)) throw new Error(`${row.label}在${name}的结存缺批次，请核对库存。`)
@@ -654,9 +651,8 @@ export function useStocktakeEntry(props: {
     })
   }
 
-  async function readSubmission() {
-    const doc = draft.value!
-    const { doc: latest } = await drafts.read(doc.name)
+  async function readSubmission(receipt?: StocktakeDraft) {
+    const latest = receipt || (await drafts.read(draft.value!.name)).doc
     if (latest.docstatus === 1) {
       draft.value = latest
       awaitingReadback.value = false
@@ -672,9 +668,9 @@ export function useStocktakeEntry(props: {
     const doc = preview.value
     if (!doc || doc.docstatus !== 0 || !writable.value || missing.value) return
     await run('submit', async () => {
-      const failure = await drafts.submit(doc).then(() => undefined, (cause) => cause as Error)
+      const { receipt, failure } = await drafts.submit(doc)
       awaitingReadback.value = true
-      if (await readSubmission()) return
+      if (await readSubmission(receipt)) return
       if (failure) {
         awaitingReadback.value = false
         throw failure
@@ -881,7 +877,7 @@ function useStocktakeCheckData() {
 }
 
 export function useStocktakeCheckEntry(sheet: StocktakeCheckSheet, timing: StocktakeSheetConfig['timing'], onSaved: () => void) {
-  type Count = number | ''
+  type Count = number | string  // 手填的是原样的字，算的时候才用 Number 变成数
   interface EntryRow extends StocktakeCheckLine {
     actual: Count
     furnace: Count
@@ -905,10 +901,10 @@ export function useStocktakeCheckEntry(sheet: StocktakeCheckSheet, timing: Stock
   const error = ref('')
   const phase = ref<'load' | 'save'>()
 
-  const valid = (value: Count): value is number => Number.isSafeInteger(value) && Number(value) >= 0
+  const valid = (value: Count) => value !== '' && Number.isSafeInteger(Number(value)) && Number(value) >= 0
   function total(row: EntryRow) {
-    if (sheet.furnaceSplit) return valid(row.furnace) && valid(row.spare) ? row.furnace + row.spare : null
-    return valid(row.actual) ? row.actual : null
+    if (sheet.furnaceSplit) return valid(row.furnace) && valid(row.spare) ? Number(row.furnace) + Number(row.spare) : null
+    return valid(row.actual) ? Number(row.actual) : null
   }
   const missing = computed(() => rows.value.filter((row) => !Number.isSafeInteger(total(row))))
 
@@ -920,7 +916,7 @@ export function useStocktakeCheckEntry(sheet: StocktakeCheckSheet, timing: Stock
   }
 
   async function run(next: 'load' | 'save', action: () => Promise<void>) {
-    if (phase.value || !erpnextBoot.value?.bizhub_page_write) return
+    if (phase.value || !pageWrite.value) return
     phase.value = next
     error.value = ''
     status.value = ''
@@ -952,7 +948,7 @@ export function useStocktakeCheckEntry(sheet: StocktakeCheckSheet, timing: Stock
             stale.push(line.label)
           }
         }
-        const previousFurnace = current && current.furnace !== current.furnace_prefill ? current.furnace : undefined
+        const previousFurnace = current && String(current.furnace) !== String(current.furnace_prefill) ? current.furnace : undefined
         return {
           ...line, evidence: evidence?.length ? evidence : null,
           actual: current?.actual ?? saved?.actual_qty ?? '',

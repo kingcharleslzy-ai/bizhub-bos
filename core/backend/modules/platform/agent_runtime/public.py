@@ -24,7 +24,7 @@ from .record_contract import (
     _extend_schema_array_items as extend_array_item_schema,
     _extend_schema_object as extend_object_schema,
     _spec as record_spec,
-    PAID_EARLIER_FIELD, movement_record_specs, payment_method_field,
+    PAID_EARLIER_FIELD, movement_record_specs, PAYMENT_METHOD_FIELD,
     _strict_object as strict_object_schema,
 )
 
@@ -140,9 +140,6 @@ def __getattr__(name: str):
         from . import owner_threshold_pack
 
         return getattr(owner_threshold_pack, name)
-    if name == "schedule_review_explanation_backfill":
-        from .review_case_explanation import schedule_review_explanation_backfill
-        return schedule_review_explanation_backfill
     if name == "SourcePartV1":
         from .source_contract import SourcePartV1
         return SourcePartV1
@@ -217,16 +214,6 @@ def __getattr__(name: str):
         from . import business_agent_stage_reuse as _stage_reuse
 
         return getattr(_stage_reuse, name)
-    if name == "apply_slice_sales_return_payload":
-        # Registry-declared apply entrypoint; callers must not import the
-        # owning customer module directly.
-        from .trade_ledger_apply_registry import resolve as _resolve_trade_entrypoint
-
-        from .agent_host import installed_agent_host
-
-        registry = installed_agent_host().registry
-        require_trade_record_module_enabled("slice_sales_return", registry=registry)
-        return _resolve_trade_entrypoint("slice_sales_return", registry=registry)
     if name == "apply_trade_ledger_result":
         from . import trade_ledger_apply_service as _trade_hub
 
@@ -293,6 +280,7 @@ def __getattr__(name: str):
         "SourceManifestV1",
         "build_source_manifest",
         "plan_source_windows",
+        "same_originals",
         "source_catalog_from_manifest",
         "stable_json",
     }:
@@ -443,7 +431,7 @@ def __getattr__(name: str):
         "semantic_processor_input_observation",
         "processor_ledger_observations",
         "bound_relation_results", "bound_relation_rows", "compact_identifier",
-        "row_awaits_shipment", "select_relation_rows", "check_model_linked_record",
+        "check_model_linked_record",
     }:
         from . import business_agent_existing_document_match
 
@@ -462,8 +450,8 @@ def __getattr__(name: str):
         "review_ask_class",
         "evidence_field_path",
         "get_runtime_record_spec",
-    "list_runtime_record_specs",
         "list_runtime_record_specs",
+        "owner_payload_schema_for_record",
     }:
         from . import business_agent_registry as _registry
 
@@ -604,8 +592,6 @@ def __getattr__(name: str):
         "ACTIVE_DECISION_STATES",
         "decisions_for_source_object",
         "decisions_for_source_objects",
-        "historical_growth_review_reason",
-        "historical_visual_verification_conflict_section",
         "historical_wechat_payload_summary",
         "historical_wechat_review_ai_summary",
         "historical_wechat_review_issue_projection",
@@ -681,15 +667,13 @@ def __getattr__(name: str):
         "_apply_mail_business_agent_review_edit",
         "BusinessAgentManualReviewError",
         "apply_workbench_manual_edit",
-        "invalidate_business_agent_review_after_retraction",
         "preview_workbench_manual_edit",
-        "review_retraction_decision",
     }:
         from . import business_agent_manual_review as _manual_review
 
         return getattr(_manual_review, name)
     if name in {
-        "BusinessAgentOwnerTechnicalError",
+        "BusinessAgentOwnerTechnicalError", "BusinessAgentOwnerStateChanged",
         "_mail_message",
         "_owner_error_risk",
         "_result_has_effect",
@@ -704,7 +688,6 @@ def __getattr__(name: str):
 
         return getattr(_owner_contract, name)
     if name in {
-        "append_wechat_review_retraction_experience_events",
         "reconcile_wechat_message_after_review_resolution",
         "load_wechat_source_terminal_evidence",
         "SOURCE_RECALL_CLUSTER_REVIEW_REASON_CODE",
@@ -726,12 +709,7 @@ def __getattr__(name: str):
     if name in {
         "ReviewRetractionUnsupportedError",
         "live_message_type_decisions",
-        "related_message_ids_for_retraction",
-        "resolve_retraction_final_type",
         "retract_erpnext_source_message",
-        "retract_review_business_effects",
-        "retract_review_business_effects_for_all_types",
-        "supported_retraction_types",
     }:
         from . import review_retraction_service as _review_retraction
 
@@ -936,6 +914,7 @@ __all__ = [
     "derive_confirmed_field_evidence",
     "load_source_cluster_experience_evidence",
     "plan_source_windows",
+    "same_originals",
     "source_catalog_from_manifest",
     "resolve_business_agent_semantic_review_cluster",
     "restore_source_cluster_projection",
@@ -968,7 +947,6 @@ __all__ = [
     "_to_int",
     "resolve_message_business_date",
     "apply_trade_ledger_result",
-    "apply_slice_sales_return_payload",
     "MODULE_ID",
     "module_is_enabled",
     "assemble_agent_contracts",
@@ -993,7 +971,7 @@ __all__ = [
     "bounded_request",
     "MASTER_DATA_ROOT_FIELDS",
     "record_spec",
-    "PAID_EARLIER_FIELD", "movement_record_specs", "payment_method_field",
+    "PAID_EARLIER_FIELD", "movement_record_specs", "PAYMENT_METHOD_FIELD",
     "array_schema",
     "strict_object_schema",
     "extend_object_schema",
@@ -1088,12 +1066,7 @@ __all__ = [
     "invalidate_decision_v2",
     "ReviewRetractionUnsupportedError",
     "live_message_type_decisions",
-    "related_message_ids_for_retraction",
-    "resolve_retraction_final_type",
     "retract_erpnext_source_message",
-    "retract_review_business_effects",
-    "retract_review_business_effects_for_all_types",
-    "supported_retraction_types",
     "_compact_business_value_zh",
     "_field_label_zh",
     "enrich_review_risk_presentation",
@@ -1114,8 +1087,6 @@ __all__ = [
     "ACTIVE_DECISION_STATES",
     "decisions_for_source_object",
     "decisions_for_source_objects",
-    "historical_growth_review_reason",
-    "historical_visual_verification_conflict_section",
     "historical_wechat_payload_summary",
     "historical_wechat_review_ai_summary",
     "historical_wechat_review_issue_projection",
@@ -1126,10 +1097,7 @@ __all__ = [
     "_apply_mail_business_agent_review_edit",
     "BusinessAgentManualReviewError",
     "apply_workbench_manual_edit",
-    "invalidate_business_agent_review_after_retraction",
     "preview_workbench_manual_edit",
-    "review_retraction_decision",
-    "append_wechat_review_retraction_experience_events",
     "reconcile_wechat_message_after_review_resolution",
     "promote_source_cluster_owner_effects",
     "refresh_promotion_presentations_after_commit",
@@ -1144,7 +1112,7 @@ __all__ = [
     "verify_answer_authority",
     "execute_answered_wechat_review",
     "run_answered_wechat_review_transaction",
-    "BusinessAgentOwnerTechnicalError",
+    "BusinessAgentOwnerTechnicalError", "BusinessAgentOwnerStateChanged",
     "_mail_message",
     "_owner_error_risk",
     "_result_has_effect",
@@ -1164,12 +1132,11 @@ __all__.extend(["RuntimeRecordSpec", "ReviewPartitionContract", "ledger_from_for
         "semantic_processor_input_observation",
         "processor_ledger_observations",
                 "bound_relation_results", "bound_relation_rows", "compact_identifier",
-                "row_awaits_shipment", "select_relation_rows", "check_model_linked_record"])
+                "check_model_linked_record"])
 
 __all__.extend([
     "SourcePartV1", "DECISION_VERSION", "decision_row_payload", "execute_prepared_decision_owner", "read_prepared_decision",
     "ExecutionAuthorization", "OwnerPlan", "OwnerEffect", "VerifiedReadback", "clean_chinese_note",
-    "schedule_review_explanation_backfill",
     "compile_human_review_edit", "SemanticCorrectionCompileResult", "_merge_correction_source_evidence",
 ])
 

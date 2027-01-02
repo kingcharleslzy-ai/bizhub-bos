@@ -55,7 +55,7 @@ from .business_agent_registry import (
 from backend.modules.platform.agent_attention.public import read_resident_case
 from .read_decision_store import DecisionRecord, get_decisions, latest_decision, list_decisions
 from .review_todo_store import (
-    MailReview, WechatReview, get_review, get_wechat_review, insert_review, list_reviews, save_review,
+    MailReview, WechatReview, get_wechat_review, insert_review, list_reviews, save_review,
     save_review_where,
 )
 
@@ -178,7 +178,10 @@ def enrich_review_risk_presentation(
     # 写账程序给人看的整句（say）卡片上已经照放，消息记录也照放：不然号少一位会被说成“发票号原消息里没写”（#4795）。
     said = observed_value.get("say") if isinstance(observed_value, dict) else None
     note = said or clean_chinese_note(risk_audit_summary(output))
-    if rendered is None and not said and (not note or observed_value):
+    # 单价缺失时，旧拦截说明只有“缺可用成交单价”，用订单行补齐商品、数量和计价问题。
+    if rendered is None and not said and not (note and ("？" in note or note.startswith("请"))) and (
+        not note or observed_value or str(output.get("field")).endswith(".unit_price")
+    ):
         rendered = render_generic_sentences(output, sentence_context)
     if rendered is not None:
         concrete_reason = rendered[0]
@@ -454,7 +457,6 @@ async def retain_answered_review_risks(db, *, row, decision, candidate, preview,
     fields = sorted(set(payload.get("minimum_edit_fields") or ()) | set(fresh["minimum_edit_fields"]))
     if risks != payload.get("risks") or fields != payload.get("minimum_edit_fields"):
         payload.update(risks=risks, minimum_edit_fields=fields)
-        payload.pop("case_explanation", None)
         row.suggested_data_json = stable_json(payload)
         await save_review(row)
         await db.flush()
@@ -863,17 +865,14 @@ def build_business_agent_review_v2(
     }
 
 
-def _preserve_unchanged_case_explanation(previous_raw: str | None, payload: dict[str, Any]) -> None:
-    from .review_case_explanation import review_explanation_material_digest
+def _preserve_occurrence_answers(previous_raw: str | None, payload: dict[str, Any]) -> None:
     try:
         previous = json.loads(previous_raw or "{}")
     except (TypeError, ValueError):
         return
-    if answered := previous.get("confirmed_distinct_occurrence"):  # 答过“是另一笔”的带着，不然又冒出别的问题时，再答就弹回第一题（#5152）
-        payload.setdefault("confirmed_distinct_occurrence", answered)
-    explanation = previous.get("case_explanation")
-    if explanation and review_explanation_material_digest(previous) == review_explanation_material_digest(payload):
-        payload["case_explanation"] = explanation
+    for said in ("confirmed_distinct_occurrence", "confirmed_same_occurrence"):  # 答过“是另一笔”“是同一张”的带着，不然又冒出别的问题时，再答就弹回第一题（#5152）
+        if answered := previous.get(said):
+            payload.setdefault(said, answered)
 
 
 async def _project_wechat_review(
@@ -940,7 +939,7 @@ async def _project_wechat_review(
             review_status="pending",
         )
     row.suggested_type = record_type
-    _preserve_unchanged_case_explanation(row.suggested_data_json, payload)
+    _preserve_occurrence_answers(row.suggested_data_json, payload)
     row.suggested_data_json = stable_json(payload)
     row.review_status = "pending"
     row.reviewer = "business_agent_semantic_runtime"
@@ -1075,7 +1074,7 @@ async def _project_mail_review(
             source="agent",
         )
     row.reviewer = "business_agent_semantic_runtime"
-    _preserve_unchanged_case_explanation(row.final_data_json, payload)
+    _preserve_occurrence_answers(row.final_data_json, payload)
     row.final_data_json = stable_json(payload)
     row.notes = "；".join(
         str(item["why_not_closed_zh"])
@@ -1121,7 +1120,7 @@ async def project_business_agent_review_v2(
         ) from exc
     prior = await current_review_projection_for_decision(db, decision=decision)
     if prior is not None:
-        _preserve_unchanged_case_explanation(stable_json(prior["payload"]), payload)
+        _preserve_occurrence_answers(stable_json(prior["payload"]), payload)
     if decision.source_kind == "wechat":
         row = await _project_wechat_review(
             db,
@@ -1389,35 +1388,3 @@ async def reconcile_review_projections_for_source(
             )
     await db.flush()
     return superseded
-
-
-async def write_review_case_explanation(
-    db: AsyncSession, *, source_kind: str, review_id: int,
-    expected_payload_json: str, explanation: dict[str, Any],
-    expected_material_digest: str | None = None,
-) -> bool:
-    """Display-only CAS: never reproject business fields or change review metadata."""
-    kind, pending = ("wechat", "pending") if source_kind == "wechat" else ("mail", "needs_review")
-    if expected_material_digest is not None:
-        from .review_case_explanation import review_explanation_material_digest
-        if review_explanation_material_digest(json.loads(expected_payload_json)) != expected_material_digest:
-            return False
-        current = await get_review(kind, review_id)
-        current_raw = current.payload_json if current is not None and current.status == pending else None
-        if current_raw is None or review_explanation_material_digest(json.loads(current_raw)) != expected_material_digest:
-            return False
-        expected_payload_json = current_raw
-    original = json.loads(expected_payload_json)
-    if "case_explanation" in original or original.get("schema_version") != REVIEW_VERSION:
-        return False
-    # Preserve every existing JSON byte (including whitespace/order), only append.
-    end = expected_payload_json.rfind("}")
-    updated = (expected_payload_json[:end] + ',"case_explanation":' + stable_json(explanation)
-               + expected_payload_json[end:])
-    column = "suggested_data_json" if kind == "wechat" else "final_data_json"
-    saved = await save_review_where(
-        kind, review_id, values={column: updated},
-        when=lambda current: current.status == pending and current.payload_json == expected_payload_json,
-        attempts=1,
-    )
-    return saved is not None

@@ -7,6 +7,7 @@ ERPNext 单据的通用更正（``erpnext.document``）整件交站内办（``ch
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -77,9 +78,16 @@ class DatasetSpec:
     row_field_kinds: Mapping[str, Mapping[str, str]] = MappingProxyType({})
     # 预览时负责方要先说清的影响、要先拦下的情形：``async (db, row_id, original, patch) -> [影响]``。
     check: Callable[..., Awaitable[list[BusinessEditImpactOut]]] | None = None
+    # 这个字段单独提交时，预览的分项摘要随确认凭据带回，由负责方在同一事务内再核。
+    owner_checked_field: str = ""
     # 预览、判断、写入、回读都在站内一处办的（通用更正）：只交“哪张单、改成什么”和署名，
     # ``async (steps, *, actor, reason, expect) -> dict``；不带 ``expect`` 是预览。
     change_documents: Callable[..., Awaitable[dict[str, Any]]] | None = None
+    # 专用表单保留原值核对和字段翻译，改什么、连带改谁由同一份站内预览确认。
+    document_type: str = ""
+    document_patch: Callable[..., Awaitable[dict[str, Any]]] | None = None
+    after_change: Callable[..., Awaitable[None]] | None = None
+    document_void: bool = False
 
     @property
     def comparison_kinds(self) -> dict[str, str | Mapping[str, str]]:
@@ -131,7 +139,7 @@ def assemble_edit_datasets(
 
 def create_only_dataset(spec: DatasetSpec) -> bool:
     """只登记了新建的数据集（如口述补记）：已有的行走它自己的更正入口。登记了作废的（如挂接，作废＝撤）不算。"""
-    return spec.owner_create is not None and spec.owner_edit is None and spec.owner_void is None
+    return not spec.document_type and spec.owner_create is not None and spec.owner_edit is None and spec.owner_void is None
 
 
 _EDIT_DATASETS: tuple[dict[str, DatasetSpec], dict[str, Callable[[Any], Any]]] | None = None
@@ -568,10 +576,15 @@ async def _relay_edit(
         raise BusinessEditError("作废要带上所有者看到的原值", code="original_missing")
     if create_only_dataset(spec):
         raise BusinessEditError(f"{spec.label_zh or spec.key}这里只能补记新的，已有的走它自己的更正入口", code="create_only_dataset")
-    if void and spec.owner_void is None or not void and spec.owner_edit is None:
+    if void and not (spec.owner_void or spec.document_void) or not void and not (spec.owner_edit or spec.document_type):
         raise BusinessEditError(f"这类数据的负责方不支持{'作废' if void else '更正'}，请走它自己的业务入口",
                                 code="void_not_supported" if void else "row_without_document")
     original = await _row_values(db, spec, row_id)
+    if original is None and void and apply and spec.document_void and expected_preview_hash:
+        # 读取器只列有效单。旧确认重交让站内按原单和确认凭据认回，不能把已废报成丢单。
+        return await _dataset("erpnext.document").change_documents(
+            [{"row_key": f"{spec.document_type}:{row_id}", "void": True}],
+            actor=editor, reason=reason, expect=expected_preview_hash, on_hand={})
     if original is None:
         if spec.row_is_voided and await spec.row_is_voided(db, row_id):
             raise BusinessEditError("这条已作废，不再写入", code="row_voided")
@@ -598,33 +611,61 @@ async def _relay_edit(
         return {**ref, "mode": "apply", "row_key": row_key, "replayed": True, "readback": readback_of(original, normalized),
                 "readback_verified": True}
 
+    if spec.document_type:
+        if block := next((item for item in impacts if item.level == "block"), None):
+            raise BusinessEditError(block.message, code=block.code)
+        values = await spec.document_patch(row_id, normalized) if spec.document_patch else normalized
+        step = {"row_key": f"{spec.document_type}:{row_id}", **({"void": True} if void else {"patch": values})}
+        result = await _dataset("erpnext.document").change_documents(
+            [step], actor=editor, reason=reason, expect=expected_preview_hash if apply else "", on_hand={})
+        if apply and spec.after_change:
+            await spec.after_change(db, row_id, normalized)
+        return {**ref, **result}
+
     async def run(why: str, actor: str, **extra: Any) -> Any:
         if void:
             return await spec.owner_void(db, row_id, reason=why, actor=actor)
         return await spec.owner_edit(db, row_id, dict(normalized), reason=why, actor=actor, **extra)
 
-    if normalized and spec.check:
+    confirmed = apply and set(normalized) == {spec.owner_checked_field} and "." in (expected_preview_hash or "")
+    if confirmed:
+        try:
+            normalized["_owner_expect"] = json.loads(base64.urlsafe_b64decode(expected_preview_hash.split(".", 1)[1]))
+            if not isinstance(normalized["_owner_expect"], dict):
+                raise ValueError
+        except (ValueError, TypeError) as exc:
+            raise BusinessEditError("确认凭据无效，请重新预览") from exc
+    elif normalized and spec.check:
         impacts += await spec.check(db, row_id, original, normalized)
-    if not any(item.level == "block" for item in impacts):
-        impacts += await _rehearse(lambda: run("preview", editor))  # 谁办的照实带：老板定过的数，凭原件改在预览就拦下
+    from backend.modules.platform.operations.public import document_changes
+
+    # 主档合并由负责方核对整组合并对象的版本，执行时不重复试办。
+    with nullcontext([]) if "_owner_expect" in normalized else document_changes() as plans:
+        if not confirmed and not any(item.level == "block" for item in impacts):
+            impacts += await _rehearse(lambda: run("preview", editor))  # 谁办的照实带：老板定过的数，凭原件改在预览就拦下
     block = next((item for item in impacts if item.level == "block"), None)
     kinds = spec.comparison_kinds
     preview_hash = _fingerprint({
-        "dataset_key": spec.key, "row_key": row_key, "void": void, "normalized_patch": normalized,
+        "dataset_key": spec.key, "row_key": row_key, "void": void, "normalized_patch": normalized, "document_changes": plans,
         # 按字段类型归一：同一个数读成 100 或 100.0000000000 不算预览变了。
         "original": {field: str(_seen_value(kinds.get(field), _patch_field_value(spec, field, original, fields))) for field in fields},
-        "impacts": [(item.level, item.code) for item in impacts],
+        "impacts": [] if "_owner_expect" in normalized else [(item.level, item.code) for item in impacts],
     })
+    if "_owner_expect" in normalized and not block:
+        stamp = json.dumps(normalized["_owner_expect"], sort_keys=True).encode()
+        preview_hash += "." + base64.urlsafe_b64encode(stamp).decode()
     if not apply:
+        normalized.pop("_owner_expect", None)
         return {**ref, "mode": "preview", "preview_hash": preview_hash, "preview": {
             "dataset_key": spec.key, "row_key": row_key, "can_apply": block is None,
-            "impacts": [item.model_dump() for item in impacts], "normalized_patch": normalized, "original_row": original}}
+            "impacts": [item.model_dump() for item in impacts], "normalized_patch": normalized, "original_row": original, "document_changes": plans}}
     if block is not None:
         raise BusinessEditError(block.message, code=block.code)
     _confirm(expected_preview_hash, preview_hash)
     _check_seen(spec, fields, await _row_values(db, spec, row_id, fresh=True) or {}, seen)  # 试办这几秒里没被别人改过
-    done = await _owner(lambda: run(reason, editor, **({"expected_digest": seen["content_digest"]}
-                                                      if spec.requires_content_digest and not void else {})))
+    with nullcontext() if confirmed else document_changes(plans):
+        done = await _owner(lambda: run(reason, editor, **({"expected_digest": seen["content_digest"]}
+                                                          if spec.requires_content_digest and not void else {})))
     now = done if isinstance(done, RowNow) and not void else None
     if void or now and now.row_id is None:
         await db.commit()
@@ -702,7 +743,7 @@ async def run_owner_correction_relay(
     owner_quote: str,
     relay_agent: str = "",
     relay_session_ref: str | None = None,
-    owner_words: str = "",
+    owner_words: str = "", tax_invoice=None,
     mode: str = "preview",
     expected_preview_hash: str | None = None,
     void: bool = False,
@@ -736,6 +777,8 @@ async def run_owner_correction_relay(
     editor = f"{editor}:{owner_words}" if owner_words else editor
     session_note = str(relay_session_ref or "").strip()[:160]
     reason = f"{basis}；会话 {session_note}" if session_note else basis
+    if tax_invoice and spec.change_documents is None:
+        raise BusinessEditError("凭税票补记用 erpnext.document，几步一起交 steps", code="owner_refused")
     if spec.change_documents is not None:
         change = {"void": True} if void else {"patch": patch}
         steps = patch["steps"] if create and set(patch) == {"steps"} else [change if create else {"row_key": row_key, **change}]
@@ -743,7 +786,7 @@ async def run_owner_correction_relay(
         said = ("看了原件" if editor.startswith(EVIDENCE_AGENT_EDITOR_PREFIX)
                 else "老板说" if str(requested_by).strip().lower() == OWNER_REQUESTER else f"{str(requested_by).strip()}提的")
         with acting_sources([*(f"wechat:{number}" for number in evidence_message_ids or ()), *(f"mail:{number}" for number in evidence_mail_ids or ())]):
-            return await spec.change_documents(steps, actor=f"{editor}；{reason}", reason=f"{said}：{owner_quote.strip()}",
+            return await spec.change_documents(steps, tax_invoice=tax_invoice, actor=f"{editor}；{reason}", reason=f"{said}：{owner_quote.strip()}",
                                                expect=str(expected_preview_hash) if apply else "", matter=same_matter,
                                                on_hand={**dict.fromkeys(evidence_message_ids or (), False), **on_hand})
     if not patch and not void:

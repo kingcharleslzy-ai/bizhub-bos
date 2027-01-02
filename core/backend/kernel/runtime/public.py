@@ -126,10 +126,6 @@ def __getattr__(name: str):
         from . import cache_invalidation_service as _cache_invalidation
 
         return getattr(_cache_invalidation, name)
-    if name in {"defer_external_batch", "defer_external_write"}:
-        from . import external_write_service as _external_write
-
-        return getattr(_external_write, name)
     if name == "run_decision_pack":
         from . import decision_packs as _decision_packs
 
@@ -170,10 +166,6 @@ def __getattr__(name: str):
         from . import quantity_parser as _quantity_parser
 
         return getattr(_quantity_parser, name)
-    if name in STOCKTAKE_EXPORTS:
-        from . import stocktake as _stocktake
-
-        return getattr(_stocktake, name)
     if name in IDENTIFIER_GRAMMAR_EXPORTS:
         return getattr(_identifier_grammar, name)
     if name in DOCUMENT_KERNEL_EXPORTS:
@@ -189,18 +181,22 @@ ERP_RULE_EXPORTS = {
     "ALLOCATION_WATCH_SCOPES": "attention_keys",
     "DELIVERY_OVERDUE": "attention_keys",
     "NOTIFICATION_TODO_RULES": "attention_keys",
+    "OPENING_DEBT_BOOKED": "attention_keys",
     "PAYMENT_ALLOCATION_REMAINDER": "attention_keys",
     "PROCESSING_WATCH": "attention_keys",
     "PROCUREMENT_WATCH": "attention_keys",
     "SALES_DELIVERY_NOTIFICATION": "attention_keys",
     "SALES_WATCH": "attention_keys",
     "VAT_ALLOCATION_REMAINDER": "attention_keys",
+    "VAT_LIST_REMAINDER": "attention_keys",
     "VAT_SOURCE_CONFLICT": "attention_keys",
     "alias_candidate_description": "attention_keys",
     "alias_candidate_fingerprint": "attention_keys",
     "alias_candidate_source_key": "attention_keys",
     "batch_label": "stock_batch",
     "fingerprint": "attention_keys",
+    "invoice_answers": "attention_keys",
+    "invoice_exemptions": "attention_keys",
     "office_daily_content": "office_daily",
     "processing_watch_subject": "attention_keys",
     "repack_edges": "stock_batch",
@@ -229,23 +225,6 @@ NUMERIC_EXPORTS = frozenset({
     "parse_decimal_text",
     "parse_measure",
     "quantize_decimal",
-})
-
-# 通用盘点单（按需加载，避免与 ``Base`` 循环导入）。
-STOCKTAKE_EXPORTS = frozenset({
-    "EFFECTIVE_PREVIOUS_DAY",
-    "EFFECTIVE_SAME_DAY",
-    "MODE_ADOPT_ACTUAL",
-    "MODE_COMPARE_ONLY",
-    "STOCKTAKE_SHEET_TABLE",
-    "StocktakeCodeEvidence",
-    "StocktakeColumn",
-    "StocktakeLine",
-    "StocktakeScope",
-    "StocktakeSheet",
-    "StocktakeSheets",
-    "StocktakeSystemUnavailable",
-    "StocktakeTiming",
 })
 
 # 通用带编号物品观测（测量历史 + 放置快照），同样按需加载。
@@ -282,8 +261,6 @@ __all__ = [
     "assemble_business_write_ownership",
     "MODULE_ID",
     "CommittedRevisionSession",
-    "defer_external_batch",
-    "defer_external_write",
     "run_decision_pack",
     "business_data_cache_scope",
     "business_data_cache_version",
@@ -326,7 +303,6 @@ __all__ = [
     *sorted(NUMERIC_EXPORTS),
     *sorted(ERP_RULE_EXPORTS),
     *sorted(DOCUMENT_KERNEL_EXPORTS),
-    *sorted(STOCKTAKE_EXPORTS),
 ]
 
 

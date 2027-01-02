@@ -182,7 +182,6 @@ export function useOpsBoard(options: OpsBoardOptions) {
     }])),
     sgcc_electricity: { name: '国家电网', scope: '每天早上 8 点后拉一次', jump: { text: '余额和电费在办公室 · 用电看', action: '去用电', to: '/ops/electricity' } },
     sgcc: { name: '国家电网', scope: '每天早上 8 点后拉一次', jump: { text: '余额和电费在办公室 · 用电看', action: '去用电', to: '/ops/electricity' } },
-    tax_invoice_archive: { name: '好会计发票', scope: '每周一早上拉一次' },
   }
 
   // 健康覆盖里的外部来源：新接口带 source_key；老数据只有名字，按名字认。
@@ -191,7 +190,6 @@ export function useOpsBoard(options: OpsBoardOptions) {
     [/考勤/, ['deli_attendance', 'attendance']],
     [MESSAGE_SOURCE_CONFIG.mail.keyword, MESSAGE_SOURCE_CONFIG.mail.sourceKeys],
     [/电网|用电/, ['sgcc_electricity', 'sgcc']],
-    [/发票/, ['tax_invoice_archive']],
   ]
 
   function sourceKeysFor(item: AnyRow): string[] {
@@ -236,14 +234,6 @@ export function useOpsBoard(options: OpsBoardOptions) {
     }
     if ((key === 'sgcc_electricity' || key === 'sgcc') && counts.accounts_collected != null) {
       lines.push(`两个户头这次拉到 ${counts.accounts_collected} 个。`)
-    }
-    if (key === 'tax_invoice_archive') {
-      const detail = source?.detail || {}
-      lines.push(`本地最新销项开票日：${detail.latest_invoice_date || '未提供'}。`)
-      lines.push(`本次完整扫描：${detail.scan_complete === true ? '已确认' : detail.scan_complete === false ? '未完成' : '未提供'}。`)
-      lines.push(counts.new_invoice_count == null ? '本次新增张数：未提供。'
-        : `本次新增 ${counts.new_invoice_count} 张，已读取 ${counts.invoice_count ?? '未提供'} 张。`)
-      if (counts.new_invoice_count === 0 && detail.scan_complete !== true) lines.push('尚不能确认零新增。')
     }
     if (Number(source?.consecutive_failures || 0) > 0) {
       const firstFailed = serverTime(source?.first_failed_at)
@@ -418,7 +408,7 @@ export function useOpsBoard(options: OpsBoardOptions) {
 
   const GROUP_ORDER = ['微信', '后台', '外面拉来的数据']
   const ROW_ORDER = ['ingest', 'private-qa', 'push', 'backend', 'agents',
-    'src:sf_laas', 'src:deli_attendance', 'src:attendance', ...MESSAGE_SOURCE_CONFIG.mail.sourceKeys.map(key => 'src:' + key), 'src:sgcc_electricity', 'src:sgcc', 'src:tax_invoice_archive']
+    'src:sf_laas', 'src:deli_attendance', 'src:attendance', ...MESSAGE_SOURCE_CONFIG.mail.sourceKeys.map(key => 'src:' + key), 'src:sgcc_electricity', 'src:sgcc']
   function rowRank(row: StatusRow) {
     const index = ROW_ORDER.indexOf(row.key)
     return index < 0 ? ROW_ORDER.length : index
@@ -760,15 +750,15 @@ export function useOpsBoard(options: OpsBoardOptions) {
   }
 
   const TYPE_TABS = [
-    { key: 'all', label: '全部' },
-    { key: 'brief', label: '早晚报' },
-    { key: 'attendance', label: '考勤' },
-    { key: 'confirm', label: '问你确认' },
-    { key: 'alert', label: '告警' },
+    { value: 'all', label: '全部' },
+    { value: 'brief', label: '早晚报' },
+    { value: 'attendance', label: '考勤' },
+    { value: 'confirm', label: '问你确认' },
+    { value: 'alert', label: '告警' },
   ]
   const typeFilter = computed(() => {
     const raw = options.pushType()
-    return TYPE_TABS.some((tab) => tab.key === raw) ? raw : 'all'
+    return TYPE_TABS.some((tab) => tab.value === raw) ? raw : 'all'
   })
 
   const visibleItems = computed(() => {
@@ -882,14 +872,13 @@ export function useOpsBoard(options: OpsBoardOptions) {
     error.value = ''
     syncError.value = ''
     // 运行快照和外部同步状态：后端实时接口（声明的例外：本来就要实时）。推送记录、出过的错走上面的直读。
-    const [wechatResult, syncResult] = await Promise.allSettled([
-      getSupervisorWechat(),
-      getExternalSyncStatus(),
+    // 两项互不依赖。外部同步偶尔要等几秒，先让已读到的房间状态出现。
+    await Promise.allSettled([
+      getSupervisorWechat().then(value => { wechat.value = value as AnyRow },
+        () => { error.value = '运行状态读取失败，稍后再试。' }),
+      getExternalSyncStatus().then(value => { syncStatus.value = value.data || null },
+        () => { syncError.value = '外面拉来的数据状态读取失败' }),
     ])
-    if (wechatResult.status === 'fulfilled') wechat.value = wechatResult.value as AnyRow
-    else error.value = '运行状态读取失败，稍后再试。'
-    if (syncResult.status === 'fulfilled') syncStatus.value = (syncResult.value as AnyRow | null)?.data || null
-    else syncError.value = '外面拉来的数据状态读取失败'
     loading.value = false
   }
 

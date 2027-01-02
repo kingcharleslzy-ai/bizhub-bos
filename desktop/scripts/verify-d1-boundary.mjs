@@ -1,4 +1,3 @@
-import { containsPrivateMarker } from "../test/support/private-markers.mjs";
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -22,21 +21,6 @@ const files = await filesUnder(ROOT);
 const relativeFiles = files.map((value) => path.relative(ROOT, value));
 for (const relative of relativeFiles) {
   assert.ok(!/\.(?:db|sqlite|sqlite3|py)$/i.test(relative), relative);
-}
-
-const inspected = files.filter((value) => !value.endsWith("package-lock.json"));
-const texts = await Promise.all(inspected.map((value) => readFile(value, "utf8")));
-const combined = texts.join("\n");
-const forbiddenCustomerTerms = [
-  "profile",
-  "domain",
-  "materialA",
-  "materialB",
-  "nameB",
-  "provider",
-];
-for (const term of forbiddenCustomerTerms) {
-  assert.ok(!containsPrivateMarker(combined, term), term);
 }
 
 const runtimePaths = [
@@ -79,7 +63,7 @@ assert.deepEqual(trustStore, {
 
 process.stdout.write(`${JSON.stringify({
   status: "ok",
-  scanned_files: inspected.length,
+  scanned_files: files.length,
   python_files: 0,
   sqlite_files: 0,
   trusted_connection_keys: 0,

@@ -1,8 +1,9 @@
 // 加工各页直读 ERPNext：按月、出片规律都是扩展包脚本报表（Processing Monthly、Processing Yield，#2728），
 // 领料、切出、成品怎么认、一个月一个规格取哪一路成品数都在报表里定，页面只摆。
+import { sessionRead } from '@/readStorage'
 import { type Ref } from 'vue'
 import { erpnextBoot } from './session'
-import { useViewSource, type ReportReply } from './documents'
+import { siteToday, useViewSource, type ReportReply } from './documents'
 
 function company(): string {
   return erpnextBoot.value?.default_company || ''
@@ -42,7 +43,9 @@ export interface ProcessingDayRow {
 
 /** 按月：一年里每月的领料块数、切出片数、成品片数和主要切出规格。 */
 export function useProcessingMonths(year: Ref<number>) {
-  return useMonthlyReport<ProcessingMonthRow>('months', () => ({ year: year.value }), 'desktop-processing-months')
+  return useViewSource<ReportReply<ProcessingMonthRow>>('processing.monthly', 'months', () => ({ year: year.value }), {
+    immediate: false, ...sessionRead('desktop-processing-months', company(), String(year.value || siteToday())),
+  })
 }
 
 /** 按月×规格：一年里每月各规格的切出和成品（报表 mode=specs，一次给全年）。 */

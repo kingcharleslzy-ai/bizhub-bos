@@ -3,8 +3,7 @@
 // 码和登录都是 ERPNext 自带的一次性登录码（后端 bizhub_erp.api.device_login_qr，议题 #3990）：两分钟内有效、扫过一次就作废；
 // 收起、关掉账号卡或离开页面时立刻作废没用过的那张，只在手机屏幕上亮着的那两分钟里能用。
 import { onBeforeUnmount, ref, watch } from 'vue'
-import { call } from 'frappe-ui'
-import UiButton from '@/components/ui/UiButton.vue'
+import { Button, call } from 'frappe-ui'
 
 // 同一部手机上的 App 扫不了自己屏幕上的码：手机浏览器里另给“在本机 App 中登录”，出同一张一次性码，
 // 经 App 登记的自定义网址 bizhubbos://login 交给 App，App 照扫到这张码一样打开确认页（所有者 12-09）。
@@ -76,11 +75,11 @@ onBeforeUnmount(hide)
     <template v-if="image">
       <img class="m-qr__code" :class="{ 'm-qr__code--dead': left <= 0 }" :src="image" alt="登录二维码" />
       <p class="m-qr__state" role="status">{{ left > 0 ? `${clock()} 内有效，扫过即作废` : '已过期' }}</p>
-      <UiButton variant="secondary" class="m-acct__btn" :disabled="loading" @click="show">换一张</UiButton>
-      <UiButton variant="secondary" class="m-acct__btn" @click="hide">收起</UiButton>
+      <Button variant="outline" size="md" class="m-acct__btn" :disabled="loading" @click="show">换一张</Button>
+      <Button variant="outline" size="md" class="m-acct__btn" @click="hide">收起</Button>
     </template>
-    <UiButton v-else variant="secondary" class="m-acct__btn" :disabled="loading" @click="show">{{ loading ? '正在出码…' : '出示登录二维码' }}</UiButton>
-    <UiButton v-if="openInApp" variant="secondary" class="m-acct__btn" :disabled="appLoading" @click="loginInApp">{{ appLoading ? '正在打开…' : '在本机 App 中登录' }}</UiButton>
+    <Button v-else variant="outline" size="md" class="m-acct__btn" :disabled="loading" @click="show">{{ loading ? '正在出码…' : '出示登录二维码' }}</Button>
+    <Button v-if="openInApp" variant="outline" size="md" class="m-acct__btn" :disabled="appLoading" @click="loginInApp">{{ appLoading ? '正在打开…' : '在本机 App 中登录' }}</Button>
     <p v-if="failed" class="m-qr__state" role="alert">{{ failed }}</p>
   </section>
 </template>

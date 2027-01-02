@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 电视遥控器：按住语音键说话，说的是哪一页就切过去，对不上页面就问总管，答复摆在浮层里；
 // 另给电视小应用三个钩子：能开哪些页、切到哪一页、返回上一级。平常的电脑和手机上这里什么也不做。
+import { Button, Dialog } from 'frappe-ui'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Mic } from '@lucide/vue'
@@ -81,10 +82,7 @@ watch(() => route.fullPath, () => { if (open.value && (!available.value || asked
 
 function onKeydown(event: KeyboardEvent) {
   if (event.isComposing) return
-  if (open.value && event.key === 'Escape') {
-    event.preventDefault()
-    close()
-  } else if (landing.value?.voiceHoldKeys?.includes(event.key) && available.value) {
+  if (landing.value?.voiceHoldKeys?.includes(event.key) && available.value) {
     event.preventDefault()
     if (event.repeat || heldKey || !canTalk.value || state.value !== 'idle') return
     heldKey = event.key
@@ -140,8 +138,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="open" class="tv-remote" @mousedown.self="close">
-    <section role="dialog" aria-modal="true" aria-label="说话">
+  <Dialog :open="open" position="top" size="5xl" title="说话" @update:open="close">
+    <section>
       <p class="tv-remote__said">
         <Mic :size="16" aria-hidden="true" /><span>{{ said || '请说' }}</span>
         <small v-if="state === 'recording'"><i aria-hidden="true"><i :style="{ transform: `scaleX(${Math.min(1, level * 4)})` }"></i></i>松开发送</small>
@@ -157,20 +155,19 @@ onBeforeUnmount(() => {
           <p v-else-if="answer?.content" class="is-said">{{ answer.content }}</p>
           <p v-else-if="supervisor.busy.value">总管正在核查…</p>
           <template v-for="(action, index) in answer?.uiActions" :key="index">
-            <button v-if="action.kind === 'open_doc'" type="button" @click="openErpDocument(action.doctype, action.name)">查看单据 · {{ action.label || action.name }}</button>
+            <Button v-if="action.kind === 'open_doc'" variant="outline" @click="openErpDocument(action.doctype, action.name)">查看单据 · {{ action.label || action.name }}</Button>
             <ErpnextOriginals v-else-if="action.kind === 'show_evidence'" :doctype="action.doctype" :name="action.name" readonly />
             <SupervisorResultCard v-else-if="action.kind === 'result_table' || action.kind === 'result_metric'" :card="action" @open-view="openResult" />
           </template>
         </template>
       </div>
     </section>
-  </div>
+  </Dialog>
 </template>
 
 <style scoped>
 /* 电视离得远，整块放大。 */
-.tv-remote { position: fixed; inset: 0; z-index: 1200; display: flex; align-items: flex-start; justify-content: center; padding-top: 12vh; background: rgb(22 19 15 / 0.32); }
-section { display: flex; flex-direction: column; width: min(680px, 58vw); max-height: 52vh; overflow: hidden; border: 1px solid var(--wb-line); border-radius: 10px; background: var(--wb-panel); color: var(--wb-text); box-shadow: var(--wb-shadow); zoom: 1.6; }
+section { display: flex; flex-direction: column; max-height: 52vh; color: var(--wb-text); zoom: 1.6; }
 section > p { margin: 0; padding: 10px 16px; color: var(--wb-muted); font-size: 12px; }
 section > .tv-remote__said { display: flex; align-items: center; gap: 10px; color: var(--wb-text); font-size: 15px; }
 .tv-remote__said span { flex: 1; min-width: 0; }
@@ -181,5 +178,4 @@ small i i { display: block; height: 100%; background: var(--wb-red); transform-o
 .tv-remote__answer p { margin: 0; }
 .tv-remote__answer .is-said { color: var(--wb-text); }
 section .is-bad { color: var(--wb-red); }
-button { padding: 4px 10px; border: 1px solid var(--ds-line-strong); border-radius: 999px; background: var(--ds-card-soft); color: var(--ds-text); font: inherit; font-size: 12px; cursor: pointer; }
 </style>

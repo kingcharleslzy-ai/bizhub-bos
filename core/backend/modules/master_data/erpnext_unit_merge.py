@@ -25,7 +25,7 @@ def _refuse(message: str) -> MasterDataError:
 
 
 async def _uom(erp: Any, name: str) -> dict[str, Any] | None:
-    rows = await erp.list("UOM", fields=["name", "uom_name", "enabled", "bizhub_unit_id"],
+    rows = await erp.list("UOM", fields=["name", "modified", "bizhub_unit_id"],
                           filters=[["name", "=", name]], live=True)
     if not rows:
         return None
@@ -96,7 +96,7 @@ def plan_unit_merge(source: dict[str, Any], target: dict[str, Any], *, unit_id: 
     return actions
 
 
-async def merge_unit(erp: Any, *, unit_id: int, target_name: str, note: str, preview: bool) -> dict[str, Any]:
+async def merge_unit(erp: Any, *, unit_id: int, target_name: str, note: str, preview: bool, expect: dict | None) -> dict[str, Any]:
     """把主档单位 ``unit_id`` 所在的原生单位并进原生单位 ``target_name``；返回办了什么。"""
     target_name = str(target_name or "").strip()
     if not target_name:
@@ -110,7 +110,17 @@ async def merge_unit(erp: Any, *, unit_id: int, target_name: str, note: str, pre
     if holder is None:
         raise _refuse(f"单位 {unit_id} 在 ERPNext 上找不到")
     source = await _uom(erp, holder)
+    if not source:
+        raise _refuse("单位已改过，请重新看一遍")
+    if expect is None:
+        if not preview:
+            raise _refuse("请先预览单位合并")
+        return {"versions": {"source": {"UOM": [holder, source["modified"]]},
+                             "target": {"UOM": [target_name, target["modified"]]}}}
     actions = plan_unit_merge(source, target, unit_id=int(unit_id), note=note)
+    for action in actions:
+        if action["op"] == "master_rename":
+            action.update(versions=expect, source_number=unit_id)
     await erp.apply(actions, preview=preview)
     if preview:
         return {"status": "preview", "unit_id": int(unit_id), "source": holder, "target": target_name,

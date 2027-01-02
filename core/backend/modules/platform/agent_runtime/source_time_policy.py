@@ -65,16 +65,39 @@ def source_time_for(
     return None
 
 
+def payment_document_dates(normalizations: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """认旧款和核对已办答复，都只还原服务端记下的原件日期（#5281）。"""
+    return {item["field"]: item["document_value"] for item in normalizations
+            if item.get("basis") == "message_time_is_business_date" and item.get("field") in ("payment_date", "business_date")}
+
+
+def payment_facts(facts: Mapping[str, Any], normalizations: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """核认无号款只用原件款日、对应业务与是否旧款，不把换过的写账日作为收据证据（#5281）。"""
+    original = payment_document_dates(normalizations)
+    day = original.get("payment_date") or original.get("business_date")
+    if not day:
+        day = facts.get("payment_date")
+        if facts.get("formal_context"):
+            from backend.modules.platform.operations.public import write_date_input
+            stated, _ = write_date_input(facts, "payment_date")
+            day = stated.isoformat() if stated else None
+    return {"original": facts.get("original"), "paid_earlier": facts.get("paid_earlier"), "payment_date": day}
+
+
 def apply_message_time(facts: Any, source_time: SourceTime, path: str = "") -> list[dict[str, Any]]:
     """把事实里的发生日期改成消息日期；返回被替换的原值（只作参考）。"""
 
     changed: list[dict[str, Any]] = []
     if isinstance(facts, dict):
+        # 两个日期都填了时，主栏即便恰好是消息日也要保留其优先级。补日发生在此后，不能从补后的值倒猜。
+        changing_alias = not path and facts.get("business_date") and str(facts["business_date"])[:10] != source_time.day
         for key, value in facts.items():
             here = f"{path}.{key}" if path else key
             if isinstance(value, (dict, list)):
                 changed += apply_message_time(value, source_time, here)
-            elif source_time.rule.governs(str(key)) and value not in (None, "") and str(value)[:10] != source_time.day:
+            elif source_time.rule.governs(str(key)) and value not in (None, "") and (
+                str(value)[:10] != source_time.day or changing_alias and key == "payment_date"
+            ):
                 changed.append({"field": here, "document_value": value, "basis": "message_time_is_business_date"})
                 facts[key] = source_time.day
     elif isinstance(facts, list):

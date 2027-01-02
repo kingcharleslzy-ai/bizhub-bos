@@ -2,7 +2,6 @@ import { MESSAGE_SOURCE_CONFIG } from '@bizhub-desktop-profile/pageConfig'
 import axios, { type AxiosResponse, type InternalAxiosRequestConfig } from 'axios'
 import { sharedReadCache } from '@bizhub-shared/readResourceCache'
 import { authHeaders, clearSession, getCurrentAccessProfile, getCurrentAccountName } from '../stores/auth'
-import { USER_STATE_CLEARED_EVENT } from '../clientState'
 import { loginUrlForCurrentPage } from '../loginRedirect'
 import { resolveApiBase } from './base'
 
@@ -21,6 +20,13 @@ export function resolveMediaRequestUrl(url: string): string {
   return `${apiBase}/${url}`
 }
 
+export async function handleDenied(status: number) {
+  if (status === 401) {
+    await clearSession()
+    window.location.replace(loginUrlForCurrentPage())
+  }
+}
+
 export async function fetchAuthenticatedMediaResponse(url: string, signal?: AbortSignal): Promise<Response> {
   const res = await fetch(resolveMediaRequestUrl(url), {
     credentials: 'include',
@@ -28,12 +34,8 @@ export async function fetchAuthenticatedMediaResponse(url: string, signal?: Abor
     signal,
     headers: authHeaders(),
   })
-  if (res.status === 401) {
-    clearSession()
-    window.location.href = loginUrlForCurrentPage()
-    throw new Error('未登录')
-  }
   if (!res.ok) {
+    await handleDenied(res.status)
     throw new Error(`媒体加载失败: ${res.status}`)
   }
   return res
@@ -56,7 +58,7 @@ const liveApiGet = async (path: string, config?: Parameters<typeof api.get>[1]) 
 }
 
 // 页面资源（useReadResource）共用一份缓存（shared-frontend/src/readResourceCache.ts）：
-// 默认 30 秒内复用；key 带登录身份与权限范围。接口函数本身每次直读，不再各自缓存。
+// 后台默认 30 秒内复用；换身份或权限整份清除，本机统一加范围。接口函数本身每次直读，不再各自缓存。
 
 function stableCacheValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stableCacheValue)
@@ -74,23 +76,23 @@ function stableCacheValue(value: unknown): unknown {
 // 认证范围：账号 + 角色 + 权限。换账号或权限变化后不会命中上一范围的缓存。
 export function authScopeKey(): string {
   const profile = getCurrentAccessProfile()
-  return `${getCurrentAccountName()}#${[...profile.roles].sort().join(',')}#${[...profile.permissions].sort().join(',')}|`
+  return JSON.stringify([getCurrentAccountName(), [...profile.roles].sort(), [...profile.permissions].sort()])
 }
 
-// 页面资源（useReadResource）的 key 与读取函数：单个 GET 按路径 + 查询参数命名，带认证范围。
+// 页面资源（useReadResource）的 key 与读取函数：单个 GET 按路径 + 查询参数命名。
 export type LiveRead = { key: string; fetcher: () => Promise<AxiosResponse> }
 export function liveRead(path: string, params?: Record<string, unknown>): LiveRead {
   const config = params ? { params } : undefined
-  return { key: `${authScopeKey()}${path}:${JSON.stringify(stableCacheValue(params || {}))}`, fetcher: () => liveApiGet(path, config) }
+  return { key: `${path}:${JSON.stringify(stableCacheValue(params || {}))}`, fetcher: () => liveApiGet(path, config) }
 }
-// 由多次请求拼成的页面资源（如分页合并）用自己的名字，同样带认证范围。
+// 由多次请求拼成的页面资源（如分页合并）用自己的名字。
 export function liveResourceKey(name: string, params?: Record<string, unknown>): string {
-  return `${authScopeKey()}resource:${name}:${JSON.stringify(stableCacheValue(params || {}))}`
+  return `resource:${name}:${JSON.stringify(stableCacheValue(params || {}))}`
 }
 
 // 本端写操作成功后统一调用：页面缓存标旧，正在显示的立即重读。
 export function invalidateResources(prefix?: string) {
-  sharedReadCache.invalidate(prefix === undefined ? undefined : `${authScopeKey()}${prefix}`)
+  sharedReadCache.invalidate(prefix)
 }
 
 function invalidatedAfterWrite<T>(response: T): T {
@@ -130,8 +132,6 @@ export function publishPageWrite() {
 export const reloadBusinessRules = () => api.get('/api/attention/rule-map')
 
 if (typeof window !== 'undefined') {
-  // 退出登录：清空全部缓存，在途请求读回也不回填。
-  window.addEventListener(USER_STATE_CLEARED_EVENT, () => sharedReadCache.purge())
   window.addEventListener('storage', (event) => {
     if (event.key === ATTENTION_CHANGED_STORAGE_KEY) {
       invalidateResources()
@@ -161,6 +161,7 @@ async function supervisorRequest<T>(path: string, init?: RequestInit, timeoutMs 
       data = null
     }
     if (!res.ok) {
+      await handleDenied(res.status)
       const error: any = new Error(data?.detail || `Request failed: ${res.status}`)
       error.response = { status: res.status, data }
       throw error
@@ -204,15 +205,11 @@ function gatewayRetryDelay(err: any): number | null {
   return retryAfter > 0 ? Math.min(retryAfter * 1000, 5000) : GATEWAY_RETRY_DELAYS_MS[attempt] ?? null
 }
 
-// Redirect to login on 401; 403 clears this login scope's cached reads.
+// 只有登录失效才退出。单项无权交给这次读取处理。
 api.interceptors.response.use(
   (res) => res,
   async (err) => {
-    if (err.response?.status === 403) sharedReadCache.purge(authScopeKey())
-    if (err.response?.status === 401) {
-      clearSession()
-      window.location.href = loginUrlForCurrentPage()
-    }
+    await handleDenied(err.response?.status)
     const delay = gatewayRetryDelay(err)
     if (delay !== null) {
       await new Promise((resolve) => window.setTimeout(resolve, delay))
@@ -364,7 +361,7 @@ export interface WorkItemAction {
   target: string
 }
 type WorkItemActionInput = { item_key: string; action_id: string; note?: string | null; edits?: Record<string, string | number | null> }
-export const previewWorkItemAction = (data: WorkItemActionInput) =>
+export const previewWorkItemAction = (data: WorkItemActionInput & { expected_modified?: string }) =>
   api.post('/api/message-platform/work-items/actions/preview', data)
 export const applyWorkItemAction = (data: WorkItemActionInput & { expected_preview_hash: string }) =>
   api.post('/api/message-platform/work-items/actions/apply', data, { timeout: WORKBENCH_REVIEW_TIMEOUT_MS })
@@ -613,10 +610,22 @@ export type AgentProfile = {
   usage_rows: AgentUsageRow[]
 }
 const AGENT_TEAM_TIMEOUT_MS = 45000
-export const getAgentTeam = () =>
-  supervisorRequest<AgentTeamOverview>('/api/supervisor/agent-team', undefined, AGENT_TEAM_TIMEOUT_MS)
+// 助手的实时概况只在内存，规则和插件需要的名单可以复用这一次读取。不要把整份概况交给留存层。
+export const agentTeamRead = {
+  key: 'agent-team:runtime',
+  fetcher: () => supervisorRequest<AgentTeamOverview>('/api/supervisor/agent-team', undefined, AGENT_TEAM_TIMEOUT_MS),
+}
 export const getAgentProfile = (agentId: string) =>
   supervisorRequest<AgentProfile>(`/api/supervisor/agent-team/agents/${encodeURIComponent(agentId)}`, undefined, AGENT_TEAM_TIMEOUT_MS)
+// 名单和岗位说明供规则链、插件页先展示。不要把活动、记忆、最近处理过的消息交给留存层。
+export async function getRuleTeam() {
+  const { agents } = await sharedReadCache.read(agentTeamRead.key, agentTeamRead.fetcher)
+  return { agents: agents.map(({ agent_id, kind, name, plugin }) => ({ agent_id, kind, name, plugin })) }
+}
+export async function getRuleProfile(id: string) {
+  const { name, duty, trigger, prompts, records, route } = await getAgentProfile(id)
+  return { name, duty, trigger, prompts, records, model: route.primary?.label }
+}
 export const getAgentActivity = () =>
   supervisorRequest<{ at: string; agents: Record<string, AgentActivity> }>('/api/supervisor/agent-team/activity')
 export const saveAgentRoute = (agentId: string, data: { expected_digest: string; primary_model: string; fallback_model: string | null; reasoning_effort?: AgentEffort | null }) =>
@@ -729,7 +738,7 @@ export type EntrySceneKey = 'sales_order' | 'purchase_order' | 'delivery' | 'pur
 export interface EntryScene { key: EntrySceneKey; label: string; doctype: string; party: 'customer' | 'supplier'; can_create: boolean; can_submit: boolean }
 export interface EntryBoot {
   user: string; account_name?: string; role?: string; company: string; scenes: EntryScene[]
-  supervisors: { user: string; name: string }[]; strip_taxes: boolean; request_id: string
+  supervisors: { user: string; name: string }[]; request_id: string
 }
 export interface EntryDraft { doctype: string; name: string; modified: string; docstatus: number; owner?: string; grand_total?: number; currency?: string; lines?: number }
 export interface EntryMovement { record_type: 'delivery' | 'purchase_receipt'; original: string; voucher: string; tracking_no?: string; lines: { line: string; qty: string; warehouse?: string; batch_no?: string }[] }
@@ -769,7 +778,7 @@ export interface ScanLookup {
   stock?: ScanStockRow[]; warehouse?: string; doctype?: string; name?: string; operation?: string; work_order?: string
   production_item?: string; status?: string; job_cards?: { name: string; operation: string; for_quantity: number; total_completed_qty: number; status: string }[]
 }
-export interface ScanResult { status: 'recorded' | 'draft' | 'logged' | 'needs_review'; doctype: string; name: string; docstatus: number; reason?: string; assigned_to?: string }
+export interface ScanResult { status: 'recorded' | 'draft' | 'logged' | 'needs_review'; doctype: string; name: string; docstatus: number; source_key?: string; reason?: string; assigned_to?: string }
 export type ScanWrite = { request_id: string; expected_preview_hash?: string; submit?: boolean; assign_to?: string }
 export const getScanBoot = () => api.get<ScanBoot>('/api/entry/scan/boot', { timeout: ENTRY_TIMEOUT_MS }).then(response => response.data)
 export const scanLookup = (code: string) => entryPost<ScanLookup>('scan/lookup', { code })

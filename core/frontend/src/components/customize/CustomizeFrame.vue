@@ -2,13 +2,12 @@
 // “定制”这一页的外壳（所有者 12-24 点头的样图）：助手、规则、连接器、插件四个页签；右上角“让我的 AI 来改”“改过什么”。
 // 每个页签就是原来那一页，权限照旧：看不了的页签不出现，左边“定制”落到本人能开的第一个。
 // 点进去的那一层（某一位助手、某个连接器、“改过什么”）都一个样：大标题和页签收起，只留“‹ 返回”，内容收成一栏。
+import { Button, TabButtons } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'
 import { ChevronLeft } from '@lucide/vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
-import { useReadResource } from '@bizhub-shared/composables/useReadResource'
-import UiButton from '../ui/UiButton.vue'
+import { useCompositeRead, useScopedRead } from '@/erpnext/documents'
 import UiPageHeader from '../ui/UiPageHeader.vue'
-import UiTabs from '../ui/UiTabs.vue'
 import { canExposePathOnCurrentSurface } from '../../productSurface'
 import { canAccessPath, deskRole } from '../../stores/auth'
 import { may } from '../../erpnext/rights'
@@ -17,28 +16,32 @@ import { readChanges } from './changeLog'
 const route = useRoute()
 const router = useRouter()
 const tabs = computed(() => [
-  { key: '/customize/assistants', label: '助手' },
-  { key: '/customize/rules', label: '规则' },
-  { key: '/customize/connectors', label: '连接器' },
-  { key: '/customize/plugins', label: '插件' },
-].filter(tab => canAccessPath(tab.key) && canExposePathOnCurrentSurface(tab.key)))
+  { value: '/customize/assistants', label: '助手' },
+  { value: '/customize/rules', label: '规则' },
+  { value: '/customize/connectors', label: '连接器' },
+  { value: '/customize/plugins', label: '插件' },
+].filter(tab => canAccessPath(tab.value) && canExposePathOnCurrentSurface(tab.value)))
 
 const LOG = '/customize/changes'
 const OWN_AI = '/customize/own-ai'
 const admin = computed(() => deskRole.value === 'System Manager')
-const seesLog = computed(() => may('Version', 'read'))
+const seesLog = computed(() => admin.value && canAccessPath(LOG) && may('Version', 'read'))
 const aside = computed(() => [LOG, OWN_AI].includes(route.path))
 // 从哪个页签点进这两页，就回哪个页签。
 const from = ref('/customize')
 watch(() => route.path, (path) => { if (!aside.value) from.value = path }, { immediate: true })
 const limit = ref(60)
-const log = useReadResource({ key: () => (route.path === LOG && seesLog.value ? `customize-changes:${limit.value}` : null), fetcher: () => readChanges(limit.value), background: true })
-const changes = computed(() => log.data.value?.changes ?? [])
+// 翻页沿用当前读数，保留已显示的行；撤回动作只允许对重读成功后的记录发起。
+const log = useScopedRead(() => route.path === LOG && seesLog.value ? LOG : '', () => {
+  if (route.path !== LOG || !seesLog.value) return null
+  return useCompositeRead(() => readChanges(limit.value), 'customize:changes')
+})
+const changes = computed(() => log.value?.data?.changes ?? [])
 const deep = computed(() => aside.value || ['open', 'all', 'src', 'q', 'history'].some(key => route.query[key]))
 // 从总管、记账员房里点进一道工序的，退回那间房。
 const ROOMS: Record<string, string> = { supervisor: '总管', bookkeeper: '记账员' }
 const back = computed(() => (aside.value ? { to: from.value, label: '定制' }
-  : ROOMS[String(route.query.in)] ? { to: { path: route.path, query: { open: route.query.in } }, label: ROOMS[String(route.query.in)] } : { to: route.path, label: tabs.value.find(tab => tab.key === route.path)?.label ?? '定制' }))
+  : ROOMS[String(route.query.in)] ? { to: { path: route.path, query: { open: route.query.in } }, label: ROOMS[String(route.query.in)] } : { to: route.path, label: tabs.value.find(tab => tab.value === route.path)?.label ?? '定制' }))
 </script>
 
 <template>
@@ -47,14 +50,14 @@ const back = computed(() => (aside.value ? { to: from.value, label: '定制' }
     <template v-else>
       <UiPageHeader title="定制">
         <template v-if="admin || seesLog" #actions>
-          <UiButton v-if="admin" @click="router.push(OWN_AI)">让我的 AI 来改</UiButton>
-          <UiButton v-if="seesLog" @click="router.push(LOG)">改过什么</UiButton>
+          <Button v-if="admin" variant="outline" size="md" @click="router.push(OWN_AI)">让我的 AI 来改</Button>
+          <Button v-if="seesLog" variant="outline" size="md" @click="router.push(LOG)">改过什么</Button>
         </template>
       </UiPageHeader>
-      <UiTabs :tabs="tabs" :model-value="route.path" aria-label="定制" @update:model-value="router.push($event)" />
+      <TabButtons :options="tabs" :model-value="route.path" aria-label="定制" @update:model-value="router.push($event)" />
     </template>
-    <RouterView v-if="route.path === LOG" :changes="changes" :more="Boolean(log.data.value?.more)" :loading="log.initialLoading.value" :failed="log.failed.value"
-      @more="limit += 60" @retry="log.refresh()" />
+    <RouterView v-if="route.path === LOG" :changes="changes" :more="Boolean(log?.data?.more)" :loading="Boolean(log?.loading)" :failed="Boolean(log?.error)"
+      @more="limit += 60; log?.reload()" @retry="log?.reload()" />
     <RouterView v-else />
   </section>
 </template>
@@ -70,6 +73,6 @@ const back = computed(() => (aside.value ? { to: from.value, label: '定制' }
 .customize :deep(.customize-card .ui-card__body > p) { margin: 0; padding: var(--ds-space-3) 0; border-top: 1px solid var(--ds-line); color: var(--ds-secondary); font-size: var(--ds-fs-caption); line-height: 1.6; }
 .customize :deep(.customize-card p.is-bad) { color: var(--ds-danger); }
 .customize :deep(.customize-card p + p) { padding-top: 0; border-top: 0; }
-.customize :deep(.customize-card p button) { padding: 0; border: 0; background: none; color: var(--ds-text); font: inherit; text-decoration: underline; cursor: pointer; }
-.customize :deep(.customize-card a) { color: var(--ds-secondary); }
+.customize :deep(.customize-card p button:where(:not(.inline-flex))) { padding: 0; border: 0; background: none; color: var(--ds-text); font: inherit; text-decoration: underline; cursor: pointer; }
+.customize :deep(.customize-card a:where(:not(.inline-flex))) { color: var(--ds-secondary); }
 </style>

@@ -83,8 +83,12 @@ def electricity_identity(account, kind, day):
     return "electricity:" + sha256(f"{account}\n{kind}\n{day}".encode()).hexdigest()
 
 
-def electricity_fields(group, row, *, key, collected_at):
+def electricity_fields(group, row, *, key, collected_at, current):
     fields = {target: row.get(original) for original, target in ELECTRICITY_FIELDS[group].items()}
+    if group == "summary" and current:
+        # 跨年后月表只给新年，账单补来的汇总缺日期，不能把上次抄表的实值和可读字段一起抹掉。
+        for field in ("summary_begin_date", "summary_end_date", "meter_read_time"):
+            fields[field] = fields[field] or current.get(field)
     if group == "bill":
         raw = json.loads(row.get("raw_json") or "{}")
         fields["bill_analysis_json"] = json.dumps({
@@ -139,7 +143,6 @@ def office_target(action, *, lock=False):
             )},
             "bizhub_source_key": key, "record_key": key, "record_kind": kind, "record_date": day,
             "source": "sgcc_95598",
-            **electricity_fields(group, action["row"], key=action["source"], collected_at=action["collected_at"]),
         }
         filters = {"record_key": key}
     elif doctype == "Note" and key.startswith("office-daily:msg:"):
@@ -173,6 +176,8 @@ def office_target(action, *, lock=False):
     if len(names) > 1:
         frappe.throw("办公同步找到多张现有单，须先核对来源")
     doc = frappe.get_doc(doctype, names[0], for_update=lock) if names else None
+    if doctype == ELECTRICITY:
+        values.update(electricity_fields(group, action["row"], key=action["source"], collected_at=action["collected_at"], current=doc))
     if doc:
         if not doc.get("bizhub_source_key"):
             frappe.throw("已存在人工录入的单据，须先核对")
@@ -188,6 +193,12 @@ def sync_office_record(action, files, *, write=False, preview=False):
 
     doctype = action["doctype"]
     doc, values = office_target(action, lock=write)
+    if doctype == "Attendance":
+        from bizhub_erp.document_change import void_in_transaction
+
+        version = [doc.name, str(doc.modified)] if doc else []
+        if action.setdefault("attendance_version", version) != version:
+            frappe.throw("考勤已变化，请重新预览")
     meta = frappe.get_meta(doctype)
     for key in values:
         if not meta.get_field(key) or meta.get_field(key).fieldtype in ("Table", "Table MultiSelect"):
@@ -215,8 +226,7 @@ def sync_office_record(action, files, *, write=False, preview=False):
         if doc and not stale:
             if not write:
                 return None, [], False
-            doc.flags.ignore_permissions = True
-            doc.cancel()
+            void_in_transaction(doc, "按新导入的考勤表撤回原记录")
         return "", [], False
     source_fields = office_source_fields(action)
     changed = doc is None or (not stale and any(
@@ -230,8 +240,7 @@ def sync_office_record(action, files, *, write=False, preview=False):
         return doc.name if doc and not changed and has_files else None, [], False
     if changed:
         if doc and doctype == "Attendance":
-            doc.flags.ignore_permissions = True
-            doc.cancel()
+            void_in_transaction(doc, "按新导入的考勤表撤回原记录")
             doc = None
         if doc is None:
             if doctype == "Attendance":
@@ -244,7 +253,7 @@ def sync_office_record(action, files, *, write=False, preview=False):
             attendance = initial.pop("attendance", None) if doctype == "Employee Checkin" else None
             doc = frappe.get_doc(initial)
             doc.flags.bizhub_office_sync = True
-            doc.insert(ignore_permissions=True)
+            doc.insert(ignore_permissions=doctype != "Attendance")
             if doctype == "Attendance":
                 doc.submit()
                 link_attendance_checkins(doc)

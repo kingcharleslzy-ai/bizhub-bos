@@ -1,12 +1,13 @@
 <script setup lang="ts">
+import { Badge, Button, TextInput } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import UiDateField from '@/components/ui/UiDateField.vue'
+import { operationsWrite } from '@/erpnext/write/gate'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 // 运单详情：直读原生运单（轨迹、挂的业务单、评论）；确认收到、撤销确认、标私人件交物流负责方办，办完回读运单。
 import { computed, ref } from 'vue'
 import { confirmLogisticsShipmentDelivered, markLogisticsShipmentNonBusiness, revokeLogisticsShipmentDelivered } from '@/api'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiSourceTag from '@/components/ui/UiSourceTag.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import { requestCardAction } from '@/composables/useCardActions'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { humanRemarks, siteToday } from '@/erpnext/documents'
@@ -83,8 +84,8 @@ const plainComment = (html: string) => humanRemarks(html.replace(/<pre>[\s\S]*<\
     <div v-if="doc" class="shipment-detail">
       <p class="shipment-sentence">{{ sentence }}</p>
       <div class="shipment-tags">
-        <UiTag :meaning="row?.kindMeaning || 'notice'">{{ row?.kindLabel }}</UiTag>
-        <UiTag :meaning="row?.statusMeaning || 'plan'">{{ row?.status }}</UiTag>
+        <Badge :theme="tagTheme[row?.kindMeaning || 'notice']">{{ row?.kindLabel }}</Badge>
+        <Badge :theme="tagTheme[row?.statusMeaning || 'plan']">{{ row?.status }}</Badge>
         <UiSourceTag :origin="sourceOrigin" />
       </div>
       <dl class="shipment-fields">
@@ -130,17 +131,17 @@ const plainComment = (html: string) => humanRemarks(html.replace(/<pre>[\s\S]*<\
         </section>
       </ReadBlock>
 
-      <section>
+      <section v-if="operationsWrite">
         <h3>办理</h3>
         <p v-if="state === 'signed'" class="shipment-note">顺丰已签收，以顺丰为准，不用人工确认。</p>
         <div v-else class="shipment-form">
           <label>收到日期 <UiDateField v-model="arrival" :disabled="busy" /></label>
-          <label>说明 <input v-model="note" placeholder="可以不填" :disabled="busy"></label>
+          <TextInput size="md" variant="outline" v-model="note" label="说明" placeholder="可以不填" :disabled="busy" />
         </div>
         <div class="shipment-actions">
-          <UiButton v-if="state === 'moving'" variant="primary" :disabled="busy" @click="confirm">{{ receiving ? '确认已收到' : '确认对方已收到' }}</UiButton>
-          <UiButton v-if="state === 'manual'" :disabled="busy" @click="revoke">撤销人工确认</UiButton>
-          <UiButton v-if="doc.business_kind !== 'private'" :disabled="busy" @click="markPrivate">标成私人件</UiButton>
+          <Button v-if="state === 'moving'" variant="solid" size="md" :disabled="busy" @click="confirm">{{ receiving ? '确认已收到' : '确认对方已收到' }}</Button>
+          <Button v-if="state === 'manual'" variant="outline" size="md" :disabled="busy" @click="revoke">撤销人工确认</Button>
+          <Button v-if="doc.business_kind !== 'private'" variant="outline" size="md" :disabled="busy" @click="markPrivate">标成私人件</Button>
           <NativeDocEditPanel doctype="Shipment" :name="name" label="改运单" @saved="run(async () => undefined)" />
         </div>
         <p v-if="error" class="shipment-error" role="alert">{{ error }}</p>
@@ -165,7 +166,6 @@ const plainComment = (html: string) => humanRemarks(html.replace(/<pre>[\s\S]*<\
 .shipment-routes time { color: var(--ds-muted); font-variant-numeric: tabular-nums; }
 .shipment-form { display: grid; gap: var(--ds-space-2); }
 .shipment-form label { display: grid; gap: 4px; color: var(--ds-muted); font-size: var(--ds-fs-tag); }
-.shipment-form input { height: 32px; padding: 0 10px; border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; font-size: var(--ds-fs-caption); }
 .shipment-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-2); padding-top: var(--ds-space-2); }
 .shipment-note { color: var(--ds-muted); }
 .shipment-error { color: var(--ds-danger); }

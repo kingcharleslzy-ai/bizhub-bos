@@ -71,13 +71,15 @@ export function eventFromAttention(item: AttentionItem, comments: readonly TodoC
   let title = item.label
   // 说明只有一行、又没写“名：值”的（比如“退货案 往来方”）：那一行就是标题，经过写在待办下第一条不是值班台问答的评论里。
   const single = !Object.keys(item.fields).length && !item.reason.includes('\n')
-  if (single) {
+  if (single && !item.watchReason) {
     const ids = new Set(item.rows.map((row) => row.name))
     const story = comments.find((row) => ids.has(row.reference_name) && !isDutyComment(row.content))
     title = [item.label, item.reason === item.label ? '' : item.reason].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim() || item.label
     why = story ? onceEach(humanComment(story.content)) : ''
   }
-  const judgment = onceEach([...rows.judgment, item.watchReason].filter(Boolean).join('\n'))
+  // 值班台转关注的第一句已经是标题，这里不再写一遍。
+  const watched = readable(item.watchReason).replace(/^值班台：/, '')
+  const judgment = onceEach([...rows.judgment, watched.startsWith(title) ? watched.slice(title.length).replace(/^[。；\s]+/, '') : watched].filter(Boolean).join('\n'))
   const sourceText = rows.source.join('；')
   const link = item.referenceType === 'Communication' && item.referenceName
     ? { path: '/messages/inbox', query: { msg: item.referenceName } } : undefined

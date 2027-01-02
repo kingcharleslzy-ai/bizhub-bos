@@ -32,11 +32,11 @@ LEASE_SECONDS = 1800
 
 # 评论标记里的 t：开始办、放下、进度、问所有者、所有者、结果、新版重做。
 CLAIM, RELEASE, NOTE, ASK, OWNER, RESULT, RERUN = "claim", "release", "note", "ask", "owner", "result", "rerun"
-GAVE_UP = "这件我办了三次都没办成，先放下了。要我接着办，请说清是哪张单、该改成什么；也可以收回去自己办。"
+GAVE_UP = "这件我办了三次没办成，还要我接着办吗？要的话回一句该怎么改；不急就先挂着，也可以收回去自己办。"
 STALL_TRIES, STALL_CLAIMS = 3, 6  # 三次没进展就停；断线不算，但总断在同一张上，领过六次也停
 _OLD_OUTCOMES = {"resolved": "done", "handoff_dev": "dev"}  # 通用版旧任务板的收尾词
 _COMMENT_FIELDS = ["name", "content", "owner", "creation", "reference_name"]
-CLAIM_PAUSED_TEXT = "值班台连续尝试未推进，已暂停重领，请直接交代或排查"
+CLAIM_PAUSED_TEXT = "查了几次还定不下来，缺的要你说一句，说了接着办"
 _LABELS = {CLAIM: "值班台开始办", RELEASE: "值班台先放下", NOTE: "值班台进度", ASK: "值班台问你",
            OWNER: "所有者", RESULT: "值班台结果", RERUN: "值班台让员工在新版上重做"}
 _MARK = re.compile(r'data-bizhub-duty="([^"]*)"')
@@ -44,7 +44,7 @@ _EVENT = re.compile(r'data-bizhub-duty-event="([^"]*)"')
 _BREAK = re.compile(r"<br\s*/?>|</(?:p|div|li)>", re.I)
 _TAG = re.compile(r"<[^>]*>")
 _TODO_FIELDS = ["name", "bizhub_todo_key", "status", "allocated_to", "assigned_by", "description", "modified", "modified_by", "creation",
-                "bizhub_attention_since", "bizhub_watch_reason", "_user_tags", "reference_type", "reference_name", "owner"]
+                "bizhub_attention_since", "bizhub_watch_reason", "date", "_user_tags", "reference_type", "reference_name", "owner"]
 
 
 def duty_roles() -> list[str]:
@@ -299,13 +299,17 @@ async def dev_handoffs_installed() -> bool:
 
 
 def choices(review: Any, spoken: Any) -> dict[str, Any] | None:
-    """卡上问“是不是同一笔、是哪张的”时，值班台能照抄的几句和各自的答复（写账程序那一问自己带的）；别的疑点回 None，照旧改栏、照记。"""
+    """卡上问“是不是同一笔、是哪张的”“每行实际多少钱”时，值班台能照抄的几句和各自的答复（写账程序那一问自己带的）；别的疑点回 None，照旧改栏、照记。"""
     risks = json.loads(review.payload_json or "{}").get("risks") or []
-    asked = next((value for risk in risks if isinstance(value := risk.get("observed_value"), dict) and value.get("occurrence_identity")), None)
-    if asked and asked["occurrence_identity"].get("candidate_ids"):  # 收付款像是同一笔：两条轨共用的问法，答法在这里补
+    asked = next((value for risk in risks if isinstance(value := risk.get("observed_value"), dict) and (value.get("occurrence_identity") or value.get("asks"))), None)
+    if asked and (asked.get("occurrence_identity") or {}).get("candidate_ids"):  # 收付款像是同一笔：两条轨共用的问法，答法在这里补
         # 停到这儿的都没有流水号，两句都要老板说过话才给。为什么：手册写了“没号的问老板”，它还是把同一天同金额的第二笔真付款当重复件点掉了，漏记一笔（样板机 12-26）。
         asked = {"owner_answers": {"就是已经记过的那一笔：不入账": {"disposition": "ignore_source"}, "是另外一笔：照记": {"occurrence_decision": "distinct"}}}
-    return asked and {**asked.get("answers", {}), **(asked.get("owner_answers", {}) if spoken else {})}
+    elif asked and asked.get("asks"):  # 每行多少钱：老板也可能说这张不用记
+        asked = {"owner_answers": {**asked.get("owner_answers", {}), "这张不用记：不入账": {"disposition": "ignore_source"}}}
+    if not asked or not {"answers", "owner_answers"} & asked.keys():  # 只说哪栏不对、没带现成答法的（发票号位数不对）：照旧改栏，不然它只能去问老板（#5290）
+        return None
+    return {**asked.get("answers", {}), **(asked.get("owner_answers", {}) if spoken else {})}
 
 
 async def name_party(db: Any, row: dict[str, Any], party: str, reason: str) -> None:
@@ -318,26 +322,43 @@ async def name_party(db: Any, row: dict[str, Any], party: str, reason: str) -> N
         await erp.close()
 
 
-async def hand_over(todo: str | None, words: str) -> dict[str, Any]:
-    """通用站：老板把一件事连同他说的话交给值班台，和网页“交给值班台”按钮走账本里同一处（attention_board.hand_over）。
+async def hand_over(rows: list[dict[str, Any]], item: dict[str, Any] | None, keys: list[str], text: str, /, **meta: Any) -> dict[str, Any]:
+    """把一件事连同老板的话交给值班台，读回那句话；读不回就算没交上。``rows`` 是这件开着的待办，没有就照 ``item`` 新开；``keys`` 是跟着一起派回的几条。
 
-    用他本人的登录写。为什么：网页服务手上没有值班台的钥匙（安装器故意不给，#4823），也不该借它的名义；
-    总管替他出的确认卡点下去时同样算他本人，不用总管那把只读钥匙。"""
-    from backend.kernel.runtime.public import acting_agent
+    点的人有本人登录的（通用版网页），和“交给值班台”按钮走账本里同一处（attention_board.hand_over），开待办、记话、改派都成或都不成：
+    网页服务手上没有值班台的钥匙（安装器故意不给，#4823），也不该借它的名义。那一处只认老板本人；没有本人登录的网页、外面 AI 转来的话是后台的账号记的，
+    照旧一步步写，断在半路的由 ``send_back`` 补。"""
+    desk, (content, mark) = await service_user(), body(OWNER, text, **meta)
+    if await _own_login():
+        opening = None if rows else json.dumps({"bizhub_todo_key": item["key"], **{name: item[name] for name in ("description", "status", "priority")}}, ensure_ascii=False)
+        await _with_ledger("没能交给值班台", lambda erp: erp.call("bizhub_erp.attention_board.hand_over", todo=rows[0]["name"] if rows else "",
+                                                          to=desk, words=text, note=content, opening=opening), write=True)
+        rows = rows or await read_todos([item["key"]])
+        return await _read_back(str(rows[0]["name"]) if rows else "", OWNER, mark)
+    if not rows:
+        await apply([sync_action([item], "", reopen=True, service=desk)])
+        rows = await read_todos([item["key"]])
+    comment = await add_comment(str(rows[0]["name"]), OWNER, text, **meta)
+    await send_back(item, keys)
+    return comment
 
-    duty = settings.erpnext_duty_task_user.strip()
-    if not todo or not duty:
-        raise ValueError("这件事没有待办可以交，请刷新后再试")
-    try:
-        with acting_agent(None):
-            erp = _operations("ErpClient").from_settings()
-        try:
-            said = await erp.call("bizhub_erp.attention_board.hand_over", todo=todo, to=duty, words=words)
-        finally:
-            await erp.close()
-    except _ledger_errors() as exc:
-        raise DutyStoreUnavailable(f"没能交给值班台：{exc}") from exc
-    return {"status": "recorded", "feedback_id": said, "ready_for_duty": True, "verified": True}
+
+async def send_back(item: dict[str, Any] | None, keys: list[str]) -> None:
+    """收回过、交给过别人的，他又让值班台办，就是交回来了：连它管着的几张待审一起派回，不然它还当在别人手上，不领。
+    有本人登录的那条路在账本里已经一起派了。``item`` 是值班台自己的那件，模块自己的待办没有。"""
+    if await _own_login():
+        return
+    rows = await read_todos(keys)
+    await take_back(rows)
+    if item and holder_role([row for row in rows if row["bizhub_todo_key"] == item["key"]]):
+        await apply([sync_action([item], "", reopen=True, service=await service_user())])
+
+
+async def _own_login() -> bool:
+    async def known(erp: Any) -> bool:
+        return bool(erp.replica_identity)
+
+    return await _with_ledger("认不出是谁在点", known, write=True)
 
 
 async def stalled_claim(timeline: list[dict[str, Any]], rows: list[dict[str, Any]], event: dict[str, Any]) -> dict[str, Any] | None:
@@ -455,6 +476,10 @@ async def add_comment(todo_name: str, tag: str, text: str, /, **meta: Any) -> di
     """记一条评论并读回（拿到评论号）；读不回就算没记上。"""
     content, mark = body(tag, text, **meta)
     await apply([comment_action(todo_name, content)])
+    return await _read_back(todo_name, tag, mark)
+
+
+async def _read_back(todo_name: str, tag: str, mark: str) -> dict[str, Any]:
     comment = await find_comment(todo_name, mark)
     if comment is None:
         raise DutyStoreUnavailable("话留在待办下了，但值班台只认老板本人说的" if tag == OWNER else "评论记了但读不回")
@@ -516,6 +541,7 @@ async def take_back(rows: list[dict[str, Any]]) -> None:
             await _with_ledger("待办派不回值班台", lambda erp, name=row["name"]: erp.update("ToDo", name, {"allocated_to": desk}), write=True)
 
 
-def resolve_action(key: str, rows: list[dict[str, Any]], outcome: str, note: str) -> dict[str, Any]:
-    return {"op": "resolve_todo", "key": key, "outcome": outcome, "note": note,
+def resolve_action(key: str, rows: list[dict[str, Any]], outcome: str, note: str, **more: Any) -> dict[str, Any]:
+    """``more``：转关注要带 ``date``（最晚等到哪天），到期没等来转回异常要带 ``overdue``。"""
+    return {"op": "resolve_todo", "key": key, "outcome": outcome, "note": note, **more,
             "expected": {str(row["name"]): row["modified"] for row in rows}}

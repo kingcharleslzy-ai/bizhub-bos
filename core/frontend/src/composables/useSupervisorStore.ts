@@ -7,7 +7,7 @@ import type { AgentSubscriber, HttpAgent } from '@ag-ui/client'
 import { applyWorkItemAction } from '@/api'
 import { createSupervisorAgent, getBotCatalog, getBotRuns, getBotSession, resetBotSession, type BotRun } from '@/api/bots'
 import { setPwaUpdateHold } from '@/pwaUpdate'
-import { erpnextBoot } from '@/erpnext/session'
+import { erpnextBoot, pageWrite } from '@/erpnext/session'
 import { directorCards, newDockId, validateConfirmCard, type ConfirmCard, type ConfirmState, type DockMessage } from '@/directorSession'
 import { translateErpWords } from '@/erpnext/write/nativeDocOps'
 import { sayStatus } from '@/erpnext/documents'
@@ -105,9 +105,9 @@ async function labelToolArgs(step: TraceStep, name: string, args: { doctype?: st
 
 const DISPLAY_KEY = 'bizhub.supervisor.reasoning-display.v1'
 const displayOptions = [
-  { key: 'minimal', label: '极简' },
-  { key: 'summary', label: '摘要' },
-  { key: 'full', label: '完整' },
+  { value: 'minimal', label: '极简' },
+  { value: 'summary', label: '摘要' },
+  { value: 'full', label: '完整' },
 ]
 const savedDisplay = readLocal(DISPLAY_KEY)
 const preferredDisplay = ref(savedDisplay === 'full' || savedDisplay === 'minimal' ? savedDisplay : 'summary')
@@ -115,7 +115,7 @@ const chineseReasoning = ref<boolean | null>(null)
 // 未声明时沿用摘要档的查账进度，不覆盖用户给中文模型选的档位。
 const displayMode = computed(() => chineseReasoning.value ? preferredDisplay.value : 'summary')
 function setDisplayMode(mode: string) {
-  if (!displayOptions.some(({ key }) => key === mode)) return
+  if (!displayOptions.some(({ value }) => value === mode)) return
   preferredDisplay.value = mode
   writeLocal(DISPLAY_KEY, mode)
 }
@@ -659,7 +659,7 @@ async function send(text: string) {
       messages.value.push({
         key: newDockId('card'), role: 'assistant', content: '',
         confirm: { action_id: value.action_id,
-          card: { ...value.card!, can_confirm: Boolean(value.card!.can_confirm && erpnextBoot.value?.bizhub_page_write) },
+          card: { ...value.card!, can_confirm: Boolean(value.card!.can_confirm && pageWrite.value) },
           state: 'pending' },
       })
     },

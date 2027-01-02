@@ -507,23 +507,6 @@ def historical_wechat_payload_summary(
     return reasons[0] if reasons else ""
 
 
-def historical_growth_review_reason(
-    payload: dict[str, Any],
-) -> str:
-    reason = str(payload.get("_review_reason") or "").strip()
-    if reason:
-        return reason
-    if payload.get("image_type") == "growth_crystal_prep":
-        return "growth_crystal_prep"
-    if payload.get("_known_true_ambiguous"):
-        return "growth_true_hard_sample"
-    if payload.get("_import_result"):
-        return "growth_import_review"
-    if payload.get("ambiguous_stages"):
-        return "growth_ocr_ambiguous"
-    return "pending_review"
-
-
 def _structured_display_value(value: Any, *, field: str = "") -> str:
     if value in (None, "", [], {}):
         return ""
@@ -869,32 +852,6 @@ def _legacy_visual_verification_conflict_summary(
     )
 
 
-def historical_visual_verification_conflict_section(
-    payload: dict[str, Any],
-) -> dict[str, Any] | None:
-    rows = _legacy_visual_verification_conflict_rows(payload)
-    if not rows:
-        return None
-    return {
-        "type": "wechat_structured_review_conflicts",
-        "title": "视觉复核冲突",
-        "status_label": f"需核对 · {len(rows)} 条",
-        "status_tone": "orange",
-        "summary": _legacy_visual_verification_conflict_summary(rows),
-        "cards": [],
-        "columns": [
-            {"field": "position", "label": "位置"},
-            {"field": "primary", "label": "主识别"},
-            {"field": "second", "label": "独立复核"},
-            {"field": "adjudicated", "label": "冲突裁决"},
-            {"field": "formal", "label": "正式候选"},
-            {"field": "issue", "label": "为何待审"},
-        ],
-        "rows": rows,
-        "default_collapsed": False,
-    }
-
-
 def _format_legacy_ai_issue(issue: dict[str, Any]) -> str:
     reason = str(issue.get("reason") or "待人工确认").strip()
     original = str(issue.get("original") or "").strip()
@@ -1131,7 +1088,6 @@ def project_current_wechat_review_record(
         if isinstance(item, dict)
     ]
     return {
-        **({"case_explanation": payload["case_explanation"]} if "case_explanation" in payload else {}),
         "record_type": record_type,
         "record_payload": dict(record_payload),
         "source_refs": list(editable.get("source_refs") or []),

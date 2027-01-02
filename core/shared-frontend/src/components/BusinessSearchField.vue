@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Button } from 'frappe-ui'
 const props = withDefaults(defineProps<{
   modelValue: string
   placeholder?: string
@@ -38,9 +39,9 @@ function onInput(event: Event) {
       aria-label="搜索关键词"
       @input="onInput"
     />
-    <button v-if="!live" type="submit" :disabled="props.disabled || props.busy">
+    <Button variant="ghost" size="sm" v-if="!live" type="submit" :disabled="props.disabled || props.busy">
       {{ props.busy ? '搜索中' : '搜索' }}
-    </button>
+    </Button>
   </form>
 </template>
 

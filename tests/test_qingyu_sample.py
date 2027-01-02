@@ -379,8 +379,8 @@ def test_sample_apply_delegates_to_isolated_install_with_scrubbed_env(cli, tmp_p
     assert plan_command[2:4] == ["plan", "--access"] and "--worker" in plan_command
     assert plan_command[plan_command.index("--worker") + 1] == "off"
     assert plan_command[plan_command.index("--profile-id") + 1] == "qingyu-sample"
-    assert set(plan_env) <= {"PATH", "LANG", "BIZHUBCTL_ROOT", "BIZHUB_ALLOW_UNRELEASED_COMMIT"}
-    assert plan_env["BIZHUBCTL_ROOT"] == str((tmp_path / "sample").resolve())
+    assert set(plan_env) <= {"PATH", "LANG", "HOME", "BIZHUBCTL_ROOT", "BIZHUB_ALLOW_UNRELEASED_COMMIT"}
+    assert plan_env["HOME"] == plan_env["BIZHUBCTL_ROOT"] == str((tmp_path / "sample").resolve())
     assert calls[1][0][2:3] == ["install"] and calls[1][1] == plan_env
     marker = json.loads((tmp_path / "sample" / cli.SAMPLE_MARKER).read_text())
     assert marker["synthetic"] is True and marker["compose_project"] == planned["plan"]["compose_project"]

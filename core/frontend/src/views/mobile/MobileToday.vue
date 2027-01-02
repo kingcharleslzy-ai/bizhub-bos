@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { useList } from 'frappe-ui'
+import { Badge, Button, useList } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import { closedPages, erpnextBoot } from '@/erpnext/session'
 import { CircleAlert, ChevronRight } from '@lucide/vue'
 import { PRODUCTION_PAGE_CONFIG } from '@bizhub-desktop-profile/pageConfig'
-import { computed, reactive, ref } from 'vue'
+import { computed, ref } from 'vue'
 import { ref as vueRef } from 'vue'
 import { useRouter } from 'vue-router'
-import UiTag from '@/components/ui/UiTag.vue'
+import UiFold from '@/components/ui/UiFold.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import ActivityDetail from '@/components/company-activity/ActivityDetail.vue'
 import MobilePage from '@/components/mobile/MobilePage.vue'
@@ -18,7 +19,6 @@ import MobileSheet from '@/components/mobile/MobileSheet.vue'
 import MobileFacts from '@/components/mobile/MobileFacts.vue'
 import MobileStats, { type MobileStat } from '@/components/mobile/MobileStats.vue'
 import MobileAttentionSheet from '@/components/mobile/MobileAttentionSheet.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import SalesCustomerDetail from '@/components/sales/SalesCustomerDetail.vue'
 import SalesDocumentDetail from '@/erpnext/SalesDocumentDetail.vue'
 import DirectIntakePanel from '@/components/intake/DirectIntakePanel.vue'
@@ -29,8 +29,8 @@ import { canDirectIntake } from '@/erpnext/directIntake'
 import { bossMonth, canSeeBossFigures, useBossFigures } from '@/erpnext/bossFigures'
 import { monthDay, activityDocuments, useMobileReads, wan, wanText, useMobileBoard } from '@/components/mobile/mobileRead'
 import { ATTENTION_LABELS, type AttentionItem } from '@/erpnext/attention'
-import { siteToday, useScopedRead } from '@/erpnext/documents'
-import { useDayActivity, type ActivityEvent } from '@/erpnext/companyActivity'
+import { ledgerMonth, rollingYear, siteToday, useScopedRead } from '@/erpnext/documents'
+import { useTodayBrief, useDayActivity, type ActivityEvent } from '@/erpnext/companyActivity'
 import { fmtNumber, sayCurrency, sayUom } from '@/utils/salesDisplay'
 import { itemLabel, netSales, salesOrderLines, useDueOrders, useSalesActivityTotals, useTradeNetSales, type SalesDocType } from '@/erpnext/sales'
 import { useProcurementTotals } from '@/erpnext/procurement'
@@ -45,12 +45,10 @@ import { useProcessingMonths } from '@/erpnext/processing'
 import { processingPageTerms } from '@/erpnext/processingQueue'
 import { useElectricityPage, type ElectricityMeter } from '@/erpnext/electricity'
 import { useAttendance, type AttendanceSummary } from '@/erpnext/office'
-import { getSupervisorTodayBrief, type SupervisorTodayBrief } from '@/api'
-import { authEpoch, canAccessPath, hasPermission } from '@/stores/auth'
+import { authEpoch, customerViews, canAccessPath, hasPermission } from '@/stores/auth'
 
 const today = computed(() => siteToday())
-const year = computed(() => Number(today.value.slice(0, 4)))
-const yearRef = vueRef(year.value)
+const yearRef = vueRef(rollingYear)
 const dateLine = computed(() => {
   const [y, m, d] = today.value.split('-').map(Number)
   return `${m} 月 ${d} 日　周${'日一二三四五六'[new Date(Date.UTC(y!, m! - 1, d!)).getUTCDay()]}`
@@ -67,7 +65,7 @@ const needsCommerceFallbackStats = computed(() => hasProductionProfile() && (!ca
 
 const { board, asks, ready: asksReady } = useMobileBoard()
 const productionSales = computed(() => canSales.value && hasProductionProfile())
-const sales = useScopedRead(() => productionSales.value ? String(year.value) : '', () => productionSales.value ? useSalesActivityTotals(year.value) : null)
+const sales = useScopedRead(() => productionSales.value ? today.value : '', () => productionSales.value ? useSalesActivityTotals(rollingYear) : null)
 const tradeLinks = computed(() => [
   ...(canSales.value ? [{ label: '销售流水', seg: 'sales' }] : []),
   ...(canProcurement.value ? [{ label: '采购流水', seg: 'purchase' }] : []),
@@ -79,7 +77,7 @@ const tradeCompany = useScopedRead(() => tradeScope.value, () => tradeScope.valu
   doctype: 'Company', fields: ['default_currency'], filters: { name: erpnextBoot.value?.default_company }, limit: 1,
   cacheKey: ['mobile-trade-company', tradeScope.value],
 }) : null)
-const currency = computed(() => !tradeCompany.value?.error && tradeCompany.value?.data?.[0]?.default_currency || '')
+const currency = computed(() => tradeCompany.value?.data?.[0]?.default_currency || '')
 // 通用档案开了老板五数：“本月净销售”就在五数里（同一口径，公司本位币、扣贷项、不含税），不再单列一段。
 const showBossFigures = computed(() => !hasProductionProfile() && canSeeBossFigures.value)
 const boss = useBossFigures(() => bossMonth(today.value), showBossFigures)
@@ -87,14 +85,14 @@ const netScope = computed(() => !showBossFigures.value && tradeScope.value && ca
 const net = useScopedRead(() => netScope.value, () => netScope.value ? useTradeNetSales(today.value, netScope.value) : null)
 const netRow = computed(() => net.value?.data?.[0])
 const growth = useScopedRead(() => (canGrowth.value ? 'growth' : ''), () => (canGrowth.value ? useGrowthBoard() : null))
-const processing = useScopedRead(() => (canProcessing.value ? String(year.value) : ''), () => (canProcessing.value ? useProcessingMonths(yearRef) : null))
+const processing = useScopedRead(() => (canProcessing.value ? today.value : ''), () => (canProcessing.value ? useProcessingMonths(yearRef) : null))
 const purchases = useScopedRead(
-  () => (needsCommerceFallbackStats.value ? `${year.value}:p` : ''),
-  () => (needsCommerceFallbackStats.value ? useProcurementTotals(year.value, '', 'purchases') : null),
+  () => (needsCommerceFallbackStats.value ? `${today.value}:p` : ''),
+  () => (needsCommerceFallbackStats.value ? useProcurementTotals(rollingYear, '', 'purchases') : null),
 )
 const payments = useScopedRead(
-  () => (hasProductionProfile() && !canSales.value && canProcurement.value ? `${year.value}:pay` : ''),
-  () => (hasProductionProfile() && !canSales.value && canProcurement.value ? useProcurementTotals(year.value, '', 'payments') : null),
+  () => (hasProductionProfile() && !canSales.value && canProcurement.value ? `${today.value}:pay` : ''),
+  () => (hasProductionProfile() && !canSales.value && canProcurement.value ? useProcurementTotals(rollingYear, '', 'payments') : null),
 )
 const activity = useScopedRead(() => (canActivity.value ? today.value : ''), () => (canActivity.value ? useDayActivity(today.value) : null))
 // 只要几个数的：在 ERPNext 那边筛好、数好再拿回来（到期没发的订单只读那几张，点开才读清单）。
@@ -109,20 +107,17 @@ const week = computed(() => {
 })
 const weekRef = vueRef(week.value)
 const attendance = useScopedRead(() => (canAttendance.value ? week.value.start : ''), () => (canAttendance.value ? useAttendance(weekRef) : null))
-// 今天早报里的业内新闻或行情：后端只读当天已生成的早报；读不到或没有就静默，开头照旧写“没有要你回答的事”。
-const briefRead = reactive({
-  data: null as SupervisorTodayBrief | null,
-  reload: async () => { try { briefRead.data = await getSupervisorTodayBrief(today.value) } catch { briefRead.data = null } },
-})
+const todayBrief = useScopedRead(() => today.value, () => hasProductionProfile() ? useTodayBrief(today.value) : null)
+const brief = computed(() => todayBrief.value?.brief.value)
 
 const bossRead = { reload: () => boss.refresh(), get error() { return boss.failed.value } }
-const { readAll, readAt, readFailed } = useMobileReads(() => {
+const { readAll, readAt, readFailed, reading } = useMobileReads(() => {
   const resources: Record<string, any[]> = {
-    Note: [...(canElectricity.value ? [electricity.value] : []), ...(hasProductionProfile() ? [briefRead] : [])],
+    Note: [...(canElectricity.value ? [electricity.value] : []), todayBrief.value?.read],
   }
   if (showBossFigures.value) resources['Sales Invoice|Payment Entry|Purchase Invoice|Journal Entry|Stock Entry|Stock Reconciliation|Delivery Note|Purchase Receipt|Bank Transaction'] = [bossRead]
   if (canSales.value) {
-    resources['Sales Invoice'] = [sales.value?.monthSales, net.value]
+    resources['Sales Invoice'] = [sales.value?.monthSales, sales.value?.months, net.value]
     resources['Sales Order|Delivery Note'] = [orders.value]
   }
   const paymentReads = [
@@ -144,7 +139,6 @@ const late = computed(() => asks.value.filter(item => {
   return due && due < today.value
 }).length)
 const selectedKey = ref('')
-const brief = computed(() => (briefRead.data && briefRead.data.kind !== 'none' && briefRead.data.title ? briefRead.data : null))
 const briefOpen = ref(false)
 const selected = computed<AttentionItem | null>(() => board.value?.items.value.find((item) => item.key === selectedKey.value) || null)
 
@@ -190,7 +184,10 @@ const stats = computed<MobileStat[]>(() => {
     // 净销售（已减退货），所有者 12-19「全站统一按净销售（已减退货）显示」。
     const { total: soldTotal, n: soldCount } = netSales(sales.value?.monthSales.data)
     const paid = sales.value?.monthPaid.data?.[0]
-    if (soldCount) items.push({ label: '销售', ...money(soldTotal), note: `${soldCount} 笔`, to: '/mobile/business' })
+    const history = sales.value?.months.data
+    const previous = history?.find(row => Number(row.m) === Number(ledgerMonth(-1).slice(5)))?.total || 0
+    if (sales.value?.monthSales.data) items.push({ label: '本月销售', ...money(soldTotal),
+      note: history ? `上月 ${wan(previous).value}${wan(previous).unit}` : `${soldCount} 笔`, to: '/mobile/business' })
     if (paid?.n && paid.total != null) items.push({ label: '回款', ...money(paid.total), note: `${paid.n} 笔`, to: '/mobile/business' })
   }
   if (canGrowth.value) {
@@ -207,12 +204,13 @@ const stats = computed<MobileStat[]>(() => {
   }
   if (canProcessing.value) {
     const month = (processing.value?.data?.result || []).find((row) => row.month === today.value.slice(0, 7))
+    const previous = processing.value?.data?.result?.find(row => row.month === ledgerMonth(-1))
     const pTerms = processingTerms.value
     items.push({
       label: pTerms.outputLabel,
       value: Number(month?.cut_quantity || 0).toLocaleString('zh-CN'),
       unit: pTerms.outputUnit,
-      note: `${pTerms.pickupLabel} ${month?.pickup_count || 0} ${pTerms.pieceUnit}`,
+      note: `${pTerms.pickupLabel} ${month?.pickup_count || 0} ${pTerms.pieceUnit} · 上月出片 ${previous?.cut_quantity || 0}`,
       to: { path: '/mobile/production', query: { seg: 'processing' } },
     })
   }
@@ -220,7 +218,7 @@ const stats = computed<MobileStat[]>(() => {
     if (canProcurement.value && items.length < 4) {
       const purchaseTotals = purchases.value?.[0]?.data?.[0]
       if (purchaseTotals?.n && purchaseTotals.total != null) items.push({
-        label: '今年采购',
+        label: '近 12 个月采购',
         ...money(purchaseTotals?.total),
         note: `${purchaseTotals?.n || 0} 笔`,
         to: { path: '/mobile/business', query: { seg: 'purchase' } },
@@ -229,7 +227,7 @@ const stats = computed<MobileStat[]>(() => {
     if (!canSales.value && canProcurement.value && items.length < 4) {
       const paymentTotals = payments.value?.[0]?.data?.[0]
       if (paymentTotals?.n && paymentTotals.total != null) items.push({
-        label: '今年付款',
+        label: '近 12 个月付款',
         ...money(paymentTotals?.total),
         note: `${paymentTotals?.n || 0} 笔`,
         to: { path: '/mobile/business', query: { seg: 'purchase' } },
@@ -259,8 +257,8 @@ const orderRead = computed(() => !orders.value || (orders.value.data == null && 
 const dueLines = computed(() => salesOrderLines(orders.value?.data || [], 'due').sort((a, b) => a.due.localeCompare(b.due)))
 const meters = computed(() => ((electricity.value?.data?.result || []) as { row_kind?: string }[]).filter((row): row is ElectricityMeter => row.row_kind === 'meter'))
 const attendanceSum = computed(() => ((attendance.value?.data?.result || []) as { row_kind?: string }[]).find((row): row is AttendanceSummary => row.row_kind === 'summary') || null)
-const showElectricity = computed(() => canElectricity.value && !electricity.value?.error && meters.value.length > 0)
-const showAttendance = computed(() => canAttendance.value && !attendance.value?.error && Boolean(attendanceSum.value?.personCount || attendanceSum.value?.policyLoaded))
+const showElectricity = computed(() => canElectricity.value && meters.value.length > 0)
+const showAttendance = computed(() => canAttendance.value && Boolean(attendanceSum.value?.personCount || attendanceSum.value?.policyLoaded))
 const showOtherSection = computed(() => (canSales.value && (hasProductionProfile() || dueLines.value.length > 0)) || showElectricity.value || showAttendance.value)
 
 type Other = 'due' | 'electricity' | 'attendance' | ''
@@ -278,12 +276,15 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
 
 <template>
   <MobilePage>
-    <MobilePageHead title="今天" :read-at="hasProductionProfile() || stats.length || showBossFigures ? readAt : undefined" :read-failed="readFailed" mark @refresh="readAll">
+    <MobilePageHead title="今天" :read-at="hasProductionProfile() || stats.length || showBossFigures ? readAt : undefined" :read-failed="readFailed" :reading="reading" mark @refresh="readAll">
       <button v-if="asks.length" class="m-urgent" type="button" @click="$router.push('/mobile/todo')">
         <CircleAlert :size="21" /><b>{{ asks.length }} 件{{ ATTENTION_LABELS.todo }}</b>
         <span v-if="late">{{ late }} 件已超回复期</span><ChevronRight :size="18" />
       </button>
     </MobilePageHead>
+
+    <MobileRow v-for="view in customerViews.filter(v => v.page && canAccessPath(v.route_path))" :key="view.view_id"
+      :title="view.nav?.label || view.title" clickable @select="router.push('/mobile' + view.route_path)" />
 
     <section v-if="(!board || asksReady) && !asks.length && brief" class="m-ask-card">
       <button type="button" class="m-brief" @click="briefOpen = true">
@@ -297,16 +298,16 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
     </section>
 
     <section v-if="showOpenCard || unopened || pendingSetup.length || showEntry || showScan" class="m-open" aria-label="开箱与投件">
-      <details v-if="pendingSetup.length">
-        <summary>还有 {{ pendingSetup.length }} 步设置待核对</summary>
+      <UiFold v-if="pendingSetup.length">
+        <template #title>还有 {{ pendingSetup.length }} 步设置待核对</template>
         <MobileRow v-for="step in pendingSetup" :key="step.step" :title="step.title"
           :sub="[...step.missing, ...step.unknown].join('、')" wrap />
-      </details>
+      </UiFold>
       <MobileRow v-if="unopened" title="还没开公司，请用电脑打开下面的网址，点“开箱与财务”" :sub="wideSite + '（窗口要拉宽）'" wrap />
-      <UiButton v-if="showOpenCard" variant="primary" class="m-open__main" @click="intakeOpen = true">投一张单据试试</UiButton>
+      <Button v-if="showOpenCard" variant="solid" size="md" class="m-open__main" @click="intakeOpen = true">投一张单据试试</Button>
       <MobileRow v-if="showEntry" title="记一笔" clickable @select="$router.push('/mobile/entry')" />
       <MobileRow v-if="showScan" title="扫一扫" :sub="closedPages.has('entry.shopfloor') ? '查批次在哪、移库' : '查批次在哪、移库、报工、质检'" clickable @select="$router.push('/mobile/scan')" />
-      <MobileRow v-for="item in openGuides" :key="item.key" :title="item.label || item.subject" :sub="item.reason" clickable @select="selectedKey = item.key" />
+      <MobileRow v-for="item in openGuides" :key="item.key" :title="item.label || item.subject" :sub="item.reason" wrap clickable @select="selectedKey = item.key" />
     </section>
 
     <IntakeRecent v-if="canDirectIntake" mobile @lines="mine = new Set($event.map(line => line.key || ''))" />
@@ -338,7 +339,7 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
         <MobilePager :key="today" :items="events" v-slot="{ rows }">
           <MobileRow v-for="item in rows" :key="item.key" :data-scroll-key="item.key" :title="item.text" :sub="item.customerName"
             :wrap="Boolean(item.parts)" :right="item.amount !== null ? money2(item.amount) : ''" clickable @select="eventKey = item.key">
-            <template #tag><UiTag :meaning="item.version === '作废' ? 'error' : item.tone">{{ item.version === '登记' ? item.note : item.version }}</UiTag></template>
+            <template #tag><Badge :theme="tagTheme[item.version === '作废' ? 'error' : item.tone]">{{ item.version === '登记' ? item.note : item.version }}</Badge></template>
           </MobileRow>
         </MobilePager>
       </ReadBlock>
@@ -347,7 +348,7 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
     <MobileSection v-if="showOtherSection" label="其他">
       <ReadBlock v-if="canSales" :reads="orderRead" label="到期没发的订单">
         <MobileRow title="到期没发的订单" :sub="dueLines[0] ? `${dueLines[0].order.customer_name || dueLines[0].order.customer} 等` : '没有到期没发的'" clickable @select="other = 'due'">
-          <template #right><UiTag v-if="dueLines.length" meaning="notice">{{ dueLines.length }} 批</UiTag><span v-else>0</span></template>
+          <template #right><Badge v-if="dueLines.length" theme="amber">{{ dueLines.length }} 批</Badge><span v-else>0</span></template>
         </MobileRow>
       </ReadBlock>
       <MobileRow v-if="showElectricity" title="电费余额" :sub="meters[0]?.latest ? `截至 ${monthDay(meters[0].latest)}` : ''" :right="meters.map((meter) => `${meterName(meter)} ${wanText(meter.balance).replace(' ', ' ')}`).join('　')" clickable @select="other = 'electricity'" />
@@ -367,7 +368,7 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
 
     <MobileSheet v-model:open="otherOpen" :depth="docs.length" :title="otherTitle">
       <template v-if="other === 'due' && doc">
-        <UiButton variant="link" @click="docs = docs.slice(0, -1)">{{ docs.length > 1 ? '返回上一张' : '返回列表' }}</UiButton>
+        <Button variant="ghost" size="xs" @click="docs = docs.slice(0, -1)">{{ docs.length > 1 ? '返回上一张' : '返回列表' }}</Button>
         <SalesCustomerDetail v-if="doc.doctype === 'Sales Order'" :key="`order:${doc.name}`" :record="doc" :customer="doc.customer"
           @open="(record) => openDoc({ ...record, customer: doc!.customer } as DueDoc)" @saved="readAll" @close="docs = []" />
         <SalesDocumentDetail v-else :key="`${doc.doctype}:${doc.name}`" :doctype="doc.doctype" :name="doc.name"
@@ -376,7 +377,7 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
       <ReadBlock v-else-if="other === 'due'" :reads="orderRead" label="到期没发的订单">
         <p v-if="!dueLines.length" class="m-mute">没有到期没发的订单</p>
         <MobileRow v-for="line in dueLines" :key="line.key" :title="line.order.customer_name || line.order.customer"
-          :sub="[itemLabel(line.item), line.order.po_no && `订单号 ${line.order.po_no}`, `交期 ${monthDay(line.due)}`].filter(Boolean).join(' · ')"
+          :sub="[itemLabel(line.item), line.order.po_no && `订单号 ${line.order.po_no}`, `交期 ${monthDay(line.due, line.order.transaction_date)}`].filter(Boolean).join(' · ')"
           :right="`还剩 ${fmtNumber(line.remaining, 3)} ${sayUom(line.item.uom)}`" wrap clickable
           @select="openDoc({ doctype: 'Sales Order', name: line.order.name, customer: line.order.customer, itemName: line.item.name, itemIndex: line.index })" />
       </ReadBlock>
@@ -414,7 +415,7 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
 .m-brief-strip__main span { color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .m-brief-strip__main b { font-size: var(--ds-fs-body); font-weight: var(--ds-weight-medium); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-brief-link { display: inline-flex; align-items: center; min-height: 44px; color: var(--ds-accent); text-decoration: none; }
-.m-open { display: grid; gap: 4px; padding: 16px; border-radius: var(--ds-radius-card); background: var(--ds-card); box-shadow: var(--m-card-shadow); }
+.m-open { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 16px; border-radius: var(--ds-radius-card); background: var(--ds-card); box-shadow: var(--m-card-shadow); }
 .m-open__main.m-open__main { width: 100%; min-height: 50px; font-size: var(--ds-fs-body); }
 .m-mute { margin: 0; padding: var(--ds-space-3) 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 </style>

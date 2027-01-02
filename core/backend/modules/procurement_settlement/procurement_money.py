@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 METHODS = (
-    "pay_supplier", "set_payment_allocations", "put_purchase_lines", "amend_purchase", "price_order",
-    "set_received", "cancel", "put_vat_invoice", "set_vat_allocations", "purchase_receipt_candidates",
+    "pay_supplier",
+    "put_vat_invoice", "set_vat_allocations", "purchase_receipt_candidates",
 )
 
 
@@ -28,32 +28,8 @@ async def pay_supplier(payload: Mapping[str, Any], *, db: Any = None) -> dict[st
     return await call("pay_supplier", payload, db=db)
 
 
-async def set_payment_allocations(payload: Mapping[str, Any], *, db: Any = None) -> dict[str, Any]:
-    return await call("set_payment_allocations", payload, db=db)
-
-
-async def put_purchase_lines(payload: Mapping[str, Any], *, db: Any = None) -> dict[str, Any]:
-    return await call("put_purchase_lines", payload, db=db)
-
-
 async def purchase_receipt_candidates(payload: Mapping[str, Any], *, db: Any = None) -> dict[str, Any]:
     return await call("purchase_receipt_candidates", payload, db=db)
-
-
-async def amend_purchase(payload: Mapping[str, Any], *, db: Any = None) -> dict[str, Any]:
-    return await call("amend_purchase", payload, db=db)
-
-
-async def price_order(payload: Mapping[str, Any], *, db: Any = None) -> dict[str, Any]:
-    return await call("price_order", payload, db=db)
-
-
-async def set_received(payload: Mapping[str, Any], *, db: Any = None) -> dict[str, Any]:
-    return await call("set_received", payload, db=db)
-
-
-async def cancel(payload: Mapping[str, Any], *, db: Any = None) -> dict[str, Any]:
-    return await call("cancel", payload, db=db)
 
 
 async def put_vat_invoice(payload: Mapping[str, Any], *, db: Any = None) -> dict[str, Any]:

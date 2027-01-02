@@ -465,16 +465,15 @@ def _control_room_pins(board, queue) -> tuple[list[ControlRoomPin], bool]:
             continue
         work = row.get("work") or {}
         paused = work.get("state") == "paused"
-        label = ("值班台停滞" if paused else "待确认" if tab == "todo"
+        label = ("等你说一句" if paused else "待确认" if tab == "todo"
                  else work.get("handoff_label") or ("交开发处理" if work.get("state") == "dev" else "业务异常"))
         module = "其他" if row.get("module") in (None, "", "__other__") else module_label(str(row["module"]))
-        add(row["key"], "anomaly" if paused else tab, module, label, paused)
+        add(row["key"], tab, module, label, paused)
     for row in queue["items"]:
         if row.get("category") != "business_anomaly" or not str(row.get("source_ref") or "").startswith(_TECHNICAL_SOURCE):
             continue
-        paused = (row.get("duty_handoff") or {}).get("state") == "paused"
-        label = "值班台停滞" if paused else (row.get("duty_handoff") or {}).get("label") or "读单出错"
-        add(row["item_key"], "anomaly", module_label(row["owner_module_id"]), label, paused)
+        label = (row.get("duty_handoff") or {}).get("label") or "读单出错"
+        add(row["item_key"], "anomaly", module_label(row["owner_module_id"]), label, False)
     return paused_pins + pins, board is None or queue.get("total") is None
 
 

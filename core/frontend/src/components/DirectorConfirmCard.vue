@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
+import { Button, Checkbox } from 'frappe-ui'
 import { computed, ref } from 'vue'
 import { CARD_CHIPS, type CardChip, type ConfirmCardView } from '../directorSession'
 import UiFold from './ui/UiFold.vue'
@@ -78,19 +80,17 @@ function display(value: unknown): string {
     </template>
     <template v-else>
       <div class="confirm-card__diff">
-        <table :class="{ 'confirm-card__steps': stepCount }">
-          <thead>
+        <DataViewTable :class="{ 'confirm-card__steps': stepCount }">
+          <template #head>
             <tr v-if="plain"><th>项目</th><th>内容</th></tr>
             <tr v-else><th>项目</th><th>现在</th><th>改成</th></tr>
-          </thead>
-          <tbody>
+          </template>
             <tr v-for="(change, index) in card.changes.filter(row => !row.more)" :key="index">
               <td>{{ change.label }}</td>
               <td v-if="!plain && change.before != null" class="confirm-card__before">{{ display(change.before) }}</td>
               <td class="confirm-card__after" :colspan="plain || change.before != null ? 1 : 2">{{ display(change.after) }}</td>
             </tr>
-          </tbody>
-        </table>
+        </DataViewTable>
       </div>
       <UiFold v-if="card.changes.some(row => row.more)" title="看明细">
         <dl class="confirm-card__answer confirm-card__more">
@@ -99,7 +99,7 @@ function display(value: unknown): string {
       </UiFold>
       <div v-if="needsAck && open" class="confirm-card__impact">
         <span v-for="warning in card.warnings" :key="warning">{{ warning }}</span>
-        <label v-if="card.can_confirm"><input v-model="acknowledged" type="checkbox"> 我知道了</label>
+        <Checkbox v-if="card.can_confirm" v-model="acknowledged" label="我知道了" />
       </div>
       <p class="confirm-card__who">你的原话：“{{ card.owner_quote }}”</p>
     </template>
@@ -110,25 +110,20 @@ function display(value: unknown): string {
       </p>
       <p v-if="state === 'failed' && confirm.message" class="confirm-card__result confirm-card__result--danger">{{ confirm.message }}</p>
       <div v-if="card.can_confirm" class="confirm-card__actions">
-        <button
-          type="button"
-          class="confirm-card__primary"
-          :disabled="needsAck && !acknowledged"
-          @click="emit('confirm', acknowledged)"
-        >{{ confirmLabel }}</button>
-        <button type="button" @click="emit('dismiss')">{{ dismissLabel }}</button>
+        <Button variant="solid" size="md" :disabled="needsAck && !acknowledged" @click="emit('confirm', acknowledged)">{{ confirmLabel }}</Button>
+        <Button variant="outline" size="md" @click="emit('dismiss')">{{ dismissLabel }}</Button>
       </div>
     </template>
     <div v-else-if="state === 'submitting'" class="confirm-card__actions">
-      <button type="button" class="confirm-card__primary" disabled>正在提交</button>
+      <Button variant="solid" size="md" disabled>正在提交</Button>
     </div>
     <div v-else-if="state === 'unverified'" class="confirm-card__actions">
       <span>{{ confirm.message || '还没核实结果，请勿重复提交。' }}</span>
-      <button type="button" @click="emit('confirm', false)">重新核对</button>
+      <Button variant="outline" size="md" @click="emit('confirm', false)">重新核对</Button>
     </div>
     <template v-else>
       <p class="confirm-card__result" :class="`confirm-card__result--${resultTone}`">{{ confirm.message }}</p>
-      <div v-if="confirm.undo?.length" class="confirm-card__actions"><button type="button" @click="emit('undo')">撤回</button></div>
+      <div v-if="confirm.undo?.length" class="confirm-card__actions"><Button variant="outline" size="md" @click="emit('undo')">撤回</Button></div>
     </template>
   </div>
 </template>
@@ -170,10 +165,10 @@ function display(value: unknown): string {
 /* 手机上全站表格最窄 500（App.vue），卡里不跟：不然“改成”那一栏被挤到屏幕外，点确认时看不见。 */
 .confirm-card__diff table { width: 100%; min-width: 0; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .confirm-card__steps { table-layout: fixed; }
-.confirm-card__steps th:first-child { width: 38%; }
+.confirm-card__steps :deep(th:first-child) { width: 38%; }
 .confirm-card__steps td { vertical-align: top; line-height: 1.6; }
-.confirm-card__diff th, .confirm-card__diff td { padding: 6px 9px; border-bottom: 1px solid var(--wb-line-soft); text-align: left; overflow-wrap: anywhere; }
-.confirm-card__diff th { background: var(--wb-panel-soft); color: var(--wb-muted); font-size: 11px; white-space: nowrap; }
+.confirm-card__diff :deep(th), .confirm-card__diff td { padding: 6px 9px; border-bottom: 1px solid var(--wb-line-soft); text-align: left; overflow-wrap: anywhere; }
+.confirm-card__diff :deep(th) { background: var(--wb-panel-soft); color: var(--wb-muted); font-size: 11px; white-space: nowrap; }
 /* 后两栏字多时头一栏会被挤成一行一个字，留够四个字。 */
 .confirm-card__diff td:first-child { min-width: 6em; }
 .confirm-card__diff tr:last-child td { border-bottom: 0; }
@@ -189,27 +184,14 @@ function display(value: unknown): string {
   color: var(--wb-amber);
   font-size: 12.5px;
 }
-.confirm-card__impact label { display: flex; gap: 7px; align-items: flex-start; color: var(--wb-text); }
 .confirm-card__who { margin: 0; color: var(--wb-muted); font-size: 12px; overflow-wrap: anywhere; }
 .confirm-card__actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.confirm-card__actions button {
-  min-height: 32px;
-  padding: 0 13px;
-  border: 1px solid var(--wb-line);
-  border-radius: 6px;
-  background: var(--wb-panel);
-  color: var(--wb-text);
-  font: inherit;
-  cursor: pointer;
-}
-.confirm-card__actions .confirm-card__primary { border-color: var(--wb-accent); background: var(--wb-accent); color: var(--wb-panel); font-weight: 700; }
-.confirm-card__actions button:disabled { opacity: 0.45; cursor: not-allowed; }
 .confirm-card__result { margin: 0; padding: 8px 10px; border-radius: 6px; }
 .confirm-card__result--ok { background: var(--wb-green-soft); color: var(--wb-green); }
 .confirm-card__result--danger { background: var(--wb-red-soft); color: var(--wb-red); }
 .confirm-card__result--muted { background: var(--wb-panel-soft); color: var(--wb-muted); }
 .mobile-surface .confirm-card { background: var(--ds-card); border: 0; border-radius: var(--ds-radius-card); padding: 16px; }
-.mobile-surface .confirm-card__impact label { display: flex; align-items: center; gap: 8px; min-height: 44px; }
+.mobile-surface .confirm-card__impact :deep(label) { padding-block: 12px; }
 .mobile-surface .confirm-card__actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .mobile-surface .confirm-card__actions button { flex: 1 1 104px; min-height: 46px; height: auto; border-radius: 16px; }
 </style>

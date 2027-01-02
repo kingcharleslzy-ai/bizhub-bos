@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import UiDateField from '@/components/ui/UiDateField.vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { useDoc, useList } from 'frappe-ui'
+import { ErrorMessage, Select, TextInput, useDoc, useList } from 'frappe-ui'
 import ReadBlock from '../ReadBlock.vue'
 import { useScopedRead } from '../documents'
 import { company, goods, invoiceLabel, useSalesInvoiceCandidates, type SalesDocument } from '../sales'
@@ -9,9 +9,8 @@ import { displayLedgerName, fmtMoney, formatDecimalMoney as money, sumAmount } f
 import { siteToday as today, useDocument, useModesOfPayment } from '@/erpnext/documents'
 import AllocationRows, { allocationErrors } from './AllocationRows.vue'
 import WritePanel from './WritePanel.vue'
-import FieldError from '@/components/ui/FieldError.vue'
 import { useFormGuard, vClamp } from '@/utils/formGuard'
-import { positiveAllocations, salesInvoiceAmounts, type MoneyAction } from './gate'
+import { allocatePayment, positiveAllocations, salesInvoiceAmounts, type MoneyAction } from './gate'
 
 // advanceRoom：从“用已有未分配收款抵扣”进来时，这笔收款按付款台账真实还剩多少（日记账冲掉的已扣），能分的不超过它。
 const props = defineProps<{ party: string; customerName?: string; payment?: string; unlink?: string; advanceRoom?: number }>()
@@ -29,11 +28,22 @@ const outstanding = customerView && !unlinking ? useSalesInvoiceCandidates(props
 const invoices = customerView ? null : useScopedRead(() => party.value, () => party.value ? useSalesInvoiceCandidates(party.value) : undefined)
 const modes = props.payment ? null : useModesOfPayment()
 const date = ref(today())
-const amount = ref<number | string>('')
+const amount = ref('')
 const mode = ref('')
 const modeTouched = ref(false)
+function chooseMode(next: string) {
+  if (next === mode.value) return
+  mode.value = next
+  modeTouched.value = true
+}
 const reference = ref('')
-const amounts = reactive<Record<string, number | string>>({})
+const bank = ref('')
+const banks = props.payment ? null : useList<{ name: string }>({
+  doctype: 'Bank Account', fields: ['name'], orderBy: 'name asc', limit: 0,
+  filters: { company: company(), is_company_account: 1, disabled: 0, account: ['is', 'set'] },
+})
+const bankReceipt = computed(() => !props.payment && !['现金', '微信', '支付宝', '承兑'].includes(mode.value))
+const amounts = reactive<Record<string, string>>({})
 const current = computed(() => salesInvoiceAmounts(payment?.doc?.references))
 const linked = relinking ? useList<SalesDocument>({
   doctype: 'Sales Invoice',
@@ -43,14 +53,14 @@ const linked = relinking ? useList<SalesDocument>({
 }) : null
 if (customerView && payment) {
   if (linked) payment.onSuccess(() => {
-    for (const [name, value] of current.value) amounts[name] = value
+    for (const [name, value] of current.value) amounts[name] = String(value)
     if (current.value.size) void linked.reload()
   })
   onMounted(() => { void payment.reload(); void invoice?.reload() })
 } else if (!customerView) {
   watch(current, (rows) => {
-    for (const [name, value] of rows) amounts[name] = value
-    if (props.unlink) amounts[props.unlink] = 0
+    for (const [name, value] of rows) amounts[name] = String(value)
+    if (props.unlink) amounts[props.unlink] = '0'
   }, { immediate: true })
 }
 const candidates = computed(() => {
@@ -137,7 +147,7 @@ const summary = computed(() => {
     return `原到账 ${fmtMoney(Number(payment?.doc?.paid_amount))}，可分配总额 ${fmtMoney(total.value)}，冲销售单 ${fmtMoney(allocated.value)}，剩余可用 ${fmtMoney(total.value - allocated.value)}。`
   }
   if (relinking) return ready.value
-    ? `到账 ${fmtMoney(total.value)}，冲销售单 ${fmtMoney(allocated.value)}，未分配 ${fmtMoney(total.value - allocated.value)}。` : ''
+    ? `到账 ${fmtMoney(total.value)}，冲销售单 ${fmtMoney(allocated.value)}，其余 ${fmtMoney(total.value - allocated.value)}。` : ''
   return `给${props.customerName}记收款 ${fmtMoney(total.value)}，冲销售单 ${fmtMoney(allocated.value)}，余款 ${fmtMoney(total.value - allocated.value)} 留作预收。`
 })
 const action = computed<MoneyAction | null>(() => {
@@ -150,10 +160,11 @@ const action = computed<MoneyAction | null>(() => {
     if (!changed) return null
     const rows = unlinking ? [...current.value].filter(([name]) => name !== props.unlink)
       .map(([sales_invoice, amount]) => ({ sales_invoice, amount })) : allocations.value
-    return { method: 'sales_money.set_payment_allocations', payload: { payment_entry: props.payment, allocations: rows } }
+    return allocatePayment(props.payment, 'payment_allocations', rows)
   }
   return { method: 'sales_money.receive_payment', payload: {
     customer: props.party, posting_date: date.value, amount: total.value, allocations: allocations.value,
+    ...(bankReceipt.value && bank.value ? { bank_account: bank.value } : {}),
     ...(mode.value ? { mode_of_payment: mode.value } : {}), ...(reference.value ? { reference_no: reference.value } : {}),
   } }
 })
@@ -168,35 +179,37 @@ const action = computed<MoneyAction | null>(() => {
     <ReadBlock v-else-if="relinking" :reads="current.size ? [payment!, outstanding!, linked!] : [payment!, outstanding!]" label="收款和可挂销售单">
       <AllocationRows v-if="ready && candidates.length" view="customer" v-model="amounts" :candidates="candidates" room-label="最多能挂" :budget="total" :guard="guard" />
       <p v-else-if="ready">没有可挂的销售单。</p>
-      <FieldError :guard="guard" name="allocations" />
+      <ErrorMessage :id="guard.id('allocations')" :message="guard.message('allocations')" />
     </ReadBlock>
     <template v-else-if="customerView">
-      <label>到账日期 <UiDateField v-model="date" v-bind="guard.bind('date')" /><FieldError :guard="guard" name="date" /></label>
-      <label>到账金额 <input v-model="amount" v-clamp="{ min: 0 }" type="number" min="0" step="0.01" inputmode="decimal" v-bind="guard.bind('amount')" /><FieldError :guard="guard" name="amount" /></label>
+      <label>到账日期 <UiDateField v-model="date" v-bind="guard.bind('date')" /><ErrorMessage :id="guard.id('date')" :message="guard.message('date')" /></label>
+      <label v-clamp="{ min: 0 }">到账金额 <TextInput size="md" variant="outline" v-model="amount" type="number" min="0" step="0.01" inputmode="decimal" v-bind="guard.bind('amount')" /><ErrorMessage :id="guard.id('amount')" :message="guard.message('amount')" /></label>
       <label>付款方式
-        <select v-model="mode" @change="modeTouched = true"><option value="">未填写</option><option v-for="row in modes?.data" :key="row.name" :value="row.name">{{ displayLedgerName(row.name) }}</option></select>
+        <Select :model-value="mode" size="md" variant="outline" placeholder="未填写" :options="[{ value: '', label: '未填写' }, ...(modes?.data || []).map((row) => ({ value: row.name, label: displayLedgerName(row.name) }))]" @update:model-value="chooseMode(String($event ?? ''))" />
       </label>
-      <label>对方流水号（可不填） <input v-model="reference" /></label>
+      <label v-if="bankReceipt && banks?.data && banks.data.length > 1">我方收款户<Select size="md" variant="outline" v-model="bank" placeholder="选择公司账户" :options="[{ value: '', label: '按凭据核对' }, ...banks.data.map(row => ({ value: row.name, label: row.name }))]" /></label>
+      <label>对方流水号（可不填） <TextInput size="md" variant="outline" v-model="reference" /></label>
       <ReadBlock :reads="[outstanding!, modes!]" label="可冲销售单和付款方式">
         <AllocationRows v-if="candidates.length" view="customer" v-model="amounts" :candidates="candidates" room-label="还欠" :budget="total" :guard="guard" />
         <p v-else>没有待回款的销售单，本笔收款留作预收。</p>
-        <FieldError :guard="guard" name="allocations" />
+        <ErrorMessage :id="guard.id('allocations')" :message="guard.message('allocations')" />
       </ReadBlock>
     </template>
     <template v-else-if="!payment">
-      <label>收款日<UiDateField v-model="date" v-bind="guard.bind('date')" /><FieldError :guard="guard" name="date" /></label>
-      <label>收款金额<input v-model="amount" v-clamp="{ min: 0 }" type="number" min="0" step="0.01" v-bind="guard.bind('amount')" /><FieldError :guard="guard" name="amount" /></label>
+      <label>收款日<UiDateField v-model="date" v-bind="guard.bind('date')" /><ErrorMessage :id="guard.id('date')" :message="guard.message('date')" /></label>
+      <label v-clamp="{ min: 0 }">收款金额<TextInput size="md" variant="outline" v-model="amount" type="number" min="0" step="0.01" v-bind="guard.bind('amount')" /><ErrorMessage :id="guard.id('amount')" :message="guard.message('amount')" /></label>
       <ReadBlock :reads="modes!" label="付款方式">
-        <label>付款方式<select v-model="mode" @change="modeTouched = true"><option value="">没写</option><option v-for="row in modes?.data" :key="row.name" :value="row.name">{{ displayLedgerName(row.name) }}</option></select></label>
+        <label>付款方式<Select :model-value="mode" size="md" variant="outline" placeholder="没写" :options="[{ value: '', label: '没写' }, ...(modes?.data || []).map((row) => ({ value: row.name, label: displayLedgerName(row.name) }))]" @update:model-value="chooseMode(String($event ?? ''))" /></label>
       </ReadBlock>
-      <label>对方单号（可不填）<input v-model="reference" /></label>
+      <label v-if="bankReceipt && banks?.data && banks.data.length > 1">我方收款户<Select size="md" variant="outline" v-model="bank" placeholder="选择公司账户" :options="[{ value: '', label: '按凭据核对' }, ...banks.data.map(row => ({ value: row.name, label: row.name }))]" /></label>
+      <label>对方单号（可不填）<TextInput size="md" variant="outline" v-model="reference" /></label>
     </template>
     <ReadBlock v-else :reads="payment" label="现有收款">
       <p v-if="unlink && payment.doc">撤下这张销售单的 {{ money(current.get(unlink) || 0) }}，其他挂接照旧。</p>
     </ReadBlock>
     <ReadBlock v-if="!customerView && !unlink" :reads="invoices || {}" label="销售单候选">
       <AllocationRows view="sales" v-model="amounts" :candidates="candidates" room-label="最多能挂" :budget="total" :guard="guard" />
-      <FieldError :guard="guard" name="allocations" />
+      <ErrorMessage :id="guard.id('allocations')" :message="guard.message('allocations')" />
       <p v-if="invoices?.data && !candidates.length">没有可挂的销售单。</p>
     </ReadBlock>
   </WritePanel>

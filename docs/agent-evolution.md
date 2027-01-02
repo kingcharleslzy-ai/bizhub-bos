@@ -42,7 +42,7 @@
 当第 0～2 级确实无法覆盖（如客户需要专属「外协排程看板」页面与聚合报表）时，严格走以下闭环：
 
 1. 执行 `sudo ./bizhubctl custom init` 初始化 `/etc/bizhub/customer-pack/`（自动保留站内已有 `bizhub_profile_pack` 参数）。
-2. 在包内编写自定义报表（`execute()` 显式核角色、唯一公司且不暴露受保护成本列）与 `www/ext/<slug>.html` ＋ 下划线控制器 `<slug_underscored>.py`（`no_cache = 1`、核权限、顶栏附「← 返回工作台 `/app/`」、静态资源放 `public/ext/`），并在 `profile_pack.json` 登记 `customViews`。
+2. 新页优先照[只读扩展指引](read-only-extension.md)填写客户包的站内页，无需网页或控制器。旧包可继续使用自定义报表（`execute()` 显式核角色、唯一公司且不暴露受保护成本列）与 `www/ext/<slug>.html` ＋ 下划线控制器 `<slug_underscored>.py`（`no_cache = 1`、核权限、顶栏附「← 返回工作台 `/app/`」、静态资源放 `public/ext/`），并在 `profile_pack.json` 登记 `customViews`。
 3. 执行 `sudo ./bizhubctl custom test`：离线 `--network=none` 打出 `.pth` 派生镜像，在共用三容器临时栈内灌入正式库栏位结构、真跑报表 SQL 与页面渲染及未登录拦截测试；报错当场修正重测，正式站零停机。
 4. 班后空闲窗口执行 `sudo ./bizhubctl custom apply` 切换上线并回读健康状态与成本锁；如需回退，表结构未变时执行 `sudo ./bizhubctl custom rollback` 即可无损切回上一版镜像并保留全部新单。
 

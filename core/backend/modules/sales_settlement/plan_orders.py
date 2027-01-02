@@ -1,93 +1,19 @@
 """销售计划 → 原生销售订单（T2）：一个客户订单号一张 ``Sales Order``，行对计划行（订单行 + 交货批次）。
 
-计划直接记在订单上（拿掉老库第 1 块，11-29，见 :mod:`.sales_plan_source`），订单怎么写只在这里算：
+计划直接记在订单上（拿掉老库第 1 块，11-29）：
 
-- 写了客户订单号的：这张订单现有的行照原样留着，这次来的计划行按“订单行 + 批次”换掉同一行或加一行
-  （:func:`sync_order_lines`）；一行都不剩、又还有没发的货才关单，全发完的交给 ERPNext 自带状态走到“待开票”“已完成”。
-- 没写客户订单号的计划（微信下单群这类）一条计划一张订单，身份是计划的来源（:func:`sync_source_plan_order`）。
-- 每行“来源明细键”（``bizhub_line_key``）记这一行计划从哪条来源来。
+- 订单怎么写、怎么改都在共用的订单入口（:mod:`.sales_plan_source` 翻给它），这里只管发货时认订单行。
+- 每行“来源明细键”（``bizhub_line_key``）记这一行计划从哪条来源来。早先的单没记，按订单的来源键认。
 """
 from __future__ import annotations
 
 from decimal import Decimal
 from typing import Any, Iterable, Mapping
-from urllib.parse import quote
 
-from .erpnext_ledger import Ledger, LedgerError, LedgerRef
+from .erpnext_ledger import Ledger, LedgerError
 
 ORDER_NAMESPACE = "bos:sales_plan:order"
 SALES_PLAN_DOC_TYPE = "sales_plan"
-
-
-def order_identity(party_id: int, order_no: str) -> str:
-    return f"{ORDER_NAMESPACE}:{int(party_id)}:{quote(str(order_no).strip(), safe='')}"
-
-
-async def _chosen_item(ledger: Ledger, code: str, unit: Any) -> dict[str, Any]:
-    """读单选定的货品（#4070）：只查这一件在不在、停没停用、是不是库存货品，照它记行，不再按品名、规格文字另算货品编码。
-
-    为什么：按文字算出来的编码，货品改过名就是一个不存在的号（663.1，#4063）；读单查到的就是账上那一件。
-    单位用货品自己的库存单位、换算 1；按块下单的毛坯记“块”（发货时按实发克数改行，同企业那一处）。"""
-
-    rows = await ledger.erp.list("Item", fields=["name", "item_name", "stock_uom", "disabled", "is_stock_item"],
-                                 filters=[["name", "=", code]], live=True)
-    found = rows[0] if rows else None
-    if found is None or int(found.get("disabled") or 0) or not int(found.get("is_stock_item") or 0):
-        raise LedgerError(f"订单行选的货品 {code} 在 ERPNext 里没有、已停用或不是库存货品，请选库存里在用的那一件")
-    return {"item_code": found["name"], "item_name": found.get("item_name") or found["name"],
-            "uom": "块" if str(unit or "").strip() == "块" else found["stock_uom"], "conversion_factor": 1}
-
-
-async def _order_lines(db, ledger: Ledger, plan_lines: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """计划行 → 订单该有的行：数量为 0 的、关了的不进订单；读单选定了货品的照选定的核，没选的由企业按库存货品给。"""
-    from .policy import settlement_policy
-
-    output = []
-    for line in plan_lines:
-        if Decimal(str(line.get("planned_quantity") or 0)) <= 0 or line.get("closed"):
-            continue
-        code = str(line.get("item_code") or "").strip()
-        stock = await settlement_policy().plan_order_item(db, line)
-        item = await _chosen_item(ledger, code, line.get("planned_unit")) if code else stock
-        if code and stock and stock["item_code"] != item["item_code"]:
-            # 订单行和发货单行要是同一件货品，发货才挂得上订单行；两边不一致不猜哪边对，交人核对。
-            raise LedgerError(f"订单行选的货品 {code} 和发货记库存用的 {stock['item_code']}（{stock.get('item_name') or ''}）"
-                              "不是同一件，发货挂不上这一行，请核对选哪一件")
-        output.append({**line, **({"_item": item} if item else {})})
-    return output
-
-
-async def sync_order_lines(db, ledger: Ledger, party_id: int, order_no: str,
-                           lines: Iterable[Mapping[str, Any]]) -> LedgerRef | None:
-    """按订单号那张订单：同订单行同批次的换成这次的计划行（关了的去掉），别的行照原样；零变化零写入。"""
-    from .erpnext_orders import close_order_if_open, put_order
-    from .ledger_documents import party_name
-
-    def key(order_line, batch_no):
-        return str(order_line or "").strip(), str(batch_no or "").strip()
-
-    identity = order_identity(party_id, order_no)
-    incoming = list(lines)
-    replaced = {key(line.get("order_line"), line.get("batch_no")) for line in incoming}
-    new = {key(line.get("order_line"), line.get("batch_no")): {**line, "order_no": order_no}
-           for line in await _order_lines(db, ledger, incoming)}
-    found = await ledger.current("Sales Order", identity)
-    doc = await ledger.erp.get("Sales Order", found["name"]) if found else None
-    # 行顺序照订单原样：同一行换成这次的（关了的去掉），新的一行排在后面；顺序不变原生才认得出“只改了数”。
-    wanted = []
-    for item in (doc or {}).get("items") or ():
-        item_key = key(item.get("bizhub_customer_order_line"), item.get("bizhub_customer_delivery_batch"))
-        if item_key not in replaced:
-            wanted.append({"_existing": item, "order_no": order_no})
-        elif item_key in new:
-            # 同一行沿用订单上现有的说明（发货时可能已写进原下单块数），只按这次的数量、交期、单价改。
-            wanted.append({**new.pop(item_key), **({"description": item["description"]} if item.get("description") else {})})
-    wanted.extend(new.values())
-    if not wanted:
-        await close_order_if_open(ledger, identity)
-        return None
-    customer = doc["customer"] if doc else await party_name(db, party_id, incoming[0].get("customer_name"))
-    return await put_order(ledger, identity, customer, wanted)
 
 
 def source_order_identity(source_kind: str, source_ref: str) -> str:
@@ -100,29 +26,6 @@ def source_order_identity(source_kind: str, source_ref: str) -> str:
     if source_kind == "msg" and str(source_ref).isdecimal():
         return legacy_row_ref("wechat_messages", int(source_ref))
     return source_document_ref(SALES_PLAN_DOC_TYPE, source_kind, source_ref)
-
-
-async def sync_source_plan_order(db, ledger: Ledger, *, source_kind: str, source_ref: str,
-                                 lines: Iterable[Mapping[str, Any]]) -> LedgerRef | None:
-    """没写客户订单号的一条计划写成一张订单（零变化零写入）；行都不剩、又还有没发的货才关单。
-
-    ``lines`` 是这张计划单现在的行（作废时传空）；行上写了订单号的不归这里，按订单号那张写。"""
-    from .erpnext_orders import close_order_if_open, put_order
-    from .ledger_documents import party_name
-
-    identity = source_order_identity(source_kind, source_ref)
-    lines = await _order_lines(db, ledger, [line for line in lines if not str(line.get("order_no") or "").strip()])
-    party_id = next((line.get("customer_party_id") for line in lines if line.get("customer_party_id")), None)
-    if not lines or party_id is None:
-        await close_order_if_open(ledger, identity)
-        return None
-    found = await ledger.current("Sales Order", identity)
-    doc = await ledger.erp.get("Sales Order", found["name"]) if found else None
-    if doc is not None and float(doc.get("per_delivered") or 0) > 0:
-        # 已经发过货的订单由发货单记已发（按块下单的那行发货时已按实发改过行）：计划再存一遍不重写、不作废它。
-        return LedgerRef("Sales Order", doc["name"], doc["bizhub_source_key"], identity)
-    customer = await party_name(db, int(party_id), lines[0].get("customer_name"))
-    return await put_order(ledger, identity, customer, lines)
 
 
 async def plan_order_links(db, ledger: Ledger, lines, *, label: str) -> dict[int, dict[str, Any]]:
@@ -247,7 +150,8 @@ async def _source_plan_link(db, policy, ledger: Ledger, plan, rows, *, own, take
 
     kind, _, ref = str(plan["plan_source"]).partition(":")
     identity = source_order_identity(kind, ref)
-    order_rows = [row for row in rows if identity_of(row.get("bizhub_source_key") or "") == identity
+    order_rows = [row for row in rows if (identity_of(row.get("bizhub_source_key") or "") == identity
+                                          or f"{row.get('bizhub_line_key') or ''}:".startswith(f"{plan['plan_source']}:"))
                   and row["status"] not in {"Closed", "On Hold"}]
     item = await policy.plan_order_item(db, plan["item_line"])
     shipped = Decimal(str(plan["quantity"] or 0))
@@ -334,7 +238,7 @@ async def read_order_fulfilment(*, customers: Iterable[str], ledger: Ledger | No
             "name", "customer", "po_no", "status", "delivery_date as order_delivery_date", "bizhub_source_key",
             *(f"{child}.{field} as {field}" for field in (
                 "item_code", "item_name", "uom", "qty", "delivered_qty", "delivery_date", "rate", "description",
-                "bizhub_customer_order_line", "bizhub_customer_delivery_batch",
+                "bizhub_customer_order_line", "bizhub_customer_delivery_batch", "bizhub_line_key",
             )), f"{child}.name as detail_name",
         ], filters=[["company", "=", ledger.config.company], ["docstatus", "=", 1],
                     ["customer", "in", customer_names]], order_by="name asc", live=live)
@@ -351,16 +255,13 @@ def _left(row: Mapping[str, Any], own: Mapping[str, Decimal]) -> Decimal:
 
 async def _own_deliveries(ledger: Ledger, label: str) -> dict[str, Decimal]:
     """这张单据自己现有的发货单行挂在哪些订单行上、各多少：{订单行: 克数}。"""
-    from backend.modules.inventory.public.erpnext import NAMESPACE, source_identity
+    from backend.modules.inventory.public.erpnext import InventoryLedger
 
-    child = "`tabDelivery Note Item`"
-    rows = await ledger.erp.list("Delivery Note", fields=["name", f"{child}.so_detail as so_detail", f"{child}.qty as qty"], filters=[
-        ["company", "=", ledger.config.company], ["docstatus", "=", 1],
-        ["bizhub_source_key", "like", f"{NAMESPACE}:move:{source_identity(label)}:%"]], live=True)
     own: dict[str, Decimal] = {}
-    for row in rows:
-        if row.get("so_detail"):
-            own[row["so_detail"]] = own.get(row["so_detail"], Decimal(0)) + Decimal(str(row.get("qty") or 0))
+    for doctype, document in await InventoryLedger(erp=ledger.erp).source_documents(label):
+        for row in document["items"] if doctype == "Delivery Note" else ():
+            if row.get("so_detail"):
+                own[row["so_detail"]] = own.get(row["so_detail"], Decimal(0)) + Decimal(str(row.get("qty") or 0))
     return own
 
 
@@ -376,11 +277,8 @@ async def _over_delivery_allowance(ledger: Ledger, item_code: str) -> Decimal:
 
 __all__ = [
     "ORDER_NAMESPACE",
-    "order_identity",
     "plan_order_links",
     "read_order_fulfilment",
     "read_short_delivery_tolerances",
     "source_order_identity",
-    "sync_order_lines",
-    "sync_source_plan_order",
 ]

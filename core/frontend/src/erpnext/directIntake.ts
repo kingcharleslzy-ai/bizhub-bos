@@ -11,7 +11,7 @@ import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { hasPermission, isAuthenticated } from '@/stores/auth'
 import { useOpeningProgress } from './opening'
 import { useDocumentUpdates } from './realtime'
-import { erpnextBoot, onErpnextSessionReset } from './session'
+import { erpnextBoot, pageWrite, onErpnextSessionReset } from './session'
 
 // 收件口只在通用档案的后端开着（走微信群和邮件收件的企业档案，后端回“未启用通用收件”）。
 // 企业档案在自己的页面配置里写 DIRECT_INTAKE_CONFIG = { enabled: true } 才出入口；没写的档案不出，免得给一个点了必错的按钮。
@@ -20,7 +20,7 @@ export const DIRECT_INTAKE_DECLARED = declared?.enabled === true
 // 投原件要用本人账号在账本里存附件：没有页面写账资格的只读账号不出入口（否则选完文件才被后端拒）。
 // 投原件不是记账，手机上也能投。
 export const canDirectIntake = computed(() => DIRECT_INTAKE_DECLARED && isAuthenticated()
-  && Boolean(erpnextBoot.value?.default_company) && Boolean(erpnextBoot.value?.bizhub_page_write))
+  && Boolean(erpnextBoot.value?.default_company) && pageWrite.value)
 
 // 和后端收件口同一份限额与格式（message_store 的 MAX_ORIGINALS、MAX_SUBMISSION_BYTES、MAX_AT_ONCE）。
 // 多了自动分几批交，每批不超过前两个数（#5267）。人只要知道一次最多几件、一件最大多大。

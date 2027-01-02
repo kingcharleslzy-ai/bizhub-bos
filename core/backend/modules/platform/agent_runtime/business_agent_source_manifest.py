@@ -44,6 +44,7 @@ from .source_contract import (
     assert_manifest_window_coverage,
     assert_manifest_window_partition,
     persisted_manifest_source_hashes_v2,
+    same_originals,
     source_catalog_from_manifest,
     stable_json
 )

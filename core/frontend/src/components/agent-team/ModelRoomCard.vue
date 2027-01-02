@@ -1,11 +1,10 @@
 <script setup lang="ts">
 // 设备间卡：原来“模型库与每日用量”页签的全部内容，加上原“运行预警 · 运行状态”里不归总监的几项（页面经插槽塞进来）——各模型渠道通不通、几毫秒，按天、助手、模型的真实调用明细。
+import { Badge, Button, Select, TabButtons } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import { computed, ref } from 'vue'
 import DataView from '../DataView.vue'
-import UiButton from '../ui/UiButton.vue'
 import UiFold from '../ui/UiFold.vue'
-import UiTabs from '../ui/UiTabs.vue'
-import UiTag from '../ui/UiTag.vue'
 import type { AgentTeamOverview } from '@/api'
 import type { PresentRow, PresentSpec } from '../../dataView'
 import { channelText, channelTone, countText, msText, tokenText } from './agentTeamDisplay'
@@ -26,7 +25,7 @@ const usesByChannel = computed(() => {
 
 const range = ref('today')
 const agentFilter = ref('')
-const rangeTabs = [{ key: 'today', label: '今天' }, { key: 'week', label: '近 7 天' }]
+const rangeTabs = [{ value: 'today', label: '今天' }, { value: 'week', label: '近 7 天' }]
 const agentOptions = computed(() => [{ key: '', label: '全部助手' },
   ...props.overview.agents.map((agent) => ({ key: agent.agent_id, label: agent.name }))])
 const rows = computed<PresentRow[]>(() => props.overview.usage.rows
@@ -58,7 +57,7 @@ const spec: PresentSpec = {
     <UiFold title="模型通道" :note="channelText(overview.summary)">
       <ul class="model-room__channels">
         <li v-for="channel in channels" :key="channel.channel_id">
-          <UiTag :meaning="channelTone(channel.status)" quiet>{{ channel.status_zh }}</UiTag>
+          <Badge :theme="tagTheme[channelTone(channel.status)]" variant="ghost">{{ channel.status_zh }}</Badge>
           <div>
             <strong>{{ channel.label }}</strong>
             <small>{{ channel.region }}{{ usesByChannel.get(channel.channel_id) ? ` · ${usesByChannel.get(channel.channel_id)} 位助手主用` : '' }}</small>
@@ -69,16 +68,14 @@ const spec: PresentSpec = {
         </li>
       </ul>
       <div class="model-room__actions">
-        <UiButton v-if="canEdit" :disabled="probing" @click="emit('probe')">{{ probing ? '正在测速…' : '重新测速' }}</UiButton>
+        <Button v-if="canEdit" variant="outline" size="md" :disabled="probing" @click="emit('probe')">{{ probing ? '正在测速…' : '重新测速' }}</Button>
         <span class="model-room__hint">{{ checkedTime ? `${checkedTime} 测过` : '还没测过' }}</span>
       </div>
     </UiFold>
     <UiFold title="用量" :note="`今天 ${countText(overview.summary.today_runs)} 次`">
       <div class="model-room__head">
-        <UiTabs v-model="range" :tabs="rangeTabs" aria-label="用量期间" />
-        <select v-model="agentFilter" aria-label="按助手看">
-          <option v-for="item in agentOptions" :key="item.key" :value="item.key">{{ item.label }}</option>
-        </select>
+        <TabButtons v-model="range" :options="rangeTabs" aria-label="用量期间" />
+        <Select size="md" variant="outline" v-model="agentFilter" aria-label="按助手看" placeholder="按助手看" :options="agentOptions.map((item) => ({ value: item.key, label: item.label }))" />
       </div>
       <DataView :spec="spec" :rows="rows" compact :row-key="(row) => String(row.key)"
         :empty-text="range === 'today' ? '今天还没有模型调用' : '近 7 天还没有模型调用'">
@@ -113,5 +110,4 @@ const spec: PresentSpec = {
 .model-room__actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-3); }
 .model-room__hint { margin: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); line-height: 1.6; }
 .model-room__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ds-space-3); }
-.model-room__head select { min-height: 32px; padding: 0 var(--ds-space-2); border: 1px solid var(--ds-line); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; }
 </style>

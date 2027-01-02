@@ -1,9 +1,9 @@
 <script setup lang="ts">
 // 运行状态行（原“运行预警 · 运行状态”的表）：一行一项，点一行就地展开说人话的详情，开发用语收在“更多依据”。
 // 总监室卡放微信那三项，设备间卡放收群消息、后台、外面拉来的数据和近 7 天出过的错。
-import UiButton from '../ui/UiButton.vue'
+import { Badge, Button } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import UiFold from '../ui/UiFold.vue'
-import UiTag from '../ui/UiTag.vue'
 import type { OpsBoard, StatusRow } from './opsBoard'
 
 const props = defineProps<{
@@ -39,11 +39,11 @@ function tagMeaning(row: StatusRow) {
           <span class="ops-status__name">{{ row.name }}</span>
           <span class="ops-status__scope">{{ row.level === 'bad' || row.level === 'watch' ? row.lines[0] || '' : row.sourceKey || row.key === 'agents' ? row.scope : '' }}</span>
           <span class="ops-status__last">{{ row.last }}</span>
-          <UiTag :meaning="tagMeaning(row)" :quiet="row.level === 'ok' || row.level === 'busy'">{{ tagText(row) }}</UiTag>
+          <Badge :theme="tagTheme[tagMeaning(row)]" :variant="row.level === 'ok' || row.level === 'busy' ? 'ghost' : 'subtle'">{{ tagText(row) }}</Badge>
         </button>
         <div v-if="board.selectedKey.value === row.key" class="ops-status__detail">
           <p v-for="(line, index) in row.lines" :key="index">{{ line }}</p>
-          <div v-if="row.jump" class="ops-status__jump"><UiButton :to="row.jump.to">{{ row.jump.action }}</UiButton></div>
+          <div v-if="row.jump" class="ops-status__jump"><Button variant="ghost" size="xs" :route="row.jump.to" icon-right="lucide-arrow-right">{{ row.jump.action }}</Button></div>
           <template v-if="row.sourceKey === 'deli_attendance' || row.sourceKey === 'attendance'">
             <h5>最近导入</h5>
             <p v-if="board.importBatches.value === null || board.importBatches.value.length === 0" class="ops-status__muted">
@@ -68,7 +68,7 @@ function tagMeaning(row: StatusRow) {
           <span class="ops-status__name">后台报错</span>
           <span class="ops-status__scope">最近 24 小时 {{ board.errorRecentKinds.value }} 种；近 7 天共 {{ board.errorTotal.value }} 次、{{ board.errorGroups.value.length }} 种</span>
           <span class="ops-status__last">{{ board.errorLatest.value }}</span>
-          <UiTag :meaning="board.errorRecent.value ? 'info' : 'done'" quiet>24 小时 {{ board.errorRecent.value }} 次</UiTag>
+          <Badge :theme="board.errorRecent.value ? 'gray' : 'green'" variant="ghost">24 小时 {{ board.errorRecent.value }} 次</Badge>
         </button>
         <div v-if="board.selectedError.value" class="ops-status__detail">
           <ul>

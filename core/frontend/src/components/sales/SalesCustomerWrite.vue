@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import UiDateField from '@/components/ui/UiDateField.vue'
 import { computed, onMounted, ref, watch } from 'vue'
-import { useCall, useList } from 'frappe-ui'
-import UiButton from '@/components/ui/UiButton.vue'
+import { Button, Checkbox, Combobox, ErrorMessage, Select, TextInput, useCall, useList } from 'frappe-ui'
 import { fmtMoney, sayUom, sumAmount } from '@/utils/salesDisplay'
 import ReceiptForm from '@/erpnext/write/ReceiptForm.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
@@ -18,8 +17,8 @@ import { batchesIn, itemDefaults, newLine, type EntryLine, type LinkOption } fro
 import { errorText, readDoc } from '@/erpnext/write/nativeDocOps'
 import AdvanceOffsetSwitch from '@/erpnext/write/AdvanceOffsetSwitch.vue'
 import { useAdvancePayments } from '@/erpnext/customerDebt'
-import FieldError from '@/components/ui/FieldError.vue'
 import { useFormGuard, vClamp } from '@/utils/formGuard'
+import { returnFocus } from '@/utils/returnFocus'
 
 const props = withDefaults(defineProps<{
   request?: WriteRequest; customer?: string; customerName?: string; initialCustomer?: string
@@ -67,7 +66,7 @@ watch([party, isCashCustomer], ([customer, isCash], [prevCustomer]) => {
 
 interface Line {
   key: string; item: string; label: string; batch?: string; unit: string
-  available?: number; qty: number | string; rate: number | string
+  available?: number; qty: string; rate: string
   entry?: EntryLine; batches?: LinkOption[]  // 直接卖货的行：仓库、单位、可卖余量由录入页同一个取价口给；分批次的列出这个仓里的批次
 }
 const rows = ref<Line[]>([])
@@ -96,21 +95,19 @@ function deliveryLabel(doc: SalesDocument) {
 function itemOption(line: SalesItem): Line {
   const source = note.value?.items.find(item => item.name === line.dn_detail)
   return { key: line.dn_detail!, item: line.item_code, label: line.item_name || line.item_code, batch: source?.batch_no || line.batch_no,
-    unit: sayUom(line.uom), available: line.qty, qty: line.qty, rate: line.rate ?? '' }
+    unit: sayUom(line.uom), available: line.qty, qty: String(line.qty), rate: String(line.rate ?? '') }
 }
 const choices = computed<Line[]>(() => mode.value === 'delivery'
   ? (mapped.value?.data?.items || []).filter(line => line.dn_detail && line.qty > 0).map(itemOption)
-  : (services.value?.data || []).map(item => ({ key: item.name, item: item.name, label: item.item_name || item.name, unit: sayUom(item.stock_uom), qty: 1, rate: '' })))
+  : (services.value?.data || []).map(item => ({ key: item.name, item: item.name, label: item.item_name || item.name, unit: sayUom(item.stock_uom), qty: '1', rate: '' })))
 // 选了发货单，没记完的货品和数量全部带出来，人只改数、删行；几张发货单合开一张时接着往下加。
 watch(() => mapped.value?.data, (doc) => {
   if (doc) rows.value.push(...choices.value.filter((line) => !rows.value.some((row) => row.key === line.key)).map((line) => ({ ...line })))
 })
-function add(event: Event) {
-  const select = event.target as HTMLSelectElement
-  const line = choices.value.find(choice => choice.key === select.value)
+function add(key: string) {
+  const line = choices.value.find(choice => choice.key === key)
   if (service && line) rows.value = [{ ...line }]
   else if (line && !rows.value.some(row => row.key === line.key)) rows.value.push({ ...line })
-  select.value = ''
 }
 // 直接卖货：一张销售单自己减库存（账本自带）。站点开了录入、本人能记发货的才有这一项；企业参数配了发货核对的没有，货只从发货单出，账本那头也拦。
 const directKey = newConfirmKey()
@@ -127,12 +124,12 @@ async function fill(row: Line) {
   if (!details) return
   row.batches = details.has_batch_no ? await batchesIn(line.item_code, line.warehouse) : undefined
   if (!row.batches?.some(option => option.value === line.batch_no)) line.batch_no = ''
-  Object.assign(row, { label: line.item_name || row.label, unit: sayUom(line.uom), rate: row.rate === '' ? line.rate || '' : row.rate })
+  Object.assign(row, { label: line.item_name || row.label, unit: sayUom(line.uom), rate: row.rate === '' ? String(line.rate || '') : row.rate })
 }
 async function pickGoods(option: { value: string; label: string }) {
   pickError.value = ''
   const key = `${option.value}#${newConfirmKey()}`  // 同一件货从两个仓、两批出，或两档价，可以分两行
-  rows.value.push({ key, item: option.value, label: option.label, unit: '', qty: 1, rate: '', entry: newLine({ item_code: option.value, item_name: option.label }) })
+  rows.value.push({ key, item: option.value, label: option.label, unit: '', qty: '1', rate: '', entry: newLine({ item_code: option.value, item_name: option.label }) })
   const row = rows.value[rows.value.length - 1]!
   try { await fill(row) } catch (error) { pickError.value = errorText(error); rows.value = rows.value.filter(item => item.key !== key) }
 }
@@ -209,7 +206,7 @@ async function verify(name?: string) {
   </template>
   <section v-else-if="submitted || verifyError" class="write-panel" aria-live="polite">
     <p>{{ verifying ? '正在回读销售单…' : verifyError }}</p>
-    <UiButton v-if="submitted && !verifying" @click="verify()">重新回读</UiButton>
+    <Button v-if="submitted && !verifying" variant="outline" size="md" @click="verify()">重新回读</Button>
   </section>
   <WritePanel v-else :view="customerView ? 'customer' : 'sales'" :title="service ? '补销售单（不出货）' : '记销售单'"
     :basis-label="service ? undefined : '备注（可不填）'" :confirm-label="service ? undefined : '保存并提交'"
@@ -218,61 +215,49 @@ async function verify(name?: string) {
       : rows.length ? '合计 ' + fmtMoney(totalAmount) + (cashPayment && totalAmount > 0 ? ' · 当单登记现金已收款' : '') : ''"
     @busy="value => emit('busy', value || verifying)" @close="emit('close')" @saved="verify">
     <ReadBlock v-if="entities" :reads="entities" label="我方主体">
-      <label>我方主体<select v-model="entity"><option value="">未选</option>
-        <option v-for="row in entities.data" :key="row.payer_entity || row.name">{{ row.payer_entity || row.name }}</option>
-      </select></label>
+      <label>我方主体<Select size="md" variant="outline" v-model="entity" placeholder="未选" :options="[{ value: '', label: '未选' }, ...(entities.data || []).map(row => String(row.payer_entity || row.name))]" /></label>
     </ReadBlock>
     <ReadBlock v-if="customers" :reads="customers" label="客户">
-      <label>客户<select v-model="party" v-bind="guard.bind('party')"><option value="">选择客户</option>
-        <option v-for="row in parties" :key="row.customer.name" :value="row.customer.name">{{ row.customer_name || row.customer.name }}</option>
-      </select><FieldError :guard="guard" name="party" /></label>
-      <label v-if="customers?.records?.some(row => !row.active)" class="purchase-check">
-        <input v-model="showDormant" type="checkbox" /> 包含近两年无交易的客户
-      </label>
+      <label v-bind="guard.bind('party')">客户<Combobox trigger="button" @update:open="returnFocus" size="md" variant="outline" :model-value="party || null" placeholder="选择客户" empty-text="没有这家"
+        :options="(parties || []).map(row => ({ value: row.customer.name, label: row.customer_name || row.customer.name }))" @update:model-value="party = String($event || '')" /><ErrorMessage :id="guard.id('party')" :message="guard.message('party')" /></label>
+      <Checkbox v-if="customers?.records?.some(row => !row.active)" v-model="showDormant" label="包含近两年无交易的客户" />
     </ReadBlock>
     <div class="purchase-fields">
-      <label>过账日期<UiDateField v-model="date" v-bind="guard.bind('date')" /><FieldError :guard="guard" name="date" /></label>
-      <label v-if="!service">单据来源<select v-model="mode" :disabled="rows.length > 0">
-        <option value="delivery">已发货货品</option><option v-if="shipping" value="stock">直接卖货，同时出库</option><option value="service">不出货收费项</option>
-      </select></label>
+      <label>过账日期<UiDateField v-model="date" v-bind="guard.bind('date')" /><ErrorMessage :id="guard.id('date')" :message="guard.message('date')" /></label>
+      <label v-if="!service">单据来源<Select size="md" variant="outline" v-model="mode" :disabled="rows.length > 0" :options="[
+        { value: 'delivery', label: '已发货货品' }, ...(shipping ? [{ value: 'stock', label: '直接卖货，同时出库' }] : []), { value: 'service', label: '不出货收费项' }]" /></label>
     </div>
     <ReadBlock v-if="deliveries" :reads="deliveries" label="待记销售的发货单">
-      <label>发货单<select v-model="delivery" v-bind="guard.bind('delivery')"><option value="">选择发货单</option>
-        <option v-for="doc in deliveries.data" :key="doc.name" :value="doc.name">{{ deliveryLabel(doc) }}</option>
-      </select><FieldError :guard="guard" name="delivery" /></label>
+      <label v-bind="guard.bind('delivery')">发货单<Select size="md" variant="outline" v-model="delivery" placeholder="选择发货单" empty-text="没有待记的发货单"
+        :options="(deliveries.data || []).map(doc => ({ value: doc.name, label: deliveryLabel(doc) }))" /><ErrorMessage :id="guard.id('delivery')" :message="guard.message('delivery')" /></label>
       <span v-if="deliveries.data && !deliveries.data.length">这家客户暂无待记销售的发货单。{{ shipping ? '还没记过发货的，把“单据来源”换成“直接卖货，同时出库”。' : '' }}</span>
-      <UiButton v-if="deliveries.hasNextPage && deliveries.data" variant="link" :disabled="deliveries.loading" @click="deliveries.next()">更多发货单</UiButton>
+      <Button v-if="deliveries.hasNextPage && deliveries.data" variant="ghost" size="xs" :disabled="deliveries.loading" @click="deliveries.next()">更多发货单</Button>
     </ReadBlock>
     <ReadBlock v-if="(mapped || services) && (!service || !rows.length)" :reads="(mapped || services)!" label="货品">
-      <label>{{ service ? '收费项' : '添加货品' }}<select v-bind="guard.bind('lines')" @change="add"><option value="">{{ service ? '请选择' : '选择货品及批号' }}</option>
-        <option v-for="option in choices" :key="option.key" :value="option.key" :disabled="rows.some(row => row.key === option.key)">
-          {{ [option.label, option.batch, option.available !== undefined ? option.available + ' ' + option.unit : ''].filter(Boolean).join(' · ') }}
-        </option>
-      </select><FieldError :guard="guard" name="lines" /></label>
-      <UiButton v-if="services?.hasNextPage && services.data" variant="link" :disabled="services.loading" @click="services.next()">更多收费项</UiButton>
+      <label v-bind="guard.bind('lines')">{{ service ? '收费项' : '添加货品' }}<Combobox trigger="button" @update:open="returnFocus" size="md" variant="outline" :model-value="null" :placeholder="service ? '请选择' : '选择货品及批号'" empty-text="没有能加的货品" @update:model-value="$event && add(String($event))"
+        :options="choices.map(option => ({ value: option.key, disabled: rows.some(row => row.key === option.key),
+          label: [option.label, option.batch, option.available !== undefined ? option.available + ' ' + option.unit : ''].filter(Boolean).join(' · ') }))" /><ErrorMessage :id="guard.id('lines')" :message="guard.message('lines')" /></label>
+      <Button v-if="services?.hasNextPage && services.data" variant="ghost" size="xs" :disabled="services.loading" @click="services.next()">更多收费项</Button>
     </ReadBlock>
     <label v-if="mode === 'stock' && party">添加货品<UiLinkPicker model-value="" doctype="Item" placeholder="搜货品" aria-label="添加货品" v-bind="guard.bind('lines')" @picked="pickGoods" />
-      <FieldError :guard="guard" name="lines" /><span v-if="pickError" role="alert">{{ pickError }}</span></label>
+      <ErrorMessage :id="guard.id('lines')" :message="guard.message('lines')" /><span v-if="pickError" role="alert">{{ pickError }}</span></label>
     <div v-for="(row, index) in rows" :key="row.key" class="invoice-line">
       <div class="invoice-line__head"><strong>{{ [row.label, row.batch].filter(Boolean).join(' · ') }}</strong>
-        <UiButton variant="link" :aria-label="'移除' + row.label" @click="rows.splice(index, 1)">移除</UiButton></div>
+        <Button variant="ghost" size="xs" :aria-label="'移除' + row.label" @click="rows.splice(index, 1)">移除</Button></div>
       <div class="purchase-fields">
-        <label>数量（{{ row.unit }}）<input v-model.number="row.qty" v-clamp="{ min: 0, max: row.available, decimals: 6 }" type="number" step="any" min="0" :max="row.available"
-          v-bind="guard.bind(`qty:${row.key}`)" /><FieldError :guard="guard" :name="`qty:${row.key}`" /></label>
-        <label>单价<input v-model.number="row.rate" v-clamp="{ min: 0 }" type="number" step="any" min="0" v-bind="guard.bind(`rate:${row.key}`)" />
-          <FieldError :guard="guard" :name="`rate:${row.key}`" /></label>
+        <label v-clamp="{ min: 0, max: row.available, decimals: 6 }">数量（{{ row.unit }}）<TextInput v-model="row.qty" size="md" variant="outline" type="number" step="any" min="0" :max="row.available"
+          v-bind="guard.bind(`qty:${row.key}`)" /><ErrorMessage :id="guard.id(`qty:${row.key}`)" :message="guard.message(`qty:${row.key}`)" /></label>
+        <label v-clamp="{ min: 0 }">单价<TextInput v-model="row.rate" size="md" variant="outline" type="number" step="any" min="0" v-bind="guard.bind(`rate:${row.key}`)" />
+          <ErrorMessage :id="guard.id(`rate:${row.key}`)" :message="guard.message(`rate:${row.key}`)" /></label>
         <label v-if="row.entry">从哪个仓库出<UiLinkPicker :model-value="row.entry.warehouse" doctype="Warehouse" :company="company()" aria-label="从哪个仓库出" v-bind="guard.bind(`warehouse:${row.key}`)" @update:model-value="moveTo(row, $event)" />
-          <FieldError :guard="guard" :name="`warehouse:${row.key}`" /><span v-if="row.entry.sellable_qty != null">可卖 {{ row.entry.sellable_qty }}</span></label>
-        <label v-if="row.batches">哪一批<select v-model="row.entry!.batch_no" v-bind="guard.bind(`batch:${row.key}`)"><option value="">选择批次</option>
-          <option v-for="option in row.batches" :key="option.value" :value="option.value">{{ option.value }}（还有 {{ Number(option.description?.split(',')[0]) || 0 }}）</option>
-        </select><FieldError :guard="guard" :name="`batch:${row.key}`" /></label>
+          <ErrorMessage :id="guard.id(`warehouse:${row.key}`)" :message="guard.message(`warehouse:${row.key}`)" /><span v-if="row.entry.sellable_qty != null">可卖 {{ row.entry.sellable_qty }}</span></label>
+        <label v-bind="guard.bind(`batch:${row.key}`)" v-if="row.batches">哪一批<Select size="md" variant="outline" v-model="row.entry!.batch_no" placeholder="选择批次" empty-text="这个仓里没有批次"
+          :options="row.batches.map(option => ({ value: option.value, label: `${option.value}（还有 ${Number(option.description?.split(',')[0]) || 0}）` }))" /><ErrorMessage :id="guard.id(`batch:${row.key}`)" :message="guard.message(`batch:${row.key}`)" /></label>
       </div>
       <span>金额 {{ fmtMoney(amount(row)) }}</span>
     </div>
-    <label v-if="party && !service" class="purchase-check">
-      <input v-model="cashPayment" type="checkbox" /> 当单登记现金已收款{{ isCashCustomer ? '（现结客户默认勾选）' : '' }}
-    </label>
-    <label v-if="!service">客户单号（{{ mode === 'stock' ? '可不填' : '可补记到备注' }}）<input v-model="orderNote" /></label>
+    <Checkbox v-if="party && !service" v-model="cashPayment" :label="`当单登记现金已收款${isCashCustomer ? '（现结客户默认勾选）' : ''}`" />
+    <label v-if="!service">客户单号（{{ mode === 'stock' ? '可不填' : '可补记到备注' }}）<TextInput v-model="orderNote" size="md" variant="outline" /></label>
   </WritePanel>
 </template>
 

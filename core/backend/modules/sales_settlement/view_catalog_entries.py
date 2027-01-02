@@ -36,7 +36,7 @@ def _history(module: str) -> dict[str, Any]:
 _FROM = _sparam("from_date", "date", "起始日期（含）", required=True)
 _TO = _sparam("to_date", "date", "截止日期（含）", required=True)
 _CUSTOMER = _sparam("customer", "string", "客户（账本里的客户名，不填就是全部）")
-_YEAR = _sparam("year", "int", "年份", default="$this_year")
+_YEAR = _sparam("year", "int", "年份（不填为近 12 个月）", default=0)
 _PERIOD = ["between", ["$param.from_date", "$param.to_date"]]
 _ITEM_FIELDS = ["item_code", "item_name", "description", "qty", "uom", "rate", "amount"]
 _ALLOCATIONS = ["reference_doctype", "reference_name", "allocated_amount"]
@@ -55,11 +55,11 @@ _SALES_SOURCES = (
     _list("month_invoices", "一段日期内的销售单明细（页面点开哪个月读哪个月，可限一个客户）", "Sales Invoice",
           fields=_INVOICE_FIELDS, filters=_SALES_PAGE, order_by="posting_date desc, name desc", limit=500,
           params=(_FROM, _TO, _CUSTOMER)),
-    _list("year_invoices", "某年全部销售单（按收款渠道筛时读）", "Sales Invoice", fields=_INVOICE_FIELDS,
-          filters={**_SALES, "posting_date": ["between", ["$param.year-01-01", "$param.year-12-31"]]},
-          order_by="posting_date desc, name desc", limit=500, params=(_YEAR,)),
+    _list("unpaid_invoices", "所有未收清的销售单（含期初，不分年份）", "Sales Invoice", fields=_INVOICE_FIELDS,
+          filters={"company": "$company", "docstatus": 1, "outstanding_amount": [">", 0], "is_return": 0},
+          order_by="posting_date desc, name desc", limit=500),
     # 页头“年销售”“本月销售”按净销售（两行相加，已减退货）显示，跟着客户筛选走（所有者 12-19「全站统一按净销售（已减退货）显示」）。
-    _list("period_totals", "一段日期内销售单和退货各自的张数、价税合计、未收（页头的年度合计传 1 月 1 日到今天；两行相加是净销售；可限一个客户）", "Sales Invoice",
+    _list("period_totals", "一段日期内销售单和退货各自的张数、价税合计、未收（页头合计传所选期间；两行相加是净销售；可限一个客户）", "Sales Invoice",
           fields=("is_return", {"COUNT": "name", "as": "n"}, {"SUM": "grand_total", "as": "total"},
                   {"SUM": "outstanding_amount", "as": "outstanding"}),
           filters=_SALES_PAGE, group_by="is_return", limit=10, params=(_FROM, _TO, _CUSTOMER)),
@@ -73,15 +73,15 @@ _SALES_SOURCES = (
           limit=1, params=(_FROM, _TO, _CUSTOMER)),
     _list("monthly_sales", "一段日期内按月的净销售额（已减退货）", "Sales Invoice",
           fields=({"MONTH": "posting_date", "as": "m"}, {"SUM": "grand_total", "as": "total"}),
-          filters=_SALES, group_by="m", limit=12, params=(_FROM, _TO)),
+          filters=_SALES_PAGE, group_by="m", limit=12, params=(_FROM, _TO, _CUSTOMER)),
     _report("receivable_summary", "每个客户的应收和账龄（账本自带的应收账款汇总，截至今天）", "Accounts Receivable Summary",
             filters={"company": "$company", **_RECEIVABLE}),
     _report("receivable_detail", "逐张未收的销售单和账龄（账本自带的应收账款明细，截至今天）", "Accounts Receivable",
             filters={"company": "$company", **_RECEIVABLE}),
-    _report("item_analytics", "某年按货品按月的销售额或数量（账本自带的销售分析）", "Sales Analytics",
+    _report("item_analytics", "所选期间按货品按月的销售额或数量（账本自带的销售分析）", "Sales Analytics",
             filters={"company": "$company", "tree_type": "Item", "doc_type": "Sales Invoice",
-                     "value_quantity": "$param.value_quantity", "from_date": "$param.year-01-01",
-                     "to_date": "$param.year-12-31", "range": "Monthly"},
+                     "value_quantity": "$param.value_quantity", "from_date": "$param.year-start",
+                     "to_date": "$param.year-end", "range": "Monthly"},
             params=(_YEAR, _sparam("value_quantity", "enum", "看金额（Value）还是数量（Quantity）", required=True,
                                    values=("Value", "Quantity")))),
     # 下面三条是“按收款渠道筛”（银行流水、发票）时页面读的挂接关系，不分年份。
@@ -124,14 +124,14 @@ _PLAN_SOURCES = (
 # 未开票、本年销售、本年收款、近两年往来里有一项不为零，或者这 30 天里新建的，这是对这几条来源的简单组合，不另取数。
 _ACTIVE_SINCE = _sparam("since", "date", "最近往来从哪天算起（页面传两年前的今天）", required=True)
 _RECENT = {"company": "$company", "docstatus": 1, "posting_date": ["between", ["$param.since", "$today"]]}
-_YEAR_SPAN = ["between", ["$param.year-01-01", "$param.year-12-31"]]
-# 冲往年账（总管 11-28 定的口径：本年收款里挂到往年销售单的那部分）：账本自带报表“按开票日期看收款”逐笔列出某段日期的
-# 收款挂到哪张销售单、那张单的开票日期；开票日期早于本年 1 月 1 日的金额加起来就是冲往年账（页面按客户求和，属筛选求和）。
+_YEAR_SPAN = ["between", ["$param.year-start", "$param.year-end"]]
+# 冲前期账（总管 11-28 定的口径：本年收款里挂到往年销售单的那部分）：账本自带报表“按开票日期看收款”逐笔列出某段日期的
+# 收款挂到哪张销售单、那张单的开票日期；开票日期早于本年 1 月 1 日的金额加起来就是冲前期账（页面按客户求和，属筛选求和）。
 # 为什么不用自写报表：12-13 用这张自带报表算 2026 年各客户的数，和原来网页里自己配对算的逐家相同。
 _PAST_YEAR_SETTLEMENTS = _report(
-    "past_year_settlements", "某年每笔客户收款挂到的销售单和开票日期（开票日期早于当年的就是冲往年账，可限一个客户）",
+    "past_year_settlements", "所选期间每笔客户收款挂到的销售单和开票日期（开票日期早于所选期间的就是冲前期账，可限一个客户）",
     "Payment Period Based On Invoice Date",
-    filters={"company": "$company", "from_date": "$param.year-01-01", "to_date": "$param.year-12-31",
+    filters={"company": "$company", "from_date": "$param.year-start", "to_date": "$param.year-end",
              "payment_type": "Incoming", "party_type": "Customer", "party": "$param.customer"},
     params=(_YEAR, _CUSTOMER))
 _CUSTOMER_SOURCES = (
@@ -141,11 +141,11 @@ _CUSTOMER_SOURCES = (
           limit=2000, params=(_sparam("disabled", "int", "停用标记（0 只看在用的，不填含停用）"),)),
     _list("own_entities", "我方开票主体（名单里剔掉这些和本公司）", "Payer Entity", fields=("name",),
           order_by="name asc", limit=1000),
-    _list("customer_sales", "某年按客户的销售额（价税合计，不含期初）", "Sales Invoice",
+    _list("customer_sales", "所选期间按客户的销售额（价税合计，不含期初）", "Sales Invoice",
           fields=("customer", {"SUM": "grand_total", "as": "sold"}),
           filters={"company": "$company", "docstatus": 1, "posting_date": _YEAR_SPAN, "is_opening": "No"},
           group_by="customer", order_by="customer asc", limit=2000, params=(_YEAR,)),
-    _list("customer_receipts", "某年按客户的收款", "Payment Entry", fields=("party", {"SUM": "paid_amount", "as": "paid"}),
+    _list("customer_receipts", "所选期间按客户的收款", "Payment Entry", fields=("party", {"SUM": "paid_amount", "as": "paid"}),
           filters={"company": "$company", "docstatus": 1, "posting_date": _YEAR_SPAN, "party_type": "Customer",
                    "payment_type": "Receive"},
           group_by="party", order_by="party asc", limit=2000, params=(_YEAR,)),
@@ -164,15 +164,18 @@ _CUSTOMER_SOURCES = (
     _PAST_YEAR_SETTLEMENTS,
 )
 
-# 开出发票页：销项税票按年读全（不带公司筛选是现状，照原样登记）。
-_INVOICE_SOURCES = (
-    _list("vat_ledger", "某年开出的销项发票（含挂接和票面品名）", "VAT Invoice",
-          fields=("name", "company", "posting_date", "invoice_no", "payer_entity", "party", "party_name", "party_tax_id",
+# 开出发票页：未挂和红蓝抵消要跨年核（不带公司筛选是现状，照原样登记）。
+_VAT_FIELDS = ("name", "company", "posting_date", "invoice_no", "payer_entity", "party", "party_name", "party_tax_id",
                   "invoice_status", "invoice_type", "is_return", "return_against", "grand_total", "net_total",
                   "tax_amount", "allocated_total", "allocated_before_cutover", "unallocated_amount",
-                  "bizhub_business_classification", {"allocations": _ALLOCATIONS}, {"face_lines": ["printed_item_name"]}),
-          filters={"docstatus": 1, "direction": "销项", "posting_date": ["between", ["$param.year-01-01", "$param.year-12-31"]]},
+                  "bizhub_business_classification", {"allocations": _ALLOCATIONS}, {"face_lines": ["printed_item_name"]})
+_INVOICE_SOURCES = (
+    _list("vat_ledger", "所选期间的销项发票", "VAT Invoice", fields=_VAT_FIELDS,
+          filters={"docstatus": 1, "direction": "销项", "posting_date": _YEAR_SPAN},
           order_by="posting_date desc, name desc", limit=2000, params=(_YEAR,)),
+    _list("vat_open", "跨年核销项发票未挂完的候选票（另扣红蓝抵消、免挂和尾差）", "VAT Invoice", fields=_VAT_FIELDS,
+          filters={"docstatus": 1, "direction": "销项", "unallocated_amount": ["!=", 0]},
+          order_by="posting_date desc, name desc", limit=500),
     _list("customer_tails", "客户的金额尾差：挂过的票差在这以内算挂完", "Customer", fields=("name", "bizhub_amount_tolerance"), limit=2000),
 )
 
@@ -193,8 +196,8 @@ VIEW_CATALOG_ENTRIES: tuple[dict[str, Any], ...] = (
                   _param("q", "string"), _param("source", "string"), _param("channel", "string"), _param("state", "string")),
           nav=_nav("sales", "待发货"), datasets=("sales.plans.orders",), sources=_PLAN_SOURCES),
     _view("sales.customers", "客户", ("应收", "客户主页", "全部客户", "customers"),
-          "本年全部客户的销售额、已回款、欠款、未开票与最近一笔，默认按欠款排序，点客户进客户详情。", "sales-customers",
-          params=(_param("q", "string"), _param("sort", "string")),
+          "所选期间全部客户的销售额、已回款、欠款、未开票与最近一笔，默认按欠款排序，点客户进客户详情。", "sales-customers",
+          params=(_param("q", "string"), _param("sort", "string"), _param("year", "int")),
           nav=_nav("sales", "客户"), sources=_CUSTOMER_SOURCES),
     _view("sales.invoices", "开出发票", ("销项发票", "销售开票", "sales invoices"),
           "本公司开给客户的销项发票原件，按月分组，可按公司、标签、客户、挂接状态筛选。", "sales-invoices",

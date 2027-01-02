@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { Badge, Button, TabButtons } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import UiDateField from '@/components/ui/UiDateField.vue'
 // 公司动态（/messages）：工作台形态，左边列表、右边详情，全部直读 ERPNext，只读。
 // - 今天：某一天各业务单据办了什么事（说法照 erpnext/sayings.ts），含这一天作废的、更正出的新版本，末尾“补记”一组是
@@ -8,25 +10,19 @@ import UiDateField from '@/components/ui/UiDateField.vue'
 // 老链接 ?view=todo / attention 这类转到工作台，不在这页再读一份。
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getSupervisorTodayBrief, type SupervisorTodayBrief } from '@/api'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiFilterBar from '@/components/ui/UiFilterBar.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
 import UiSplit from '@/components/ui/UiSplit.vue'
-import UiTabs from '@/components/ui/UiTabs.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import ActivityDetail from '@/components/company-activity/ActivityDetail.vue'
 import { sayDay, siteToday, useScopedRead } from '@/erpnext/documents'
 import { SAYINGS, TALLIES, money, type Saying } from '@/erpnext/sayings'
-import { eventPlainText, useDayActivity, useDutyRecords, useRecordTodo, type ActivityEvent, type DutyRecord } from '@/erpnext/companyActivity'
+import { eventPlainText, useTodayBrief, useDayActivity, useDutyRecords, useRecordTodo, type ActivityEvent, type DutyRecord } from '@/erpnext/companyActivity'
 import { businessIconFor } from '@bizhub-shared/businessIcons'
 
 const route = useRoute()
 const router = useRouter()
-const todayBrief = ref<SupervisorTodayBrief | null>(null)
-const activeBrief = computed(() => (todayBrief.value && todayBrief.value.kind !== 'none' && todayBrief.value.title ? todayBrief.value : null))
-const tabs = [{ key: 'activity', label: '今天' }, { key: 'records', label: '记录' }]
+const tabs = [{ value: 'activity', label: '今天' }, { value: 'records', label: '记录' }]
 // 老链接的 view 转到工作台对应的标签（要你处理的、异常、关注），处理进展转到本页“记录”。
 const LEGACY_WORKBENCH_TABS: Record<string, string> = {
   todo: 'todo', processing_blocked: 'todo', attention: 'anomaly', business_anomaly: 'anomaly', retained_attention: 'watch',
@@ -39,14 +35,9 @@ watch(() => route.query.view, (view) => {
 const view = computed(() => (route.query.view === 'records' ? 'records' : 'activity'))
 const day = computed(() => (/^\d{4}-\d{2}-\d{2}$/.test(String(route.query.business_date || '')) ? String(route.query.business_date) : siteToday()))
 const isToday = computed(() => day.value === siteToday())
-let briefRequest = 0
-async function refreshBrief() {
-  const request = ++briefRequest
-  if (view.value !== 'activity' || day.value !== siteToday()) { todayBrief.value = null; return }
-  const data = await getSupervisorTodayBrief(day.value).catch(() => null)
-  if (request === briefRequest) todayBrief.value = data
-}
-watch([view, day], refreshBrief, { immediate: true })
+const todayBrief = useScopedRead(() => view.value === 'activity' && isToday.value ? day.value : '',
+  () => view.value === 'activity' && isToday.value ? useTodayBrief(day.value) : null)
+const activeBrief = computed(() => todayBrief.value?.brief.value)
 
 function setQuery(patch: Record<string, string | undefined>) {
   void router.replace({ query: { ...route.query, ...patch } })
@@ -103,7 +94,7 @@ const headline = (text: string) => (text.split(/(?<=。)/)[0] || text).trim()
 
 const detailOpen = ref(false)
 function refresh() {
-  void refreshBrief()
+  void todayBrief.value?.read.reload()
   for (const read of activityReads.value) void read.reload()
   void records.value?.read.reload()
 }
@@ -115,7 +106,7 @@ function refresh() {
     <!-- 筛选栏只占一行（所有者 12-09 批，共用 UiFilterBar）：左边今天/记录；最右日期和刷新小图标。 -->
     <UiFilterBar label="公司动态筛选" refresh @refresh="refresh">
       <template #lead>
-        <UiTabs :tabs="tabs" :model-value="view" aria-label="公司动态" @update:model-value="chooseView" />
+        <TabButtons :options="tabs" :model-value="view" aria-label="公司动态" @update:model-value="chooseView" />
         <span v-if="view === 'activity' && totals" class="company-totals" :title="totals">{{ totals }}</span>
       </template>
       <template v-if="view === 'activity'" #end>
@@ -124,7 +115,7 @@ function refresh() {
     </UiFilterBar>
 
     <div v-if="view === 'activity' && isToday && activeBrief" class="company-brief">
-      <UiTag meaning="info" quiet>{{ activeBrief.label || '今日早报' }}</UiTag>
+      <Badge variant="ghost">{{ activeBrief.label || '今日早报' }}</Badge>
       <span class="company-brief__title" :title="activeBrief.summary || activeBrief.title">{{ activeBrief.title }}</span>
       <span v-if="activeBrief.sub" class="company-brief__sub">{{ activeBrief.sub }}</span>
     </div>
@@ -159,22 +150,22 @@ function refresh() {
                   class="company-row__amount"
                   :class="{ 'is-cancelled': event.version === '作废' }"
                 >{{ money(event.amount) }}</span>
-                <UiTag
+                <Badge
                   v-else-if="event.version !== '登记'"
                   class="company-row__end-tag"
-                  :meaning="event.version === '作废' ? 'error' : 'notice'"
-                >{{ event.version }}</UiTag>
+                  :theme="event.version === '作废' ? 'red' : 'amber'"
+                >{{ event.version }}</Badge>
               </span>
               <span class="company-row__meta">
                 <time class="company-row__time">{{ event.late ? sayDay(event.date) : time(event.at) }}</time>
                 <span v-if="event.customerName" class="company-row__party" :class="{ 'is-many': event.parts }">{{ event.customerName }}</span>
-                <UiTag v-if="event.late" class="company-row__badge" meaning="info" quiet>补记</UiTag>
-                <UiTag
+                <Badge v-if="event.late" class="company-row__badge" variant="ghost">补记</Badge>
+                <Badge
                   v-if="event.amount !== null && event.version !== '登记'"
                   class="company-row__badge"
-                  :meaning="event.version === '作废' ? 'error' : 'notice'"
-                >{{ event.version }}</UiTag>
-                <UiTag v-if="showEventNote(event)" class="company-row__note" :meaning="event.tone" quiet>{{ event.note }}</UiTag>
+                  :theme="event.version === '作废' ? 'red' : 'amber'"
+                >{{ event.version }}</Badge>
+                <Badge v-if="showEventNote(event)" class="company-row__note" :theme="tagTheme[event.tone]" variant="ghost">{{ event.note }}</Badge>
               </span>
             </div>
           </template>
@@ -199,17 +190,17 @@ function refresh() {
               <span class="company-row__head">
                 <span class="company-row__title">{{ headline(row.summary) || '记账员交了结果' }}</span>
               </span>
-              <UiTag class="company-row__end-tag" :meaning="row.outcome.tone">{{ row.outcome.label }}</UiTag>
+              <Badge class="company-row__end-tag" :theme="tagTheme[row.outcome.tone]">{{ row.outcome.label }}</Badge>
             </span>
             <span class="company-row__meta">
               <time class="company-row__time">{{ stamp(row.at) }}</time>
             </span>
           </div>
-          <UiButton v-if="recordFull" variant="link" class="company-more" @click="recordLimit += RECORD_PAGE">再看更早的</UiButton>
+          <Button v-if="recordFull" variant="ghost" size="xs" class="company-more" @click="recordLimit += RECORD_PAGE">再看更早的</Button>
         </template>
       </template>
 
-      <button v-if="detailOpen" type="button" class="detail-back" @click="detailOpen = false">返回列表</button>
+      <Button variant="outline" v-if="detailOpen" size="md" class="detail-back" @click="detailOpen = false">返回列表</Button>
       <template v-if="view === 'activity'">
         <ActivityDetail v-if="selectedEvent" :key="selectedEvent.key" :event="selectedEvent" />
         <p v-else class="company-placeholder">选一件事，在这里看单据要点、谁改的、原件</p>
@@ -219,7 +210,7 @@ function refresh() {
           <header>
             <p class="company-record__kicker">{{ stamp(selectedRecord.at) }}</p>
             <h2>{{ headline(selectedRecord.summary) || '记账员交了结果' }}</h2>
-            <p><UiTag :meaning="selectedRecord.outcome.tone">{{ selectedRecord.outcome.label }}</UiTag></p>
+            <p><Badge :theme="tagTheme[selectedRecord.outcome.tone]">{{ selectedRecord.outcome.label }}</Badge></p>
           </header>
           <dl>
             <template v-if="recordEvent"><dt>是哪件事</dt><dd>{{ recordEvent }}</dd></template>
@@ -347,7 +338,7 @@ function refresh() {
   white-space: nowrap;
 }
 .company-placeholder { margin: var(--ds-space-6) auto; color: var(--ds-muted); font-size: var(--ds-fs-body); }
-.detail-back { display: none; justify-self: start; height: 32px; padding: 0 14px; border: 1px solid var(--ds-line-strong); border-radius: var(--ds-radius); background: var(--ds-card); color: var(--ds-text); font: inherit; font-size: var(--ds-fs-caption); cursor: pointer; }
+.detail-back { display: none; justify-self: start; }
 .company-record { display: grid; gap: var(--ds-space-4); width: 100%; max-width: 880px; font-size: var(--ds-fs-caption); }
 .company-record header { display: grid; gap: 2px; }
 .company-record header p { margin: 0; }
@@ -357,5 +348,5 @@ function refresh() {
 .company-record dt { color: var(--ds-muted); }
 .company-record dd { margin: 0; overflow-wrap: anywhere; }
 .company-record__text { white-space: pre-wrap; }
-@media (max-width: 820px) { .detail-back { display: block; } }
+@media (max-width: 820px) { .detail-back { display: inline-flex; } }
 </style>

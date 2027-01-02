@@ -2,6 +2,7 @@ import { watch, type Ref } from 'vue'
 import { useCall } from 'frappe-ui'
 import type { BatchMove } from './inventory'
 import type { LifecycleConfig } from '@bizhub-shared/businessIcons'
+import { fmtNumber } from '@/utils/salesDisplay'
 
 export interface LifecycleEntry {
   name: string
@@ -25,6 +26,31 @@ export const lifecycleOptions = [
 ] as const satisfies readonly { value: string; label: string; meaning: 'done' | 'plan' | 'error' | 'notice' }[]
 
 export type Lifecycle = (typeof lifecycleOptions)[number]['value']
+
+// 官方盘点把旧数整批出、新数整批入。双边只展示净差，不算再次入库或盘点出库。
+export function batchMovements(moves: BatchMove[], onlyBatch?: string) {
+  const groups = new Map<string, { move: BatchMove; batch: string; inward?: number; outward?: number }>()
+  for (const move of new Map(moves.map(m => [m.name, m])).values()) {
+    const entries = move.entries?.length ? move.entries : onlyBatch ? [{ batch_no: onlyBatch, qty: move.total_qty }] : []
+    for (const { batch_no: batch, qty } of entries) {
+      if (onlyBatch && batch !== onlyBatch) continue
+      const key = JSON.stringify(move.voucher_type === 'Stock Reconciliation'
+        ? [move.voucher_no, move.item_code, move.warehouse, batch] : [move.name, batch])
+      const line = groups.get(key) ?? { move, batch }
+      const side = move.type_of_transaction === 'Inward' ? 'inward' : 'outward'
+      line[side] = (line[side] ?? 0) + Math.abs(Number(qty))
+      groups.set(key, line)
+    }
+  }
+  return [...groups.values()].map(({ move, batch, inward, outward }) => {
+    const delta = Math.round(((inward ?? 0) - (outward ?? 0)) * 1e6) / 1e6
+    const adjustment = inward != null && outward != null ? {
+      label: delta ? '盘点调整' : '重估单价（数量不变）',
+      quantity: (unit: string) => delta ? `${delta > 0 ? '+' : '−'}${fmtNumber(Math.abs(delta), 3)} ${unit}`.trim() : '',
+    } : undefined
+    return { move, batch, amount: adjustment ? Math.abs(delta) : (inward ?? outward ?? 0), adjustment }
+  })
+}
 
 export function lifecycleOf(move: BatchMove, batch: string, entry: LifecycleEntry | undefined,
   config: LifecycleConfig | undefined, retained: boolean, customer?: { is_return: number; customer_name: string }) {

@@ -72,12 +72,12 @@ def growth_stage_source_label(source: str | None) -> str:
 	return "OCR自动识别"
 
 
-def _cancel_plan(doc, reason):
-	doc.flags.ignore_permissions = True
-	doc.remarks = reason
-	doc.submit()
-	doc.cancel()
-	doc.add_comment("Comment", reason)
+def _cancel_plan(doc, reason, modified=None):
+	from bizhub_erp.document_change import void_in_transaction
+
+	if not is_planned_status(doc.status) or doc.get("stages") or (modified and str(doc.modified) != str(modified)):
+		frappe.throw("计划已变化，请重新预览")
+	void_in_transaction(doc, reason)
 
 
 def _stock_in_lines(filters):

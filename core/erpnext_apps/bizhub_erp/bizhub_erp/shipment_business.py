@@ -94,7 +94,7 @@ def document_refs(shipment, index, tasks):
     return refs
 
 
-def linked_documents(shipment, index, get_document, tasks, refs=None):
+def linked_documents(shipment, index, get_document, tasks, refs=None, cases=None):
     documents = []
     for dt, name in sorted(document_refs(shipment, index, tasks) if refs is None else refs):
         try:
@@ -104,7 +104,6 @@ def linked_documents(shipment, index, get_document, tasks, refs=None):
         if dt == "ToDo":
             active = str(doc.get("bizhub_todo_key") or "").startswith("sales-return-case:") and doc.get("status") != "Cancelled"
             if active and doc.get("reference_type") in ("Delivery Note", "Sales Order") and doc.get("reference_name"):
-                from .return_claims import case_detail
                 try:
                     origin = get_document(doc.get("reference_type"), doc.get("reference_name"))
                 except (frappe.DoesNotExistError, frappe.PermissionError):
@@ -112,8 +111,8 @@ def linked_documents(shipment, index, get_document, tasks, refs=None):
                 doc = frappe._dict(doc if isinstance(doc, dict) else doc.as_dict())
                 doc.customer = origin.get("customer") if origin else None
                 doc.customer_name = origin.get("customer_name") if origin else None
-                if origin:
-                    doc["items"] = case_detail(name)["items"]
+                if origin and cases is not None:
+                    cases[name].append(doc)
         else:
             active = doc.get("docstatus") == 1
         if active:
@@ -252,8 +251,17 @@ def shipment_rows():
         # 退货案的原发货单、销售订单不在批量里，照旧逐张读（只有挂了退货案的那几张）。
         return single(dt, name)
 
-    for row in rows:
-        row.update(project(row, linked_documents(row, index, get_document, tasks, refs[row.name])))
+    # 详情只显示单据和往来方。列表要品名，同案多票也只读一次案卷。
+    cases = defaultdict(list)
+    documents = [linked_documents(row, index, get_document, tasks, refs[row.name], cases) for row in rows]
+    if cases:
+        from .return_claims import case_details
+
+        for case in case_details(list(cases), receipts=False):
+            for doc in cases[case["name"]]:
+                doc["items"] = case["items"]
+    for row, docs in zip(rows, documents):
+        row.update(project(row, docs))
         for field in (PREFIX + "detail", PREFIX + "remark", PREFIX + "business_links", "shipment_delivery_note",
                       "pickup_from_type", "pickup_customer", "pickup_supplier"):
             row.pop(field, None)

@@ -13,7 +13,7 @@ from hashlib import sha256
 import json
 from typing import Any
 
-from .record_contract import RuntimeRecordSpec
+from .record_contract import RuntimeRecordSpec, _array, _strict_object
 from .query_contract import AgentQueryPolicy
 
 
@@ -259,6 +259,8 @@ class AgentRecordExtension:
     field_notes_zh: dict[str, str] = field(default_factory=dict)
     # 钩子名 → 这家企业的实现，只认 ``RuntimeRecordSpec`` 上可以不填的钩子。
     hooks: dict[str, Any] = field(default_factory=dict)
+    # 这家企业以前管这种单叫什么。旧决定、旧卡按旧名存着不改，认答复、找原单时两种名字都认（``record_names``）。
+    formerly: tuple[str, ...] = ()
 
     def apply(self, spec: RuntimeRecordSpec) -> RuntimeRecordSpec:
         schema = deepcopy(spec.facts_schema)
@@ -271,7 +273,7 @@ class AgentRecordExtension:
         schema["required"] = [*schema["required"], *self.fields]
         for name, note in self.field_notes_zh.items():
             properties[name]["description"] = note
-        return replace(spec, facts_schema=schema, **self.hooks)
+        return replace(spec, facts_schema=schema, formerly=self.formerly, **self.hooks)
 
 
 @dataclass(frozen=True)
@@ -292,7 +294,7 @@ class AgentContribution:
     # doc_type 的 ``field_labels_zh`` 优先，这里补目录覆盖不到的记录类型）。
     review_field_labels_zh: tuple[tuple[str, dict[str, str]], ...] = ()
     # record_type + 集合名 → 行身份字段（按登记顺序取行内第一个有值的，
-    # 用于把“第 N 条”说成“第 N 条 K20-237”）。
+    # 用于把“第 N 条”说成“第 N 条 A01-001”）。
     review_row_identity_fields: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
     # record_type + 字段名 → 枚举值的中文标签（today_work=今日工作这类）；
     # 没登记的内部标识符不进人话。
@@ -459,6 +461,20 @@ def assemble_agent_contracts(
         if extension.record_type not in records:
             raise ValueError(f"agent_record_extension_unknown:{extension.record_type}")
         records[extension.record_type] = extension.apply(records[extension.record_type])
+    # 货单共用栏位只在原登记处定义。企业只列要用的表头、明细和专用字段，域内写账仍走原来的负责方。
+    for name, spec in records.items():
+        if spec.movement:
+            kind, names = spec.movement
+            common = records[kind]
+            header = common.facts_schema["properties"]
+            line = header["lines"]["items"]["properties"]
+            fields, items = spec.facts_schema["header"], spec.facts_schema["line"]
+            facts = _strict_object({
+                **{key: value or header[names.get(key, key)] for key, value in fields.items()},
+                "entries": _array(_strict_object({key: value or line[names.get(key, key)] for key, value in items.items()})),
+            })
+            records[name] = replace(spec, facts_schema=facts,
+                prompt_description_zh=spec.prompt_description_zh or common.prompt_description_zh)
     active_roles = {name for name, role in roles.items() if role.observation_role}
     selected = []
     for spec in records.values():

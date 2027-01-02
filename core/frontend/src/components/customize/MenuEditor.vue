@@ -3,21 +3,19 @@
 // 存的是账本官方那张菜单单：全公司一层、每人自己一层；谁能动全公司的由官方判。藏起来只是不显示，不碰权限。
 import { computed, nextTick, onMounted, ref, type Component } from 'vue'
 import { ChevronDown, ChevronUp, Eye, EyeOff, Plus } from '@lucide/vue'
-import { toast } from 'frappe-ui'
+import { Button, TabButtons, toast } from 'frappe-ui'
 import { FACTORY_MENU } from '@bizhub-desktop-profile/generated/viewCatalog'
 import { ownMenuAdjusted, reloadMenu } from '../../composables/leftMenu'
 import { currentUserIsAdmin } from '../../erpnext/accounts'
 import { readMenuLayer, saveOfficial, type MenuLayer, type OfficialStep } from '../../erpnext/write/official'
 import type { MenuRow, ViewCatalogEntry } from '../../profileContract'
 import { addablePages, isDivider, menuItemOf, withOwnPages, type ViewAccess } from '../../viewCatalogNavigation'
-import UiButton from '../ui/UiButton.vue'
-import UiTabs from '../ui/UiTabs.vue'
 import { savedToast } from './savedToast'
 
 const props = defineProps<{ views: readonly ViewCatalogEntry[]; access: ViewAccess; iconOf: (name: string) => Component }>()
 const emit = defineEmits<{ done: [] }>()
 
-const scopes = ref([{ key: 'user', label: '只我自己' }])
+const scopes = ref([{ value: 'user', label: '只我自己' }])
 const layer = ref('user')
 const opened = ref<MenuLayer | null>(null)
 const rows = ref<MenuRow[]>([])
@@ -47,7 +45,7 @@ async function open() {
 }
 onMounted(async () => {
   if (await currentUserIsAdmin()) {
-    scopes.value = [{ key: 'site', label: '全公司' }, ...scopes.value]
+    scopes.value = [{ value: 'site', label: '全公司' }, ...scopes.value]
     layer.value = 'site'
   }
   await open()
@@ -125,24 +123,22 @@ async function done() {
 <template>
   <nav class="module-nav menu-editor" aria-label="调整菜单">
     <div class="menu-editor__head">
-      <UiTabs :tabs="scopes" :model-value="layer" aria-label="改给谁看" @update:model-value="pick" />
+      <TabButtons :options="scopes" :model-value="layer" aria-label="改给谁看" @update:model-value="pick" />
       <p>{{ layer === 'site' ? '大家看到的都跟着变。' : '只改您自己看到的。' }}藏起来只是不显示，谁能看没有变。</p>
       <p v-if="layer === 'site' && ownMenuAdjusted">您自己另外调过几处，您左边以“只我自己”为准。</p>
     </div>
-    <div v-if="failed" class="menu-editor__failed">菜单没读出来。<button type="button" @click="open">再试一次</button></div>
+    <div v-if="failed" class="menu-editor__failed">菜单没读出来。<Button variant="ghost" size="xs" @click="open">再试一次</Button></div>
     <template v-else-if="opened">
       <template v-for="({ row, at }, index) in shown" :key="row.key || row.url">
         <hr v-if="isDivider(row)">
         <div v-else class="nav-item" :class="{ 'menu-editor__off': row.hidden }">
           <component :is="iconOf(row.icon || '')" class="nav-icon" :size="18" :stroke-width="1.8" aria-hidden="true" />
           <span class="nav-label">{{ row.label }}</span>
-          <button type="button" :disabled="!index" :aria-label="`${row.label}往上`" @click="move(index, -1, $event)"><ChevronUp :size="15" aria-hidden="true" /></button>
-          <button type="button" :disabled="index === shown.length - 1" :aria-label="`${row.label}往下`" @click="move(index, 1, $event)"><ChevronDown :size="15" aria-hidden="true" /></button>
+          <Button variant="ghost" size="xs" :icon="ChevronUp" :disabled="!index" :label="`${row.label}往上`" @click="move(index, -1, $event)" />
+          <Button variant="ghost" size="xs" :icon="ChevronDown" :disabled="index === shown.length - 1" :label="`${row.label}往下`" @click="move(index, 1, $event)" />
           <!-- “定制”不给藏：藏了就没地方再打开它。 -->
           <i v-if="row.key === 'customize'" />
-          <button v-else type="button" :aria-label="`${row.hidden ? '显示' : '藏起'}${row.label}`" @click="toggle(at)">
-            <component :is="row.hidden ? EyeOff : Eye" :size="15" aria-hidden="true" />
-          </button>
+          <Button variant="ghost" size="xs" v-else :icon="row.hidden ? EyeOff : Eye" :label="`${row.hidden ? '显示' : '藏起'}${row.label}`" @click="toggle(at)" />
         </div>
       </template>
       <hr>
@@ -154,8 +150,8 @@ async function done() {
     </template>
   </nav>
   <div class="sidebar-footer menu-editor__foot">
-    <UiButton variant="primary" :disabled="leaving" @click="done">好了</UiButton>
-    <UiButton :disabled="!opened" @click="reset">恢复出厂</UiButton>
+    <Button variant="solid" size="md" :disabled="leaving" @click="done">好了</Button>
+    <Button variant="outline" size="md" :disabled="!opened" @click="reset">恢复出厂</Button>
   </div>
 </template>
 
@@ -169,10 +165,7 @@ async function done() {
 .menu-editor button.nav-item { cursor: pointer; }
 .menu-editor .nav-label { margin-left: 6px; }
 .menu-editor__off .nav-icon, .menu-editor__off .nav-label { opacity: 0.45; }
-.menu-editor div.nav-item > button, .menu-editor i { display: grid; flex: none; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: var(--ds-radius); background: none; color: var(--ds-muted); cursor: pointer; }
-.menu-editor div.nav-item > button:hover { background: var(--ds-hover); color: var(--ds-text); }
-.menu-editor div.nav-item > button:disabled { opacity: 0.3; cursor: default; }
+.menu-editor i { flex: none; width: 24px; }
 .menu-editor__failed { padding: 0 10px; color: var(--ds-secondary); font-size: var(--ds-fs-caption); }
-.menu-editor__failed button { padding: 0; border: 0; background: none; color: var(--ds-text); font: inherit; text-decoration: underline; cursor: pointer; }
 .menu-editor__foot { grid-template-columns: auto auto; justify-content: start; gap: 8px; }
 </style>

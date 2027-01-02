@@ -31,7 +31,7 @@ const emit = defineEmits<{ (event: 'update:modelValue', key: string): void }>()
   display: grid; gap: 1px; padding: 9px 12px; border: 0; border-bottom: 1px solid var(--ds-line);
   background: transparent; color: var(--ds-text); font: inherit; font-size: var(--ds-fs-caption); text-align: left; cursor: pointer;
 }
-.chat-groups__item:hover, .chat-groups__item:focus-visible { background: var(--ds-hover); outline: 0; }
+.chat-groups__item:hover, .chat-groups__item:focus-visible { background: var(--ds-hover); outline-offset: -2px; }
 .chat-groups__item.is-active { background: var(--ds-selected); font-weight: var(--ds-weight-strong); }
 .chat-groups__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-groups__item small { color: var(--ds-muted); font-size: var(--ds-fs-tag); font-weight: var(--ds-weight-regular); font-variant-numeric: tabular-nums; }

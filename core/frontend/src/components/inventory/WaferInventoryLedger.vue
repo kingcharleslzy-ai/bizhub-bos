@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import UiTabs from '@/components/ui/UiTabs.vue'
+import DataViewTable from '@/components/DataViewTable.vue'
+import { Button, TabButtons } from 'frappe-ui'
 import { compareByInventory, compareByRecentHotness, useItemHotness } from '@/erpnext/itemHotness'
 import { matrixStock } from '@/erpnext/inventoryProfile'
 import { computed, ref, toRef, watch } from 'vue'
@@ -14,7 +15,7 @@ import { useStockNumberOrigin } from '@/erpnext/numberOrigin'
 import { useSalesReport, useStockShipments } from '@/erpnext/sales'
 import { fmtMonthDay, fmtNumber, monthTitle } from '@/utils/salesDisplay'
 import { monthEndText } from '@/utils/inventoryAsOf'
-import { siteToday as today, useScopedRead } from '@/erpnext/documents'
+import { ledgerMonths, rollingYear, siteToday as today, useScopedRead } from '@/erpnext/documents'
 import type { MatrixPageConfig } from '@/erpnext/inventoryProfile'
 import { useInventoryRoute } from '@/erpnext/inventoryRoute'
 import { STOCK_SPEC_FAMILY } from '@bizhub-desktop-profile/pageConfig'
@@ -111,12 +112,9 @@ const countedWarehouses = computed(() => readMonthEnds.value
 const selectedIsMain = computed(() => Boolean(selected.value && isMain(selected.value.label)))
 const relatedItem = computed(() => (items.data || []).find((item) => specText(item.item_name) === relatedSpec))
 
-const siteDate = today()
-const year = Number(siteDate.slice(0, 4))
-const currentMonth = Number(siteDate.slice(5, 7))
-const monthEnds = Array.from({ length: currentMonth - 1 }, (_, index) => {
-  const end = monthEndText(new Date(year, currentMonth - index - 2, 1))
-  const month = end.slice(0, 7)
+// 详情只列期间内已结束的月份，月末结存仍按当天的库存读取。
+const monthEnds = ledgerMonths(rollingYear).slice(0, -1).reverse().map(({ value: month }) => {
+  const end = monthEndText(new Date(month + '-01T00:00:00'))
   const read = useItemBalances(countedWarehouses, itemCodes, ref(end), `${cfg.key}:month-end`)
   return { month, end, read }
 })
@@ -153,8 +151,8 @@ function toggleMonth(month: string) {
   openMonth.value = openMonth.value === month ? '' : month
 }
 
-const processing = useScopedRead(() => readProcessing.value ? String(year) : '', () =>
-  readProcessing.value ? useSalesReport<ProcessingMonthSpec>('Processing Monthly', { year, mode: 'specs' }) : undefined)
+const processing = useScopedRead(() => readProcessing.value ? today() : '', () =>
+  readProcessing.value ? useSalesReport<ProcessingMonthSpec>('Processing Monthly', { year: rollingYear, mode: 'specs' }) : undefined)
 const monthDetail = useScopedRead(() => openMonth.value, () => {
   const range = monthEnds.find(({ month }) => month === openMonth.value)
   if (!range) return
@@ -263,7 +261,7 @@ const monthSales = computed(() => {
     @apply-search="update({ q: draft.trim(), sel: undefined })" @clear-search="update({ q: undefined, sel: undefined })"
     @open-calc="update({ calc: '1' })" @close-calc="update({ calc: undefined })" refresh :refreshing="refreshing" @refresh="refresh">
     <template #filters>
-      <UiTabs v-model="sort" aria-label="规格排序" :tabs="[{ key: 'heat', label: '按常卖热度' }, { key: 'stock', label: '按库存数' }]" />
+      <TabButtons v-model="sort" aria-label="规格排序" :options="[{ value: 'heat', label: '按常卖热度' }, { value: 'stock', label: '按库存数' }]" />
     </template>
     <template #filters-end>
       <InventoryAsOfPicker :model-value="date" @update:model-value="pickDate" />
@@ -274,19 +272,17 @@ const monthSales = computed(() => {
     <ReadBlock :reads="reads" :label="`${cfg.title}结存`">
       <p v-if="!shown.length" class="inv-empty">没有符合条件的规格。</p>
       <div v-else class="inventory-table-scroll">
-        <table class="inventory-table">
-          <thead><tr><th>规格</th><th v-for="col in matrix.headers" :key="col.label" class="inv-num">{{ col.label }}</th><th class="inv-num">{{ countedLabel }}合计</th><th class="inv-num">总库存</th></tr></thead>
-          <tbody>
+        <DataViewTable class="inventory-table">
+          <template #head><tr><th>规格</th><th v-for="col in matrix.headers" :key="col.label" class="inv-num">{{ col.label }}</th><th class="inv-num">{{ countedLabel }}合计</th><th class="inv-num">总库存</th></tr></template>
             <tr v-for="row in shown" :key="row.item.name">
-              <th scope="row"><button type="button" class="inv-text-button" @click="update({ sel: row.item.name })">{{ row.label }}</button></th>
+              <th scope="row"><Button variant="ghost" size="xs" @click="update({ sel: row.item.name })">{{ row.label }}</Button></th>
               <td v-for="(cell, index) in row.cells" :key="index" class="inv-num">
                 <UiNumberOrigin :value="fmtNumber(cell, 2)" :label="`${row.label} · ${matrix.headers[index]?.label || ''}`" @open="openCellOrigin(row, index)" />
               </td>
               <td class="inv-num"><strong><UiNumberOrigin :value="fmtNumber(row.counted, 2)" :label="`${row.label} · ${countedLabel}合计`" @open="openTotalOrigin(row)" /></strong></td>
               <td class="inv-num"><UiNumberOrigin :value="fmtNumber(row.total, 2)" :label="`${row.label} · 总库存`" @open="openTotalOrigin(row, true)" /></td>
             </tr>
-          </tbody>
-        </table>
+        </DataViewTable>
       </div>
     </ReadBlock>
     <template #after>
@@ -310,16 +306,16 @@ const monthSales = computed(() => {
           <section class="inventory-detail-section">
             <h3>每月月底<template v-if="selectedIsMain">（含 {{ STOCK_SPEC_FAMILY.relatedLabel }}）</template></h3>
             <ReadBlock :reads="[items, warehouses]" label="月底库存">
-              <dl v-if="monthRows.length" class="wafer-months">
+              <dl class="wafer-months">
                 <div v-for="row in monthRows" :key="row.month" class="inventory-detail-line">
                   <dt>{{ monthTitle(row.month) }}</dt>
                   <dd>
                     <ReadBlock :reads="row.read" label="月底库存">
-                      <button v-if="row.read.data" type="button" class="inv-num-button" :class="{ 'is-open': openMonth === row.month }"
-                        :aria-label="`${monthTitle(row.month)}月底 ${fmtNumber(row.total, 2)} ${unit}，看当月切了什么、卖给谁`"
+                      <Button variant="ghost" size="xs" v-if="row.read.data"
+                        :label="`${monthTitle(row.month)}月底 ${fmtNumber(row.total, 2)} ${unit}，看当月切了什么、卖给谁`"
                         :aria-expanded="openMonth === row.month" @click="toggleMonth(row.month)">
                         {{ fmtNumber(row.total, 2) }} {{ unit }}
-                      </button>
+                      </Button>
                       <small v-if="row.read.data && selectedIsMain">
                         {{ STOCK_SPEC_FAMILY.primaryLabel }} {{ fmtNumber(row.own, 2) }} · {{ STOCK_SPEC_FAMILY.relatedLabel }} {{ fmtNumber(row.related, 2) }}
                       </small>
@@ -327,7 +323,6 @@ const monthSales = computed(() => {
                   </dd>
                 </div>
               </dl>
-              <p v-else class="inventory-row-note">今年还没有过完的月份。</p>
             </ReadBlock>
             <section v-if="openMonth && monthDetail" class="wafer-month-detail" :aria-label="`${monthTitle(openMonth)}明细`">
               <h3>{{ monthTitle(openMonth) }}切了什么、卖给谁</h3>
@@ -374,7 +369,7 @@ const monthSales = computed(() => {
       <section class="inventory-detail-section">
         <ul>
           <li v-for="(line, index) in calcLines" :key="line.key" class="inventory-detail-line">
-            <button type="button" class="inv-text-button" @click="update({ sel: line.item, calc: undefined })">{{ index ? '+ ' : '' }}{{ line.label }}</button>
+            <Button variant="ghost" size="xs" @click="update({ sel: line.item, calc: undefined })">{{ index ? '+ ' : '' }}{{ line.label }}</Button>
             <strong>{{ fmtNumber(line.qty, 2) }} {{ unit }}</strong>
           </li>
           <li class="inventory-detail-line"><span>= {{ countedLabel }}</span><strong>{{ fmtNumber(total, 2) }} {{ unit }}</strong></li>
@@ -383,7 +378,7 @@ const monthSales = computed(() => {
           <h3>另计（不算{{ countedLabel }}）</h3>
           <ul>
             <li v-for="line in asideLines" :key="line.key" class="inventory-detail-line">
-              <button type="button" class="inv-text-button" @click="update({ sel: line.item, calc: undefined })">{{ line.label }}</button>
+              <Button variant="ghost" size="xs" @click="update({ sel: line.item, calc: undefined })">{{ line.label }}</Button>
               <strong>{{ fmtNumber(line.qty, 2) }} {{ unit }}</strong>
             </li>
           </ul>

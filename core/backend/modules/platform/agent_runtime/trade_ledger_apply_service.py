@@ -47,6 +47,7 @@ async def apply_trade_ledger_result(
     semantic_observations: bool = False,
     dry_run: bool = False,
     owner_semantic_version: int | None = None,
+    human_confirmed: bool = False,
 ) -> dict:
     """``confirmed_correction``：本次是新的人工答复确认的更正（智能体写入分派声明）；
     交给声明了该参数的写入口，由它带进单据命令（内核据此放行历史单据上的人工更正）。"""
@@ -74,6 +75,8 @@ async def apply_trade_ledger_result(
         extra["semantic_observations"] = semantic_observations
     if owner_semantic_version is not None and "owner_semantic_version" in inspect.signature(handler).parameters:
         extra["owner_semantic_version"] = owner_semantic_version
+    if "human_confirmed" in inspect.signature(handler).parameters:
+        extra["human_confirmed"] = human_confirmed  # 只有人能认的事（个人代付），重放、恢复时照旧算人认过
     if dry_run:
         parameter = inspect.signature(handler).parameters.get("dry_run")
         if parameter is None or parameter.kind not in {

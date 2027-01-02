@@ -257,7 +257,7 @@ def _activity_group(doctype, doc, scope, hooks):
 			"Payment Entry": ("sales_payment", "收款", "") if scope == SALES else ("purchase_payment", "付供应商", ""),
 			"Sales Order": ("sales_order", "客户下单", ""),
 			# 对账拿红字票抵欠款时账本自动生成的凭证，没有钱退出去，自带翻译却叫“退款”；人记的退款照旧。
-			"Journal Entry": ("journal_entry", "红字抵欠款" if doc.get("is_system_generated") and "Note" in doc["voucher_type"] else frappe._(doc.get("voucher_type"), lang="zh"), ""),
+			"Journal Entry": ("journal_entry", "红字抵欠款" if doc.get("is_system_generated") and "Note" in doc["voucher_type"] else "补记上年欠款" if ":expense:" in str(doc.get("bizhub_source_key") or "") else frappe._(doc.get("voucher_type"), lang="zh"), ""),
 			# 仓库之间挪货不列（所有者 12-01：内部调拨隐藏）；委外发料和它挂的委外订单说的是同一次实物移动，只列订单。
 			"Stock Entry": None if doc.get("purpose") == "Material Transfer" or doc.get("subcontracting_order") else ("Stock Entry", frappe._(doc.get("stock_entry_type"), lang="zh"), ""),
 			"Stock Reconciliation": ("Stock Reconciliation", "库存调账", ""),
@@ -383,8 +383,8 @@ def _line_facts(row):
 def _received(row):
 	"""采购收货、委外回库的官方栏位分良品（``qty``）、次品（``rejected_qty``）和实收：有次品才带，没有的行照旧。
 
-	为什么：只带良品数，页面上 330 片写成 303 片，所有者以为次品没登记（12-24，#4863）。委外回库的单价官方把次品的
-	加工费也摊到良品上（10 元变 10.891089），给人看的照加工方的价：每片加工费 × 实收。"""
+	只显示良品数容易让人误以为次品漏登。委外回库时，账本把次品的加工费也摊到良品上。
+	展示给用户时按加工方报价计算，每片加工费 × 实收。"""
 	facts = {}
 	if row.get("rejected_qty"):
 		facts = {key: row.get(key) for key in ("received_qty", "rejected_qty", "warehouse", "rejected_warehouse")}
@@ -507,8 +507,8 @@ def _project_native(scope, module, records, hooks, vat, enhance_line, agent_kind
 				if movement["uom"] != line["uom"] and movement["uom"] == "克":
 					line["weight_g"] = abs(movement["qty"])
 			facts.append(line)
-			if not row.get("item_code"):
-				# 按票面补记的行没挂货品，只有名目和金额，数量是凑数的 1：标题不拿它当货的数量（不然写成“采购 · 2 Nos”）。
+			if not row.get("item_code") or dt in ("Purchase Invoice", "Purchase Order") and row.get("qty") == 1 and not frappe.get_cached_value("Item", row["item_code"], "is_stock_item"):
+				# 按票面补记的行没挂货品，只有总额的加工费（货品不管库存），数量都是凑数的 1：标题不拿它当货的数量（不然写成“采购 · 2 Nos”）。
 				amount_only.append(line)
 		if dt == doctype:
 			lines.extend(facts)
@@ -838,6 +838,9 @@ def _causes(items) -> list:
 
 	为什么只认这一格：以前按种类、日期、客户、来源文字各写一条合并规则，换一批单又得再写一条（所有者 12-28）。
 	不看种类、往来方、金额、时间远近，也不比文字；没写来由的对账见 ``_squared_up``。"""
+	# 空集合会让原生查询仍扫描修改记录和消息；没有行就没有要追的来由。
+	if not items:
+		return []
 	own = [tuple(ref.split(":", 2)[1:]) if (ref := next(iter(item["evidence_refs"]), "")).startswith("erpnext:") else ("", item["activity_ref"]) for item in items]
 	home = {}  # 指着并进这一行的货单、或指着它改单重开前那张的，都算指着这一行
 	for item, key in zip(items, own):
@@ -857,7 +860,7 @@ def _causes(items) -> list:
 			why[key] = _cause(data)
 	why.update({key: item["cause"] for item, key in zip(items, own) if item.get("cause")})
 	told = {key: item["source_keys"][0] for item, key in zip(items, own) if item.get("source_keys")}
-	letters = dict(frappe.get_all("Communication", fields=["bizhub_source_key", "name"], filters={"bizhub_source_key": ["in", sorted(set(told.values()))]}, as_list=True))
+	letters = dict(frappe.get_all("Communication", fields=["bizhub_source_key", "name"], filters={"bizhub_source_key": ["in", sorted(set(told.values()))]}, as_list=True)) if told else {}
 	ends = []
 	for key in own:
 		seen = {key}

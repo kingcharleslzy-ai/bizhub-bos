@@ -646,15 +646,6 @@ async def _run_supervisor_health_tick() -> None:
         await sync_system_issues(snapshot)
     except Exception as exc:
         logger.exception("system issue sync failed: %s", exc)
-    from backend.modules.platform.workflow.public import abandon_stale_workflow_runs
-
-    try:
-        abandoned = await abandon_stale_workflow_runs(None)
-    except Exception as exc:
-        logger.warning("stale workflow run sweep failed: %s", exc)
-        return
-    if abandoned:
-        logger.info("stale workflow run sweep closed %d abandoned runs", abandoned)
 
 
 async def supervisor_health_loop() -> None:

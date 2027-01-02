@@ -532,7 +532,7 @@
   "label": "估价",
   "fieldtype": "Check",
   "allow_on_submit": 0,
-  "read_only": 1,
+  "read_only": 0,
   "no_copy": 0,
   "unique": 0,
   "search_index": 0,

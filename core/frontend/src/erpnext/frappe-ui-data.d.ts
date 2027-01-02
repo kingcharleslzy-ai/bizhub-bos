@@ -8,6 +8,8 @@ type Getter<T> = T | (() => T)
 type CacheKey = string | number | (string | number | boolean | null | undefined)[]
 
 interface ReadResult<TData> {
+  abort: () => void
+  url: string
   data: TData | null
   loading: boolean
   error: Error | null
@@ -55,6 +57,7 @@ export interface UseCallOptions<TResponse, TParams> {
 }
 
 export interface UseCallResponse<TResponse, TParams> extends ReadResult<TResponse> {
+  params: TParams
   submit: (params?: TParams) => Promise<TResponse>
   reset: () => void
 }
@@ -101,14 +104,17 @@ type ToastFn = (message: ToastMessage, options?: { description?: string; duratio
 export const toast: ToastFn & { success: ToastFn; error: ToastFn; warning: ToastFn; info: ToastFn }
 export const ToastProvider: DefineComponent
 
-// 鼠标移上去的文字说明（frappe-ui src/components/Tooltip）：只有图标的按钮统一经 components/ui/UiIconButton.vue 用它。
+// 鼠标移上去的文字说明（frappe-ui src/components/Tooltip）。只有图标的按钮不用它，直接给 Button 的 tooltip。
 export const Tooltip: DefineComponent<{ text?: string; side?: 'top' | 'right' | 'bottom' | 'left'; hoverDelay?: number; offset?: number; disabled?: boolean }>
 // 点开的浮层（frappe-ui src/components/Popover，reka-ui 底）：共用筛选栏 components/ui/UiFilterBar.vue 的“筛选 (N)”弹层用它。
 export const Popover: DefineComponent<{ open?: boolean; side?: 'top' | 'right' | 'bottom' | 'left'; align?: 'start' | 'center' | 'end'; offset?: number; bare?: boolean; arrow?: boolean; dismissible?: boolean; matchTriggerWidth?: boolean }>
 // 点开的菜单（frappe-ui src/components/Dropdown）：左下角账户名弹出的菜单用它。
-// 可搜索下拉（frappe-ui src/components/Combobox，reka-ui 底）：录入页往来方、货品、仓库的服务器搜索 components/ui/UiLinkPicker.vue 用它。
+// 可搜索下拉（frappe-ui src/components/Combobox，reka-ui 底）：录入页往来方、货品、仓库的服务器搜索 components/ui/UiLinkPicker.vue 用它；
+// 看数页选项很多的下拉（客户、供应商、规格、模型）给 trigger="button"，搜索框在弹层里。
 export interface ComboboxOption { label: string; value: string; description?: string; disabled?: boolean }
-export const Combobox: DefineComponent<{ modelValue?: string | null; options?: ComboboxOption[]; query?: string; open?: boolean; filterable?: boolean; openOnFocus?: boolean; size?: 'sm' | 'md' | 'lg' | 'xl'; variant?: 'subtle' | 'outline' | 'ghost'; placeholder?: string; emptyText?: string; loading?: boolean; disabled?: boolean }>
+export const Combobox: DefineComponent<{ modelValue?: string | number | null; options?: (string | ComboboxOption | { group: string; options: ComboboxOption[] })[]; trigger?: 'input' | 'button'; label?: string; query?: string; open?: boolean; filterable?: boolean; openOnFocus?: boolean; size?: 'xs' | 'sm' | 'md' | 'lg'; variant?: 'subtle' | 'outline' | 'ghost'; placeholder?: string; emptyText?: string; loading?: boolean; disabled?: boolean }>
+// 单选下拉（frappe-ui src/components/Select，reka-ui 底）：选项少、不用搜的下拉用它。
+export const Select: DefineComponent<{ modelValue?: string | number | null; options?: ({ label: string; value: string | number; disabled?: boolean } | string)[]; label?: string; size?: 'xs' | 'sm' | 'md' | 'lg'; variant?: 'subtle' | 'outline' | 'ghost'; placeholder?: string; emptyText?: string; disabled?: boolean }>
 export interface DropdownOption { label: string; icon?: unknown; onClick?: () => void; condition?: () => boolean }
 export const Dropdown: DefineComponent<{ options?: (DropdownOption | { group: string; items: DropdownOption[] })[]; side?: 'top' | 'right' | 'bottom' | 'left'; align?: 'start' | 'center' | 'end'; offset?: number; open?: boolean }>
 // 手机页外壳（frappe-ui src/components/MobileShell、MobileNav、BottomSheet）：views/mobile 和 components/mobile 用。
@@ -127,12 +133,31 @@ type FieldProps = { id?: string; label?: string; required?: boolean; disabled?: 
 type TextField = DefineComponent<FieldProps & {
   modelValue?: string; placeholder?: string; size?: 'xs' | 'sm' | 'md' | 'lg'; variant?: 'outline' | 'subtle' | 'ghost'
 }, { focus: (options?: FocusOptions) => void }>
+export const TimePicker: DefineComponent<FieldProps & { modelValue?: string; placeholder?: string; size?: 'sm' | 'md' | 'lg'; variant?: 'outline' | 'subtle' | 'ghost' }>
 export const TextInput: TextField
 export const Password: TextField
-export const Checkbox: DefineComponent<FieldProps & { modelValue?: boolean | 0 | 1 }>
+export const Textarea: DefineComponent<FieldProps & {
+  modelValue?: string; placeholder?: string; rows?: number; size?: 'xs' | 'sm' | 'md' | 'lg'; variant?: 'outline' | 'subtle' | 'ghost'
+}, { focus: (options?: FocusOptions) => void; inputElement: HTMLTextAreaElement | null }>
+export const Checkbox: DefineComponent<FieldProps & { modelValue?: boolean | 0 | 1; size?: 'xs' | 'sm' | 'md' }>
+export const RadioGroup: DefineComponent<FieldProps & { modelValue?: string | number | boolean; size?: 'xs' | 'sm' | 'md'; padded?: boolean; orientation?: 'vertical' | 'horizontal' }>
+export const Radio: DefineComponent<{ value: string | number | boolean; label?: string; description?: string; disabled?: boolean }>
 export const Switch: DefineComponent<FieldProps & { modelValue?: boolean; 'onUpdate:modelValue'?: (value: boolean) => void }>
 export const SettingsHeader: DefineComponent<{ title?: string; description?: string }>
 export const SettingsBody: DefineComponent
 export const SettingsRow: DefineComponent<{ title: string; description?: string; labelFor?: string }>
 export const Alert: DefineComponent<{ title?: string; description?: string; theme?: 'gray' | 'blue' | 'green' | 'amber' | 'red' }>
-export const Button: DefineComponent<{ href?: string; variant?: 'solid' | 'subtle' | 'outline' | 'ghost' }>
+type ButtonTheme = 'gray' | 'blue' | 'green' | 'red'
+export const Button: DefineComponent<{
+  variant?: 'solid' | 'subtle' | 'outline' | 'ghost'; theme?: ButtonTheme; size?: 'xs' | 'sm' | 'md' | 'lg'; type?: 'button' | 'submit' | 'reset'
+  label?: string; tooltip?: string; icon?: unknown; iconLeft?: unknown; iconRight?: unknown; loading?: boolean; loadingText?: string; disabled?: boolean
+  /** 站内跳转；外面的网址用 href（官方固定开新窗口，要留在本窗口就再给 target="_self"）。 */
+  route?: string | Record<string, unknown>; href?: string
+}>
+// 小标签、分段切换、栏位报错、清单行、弹窗（frappe-ui src/components/Badge、TabButtons、ErrorMessage、ItemListRow、Dialog）。
+export const Badge: DefineComponent<{ label?: string | number; theme?: ButtonTheme | 'amber' | 'violet'; size?: 'sm' | 'md' | 'lg'; variant?: 'solid' | 'subtle' | 'outline' | 'ghost' }>
+export interface TabButton { value: string | number; label: string; icon?: unknown; iconLeft?: unknown; disabled?: boolean }
+export const TabButtons: DefineComponent<{ options?: TabButton[]; modelValue?: string | number; variant?: 'subtle' | 'ghost' | 'underline' | 'browser-tab'; size?: 'sm' | 'md'; vertical?: boolean; fluid?: boolean }>
+export const ErrorMessage: DefineComponent<{ message?: string | string[] | Error | null }>
+export const ItemListRow: DefineComponent<{ as?: string; size?: 'xs' | 'sm' | 'md' | 'lg'; active?: boolean; selected?: boolean; disabled?: boolean }>
+export const Dialog: DefineComponent<{ open?: boolean; title?: string; message?: string; size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl' | '4xl' | '5xl' | '6xl' | '7xl'; position?: 'center' | 'top'; dismissible?: boolean; showCloseButton?: boolean; bare?: boolean }>

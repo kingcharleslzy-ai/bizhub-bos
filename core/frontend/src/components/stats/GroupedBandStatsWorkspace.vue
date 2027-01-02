@@ -4,17 +4,17 @@
 // 数据直读 ERPNext 报表（企业用 use* 组合函数给进来），挑样本、分段、置信度都在报表里，页面只摆；总监筛选（?t=）照旧。
 // 行字段沿用报表列名：分组、区间、样本编号三个字段名由企业给；统计列固定为
 //   sample_count / avg_quantity / avg_pieces_per_100g / min_quantity / max_quantity / confidence（high、medium、low、其他）。
+import { Badge, Button } from 'frappe-ui'
 import { computed, onMounted, ref, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { RefreshCw } from '@lucide/vue'
 import DataView from '@/components/DataView.vue'
-import UiIconButton from '@/components/ui/UiIconButton.vue'
+import UiEmpty from '@/components/ui/UiEmpty.vue'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
-import UiTag from '@/components/ui/UiTag.vue'
-import { type TagMeaning } from '@/components/ui/tagMeaning'
+import { type TagMeaning, tagTheme } from '@/components/ui/tagMeaning'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { ensureErpnextSession } from '@/erpnext/session'
-import { siteToday } from '@/erpnext/documents'
+import { rollingYear } from '@/erpnext/documents'
 import type { DrilldownRead } from './monthlyStats'
 
 const props = defineProps<{
@@ -39,12 +39,11 @@ const props = defineProps<{
 const route = useRoute()
 const router = useRouter()
 
-const year = ref(Number(siteToday().slice(0, 4)))
+const year = ref(rollingYear)
 const statsResource = props.useStats(year)
 function refresh() {
   void ensureErpnextSession().then((state) => {
     if (state !== 'ready') return
-    year.value = Number(siteToday().slice(0, 4))
     void statsResource.reload()
   })
 }
@@ -114,14 +113,14 @@ function clearTableTransform() {
   <div class="band-stats-page">
     <UiPageHeader :title="title">
       <template #actions>
-        <UiIconButton :label="refreshLabel" :disabled="loading" @click="refresh"><RefreshCw :size="16" aria-hidden="true" /></UiIconButton>
+        <Button variant="ghost" :icon="RefreshCw" :label="refreshLabel" :tooltip="refreshLabel" :disabled="loading" @click="refresh" />
       </template>
     </UiPageHeader>
 
     <ReadBlock :reads="statsResource" :label="readLabel">
     <p v-if="statsResource.data?.message" class="band-stats-alert">{{ statsResource.data.message }}</p>
     <div v-if="!groups.length" class="band-stats-empty">
-      <EmptyState icon="box" :title="emptyTitle" />
+      <UiEmpty role="status" :text="emptyTitle" />
     </div>
     <section v-else class="band-stats-groups">
       <article v-for="group in groups" :key="group.key" class="band-stats-group">
@@ -137,21 +136,20 @@ function clearTableTransform() {
           @clear-transform="clearTableTransform"
         >
           <template #cell-sample_count="{ row }">
-            <button
-              type="button"
-              class="band-stats-samples"
+            <Button
+              variant="ghost" size="xs"
               :title="bucketHoverTitle(row)"
               :aria-expanded="isBucketExpanded(row)"
               @click.stop="toggleBucket(row)"
             >
               {{ fmtNumber(row.sample_count) }} {{ sampleUnit }}
-            </button>
+            </Button>
           </template>
           <template #cell-avg_quantity="{ row }">{{ fmtNumber(row.avg_quantity, 1) }} {{ pieceUnit }}</template>
           <template #cell-avg_pieces_per_100g="{ row }">{{ fmtNumber(row.avg_pieces_per_100g, 1) }}</template>
           <template #cell-min_quantity="{ row }">{{ fmtNumber(row.min_quantity) }}–{{ fmtNumber(row.max_quantity) }} {{ pieceUnit }}</template>
           <template #cell-confidence="{ row }">
-            <UiTag :meaning="confidenceMeaning(row.confidence)" quiet>{{ confidenceText(row.confidence) }}</UiTag>
+            <Badge :theme="tagTheme[confidenceMeaning(row.confidence)]" variant="ghost">{{ confidenceText(row.confidence) }}</Badge>
           </template>
           <template #row-detail="{ row }">
             <div class="band-stats-samples-detail">
@@ -176,6 +174,5 @@ function clearTableTransform() {
 .band-stats-group__title small { color: var(--ds-muted); font-size: var(--ds-fs-caption); font-weight: var(--ds-weight-regular); }
 .band-stats-group :deep(.data-view--page) { margin: 0; }
 /* “样本”既是数字又是展开开关：悬停提示样本，点开在行下展开明细。 */
-.band-stats-samples { padding: 0; border: 0; background: transparent; color: var(--ds-text); font: inherit; font-size: var(--ds-fs-caption); font-variant-numeric: tabular-nums; text-decoration: underline; text-decoration-color: var(--ds-line-strong); text-underline-offset: 3px; cursor: pointer; }
 .band-stats-samples-detail { padding: 6px 16px; color: var(--ds-secondary); font-size: var(--ds-fs-caption); }
 </style>

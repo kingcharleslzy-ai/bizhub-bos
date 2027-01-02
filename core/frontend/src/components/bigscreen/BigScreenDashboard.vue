@@ -1,11 +1,12 @@
 <script setup lang="ts">
+defineEmits<{ retry: [] }>()
+import { Button, Dialog } from 'frappe-ui'
 import { siteDateFormatter } from '@bizhub-shared/presentationText'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { hasPermission, roleLanding } from '@/stores/auth'
 import { getControlRoomModuleOrigin } from '@/api'
 import NumberOriginDrawer from '@/components/ui/NumberOriginDrawer.vue'
-import UiButton from '@/components/ui/UiButton.vue'
 import { useControlRoomNumberOrigin } from '@/erpnext/numberOrigin'
 import { selectDesktopProductForSession } from '@/productSurface'
 import TouchSentinel from './BigScreenSentinel.vue'
@@ -235,7 +236,7 @@ const touchPrimaryCards = computed<TouchPrimaryCard[]>(() =>
       label: metric.label,
       value: displayModuleMetricValue(module, metric),
       unit: metric.unit,
-      note: metric.note || '',
+      note: displayModuleMetricValue(module, metric, metric.note || ''),
     })),
     alertLabel: moduleVisibleAnomalyCount(module) ? moduleAnomalyLabel(module) : '',
     openable: canOpenModule(module),
@@ -629,17 +630,17 @@ function displayModulePrimaryValue(module: ControlRoomModule | null | undefined)
 function displayModuleSummary(module: ControlRoomModule | null | undefined) {
   const summary = String(module?.summary || '')
   if (!module || !shouldMaskTouchData()) return summary
-  if (module.key === 'growth' || module.key === 'sales') return maskMetricText(summary)
+  if (module.key === 'growth' || module.key === 'sales' || module.key === 'procurement') return maskMetricText(summary)
   return summary
 }
 
-function displayModuleMetricValue(module: ControlRoomModule | null | undefined, metric: ControlRoomMetric) {
+function displayModuleMetricValue(module: ControlRoomModule | null | undefined, metric: ControlRoomMetric, text = String(metric.value ?? '')) {
   const value = String(metric.value ?? '')
-  if (!module || !shouldMaskTouchData()) return value
+  if (!module || !shouldMaskTouchData()) return text
   const rule = cfg.value.maskedMetrics.find((item) => item.module === module.key
     && ((item.valueIncludes && (value.includes(item.valueIncludes) || String(metric.unit || '').includes(item.valueIncludes)))
       || item.labels?.includes(metric.label)))
-  return rule ? maskMetricText(value) : value
+  return rule ? maskMetricText(text) : text
 }
 
 function logisticsDetail(fallback?: string) {
@@ -892,14 +893,10 @@ function openHealthItem(item: TouchHealthItem) {
   navigate(item.route)
 }
 
-function closeMailModal() {
-  mailModalOpen.value = false
-}
-
 function navigate(route?: string) {
   if (!route) return
   closeModule()
-  closeMailModal()
+  mailModalOpen.value = false
   if (!route.startsWith('/mobile')) {
     selectDesktopProductForSession()
   }
@@ -915,7 +912,7 @@ function navigate(route?: string) {
       <div class="control-room-empty">看板数据加载中...</div>
     </div>
     <div v-else-if="error" class="control-room__viewport">
-      <div class="control-room-empty control-room-empty--error">{{ error }}</div>
+      <div class="control-room-empty control-room-empty--error" role="alert">{{ error }} <Button @click="$emit('retry')">再读一次</Button></div>
     </div>
 
     <div v-else ref="touchRoot" class="control-room-touch">
@@ -937,13 +934,13 @@ function navigate(route?: string) {
                 <span class="touch-monitor" :class="`status-${normalizeStatus(payload?.status)}`"><i aria-hidden="true"></i>实时</span>
                 <strong class="touch-refresh" :class="{ 'is-fresh': touchFresh }">{{ touchRefreshText }}</strong>
                 <PrivacyEyeToggle v-if="pageMaskingEnabled" class="touch-privacy-toggle" />
-                <button
+                <Button variant="outline" size="lg"
                   v-if="enterSystemPath"
                   type="button"
                   class="touch-enter-system"
                   title="进系统看各页（只读）"
                   @click="router.push(enterSystemPath)"
-                >进系统</button>
+                >进系统</Button>
                 <!-- 锁屏键本身放在锁住范围外（见下面 touch-screen-lock），这里只占住它的位置 -->
                 <span class="touch-lock-slot" aria-hidden="true"></span>
               </div>
@@ -968,7 +965,7 @@ function navigate(route?: string) {
         </div>
         <!-- 锁屏键在右上角小眼睛旁边；放在锁住的内容之外，锁屏后仍能点开解锁 -->
         <div class="touch-screen-lock">
-          <button
+          <Button variant="outline" size="lg"
             type="button"
             class="touch-screen-lock__toggle"
             :class="{ 'is-locked': screenLocked }"
@@ -982,10 +979,10 @@ function navigate(route?: string) {
               <path v-if="screenLocked" d="M8 11V8a4 4 0 0 1 8 0v3" />
               <path v-else d="M8 11V8a4 4 0 0 1 7.6-1.7" />
             </svg>
-          </button>
+          </Button>
           <div v-if="confirmingUnlock" class="touch-screen-lock__confirm">
-            <button type="button" class="is-primary" @click="setScreenLocked(false)">确认解锁</button>
-            <button type="button" @click="confirmingUnlock = false">取消</button>
+            <Button variant="solid" size="lg" class="is-primary" @click="setScreenLocked(false)">确认解锁</Button>
+            <Button variant="outline" size="lg" type="button" @click="confirmingUnlock = false">取消</Button>
           </div>
         </div>
       </div>
@@ -993,26 +990,13 @@ function navigate(route?: string) {
 
     <NumberOriginDrawer :origin="moduleOrigin" @close="closeModule">
       <div v-if="selectedModule" class="control-room-origin__go">
-        <UiButton variant="secondary" @click="navigate(selectedModule.route)">打开{{ selectedModule.title }}</UiButton>
+        <Button variant="outline" size="md" @click="navigate(selectedModule.route)">打开{{ selectedModule.title }}</Button>
       </div>
     </NumberOriginDrawer>
 
-    <div
-      v-if="mailModalOpen"
-      class="touch-mail-modal"
-      role="dialog"
-      aria-modal="true"
-      aria-label="邮件待读摘要"
-      @click.self="closeMailModal"
-    >
+    <Dialog v-model:open="mailModalOpen" size="2xl" title="邮件待读">
       <article class="touch-mail-modal__card">
-        <header>
-          <div>
-            <small>邮件待读</small>
-            <h2>{{ primaryMailTask?.title || '当前没有待读邮件' }}</h2>
-          </div>
-          <button type="button" @click="closeMailModal">关闭</button>
-        </header>
+        <h2>{{ primaryMailTask?.title || '当前没有待读邮件' }}</h2>
         <div class="touch-mail-modal__meta">
           <span>{{ primaryMailTask?.source_label || '消息平台' }}</span>
           <span>{{ formatDateTime(primaryMailTask?.received_at) || '暂无时间' }}</span>
@@ -1021,10 +1005,10 @@ function navigate(route?: string) {
         <p>{{ primaryMailTask?.summary || '邮件队列当前没有需要处理的新邮件。' }}</p>
         <footer>
           <span>{{ primaryMailTask?.action_label || '邮件队列' }}</span>
-          <button type="button" @click="navigate('/messages/review?channel=mail&status=pending')">去邮件队列处理</button>
+          <Button variant="outline" size="lg" type="button" @click="navigate('/messages/review?channel=mail&status=pending')">去邮件队列处理</Button>
         </footer>
       </article>
-    </div>
+    </Dialog>
   </section>
 </template>
 
@@ -1068,7 +1052,7 @@ function navigate(route?: string) {
 .control-room--touch .control-room-empty {
   border-color: #283029;
   background: transparent;
-  color: #767c78;
+  color: var(--tv-muted);
   font-size: 28px;
   letter-spacing: 0.1em;
 }
@@ -1119,7 +1103,7 @@ function navigate(route?: string) {
   --tv-bg: #0e1110;
   --tv-ink: #ece9e2;
   --tv-ink-2: #b9b7af;
-  --tv-muted: #767c78;
+  --tv-muted: #8a908c;
   --tv-rule: #283029;
   --tv-rule-2: #1a1f1c;
   --tv-laser: #58c07e;
@@ -1463,107 +1447,9 @@ function navigate(route?: string) {
 }
 
 
-.touch-mail-modal {
-  position: fixed;
-  inset: 0;
-  z-index: 1100;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: rgba(7, 10, 13, 0.58);
-  backdrop-filter: blur(10px);
-}
-
-.touch-mail-modal__card {
-  display: grid;
-  gap: 18px;
-  width: min(720px, 92vw);
-  max-height: min(620px, 88vh);
-  overflow: auto;
-  padding: 22px;
-  border: 1px solid rgba(222, 212, 184, 0.22);
-  border-radius: 10px;
-  background:
-    linear-gradient(145deg, rgba(25, 32, 38, 0.98), rgba(15, 21, 26, 0.98)),
-    #151b20;
-  color: var(--touch-text);
-  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.42);
-}
-
-.touch-mail-modal__card header,
-.touch-mail-modal__card footer {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  min-width: 0;
-}
-
-.touch-mail-modal__card small,
-.touch-mail-modal__card footer span {
-  color: var(--touch-muted);
-  font-size: 12px;
-  font-weight: 820;
-  line-height: 1.3;
-}
-
-.touch-mail-modal__card h2 {
-  margin: 4px 0 0;
-  color: var(--touch-text);
-  font-size: 24px;
-  font-weight: 900;
-  line-height: 1.24;
-}
-
-.touch-mail-modal__card p {
-  margin: 0;
-  color: rgba(245, 240, 230, 0.76);
-  font-size: 15px;
-  font-weight: 650;
-  line-height: 1.75;
-}
-
-.touch-mail-modal__meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  min-width: 0;
-}
-
-.touch-mail-modal__meta span,
-.touch-mail-modal__meta strong {
-  min-height: 30px;
-  padding: 7px 10px;
-  border: 1px solid rgba(245, 240, 230, 0.12);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.04);
-  color: rgba(245, 240, 230, 0.72);
-  font-size: 12px;
-  font-weight: 780;
-  line-height: 1.2;
-}
-
-.touch-mail-modal__meta strong {
-  color: var(--touch-amber);
-}
-
-.touch-mail-modal__card button {
-  min-height: 42px;
-  padding: 0 14px;
-  border: 1px solid rgba(245, 240, 230, 0.16);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.045);
-  color: var(--touch-text);
-  font-size: 13px;
-  font-weight: 840;
-  cursor: pointer;
-}
-
-.touch-mail-modal__card footer button {
-  border-color: rgba(216, 160, 63, 0.38);
-  background: rgba(95, 63, 20, 0.44);
-  color: #f5d08c;
-}
+.touch-mail-modal__card { display: grid; gap: 18px; color: var(--ds-text); }
+.touch-mail-modal__card footer, .touch-mail-modal__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; color: var(--ds-muted); }
+.touch-mail-modal__card footer { justify-content: space-between; }
 
 .control-room-origin__go {
   display: flex;

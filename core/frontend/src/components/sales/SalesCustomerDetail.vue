@@ -1,12 +1,12 @@
 <script setup lang="ts">
+import DataViewTable from '@/components/DataViewTable.vue'
 import { OBJECT_PROFILE_LABELS } from '@bizhub-desktop-profile/pageConfig'
-import UiButton from '@/components/ui/UiButton.vue'
 import UiSourceTag from '@/components/ui/UiSourceTag.vue'
-import UiTag from '@/components/ui/UiTag.vue'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
 import { useDocumentSourceOrigin } from '@/erpnext/sourceOrigin'
 import { computed, onMounted, ref, watch } from 'vue'
-import { useList } from 'frappe-ui'
+import { Badge, Button, useList } from 'frappe-ui'
+import { tagTheme } from '@/components/ui/tagMeaning'
 import ErpnextOriginals from '@/components/ErpnextOriginals.vue'
 import { labels, type RecordLink } from '@/erpnext/customerSales'
 import { humanRemarks, sayStatus, useDocument, useDocumentFiles } from '@/erpnext/documents'
@@ -163,97 +163,77 @@ const rowAmount = (line: { allocated_amount: number }) => fmtMoney(line.allocate
           </template>
         </dl>
         <div v-if="order ? visibleOrderLines.length : doc.items?.length" class="sales-customer-scroll">
-          <table v-if="order" class="sales-customer-table">
-            <thead>
-              <tr>
-                <th>货品</th>
-                <th>已发／订货</th>
-                <th v-if="focusedPending">待发剩余</th>
-                <th>交期</th>
-                <th>客户订单行／交货批号</th>
-                <th v-if="!focusingBatch">状态</th>
-                <th v-if="hasOrderRate">单价</th>
-                <th v-if="hasOrderAmount">金额</th>
-              </tr>
-            </thead>
-            <tbody>
+          <DataViewTable v-if="order" class="sales-customer-table" :headers="['货品', '已发／订货', focusedPending ? '待发剩余' : null, '交期', '客户订单行／交货批号', !focusingBatch ? '状态' : null, hasOrderRate ? '单价' : null, hasOrderAmount ? '金额' : null]">
               <tr v-for="line in visibleOrderLines" :key="line.key" :class="{ 'is-selected': !focusingBatch && focusedOrderLine?.key === line.key }">
                 <td>{{ itemLabel(line.item) || line.item.item_name || '—' }}</td>
                 <td>{{ fmtNumber(line.shipped, 3) }} / {{ fmtNumber(line.planned, 3) }} {{ sayUom(line.item.uom) }}</td>
                 <td v-if="focusedPending">{{ fmtNumber(line.remaining, 3) }} {{ sayUom(line.item.uom) }}</td>
                 <td>{{ line.due || '未定' }}</td>
                 <td>{{ [line.item.bizhub_customer_order_line, line.item.bizhub_customer_delivery_batch].filter(Boolean).join(' / ') || '—' }}</td>
-                <td v-if="!focusingBatch"><UiTag :meaning="orderLineTag(line).meaning" quiet>{{ orderLineTag(line).label }}</UiTag></td>
+                <td v-if="!focusingBatch"><Badge :theme="tagTheme[orderLineTag(line).meaning]" variant="ghost">{{ orderLineTag(line).label }}</Badge></td>
                 <td v-if="hasOrderRate">{{ fmtMoney(line.item.rate) }}</td>
                 <td v-if="hasOrderAmount">{{ fmtMoney(line.item.amount) }}</td>
               </tr>
-            </tbody>
-          </table>
-          <table v-else class="sales-customer-table">
-            <thead><tr><th>货品</th><th>数量</th><th>单价</th><th>金额</th></tr></thead>
-            <tbody>
+          </DataViewTable>
+          <DataViewTable v-else class="sales-customer-table" :headers="['货品', '数量', '单价', '金额']">
               <tr v-for="item in doc.items" :key="item.name">
                 <td>{{ item.item_name }}</td><td>{{ fmtNumber(item.qty, 3) }} {{ sayUom(item.uom) }}</td>
                 <td>{{ fmtMoney(item.rate) }}</td><td>{{ fmtMoney(item.amount) }}</td>
               </tr>
-            </tbody>
-          </table>
+          </DataViewTable>
         </div>
         <div v-if="order && focusedOrderLine && (doc.items?.length || 0) > 1" class="sales-customer-toolbar">
-          <UiButton type="button" @click="showFullOrder = !showFullOrder">
+          <Button variant="outline" size="md" @click="showFullOrder = !showFullOrder">
             {{ showFullOrder ? '返回当前交货批次' : `查看整张原合同（共 ${doc.items.length} 批）` }}
-          </UiButton>
+          </Button>
         </div>
         <ReadBlock v-if="deliveryNames.length" :reads="fromDeliveries" label="发货明细" />
         <ReadBlock v-if="batchLines.length" :reads="batches" label="逐块明细">
           <h4>逐块明细</h4>
-          <table class="sales-customer-table">
-            <thead><tr><th>{{ OBJECT_PROFILE_LABELS.object }}</th><th>客户逐块发货编号</th><th>数量</th></tr></thead>
-            <tbody>
+          <DataViewTable class="sales-customer-table" :headers="[OBJECT_PROFILE_LABELS.object, '客户逐块发货编号', '数量']">
               <tr v-for="(item, index) in batchLines" :key="index">
                 <td>{{ item.batch_no ? batchNames.get(item.batch_no) || '—' : '—' }}</td><td>{{ item.bizhub_customer_shipment_no || '—' }}</td>
                 <td>{{ fmtNumber(item.qty, 3) }} {{ sayUom(item.uom) }}</td>
               </tr>
-            </tbody>
-          </table>
+          </DataViewTable>
         </ReadBlock>
         <div class="sales-customer-toolbar">
-          <UiButton v-if="doc.return_against" type="button" @click="emit('open', { doctype, name: doc.return_against })">查看原单</UiButton>
-          <UiButton v-for="(deliveryName, index) in deliveryNames" :key="deliveryName" type="button"
-            @click="emit('open', { doctype: 'Delivery Note', name: deliveryName })">查看关联发货{{ deliveryNames.length > 1 ? ` ${index + 1}` : '' }}</UiButton>
-          <UiButton v-if="writeReady && payment" type="button" @click="emit('write', { kind: 'relink', payment: name })">改挂收款</UiButton>
+          <Button v-if="doc.return_against" variant="outline" size="md" @click="emit('open', { doctype, name: doc.return_against })">查看原单</Button>
+          <Button v-for="(deliveryName, index) in deliveryNames" :key="deliveryName" variant="outline" size="md"
+            @click="emit('open', { doctype: 'Delivery Note', name: deliveryName })">查看关联发货{{ deliveryNames.length > 1 ? ` ${index + 1}` : '' }}</Button>
+          <Button v-if="writeReady && payment" variant="outline" size="md" @click="emit('write', { kind: 'relink', payment: name })">改挂收款</Button>
         </div>
         <ReadBlock v-if="links.length" :reads="related" label="关联销售单">
           <h4>已分配到销售单</h4>
           <ul>
             <li v-for="line in links" :key="line.reference_name">
-              <UiButton type="button" @click="emit('open', { doctype: 'Sales Invoice', name: line.reference_name })">
+              <Button variant="outline" size="md" @click="emit('open', { doctype: 'Sales Invoice', name: line.reference_name })">
                 {{ relatedByName.get(line.reference_name) ? invoiceLabel(relatedByName.get(line.reference_name)!) : '查看关联销售单' }}
-              </UiButton>
+              </Button>
               {{ rowAmount(line) }}
-              <UiButton v-if="writeReady && payment" type="button" @click="emit('write', { kind: 'unlink', payment: name, invoice: line.reference_name })">撤挂收款</UiButton>
+              <Button v-if="writeReady && payment" variant="outline" size="md" @click="emit('write', { kind: 'unlink', payment: name, invoice: line.reference_name })">撤挂收款</Button>
             </li>
           </ul>
         </ReadBlock>
         <ReadBlock v-if="delivery" :reads="billedIn" label="关联销售单">
           <div v-if="callRows(billedIn.data).length" class="sales-customer-toolbar">
-            <UiButton v-for="row in callRows(billedIn.data)" :key="row.name" type="button" @click="emit('open', { doctype: 'Sales Invoice', name: row.name })">{{ invoiceLabel(row) }}</UiButton>
+            <Button v-for="row in callRows(billedIn.data)" :key="row.name" variant="outline" size="md" @click="emit('open', { doctype: 'Sales Invoice', name: row.name })">{{ invoiceLabel(row) }}</Button>
           </div>
         </ReadBlock>
         <template v-if="sale">
           <ReadBlock :reads="receipts" label="关联收款">
             <ul v-if="callRows(receipts.data).length">
               <li v-for="row in callRows(receipts.data)" :key="row.name">
-                <UiButton type="button" @click="emit('open', { doctype: 'Payment Entry', name: row.name })">{{ row.posting_date }} · 收款 {{ fmtMoney(row.paid_amount) }}</UiButton>
+                <Button variant="outline" size="md" @click="emit('open', { doctype: 'Payment Entry', name: row.name })">{{ row.posting_date }} · 收款 {{ fmtMoney(row.paid_amount) }}</Button>
                 <span v-for="line in row.references?.filter((item) => item.reference_name === name)" :key="line.reference_name"> {{ row.posting_date < doc.posting_date ? '不是新收款，用这笔以前退货或预收留下的钱抵' : '冲' }} {{ rowAmount(line) }}</span>
-                <UiButton v-if="writeReady" type="button" @click="emit('write', { kind: 'unlink', payment: row.name, invoice: name })">撤挂收款</UiButton>
+                <Button v-if="writeReady" variant="outline" size="md" @click="emit('write', { kind: 'unlink', payment: row.name, invoice: name })">撤挂收款</Button>
               </li>
             </ul>
           </ReadBlock>
           <ReadBlock :reads="vatLinks" label="关联增值税发票">
             <ul v-if="callRows(vatLinks.data).length">
               <li v-for="row in callRows(vatLinks.data)" :key="row.name">
-                <UiButton type="button" @click="emit('open', { doctype: 'VAT Invoice', name: row.name })">{{ row.posting_date }} · 开票 {{ fmtMoney(row.grand_total) }}</UiButton>
+                <Button variant="outline" size="md" @click="emit('open', { doctype: 'VAT Invoice', name: row.name })">{{ row.posting_date }} · 开票 {{ fmtMoney(row.grand_total) }}</Button>
               </li>
             </ul>
           </ReadBlock>

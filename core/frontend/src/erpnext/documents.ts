@@ -1,4 +1,5 @@
-import { computed, effectScope, getCurrentInstance, onMounted, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, effectScope, getCurrentInstance, onMounted, onScopeDispose, reactive, ref, shallowRef, watch, type Ref } from 'vue'
+import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { call, frappeRequest, useCall, useDoc, useList, type UseListOptions } from 'frappe-ui'
 import { ERPNEXT_WEB_ORIGIN, PUBLIC_SITE_HOSTNAME } from '@bizhub-desktop-profile/routes'
 import { SALES_DISPLAY_CONFIG, ATTACHMENT_TAG_CONFIG } from '@bizhub-desktop-profile/pageConfig'
@@ -10,7 +11,26 @@ import { displayBusinessNoteItems, sayDuty } from '@/utils/businessText'
 import { fmtMonthDay } from '@/utils/salesDisplay'
 import { erpnextBoot, erpnextSessionState, ensureErpnextSession } from './session'
 import { VIEW_CATALOG } from '@bizhub-desktop-profile/generated/viewCatalog'
-import type { ViewSourceValue } from '@/profileContract'
+import type { ViewSourceValue, ViewCatalogEntry } from '@/profileContract'
+
+// 官方提交直接返回单据。只有没拿到已提交的原单时才需要另查，不能让后一次查询抹掉回执。
+export function useDocumentSubmit<T extends { doctype: string; name: string; docstatus: number }>() {
+  const submit = useCall<T, { doc: object }>({
+    url: '/api/v2/method/frappe.client.submit', method: 'POST', immediate: false, refetch: false,
+  })
+  return async (doc: T) => {
+    const timer = setTimeout(() => submit.abort(), 30000)
+    try {
+      const receipt = await submit.submit({ doc })
+      if (receipt?.name && receipt.name === doc.name && receipt.doctype === doc.doctype && receipt.docstatus === 1) return { receipt }
+      return {}
+    } catch (failure) {
+      return { failure }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+}
 
 /** ERPNext 评论和待办属性里的结构化资料。 */
 export function markedJson(content: string, marker: RegExp): Record<string, any> | null {
@@ -41,6 +61,13 @@ export function useScopedRead<T>(scopeKey: () => string, create: () => T) {
     onCleanup(() => scope.stop())
   }, { immediate: true })
   return read
+}
+
+// 多页合读和带 docinfo、撤回动作的结果不适用 useCall 的 data 外壳，只在内存中合并。
+export function useCompositeRead<T>(fetcher: () => Promise<T>, key: string) {
+  const read = useReadResource({ key, fetcher, background: true, readOptions: { ttlMs: 0 } })
+  return reactive({ data: read.data, error: read.error, reload: read.refresh,
+    loading: computed(() => read.initialLoading.value || read.refreshing.value) })
 }
 
 export type ReportReply<T> = {
@@ -171,7 +198,7 @@ export function useReport<R = ReportReply<Record<string, unknown>>>(
       // ERPNext 自带这张报表拿筛选值和翻译后的词比，账号语言是中文就认不出“Incoming”而报错；只这一次请求按英文算。
       ...(report === 'Payment Period Based On Invoice Date' ? { _lang: 'en' } : {}),
     }),
-    ...rest,
+    cacheKey: ['report', report], ...rest,
     transform: (data) => {
       lastReply = data as ReportReply<unknown> | null
       // 预先生成的报表还没有结果：当作“还没读到”，页面不把它当成空表。
@@ -248,11 +275,12 @@ export const justMade = (creation?: string) => Boolean(creation) && Date.parse(s
 export const thisYear = () => Number(siteToday().slice(0, 4))
 export const sayDay = (date: string) => date ? (date.slice(0, 4) === String(thisYear()) ? fmtMonthDay(date) : date) : '未记录'
 
-// 日期写“月-日”，不是今年的才带年份。
-export function shortDate(value?: string | null) {
+// 按站点业务日短写。同一行跨年时两个日期都带年，免得把次年交期看成当年。
+export function shortDate(value?: unknown, paired?: unknown) {
   if (!value) return '—'
   const text = String(value).slice(0, 10)
-  return text.slice(0, 4) === String(thisYear()) ? text.slice(5) : text
+  const year = text.slice(0, 4)
+  return year === String(thisYear()) && (!paired || String(paired).slice(0, 4) === year) ? text.slice(5) : text
 }
 
 // ---- 给人看的说明、备注去杂字：全站只这一份（销售、采购、库存、生长、加工、公司动态、消息都调它） ----
@@ -281,7 +309,7 @@ export function sayDocNos(text: string, pattern: RegExp): string {
 const INTERNAL_REFS: [RegExp, string][] = [
   [/(?:旧入库事件|流水)（号[^）]*）\[[^\]]*\][，。]?/g, ''],
   [/(?:来源消息|微信消息|消息编号|消息号|入库凭证|记录|单号)\s*[:：]?\s*\d+\b(?![-./]\d)/g, ''],
-  // 光写“消息21218、21219”“图20844”的：句首的去掉，句中的说成“原消息”“原图”。日期、件数（“图 2026-…”“消息 3 条”）不算。
+  // 只写消息号或图片号的，句首去掉，句中说成“原消息”“原图”。日期、件数不算。
   [/(^|[，。（(]\s*)消息\s?\d+(?:\s?[、,，]\s?\d{4,}(?!\s*[\d年./-]))*(?!\s*[\d年./条天次个份-])[，,：:]?\s*/g, '$1'],
   [/原?消息\s?\d+(?:\s?[、,，]\s?\d{4,}(?!\s*[\d年./-]))*(?!\s*[\d年./条天次个份-])/g, '原消息'],
   [/(?<![原截])图片?\s?\d{4,6}(?:\s?[、,，和]\s?\d{4,6}(?!\s*[\d年./-]))*(?!\s*[\d年./-])/g, '原图'],
@@ -343,18 +371,66 @@ export function useEarliestYear(doctype: string, dateField = 'posting_date', fil
   })
 }
 
-export function ledgerYears(current: number, earliest: number | null, selected: number) {
-  const first = Math.min(earliest || current, selected)
-  const last = Math.max(current, selected)
-  return Array.from({ length: last - first + 1 }, (_, index) => last - index)
+// 流水按自然月分组。0 表示本月截至站点今天和前 11 个月，未办事项不使用期间筛选。
+export const rollingYear = 0
+export const periodLabel = (year: number) => year ? `${year} 年` : '近 12 个月'
+export const periodOptions = (years: number[]) => years.map(value => ({ value: String(value), label: periodLabel(value) }))
+export function ledgerMonth(offset: number, day = siteToday()) {
+  return new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1 + offset, 1)).toISOString().slice(0, 7)
+}
+export function yearRange(year: number, today = siteToday()): [string, string] {
+  return year ? [`${year}-01-01`, `${year}-12-31`] : [ledgerMonth(-11, today) + '-01', today]
+}
+// 只接受自然年的报表沿用原生取数，按所选期间读涉及的年份。两年都读完才出数，避免跨年漏半边。
+export function useAnnualReports<T>(view: string, source: string, year: Ref<number>, monthOf: (row: T) => string | undefined) {
+  const range = computed(() => yearRange(year.value))
+  const reads = useScopedRead(() => range.value.join(), () =>
+    [...new Set(range.value.map(day => Number(day.slice(0, 4))))].reverse().map(y =>
+      useViewSource<ReportReply<T>>(view, source, () => ({ year: y }), {
+        cacheKey: [view, source, erpnextBoot.value?.default_company, y], immediate: true,
+      })))
+  const data = computed(() => {
+    if (!reads.value?.every(read => read.data?.result)) return
+    const [from, to] = range.value
+    const result = reads.value.flatMap(read => read.data!.result!).filter(row => {
+      const month = monthOf(row)
+      return !month || (month >= from.slice(0, 7) && month <= to.slice(0, 7))
+    })
+    return { result }
+  })
+  return reactive({
+    data, loading: computed(() => !reads.value || reads.value.some(read => read.loading || read.preparing)),
+    error: computed(() => reads.value?.find(read => read.error)?.error),
+    reload: () => Promise.all((reads.value || []).map(read => read.reload())),
+  })
+}
+export function periodRows<T extends { posting_date: string }>(rows: T[], year: number) {
+  const [from, to] = yearRange(year)
+  return rows.filter(row => row.posting_date >= from && row.posting_date <= to)
+}
+export function ledgerMonths(year: number) {
+  const [start] = yearRange(year)
+  return Array.from({ length: 12 }, (_, index) => {
+    const value = ledgerMonth(index, start)
+    const month = Number(value.slice(5))
+    return { value, month, label: year ? `${month} 月` : value }
+  })
+}
+export function ledgerPeriod(rawYear?: unknown, rawMonth?: unknown, rawDay?: unknown) {
+  const first = (v: unknown) => String((Array.isArray(v) ? v[0] : v) ?? '').trim()
+  const chosen = /^\d{4}$/.test(first(rawYear)) ? Number(first(rawYear)) : rollingYear
+  const match = /^(?:(\d{4})-)?(0?[1-9]|1[0-2])$/.exec(first(rawMonth))
+  const month = match ? `${match[1] || chosen || thisYear()}-${match[2]!.padStart(2, '0')}` : ''
+  const target = month || first(rawDay).slice(0, 7)
+  const year = /^\d{4}-\d{2}$/.test(target) && !ledgerMonths(chosen).some(item => item.value === target)
+    ? Number(target.slice(0, 4)) : chosen
+  return { year, month }
 }
 
-/** “今年／去年／更早”三段年份滑块，只留有数据的段（earliest 还没读到时三段都给）。 */
-export function recentYearTabs(current: number, earliest: number | null) {
-  const tabs = [{ key: String(current), label: '今年' }]
-  if (earliest === null || earliest <= current - 1) tabs.push({ key: String(current - 1), label: '去年' })
-  if (earliest === null || earliest <= current - 2) tabs.push({ key: 'earlier', label: '更早' })
-  return tabs
+export function ledgerYears(current: number, earliest: number | null, selected: number) {
+  const first = Math.min(earliest || current, selected || current)
+  const last = Math.max(current, selected)
+  return [rollingYear, ...Array.from({ length: last - first + 1 }, (_, index) => last - index)]
 }
 
 // ---- ERPNext 自带单据状态的中文说法：全站只这一份，页面显示 status、docstatus 都走它 ----
@@ -395,11 +471,13 @@ const STATUS_WORDS: Record<string, string> = {
 }
 const DOCSTATUS_WORDS = ['草稿', '已提交', '已作废']
 
-/** 单据状态说成中文（ERPNext 自带的英文状态，或 docstatus 0/1/2）；本来就是中文或认不出的照原样。 */
-export function sayStatus(status?: string | number | null): string {
+/** 单据状态说成中文（ERPNext 自带的英文状态，或 docstatus 0/1/2）；本来就是中文或认不出的照原样。
+ * 收款付款 ERPNext 用同一批英文（Paid、Unpaid）：给了单据类型，销售这边说“收”，采购应付、报销这些说“付”。 */
+export function sayStatus(status?: string | number | null, doctype = 'Sales Invoice'): string {
   if (status === null || status === undefined || status === '') return ''
   if (typeof status === 'number') return DOCSTATUS_WORDS[status] || ''
-  return STATUS_WORDS[status] || status
+  const said = STATUS_WORDS[status] || status
+  return /paid/i.test(status) && doctype !== 'Sales Invoice' ? said.replace('已收清', '已付清').replace('收', '付') : said
 }
 
 /** 账号说成人（各页共用：待办派给谁、评论谁写的、单据谁记谁改）：读 ERPNext 用户的全名（读单、值班台这类服务账号的全名就是“读单”“值班台”）；自带管理员说“系统”。 */
@@ -448,11 +526,10 @@ export function useDocumentFiles(doctype: string, name?: string, view: DocumentF
   // 搬迁时把老系统的存档（legacy-….json）挂在单据上，那不是原图原件，各页都不列。
   const options = {
     ...base, fields: [...base.fields, 'thumbnail_url', 'content_hash', '_user_tags', 'folder'] as (keyof DocumentFile)[],
-    filters: { ...base.filters, is_folder: 0, file_name: ['not like', 'legacy-%.json'], file_url: ['not like', '%-source-file.json'] },
+    filters: { ...(doctype === 'File' && name ? { name, is_private: 1 } : base.filters), is_folder: 0, file_name: ['not like', 'legacy-%.json'], file_url: ['not like', '%-source-file.json'] },
   }
   return read<DocumentFile>(sourcePrefix ? {
     ...options, filters: { ...options.filters, bizhub_source_key: ['like', `${sourcePrefix}%`] },
-    cacheKey: [...options.cacheKey, sourcePrefix],
   } : options)
 }
 
@@ -749,10 +826,10 @@ export function useLinkedDocuments<T>(doctype: string, fields: (string | Record<
 // 为什么：方便分别按对公银行／票据资金链或增值税票链核对整年和各月购销，同时不漏掉尚未结算也未开票的在途新单，并把纯现金无票单隔离在「全部」档。
 export type LedgerChannel = '' | 'bank' | 'vat'
 
-export const LEDGER_CHANNEL_TABS: { key: LedgerChannel; label: string }[] = [
-  { key: '', label: '全部' },
-  { key: 'bank', label: '银行流水' },
-  { key: 'vat', label: '发票' },
+export const LEDGER_CHANNEL_TABS: { value: LedgerChannel; label: string }[] = [
+  { value: '', label: '全部' },
+  { value: 'bank', label: '银行流水' },
+  { value: 'vat', label: '发票' },
 ]
 
 export function normalizeLedgerChannel(raw: unknown): LedgerChannel {
@@ -1006,13 +1083,15 @@ function fillSourceValue(value: ViewSourceValue, values: Record<string, unknown>
 }
 
 /** 把登记的一条来源和页面当前条件，换成实际筛选。没给的可选条件整项不传，留给报表或列表自己的默认。 */
-function resolveViewSource(viewId: string, sourceId: string, params: Record<string, unknown> = {}) {
-  const source = VIEW_CATALOG.find((view) => view.view_id === viewId)?.sources?.find((item) => item.id === sourceId)
+function resolveViewSource(viewId: string | ViewCatalogEntry, sourceId: string, params: Record<string, unknown> = {}) {
+  const view = typeof viewId === 'string' ? VIEW_CATALOG.find(item => item.view_id === viewId) : viewId
+  const source = view?.sources?.find(item => item.id === sourceId)
   if (!source) throw new Error(`页面来源没登记：${viewId}.${sourceId}`)
   const variables: Record<string, unknown> = {
     $company: erpnextBoot.value?.default_company || '',
     $this_year: thisYear(),
     $today: siteToday(),
+    $month_start: siteToday().slice(0, 8) + '01',
     // 本人 ERPNext 账号（录入页“我的草稿”按建单人筛，事项 #220）；后端 view_catalog_router 同名同值。
     $user: erpnextBoot.value?.user || '',
   }
@@ -1031,6 +1110,11 @@ function resolveViewSource(viewId: string, sourceId: string, params: Record<stri
     } else if (!empty(raw)) {
       values[param.name] = param.type === 'int' ? Number(raw) : String(raw)
     }
+  }
+  if ('year' in values) {
+    const [start, end] = yearRange(Number(values.year))
+    variables['$param.year-start'] = start
+    variables['$param.year-end'] = end
   }
   const filters: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(source.filters)) {
@@ -1051,14 +1135,14 @@ export function hasViewSource(viewId: string, sourceId: string) {
 }
 
 /** 报表来源换成报表名和筛选。 */
-export function viewSourceCall(viewId: string, sourceId: string, params: Record<string, unknown> = {}) {
+export function viewSourceCall(viewId: string | ViewCatalogEntry, sourceId: string, params: Record<string, unknown> = {}) {
   const { source, filters } = resolveViewSource(viewId, sourceId, params)
   if (source.kind !== 'report') throw new Error(`这条来源不是报表：${viewId}.${sourceId}`)
   return { report: source.report_name, filters }
 }
 
 /** 单据列表来源换成 useList 的参数（单据、栏位、筛选、排序、条数）。 */
-export function viewListCall(viewId: string, sourceId: string, params: Record<string, unknown> = {}) {
+export function viewListCall(viewId: string | ViewCatalogEntry, sourceId: string, params: Record<string, unknown> = {}) {
   const { source, filters, orFilters } = resolveViewSource(viewId, sourceId, params)
   if (source.kind !== 'list') throw new Error(`这条来源不是单据列表：${viewId}.${sourceId}`)
   return { doctype: source.doctype, fields: source.fields, filters, orFilters, orderBy: source.order_by, groupBy: source.group_by, limit: source.limit }
@@ -1066,7 +1150,7 @@ export function viewListCall(viewId: string, sourceId: string, params: Record<st
 
 /** 按登记的来源读报表；缓存、预先生成、重读都沿用共用读报表入口。 */
 export function useViewSource<R>(
-  viewId: string,
+  viewId: string | ViewCatalogEntry,
   sourceId: string,
   params: () => Record<string, unknown> = () => ({}),
   options: Parameters<typeof useReport<R>>[2] = {},
@@ -1080,7 +1164,7 @@ export function useViewSource<R>(
 
 /** 同 useViewList，但等账本登录好了再读（桌面台账页的读法，同 useDesktopList）。 */
 export function useDesktopViewList<T>(
-  viewId: string,
+  viewId: string | ViewCatalogEntry,
   sourceId: string,
   params: Record<string, unknown>,
   cacheKey: UseListOptions<T>['cacheKey'],
@@ -1093,7 +1177,7 @@ export function useDesktopViewList<T>(
 
 /** 按登记的来源读单据列表；缓存、翻页、重读都沿用 frappe-ui 的 useList。 */
 export function useViewList<T>(
-  viewId: string,
+  viewId: string | ViewCatalogEntry,
   sourceId: string,
   params: () => Record<string, unknown> = () => ({}),
   options: Pick<UseListOptions<T>, 'cacheKey' | 'immediate' | 'refetch' | 'transform' | 'onSuccess' | 'start'> = {},
@@ -1104,4 +1188,12 @@ export function useViewList<T>(
     filters: () => viewListCall(viewId, sourceId, params()).filters,
     ...options,
   })
+}
+
+/** 月份下拉的选项：从 last 往前五年，正看着更早的那个月也列上。浏览器自带的月份框跟着系统语言走，中文页会露英文，不用它。 */
+export function monthOptions(last: string, selected: string) {
+  const [year, month] = last.split('-').map(Number) as [number, number]
+  const months = Array.from({ length: 60 }, (_, back) => new Date(Date.UTC(year, month - 1 - back, 1)).toISOString().slice(0, 7))
+  if (!months.includes(selected)) months.push(selected)
+  return months.map((value) => ({ value, label: `${value.slice(0, 4)} 年 ${Number(value.slice(5))} 月` }))
 }

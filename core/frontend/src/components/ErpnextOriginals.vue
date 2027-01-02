@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { call } from 'frappe-ui'
+import { Button, call, Select } from 'frappe-ui'
 import { ATTACHMENT_TAG_CONFIG } from '@bizhub-desktop-profile/pageConfig'
 import EvidenceViewer from '@bizhub-shared/components/EvidenceViewer.vue'
 import type { BusinessEvidenceItem } from '@bizhub-shared/types/business-detail'
 import ReadBlock from '../erpnext/ReadBlock.vue'
 import { writeReady } from '../erpnext/write/gate'
-import UiButton from './ui/UiButton.vue'
 import { privacyLocked } from '@/privacyMask'
 import { erpnextFileLoader, fileHref, fileTags, thumbHref, useOriginalEvidence, withAttachmentTitles, type useDocumentFiles, type DocumentFileView, type OriginalDocument } from '../erpnext/documents'
 
@@ -44,9 +43,7 @@ function openOriginal(i: number) {
 watch(privacyLocked, (locked) => {
   if (locked) index.value = null
 })
-async function changeTag(file: (typeof evidence.value)[number], event: Event) {
-  const select = event.target as HTMLSelectElement
-  const newTag = select.value
+async function changeTag(file: (typeof evidence.value)[number], newTag: string) {
   if (!newTag || newTag === file.tag) return
   saving.value = file.key
   saveError.value = ''
@@ -55,7 +52,6 @@ async function changeTag(file: (typeof evidence.value)[number], event: Event) {
     await Promise.all(originals.fileReads.value.filter(read => read.data?.some(row => row.name === file.key))
       .map(read => read.reload()))
   } catch {
-    select.value = file.tag || ''
     saveError.value = '附件标签没保存，请重试。'
   } finally {
     saving.value = ''
@@ -77,12 +73,8 @@ async function changeTag(file: (typeof evidence.value)[number], event: Event) {
             <img :src="file.previewSource" :alt="file.title" loading="lazy" decoding="async" />
           </button>
           <button v-else type="button" class="original-doc" data-sensitive="media" :title="privacyLocked ? '隐私模式已隐藏原件' : file.title" @click="openOriginal(i)">{{ file.title }}</button>
-          <select v-if="writeReady && !props.readonly" class="original-tag" aria-label="附件分类标签" :value="file.tag || ''"
-            :disabled="Boolean(saving)" @change="changeTag(file, $event)">
-            <option v-if="!file.tag" value="" disabled>分类</option>
-            <option v-else-if="!ATTACHMENT_TAG_CONFIG.options.includes(file.tag)" :value="file.tag">{{ file.tag }}</option>
-            <option v-for="tag in ATTACHMENT_TAG_CONFIG.options" :key="tag" :value="tag">{{ tag }}</option>
-          </select>
+          <Select v-if="writeReady && !props.readonly" size="xs" variant="outline" class="original-tag" aria-label="附件分类标签" :model-value="file.tag || null" placeholder="分类"
+            :options="[...(file.tag && !ATTACHMENT_TAG_CONFIG.options.includes(file.tag) ? [file.tag] : []), ...ATTACHMENT_TAG_CONFIG.options]" :disabled="Boolean(saving)" @update:model-value="changeTag(file, String($event || ''))" />
           <span v-else-if="file.tag" class="original-tag">{{ file.tag }}</span>
         </li>
       </ul>
@@ -91,8 +83,8 @@ async function changeTag(file: (typeof evidence.value)[number], event: Event) {
         :note="fallbackNote" :empty-text="emptyText" :show-empty="showEmpty" :images-only="imagesOnly" :readonly="props.readonly" />
       <p v-else-if="ready && (showEmpty || view === 'sales' || view === 'procurement')">{{ emptyText || '没有挂接原图或原件。' }}</p>
       <p v-if="saveError" role="alert">{{ saveError }}</p>
-      <UiButton v-for="read in originals.fileReads.value.filter((read) => Boolean(read.data?.length) && !read.error && read.hasNextPage)"
-        :key="originals.fileReads.value.indexOf(read)" :disabled="read.loading" @click="read.next()">加载更多原件</UiButton>
+      <Button v-for="read in originals.fileReads.value.filter((read) => Boolean(read.data?.length) && !read.error && read.hasNextPage)"
+        :key="originals.fileReads.value.indexOf(read)" variant="outline" size="md" :disabled="read.loading" @click="read.next()">加载更多原件</Button>
     </section>
   <EvidenceViewer v-if="index !== null && !privacyLocked" :visible="true" :items="evidence" :loader="erpnextFileLoader" :start-index="index"
     :title="evidence[index]?.previewSource ? '原图' : '原件'" @close="index = null" />
@@ -118,6 +110,6 @@ async function changeTag(file: (typeof evidence.value)[number], event: Event) {
 .original-doc:hover, .original-doc:focus-visible { border-color: var(--ds-link); }
 .originals-note { margin: 0 0 var(--ds-space-2); color: var(--ds-secondary); font-size: var(--ds-fs-tag); }
 .originals-privacy-note { margin: 0 0 var(--ds-space-2); color: var(--ds-muted); font-size: var(--ds-fs-caption); }
-.original-tag { display: block; max-width: 100%; margin-top: var(--ds-space-1); font: inherit; font-size: 0.75rem; }
-select.original-tag { border: 1px solid var(--ds-line); border-radius: var(--ds-radius); color: inherit; background: var(--ds-card-soft); }
+:deep(.original-tag) { margin-top: var(--ds-space-1); font-size: 0.75rem; }
+span.original-tag { display: block; }
 </style>

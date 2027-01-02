@@ -1,14 +1,13 @@
 <script setup lang="ts">
 // 改过什么（所有者 12-24 点头的样图）：谁、什么时候、把什么改成了什么，能撤回。最新那条的“撤回”一直在，别的鼠标移上去才出来。
 import { computed, ref } from 'vue'
-import { toast } from 'frappe-ui'
+import { Button, toast } from 'frappe-ui'
 import { publishPageWrite } from '../api'
 import { requestCardAction } from '../composables/useCardActions'
 import { currentUser } from '../erpnext/accounts'
 import { siteAgeSeconds, usePeople } from '../erpnext/documents'
 import { errorText } from '../components/connectors/connectors'
 import { isReactivePhoneSurface } from '../components/settings/settingsSurface'
-import UiButton from '../components/ui/UiButton.vue'
 import UiCard from '../components/ui/UiCard.vue'
 import type { Change } from '../components/customize/changeLog'
 import CustomizeRow from '../components/customize/CustomizeRow.vue'
@@ -48,15 +47,15 @@ async function takeBack(change: Change) {
   <UiCard class="customize-card" title="改过什么">
     <ul v-if="changes.length">
       <CustomizeRow v-for="change in changes" :key="change.id" :title="change.text" :note="`${name(change.who)}　${when(change.at)}`">
-        <UiButton v-if="!isReactivePhoneSurface() && change.back" class="change-back" :class="{ 'change-back--always': change.id === newest }" :disabled="Boolean(busy)" @click="takeBack(change)">
+        <Button v-if="!isReactivePhoneSurface() && change.back" variant="outline" size="md" class="change-back" :class="{ 'change-back--always': change.id === newest }" :disabled="Boolean(busy) || loading || failed" @click="takeBack(change)">
           {{ busy === change.id ? '正在撤回…' : '撤回' }}
-        </UiButton>
+        </Button>
       </CustomizeRow>
     </ul>
     <p v-else-if="loading" role="status">正在读取…</p>
-    <p v-else-if="failed" role="alert">改动记录没读到。<button type="button" @click="emit('retry')">再试一次</button></p>
-    <p v-else>还没改过。</p>
-    <UiButton v-if="more" class="change-more" variant="link" :disabled="loading" @click="emit('more')">再看更早的</UiButton>
+    <p v-if="failed" role="alert">改动记录没读到。<Button variant="ghost" size="xs" @click="emit('retry')">再试一次</Button></p>
+    <p v-else-if="!loading && !changes.length">还没改过。</p>
+    <Button v-if="more" variant="ghost" size="xs" class="change-more" :disabled="loading" @click="emit('more')">再看更早的</Button>
   </UiCard>
 </template>
 

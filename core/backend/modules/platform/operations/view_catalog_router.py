@@ -15,7 +15,7 @@ import logging
 import re
 import time
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -159,6 +159,11 @@ def _fill_source_value(value: Any, values: Mapping[str, Any], variables: Mapping
     return _SOURCE_PARAM_REF_RE.sub(lambda match: str(values[match.group(1)]), value)
 
 
+def ledger_start(today: date) -> date:
+    """流水默认本月及前 11 个自然月，未完事项和会计年度不用这个日期。"""
+    return date(today.year - int(today.month < 12), today.month % 12 + 1, 1)
+
+
 def resolve_view_source(
     view: Mapping[str, Any], source_id: str, params: Mapping[str, Any], *, company: str, user: str | None = None,
 ) -> dict[str, Any]:
@@ -183,7 +188,8 @@ def resolve_view_source(
     if user is None:
         actor = current_authenticated_actor() or ""
         user = actor.split(":", 1)[1] if actor.startswith("management:") else ""
-    variables = {"$company": company, "$this_year": today.year, "$today": today.date().isoformat(), "$user": user}
+    variables = {"$company": company, "$this_year": today.year, "$today": today.date().isoformat(),
+                 "$month_start": today.date().replace(day=1).isoformat(), "$user": user}
     values: dict[str, Any] = {}
     for name, param in declared.items():
         raw = params.get(name)
@@ -204,6 +210,10 @@ def resolve_view_source(
                 raise ValueError(f"还缺「{param.get('label') or name}」")
             continue
         values[name] = value
+    if "year" in values:
+        year = values["year"]
+        variables["$param.year-start"] = f"{year}-01-01" if year else ledger_start(today.date()).isoformat()
+        variables["$param.year-end"] = f"{year}-12-31" if year else variables["$today"]
     filters: dict[str, Any] = {}
     for key, value in (source.get("filters") or {}).items():
         filled = _fill_source_value(value, values, variables)
@@ -279,10 +289,15 @@ def _normalize_custom_view(raw: Any, index: int) -> dict[str, Any] | None:
         return None
     view_id = raw.get("view_id").strip() if isinstance(raw.get("view_id"), str) else ""
     route_path = raw.get("route_path").strip() if isinstance(raw.get("route_path"), str) else ""
-    if not view_id or not _is_valid_ext_route_path(route_path):
+    page = bool(re.fullmatch(r"/pages/[a-z][a-z0-9-]{0,63}", route_path))
+    if not view_id or not (page or _is_valid_ext_route_path(route_path)):
         return None
     raw_perms = raw.get("permissions", [])
+    if page and isinstance(raw_perms, str):
+        raw_perms = [raw_perms]
     if not isinstance(raw_perms, list) or any(not isinstance(p, str) or p.strip() not in KNOWN_PERMISSIONS for p in raw_perms):
+        return None
+    if page and (len(raw_perms) != 1 or not raw_perms[0].endswith(".read")):
         return None
     raw_sources = raw.get("sources", [])
     if not isinstance(raw_sources, list) or any(not isinstance(s, Mapping) for s in raw_sources):
@@ -331,6 +346,8 @@ def _normalize_custom_view(raw: Any, index: int) -> dict[str, Any] | None:
         "permissions": list(dict.fromkeys(p.strip() for p in raw_perms)),
         "sources": sources,
     }
+    if page:
+        entry.update(layout=raw.get("layout"), columns=deepcopy(raw.get("columns")))
     if not sources:
         entry["no_sources_reason"] = raw["no_sources_reason"].strip() if isinstance(raw.get("no_sources_reason"), str) and raw["no_sources_reason"].strip() else "企业定制专页"
     return entry

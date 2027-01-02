@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack, closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from fnmatch import fnmatchcase
@@ -66,6 +66,8 @@ class OfficeArchiveProfile:
     # 企业的起算日（ISO 日期）：这天以前的老记录只作历史，不比对、不问所有者。空＝不设。
     history_from: str = ""
     exclude_path_rules: tuple[str, ...] = ()
+    # 原件不在本机的老归档：每张照片的短指纹 → 整张指纹（算法见 photo_ends）。没有老归档的企业不用给。
+    photo_ends: Mapping[str, str] = field(default_factory=dict)
 
 
 def normalize_office_path(windows_path: str) -> str:
@@ -152,8 +154,57 @@ def archived_object(profile: OfficeArchiveProfile, digest: str) -> Path:
     return profile.root / "archive/objects/sha256" / digest[:2] / digest
 
 
+# 照片只看大小、开头、结尾就认得出收过没有，不整张搬，员工挪个文件夹不用重搬一遍（#5236）。比的是内容，不看名字、时间。
+# 一万四千份原件里，这三样都一样而内容不同的一组也没有。开头结尾缺一不可：同一张重新存过，后面一兆多可以一字不差。
+# 表格文档改一格再存，前后常常很像，不走这条。
+PHOTO_END = 32 * 1024
+
+
+def photo_ends(size: int, ends: bytes) -> str:
+    return hashlib.sha256(b"%d|" % size + ends).hexdigest()[:32]
+
+
+def _record_seen_photos(profile, state, legacy, source, transport, rows, moved, apply):
+    """收过的照片只记新位置，交回还要整张搬的：没对上、对上不止一张、没读到的都算。"""
+    asked = [row for row in rows if PureWindowsPath(row["windows_path"]).suffix.lower() in {".jpg", ".jpeg", ".png"} and int(row["size_bytes"]) > 2 * PHOTO_END]
+    seen = set()
+    for row, ends in transport.ends(source, asked, PHOTO_END) if asked else ():
+        if ends is None:
+            continue
+        size = int(row["size_bytes"])
+        found = {profile.photo_ends.get(key := photo_ends(size, ends))} - {None}
+        for digest, in state.execute("SELECT DISTINCT digest FROM occurrences WHERE size=?", (size,)).fetchall():
+            if (obj := archived_object(profile, digest)).is_file():
+                with obj.open("rb") as handle:
+                    head = handle.read(PHOTO_END)
+                    handle.seek(-PHOTO_END, os.SEEK_END)
+                    if photo_ends(obj.stat().st_size, head + handle.read()) == key:
+                        found.add(digest)
+        if len(found) != 1:
+            continue
+        digest, = found
+        obj, place = archived_object(profile, digest), profile.root / "archive/files" / source.code / transport.relative(row["windows_path"])
+        old = legacy.execute("SELECT object_path FROM office_archive_objects WHERE content_hash=?", (digest,)).fetchone()
+        if obj.is_file():
+            if apply:
+                transport.link(obj, place)
+        elif old:
+            place = old[0]
+        else:
+            continue
+        state.execute("INSERT OR REPLACE INTO occurrences VALUES (?,?,?,?,?,?)", (source.code, row["windows_path"], row["modified_at"], size, digest, str(place)))
+        state.commit()
+        seen.add(row["windows_path"])
+        if not old:
+            moved.append(dict(digest=digest, path=obj, archive_path=str(obj), source_code=source.code, label=source.label, windows_path=row["windows_path"]))
+    return [row for row in rows if row["windows_path"] not in seen]
+
+
 async def _process(items, state, profile, erp, apply, services, *, allow_baseline: bool = True):
-    from .office_archive_classification import _PHOTO_SUFFIXES, UNRELATED, WORKBOOK_SUFFIXES, apply_decision, blank_decision, classify, close_todo, file_photo, parse_cached_decision, summarize
+    from .office_archive_classification import (
+        _PHOTO_SUFFIXES, UNRELATED, WORKBOOK_SUFFIXES, _unread, apply_decision, blank_decision,
+        classify, close_todo, file_photo, parse_cached_decision, summarize,
+    )
 
     now_iso, results, work_items, pending = datetime.now(timezone.utc).isoformat(), [], [], {}
     verified_tables = [obj for wpath, digest in state.execute("SELECT windows_path, verified_digest FROM path_state WHERE verified_digest!=''")
@@ -186,8 +237,13 @@ async def _process(items, state, profile, erp, apply, services, *, allow_baselin
             work_items.append({**enriched, "_photo": True})
             continue
         cached = state.execute("SELECT decision, receipt FROM receipts WHERE digest=?", (item["digest"],)).fetchone()
-        if cached and not any(b in str(cached[1] or "") for b in ("原件未全读", "empty_document_text", "读取为空或失败")):
-            enriched["_cached"] = parse_cached_decision(cached[0])
+        if cached:
+            decision, receipt = parse_cached_decision(cached[0]), json.loads(cached[1])
+            # 旧回执没记读取状态。取图失败留下的空分类仍待核，第一次重投就重取，不猜提示语。
+            if "incomplete" not in receipt and receipt.get("retry_pending"):
+                receipt["incomplete"] = decision == blank_decision(item["digest"], "business_voucher_attachment", decision.evidence)
+            if not receipt.get("incomplete"):
+                enriched["_cached"] = decision
         if "_cached" not in enriched:
             pending.setdefault(item["digest"], enriched)
         work_items.append(enriched)
@@ -208,13 +264,16 @@ async def _process(items, state, profile, erp, apply, services, *, allow_baselin
         try:
             decision = None if item.get("_photo") else item.get("_cached") or decisions[item["digest"]]
             if decision:
-                if "summary" not in item:  # 沿用上次读出的结论，这里只为核单号重抽文字，扫描件抽不出不算读取失败
+                if "_cached" in item:  # 已读全的旧分类只为核单号重抽文字，扫描件抽不出不算读取失败
                     item["summary"] = {k: v for k, v in summarize(item).items() if k != "extract_failed"}
+                elif "summary" not in item:  # 同批同一指纹只读一次，别把取图失败覆盖成读过。
+                    item["summary"] = {**pending[item["digest"]]["summary"], "path": item["windows_path"]}
                 receipt = await apply_decision(erp, decision, item, profile, apply, services)
                 if receipt["status"] == "unrelated":
                     decision = blank_decision(item["digest"], "unrelated_private", UNRELATED)
                 state.execute("INSERT OR REPLACE INTO receipts VALUES (?,?,?)",
-                              (item["digest"], decision.model_dump_json(), json.dumps(receipt, ensure_ascii=False)))
+                              (item["digest"], decision.model_dump_json(),
+                               json.dumps({**receipt, "incomplete": bool(_unread(item))}, ensure_ascii=False)))
             else:
                 receipt = await file_photo(erp, item, profile, apply, services)
             if receipt["status"] == "unrelated":
@@ -311,6 +370,42 @@ async def run_office_archive_sync(profile, transport, erp, *, services, apply=Fa
             labels = {s.code: s.label for s in profile.sources}
             results = await record_verified_office_baseline(erp, state, profile, [
                 (src, labels.get(src, src), wpath, digest) for src, wpath, digest in state.execute("SELECT source, windows_path, digest FROM occurrences").fetchall()], apply=apply)
+
+            async def take(source, batch):
+                if not batch:
+                    return
+                with transport.fetch(source, batch) as files:
+                    work, occurrences = [], []
+                    for row, path in files:
+                        with path.open("rb") as handle:
+                            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+                        supplied_hash = row.get("sha256") or row.get("content_hash")
+                        if supplied_hash and digest != supplied_hash:
+                            raise ValueError("原件与清单指纹不符")
+                        if legacy.execute("SELECT 1 FROM office_archive_tombstones WHERE content_hash=? AND revoked_at IS NULL", (digest,)).fetchone():
+                            continue
+                        obj = archived_object(profile, digest)
+                        known = legacy.execute("SELECT 1 FROM office_archive_objects WHERE content_hash=?", (digest,)).fetchone()
+                        alias = profile.root / "archive/files" / source.code / transport.relative(row["windows_path"])
+                        # 照片和老归档里的指纹一样、原件在老归档盘上的，只记那边的位置，不再存一份：员工挪个文件夹就重存一遍，盘会撑满（#5236）。
+                        # 不收的目录里的原件已经删了，不算还在，照存。
+                        held = None if obj.is_file() or PureWindowsPath(row["windows_path"]).suffix.lower() not in _PHOTO_SUFFIXES else next((
+                            kept for kept, old_path in legacy.execute("SELECT o.object_path, f.windows_path FROM office_archive_objects o JOIN office_archive_files f"
+                                                                      " ON f.content_hash=o.content_hash WHERE o.content_hash=? AND f.is_deleted=0", (digest,))
+                            if kept != str(obj) and not match_excluded_office_path(old_path, profile.exclude_path_rules)), None)
+                        if apply and not held:
+                            transport.store(path, obj, digest)
+                            transport.link(obj, alias)
+                        occurrences.append((source.code, row["windows_path"], row["modified_at"], row["size_bytes"], digest, held or str(alias)))
+                        if not known:
+                            work.append(dict(digest=digest, path=obj if apply else path, archive_path=str(obj),
+                                             source_code=source.code, label=source.label, windows_path=row["windows_path"]))
+                    state.executemany("INSERT OR REPLACE INTO occurrences VALUES (?,?,?,?,?,?)", occurrences)
+                    state.commit()
+                    results.extend(await _process(work, state, profile, erp, apply, services))
+
+            # 每台的表格文档都收完，才轮到照片；照片随时能断，断了这一趟就收尾，剩下的下一趟接着（#5236）。
+            photos, moved = [], []
             for source in profile.sources:
                 retry, seen = [], set()
                 for digest, windows_path in state.execute("SELECT digest, windows_path FROM occurrences WHERE source=?", (source.code,)).fetchall():
@@ -354,41 +449,21 @@ async def run_office_archive_sync(profile, transport, erp, *, services, apply=Fa
                     elif not state.execute("SELECT 1 FROM occurrences WHERE source=? AND windows_path=? AND modified=? AND size=?",
                                            (source.code, row["windows_path"], row["modified_at"], row["size_bytes"])).fetchone():
                         fresh.append(row)
-                for batch in transport.batches(fresh):
-                    with transport.fetch(source, batch) as files:
-                        work, occurrences = [], []
-                        for row, path in files:
-                            with path.open("rb") as handle:
-                                digest = hashlib.file_digest(handle, "sha256").hexdigest()
-                            supplied_hash = row.get("sha256") or row.get("content_hash")
-                            if supplied_hash and digest != supplied_hash:
-                                raise ValueError("原件与清单指纹不符")
-                            if legacy.execute("SELECT 1 FROM office_archive_tombstones WHERE content_hash=? AND revoked_at IS NULL", (digest,)).fetchone():
-                                continue
-                            obj = archived_object(profile, digest)
-                            known = legacy.execute("SELECT 1 FROM office_archive_objects WHERE content_hash=?", (digest,)).fetchone()
-                            alias = profile.root / "archive/files" / source.code / transport.relative(row["windows_path"])
-                            # 照片和老归档里的指纹一样、原件在老归档盘上的，只记那边的位置，不再存一份：员工挪个文件夹就重存一遍，盘会撑满（#5236）。
-                            # 不收的目录里的原件已经删了，不算还在，照存。
-                            held = None if obj.is_file() or PureWindowsPath(row["windows_path"]).suffix.lower() not in _PHOTO_SUFFIXES else next((
-                                kept for kept, old_path in legacy.execute("SELECT o.object_path, f.windows_path FROM office_archive_objects o JOIN office_archive_files f"
-                                                                          " ON f.content_hash=o.content_hash WHERE o.content_hash=? AND f.is_deleted=0", (digest,))
-                                if kept != str(obj) and not match_excluded_office_path(old_path, profile.exclude_path_rules)), None)
-                            if apply and not held:
-                                transport.store(path, obj, digest)
-                                transport.link(obj, alias)
-                            occurrences.append((source.code, row["windows_path"], row["modified_at"], row["size_bytes"], digest, held or str(alias)))
-                            if not known:
-                                work.append(dict(digest=digest, path=obj if apply else path, archive_path=str(obj),
-                                                 source_code=source.code, label=source.label, windows_path=row["windows_path"]))
-                        state.executemany("INSERT OR REPLACE INTO occurrences VALUES (?,?,?,?,?,?)", occurrences)
-                        state.commit()
-                        results.extend(await _process(work, state, profile, erp, apply, services))
+                batches = transport.batches(fresh, lambda rows, source=source: _record_seen_photos(profile, state, legacy, source, transport, rows, moved, apply))
+                await take(source, next(batches))
+                photos.append((source, batches))
                 await todo(erp, ["office-sync:offline:" + source.code], "", close="设备恢复同步了", apply=apply)
                 state.execute("INSERT OR REPLACE INTO heartbeat VALUES (?,?)", (source.code, date.today().isoformat()))
                 state.commit()
                 results.append({"source": source.code, "status": "synced", "changed": len(fresh), "limit_mb": transport.max_file_bytes >> 20,
                                 "too_large": [f"{source.label}的 {PureWindowsPath(row['windows_path']).name}（{int(row['size_bytes']) >> 20} MB）" for row in transport.too_large]})
+            try:
+                for source, batches in photos:
+                    for batch in batches:
+                        await take(source, batch)
+            except (SourceOffline, TimeoutError) as why:  # 断线照旧算出错；只是到了时限不算
+                results.append({"status": "batch_failed" if isinstance(why, SourceOffline) else "photos_next_time", "error": str(why)})
+            results.extend(await _process(moved, state, profile, erp, apply, services))
             if apply:
                 try:
                     from .archive_search_service import refresh_archive_search_index
@@ -452,8 +527,8 @@ class FolderInboxTransport:
         self.state_db.parent.mkdir(parents=True, exist_ok=True)
         batch_dir = self.drop_root / f"drop-{uuid.uuid4().hex[:12]}"
         batch_dir.mkdir(parents=True, exist_ok=True)
+        work, results = [], []
         try:
-            work = []
             for idx, (raw_name, content) in enumerate(files):
                 clean_rel = "/".join(p for p in Path(str(raw_name or f"file-{idx}")).parts if p not in ("", ".", "..", "/"))
                 slot_dir = batch_dir / f"{idx:03d}"
@@ -470,8 +545,17 @@ class FolderInboxTransport:
                 return []
             with closing(sqlite3.connect(self.state_db)) as state:
                 _state_schema(state)
-                return await _process(work, state, profile, erp, True, services, allow_baseline=False)
+                results = await _process(work, state, profile, erp, True, services, allow_baseline=False)
+                return results
         finally:
+            # 失败件可能只剩这一份，不能随同批成功件清掉。
+            done = {row["digest"] for row in results if row.get("digest") and row["status"] != "item_failed"}
+            for item in work:
+                pending = self.drop_root / item["digest"]
+                if item["digest"] in done:
+                    pending.unlink(missing_ok=True)
+                elif item["path"].exists():
+                    item["path"].replace(pending)
             shutil.rmtree(batch_dir, ignore_errors=True)
 
 

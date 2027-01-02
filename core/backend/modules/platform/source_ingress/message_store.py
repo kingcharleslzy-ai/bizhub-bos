@@ -181,16 +181,16 @@ def closure_status(read_state: str | None, *, linked: bool, parsed_type: str | N
     """这条群消息办完没有（往来记录自带状态 Open／Linked／Closed）：全系统只在这一处判。
 
     为什么（所有者 12-17 事项 #356：“同一事实只准一处真判定”）：以前页面、巡检、展示摘要各按存下的副本再算一遍，
-    批次被替换后副本没人重算，已审结的消息一直报“群消息没读完”（12-07 20799/20826、#4210、12-17 21045 #4577 三次）。
+    批次被替换后副本没人重算，已审结的消息一直报“群消息没读完”。
     现在办没办完只看现读的事实：读单状态、挂单、最新一个没被替换的读单批次里本条成员的结案结果（``coverage``）、
     本条自己还开着的待审（``open_review``）。展示摘要里的正式结论（``formal``）只在已办完后分“已入账／不用记”。
     同包兄弟没办完不把本条拉回 Open（#4210）。被替换的批次天然不算（所有者 12-17：旧批次只在修改记录里留痕）。
     ``prior`` 是往来记录现存的状态，``ever_batched`` 是本条进没进过任何读单批次（含被替换的），只用来认批次制度以前的老消息。"""
     if read_state in _CLOSED_STATES:
         return "Closed"
-    # 本条已在 ERPNext 挂上业务单据就是已入账，同包别的消息没办完也不改（2026-12-11 20928 事故）。
+    # 本条已在 ERPNext 挂上业务单据就是已入账，同包别的消息没办完也不改。
     # 读坏了（技术隔离）但单据已写成挂上的也一样：值班台“读坏了”口按“已挂单”不派活，这里若还判“打开”，
-    # 就没人办、巡检一直报“没读完”（事项 #404：12-18 21072/21073 写成发货单后回读没对上被整批隔离）。
+    # 就没人办，巡检一直报“没读完”。
     # 隔离这件防线照旧记在读单状态和批次上，只是消息状态和值班台同一口径。
     if linked and (read_state in _DONE_STATES or read_state in _FAILED_STATES):
         return "Linked"
@@ -241,7 +241,7 @@ async def _open_review_ids(ids: Iterable[int]) -> set[int]:
     return found & set(ids)
 
 
-async def _latest_batches(ids: Iterable[int]) -> dict[int, tuple[Any, Any]]:
+async def _latest_batches(ids: Iterable[int], blobs: Iterable[str] = ()) -> dict[int, tuple[Any, Any]]:
     """每条消息最新进的那一个读单批次：消息号 →（本条成员, 批次）。被替换、取消的批次不算（只在修改记录里留痕）。"""
     from backend.modules.platform.agent_runtime.public import source_cluster_store
 
@@ -249,7 +249,7 @@ async def _latest_batches(ids: Iterable[int]) -> dict[int, tuple[Any, Any]]:
     for chunk in batched(sorted(set(ids)), 200):
         # 每条来源按批次新到旧排好，第一条就是它最新进的那一批。
         for member, batch in await source_cluster_store.source_history(
-                source_kind="wechat", source_ids=chunk, exclude_statuses=_RETIRED_BATCH_STATUSES):
+                source_kind="wechat", source_ids=chunk, exclude_statuses=_RETIRED_BATCH_STATUSES, blobs=blobs):
             if str(member.source_id).isdecimal():
                 latest.setdefault(int(member.source_id), (member, batch))
     return latest
@@ -871,18 +871,18 @@ def _channel_switch_enabled(channel: str, default: bool) -> bool:
 
 
 def mail_intake_configured() -> bool:
-    """收不收邮件：服务器点了邮箱名和起收时间就按点名的；通用版没点名时跟着账本“邮箱账户”页走，那一页打开了收信的就收。"""
+    """收不收邮件：服务器点了邮箱名和起收时间就按点名的；没点名、又配了收件账号的，跟着账本“邮箱账户”页走，那一页打开了收信的就收。"""
     from backend.config import settings
 
     named = any(item.strip() for item in str(settings.imap_intake_accounts or "").split(","))
-    return bool(settings.imap_intake_since.strip()) if named else settings.generic_runtime
+    return bool(settings.imap_intake_since.strip() if named else settings.erpnext_ingress_user)
 
 
 def wecom_archive_configured() -> bool:
-    """通用版收不收微信群（会话存档）：编号、密钥、私钥都有才算。有自己定时收件的那家（非通用档案）不走这条渠道。"""
+    """收不收微信群（会话存档）：收件账号、编号、密钥、私钥都有才算。服务器上另有定时收件的不配收件账号，不走这条渠道，免得一条收两遍。"""
     from backend.config import settings
 
-    return bool(settings.generic_runtime and settings.has_key("wecom_archive")
+    return bool(settings.erpnext_ingress_user and settings.has_key("wecom_archive")
                 and (settings.ledger_key("wecom_archive") or settings.wecom_archive_private_key_path))
 
 
@@ -1271,6 +1271,24 @@ async def comment_on_message(message: SourceMessage, text: str) -> None:
     """在这条群消息上记一句（同样文字记过就不再记）。第一行开头用固定字样：【读单】【读单出错】【撤回】。"""
     note = "<br>".join(escape(line) for line in str(text).splitlines())
     await apply_actions([{"op": "comment", "doctype": DOCTYPE, "name": message.name, "note": note}])
+
+
+def original_entry(message: SourceMessage, file: dict, attachments: list[dict]) -> dict | None:
+    """按收件时的登记找到原信上的 File。企微存档挂的是原图地址，文件名可能已变。"""
+    if media := message.source.get("media"):
+        return next((m for m in media if m["sha256"] == file["sha256"] and m["filename"] == file["filename"]), None)
+
+    from .wecom_archive_receiver import media_file_url, resolve_media_root
+
+    for index, entry in enumerate(message.media, 1):
+        if (entry.get("sha256") != file["sha256"] or entry.get("path") not in message.image_paths
+                or entry.get("integrity_status") == "mismatch" or not entry.get("bytes")):
+            continue
+        url = media_file_url(resolve_media_root(), entry["path"])
+        names = [row["name"] for row in attachments if url and row.get("file_url") == url]
+        if len(names) == 1:
+            return {**entry, "file": names[0], "index": index}
+    return None
 
 
 async def read_original(erp, parent: str, name: str, entry: dict) -> bytes:

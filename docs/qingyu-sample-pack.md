@@ -33,6 +33,8 @@ office 60, charges 1, result 299; both sides 11,377; cash bridge
 
 ## Commands
 
+在国内网络用独立样板目录时，先请管理员核对宿主机的镜像站。比如指定 `--sample-root /srv/qy-sample`，安装器写入的是 `/srv/qy-sample/etc/docker/certs.d/`，宿主机的 Docker 仍读 `/etc/docker/certs.d/`。看到“从国内镜像站下载”的提示，也要以宿主机实际设置为准。下载慢可按[国内下载说明](install.md#国内下载慢或下不来)核对两个仓库的设置，保留宿主机已有配置，不要用样板目录覆盖。
+
 ```sh
 ./bizhubctl sample verify-pack --pack examples/qingyu-trading
 ./bizhubctl sample export-try-bundle --pack examples/qingyu-trading --output /tmp/qy-try
@@ -42,7 +44,7 @@ sudo ./bizhubctl sample init --pack examples/qingyu-trading --sample-root /srv/q
 
 `verify-pack` checks the manifest schema and every SHA-256, rejects extra or
 symlinked files, executable expressions, URLs, XML entities, active PDF
-elements, spreadsheet formulas, real-looking contacts and private markers, then
+elements, spreadsheet formulas and real-looking contacts, then
 replays all 30 days through an independent double-entry and stock model and
 compares each day with `expected/`.
 

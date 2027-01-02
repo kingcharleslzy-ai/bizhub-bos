@@ -21,6 +21,13 @@ from .erpnext_ledger import Ledger, identity_of
 from .ledger_documents import read_migrated_purchase_version
 
 
+async def _booked_together(erp, message) -> dict[tuple[str, str], dict[str, Any]]:
+    """这条消息经共用收货入口记的有效收货单和应付（来源键不带消息号，看单上登记的来源消息）。作废过的不在这里拦，由共用查重处问。"""
+    return {(doctype, row["name"]): {"doctype": doctype, "name": row["name"], "docstatus": 1, "posting_date": row["posting_date"]}
+            for doctype in ("Purchase Invoice", "Purchase Receipt") for row in await erp.list(doctype, fields=["name", "posting_date"], filters=[
+                ["docstatus", "=", 1], ["bizhub_source_message", "=", str(message)], ["bizhub_source_key", "like", "bos:fulfillment:%"]], live=True)}
+
+
 async def _purchase_dates(db, source):
     prefix = source_document_ref(PROCUREMENT_BATCH, source.kind, source.ref) + ":"
     ledger = Ledger.open()
@@ -31,6 +38,7 @@ async def _purchase_dates(db, source):
                 ["docstatus", "=", 1], ["bizhub_source_key", "like", prefix + "%"]], live=True)
             days.extend(row[day] for row in rows if row["bizhub_source_key"].startswith(prefix))
         if source.kind == "msg":
+            days.extend(row["posting_date"] for row in (await _booked_together(ledger.erp, source.ref)).values())
             prior = await read_migrated_purchase_version(ledger.erp, source.ref, require_version=True)
             if prior and prior[0]["docstatus"] == 1 and prior[1]["docstatus"] == 1:
                 days.append(prior[0]["business_date"])
@@ -43,8 +51,8 @@ async def read_native_purchase_source(db, *, doc_type, sources, payload=None):
     """按原消息认回 ERPNext 上已办的采购（含已撤销的），含搬迁时按老采购行登记的单据。
 
     为什么：12-05 起没声明原生来源读法的单据类型，读单新单在查重时一律回“缺少原生查法”，判成重复身份
-    转人工；采购单没声明，群里读出的每一笔采购都被拦下（20696 1000 克铂新料，#3668）。
-    查法和写入方一致：本类来源键前缀（``plan_direct_purchase``）加搬迁单的来源消息号。
+    转人工；采购单没声明，群里读出的每一笔采购都被拦下。
+    三种都认：共用收货入口记的（看来源消息号），早先按本类来源键前缀记的，搬迁单。
     """
     ledger = Ledger.open()
     try:
@@ -60,6 +68,7 @@ async def read_native_purchase_source(db, *, doc_type, sources, payload=None):
                              for row in rows if str(row.get("bizhub_source_key") or "").startswith(prefix))
             if source.kind != "msg":
                 continue
+            found.update(await _booked_together(ledger.erp, source.ref))
             for doctype in ("Purchase Invoice", "Purchase Receipt"):
                 rows = await ledger.erp.list(doctype, fields=["name", "docstatus", "bizhub_source_key", "posting_date"],
                     filters=[["docstatus", "in", [1, 2]], ["bizhub_source_message", "=", str(source.ref)],

@@ -81,6 +81,12 @@ export type ViewSource =
       limit: number
     })
 
+export type CustomerPage = {
+  layout: string
+  columns: { source: string; field: string; label: string; unit?: string; aggregate?: '最近一次' | '最早一次'; fieldtype?: string; options?: string }[]
+  sources: (ViewSource & { doctype: string; group: string; date: string; document?: string; status?: string; stages?: string[]; company_currency?: string })[]
+}
+
 export type ViewCatalogEntry = {
   view_id: string
   title: string
@@ -103,6 +109,7 @@ export type ViewCatalogEntry = {
   parent_view_id?: string
   datasets?: string[]
   sources?: ViewSource[]
+  page?: CustomerPage
 }
 
 export type ColumnFormat = 'int' | 'decimal2' | 'percent' | 'date' | 'month' | 'datetime' | 'text'

@@ -145,7 +145,9 @@ export function useHistoryTodos(options: { scopes: () => string[]; needle: () =>
     method: 'GET',
     params: () => {
       const needle = options.needle().trim()
-      const filters: unknown[][] = [['status', 'in', ['Closed', 'Cancelled']], ['bizhub_todo_key', 'is', 'set']]
+      // duty:desk: 是值班台自己记心跳的那条（一直是“已关”，暂停和离岗都读它，不能删），不是给人办的事，历史里不列。
+      const filters: unknown[][] = [['status', 'in', ['Closed', 'Cancelled']], ['bizhub_todo_key', 'is', 'set'],
+        ['bizhub_todo_key', 'not like', 'duty:desk:%']]
       const rule = options.rule()
       const shortKeyScope = Object.entries(pack().nativeAttention || {}).find(([, group]) => group.shortKeyRule === rule)?.[0]
       if (rule) filters.push(['bizhub_todo_key', 'like', shortKeyScope ? `${shortKeyScope}:%` : `%:${rule}:%`])
@@ -254,53 +256,77 @@ function dutyReviewKey(event: Record<string, unknown> | null): string {
   return ''
 }
 
+export function pendingReceipt(row: TodoRow) {
+  if (row.status !== 'Open' || !row.bizhub_todo_key.startsWith('wechat-review:pending:')) return
+  const review = markedJson(row.description || '', /data-bizhub-review="([^"]*)"/)
+  if (!review) return
+  try {
+    const data = JSON.parse(review.suggested_data_json)
+    if (data.risks?.length === 1 && data.risks[0].field === 'bank_account') {
+      const payment = data.editable_owner_command.payload
+      return { customer: payment.customer_code || payment.customer_name || payment.payer_name }
+    }
+  } catch { return }
+}
+
 export function reviewActionOf(item: AttentionItem) {
-  if (item.waiting && (item.actionKey || item.scope === 'expense-claim')) return { key: item.actionKey || nativeActionKey(item), skip: 'ignore_source' }
+  if (item.waiting && (item.actionKey || item.scope === 'expense-claim')) return { key: item.actionKey || nativeActionKey(item) }
   const event = item.rows[0] ? dutyEvent(item.rows[0]) : null
   const key = dutyReviewKey(event) || item.key
   const pending = /^(wechat|mail)-review:pending:(\d+)$/.exec(key)
   if (pending?.[1] === 'wechat') {
-    return { key: `review:wechat:${pending[2]}`, skip: 'ignore_source' }
+    return { key: `review:wechat:${pending[2]}` }
   }
   if (pending?.[1] === 'mail') {
     const review = markedJson(item.rows[0]?.description || '', /data-bizhub-review="([^"]*)"/)
     const id = sourceNumber(event?.source_id ?? review?.mail_message_id)
-    if (id) return { key: `review:mail:${id}:${pending[2]}`, skip: 'acknowledge' }
+    if (id) return { key: `review:mail:${id}:${pending[2]}` }
   }
   return null
 }
 
-export function nativeActionKey(item: AttentionItem, handoff = false): string {
+/** 没有原单、也没有别处来关的提醒：老板点了“结案”就由这一下关掉这一轮，转给记账员它也关不了（#5335）。
+ *  电脑和手机的“结案”按钮都看这里，待审、在问、关注、在记账员手上都给。
+ *  报销、退货案、库存复核、业务异常各有办结条件，不能加进来。 */
+export const ownerCloses = (item: AttentionItem) => /^(tax-fetch|office-sync:voucher-review):/.test(item.key)
+
+export function nativeActionKey(item: AttentionItem, handoff = false, closing = false): string {
   const registry = pack().nativeAttention
   const rule = registry?.[item.scope]
   if (item.scope === 'duty') return ''
   // 站点没配企业规则包（通用站开箱）：结案、转关注由后端按待办自己的分类认，能不能办由后端判；配了的照登记认。
   // 交给值班台那句话照旧直接留在待办下（通用站默认没开值班台，后端的交接口没有钥匙记）。
   if (!registry && handoff) return ''
-  if (registry && !rule?.rules?.[item.code] && rule?.shortKeyRule !== item.code) return ''
+  if (registry && !(closing && ownerCloses(item)) && !rule?.rules?.[item.code] && rule?.shortKeyRule !== item.code) return ''
   const kind = item.watched ? 'attention' : item.review ? 'review' : 'anomaly'
   return `${kind}:erpnext:${item.key}`
 }
 
 /** 停下来的一张单给点的人看的：缺什么、能改的几栏、账上没有的那家和那几件货。 */
 export interface ReviewEntry {
+  modified?: string
+  quick?: { action_id: 'apply_as_is' | 'ignore_source' | 'acknowledge'; label: string }[]
   reasons: string[]
   unknown: { label: string; name: string; name_path: string }[]
   /** 同一张单还包括哪几条消息（先发文字、后发照片的那张照片） */
   messages?: number[]
+  /** 只有对账卡带原件清单，没选原件时也是空清单。 */
+  originals?: string[]
   /** 没读成的那条：没有能改的栏，只能重读，或者自己记完点不入账 */
   read_failed?: boolean
   /** 只核对不记账的（对账单）：核过的点“归档”，没认出是哪一家的改好点“再核一遍”；员工报销点“批准”，todo 是挂着照片的那条待办 */
-  confirm?: '归档' | '再核一遍' | '批准' | null
+  confirm?: '归档' | '再核一遍' | '批准' | '按原样入账（另记）' | '核对改正后再办' | null
   todo?: string
   /** 认不出是什么，或者不归这里记的单：没有能入账的东西，看过就了结 */
   nothing_to_record?: boolean
   /** 消息撤回了、还在账上的单（类型、单号）：在卡上看、当场作废 */
   documents?: [string, string][]
-  fields: { path: string; label: string; value: string | number | null; type: LinkTarget | 'number' | 'date' | 'text' | 'select'; suggested?: string; code_path?: string; company?: string; options?: { value: string; label: string }[] }[]
+  /** 合计对不上时现成的两句填法：每格填多少，点一下先填好 */
+  answers?: Record<string, Record<string, number>> | null
+  fields: { sums?: 'part' | 'total'; path: string; label: string; value: string | number | null; type: LinkTarget | 'number' | 'date' | 'text' | 'select'; suggested?: string; code_path?: string; company?: string; options?: { value: string; label: string }[] }[]
 }
 export async function readReviewEntry(itemKey: string): Promise<ReviewEntry> {
-  return (await previewWorkItemAction({ item_key: itemKey, action_id: 'ignore_source' })).data.entry
+  return (await previewWorkItemAction({ item_key: itemKey, action_id: itemKey.startsWith('review:mail:') ? 'acknowledge' : 'ignore_source' })).data.entry
 }
 
 export function actionError(reason: any) {
@@ -310,15 +336,22 @@ export function actionError(reason: any) {
   return /[\u4e00-\u9fff]/.test(said) ? said : ''
 }
 
-export async function executeAttentionAction(itemKey: string, actionId: string, note?: string, edits?: Record<string, string | number | null>) {
+/** 答复记下了、这张还没入账、还有要人定的：不算没办成。问的变没变都是这句，页面不比（#5335）。 */
+export const STILL_ASKED = '还没入账，请看上面还要您定的。'
+
+export async function executeAttentionAction(itemKey: string, actionId: string, note?: string, edits?: Record<string, string | number | null>, modified?: string) {
   const action = { item_key: itemKey, action_id: actionId, note, edits }
-  const preview = await previewWorkItemAction(action)
+  const preview = await previewWorkItemAction({ ...action, expected_modified: modified })
   if (!preview.data?.preview_hash) throw new Error('处理预览未通过，请刷新后再试。')
   const applied = await applyWorkItemAction({ ...action, expected_preview_hash: preview.data.preview_hash })
   return applied.data
 }
 
 const MAIL_CLASS_LABELS: Record<string, string> = {
+  absent_from_two_complete_owner_scans: '连续两次完整巡检均未发现',
+  absent_from_targeted_owner_recheck: '单项复核未再发现',
+  claude_code: '助手',
+  codex: '助手',
   quality_reject: '拒收/扣重',
   po_order: 'PO订单',
   customer_statement: '客户对账来件',
@@ -362,6 +395,13 @@ function headline(text: string, fields: Record<string, string>): string {
   return /[\u4e00-\u9fff]/.test(head) ? head : '待核对'
 }
 
+/** 值班台转的关注，结论第一句就是“哪张表＋差什么”（值班手册第 21 条），拿它当标题。
+ * 规则名一类文件共用一个，两张表的标题会一模一样（#5370）。第一句太长的是旧写法，不拿来当标题。 */
+function watchTitle(watchReason: string): string {
+  const said = watchReason.startsWith('值班台：') ? readable(watchReason.slice(4)).split(/[。；\n]/)[0]!.trim() : ''
+  return said.length <= 40 ? said : ''
+}
+
 /** 说明里“名：值”一行一项的部分拆出来（对象、原因、品类、工作站编号……）；其余原样当说明。 */
 function isFieldLine(line: string): boolean {
   const index = line.indexOf('：')
@@ -394,7 +434,7 @@ function intakeReview(first: TodoRow) {
   const review = markedJson(first.description || '', /data-bizhub-review="([^"]*)"/)
   if (review && review.subject !== 'bizhub:submissions') {
     const name = first.status === 'Open' && recordTypeName(String(review.suggested_type || review.decision_type || ''), '')
-    return name ? { label: `${name}待核对`, reason: readable(reviewExplanation(review, 'decision_needed_zh').split('\n')[0]!) } : null
+    return name ? { label: `${name}待核对`, reason: '' } : null
   }
   if (!review) return null
   let fact: Record<string, unknown> = {}
@@ -406,7 +446,7 @@ function intakeReview(first: TodoRow) {
   }
 }
 
-function describe(first: TodoRow, scope: string, subject: string, kind: string, ruleLabel: string, asked = '') {
+function describe(first: TodoRow, scope: string, subject: string, kind: string, ruleLabel: string, asked = '', watchReason = '') {
   const event = dutyEvent(first)
   // 网页投来的不是群消息：标题直接写要他定的那句，还没问出来的才写是件什么事（#5279）。
   const posted = event?.event_kind === 'wechat_review' && event.scope === 'bizhub:submissions'
@@ -435,7 +475,10 @@ function describe(first: TodoRow, scope: string, subject: string, kind: string, 
   if (returnReason) fields['原因'] = returnReason
   const intake = intakeReview(first)
   // 退货案的第一行就写着“退货案　哪家”；照旧拿原因当标题，一排退货看不出谁的（#5043）。
-  const label = eventInfo?.[0] || intake?.label || ruleLabel || (returnReason ? text.split('\n')[0]!.trim() : headline(text, fields))
+  const label = watchTitle(watchReason) || eventInfo?.[0] || intake?.label
+    || (scope === 'office-sync' && fields['对象'] ? `${fields['对象']}待核对` : ruleLabel) || (returnReason ? text.split('\n')[0]!.trim() : headline(text, fields))
+  // 关注最晚等到哪天就是待办自带的到期日；建待办时账本自动填当天，不晚于出现那天的是没写。
+  if (watchReason && first.date && first.date > (first.bizhub_attention_since || first.creation).slice(0, 10)) fields['最晚等到'] = first.date
   // 说明的写法是“规则名：原因”，或几行“名：值”；原因优先取“原因”那一行，否则取第一行（去掉开头重复的规则名）
   // 和后面不是“名：值”的几行——“名：值”那几行在详情里一项一项列着，不再重复。
   const [head = '', ...rest] = text.split('\n')
@@ -443,7 +486,7 @@ function describe(first: TodoRow, scope: string, subject: string, kind: string, 
   const reason = fields['原因'] || [lead, ...rest.filter((line) => !isFieldLine(line))].filter(Boolean).join('\n') || head
   return {
     subject: fields['对象'] || (eventInfo || internalId ? '' : subject),
-    label, reason: intake?.reason || reason, fields, event, eventInfo,
+    label, reason: intake?.reason ?? reason, fields, event, eventInfo,
     returnDutyReady: kind === '待审' && Boolean(returnReason),
   }
 }
@@ -459,10 +502,10 @@ export function groupTodos(rows: TodoRow[]): AttentionItem[] {
     const { scope, code, subject } = parseTodoKey(key)
     const first = copies[0]!
     const kind = kindOf(copies, scope, code)
-    const shown = describe(first, scope, subject, kind, ruleOf(scope, code).label)
+    const watchReason = copies.map((copy) => copy.bizhub_watch_reason || '').find(Boolean) || ''
+    const shown = describe(first, scope, subject, kind, ruleOf(scope, code).label, '', watchReason)
     const { event, eventInfo, returnDutyReady } = shown
     const technical = String(event?.event_kind || '').endsWith('_technical_failure')
-    const watchReason = copies.map((copy) => copy.bizhub_watch_reason || '').find(Boolean) || ''
     return {
       key, scope, code,
       subject: shown.subject,
@@ -492,7 +535,7 @@ export function groupTodos(rows: TodoRow[]): AttentionItem[] {
 
 /** 挂的那张单据给人看哪几栏（按单据类型；ERPNext 原生栏位，名字用中文说法）。 */
 export const DOCUMENT_FIELDS: Record<string, [field: string, label: string][]> = {
-  'Supplier': [['supplier_name', '加工方']],
+  'Supplier': [['supplier_name', '名称']],
   get 'Production Run'(): [string, string][] {
     return [
       ['workstation', PRODUCTION_PAGE_CONFIG.stationId], ['run_no', '轮次'], ['crystal_system', '品类'], ['run_size', '大小'], ['status', '状态'],
@@ -517,6 +560,12 @@ export const DOCUMENT_FIELDS: Record<string, [field: string, label: string][]> =
 
 /** 原单详情卡在摘要栏之后补充显示的单头栏、子表标题，以及各子表单据类型的明细栏。税票号、运单号、客户订单号排在单头最后。 */
 export const DOCUMENT_DETAIL_FIELDS: Record<string, [field: string, label: string][]> = {
+  'Bin': [
+    ['item_code', '物料号'], ['warehouse', '仓库'], ['actual_qty', '实际数量'], ['planned_qty', '工单数量'], ['indented_qty', '物料需求数量'],
+    ['ordered_qty', '采购与委外数量'], ['reserved_qty', '销售预留数量'], ['reserved_qty_for_production', '生产预留数量'], ['reserved_qty_for_sub_contract', '外协预留数量'],
+    ['reserved_qty_for_production_plan', '生产计划预留数量'], ['projected_qty', '可用数量'], ['reserved_stock', '已预留库存'],
+    ['stock_uom', '单位'], ['company', '公司'], ['valuation_rate', '成本价'], ['stock_value', '库存金额'],
+  ],
   'Delivery Note': [
     ['payer_entity', '我方主体'], ['transporter_name', '承运方'], ['lr_date', '寄件日'], ['remarks', '备注'],
     ['items', '货品明细'], ['lr_no', '运单号'], ['po_no', '客户订单号'],
@@ -796,34 +845,20 @@ function relatedTodoKeys(item: AttentionItem) {
   return [...keys].sort()
 }
 
-/** 审核单上读单员亲写的说明：先看直接带的，再看读单建议、结果里的同名字段；还没补写就是空。 */
-function reviewExplanation(review: Record<string, any> | null, part = 'text_zh'): string {
-  const candidates = [review?.case_explanation, ...['suggested_data_json', 'final_data_json'].map((key) => {
-    const raw = review?.[key]
-    if (typeof raw !== 'string') return raw?.case_explanation
-    try { return JSON.parse(raw)?.case_explanation } catch { return null }
-  })]
-  return candidates.map((item) => String(item?.[part] || '').trim()).find(Boolean) || ''
-}
-
 export function useDutyReview(selection: () => AttentionItem | null) {
   const key = computed(() => {
     const item = selection()
     return item?.status === 'Open' && item.scope === 'duty' && item.rows[0] ? dutyReviewKey(dutyEvent(item.rows[0])) : ''
   })
-  const review = useScopedRead(() => key.value, () => key.value ? useList<Pick<TodoRow, 'bizhub_todo_key' | 'description' | 'reference_name'>>({
-    doctype: 'ToDo', fields: ['bizhub_todo_key', 'description', 'reference_name'],
+  const review = useScopedRead(() => key.value, () => key.value ? useList<Pick<TodoRow, 'bizhub_todo_key' | 'reference_name'>>({
+    doctype: 'ToDo', fields: ['bizhub_todo_key', 'reference_name'],
     filters: { bizhub_todo_key: key.value, status: 'Open' } as never,
     limit: 1, cacheKey: ['desktop-attention-duty-review', key.value],
   }) : null)
   return computed(() => {
     const row = review.value?.data?.[0]
     if (!row || row.bizhub_todo_key !== key.value) return null
-    const detail = markedJson(row.description || '', /data-bizhub-review="([^"]*)"/)
-    return {
-      reason: readable(reviewExplanation(detail) || String(detail?.notes || '')).trim(),
-      communication: row.reference_name,
-    }
+    return { communication: row.reference_name }
   })
 }
 
@@ -863,9 +898,7 @@ export function useAttentionTimeline(selection: () => AttentionItem | null, owne
         : duty ? String((duty.tag === 'ask' ? duty.meta.question : duty.tag === 'result' ? duty.meta.summary : '') || duty.text)
           : plainText(row.content)
       if (!label || !content || /BizHubReturnData:|data-bizhub-duty=/.test(content)) return []
-      const followUp = duty?.meta.follow_up_at
-      const text = [readable(content).trim(), typeof followUp === 'string'
-        ? `约定复核 ${readable(followUp.slice(0, 19))}` : ''].filter(Boolean).join('\n')
+      const text = readable(content).trim()
       return text ? [{ key: row.name, at: row.creation, label, text }] : []
     }).reverse()
   })
@@ -988,7 +1021,19 @@ export function linkedDocumentsOf(item: AttentionItem, relatedDocs: { doctype: s
     const doctype = NAMING_SERIES.find(([prefix]) => match[0].startsWith(prefix))?.[1]
     if (doctype) add(doctype, match[0])
   }
+  // 供应商这类档案没有单号可认，照说明里带的链接认。
+  for (const [, slug, name] of item.rows.map((row) => row.description || '').join('\n').matchAll(/href="\/app\/([a-z-]+)\/([^"#]+)"/g)) {
+    const doctype = Object.keys(DOCUMENT_LABELS).find((one) => one.toLowerCase().replace(/ /g, '-') === slug)
+    if (doctype) add(doctype, decodeURIComponent(name!))
+  }
   return found
+}
+
+/** 只差本人去点一下的那一步（填税局验证码、换钥匙）：待办说明里自带的本站链接摆成按钮，点哪条开哪家。
+ *  单据的链接走上面“涉及的原单据”，这里不管。 */
+export function ownStepOf(item: AttentionItem): { label: string; href: string } | null {
+  const found = item.status === 'Open' && /<a [^>]*href="(\/(?:api\/method|customize)\/[^"]+)"[^>]*>([^<]+)<\/a>/.exec(item.rows[0]?.description || '')
+  return found ? { href: found[1]!, label: found[2]! } : null
 }
 
 /** 同一份开着的待办在最近一次实质进展之后的领取次数，口径照值班台。 */
@@ -1012,12 +1057,13 @@ export function attentionTabOf(item: AttentionItem, work: DutyWork | undefined, 
   if (handledReview) return null
   if (asking) return withTodo ? 'todo' : null
   // 交开发的不管原来是不是关注都进异常，修好为止（和报表 Attention Board 的 tab_of 同一条；所有者 12-27）。
-  if (item.technical || work?.state === 'paused' || work?.state === 'dev') return 'anomaly'
+  if (item.technical || work?.state === 'dev') return 'anomaly'
+  if (work?.state === 'paused') return withTodo ? 'todo' : null // 停了手的等老板说一句（和报表 tab_of 同一条，#5313）
   if (work?.state === 'working') return withTodo ? 'duty' : null
   if (item.watched) return 'watch'
   if (item.review) return withTodo ? (item.waiting ? 'todo' : 'duty') : null
   // 老板自己交办、又改派给财务或收回自己办的，是等人办，不是异常（和报表 tab_of 同一条，#5043）。
-  if (item.scope === 'handover') return withTodo ? 'todo' : null
+  if (item.scope === 'handover' || item.scope === 'draft') return withTodo ? 'todo' : null
   return 'anomaly'
 }
 
@@ -1098,7 +1144,7 @@ interface BoardRow {
 }
 
 function boardItem(row: BoardRow): AttentionItem {
-  const shown = describe(row.rows[0]!, row.scope, row.subject, row.kind, row.rule_label, row.asking?.question)
+  const shown = describe(row.rows[0]!, row.scope, row.subject, row.kind, row.rule_label, row.asking?.question, row.watch_reason || '')
   return {
     key: row.key, scope: row.scope, code: row.code, subject: shown.subject, module: row.module, label: shown.label,
     kind: row.kind, watched: row.watched, dutyReady: row.duty_ready, review: row.review, waiting: row.waiting, watchReason: row.watch_reason || '',
@@ -1225,11 +1271,11 @@ export function useAttentionBoard(requireReference = false) {
     await open.reload()
   }
   // 报表读到上限时会带一句提示：那时空集合也不能证明没有人在等回复。
-  const complete = computed(() => ready.value && !open.error && !open.data?.message)
+  const complete = computed(() => ready.value && !open.data?.message)
   const deadline = (item: AttentionItem) => item.rows.find(row => row.name === askings.value.get(item.key)?.todo)?.date || ''
   const pending = computed(() => items.value.filter(item => tabOf(item) === 'todo')
     .sort((a, b) => (deadline(a) || '9999').localeCompare(deadline(b) || '9999')))
-  return { complete, pending, byMessage, deadline, open, owner, items, askings, dutyWorks, stallOf, ready, failures, tabOf, reload }
+  return { complete, get error() { return open.error }, pending, byMessage, deadline, open, owner, items, askings, dutyWorks, stallOf, ready, failures, tabOf, reload }
 }
 
 // 电脑壳共用的一份：导航角标（useNavBadges）和“异常和关注”工作台读同一份待办、评论和读单失败，用同一条分法，

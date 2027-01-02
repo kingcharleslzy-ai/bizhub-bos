@@ -1,4 +1,4 @@
-"""统一更正入口按 ERPNext 原生凭证号改库存凭证、盘点单、退货发货单（委外订单、收货单提示到原生页修订）。"""
+"""统一更正入口按 ERPNext 原生凭证号改库存凭证、盘点单（委外订单、收货单提示到原生页修订）。"""
 
 import json
 from decimal import Decimal, InvalidOperation
@@ -11,16 +11,9 @@ from backend.modules.platform.operations.public import (
 )
 
 _SUBCONTRACTING_TYPES = ("Subcontracting Order", "Subcontracting Receipt")
-_AMENDABLE_TYPES = ("Stock Entry", "Stock Reconciliation", "Delivery Note")
-_EDITABLE = {"Stock Entry": frozenset({"qty", "batch_no", "s_warehouse", "t_warehouse"})}
-_EDITABLE["Stock Reconciliation"] = _EDITABLE["Delivery Note"] = frozenset({"qty", "batch_no", "warehouse"})
+_AMENDABLE_TYPES = ("Stock Entry", "Stock Reconciliation")
+_EDITABLE = {"Stock Entry": frozenset({"qty", "batch_no", "s_warehouse", "t_warehouse"}), "Stock Reconciliation": frozenset({"qty", "batch_no", "warehouse"})}
 _ROW_FIELDS = sorted(frozenset().union(*_EDITABLE.values()))
-# 修订照账本自带的“修订”整张照抄，只有这几样不带：系统栏；批次包跟着原单作废，新单按批号重建；开票进度由重开的销售单回写；
-# 搬迁单的旧单号只留在最初那张上，两张都带，按旧单号就认不出唯一一张。
-_NOT_COPIED = frozenset({
-    "name", "owner", "creation", "modified", "modified_by", "docstatus", "idx", "parent", "parentfield", "parenttype", "doctype",
-    "amended_from", "bizhub_source_key", "bizhub_prior_name", "serial_and_batch_bundle", "current_serial_and_batch_bundle", "per_billed", "billed_amt",
-})
 _REMARKS_SOURCE = "统一更正入口"
 
 
@@ -50,10 +43,9 @@ async def _stock_document(erp, ref, *, doctype=None):
                     comments = await ledger.reconciliation_comments_latest_first(name)
                     return {**doc, "_bizhub_remarks": InventoryLedger.latest_reconciliation_remarks(comments, source=_REMARKS_SOURCE)}
                 # 库存写口记的单（…:move:）和整库搬迁带来的单（opening:…）都能在这里更正：写入那一步原生作废＋修订，
-                # 沿用原单的来源身份（搬迁单照搬迁的身份），挂着的销售单同一请求重开（11-29，片退货仓库更正查出）。
+                # 沿用原单的来源身份（搬迁单照搬迁的身份）。发货、退货连应收一起改，走 ``erpnext.document``。
                 if key.startswith((NAMESPACE + ":move:", "opening:")):
-                    if doctype != "Delivery Note" or doc.get("is_return"):
-                        return doc
+                    return doc
                 return None
             return None
 
@@ -89,7 +81,7 @@ def _row_updates(value, doctype, original_items):
         if "qty" in patch:
             try:
                 qty = Decimal(str(patch["qty"]))
-                minimum = qty >= 0 if doctype == "Stock Reconciliation" else qty < 0 if doctype == "Delivery Note" else qty > 0
+                minimum = qty >= 0 if doctype == "Stock Reconciliation" else qty > 0
                 if not qty.is_finite() or not minimum:
                     raise InvalidOperation
             except (ValueError, InvalidOperation):
@@ -99,34 +91,11 @@ def _row_updates(value, doctype, original_items):
     return updates
 
 
-def _copied(doc):
-    return {key: [_copied(row) for row in value] if isinstance(value, list) else value
-            for key, value in doc.items() if key not in _NOT_COPIED and not key.startswith("_")}
-
-
-def _replacement(doc, patch, updates):
-    """整张照抄，只换要改的栏。为什么：原来手写一份要抄哪些栏，名单外的重开就丢，运单号、操作员、原领料都这么丢过（#5265）。"""
-    result = {**_copied(doc), "posting_date": patch.get("posting_date", doc["posting_date"]), "set_posting_time": 1}
-    for old, row in zip(doc["items"], result["items"], strict=True):
-        if old.get("serial_and_batch_bundle") and not row.get("batch_no"):
-            raise BusinessEditError("凭证用了批次包，请在 ERPNext 原生页面修订")
-        row.update(updates.get(old["name"], {}))
-        if row.get("batch_no") or row.get("serial_no"):
-            row["use_serial_batch_fields"] = 1
-    return result
-
-
-async def _stock_plan(erp, doc, db, patch, *, reason, actor):
-    from backend.modules.inventory.public.erpnext import follow_deliveries
-    from backend.modules.sales_settlement.public import sales_money
-
-    from .policy import material_policy
-
+async def _stock_plan(ledger, doc, patch, *, reason, actor):
     doctype = doc["doctype"]
     if doctype in _SUBCONTRACTING_TYPES:
         label = "委外订单" if doctype == "Subcontracting Order" else "委外收货单"
         raise BusinessEditError(f"请在 ERPNext 原生{label} {doc['name']} 上修订")
-    ledger = InventoryLedger(erp=erp, settings=material_policy().shadow_settings())
     edits = (patch or {}).get("stock_items")
     updates = _row_updates(edits, doctype, doc["items"]) if edits is not None else {}
     stock_changed = patch is None or str(patch.get("posting_date", doc["posting_date"])) != str(doc["posting_date"]) or any(
@@ -140,44 +109,37 @@ async def _stock_plan(erp, doc, db, patch, *, reason, actor):
         if doctype == "Stock Reconciliation" and "remarks" in patch and not str(patch["remarks"] or "").strip():
             raise BusinessEditError("请填写盘点单的说明")
         if "remarks" not in patch or (patch["remarks"] or "") == _values(doc).get("remarks", ""):
-            return [], doc
-        actions = await ledger.stock_remarks_plan([doc], patch["remarks"], source=_REMARKS_SOURCE, actor=actor, reason=reason)
-        if doctype == "Stock Reconciliation":
-            return actions, {**doc, "_bizhub_remarks": patch["remarks"]}
-        return actions, {**doc, **(actions[0]["values"] if actions else {})}
+            return []
+        return await ledger.stock_remarks_plan([doc], patch["remarks"], source=_REMARKS_SOURCE, actor=actor, reason=reason)
 
     if doctype == "Stock Reconciliation":
         key = str(doc.get("bizhub_source_key") or "")
         if key and not key.startswith((NAMESPACE + ":move:", "opening:")):
             raise BusinessEditError("这张盘点单只支持在这里补说明；改数量或作废请回原录入入口办理")
 
-    missing = {row["serial_and_batch_bundle"] for row in doc["items"]
-               if row.get("serial_and_batch_bundle") and not row.get("batch_no")}
-    base_doc = doc
-    if patch is not None and doctype == "Stock Entry" and missing:
-        # A single batch can be carried into the native replacement as a batch number.
-        batches = await ledger.stock_batch_entries(missing)
-        if all(len(batches.get(name, ())) == 1 for name in missing):
-            items = [{**row, "batch_no": next(iter(batches[row["serial_and_batch_bundle"]]))}
-                     if row.get("serial_and_batch_bundle") in missing and not row.get("batch_no") else row
-                     for row in doc["items"]]
-            base_doc = {**doc, "items": items}
-    replacement = _replacement(base_doc, patch, updates) if patch is not None else None
-    stock_correction = None
-    if replacement is not None and doctype == "Stock Entry":
+    original = [(doctype, doc)]
+    if patch is None:
+        return [{"op": "change", "doctype": doctype, "name": doc["name"], "expected_modified": doc["modified"],
+                 "void": True, "note": reason}]
+
+    # 只算跨盘点、估值和来源所需的行。修订底稿和旧行映射由账本按原单版本生成。
+    missing = {row["serial_and_batch_bundle"] for row in doc["items"] if row.get("serial_and_batch_bundle") and not row.get("batch_no")}
+    batches = await ledger.stock_batch_entries(missing) if missing and doctype == "Stock Entry" else {}
+    replacement = {"posting_date": patch.get("posting_date", doc["posting_date"]), "posting_time": doc.get("posting_time"), "items": []}
+    for old in doc["items"]:
+        row = {key: old[key] for key in (*_ROW_FIELDS, "name", "item_code", "uom", "conversion_factor", "allow_zero_valuation_rate", "valuation_rate") if key in old}
+        if (bundle := old.get("serial_and_batch_bundle")) and not row.get("batch_no"):
+            if len(batches.get(bundle, ())) != 1:
+                raise BusinessEditError("凭证用了批次包，请在 ERPNext 原生页面修订")
+            row["batch_no"] = next(iter(batches[bundle]))
+        row.update(updates.get(old["name"], {}))
+        replacement["items"].append(row)
+    correction = None
+    if doctype == "Stock Entry":
         await ledger.check_stock_correction_after_reconciliation([doc], [replacement])
-        stock_correction = dict(remarks=patch.get("remarks", reason), source=_REMARKS_SOURCE, actor=actor)
-    with follow_deliveries(sales_money.delivery_follow(basis=reason, db=db)):
-        actions, submitted = await ledger.stock_revision_plan(
-            [(doctype, doc)], replacements=[(doctype, replacement)] if replacement is not None else [],
-            reason=reason, stock_correction=stock_correction)
-    if not submitted:
-        return actions, doc
-    after = submitted[0]["doc"]
-    if len(after["items"]) != len(doc["items"]):
-        raise BusinessEditError("修订后的明细行数与原库存凭证不一致，无法逐行核对")
-    return actions, {**doc, **after, "items": [{**row, "name": old["name"]}
-                                               for row, old in zip(after["items"], doc["items"], strict=True)]}
+        correction = dict(remarks=patch.get("remarks", reason), source=_REMARKS_SOURCE, actor=actor)
+    actions, _ = await ledger.stock_revision_plan(original, replacements=[(doctype, replacement)], reason=reason, stock_correction=correction)
+    return actions
 
 
 class StockRows:
@@ -217,13 +179,13 @@ async def _edit(db, ref, patch=None, *, reason, actor, plan_only=False):
     try:
         doc = await _stock_document(erp, _own_name(ref))
         if doc is None:
-            raise BusinessEditError("找不到这张有效的库存凭证（ERPNext）")
-        actions, _after = await _stock_plan(erp, doc, db, patch, reason=reason, actor=actor)
+            raise BusinessEditError("这里找不到这张有效的库存凭证；连应收应付一起记的发货、收货、退货，用 erpnext.document 改或作废")
+        ledger = InventoryLedger(erp=erp, settings=material_policy().shadow_settings())
+        actions = await _stock_plan(ledger, doc, patch, reason=reason, actor=actor)
         if plan_only:
             return not actions
         if actions:
-            await InventoryLedger(erp=erp, settings=material_policy().shadow_settings()).apply_stock_correction(
-                actions, preview=is_preview_only())
+            await ledger.apply_stock_correction(actions, preview=is_preview_only())
     except LedgerError as exc:
         raise BusinessEditError(str(exc)) from exc
     finally:

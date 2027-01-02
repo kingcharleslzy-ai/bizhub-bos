@@ -1,13 +1,14 @@
+import { clearReadState } from '@/clientState'
 import { computed, readonly, ref, watch } from 'vue'
 import { isBizHubDesktopShell } from '../productSurface'
 
 export type ClientFontSize = BizHubFontSize
 
-export const FONT_SIZE_OPTIONS: ReadonlyArray<{ key: ClientFontSize; label: string }> = [
-  { key: 'sm', label: '偏小' },
-  { key: 'md', label: '标准' },
-  { key: 'lg', label: '偏大' },
-  { key: 'xl', label: '超大' },
+export const FONT_SIZE_OPTIONS: ReadonlyArray<{ value: ClientFontSize; label: string }> = [
+  { value: 'sm', label: '偏小' },
+  { value: 'md', label: '标准' },
+  { value: 'lg', label: '偏大' },
+  { value: 'xl', label: '超大' },
 ]
 
 function normalizeFontSize(value: unknown): ClientFontSize {
@@ -176,6 +177,7 @@ async function switchDesktopAccount() {
   busy.value = true
   error.value = ''
   try {
+    await clearReadState(true)
     await desktopBridge.switchAccount()
   } catch {
     busy.value = false

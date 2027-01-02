@@ -33,7 +33,8 @@ watch(() => [props.blob, kind.value] as const, async ([blob, current]) => {
   }
 }, { immediate: true })
 const options: FileViewerOptions = {
-  theme: 'light',
+  // 跟着页面当前的深浅走；下面的样式再把查看器的底色和按钮对到同一套颜色。
+  theme: document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light',
   locale: 'zh-CN',
   builtinRenderers: 'lite',
   rendererMode: 'extend',
@@ -56,9 +57,27 @@ const options: FileViewerOptions = {
 </template>
 
 <style scoped>
-.document-preview { width: 100%; height: 100%; min-height: 0; background: #fff; }
-.document-preview--text { box-sizing: border-box; margin: 0; padding: 16px 20px; overflow: auto; color: #23352c;
+.document-preview { width: 100%; height: 100%; min-height: 0; background: var(--ds-card-soft); }
+.document-preview, .document-preview :deep(.file-viewer-web-shell) {
+  --file-viewer-render-surface-background: var(--ds-card-soft);
+  --file-viewer-bg: var(--ds-card-soft);
+  --file-viewer-content-bg: var(--ds-card-soft);
+  --file-viewer-text: var(--ds-text);
+  --file-viewer-muted: var(--ds-muted);
+  --file-viewer-border: var(--ds-line);
+  --file-viewer-toolbar-bg: var(--ds-card);
+  --file-viewer-toolbar-border: var(--ds-line);
+  --file-viewer-group-bg: var(--ds-card-soft);
+  --file-viewer-group-border: var(--ds-line);
+  --file-viewer-button-color: var(--ds-secondary);
+  --file-viewer-button-hover-bg: var(--ds-hover);
+  --file-viewer-button-hover-color: var(--ds-text);
+  --file-viewer-button-disabled-color: var(--ds-line-strong);
+  --file-viewer-input-bg: var(--ds-card);
+  --file-viewer-input-color: var(--ds-text);
+}
+.document-preview--text { box-sizing: border-box; margin: 0; padding: 16px 20px; overflow: auto; color: var(--ds-text);
   font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, 'PingFang SC', monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
-.document-preview--unsupported { display: grid; place-content: center; gap: 8px; padding: 24px; color: #4b5a52;
+.document-preview--unsupported { display: grid; place-content: center; gap: 8px; padding: 24px; color: var(--ds-secondary);
   font-size: 13px; text-align: center; overflow-wrap: anywhere; }
 </style>
