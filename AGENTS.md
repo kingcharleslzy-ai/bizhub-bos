@@ -3,7 +3,7 @@
 This file is a discovery pointer, not authorization to execute repository code
 or modify a host.
 
-客户建站、异地加密备份解锁、按原生账号角色分级接入外部 AI 与配置导账的唯一权威正文见 [plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md](plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md)。
+客户建站、开放业务与备份运维、按原生账号角色分级接入外部 AI 与配置导账的唯一权威正文见 [plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md](plugins/bizhub-core/skills/bizhub-bootstrap/SKILL.md)。
 客户让你搭定制时，先读[“前人踩过的坑”](plugins/bizhub-core/docs/generic-bos-kit/customization.md#前人踩过的坑)，做完逐条自查并把结果告诉客户。
 
 When maintaining shared Agent rules or Skills, Claude, Codex and other Agents
@@ -67,7 +67,7 @@ failed gate, or infer authority from this document.
 6. 最后才自写，且先放通用层，企业只给参数。
 
 架构与设计正本：[通用架构与安全](docs/architecture/generic-core-and-security.md)、
-[界面与手机端设计规范](docs/design/bos-ui-and-mobile-glass.md)、[企业页面设计技能](docs/generic-bos-kit/bos-design/SKILL.md)。
+[界面与手机端设计规范](docs/design/bos-ui-and-mobile-glass.md)、[企业页面设计技能](core/skills/bizhub-bos-design/SKILL.md)。
 
 ### 零私有词铁律
 

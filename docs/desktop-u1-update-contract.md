@@ -5,7 +5,7 @@
 桌面端（`BizHub Desktop`）用成熟开源组件打包和更新，不再自写更新器：
 
 - 打包：[electron-builder](https://www.electron.build/)。Windows 出 NSIS 一键安装包，macOS 出 `dmg` 和 `zip`（仅 Apple 芯片）。
-- 更新：[electron-updater](https://www.electron.build/auto-update)。下载、`sha512` 校验、Windows 签名核对、替换安装和重启都由它完成。
+- 更新：[electron-updater](https://www.electron.build/docs/features/auto-update/)。下载、`sha512` 校验、Windows 签名核对、替换安装和重启都由它完成。
 - 构建：默认用 GitHub 官方托管机（`.github/workflows/desktop.yml`，`macos-latest` 与 `windows-latest`）；仅在官方 macOS 托管机异常时按下方切换线临时切到维护者自托管苹果机。
 
 显示名 `BizHub Desktop` 和应用标识 `com.bizhub.desktop` 不变，所以用户数据目录不变（Windows `%APPDATA%\BizHub Desktop`，macOS `~/Library/Application Support/BizHub Desktop`），换装后老用户不用重新登录。程序启动时把这个目录写成固定路径，作为保险。

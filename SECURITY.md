@@ -2,15 +2,21 @@
 
 ## Supported version
 
-Only the newest tagged release is reviewed. Preview releases are implementation
-candidates: do not accept real customer data until the exact release has passed
-its clean Ubuntu installation, HTTPS/access, backup/restore, sensitive-data
-scan, and fresh-Agent forward-test gates.
+Only the latest fixed release (and recent maintained releases listed in
+`docs/install.md`) is supported. Do not deploy from moving branches or accept
+real customer data until the release has passed clean Ubuntu installation,
+HTTPS/access, backup/restore, sensitive-data scan, and checksum verification.
 
-BizHub's first security boundary is intentionally narrow: one company, one
-administrator, one instance. It does not claim RBAC, SSO, MFA, multi-tenancy,
-or a hardened public application port. Bind to an explicit private address or
-loopback behind HTTPS/Cloudflare access control.
+BizHub's security boundary is single-company, single-instance: one isolated
+ERPNext ledger and runtime per company. Multi-user accounts and role-based
+access control (RBAC) are enforced by ERPNext's native users, roles, role packs
+(such as owner/administrator, finance, order-entry, and read-only), and
+field-level `permlevel` locks (including `permlevel=1` protection on cost and
+gross-profit fields). External AI assistants and built-in workers use separate
+ERPNext accounts/API tokens or loopback-only OAuth2 authorization and inherit
+only their assigned ERPNext role boundaries. BizHub does not claim SSO, MFA,
+multi-tenancy, or a hardened public application port: bind to loopback or an
+explicit private address behind HTTPS or Cloudflare Tunnel access control.
 
 ## Reporting a vulnerability
 

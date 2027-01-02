@@ -5,8 +5,8 @@ isolated `bizhubctl sample init`, and the automated from-zero walkthrough
 (`scripts/qingyu_walkthrough.py`, running in `.github/workflows/release-e2e.yml`
 on release tags and manual dispatch) are verified against the pinned public
 images. The same script runs against a local disposable Ubuntu 24.04 host as
-fallback (differing only in `--url` and credentials; see
-[运维与灾备手册](operations.md#发布检查与样板公司走查的切换线)).
+fallback (differing only in `--url` and credentials, keeping shared runners untouched;
+destroy the disposable VM after verification).
 
 ## What it is
 

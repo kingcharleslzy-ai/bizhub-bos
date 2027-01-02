@@ -1,8 +1,7 @@
 # 必知 · BizHub BOS 通用架构与安全
 
 本文是「必知 · BizHub BOS」通用版的架构正本，写给实施人员、外部开发者和 AI 助手。
-内核与模块的拆分细节见[模块化架构](../modular-architecture.md)，通用产物身份见
-[Common artifact delivery](../common-artifact-delivery.md)，目标机操作见[运维手册](../operations.md)，
+目标机操作见[运维手册](../operations.md)，
 企业接入见[三件套总纲](../../plugins/bizhub-core/docs/generic-bos-kit/README.md)。本文只写总体形态和不让步的安全机制。
 
 ## 一、产品形态：一家公司一套
