@@ -1,9 +1,9 @@
 # Data and action contracts
 
-## Current v0.7 preview boundary
+## Current action and import boundary
 
-`v0.7.0-preview.1` deliberately stops carrying a second public batch-import
-implementation. Customer CSV, JSON, ERP, mail, or browser adapters stay outside
+Generic BOS does not carry a separate server-side batch-import implementation.
+Customer CSV, JSON, ERP, mail, or browser adapters stay outside
 the server and translate source evidence into the four typed common Owner
 actions exposed by the one MCP:
 
@@ -31,7 +31,8 @@ password). It exposes seven bounded installation, health, five-state
 mutations.
 
 Controlled ERPNext configuration, custom fields, print formats, and batch CSV
-imports run directly against Frappe `v16.61.0` native `POST /api/v2/mcp` (13
+imports run directly against Frappe `v16` (currently `v16.67.0` / ERPNext
+`v16.64.0`) native `POST /api/v2/mcp` (13
 built-in tools), REST v2, and `/api/method/upload_file` + `Data Import` once an
 administrator has explicitly opened business (`site_stage: "live"`); backup age
 never blocks these writes. Permissions rely
@@ -46,11 +47,10 @@ see
 
 ## Historical preview contracts
 
-The immutable `v0.5` and `v0.6` previews demonstrated external-identity
-reconcile, successor identity, aliases, and one atomic dependency-aware party
-bundle. Those tagged releases and their evidence remain available under
-[`docs/verification/`](verification/), but their separate
-`/api/imports/*` implementation is not an active endpoint in `v0.7`.
+The early `v0.5` and `v0.6` previews demonstrated external-identity reconcile,
+successor identity, aliases, and an atomic dependency-aware party bundle. Their
+separate `/api/imports/*` endpoints are no longer active, and historical preview
+records remain preserved in Git history.
 
 Reintroducing batch import, external mapping, or dependency bundles requires
 moving the customer-neutral contract into the canonical common source and

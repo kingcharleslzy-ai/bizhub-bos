@@ -10,7 +10,7 @@ items 2-4 below is covered by item 1.
    (full text: LICENSES/AGPL-3.0-or-later.txt), with an optional
    commercial license (see COMMERCIAL.md).
 
-   Covers, among others: `bizhubctl`, `deploy/`, `app/`, `desktop/`,
+   Covers, among others: `bizhubctl`, `deploy/`, `desktop/`,
    `mobile/`, `scripts/`, `tests/`, `.github/`, `docs/`, and the
    repository-root documents (`README.md`, `CHANGELOG.md`, `SECURITY.md`,
    `CONTRIBUTING.md`, `COMMERCIAL.md`, `llms.txt`).
@@ -46,8 +46,6 @@ items 2-4 below is covered by item 1.
 
    - `desktop/vendor/extract-zip-safe/` — BSD-2-Clause
      (desktop/vendor/extract-zip-safe/LICENSE)
-   - `docs/generic-bos-kit/bos-design/` — MIT
-     (docs/generic-bos-kit/bos-design/LICENSE)
    - `core/skills/bizhub-bos-design/` — MIT
      (core/skills/bizhub-bos-design/LICENSE)
    - `mobile/www/vendor/jsqr.js` — Apache-2.0 (LICENSES/Apache-2.0.txt)

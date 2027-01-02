@@ -1,6 +1,6 @@
 # 运维与灾备手册（Operations）
 
-所有运维命令均在已核验的 Ubuntu 24.04（x86_64）目标主机、固定版本检出目录内执行。`bizhubctl status` 与 `bizhubctl preflight` 为只读检查；其余变更命令均需 `root` 权限并自动获取 `/run/bizhubctl.lock` 互斥锁，需要审批令牌的操作必须传入精确审批字符串。
+所有运维命令均在已核验的 Ubuntu 22.04+ / Debian 12+（推荐 Ubuntu 24.04 x86_64）目标主机、固定版本检出目录内执行。`bizhubctl status` 与 `bizhubctl preflight` 为只读检查；其余变更命令均需 `root` 权限并自动获取 `/run/bizhubctl.lock` 互斥锁，需要审批令牌的操作必须传入精确审批字符串。
 
 ---
 
@@ -363,30 +363,3 @@ sudo ./bizhubctl custom rollback
 ### 3. 卸载（保留全部数据与备份）
 
 `bizhubctl uninstall` 仅停止并移除容器，完整保留 `/etc/bizhub`、`/var/lib/bizhub`、`/var/backups/bizhub` 与命名数据卷；永久销毁数据不在本命令行范围内，须由企业自行按档案留存制度另行决定。
-
----
-
-## 发布检查与样板公司走查的切换线
-
-本仓的公开检查默认全跑在 GitHub 托管机上：苹果桌面端检查由 `.github/workflows/desktop.yml` 的 `macos-latest` 承担；样板公司走查由 `.github/workflows/release-e2e.yml` 的 `sample-walkthrough` 作业承担（仅在发布标签推送或手动启动时运行，不拖慢日常拉取请求），从零安装 `examples/qingyu-trading` 后运行 `scripts/qingyu_walkthrough.py`，并将截图和对账结果上传为 `qingyu-sample-walkthrough` 附件。
-
-### 1. 什么时候切回自家机器、什么时候切回来
-
-以下两条满足任一条，由正在盯这次检查的人切回自家机器；GitHub 托管机恢复正常后立刻切回默认：
-
-- **排队超过 15 分钟**仍未分配到 GitHub 托管机；
-- **连续两次**因 GitHub 托管机本身故障（配额排队超时、宿主机中断等，非代码或依赖错误）失败。
-
-### 2. 怎么切、怎么核它真的切了
-
-- **苹果安装包检查（`desktop.yml`）**：切回自托管机执行 `gh variable set BIZHUB_MACOS_RUNNER --body self-hosted`，恢复后执行 `gh variable delete BIZHUB_MACOS_RUNNER`。外部 Fork 的拉取请求无论变量怎么设都只走 `macos-latest`。详细核验命令见 [桌面端更新合同](desktop-u1-update-contract.md#苹果构建退路与切换线)。
-- **样板公司走查（`release-e2e.yml`）**：`release-e2e.yml` 拒绝在共享常驻自托管机上安装，因此退路是在维护者本地一台**一次性空白 Ubuntu 24.04 虚拟机**上用同一份脚本走完，不另写第二份，只换地址和口令：
-  1. 开机前先确认宿主机留有足够空闲内存（不低于 4 GB，不挤占他人在跑任务）；
-  2. 在该一次性虚拟机内检出同一公开版本，校验 `scripts/verify_checksums.py`，按需安装 `fonts-wqy-zenhei` 与 Playwright，执行 `sudo ./bizhubctl sample init --pack examples/qingyu-trading --sample-root /srv/qy-sample --approve <plan_hash>`；
-  3. 用完全相同的 `scripts/qingyu_walkthrough.py` 指向该虚拟机入口运行（`bizhubctl sample init` 站点在 `bizhub-edge` 网络命名空间内指向 `http://127.0.0.1:8080`，已开放业务的测试站直接指向其网址），把生成的 `reconciliation.json` 和 `screenshots/` 留档核对；
-  4. 当天验收完即销毁该一次性虚拟机；GitHub 恢复后直接用 `gh workflow run release-e2e.yml --ref main` 切回 GitHub，并在运行记录中核对 `sample-walkthrough` 作业的 `runner_name` 为 `GitHub Actions ...` 且附件 `qingyu-sample-walkthrough` 已上传。
-
-### 3. 公开走查与本地走查的边界
-
-- **搬上 GitHub 的**：公开版本从零安装、青屿虚构样板公司（`examples/qingyu-trading`）完整财务与库存对账、合成样单直投幂等回读、电脑与手机页面截图（零真实密钥、零真实客户或单据、不连回任何内部主机）。
-- **留在本地一次性测试机的**：私有仓库尚未公开的候选分支走查、依赖真实大模型 API 钥匙的交互读单/问答走查、真实渠道联调，以及任何涉及真实企业账本的回放验证。

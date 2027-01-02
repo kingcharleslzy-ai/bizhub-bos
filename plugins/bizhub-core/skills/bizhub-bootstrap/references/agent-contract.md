@@ -68,11 +68,10 @@ and any pinned shared reference. A reference-only consumer updates its private
 plugin; it does not install another bootstrap or MCP. Do not update unrelated
 customers or invent a separate updater, hook, test or gate for this workflow.
 
-In `docs/generic-bos-kit/customization.md` of this plugin, everything above
-`## 实施时怎样判归属` is a copy of `core/docs/generic-bos-kit/customization.md`.
-Edit the `core/` file, copy it over, and before each release run
-`diff core/docs/generic-bos-kit/customization.md plugins/bizhub-core/docs/generic-bos-kit/customization.md`:
-no line may start with `<`.
+`plugins/bizhub-core/docs/generic-bos-kit/` is the sole public copy of the
+generic BOS kit (`README.md`, `customization.md`, `operations.md`), synced
+one-way from the private source's `docs/generic-bos-kit/` without keeping a
+second copy under `core/docs/generic-bos-kit/`.
 
 A commit, successful CI, installed version or fresh discovery process alone
 does not prove that a running conversation has read new instructions. Reload
