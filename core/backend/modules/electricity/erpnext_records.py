@@ -61,6 +61,9 @@ async def sync_snapshot(plan, result, *, apply):
     actions.append(batch)
     response = await ErpClient.from_settings().office_sync(actions, apply=apply, files=files)
     result["payables"] = await sync_bill_payables(preview_plan=None if apply else plan)
+    # 读数已落账，任一户月没开成也要让整趟同步报失败，包括没认出主体、没进入开单循环的户。
+    if result["payables"]["problems"]:
+        result.update(ok=False, status="import_failed")
     result.update(
         accounts_upserted=len(plan["companies"]) if apply else 0,
         duplicate_snapshot=response["status"] == "already_done",
@@ -146,11 +149,8 @@ async def sync_bill_payables(*, preview_plan):
         lines.append((key, month, entity, total, used, str(row.get("end_date") or "")[:10] or _month_end(month),
                       f"国网 {month} 电费（户号尾号 {tails.get(key) or '未知'}）" + (f"；{row['basis']}" if row.get("basis") else "")))
     if not lines:
-        return {"status": "nothing", "problems": problems}
+        return {"status": "blocked" if problems else "nothing", "problems": problems}
     suppliers = await client.list("Supplier", fields=["name"], filters=[["supplier_name", "=", params.power_supplier], ["disabled", "=", 0]])
-    if len(suppliers) != 1:
-        problems.append(f"主档里供电单位“{params.power_supplier}”有 {len(suppliers)} 家，不唯一，电费应付没开")
-        return {"status": "blocked", "problems": problems}
 
     # 每家每月各交一次：一个月卡住，不连累别的月份。
     docs, statuses, basis = {}, Counter(), "国网月账单（电费采集）"
@@ -162,6 +162,9 @@ async def sync_bill_payables(*, preview_plan):
             if same := next((bill for bill in mine if (round(float(bill["grand_total"]), 2), str(bill["posting_date"])) == (amount, day)), None):
                 statuses["already_done"] += 1
                 docs[source] = (live or same)["name"]
+                continue
+            if len(suppliers) != 1:
+                problems.append(f"{key} {month} 电费应付没开，主档里供电单位“{params.power_supplier}”有 {len(suppliers)} 家，不唯一")
                 continue
             if live:
                 rows = (await client.get(BILL, live["name"], live=True))["items"]
@@ -181,12 +184,12 @@ async def sync_bill_payables(*, preview_plan):
                 }, target=BILL, key=f"{source}~{len(mine)}" if mine else source, note=basis, message_id=None, day=day, masters=[], money=None, preview=preview))[BILL]
         except (LedgerError, LedgerUnavailable) as exc:
             # 电费读数已经记好，应付没开成不回滚读数：把原因原样带回同步结果，健康检查和值班看得到。
-            problems.append(f"{source} 电费应付没开成：{exc}")
+            problems.append(f"{key} {month} 电费应付没开成：{exc}")
             statuses["failed"] += 1
             continue
         statuses["preview" if preview else "applied"] += 1
         docs[source] = name
-    status = "failed" if set(statuses) == {"failed"} else "partial" if statuses["failed"] else (
+    status = ("blocked" if len(suppliers) != 1 else "partial" if docs else "failed") if problems else (
         next(iter(statuses)) if len(statuses) == 1 else "mixed")
     return {"status": status, "statuses": dict(statuses), "docs": docs, "problems": problems}
 

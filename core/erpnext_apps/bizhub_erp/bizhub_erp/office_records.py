@@ -83,8 +83,12 @@ def electricity_identity(account, kind, day):
     return "electricity:" + sha256(f"{account}\n{kind}\n{day}".encode()).hexdigest()
 
 
-def electricity_fields(group, row, *, key, collected_at):
+def electricity_fields(group, row, *, key, collected_at, current):
     fields = {target: row.get(original) for original, target in ELECTRICITY_FIELDS[group].items()}
+    if group == "summary" and current:
+        # 跨年后月表只给新年，账单补来的汇总缺日期，不能把上次抄表的实值和可读字段一起抹掉。
+        for field in ("summary_begin_date", "summary_end_date", "meter_read_time"):
+            fields[field] = fields[field] or current.get(field)
     if group == "bill":
         raw = json.loads(row.get("raw_json") or "{}")
         fields["bill_analysis_json"] = json.dumps({
@@ -139,7 +143,6 @@ def office_target(action, *, lock=False):
             )},
             "bizhub_source_key": key, "record_key": key, "record_kind": kind, "record_date": day,
             "source": "sgcc_95598",
-            **electricity_fields(group, action["row"], key=action["source"], collected_at=action["collected_at"]),
         }
         filters = {"record_key": key}
     elif doctype == "Note" and key.startswith("office-daily:msg:"):
@@ -173,6 +176,8 @@ def office_target(action, *, lock=False):
     if len(names) > 1:
         frappe.throw("办公同步找到多张现有单，须先核对来源")
     doc = frappe.get_doc(doctype, names[0], for_update=lock) if names else None
+    if doctype == ELECTRICITY:
+        values.update(electricity_fields(group, action["row"], key=action["source"], collected_at=action["collected_at"], current=doc))
     if doc:
         if not doc.get("bizhub_source_key"):
             frappe.throw("已存在人工录入的单据，须先核对")

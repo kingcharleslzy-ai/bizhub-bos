@@ -2633,11 +2633,9 @@ def _resolve_todo(action, *, execute=False):
 			or outcome not in ("watch", "restore", "close", "cancel") or (outcome != "restore" and not note)):
 		frappe.throw("需要待办编号、原记录版本和处理原因")
 	until = getdate(action["date"]) if outcome == "watch" and action.get("date") else None
-	if outcome == "watch" and (not until or until <= getdate(nowdate())):
-		frappe.throw("转为关注要写最晚等到哪天，而且得在今天以后")
 	ended = {"close": "Closed", "cancel": "Cancelled"}.get(outcome)
 	rows = frappe.db.get_values("ToDo", {"bizhub_todo_key": key, "status": "Open"},
-		["name", "modified", "bizhub_watch_reason", "_user_tags", "date"], as_dict=True, for_update=True, order_by="name")
+		["name", "modified", "bizhub_watch_reason", "_user_tags", "date", "bizhub_attention_since", "creation"], as_dict=True, for_update=True, order_by="name")
 	if ended and not rows:
 		# 同一笔重送：这几条就是上一次连着账一起关的（时间线上那句理由一样），不再办；是别人关的就停，免得账记两遍。
 		if action.get("require_open") and not set(expected) <= {row.reference_name for row in frappe.get_all("Comment",
@@ -2653,6 +2651,12 @@ def _resolve_todo(action, *, execute=False):
 	# 整组处理只给看得到这件事的人：列的副本里至少一份是当前账号按自带权限能读的，才连同同一来源键的其余副本一起办。
 	if not any(frappe.has_permission("ToDo", "read", doc=name) for name in expected):
 		frappe.throw("当前账号看不到这件待办，不能处理")
+	# 早上复核只撤了关注，原期限仍在。当天新建或重开的待办自带今天，不能当作续等。
+	if outcome == "watch":
+		today = getdate(nowdate())
+		if not until or until < today or (until == today and not all(
+				row.date == until and getdate(row.bizhub_attention_since or row.creation) < until for row in rows)):
+			frappe.throw("转为关注要写今天以后的日期，只有今天到期的原等待能放回今天")
 	watch_reason = note if outcome == "watch" else None
 
 	def decided_kind(row):
