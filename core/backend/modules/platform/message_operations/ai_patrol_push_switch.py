@@ -22,10 +22,11 @@ from backend.timeutils import utc_now
 
 STATE_VERSION = 2
 
-OUTBOUND_SWITCH_KEYS = ("runtime_alert_enabled", "daily_brief_push_enabled")
+# 主动外发开关（早晚报、告警、异常）已迁进 ERPNext Notification（#5517）；这里只管收件与插件开关。
+_RETIRED_OUTBOUND_KEYS = frozenset({"runtime_alert_enabled", "daily_brief_push_enabled", "wechat_push_enabled", "pwa_push_enabled"})
 INBOUND_SWITCH_KEYS = ("wecom_intake", "feishu_intake", "dingtalk_intake", "imap_intake", "wecom_archive_intake",
                        "office_folder_sync")
-SWITCH_KEYS = (*OUTBOUND_SWITCH_KEYS, *INBOUND_SWITCH_KEYS)
+SWITCH_KEYS = INBOUND_SWITCH_KEYS
 
 
 def _state_path() -> Path:
@@ -58,7 +59,7 @@ def _raw_state() -> dict[str, Any]:
 def load_ai_patrol_push_state() -> dict[str, Any]:
     data, state = _raw_state(), fresh_push_state()
     for k, v in data.items():
-        if k not in state and k not in ("updated_by", "updated_at", "version", "external_connectors"):
+        if k not in state and k not in _RETIRED_OUTBOUND_KEYS and k not in ("updated_by", "updated_at", "version", "external_connectors"):
             state[k] = v
     for k in SWITCH_KEYS:
         if isinstance(data.get(k), bool):

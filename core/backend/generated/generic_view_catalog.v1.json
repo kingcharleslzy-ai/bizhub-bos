@@ -1,5 +1,5 @@
 {
-  "catalog_version": "9b6950f514837f86",
+  "catalog_version": "9e50f1fd8626075e",
   "menu": {
     "name": "BizHub Menu",
     "rows": [
@@ -4416,13 +4416,15 @@
     {
       "aliases": [
         "推送记录",
+        "微信推送",
         "微信推送记录",
-        "早晚报",
+        "早报",
         "告警记录",
         "总监室",
+        "加一个人",
         "wechat pushes"
       ],
-      "description": "智能助手页的总监室：微信里问系统、主动发微信通不通；系统发到微信的早晚报、早上考勤、问你确认和告警，一件事一行（主、备微信合并），按天折叠，可按类型看。",
+      "description": "总管的主动发消息设置：早报、考勤条、有新异常、系统出故障、税局登录链接、客户来信及规则页单据提醒，发不发、几点发、发给谁（可按公司分）、上一次原文，以及谁在收、加一个人。",
       "discover": {
         "default_for": [],
         "searchable": true,
@@ -4432,29 +4434,21 @@
       "kind": "subview",
       "module": "platform.operations",
       "nav": null,
-      "no_sources_reason": "发到微信的推送记录和通不通，读系统推送记录，没有账本里的业务数字。",
+      "no_sources_reason": "改用 erp_call_method(\"bizhub_erp.customize.read_messages\") 按本人系统设置权限读主动发消息设置和收件人名单。",
       "params": [
         {
-          "aliases": {
-            "告警": "alert",
-            "早报": "brief",
-            "早晚报": "brief",
-            "晚报": "brief",
-            "确认": "confirm",
-            "考勤": "attendance",
-            "问你确认": "confirm"
-          },
           "applied_by_page": true,
           "in": "query",
-          "name": "type",
+          "name": "kind",
           "required": false,
-          "type": "enum",
-          "values": [
-            "brief",
-            "attendance",
-            "confirm",
-            "alert"
-          ]
+          "type": "string"
+        },
+        {
+          "applied_by_page": true,
+          "in": "query",
+          "name": "person",
+          "required": false,
+          "type": "string"
         }
       ],
       "parent_view_id": "operations.agents",
@@ -4465,7 +4459,8 @@
       "route": {
         "name": "agent-team",
         "query": {
-          "agent": "director"
+          "at": "push",
+          "open": "supervisor"
         }
       },
       "route_path": "/customize/assistants",
@@ -4473,7 +4468,7 @@
         "desktop": true,
         "web": true
       },
-      "title": "微信推送",
+      "title": "主动发消息",
       "view_id": "operations.wechat"
     },
     {

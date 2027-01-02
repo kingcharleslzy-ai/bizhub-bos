@@ -31,6 +31,7 @@ after_migrate = [
     "bizhub_erp.money_common.seed_company_basics",
     "bizhub_erp.stock_attention.link_metric_units",
     "bizhub_erp.assistants.prepare",
+    "bizhub_erp.outbound_notify.prepare",
 ]
 # 新装时 fixtures 在 after_install 之后才载入；本应用角色由 seed_missing_records 建好后再补报表角色。
 after_sync = [
@@ -42,6 +43,7 @@ after_sync = [
     "bizhub_erp.money_common.seed_company_basics",
     "bizhub_erp.stock_attention.link_metric_units",
     "bizhub_erp.assistants.prepare",
+    "bizhub_erp.outbound_notify.prepare",
 ]
 
 # 我们自己的栏位、会计维度、提醒进版本库；装应用或 migrate 时载入（Frappe 每次整条重写），ERPNext 升级不丢。
@@ -242,12 +244,12 @@ doc_events = {
     "Subcontracting Receipt": {"before_validate": "bizhub_erp.vat_split.plain_service",
                                "on_submit": "bizhub_erp.subcontract_attention.bill_good_pieces", "on_cancel": "bizhub_erp.subcontract_attention.cancel_good_piece_bills",
                                **dict.fromkeys(("before_submit", "before_cancel"), "bizhub_erp.subcontract_attention.reopen_finished")},
-    "Notification Log": {"after_insert": "bizhub_erp.ledger_apply.remind_from_notification"},
+    "Notification Log": {"after_insert": ["bizhub_erp.ledger_apply.remind_from_notification", "bizhub_erp.outbound_notify.deliver_from_log"]},
     # 发货单提交／作废、关闭、少发结清都经原生 set_status 落到订单 on_change：当场关掉已发完行的交期关注（所有者 12-07）。
     "Sales Order": {"before_validate": ["bizhub_erp.stock_attention.settle_unit_factor", "bizhub_erp.vat_split.carry"],
                     "on_change": "bizhub_erp.ledger_apply.sales_order_delivery_changed"},
     # on_update 同时覆盖插入和重开，在提交前核验编号、经办人和原生分类标签。
     "ToDo": {"validate": "bizhub_erp.native_attention.note_assigner",
-             "on_update": ["bizhub_erp.native_attention.tag_todo", "bizhub_erp.native_attention.hold_lent_bill"],
+             "on_update": ["bizhub_erp.native_attention.tag_todo", "bizhub_erp.native_attention.hold_lent_bill", "bizhub_erp.outbound_notify.notify_business_issue"],
              "on_trash": "bizhub_erp.native_attention.hold_lent_bill"},
 }

@@ -3,10 +3,9 @@
 谁属于这家企业，只问这家企业的 ERPNext 账号（``User``），按 ERPNext 登录本身认账号的同一套规则
 （邮箱；系统设置开了才认手机号、用户名）。部署配置只放这家企业的 Workspace 描述和签名钥匙。
 
-为什么（12-09 所有者：“通用登录登不进定制系统修过好几次了，要找到根本原因”）：8-26 起目录认的是
-服务器配置里手抄的一份账号哈希名单，和 ERPNext 账号是两份名单。11-29 登录全换成 ERPNext 后名单没跟着
-换，App 里输 ERPNext 邮箱就回“没找到企业”；回包里的 ERPNext 账号又写死成所有者一人来对上名单。
-找企业和登录认同一份账号，才不会再“登录认得、目录不认得”。
+为什么：旧目录依赖服务器配置里手工维护的账号哈希名单，与 ERPNext 账号各自独立，
+登录切到 ERPNext 后容易出现账号已存在却目录查不到的不一致。
+找企业和登录认同一份账号，才能避免“登录认得、目录不认得”。
 """
 
 from __future__ import annotations
@@ -158,7 +157,7 @@ def _configured_workspaces(config: dict[str, object]) -> list[dict[str, object]]
     """这家企业的 Workspace 描述（每个 ERPNext 账号都拿这一份）。
 
     老配置（8-26 起）没有 ``workspaces``，只有按账号哈希分的 ``accounts``；那份哈希名单已不再用来认人，
-    只从里面取出 Workspace 描述（各账号必须是同一份，否则报配置错）。退出条件：正式机配置改写成
+    只从里面取出 Workspace 描述（各账号必须是同一份，否则报配置错）。退出条件：站点配置改写成
     ``workspaces`` 后删掉这一支。"""
 
     if "workspaces" in config:

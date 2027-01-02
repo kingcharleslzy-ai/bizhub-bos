@@ -574,7 +574,7 @@ def _formal_return_fact_advice(template: dict[str, Any]) -> str:
     waybill = _template_field_value(template, "退货运单")
     if lifecycle == "已寄出":
         waybill_text = f"退货运单 {waybill} 已登记；" if waybill else ""
-        # 退货不另要复称（所有者 12-08）：到仓记了退货入库就自动推进，不再引导“签收后待复称”。
+        # 退货不另要复称：到仓记了退货入库就自动推进，不再引导“签收后待复称”。
         return f"{waybill_text}等退货实物到仓入库后自动推进。"
     if physical_mode in {"not_required", "不退实物"}:
         return (

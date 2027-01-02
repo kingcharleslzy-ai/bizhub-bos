@@ -4,11 +4,9 @@ import UiFold from '@/components/ui/UiFold.vue'
 import { computed, inject, onMounted, ref } from 'vue'
 import { Button, SettingsBody, SettingsHeader, SettingsRow, Switch, TabButtons } from 'frappe-ui'
 import { desktopNotificationBridge } from '@bizhub-shared/pwaNotifications'
-import NotificationSwitchPanel from '../company-operations/NotificationSwitchPanel.vue'
 import RemoteProbePanel from './RemoteProbePanel.vue'
 import { settingsShellKey } from '../../composables/settingsShell'
 import { useClientPreferences } from '../../composables/useClientPreferences'
-import { hasPermission } from '../../stores/auth'
 
 const props = defineProps<{ title: string; probeOpen?: boolean }>()
 const shell = inject(settingsShellKey)!
@@ -47,7 +45,6 @@ onMounted(() => {
     <SettingsRow title="系统通知" :description="supportsNotifications ? shell.notificationState.value.message : '当前设备不支持系统通知'">
       <Button v-if="supportsNotifications" variant="outline" size="md" @click="shell.openNotificationSettings">通知设置</Button>
     </SettingsRow>
-    <NotificationSwitchPanel v-if="hasPermission('messages.review') && !hasPermission('operations.read')" />
     <template v-if="isDesktop">
       <SettingsRow title="关闭窗口时">
         <fieldset class="preference-options" :disabled="disabled">

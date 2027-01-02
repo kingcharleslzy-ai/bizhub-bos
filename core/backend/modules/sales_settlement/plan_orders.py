@@ -91,7 +91,7 @@ async def plan_order_links(db, ledger: Ledger, lines, *, label: str) -> dict[int
                    and _num(row["bizhub_customer_delivery_batch"]) == num
                    and item and row["item_code"] == item["item_code"] and row["uom"] == item["uom"]]
         if len(matches) != 1 or plan["quantity"] <= 0:
-            # 所有者 2026-11-27 原话：“发货单肯定要有单号啊 而且还要有 num 号 如果没写 num 号 也可以根据重量 发货时间 反推出 num 号，实在不行就挂值班台问我。”
+            # 发货单须有单号与批次号（缺失时可按重量与时间反推），仍无法唯一识别时转值班台确认。
             why = f"订单号 {order_no or '缺失'}、NUM {num or '缺失'}，认不出唯一有效批次或实发重量待核对"
             output[index] = {"review": {"message": f"{why}，发货单先不挂订单行",
                 "points": [_batch_point(row, _left(row, own)) for row in open_rows]}}
@@ -102,8 +102,8 @@ async def plan_order_links(db, ledger: Ledger, lines, *, label: str) -> dict[int
         shipped = plan["quantity"]
         left = _left(row, own) - taken.get(detail, Decimal(0))
         profile = profiles.get(customer, {})
-        # 所有者 2026-06-26 原话：“可以多发50或少发50g ，如果超过这个数值就要报异常”。
-        # 12-06：客户档案勾了“多发按克算”才按克数，没勾按货品的超发允许量（百分比）。
+        # 超发/少发容差控制：超过客户允许偏差（默认可按克或按比例）时触发异常提醒。
+        # 客户档案勾了“多发按克算”才按克数，没勾按货品的超发允许量（百分比）。
         if not profile.get("bizhub_over_delivery_by_grams"):
             allowance = await _over_delivery_allowance(ledger, row["item_code"])
             limit = left * allowance / 100
@@ -127,7 +127,7 @@ async def plan_order_links(db, ledger: Ledger, lines, *, label: str) -> dict[int
 
     for detail, (index, row, tolerance) in selected.items():
         remaining = _left(row, own) - taken[detail]
-        # 所有者 2026-11-25 原话：“100 克”（少发容差，写在客户“少发容差（克）”栏）。
+        # 少发容差读取客户“少发容差（克）”栏（未超出容差时自动结清余量）。
         if 0 < remaining <= tolerance:
             planned = Decimal(str(row["qty"]))
             target = planned - remaining

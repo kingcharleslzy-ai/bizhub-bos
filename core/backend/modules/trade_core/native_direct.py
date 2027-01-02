@@ -232,7 +232,7 @@ async def draft(erp, request, *, target: str, company: str, party: str, day: str
         else:
             item = await erp.get("Item", line.item_code, live=True)
             units = {item["stock_uom"], *(row["uom"] for row in item.get("uoms") or [])}
-            # 斤和千克这种换算固定的，账本自带的表里有，直接折（所有者 12-27：“不应该是自动的吗”）；袋、箱各货不同，查不到才问。
+            # 斤和千克等固定换算直接查账本自带换算表自动折算；袋、箱因货品而异，查不到才问。
             # 折算数由扩展包 settle_unit_factor 一处填，这里只看查不查得到。
             unit = line.uom if line.uom and line.uom not in units and not await erp.read_method_get(
                 "erpnext.stock.doctype.item.item.get_uom_conv_factor", uom=line.uom, stock_uom=item["stock_uom"]) else ""
@@ -732,7 +732,7 @@ async def lent_claim(erp, records, request, receipt: str, *, target: str, previe
 async def open_prices(erp, prepared: Prepared, *, company: str, party: str, likely: bool = False) -> dict[str, Any] | None:
     """拼好的发货单上来源没写价的行补价：先用挂着的订单那一行的价（单位一样的），没有的照账本自带的取价（这家客户的价目表、通用价），和 ``draft`` 同一个取法；
     照价目表补的不是谈定的价，应收打“估价”。中间核一遍 ``settle``，记不得就回为什么。
-    一行价都没有的停下来：开出来是 0 元、账本当成已收清，应收凭空没了（所有者 12-14）。写明 0 价的赠样、一部分价待定的照记。``likely`` 同 ``draft``。"""
+    一行价都没有的停下来：否则开出来是 0 元会被账本当成已收清，导致应收遗漏。写明 0 价的赠样、一部分价待定的照记。``likely`` 同 ``draft``。"""
     doc = prepared.doc
     for name in {row["against_sales_order"] for row in doc["items"] if row.get("rate") is None and row.get("so_detail")}:
         agreed = {line["name"]: line for line in (await erp.get("Sales Order", name, live=True))["items"]}

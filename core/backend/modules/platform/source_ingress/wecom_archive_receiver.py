@@ -1026,24 +1026,11 @@ async def attach_media(messages: list[SourceMessage], *, media_root: Path) -> di
     return {"attached": attached, "attach_failed": failed}
 
 
-def _qa_sender_recipients() -> dict[str, str]:
-    from backend.config import settings
-
-    mapping: dict[str, str] = {}
-    for item in str(settings.wecom_supervisor_archive_qa_sender_recipients or "").split(","):
-        entry = item.strip()
-        separator = "=" if "=" in entry else ":" if ":" in entry else ""
-        if not separator:
-            continue
-        sender_id, recipient = (part.strip() for part in entry.split(separator, 1))
-        if sender_id and recipient:
-            mapping[sender_id] = recipient
-    return mapping
+_PAIR_CODE_RE = re.compile(r"^\d{6}$")
 
 
-def private_qa_reason(row: dict[str, Any]) -> str:
-    """单聊里发给机器人那几个收件人的纯文字才算私聊问答（判法和机器人那头的收件规则一样，读同一份配置）。"""
-
+def private_qa_reason(row: dict[str, Any], *, allowed_senders: dict[str, Any] | None = None) -> str:
+    """单聊里发给机器人那几个收件人的纯文字才算私聊问答；允许名单统一读账本 User.social_logins。"""
     from backend.config import settings
 
     if row["room_id"].strip():
@@ -1057,7 +1044,7 @@ def private_qa_reason(row: dict[str, Any]) -> str:
         return "self_message"
     if robot_users and not (set(row["to_list"]) & robot_users):
         return "not_to_supervisor_user"
-    if not _qa_sender_recipients().get(row["sender_id"].strip()):
+    if allowed_senders is not None and not allowed_senders.get(row["sender_id"].strip()):
         return "sender_not_allowed"
     return "eligible"
 
@@ -1080,9 +1067,29 @@ def private_qa_doc(*, seq: int, sender_id: str, sender: str, content: Any, when:
 
 async def receive_private_qa(rows: list[dict[str, Any]], *, mapping: dict[str, dict[str, str]],
                              apply: bool) -> dict[str, Any]:
-    eligible = [row for row in rows if private_qa_reason(row) == "eligible"]
+    direct = [r for r in sorted(rows, key=lambda item: item["seq"]) if private_qa_reason(r) == "eligible"]
+    paired_seqs: set[int] = set()
+    for row in direct if apply else ():
+        code = str(row.get("content") or "").strip()
+        if _PAIR_CODE_RE.fullmatch(code):
+            sid = row["sender_id"].strip()
+            try:
+                res = await _erp_call(lambda erp, c=code, s=sid, n=mapping["senders"].get(sid) or "": erp.call(
+                    "bizhub_erp.outbound_notify.complete_pair", code=c, sender_id=s, sender_name=n))
+                if isinstance(res, dict) and res.get("matched"):
+                    paired_seqs.add(int(row["seq"]))
+            except Exception:
+                pass
+    remaining = [r for r in direct if int(r["seq"]) not in paired_seqs]
+    allowed_senders: dict[str, Any] = {}
+    if remaining:
+        found_senders = await _erp_call(lambda erp: erp.read_method_get("bizhub_erp.outbound_notify.qa_senders"))
+        if not isinstance(found_senders, dict):
+            raise RuntimeError("私聊问答白名单未读到")
+        allowed_senders = found_senders
+    eligible = [r for r in remaining if allowed_senders.get(r["sender_id"].strip())]
     if not eligible:
-        return {"eligible": 0, "created": 0}
+        return {"eligible": 0, "created": 0, "paired": len(paired_seqs)}
     keys = {private_qa_source_key(row): row for row in eligible}
     found = await _erp_call(lambda erp: erp.list(message_store.DOCTYPE, fields=["bizhub_source_key"], live=True,
                                                  filters=[["bizhub_source_key", "in", sorted(keys)]]))
@@ -1091,7 +1098,8 @@ async def receive_private_qa(rows: list[dict[str, Any]], *, mapping: dict[str, d
     for key, row in sorted(keys.items(), key=lambda item: item[1]["seq"]):
         if key in done or not apply:
             continue
-        sender = mapping["senders"].get(row["sender_id"]) or row["sender_id"]
+        info = allowed_senders.get(row["sender_id"].strip()) or {}
+        sender = info.get("name") or mapping["senders"].get(row["sender_id"]) or row["sender_id"]
         doc = private_qa_doc(seq=row["seq"], sender_id=row["sender_id"], sender=sender, content=row["content"],
                              when=wecom_time_to_beijing(row["msg_time_ms"]))
         try:
@@ -1101,7 +1109,7 @@ async def receive_private_qa(rows: list[dict[str, Any]], *, mapping: dict[str, d
                 continue  # 唯一约束挡住了重复
             raise
         created += 1
-    return {"eligible": len(eligible), "already": len(done), "created": created}
+    return {"eligible": len(eligible), "already": len(done), "created": created, "paired": len(paired_seqs)}
 
 
 async def latest_received_seq() -> int | None:

@@ -58,7 +58,7 @@ MANAGEMENT_PERMISSIONS = (
     "dashboard.write",
 )
 _SAFE_MANAGEMENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-# 员工手动录入（事项 #220，所有者 12-13 拍板）：第三类“录单”账号只有这一项权限。不进 MANAGEMENT_PERMISSIONS：
+# 员工手动录入：第三类“录单”账号只有这一项权限。不进 MANAGEMENT_PERMISSIONS：
 # 那张表是“全部管理权限”，只读账号、整套核对都按它算，录单不该被当成一项管理权限。
 ENTRY_PERMISSION = "entry.write"
 KNOWN_PERMISSIONS = (*MANAGEMENT_PERMISSIONS, ENTRY_PERMISSION)
@@ -114,13 +114,12 @@ READ_ONLY_PERMISSIONS = tuple(
     permission for permission in MANAGEMENT_PERMISSIONS
     if permission.endswith(".read") or permission == "messages.review"
 )
-# 用 POST 送参数、但本身只查不改的操作：新版总管 AG-UI 问答、清空会话、页面性能上报。
+# 用 POST 送参数、但本身只查不改的操作：新版总管 AG-UI 问答、清空会话。
 # 只读账号（大屏电视）也放行，各自仍按查看权限把关；按接口函数名认，路由权限表和 require_auth 共用这一份。
 READ_ONLY_POST_OPERATIONS = frozenset({
     "post_bot_cluster_agui",
     "post_bot_cluster_mcp",
     "post_bot_cluster_session_reset",
-    "record_client_performance",
 })
 
 

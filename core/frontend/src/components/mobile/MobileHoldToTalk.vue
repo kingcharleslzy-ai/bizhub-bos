@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 手机按住说话按钮（所有者 11-30 批：照 AI Trader components/mobile/HoldToTalk.tsx 做，他在 iPhone 上用过）：
+// 手机按住说话按钮：
 // 按住说话、边说边出字、松开发送；按住时手指上滑超过 60px，松开就取消不发；点一下（不到 0.3 秒）换成打字。
 // 录音和识别在 composables/useHoldToTalk（和电脑总监入口共用），这里只管手势和提示。
 import { ref, watch } from 'vue'

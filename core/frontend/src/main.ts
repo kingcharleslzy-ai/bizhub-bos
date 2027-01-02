@@ -12,7 +12,6 @@ import './styles/workbench-v2.css'
 import './styles/shell.css'
 import router from './router'
 import { i18n } from './i18n'
-import { setupPerformanceTelemetry } from './performanceTelemetry'
 import { setupPwaLifecycle } from './pwaUpdate'
 import { setupPwaNotifications } from '@bizhub-shared/pwaNotifications'
 import { registerProfileBusinessIcons } from '@bizhub-profile/businessIcons'
@@ -55,7 +54,6 @@ document.addEventListener('gesturechange', blockOuterPinchZoom, { passive: false
 
 setupReadStorage(router)
 app.use(router)
-setupPerformanceTelemetry(router)
 setupPwaLifecycle()
 
 router.isReady()

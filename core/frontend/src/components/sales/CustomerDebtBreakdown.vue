@@ -36,7 +36,7 @@ const cards = computed(() => [
   {
     label: debtLabel.value,
     value: fmtMoney(props.debt.invoiceDebt),
-    // 数字下面只放数（所有者 12-09）：已扣的预收在下面“预收”一节逐笔列，这里不再写。
+    // 数字下面只放数：已扣的预收在下面“预收”一节逐笔列，这里不再写。
     meta: `${fmtNumber(props.invoices.length, 0)} 张${documentLabel.value}待回款`,
   },
   {

@@ -11,7 +11,7 @@ import { isReactivePhoneSurface } from '../settings/settingsSurface'
 import type { TagMeaning } from '../ui/tagMeaning'
 
 export type Link = [label: string, address: string]
-export type Step = { t: string; d?: string; link?: Link; go?: Link; copy?: string; form?: boolean; register?: boolean; scan?: boolean }
+export type Step = { t: string; d?: string; link?: Link; go?: Link; copy?: string; qr?: string; slot?: string; form?: boolean; register?: boolean; scan?: boolean }
 export type Field = { key: string; label: string; hint?: string; secret?: boolean; optional?: boolean }
 export type Connector = {
   key: string; name: string; badge: string; by?: string; block: 'model' | 'in' | 'out' | 'plugin' | 'pack' | 'guide'; line: string; gain: string; need?: string
@@ -24,7 +24,7 @@ export type Connector = {
 export type Group = { id: string; name: string; sender: string; at: string | null; on_server: boolean; enabled: boolean }
 export type Row = {
   key: string; label: string; state: State; status_zh: string; note: string; last_success_at: string | null; last_message_at?: string | null
-  switch?: string; groups?: Group[] | null; schedule?: string | null; toggles?: { key: string; label: string; enabled: boolean }[]
+  switch?: string; groups?: Group[] | null; schedule?: string | null
 }
 export type State = 'ok' | 'waiting' | 'notice' | 'error' | 'off' | 'empty' | 'closed'
 export type Live = { about: Connector; state: State; status: string; note: string; use: string; row?: Row; key?: WebKey; channel?: AgentChannel }

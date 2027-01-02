@@ -42,6 +42,12 @@ def _keep(trip):
 			+ "原因：" + escape(one["note"] if one.get("own") else one["text"]).replace("\n", "<br>")
 			+ ('<br><a href="{1}">{0}</a>'.format(*one["step"]) if one.get("step") else "")}
 		for one in _news(trip) if one["todo"]]}]})
+	try:
+		from bizhub_erp.outbound_notify import notify_tax_news
+
+		notify_tax_news(trip)
+	except Exception:
+		frappe.log_error(title="税局通知转发失败", message=frappe.get_traceback())
 
 
 def _app():
@@ -130,17 +136,30 @@ def _news(trip):
 			note, page = f"要取{one['entity']}的税票，每月自动取一次。请您填一次手机验证码，填完自动取完，这家这个月不再找您", f"{OPEN}login?uscc={one['uscc']}"
 			link = get_url(page)
 			news.append({"id": _ask_id(one), "todo": True, "note": note, "link": link, "text": f"{'还没填：' if one.get('again') else ''}{note}。点这里填：{link}",
-				"own": _login_id(one), "who": one["entity"], "step": ("去填验证码", page)})
+				"own": _login_id(one), "who": one["entity"], "entity": one["entity"], "step": ("去填验证码", page)})
 	for uscc, fail in (trip.get("failed") or {}).items():
 		# 第五格是哪一次登录，满一天没填停下的才有：还是老板那一步没做，接着用原来那条待办。
 		late = {"own": f"{uscc}:{fail[4]}", "who": fail[3], "step": ("去点“试一下”再取", CONNECTORS)} if len(fail) > 4 else {}
-		news.append({"id": f"{uscc}:{fail[1]}", "todo": True, "note": fail[2], "text": fail[2], **late})
+		entity_info = {"entity": fail[3]} if len(fail) > 3 else {}
+		news.append({"id": f"{uscc}:{fail[1]}", "todo": True, "note": fail[2], "text": fail[2], **entity_info, **late})
 	if day := trip.get("key_ends"):
 		note = f"柠檬云的钥匙 {day} 到期，请先新建一把，到“定制 → 连接器 → 柠檬云”换上"
 		news.append({"id": f"key:{trip['month']}", "todo": True, "note": note, "text": note, "own": f"key:{trip['month']}", "step": ("去换钥匙", CONNECTORS)})
 	if trip.get("at") and (trip["said"] or trip["more"]):
-		note = "取票结果。" + "；".join(trip["said"]) + (f"。{len(trip['more'])} 处要看" if trip["more"] else "")
-		news.append({"id": trip["at"], "todo": bool(trip["more"]), "note": note, "text": "\n".join([note, *trip["more"]])})
+		entities = sorted(frappe.get_all("Payer Entity", pluck="name"), key=len, reverse=True)
+		more_by, matched_more = trip.get("more_by") or {}, set()
+		for line in trip["said"]:
+			ent = next((e for e in entities if line.startswith(e)), "")
+			ent_more = list(more_by.get(ent) or []) if ent else []
+			if ent:
+				matched_more.add(ent)
+			note = "取票结果。" + line + (f"。{len(ent_more)} 处要看" if ent_more else "")
+			news.append({"id": f"{trip['at']}:{ent}" if ent else trip["at"], "todo": bool(ent_more), "note": note,
+				"text": "\n".join([note, *ent_more]), **({"who": ent, "entity": ent} if ent else {})})
+		leftover = [m for e, rows in more_by.items() if e not in matched_more for m in rows] if more_by else (trip["more"] if not trip["said"] else [])
+		if leftover:
+			note = f"取票结果。{len(leftover)} 处要看"
+			news.append({"id": trip["at"], "todo": True, "note": note, "text": "\n".join([note, *leftover])})
 	return news
 
 
@@ -149,14 +168,18 @@ def _official(one):
 	return one["link"].replace("{key}", quote(base64.b64encode(_key().encode()).decode(), safe=""))
 
 
-@frappe.whitelist(methods=["POST"])
-def code_link(id: str):
-	"""发微信那一刻才给的限时链接。status 有权看税票的员工都读得到，所以不放那里；这里只认老板和发微信的程序账号。"""
-	frappe.only_for([*ADMINS, _DUTY_ROLES[0]])
+def _mint_code_link(id: str) -> str:
 	key = frappe.generate_hash()
 	login = next((_login_id(one) for one in _trip().run or [] if one.get("link") and _ask_id(one) == id), id)
 	frappe.cache.set_value(CODE + key, login, expires_in_sec=int(GIVE_UP.total_seconds()))
 	return get_url(f"{OPEN}code?uscc={quote(id.split(':')[0])}&key={key}")
+
+
+@frappe.whitelist(methods=["POST"])
+def code_link(id: str):
+	"""发微信那一刻才给的限时链接。status 有权看税票的员工都读得到，所以不放那里；这里只认老板和发微信的程序账号。"""
+	frappe.only_for([*ADMINS, _DUTY_ROLES[0]])
+	return _mint_code_link(id)
 
 
 @frappe.whitelist(allow_guest=True, methods=["GET", "POST"])
@@ -204,6 +227,13 @@ def tick():
 		or any(day[:7] < month and tax not in failed for tax, day in (trip.done or {}).items()))
 	if _app() and (trip.run or now.day >= cint(_set("day")) and due):
 		_start()
+	elif trip:
+		try:
+			from bizhub_erp.outbound_notify import notify_tax_news
+
+			notify_tax_news(trip, retry_only=True)
+		except Exception:
+			frappe.log_error(title="税局通知补发失败", message=frappe.get_traceback())
 
 
 def _start(since=None, retry=False, ours=None):
@@ -293,7 +323,10 @@ def _company(trip, one):
 		one["bare"] += got["bare"]
 		# 对不上的每张已单独开了一条待审，这里只报个数；再抄一遍就多出一条满是票号、老板答不了的（#5313）。
 		one["apart"] = one.get("apart", 0) + sum(bool(line.get("asked")) for line in got["differs"])
-		trip.more += [f"{line['date']} {line['party']} {line['total']:,.2f}（票号 {line['number']}）：{line['why']}" for line in got["differs"] if not line.get("asked")]
+		diff_lines = [f"{line['date']} {line['party']} {line['total']:,.2f}（票号 {line['number']}）：{line['why']}" for line in got["differs"] if not line.get("asked")]
+		if diff_lines:
+			trip.more += diff_lines
+			trip.setdefault("more_by", {}).setdefault(one["entity"], []).extend(diff_lines)
 		if until == getdate():
 			trip.setdefault("done", {})[one["uscc"]] = str(get_first_day(until))
 			return f"新增 {one['new']} 张" + (f"，{one['loose']} 张没挂上单" if one["loose"] else "") + (f"，{one['bare']} 张还缺原件" if one["bare"] else "") + (f"，{one['apart']} 张和账上对不上，已单独提醒" if one["apart"] else "")

@@ -31,7 +31,7 @@ from backend.modules.platform.operations.public import (
 
 SF_LAAS_ROUTE_SYNC_PATH_ENV = "BIZHUB_SF_LAAS_ROUTE_SYNC_PATH"
 DEFAULT_MAC_SF_STATE_DIR = MAC_STATE_ROOT / "sf-laas-sync"
-# 正式机 bizhub-sf-laas-route-sync.timer：上班时段 08:00–18:30 每 10 分钟；连续错过 6 次（约 1 小时）要人处理。
+# 运单路由定时同步：上班时段 08:00–18:30 每 10 分钟；连续错过 6 次（约 1 小时）需要人工检查。
 SF_ROUTE_SCHEDULE = SyncSchedule(
     label="工作时段每 10 分钟",
     every_minutes=10,

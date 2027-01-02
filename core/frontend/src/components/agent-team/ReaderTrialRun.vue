@@ -66,7 +66,7 @@ async function runTrial(confirm = false) {
 </template>
 
 <style scoped>
-.trial-run { margin-bottom: calc(-1 * var(--ds-space-6)); border-top: 1px solid var(--ds-line); font-size: var(--ds-fs-caption); }
+.trial-run { border-top: 1px solid var(--ds-line); font-size: var(--ds-fs-caption); }
 .trial-run :deep(.ui-fold__body) { display: grid; gap: var(--ds-space-2); }
 .trial-run label { display: grid; grid-template-columns: 6em minmax(0, 1fr); align-items: center; gap: var(--ds-space-3); }
 .trial-run label span { color: var(--ds-secondary); }

@@ -57,7 +57,7 @@ class ControlRoomOriginLine(BaseModel):
     key: str
     # 业务日期（YYYY-MM-DD）。
     at: str = ""
-    # 这一条是什么（几号炉、哪块晶体、哪家客户的哪类单）。
+    # 这一条是什么（哪个工位、哪批货品、哪家客户的哪类单）。
     action: str
     # 小计按哪一类合（工序、规格、炉型、单据类）。
     group: str
@@ -116,23 +116,6 @@ class ControlRoomAttentionBrief(BaseModel):
     priority_score: int = 0
 
 
-class ControlRoomDirectorSummary(BaseModel):
-    data_as_of: str | None = None
-    completeness: dict[str, Any] = Field(default_factory=dict)
-    category_counts: dict[str, int | None] = Field(default_factory=dict)
-    requires_judgment_count: int | None = None
-    text: str = ""
-    status: str = "pending"
-    source: str = "pending"
-    generated_at: str | None = None
-    expires_at: str | None = None
-    stale: bool = False
-    model: str | None = None
-    prompt_version: str = ""
-    primary_observation_key: str | None = None
-    attention_items: list[ControlRoomAttentionBrief] = Field(default_factory=list)
-
-
 class ControlRoomBeltRow(BaseModel):
     key: str
     time: str
@@ -166,7 +149,6 @@ class DashboardControlRoom(BaseModel):
     status: str = "ok"
     modules: list[ControlRoomModule] = Field(default_factory=list)
     now: ControlRoomNow | None = None
-    director_summary: ControlRoomDirectorSummary = Field(default_factory=ControlRoomDirectorSummary)
     # 大屏“Marvis 今日工作量”：读取消息数、自动登记数、每栏 AI/人工登记数（见 _build_ai_work）。
     ai_work: dict[str, Any] = Field(default_factory=dict)
     # 页面级数字的口径编号（今日读取消息、自动登记、按栏登记、等你定、哨兵）。

@@ -1339,7 +1339,7 @@ class ErpStockAdapter:
                 short = [slot for slot in short if slot[0] not in allowed]
             if short:
                 # 缺在哪个仓、差多少、同货品别的仓还有多少，随缺货一起带出去：等待到点转值班台时写进原因，
-                # 值班台和所有者一眼看出是选错仓还是真缺货（12-17 选了空的未镀膜仓、成品次品仓有货，#4572）。
+                # 值班台和负责人能一眼看出是选错仓库还是确实缺货（例如选了空仓而同货品其他仓有结存）。
                 names = {mapped['item_code']: mapped['item_name'] for row in raw
                          if warehouse(ledger.settings, row['kind'], row['from'])
                          for mapped in [map_row(row, ledger.settings, 'from')]}

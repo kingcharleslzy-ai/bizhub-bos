@@ -1,6 +1,6 @@
 """Live background worker entrypoint.
 
-Runs collector + agent consumer loops outside the web API process so the
+Runs background agent consumer loops outside the web API process so the
 small-PC live backend is not a single fragile uvicorn process. One process may
 host several roles; each loop keeps its own supervised restart.
 """
@@ -162,7 +162,7 @@ async def run_worker(*, role: str | None = None) -> None:
 
     await ensure_live_database_ready()
     initialize_runtime()
-    # Worker roles write business tables too (collector, agent consumers), so
+    # Worker roles write business tables too (agent consumers), so
     # they run the same Profile startup hooks as the web lifespan — currently
     # the post-write attention dirty-mark engine hook installs in every worker
     # process regardless of its role.
@@ -174,7 +174,7 @@ async def run_worker(*, role: str | None = None) -> None:
         with contextlib.ExitStack() as stack:
             for role_name in sorted(loop_factories):
                 stack.enter_context(FileLock(settings.deploy_path("data", f"{role_name}.lock"), timeout=0))
-            if loop_factories.keys() & {"collector", "generic_reader", "channel_intake"}:
+            if loop_factories.keys() & {"generic_reader", "channel_intake"}:
                 from .modules.platform.source_ingress.public import message_store
                 await message_store.verify_ingress_user()
             await _run_selected_workers(role, loop_factories)

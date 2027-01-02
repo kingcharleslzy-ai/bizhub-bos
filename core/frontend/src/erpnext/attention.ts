@@ -1047,8 +1047,8 @@ export function isMissingWaybill(item: AttentionItem): boolean {
 
 // ---- 开着的事分到哪一栏：电脑工作台和手机待办同一份认法 ----
 // 在问你、还没回的 → 要你处理的；读单或记账入口拿不准、挂着等核对的（待办标签“待审”）一律归值班台：
-// 不管值班台此刻领没领在手上，都在“值班台在办”，不另设谁都不认领的“待审”一栏（所有者 12-09：“如果是值班台审不是应该
-// 放到值班台在办里吗”；合同本来就写“待审由值班台照常领取”）。其余按待办自带分类分关注、异常。
+// 不管值班台此刻领没领在手上，都在“值班台在办”，不另设无人认领的“待审”一栏（待审统一由值班台领取处理）。
+// 其余按待办自带分类分关注、异常。
 export const ATTENTION_LABELS = { todo: '要你处理', duty: '记账员在办', anomaly: '异常', watch: '关注' } as const
 export type AttentionTab = keyof typeof ATTENTION_LABELS
 

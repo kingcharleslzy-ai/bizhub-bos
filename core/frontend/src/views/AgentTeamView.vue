@@ -1,43 +1,47 @@
 <script setup lang="ts">
-// 定制 → 助手（所有者 12-24 点头的样图；12-25 晚“AI 太多”，自带的合成两位）：一栋剖面办公楼，总管跟人说话，记账员在后台干活，
-// 老板另加的接着排，最后是设备间和一间空房。记账员房里是四道工序，一道一行，点进去是整页：换模型、补几句、看它干了什么。
-// 进了哪间写在地址里：?open=<编号>，外壳照它收起页签；?in=<哪间房> 是从房里点进来的，退回那间。
+// 定制 → 助手（自带助手收口为两位）：一栋剖面办公楼，总管跟人说话，记账员在后台干活，
+// 企业另加的助手接着排，最后是设备间和一间空房。点进一间是这一位的首页：名字、一句管什么，下面几行分别进入对应二级页面。
+// 进了哪间写在地址里：?open=<编号>；?at= 是这一位的哪一页（model 用哪个模型、push 主动发消息、ask 谁能问它、usage 用了多少）；
+// ?kind= / ?person= 是主动发消息里的一种消息、一个人；?in=<哪间房> 是从房里点进来的，退回那间。外壳照这些收起页签、写返回。
 // 自带的来自后端运行时，老板加的来自账本官方助手单（composables/useAssistants.ts）。实时例外（取数处注明）：“谁正在干什么”是运行时当下的状态，
 // 运行状态没有单据推送。打开房间、在房间内收到待办变化时刷新活动，外围状态白天两分钟、夜间五分钟核对一次，隐藏即停。
-// 12-06 所有者定：微信问答、主动推送和推送记录在总管那间，收群消息、后台、外面拉来的数据在设备间；
-// 出问题时那间房亮红点、房牌写哪一项出了问题。旧地址（/supervisor、/supervisor/wechat、?agent=）转到对应的房间（?sel= 展开那一行）。
+// 出问题时那间房亮红点、房牌写哪一项出了问题。旧地址（/supervisor、/supervisor/wechat、?agent=）转到对应的房间。
 import { computed, defineAsyncComponent, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Button, toast } from 'frappe-ui'
+import { Button } from 'frappe-ui'
 import { BEIJING_TIME_ZONE } from '@bizhub-shared/snapshotFreshness'
 import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { RefreshCw } from '@lucide/vue'
 import UiCard from '../components/ui/UiCard.vue'
-import UiFold from '../components/ui/UiFold.vue'
+import UiPageHeader from '../components/ui/UiPageHeader.vue'
 import AgentOffice, { type OfficeRoom } from '../components/agent-team/AgentOffice.vue'
-import AgentCard from '../components/agent-team/AgentCard.vue'
+import AgentModel from '../components/agent-team/AgentModel.vue'
+import AgentUsage from '../components/agent-team/AgentUsage.vue'
+import AskWho from '../components/agent-team/AskWho.vue'
 import AssistantForm from '../components/agent-team/AssistantForm.vue'
 import AssistantHead from '../components/agent-team/AssistantHead.vue'
-import CustomizeField from '../components/customize/CustomizeField.vue'
 import CustomizeRow from '../components/customize/CustomizeRow.vue'
+import NotifyAdd from '../components/agent-team/NotifyAdd.vue'
+import NotifyHome from '../components/agent-team/NotifyHome.vue'
+import NotifyKind from '../components/agent-team/NotifyKind.vue'
+import NotifyPerson from '../components/agent-team/NotifyPerson.vue'
 import ReaderTrialRun from '../components/agent-team/ReaderTrialRun.vue'
 import ModelRoomCard from '../components/agent-team/ModelRoomCard.vue'
 import OpsStatusList from '../components/agent-team/OpsStatusList.vue'
-import PushRecords from '../components/agent-team/PushRecords.vue'
 import TeamBoard from '../components/agent-team/TeamBoard.vue'
 import { useOpsBoard, type StatusRow } from '../components/agent-team/opsBoard'
+import { askSummary, kindOf, loadError as messagesError, loaded as messagesLoaded, loadMessages, person, summary } from '../components/agent-team/notifyMessages'
 import {
-  ATTENTION_LIST_CHANGED_EVENT, getAgentActivity, getAgentProfile, agentTeamRead, probeAgentChannels,
-  getDashboardControlRoom, liveResourceKey, salesLedgerReadOptions,
+  ATTENTION_LIST_CHANGED_EVENT, getAgentActivity, getAgentProfile, agentTeamRead,
   type AgentActivity, type AgentProfile, type AgentSummary,
 } from '../api'
-import { deskRole, getCurrentAccessProfile, hasPermission, requiredPermissionsForPath } from '../stores/auth'
+import { deskRole, getCurrentAccessProfile } from '../stores/auth'
 import { assistants, assistantsReady, loadAssistants } from '../composables/useAssistants'
 import { useDocumentUpdates } from '../erpnext/realtime'
 import { useSharedAttentionBoard } from '../erpnext/attention'
 import { loadReceivers } from '../erpnext/handover'
 import { may } from '../erpnext/rights'
-import { aiBadgeKey, bookName, channelText, roomState, routeText, stepName } from '../components/agent-team/agentTeamDisplay'
+import { aiBadgeKey, bookName, channelText, countText, roomState, routeText, stepName } from '../components/agent-team/agentTeamDisplay'
 
 const ModuleHistoryView = defineAsyncComponent(() => import('../components/attention/ModuleHistoryList.vue'))
 
@@ -55,11 +59,9 @@ const load = team.refresh
 // 只在本次打开第一次读回前限制详情。此后的定时核对不能卸载正在填写的表单。
 const confirmed = ref(false)
 watch(loading, busy => { if (!busy && overview.value && !team.error.value) confirmed.value = true })
-const probing = ref(false)
 const canEdit = computed(() => getCurrentAccessProfile().roles.includes('admin'))
-// 换模型和填钥匙只认系统管理员。
+// 换模型只认系统管理员；报错日志账本也只给系统管理员看，别人不去读，也不写“没读到”。
 const canRoute = computed(() => canEdit.value && deskRole.value === 'System Manager')
-// 报错日志账本只给系统管理员看，别人打开设备间不去读，也不写“没读到”。
 const canReadErrors = computed(() => deskRole.value === 'System Manager')
 
 // 老板另加的助手：编号带前缀，和后端活动、用量同一个写法。
@@ -68,23 +70,15 @@ const canManage = computed(() => may('Flow Agent', 'create') && confirmed.value 
 // 总管出的卡、客户自己的 AI 加改的也是这种单，账本一有动静就重读。
 useDocumentUpdates(['Flow Agent'], canManage, () => void loadAssistants())
 const openId = computed(() => String(route.query.open || ''))
+const at = computed(() => String(route.query.at || ''))
 watch(() => [route.query.agent, route.query.tab], ([agent, tab]) => {
   const open = agent === 'director' ? SUPERVISOR_ID : agent || (tab === 'models' ? 'models' : '')
   if (open) void router.replace({ query: { ...route.query, agent: undefined, tab: undefined, open } })
 }, { immediate: true })
 
-// 运行状态和推送记录（原运行预警）：推送记录只在总管室卡开着时读，报错日志只在设备间卡开着时读。
-const board = useOpsBoard({
-  pushOn: () => openId.value === SUPERVISOR_ID,
-  errorsOn: () => openId.value === 'models' && canReadErrors.value,
-  pushType: () => String(route.query.type ?? ''),
-})
+// 运行状态：报错日志只在设备间“用了多少”开着时读。
+const board = useOpsBoard({ errorsOn: () => openId.value === 'models' && at.value === 'usage' && canReadErrors.value })
 board.selectedKey.value = String(route.query.sel ?? '')
-// 从“工作台”的告警、推送链接点进来的，微信那一段直接展开。
-const cameForWechat = Boolean(route.query.sel || route.query.type)
-function selectType(key: string) {
-  void router.replace({ query: { ...route.query, type: key === 'all' ? undefined : key, sel: undefined } })
-}
 
 // 谁正在干什么：后端没有这个读口时（旧版本）退回“两分钟内有过调用”的估计，不再去读。
 const activity = ref<Record<string, AgentActivity> | null>(null)
@@ -110,16 +104,12 @@ function refreshOffice() {
   if (!loading.value) void load()
   void loadAssistants()
   void loadReceivers()
+  void loadMessages(true)
   if (!board.loading.value) void board.loadAll()
   const hour = Number(siteHour.format(new Date()))
   timer = window.setTimeout(refreshOffice, (hour >= 22 || hour < 7 ? 5 : 2) * 60_000)
 }
-// 刷新小图标：点一下各房间、设备间和简报原地再读一次。
 const refreshing = computed(() => loading.value || board.loading.value)
-function refreshAll() {
-  refreshOffice()
-  void controlRoom.refresh()
-}
 function refreshRoom() {
   if (openId.value && openId.value !== 'models') void readActivity()
 }
@@ -141,7 +131,7 @@ function problemText(rows: StatusRow[]) {
   return bad.length ? `${bad.map((row) => row.name).join('、')}出问题了` : ''
 }
 const agents = computed(() => overview.value?.agents || [])
-const front = computed(() => agents.value.filter((agent) => ['supervisor', 'brief'].includes(agent.kind)))
+const front = computed(() => agents.value.filter((agent) => agent.kind === 'supervisor'))
 const back = computed(() => agents.value.filter((agent) => !front.value.includes(agent)))
 const stateOf = (agent: AgentSummary) => roomState(agent, activity.value ? activity.value[agent.agent_id] || null : undefined, today.value)
 // 一间房里有一样卡住就亮红点、写是哪一样；没卡住的，写正在干的那一样。
@@ -162,9 +152,6 @@ const bookkeeping = computed(() => {
   const now = busiest(back.value)
   return now?.state === 'stuck' ? now : { state: now?.state || 'idle' as const, text: `今天${tally.value}` }
 })
-const steps = computed(() => [...new Set(back.value.map(stepName))].map((name) => ({ name, agents: back.value.filter((agent) => stepName(agent) === name) })))
-const stepLink = (agent: AgentSummary) => ({ query: { open: agent.agent_id, in: agent.kind === 'brief' ? SUPERVISOR_ID : BOOKKEEPER } })
-const stepAction = (agent: AgentSummary) => (canRoute.value && agent.route.switchable ? '换模型' : '看详情')
 const officeRooms = computed<OfficeRoom[]>(() => [
   ...front.value.slice(0, 1).map((agent): OfficeRoom => {
     const wechatDown = problemText(board.directorProblems.value)
@@ -191,9 +178,7 @@ const syncPending = computed(() => {
 })
 const badgeFailed = computed(() => Boolean(badge?.value.failed))
 const hasPending = computed(() => badgeAlerts.value.length > 0 || Boolean(syncPending.value) || badgeFailed.value)
-function alertTitle(alert: { title?: string; message?: string } | undefined) {
-  return board.plain(alert?.title) || board.plain(alert?.message) || '运行告警'
-}
+const alertTitle = (alert: { title?: string; message?: string } | undefined) => board.plain(alert?.title) || board.plain(alert?.message) || '运行告警'
 const server = computed<Pick<OfficeRoom, 'state' | 'text'>>(() => {
   const summary = overview.value?.summary
   if (!summary) return { text: '正在读…', state: 'idle' }
@@ -210,69 +195,46 @@ const server = computed<Pick<OfficeRoom, 'state' | 'text'>>(() => {
 })
 
 const openAgent = computed(() => overview.value?.agents.find((agent) => agent.agent_id === openId.value) || null)
+const leads = computed(() => openAgent.value?.agent_id === SUPERVISOR_ID)
 const roomJob = computed(() => ({ 'duty-desk': 'duty_desk', 'generic-reader': 'reader' } as const)[openId.value])
 const openOwn = computed(() => assistants.value.find((row) => OWN + row.name === openId.value))
 const adding = computed(() => openId.value === '+' && canManage.value)
+const openKind = computed(() => kindOf(String(route.query.kind || '')))
+const openPerson = computed(() => person(String(route.query.person || '')))
 const modelLabels = computed(() => new Map((overview.value?.channels.channels || []).flatMap((channel) => channel.models.map((model) => [model.model_id, model.label]))))
 const companyModel = computed(() => overview.value?.agents.find((agent) => agent.agent_id === SUPERVISOR_ID)?.route.primary?.label || '')
 const taken = computed(() => [...(overview.value?.agents || []).map((agent) => agent.name), ...assistants.value.map((row) => row.name)])
-// 仅在有控制室且有权看的企业打开简报助手时，复用大屏的同一份快照，不另查日志或触发生成。
-const briefer = computed(() => (openId.value === SUPERVISOR_ID ? front.value.find((agent) => agent.kind === 'brief') : undefined))
-const showBrief = computed(() => Boolean(briefer.value)
-  && requiredPermissionsForPath('/dashboard').includes('dashboard.read') && hasPermission('dashboard.read'))
-const controlRoom = useReadResource<{ director_summary?: { text: string; generated_at?: string; stale?: boolean } }>({
-  enabled: showBrief,
-  key: () => liveResourceKey('dashboard-control-room'),
-  readOptions: salesLedgerReadOptions,
-  fetcher: async () => (await getDashboardControlRoom({ timeout: 30_000 })).data,
-  background: true,
+const page = (query: Record<string, string>) => ({ query: { ...route.query, ...query } })
+// 这一位首页的几行：左边叫什么，右边一句现在是什么样，点进下一页。规矩只在规则页，不在这里再放一份。
+const rows = computed(() => {
+  const agent = openAgent.value
+  if (!agent) return []
+  return [
+    { title: '用哪个模型', side: routeText(agent.route), to: page({ at: 'model' }) },
+    ...(leads.value ? [{ title: '主动发消息', side: summary(), to: page({ at: 'push' }) }, { title: '谁能问它', side: askSummary(), to: page({ at: 'ask' }) }] : []),
+    { title: '要守的规矩', side: '', to: { path: '/customize/rules', query: { who: agent.agent_id } } },
+    { title: '用了多少', side: `今天 ${countText(agent.usage.today.runs)} 次`, to: page({ at: 'usage' }) },
+  ]
 })
-const brief = computed(() => controlRoom.data.value?.director_summary)
+const stepTitle = (agent: AgentSummary) => (agent.kind === 'reader' ? `${stepName(agent)} · ${bookName(agent)}` : stepName(agent))
 
 function select(open?: string) {
   board.selectedKey.value = ''
-  void router.push({ query: { ...route.query, sel: undefined, type: undefined, open } })
+  void router.push({ query: { open } })
 }
-
 const pickedFigure = ref('plain')
 
 const profile = ref<AgentProfile | null>(null)
-const profileError = ref('')
 async function readProfile(agentId: string) {
   profile.value = null
-  profileError.value = ''
-  try {
-    const loaded = await getAgentProfile(agentId)
-    if (openId.value === agentId) profile.value = loaded
-  } catch (error) {
-    profileError.value = error instanceof Error ? error.message : '没读到'
-  }
+  const loaded = await getAgentProfile(agentId).catch(() => null)
+  if (openId.value === agentId) profile.value = loaded
 }
 watch(() => openAgent.value?.agent_id, (id) => { if (id) void readProfile(id) }, { immediate: true })
-
 async function afterSave() {
   await load()
-  if (openAgent.value) {
-    const loaded = await getAgentProfile(openId.value).catch(() => null)
-    if (loaded) profile.value = loaded
-  }
+  if (openAgent.value) await readProfile(openAgent.value.agent_id)
 }
-async function probe() {
-  probing.value = true
-  try {
-    await probeAgentChannels()
-    await load()
-    toast.success('各模型通道已重新测速')
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : '测速没做成，请重试')
-  } finally {
-    probing.value = false
-  }
-}
-
-const usageRows = computed(() => (overview.value?.usage.rows || []).filter((row) => (
-  openId.value === SUPERVISOR_ID ? (row.agent_id === SUPERVISOR_ID || row.agent_id === 'director') : row.agent_id === openId.value
-)))
 </script>
 
 <template>
@@ -287,7 +249,7 @@ const usageRows = computed(() => (overview.value?.usage.rows || []).filter((row)
 
     <template v-if="overview && !openId">
       <AgentOffice :rooms="officeRooms" :server="server" :can-add="canManage" @select="select" />
-      <Button variant="ghost" :icon="RefreshCw" class="agent-team__again" label="再读一次" tooltip="再读一次" :disabled="refreshing" @click="refreshAll" />
+      <Button variant="ghost" :icon="RefreshCw" class="agent-team__again" label="再读一次" tooltip="再读一次" :disabled="refreshing" @click="refreshOffice" />
     </template>
     <template v-else-if="overview && confirmed">
       <UiCard v-if="openOwn || (adding && overview.assistant_form)">
@@ -296,76 +258,61 @@ const usageRows = computed(() => (overview.value?.usage.rows || []).filter((row)
         <AssistantForm v-if="overview.assistant_form" :key="openId" :form="overview.assistant_form" :row="openOwn" :company-model="companyModel" :model-labels="modelLabels"
           :taken="taken" :can-edit="canManage" @figure="pickedFigure = $event" @done="select()" />
       </UiCard>
-      <UiCard v-else-if="openId === 'models'" title="设备间"><ModelRoomCard :overview="overview" :can-edit="canEdit" :probing="probing" @probe="probe">
+      <template v-else-if="openId === 'models' && at === 'usage'">
+        <UiPageHeader title="用了多少" />
+        <UiCard><ModelRoomCard :overview="overview"><OpsStatusList :board="board" :show-errors="canReadErrors" /></ModelRoomCard></UiCard>
+      </template>
+      <UiCard v-else-if="openId === 'models'" class="customize-card">
+        <AssistantHead name="设备间" figure="plain" />
         <section v-if="hasPending" class="agent-team__ops" aria-label="要处理">
           <h3>要处理<Button v-if="badgeAlerts.length" variant="ghost" size="xs" class="agent-team__more" route="/messages/attention?m=system" icon-right="lucide-arrow-right">去处理</Button></h3>
           <ul class="agent-team__pending">
             <li v-for="(alert, index) in badgeAlerts" :key="`${alert.title}-${index}`" :class="{ 'is-danger': alert.severity === 'critical' }">
               <strong>{{ alertTitle(alert) }}</strong>
               <small v-if="alert.detected_at">{{ board.when(board.serverTime(alert.detected_at)) }}</small>
-              <p v-if="alert.message && board.plain(alert.message) !== alertTitle(alert)">{{ board.plain(alert.message) }}</p>
             </li>
-            <li v-if="syncPending">
-              <strong>{{ syncPending }}</strong>
-              <Button variant="ghost" size="xs" route="/messages/attention?m=external_sync" icon-right="lucide-arrow-right">去处理</Button>
-            </li>
+            <li v-if="syncPending"><strong>{{ syncPending }}</strong>
+              <Button variant="ghost" size="xs" route="/messages/attention?m=external_sync" icon-right="lucide-arrow-right">去处理</Button></li>
             <li v-if="badgeFailed"><strong>告警没读到</strong></li>
           </ul>
         </section>
-        <section class="agent-team__ops" aria-label="运行状态">
-          <h3>运行状态<small v-if="board.checkedAt.value">{{ board.when(board.checkedAt.value) }}</small>
+        <section class="agent-team__ops" aria-label="后台">
+          <h3>后台<small v-if="board.checkedAt.value">{{ board.when(board.checkedAt.value) }}</small>
             <Button variant="ghost" size="xs" class="agent-team__more" :route="{ query: { history: 'system' } }" icon-right="lucide-arrow-right">以前的告警</Button></h3>
           <p v-if="board.loading.value && !board.loaded.value" class="agent-team__muted">正在读取</p>
-          <OpsStatusList v-else :board="board" :groups="board.deviceGroups.value" :show-errors="canReadErrors" />
-          <p v-if="board.syncError.value" class="agent-team__muted">{{ board.syncError.value }}，只列了运行检查里的几项。</p>
+          <OpsStatusList v-else :board="board" :rows="board.deviceRows.value" />
         </section>
-      </ModelRoomCard></UiCard>
-      <template v-else-if="openId === BOOKKEEPER">
-        <UiCard>
-          <AssistantHead name="记账员" figure="postman" from="在后台干活" />
-          <CustomizeField label="管什么"><p>单子、消息、邮件、办公文件来了，它读、查、复核、记账、归档。拿不准的停下来问您，在工作台“要你处理”里。</p></CustomizeField>
-          <CustomizeField label="今天"><p>{{ tally }} <Button v-if="held.length" variant="ghost" size="xs" :route="`/messages/attention?tab=${held.includes('duty') ? 'duty' : 'todo'}`" icon-right="lucide-arrow-right">去工作台看停着的</Button></p></CustomizeField>
-        </UiCard>
-        <UiCard v-for="(step, index) in steps" :key="step.name" class="customize-card" :title="`${index + 1}　${step.name}`" :subtitle="step.agents.length > 1 ? '一种单子一本手册' : step.agents[0]!.duty">
-          <ul>
-            <CustomizeRow v-for="agent in step.agents" :key="agent.agent_id" :title="agent.kind === 'reader' ? bookName(agent) : routeText(agent.route)"
-              :note="agent.kind === 'reader' ? `${routeText(agent.route)} · ${stateOf(agent).text}` : stateOf(agent).text">
-              <span class="agent-team__links">
-                <Button v-if="['reader', 'duty'].includes(agent.kind)" variant="ghost" size="xs" :route="{ path: '/customize/rules', query: { who: agent.agent_id } }" icon-right="lucide-arrow-right">看规则</Button>
-                <Button variant="ghost" size="xs" :route="stepLink(agent)" icon-right="lucide-arrow-right">{{ stepAction(agent) }}</Button>
-              </span>
-            </CustomizeRow>
-          </ul>
+        <ul><CustomizeRow title="用了多少" :side="`今天 ${countText(overview.summary.today_runs)} 次`" :to="page({ at: 'usage' })" /></ul>
+      </UiCard>
+      <UiCard v-else-if="openId === BOOKKEEPER" class="customize-card">
+        <AssistantHead name="记账员" figure="postman" from="在后台干活" />
+        <p>单子、消息、邮件、办公文件来了，它读、查、复核、记账、归档。拿不准的停下来问您，在工作台“要你处理”里。</p>
+        <p>今天{{ tally }} <Button v-if="held.length" variant="ghost" size="xs" :route="`/messages/attention?tab=${held.includes('duty') ? 'duty' : 'todo'}`" icon-right="lucide-arrow-right">去工作台看停着的</Button></p>
+        <ul><CustomizeRow v-for="agent in back" :key="agent.agent_id" :title="stepTitle(agent)" :side="stateOf(agent).text" :to="{ query: { open: agent.agent_id, in: BOOKKEEPER } }" /></ul>
+      </UiCard>
+      <template v-else-if="openAgent">
+        <AgentModel v-if="at === 'model'" :agent="openAgent" :profile="profile" :today="today" :can-edit="canRoute" @saved="afterSave" />
+        <AgentUsage v-else-if="at === 'usage'" :agent="openAgent" :profile="profile" :today="today" :activity="activity ? activity[openAgent.agent_id] || null : undefined" />
+        <template v-else-if="at === 'push' && leads">
+          <NotifyAdd v-if="route.query.person === 'new'" />
+          <template v-else-if="route.query.kind || route.query.person">
+            <p v-if="!messagesLoaded && messagesError" class="agent-team__error" role="alert">{{ messagesError }} <Button variant="ghost" size="xs" @click="loadMessages(true)">再读一次</Button></p>
+            <p v-else-if="!messagesLoaded" class="agent-team__muted" role="status">正在读…</p>
+            <NotifyKind v-else-if="openKind" :kind="openKind" />
+            <NotifyPerson v-else-if="openPerson" :key="openPerson.user" :who="openPerson" />
+            <p v-else class="agent-team__muted">{{ route.query.kind ? '这种消息不在了。' : '这个人不在名单里了。' }}</p>
+          </template>
+          <NotifyHome v-else />
+        </template>
+        <AskWho v-else-if="at === 'ask' && leads" />
+        <UiCard v-else class="customize-card">
+          <AssistantHead :name="leads ? openAgent.name : stepTitle(openAgent)" :figure="openAgent.figure || 'postman'" :from="leads ? '跟您说话' : openAgent.plugin ? `跟着“${openAgent.plugin}”插件来的` : ''" />
+          <p>{{ openAgent.duty }}</p>
+          <ul><CustomizeRow v-for="row in rows" :key="row.title" v-bind="row" /></ul>
+          <TeamBoard v-if="roomJob" :job="roomJob" :can-edit="canEdit" :when="board.when" />
+          <ReaderTrialRun v-if="openAgent.agent_id === 'generic-reader' && canEdit" />
         </UiCard>
       </template>
-      <AgentCard v-else-if="openAgent" :key="openAgent.agent_id" :agent="openAgent" :profile="profile" :profile-error="profileError"
-        :activity="activity ? activity[openAgent.agent_id] || null : undefined" :today="today" :usage-rows="usageRows"
-        :can-edit="canRoute" @saved="afterSave">
-        <TeamBoard v-if="roomJob" :job="roomJob" :can-edit="canEdit" :when="board.when" />
-        <ReaderTrialRun v-if="openAgent.agent_id === 'generic-reader' && canEdit" />
-        <section v-if="briefer" class="agent-team__ops" aria-label="简报">
-          <h3>简报<small v-if="brief?.generated_at">{{ board.when(board.serverTime(brief.generated_at)) }}</small>
-            <small v-if="brief?.stale || controlRoom.stale.value">待更新</small>
-            <Button variant="ghost" size="xs" class="agent-team__more" :route="stepLink(briefer)" icon-right="lucide-arrow-right">{{ stepAction(briefer) }}</Button></h3>
-          <p class="agent-team__muted">{{ routeText(briefer.route) }}。{{ briefer.trigger }}</p>
-          <template v-if="showBrief">
-            <p v-if="controlRoom.failed.value" class="agent-team__error">简报没读到<Button variant="ghost" size="xs" @click="controlRoom.refresh()">重试</Button></p>
-            <p v-else-if="brief?.text" class="agent-team__brief">{{ brief.text }}</p>
-            <p v-else class="agent-team__muted">{{ controlRoom.initialLoading.value ? '正在读取' : '暂无简报' }}</p>
-          </template>
-        </section>
-        <template v-if="openAgent.agent_id === SUPERVISOR_ID">
-          <UiFold class="agent-team__wechat" title="微信问答，发出去的微信" :note="problemText(board.directorProblems.value) || '正常'" :open="cameForWechat">
-            <p v-if="board.loading.value && !board.loaded.value" class="agent-team__muted">正在读取</p>
-            <OpsStatusList v-else :board="board" :groups="[{ group: '问答和主动发', rows: board.directorRows.value }]" />
-            <p class="agent-team__alert" :class="{ 'is-danger': board.alertCard.value.tone === 'danger' }">
-              告警：{{ board.alertCard.value.text }}
-              <Button v-if="board.typeFilter.value !== 'alert'" variant="ghost" size="xs" @click="selectType('alert')">只看告警</Button>
-            </p>
-            <PushRecords :board="board" @type="selectType" />
-          </UiFold>
-        </template>
-      </AgentCard>
       <p v-else class="agent-team__muted">这位助手不在了。</p>
     </template>
   </div>
@@ -374,22 +321,15 @@ const usageRows = computed(() => (overview.value?.usage.rows || []).filter((row)
 <style scoped>
 .agent-team { display: grid; gap: var(--ds-space-3); min-width: 0; }
 :deep(.agent-team__again) { justify-self: end; }
-.agent-team__wechat { margin-bottom: calc(-1 * var(--ds-space-6)); border-top: 1px solid var(--ds-line); font-size: var(--ds-fs-caption); }
-.agent-team__wechat :deep(.ui-fold__body) { display: grid; gap: var(--ds-space-3); padding-left: 0; }
 .agent-team__error { display: flex; align-items: center; gap: var(--ds-space-2); margin: 0; color: var(--ds-danger); }
-.agent-team__ops { display: grid; gap: var(--ds-space-2); min-width: 0; }
-.agent-team__brief { margin: 0; white-space: pre-wrap; font-size: var(--ds-fs-caption); }
-.agent-team__ops h3 { display: flex; align-items: baseline; gap: var(--ds-space-2); margin: 0; font-size: var(--ds-fs-card); font-weight: var(--ds-weight-medium); }
+.agent-team__ops { display: grid; gap: var(--ds-space-2); min-width: 0; padding: var(--ds-space-3) 0; border-top: 1px solid var(--ds-line); }
+.agent-team__ops h3 { display: flex; align-items: baseline; gap: var(--ds-space-2); margin: 0; font-size: var(--ds-fs-body); font-weight: var(--ds-weight-medium); }
 .agent-team__ops h3 small { color: var(--ds-muted); font-size: var(--ds-fs-tag); font-weight: var(--ds-weight-regular); }
 .agent-team__muted { margin: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
-.agent-team__links { display: flex; gap: var(--ds-space-4); }
 .agent-team__more { margin-left: auto; font-weight: var(--ds-weight-regular); }
-.agent-team__alert { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--ds-space-2); margin: 0; color: var(--ds-secondary); font-size: var(--ds-fs-caption); }
-.agent-team__alert.is-danger { color: var(--ds-danger); }
 .agent-team__pending { display: grid; gap: var(--ds-space-2); margin: 0; padding: 0; list-style: none; }
 .agent-team__pending li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--ds-space-2); padding: var(--ds-space-2) var(--ds-space-3); border-radius: var(--ds-radius-tag); background: var(--ds-warn-bg); color: var(--ds-warn); font-size: var(--ds-fs-caption); }
 .agent-team__pending li.is-danger { background: var(--ds-danger-bg); color: var(--ds-danger); }
 .agent-team__pending strong { font-weight: var(--ds-weight-medium); }
 .agent-team__pending small { color: var(--ds-muted); }
-.agent-team__pending p { flex-basis: 100%; margin: 0; color: var(--ds-secondary); }
 </style>

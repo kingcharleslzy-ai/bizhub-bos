@@ -127,7 +127,7 @@ DEFAULT_PROFILE: dict[str, Any] = {
 		"plan_duplicate": "这个工位已有同日同工序计划，请更新已有计划",
 		"plan_transition_invalid": "计划轮次只能在记下实际工序和开工日后转为进行中",
 		"wrong_terminal_note": "{item}：{lift_day} 完工、{inbound} 已入库，那次完工是真的；{later_day} 又写的{later_stage}多半是车间提前写的计划没改，写错了，请人工确认后划掉。",
-		# 提前结束本轮的动态说明（所有者 2026-12-10 拍板：“2 要写清楚”：写明实际日期、终态名、原预计日、提前天数）。
+		# 提前结束本轮的动态说明：写明实际日期、终态名、原预计日与提前天数。
 		"early_terminal_detail": "{actual_date} {stage}，比原预计（{expected}）提前 {days} 天",
 		"early_terminal_restart_overdue_detail": "{actual_date} {stage}，比原预计（{expected}）提前 {days} 天，过了约定天数还没{start_stage}",
 		"inferred_completion": "中止后已入库，反推完工",

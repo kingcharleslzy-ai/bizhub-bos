@@ -173,7 +173,7 @@ class Settings(BaseSettings):
         default=True,
         validation_alias="BIZHUB_SUPERVISOR_DEEPSEEK_FALLBACK_ENABLED",
     )
-    # 按量付费模型做备用时每天花费上限（美元），所有者 12-08 原话“每天 5 美元 是我的原话”；单价按 OpenAI 官方 GPT-6.2 Sol 标价
+    # 按量付费模型做备用时每天花费上限（美元，默认 5 美元）；单价按 OpenAI 官方 GPT-6.2 Sol 标价
     # （每百万字输入 2 美元、输出 10 美元），官方调价时改这里的环境变量，不改代码。
     agent_per_use_fallback_daily_cap_usd: float = Field(
         default=5.0, ge=0, validation_alias="BIZHUB_AGENT_PER_USE_FALLBACK_DAILY_CAP_USD")
@@ -194,13 +194,6 @@ class Settings(BaseSettings):
     volcengine_asr_enable_nonstream: bool = Field(default=True, validation_alias="VOLCENGINE_ASR_ENABLE_NONSTREAM")
     director_voice_max_seconds: int = 30
     director_voice_final_timeout_seconds: float = 5.0
-    dashboard_director_brief_enabled: bool = Field(default=True, validation_alias="BIZHUB_DASHBOARD_DIRECTOR_BRIEF_ENABLED")
-    dashboard_director_brief_interval_seconds: int = Field(default=1800, validation_alias="BIZHUB_DASHBOARD_DIRECTOR_BRIEF_INTERVAL_SECONDS")
-    dashboard_director_brief_refresh_interval_seconds: int = Field(default=120, validation_alias="BIZHUB_DASHBOARD_DIRECTOR_BRIEF_REFRESH_INTERVAL_SECONDS")
-    dashboard_director_brief_timeout_seconds: int = Field(default=240, validation_alias="BIZHUB_DASHBOARD_DIRECTOR_BRIEF_TIMEOUT_SECONDS")
-    # 简报；默认按设备间主备路由（有 DeepSeek 钥匙时默认 deepseek-v4-flash，备选主模型）。
-    dashboard_director_brief_model: str | None = Field(default=None, validation_alias="BIZHUB_DASHBOARD_DIRECTOR_BRIEF_MODEL")
-    dashboard_director_brief_reasoning_effort: str = Field(default="low", validation_alias="BIZHUB_DASHBOARD_DIRECTOR_BRIEF_REASONING_EFFORT")
     trade_ledger_agent_backend: str = "cliproxyapi"
     trade_ledger_agent_reasoning_effort: str = "high"
     trade_ledger_agent_image_detail: str = "high"
@@ -212,7 +205,7 @@ class Settings(BaseSettings):
     # 通用版读单岗：多久看一次队列；群里同一个人停多久没再说话才读；隔多久算另一件事。网页拍照、邮件一次交齐，不等。
     generic_reader_consumer_interval_seconds: int = 30
     generic_reader_queue_quiet_seconds: int = 180
-    generic_reader_private_quiet_seconds: int = 60  # 单独聊的（所有者 12-25：等三分钟太久；超过一分钟才补的算另一件事）
+    generic_reader_private_quiet_seconds: int = 60  # 私聊静默窗口（等三分钟太久；超过一分钟才补充的算另一件事）
     generic_reader_cluster_gap_seconds: int = 20 * 60
     generic_reader_max_lanes: int = 3  # 按会话分道同时读，最多几道；客户自己的模型有并发限制，嫌多就调小，1 就是排一条队
     group_agent_backoff_base_seconds: int = Field(default=60, validation_alias="BIZHUB_GROUP_AGENT_BACKOFF_BASE_SECONDS")
@@ -281,20 +274,14 @@ class Settings(BaseSettings):
     wecom_supervisor_bot_enabled: bool = Field(default=False, validation_alias="WECOM_SUPERVISOR_BOT_ENABLED")
     wecom_supervisor_bot_id: str = Field(default="", validation_alias="WECOM_SUPERVISOR_BOT_ID")
     wecom_supervisor_bot_secret: str = Field(default="", validation_alias="WECOM_SUPERVISOR_BOT_SECRET")
-    wecom_supervisor_bot_home_chatid: str = Field(default="", validation_alias="WECOM_SUPERVISOR_BOT_HOME_CHATID")
     wecom_supervisor_bot_ws_url: str = Field(default="", validation_alias="WECOM_SUPERVISOR_BOT_WS_URL")
     wecom_supervisor_bot_reply_timeout_seconds: int = Field(default=240, validation_alias="WECOM_SUPERVISOR_BOT_REPLY_TIMEOUT_SECONDS")
-    clawbot_supervisor_recipients: str = Field(default="", validation_alias="CLAWBOT_SUPERVISOR_RECIPIENTS")
     clawbot_reply_timeout_seconds: int = Field(default=240, validation_alias="CLAWBOT_SUPERVISOR_REPLY_TIMEOUT_SECONDS")
-    clawbot_scheduled_briefs_enabled: bool = Field(default=False, validation_alias="CLAWBOT_SUPERVISOR_SCHEDULED_BRIEFS_ENABLED")
-    clawbot_morning_brief_time: str = Field(default="08:30", validation_alias="CLAWBOT_SUPERVISOR_MORNING_BRIEF_TIME")
-    clawbot_evening_brief_time: str = Field(default="18:00", validation_alias="CLAWBOT_SUPERVISOR_EVENING_BRIEF_TIME")
-    clawbot_scheduled_brief_poll_seconds: int = Field(default=60, validation_alias="CLAWBOT_SUPERVISOR_BRIEF_POLL_SECONDS")
     ai_patrol_push_state_path: str = Field(
         default="state/ai_patrol_push_state.json",
         validation_alias="AI_PATROL_PUSH_STATE_PATH",
     )
-    # 进程之间共用的缓存（运行快照、总监简报、冷页面快照），不是业务事实，见 kernel.runtime.shared_cache。
+    # 进程之间共用的缓存（运行快照、冷页面快照），不是业务事实，见 kernel.runtime.shared_cache。
     runtime_cache_root: str = Field(default="state/runtime-cache", validation_alias="BIZHUB_RUNTIME_CACHE_ROOT")
     worktool_supervisor_send_enabled: bool = Field(default=False, validation_alias="WORKTOOL_SUPERVISOR_SEND_ENABLED")
     worktool_bridge_url: str = Field(default="", validation_alias="WORKTOOL_BRIDGE_URL")
@@ -304,23 +291,7 @@ class Settings(BaseSettings):
         validation_alias="WORKTOOL_BRIDGE_TOKEN_FILE",
     )
     worktool_robot_id: str = Field(default="test-robot", validation_alias="WORKTOOL_ROBOT_ID")
-    worktool_supervisor_recipients: str = Field(
-        default="wx-a=查尔斯微信:2,wx-b=ZCL 微信:2",
-        validation_alias="WORKTOOL_SUPERVISOR_RECIPIENTS",
-    )
-    worktool_supervisor_allowed_recipient_aliases: str = Field(
-        default="wx-a,wx-b",
-        validation_alias="WORKTOOL_SUPERVISOR_ALLOWED_RECIPIENT_ALIASES",
-    )
     worktool_supervisor_allowed_room_types: str = Field(default="2", validation_alias="WORKTOOL_SUPERVISOR_ALLOWED_ROOM_TYPES")
-    worktool_supervisor_allowed_event_types: str = Field(
-        default="outbound_reply,resident_ai_attention_reply,ai_patrol_escalation,manual_daily_report,morning_brief,morning_attendance,evening_brief,runtime_alert,tax_fetch,mail_watch",
-        validation_alias="WORKTOOL_SUPERVISOR_ALLOWED_EVENT_TYPES",
-    )
-    worktool_supervisor_confirmed_wechat_titles: str = Field(
-        default="查尔斯微信",
-        validation_alias="WORKTOOL_SUPERVISOR_CONFIRMED_WECHAT_TITLES",
-    )
     worktool_execution_timeout_seconds: int = Field(default=60, validation_alias="WORKTOOL_EXECUTION_TIMEOUT_SECONDS")
     worktool_event_poll_interval_seconds: float = Field(default=1.0, validation_alias="WORKTOOL_EVENT_POLL_INTERVAL_SECONDS")
     wecom_supervisor_archive_qa_enabled: bool = Field(default=False, validation_alias="WECOM_SUPERVISOR_ARCHIVE_QA_ENABLED")
@@ -330,10 +301,6 @@ class Settings(BaseSettings):
     )
     wecom_supervisor_private_tokens: dict[str, str] = Field(default_factory=dict, validation_alias="WECOM_SUPERVISOR_PRIVATE_TOKENS", repr=False)
     wecom_supervisor_private_bindings: dict[str, str] = Field(default_factory=dict, validation_alias="WECOM_SUPERVISOR_PRIVATE_BINDINGS", repr=False)
-    wecom_supervisor_archive_qa_sender_recipients: str = Field(
-        default="",
-        validation_alias="WECOM_SUPERVISOR_ARCHIVE_QA_SENDER_RECIPIENTS",
-    )
     wecom_supervisor_archive_qa_to_user_ids: str = Field(default="", validation_alias="WECOM_SUPERVISOR_ARCHIVE_QA_TO_USER_IDS")
     wecom_supervisor_archive_qa_poll_seconds: int = Field(default=3, validation_alias="WECOM_SUPERVISOR_ARCHIVE_QA_POLL_SECONDS")
     wecom_supervisor_archive_qa_wake_ingest_enabled: bool = Field(
@@ -411,10 +378,10 @@ class Settings(BaseSettings):
     # 值班任务记成 ERPNext 待办时按角色派人：值班台角色只配给值班台账号，所有者角色只配给所有者账号。
     erpnext_duty_desk_role: str = Field(default="BizHub 值班台", validation_alias="ERPNEXT_DUTY_DESK_ROLE")
     erpnext_owner_role: str = Field(default="BizHub 所有者", validation_alias="ERPNEXT_OWNER_ROLE")
-    # 员工手动录入开不开（事项 #220）。不配时跟档案走：通用版开、企业档案关。为什么：所有者 12-13 拍板“通用版做员工手动
-    # 录入，企业正式站默认不开，日后想开再开”；想开就在站点环境写 BIZHUB_MANUAL_ENTRY_ENABLED=1，不改代码。
+    # 员工手动录入开关。不配时跟档案走：通用版默认开、企业档案默认关（企业站点按需通过环境变量开启），
+    # 想开就在站点环境写 BIZHUB_MANUAL_ENTRY_ENABLED=1，不改代码。
     manual_entry_override: bool | None = Field(default=None, validation_alias="BIZHUB_MANUAL_ENTRY_ENABLED")
-    # 手机扫码办事直提（第四期 4.1，所有者 12-18 拍板题 3A）：只管移库、报工、质检三件，本人在账本有提交权时大字核对后
+    # 手机扫码办事直提：只管移库、报工、质检三件，本人在账本有提交权时大字核对后
     # 实名直提；没提交权照旧存草稿交仓管或主管。购销订单和收付款四种不管开不开都只存草稿。默认关：通用版由企业配置
     # ``scanDirectSubmit``（公开仓 bizhub-bos PR #183 约定的键）打开，这里的站点环境 BIZHUB_SCAN_DIRECT_SUBMIT 写了就以它为准；
     # 现有站点两样都不设，就是关。
@@ -424,8 +391,8 @@ class Settings(BaseSettings):
     def manual_entry_enabled(self) -> bool:
         return self.generic_runtime if self.manual_entry_override is None else bool(self.manual_entry_override)
 
-    # 设置页“团队成员”能不能新建成员、改岗位（事项 #241）。不配时跟档案走：通用版能、企业档案不能。为什么：所有者 12-13
-    # 拍板“企业正式站默认藏起新建成员和改岗位，只留改登录名、重置密码和停用；日后要给员工开号说一声随时打开”；
+    # 设置页“团队成员”是否允许新建成员和改岗位。不配时跟档案走：通用版允许，企业档案默认隐藏新建成员和改岗位、
+    # 只保留改登录名、重置密码和停用，按需启用；
     # 要开就在站点环境写 BIZHUB_TEAM_SELF_SERVICE_ENABLED=1，不改代码。
     team_self_service_override: bool | None = Field(default=None, validation_alias="BIZHUB_TEAM_SELF_SERVICE_ENABLED")
 
@@ -613,16 +580,6 @@ class Settings(BaseSettings):
     def _parse_channel_intake_bools(cls, value: Any) -> Any:
         return _normalize_bool_env(value)
 
-    @field_validator("dashboard_director_brief_enabled", mode="before")
-    @classmethod
-    def _parse_dashboard_director_brief_enabled(cls, value: Any) -> Any:
-        return _normalize_bool_env(value)
-
-    @field_validator("clawbot_scheduled_briefs_enabled", mode="before")
-    @classmethod
-    def _parse_clawbot_scheduled_briefs_enabled(cls, value: Any) -> Any:
-        return _normalize_bool_env(value)
-
     @field_validator("worktool_supervisor_send_enabled", mode="before")
     @classmethod
     def _parse_worktool_supervisor_send_enabled(cls, value: Any) -> Any:
@@ -679,14 +636,6 @@ class Settings(BaseSettings):
         return [g.strip() for g in self.wechat_groups.split(",") if g.strip()]
 
     @property
-    def clawbot_recipient_list(self) -> list[str]:
-        return [item.strip() for item in self.clawbot_supervisor_recipients.split(",") if item.strip()]
-
-    @property
-    def worktool_supervisor_allowed_recipient_alias_list(self) -> list[str]:
-        return [item.strip() for item in self.worktool_supervisor_allowed_recipient_aliases.split(",") if item.strip()]
-
-    @property
     def worktool_supervisor_allowed_room_type_list(self) -> list[int]:
         values: list[int] = []
         for item in self.worktool_supervisor_allowed_room_types.split(","):
@@ -698,14 +647,6 @@ class Settings(BaseSettings):
             except ValueError:
                 continue
         return values
-
-    @property
-    def worktool_supervisor_allowed_event_type_list(self) -> list[str]:
-        return [item.strip() for item in self.worktool_supervisor_allowed_event_types.split(",") if item.strip()]
-
-    @property
-    def worktool_supervisor_confirmed_wechat_title_list(self) -> list[str]:
-        return [item.strip() for item in self.worktool_supervisor_confirmed_wechat_titles.split(",") if item.strip()]
 
     @property
     def wecom_supervisor_archive_qa_to_user_id_list(self) -> list[str]:

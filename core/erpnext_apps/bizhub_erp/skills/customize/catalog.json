@@ -63,6 +63,8 @@
   "rules": {"key": "rules", "label": "写给助手的规矩", "note": "用平常说话的写法，一行一条。写法 {\"item\": \"rules\", \"action\": \"add|stop|use|delete\", \"text\": \"老王就是王氏五金\"}；只给某一位的加 \"to\": [\"财务总管\"]；stop 停用、use 再用上、delete 删掉，text 照抄现有那条",
     "begin": "<!-- 以下由企业负责人经 BizHub 维护（自定义厂规）；系统自动刷新不会覆盖 -->", "end": "<!-- 企业自定义厂规结束 -->",
     "map_begin": "<!-- 以下由 BizHub 按本站 ERPNext 自动生成，会整段覆盖；人工内容写在这段之外 -->", "map_end": "<!-- 自动生成段结束 -->"},
+  "messages": {"key": "messages", "label": "主动发消息",
+    "note": "发不发、几点发、发给谁（按公司分）、谁能在微信里问总管。种类 key：morning（早报）、evening（晚报）、attendance（考勤条）、issue（有新异常）、outage（系统出故障）、tax（税局登录链接，可按公司分）、mail（客户来信）。写法：{\"item\": \"messages\", \"kind\": \"evening\", \"enabled\": true, \"time\": \"18:30\", \"to\": [\"人名或我\"]}；在原有收件人上增减用 \"add_to\": [\"我\"] / \"remove_to\": [\"人名\"]；按某家公司只发给某几人用 \"company\": \"公司名\", \"only_to\": [\"人名\"]；改某人能不能微信问总管用 {\"item\": \"messages\", \"person\": \"人名\", \"can_ask\": true|false}"},
   "records": [
   {"key": "letterhead", "label": "抬头", "doctype": "Letter Head", "title_field": "letter_head_name",
    "note": "送货单最上面印的公司名、地址、电话。只有一份，已经加过的用 update 改它，record 写“送货单抬头”。",

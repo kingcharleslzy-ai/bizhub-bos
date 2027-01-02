@@ -18,11 +18,11 @@ from typing import Any, Awaitable, Callable
 
 from backend.config import settings
 
-from .clawbot_supervisor_brief_state import LOCAL_TZ, local_now
+from .ops_health_contract import BUSINESS_TZ as LOCAL_TZ
 
 logger = logging.getLogger(__name__)
 
-AGENT = "director-brief"
+AGENT = "supervisor"
 # 判好还没发成的话，和没答上来的等到几点再问。只记在内存：重启了再问一遍模型，发没发过另有往来记录认。
 _SAY: dict[str, tuple[str, str] | None] = {}
 _LATER: dict[str, datetime] = {}
@@ -48,7 +48,7 @@ def judge(mail: dict[str, Any]) -> dict[str, str]:
     from backend.modules.platform.agent_runtime.public import agent_model_routing as routing
 
     route = routing.effective_route(AGENT)
-    # 只借“简报”的主模型，用量也记在它名下；用没登记的名字去问就不带备用：没答上来等下一轮，不转按量付费，也不当场重试。
+    # 只借“总管”的主模型，用量也记在它名下；用没登记的名字去问就不带备用：没答上来等下一轮，不转按量付费，也不当场重试。
     said = json.loads(routing.call_routed_model(
         "mail-watch", model=route["primary_model"], metadata={"agent_id": AGENT}, instructions=_ASKED,
         prompt=json.dumps(mail, ensure_ascii=False), gateway_only=False, timeout_seconds=120, transport_max_attempts=1,
@@ -78,7 +78,7 @@ async def watch_mail(say: Callable[[str, str, str], Awaitable[bool]]) -> None:
 
     if not connector_switch_enabled("ext:boss_wechat"):
         return
-    now = local_now()
+    now = datetime.now(LOCAL_TZ)
     asked = sum(later > now for later in _LATER.values()) >= 3  # 三封没答上来多半是模型那头坏了：都先不问，等半小时到点
     for path in sorted(Path(settings.deploy_path("data", "mail-watch")).glob("*.json")):
         key = path.stem
@@ -98,3 +98,21 @@ async def watch_mail(say: Callable[[str, str, str], Awaitable[bool]]) -> None:
         if not _SAY[key] or await say(key, *_SAY[key]):
             path.write_text("")
             del _SAY[key]
+
+
+async def run_mail_watch_once() -> None:
+    """邮箱同步收尾直调：核账本「客户来信」开着且有收件人后跑模型并经通知单发出。"""
+    from .supervisor_wechat_event_service import _with_erp
+
+    cfg = await _with_erp(lambda erp: erp.read_method_get("bizhub_erp.customize.read_messages")) or {}
+    mail_kind = next((k for k in cfg.get("kinds") or [] if k.get("key") == "mail"), None)
+    if not mail_kind or not mail_kind.get("enabled") or not mail_kind.get("to"):
+        return
+    await watch_mail(_dispatch_mail)
+
+
+async def _dispatch_mail(ref: str, text: str, recorded: str) -> bool:
+    from .supervisor_wechat_event_service import _with_erp
+
+    res = await _with_erp(lambda erp: erp.call("bizhub_erp.outbound_notify.dispatch_mail_watch", ref=ref, text=text, recorded=recorded))
+    return bool(isinstance(res, dict) and res.get("settled"))

@@ -4,7 +4,7 @@
 export const BEIJING_TIME_ZONE = 'Asia/Shanghai'
 const clockFormatter = new Intl.DateTimeFormat('zh-CN', { timeZone: BEIJING_TIME_ZONE, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
 
-// 全站时间口径是北京时间（所有者 12-08：“客户端页面、后端的时间都要按照 UTC+8 这个时区来设置”）。
+// 全站时间口径统一为北京时间（UTC+8），客户端页面与后端保持一致。
 // 页面读任何时刻（后端接口给的、ERPNext 直读的）只经这一个函数：带时区的照用；不带时区的当北京时间
 // （ERPNext 站点时刻本就是北京时间，后端接口交出的一律带 +08:00）；只有日期的当北京时间当天零点。
 // 为什么：原来这里把不带时区的当世界时、运行状态页另有一套、别处 new Date 按浏览器时区，同一个时刻

@@ -378,7 +378,7 @@ async def collect_work_queue_duty_history(
             source_state=str(task.get("outcome") or ""), lifecycle_status="resolved", severity="info",
             subject_label=_text(" ".join(part for part in (str(event.get("scope") or ""), _short_stamp(event.get("occurred_at")))
                                          if part), limit=80),
-            # 值班台替所有者改了账（第 1 级）：处理记录里说它替你改了什么（所有者 12-06“动账的事后通知”）。
+            # 值班台替负责人改了账（第 1 级）：处理记录里写明改动内容，供事后核对。
             reason=task.get("owner_notice") or task.get("summary") or labels.get(str(task.get("outcome")), "已结束"),
             close_rule="没问过你，自己按凭据改的" if task.get("by_itself") else "已替你改" if task.get("owner_notice") else labels.get(str(task.get("outcome")), ""),
             evidence_refs=[str(task["task_id"])],
@@ -482,7 +482,7 @@ def _duty_desk_absent() -> bool:
     """通用站没开云端值班台，或值班台还在等大模型钥匙：这套部署没有值班台在干活，常驻助手评论、值班任务板都不存在，按“没有”算，不算读不到。
 
     为什么：安装器只给通用站后端一把核对身份的钥匙，值班台那把（任务服务）只发给单独的云端值班容器，且默认不开
-    （所有者 12-12 首日真机：工作台这两块回 403、早报“要你处理：暂未读到”）。没开就不会有值班台的待办和评论，
+    （未启用值班服务时如果硬读会让工作台回 403、早报无法读取）。没开就不会有值班台的待办和评论，
     照“0 件”报才是实情；开了照旧去读，读不到照实标出来。企业站不走这里。"""
     from backend.config import settings
     from backend.modules.platform.agent_runtime.public import agent_model_routing
@@ -793,7 +793,7 @@ def _with_duty_board(items: list[dict[str, Any]], board: Mapping[str, dict[str, 
     for item in items:
         task = next((board[key] for key in item["subject_keys"] if key in board), None)
         since, stamp = _duty_since(task["at"]) if task is not None else (None, "")
-        # 值班台在办的关注仍是关注，办久了也不升；交了开发就进异常，和报表 Attention Board 的 ``tab_of`` 同一条（所有者 12-27，改掉 12-19 的“仍算关注”）。
+        # 值班台在办的关注仍是关注，办久了也不升；交了开发就进异常，和报表 Attention Board 的 ``tab_of`` 口径一致。
         if task is not None and task["state"] == "working" and (item["kind"] == "attention" or not (since and current - since >= limit)):
             task = None
         if task is None or (task["state"] == "asking" and not task["text"]):

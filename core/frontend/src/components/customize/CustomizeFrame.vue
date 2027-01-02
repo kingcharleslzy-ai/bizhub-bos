@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// “定制”这一页的外壳（所有者 12-24 点头的样图）：助手、规则、连接器、插件四个页签；右上角“让我的 AI 来改”“改过什么”。
+// “定制”这一页的外壳：助手、规则、连接器、插件四个页签；右上角“让我的 AI 来改”“改过什么”。
 // 每个页签就是原来那一页，权限照旧：看不了的页签不出现，左边“定制”落到本人能开的第一个。
 // 点进去的那一层（某一位助手、某个连接器、“改过什么”）都一个样：大标题和页签收起，只留“‹ 返回”，内容收成一栏。
 import { Button, TabButtons } from 'frappe-ui'
@@ -38,10 +38,16 @@ const log = useScopedRead(() => route.path === LOG && seesLog.value ? LOG : '', 
 })
 const changes = computed(() => log.value?.data?.changes ?? [])
 const deep = computed(() => aside.value || ['open', 'all', 'src', 'q', 'history'].some(key => route.query[key]))
-// 从总管、记账员房里点进一道工序的，退回那间房。
-const ROOMS: Record<string, string> = { supervisor: '总管', bookkeeper: '记账员' }
-const back = computed(() => (aside.value ? { to: from.value, label: '定制' }
-  : ROOMS[String(route.query.in)] ? { to: { path: route.path, query: { open: route.query.in } }, label: ROOMS[String(route.query.in)] } : { to: route.path, label: tabs.value.find(tab => tab.value === route.path)?.label ?? '定制' }))
+// 一层层往回退：主动发消息里的一种、一个人 → 主动发消息；某一位的哪一页（?at=）→ 这一位；从房里点进一道工序的 → 那间房。
+const ROOMS: Record<string, string> = { supervisor: '总管', bookkeeper: '记账员', models: '设备间' }
+const back = computed(() => {
+  const { open, in: room, at, kind, person } = route.query
+  if (aside.value) return { to: from.value, label: '定制' }
+  if (kind || person) return { to: { path: route.path, query: { open, in: room, at } }, label: '主动发消息' }
+  if (at) return { to: { path: route.path, query: { open, in: room } }, label: ROOMS[String(open)] ?? '返回' }
+  if (ROOMS[String(room)]) return { to: { path: route.path, query: { open: room } }, label: ROOMS[String(room)] }
+  return { to: route.path, label: tabs.value.find(tab => tab.value === route.path)?.label ?? '定制' }
+})
 </script>
 
 <template>
@@ -70,6 +76,7 @@ const back = computed(() => (aside.value ? { to: from.value, label: '定制' }
 .customize-back:hover { color: var(--ds-text); }
 .customize :deep(.customize-card .ui-card__head-text) { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--ds-space-2); }
 .customize :deep(.customize-card ul) { margin: 0; padding: 0; }
+.customize :deep(.customize-card > .ui-card__body:first-child > ul:first-child > .customize-row:first-child) { padding-top: 0; border-top: 0; }
 .customize :deep(.customize-card .ui-card__body > p) { margin: 0; padding: var(--ds-space-3) 0; border-top: 1px solid var(--ds-line); color: var(--ds-secondary); font-size: var(--ds-fs-caption); line-height: 1.6; }
 .customize :deep(.customize-card p.is-bad) { color: var(--ds-danger); }
 .customize :deep(.customize-card p + p) { padding-top: 0; border-top: 0; }

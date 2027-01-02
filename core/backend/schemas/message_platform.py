@@ -110,8 +110,6 @@ class NotificationSwitchSetIn(BaseModel):
 
 
 class NotificationSwitchesOut(BaseModel):
-    runtime_alert: bool = True
-    daily_brief: bool = True
     switches: dict[str, bool] = Field(default_factory=dict)
     external_connectors: dict[str, bool] = Field(default_factory=dict)
     updated_at: str | None = None

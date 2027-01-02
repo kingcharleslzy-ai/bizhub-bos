@@ -61,7 +61,7 @@ class SemanticClusterInferenceResult:
 
 
 def read_semantic_knowledge(*, manifest: SourceManifestV1) -> AgentKnowledgeProjection:
-    """本批适用的读单规则（只按登记的单据种类取）。不带历史纠错经验和历史例子（所有者 12-06 晚批“读单做减法”：
+    """本批适用的读单规则（只按登记的单据种类取）。不带历史纠错经验和历史例子（读单保持精简：
     经验经人确认后变成读单说明、主数据或评测用例，不直接塞回模型）。"""
     from .agent_host import installed_agent_host
     from .contributions import AgentKnowledgeScope, read_agent_knowledge

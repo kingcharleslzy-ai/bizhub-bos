@@ -181,7 +181,7 @@ const stats = computed<MobileStat[]>(() => {
   const money = (value: unknown) => wan(value)
   if (!hasProductionProfile()) return items
   if (canSales.value) {
-    // 净销售（已减退货），所有者 12-19「全站统一按净销售（已减退货）显示」。
+    // 净销售（已减退货），全站统一按净销售口径显示。
     const { total: soldTotal, n: soldCount } = netSales(sales.value?.monthSales.data)
     const paid = sales.value?.monthPaid.data?.[0]
     const history = sales.value?.months.data

@@ -9,12 +9,6 @@ def module_is_enabled() -> bool:
     return _enabled(MODULE_ID)
 
 
-async def collector_job() -> None:
-    from .wechat_collector import collector_loop
-
-    await collector_loop(interval_seconds=120)
-
-
 async def channel_intake_job() -> None:
     """通用收件渠道工种：原生收信、企微、飞书、钉钉、微信群（会话存档），按配置各自守护（channel_intake.py）。"""
     from .channel_intake import channel_intake_loop
@@ -159,7 +153,6 @@ def __getattr__(name: str):
         "WorktoolBridgeError",
         "execution_result_success_for_title",
         "send_worktool_text_to_recipient",
-        "worktool_recipient_is_policy_allowed",
         "worktool_title_is_wechat_target",
     }:
         from . import worktool_bridge_client as _worktool_bridge_client
@@ -284,8 +277,6 @@ __all__ = [
     "WorktoolBridgeClient",
     "WorktoolBridgeError",
     "_is_daily_report_request",
-    "worktool_recipient_is_policy_allowed",
-    "collector_job",
     "channel_intake_job",
     "enabled_intake_channels",
     "intake_channel_status",

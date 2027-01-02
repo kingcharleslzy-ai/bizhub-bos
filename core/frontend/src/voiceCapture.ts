@@ -69,7 +69,7 @@ export type CaptureHandle = {
   readonly heardAudio?: boolean
 }
 
-// 浏览器原始错误名留在括号里，方便排查（照 AI Trader microphoneError）。
+// 浏览器原始错误名留在括号里，方便排查。
 export function captureErrorFrom(error: unknown): VoiceCaptureError {
   if (error instanceof VoiceCaptureError) return error
   const name = (error as { name?: string } | null)?.name || ''
@@ -84,7 +84,7 @@ export function captureErrorFrom(error: unknown): VoiceCaptureError {
   return tagged('capture_failed')
 }
 
-// 苹果手机（照 AI Trader micCapture 踩过的坑，所有者 11-30 批）：
+// 苹果手机 Safari 录音兼容要点：
 // ① 声音上下文必须在按下那一刻同步建好、唤醒（任何 await 之前），否则第二次按住起就收不到声音；
 // ② 锁屏、切走 App 之后旧的上下文会静默失效，下一次按下要重建；
 // ③ 录音时把页面的声音会话切成“边录边放”，松开切回“只放”，否则之后的声音从听筒小声出来（Safari 16.4+，别处无此接口）。
@@ -180,7 +180,7 @@ export function computePcm16RmsLevel(pcm16: ArrayBuffer): number {
 }
 
 /** 在按下（点、按住、按空格）的处理里同步调用，再去 await 别的；没有网页声音时返回 undefined，录音时自己建并照常报错。
- *  建上下文之前先把声音会话切成“边录边放”（照 AI Trader：上下文建好之后再切，苹果会把它打断）。 */
+ *  建上下文之前先把声音会话切成“边录边放”（上下文建好后再切会被 Safari 打断）。 */
 export function gestureAudioContext(): AudioContext | undefined {
   setAudioSession('play-and-record')
   try {

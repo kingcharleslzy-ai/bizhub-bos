@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 改过什么（所有者 12-24 点头的样图）：谁、什么时候、把什么改成了什么，能撤回。最新那条的“撤回”一直在，别的鼠标移上去才出来。
+// 改过什么：展示谁、什么时候、把什么改成了什么，支持撤回。最新那条的“撤回”一直在，别的鼠标移上去才出来。
 import { computed, ref } from 'vue'
 import { Button, toast } from 'frappe-ui'
 import { publishPageWrite } from '../api'

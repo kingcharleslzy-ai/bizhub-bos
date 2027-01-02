@@ -1641,7 +1641,7 @@ _SKIP_REASONS = {
 def _skipped_lines(decisions: list[dict[str, Any]]) -> list[dict[str, str]]:
     """已办完的读单决定里按规则跳过、没写进账的明细行，说成人话给消息详情看。
 
-    为什么（所有者 12-23）：工序对不上可以跳过，但详情要写明跳过了哪几道、为什么，不能只写“不用记”或“已入账”。"""
+    为什么：工序对不上可以跳过，但详情要写明跳过了哪几道、为什么，不能只写“不用记”或“已入账”。"""
     lines: list[dict[str, str]] = []
     for decision in decisions:
         if decision.get("state") != "consumed":

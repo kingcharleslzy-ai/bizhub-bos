@@ -1,4 +1,4 @@
-// 公司动态里的“异常”一栏转到异常和关注工作台（所有者 11-23：公司动态的“异常与关注”跳到工作台）。
+// 公司动态里的“异常”一栏转到异常和关注工作台。
 // 老深链接照原意思带过去：view=attention / business_anomaly / retained_attention、status=attention、history=<模块>、
 // attention_module、attention_history、attention_scope。
 import type { LocationQuery, RouteLocationRaw } from 'vue-router'

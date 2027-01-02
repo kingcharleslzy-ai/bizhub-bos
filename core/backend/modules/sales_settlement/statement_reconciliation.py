@@ -329,7 +329,7 @@ async def _detail_statement_results(db, statements, policy, year):
             tolerances = {party_id: by_name[name] for party_id, name in names.items() if name in by_name}
         finally:
             await ledger.close()
-    # 所有者 2026-08-21 原话：“应该显示结算数量冲突、单价冲突”，而不是只显示笼统的未匹配。  其次0.13确实是误差 可以单独保留，但是匹配时应该忽略”。
+    # 对账差异细分为结算数量冲突、单价冲突等明确原因，而非笼统未匹配；尾差按容差单独记录、匹配时忽略。
     return [compare_statement_sheet(statement, indexes=indexes, spec_key=policy.statement_spec_key,
         amount_tolerance=tolerances.get(party_ids.get(normalize_identity(statement["customer"])), default_tolerance),
         record_amount_tail=True, date_tolerance_days=policy.statement_date_tolerance_days(),

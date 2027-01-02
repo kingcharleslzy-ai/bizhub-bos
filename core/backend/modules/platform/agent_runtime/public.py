@@ -236,7 +236,6 @@ def __getattr__(name: str):
         "_review_payload",
         "_semantic_review_decision_id",
         "_validated_cluster_members",
-        "queue_business_agent_semantic_message",
         "requeue_business_agent_semantic_cluster",
         "requeue_business_agent_semantic_review",
         "requeue_review_with_hint",
@@ -931,7 +930,6 @@ __all__ = [
     "_review_payload",
     "_semantic_review_decision_id",
     "_validated_cluster_members",
-    "queue_business_agent_semantic_message",
     "requeue_business_agent_semantic_cluster",
     "requeue_business_agent_semantic_review",
     "requeue_review_with_hint",
@@ -1220,10 +1218,6 @@ def validate_generic_worker(role: str) -> None:
         # 只收件、不调模型：只需限权收件身份就绪；零启用渠道时静默休眠待命，等管理员在“定制 → 连接器”里填好就开。
         if not (settings.erpnext_ingress_api_token and settings.erpnext_ingress_user):
             raise ValueError("待启用收件，请先绑定收件身份")
-        return
-    if role == "collector":
-        if not (settings.erpnext_ingress_api_token and settings.erpnext_ingress_user and settings.group_list):
-            raise ValueError("待启用收件，请先绑定内部群来源和收件身份")
         return
     if role == "cloud_duty_desk":
         if not (settings.cloud_duty_desk_enabled and settings.duty_desk_track == "agno_api"

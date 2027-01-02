@@ -84,11 +84,15 @@ services:
         bench set-config -g flow_server_manager supervisor;
         bench set-config -g chromium_path /usr/lib/chromium/chromium-headless-shell;
         bench set-config -g host_name "$$BIZHUB_PUBLIC_URL";
+        bench set-config -gp scheduler_tick_interval 60;
+        bench set-config -g bizhub_backend_url "http://bizhub-runtime:8000";
     environment:
       # sites/assets：官方入口要到服务启动才接这条链；建站在那之前，翻译文件会找不到，残缺的中文一直留在缓存里。
       # flow_server_manager：官方 AI 助手（Flow）守护进程按官方开关交给外部管理且不配管理进程，install/migrate 后不再自启。
       # chromium_path：镜像自带打印用的浏览器，官方编排也写这一行；不写，账本会另外下载一份，缺系统库起不来，单子印不成 PDF。
       # host_name：重设密码信里的链接、打印时取图片都用它。不写就看来访请求自报的地址，信里的链接点不开，也能被外人伪造。
+      # scheduler_tick_interval：账本定时调度每 60 秒检一次，早报、考勤条等按分钟定点的主动发消息不会偏窗。
+      # bizhub_backend_url：容器内网指向通用运行时，供账本主动发消息回连查通道状态、拼早报正文并转发。
       # 写在这份公共设置里，不进站点备份；换网址后重跑一次就跟着变。
       BIZHUB_PUBLIC_URL: ${BIZHUB_PUBLIC_URL:?}
       DB_HOST: db

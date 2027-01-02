@@ -58,7 +58,7 @@ _SALES_SOURCES = (
     _list("unpaid_invoices", "所有未收清的销售单（含期初，不分年份）", "Sales Invoice", fields=_INVOICE_FIELDS,
           filters={"company": "$company", "docstatus": 1, "outstanding_amount": [">", 0], "is_return": 0},
           order_by="posting_date desc, name desc", limit=500),
-    # 页头“年销售”“本月销售”按净销售（两行相加，已减退货）显示，跟着客户筛选走（所有者 12-19「全站统一按净销售（已减退货）显示」）。
+    # 页头“年销售”“本月销售”按全站统一的净销售口径（两行相加，已减退货）显示，跟着客户筛选走。
     _list("period_totals", "一段日期内销售单和退货各自的张数、价税合计、未收（页头合计传所选期间；两行相加是净销售；可限一个客户）", "Sales Invoice",
           fields=("is_return", {"COUNT": "name", "as": "n"}, {"SUM": "grand_total", "as": "total"},
                   {"SUM": "outstanding_amount", "as": "outstanding"}),

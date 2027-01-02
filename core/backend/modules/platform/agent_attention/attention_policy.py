@@ -60,10 +60,10 @@ class AttentionRule:
     duty_case_hint: str = ""
     duty_suggestions: tuple[str, ...] = ()
     duty_resolved: Callable[..., Awaitable[bool]] | None = None
-    # 所有者对这类事项定过的“查不到就先挂着”的原话：值班台查不到时按它 finish shelved，不再逐件问所有者。
+    # 对这类事项预设的“查不到就先挂着”规则：值班台查不到时按它 finish shelved，不再逐件询问。
     duty_standing_hold: str = ""
     auto_close_progress_reminder: bool = False
-    # 规则直接生成的关注最多等几天，到期没自己好就转成异常（所有者 12-31）；0 用统一的 ``watch_days``。等什么就是 ``close_hint_zh``。
+    # 规则直接生成的关注最多等几天，到期没自己好就转成异常；0 用统一的 ``watch_days``。等什么就是 ``close_hint_zh``。
     watch_days: int = 0
 
 

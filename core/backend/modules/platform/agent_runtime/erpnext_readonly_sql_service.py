@@ -77,11 +77,14 @@ _HARD_DENIED_RAW_TABLES = frozenset({
     "tabActivity Log",
     "tabAccess Log",
     "tabError Log",
+    "tabScheduled Job Type",  # 定时发消息配置走 bizhub_erp.customize.read_messages 按本人系统设置权限读取
     "tabScheduled Job Log",
     "tabEmail Account",
     "tabEmail Queue",
     "tabEmail Queue Recipient",
     "tabCommunication",
+    "tabNotification",  # 主动发消息开关与收件人名单走 read_messages 按本人权限读取，禁止借列表/SQL 绕过
+    "tabNotification Recipient",
     "tabNotification Log",
     "tabConnected App",
     "tabToken Cache",

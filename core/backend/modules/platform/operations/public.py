@@ -102,7 +102,6 @@ _CONTROL_ROOM_EXPORTS = frozenset({
     "CONTROL_ROOM_ACTIVITY_SNAPSHOT_KEY",
     "ControlRoomPolicy",
     "anomaly_display_summary",
-    "build_director_brief_context",
     "compute_control_room_activity",
     "control_room_metric",
     "control_room_module",
@@ -115,15 +114,6 @@ _CONTROL_ROOM_EXPORTS = frozenset({
     "spec_summary",
     "to_int",
     "to_number",
-})
-_DIRECTOR_BRIEF_EXPORTS = frozenset({
-    "DirectorBriefPolicy",
-    "build_company_operations_context",
-    "director_brief_refresh_loop",
-    "director_context_hash",
-    "get_cached_director_summary",
-    "normalize_director_agent_payload",
-    "refresh_director_brief_once",
 })
 _MORNING_BRIEF_EXPORTS = frozenset({
     "IndustryNewsProfile",
@@ -150,7 +140,6 @@ _DAILY_REPORT_EXPORTS = frozenset({
 _COMPANY_ACTIVITY_EXPORTS = frozenset({
     "LOCAL_ZONE",
     "read_company_activity",
-    "read_today_company_plans",
 })
 
 
@@ -292,6 +281,10 @@ def __getattr__(name: str):
         from .supervisor_router import router as supervisor_router
 
         return supervisor_router
+    if name == "outbound_internal_router":
+        from .outbound_delivery import router as outbound_internal_router
+
+        return outbound_internal_router
     if name == "view_catalog_router":
         from .view_catalog_router import router as view_catalog_router
 
@@ -308,10 +301,6 @@ def __getattr__(name: str):
         from . import control_room as _control_room
 
         return getattr(_control_room, name)
-    if name in _DIRECTOR_BRIEF_EXPORTS:
-        from . import director_brief as _director_brief
-
-        return getattr(_director_brief, name)
     if name in _MORNING_BRIEF_EXPORTS:
         from . import morning_brief as _morning_brief
 
@@ -398,6 +387,7 @@ __all__ = [
     "supervisor_health_job",
     "supervisor_policy",
     "supervisor_router",
+    "outbound_internal_router",
     "sync_freshness",
     "view_catalog_router",
     "voice_asr_router",
@@ -413,7 +403,6 @@ __all__.extend(sorted(_EINVOICE_EXPORTS))
 __all__.extend(sorted(_OPENING_SETUP_EXPORTS))
 __all__.extend(sorted(_COMPANY_ACTIVITY_EXPORTS))
 __all__.extend(sorted(_MORNING_BRIEF_EXPORTS))
-__all__.extend(sorted(_DIRECTOR_BRIEF_EXPORTS))
 __all__.extend(sorted(_CONTROL_ROOM_EXPORTS))
 __all__.extend(sorted(_DAILY_REPORT_EXPORTS))
 

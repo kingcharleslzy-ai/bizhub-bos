@@ -478,7 +478,7 @@ def safe_containment(policy: MasterDataPolicy, raw_text: str, item: Mapping[str,
         return False
     source = _normalize(raw_text)
     matched = _normalize(item.get("matchedText"))
-    # 所有者 2026-11-27 原话：“两个字只要唯一就认”。
+    # 两个字及以上的简称只要唯一命中即可识别。
     if len(source) >= 2 and matched and source in matched:
         return True
     canonical = _normalize(item.get("canonicalLabel"))
@@ -610,8 +610,7 @@ def resolve_name(
     result = resolve(connection, domain, raw_text, context={"source_scope": source_scope}, policy=policy)
     if not result.resolved:
         return result
-    # 包含、模糊命中只供候选；已确认名称按企业登记的叫法键比（企业登记的形近字算同一个字，
-    # 所有者 11-29“都按推荐批”：形近字表里登记过的字直接认上），没登记的易混字仍只供候选。
+    # 包含、模糊命中只供候选；已确认名称按企业登记的叫法键比（形近字表里登记过的字直接视作同一字匹配），没登记的易混字仍只供候选。
     key = policy.normalize_alias(domain, raw_text)
     exact = [item for item in result.candidates if item["entityId"] == result.entity_id
              and policy.normalize_alias(domain, item["matchedText"]) == key

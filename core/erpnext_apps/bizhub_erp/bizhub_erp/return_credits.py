@@ -262,7 +262,7 @@ def _unlined(side, whole: set, existing=None) -> dict:
 def make_room(side, invoice, amount: Decimal, outstanding: Decimal, *, before: str = "") -> dict:
 	"""红字比原单没收的多时，先从哪几张收付款单上撤下多少：``before``、``after`` 是开红字前后要办的动作，``back`` 是撤下来留作预收预付的数。
 
-	为什么（所有者 12-16“退货立刻就冲红 应收就减掉”）：账本规定红字超过原单没收的数就改成另挂，原单会照旧显示没付清；
+	为什么（退货即冲红减应收）：账本规定红字超过原单没收的数就改成另挂，原单会照旧显示没付清；
 	撤下来的留在收付款单上，下一张自动抵。"""
 	over, steps = (amount - outstanding).quantize(Decimal("0.01")), {"before": [], "after": [], "back": 0}
 	for row in frappe.get_all("Payment Entry", order_by="posting_date desc", limit_page_length=0, filters={"docstatus": 1, "references.reference_name": invoice.name},
@@ -304,7 +304,7 @@ def credits_for(doctype: str, lines: list, *, received: str = "yes", hang: dict 
 	``same``：旧红字说过是同一件事（same，撤掉）还是另一件事（keep）。``booked``：退货单已经记了的，这张自己退的数，按库存单位，算“以前退过多少”时去掉它。
 
 	数量一路按库存单位算，落到红字行才换成那张应收的单位：同一块货，发货单按克、应收单按块的都有（#5292）。
-	整行都退、以前只减过一部分钱的（先扣重后整退，或整块照低价扣过），旧红字在同一次提交里撤掉，照原单冲足（所有者 12-16“退货立刻就冲红 应收就减掉”）。"""
+	整行都退、以前只减过一部分钱的（先扣重后整退，或整块照低价扣过），旧红字在同一次提交里撤掉，照原单冲足（退货即冲红减应收）。"""
 	side, booked, hang, bill_only = _side(doctype), booked or {}, hang or {}, doctype not in _SIDES
 	ahead = received != "yes" or bill_only
 	wanted = {line["line"] for line in lines}

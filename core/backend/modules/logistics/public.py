@@ -51,8 +51,7 @@ def attention_policy_contribution():
 
     config = logistics_todo_config()
     start = config.get("from")
-    # 所有者 2026-10-04 原话：“找不到，标成已确认没有单号吧”；2026-11-27 答“算，不催不报”（业务单缺快递单号也算）。
-    # 资料缺失本身不是异常：只挂关注、不推送、不催补；查到了自动挂上，确认没有就标“已确认没有单号”。
+    # 业务单缺快递单号属于资料未齐，只挂关注、不催不报；查到了自动挂上，确认无需单号就标“已确认没有单号”。
     missing_material = {
         "business_shipment_missing_waybill", "receiving_shipment_business_attribution_missing",
         "sending_shipment_business_attribution_missing", "sf_waybill_missing_wechat_form",
@@ -63,8 +62,7 @@ def attention_policy_contribution():
             (code, label, "", "", "运单", notification_class, hint)
             for code, (label, hint, notification_class) in NATIVE_LOGISTICS_ATTENTION.items()
         ), {code: {**({"native_from": start} if start else {}), **({"native_kind": "关注"} if code in missing_material else {}),
-                   # 12-09 删掉“查不到再问所有者”：所有者 11-27 定缺快递单号算资料没齐、不催不报（owner-decisions 第三节），
-                   # 原句“所有者最新指定……查不到再问”是 11-30 #3280 自拟的，查不到所有者原话。所有者自己知道无需单号的，在工作台点“确认无需快递单号”。
+                   # 缺快递单号算资料未齐、不催不报，查不到时不反复追问；企业负责人若明确无需单号，可在工作台点“确认无需快递单号”。
                    **({"duty_case_hint": "缺快递单号算资料没齐，不问所有者、不催（所有者 11-27）。"
                       "先核对正式原单、附近群消息和运单台账。销售单号明确时走统一更正 sales_money.delivery_note；委外、采购和库存按关联原单核实。"
                       "原单明确记了自提、客户自取、专车、同车带走或无需单号，就直接带回读交结果。"

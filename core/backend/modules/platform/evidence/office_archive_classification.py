@@ -78,7 +78,6 @@ class Decisions(BaseModel):
     items: list[Decision]
 
 
-_PDF_MAX_VISUAL_PAGES = 2
 _PDF_MAX_RENDER_EDGE = 2200
 _PDF_PNG_MAX_BYTES = 1_500_000
 # 每份原件去空行整理后一次交给模型的字数上限（一批最多 6 份）。为什么（总蓝图第一期，事项 #419）：以前只读 PDF 前两页、
@@ -174,7 +173,7 @@ def _render_pdf_pages(path: Path, output_dir: Path, *, first: int, last: int) ->
     try:
         subprocess.run(
             [converter, "-png", "-r", "180", "-f", str(first), "-l", str(last), str(path), str(output_dir / "raw")],
-            capture_output=True, check=True, timeout=20,
+            capture_output=True, check=True, timeout=40,
         )
         for raw_file in sorted(output_dir.glob("raw-*.png")):
             idx = int(raw_file.stem.rpartition("-")[2])
@@ -226,8 +225,148 @@ def _is_pre_history_sheet(name: str, rows: list[list[Any]], history_from: str) -
     return bool(y4) and all(y < int(history_from[:4]) for y in y4)
 
 
-def _norm_rows(rows: list[list[Any]]) -> list[tuple[int, tuple[str, ...]]]:
-    return [(i, tuple(c[:max(k for k, x in enumerate(c, 1) if x)])) for i, c in enumerate([[_cell(v) for v in r] for r in rows], 1) if any(c)]
+_HDR_WORDS = ("日期", "时间", "规格", "型号", "名称", "品名", "数量", "重量", "单价", "金额", "货款", "收款", "付款", "欠款", "未付", "余额", "单号", "批号", "摘要", "备注", "序号", "单位", "date", "item", "qty", "price", "amount", "paid", "balance", "total")
+
+
+def _hdr_cell(s: str) -> bool:
+    return bool(s) and len(s) <= 24 and _parse_decimal(s) is None and not _parse_any_date(s) and not re.search(r"\d[*×xX+-]\d|^[A-Za-z]+\d+-\d+", s) and bool(re.search(r"[\u4e00-\u9fffA-Za-z]", s))
+
+
+def _parse_sheet(rows: list[list[Any]], merges: list[tuple[int, int, int, int]]) -> list[tuple[int, str, tuple[str, ...] | None, Any]]:
+    """展开合并表头（两行表头合成“大栏·小栏”），未命名活动列记“列N”，未认出表头的行保留空位。"""
+    grid = [[_cell(v) for v in r] for r in rows]
+    used = {c for r in grid for c, v in enumerate(r) if v}
+    width = max(used, default=-1) + 1
+    if not width:
+        return []
+    grid = [r[:width] + [""] * max(0, width - len(r)) for r in grid]
+
+    def hfill(idx: int, cells: list[str]) -> list[str]:
+        out = list(cells)
+        for r0, r1, c0, c1 in merges if sum(bool(x) for x in cells) > 1 else ():
+            if r0 <= idx < r1 and c1 - c0 > 1 and c0 < width and out[c0]:
+                out[c0:min(c1, width)] = [out[c] or out[c0] for c in range(c0, min(c1, width))]
+        return out
+
+    def dedup(names: list[str]) -> tuple[str, ...]:
+        seen: dict[str, int] = {}
+        filled = [n or (f"列{c + 1}" if c in used else "") for c, n in enumerate(names)]
+        return tuple("" if not n else (n if (seen.__setitem__(n, seen.get(n, 0) + 1) or seen[n]) == 1 else f"{n}({seen[n]})") for n in filled)
+
+    out, hdrs, i = [], None, 0
+    while i < len(grid):
+        row = grid[i]
+        if not (ne := [c for c in row if c]):
+            i += 1
+            continue
+        if len(ne) >= 3 and all(_hdr_cell(c) for c in ne) and (not hdrs or sum(c in hdrs or any(w in c.casefold() for w in _HDR_WORDS) for c in ne) >= 2):
+            r0, top, nxt = i + 1, hfill(i, row), grid[i + 1] if i + 1 < len(grid) else None
+            nne = [c for c in nxt if c] if nxt else []
+            if nxt and nne and nxt != row and all(_hdr_cell(c) for c in nne) and (
+                any(r <= i < r1 and ((r == i and r1 == i + 2 and c1 == c0 + 1 and c0 < width and _hdr_cell(row[c0]))
+                                     or (c1 - c0 > 1 and sum(bool(nxt[c]) for c in range(c0, min(c1, width))) >= 2)) for r, r1, c0, c1 in merges)
+                or (len(nne) >= 2 and any(row[c] and not nxt[c] for c in range(width)) and any(nxt[c] and not row[c] and c > 0 and top[c - 1] for c in range(width)))
+            ):
+                sub, ff = hfill(i + 1, nxt), list(top)
+                for c in range(1, width):
+                    ff[c] = ff[c] or (ff[c - 1] if sub[c] else "")
+                hdrs, i = dedup([f"{p}·{s}" if p and s and s != p else (p or s) for p, s in zip(ff, sub)]), i + 1
+            else:
+                hdrs = dedup(top)
+            out.append((r0, "header", hdrs, tuple(h for h in hdrs if h)))
+        elif hdrs:
+            out.append((i + 1, "data", hdrs, {h: row[c] for c, h in enumerate(hdrs) if h and row[c]}))
+        else:
+            out.append((i + 1, "raw", None, tuple(row[:max(k for k, x in enumerate(row, 1) if x)])))
+        i += 1
+    return out
+
+
+def _col_role(name: str) -> str:
+    n = re.sub(r"\(\d+\)$", "", name).replace(" ", "")
+    if any(w in n for w in ("日期", "时间", "预付", "单价", "备注", "退货", "税额", "未税", "不含税")) or ("明细" in n and "·" not in n):
+        return ""
+    if any(w in n for w in ("欠款", "未付", "未收", "余额", "结余")):
+        return "unpaid"
+    return "invoice" if "开票" in n else ("paid" if any(w in n for w in ("收款", "已收", "回款", "已付", "付款")) else ("goods" if any(w in n for w in ("货款", "应收", "应付", "金额", "总价")) else ""))
+
+
+def _section_totals(items: list) -> list[tuple[Any, dict[str, str]]]:
+    sections: list[tuple[tuple[str, ...], list]] = []
+    for it in items:
+        (sections.append((it[2], [])) if it[1] == "header" else sections[-1][1].append(it) if it[1] == "data" and sections else None)
+    out = []
+    for hdrs, drows in sections:
+        roles = {h: _col_role(h) for h in hdrs if h}
+        for it in reversed(drows):
+            if any(_parse_decimal(it[3].get(c)) is not None for c, r in roles.items() if r in ("goods", "paid", "unpaid")):
+                if (not any(_parse_any_date(v) for v in it[3].values()) and not any(any(w in k for w in ("单价", "规格", "型号", "品名", "产品")) for k in it[3])
+                    and all(any(w in v for w in ("合计", "总计", "小计", "累计")) for k, v in it[3].items() if roles.get(k, "") not in ("goods", "paid", "unpaid", "invoice") and _parse_decimal(v) is None)):
+                    out.append((it, roles))
+                break
+    return out
+
+
+def _workbook_unpaid_expected(path: Path, history_from: str = "") -> set[Decimal]:
+    """有欠款栏的表按合计行核验欠款：等于欠款各栏之和或“货款减收款”即算读准，两样都对不上才标没读准。"""
+    merges: dict[str, list[tuple[int, int, int, int]]] = {}
+    sheets, _ = load_workbook_sheets(path, merges=merges)
+    expected: set[Decimal] = set()
+    for name, rows in sheets.items():
+        if _is_pre_history_sheet(name, rows, history_from):
+            continue
+        u_vals, gp_vals = [], []
+        for it, roles in _section_totals(_parse_sheet(rows, merges.get(name, []))):
+            if not (u := [h for h, r in roles.items() if r == "unpaid"]):
+                continue
+            csum = lambda cols, d=it[3]: sum((_parse_decimal(d.get(c)) or Decimal(0) for c in cols), Decimal(0))  # noqa: E731
+            if any(_parse_decimal(it[3].get(c)) is not None for c in u):
+                u_vals.append(csum(u))
+            g, p = [h for h, r in roles.items() if r == "goods"], [h for h, r in roles.items() if r == "paid"]
+            if g and p and any(_parse_decimal(it[3].get(c)) is not None for c in g):
+                gp_vals.append(csum(g) - csum(p))
+        expected.update(v for vals in (u_vals, gp_vals) if vals for v in (*vals, sum(vals, Decimal(0))))
+    return expected
+
+
+def _fmt_row(item: tuple[int, str, tuple[str, ...] | None, Any], *, show_empty: bool = True, tab: bool = False) -> str:
+    rnum, kind, hdrs, data = item
+    if kind == "header":
+        return "\t".join(data) if tab else "[表头] " + " | ".join(data)
+    if kind != "data" or not hdrs:
+        return "\t".join(data)
+    if tab:
+        vals = [data.get(h, "") for h in hdrs if h]
+        return "\t".join(vals[:max((k for k, v in enumerate(vals, 1) if v), default=0)])
+    return f"行{rnum}: " + " | ".join(f"{h}={data.get(h, '')}" for h in hdrs if h and (show_empty or h in data))
+
+
+def _diff_sheet(p_items: list, c_items: list) -> list[str]:
+    """按行＋栏名做单元格级差分：插列或改单栏只报真变动的栏和格，不整表重报。"""
+    sig = lambda it: (it[1], tuple(sorted(it[3].items())) if it[1] == "data" else it[3])  # noqa: E731
+    p_sigs, c_sigs = [sig(x) for x in p_items], [sig(x) for x in c_items]
+    if p_sigs == c_sigs:
+        return []
+    hunks: list[str] = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=p_sigs, b=c_sigs, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        old_b, new_b = p_items[i1:i2], c_items[j1:j2]
+        if tag == "replace" and len(old_b) == len(new_b):
+            for o, n in zip(old_b, new_b):
+                if o[1] == n[1] == "header":
+                    add, rem = [h for h in n[3] if h not in o[3]], [h for h in o[3] if h not in n[3]]
+                    hunks.extend([f"[新增栏 行{n[0]}] {'、'.join(add)}"] * bool(add) + [f"[删除栏 原行{o[0]}] {'、'.join(rem)}"] * bool(rem) or [f"[修改 行{n[0]}] 调整列顺序"])
+                elif o[1] == n[1] == "data":
+                    keys = list(dict.fromkeys([*(h for h in (n[2] or ()) if h), *o[3], *n[3]]))
+                    if chg := [f"{k}: {o[3].get(k, '空')} → {n[3].get(k, '空')}" for k in keys if o[3].get(k) != n[3].get(k)]:
+                        hunks.append(f"[修改 行{n[0]}] " + "；".join(chg))
+                else:
+                    hunks.extend([f"[删除 原行{o[0]}] " + _fmt_row(o, show_empty=False), f"[新增 行{n[0]}] " + _fmt_row(n, show_empty=False)])
+        else:
+            hunks.extend([f"[删除 原行{o[0]}] " + _fmt_row(o, show_empty=False) for o in old_b]
+                         + [f"[新增 行{n[0]}] " + _fmt_row(n, show_empty=False) for n in new_b])
+    return hunks
 
 
 def _xlsx_formulas(path: Path, sheets: dict[str, list[list[Any]]]) -> tuple[dict[str, dict[tuple[int, int], str]], bool]:
@@ -245,55 +384,58 @@ def _xlsx_formulas(path: Path, sheets: dict[str, list[list[Any]]]) -> tuple[dict
 
 
 def _summarize_workbook(path: Path, *, prev_path: Path | None = None, history_from: str = "") -> tuple[str, str, bool, bool]:
-    """生成喂给分类模型的紧凑表格或相对已核平基线的行级差分；程序核账另读全表。"""
-    sheets, _ = load_workbook_sheets(path)
+    """生成喂给分类模型的带栏名表格或相对已核平基线的单元格级差分；程序核账另读全表。"""
+    merges: dict[str, list[tuple[int, int, int, int]]] = {}
+    sheets, _ = load_workbook_sheets(path, merges=merges)
     formulas, unv = _xlsx_formulas(path, sheets)
-    active, folded = [], []
+    parsed, folded = {}, []
     for name, rows in sheets.items():
-        if not (ne := _norm_rows(rows)):
+        if not (items := _parse_sheet(rows, merges.get(name, []))):
             continue
         if _is_pre_history_sheet(name, rows, history_from):
-            folded.append(f"【{name}】历史页签（早于 {history_from}，共 {len(ne)} 行已略）")
+            folded.append(f"【{name}】历史页签（早于 {history_from}，共 {len(items)} 行已略）")
         else:
-            active.append(f"【{name}】\n" + "\n".join("\t".join(c) for _, c in ne))
+            parsed[name] = items
+    full = ""
+    for show_empty, tab in ((True, False), (False, False), (False, True)):
+        blocks = [f"【{n}】\n" + "\n".join(_fmt_row(it, show_empty=show_empty or i >= len(its) - 3, tab=tab) for i, it in enumerate(its)) for n, its in parsed.items()]
+        full = "\n".join([*folded, *blocks]).strip()
+        if len(full) <= _OFFICE_READ_MAX_CHARS:
+            break
     if prev_path is not None and prev_path.is_file():
         try:
-            p_sheets, _ = load_workbook_sheets(prev_path)
+            p_merges: dict[str, list[tuple[int, int, int, int]]] = {}
+            p_sheets, _ = load_workbook_sheets(prev_path, merges=p_merges)
             p_formulas, _ = _xlsx_formulas(prev_path, p_sheets)
             diffs, changed = [], False
-            for name, rows in sheets.items():
-                if not (c_ne := _norm_rows(rows)) or _is_pre_history_sheet(name, rows, history_from):
-                    continue
+            for name, c_items in parsed.items():
                 if name not in p_sheets:
                     changed = True
-                    diffs.append(f"【新增页签 {name}】\n" + "\n".join(f"[+行{i}] " + "\t".join(c) for i, c in c_ne))
+                    diffs.append(lambda tab, n=name, its=c_items: f"【新增页签 {n}】\n" + "\n".join(f"[+行{it[0]}] " + _fmt_row(it, show_empty=False, tab=tab) for it in its))
                     continue
-                p_ne, f_chg = _norm_rows(p_sheets[name]), formulas.get(name, {}) != p_formulas.get(name, {})
-                if [c for _, c in p_ne] == [c for _, c in c_ne] and not f_chg:
-                    diffs.append(f"【没改的页签 {name}】\n" + "\n".join("\t".join(c) for _, c in c_ne[:2]))  # 几家共用一张表，只改一页时也看得出是几家
+                hunks = _diff_sheet(_parse_sheet(p_sheets[name], p_merges.get(name, [])), c_items)
+                if not hunks and formulas.get(name, {}) == p_formulas.get(name, {}):
+                    diffs.append(lambda tab, n=name, its=c_items[:2]: f"【没改的页签 {n}】\n" + "\n".join(_fmt_row(it, show_empty=False, tab=tab) for it in its))  # 几家共用一张表，只改一页时也看得出是几家
                     continue
-                changed, hunks = True, []
-                for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=[c for _, c in p_ne], b=[c for _, c in c_ne], autojunk=False).get_opcodes():
-                    if tag != "equal":
-                        hunks.extend(f"[上下文 行{c_ne[j][0]}] " + "\t".join(c_ne[j][1]) for j in range(max(0, j1 - 2), j1))
-                        hunks.extend(f"[删除 原行{p_ne[k][0]}] " + "\t".join(p_ne[k][1]) for k in range(i1, i2))
-                        hunks.extend(f"[新增 行{c_ne[k][0]}] " + "\t".join(c_ne[k][1]) for k in range(j1, j2))
-                if not hunks and f_chg:
-                    hunks.append("[公式变更] 公式已变但缓存未刷新")
-                hdr, tail = [f"[表头 行{i}] " + "\t".join(c) for i, c in c_ne[:3]], [f"[表尾 行{i}] " + "\t".join(c) for i, c in c_ne[-3:]]
-                diffs.append(f"【页签 {name} 增量变更（共 {len(c_ne)} 行）】\n" + "\n".join(dict.fromkeys([*hdr, *hunks, *tail])))
+                changed = True
+                hs = hunks or ["[公式变更] 公式已变但缓存未刷新"]
+                diffs.append(lambda tab, n=name, its=c_items, hs=hs: f"【页签 {n} 增量变更（共 {len(its)} 行）】\n" + "\n".join(dict.fromkeys([
+                    *(f"[表头 行{it[0]}] " + _fmt_row(it, show_empty=False, tab=tab) for it in its[:3]), *hs,
+                    *(f"[表尾 行{it[0]}] " + _fmt_row(it, show_empty=not tab, tab=tab) for it in (*[t for t, _ in _section_totals(its)], *its[-3:]))])))
             for rm, p_rows in p_sheets.items():
-                if not _norm_rows(sheets.get(rm, [])) and _norm_rows(p_rows) and not _is_pre_history_sheet(rm, p_rows, history_from):
+                if rm not in parsed and _parse_sheet(p_rows, p_merges.get(rm, [])) and not _is_pre_history_sheet(rm, p_rows, history_from):
                     changed = True
                     diffs.append(f"【删除或清空的页签 {rm}】")  # 清空的以前当成没变，还没核清的待办也跟着关了（#5335）
             if not changed and not unv:
-                return "\n".join([*folded, *active]).strip()[:_OFFICE_READ_MAX_CHARS], "", True, False
+                return full[:_OFFICE_READ_MAX_CHARS], "", True, False
             if changed:
-                dt = "\n".join([*folded, *diffs]).strip()
+                for tab_new in (False, True):
+                    dt = "\n".join([*folded, *(b(tab_new) if callable(b) else b for b in diffs)]).strip()
+                    if len(dt) <= _OFFICE_READ_MAX_CHARS:
+                        break
                 return dt[:_OFFICE_READ_MAX_CHARS], ("" if len(dt) <= _OFFICE_READ_MAX_CHARS else f"增量变更达 {len(dt)} 字，超过上限 {_OFFICE_READ_MAX_CHARS} 字"), False, unv
         except Exception:  # noqa: BLE001
             pass
-    full = "\n".join([*folded, *active]).strip()
     return full[:_OFFICE_READ_MAX_CHARS], (f"整理后 {len(full)} 字，超过单次上限 {_OFFICE_READ_MAX_CHARS} 字，只读了前面部分" if len(full) > _OFFICE_READ_MAX_CHARS else ""), False, unv
 
 
@@ -344,7 +486,7 @@ def summarize(item, *, visual_dir: Path | None = None):
             # 有文字表头不代表后面的扫描页也读到了。漏页仍交待核，不能当空表关掉。
             unseen = []
             if visual_dir is not None and (meta.get("scanned_pages") or meta.get("textless")):
-                visual_paths, unseen = scanned_page_images(path, visual_dir, meta=meta, max_pages=_PDF_MAX_VISUAL_PAGES)
+                visual_paths, unseen = scanned_page_images(path, visual_dir, meta=meta)
             missing = [*meta.get("unavailable_pages", ()), *unseen]
             unread = _why_unread(meta["preview_error"]) if meta.get("preview_error") else f"有 {len(missing)} 页没看到" if missing else ""
             excerpt = _compact_text(body)
@@ -578,7 +720,7 @@ async def close_todo(erp, item: dict, apply: bool, why: str, settled: bool = Tru
 async def discard_unrelated(erp, item: dict, apply: bool) -> dict[str, Any]:
     """看过、明确与公司业务无关的：这一版的待办取消、说明只留结论、附件删掉；归档副本由同步按 ``unrelated`` 删。
 
-    为什么：员工电脑里有私人文件，所有者 12-24 定“删掉，以后这类也不留”。同一路径别的版本没看过，不动。"""
+    为什么：办公电脑上可能混入私人文件，标记无关后同步清理附件并不再保留归档副本。同一路径别的版本没看过，不动。"""
     md5 = hashlib.md5(Path(item["path"]).read_bytes(), usedforsecurity=False).hexdigest()
     for row in await erp.list("ToDo", fields=["name", "description", "status", "bizhub_todo_key", "modified"], live=True, filters=[["bizhub_source_key", "in", source_keys(item)]]) if apply else ():
         if (m := _FINGERPRINT_RE.search(str(row["description"] or ""))) and _digest_matches(m[1], item["digest"]):
@@ -628,7 +770,7 @@ async def _since_last(erp, item: dict) -> str:
         return ""
     words = " ".join(unescape(re.sub(r"<[^>]+>", " ", said[0]["content"])).partition("已办结：")[2].split())
     rows = [" ".join(row.split()) for row in str(item["summary"]["excerpt"]).splitlines()
-            if row.startswith(("[新增", "[删除", "[+行", "[公式变更", "【页签 ", "【新增页签", "【删除页签"))]
+            if row.startswith(("[新增", "[删除", "[修改", "[+行", "[公式变更", "【页签 ", "【新增页签", "【删除"))]
     return (f"上一版只供参考（表上写的是{parse_cached_decision(last[0]).party or '不止一家或没写哪家'}，{str(said[0]['creation'])[:16]} 核清）：{words.rstrip('。')}。{json.loads(last[1]).get('gap') or ''}"
             f"这次比那一版改的行：{'；'.join(rows[:20]) or '没有'}{f'；共 {len(rows)} 处，其余看原件' if len(rows) > 20 else ''}。")
 
@@ -651,8 +793,13 @@ async def reconcile(erp, decision, item, apply, history_from=""):
         report = await erp.read_method_get("frappe.desk.query_report.run", report_name="Accounts Receivable" if party[0] == "Customer" else "Accounts Payable",
                                            filters=json.dumps({"company": settings.erpnext_company, "report_date": end, "party_type": party[0], "party": [party[1]]}))
         owed = sum((Decimal(str(row["outstanding"])) for row in report["result"] if isinstance(row, Mapping) and row.get("voucher_type")), Decimal(0))
-        clue = gap = f"账上截到 {end} 净欠 {owed}（没核销的预收预付算在内，还没开单的货不在内），" + (
-            f"表比账差 {amount - owed}。" if decision.amount_basis == "unpaid_balance" and amount is not None else "表上没写未付余额，不能直接比。")
+        expected = (_workbook_unpaid_expected(Path(item["path"]), history_from) if decision.amount_basis == "unpaid_balance" and amount is not None
+                    and PureWindowsPath(item["windows_path"]).suffix.lower() in WORKBOOK_SUFFIXES and Path(item["path"]).is_file() else set())
+        if expected and not any(abs(amount - e) <= Decimal("0.05") for e in expected):
+            clue = f"账上截到 {end} 净欠 {owed}（没核销的预收预付算在内，还没开单的货不在内），表上读出的欠款（{amount}）跟货款减收款对不上，没读准，请对照原表核。"
+        else:
+            clue = gap = f"账上截到 {end} 净欠 {owed}（没核销的预收预付算在内，还没开单的货不在内），" + (
+                f"表比账差 {amount - owed}。" if decision.amount_basis == "unpaid_balance" and amount is not None else "表上没写未付余额，不能直接比。")
     bank = await erp.list("Bank Transaction", fields=["date"], live=True, filters=[["docstatus", "=", 1]], order_by="date desc", limit_page_length=1)
     desc = (f"{decision.party or UNREAD_PARTY}，{decision.start or '起始日没写'} 至 {decision.end or '截止日没写'}，"
             f"声明金额 {decision.amount or '没写'}，数量 {decision.quantity or '没写'}。{decision.evidence.rstrip('。')}。{_history_note(history_from)}{clue}"
@@ -1046,8 +1193,8 @@ _OFFICE_DUTY_HINT = (
     "先核目标单据的类型、往来方、单号或批号都和原件对得上，不把甲方或甲单的文件挂到乙单上；"
     "单件实物照片（来源目录或文件名点名了一个批号）只挂它自己的批次 'Batch:<批号>'（写 ERPNext 里的完整批号，或能唯一认出的短批号如 A01-001），"
     "严禁挂到多批次共用的入库单、发货单上（那样同单其他批次的档案卡都会串出这张照）；"
-    "4) 账上尚无对应订单的新采购/销售合同：在 readback 中带 'contract': {'party_type': 'Supplier或Customer', 'party_name': '<名称>', 'start_date': 'YYYY-MM-DD', 'contract_terms': '<要点>'} 建官方 Contract 挂原件留底（不自动建应付/应收账）；若交期早于合同日期或要素冲突拿不准先 ask 所有者；"
-    "5) 常规社保/个税完税证明、工会回单、宣传画册、证照扫描件等一般办公参考：在 readback 中带 'reference_only': True 并 finish(done)；"
+    "4) 账上尚无对应订单的新采购/销售合同：在 readback 中带 'contract': {'party_type': 'Supplier或Customer', 'party_name': '<名称>', 'start_date': 'YYYY-MM-DD', 'contract_terms': '<要点>'} 建官方 Contract 挂原件留底（不自动建应付/应收账；原件没看全或单号没建档的，看全后加 'verified': True）；若交期早于合同日期或要素冲突拿不准先 ask 所有者；"
+    "5) 常规社保/个税完税证明、工会回单、宣传画册、证照扫描件等一般办公参考：在 readback 中带 'reference_only': True 并 finish(done)（原件未全读的须逐页看全后再加 'verified': True）；"
     f"整份看清、确定是员工个人私事的，带 'unrelated': True，summary 只写“{UNRELATED}”，进度和结论都不转述内容，待办算取消，下一轮同步会删掉附件和归档副本；拿不准的不算；"
     "6) 读完原件确有未解释账差或往来方冲突：用 duty_board(action='ask') 一句大白话问清所有者；核清和另一条还开着的待办是同一件事（同一批货、同一笔差额）：那条核过、已转关注或先放着的，就把后来的这条 finish(outcome='not_needed', readback={'same_as': '<另一条的 task_id>'})，summary 写“和 <另一条编号> 是同一件事，在那边跟”，不转关注；那条还在等老板的，先 note(release=true, after='<另一条的 task_id>') 放下，等那条出了结果再看；"
     "7) 说明写着“往来方无法唯一确认”的对账表：按货品、日期、金额和账上的单核清是哪一家，用 duty_board(action='note', party='Customer:<账上的客户名>' 或 'Supplier:<供方名>', note='<凭什么认定>') 登记这个叫法并挂到那一家，再接着核；表里逐行的叫法认不出的，party 后面加上“=表里的叫法”，一个一个登记；核不清才问所有者；"
@@ -1254,17 +1401,21 @@ async def office_sync_duty_resolved(event: dict[str, Any], *, db: Any = None, ow
         if readback and current_fp and current_fp[:16] not in str(event.get("fingerprint")):
             raise ValueError("核对期间同步换进了新版原件，请 note(release=true) 放下后重领，按最新一版再核")
         todo_files = _select_current_todo_files(profile, await document_original_files(erp, "ToDo", todo_name), current_fp)
-        required = set()
+        required, unresolved = set(), False
         for link in html.fromstring(desc).xpath('//p[@data-bizhub-office-digest=$fp]/*', fp=current_fp) if current_fp else ():
             href = link.get("href")
-            if not href:  # 没有有效链接的号、日期矛盾或未读全，挂件不能消除这些疑点。
-                return False
+            if not href:  # 没有有效链接的号、日期矛盾或未读全：挂单据不能消掉，须值班台整份核清、判无关或建合同。
+                unresolved = True
+                continue
             if dt := link.get("title"):
                 docs = await _resolve_voucher_ref(erp, dt, unquote(href.rpartition("/")[2]))
                 if len(docs) != 1:
                     return False
                 href = _form_link(dt, docs[0]["name"])
             required.add(href)
+        if unresolved and (required or not isinstance(readback, Mapping) or readback.get("targets")
+                           or not (readback.get("unrelated") or readback.get("verified"))):
+            return False
         if required:
             if not todo_files:
                 return False
@@ -1280,13 +1431,17 @@ async def office_sync_duty_resolved(event: dict[str, Any], *, db: Any = None, ow
             return other != todo_name and bool(await erp.list("ToDo", fields=["name"], live=True, filters=[
                 ["name", "=", other], ["status", "=", "Open"], ["bizhub_todo_key", "like", f"{OFFICE_SYNC_SCOPE}:%"]]))
         if isinstance(readback, Mapping) and readback:
+            if readback.get("unrelated") and (readback.get("targets") or readback.get("contract")):
+                return False
             if readback.get("verified") and rows[0]["reference_type"] in {"Customer", "Supplier"}:  # 对账表核清了没写归档到哪，就归到它挂着的那一家
                 readback = {**readback, rows[0]["reference_type"].lower(): rows[0]["reference_name"]}
             if await _apply_readback_archival(erp, todo_name, todo_files, readback, allow_implicit_party=not has_owner_reply,
                                               source_text=desc):
                 return True
-            if readback.get("reference_only") or readback.get("unrelated") or has_owner_reply:
+            if readback.get("reference_only") or readback.get("unrelated") or has_owner_reply or (unresolved and readback.get("verified") and not readback.get("contract")):
                 return True
+        if unresolved:
+            return False
         # 被动扫描时，所有者答过话不代表已办完，仍须核实当前版本原件已归档。
         hashes = [str(f["content_hash"]) for f in todo_files if f.get("content_hash")]
         if hashes:

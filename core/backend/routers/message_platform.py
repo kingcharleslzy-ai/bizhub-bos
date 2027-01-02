@@ -55,15 +55,8 @@ async def get_summary():
     return await read_message_platform_summary()
 
 
-_SWITCH_RESPONSE_KEYS = {
-    "runtime_alert": "runtime_alert_enabled",
-    "daily_brief": "daily_brief_push_enabled",
-}
-
-
 def _switches_payload(state: dict) -> dict:
     return {
-        **{name: bool(state[key]) for name, key in _SWITCH_RESPONSE_KEYS.items()},
         "switches": {key: bool(state[key]) for key in SWITCH_KEYS if key in state},
         "external_connectors": dict(state.get("external_connectors") or {}),
         "updated_at": state.get("updated_at"),
@@ -78,10 +71,9 @@ async def get_notification_switches():
 
 @router.post("/notification-switches", response_model=NotificationSwitchesOut)
 async def set_notification_switch_route(payload: NotificationSwitchSetIn):
-    resolved_key = _SWITCH_RESPONSE_KEYS.get(payload.key, payload.key)
     try:
         state = set_connector_switch(
-            key=resolved_key,
+            key=payload.key,
             enabled=payload.enabled,
             actor=current_authenticated_actor() or "management_user",
         )

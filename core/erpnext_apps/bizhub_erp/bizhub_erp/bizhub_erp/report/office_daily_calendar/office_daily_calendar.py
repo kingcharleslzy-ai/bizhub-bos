@@ -36,16 +36,18 @@ def _message_order(note):
 
 
 def _rest_days(company, start, end):
-    """企业的休息日：公司默认节假日表（ERPNext 自带 Holiday List）里的日子；公司没配节假日表时按周日休息。
-
-    为什么：日报日历原来按自然日判，周日没发日报也标“缺”（12 月 12-06、12-13 都是周日；12-19 体检 P1-17）。
-    休息日看企业自己在账本里配的节假日表；没配的按最常见的周日休息兜底，配了就以配的为准。"""
+    """默认放假表只管有效期内的日子，避免换表或到期后把表外的周日误标为缺报。"""
+    sundays = {start + timedelta(days=i) for i in range(6 - start.weekday(), (end - start).days + 1, 7)}
     holiday_list = frappe.db.get_value("Company", company, "default_holiday_list") if company else None
-    if holiday_list:
-        return {getdate(day) for day in frappe.get_all("Holiday", pluck="holiday_date", filters={
-            "parent": holiday_list, "parenttype": "Holiday List", "holiday_date": ["between", [start, end]]})}
-    return {start + timedelta(days=offset) for offset in range((end - start).days + 1)
-            if (start + timedelta(days=offset)).weekday() == 6}
+    period = frappe.db.get_value("Holiday List", holiday_list, ["from_date", "to_date"]) if holiday_list else None
+    if not period:
+        return sundays
+    first, last = map(getdate, period)
+    if last < start or first > end:
+        return sundays
+    holidays = {getdate(day) for day in frappe.get_all("Holiday", pluck="holiday_date", filters={
+        "parent": holiday_list, "parenttype": "Holiday List", "holiday_date": ["between", [max(start, first), min(end, last)]]})}
+    return holidays | {day for day in sundays if not first <= day <= last}
 
 
 def _day_state(day, today, notes, first, rest=frozenset()):

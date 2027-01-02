@@ -1,10 +1,9 @@
 """The control-room payload of the touchscreen: the assembly.
 
-The platform owns the mechanism: card and metric construction, the
-director's factual context, user-retained tracking, today's registration
-counts, the activity snapshot read and the final payload. A deployment
-registers one ``ControlRoomPolicy``: how to read its overview, which cards it
-shows, and its own counts.
+The platform owns the mechanism: card and metric construction, user-retained
+tracking, today's registration counts, the activity snapshot read and the final
+payload. A deployment registers one ``ControlRoomPolicy``: how to read its
+overview, which cards it shows, and its own counts.
 """
 
 from __future__ import annotations
@@ -75,8 +74,6 @@ class ControlRoomPolicy:
     extend_ai_work: Callable[..., Awaitable[None]] | None = None
     # (modules, ai_work): "today +N" on the cards.
     attach_today_deltas: Callable[[list[ControlRoomModule], Mapping[str, Any]], None] | None = None
-    # async (db, context) -> the cached director summary shown on the board.
-    read_director_summary: Callable[..., Awaitable[Any]] | None = None
     # Cards whose big number can be opened into its rows: card key -> the read
     # permission those rows need. A card left out cannot be opened (owner 12-09:
     # a pop-up repeating the card's own numbers is pointless).
@@ -255,26 +252,6 @@ def anomaly_display_summary(anomaly: Mapping[str, Any]) -> str:
     return "；".join(parts)
 
 
-def _director_metric_context(metric: ControlRoomMetric) -> dict[str, str]:
-    return {"label": metric.label, "value": metric.value, "unit": metric.unit}
-
-
-def _director_module_context(module: ControlRoomModule) -> dict[str, Any]:
-    return {
-        "key": module.key,
-        "title": module.title,
-        "route": module.route,
-        "status": module.status,
-        "anomaly_count": module.current_anomaly_count,
-        "formal_anomaly_count": module.anomaly_count,
-        "retained_tracking_count": module.retained_attention_count,
-        "primary": f"{module.primary_label} {module.primary_value}{module.primary_unit}",
-        "summary": module.summary,
-        "display_summary": module.display_summary,
-        "metrics": [_director_metric_context(metric) for metric in module.metrics[:3]],
-    }
-
-
 def _business_date(overview: Any) -> str:
     today_flow = overview.today_flow if isinstance(overview.today_flow, Mapping) else {}
     return str(today_flow.get("business_date") or datetime.now().date().isoformat())
@@ -309,35 +286,13 @@ def _apply_user_retained_attention(modules: list[ControlRoomModule], queue: Mapp
 def _build_cards(
     policy: ControlRoomPolicy, overview: Any, queue: Mapping[str, Any],
 ) -> tuple[list[ControlRoomModule], str]:
-    """Use the same formal counts and watch tier for cards and director inputs."""
+    """Build module cards with formal counts and watch tier."""
     modules = policy.build_modules(overview, fold_anomaly_modules(_anomaly_modules(overview.anomaly_summary)))
     _apply_user_retained_attention(modules, queue)
     status = "critical" if any(module.status == "critical" for module in modules) else (
         "warning" if any(module.status == "warning" for module in modules) else "ok"
     )
     return modules, status
-
-
-def _build_director_context(
-    *, business_date: str, status: str, modules: list[ControlRoomModule], company_activity: dict[str, Any],
-) -> dict[str, Any]:
-    return {
-        "business_date": business_date,
-        "control_room_status": status,
-        "company_activity": company_activity,
-        "modules": [_director_module_context(module) for module in modules[:10]],
-    }
-
-
-async def build_director_brief_context(db: AsyncSession, policy: ControlRoomPolicy) -> dict[str, Any]:
-    """Build the bounded factual input used by the director-agent brief."""
-    overview = await policy.read_overview(db)
-    company_activity = _control_room_activity(
-        await read_company_activity(db, limit=CONTROL_ROOM_EVENT_LIMIT, date_basis="business_date"))
-    modules, status = _build_cards(
-        policy, overview, await read_work_queue(db, category="retained_attention"))
-    return _build_director_context(
-        business_date=_business_date(overview), status=status, modules=modules, company_activity=company_activity)
 
 
 def _ai_work_column(policy: ControlRoomPolicy, module: str) -> str | None:
@@ -441,8 +396,8 @@ _TECHNICAL_SOURCE = ("wechat-technical:", "mail-technical:")
 def _control_room_pins(board, queue) -> tuple[list[ControlRoomPin], bool]:
     """大屏“需要你看”：读工作台同一张报表 Attention Board，“要你处理”栏出黄点、“异常”栏出红点、值班台停住的置顶。
 
-    为什么：原来按后台工作队列另算一套分栏，和工作台分法不一样（12-19 体检 P1-11，所有者 12-01“三处统一读原生待办
-    同一口径”）。读单故障不在账本里，报表不管（工作台也是照旧叠后台工作队列这一路），这里同样从工作队列补上。"""
+    为什么：避免后台工作队列另算一套分栏导致与工作台口径不一致，统一以原生待办报表为准。
+    读单故障不在账本里，报表不管（工作台也是照旧叠后台工作队列这一路），这里同样从工作队列补上。"""
     paused_pins: list[ControlRoomPin] = []
     pins: list[ControlRoomPin] = []
     # 报表按账本权限给行，这里再按当前账号能看的业务模块筛（和原来工作队列同一范围）：只看某几个模块的账号不亮别的模块的点。
@@ -534,7 +489,7 @@ async def get_control_room(db: AsyncSession, policy: ControlRoomPolicy) -> Dashb
 
     auth = current_management_authorization("dashboard.read")
     erp = ErpClient.from_settings()
-    # 后台快照（总览、今日动态、总监简报）换新版只算“有变动”，放进变动标记，不放进缓存键：放进键时每换一版
+    # 后台快照（总览、今日动态）换新版只算“有变动”，放进变动标记，不放进缓存键：放进键时每换一版
     # （白天约一两分钟一次）下一次读就找不到旧的、当场现算 5～10 秒（12-06 回读 control-room p95 5.5 秒、
     # 超 5 秒 87 次，#3693）。放进标记后照统一口径先给上一份、后台补算。日期仍在键里：翻日第一读按新的一天现算。
     # 认看板用标题和快照键，不用 id(policy)：id 每个进程不同，重启后就找不到存着的那份。
@@ -563,12 +518,6 @@ async def _build_control_room(db: AsyncSession, policy: ControlRoomPolicy) -> Da
     if policy.read_module_origin is not None:
         for module in modules:
             module.origin_permission = policy.module_origin_permissions.get(module.key, "")
-    director_context = _build_director_context(
-        business_date=business_date, status=status, modules=modules, company_activity=company_activity)
-    director = (
-        {"director_summary": await policy.read_director_summary(db, context=director_context)}
-        if policy.read_director_summary is not None else {}
-    )
 
     dashboard_only = bool(current_authenticated_actor()
                           and current_management_authorization("dashboard.read")["dashboard_only"])
@@ -582,7 +531,6 @@ async def _build_control_room(db: AsyncSession, policy: ControlRoomPolicy) -> Da
         modules=modules,
         now=_control_room_now(company_activity, previous_activity, queue, board, dashboard_only=dashboard_only),
         ai_work=ai_work,
-        **director,
         metric_ids=dict(policy.metric_ids),
     )
 

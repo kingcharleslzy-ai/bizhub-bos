@@ -1,7 +1,7 @@
 import { MOVEMENT_LABELS } from '@/erpnext/directIntake'
 import { PROCESSING_REVIEW_LABELS, SALES_DISPLAY_CONFIG, SUBCONTRACT_REVIEW_LABELS } from '@bizhub-desktop-profile/pageConfig'
 
-// 照老板平常的说法叫（所有者 12-25），不用“批次”“上下文”这类程序里的词；企业自己的说法写在企业页面配置里，盖过这里的。
+// 按日常业务用语命名，不用“批次”“上下文”这类程序术语；企业自己的说法写在企业页面配置里，盖过这里的。
 export const REVIEW_TYPE_LABELS: Record<string, string> = {
   office_daily_report: '办公室日报',
   growth_daily_log: '生产日报',

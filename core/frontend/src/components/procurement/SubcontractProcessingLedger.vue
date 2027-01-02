@@ -366,7 +366,7 @@ watch([selectedName, allRows, waitingForReads], ([sel]) => {
     <UiPageHeader :title="config.title" />
 
     <UiStatRow v-if="batchSummary" :label="config.summaryLabel" class="outsourcing-strip">
-      <!-- 数字下面只放数（所有者 12-09）：余料待结算、带入余料原来写成“另有…”小字，有数时各占一格。 -->
+      <!-- 数字下面只放数：余料待结算、带入余料各自独立成格，不再写成解释小字。 -->
       <div class="ui-stat"><span>在外面</span><b>{{ fmtNumber(batchSummary.out) }}<small>{{ config.groupCountUnit }}</small></b></div>
       <div v-if="batchSummary.pending" class="ui-stat"><span>余料追加加工待结算</span><b>{{ fmtNumber(batchSummary.pending) }}<small>笔</small></b></div>
       <div v-for="card in batchSummary.cards" :key="card.title" class="ui-stat">

@@ -204,9 +204,9 @@ def _fill_merged_dates(rows: list[list[Any]], ranges: list[tuple[int, int, int, 
                 row[column] = value
 
 
-def load_workbook_sheets(path: Path | bytes, *, data_only: bool = True, visible_only: bool = False, expand_merged_dates: bool = True) -> tuple[dict[str, list[list[Any]]], int]:
-    """只读打开 canonical 原件，返回 (sheet 名 → 行列表, datemode)。"""
-
+def load_workbook_sheets(path: Path | bytes, *, data_only: bool = True, visible_only: bool = False, expand_merged_dates: bool = True,
+                         merges: dict[str, list[tuple[int, int, int, int]]] | None = None) -> tuple[dict[str, list[list[Any]]], int]:
+    """只读打开 canonical 原件，返回 (sheet 名 → 行列表, datemode)；传入 merges 时回填各页签合并范围。"""
     if (len(path) if isinstance(path, bytes) else path.stat().st_size) > MAX_WORKBOOK_BYTES:
         raise ValueError("document_exceeds_safe_file_limit")
     with (BytesIO(path) if isinstance(path, bytes) else path.open("rb")) as source:
@@ -219,34 +219,29 @@ def load_workbook_sheets(path: Path | bytes, *, data_only: bool = True, visible_
         try:
             if sum(sheet.nrows * sheet.ncols for sheet in book.sheets()) > MAX_COMPLETE_WORKBOOK_CELLS:
                 raise ValueError("document_exceeds_complete_cell_limit")
-            sheets = {
-                sheet.name: [
-                    [xlrd.xldate_as_datetime(cell.value, book.datemode) if cell.ctype == xlrd.XL_CELL_DATE else cell.value for cell in sheet.row(row)]
-                    + [""] * (sheet.ncols - sheet.row_len(row))
-                    for row in range(sheet.nrows)
-                ]
-                for sheet in book.sheets()
-            }
-            for name, rows in sheets.items():
-                if expand_merged_dates:
-                    _fill_merged_dates(rows, book.sheet_by_name(name).merged_cells)
-                if visible_only:
-                    info = book.sheet_by_name(name).rowinfo_map
-                    sheets[name] = [row for index, row in enumerate(rows) if not getattr(info.get(index), "hidden", False)]
-            return sheets, int(book.datemode)
+            datemode = int(book.datemode)
+            sheets = {s.name: ([[xlrd.xldate_as_datetime(c.value, datemode) if c.ctype == xlrd.XL_CELL_DATE else c.value for c in s.row(r)] + [""] * (s.ncols - s.row_len(r)) for r in range(s.nrows)], list(s.merged_cells)) for s in book.sheets()}
+            hidden = {s.name: {i for i, info in s.rowinfo_map.items() if getattr(info, "hidden", False)} for s in book.sheets()} if visible_only else {}
         finally:
             book.release_resources()
-    book = _load_formatted_workbook(path, data_only=data_only)
-    try:
-        sheets = {
-            name: [list(row) for row in book[name].iter_rows(values_only=True)]
-            for name in book.sheetnames
-        }
-        for name, rows in sheets.items():
-            if expand_merged_dates:
-                _fill_merged_dates(rows, [(r.min_row - 1, r.max_row, r.min_col - 1, r.max_col) for r in book[name].merged_cells.ranges])
+    else:
+        book = _load_formatted_workbook(path, data_only=data_only)
+        try:
+            datemode, hidden = int(book.epoch.year == 1904), {}
+            sheets = {
+                name: ([list(row) for row in book[name].iter_rows(values_only=True)],
+                       [(r.min_row - 1, r.max_row, r.min_col - 1, r.max_col) for r in book[name].merged_cells.ranges])
+                for name in book.sheetnames
+            }
             if visible_only:
-                sheets[name] = [row for index, row in enumerate(rows, 1) if not book[name].row_dimensions[index].hidden]
-        return sheets, int(book.epoch.year == 1904)
-    finally:
-        book.close()
+                hidden = {name: {i - 1 for i, dim in book[name].row_dimensions.items() if dim.hidden} for name in book.sheetnames}
+        finally:
+            book.close()
+    out: dict[str, list[list[Any]]] = {}
+    for name, (rows, ranges) in sheets.items():
+        if merges is not None:
+            merges[name] = ranges
+        if expand_merged_dates:
+            _fill_merged_dates(rows, ranges)
+        out[name] = [row for i, row in enumerate(rows) if i not in hidden.get(name, ())] if visible_only else rows
+    return out, datemode

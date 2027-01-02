@@ -25,6 +25,8 @@ DIRECTOR_READ_TOOLS = (*READ_TOOLS, *REPORT_DISCOVERY_TOOLS)
 CALL_METHOD = "call_method"
 # Frappe 表单“关联”栏用的官方方法：先核目标单权限，再把有链接栏指到这张单的单据按类型带回（自定义单据同样算）。
 LINKED_DOCS_METHOD = "frappe.desk.form.linked_with.get"
+# 主动发消息现值只读口（不改动账本镜像）：只走 GET，且在下方按调用人本人 System Settings 写权放行，绝不借服务账号。
+READ_MESSAGES_METHOD = "bizhub_erp.customize.read_messages"
 READ_METHODS = frozenset({
     "frappe.client.get_list",
     "frappe.client.get_count",
@@ -33,6 +35,7 @@ READ_METHODS = frozenset({
     "frappe.desk.query_report.get_script",
     "bizhub_erp.bank_proof_attention.threshold_impact",  # 调阈值前的只读预演，按调用人自己的单据权限算
     LINKED_DOCS_METHOD,
+    READ_MESSAGES_METHOD,
 })
 # 哪个助手用哪把钥匙：读单、总监各用自己的账号，没配就停，不退回用别的钥匙。
 _ROLE_TOKENS = {
@@ -802,14 +805,23 @@ async def _execute_direct(erp: Any, name: str, args: dict[str, Any]) -> Any:
         if refusal := method_refusal(name, args):
             raise _ErpReadCallError(refusal, error_code="method_not_allowed")
         method_args = args.get("args") if isinstance(args.get("args"), dict) else {}
-        payload = await _erp_request_json(
-            erp,
-            "POST",
-            f"/api/method/{method}",
-            tool_name=name,
-            tool_args=args,
-            json_body=method_args,
-        )
+        if method == READ_MESSAGES_METHOD:
+            payload = await _erp_request_json(
+                erp,
+                "GET",
+                f"/api/method/{method}",
+                tool_name=name,
+                tool_args=args,
+            )
+        else:
+            payload = await _erp_request_json(
+                erp,
+                "POST",
+                f"/api/method/{method}",
+                tool_name=name,
+                tool_args=args,
+                json_body=method_args,
+            )
         if isinstance(payload, dict):
             result_val = payload.get("message", payload.get("data"))
         else:
@@ -1169,18 +1181,17 @@ def _shape(tool: str, params: dict[str, Any], name: str, args: dict[str, Any], d
     return result
 
 
-# 老板和管理员本人会话可以直接查的原文单据（所有者 12-12 晚「2 件事都按照你的建议来」）：微信消息和邮件都存成
-# ERPNext 自带的通信记录。为什么只放这一种：#4255 的禁查名单不分是谁一律拦，总管因此查不了“这张单是哪条消息来的、
-# 客户当时怎么说的”；放开只对本人会话，读的时候仍走他自己的 ERPNext 权限。便笺、员工、附件等其余禁查项不变。
-# 评论（所有者 12-13「好的 放开」）：公司动态“记录”栏的值班台处理记录是待办下的评论，不放开总管就答不了这一栏；
-# 同样只对本人会话、走他自己的权限，老板和管理员在 ERPNext 里本来就看得到这些评论（#4271）。
+# 老板和管理员本人会话可以直接查的原文单据：微信消息和邮件都存成
+# ERPNext 自带的通信记录。为什么只放这一种：默认禁查名单不分角色一律拦截，导致总管无法追查
+# 单据的原始消息出处；放开仅限本人会话，读的时候仍走他自己的 ERPNext 权限。便笺、员工、附件等其余禁查项不变。
+# 评论同样仅对本人会话按自身权限放开：公司动态“记录”栏的值班台处理记录是待办下的评论，不放开总管就答不了这一栏。
 OWNER_READABLE_DOCTYPES = frozenset({"Communication", "Comment"})
 
 
 def is_admin_own_session(claims) -> bool:
     """老板或管理员本人登录的非只读会话或本人接口钥匙。大屏只读号、企微群问答和企微绑定、员工账号都不算。
 
-    受控只读直查、读消息和日报原文共用这一条线（所有者 12-11「只对老板/管理员本人账号开放」、12-12 晚消息原文跟这条走）。
+    受控只读直查、读消息和日报原文共用这一条线（仅对老板/管理员本人账号开放）。
     """
     claims = claims if isinstance(claims, Mapping) else {}
     return (str(claims.get("role") or "").strip().lower() == "admin"
@@ -1235,6 +1246,22 @@ async def run_erp_read(
             error_code="method_not_allowed",
             recovery_hint="请仅调用允许的只读方法或改用 erp_list_documents / erp_search_reports。",
         )
+    if method == READ_MESSAGES_METHOD:
+        if not claims or not claims.get("erpnext_user") or not claims.get("credential_kind"):
+            # 微信私聊问答等没有本人登录态的入口：不借服务账号，也不说“当前账号没权限”免得管理员本人听不懂。
+            return _error(
+                tool,
+                {},
+                "这里看不了，请在网页上打开“定制 → 助手 → 总管 → 主动发消息”，或者在网页右边问总管。",
+                error_code="permission_denied",
+            )
+        if not claims.get("verified_company") or claims.get("dashboard_only"):
+            return _error(
+                tool,
+                {},
+                "当前账号没有系统设置权限，无法查看主动发消息设置和收件人名单。",
+                error_code="permission_denied",
+            )
     inner = args.get("args")
     if method == "frappe.client.get_list" and isinstance(inner, dict) and str(target).endswith(" Item") and not inner.get("parent"):
         # 直接查明细行，Frappe 要写明父单类型才按父单核权限；ERPNext 的明细行都叫“父单 Item”。漏写就报错，模型改成一张张取单，多等十几秒（#5270）。
@@ -1243,6 +1270,23 @@ async def run_erp_read(
     company = (filters.get("company") or "") if isinstance(filters, dict) else None
 
     async def execute(mine: Any) -> Any:
+        if method == READ_MESSAGES_METHOD:
+            # 账本 read_messages 仅拦非员工（本次不动账本镜像）；这里用调用人本人凭据向官方核系统设置写权，
+            # 与改设置、出定制卡同一条权限线：没有设置权限的人（如微信能问总管的车间经理）一律看不到。
+            grant = await _erp_request_json(
+                mine,
+                "GET",
+                "/api/method/frappe.client.has_permission",
+                tool_name=name,
+                tool_args=args,
+                params={"doctype": "System Settings", "docname": "System Settings", "perm_type": "write"},
+            )
+            allowed = grant.get("message") if isinstance(grant, dict) else None
+            if not (isinstance(allowed, dict) and allowed.get("has_permission")):
+                raise _ErpReadCallError(
+                    "当前账号没有系统设置权限，无法查看主动发消息设置和收件人名单。",
+                    error_code="permission_denied",
+                )
         if (claims and isinstance(company, str) and company != claims.get("verified_company") and (company or method == "frappe.desk.query_report.run")
                 and (found := await _which_company(mine, conn_spec, company))):
             args["args"] = {**inner, "filters": {**filters, "company": found}}
@@ -1281,8 +1325,17 @@ async def run_erp_read(
                     await caller.close()
         elif claims and (claims.get("credential_kind") or claims.get("erpnext_user")):
             return _error(tool, {}, "需要本人公司权限", error_code="permission_denied")
+        elif method == READ_MESSAGES_METHOD:
+            return _error(
+                tool,
+                {},
+                "这里看不了，请在网页上打开“定制 → 助手 → 总管 → 主动发消息”，或者在网页右边问总管。",
+                error_code="permission_denied",
+            )
         else:
             data = await _execute_direct(conn_spec, name, args)
+    except PermissionError as exc:
+        return _error(tool, {}, str(exc) or "当前账号权限不足", error_code="permission_denied")
     except _ErpReadCallError as exc:
         return _error(
             tool,

@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import logging
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
-from pydantic import BaseModel, Field
 
 from ..schemas.external_sync import (
     ExternalSyncStatusPayloadOut,
@@ -19,40 +17,11 @@ from backend.modules.platform.operations.external_sync_service import (
 router = APIRouter(prefix="/api/ops", tags=["ops"])
 # 设置“成员和权限”（事项 #241）：挂在运维口下，沿用 management:operations 的认人和读写权，各接口另核原生系统管理员。
 router.include_router(team_accounts_router)
-logger = logging.getLogger(__name__)
-
-
-class ClientPerformanceMetricIn(BaseModel):
-    route: str = Field(max_length=160)
-    route_name: str | None = Field(default=None, max_length=120)
-    navigation: dict[str, Any] = Field(default_factory=dict)
-    paint: dict[str, Any] = Field(default_factory=dict)
-    resources: dict[str, Any] = Field(default_factory=dict)
-    main_thread: dict[str, Any] = Field(default_factory=dict)
-    viewport: dict[str, Any] = Field(default_factory=dict)
-    sampled_at: str | None = Field(default=None, max_length=80)
 
 
 @router.get("/external-sync/status", response_model=ExternalSyncStatusPayloadOut)
 async def get_external_sync_status():
     return await build_external_sync_status_payload()
-
-
-@router.post("/client-performance")
-async def record_client_performance(payload: ClientPerformanceMetricIn):
-    logger.info(
-        "client_performance route=%s route_name=%s fcp_ms=%s lcp_ms=%s api_count=%s transfer_kb=%s long_tasks=%s viewport=%sx%s",
-        payload.route,
-        payload.route_name or "",
-        payload.paint.get("fcp_ms"),
-        payload.paint.get("lcp_ms"),
-        payload.resources.get("api_count"),
-        payload.resources.get("same_origin_transfer_kb"),
-        payload.main_thread.get("long_task_count"),
-        payload.viewport.get("width"),
-        payload.viewport.get("height"),
-    )
-    return {"ok": True}
 
 
 def _office_inbox_profile():

@@ -564,7 +564,7 @@ def production_sdk_client(*, model_config: Any, deadline_seconds: float,
     if not model_config.base_url or not model_config.api_key or not model_config.primary_model:
         raise AgentsToolLoopError(f"{error_prefix}_model_configuration_missing", category="runtime_configuration")
     # 边出边收，这里的时限是“多久没有任何新内容”，不是总时长：还在想、还在写的不断。为什么 2 分钟：厂商挂住时 5 分钟才自己断，
-    # 一张单的时间全耗在等上，换备用、重来都没时间（#5310）；正常的最长静 46 秒（正式站）、整次最长 58.5 秒（样板机 4100 次）。
+    # 一张单的时间全耗在等上，换备用、重来都没时间；正常静默最长约 46 秒、单次最长约 58.5 秒。
     return AsyncOpenAI(api_key=model_config.api_key, base_url=model_config.base_url,
         max_retries=0, timeout=min(deadline_seconds, model_config.timeout_seconds, 120))
 

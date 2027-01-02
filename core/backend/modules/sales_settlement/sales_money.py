@@ -108,8 +108,8 @@ async def read_crystal_return_origins(
 async def price_no_vat_rows(doc: dict[str, Any]) -> None:
     """不开票、单价留空的发货行：这家客户没有专属价、只能取通用价时，按通用价折回未税价写进单价。
 
-    价目表存的是最终成交价（开票价），通用价没有不开票的版本；不开票成交按 N 记（所有者 11-27“N×1.13 的 N 是未税价”，
-    12-06 定不开票带未税价）。有客户专属价的留空，照账本自带的取价带客户价。"""
+    价目表存的是最终成交价（开票价），通用价没有不开票的版本；不开票成交按未税价折算写入单价。
+    有客户专属价的留空，照账本自带的取价带客户价。"""
     from decimal import ROUND_HALF_UP, Decimal
 
     from .buyer_prices import item_price_is_valid, selling_price_list

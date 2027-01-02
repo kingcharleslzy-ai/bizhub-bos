@@ -408,7 +408,7 @@ function appRoutes(): RouteRecordRaw[] {
       name: 'logistics-anomalies',
       component: () => import('../views/LogisticsAnomaliesView.vue'),
     },
-    // 规则（所有者 12-06）：全站一个规则页；各模块原来的“规则”地址（如 /sales/rules）带着模块跳过来。
+    // 规则：全站统一为一个规则页；各模块原来的“规则”地址（如 /sales/rules）带着模块跳过来。
     {
       path: '/customize/rules',
       name: 'module-rules',

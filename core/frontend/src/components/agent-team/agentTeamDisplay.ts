@@ -1,7 +1,7 @@
 // “定制 → 助手”页的读数说法：数字、时间、状态各一处写法。
 import type { ComputedRef, InjectionKey } from 'vue'
 import { sharedReadCache } from '@bizhub-shared/readResourceCache'
-import type { AgentActivity, AgentChannel, AgentEffort, AgentModelOption, AgentSummary, AgentUsageTotal } from '@/api'
+import type { AgentActivity, AgentEffort, AgentModelOption, AgentSummary, AgentUsageTotal } from '@/api'
 import type { NavBadge } from '@/composables/useNavBadges'
 import { dutyReceiver } from '@/erpnext/handover'
 
@@ -45,33 +45,22 @@ export function routeText({ primary, fallback, switchable, reasoning_effort, def
   return [primary?.label || (switchable ? '没选' : '还没干过活'), fallback ? `备用 ${fallback.label}` : switchable && '没有备用', effort && `思考“${effortName(effort)}”`].filter(Boolean).join('，')
 }
 
-// 楼里只有两位（所有者 12-25）：总管跟人说话，简报是它写的；其余都是记账员的工序，一类一道，读单底下一种单子一本手册。
-const STEP_NAMES: Record<string, string> = { brief: '简报', reader: '读单', duty: '值班台', visual: '复核', office: '给文件归档' }
+// 楼里只有两位（所有者 12-25）：总管跟人说话；其余都是记账员的工序，一类一道，读单底下一种单子一本手册。
+const STEP_NAMES: Record<string, string> = { reader: '读单', duty: '值班台', visual: '复核', office: '给文件归档' }
 export const stepName = (agent: AgentSummary) => STEP_NAMES[agent.kind] || agent.name
 export const bookName = (agent: AgentSummary) => agent.name.replace(/(识单|读单)?助手$/, '') || '所有单子'
-
-export function channelTone(status: string | undefined): 'done' | 'error' | 'notice' | 'info' {
-  if (status === 'ok') return 'done'
-  if (status === 'rejected' || status === 'down') return 'error'
-  if (status === 'unconfigured') return 'notice'
-  return 'info'
-}
 
 function checkingText() {
   return sharedReadCache.peek('agent-channels')?.error ? '通道没读到，请再读一次' : '正在核对通道'
 }
 
-export function agentState(agent: AgentSummary): { label: string; tone: 'done' | 'error' | 'notice' | 'info' } {
+function agentState(agent: AgentSummary): { label: string; tone: 'done' | 'error' | 'notice' | 'info' } {
   const primary = agent.route.primary
   if (!primary) return { label: '未设主模型', tone: 'error' }
   if (primary.channel_status === 'checking') return { label: checkingText(), tone: 'info' }
   if (primary.channel_status === 'ok') return { label: '主模型渠道正常', tone: 'done' }
   if (agent.route.fallback?.channel_status === 'ok') return { label: '主模型不通，走备用', tone: 'notice' }
   return { label: `主模型${primary.channel_status_zh || '不通'}`, tone: 'error' }
-}
-
-export function channelModels(channel: AgentChannel): string {
-  return channel.models.map((model) => model.label).join('、') || '—'
 }
 
 // 各模型思考等级的统一中文说法（与后端 agent_model_routing.EFFORT_LABELS_ZH 同源）。

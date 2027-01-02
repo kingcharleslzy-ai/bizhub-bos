@@ -736,37 +736,6 @@ def _resolve_queue_time(message: SourceMessage) -> datetime | None:
     return utc_time(message.wechat_timestamp)
 
 
-async def queue_group_agent_message(
-    *,
-    message: SourceMessage,
-    db: AsyncSession,
-    parser_version: str,
-    queue_parsed_type: str,
-    pending_parse_status: str,
-    payload: dict[str, Any],
-    confidence: float = 1.0,
-) -> ParseAttempt:
-    raw_json = json.dumps(payload, ensure_ascii=False)
-    # 排进读单队列算成功的读单尝试：成功的不再记，只把这次的结果交回调用方。
-    task = ParseAttempt(
-        wechat_message_id=message.id,
-        parser_version=parser_version,
-        status="success",
-        raw_output_json=raw_json,
-        parsed_type=queue_parsed_type,
-        parsed_data_json=raw_json,
-        confidence=confidence,
-    )
-    await save_parse_state(
-        message,
-        pending_parse_status,
-        parsed_type=queue_parsed_type,
-        parsed_data_json=raw_json,
-        parse_confidence=confidence,
-    )
-    return task
-
-
 async def _pending_queue_messages(db: AsyncSession, spec: GroupAgentRuntimeSpec) -> list[SourceMessage]:
     """这个读单程序排队待读的群消息（读单状态、群名交给消息口，读出的类型在这里筛），按消息时间、消息号排。"""
     return [

@@ -159,13 +159,16 @@ def _split(text: str) -> tuple[str, list[str], str]:
 	return before.strip(), [line.strip() for line in own.splitlines() if line.strip()], after.strip()
 
 
+from bizhub_erp.outbound_notify import person_status, read_messages, save_messages, start_person, try_message, verify_person  # noqa: F401
+
+
 def only_back_to_own_computer(doc, _method=None):
 	"""外面的 AI 用本人账号登录：点“允许”以后只许跳回本人电脑。
 
-	为什么（所有者 12-24）：官方自助登记谁都能登，https 什么网址都收；“允许”那页只写对方自报的名字，不写会跳到哪。
-	外人起名“WorkBuddy”、发个链接骗老板点一下，就拿走他的全部权限。管理员手工加的也一样拦，不留口子。
+	为什么：官方自助登记谁都能登，https 什么网址都收；“允许”那页只写对方自报的名字，不写会跳到哪。
+	外人起名“WorkBuddy”、发个链接骗用户点一下，就拿走他的全部权限。管理员手工加的也一样拦，不留口子。
 
-	Claude 不接（所有者 12-24：“只把 claude 去掉 其他留着”）。名字是对方自报的，挡正常用的，挡不住冒名的。"""
+	不接 Claude 客户端，其余客户端保留。名字是对方自报的，挡正常用的，挡不住冒名的。"""
 	if "claude" in (doc.app_name or "").lower():
 		frappe.throw(_("这套系统不接 Claude，请换别的 AI 来连，比如 WorkBuddy、Codex"))
 	for uri in f"{doc.redirect_uris or ''} {doc.default_redirect_uri or ''}".split():

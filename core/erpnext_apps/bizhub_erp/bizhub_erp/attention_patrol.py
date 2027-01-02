@@ -272,7 +272,7 @@ def _stock_entries(patrol, company):
 
 
 def _round_trips(docs, items):
-    """同一天先出、再照原数记回，净额为零：多半是搬迁、重盘的假出入，会把库龄打断（所有者 12-06 要求找出来）。"""
+    """同一天先出、再照原数记回，净额为零：多半是搬迁、重盘的假出入，会把库龄打断，需要巡检识别出来。"""
     places = {doc.name: {(row.item_code, row.get(field)) for row in items.get(doc.name, ())
                          for field in ("warehouse", "s_warehouse", "t_warehouse") if row.item_code and row.get(field)}
               for doc in docs if doc.docstatus == 1}

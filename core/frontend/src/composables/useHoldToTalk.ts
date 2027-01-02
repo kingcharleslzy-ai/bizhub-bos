@@ -1,7 +1,7 @@
 // 按住说话（电脑总监入口和手机“问”页共用一份）：按下开麦、连服务器识别（火山引擎，经 /api/supervisor/voice/asr），
 // 说的过程中给出半句，松开送尾音等整句；Esc、取消、切走都不提交。音频只在内存里，交给识别长连接。
 // 苹果手机：按下那一刻同步建好声音上下文（voiceCapture 的 gestureAudioContext），所以 start() 必须在按下的处理里直接调。
-// 照 AI Trader pushToTalk：按住不到 0.3 秒算太短不送；松开后再录 0.2 秒尾音再收尾，免得吃掉最后一个字。
+// 按住不到 0.3 秒算太短不送；松开后再录 0.2 秒尾音再收尾，免得吃掉最后一个字。
 import { getCurrentInstance, getCurrentScope, onBeforeUnmount, onScopeDispose, ref } from 'vue'
 import { resolveApiBase } from '@/api/base'
 import {

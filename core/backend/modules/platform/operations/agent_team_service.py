@@ -17,7 +17,6 @@ from pathlib import Path
 import re
 import time
 import tomllib
-import types
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -36,13 +35,8 @@ PROBE_TIMEOUT_SECONDS = 8.0
 USER_AGENT = "BizHub-Business-Agent/1.0"  # 试钥匙也报自己的名字，和读单一样；Kimi 不许冒充别的软件
 RECENT_SECONDS = 120
 
-# 后台流水线岗位（自动读单 / 复核 / 归档 / 简报）：读单助手由企业配置 ``agent_team_readers`` 提供。
+# 后台流水线岗位（自动读单 / 复核 / 归档）：读单助手由企业配置 ``agent_team_readers`` 提供。
 _BACKGROUND_PROFILES: tuple[dict[str, Any], ...] = (
-    {"agent_id": "director-brief", "tier": "background_pipeline", "kind": "brief",
-     "duty": "大屏控制室的总监简报，按当前关注事项先查正式账再写一段摘要和逐条建议。",
-     "trigger": (f"大屏打开时自动刷新，有变动约 {max(1, settings.dashboard_director_brief_refresh_interval_seconds // 60)} 分钟、"
-                 f"平时约 {max(1, settings.dashboard_director_brief_interval_seconds // 60)} 分钟一次"),
-     "figure": "director"},
     *({**reader, "tier": "background_pipeline"} for reader in settings.agent_team_readers or (
         {"agent_id": routing.GENERIC_READER, "kind": "reader", "source_kind": "wechat", "figure": "postman",
          "duty": "读群里、邮件里、手机拍来的单子，按“规则”里选的办法记账。", "trigger": "有新单子进来"},)),
@@ -56,7 +50,7 @@ _BACKGROUND_PROFILES: tuple[dict[str, Any], ...] = (
 )
 
 # 助手卡上给人看的工具说法。工具自带的说明是写给模型看的（带 part_ref、result_ref 这类栏名），
-# 所有者 12-06 定“页面不放给 AI 看的说明”，所以卡上只用这里的人话；没登记的取说明第一句。
+# 页面不放面向 AI 的内部技术说明，所以卡上只用这里的人话；没登记的取说明第一句。
 _TOOLS_ZH = {
     "search_doctypes": "按名称找 ERPNext 里有哪些单据类型",
     "get_doctype_schema": "看一种单据有哪些栏目",
@@ -112,8 +106,7 @@ def _foreground_profiles() -> list[dict[str, Any]]:
         "kind": "supervisor",
         "name": spec.name_zh,
         "duty": "您问什么，它查什么；要改账，先把改动给您看。",
-        "trigger": f"每天 {settings.clawbot_morning_brief_time.lstrip('0')} 把早报发到微信，{settings.clawbot_evening_brief_time} 把晚报发到微信"
-        if settings.clawbot_scheduled_briefs_enabled else "",
+        "trigger": "",
         "figure": "director",
         "role_in_team": spec.role_in_team,
         "_bot_spec": spec,
@@ -453,18 +446,11 @@ def _reader_profile(agent_name: str) -> dict[str, Any]:
     }
 
 
-def _brief_readonly_tools() -> list[dict[str, Any]]:
-    leader = _load_bot_catalog().leader()
-    return _bot_tools(leader.tool_surface, include_edit_preview=False)
-
-
 async def _memory(profile: dict[str, Any]) -> dict[str, Any]:
     agent_id = profile["agent_id"]
     if profile["kind"] != "reader":
         notes = {
             "supervisor": "按登录人持久会话续接上下文；不沉淀人工纠错经验。",
-            # 总监简报只存进程共用缓存、不接人工纠错评论，每轮按当下事项重算。
-            "brief": "每次按当前事项重新复核，不沉淀纠错经验。",
             "visual": "只看原图独立读，刻意不带任何记忆，避免先入为主。",
             "office": "按企业配置的单据类型和批次格式分类，不沉淀纠错经验。",
         }
@@ -579,11 +565,10 @@ def agent_activity() -> dict[str, Any]:
     idle = {"busy": False, "text": "", "step": None, "steps": [], "started_at": None}
     # 看图复核、办公归档的发送口不记开工收工（复核的调用口在读单指纹里，不为页面去动它），
     # 两分钟内问过模型就算在干活。
-    # 总监简报的发送口同样不写开工收工状态，只记模型用量，因此一并按两分钟内问过模型算在干活。
     recent: dict[str, Any] = {}
     now = datetime.now(ZoneInfo(settings.business_timezone))
     today_rows = usage_report(1)["rows"]
-    for agent_id in (profile["agent_id"] for profile in profiles if profile["kind"] in {"visual", "office", "brief"}):
+    for agent_id in (profile["agent_id"] for profile in profiles if profile["kind"] in {"visual", "office"}):
         last = max((str(row.get("last_at") or "") for row in today_rows if row["agent_id"] == agent_id), default="")
         try:
             fresh = bool(last) and (now - datetime.fromisoformat(last)).total_seconds() < RECENT_SECONDS
@@ -625,8 +610,6 @@ async def agent_team_overview() -> dict[str, Any]:
                 tool_count = len(spec.tool_surface)
             elif profile["kind"] == "reader":
                 tool_count = len(_reader_profile(agent_id)["tools"])
-            elif profile["kind"] == "brief":
-                tool_count = len(_brief_readonly_tools())
             elif profile["kind"] == "visual":
                 tool_count = 1
             else:
@@ -701,15 +684,6 @@ async def agent_profile(agent_id: str) -> dict[str, Any]:
         elif kind == "reader":
             reader = _reader_profile(resolved_id)
             prompts, tools, records, limits = reader["prompts"], reader["tools"], reader["records"], reader["limits_zh"]
-        elif kind == "brief":
-            # 通用层不引企业定制模块，用占位身份句直取线上简报指令原文；复核工具同源取通用只读查账工具。
-            from . import director_brief
-
-            prompts = [{"title": "简报提示词（线上原文，企业身份句处为占位）",
-                        "text": director_brief._director_brief_instructions(
-                            types.SimpleNamespace(identity_line="〔企业配置的身份句〕"))}]
-            tools = _brief_readonly_tools()
-            limits = f"一次简报限时 {settings.dashboard_director_brief_timeout_seconds} 秒；建议只存进大屏简报，不改账"
         elif kind == "visual":
             prompts = _visual_prompts()
             tools = [{"name": "request_source_regions", "label": "整页看不清某个字段时，请求放大原图的一块区域再读",

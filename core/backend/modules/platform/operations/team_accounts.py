@@ -41,8 +41,9 @@ router = APIRouter(prefix="/team-accounts", tags=["team-accounts"])
 ADMIN_ROLE = "System Manager"
 PAGE_WRITE_ROLE = "BizHub 页面写账"
 QUERY_VIEWER_ROLE = "BizHub 只读查询"
+_ASK_PROFILE = "BizHub 问总管"
 # ERPNext 自动给的角色，不算岗位（读角色行时可能带上）。“Employee”是员工档案里填了登录账号时它给的。
-_AUTOMATIC_ROLES = frozenset({"All", "Guest", "Desk User", "Employee"})
+_AUTOMATIC_ROLES = frozenset({"All", "Guest", "Desk User", "Employee", _ASK_PROFILE})
 # 普通岗位（FINAL-PLAN 3.5 表）：键 → (岗位名, 首次建包的角色, 岗位说明)。录单三岗和财务可以兼任（小公司常一人兼两样）；只读、电视号只能单独一个角色。
 # 财务（#4795）：网页门口认“BizHub 财务”，能记哪些账用 ERPNext 自带的“会计”，点得动入账按钮靠“页面写账”。
 # 不用“会计经理”：它能进账本后台、改公司和账务设置，那是老板的事。
@@ -120,6 +121,7 @@ def _profiles(doc: Mapping[str, Any]) -> set[str]:
     names = {row["role_profile"] for row in doc.get("role_profiles") or []}
     if doc.get("role_profile_name"):
         names.add(doc["role_profile_name"])
+    names.discard(_ASK_PROFILE)
     return names
 
 
@@ -319,8 +321,8 @@ async def _open_posts(erp, posts: list[str], *, preview=False) -> tuple[list[dic
 
 
 def _matches(doc, profiles, roles):
-    return (_profiles(doc) == {row["role_profile"] for row in profiles}
-            and {r["role"] for r in doc.get("roles", [])} == roles
+    return (_profiles(doc) == ({row["role_profile"] for row in profiles} - {_ASK_PROFILE})
+            and ({r["role"] for r in doc.get("roles", [])} - {_ASK_PROFILE}) == (roles - {_ASK_PROFILE})
             and (ERPNEXT_VIEWER_ROLE not in roles or doc.get("user_type") == "Website User"))
 
 
@@ -504,12 +506,15 @@ async def team_update_member(payload: UpdateMemberIn, request: Request, claims=D
             if not payload.preview and not payload.expected_preview_hash:
                 raise TeamRefused("请先核对岗位权限再确认")
             profiles, roles = await _open_posts(erp, payload.posts, preview=payload.preview)
+            if any(row.get("role_profile") == _ASK_PROFILE for row in doc.get("role_profiles") or []):
+                profiles = [*profiles, {"role_profile": _ASK_PROFILE}]
+                roles = roles | {_ASK_PROFILE}
             current = {r["role"] for r in doc.get("roles", [])}
             if "Employee" not in current:
                 roles.difference_update({"Employee", "Employee Self Service"})
             proof = _proof(claims, [doc["name"], doc["modified"], profiles, sorted(current), sorted(roles)])
             if payload.preview:
-                return {"removed": _role_changes(current - roles), "added": _role_changes(roles - current),
+                return {"removed": _role_changes(current - roles - {_ASK_PROFILE}), "added": _role_changes(roles - current - {_ASK_PROFILE}),
                         "preview_hash": proof, "legacy": not _profiles(doc)}
             if not hmac.compare_digest(payload.expected_preview_hash, proof):
                 raise TeamRefused("岗位权限有变化，请重新预览")

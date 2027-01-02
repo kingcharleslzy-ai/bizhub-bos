@@ -2,7 +2,7 @@
 // Source entries: backend/modules/*/view_catalog_entries.py
 import type { FactoryMenu, ViewCatalogEntry } from '@/profileContract'
 
-export const VIEW_CATALOG_VERSION = "9b6950f514837f86"
+export const VIEW_CATALOG_VERSION = "9e50f1fd8626075e"
 
 // The left menu this profile's ERPNext app ships (erpnext_apps/<app>/<app>/sidebar/).
 export const FACTORY_MENU: FactoryMenu = {
@@ -4420,13 +4420,15 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
   {
     "aliases": [
       "推送记录",
+      "微信推送",
       "微信推送记录",
-      "早晚报",
+      "早报",
       "告警记录",
       "总监室",
+      "加一个人",
       "wechat pushes"
     ],
-    "description": "智能助手页的总监室：微信里问系统、主动发微信通不通；系统发到微信的早晚报、早上考勤、问你确认和告警，一件事一行（主、备微信合并），按天折叠，可按类型看。",
+    "description": "总管的主动发消息设置：早报、考勤条、有新异常、系统出故障、税局登录链接、客户来信及规则页单据提醒，发不发、几点发、发给谁（可按公司分）、上一次原文，以及谁在收、加一个人。",
     "discover": {
       "default_for": [],
       "searchable": true,
@@ -4436,29 +4438,21 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
     "kind": "subview",
     "module": "platform.operations",
     "nav": null,
-    "no_sources_reason": "发到微信的推送记录和通不通，读系统推送记录，没有账本里的业务数字。",
+    "no_sources_reason": "改用 erp_call_method(\"bizhub_erp.customize.read_messages\") 按本人系统设置权限读主动发消息设置和收件人名单。",
     "params": [
       {
-        "aliases": {
-          "告警": "alert",
-          "早报": "brief",
-          "早晚报": "brief",
-          "晚报": "brief",
-          "确认": "confirm",
-          "考勤": "attendance",
-          "问你确认": "confirm"
-        },
         "applied_by_page": true,
         "in": "query",
-        "name": "type",
+        "name": "kind",
         "required": false,
-        "type": "enum",
-        "values": [
-          "brief",
-          "attendance",
-          "confirm",
-          "alert"
-        ]
+        "type": "string"
+      },
+      {
+        "applied_by_page": true,
+        "in": "query",
+        "name": "person",
+        "required": false,
+        "type": "string"
       }
     ],
     "parent_view_id": "operations.agents",
@@ -4469,7 +4463,8 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
     "route": {
       "name": "agent-team",
       "query": {
-        "agent": "director"
+        "at": "push",
+        "open": "supervisor"
       }
     },
     "route_path": "/customize/assistants",
@@ -4477,7 +4472,7 @@ export const VIEW_CATALOG: readonly ViewCatalogEntry[] = [
       "desktop": true,
       "web": true
     },
-    "title": "微信推送",
+    "title": "主动发消息",
     "view_id": "operations.wechat"
   },
   {
@@ -8388,7 +8383,6 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "一": "yi",
   "丁": "ding",
   "七": "qi",
-  "万": "wan",
   "丈": "zhang",
   "上": "shang",
   "下": "xia",
@@ -8405,7 +8399,6 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "中": "zhong",
   "丰": "feng",
   "串": "chuan",
-  "丸": "wan",
   "丹": "dan",
   "为": "wei",
   "主": "zhu",
@@ -8935,7 +8928,6 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "娩": "mian",
   "娱": "yu",
   "娶": "qu",
-  "婉": "wan",
   "婪": "lan",
   "婴": "ying",
   "婶": "shen",
@@ -8969,7 +8961,6 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "官": "guan",
   "宙": "zhou",
   "定": "ding",
-  "宛": "wan",
   "宜": "yi",
   "宝": "bao",
   "实": "shi",
@@ -9114,7 +9105,6 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "张": "zhang",
   "弦": "xian",
   "弧": "hu",
-  "弯": "wan",
   "弹": "dan",
   "归": "gui",
   "当": "dang",
@@ -9187,7 +9177,6 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "悼": "dao",
   "情": "qing",
   "惊": "jing",
-  "惋": "wan",
   "惑": "huo",
   "惕": "ti",
   "惜": "xi",
@@ -9302,7 +9291,6 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "挤": "ji",
   "挥": "hui",
   "挫": "cuo",
-  "挽": "wan",
   "捂": "wu",
   "捅": "tong",
   "捕": "bu",
@@ -9366,6 +9354,7 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "攻": "gong",
   "放": "fang",
   "政": "zheng",
+  "故": "gu",
   "效": "xiao",
   "敌": "di",
   "敛": "lian",
@@ -9418,7 +9407,6 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "晌": "shang",
   "晓": "xiao",
   "晕": "yun",
-  "晚": "wan",
   "晤": "wu",
   "晦": "hui",
   "普": "pu",
@@ -9696,7 +9684,6 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "湖": "hu",
   "湘": "xiang",
   "湛": "zhan",
-  "湾": "wan",
   "湿": "shi",
   "溅": "jian",
   "溉": "gai",
@@ -9750,7 +9737,6 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "烩": "hui",
   "烬": "jin",
   "烯": "xi",
-  "烷": "wan",
   "烽": "feng",
   "焕": "huan",
   "焙": "bei",
@@ -9803,7 +9789,6 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "獭": "ta",
   "率": "lv|shuai",
   "玉": "yu",
-  "玩": "wan",
   "玫": "mei",
   "环": "huan",
   "现": "xian",
@@ -9882,7 +9867,6 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "的": "de",
   "皆": "jie",
   "皋": "gao",
-  "皖": "wan",
   "皮": "pi",
   "皱": "zhou",
   "盂": "yu",
@@ -9948,7 +9932,6 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "碉": "diao",
   "碌": "lu",
   "碑": "bei",
-  "碗": "wan",
   "碘": "dian",
   "碧": "bi",
   "碱": "jian",
@@ -10187,7 +10170,6 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "腋": "ye",
   "腐": "fu",
   "腑": "fu",
-  "腕": "wan",
   "腥": "xing",
   "腰": "yao",
   "腹": "fu",
@@ -10433,7 +10415,6 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "谴": "qian",
   "豁": "huo",
   "豆": "dou",
-  "豌": "wan",
   "象": "xiang",
   "豢": "huan",
   "豪": "hao",
@@ -10733,7 +10714,6 @@ export const VIEW_CATALOG_PINYIN_FULL: Readonly<Record<string, string>> = {
   "项": "xiang",
   "顺": "shun",
   "须": "xu",
-  "顽": "wan",
   "颁": "ban",
   "颂": "song",
   "预": "yu",
