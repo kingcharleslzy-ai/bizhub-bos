@@ -1,7 +1,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useCall, useDoc, useList, type UseListOptions, type UseListResponse } from 'frappe-ui'
 import { fmtAmount, fmtNumber, sayUom, sumAmount, formatDecimalMoney } from '@/utils/salesDisplay'
-import { justMade, siteToday, useDesktopList, useDesktopViewList, useReport, useViewList, viewListCall, viewSourceCall } from './documents'
+import { yearRange, justMade, siteToday, useDesktopList, useDesktopViewList, useReport, useViewList, viewListCall, viewSourceCall } from './documents'
 import { lineSummary } from './lineDetails'
 import { amountOnly, openingDebt, purchaseOrderAmount } from './sayings'
 import { erpnextBoot, ensureErpnextSession } from './session'
@@ -157,7 +157,7 @@ const INVOICES = 'procurement.invoices'
 
 export function usePurchases(year: number, supplier: string, type: PurchaseDocType) {
   return useDesktopViewList<PurchaseRow>(LEDGER, type === 'Purchase Order' ? 'unbilled_orders' : 'invoices', { year, supplier },
-    ['desktop-purchases', erpnextBoot.value?.default_company, type, year, supplier])
+    ['desktop-purchases', erpnextBoot.value?.default_company, type, ...yearRange(year), supplier])
 }
 
 export interface LedgerTotals { n: number; total: number; outstanding?: number; unallocated?: number }
@@ -165,7 +165,7 @@ export interface LedgerTotals { n: number; total: number; outstanding?: number; 
 // 到货先开收货单、年底按发票补应付单（所有者 11-13）：没开完应付单的收货单按没开票部分算进采购（体检 12-19）。
 export function useUnbilledReceipts(year: number, supplier: string) {
   return completeRead(useDesktopViewList<PurchaseRow>(LEDGER, 'unbilled_receipts', { year, supplier },
-    ['desktop-unbilled-receipts', erpnextBoot.value?.default_company, year, supplier]))
+    ['desktop-unbilled-receipts', erpnextBoot.value?.default_company, ...yearRange(year), supplier]))
 }
 export const unbilledPart = (row: Pick<PurchaseRow, 'grand_total' | 'per_billed'>) =>
   Math.round(Number(row.grand_total || 0) * (100 - Number(row.per_billed || 0))) / 100
@@ -181,6 +181,8 @@ export function purchaseFlow(invoices: PurchaseRow[], orders: PurchaseRow[], rec
   return [...invoices.map(doc => line(doc, 'Purchase Invoice')), ...orders.map(doc => line(doc, 'Purchase Order')),
     ...receipts.map(doc => line(doc, 'Purchase Receipt'))].sort((a, b) => b.date.localeCompare(a.date) || b.key.localeCompare(a.key))
 }
+
+export { periodRows as periodReceipts } from './documents'
 
 export function purchaseSummary(invoices: LedgerTotals, receipts: PurchaseRow[]) {
   const receiptTotal = sumAmount(receipts.map(unbilledPart))
@@ -203,18 +205,17 @@ export function purchasePayment(row: PurchaseRow) {
 // 委外采购单的收货进度认对应委外单（委外收货不回写采购单的收货比例）。
 export function useSubcontractProgress(year: number, supplier: string) {
   return useDesktopViewList<{ name: string; purchase_order: string; per_received: number }>(LEDGER, 'subcontract_progress', { year, supplier },
-    ['desktop-subcontract-progress', erpnextBoot.value?.default_company, year, supplier])
+    ['desktop-subcontract-progress', erpnextBoot.value?.default_company, ...yearRange(year), supplier])
 }
 
 // 页头年度合计：在 ERPNext 服务端数和求和，不拿整年单据到页面里加（和下面按年读的流水同一组筛选）。
 export function useProcurementTotals(year: number, supplier: string, part: 'purchases' | 'payments' | 'vat') {
-  const key = [erpnextBoot.value?.default_company, year, supplier]
+  const key = [erpnextBoot.value?.default_company, ...yearRange(year), supplier]
   const params = { year, supplier }
   if (part === 'payments') return [useDesktopViewList<LedgerTotals>(LEDGER, 'payment_totals', params,
     ['desktop-supplier-payment-year-totals', ...key])]
   if (part === 'vat') return [
-    useDesktopViewList<LedgerTotals>(INVOICES, 'vat_totals', { year }, ['desktop-received-vat-year-totals', year]),
-    useDesktopViewList<LedgerTotals>(INVOICES, 'vat_open_totals', { year }, ['desktop-received-vat-year-open', year]),
+    useDesktopViewList<LedgerTotals>(INVOICES, 'vat_totals', { year }, ['desktop-received-vat-year-totals', ...yearRange(year)]),
   ]
   return [
     useDesktopViewList<LedgerTotals>(LEDGER, 'invoice_totals', params, ['desktop-purchase-year-totals', ...key]),
@@ -230,7 +231,7 @@ export const useUnpaidTotals = (supplier: string) => useDesktopViewList<LedgerTo
 // 都在 ERPNext 服务端数和求和；未付不分年份，是现在所有还欠着的应付。
 export function useProcurementStrip(year: number, supplier: string) {
   const today = siteToday()
-  const end = year === Number(today.slice(0, 4)) ? today : `${year}-12-31`
+  const end = year === Number(today.slice(0, 4)) ? today : yearRange(year)[1]
   const key = [erpnextBoot.value?.default_company, supplier]
   const period = { supplier, from_date: `${end.slice(0, 7)}-01`, to_date: end }
   const month = useDesktopViewList<LedgerTotals>(LEDGER, 'period_totals', period, ['desktop-purchase-month-totals', ...key, end])
@@ -265,7 +266,7 @@ export function useItemGroups() {
 
 export function useSupplierPayments(year: number, supplier: string) {
   return useDesktopViewList<PaymentRow>(LEDGER, 'payments', { year, supplier },
-    ['desktop-supplier-payments', erpnextBoot.value?.default_company, year, supplier])
+    ['desktop-supplier-payments', erpnextBoot.value?.default_company, ...yearRange(year), supplier])
 }
 
 // 进项发票挂到哪些应付单（不分年份），页面用来标哪笔采购还没收到发票。
@@ -304,19 +305,31 @@ export function useInputVatChannelLinks() {
     { cacheKey: ['desktop-purchase-channel-vats', company] }))
 }
 
+export function useOpenPurchases(supplier: string) {
+  return completeRead(useDesktopViewList<PurchaseRow>(LEDGER, 'channel_unpaid', { supplier },
+    ['desktop-purchase-unpaid', erpnextBoot.value?.default_company, supplier]))
+}
+
+export function usePurchaseStatus(supplier: string) {
+  return useDesktopViewList<PurchaseRow>(LEDGER, 'invoice_status', { supplier },
+    ['desktop-purchase-status', erpnextBoot.value?.default_company, supplier])
+}
+
+export function useUnallocatedPayments(supplier: string) {
+  return completeRead(useDesktopViewList<PaymentRow>(LEDGER, 'unallocated', { supplier },
+    ['desktop-unallocated-payments', erpnextBoot.value?.default_company, supplier]))
+}
+
 export function usePurchaseChannelLinks(supplier: string) {
   const company = erpnextBoot.value?.default_company || ''
   const payments = completeRead(useViewList<PaymentRow>(LEDGER, 'channel_payments', () => ({}),
     { cacheKey: ['desktop-purchase-channel-payments', company] }))
   const journalEntries = completeRead(useViewList<{ name: string; against_voucher_no: string }>(LEDGER, 'channel_journal_links',
     () => ({}), { cacheKey: ['desktop-purchase-channel-je', company] }))
-  const unpaid = completeRead(useViewList<PurchaseRow>(LEDGER, 'channel_unpaid', () => ({ supplier }),
-    { cacheKey: ['desktop-purchase-channel-unpaid', company, supplier] }))
   const allVats = supplier ? useInputVatChannelLinks() : null
   return {
     payments,
     journalEntries,
-    unpaid,
     allVats,
   }
 }

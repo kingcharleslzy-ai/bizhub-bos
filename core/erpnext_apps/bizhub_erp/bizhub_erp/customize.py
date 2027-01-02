@@ -8,6 +8,8 @@
 """
 
 import json
+from copy import deepcopy
+from difflib import get_close_matches
 from urllib.parse import urlsplit
 
 import frappe
@@ -38,7 +40,15 @@ def _catalog():
 
 
 def page_issue(view, company):
-	"""试装和登录人取页面目录共用。列表只有业务查看权，成本必须走另有限权的报表。"""
+	"""安装器只取核对结果，原配置还要用于后续试装和切换。"""
+	return prepare_page(deepcopy(view), company)
+
+
+def prepare_page(view, company):
+	"""按登录账号给页面副本补齐列表列定义，失败返回原因。"""
+	from frappe.desk.query_report import get_report_doc
+	from frappe.model import get_permitted_fields, std_fields
+
 	from bizhub_erp.cost_access import _hidden
 
 	if not company or not company.strip():
@@ -48,20 +58,65 @@ def page_issue(view, company):
 		dt, filters = src["doctype"], src["filters"]
 		if not frappe.db.exists("DocType", dt, cache=True) or not frappe.has_permission(dt, "read"):
 			return f"{dt} 不存在或没有查看权"
-		if src["kind"] == "list":
-			field = frappe.get_meta(dt).get_field("company")
+		src["company_currency"] = frappe.get_cached_value("Company", company, "default_currency")
+		if src["kind"] == "report":
+			shown = len(frappe.local.message_log)
+			try:
+				get_report_doc(src["report_name"])
+			except (frappe.DoesNotExistError, frappe.PermissionError, frappe.ValidationError):
+				del frappe.local.message_log[shown:]  # 登录响应不能带出受限报表名。
+				return f"{src['report_name']} 不存在、已停用或没有查看权"
+		else:
+			meta = frappe.get_meta(dt)
+			field = meta.get_field("company")
 			if not field or field.fieldtype != "Link" or field.options != "Company" or field.is_virtual:
 				return f"{dt} 无法直接归到本公司，请用按公司或仓库归属筛选的明细报表"
+			if error := page_columns(view, src, {f.get("fieldname"): f for f in (*std_fields, *meta.fields)}):
+				return error
 		# 报表入口默认补公司；列表必须自己给。两者都不能覆盖成别家公司。
 		if filters.get("company", "$company" if src["kind"] == "report" else None) != "$company":
 			return f"{dt} 公司筛选要填 $company"
-		fields = set(filters).union(src.get("fields", ()), (src.get(k) for k in ("group", "date", "status", "document")))
+		fields = set(filters).union(src.get("fields", ()), (src[k] for k in ("group", "date", "status", "document") if src.get(k)))
 		fields.update(c["field"] for c in view["columns"] if c["source"] == src["id"])
+		if src["kind"] == "list" and (missing := fields - set(get_permitted_fields(dt, ignore_virtual=True))):
+			return f"{dt} 栏名不存在或没有查看权：{'、'.join(sorted(missing))}"
 		# 有些站点没提高估价栏的权限级别，仍须有原成本报表允许的岗位。
 		if fields.intersection(policy["cost_fields"]) and (
 			src["kind"] == "list" or _hidden() or set(frappe.get_roles()).isdisjoint(policy["cost_roles"])
 		):
 			return f"{dt} 的成本、毛利或库存占款只能由有成本权限的人通过限权报表查看"
+
+
+def page_columns(view, src, fields):
+	"""报表在试装时用实际返回列，登录时不预跑报表。"""
+	from frappe.model import get_permitted_fields, no_value_fields
+
+	grouped = view["layout"] in ("卡片看板", "工作台", "按月统计", "大屏")
+	if fields.get(src["date"], {}).get("fieldtype") not in ("Date", "Datetime"):
+		return f"{src['title']} 的 date 请换成日期栏，当前填了 {src['date']}"
+	for col in view["columns"]:
+		if col["source"] != src["id"]:
+			continue
+		key = col["field"]
+		if key not in fields:
+			visible = set(fields) if src["kind"] == "report" else set(fields).intersection(get_permitted_fields(src["doctype"], ignore_virtual=True))
+			near = get_close_matches(key, visible.difference(_catalog()["pages"]["cost_fields"], {None}))
+			return f"{src['title']} 找不到栏名 {key}" + "".join(f" · {k}（{_(fields[k].get('label') or k, lang='zh')}）" for k in near)
+		kind, ref = fields[key].get("fieldtype"), fields[key].get("options")
+		if not kind or kind == "Password" or kind in no_value_fields:
+			return f"{key} 不能作为显示栏"
+		col["fieldtype"] = kind
+		if kind in ("Currency", "Link", "Dynamic Link") and (ref or key == "name"):
+			col["options"] = ref or src["doctype"]
+			if kind != "Link" and src["kind"] == "list" and ref in fields and ref not in src["fields"]:
+				src["fields"].append(ref)
+		if kind in ("Date", "Datetime"):
+			if (grouped or col.get("aggregate")) and col.get("aggregate") not in ("最近一次", "最早一次"):
+				return f"{key} 的 aggregate 请选择最近一次或最早一次"
+		elif grouped and kind not in ("Currency", "Float", "Int", "Long Int"):
+			return f"{key} 不能归并，请改用台账逐单查看"
+		elif col.get("aggregate"):
+			return f"{key} 不是日期栏，请去掉 aggregate"
 
 
 @frappe.whitelist(methods=["GET"])

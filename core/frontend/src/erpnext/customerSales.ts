@@ -36,9 +36,9 @@ export type LedgerDoctype = keyof typeof fields
 // 选某一年时按过账日期读这一年的单。names 给了时改读这个客户的这几张单、不论过账日期：
 // 客户主页用它补读本年增值税发票分配到的别年销售单（所有者 2026-07-30：“如果发票是2026年开的 那么对应的那条销售也要展示在对应客户页面里”）。
 export function useCustomerLedger(doctype: LedgerDoctype, customer: string, year?: number, names?: () => string[]) {
-  return useSalesDocuments(doctype, year && !names ? yearRange(year) : undefined, 2000, {
+  return useSalesDocuments(doctype, year !== undefined && !names ? yearRange(year) : undefined, 2000, {
     customer, names, fields: ['name', 'posting_date', ...fields[doctype]],
-    cacheKey: ['desktop-customer-ledger', doctype, company(), customer, year || 'all', ...(names ? ['invoiced-in-year'] : [])],
+    cacheKey: ['desktop-customer-ledger', doctype, company(), customer, year === undefined ? 'all' : yearRange(year).join(','), ...(names ? ['invoiced-in-year'] : [])],
   })
 }
 

@@ -275,11 +275,12 @@ export const justMade = (creation?: string) => Boolean(creation) && Date.parse(s
 export const thisYear = () => Number(siteToday().slice(0, 4))
 export const sayDay = (date: string) => date ? (date.slice(0, 4) === String(thisYear()) ? fmtMonthDay(date) : date) : '未记录'
 
-// 日期写“月-日”，不是今年的才带年份。
-export function shortDate(value?: string | null) {
+// 按站点业务日短写。同一行跨年时两个日期都带年，免得把次年交期看成当年。
+export function shortDate(value?: unknown, paired?: unknown) {
   if (!value) return '—'
   const text = String(value).slice(0, 10)
-  return text.slice(0, 4) === String(thisYear()) ? text.slice(5) : text
+  const year = text.slice(0, 4)
+  return year === String(thisYear()) && (!paired || String(paired).slice(0, 4) === year) ? text.slice(5) : text
 }
 
 // ---- 给人看的说明、备注去杂字：全站只这一份（销售、采购、库存、生长、加工、公司动态、消息都调它） ----
@@ -370,18 +371,43 @@ export function useEarliestYear(doctype: string, dateField = 'posting_date', fil
   })
 }
 
-export function ledgerYears(current: number, earliest: number | null, selected: number) {
-  const first = Math.min(earliest || current, selected)
-  const last = Math.max(current, selected)
-  return Array.from({ length: last - first + 1 }, (_, index) => last - index)
+// 流水按自然月分组。0 表示本月截至站点今天和前 11 个月，未办事项不使用期间筛选。
+export const rollingYear = 0
+export const periodLabel = (year: number) => year ? `${year} 年` : '近 12 个月'
+export const periodOptions = (years: number[]) => years.map(value => ({ value: String(value), label: periodLabel(value) }))
+export function ledgerMonth(offset: number, day = siteToday()) {
+  return new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1 + offset, 1)).toISOString().slice(0, 7)
+}
+export function yearRange(year: number, today = siteToday()): [string, string] {
+  return year ? [`${year}-01-01`, `${year}-12-31`] : [ledgerMonth(-11, today) + '-01', today]
+}
+export function periodRows<T extends { posting_date: string }>(rows: T[], year: number) {
+  const [from, to] = yearRange(year)
+  return rows.filter(row => row.posting_date >= from && row.posting_date <= to)
+}
+export function ledgerMonths(year: number) {
+  const [start] = yearRange(year)
+  return Array.from({ length: 12 }, (_, index) => {
+    const value = ledgerMonth(index, start)
+    const month = Number(value.slice(5))
+    return { value, month, label: year ? `${month} 月` : value }
+  })
+}
+export function ledgerPeriod(rawYear?: unknown, rawMonth?: unknown, rawDay?: unknown) {
+  const first = (v: unknown) => String((Array.isArray(v) ? v[0] : v) ?? '').trim()
+  const chosen = /^\d{4}$/.test(first(rawYear)) ? Number(first(rawYear)) : rollingYear
+  const match = /^(?:(\d{4})-)?(0?[1-9]|1[0-2])$/.exec(first(rawMonth))
+  const month = match ? `${match[1] || chosen || thisYear()}-${match[2]!.padStart(2, '0')}` : ''
+  const target = month || first(rawDay).slice(0, 7)
+  const year = /^\d{4}-\d{2}$/.test(target) && !ledgerMonths(chosen).some(item => item.value === target)
+    ? Number(target.slice(0, 4)) : chosen
+  return { year, month }
 }
 
-/** “今年／去年／更早”三段年份滑块，只留有数据的段（earliest 还没读到时三段都给）。 */
-export function recentYearTabs(current: number, earliest: number | null) {
-  const tabs = [{ key: String(current), label: '今年' }]
-  if (earliest === null || earliest <= current - 1) tabs.push({ key: String(current - 1), label: '去年' })
-  if (earliest === null || earliest <= current - 2) tabs.push({ key: 'earlier', label: '更早' })
-  return tabs
+export function ledgerYears(current: number, earliest: number | null, selected: number) {
+  const first = Math.min(earliest || current, selected || current)
+  const last = Math.max(current, selected)
+  return [rollingYear, ...Array.from({ length: last - first + 1 }, (_, index) => last - index)]
 }
 
 // ---- ERPNext 自带单据状态的中文说法：全站只这一份，页面显示 status、docstatus 都走它 ----
@@ -1061,6 +1087,11 @@ function resolveViewSource(viewId: string | ViewCatalogEntry, sourceId: string, 
     } else if (!empty(raw)) {
       values[param.name] = param.type === 'int' ? Number(raw) : String(raw)
     }
+  }
+  if ('year' in values) {
+    const [start, end] = yearRange(Number(values.year))
+    variables['$param.year-start'] = start
+    variables['$param.year-end'] = end
   }
   const filters: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(source.filters)) {

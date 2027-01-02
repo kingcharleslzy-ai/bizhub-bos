@@ -1,5 +1,5 @@
 import { erpnextBoot } from './session'
-import { siteToday, useViewList, useViewSource, viewListCall } from './documents'
+import { yearRange, siteToday, useViewList, useViewSource, viewListCall } from './documents'
 import type { PaymentRow, PurchaseRow, VatInvoiceRow } from './procurement'
 
 // 页面取数合同（#4271）：供应商主页的单据、栏位、筛选只写在视图目录（procurement.supplier 的来源）里，
@@ -13,7 +13,7 @@ const company = () => erpnextBoot.value?.default_company || ''
 
 export function useSupplierHistory(supplier: string, year: number) {
   const params = () => ({ supplier, year })
-  const key = [company(), supplier, `${year}-01-01`, `${year}-12-31`]
+  const key = [company(), supplier, ...yearRange(year)]
   return {
     invoices: useViewList<PurchaseRow>(VIEW, 'invoices', params, { cacheKey: ['desktop-purchases', ...key] }),
     orders: useViewList<PurchaseRow & { transaction_date: string }>(VIEW, 'unbilled_orders', params, { cacheKey: ['desktop-unbilled-orders', ...key] }),

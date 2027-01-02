@@ -9,7 +9,7 @@ import { batchLabel } from '../inventory'
 import { sayDuty } from '@/utils/businessText'
 import { displayLedgerName, fmtNumber, formatDecimalMoney, sayUom } from '@/utils/salesDisplay'
 import { erpnextBoot } from '../session'
-import { humanRemarks, sayStatus, useScopedRead, useViewList, viewListCall } from '../documents'
+import { humanRemarks, yearRange, periodRows, sayStatus, useScopedRead, useViewList } from '../documents'
 import { amountOnly, expectsReceipt, openingDebt, sayRejected } from '../sayings'
 import { readCurrentRoles } from '../accounts'
 import { linkTargets, type LinkTarget } from '../entry'
@@ -684,10 +684,10 @@ export interface VatClassifiedRow extends VatLedgerRow {
 }
 
 export const VAT_MATCH_STATES: { key: 'all' | VatMatchState; value: '' | VatMatchState; label: string }[] = [
-  { key: 'all', value: '', label: '全部' },
+  { key: 'all', value: '', label: '期间流水' },
   { key: 'matched', value: 'matched', label: '已挂完' },
-  { key: 'partial', value: 'partial', label: '部分挂接' },
-  { key: 'unmatched', value: 'unmatched', label: '未挂接' },
+  { key: 'partial', value: 'partial', label: '部分挂接（跨年）' },
+  { key: 'unmatched', value: 'unmatched', label: '未挂接（跨年）' },
   { key: 'exempt', value: 'exempt', label: '免挂接' },
   { key: 'offset', value: 'offset', label: '已冲红抵消' },
 ]
@@ -823,6 +823,11 @@ function drainListPages(list: Pick<UseListResponse<unknown>, 'isFinished' | 'loa
   }, { immediate: true })
 }
 
+// 同一张票可能在下一年冲红。先跨年认挂接、尾差和红蓝抵消，只有流水和已办状态按所选期间展示。
+export function vatRows(rows: VatClassifiedRow[], year: number, state: VatMatchState | '') {
+  return state && isVatOpenTodo(state) ? rows : periodRows(rows, year)
+}
+
 async function fetchVatChunk(filters: unknown[][], limit = 500): Promise<Partial<VatLedgerRow>[]> {
   const res = await frappeRequest<Partial<VatLedgerRow>[] | { data?: Partial<VatLedgerRow>[] }>({
     url: '/api/v2/document/VAT Invoice',
@@ -845,17 +850,14 @@ function chunkItems<T>(items: T[], size = 80): T[][] {
 function createVatLedgerScope(direction: VatDirection, year: number) {
   // 页面取数合同（#4271）：税票台账按取得发票页、开出发票页的登记读（procurement.invoices、sales.invoices 的
   // vat_ledger），总管照同一份取数。
-  const registered = viewListCall(direction === '进项' ? 'procurement.invoices' : 'sales.invoices', 'vat_ledger', { year })
-  const invoices = useList<VatLedgerRow>({
-    doctype: 'VAT Invoice',
-    fields: registered.fields as never,
-    filters: registered.filters as never,
-    orderBy: 'posting_date desc, name desc',
-    limit: 2000,
-    cacheKey: ['desktop-vat-ledger', direction, year],
-  })
-
-  drainListPages(invoices)
+  const view = direction === '进项' ? 'procurement.invoices' : 'sales.invoices'
+  const invoices = useViewList<VatLedgerRow>(view, 'vat_ledger', () => ({ year }),
+    { cacheKey: ['desktop-vat-ledger', direction, ...yearRange(year)] })
+  const open = useViewList<VatLedgerRow>(view, 'vat_open', () => ({}),
+    { cacheKey: ['desktop-vat-open', direction] })
+  const sources = [invoices, open]
+  sources.forEach(drainListPages)
+  const candidates = computed(() => [...new Map(sources.flatMap(list => list.data || []).map(row => [row.name, row])).values()])
   const tails = useVatTails(direction)
 
   const companions = shallowRef<Partial<VatLedgerRow>[]>([])
@@ -865,15 +867,15 @@ function createVatLedgerScope(direction: VatDirection, year: number) {
   let companionGen = 0
 
   const baseComplete = computed(() => Boolean(
-    invoices.data && !invoices.hasNextPage && !invoices.loading && !invoices.error,
+    sources.every(list => list.data && !list.hasNextPage && !list.loading && !list.error),
   ))
 
-  const rowSignature = () => (invoices.data || []).map((row) =>
+  const rowSignature = () => 'ready:' + candidates.value.map((row) =>
     `${row.name}:${row.return_against || ''}:${row.invoice_status || ''}:${row.allocated_total || 0}`).join('|')
 
   watch(() => baseComplete.value ? rowSignature() : '', async (signature) => {
     if (!baseComplete.value) return
-    const yearRows = invoices.data || []
+    const yearRows = candidates.value
     if (!yearRows.length) {
       companions.value = []
       companionDoneKey.value = signature
@@ -932,20 +934,21 @@ function createVatLedgerScope(direction: VatDirection, year: number) {
   ))
 
   const rows = computed<VatClassifiedRow[]>(() => {
-    if (!invoices.data) return []
-    return classifyVatInvoices(invoices.data, companions.value, tails.value)
+    const classified = classifyVatInvoices(candidates.value, companions.value, tails.value)
+    const period = new Set((invoices.data || []).map(row => row.name))
+    return classified.filter(row => period.has(row.name) || isVatOpenTodo(row.matchState)).sort((a, b) => b.posting_date.localeCompare(a.posting_date) || b.name.localeCompare(a.name))
   })
 
   const byName = computed(() => new Map(rows.value.map((row) => [row.name, row])))
 
-  const error = computed(() => invoices.error || companionError.value || null)
+  const error = computed(() => invoices.error || open.error || companionError.value || null)
   const loading = computed(() => Boolean(
-    invoices.loading || companionLoading.value || (!ready.value && !error.value),
+    invoices.loading || open.loading || companionLoading.value || (!ready.value && !error.value),
   ))
 
   async function reload() {
     companionDoneKey.value = ''
-    await invoices.reload()
+    await Promise.all(sources.map(list => list.reload()))
   }
 
   return reactive({
@@ -955,14 +958,14 @@ function createVatLedgerScope(direction: VatDirection, year: number) {
     ready,
     loading,
     error,
-    hasNextPage: computed(() => Boolean(invoices.hasNextPage)),
-    next: () => invoices.next(),
+    hasNextPage: computed(() => sources.some(list => list.hasNextPage)),
+    next: () => sources.find(list => list.hasNextPage)?.next(),
     reload,
   })
 }
 
 export function useVatLedger(direction: VatDirection, year: () => number) {
-  return useScopedRead(() => `${direction}:${year()}`, () => createVatLedgerScope(direction, year()))
+  return useScopedRead(() => `${direction}:${yearRange(year())}`, () => createVatLedgerScope(direction, year()))
 }
 
 export function useVatDetailClassification(

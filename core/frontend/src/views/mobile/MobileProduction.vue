@@ -15,7 +15,7 @@ import MobileSheet from '@/components/mobile/MobileSheet.vue'
 import MobileFacts from '@/components/mobile/MobileFacts.vue'
 import MobileStats from '@/components/mobile/MobileStats.vue'
 import { monthDay, activityDocuments, useMobileReads } from '@/components/mobile/mobileRead'
-import { siteToday, useScopedRead } from '@/erpnext/documents'
+import { ledgerMonth, rollingYear, siteToday, useScopedRead } from '@/erpnext/documents'
 import {
   growthPageConfig,
   growthSystems,
@@ -50,10 +50,10 @@ const seg = computed(() => {
 function choose(key: string) { void router.replace({ query: { ...route.query, seg: key } }) }
 
 const today = computed(() => siteToday())
-const yearRef = vueRef(Number(today.value.slice(0, 4)))
+const yearRef = vueRef(rollingYear)
 const growth = useScopedRead(() => (canGrowth.value ? 'growth' : ''), () => (canGrowth.value ? useGrowthBoard() : null))
 const activity = useScopedRead(() => (canGrowth.value ? today.value : ''), () => (canGrowth.value ? useDayActivity(today.value) : null))
-const months = useScopedRead(() => (canProcessing.value ? 'months' : ''), () => (canProcessing.value ? useProcessingMonths(yearRef) : null))
+const months = useScopedRead(() => (canProcessing.value ? today.value : ''), () => (canProcessing.value ? useProcessingMonths(yearRef) : null))
 const queue = useScopedRead(() => (canProcessing.value ? 'queue' : ''), () => (canProcessing.value ? useProcessingQueue() : null))
 const { readAll, readAt, readFailed, reading } = useMobileReads(() => {
   const resources: Record<string, any[]> = {}
@@ -138,6 +138,7 @@ const lifted = computed(() => rows.value.filter((row) => row.row_kind === 'lift'
 const liftedWaiting = computed(() => lifted.value.filter((row) => !row.received && !row.scrapped).length)
 
 // ---- 加工 ----
+const previous = computed(() => months.value?.data?.result?.find(row => row.month === ledgerMonth(-1)))
 const month = computed(() => (months.value?.data?.result || []).find((row) => row.month === thisMonth.value))
 const stages = computed(() => processingStages())
 const cutting = computed(() => (queue.value?.data?.result || []).filter((row) => !row.completed))
@@ -192,7 +193,7 @@ const batchSheet = computed({ get: () => Boolean(activeBatch.value), set: (value
 
     <template v-else-if="canProcessing">
       <ReadBlock :reads="months || {}" :label="`这个月的${terms.section}`">
-        <MobileStats :stats="[{ label: terms.monthlyPickupLabel, value: String(month?.pickup_count || 0), unit: terms.pieceUnit }, { label: terms.monthlyOutputLabel, value: Number(month?.cut_quantity || 0).toLocaleString('zh-CN'), unit: terms.outputUnit }]" />
+        <MobileStats :stats="[{ label: terms.monthlyPickupLabel, value: String(month?.pickup_count || 0), unit: terms.pieceUnit, note: `上月 ${previous?.pickup_count || 0}` }, { label: terms.monthlyOutputLabel, value: Number(month?.cut_quantity || 0).toLocaleString('zh-CN'), unit: terms.outputUnit, note: `上月 ${previous?.cut_quantity || 0}` }]" />
       </ReadBlock>
       <MobileSection :title="`${terms.inProcessWord} ${cutting.length} ${terms.pieceUnit}`">
         <ReadBlock :reads="queue || {}" :label="`${terms.inProcessWord}的${terms.batchLabel}`">
@@ -235,7 +236,7 @@ const batchSheet = computed({ get: () => Boolean(activeBatch.value), set: (value
       </template>
     </MobileSheet>
     <MobileSheet v-model:open="batchSheet" :title="activeBatch?.crystal" :subtitle="activeBatch ? `正在${activeBatch.operation || '等工序'}` : ''">
-      <MobileFacts v-if="activeBatch" :facts="[[terms.targetSpecLabel, activeBatch.spec || '—'], [terms.inputWeightLabel, activeBatch.weight_g ? `${activeBatch.weight_g} 克` : '—'], [terms.pickupLabel, monthDay(activeBatch.pickup_date)], ['最近一步', `${activeBatch.operation || '—'} ${monthDay(activeBatch.operation_date)}`], ...(activeBatch.predicted_quantity ? [[terms.predictedOutputLabel, `${activeBatch.predicted_quantity} ${terms.outputUnit}（估）`] as [string, string]] : [])]" />
+      <MobileFacts v-if="activeBatch" :facts="[[terms.targetSpecLabel, activeBatch.spec || '—'], [terms.inputWeightLabel, activeBatch.weight_g ? `${activeBatch.weight_g} 克` : '—'], [terms.pickupLabel, monthDay(activeBatch.pickup_date, activeBatch.operation_date)], ['最近一步', `${activeBatch.operation || '—'} ${monthDay(activeBatch.operation_date, activeBatch.pickup_date)}`], ...(activeBatch.predicted_quantity ? [[terms.predictedOutputLabel, `${activeBatch.predicted_quantity} ${terms.outputUnit}（估）`] as [string, string]] : [])]" />
     </MobileSheet>
   </MobilePage>
 </template>

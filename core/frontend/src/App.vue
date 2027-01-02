@@ -455,6 +455,7 @@ function notificationButtonText() {
 function closeSidebar() {
   sidebarOpen.value = false
 }
+watch(() => shellWidth.value <= 768, closeSidebar)
 
 // 电视这类按角色落脚的账号：小眼睛、闲置回大屏、返回键回大屏、左栏“回大屏”。
 const { landing: screenLanding } = useScreenAccount()

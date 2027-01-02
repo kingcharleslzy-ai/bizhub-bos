@@ -29,7 +29,7 @@ import { canDirectIntake } from '@/erpnext/directIntake'
 import { bossMonth, canSeeBossFigures, useBossFigures } from '@/erpnext/bossFigures'
 import { monthDay, activityDocuments, useMobileReads, wan, wanText, useMobileBoard } from '@/components/mobile/mobileRead'
 import { ATTENTION_LABELS, type AttentionItem } from '@/erpnext/attention'
-import { siteToday, useScopedRead } from '@/erpnext/documents'
+import { ledgerMonth, rollingYear, siteToday, useScopedRead } from '@/erpnext/documents'
 import { useTodayBrief, useDayActivity, type ActivityEvent } from '@/erpnext/companyActivity'
 import { fmtNumber, sayCurrency, sayUom } from '@/utils/salesDisplay'
 import { itemLabel, netSales, salesOrderLines, useDueOrders, useSalesActivityTotals, useTradeNetSales, type SalesDocType } from '@/erpnext/sales'
@@ -48,8 +48,7 @@ import { useAttendance, type AttendanceSummary } from '@/erpnext/office'
 import { authEpoch, customerViews, canAccessPath, hasPermission } from '@/stores/auth'
 
 const today = computed(() => siteToday())
-const year = computed(() => Number(today.value.slice(0, 4)))
-const yearRef = vueRef(year.value)
+const yearRef = vueRef(rollingYear)
 const dateLine = computed(() => {
   const [y, m, d] = today.value.split('-').map(Number)
   return `${m} 月 ${d} 日　周${'日一二三四五六'[new Date(Date.UTC(y!, m! - 1, d!)).getUTCDay()]}`
@@ -66,7 +65,7 @@ const needsCommerceFallbackStats = computed(() => hasProductionProfile() && (!ca
 
 const { board, asks, ready: asksReady } = useMobileBoard()
 const productionSales = computed(() => canSales.value && hasProductionProfile())
-const sales = useScopedRead(() => productionSales.value ? String(year.value) : '', () => productionSales.value ? useSalesActivityTotals(year.value) : null)
+const sales = useScopedRead(() => productionSales.value ? today.value : '', () => productionSales.value ? useSalesActivityTotals(rollingYear) : null)
 const tradeLinks = computed(() => [
   ...(canSales.value ? [{ label: '销售流水', seg: 'sales' }] : []),
   ...(canProcurement.value ? [{ label: '采购流水', seg: 'purchase' }] : []),
@@ -86,14 +85,14 @@ const netScope = computed(() => !showBossFigures.value && tradeScope.value && ca
 const net = useScopedRead(() => netScope.value, () => netScope.value ? useTradeNetSales(today.value, netScope.value) : null)
 const netRow = computed(() => net.value?.data?.[0])
 const growth = useScopedRead(() => (canGrowth.value ? 'growth' : ''), () => (canGrowth.value ? useGrowthBoard() : null))
-const processing = useScopedRead(() => (canProcessing.value ? String(year.value) : ''), () => (canProcessing.value ? useProcessingMonths(yearRef) : null))
+const processing = useScopedRead(() => (canProcessing.value ? today.value : ''), () => (canProcessing.value ? useProcessingMonths(yearRef) : null))
 const purchases = useScopedRead(
-  () => (needsCommerceFallbackStats.value ? `${year.value}:p` : ''),
-  () => (needsCommerceFallbackStats.value ? useProcurementTotals(year.value, '', 'purchases') : null),
+  () => (needsCommerceFallbackStats.value ? `${today.value}:p` : ''),
+  () => (needsCommerceFallbackStats.value ? useProcurementTotals(rollingYear, '', 'purchases') : null),
 )
 const payments = useScopedRead(
-  () => (hasProductionProfile() && !canSales.value && canProcurement.value ? `${year.value}:pay` : ''),
-  () => (hasProductionProfile() && !canSales.value && canProcurement.value ? useProcurementTotals(year.value, '', 'payments') : null),
+  () => (hasProductionProfile() && !canSales.value && canProcurement.value ? `${today.value}:pay` : ''),
+  () => (hasProductionProfile() && !canSales.value && canProcurement.value ? useProcurementTotals(rollingYear, '', 'payments') : null),
 )
 const activity = useScopedRead(() => (canActivity.value ? today.value : ''), () => (canActivity.value ? useDayActivity(today.value) : null))
 // 只要几个数的：在 ERPNext 那边筛好、数好再拿回来（到期没发的订单只读那几张，点开才读清单）。
@@ -118,7 +117,7 @@ const { readAll, readAt, readFailed, reading } = useMobileReads(() => {
   }
   if (showBossFigures.value) resources['Sales Invoice|Payment Entry|Purchase Invoice|Journal Entry|Stock Entry|Stock Reconciliation|Delivery Note|Purchase Receipt|Bank Transaction'] = [bossRead]
   if (canSales.value) {
-    resources['Sales Invoice'] = [sales.value?.monthSales, net.value]
+    resources['Sales Invoice'] = [sales.value?.monthSales, sales.value?.months, net.value]
     resources['Sales Order|Delivery Note'] = [orders.value]
   }
   const paymentReads = [
@@ -185,7 +184,10 @@ const stats = computed<MobileStat[]>(() => {
     // 净销售（已减退货），所有者 12-19「全站统一按净销售（已减退货）显示」。
     const { total: soldTotal, n: soldCount } = netSales(sales.value?.monthSales.data)
     const paid = sales.value?.monthPaid.data?.[0]
-    if (soldCount) items.push({ label: '销售', ...money(soldTotal), note: `${soldCount} 笔`, to: '/mobile/business' })
+    const history = sales.value?.months.data
+    const previous = history?.find(row => Number(row.m) === Number(ledgerMonth(-1).slice(5)))?.total || 0
+    if (sales.value?.monthSales.data) items.push({ label: '本月销售', ...money(soldTotal),
+      note: history ? `上月 ${wan(previous).value}${wan(previous).unit}` : `${soldCount} 笔`, to: '/mobile/business' })
     if (paid?.n && paid.total != null) items.push({ label: '回款', ...money(paid.total), note: `${paid.n} 笔`, to: '/mobile/business' })
   }
   if (canGrowth.value) {
@@ -202,12 +204,13 @@ const stats = computed<MobileStat[]>(() => {
   }
   if (canProcessing.value) {
     const month = (processing.value?.data?.result || []).find((row) => row.month === today.value.slice(0, 7))
+    const previous = processing.value?.data?.result?.find(row => row.month === ledgerMonth(-1))
     const pTerms = processingTerms.value
     items.push({
       label: pTerms.outputLabel,
       value: Number(month?.cut_quantity || 0).toLocaleString('zh-CN'),
       unit: pTerms.outputUnit,
-      note: `${pTerms.pickupLabel} ${month?.pickup_count || 0} ${pTerms.pieceUnit}`,
+      note: `${pTerms.pickupLabel} ${month?.pickup_count || 0} ${pTerms.pieceUnit} · 上月出片 ${previous?.cut_quantity || 0}`,
       to: { path: '/mobile/production', query: { seg: 'processing' } },
     })
   }
@@ -215,7 +218,7 @@ const stats = computed<MobileStat[]>(() => {
     if (canProcurement.value && items.length < 4) {
       const purchaseTotals = purchases.value?.[0]?.data?.[0]
       if (purchaseTotals?.n && purchaseTotals.total != null) items.push({
-        label: '今年采购',
+        label: '近 12 个月采购',
         ...money(purchaseTotals?.total),
         note: `${purchaseTotals?.n || 0} 笔`,
         to: { path: '/mobile/business', query: { seg: 'purchase' } },
@@ -224,7 +227,7 @@ const stats = computed<MobileStat[]>(() => {
     if (!canSales.value && canProcurement.value && items.length < 4) {
       const paymentTotals = payments.value?.[0]?.data?.[0]
       if (paymentTotals?.n && paymentTotals.total != null) items.push({
-        label: '今年付款',
+        label: '近 12 个月付款',
         ...money(paymentTotals?.total),
         note: `${paymentTotals?.n || 0} 笔`,
         to: { path: '/mobile/business', query: { seg: 'purchase' } },
@@ -374,7 +377,7 @@ const money2 = (value: unknown) => Number(value || 0).toLocaleString('zh-CN', { 
       <ReadBlock v-else-if="other === 'due'" :reads="orderRead" label="到期没发的订单">
         <p v-if="!dueLines.length" class="m-mute">没有到期没发的订单</p>
         <MobileRow v-for="line in dueLines" :key="line.key" :title="line.order.customer_name || line.order.customer"
-          :sub="[itemLabel(line.item), line.order.po_no && `订单号 ${line.order.po_no}`, `交期 ${monthDay(line.due)}`].filter(Boolean).join(' · ')"
+          :sub="[itemLabel(line.item), line.order.po_no && `订单号 ${line.order.po_no}`, `交期 ${monthDay(line.due, line.order.transaction_date)}`].filter(Boolean).join(' · ')"
           :right="`还剩 ${fmtNumber(line.remaining, 3)} ${sayUom(line.item.uom)}`" wrap clickable
           @select="openDoc({ doctype: 'Sales Order', name: line.order.name, customer: line.order.customer, itemName: line.item.name, itemIndex: line.index })" />
       </ReadBlock>

@@ -56,10 +56,12 @@ def boot_data() -> dict:
 	company = frappe.defaults.get_user_default("Company") or frappe.db.get_single_value("Global Defaults", "default_company")
 	pack = frappe.conf.get("bizhub_profile_pack")
 	if pack and pack.get("customViews"):
-		from bizhub_erp.customize import page_issue
+		from copy import deepcopy
+
+		from bizhub_erp.customize import prepare_page
 
 		# 整页同放同收，避免删掉一份来源后仍把另一份当作全部。不能修改站点共享配置。
-		pack = dict(pack, customViews=[v for v in pack["customViews"] if "layout" not in v or not page_issue(v, company)])
+		pack = dict(pack, customViews=[v for v in deepcopy(pack["customViews"]) if "layout" not in v or not prepare_page(v, company)])
 	return {
 		"csrf_token": frappe.sessions.get_csrf_token(),
 		"user": frappe.session.user,

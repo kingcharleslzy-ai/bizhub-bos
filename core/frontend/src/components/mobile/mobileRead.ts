@@ -5,7 +5,7 @@ import { activeReadbacks } from '@/directorSession'
 import { useAttentionBoard } from '@/erpnext/attention'
 import { useDocumentUpdates } from '@/erpnext/realtime'
 import { useList } from 'frappe-ui'
-import { useScopedRead } from '@/erpnext/documents'
+import { shortDate, useScopedRead } from '@/erpnext/documents'
 import { canAccessPath } from '@/stores/auth'
 import { ensureErpnextSession, erpnextBoot } from '@/erpnext/session'
 import { PRIVACY_MASK_TEXT, privacyLocked } from '@/privacyMask'
@@ -120,4 +120,4 @@ export function wan(value: unknown): { value: string; unit: string } {
 export const wanText = (value: unknown) => { const { value: text, unit } = wan(value); return unit ? `${text} ${unit}` : text }
 
 /** 日期写“月-日”。 */
-export const monthDay = (value?: string | null) => (value ? value.slice(5, 10) : '')
+export const monthDay = (value?: string | null, paired?: string | null) => value ? shortDate(value, paired) : ''

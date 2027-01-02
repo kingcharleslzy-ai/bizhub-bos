@@ -14,7 +14,7 @@ import UiPageHeader from '@/components/ui/UiPageHeader.vue'
 import { type TagMeaning, tagTheme } from '@/components/ui/tagMeaning'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { ensureErpnextSession } from '@/erpnext/session'
-import { siteToday } from '@/erpnext/documents'
+import { rollingYear } from '@/erpnext/documents'
 import type { DrilldownRead } from './monthlyStats'
 
 const props = defineProps<{
@@ -39,12 +39,11 @@ const props = defineProps<{
 const route = useRoute()
 const router = useRouter()
 
-const year = ref(Number(siteToday().slice(0, 4)))
+const year = ref(rollingYear)
 const statsResource = props.useStats(year)
 function refresh() {
   void ensureErpnextSession().then((state) => {
     if (state !== 'ready') return
-    year.value = Number(siteToday().slice(0, 4))
     void statsResource.reload()
   })
 }

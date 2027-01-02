@@ -12,7 +12,7 @@ import UiDetailPanel from '@/components/ui/UiDetailPanel.vue'
 import DirectIntakePanel from '@/components/intake/DirectIntakePanel.vue'
 import { useInventoryRoute } from '@/erpnext/inventoryRoute'
 import { inventoryPages } from '@/erpnext/inventoryProfile'
-import { deskDocument, deskInSite, deskSiteUrl, siteToday } from '@/erpnext/documents'
+import { deskDocument, deskInSite, deskSiteUrl, rollingYear, siteToday, yearRange } from '@/erpnext/documents'
 import { writeReady } from '@/erpnext/write/gate'
 import { openErpDocument } from '@/erpnext/documentCard'
 import { canDirectIntake } from '@/erpnext/directIntake'
@@ -31,7 +31,7 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/
 const text = (value: unknown) => String((Array.isArray(value) ? value[0] : value) ?? '').trim()
 const tab = computed(() => (text(route.query.tab) === 'ledger' ? 'ledger' : 'balance'))
 const to = computed(() => (DATE.test(text(route.query.to)) ? text(route.query.to) : today))
-const from = computed(() => (DATE.test(text(route.query.from)) ? text(route.query.from) : `${to.value.slice(0, 4)}-01-01`))
+const from = computed(() => (DATE.test(text(route.query.from)) ? text(route.query.from) : yearRange(rollingYear, to.value)[0]))
 const warehouse = computed(() => text(route.query.warehouse))
 const item = computed(() => text(route.query.item))
 const filters = computed(() => ({ from: from.value, to: to.value, warehouse: warehouse.value, item: item.value }))

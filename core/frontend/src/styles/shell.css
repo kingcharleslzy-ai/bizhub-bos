@@ -617,10 +617,9 @@ body {
     width: min(82vw, 240px);
     box-shadow: var(--ds-shadow-float);
     transform: translateX(-100%);
-    transition: transform var(--ds-motion-slide) var(--ds-ease-sheet);
   }
 
-  .sidebar.open { transform: none; }
+  .sidebar.open { transform: none; transition: transform var(--ds-motion-slide) var(--ds-ease-sheet); }
   .sidebar-overlay { display: block; }
 
   .main-content { height: 100dvh; padding-top: 52px; border-left: 0; }

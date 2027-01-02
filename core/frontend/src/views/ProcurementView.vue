@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import UiPageHeader from '@/components/ui/UiPageHeader.vue'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
-import { ledgerYears, siteToday, useEarliestYear } from '@/erpnext/documents'
+import { ledgerPeriod, ledgerYears, thisYear, useEarliestYear } from '@/erpnext/documents'
 import { ensureErpnextSession, erpnextSessionState } from '@/erpnext/session'
 import ProcurementLedger from './ProcurementLedger.vue'
 import ProcurementInvoiceView from './ProcurementInvoiceView.vue'
@@ -13,20 +13,10 @@ const route = useRoute()
 // 地址参数（总管和收藏会带）：section=payments 看付款，year=年份，month=月份，supplier=供应商名，q=搜索，status=未付/待收票，channel=银行流水/发票。
 const first = (raw: unknown) => String((Array.isArray(raw) ? raw[0] : raw) ?? '').trim()
 const section = computed(() => first(route.query.section) === 'payments' ? 'payments' : 'purchases')
-const currentYear = computed(() => Number(siteToday().slice(0, 4)))
-const parsedMonth = computed(() => {
-  const raw = first(route.query.month)
-  const full = /^(\d{4})-(0?[1-9]|1[0-2])$/.exec(raw)
-  if (full) return { year: Number(full[1]), key: `${full[1]}-${full[2]!.padStart(2, '0')}` }
-  const short = /^(0?[1-9]|1[0-2])$/.exec(raw)
-  if (short) {
-    const baseYear = /^\d{4}$/.test(first(route.query.year)) ? Number(first(route.query.year)) : currentYear.value
-    return { year: baseYear, key: `${baseYear}-${short[1]!.padStart(2, '0')}` }
-  }
-  return null
-})
-const year = computed(() => parsedMonth.value?.year ?? (/^\d{4}$/.test(first(route.query.year)) ? Number(first(route.query.year)) : currentYear.value))
-const month = computed(() => parsedMonth.value?.key || '')
+const currentYear = computed(thisYear)
+const period = computed(() => ledgerPeriod(route.query.year, route.query.month))
+const year = computed(() => period.value.year)
+const month = computed(() => period.value.month)
 const supplier = computed(() => first(route.query.supplier))
 const initialQuery = computed(() => first(route.query.q))
 const initialStatus = computed(() => first(route.query.status))

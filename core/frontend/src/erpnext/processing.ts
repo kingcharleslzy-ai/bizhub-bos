@@ -3,7 +3,7 @@
 import { sessionRead } from '@/readStorage'
 import { type Ref } from 'vue'
 import { erpnextBoot } from './session'
-import { useViewSource, type ReportReply } from './documents'
+import { siteToday, useViewSource, type ReportReply } from './documents'
 
 function company(): string {
   return erpnextBoot.value?.default_company || ''
@@ -44,7 +44,7 @@ export interface ProcessingDayRow {
 /** 按月：一年里每月的领料块数、切出片数、成品片数和主要切出规格。 */
 export function useProcessingMonths(year: Ref<number>) {
   return useViewSource<ReportReply<ProcessingMonthRow>>('processing.monthly', 'months', () => ({ year: year.value }), {
-    immediate: false, ...sessionRead('desktop-processing-months', company(), String(year.value)),
+    immediate: false, ...sessionRead('desktop-processing-months', company(), String(year.value || siteToday())),
   })
 }
 

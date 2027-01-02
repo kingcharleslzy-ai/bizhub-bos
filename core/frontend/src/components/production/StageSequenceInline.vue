@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { shortDate } from '@/erpnext/documents'
 // 工序进度条（在制队列与卡片共用的唯一通用进度条）：一道工序一小格，绿＝做过、蓝＝正在做（轻轻一明一暗）、
 // 橙＝过了计划还没见到、灰＝还没到。支持直接传入报表每行的 stage_steps，或传入有序工序名与当前位置（stages + current）。
 import { computed } from 'vue'
@@ -38,8 +39,8 @@ function title(step: StageStep) {
   return [
     step.stage,
     step.status_label,
-    step.planned_start_date ? `计划 ${step.planned_start_date.slice(5)}` : '',
-    step.observed_date ? `实际 ${step.observed_date.slice(5)}` : '',
+    step.planned_start_date ? `计划 ${shortDate(step.planned_start_date, step.observed_date)}` : '',
+    step.observed_date ? `实际 ${shortDate(step.observed_date, step.planned_start_date)}` : '',
   ].filter(Boolean).join(' · ')
 }
 </script>

@@ -8,7 +8,7 @@ import { computed, reactive, toValue, watch, type MaybeRefOrGetter, type Ref } f
 import { sessionRead } from '@/readStorage'
 import { useCall, useList } from 'frappe-ui'
 import type { BatchPageConfig, CategoryPageConfig, InventoryPageConfig, MatrixPageConfig } from './inventoryProfile'
-import { humanRemarks, siteToday, useReport, useViewList, viewSourceCall } from './documents'
+import { humanRemarks, rollingYear, yearRange, siteToday, useReport, useViewList, viewSourceCall } from './documents'
 import { useCompleteList } from './sales'
 
 export interface GroupItem {
@@ -331,7 +331,7 @@ export function useLifecycleMoves(items: string[], warehouses: string[], date: s
         ['warehouse', 'in', warehouses],
         ['docstatus', '=', 1],
         ['is_cancelled', '=', 0],
-        ['posting_datetime', 'between', [`${date.slice(0, 4)}-01-01 00:00:00`, `${date} 23:59:59`]],
+        ['posting_datetime', 'between', [`${yearRange(rollingYear, date)[0]} 00:00:00`, `${date} 23:59:59`]],
         ['voucher_type', 'in', ['Stock Entry', 'Delivery Note', 'Sales Invoice', 'Stock Reconciliation']],
       ]),
       order_by: 'posting_datetime desc, name desc',

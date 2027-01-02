@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { shortDate } from '@/erpnext/documents'
 import { Badge, Button } from 'frappe-ui'
 import { tagTheme } from '@/components/ui/tagMeaning'
 import { computed, ref, watch } from 'vue'
@@ -70,6 +71,7 @@ const planGroups = computed(() => {
             <template #cell-order="{ row }">{{ row.order.po_no || '—' }}<small class="order-line">{{ [row.item.bizhub_customer_order_line, row.item.bizhub_customer_delivery_batch].filter(Boolean).join(' · ') }}</small></template>
             <template #cell-item="{ row }">{{ itemLabel(row.item) || row.item.item_name }}</template>
             <template v-for="key in quantities" :key="key" #[`cell-${key}`]="{ row }">{{ fmtNumber(row[key], 1) }} {{ gramUnits.has(row.item.uom) ? '克' : sayUom(row.item.uom) }}</template>
+            <template #cell-due="{ row }">{{ shortDate(row.due, row.order.transaction_date) }}</template>
             <template #cell-status="{ row }"><Badge :theme="tagTheme[orderLineTag(row).meaning]" variant="ghost">{{ row.status === 'due' ? '到期未发' : row.undated ? '交期未定' : '待履约' }}</Badge></template>
           </DataView>
         </template>

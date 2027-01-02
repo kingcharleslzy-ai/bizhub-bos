@@ -5,7 +5,7 @@ import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 import type { TagMeaning } from '@/components/ui/tagMeaning'
 import { useDatasetColumns } from '@/composables/useDatasetColumns'
 import { decodeTableTransform } from '@/dataView'
-import { siteToday, useEarliestYear } from '@/erpnext/documents'
+import { periodLabel, rollingYear, siteToday, useEarliestYear } from '@/erpnext/documents'
 import { ensureErpnextSession } from '@/erpnext/session'
 
 export type ReportRow = Record<string, any>
@@ -46,12 +46,7 @@ export interface CompletedLedgerConfig {
   }
 }
 
-export function fmtStatDate(value?: string | null) {
-  if (!value) return '—'
-  const text = String(value).slice(0, 10)
-  return text.slice(0, 4) === String(new Date().getFullYear()) ? text.slice(5) : text
-}
-export const fmtStatMonthDay = (value?: string | null) => (value ? String(value).slice(5, 10) : '—')
+export { shortDate as fmtStatDate, shortDate as fmtStatMonthDay } from '@/erpnext/documents'
 export const fmtStatNumber = (value: unknown, digits = 0) => (value == null || value === '' ? '-'
   : Number(value).toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits }))
 export function inboundStatusMeaning(status?: string | null): TagMeaning {
@@ -85,7 +80,7 @@ function useMonthlyState(hasTransform: () => boolean) {
 export function useMonthlyDrilldown(config: MonthlyDrilldownConfig) {
   const { route, router, expandedMonths, isMonthExpanded, toggleMonth: baseToggle, clearTableTransform } =
     useMonthlyState(() => config.transform.value !== undefined)
-  const year = ref(Number(siteToday().slice(0, 4)))
+  const year = ref(rollingYear)
   const months = config.useMonths(year)
   const groups = config.useGroups(year)
   const dayMonth = ref('')
@@ -111,7 +106,7 @@ export function useMonthlyDrilldown(config: MonthlyDrilldownConfig) {
     outputs: [sum.outputs[0] + row.outputCounts[0], sum.outputs[1] + row.outputCounts[1]] as [number, number],
   }), { input: 0, outputs: [0, 0] as [number, number] }))
   const stats = computed(() => [
-    { label: `${year.value} 年${config.inputMetric.label}`, value: fmtStatNumber(totals.value.input), unit: config.inputMetric.unit },
+    { label: `${periodLabel(year.value)}${config.inputMetric.label}`, value: fmtStatNumber(totals.value.input), unit: config.inputMetric.unit },
     { label: config.outputMetrics[0].label, value: fmtStatNumber(totals.value.outputs[0]), unit: config.outputMetrics[0].unit },
     { label: config.outputMetrics[1].label, value: fmtStatNumber(totals.value.outputs[1]), unit: config.outputMetrics[1].unit },
   ])
@@ -158,7 +153,6 @@ export function useMonthlyDrilldown(config: MonthlyDrilldownConfig) {
   onMounted(async () => {
     void ensureErpnextSession().then((state) => {
       if (state !== 'ready') return
-      year.value = Number(siteToday().slice(0, 4))
       void months.reload(); void groups.reload()
     })
     if (loading.value) await new Promise<void>((resolve) => { const stop = watch(loading, (v) => { if (!v) { stop(); resolve() } }) })
@@ -173,7 +167,7 @@ export function useMonthlyDrilldown(config: MonthlyDrilldownConfig) {
 
   return {
     config, reads: [months, groups], alertMessage: computed(() => months.data?.message || null), loading, currentMonth,
-    monthRows, stats, statsLabel: computed(() => `${year.value} 年${config.totalsNoun}合计`), chartRows,
+    monthRows, stats, statsLabel: computed(() => `${periodLabel(year.value)}${config.totalsNoun}合计`), chartRows,
     seriesLabels: [config.outputMetrics[0].label, config.outputMetrics[1].label] as [string, string],
     chartLabel: `各月${config.outputMetrics[0].label}和${config.outputMetrics[1].label}${config.outputMetrics[1].unit}数`,
     groupRowsByMonth, dayRows, activeGroup, isMonthExpanded, toggleMonth, clearTableTransform,
