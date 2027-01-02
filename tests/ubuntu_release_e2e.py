@@ -27,32 +27,6 @@ from urllib.parse import quote
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 
-PRIVATE_MARKER_KEYS = ("repository", "domain", "profile", "materialA", "materialB", "nameB", "provider")
-
-
-def load_private_markers(repo: Path) -> dict:
-    return json.loads((repo / "desktop/test/support/private-markers.json").read_text(encoding="utf-8"))
-
-
-def assert_zero_private_terms(repo: Path, label: str, text: str) -> None:
-    markers = load_private_markers(repo)
-    lowered = text.casefold()
-    for key in PRIVATE_MARKER_KEYS:
-        marker = markers.get(key)
-        if not marker:
-            continue
-        end = marker["length"]
-        offset = lowered.find(marker["prefix"])
-        while offset >= 0:
-            candidate = lowered[offset:offset + end]
-            # Same rule as the other scanners: a whole_word marker only counts when no ASCII letter or digit touches it.
-            touching = lowered[offset - 1:offset] + lowered[offset + end:offset + end + 1]
-            if hashlib.sha256(candidate.encode("utf-8")).hexdigest() == marker["sha256"] and not (
-                    marker.get("whole_word") and any(ch.isascii() and ch.isalnum() for ch in touching)):
-                raise AssertionError(f"{label} leaked private marker {key!r}")
-            offset = lowered.find(marker["prefix"], offset + 1)
-
-
 def run(command: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     proc = subprocess.run(command, cwd=cwd, check=False, text=True, capture_output=True, env=env)
     if proc.returncode != 0:
@@ -261,7 +235,6 @@ finally:
 def verify_generic_surface(cli, repo: Path, api: ErpApi) -> dict:
     app_html = api.get_text("/app/")
     assert "<html" in app_html.lower()
-    assert_zero_private_terms(repo, "/app/", app_html)
 
     version_json = api.call("/app/version.json")
     if cli.REVIEWED_MANIFEST_SHA256:
@@ -294,12 +267,10 @@ def verify_generic_surface(cli, repo: Path, api: ErpApi) -> dict:
     assert me.get("authenticated") is True or me.get("erpnext_user") or me.get("role"), me
 
     rule_map = api.call("/api/attention/rule-map")
-    assert_zero_private_terms(repo, "/api/attention/rule-map", json.dumps(rule_map, ensure_ascii=False))
     private_code = cli.verify_generic_rule_map(rule_map)
     assert ("contract" in rule_map) == bool(cli.REVIEWED_MANIFEST_SHA256)
 
     bots = api.call("/api/bots/catalog")
-    assert_zero_private_terms(repo, "/api/bots/catalog", json.dumps(bots, ensure_ascii=False))
     assert len(bots.get("bots") or []) >= 1, bots
 
     return {

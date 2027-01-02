@@ -1,5 +1,39 @@
 # Changelog
 
+## v0.12.0
+
+**自己加一页**
+
+- [发货与未收示例](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.12.0/plugins/bizhub-core/docs/generic-bos-kit/customization.md)多了最近发货日，点日期能找到原单。按客户汇总时也能选最早一次。逐单台账可放文字、日期、勾选和关联单据。
+- 栏目类型和币种从原单或报表读取。不同币种分开算，缺币种时列出要补的栏目和单据。旧页面已填的单位可以保留。
+- 试装前先在本站只读核对栏目和权限，填错会提示怎么改。试装、切换和退回都有分步提示。窗口拉窄后侧栏收起，台账行首单独排一行。
+
+**跨年查账**
+
+- 跨年后，未结事项仍能查到，期间流水按所选日期显示。交期和原单不在同一年时会显示年份。
+
+**安装与升级**
+
+- [安装](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.12.0/docs/install.md)时，即使镜像各层已经下完，附带内容长时间停住也会换站，仍按同一份固定摘要核验。
+- 从 v0.11.0 [升级](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.12.0/docs/operations.md#generic-upgrade)时保留旧目录，在新目录核对校验和，按计划升级。升级期间会短暂停写，请先告知正在录单的同事。
+
+安装器使用[官方托管机构建的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/53238278933)，对应本仓提交 `4fba947c81630b3142a2a4b5810e2263e60d986b`。镜像地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `ede4a628ce28f06a69c092790f3f85c97d99c7ccde7b966b97a9efc5fcd58a75`。
+
+**核验方法**
+
+在官方仓库的固定版本目录中运行。两份证明都应来自发布标签对应的提交。
+
+```bash
+git checkout --detach refs/tags/v0.12.0 &&
+python3 scripts/verify_checksums.py &&
+gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.12.0 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners &&
+gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.12.0 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
+```
+
 ## v0.11.0
 
 **单据、库存和税票**

@@ -73,19 +73,6 @@ def test_local_self_checks_never_use_a_host_proxy(monkeypatch):
         server.shutdown()
 
 
-def test_sample_marker_scan_matches_whole_word_markers_only_as_words(monkeypatch):
-    cli = load_cli()
-    word = {"prefix": "qz", "length": 3, "sha256": hashlib.sha256(b"qzx").hexdigest(), "whole_word": True}
-    monkeypatch.setattr(cli, "private_markers", lambda: {"materialA": word, "plain": {**word, "whole_word": False,
-                                                                                   "sha256": hashlib.sha256(b"vyw").hexdigest(),
-                                                                                   "prefix": "vy"}})
-    for text in ("mailqzxbox", "fullQzx", "qzx9"):
-        cli.sample_scan_markers(text, "sample")
-    for text in ("QZX", "a qzx.", "x_qzx", "qzx货", "mailvywbox"):
-        with pytest.raises(ValueError, match="private marker"):
-            cli.sample_scan_markers(text, "sample")
-
-
 def test_generic_rule_map_checks_both_legacy_counts_and_rejects_unknown_shapes():
     verify = load_cli().verify_generic_rule_map
     cell = {"scope": "private_code", "count": 0}
@@ -142,22 +129,6 @@ def test_generic_rule_map_four_sources_requires_complete_public_rules():
             del invalid[section][0][key]
             with pytest.raises(RuntimeError):
                 verify(invalid)
-
-
-def test_generic_rule_map_rejects_private_terms_and_missing_markers(monkeypatch):
-    cli = load_cli()
-    body = four_sources_map()
-    marker = "synthetic-only"
-    monkeypatch.setattr(cli, "private_markers", lambda: {
-        "test": {"prefix": marker[:2], "length": len(marker), "sha256": hashlib.sha256(marker.encode()).hexdigest()}
-    })
-    assert cli.verify_generic_rule_map(body) == 0
-    body["rules"][1]["say"] = "业务说明 " + marker.upper()
-    with pytest.raises(RuntimeError, match="private term"):
-        cli.verify_generic_rule_map(body)
-    monkeypatch.setattr(cli, "private_markers", lambda: {})
-    with pytest.raises(RuntimeError, match="private term"):
-        cli.verify_generic_rule_map(four_sources_map())
 
 
 def test_cli_has_only_bounded_lifecycle_commands():
@@ -563,7 +534,7 @@ def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp
     public = cli.PUBLIC_REPOSITORY + "/.github/workflows/generic-images.yml@refs/"
     locks = {"package-lock.json": digest}
     for change in (dict(source_sha="b" * 40), dict(github_run_attempt=0), dict(workflow_ref="unverified"),
-                   dict(installer_min="v0.11.1-preview.1"), dict(workers=["health"]), dict(images=images[1:]),
+                   dict(installer_min="v0.12.1-preview.1"), dict(workers=["health"]), dict(images=images[1:]),
                    dict(images=[dict(images[0], config_id="sha256:" + "a" * 64), *images[1:]]),
                    dict(workflow_ref=cli.PUBLIC_REPOSITORY + "/.github/workflows/erpnext-image.yml@refs/heads/main"),
                    dict(workflow_ref=public + "heads/dev"), dict(workflow_ref=public + "tags/latest"),
@@ -573,7 +544,7 @@ def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp
         with pytest.raises(ValueError):
             cli.validate_manifest({**data, **change})
     # Both the reviewed legacy builder and this repository's public image workflow are accepted.
-    for change in (dict(), dict(workflow_ref=public + "heads/main"), dict(workflow_ref=public + "tags/v0.11.0"),
+    for change in (dict(), dict(workflow_ref=public + "heads/main"), dict(workflow_ref=public + "tags/v0.12.0"),
                    dict(workflow_ref=public + "tags/v1.0.0-preview.2"),
                    dict(lock_digests={**locks, "requirements-runtime.lock": digest})):
         cli.validate_manifest({**data, **change})

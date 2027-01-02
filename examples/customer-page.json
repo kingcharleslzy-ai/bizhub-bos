@@ -36,7 +36,6 @@
             "company": "$company",
             "posting_date": ["<=", "$today"],
             "docstatus": 1,
-            "party_account_currency": "CNY",
             "outstanding_amount": ["!=", 0]
           },
           "fields": ["name", "customer", "posting_date", "outstanding_amount"],
@@ -46,8 +45,9 @@
         }
       ],
       "columns": [
-        {"source": "dn_month", "field": "base_grand_total", "label": "本月发货", "unit": "CNY"},
-        {"source": "si_receivable", "field": "outstanding_amount", "label": "目前未收", "unit": "CNY"}
+        {"source": "dn_month", "field": "base_grand_total", "label": "本月发货"},
+        {"source": "dn_month", "field": "posting_date", "label": "最近发货日", "aggregate": "最近一次"},
+        {"source": "si_receivable", "field": "outstanding_amount", "label": "目前未收"}
       ]
     }
   ]

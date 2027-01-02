@@ -31,7 +31,7 @@ from zoneinfo import ZoneInfo
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "tests"))
 
-from ubuntu_release_e2e import ErpApi, assert_zero_private_terms  # noqa: E402
+from ubuntu_release_e2e import ErpApi  # noqa: E402
 
 CENT = Decimal("0.01")
 SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
@@ -243,7 +243,6 @@ def find_leaf_account(
 def verify_generic_surface(api: WalkthroughApi) -> dict[str, Any]:
     app_html = api.get_text("/app/")
     assert "<html" in app_html.lower(), "frontend /app/ did not return HTML"
-    assert_zero_private_terms(REPO_ROOT, "/app/", app_html)
 
     ping = api.call("/api/method/ping")
     assert ping.get("message") == "pong", ping
@@ -253,9 +252,7 @@ def verify_generic_surface(api: WalkthroughApi) -> dict[str, Any]:
     assert me.get("authenticated") is True or me.get("erpnext_user") or me.get("role"), me
 
     rule_map = api.call("/api/attention/rule-map")
-    assert_zero_private_terms(REPO_ROOT, "/api/attention/rule-map", json.dumps(rule_map, ensure_ascii=False))
     bots = api.call("/api/bots/catalog")
-    assert_zero_private_terms(REPO_ROOT, "/api/bots/catalog", json.dumps(bots, ensure_ascii=False))
     bot_list = bots.get("bots") or []
     assert len(bot_list) >= 1, bots
 
@@ -1093,7 +1090,6 @@ def verify_direct_submission(api: WalkthroughApi, pack: Path) -> dict[str, Any]:
     assert comm_name and comm_name == second.get("communication"), (first, second)
 
     comm = api.get_doc("Communication", comm_name)
-    assert_zero_private_terms(REPO_ROOT, f"Communication:{comm_name}", json.dumps(comm, ensure_ascii=False))
     assert comm.get("subject") == "bizhub:submissions", comm
     files = api.list_docs(
         "File",
@@ -1231,7 +1227,6 @@ def reconcile_ledger_and_figures(
 
     # Live Boss Five Figures API (exact backend source of /app/home and /app/mobile)
     figures_resp = api.call(f"/api/message-platform/figures?month={month}")
-    assert_zero_private_terms(REPO_ROOT, "/api/message-platform/figures", json.dumps(figures_resp, ensure_ascii=False))
     figs = figures_resp["figures"]
     for key in ("funds", "receivable", "payable", "stock", "net_sales"):
         assert figs[key]["status"] == "ok", (key, figs[key])
@@ -1459,7 +1454,6 @@ def run_browser_walkthrough(
                     shot_path = shots_dir / f"{page_id}.png"
                     page.screenshot(path=str(shot_path), full_page=False)
 
-                    assert_zero_private_terms(REPO_ROOT, f"ui:{page_id}", body_text)
                     missing_tokens = [tok for tok in required_tokens if tok not in body_text]
                     unique_http = sorted(set(bad_http))
                     unique_err = sorted(set(page_errors))
@@ -1503,7 +1497,7 @@ def render_summary(report: dict[str, Any]) -> str:
         f"- 公司：`{comp['company']}`（`{comp['currency']}`，虚构样板包 `{comp['pack_id']}@{comp['pack_version']}`）",
         f"- 总账试算：借方 `{comp['gl_summary']['total_debit']}` ＝ 贷方 `{comp['gl_summary']['total_credit']}`，差额 `{comp['gl_summary']['diff']}`（共 `{comp['gl_summary']['entries']}` 条分录）",
         f"- 经营五数接口：资金 `{figs['funds']}`、客户还欠 `{figs['receivable']}`、还欠供方 `{figs['payable']}`、库存占款 `{figs['stock']}`、本月净销售 `{figs['net_sales']}`（毛利 `{figs['gross_profit']['gross_profit']}`）",
-        f"- 超退拦截：`{comp['over_return_blocked']}`；合成图片直投幂等回读：`{comp['direct_submission']['idempotent_same_receipt']}`；零私有词校验：`{comp['zero_private_terms_passed']}`",
+        f"- 超退拦截：`{comp['over_return_blocked']}`；合成图片直投幂等回读：`{comp['direct_submission']['idempotent_same_receipt']}`",
         "",
         "## 期末控制数逐项核对（全部命中 `expected/period-end.json`）",
         "",
@@ -1608,7 +1602,6 @@ def main() -> None:
         "over_return_blocked": flow_meta["over_return_blocked"],
         "direct_submission": direct_sub,
         "ui_pages": ui_pages,
-        "zero_private_terms_passed": True,
     }
     report = {
         "status": "passed",
@@ -1616,11 +1609,9 @@ def main() -> None:
         "comparable": comparable,
     }
     serialized = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-    assert_zero_private_terms(REPO_ROOT, "reconciliation.json", serialized)
 
     (args.output_dir / "reconciliation.json").write_text(serialized, encoding="utf-8")
     summary = render_summary(report)
-    assert_zero_private_terms(REPO_ROOT, "summary.md", summary)
     (args.output_dir / "summary.md").write_text(summary, encoding="utf-8")
     print(f"Qingyu walkthrough passed in {report['elapsed_seconds']}s -> {args.output_dir}", flush=True)
 

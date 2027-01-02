@@ -244,7 +244,7 @@ sudo ./bizhubctl ai-access revoke --owner ubuntu
 
 ### 2. 企业纯数据参数增量更新（`bizhubctl set-profile`）
 
-新增、修改或移除 `/pages/` 页面请走[客户包试装和切换](../core/docs/generic-bos-kit/customization.md#客户给自己加一页)，这里不能替换站内页。
+新增、修改或移除 `/pages/` 页面请走[客户给自己加一页](../plugins/bizhub-core/docs/generic-bos-kit/customization.md#客户给自己加一页)，这里不能替换站内页。
 
 无需打包代码镜像即可登记日常表单选填自定义栏（`customFormFields`）、旧版自带网页的入口（`/ext/`）或总管只读问答术语（`customGlossary`，上限 4,000 字）：
 
@@ -295,7 +295,7 @@ sudo ./bizhubctl custom rollback
 
 **照着做**（在装系统的那台机器上；停站一到两分钟，账、附件、账号、钥匙都留着）：
 
-1. 在服务器按[取固定版本](install.md#fetch-release)下载和核对新版。看到“已核对”并确认版本后，留在新目录 `~/bizhub-bos-v0.11.0` 继续。旧目录保留，下载失败就停在这一步。
+1. 在服务器按[取固定版本](install.md#fetch-release)下载和核对新版。看到“已核对”并确认版本后，留在新目录 `~/bizhub-bos-v0.12.0` 继续。旧目录保留，下载失败就停在这一步。
 
 2. 出计划。装的时候填过什么不用记，下面这段会读出来，拼成一条命令打印在屏幕上：
 
@@ -388,5 +388,5 @@ sudo ./bizhubctl custom rollback
 
 ### 3. 公开走查与本地走查的边界
 
-- **搬上 GitHub 的**：公开版本从零安装、青屿虚构样板公司（`examples/qingyu-trading`）完整财务与库存对账、合成样单直投幂等回读、电脑与手机页面截图和零私有词核验（零真实密钥、零真实客户或单据、不连回任何内部主机）。
+- **搬上 GitHub 的**：公开版本从零安装、青屿虚构样板公司（`examples/qingyu-trading`）完整财务与库存对账、合成样单直投幂等回读、电脑与手机页面截图（零真实密钥、零真实客户或单据、不连回任何内部主机）。
 - **留在本地一次性测试机的**：私有仓库尚未公开的候选分支走查、依赖真实大模型 API 钥匙的交互读单/问答走查、真实渠道联调，以及任何涉及真实企业账本的回放验证。

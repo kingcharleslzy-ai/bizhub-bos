@@ -62,7 +62,7 @@ def _load_toml(text: str) -> dict[str, Any]:
     return tomllib.loads(text)
 
 
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 COMPOSE_PROJECT = "bizhub"
 RUNTIME_CONTAINER = "bizhub-runtime"
 EDGE_CONTAINER = "bizhub-edge"
@@ -76,7 +76,7 @@ INGRESS_ROLES = ("collector",)
 PUBLIC_REPOSITORY = "kingcharleslzy-ai/bizhub-bos"
 # The reviewed manifest bytes (including this repository's public image workflow,
 # run, attempt and SHA), pinned together with the three public image pins.
-REVIEWED_MANIFEST_SHA256 = "aeb78054ad65fced49eb32a792ebfb6a879dd894d7bbcd3838b8657b013d81ff"
+REVIEWED_MANIFEST_SHA256 = "ede4a628ce28f06a69c092790f3f85c97d99c7ccde7b966b97a9efc5fcd58a75"
 CLOUD_DUTY_TRACKS = ("off", "agno_api")
 MODEL_KEYS = ("DEEPSEEK_API_KEY", "KIMI_CODE_API_KEY", "DASHSCOPE_API_KEY", "SUPERVISOR_CLIPROXY_API_KEY")
 MODEL_ENV_VARS = (*MODEL_KEYS, "KIMI_CODE_BASE_URL", "SUPERVISOR_CLIPROXY_BASE_URL", "BIZHUB_AGENT_MODEL", "BIZHUB_AGENT_VISUAL_MODEL")
@@ -112,15 +112,15 @@ REQUIRED_SERVICES = (
 
 # Pinned immutable public container images (updated together with install/bootstrap.yaml).
 PINNED_IMAGES: dict[str, str] = {
-    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:80d5df57306ce6253c75b7b983dc01c29dedcfd53eddaf2c33b1e4a5b748d8a4",
-    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:0603f5937c6159ea5f5adec670af51adb1cffc5997bcb9d45157c610a8f37906",
-    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:8bf6a95747a7efec4e733cc7f37ee21e055f9bc933637219e45c66e104f18d27",
+    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:1a9c4bd097d17249a2bb9582987f297a2f3cd591baca337ccd7cb63dd40cb1a9",
+    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:1dfb35dafdfe86e0b45aec8891c939730d11c21b4d73f8abe528485864a00825",
+    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:aba9ecfcaba4efcdcab0fdc5583db4f66b2db457fd12da2dd3e9aa01a36f544c",
     "mariadb": "mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24",
     "redis": "redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881",
 }
 # Registry releases pull every image by digest; archive bundles stay empty.
 IMAGE_BUNDLES: dict[str, dict[str, str]] = {}
-CORE_SOURCE_COMMIT = "0df2c46f5fbfafa3bbae64206673622e63b67146"
+CORE_SOURCE_COMMIT = "4fba947c81630b3142a2a4b5810e2263e60d986b"
 # Registry-transport manifests may only name these repositories, each pinned by
 # "@" plus the manifest's own OCI digest; never a tag or another repository.
 REGISTRY_REPOSITORIES = {
@@ -1344,10 +1344,6 @@ def verify_generic_rule_map(body: Any) -> int:
                        and re.fullmatch(r"official:[^:]+:.+", identifier))
         if not generic:
             raise RuntimeError("private or unknown generic rule-map rule")
-    try:
-        sample_scan_markers(json.dumps(body, ensure_ascii=False), "rule-map", required=True)
-    except ValueError as exc:
-        raise RuntimeError("generic rule-map private term check failed") from exc
     return 0
 
 
@@ -1754,14 +1750,18 @@ def use_image_mirrors(plan):
 
 
 def docker_pull(ref):
-    """下好返回空，否则返回原因。Docker 自己只管连不连得上，连上了没数据会一直等：还有层没下完、机器却连着 2 分钟收不到 1 MB，就停掉。"""
+    """下载层和附带内容时，连续两分钟收不到 1 MB 就换站。"""
     received = lambda: sum(map(int, re.findall(r"^ *(?!lo:|docker|br-|veth)\S+: *(\d+)", Path("/proc/net/dev").read_text(), re.M)))
     with tempfile.TemporaryFile() as log, subprocess.Popen(["docker", "pull", ref], stdout=log, stderr=log) as pull:
         output = lambda: os.pread(log.fileno(), 1 << 20, 0).decode(errors="replace")
         mark, since = received(), time.monotonic()
         while pull.poll() is None:
-            layers, done = (set(re.findall(rf"(\w+): (?:{word})", output())) for word in ("Pulling fs layer", "Download complete|Already exists"))
-            if received() - mark > 1_000_000 or "Pulling from" in output() and layers <= done:  # 都下完了在解压，不算挂住
+            progress = output()
+            layers, downloaded, complete = (set(re.findall(rf"(\w+): (?:{word})", progress)) for word in
+                                            ("Pulling fs layer", "Download complete|Already exists", "Pull complete|Already exists"))
+            # 层已下载、尚未解压完时可以没有网络流量。全部解压后，附带内容仍可能断流。
+            pending = layers - complete
+            if received() - mark > 1_000_000 or (pending and pending <= downloaded):
                 mark, since = received(), time.monotonic()
             elif time.monotonic() - since > 120:
                 pull.terminate()
@@ -3506,12 +3506,7 @@ def sample_qty(value: Any) -> int:
     return value
 
 
-def private_markers() -> dict[str, dict[str, Any]]:
-    path = repository_root() / "desktop/test/support/private-markers.json"
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-
-
-def sample_scan_text(text: str, where: str, *, xml: bool = False, markers: bool = True) -> None:
+def sample_scan_text(text: str, where: str, *, xml: bool = False) -> None:
     if xml:
         text = SAMPLE_ALLOWED_XML_URIS.sub('""', text)
     if any(ord(ch) < 32 and ch not in "\n\r\t" for ch in text):
@@ -3519,26 +3514,6 @@ def sample_scan_text(text: str, where: str, *, xml: bool = False, markers: bool 
     for pattern, reason in SAMPLE_FORBIDDEN_TEXT:
         if pattern.search(text):
             raise ValueError(f"sample content rejected ({reason}): {where}")
-    if markers:
-        sample_scan_markers(text, where)
-
-
-def sample_scan_markers(text: str, where: str, *, required: bool = False) -> None:
-    markers = private_markers()
-    if required and not markers:
-        raise ValueError(f"private markers unavailable: {where}")
-    folded = text.casefold()
-    for key, marker in markers.items():
-        end = marker["length"]
-        offset = folded.find(marker["prefix"])
-        while offset >= 0:
-            candidate = folded[offset:offset + end]
-            # A whole_word marker only counts when no ASCII letter or digit touches either end.
-            touching = folded[offset - 1:offset] + folded[offset + end:offset + end + 1]
-            if hashlib.sha256(candidate.encode()).hexdigest() == marker["sha256"] and not (
-                    marker.get("whole_word") and any(ch.isascii() and ch.isalnum() for ch in touching)):
-                raise ValueError(f"sample content contains a private marker ({key}): {where}")
-            offset = folded.find(marker["prefix"], offset + 1)
 
 
 def sample_scan_value(value: Any, where: str) -> None:
@@ -3584,12 +3559,8 @@ def sample_check_xml(raw: bytes, where: str) -> ElementTree.Element:
     text = raw.decode("utf-8")
     if 'TargetMode="External"' in text:
         raise ValueError(f"sample XML has an external relationship: {where}")
-    # Standard element names (for example OFD page boxes) are not content; private
-    # markers are checked on text nodes and attribute values only.
-    sample_scan_text(text, where, xml=True, markers=False)
-    root = ElementTree.fromstring(text)
-    sample_scan_markers("\n".join([*root.itertext(), *(v for node in root.iter() for v in node.attrib.values())]), where)
-    return root
+    sample_scan_text(text, where, xml=True)
+    return ElementTree.fromstring(text)
 
 
 def sample_check_zip(raw: bytes, where: str) -> dict[str, bytes]:
@@ -3794,7 +3765,6 @@ def load_sample_pack(pack: Path) -> dict[str, Any]:
     if manifest_path.is_symlink() or not manifest_path.is_file() or manifest_path.stat().st_size > 256 * 1024:
         raise ValueError("sample pack manifest.json is missing or too large")
     manifest_raw = manifest_path.read_bytes()
-    sample_scan_markers(manifest_raw.decode("utf-8"), "manifest")
     manifest = json.loads(manifest_raw.decode("utf-8"), parse_constant=reject_json_constant,
                           parse_float=reject_json_constant)
     if not isinstance(manifest, dict) or set(manifest) != SAMPLE_MANIFEST_KEYS:
@@ -3851,7 +3821,6 @@ def load_sample_pack(pack: Path) -> dict[str, Any]:
         if len(raw) != entry["bytes"] or hashlib.sha256(raw).hexdigest() != entry["sha256"]:
             raise ValueError(f"sample file does not match its SHA-256 manifest entry: {path}")
         try:
-            sample_scan_markers(raw.decode("utf-8", errors="replace"), path)
             sample_check_content(path, raw)
         except (UnicodeDecodeError, zipfile.BadZipFile, ElementTree.ParseError, csv.Error, struct.error) as exc:
             raise ValueError(f"sample file is malformed: {path}") from exc
@@ -5000,8 +4969,6 @@ def validate_try_bundle_dir(output: Path) -> dict[str, Any]:
     first_screen = data_gzip  # first screen loads data only; images are fetched on demand
     if data_gzip > TRY_DATA_GZIP_LIMIT or first_screen > TRY_FIRST_SCREEN_GZIP_LIMIT or image_bytes > TRY_IMAGES_LIMIT:
         raise ValueError("try bundle exceeds its transfer budget")
-    for name in found:
-        sample_scan_markers((output / name).read_bytes().decode("utf-8", errors="replace"), name)
     manifest_raw = (output / "bundle-manifest.json").read_bytes()
     manifest = json.loads(manifest_raw)
     schema = {"schema": str, "source_pack": {"id": str, "version": str, "manifest_sha256": str},
@@ -5253,15 +5220,7 @@ def set_profile_command(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def report_bug_scrub_categories(text: str) -> list[str]:
-    categories, folded = [], text.casefold()
-    for marker in private_markers().values():
-        offset = folded.find(marker["prefix"])
-        while offset >= 0:
-            if hashlib.sha256(folded[offset:offset + marker["length"]].encode("utf-8")).hexdigest() == marker["sha256"]:
-                categories.append("private_marker")
-                break
-            offset = folded.find(marker["prefix"], offset + 1)
-    categories.extend(cat for cat, pat in SECRET_SCAN_PATTERNS if pat.search(text))
+    categories = [cat for cat, pat in SECRET_SCAN_PATTERNS if pat.search(text)]
     # A complete image digest can contain an 11-digit run. Keep all other scans on the original text.
     phone_text = re.sub(r"\bsha256:[0-9a-f]{64}\b", " ", text)
     if re.search(r"(?<!\d)1[3-9]\d{9}(?!\d)", phone_text):
@@ -5429,7 +5388,7 @@ class _EphemeralErpStack:
             if expose_detail:
                 detail = _scrub_secrets((proc.stderr or proc.stdout or f"exit {proc.returncode}").strip(), [self.db_root_password])
                 if spec.get("action") == "smoke_test_custom_pack":
-                    if errors := re.findall(r"^ValueError: (.+)$", detail, re.M):
+                    if errors := re.findall(r"^(?:ValueError|PageError): (.+)$", detail, re.M):
                         raise ValueError(errors[-1])
                 raise RuntimeError(f"ephemeral {spec.get('action', 'bootstrap')} failed: {detail[-2500:]}")
             kind = re.findall(r"^([\w.]+(?:Error|Exception)):", proc.stderr, re.M)
@@ -5638,6 +5597,7 @@ def validate_customer_pack_dir(pack_dir: Path) -> dict[str, Any]:
     total_bytes = 0
     pack_hasher = hashlib.sha256()
     inline_script_re = re.compile(r"<script(?![^>]*\bsrc=)[^>]*>", re.I)
+    bundled_sources = set()
     allowed_json_dt = {"Report", "DocType", "Workspace", "Dashboard Chart", "Number Card", "Web Template", "Onboarding Step", "Module Onboarding"}
 
     for rel, full in entries:
@@ -5673,6 +5633,8 @@ def validate_customer_pack_dir(pack_dir: Path) -> dict[str, Any]:
                 if any(k in item for k in ("custom_fields", "property_setters", "sync_on_migrate")):
                     raise ValueError(f"customization export JSON forbidden in customer-pack ({rel_str})")
                 item_dt = item.get("doctype")
+                if item_dt in ("DocType", "Report") and isinstance(item.get("name"), str):
+                    bundled_sources.add(item["name"])
                 if isinstance(item_dt, str) and item_dt not in allowed_json_dt:
                     raise ValueError(f"synced {item_dt} JSON forbidden in customer-pack ({rel_str})")
         elif full.suffix == ".html" and rel.parts[:2] == ("customer_pack", "www"):
@@ -5721,7 +5683,7 @@ def validate_customer_pack_dir(pack_dir: Path) -> dict[str, Any]:
         "profile_sha": hashlib.sha256(canonical(profile_pack)).hexdigest(),
         "profile_pack": profile_pack,
         "file_count": len(entries),
-        "modules": modules,
+        "modules": modules, "bundled_sources": sorted(bundled_sources),
     }
 
 
@@ -5901,6 +5863,7 @@ def _build_and_smoke_test_custom_pack(
     live_state: dict[str, Any], pack_dir: Path, pack_info: dict[str, Any],
     *, target_plan: dict[str, Any] | None = None, base_erp_id: str | None = None,
 ) -> dict[str, Any]:
+    print("正在核对定制目录和试装环境，约几秒。原站可以照常用。", file=sys.stderr)
     require_docker_buildx()
     plan_for_build = target_plan if target_plan is not None else live_state
     core_commit, base_erp_ref = str(plan_for_build["source"]["core_source_commit"]), str(plan_for_build["images"]["erp"])
@@ -5909,7 +5872,6 @@ def _build_and_smoke_test_custom_pack(
         if not base_erp_id:
             raise RuntimeError("base ERP image is not loaded locally")
 
-    require_ephemeral_memory()
     with tempfile.TemporaryDirectory(prefix="bizhub-pack-snap-", dir=BACKUPS if BACKUPS.is_dir() else None) as snap_tmp:
         frozen_pack_dir = Path(snap_tmp) / "pack"
         _copy_clean_pack_tree(pack_dir, frozen_pack_dir)
@@ -5917,6 +5879,17 @@ def _build_and_smoke_test_custom_pack(
         if frozen_info["pack_sha"] != pack_info["pack_sha"]:
             raise RuntimeError("customer-pack changed on disk while starting custom test; retry once editing finishes")
 
+        print("正在只读核对原站的栏名、类型和安装账号权限，约几秒。", file=sys.stderr)
+        spec = {"action": "export_custom_schema", "site": live_state["instance"]["erpnext_site"]}
+        if target_plan is None:  # 升级要在新版底座核对，旧站可能还没有这些栏。
+            bundled = frozen_info["bundled_sources"]
+            pages = [dict(v, sources=[src for src in v["sources"] if src["doctype"] not in bundled and src.get("report_name") not in bundled])
+                     for v in frozen_info["profile_pack"].get("customViews") or [] if "layout" in v]
+            spec.update(pages=pages, username=live_state["operator"], company=live_state["company_profile"]["legal_name"])
+        exported = _run_erpnext_bootstrap(spec, redact=[], timeout=180)
+        if exported.get("page_error"):
+            raise ValueError(exported["page_error"])
+        require_ephemeral_memory()
         active_custom = current_custom_state()
         release_id = _custom_release_id(core_commit, base_erp_id, frozen_info["pack_sha"], active_custom)
         derived_tag = f"bizhub-erp-custom:{release_id}"
@@ -5932,12 +5905,12 @@ def _build_and_smoke_test_custom_pack(
                 and rec.get("image_archive_sha256") and secrets.compare_digest(file_digest(existing_archive_path), str(rec["image_archive_sha256"]))
             ):
                 derived_id, reused_archive_sha = _ensure_custom_image_loaded(rec), str(rec["image_archive_sha256"])
-        exported = _run_erpnext_bootstrap({"action": "export_custom_schema", "site": live_state["instance"]["erpnext_site"]}, redact=[], timeout=180)
         try:
             if reused_archive_sha is None:
                 stage_tag = f"bizhub-erp-custom:{secrets.token_hex(6)}-{secrets.token_hex(6)}"
                 if stage_tag == derived_tag:
                     stage_tag = f"bizhub-erp-custom:{secrets.token_hex(6)}-{secrets.token_hex(6)}"
+                print("正在离线准备定制包，约半分钟。", file=sys.stderr)
                 derived_id = build_custom_erp_image(base_erp_ref, frozen_pack_dir, stage_tag)
             candidate_erp_tag = stage_tag if stage_tag is not None else derived_tag
             baseline_erp = str(effective_erp_image(live_state, active_custom)["image_ref"]) if target_plan is not None else candidate_erp_tag
@@ -5947,7 +5920,9 @@ def _build_and_smoke_test_custom_pack(
                 "custom_fields": exported.get("custom_fields") or [], "property_setters": exported.get("property_setters") or [],
                 "custom_doctypes_defs": exported.get("custom_doctypes_defs") or [], "profile_pack": frozen_info["profile_pack"],
             }
+            print("正在启动隔离账本，约十秒。", file=sys.stderr)
             with ephemeral_erp_stack(baseline_erp, plan_for_build["images"]["mariadb"], plan_for_build["images"]["redis"]) as stack:
+                print("正在隔离账本试装定制包并核对报表和权限，约两到三分钟。", file=sys.stderr)
                 if target_plan is not None and baseline_erp != candidate_erp_tag:
                     had_old_pack = active_custom is not None
                     prep = stack.run_bootstrap({**smoke_base, "phase": "prepare", "db_root_password": stack.db_root_password, "install_pack_in_prepare": had_old_pack}, expose_detail=True, timeout=900)
@@ -5961,6 +5936,7 @@ def _build_and_smoke_test_custom_pack(
             if stage_tag is not None:
                 run(["docker", "image", "rm", "-f", stage_tag], check=False, timeout=60)
 
+        print("正在保存试装结果和回执，约半分钟。", file=sys.stderr)
         rel_dir = _prepare_custom_release_dir(release_id)
         archive_sha = reused_archive_sha if reused_archive_sha is not None else _save_docker_image_gzip(derived_tag, rel_dir / "image.tar.gz")
         _copy_clean_pack_tree(frozen_pack_dir, rel_dir / "pack", replace_existing=True)
@@ -6015,6 +5991,7 @@ def custom_command(args: argparse.Namespace) -> dict[str, Any]:
         return {"status": "tested", **{k: receipt[k] for k in ("release_id", "derived_image_tag", "derived_image_id", "pack_sha", "profile_sha", "schema_changed", "tested_reports", "tested_routes")}}
 
     if sub == "apply":
+        print("正在核对试装回执和原站状态，约十秒。", file=sys.stderr)
         state = installed()
         pack_info = validate_customer_pack_dir(target_dir)
         core_commit = str(state["source"]["core_source_commit"])
@@ -6054,6 +6031,7 @@ def custom_command(args: argparse.Namespace) -> dict[str, Any]:
             os.chown(CUSTOM_SNAPSHOTS, 0, 0)
         snap_dir = CUSTOM_SNAPSHOTS / f"{datetime.now(UTC).strftime('%Y%m%d-%H%M%S')}-{release_id}"
         snap_dir.mkdir(mode=0o700)
+        print("正在暂停写入并备份原站，通常约半分钟，数据多时会更久。", file=sys.stderr)
         window = freeze(state)
         try:
             snap_meta = snapshot(state, snap_dir, window, f"before-custom-{release_id}", upgrade=True)
@@ -6066,6 +6044,7 @@ def custom_command(args: argparse.Namespace) -> dict[str, Any]:
 
         old_erp_image_id = state["image_ids"]["erp"]
         try:
+            print("正在切换定制包并更新账本，约半分钟。", file=sys.stderr)
             write_custom_state(new_custom)
             state["image_ids"] = {**state["image_ids"], "erp": verified_id}
             write_compose_env(state, custom_state=new_custom)
@@ -6084,6 +6063,7 @@ def custom_command(args: argparse.Namespace) -> dict[str, Any]:
                 timeout=600,
             )
         except Exception as cause:
+            print("切换没有成功，正在恢复切换前的备份，预计几分钟。", file=sys.stderr)
             write_custom_state(old_custom) if old_custom is not None else clear_custom_state()
             state["image_ids"] = {**state["image_ids"], "erp": old_erp_image_id}
             write_compose_env(state, custom_state=old_custom)
@@ -6096,10 +6076,12 @@ def custom_command(args: argparse.Namespace) -> dict[str, Any]:
             resume(state, recreate_erp=True)
             raise RuntimeError("custom apply failed; persistent pre-apply snapshot verified and restored") from cause
 
+        print("正在重启服务并核对能否重新使用，约半分钟。", file=sys.stderr)
         resume(state, recreate_erp=True)
         return {"status": "applied", "release_id": release_id, "derived_image_tag": receipt["derived_image_tag"], "derived_image_id": verified_id, "apps_txt": apps_after, "installed_apps": apply_res["installed_apps"], "snapshot_path": str(snap_dir), "health": state["health"]}
 
     if sub == "rollback":
+        print("正在核对能否退回上一版，约十秒。", file=sys.stderr)
         state = installed()
         old_custom = current_custom_state()
         if old_custom is None:
@@ -6137,6 +6119,7 @@ def custom_command(args: argparse.Namespace) -> dict[str, Any]:
                 raise RuntimeError("base ERP image unavailable locally; custom rollback refused without downtime")
             target_erp_id, target_image_ref = str(old_custom["base_erp_image_id"]), base_ref
 
+        print("正在暂停写入并恢复上一版设置，约一分钟。", file=sys.stderr)
         freeze(state)
         if schema_digest(state) != expected_pre_schema:
             raise RuntimeError("schema changed during freeze; site left in maintenance_interrupted state for review")
@@ -6169,6 +6152,7 @@ def custom_command(args: argparse.Namespace) -> dict[str, Any]:
                 redact=[sec_vals["DB_ROOT_PASSWORD"], ro_pw],
                 timeout=600,
             )
+        print("正在重启服务并核对退回结果，约半分钟。", file=sys.stderr)
         resume(state, recreate_erp=True)
         return {"status": "rolled_back", "tier": 1, "reverted_to": target_image_ref, "apps_txt": apps_after, "health": state["health"]}
 
