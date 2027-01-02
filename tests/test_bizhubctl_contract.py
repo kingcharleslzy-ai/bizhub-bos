@@ -534,7 +534,7 @@ def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp
     public = cli.PUBLIC_REPOSITORY + "/.github/workflows/generic-images.yml@refs/"
     locks = {"package-lock.json": digest}
     for change in (dict(source_sha="b" * 40), dict(github_run_attempt=0), dict(workflow_ref="unverified"),
-                   dict(installer_min="v0.12.1-preview.1"), dict(workers=["health"]), dict(images=images[1:]),
+                   dict(installer_min="v0.12.2-preview.1"), dict(workers=["health"]), dict(images=images[1:]),
                    dict(images=[dict(images[0], config_id="sha256:" + "a" * 64), *images[1:]]),
                    dict(workflow_ref=cli.PUBLIC_REPOSITORY + "/.github/workflows/erpnext-image.yml@refs/heads/main"),
                    dict(workflow_ref=public + "heads/dev"), dict(workflow_ref=public + "tags/latest"),
@@ -544,7 +544,7 @@ def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp
         with pytest.raises(ValueError):
             cli.validate_manifest({**data, **change})
     # Both the reviewed legacy builder and this repository's public image workflow are accepted.
-    for change in (dict(), dict(workflow_ref=public + "heads/main"), dict(workflow_ref=public + "tags/v0.12.0"),
+    for change in (dict(), dict(workflow_ref=public + "heads/main"), dict(workflow_ref=public + "tags/v0.12.1"),
                    dict(workflow_ref=public + "tags/v1.0.0-preview.2"),
                    dict(lock_digests={**locks, "requirements-runtime.lock": digest})):
         cli.validate_manifest({**data, **change})

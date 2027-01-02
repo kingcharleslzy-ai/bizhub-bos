@@ -62,7 +62,7 @@ def _load_toml(text: str) -> dict[str, Any]:
     return tomllib.loads(text)
 
 
-VERSION = "0.12.0"
+VERSION = "0.12.1"
 COMPOSE_PROJECT = "bizhub"
 RUNTIME_CONTAINER = "bizhub-runtime"
 EDGE_CONTAINER = "bizhub-edge"
@@ -76,7 +76,7 @@ INGRESS_ROLES = ("collector",)
 PUBLIC_REPOSITORY = "kingcharleslzy-ai/bizhub-bos"
 # The reviewed manifest bytes (including this repository's public image workflow,
 # run, attempt and SHA), pinned together with the three public image pins.
-REVIEWED_MANIFEST_SHA256 = "ede4a628ce28f06a69c092790f3f85c97d99c7ccde7b966b97a9efc5fcd58a75"
+REVIEWED_MANIFEST_SHA256 = "fbf1208005fdcc086654c721f159f9b2d890caa15cf1e4e503766bf31f7208c8"
 CLOUD_DUTY_TRACKS = ("off", "agno_api")
 MODEL_KEYS = ("DEEPSEEK_API_KEY", "KIMI_CODE_API_KEY", "DASHSCOPE_API_KEY", "SUPERVISOR_CLIPROXY_API_KEY")
 MODEL_ENV_VARS = (*MODEL_KEYS, "KIMI_CODE_BASE_URL", "SUPERVISOR_CLIPROXY_BASE_URL", "BIZHUB_AGENT_MODEL", "BIZHUB_AGENT_VISUAL_MODEL")
@@ -112,15 +112,15 @@ REQUIRED_SERVICES = (
 
 # Pinned immutable public container images (updated together with install/bootstrap.yaml).
 PINNED_IMAGES: dict[str, str] = {
-    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:1a9c4bd097d17249a2bb9582987f297a2f3cd591baca337ccd7cb63dd40cb1a9",
-    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:1dfb35dafdfe86e0b45aec8891c939730d11c21b4d73f8abe528485864a00825",
-    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:aba9ecfcaba4efcdcab0fdc5583db4f66b2db457fd12da2dd3e9aa01a36f544c",
+    "erp": "ghcr.io/kingcharleslzy-ai/bizhub-erp@sha256:358695a05d7bb40fe4cbd41b2ec6ed381ddf5387bbc51e83b88e1f359a27c3e0",
+    "runtime": "ghcr.io/kingcharleslzy-ai/bizhub-generic-runtime@sha256:6983c3abdab22090a46b171b0719ce5d4e8244b47cef5f9869275faf7770ad68",
+    "edge": "ghcr.io/kingcharleslzy-ai/bizhub-generic-edge@sha256:1d3421d3b79a3bfea8f4d128b13b3d5ed3e30fb618de664faf2d09e492a1ca7c",
     "mariadb": "mariadb:11.8@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24",
     "redis": "redis:6.2-alpine@sha256:3f9c6e23ed6bea3b41d0ef709fc164c1a0b7c00d5a21a60e0e9c33ada5496881",
 }
 # Registry releases pull every image by digest; archive bundles stay empty.
 IMAGE_BUNDLES: dict[str, dict[str, str]] = {}
-CORE_SOURCE_COMMIT = "4fba947c81630b3142a2a4b5810e2263e60d986b"
+CORE_SOURCE_COMMIT = "781b7ff931894305e2c2b8dd23d19df8abfa04f5"
 # Registry-transport manifests may only name these repositories, each pinned by
 # "@" plus the manifest's own OCI digest; never a tag or another repository.
 REGISTRY_REPOSITORIES = {
