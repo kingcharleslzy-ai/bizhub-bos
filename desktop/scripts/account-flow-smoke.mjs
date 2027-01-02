@@ -108,7 +108,7 @@ async function enterCredentials(accountId, password, remember = false) {
 
 async function waitForWindowVisibility(visible, code) {
   if (process.platform !== "darwin") {
-    return waitFor(async () => (await shellPage.evaluate(() => document.visibilityState)) === (visible ? "visible" : "hidden"), code);
+    return waitFor(async () => (await electronApp.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => w.isVisible()))) === visible, code);
   }
   const proc = electronApp?.process();
   if (!proc || !Number.isInteger(proc.pid) || proc.exitCode !== null) fail("desktop_account_flow_native_pid_missing");
