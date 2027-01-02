@@ -68,11 +68,8 @@ RUNTIME_CONTAINER = "bizhub-runtime"
 EDGE_CONTAINER = "bizhub-edge"
 ERP_BACKEND_CONTAINER = "bizhub-erp-backend"
 CLOUD_DUTY_CONTAINER = "bizhub-cloud-duty"
-WORKERS = ("channel_intake", "cloud_duty_desk", "collector", "duty_board_service", "generic_reader", "health")
-STARTABLE_WORKERS = ("channel_intake", "cloud_duty_desk", "collector", "generic_reader", "health")
 # 新装的公司默认带上收件、读单、值班。为什么：钥匙由老板在网页上填，填好要能马上用；没填时它们空转等着，不调模型。
 NEW_SITE_WORKERS = ("channel_intake", "cloud_duty_desk", "generic_reader")
-INGRESS_ROLES = ("collector",)
 PUBLIC_REPOSITORY = "kingcharleslzy-ai/bizhub-bos"
 # The reviewed manifest bytes (including this repository's public image workflow,
 # run, attempt and SHA), pinned together with the three public image pins.
@@ -487,6 +484,21 @@ def cloud_duty_track(instance: dict[str, Any]) -> str:
     return track
 
 
+def startable_workers(manifest: dict[str, Any] | None = None) -> tuple[str, ...]:
+    if manifest is None and (path := repository_root() / "install/manifest.json").is_file():
+        manifest = json.loads(path.read_bytes().decode("utf-8"))
+    workers = (manifest or {}).get("workers")
+    return tuple(str(w) for w in (workers if isinstance(workers, list) and workers else NEW_SITE_WORKERS) if w != "duty_board_service")
+
+
+def _prune_workers(state: dict[str, Any], manifest: dict[str, Any] | None = None) -> dict[str, Any]:
+    inst = state.get("instance")
+    if not isinstance(inst, dict) or not isinstance(inst.get("worker"), str) or inst["worker"] == "off":
+        return state
+    known = startable_workers(manifest)
+    return {**state, "instance": {**inst, "worker": ",".join(r for p in inst["worker"].split(",") if (r := p.strip()) in known) or "off"}}
+
+
 def worker_roles(instance: dict[str, Any]) -> tuple[str, ...]:
     duty = cloud_duty_track(instance)
     raw = instance.get("worker", "cloud_duty_desk" if duty == "agno_api" else "off")
@@ -499,10 +511,11 @@ def worker_roles(instance: dict[str, Any]) -> tuple[str, ...]:
         return ()
     if "duty_board_service" in parts:
         raise ValueError("duty_board_service requires a dedicated host, unavailable in this stack")
-    if ("off" in parts or "all" in parts or len(set(parts)) != len(parts) or any(r not in STARTABLE_WORKERS for r in parts)
+    startable = startable_workers()
+    if ("off" in parts or "all" in parts or len(set(parts)) != len(parts) or any(r not in startable for r in parts)
             or ("health" in parts and len(parts) > 1) or ("cloud_duty_desk" in parts) != (duty == "agno_api")):
         raise ValueError("select valid registered workers without duplicates")
-    return tuple(r for r in STARTABLE_WORKERS if r in parts)
+    return tuple(r for r in startable if r in parts)
 
 
 def worker_role(instance: dict[str, Any]) -> str:
@@ -520,18 +533,6 @@ def worker_services(instance: dict[str, Any]) -> tuple[str, ...]:
 
 def worker_service(instance: dict[str, Any]) -> str | None:
     return ",".join(services) if (services := worker_services(instance)) else None
-
-
-def group_digest(role, config):
-    roles = () if role in (None, "off") else tuple(p.strip() for p in str(role).split(",") if p.strip())
-    if not any(r in INGRESS_ROLES for r in roles):
-        return None
-    groups = config.get("WECHAT_GROUPS", "")
-    if any(g.strip().casefold() == "bizhub:submissions" for g in groups.split(",")):
-        raise ValueError("the direct submissions inbox is reserved")
-    if not any(g.strip() for g in groups.split(",")):
-        raise ValueError("configure WECHAT_GROUPS before enabling legacy WeChat collector")
-    return hashlib.sha256(groups.encode()).hexdigest()
 
 
 def make_plan(args: argparse.Namespace) -> dict[str, Any]:
@@ -614,15 +615,16 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
     # on later program upgrades, regardless of the replacement host ID.
     if previous.get("recovery_origin") and previous["company_profile"]["profile_id"] == args.profile_id:
         profile.update({key: previous["company_profile"][key] for key in COMPANY_IDENTITY_FIELDS})
+    startable = startable_workers(manifest)
     selected = set(NEW_SITE_WORKERS if not previous and args.profile_id != "qingyu-sample"
-                   else worker_roles(previous.get("instance", {})))
+                   else worker_roles(_prune_workers(previous, manifest).get("instance", {})))
     raw_worker_arg = getattr(args, "worker", None)
     if raw_worker_arg is not None:
         raw_parts = [p.strip() for p in str(raw_worker_arg).split(",") if p.strip()]
         if raw_parts == ["off"]:
             selected = set()
-        elif not raw_parts or "off" in raw_parts or len(set(raw_parts)) != len(raw_parts) or any(r not in STARTABLE_WORKERS for r in raw_parts):
-            raise ValueError("select off or comma-separated workers from: " + ", ".join(STARTABLE_WORKERS))
+        elif not raw_parts or "off" in raw_parts or len(set(raw_parts)) != len(raw_parts) or any(r not in startable for r in raw_parts):
+            raise ValueError("select off or comma-separated workers from: " + ", ".join(startable))
         else:
             selected = set(raw_parts)
     if args.cloud_duty is not None:
@@ -633,7 +635,7 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
             selected.discard("cloud_duty_desk")
     else:
         duty = "agno_api" if "cloud_duty_desk" in selected else "off"
-    role = ",".join(r for r in STARTABLE_WORKERS if r in selected) or "off"
+    role = ",".join(r for r in startable if r in selected) or "off"
     worker_roles({"worker": role, "cloud_duty": duty})
     cookie_secure = args.access in {"domain", "cloudflare"} or (
         args.access == "private" and bool(args.hostname) and not args.allow_http_private
@@ -674,7 +676,6 @@ def make_plan(args: argparse.Namespace) -> dict[str, Any]:
             "cloud_duty": duty,
             "worker": role,
             "runtime_profile": "generic",
-            "groups_sha256": group_digest(role, read_env_file(ETC / "secrets.env")),
             "target_host_frontend_build": False,
         },
         "company_profile": profile,
@@ -729,10 +730,9 @@ def require_apply_environment(plan: dict[str, Any], *, operation="install") -> N
     if plan["source"]["application_sha256"] != application_digest():
         raise RuntimeError("application files do not match the planned checksum")
     instance = plan["instance"]
-    role = worker_role(instance)
-    if (instance.get("runtime_profile") != "generic"
-            or instance.get("groups_sha256") != group_digest(role, read_env_file(ETC / "secrets.env"))):
-        raise RuntimeError("runtime profile or ingress groups differ from approved plan")
+    worker_role(instance)
+    if instance.get("runtime_profile") != "generic":
+        raise RuntimeError("runtime profile differs from approved plan")
     if plan["source"].get("core_source_commit") != CORE_SOURCE_COMMIT or "cloud_duty_acp" in plan["instance"]:
         raise RuntimeError("unapproved release or duty configuration")
     if plan.get("images") != PINNED_IMAGES:
@@ -972,11 +972,7 @@ def write_compose_env(plan: dict[str, Any], *, custom_state: Any = _AUTO_CUSTOM)
         values["ERPNEXT_TASK_API_TOKEN"] = secrets_values.get("ERPNEXT_TASK_API_TOKEN", "")
     if "generic-worker" in services:
         values["BIZHUB_WORKER_SECRET_KEY"] = secrets_values["BIZHUB_WORKER_SECRET_KEY"]
-    if any(r in INGRESS_ROLES for r in roles):
-        if instance.get("groups_sha256") != group_digest(",".join(roles), secrets_values):
-            raise RuntimeError("approved ingress groups changed")
-        values["WECHAT_GROUPS"] = secrets_values["WECHAT_GROUPS"]
-    if any(r in ("channel_intake", "collector", "generic_reader") for r in roles):
+    if any(r in ("channel_intake", "generic_reader") for r in roles):
         values["ERPNEXT_INGRESS_USER"] = "bizhub-ingress@" + instance["erpnext_site"]
         values["ERPNEXT_INGRESS_API_TOKEN"] = secrets_values.get("ERPNEXT_INGRESS_API_TOKEN", "")
         values["ERPNEXT_DUTY_TASK_USER"] = "bizhub-task@" + instance["erpnext_site"]
@@ -1159,8 +1155,6 @@ def check_worker_support(plan: dict[str, Any]) -> None:
         check_duty_config(instance, config)
         if "worker" not in instance:
             raise RuntimeError("upgrade the legacy task credential mapping before starting duty")
-    if any(r in INGRESS_ROLES for r in roles) and instance.get("groups_sha256") != group_digest(",".join(roles), config):
-        raise RuntimeError("ingress groups changed since approval")
 
 
 def stop_worker(instance: dict[str, Any], *, services: tuple[str, ...] | None = None) -> None:
@@ -1608,11 +1602,14 @@ def build_provenance_ok(ref: Any) -> bool:
 
 def validate_manifest(data):
     digest = r"sha256:[0-9a-f]{64}"
+    workers = data.get("workers") if isinstance(data, dict) else None
     if (not isinstance(data, dict) or data.get("source_sha") != CORE_SOURCE_COMMIT
             or not COMMIT_PATTERN.fullmatch(data["source_sha"])
             or data.get("platform") != "linux/amd64" or data.get("profile_id") != "generic"
             or not re.fullmatch(digest, data.get("registry_digest", ""))
-            or data.get("workers") != list(WORKERS) or data.get("reader_roles") != ["generic-reader"]
+            or not isinstance(workers, list) or workers != sorted(set(workers))
+            or not all(isinstance(w, str) and re.fullmatch(r"[a-z][a-z0-9_]*", w) for w in workers)
+            or not set(NEW_SITE_WORKERS) <= set(workers) or data.get("reader_roles") != ["generic-reader"]
             or preview_version(data["installer_min"]) > preview_version("v" + VERSION)):
         raise ValueError("incompatible source, platform, profile, registry or installer version")
     if (not build_provenance_ok(data.get("workflow_ref"))
@@ -2098,6 +2095,7 @@ def installed():
         raise RuntimeError("previous maintenance did not finish; run bizhubctl restart, update, rollback, or backup to verify health and self-heal")
     if status != "installed":
         raise RuntimeError("active installation required")
+    state = _prune_workers(state)
     worker_role(state["instance"])
     return state
 
@@ -2105,6 +2103,7 @@ def installed():
 def installed_or_interrupted():
     state = current_state()
     if state and state.get("status") in INTERRUPTED_STATUSES:
+        state = _prune_workers(state)
         worker_role(state["instance"])
         return state
     return installed()
@@ -2664,7 +2663,7 @@ def resume(state, *, paused=False, recreate_erp=False):
     # 换了账本程序，缓存也换新：里面记着上一版的程序清单，留着的话退回以后开单报错、员工登不上。缓存不存盘，丢了自己重建。
     run(compose_cmd("up", "-d", *up_flags, "redis-cache"))
     run(compose_cmd("up", "-d", "--no-deps", "redis-queue"))
-    run(compose_cmd("up", "-d", *up_flags, "erp-backend", "erp-websocket", "erp-frontend",
+    run(compose_cmd("up", "-d", *up_flags, "--remove-orphans", "erp-backend", "erp-websocket", "erp-frontend",
                     "bizhub-runtime", "bizhub-edge"))
     state["health"] = wait_healthy(state)
     state["resources"] = require_container_resources(state["instance"])
@@ -3236,8 +3235,8 @@ def update_instance(args):
     migration_attempted, migrated = False, {}
     post_schema = str(meta["ledger"]["schema"])
 
-    # 只换网址、没换程序时也要重写账本里那份网址，不然重设密码信还指向旧地址。
-    moved = visitor_url(candidate["instance"]) != visitor_url(previous["instance"])
+    # 只换网址或更新编排配置时也要重写账本公共设置（网址、调度间隔与后端内网地址）。
+    moved = visitor_url(candidate["instance"]) != visitor_url(previous["instance"]) or deployment != previous.get("deployment")
 
     def back_out(cause, *, started=False):
         """退回升级前：程序、钥匙、账本都回到快照那一刻，站照旧开着。新版已经起来过（started）就先重新停干净。"""
@@ -3313,11 +3312,9 @@ def update_instance(args):
         write_custom_state(reoverlaid_custom)
     if transition == "identity_enrichment":
         write_secure(ETC / "company.json", canonical(plan["company_profile"]) + b"\n")
-    removed_services = tuple(s for s in worker_services(previous["instance"]) if s not in worker_services(candidate["instance"]))
-    if removed_services:
-        stop_worker(previous["instance"], services=removed_services)
-    elif generic_worker_role(candidate["instance"]) != generic_worker_role(previous["instance"]) and "generic-worker" in worker_services(previous["instance"]):
-        stop_worker(previous["instance"], services=("generic-worker",))
+    want_services = worker_services(candidate["instance"])
+    if stale := tuple(s for s in ("generic-worker", "cloud-duty") if s not in want_services):
+        stop_worker(candidate["instance"], services=stale)
     recreate_erp = ids["erp"] != previous["image_ids"]["erp"] or schema_migrated or (
         reoverlaid_custom is not None and reoverlaid_custom is not old_custom
     )
@@ -6189,7 +6186,7 @@ def parser() -> argparse.ArgumentParser:
     plan.add_argument("--pids-limit", type=int, default=256)
     plan.add_argument(
         "--worker",
-        help="off or comma-separated generic workers (channel_intake, generic_reader, cloud_duty_desk, collector, health)",
+        help="off or comma-separated generic workers from this release manifest",
     )
     plan.add_argument(
         "--cloud-duty", nargs="?", const="agno_api", choices=CLOUD_DUTY_TRACKS,

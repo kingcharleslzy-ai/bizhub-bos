@@ -485,15 +485,14 @@ def test_single_worker_profile_credentials_limits_and_legacy_refusal(duty_site, 
     config["WECOM_INTAKE_ENABLED"] = "1"
     cli.write_secure(cli.ETC / "secrets.env", cli.format_env_file(config))
     monkeypatch.setenv("WECHAT_GROUPS", "unapproved")
-    for role in ("all", "health,collector", "duty_board_service", "off,generic_reader"):
+    for role in ("all", "unknown_worker", "health,unknown_worker", "duty_board_service", "off,generic_reader"):
         with pytest.raises(ValueError):
             cli.worker_role({"worker": role})
-    # generic_reader works with domestic model key and NO WECHAT_GROUPS required.
-    no_wx = {k: v for k, v in config.items() if k != "WECHAT_GROUPS"}
-    assert cli.group_digest("channel_intake,generic_reader", no_wx) is None
-    for role in ("collector", "generic_reader", "channel_intake,generic_reader", "health", "cloud_duty_desk"):
-        plan["instance"].update(worker=role, groups_sha256=cli.group_digest(role, config),
-                                cloud_duty="agno_api" if "cloud_duty_desk" in role else "off")
+    # Worker recognition follows this release's manifest.json (no separate hardcoded list in bizhubctl).
+    no_collector_manifest = {"workers": ["channel_intake", "cloud_duty_desk", "duty_board_service", "generic_reader", "health"]}
+    assert "collector" not in cli.startable_workers(no_collector_manifest)
+    for role in ("generic_reader", "channel_intake,generic_reader", "health", "cloud_duty_desk"):
+        plan["instance"].update(worker=role, cloud_duty="agno_api" if "cloud_duty_desk" in role else "off")
         service = cli.worker_services(plan["instance"])[0]
         cli.write_compose_env(plan)
         services = json.loads(cli.run(cli.compose_cmd("--profile", service, "config", "--format", "json")).stdout)["services"]
@@ -502,13 +501,17 @@ def test_single_worker_profile_credentials_limits_and_legacy_refusal(duty_site, 
         env = services[service]["environment"]
         assert env["BIZHUB_RUNTIME_PROFILE_ID"] == "generic" and env["BIZHUB_RUN_BACKGROUND_LOOPS"] == "0"
         assert "BIZHUB_GENERIC_LIMITS" not in env
-        if any(r in ("channel_intake", "collector", "generic_reader") for r in role.split(",")):
+        if any(r in ("channel_intake", "generic_reader") for r in role.split(",")):
             assert env["ERPNEXT_INGRESS_USER"] == "bizhub-ingress@example.bizhub.local"
             assert env["ERPNEXT_INGRESS_API_TOKEN"] == "ingress:synthetic"
             assert env["ERPNEXT_DUTY_TASK_USER"] == "bizhub-task@example.bizhub.local"
             assert env["ERPNEXT_DUTY_TASK_API_TOKEN"] == "task:synthetic"
             assert not env.get("ERPNEXT_API_TOKEN")
             assert bool(env.get("ERPNEXT_READER_AGENT_API_TOKEN")) == ("generic_reader" in role)
+    # erp-configurator configures scheduler_tick_interval and bizhub_backend_url for generic proactive notifications.
+    cfg_cmd = " ".join(services["erp-configurator"]["command"])
+    assert "scheduler_tick_interval 60" in cfg_cmd
+    assert 'bizhub_backend_url "http://bizhub-runtime:8000"' in cfg_cmd
 
 
 def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp_path):
@@ -519,7 +522,7 @@ def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp
     data = dict(source_sha="a" * 40, platform="linux/amd64", profile_id="generic",
                 github_run_id=10, github_run_attempt=2, installer_min="v0.8.0-preview.3",
                 workflow_ref="example/core/.github/workflows/erpnext-image.yml@refs/heads/main",
-                registry_digest=digest, workers=list(cli.WORKERS), reader_roles=["generic-reader"], images=images,
+                registry_digest=digest, workers=sorted((*cli.startable_workers(), "duty_board_service")), reader_roles=["generic-reader"], images=images,
                 base_digests={k: "base@" + digest for k in ("EDGE_IMAGE", "ERP_BASE", "NODE_IMAGE", "PYTHON_IMAGE")},
                 app_versions=dict(frappe="16", erpnext="16", bizhub_erp="1", hrms="16"),
                 lock_digests={k: digest for k in ("package-lock.json", "requirements-tencent-live.lock")})
@@ -543,8 +546,11 @@ def test_signed_group_binds_source_version_and_all_three_images(monkeypatch, tmp
                    dict(lock_digests={**locks, **dict.fromkeys(cli.RUNTIME_LOCK_NAMES, digest)})):
         with pytest.raises(ValueError):
             cli.validate_manifest({**data, **change})
-    # Both the reviewed legacy builder and this repository's public image workflow are accepted.
-    for change in (dict(), dict(workflow_ref=public + "heads/main"), dict(workflow_ref=public + "tags/v0.12.1"),
+    # Both the reviewed legacy builder and this repository's public image workflow are accepted,
+    # and manifests listing any sorted valid worker set covering NEW_SITE_WORKERS pass without hardcoding in bizhubctl.
+    five_workers = ["channel_intake", "cloud_duty_desk", "duty_board_service", "generic_reader", "health"]
+    for change in (dict(), dict(workers=five_workers),
+                   dict(workflow_ref=public + "heads/main"), dict(workflow_ref=public + "tags/v0.12.1"),
                    dict(workflow_ref=public + "tags/v1.0.0-preview.2"),
                    dict(lock_digests={**locks, "requirements-runtime.lock": digest})):
         cli.validate_manifest({**data, **change})
@@ -573,7 +579,7 @@ def registry_group(cli, monkeypatch, tmp_path):
     data = dict(source_sha=source_sha, platform="linux/amd64", profile_id="generic",
                 github_run_id=10, github_run_attempt=2, installer_min="v0.8.0-preview.3",
                 workflow_ref="example/core/.github/workflows/erpnext-image.yml@refs/heads/main",
-                registry_digest="sha256:" + "b" * 64, workers=list(cli.WORKERS), reader_roles=["generic-reader"],
+                registry_digest="sha256:" + "b" * 64, workers=sorted((*cli.startable_workers(), "duty_board_service")), reader_roles=["generic-reader"],
                 images=images,
                 base_digests={k: "base@sha256:" + "b" * 64 for k in ("EDGE_IMAGE", "ERP_BASE", "NODE_IMAGE", "PYTHON_IMAGE")},
                 app_versions=dict(frappe="16", erpnext="16", bizhub_erp="1", hrms="16"),
@@ -2373,6 +2379,77 @@ def test_phase5b_update_rehearsal_persistent_snapshots_closed_recovery_and_post_
     assert cli.installed_or_interrupted()["status"] == "maintenance_interrupted"
     cli.restart_instance(SimpleNamespace(promote_recovery=False, accept_drill=None, approve=interrupted_state["plan_hash"]))
     assert cli.current_state()["status"] == "installed"
+    # 2F) Old-site upgrade when the new release manifest drops an old worker (e.g. collector):
+    # unrecognized names in old state are dropped directly, explicit unknown --worker is rejected,
+    # update stops unused worker services and resume passes --remove-orphans for compose cleanup.
+    five_manifest = {
+        **json.loads((ROOT / "install/manifest.json").read_text(encoding="utf-8")),
+        "workers": ["channel_intake", "cloud_duty_desk", "duty_board_service", "generic_reader", "health"],
+    }
+    monkeypatch.setattr(cli, "source_identity", lambda: {**next_plan["source"], "release_tag": "v" + cli.VERSION})
+    monkeypatch.setattr(cli, "release_manifest", lambda src: five_manifest)
+    monkeypatch.setattr(cli, "startable_workers", lambda manifest=None: tuple(w for w in (manifest or five_manifest)["workers"] if w != "duty_board_service"))
+    monkeypatch.setattr(cli, "application_digest", lambda: "b" * 64)
+    for old_worker, expected_next, expected_stale in (
+        ("collector", "off", ("generic-worker", "cloud-duty")),
+        ("collector,generic_reader", "generic_reader", ("cloud-duty",)),
+    ):
+        cur_cp = cli.current_state()["company_profile"]
+        old_cp = {
+            **cur_cp,
+            "schema_version": 2,
+            "data_identity": "deployment:" + hashlib.sha256(f"host-fp-1:{cur_cp['profile_id']}".encode()).hexdigest(),
+            "writer_instance_id": "deployment-writer:" + hashlib.sha256(f"host-fp-1:{cur_cp['profile_id']}:writer".encode()).hexdigest(),
+        }
+        old_state = {
+            **cli.current_state(),
+            "deployment": "old-deploy-digest",
+            "company_profile": old_cp,
+            "instance": {
+                **cli.current_state()["instance"],
+                "worker": old_worker,
+                "cloud_duty": "off",
+            },
+        }
+        cli.write_secure(etc_dir / "company.json", cli.canonical(old_cp) + b"\n")
+        cli.write_state(old_state)
+        assert cli.installed()["instance"]["worker"] == expected_next
+        plan_ns = SimpleNamespace(
+            access=old_state["instance"]["access"], bind_address=old_state["instance"]["bind_address"],
+            hostname=old_state["instance"].get("hostname"), port=old_state["instance"]["port"],
+            allow_http_private=(old_state["instance"]["access"] == "private"),
+            profile_id=old_state["company_profile"]["profile_id"], legal_name=old_state["company_profile"]["legal_name"],
+            display_name=old_state["company_profile"]["display_name"], brand_mark=old_state["company_profile"]["brand_mark"],
+            timezone=old_state["company_profile"]["timezone"], currency=old_state["company_profile"]["currency"],
+            admin_username=old_state["administrator"]["username"],
+            memory_mib=1024, swap_mib=512, cpu_millicores=1000, pids_limit=256,
+            worker=None, cloud_duty=None, output=None,
+        )
+        upgraded_plan = cli.make_plan(plan_ns)
+        assert upgraded_plan["instance"]["worker"] == expected_next
+        with pytest.raises(ValueError, match="select off or comma-separated workers"):
+            cli.make_plan(SimpleNamespace(**{**plan_ns.__dict__, "worker": "collector"}))
+        stopped_workers: list[tuple[str, ...]] = []
+        refreshed_cfg: list[bool] = []
+        orig_stop = cli.stop_worker
+        orig_refresh = cli._refresh_and_verify_apps_txt
+        monkeypatch.setattr(cli, "stop_worker", lambda inst, services=None: stopped_workers.append(tuple(services or ())))
+        monkeypatch.setattr(cli, "_refresh_and_verify_apps_txt", lambda expect_customer_pack: refreshed_cfg.append(expect_customer_pack) or ["frappe", "erpnext", "bizhub_erp"])
+        monkeypatch.setattr(cli, "_run_erpnext_bootstrap", lambda spec, **kw: (
+            {"schema": live_db["schema"], "pending_schema_sync": False, "profile_pack": None}
+            if spec.get("action") == "pre_custom_apply_check"
+            else {"status": "ok", "schema": live_db["schema"], "installed_apps": ["frappe", "erpnext", "bizhub_erp"]}
+        ))
+        plan_file.write_bytes(cli.canonical(upgraded_plan) + b"\n")
+        res = cli.update_instance(SimpleNamespace(plan=plan_file, approve=upgraded_plan["plan_hash"]))
+        assert res["status"] == "updated"
+        assert stopped_workers == [expected_stale]
+        assert refreshed_cfg == [False]
+        assert cli.current_state()["instance"]["worker"] == expected_next
+        monkeypatch.setattr(cli, "stop_worker", orig_stop)
+        monkeypatch.setattr(cli, "_refresh_and_verify_apps_txt", orig_refresh)
+    # Verify resume() passes --remove-orphans to docker compose up.
+    assert "--remove-orphans" in (ROOT / "bizhubctl").read_text(encoding="utf-8")
     assert "is_virtual" in bootstrap.CUSTOM_FIELD_EXPORT_KEYS
     # R4 dynamic business table discovery + Y1 cost report role isolation + R6 restic custom port checks.
     phys = [("tabSales Invoice",), ("tabSales Invoice Item",), ("tabCustom Schedule",), ("tabUser",), ("tabSalary Slip",), ("tabOAuth Bearer Token",), ("__Auth",)]
