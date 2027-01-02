@@ -1,5 +1,42 @@
 # Changelog
 
+## v0.12.1
+
+**装过 v0.12.0 的，请先查红字票**
+
+同一张红字税票再次送来，如果原蓝票号填错，旧版可能把已入账的红票改成“已作废”。销项、进项都受影响。新版先核对同一主体、同一方向的原蓝票。号码缺失、对不上或无法认定唯一有效原单时，系统会先问你，旧票保持原样。升级不会自动改回历史记录。
+
+只查看，不用重送或改票。用有查票权限的账号，分别打开“销项发票”和“进项发票”，清空其他筛选，按红票的开票年份逐年查，包括以前年度。销项在“发票标签”选“红字票”，“票的状态”选“已作废”。进项在“票种”选“红字票”，“票面状态”选“已作废”。筛选项收起时展开更多。
+
+逐张对照红票原件、原蓝票号和实际作废记录。查到的只是待核对的票，确实作废的不用改。原票仍有效的，请交财务核实后处理。
+
+**另外五处修复**
+
+- 同一批货既有少结，又有红字和实物退回，月度对账不再把同一笔退货重复抵扣。
+- 去年已经开始收日报，今年第一份还没来，日历也能标出已经过期的缺报工作日。
+- 更正加工确认日时，同批同次领料的耗用日期跟着修正，最早到领料时刻。日常巡查不会重改旧账。
+- 等待事项到期当天复核，事情还没办好，可以放回去继续等到当天结束。
+- 电费读数已记下，哪怕只有一户应付单没开成，同步也会报错。跨年补账单时保留已有的抄表日期。
+
+[安装手册](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.12.1/docs/install.md)的核验链接已随版本走。从 v0.12.0 [升级](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.12.1/docs/operations.md#generic-upgrade)请保留旧目录，在新目录核验后按计划升级。切换时会短暂停写。
+
+安装器使用[官方托管机构建的三件镜像](https://github.com/kingcharleslzy-ai/bizhub-bos/actions/runs/53259219601)，对应本仓提交 `781b7ff931894305e2c2b8dd23d19df8abfa04f5`。镜像地址、镜像摘要和配置摘要见发布附件 `manifest.json`，清单的 SHA-256 为 `fbf1208005fdcc086654c721f159f9b2d890caa15cf1e4e503766bf31f7208c8`。
+
+**核验方法**
+
+在官方仓库的固定版本目录中运行。两份证明都应来自发布标签对应的提交。
+
+```bash
+git checkout --detach refs/tags/v0.12.1 &&
+python3 scripts/verify_checksums.py &&
+gh attestation verify install/CHECKSUMS.sha256 --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.12.1 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners &&
+gh attestation verify install/manifest.json --repo kingcharleslzy-ai/bizhub-bos \
+  --signer-workflow kingcharleslzy-ai/bizhub-bos/.github/workflows/release-e2e.yml \
+  --source-ref refs/tags/v0.12.1 --source-digest "$(git rev-parse HEAD)" --deny-self-hosted-runners
+```
+
 ## v0.12.0
 
 **自己加一页**
