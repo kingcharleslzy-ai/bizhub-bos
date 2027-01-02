@@ -2,6 +2,7 @@
 import DataViewTable from '@/components/DataViewTable.vue'
 // 按月统计（唯一通用形态骨架）：页头与可选年份切换 → 合计条／年度摘要 → 各月对比柱状图 → 一月一行、点开就地展开下一层。
 // 支持按月分组逐日下钻（drilldown）与按年完工入库核对（completed），全部说法与报表由企业配置传入。
+import { monthTitle } from '@/composables/useMonthFold'
 import { Badge, TabButtons } from 'frappe-ui'
 import { tagCategoryStyle, tagTheme } from '@/components/ui/tagMeaning'
 import { computed } from 'vue'
@@ -147,7 +148,7 @@ function refresh() {
           <section v-for="group in comp.monthGroups.value" :id="comp.config.monthAnchorPrefix + group.month" :key="group.month" class="monthly-group">
             <button type="button" class="monthly-group__head" :class="{ 'is-open': comp.isMonthExpanded(group.month) }" :aria-expanded="comp.isMonthExpanded(group.month)" @click="comp.toggleMonth(group.month)">
               <ChevronRight class="monthly-group__chev" :size="14" aria-hidden="true" />
-              <b>{{ Number(group.month.slice(5)) }} 月</b><span>{{ fmtStatNumber(group.count) }} {{ comp.config.countUnit }}</span>
+              <b>{{ monthTitle(group.month, comp.selectedYear.value) }}</b><span>{{ fmtStatNumber(group.count) }} {{ comp.config.countUnit }}</span>
               <Badge v-if="comp.monthIssues(group.month)" theme="amber" variant="ghost">对不上 {{ comp.monthIssues(group.month) }} 条</Badge>
             </button>
             <div v-if="comp.isMonthExpanded(group.month)" class="monthly-group__scroll">

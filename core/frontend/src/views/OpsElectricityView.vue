@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { monthTitle as monthLabel } from '@/composables/useMonthFold'
 import DataViewTable from '@/components/DataViewTable.vue'
 import { Badge } from 'frappe-ui'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -87,10 +88,6 @@ function md(date: unknown) {
   return matched ? `${Number(matched[1])}/${Number(matched[2])}` : '-'
 }
 
-function monthLabel(month: string) {
-  const matched = /^\d{4}-(\d{2})$/.exec(month)
-  return matched ? `${Number(matched[1])} 月` : month
-}
 
 function daysBetween(from: string, to: string) {
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000)

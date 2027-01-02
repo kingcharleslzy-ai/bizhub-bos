@@ -23,6 +23,7 @@ import {
   isProcessingModuleEnabled,
   liftForecast,
   useGrowthBoard,
+  useLiftOutput,
   type GrowthBoardRow,
 } from '@/erpnext/production'
 import StageSequenceInline from '@/components/production/StageSequenceInline.vue'
@@ -52,13 +53,17 @@ function choose(key: string) { void router.replace({ query: { ...route.query, se
 const today = computed(() => siteToday())
 const yearRef = vueRef(rollingYear)
 const growth = useScopedRead(() => (canGrowth.value ? 'growth' : ''), () => (canGrowth.value ? useGrowthBoard() : null))
+const previousMonth = computed(() => ledgerMonth(-1, today.value))
+const past = useScopedRead(() => canGrowth.value && seg.value === 'growth' ? previousMonth.value : '', () =>
+  canGrowth.value && seg.value === 'growth' ? useLiftOutput(vueRef(Number(previousMonth.value.slice(0, 4)))) : null)
+const previousLifts = computed(() => past.value?.data?.result.filter(row => row.row_kind === 'lift' && row.month === previousMonth.value).length)
 const activity = useScopedRead(() => (canGrowth.value ? today.value : ''), () => (canGrowth.value ? useDayActivity(today.value) : null))
 const months = useScopedRead(() => (canProcessing.value ? today.value : ''), () => (canProcessing.value ? useProcessingMonths(yearRef) : null))
 const queue = useScopedRead(() => (canProcessing.value ? 'queue' : ''), () => (canProcessing.value ? useProcessingQueue() : null))
 const { readAll, readAt, readFailed, reading } = useMobileReads(() => {
   const resources: Record<string, any[]> = {}
   if (canGrowth.value) {
-    resources['Production Run|Stock Entry'] = [growth.value]
+    resources['Production Run|Stock Entry'] = [growth.value, past.value]
     resources[activityDocuments] = activity.value?.reads || []
   }
   if (canProcessing.value) {
@@ -138,7 +143,7 @@ const lifted = computed(() => rows.value.filter((row) => row.row_kind === 'lift'
 const liftedWaiting = computed(() => lifted.value.filter((row) => !row.received && !row.scrapped).length)
 
 // ---- 加工 ----
-const previous = computed(() => months.value?.data?.result?.find(row => row.month === ledgerMonth(-1)))
+const previous = computed(() => months.value?.data?.result?.find(row => row.month === previousMonth.value))
 const month = computed(() => (months.value?.data?.result || []).find((row) => row.month === thisMonth.value))
 const stages = computed(() => processingStages())
 const cutting = computed(() => (queue.value?.data?.result || []).filter((row) => !row.completed))
@@ -187,7 +192,7 @@ const batchSheet = computed({ get: () => Boolean(activeBatch.value), set: (value
       </MobileSection>
 
       <MobileSection :label="`这个月已${growthTerms.liftStage}`">
-        <MobileRow :title="`已${growthTerms.liftStage}`" :right="`${lifted.length} 台`" :sub="liftedWaiting ? `其中 ${liftedWaiting} 台还没入库` : '没有等入库的'" />
+        <MobileRow :title="`已${growthTerms.liftStage}`" :right="`${lifted.length} 台`" :right-sub="previousLifts == null ? undefined : `上月 ${previousLifts} 台`" :sub="liftedWaiting ? `其中 ${liftedWaiting} 台还没入库` : '没有等入库的'" />
       </MobileSection>
     </template>
 

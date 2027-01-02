@@ -2,7 +2,7 @@
 // 哪天算收到、哪天算没收到、第一份从哪天起、列哪几个月、每月空几格都在报表里定，页面只摆。
 import { type Ref } from 'vue'
 import { erpnextBoot } from './session'
-import { erpnextFileLoader, useViewSource, type ReportReply } from './documents'
+import { erpnextFileLoader, useAnnualReports, useViewSource, type ReportReply } from './documents'
 
 export { erpnextFileLoader }
 
@@ -53,9 +53,9 @@ function useDailyReport<T>(sourceId: string, params: () => Record<string, unknow
   })
 }
 
-/** 一年的日报月历：每天收到没有、列哪几个月（新的在前）、最近一份的时间。 */
 export function useOfficeDailyCalendar(year: Ref<number>) {
-  return useDailyReport<OfficeDailySummary | OfficeDailyMonth>('calendar', () => ({ year: year.value }), 'desktop-office-daily')
+  return useAnnualReports<OfficeDailySummary | OfficeDailyMonth>('office.daily', 'calendar', year,
+    row => row.row_kind === 'month' ? row.month : undefined)
 }
 
 /** 某一天的日报：每份的群、发的人、时间和原图文件，按发的先后排。 */

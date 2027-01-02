@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { Button } from 'frappe-ui'
+import { monthTitle as monthName } from '@/composables/useMonthFold'
+import { Select } from 'frappe-ui'
+import { ledgerPeriod, ledgerYears, periodLabel, periodOptions, siteToday, thisYear, useEarliestYear } from '@/erpnext/documents'
 import { MESSAGE_SOURCE_CONFIG } from '@bizhub-desktop-profile/pageConfig'
-import { computed, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import EvidenceViewer from '@bizhub-shared/components/EvidenceViewer.vue'
 import type { BusinessEvidenceItem } from '@bizhub-shared/types/business-detail'
@@ -26,7 +28,7 @@ import UiSourceTag from '../components/ui/UiSourceTag.vue'
 import type { SourceOrigin } from '@/erpnext/sourceOrigin'
 import { useListDetail } from '../composables/useListDetail'
 
-// 办公室 · 日报（W54）：当月和上个月两张月历并排（窄屏上下），更早的月份一行一月、点开看月历。
+// 办公室 · 日报（W54）：当月和上个月两张月历并排（窄屏上下），其他月份一行一月、点开看月历。
 // 数据直读 ERPNext 扩展包报表 Office Daily Calendar：哪天收到、哪天没收到、列哪几个月都由报表定，页面只摆。
 // 有日报的日子底下一条绿线；过去的日子没收到标淡黄“没收到”；以后的日子灰掉。
 // 点一天右侧直接出原图（便笺上挂的文件），可左右切前后一天。
@@ -38,8 +40,7 @@ type MonthRow = OfficeDailyMonth & { dayRows: DayRow[] }
 const route = useRoute()
 const router = useRouter()
 const { selectedKey, select, clear: clearSelection } = useListDetail()
-const now = new Date()
-const todayKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+const todayKey = siteToday()
 
 function monthFromQuery(value: unknown): string {
   const raw = Array.isArray(value) ? value[0] : value
@@ -48,23 +49,18 @@ function monthFromQuery(value: unknown): string {
 }
 
 const queryMonth = monthFromQuery(route.query.month)
-const selectedYear = ref(queryMonth ? Number(queryMonth.slice(0, 4)) : now.getFullYear())
-
-// ---------- 读取：报表 Office Daily Calendar（一年的月历；点一天再读那天的日报和原图） ----------
+const selectedYear = ref(ledgerPeriod(undefined, queryMonth, selectedKey.value).year)
 const calendar = useOfficeDailyCalendar(selectedYear)
-function loadData() {
-  void ensureErpnextSession().then((state) => { if (state === 'ready') void calendar.reload() })
-}
-onMounted(loadData)
-watch(selectedYear, loadData)
-
-const summary = computed(() => (calendar.data?.result || []).find((row): row is OfficeDailySummary => row.row_kind === 'summary') || null)
-// 报表已按“有内容的月份”挑好（今年到当前月为止；往年只列有日报的月），新的在前；只认这一年的，换年份时不拿上一年的数顶着。
+const summaries = computed(() => (calendar.data?.result || []).filter((row): row is OfficeDailySummary => row.row_kind === 'summary'))
+const states = computed<OfficeDailySummary['states']>(() => Object.assign({}, ...summaries.value.map(row => row.states)))
 const months = computed<MonthRow[]>(() => (calendar.data?.result || [])
-  .filter((row): row is OfficeDailyMonth => row.row_kind === 'month' && row.month.startsWith(`${selectedYear.value}-`))
+  .filter((row): row is OfficeDailyMonth => row.row_kind === 'month')
+  .sort((a, b) => b.month.localeCompare(a.month))
   .map((month) => ({ ...month, dayRows: month.days.map(dayRow) })))
-const latestReportTime = computed(() => String(summary.value?.latestTime || ''))
-const firstReportDate = computed(() => String(summary.value?.firstDay || ''))
+const latestReportTime = computed(() => summaries.value.find(row => row.latestTime)?.latestTime || '')
+const firstReportDate = computed(() => summaries.value.map(row => row.firstDay || '').filter(Boolean).sort()[0] || '')
+const earliest = useEarliestYear('Note', 'bizhub_office_date')
+const years = computed(() => periodOptions(ledgerYears(thisYear(), earliest.value, selectedYear.value)))
 const loading = computed(() => calendar.loading && !calendar.data)
 const openMonths = ref<Set<string>>(new Set(queryMonth ? [queryMonth] : []))
 const previewItems = ref<BusinessEvidenceItem[]>([])
@@ -82,16 +78,12 @@ function dayRow(date: string): DayRow {
 // 休息日（企业节假日表，没配按周日）没发日报不算缺（12-19 体检 P1-17）。
 const STATE_OF: Record<OfficeDailyState, DayState> = { received: 'has', missing: 'miss', today: 'today', future: 'future', before: 'before', rest: 'rest' }
 function dayState(day: DayRow): DayState {
-  return STATE_OF[summary.value?.states?.[day.date] || 'before'] || 'before'
+  return STATE_OF[states.value[day.date] || 'before'] || 'before'
 }
 
 function md(date: string) {
   const matched = /^\d{4}-(\d{2})-(\d{2})/.exec(date)
   return matched ? `${Number(matched[1])}/${Number(matched[2])}` : date
-}
-
-function monthName(month: string) {
-  return `${Number(month.slice(5, 7))} 月`
 }
 
 function monthSummary(month: MonthRow) {
@@ -120,7 +112,12 @@ function leadingBlanks(month: MonthRow) {
   return first ? first.weekday - 1 : Math.max(0, Number(month.blanks || 0))
 }
 
-const visibleMonths = months
+const visibleMonths = computed(() => {
+  const rows = [...months.value]
+  const latest = rows.findIndex(month => month.received > 0)
+  if (!selectedYear.value && latest > 0) rows.unshift(...rows.splice(latest, 1))
+  return rows
+})
 const pairMonths = computed(() => visibleMonths.value.slice(0, 2))
 const olderMonths = computed(() => visibleMonths.value.slice(2))
 
@@ -137,9 +134,9 @@ function toggleMonth(month: string) {
   openMonths.value = next
 }
 
-function changeYear(delta: number) {
-  selectedYear.value += delta
+function changeYear(year: number) {
   const query: Record<string, any> = { ...route.query }
+  selectedYear.value = year
   delete query.month
   delete query.sel
   void router.replace({ query })
@@ -250,7 +247,7 @@ watch(() => viewQuery.value.month, (raw) => {
   const month = monthFromQuery(raw)
   if (!month) return
   openMonths.value = new Set([...openMonths.value, month])
-  selectedYear.value = Number(month.slice(0, 4))
+  selectedYear.value = ledgerPeriod(undefined, month).year
 })
 </script>
 
@@ -258,17 +255,14 @@ watch(() => viewQuery.value.month, (raw) => {
   <div class="daily-page">
     <UiPageHeader title="日报" refresh :refreshing="Boolean(calendar.loading)" @refresh="refresh">
       <template #actions>
-        <span class="daily-step" role="group" aria-label="年份">
-          <Button variant="outline" size="md" aria-label="上一年" @click="changeYear(-1)">‹</Button>
-          <span class="daily-step__label">{{ selectedYear }} 年</span>
-          <Button variant="outline" size="md" aria-label="下一年" :disabled="selectedYear >= now.getFullYear()" @click="changeYear(1)">›</Button>
-        </span>
+        <Select size="md" variant="outline" aria-label="年份" :options="years" :model-value="String(selectedYear)"
+          @update:model-value="changeYear(Number($event))" />
       </template>
     </UiPageHeader>
 
     <ReadBlock :reads="calendar" label="日报月历">
     <div v-if="loading" class="daily-empty">正在读取</div>
-    <div v-else-if="!visibleMonths.length" class="daily-empty">{{ selectedYear }} 年还没有日报</div>
+    <div v-else-if="!visibleMonths.length" class="daily-empty">{{ periodLabel(selectedYear) }}还没有日报</div>
     <template v-else>
       <div class="daily-pair">
         <section v-for="month in pairMonths" :key="month.month" class="daily-month" :aria-label="`${month.month.slice(0, 4)} 年 ${month.n} 月`">
@@ -293,8 +287,8 @@ watch(() => viewQuery.value.month, (raw) => {
         </section>
       </div>
 
-      <section v-if="olderMonths.length" class="daily-older" aria-label="更早的月份">
-        <h2 class="daily-older__title">更早的月份</h2>
+      <section v-if="olderMonths.length" class="daily-older" aria-label="其他月份">
+        <h2 class="daily-older__title">其他月份</h2>
         <div v-for="month in olderMonths" :key="month.month" class="daily-older__item" :class="{ 'is-open': openMonths.has(month.month) }">
           <button type="button" class="daily-older__row" :aria-expanded="openMonths.has(month.month)" @click="toggleMonth(month.month)">
             <ChevronRight class="daily-caret" :size="14" :stroke-width="1.75" aria-hidden="true" />
@@ -352,8 +346,6 @@ watch(() => viewQuery.value.month, (raw) => {
 <style scoped>
 /* 按月统计形态：两张月历不套框，靠留白分开；日子只用含义色（收到＝绿，没收到＝要留意，今天＝安排），以后的日子灰掉。 */
 .daily-page { display: flex; min-height: 0; flex-direction: column; gap: var(--ds-space-6); }
-.daily-step { display: inline-flex; align-items: center; gap: var(--ds-space-1); white-space: nowrap; }
-.daily-step__label { min-width: 56px; color: var(--ds-text); font-size: var(--ds-fs-caption); font-weight: var(--ds-weight-medium); text-align: center; font-variant-numeric: tabular-nums; }
 .daily-empty { padding: var(--ds-space-8) var(--ds-space-4); color: var(--ds-muted); font-size: var(--ds-fs-caption); text-align: center; }
 
 .daily-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--ds-space-8); padding-top: var(--ds-space-4); border-top: 1px solid var(--ds-line); }
