@@ -7,7 +7,7 @@ import NumberOriginDrawer from '@/components/ui/NumberOriginDrawer.vue'
 import { useStockNumberOrigin } from '@/erpnext/numberOrigin'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import { erpnextBoot, pageWrite } from '@/erpnext/session'
-import { monthOptions, siteToday as today } from '@/erpnext/documents'
+import { monthOptions, periodLabel, rollingYear, siteToday as today, yearRange } from '@/erpnext/documents'
 import { useInventoryRoute } from '@/erpnext/inventoryRoute'
 import type { ConsumablesConfig, Item, Movement, Warehouse } from '@/erpnext/consumables'
 import ConsumablesBalances from './ConsumablesBalances.vue'
@@ -22,6 +22,7 @@ const currentMonth = asOf.slice(0, 7)
 const { current, update, search, draft, searchOpen } = useInventoryRoute()
 const month = computed(() => {
   const value = current('month')
+  if (view.value === 'movements' && !value) return ''
   return /^\d{4}-(0[1-9]|1[0-2])$/.test(value) && value <= currentMonth ? value : currentMonth
 })
 const legacySections: Record<string, string> = { 'growth-workshop': '生长', 'processing-workshop': '加工', office: '办公室' }
@@ -87,12 +88,16 @@ const catalogue = computed(() => Array.from(new Map(
 const activeItems = computed(() => catalogue.value.filter((item) => !item.disabled && item.stock_uom))
 const itemNames = computed(() => Object.fromEntries(catalogue.value.map((item) => [item.name, item.item_name])))
 
-const first = computed(() => `${month.value}-01`)
+const first = computed(() => month.value ? `${month.value}-01` : yearRange(rollingYear, asOf)[0])
 const last = computed(() => {
-  if (month.value >= currentMonth) return asOf
+  if (!month.value || month.value >= currentMonth) return asOf
   const year = Number(month.value.slice(0, 4))
   const m = Number(month.value.slice(5, 7))
   return new Date(Date.UTC(year, m, 0)).toISOString().slice(0, 10)
+})
+const options = computed(() => {
+  const choices = monthOptions(currentMonth, month.value || currentMonth)
+  return view.value === 'movements' ? [{ value: '', label: periodLabel(rollingYear) }, ...choices] : choices
 })
 watch([selected, month, view], () => { movement.value = undefined })
 
@@ -123,11 +128,11 @@ function refresh() {
     <template #filters>
       <TabButtons :options="config.warehouses.map((row) => ({ value: row.name, label: row.label }))" :model-value="selected || ''"
         @update:model-value="update({ warehouse: $event, section: undefined, register: undefined })" />
-      <TabButtons :options="tabs" :model-value="view" @update:model-value="update({ view: $event })" />
+      <TabButtons :options="tabs" :model-value="view" @update:model-value="update({ view: $event, month: undefined })" />
     </template>
     <template v-if="view === 'monthly' || view === 'movements'" #filters-end>
-      <Select size="md" variant="outline" :options="monthOptions(currentMonth, month)" :model-value="month" aria-label="月份"
-        @update:model-value="update({ month: String($event) })" />
+      <Select size="md" variant="outline" :options="options" :model-value="month" aria-label="月份"
+        @update:model-value="update({ month: String($event) || undefined })" />
     </template>
     <ReadBlock :reads="warehouses" label="耗材仓库">
       <p v-if="!warehouse" class="inv-empty">当前账号读不到这个仓库。</p>

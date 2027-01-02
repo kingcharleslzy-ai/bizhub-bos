@@ -15,7 +15,7 @@ import { useStockNumberOrigin } from '@/erpnext/numberOrigin'
 import { useSalesReport, useStockShipments } from '@/erpnext/sales'
 import { fmtMonthDay, fmtNumber, monthTitle } from '@/utils/salesDisplay'
 import { monthEndText } from '@/utils/inventoryAsOf'
-import { siteToday as today, useScopedRead } from '@/erpnext/documents'
+import { ledgerMonths, rollingYear, siteToday as today, useScopedRead } from '@/erpnext/documents'
 import type { MatrixPageConfig } from '@/erpnext/inventoryProfile'
 import { useInventoryRoute } from '@/erpnext/inventoryRoute'
 import { STOCK_SPEC_FAMILY } from '@bizhub-desktop-profile/pageConfig'
@@ -112,12 +112,9 @@ const countedWarehouses = computed(() => readMonthEnds.value
 const selectedIsMain = computed(() => Boolean(selected.value && isMain(selected.value.label)))
 const relatedItem = computed(() => (items.data || []).find((item) => specText(item.item_name) === relatedSpec))
 
-const siteDate = today()
-const year = Number(siteDate.slice(0, 4))
-const currentMonth = Number(siteDate.slice(5, 7))
-const monthEnds = Array.from({ length: currentMonth - 1 }, (_, index) => {
-  const end = monthEndText(new Date(year, currentMonth - index - 2, 1))
-  const month = end.slice(0, 7)
+// 详情只列期间内已结束的月份，月末结存仍按当天的库存读取。
+const monthEnds = ledgerMonths(rollingYear).slice(0, -1).reverse().map(({ value: month }) => {
+  const end = monthEndText(new Date(month + '-01T00:00:00'))
   const read = useItemBalances(countedWarehouses, itemCodes, ref(end), `${cfg.key}:month-end`)
   return { month, end, read }
 })
@@ -154,8 +151,8 @@ function toggleMonth(month: string) {
   openMonth.value = openMonth.value === month ? '' : month
 }
 
-const processing = useScopedRead(() => readProcessing.value ? String(year) : '', () =>
-  readProcessing.value ? useSalesReport<ProcessingMonthSpec>('Processing Monthly', { year, mode: 'specs' }) : undefined)
+const processing = useScopedRead(() => readProcessing.value ? today() : '', () =>
+  readProcessing.value ? useSalesReport<ProcessingMonthSpec>('Processing Monthly', { year: rollingYear, mode: 'specs' }) : undefined)
 const monthDetail = useScopedRead(() => openMonth.value, () => {
   const range = monthEnds.find(({ month }) => month === openMonth.value)
   if (!range) return
@@ -309,7 +306,7 @@ const monthSales = computed(() => {
           <section class="inventory-detail-section">
             <h3>每月月底<template v-if="selectedIsMain">（含 {{ STOCK_SPEC_FAMILY.relatedLabel }}）</template></h3>
             <ReadBlock :reads="[items, warehouses]" label="月底库存">
-              <dl v-if="monthRows.length" class="wafer-months">
+              <dl class="wafer-months">
                 <div v-for="row in monthRows" :key="row.month" class="inventory-detail-line">
                   <dt>{{ monthTitle(row.month) }}</dt>
                   <dd>
@@ -326,7 +323,6 @@ const monthSales = computed(() => {
                   </dd>
                 </div>
               </dl>
-              <p v-else class="inventory-row-note">今年还没有过完的月份。</p>
             </ReadBlock>
             <section v-if="openMonth && monthDetail" class="wafer-month-detail" :aria-label="`${monthTitle(openMonth)}明细`">
               <h3>{{ monthTitle(openMonth) }}切了什么、卖给谁</h3>

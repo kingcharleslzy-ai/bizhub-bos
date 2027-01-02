@@ -1,4 +1,4 @@
-import { computed, effectScope, getCurrentInstance, onMounted, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, effectScope, getCurrentInstance, onMounted, onScopeDispose, reactive, ref, shallowRef, watch, type Ref } from 'vue'
 import { useReadResource } from '@bizhub-shared/composables/useReadResource'
 import { call, frappeRequest, useCall, useDoc, useList, type UseListOptions } from 'frappe-ui'
 import { ERPNEXT_WEB_ORIGIN, PUBLIC_SITE_HOSTNAME } from '@bizhub-desktop-profile/routes'
@@ -380,6 +380,29 @@ export function ledgerMonth(offset: number, day = siteToday()) {
 }
 export function yearRange(year: number, today = siteToday()): [string, string] {
   return year ? [`${year}-01-01`, `${year}-12-31`] : [ledgerMonth(-11, today) + '-01', today]
+}
+// 只接受自然年的报表沿用原生取数，按所选期间读涉及的年份。两年都读完才出数，避免跨年漏半边。
+export function useAnnualReports<T>(view: string, source: string, year: Ref<number>, monthOf: (row: T) => string | undefined) {
+  const range = computed(() => yearRange(year.value))
+  const reads = useScopedRead(() => range.value.join(), () =>
+    [...new Set(range.value.map(day => Number(day.slice(0, 4))))].reverse().map(y =>
+      useViewSource<ReportReply<T>>(view, source, () => ({ year: y }), {
+        cacheKey: [view, source, erpnextBoot.value?.default_company, y], immediate: true,
+      })))
+  const data = computed(() => {
+    if (!reads.value?.every(read => read.data?.result)) return
+    const [from, to] = range.value
+    const result = reads.value.flatMap(read => read.data!.result!).filter(row => {
+      const month = monthOf(row)
+      return !month || (month >= from.slice(0, 7) && month <= to.slice(0, 7))
+    })
+    return { result }
+  })
+  return reactive({
+    data, loading: computed(() => !reads.value || reads.value.some(read => read.loading || read.preparing)),
+    error: computed(() => reads.value?.find(read => read.error)?.error),
+    reload: () => Promise.all((reads.value || []).map(read => read.reload())),
+  })
 }
 export function periodRows<T extends { posting_date: string }>(rows: T[], year: number) {
   const [from, to] = yearRange(year)

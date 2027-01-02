@@ -3,9 +3,10 @@ import { erpnextBoot } from '@/erpnext/session'
 import ReadBlock from '@/erpnext/ReadBlock.vue'
 import UiFold from '@/components/ui/UiFold.vue'
 import { computed } from 'vue'
-import { Badge, useCall } from 'frappe-ui'
+import { Badge, useList } from 'frappe-ui'
+import { completeRead } from '@/erpnext/procurement'
 import NativeDocEditPanel from '@/erpnext/write/NativeDocEditPanel.vue'
-import { sayDay } from '@/erpnext/documents'
+import { rollingYear, sayDay, yearRange } from '@/erpnext/documents'
 import { fmtNumber, sayUom } from '@/utils/salesDisplay'
 import { useErpTranslations } from '@/erpnext/inventory'
 
@@ -20,45 +21,46 @@ interface Order {
   supplied_items: { rm_item_code: string; stock_uom: string; supplied_qty: number; returned_qty: number }[]
 }
 
-const orders = useCall<Order[], Record<string, string | number>>({
-  url: '/api/v2/document/Subcontracting Order',
-  params: {
-    fields: JSON.stringify(['name', 'supplier_name', 'status', 'transaction_date', 'per_received',
+// 列明细与汇总共用同一批。期间之前只补未结单，单件履历仍取截至指定日的所有批次。
+const start = yearRange(rollingYear, props.date)[0]
+const finished = ['Closed', 'Completed']
+function batches(earlier: boolean) {
+  const company = erpnextBoot.value?.default_company || ''
+  return completeRead(useList<Order>({
+    doctype: 'Subcontracting Order',
+    fields: ['name', 'supplier_name', 'status', 'transaction_date', 'per_received',
       { items: ['item_code', 'item_name', 'qty', 'received_qty', 'stock_uom'] },
-      { supplied_items: ['rm_item_code', 'stock_uom', 'supplied_qty', 'returned_qty'] },
-    ]),
-    filters: JSON.stringify([
-      ['company', '=', erpnextBoot.value?.default_company || ''],
-      ['supplier_warehouse', 'in', props.warehouses],
-      ['docstatus', '=', 1],
-      ['transaction_date', '<=', props.date],
-    ]),
-    order_by: 'transaction_date desc, name desc',
-    limit: 5000,
-  },
-  cacheKey: ['desktop-inventory-subcontracting-orders', erpnextBoot.value?.default_company || '', props.warehouses.join(), props.date],
-})
+      { supplied_items: ['rm_item_code', 'stock_uom', 'supplied_qty', 'returned_qty'] }],
+    filters: {
+      company, supplier_warehouse: ['in', props.warehouses], docstatus: 1,
+      transaction_date: earlier ? ['<', start] : props.summary ? ['between', [start, props.date]] : ['<=', props.date],
+      ...(earlier ? { status: ['not in', finished], per_received: ['<', 100] } : {}),
+    } as never,
+    orderBy: 'transaction_date desc, name desc', limit: 500,
+    cacheKey: ['desktop-inventory-subcontracting-orders', company, props.warehouses.join(), props.date, !!props.summary, earlier],
+  }))
+}
+const orders = props.summary ? [batches(false), batches(true)] : [batches(false)]
 const received = (order: Order) => Number(order.per_received) >= 100
-const closed = (order: Order) => ['Closed', 'Completed'].includes(order.status)
-const rows = computed(() => (orders.data || []).filter((order) => !props.item
+const closed = (order: Order) => finished.includes(order.status)
+const rows = computed(() => orders.flatMap(read => read.data || [])
+  .filter((order) => !props.item
   || order.items?.some((row) => row.item_code === props.item)
   || order.supplied_items?.some((row) => row.rm_item_code === props.item)))
-const openCount = computed(() => rows.value.filter((order) => !closed(order) && !received(order)).length)
-const yearOrders = computed(() => rows.value.filter((order) => order.transaction_date.slice(0, 4) === props.date.slice(0, 4)))
-const yearReceived = computed(() => yearOrders.value.filter(received).length)
+const openCount = computed(() => rows.value.filter(order => !closed(order) && !received(order)).length)
 const returned = (order: Order) => (order.items || []).filter((row) => !props.item || row.item_code === props.item)
 const quantityText = (rows: { unit: string; qty: number }[]) => {
   const totals = new Map<string, number>()
   for (const row of rows) totals.set(row.unit, (totals.get(row.unit) || 0) + Number(row.qty || 0))
   return [...totals].filter(([, qty]) => qty).map(([unit, qty]) => `${fmtNumber(qty, 2)} ${sayUom(unit)}`).join('、') || '—'
 }
-const yearSupplied = computed(() => quantityText(yearOrders.value.flatMap((order) =>
+const suppliedText = computed(() => quantityText(rows.value.flatMap((order) =>
   (order.supplied_items || []).map((row) => ({ unit: row.stock_uom, qty: row.supplied_qty })),
 )))
-const yearFinished = computed(() => quantityText(yearOrders.value.flatMap((order) =>
+const finishedText = computed(() => quantityText(rows.value.flatMap((order) =>
   (order.items || []).map((row) => ({ unit: row.stock_uom, qty: row.received_qty })),
 )))
-const yearReturned = computed(() => quantityText(yearOrders.value.flatMap((order) =>
+const returnedText = computed(() => quantityText(rows.value.flatMap((order) =>
   (order.supplied_items || []).map((row) => ({ unit: row.stock_uom, qty: row.returned_qty })),
 )))
 const t = useErpTranslations(() => rows.value.map((row) => row.status), JSON.stringify([props.warehouses, props.date, props.item]))
@@ -70,11 +72,11 @@ const t = useErpTranslations(() => rows.value.map((row) => row.status), JSON.str
     <ReadBlock :reads="orders" label="委外订单">
       <p v-if="summary" class="sub-summary">
         <span>待收齐 {{ openCount }} 批</span>
-        <span>{{ date.slice(0, 4) }} 年下单 {{ yearOrders.length }} 批</span>
-        <span>其中已收齐 {{ yearReceived }} 批</span>
-        <span>已发 {{ yearSupplied }}</span>
-        <span>收回成品 {{ yearFinished }}</span>
-        <span>退回原料 {{ yearReturned }}</span>
+        <span>近 12 个月及未收齐 {{ rows.length }} 批</span>
+        <span>已收齐或关闭 {{ rows.length - openCount }} 批</span>
+        <span>已发 {{ suppliedText }}</span>
+        <span>收回成品 {{ finishedText }}</span>
+        <span>退回原料 {{ returnedText }}</span>
       </p>
       <p v-if="!rows.length" class="sub-muted">没有对应的委外订单。</p>
       <UiFold v-else class="sub-details">
@@ -84,7 +86,7 @@ const t = useErpTranslations(() => rows.value.map((row) => row.status), JSON.str
             <p class="sub-head">
               <span class="sub-date">{{ sayDay(order.transaction_date) }}</span>
               <NativeDocEditPanel view doctype="Subcontracting Order" :name="order.name"
-                :label="(order.supplier_name || '加工方') + ' · 打开委外订单'" @saved="orders.reload()" />
+                :label="(order.supplier_name || '加工方') + ' · 打开委外订单'" @saved="orders.forEach(read => read.reload())" />
               <Badge :theme="received(order) ? 'green' : closed(order) ? 'gray' : 'blue'">{{ received(order) ? '已收齐' : t(order.status) }}</Badge>
             </p>
             <p class="sub-meta">

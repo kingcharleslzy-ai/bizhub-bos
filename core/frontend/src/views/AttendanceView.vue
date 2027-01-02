@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { monthTitle as monthName } from '@/composables/useMonthFold'
 import DataViewTable from '@/components/DataViewTable.vue'
 import { Button, TabButtons } from 'frappe-ui'
 import { computed, onMounted, shallowRef, watch } from 'vue'
@@ -54,9 +55,6 @@ function monthDays(month: string) {
 }
 function md(text: string) {
   return `${Number(text.slice(5, 7))}/${Number(text.slice(8, 10))}`
-}
-function monthName(month: string) {
-  return `${Number(month.slice(5, 7))} 月`
 }
 function firstQuery(value: unknown) {
   return String(Array.isArray(value) ? value[0] : value ?? '').trim()

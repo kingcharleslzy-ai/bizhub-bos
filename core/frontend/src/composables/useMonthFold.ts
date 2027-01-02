@@ -26,8 +26,8 @@ export function groupByMonth<T>(rows: readonly T[], dateOf: (row: T) => unknown)
     .map(([key, list]) => ({ key, rows: list }))
 }
 
-// “N 月”；不是基准年（页面所选年份，没有年份切换的用今年）时写“YYYY 年 N 月”。
-export function monthTitle(key: string, referenceYear: number): string {
+// 只有明确选中的年份才省略年，跨年或未选年份一律带年。
+export function monthTitle(key: string, referenceYear?: number): string {
   const matched = /^(\d{4})-(\d{2})$/.exec(key)
   if (!matched) return key
   const month = `${Number(matched[2])} 月`

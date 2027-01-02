@@ -7,7 +7,7 @@ import { computed, type Ref } from 'vue'
 import { useCall, useList } from 'frappe-ui'
 import { canAccessPath, hasPermission } from '@/stores/auth'
 import { erpnextBoot } from './session'
-import { hasViewSource, humanRemarks, shortDate, useViewSource } from './documents'
+import { hasViewSource, humanRemarks, shortDate, useAnnualReports, useViewSource } from './documents'
 import type { OriginForecastStatement } from './numberOrigin'
 
 // 生长、加工两块读的是企业定制版登记的页面来源；没登记的公司这两块不出也不读（#4795）。扫码报工、质检另由插件页开关。
@@ -304,11 +304,7 @@ export interface LiftOutputRow {
 }
 
 export function useLiftOutput(year: Ref<number>) {
-  // 这张报表平时用“预先算好的结果”，但定时任务只给工作站那种查法算；按年份查当场算（共用读报表入口的默认）。
-  return useViewSource<{ result?: LiftOutputRow[]; message?: string | null }>('growth.completed', 'lifts', () => ({ year: year.value }), {
-    immediate: false,
-    cacheKey: ['desktop-growth-lift-output', company(), year.value],
-  })
+  return useAnnualReports<LiftOutputRow>('growth.completed', 'lifts', year, row => row.month)
 }
 
 /** 把报表的行拼回老已完工页用的样子：{ summary, months: [{ month, label, count, items }], reconciliation: { summary, months } }。 */
@@ -321,13 +317,13 @@ export function liftOutputPayload(rows: LiftOutputRow[] | undefined) {
     months.set(row.month, [...(months.get(row.month) || []), row])
   }
   return {
-    summary: head?.summary || {},
+    summary: { ...head?.summary, year_total: rows.filter(row => row.row_kind === 'lift').length },
     months: [...months.entries()].sort(([a], [b]) => b.localeCompare(a)).map(([month, items]) => ({
       month, label: `${month.slice(0, 4)}年${month.slice(5)}月`, count: items.length, items,
     })),
     reconciliation: {
       summary: head?.reconciliation_summary || {},
-      months: rows.filter((row) => row.row_kind === 'reconciliation'),
+      months: rows.filter(row => row.row_kind === 'reconciliation'),
     },
   }
 }

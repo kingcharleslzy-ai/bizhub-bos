@@ -91,10 +91,7 @@ export function fmtMonthDay(value: unknown): string {
   return matched ? `${Number(matched[1])}/${Number(matched[2])}` : (text || '-')
 }
 
-export function monthTitle(month: string): string {
-  const matched = /^(\d{4})-(\d{2})$/.exec(month)
-  return matched ? `${Number(matched[2])} 月` : month
-}
+export { monthTitle } from '@/composables/useMonthFold'
 
 // 只替换账本标准名称，保留科目编号和公司后缀，编辑和提交仍用原值。后三行是货品、客户、供应商的默认分组：
 // 装站时账本语言必须是英文，自带的按语言起名就没生效；导入样板和后端都按英文名认，所以不改名，只按自带译名显示。
