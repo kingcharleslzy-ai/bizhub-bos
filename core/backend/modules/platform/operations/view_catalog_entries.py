@@ -48,14 +48,12 @@ VIEW_CATALOG_ENTRIES: tuple[dict[str, Any], ...] = (
           kind="subview", route_query={"agent": "models"}, parent_view_id="operations.agents",
           params=(_param("sel", "string"),),
           no_sources_reason="各模型渠道和后台采集通不通，读系统运行状态，没有账本里的业务数字。"),
-    _view("operations.wechat", "微信推送", ("推送记录", "微信推送记录", "早晚报", "告警记录", "总监室", "wechat pushes"),
-          "智能助手页的总监室：微信里问系统、主动发微信通不通；系统发到微信的早晚报、早上考勤、问你确认和告警，"
-          "一件事一行（主、备微信合并），按天折叠，可按类型看。", "agent-team",
-          kind="subview", route_query={"agent": "director"}, parent_view_id="operations.agents",
-          params=(_param("type", "enum", values=("brief", "attendance", "confirm", "alert"),
-                         aliases={"早晚报": "brief", "早报": "brief", "晚报": "brief", "考勤": "attendance",
-                                  "问你确认": "confirm", "确认": "confirm", "告警": "alert"}),),
-          no_sources_reason="发到微信的推送记录和通不通，读系统推送记录，没有账本里的业务数字。"),
+    _view("operations.wechat", "主动发消息", ("推送记录", "微信推送", "微信推送记录", "早报", "告警记录", "总监室", "加一个人", "wechat pushes"),
+          "总管的主动发消息设置：早报、考勤条、有新异常、系统出故障、税局登录链接、客户来信及规则页单据提醒，"
+          "发不发、几点发、发给谁（可按公司分）、上一次原文，以及谁在收、加一个人。", "agent-team",
+          kind="subview", route_query={"open": "supervisor", "at": "push"}, parent_view_id="operations.agents",
+          params=(_param("kind", "string"), _param("person", "string")),
+          no_sources_reason='改用 erp_call_method("bizhub_erp.customize.read_messages") 按本人系统设置权限读主动发消息设置和收件人名单。'),
     _view("operations.rules", "规则", ("规则页", "规矩", "规则地图", "写给助手的规矩", "生长规则", "加工规则", "销售规则", "采购规则", "库存规则", "物流规则", "rule map"),
           "一张单从头到尾一条链：消息从哪来、哪位助手看、照哪些规矩认、写成哪张单、账本把哪几道关、直接记还是先给人看。who 换助手，type 换单子（每种单都看用 every）；"
           "值班台、总管这些不读单的也看得到它们照哪些规矩。每条分得出是老板加的、我们做的还是 ERPNext 自带的，点开看原话和怎么改。带 all=1、src、q 时是二级“看全部”：账本自带设置（库存、财务、销售、采购设置的现值，表单定制，定价规则）、"

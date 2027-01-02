@@ -102,8 +102,7 @@ def new_anomaly_lines(board: dict[str, Any] | None, *, target_date: date) -> lis
     """这一天新出的异常（和工作台“异常”栏读同一张报表 Attention Board），同一规则合成一条；交给开发、程序在修、
     值班台停住的不算。读不到返回 None。
 
-    为什么读报表：原来读后台工作队列另算一套分栏，和工作台分法不一样（12-19 体检 P1-11，所有者 12-01“三处统一读
-    原生待办同一口径”）。"""
+    为什么读报表：避免后台工作队列另算一套分栏导致与工作台口径不一致，统一以原生待办报表为准。"""
     if not board or board.get("items") is None:
         return None
     from .morning_brief import owner_facing_text

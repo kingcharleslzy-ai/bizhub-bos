@@ -286,7 +286,7 @@ const matchedYearOrders = computed(() => !channel.value
   ? allYearOrders.value
   : (channelIndex.value ? allYearOrders.value.filter((row) => channelIndex.value!.matchesOrder(row, channel.value)) : []))
 
-// 没开完应付单的收货单（所有者 11-13 到货先开收货单）：只在“全部”里列，按没开票部分算进期间、当月采购；银行流水、发票两档不含。
+// 没开完应付单的收货单（到货先开收货单）：只在“全部”里列，按没开票部分算进期间、当月采购；银行流水、发票两档不含。
 const openReceipts = computed(() => channel.value ? [] : receipts?.data || [])
 const yearReceipts = computed(() => periodReceipts(openReceipts.value, props.year))
 const previousPurchases = computed(() => {

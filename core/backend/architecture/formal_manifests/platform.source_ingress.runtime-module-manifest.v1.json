@@ -16,11 +16,6 @@
   "surfaces": {
     "jobs": [
       {
-        "entrypoint": "backend.modules.platform.source_ingress.public:collector_job",
-        "job_id": "collector",
-        "runtime_ref": "worker-role|backend/worker_main.py|collector"
-      },
-      {
         "entrypoint": "backend.modules.platform.source_ingress.public:channel_intake_job",
         "job_id": "channel_intake",
         "runtime_ref": "worker-role|backend/worker_main.py|channel_intake|profile_scope=generic"

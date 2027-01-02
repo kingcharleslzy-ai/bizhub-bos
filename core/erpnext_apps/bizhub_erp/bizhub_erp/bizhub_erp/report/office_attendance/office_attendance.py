@@ -173,7 +173,6 @@ def _import_status(rows, days, batches, today):
     identities = defaultdict(set)
     for record, _ in rows:
         identities[str(record["attendance_date"])].add(_identity(record))
-    # 所有者 2026-11-27 原话：“按得力名单算”。
     # 当天应到人数 = 当天最新一份得力导出名单的人数（导入时已去掉排除名单，记在批次的“考勤导入行数”上），不再写死。
     return {
         "latest": _batch_summary(imported),

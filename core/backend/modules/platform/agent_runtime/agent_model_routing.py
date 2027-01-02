@@ -1,8 +1,8 @@
 """智能助手的模型调度：每位助手用哪个主模型、哪个备用模型，以及按天记的用量。
 
-国外模型（GPT、Gemini）走美国模型网关；DeepSeek、Kimi 由正式机直连国内官方兼容接口。
-智谱 GLM、火山方舟豆包对话已于 2026-12-06 停用（所有者：项目不用智谱；豆包只用语音识别，语音另走
-``volcengine_asr``，不经这里），存过的这两家主备选择按默认处理。
+国外模型（GPT、Gemini）走配置的上游模型网关；DeepSeek、Kimi 由服务端直连国内官方兼容接口。
+智谱 GLM、火山方舟豆包对话已停用（豆包仅保留语音识别，语音另走
+``volcengine_asr``，不经这里），历史保存的这两家主备选择按默认处理。
 主模型遇到超时、限流、服务端错误或连不上，配了备用就自动换备用重发这一次请求，并记一次备用切换。
 
 两份小文件放在部署目录 ``data/agent-team/``：``model-routes.json`` 只存所有者改过的主备选择和思考等级
@@ -80,7 +80,7 @@ class ModelSpec:
     tags: tuple[str, ...]
     vision: bool
     tools: bool = True
-    # 这个模型实际支持的思考等级（按各厂商官方文档与北京正式机实测核定）；不分档的模型为空。
+    # 这个模型实际支持的思考等级（按各厂商官方文档与实测核定）；不分档的模型为空。
     efforts: tuple[str, ...] = ("low", "medium", "high", "xhigh")
     # 按量付费：每次调用真花钱（不是会员池）。做备用时受每天花费上限管（见 per_use_fallback_allowed）。
     per_use: bool = False
@@ -134,7 +134,7 @@ MODELS: tuple[ModelSpec, ...] = (
               efforts=_DEEPSEEK_EFFORTS),
     ModelSpec("deepseek-v4-pro", "DeepSeek V4 Pro", "deepseek", ("深度推理", "国内直连", "工具调用"), False,
               efforts=_DEEPSEEK_EFFORTS, chinese_reasoning=True),
-    # Kimi 排第一的就是默认型号（所有者 12-28：“其他正在用 kimi 的模型的地方 也换成 3.2 flash”，#5181），换代只改这一行。
+    # Kimi 排第一的就是默认型号（3.2 Flash 为默认），换代只改这一行。
     ModelSpec("k3.2-flash", "Kimi K3.2 Flash", "kimi", ("多模态认图", "国内高速", "工具调用"), True,
               efforts=_KIMI_EFFORTS),
     ModelSpec("k3.1-pro", "Kimi K3.1 Pro", "kimi", ("多模态认图", "深度推理", "国内直连"), True,
@@ -145,9 +145,9 @@ MODELS: tuple[ModelSpec, ...] = (
 _MODEL_BY_ID = {model.model_id: model for model in MODELS}
 # 已停用渠道的型号前缀：所有者以前存过的主备若是这些型号，按没存过处理（回默认），不往别的渠道乱发。
 RETIRED_MODEL_PREFIXES: tuple[str, ...] = ("glm", "doubao")
-# 所有者 12-07 拍板：「允许用已接通且零失败的官方按量付费钥匙做应急兜底（平时主通道正常不花钱，仅报错那几笔走按量）」。
+# 允许用已接通的官方按量付费钥匙做应急兜底（平时主通道正常不花钱，仅报错那几笔走按量）。
 DEFAULT_EMERGENCY_FALLBACK_MODEL = "gpt-6.2-sol-api"
-# 按量兜底每天花费上限，所有者 12-08 原话：“每天 5 美元 是我的原话”（数在 settings.agent_per_use_fallback_daily_cap_usd）。
+# 按量兜底每天花费上限（默认 5 美元，数值见 settings.agent_per_use_fallback_daily_cap_usd）。
 # 为什么：按量钥匙真花钱，主通道一直坏就会一直走按量，没上限是无底洞。到了上限当天不再转按量（主模型失败就照失败处理），
 # 报一件系统问题“按量兜底到了每天上限”交值班台查主通道；第二天花费从零算，自动恢复、自动关。
 # 超时的那笔也不转按量：超时多半是这笔本身太大或上游慢，转过去最费钱，剩下的时限也不够跑完。
@@ -171,13 +171,13 @@ def per_use_spend_usd(day: str | None = None) -> float:
 
 
 def server_per_use_cap_usd() -> float:
-    """每天能花的按量美元上限（所有者 12-08 定的 5 美元，读单和值班台合在一起算）。"""
+    """每天能花的按量美元上限（默认 5 美元，读单和值班台合在一起算）。"""
 
     return float(settings.agent_per_use_fallback_daily_cap_usd)
 
 
 def per_use_cap_reached(day: str | None = None) -> tuple[bool, float]:
-    """（今天正式机按量花费到没到它那份上限，已花多少美元）。"""
+    """（今天本服务按量花费到没到上限，已花多少美元）。"""
 
     spent = per_use_spend_usd(day)
     return spent >= server_per_use_cap_usd(), spent
@@ -306,14 +306,13 @@ AGENT_ROUTES: tuple[AgentRouteSpec, ...] = (
     # 值班台要自己对原图，只给会看图的型号；看不了图的（如 DeepSeek V4 Pro）接上，单子停着也没人看得出为什么（#4823）。
     AgentRouteSpec("duty-desk", "值班台", True, True, _ALL_CHANNELS, switchable=settings.duty_desk_track != "acp_cli"),
     AgentRouteSpec("director", "值班总监问答助手", False, True, _ALL_CHANNELS),
-    AgentRouteSpec("director-brief", "简报", False, False, ("us_gateway", "gemini", "deepseek")),
     *(AgentRouteSpec(reader["agent_id"], reader["name"], True, True, _ALL_CHANNELS)
       for reader in settings.agent_team_readers),
     *(() if any(r.get("agent_id") == GENERIC_READER for r in settings.agent_team_readers)
       else (AgentRouteSpec(GENERIC_READER, "读单助手", True, True, _ALL_CHANNELS),)),
     AgentRouteSpec("visual-verifier", "复核", True, False, _ALL_CHANNELS),
-    # 办公归档在后台主机发起、正式机代发：此前设 switchable=False（只跟主模型走、无后备），12-07 后台主机两次因单槽主通道偶发拥堵
-    # 无后备直接整轮崩溃退出；按所有者 12-07 拍板（owner-decisions 第十二节）一并放开主备切换并默认以官方按量通道应急兜底。
+    # 办公归档由归档任务发起、服务端代发：此前设 switchable=False（无后备）导致单槽主通道偶发拥堵时
+    # 整轮中断退出；现放开主备切换并默认以官方按量通道应急兜底。
     AgentRouteSpec("office-archive", "档案", False, False, ("us_gateway", "gemini")),
     # 员工手动录入的快速预填（事项 #225，方案 FINAL-PLAN 3.2）：单独登记一位助手，用量按助手名分开记，不和读单、总管混；
     # 走统一单轮路由口（call_routed_model），默认不设备用，不占“每天 5 美元”按量兜底（见 default_route）。
@@ -337,7 +336,7 @@ def kimi_model() -> str:
 
 
 def default_route(agent_id: str) -> tuple[str, str | None]:
-    """没改过时的主备：主通道优先，未显式配置其他后备的助手默认以官方按量通道应急兜底（所有者 12-07）。"""
+    """没改过时的主备：主通道优先，未显式配置其他后备的助手默认以官方按量通道应急兜底。"""
 
     if agent_id in {"director", "supervisor"}:  # 值班台和读单用同一个会看图的型号，走下面的默认
         deepseek_ready = bool(str(settings.deepseek_api_key or "").strip())
@@ -352,26 +351,6 @@ def default_route(agent_id: str) -> tuple[str, str | None]:
             return DEFAULT_SUPERVISOR_DEEPSEEK_MODEL, (settings.agent_model if (fallback_enabled and gateway_ready) else None)
         # 未配 DeepSeek 钥匙的通用站点照旧走主配置，确保多客户兼容。
         return settings.agent_model, _emergency_gateway_fallback(settings.agent_model)
-    if agent_id == "director-brief":
-        # 控制室总监简报是单轮轻量摘要，有 DeepSeek 钥匙时默认优先走国产快模型（deepseek-v4-flash），
-        # 避免后台周期刷新消耗美国网关额度（#121）；无 DeepSeek 钥匙时再回退主模型。设备间手动覆盖仍以用户选择为准。
-        deepseek_ready = bool(str(settings.deepseek_api_key or "").strip())
-        gateway_ready = channel_configured("us_gateway")
-        configured_model = str(settings.dashboard_director_brief_model or "").strip()
-        if deepseek_ready:
-            primary = (
-                configured_model
-                if (configured_model and channel_of(configured_model) == "deepseek")
-                else str(settings.supervisor_deepseek_model or "deepseek-v4-flash").strip()
-            )
-            fallback = (
-                settings.agent_model
-                if (settings.supervisor_deepseek_fallback_enabled and gateway_ready)
-                else None
-            )
-            return primary, fallback
-        primary = configured_model or settings.agent_model
-        return primary, _emergency_gateway_fallback(primary)
     if agent_id == "entry-prefill":
         # 录入预填默认不设备用：主通道不通就让员工手填，不走按量付费兜底（方案 3.2“独立预算”，事项 #225）。
         if channel_configured("us_gateway"):
@@ -403,8 +382,6 @@ def default_effort(agent_id: str) -> str | None:
         if agent_id != "duty-desk" and (bool(str(settings.deepseek_api_key or "").strip()) or settings.supervisor_tool_planner_provider == "deepseek"):
             return str(settings.supervisor_deepseek_reasoning_effort or "low").strip().lower() or "low"
         return str(settings.supervisor_agent_reasoning_effort or "high").strip().lower()
-    if agent_id == "director-brief":
-        return str(settings.dashboard_director_brief_reasoning_effort or "low").strip().lower() or "low"
     if agent_id == "entry-prefill":
         return "low"  # 只抄字面、8 秒内要出结果（方案 3.2），不需要深想
     spec = AGENT_ROUTE_BY_ID.get(agent_id)
@@ -476,7 +453,7 @@ class RouteTarget:
 
 
 def route_target(model_id: str, *, gateway_base_url: str, gateway_api_key: str) -> RouteTarget:
-    """一个模型怎么发：网关模型用调用方自己的网关钥匙，国内模型用正式机上该厂商的钥匙。"""
+    """一个模型怎么发：网关模型用调用方自己的网关钥匙，国内模型用服务端上该厂商的钥匙。"""
 
     channel_id = channel_of(model_id)
     if channel_id in GATEWAY_CHANNELS:
@@ -778,8 +755,6 @@ def usage_agent_for(metadata: Mapping[str, Any] | None) -> str:
         return routed
     if "visual_verifier" in role:
         return "visual-verifier"
-    if agent == "director-brief":
-        return "director-brief"
     if agent == "supervisor-agent" or role in {"dashboard_director", "readonly_supervisor"}:
         return "director"
     return agent if agent in _DIRECT_AGENT_IDS else "other"
@@ -822,7 +797,7 @@ def _record_direct_call(metadata: Mapping[str, Any] | None, model: str, *, attem
 def _retryable_model_failure(exc: BaseException) -> bool:
     """超时、限流、服务端错误、连不上、账号暂不可用（401/403）：可以换备用模型重发。
 
-    401/403 也换（所有者 12-08：“如果卡随时可以切备用 key”，点名 401 算卡住）：网关唯一的包月账号登录失效或冷却时
+    401/403 也触发切备用（主通道凭据失效或冷却时归类为通道卡住）：网关包月账号登录失效或冷却时
     回 401/403，换按量钥匙正好救急；要是网关钥匙本身错了，备用走同一个网关也是 401，不花钱。直连和看图早就这样认。
     """
 

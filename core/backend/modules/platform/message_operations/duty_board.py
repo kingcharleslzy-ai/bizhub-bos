@@ -53,9 +53,9 @@ ACTOR_REF = "duty-board"
 LEASE_SECONDS = store.LEASE_SECONDS
 RETRY_WAIT = timedelta(minutes=2)
 # shelved：所有者说先放着。来源照旧开着、什么都不动；来源指纹变了（如没挂余额变了）才重新出现。
-# watch：确实在等外面补来的，转为关注，写清等什么、最晚哪天；到期没来同一条转回异常。查出真差异的不收（所有者 12-31 定）。
+# watch：确实在等外面补来的，转为关注，写清等什么、最晚哪天；到期没来同一条转回异常。查出真差异的不收。
 OUTCOMES = ("done", "not_needed", "shelved", "dev", "watch")
-# 交开发分级（所有者 12-06 定四级，codex-context owner-decisions 第十节）：config＝ERPNext 配置或栏目但值班台改不了，
+# 交开发分级：config＝ERPNext 配置或栏目但值班台改不了，
 # private＝要改该企业私有扩展包，generic＝通用扩展包的问题。拿不准按高一级，所以没写按 generic 记。
 DEV_LEVELS = ("config", "private", "generic")
 DEV_LEVEL_LABELS = {"config": "第 1 级：ERPNext 配置", "private": "第 2 级：私有扩展包", "generic": "第 3 级：通用扩展包"}
@@ -70,7 +70,7 @@ REVIEW_HINT_LIMIT = 1000  # 员工重做提示的长度上限（与重做入口�
 # 微信和邮件的待审、读单技术失败都能带提示重做：邮件也是同一套读单员工，只是排回邮件自己的读单队列。
 _MAIL_KINDS = ("mail_review", "mail_technical_failure")
 _RERUN_KINDS = ("wechat_review", "wechat_technical_failure", *_MAIL_KINDS)
-# 任务板的写都在正式机上同一个常驻进程里（值班台工具服务）；那里每次工具调用各开一个线程，
+# 任务板的写都在同一个常驻进程里（值班台工具服务）；那里每次工具调用各开一个线程，
 # 所以用线程锁：领活、记进度、问人、交结果在这把锁里排队，两个值班不会领到同一件，过期的领取者交不了结果。
 _LOCK = threading.Lock()
 
@@ -753,8 +753,8 @@ async def _hold_basis(db: AsyncSession, registry: Any, task: Task,
     message = await message_store.get_message(int(event["source_id"]))
     if message is None:
         return None
-    # 所有者 2026-08-24 原话：“前面的5条 都已经确认保留了 为啥还要再提起？？”。
-    # 对象（晶体、工序、规格、卡住的原因）一样就沿用原来的“先挂着”，不要求新旧原文逐字一样，
+    # 已确认暂挂的同类事项不再重复提起：
+    # 对象（标的、工序、规格、卡住的原因）一样就沿用原来的“先挂着”，不要求新旧原文逐字一样，
     # 也不因为后来群里又提到这块就作废；是不是同一件事由值班台对着原报和新报判断、写进结果。
     identifier = re.compile(rf"(?<![\w-]){re.escape(scope[0])}(?![\w-])", re.IGNORECASE)
 
@@ -847,11 +847,10 @@ async def _related(db: AsyncSession, registry: Any, event: dict[str, Any], event
     return related
 
 
-# 待审单之后同群已记账的同类单据（所有者 12-08 验收发现）：上午问所有者“这几件货是哪几个编号”，
-# 同群下一条消息把编号发全了，读单逐件记了销售；可这道题挂在前一条消息的待审单上，值班台问过就只等所有者回话，
-# 后面的入账没有任何一路回头重核，题目一直挂在“要你处理”里。同一批话分几条发、先缺后补很常见，不只这一家。
+# 待审单之后同群已记账的同类单据：群里常把同一批信息分多条发出，先缺编号被挂起提问，
+# 同群后续消息把编号发全后读单已逐件记账，若不回头重核，前一条的提问会一直挂在“要你处理”里。
 # 这里只列事实（同群、在这条之后、同一类单据、已入账且回读核过），这道题是不是已被它办掉由值班台对着正式记录判断，
-# 代码不按名称、关键词替它下结论（所有者 12-04：防线和猜测分开）。
+# 代码不按名称、关键词替它下结论（防线与语义判断分开）。
 # 回看时长与读单“同群前文”一致：之后这么久里读的消息都把这条当前文看过，更晚的不算同一批话。
 # 群消息时间是北京时间、不带时区，终点不能拿 UTC 当前时刻去截（12-08 上线回读：终点比起点早，一直查不到）。
 LATER_RECORDED_WINDOW = timedelta(hours=36)
@@ -1091,8 +1090,8 @@ async def _dev_relook(db: AsyncSession, task: Task, before: dict[str, Any]) -> s
     2. 挂的开发议题修好上线（_fix_mark）：能重读的先重做一遍，重做读完再交回值班台；不能重读的直接交回。
        “重做读完”认最后结果之后有重做、来源已不在读。重读可能只改了原待审，指纹没变，
        也应当交回。值班台交了新结果以后重做就在结果之前，不会反复交回。
-    来源还在读的一律等回读（同批任一待办已把来源排上）。12-09 所有者追问“同样的苗头为啥不一起修”：
-    原来这三种在领活里各写一段、关掉后重开的又另判一次且只认技术失败，现在都走这里和 _fix_rerun。"""
+    来源还在读的一律等回读（同批任一待办已把来源排上）。为避免不同重审入口漏判，
+    原来散落在领活和重开处的几种判定现统一收口到这里和 _fix_rerun。"""
     if _changed(before, task.event) or task.reopened_after_result:
         return "look"
     result = task.last_result
@@ -1161,7 +1160,7 @@ async def _plan(db: AsyncSession, registry: Any) -> dict[str, Any]:
         if task.awaiting_owner and task.last_ask["meta"].get("notice"):
             noted.append(task)
             continue
-        # 所有者答过的要能办掉（所有者 2026-08-24 原话：“前面的5条 都已经确认保留了 为啥还要再提起？？”）：
+        # 负责人答复过的新回话必须优先办掉，避免重复提起已确认事项：
         # 不管这件是挂着的、交过结果的还是在等回答，只要来了所有者还没被看过的新回话，就排到最前面领。
         # 判断只在这一处，下面各分支不再各查一遍。
         if task.new_replies:
@@ -1218,8 +1217,7 @@ async def _plan(db: AsyncSession, registry: Any) -> dict[str, Any]:
                 repair.append((task, "watch", quote))  # 日子没写上的重新起数
             continue  # 这一次出现已经交过结果：不再领
         if task.awaiting_owner:
-            # 所有者 2026-08-24 原话：“前面的5条 都已经确认保留了 为啥还要再提起？？”。
-            # 等回答的一律等所有者回话，发了新版也不重读（所有者 12-08，#3902）；只有来了新证据才交回值班台重核：
+            # 已在等回话的事项不反复重问，也不随发版重读；只有来了新证据才交回值班台重核：
             # 来源指纹变了（重读出了新结果），或同群后来又入账了同类单据。
             if (not task.native and _changed(store.stored_event(task.rows[0]) or {}, task.event)
                     and not await _rereading(db, task.event)):
@@ -1958,7 +1956,7 @@ def _today() -> str:
 def _checked_wait(task: Task, wait: Any) -> tuple[str, str]:
     """转关注要写的三样：等什么、最晚哪天、有没有等来了也补不平的差。交回等什么和日子。
 
-    为什么：以前写一句“保留原账”就能转关注，150 公斤没入库的货从此没人管（所有者 12-31）。"""
+    为什么：避免随手写一句空泛理由就把未入库等实务差异长期搁置无人跟进。"""
     otherwise = "说不清等什么的不是关注：凭据够就当场办掉，只有人知道的用 ask 问一句，程序办不了的写 dev"
     if not isinstance(wait, Mapping) or not {"for", "until", "gap"} <= set(wait):
         raise ValueError('转关注要带 wait：{"for": 等什么, "until": 最晚哪天（年-月-日）, "gap": 等来了也补不平的差，没有写空}。' + otherwise)
@@ -2081,8 +2079,8 @@ async def finish_task(db: AsyncSession, *, task_id: str, claim_token: str, outco
         basis = (await _hold_basis(db, registry, task, str(related_reply_id) if related_reply_id else None)
                  if outcome == "shelved" else None)
         if outcome == "shelved" and not basis and owner_resolves_todo and task.event.get("standing_hold"):
-            # 这类事项所有者定过“查不到就先挂着”（登记在规则的 duty_standing_hold，如缺快递单号 11-27“不催、不报”），
-            # 照那句原话挂着，不再逐件问（所有者 12-09 批：没出处的“查不到就问”改掉）。
+            # 这类事项按规则登记为查不到就先挂着（duty_standing_hold，如缺快递单号不催不报），
+            # 按该规则挂起，不再逐件追问。
             basis = {"kind": "standing_rule", "owner_quote": str(task.event["standing_hold"])}
         if outcome == "not_needed" and state == "active" and not handed_over:
             raise ValueError("来源还开着，不能按“已不需要”结束")
@@ -2310,7 +2308,7 @@ async def mark_fixed(db: AsyncSession, *, task_key: str, issue: Any, commit: Any
     """本机交开发议题任务报：这件挂的开发议题关了，修复提交已在正式站上线（议题不修了关掉的没有提交）。
 
     记一条“修好了”的进度；任务板只在这之后再看这件一次（能重读的自动重做，别的交回值班台），
-    不再按“发了新版”重跑（所有者 12-08，#3902）。同一议题对同一次交开发只记一次。"""
+    不再按“发了新版”重跑。同一议题对同一次交开发只记一次。"""
     _ = db
     key = str(task_key or "").strip()
     try:
@@ -2340,7 +2338,7 @@ async def mark_fixed(db: AsyncSession, *, task_key: str, issue: Any, commit: Any
 async def escalate_handoff(db: AsyncSession, *, task_key: str, question: str,
                            suggestions: list[str] | None = None) -> dict[str, Any]:
     """修复工修不好（第 2 级没过检查或回放）：在那件交开发的待办下问本企业管理员一句、附 2～3 个办法，
-    进他的“要你处理”；不转开发者（所有者 12-06）。管理员回话后值班台照常领回去办。"""
+    进他的“要你处理”；不转开发者。管理员回话后值班台照常领回去办。"""
 
     key = str(task_key or "")
     rows = await store.read_todos([key])

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 // 一个连接器的页：没接时从上到下照着做完就通；接上以后先看通不通、收哪些群，教程收在“换”的后面。
 import { computed, ref } from 'vue'
-import { Badge, Button, Select, Switch, TabButtons } from 'frappe-ui'
+import { Badge, Button, Select, TabButtons } from 'frappe-ui'
 import { tagTheme } from '@/components/ui/tagMeaning'
 import { desktopNotificationBridge } from '@bizhub-shared/pwaNotifications'
 import { snapshotDateTime } from '@bizhub-shared/snapshotFreshness'
-import { chooseKeyModel, setConnectorSwitch } from '../../api'
+import { chooseKeyModel } from '../../api'
 import { actorDisplayName } from '../../utils/businessText'
 import UiCard from '../ui/UiCard.vue'
 import UiFold from '../ui/UiFold.vue'
@@ -57,8 +57,6 @@ const models = computed(() => (props.item.key?.state === 'saved' && props.item.c
 function chooseModel(wanted: string) {
   void run('model', async () => (await chooseKeyModel(about.value.key, wanted)).message)
 }
-
-const toggle = (key: string, enabled: boolean) => run(key, async () => { await setConnectorSwitch({ key, enabled }); return enabled ? '打开了' : '关掉了' })
 </script>
 
 <template>
@@ -77,10 +75,6 @@ const toggle = (key: string, enabled: boolean) => run(key, async () => { await s
           <dd>{{ about.cost.t }} <Button v-if="about.cost.link" variant="ghost" size="xs" :href="about.cost.link[1]" icon-right="lucide-arrow-right">{{ about.cost.link[0] }}</Button></dd>
         </template>
       </dl>
-      <label v-for="one in row?.toggles" :key="one.key" class="connector__toggle">
-        <span>{{ one.label }}</span>
-        <Switch :model-value="one.enabled" :disabled="readOnly || Boolean(busy)" :aria-label="one.label" @update:model-value="toggle(one.key, $event)" />
-      </label>
       <div v-if="canTry || canStop || (item.state === 'off' && canEdit) || (linked && canFill && walk.length && !about.built_in)" class="connector__acts">
         <Button v-if="canTry" variant="outline" size="md" :disabled="Boolean(busy)" @click="tryIt">{{ busy === 'try' ? '正在试…' : about.key === 'popup' ? '弹一条试试' : '试一下' }}</Button>
         <Button v-if="canTry && about.bank" variant="outline" size="md" :disabled="Boolean(busy)" @click="setup.pullBank">{{ about.bank }}</Button>
@@ -124,7 +118,6 @@ const toggle = (key: string, enabled: boolean) => run(key, async () => { await s
 .connector__facts { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: var(--ds-space-2) var(--ds-space-3); margin: 0; font-size: var(--ds-fs-caption); line-height: 1.6; }
 .connector__facts dt { color: var(--ds-muted); }
 .connector__facts dd { margin: 0; overflow-wrap: anywhere; }
-.connector__toggle { display: flex; align-items: center; justify-content: space-between; gap: var(--ds-space-3); margin-top: var(--ds-space-3); padding-top: var(--ds-space-3); border-top: 1px solid var(--ds-line); font-size: var(--ds-fs-body); }
 .connector__acts { display: flex; flex-wrap: wrap; gap: var(--ds-space-2); margin-top: var(--ds-space-4); }
 .connector__said { margin: var(--ds-space-3) 0; color: var(--ds-secondary); font-size: var(--ds-fs-caption); line-height: 1.6; overflow-wrap: anywhere; }
 .connector__said:first-child { margin-top: 0; }

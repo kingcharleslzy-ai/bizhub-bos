@@ -1,6 +1,6 @@
 import { tagCategoryKey, type TagMeaningName } from '@bizhub-shared/businessIcons'
 
-// 小标签颜色只有一套含义，全站通用（所有者 2026-11-12）。页面只报“这是哪种意思”，
+// 小标签颜色只有一套含义，全站通用。页面只报“这是哪种意思”，
 // 颜色在这里一处决定；不在页面里按状态挑颜色。
 //   plan   蓝   计划、安排、进行中
 //   done   绿   办成了、对上了、结清了

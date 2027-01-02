@@ -298,11 +298,6 @@
       },
       {
         "entrypoint": "backend.modules.platform.operations.public:job_factory",
-        "job_id": "operations_scheduled_brief_loop",
-        "runtime_ref": "create_task|backend/modules/platform/operations/clawbot_supervisor_service.py|_scheduled_brief_loop()"
-      },
-      {
-        "entrypoint": "backend.modules.platform.operations.public:job_factory",
         "job_id": "operations_stop_event_wait",
         "runtime_ref": "create_task|scripts/run_clawbot_supervisor_bot.py|stop_event.wait()"
       },
@@ -344,6 +339,31 @@
       {
         "method": "GET",
         "path": "/api/dashboard/work-queue",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "GET",
+        "path": "/api/internal/outbound/status",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/internal/outbound/build",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/internal/outbound/send",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/internal/outbound/snapshot",
+        "surface_id": "management_api"
+      },
+      {
+        "method": "POST",
+        "path": "/api/internal/outbound/pair-bind",
         "surface_id": "management_api"
       },
       {
@@ -484,12 +504,6 @@
       {
         "method": "GET",
         "path": "/api/supervisor/wechat/events",
-        "surface_id": "management_api"
-      },
-      {
-        "effect": "read",
-        "method": "POST",
-        "path": "/api/ops/client-performance",
         "surface_id": "management_api"
       },
       {

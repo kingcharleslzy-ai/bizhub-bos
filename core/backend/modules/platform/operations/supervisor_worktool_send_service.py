@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
-from backend.modules.platform.operations.clawbot_supervisor_brief_state import local_now
+from backend.modules.platform.operations.ops_health_contract import BUSINESS_TZ
 from backend.modules.platform.operations.supervisor_wechat_event_service import safe_record_wechat_event, safe_update_wechat_event
 from backend.modules.platform.source_ingress.public import (
     WorktoolBridgeError,
@@ -31,6 +32,7 @@ def worktool_failure_status(exc: Exception) -> str:
 async def send_and_record_worktool_text(
     *,
     recipient_name: str,
+    wechat_title: str | None = None,
     text: str,
     event_type: str,
     source: str,
@@ -39,6 +41,7 @@ async def send_and_record_worktool_text(
     meta: dict[str, Any] | None = None,
     idempotency_key: str | None = None,
     recorded: str | None = None,
+    allow_unrecorded: bool = False,
 ) -> list[str]:
     """``recorded``：往来记录里改记这一句。正文带一次性链接时用，员工也看得到往来记录；没记上就不发，免得下一轮查不到又发一遍。"""
     event_id = await safe_record_wechat_event(
@@ -53,11 +56,12 @@ async def send_and_record_worktool_text(
         meta=meta,
         idempotency_key=idempotency_key,
     )
-    if recorded and not event_id:
+    if recorded and not event_id and not allow_unrecorded:
         raise WorktoolBridgeError("往来记录没写进去，先不发")
     try:
         result = await send_worktool_text_to_recipient(
             recipient_name=recipient_name,
+            wechat_title=wechat_title,
             content=text,
             event_type=event_type,
             meta={"source": source, "event_type": event_type, "idempotency_key": idempotency_key},
@@ -73,7 +77,7 @@ async def send_and_record_worktool_text(
     await safe_update_wechat_event(
         event_id,
         status="sent",
-        sent_at=local_now(),
+        sent_at=datetime.now(BUSINESS_TZ),
         external_message_ids=[message_id] if message_id else [],
     )
     return [message_id] if message_id else []

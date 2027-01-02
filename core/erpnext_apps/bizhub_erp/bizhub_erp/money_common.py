@@ -130,7 +130,7 @@ def _ticket_bills(request: dict, party: str, amount: float) -> dict:
 	"""收款冲它付的那张税票：``original`` 写了票号的就是那几张；没说付哪张的，看哪张还没收完的票正好是这个数，或连着几张加起来正好，
 	只有一种凑法才认，收过的票（收款备注里写着付的是它）不再凑。作废的、全额红冲的票不算；部分红冲的实付不是票面数，点了票号才认。挂到那几张票开的销售单上，每张不超过票上挂的数和还欠的数，剩下的照旧按先后。
 	说了好几张、有一张对不上的停下来问：不停，那一张的钱会悄悄冲到别的老单上。
-	为什么（所有者 12-28“行，改”）：月结客户每笔钱都对得上一两张票，按发货先后往后冲，早付清的反而显示逾期。"""
+	为什么：月结客户每笔钱都对得上一两张票，若只按发货先后往后冲，早付清的反而显示逾期。"""
 	if request.get("original_message") or not (said := str(request.get("original") or "").strip()) and not request.get("auto_allocate"):
 		return {}
 	numbers = [number.strip() for number in re.split("[、,，]", said) if number.strip()]
@@ -217,7 +217,7 @@ class AllocationReminder:
 	@property
 	def paid_in_full_again(self):
 		"""付的正好是某张采购单的整张金额，付完那张单不欠了，这笔却还有余款：那张单先前抵过一截，多半是付全款时忘了扣定金
-		（12-28 查出一笔，五个多月没人知道）。没票、票没到的预付没有这样的单，不算（所有者 12-28“只有真正多付了才需要提醒”）。"""
+		（防止重复付全款长期未被发现）。没票、票没到的预付没有这样的单，不算（仅真正多付时才提醒）。"""
 		return not frappe.db.exists("ToDo", {"bizhub_todo_key": OVERPAID + self.name}) and any(row.reference_doctype == "Purchase Invoice" and flt(row.total_amount, 2) == flt(self.received_amount, 2)
 			and flt(frappe.db.get_value("Purchase Invoice", row.reference_name, "outstanding_amount"), 2) <= 0 for row in self.references)
 
@@ -897,7 +897,7 @@ def has_original(name) -> bool:
 
 def _late_original(request, old) -> list:
 	"""票已在账上，后到的那份原件补挂上去；已经挂着照片或 PDF 的不再加，不管哪儿来的、叫什么名字。
-	为什么：一件事可以有几个来源，账上只记一份（所有者 12-27）；“包括原件啥的都只留一份就行”（所有者 12-30）。原先只认打了标签、名字带票号的，别处来的会再挂一份。"""
+	为什么：同一件事可能有多个来源，但账上单据与原件附件都只留一份。原先只认打了标签、名字带票号的，别处来的会再挂一份。"""
 	if not request.get("attachments") or has_original(old.name):
 		return []
 	return [{"op": "attach", "doctype": "VAT Invoice", "name": old.name, "attachments": request["attachments"]}]

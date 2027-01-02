@@ -382,8 +382,8 @@ def _routed_model_config(model_id: str | None, effort: str | None) -> BotModelCo
     )
 
 
-# ---------------------------------------------------------------- 老板、管理员本人换模型（12-13 拍板）
-# 所有者原话见 owner-decisions 第十一节“总管聊天框支持切换模型与思考档”：只给老板和管理员本人，
+# ---------------------------------------------------------------- 老板、管理员本人换模型
+# 总管聊天框支持切换模型与思考档，但只给老板和管理员本人使用：
 # 前端只传设备间选项编号和这个模型合法的思考档，不传模型名、地址、钥匙；从下一问生效，不突破按量每天 5 美元上限。
 # 为什么不放给别人：只读号、电视号、录单员换模型等于绕开设备间主备和花费上限（#4164 防线）。
 # 按量付费的型号不进可选单：它只做主通道报错时的应急兜底，受每天上限管，不能当主力随手点。
@@ -1042,8 +1042,7 @@ async def can_preview_target(ctx: BotTurnContext, tool: str, doctype: str, name:
 def _is_admin_own_session(ctx: BotTurnContext) -> bool:
     """老板或管理员本人登录的非只读会话。大屏只读号、企微群问答、员工账号都不算。
 
-    受控只读直查、读消息和日报原文的页面来源共用这一条线（所有者 12-11「只对老板/管理员本人账号开放」、
-    12-12 晚读消息原文的页面跟这条走）。
+    受控只读直查、读消息和日报原文的页面来源共用这一条线（仅对老板/管理员本人账号开放）。
     """
     from backend.modules.platform.agent_runtime.public import is_admin_own_session
 
@@ -2467,7 +2466,8 @@ async def _invoke_read_view_data(ctx: BotTurnContext, *, view_id: str, source_id
         return reply("rejected", message="没有这个页面，或当前登录人看不到它；view_id 只能取可见业务页面目录里的。")
     sources = [item for item in view.get("sources") or () if isinstance(item, Mapping)]
     if not sources:
-        return reply("no_sources", view_id=view_id, message=f"「{view.get('title')}」还没登记取数来源，请改用报表或单据工具查。")
+        reason = str(view.get("no_sources_reason") or "").strip()
+        return reply("no_sources", view_id=view_id, message=reason or f"「{view.get('title')}」还没登记取数来源，请改用报表或单据工具查。")
     if not source_id:
         return reply("ok", view_id=view_id, title=view.get("title"), sources=[
             {key: item.get(key) for key in ("id", "title", "report_name", "doctype", "params") if item.get(key)} for item in sources
@@ -2692,7 +2692,7 @@ def _card_source(ctx: BotTurnContext, stored: Mapping[str, Any]) -> tuple[dict[s
     return source, open_view
 
 
-# 汇总格只放一个数或一小段字。为什么：第一期实拍里模型把一串炉号塞进汇总格，大号字折成好几行、边栏里很挤；
+# 汇总格只放一个数或一小段字。为什么：避免模型把一串编号塞进汇总格导致大号字折成多行、撑挤边栏；
 # 一串编号该出小表格卡。只看长度，不猜内容。
 METRIC_VALUE_MAX_CHARS = 24
 
@@ -2989,6 +2989,12 @@ def _check_spoken_amounts(model: Any, ctx: BotTurnContext) -> None:
 
     respond = model.aresponse_stream
 
+    def _is_assistant_text(chunk: Any) -> bool:
+        # 只拦助手正文块：Agno 的 tool_call_completed 也带 content（如 "... completed in 0.0851s."），
+        # 不筛事件类型会把工具耗时小数当成正文金额误退回，在答复里冒出无出处小数。
+        return (isinstance(chunk, ModelResponse) and bool(chunk.content)
+                and getattr(chunk, "event", None) == ModelResponseEvent.assistant_response.value)
+
     async def aresponse_stream(messages: list[Any], **kwargs: Any) -> AsyncIterator[Any]:
         while True:
             held: list[Any] = []
@@ -2997,11 +3003,11 @@ def _check_spoken_amounts(model: Any, ctx: BotTurnContext) -> None:
                     if getattr(chunk, "event", None) == ModelResponseEvent.tool_call_started.value:
                         while held:  # 后面还要查账的，这段只是过场话
                             yield held.pop(0)
-                    if held or ctx.erp_results and isinstance(chunk, ModelResponse) and chunk.content:
+                    if held or (ctx.erp_results and _is_assistant_text(chunk)):
                         held.append(chunk)
                     else:
                         yield chunk
-            said = "".join(str(chunk.content or "") for chunk in held if isinstance(chunk, ModelResponse))
+            said = "".join(str(chunk.content or "") for chunk in held if _is_assistant_text(chunk))
             wrong = [] if ctx.final_answer or ctx.confirm_cards else _text_card_mismatch(ctx, said, ctx.staged_cards)
             if not wrong or ctx.answer_retried:
                 break
@@ -3655,7 +3661,8 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
         - ``frappe.client.get_list``：分组求和/计数（args 传 doctype、fields 如 ``["customer", {"SUM": "grand_total", "as": "total"}, {"COUNT": "name", "as": "cnt"}]``、filters、group_by、order_by、limit_page_length）。
           明细行：查父单时 fields 里写 `` `tabSales Invoice Item`.item_code `` 这类子表栏，一次带出表头和明细；或 doctype 传子表、另传 ``parent`` 为父单据类型。
         - ``frappe.desk.query_report.run``：运行 ERPNext 官方/扩展报表（不熟报表先调 ``erp_get_report_meta`` 看清 filters 再传；默认优先走预生成缓存，禁止按单个炉号/客户循环重跑同一慢报表）。
-        - ``frappe.desk.query_report.get_script``、``frappe.client.get_count``、``frappe.client.get_value``；其他方法一律拒放。
+        - ``frappe.desk.query_report.get_script``、``frappe.client.get_count``、``frappe.client.get_value``；
+        - ``bizhub_erp.customize.read_messages``：查主动发消息现值（谁在收、几点发、开没开；仅限有系统设置权限的本人账号）。其他方法一律拒放。
         """
         args = _parse_json_arg(args_json, expected_type=dict, field_name="args_json")
         method = str(method or "").strip()
@@ -3823,17 +3830,17 @@ def build_agno_tools(tool_surface: Sequence[str], turn_ctx: BotTurnContext) -> l
 
     from backend.modules.platform.operations.public import catalog_hint
 
-    preview_customize_card.__doc__ = f"""改“定制”里的东西：账本怎么管的开关、左边菜单、写给助手的规矩、加一位或改一位助手。读官方现值，出改前改后的确认卡，绝不直接改。
+    preview_customize_card.__doc__ = f"""改“定制”里的东西：账本开关、左边菜单、写给助手的规矩、主动发消息、加一位或改一位助手。读官方现值，出改前改后的确认卡，绝不直接改。
 
         - 要在送货单上印公司名、地址、电话，出 letterhead 那张；账上和他说过的先填上，缺哪样问哪样。
-        - 用户说“库存不够也让出库”“没有订单也能发货”“把采购藏起来”“以后送货单没写单价先问我”“加一个财务总管”这类话，用这个，不要用 preview_business_edit_card。
+        - 用户说“库存不够也让出库”“把采购藏起来”“以后送货单没写单价先问我”“加一个财务总管”或改主动发消息时间、收件人、开关、问答权时用这个，不用 preview_business_edit_card。
         - 只有“老王就是王氏五金”这种说某个客户、供方、货品另有叫法的，不写成规矩：先查清是哪一个，再用 preview_business_edit_card 给它加别名。
         - 加助手直接出卡，不先反问：没说的栏照“现成的”或默认填，本人在卡上看了再定。
         - changes_json 是一串改动，按顺序存，最多 6 步。开关写 [{{"item": "allow_negative_stock", "value": "开"}}]。
         - 一张单一条的写 {{"item": "键", "action": "create|update|delete", "record": "单号，新建不填", "fields": {{"栏": 值}}}}。
         - 以前出过的卡换一轮、刷新页面就作废了。同一件事本人又说一遍，就照样再出一张，不要叫人去找上面那张。
         - advice：平时留空。只有卡上看不出、要他当心的才写一句。
-        - 不在下面清单里的改不了，照实说；有事发邮件提醒现在没有（接邮箱只是收单子），直说，不出规矩卡；不替用户收钥匙、密码。
+        - 不在下面清单里的改不了，照实说；有事发邮件提醒这一版还没接（接邮箱只是收单子），直说，不出规矩卡；不替用户收钥匙、密码。
         能改的：
 {catalog_hint()}"""
 
@@ -4552,6 +4559,17 @@ def _raise_if_agno_run_failed(out: Any) -> None:
         raise RuntimeError(detail)
 
 
+_WECHAT_READONLY_CHANNEL_RULE = (
+    "### 当前是微信问答（只读通道，只能查账回答，不能改设置、不能记账、不能加人）\n"
+    "- 凡是要改系统设置、改主动发消息（早报、晚报、考勤条、异常、税局链接、来信的时间/开关/收件人/谁能问总管）或新加微信收件人，都不能在微信里办，严禁说“已改好”“已加上”。\n"
+    "- 改主动发消息设置：老实说微信里改不了，请对方在网页上打开“定制 → 助手 → 总管 → 主动发消息”去改，或在网页右边直接问总管。\n"
+    "- 新加微信收件人：老实说微信里加不了，请对方在网页上打开“定制 → 助手 → 总管 → 主动发消息 → 加一个人”（需本人扫码、发配对码、平板改备注试发），或在网页右边问总管带你打开。"
+)
+_WECHAT_NO_LOGIN_MESSAGES_RULE = (
+    "- 查主动发消息谁在收、几点发：这里看不了，请对方在网页上打开“定制 → 助手 → 总管 → 主动发消息”，或者在网页右边问总管。"
+)
+
+
 async def run_supervisor_team_reply(
     prompt: str,
     *,
@@ -4576,6 +4594,7 @@ async def run_supervisor_team_reply(
         "permissions": ["alerts.read"],
     }
     site_text, enterprise_rules = await _company_context(readonly_claims, leader_spec.name_zh)
+    wechat_rule = _WECHAT_READONLY_CHANNEL_RULE if readonly_claims.get("erpnext_user") else f"{_WECHAT_READONLY_CHANNEL_RULE}\n{_WECHAT_NO_LOGIN_MESSAGES_RULE}"
     resolved_user = resolve_user_id({"sub": user_id})
     resolved_session = str(session_id or "").strip() or f"wechat:{resolved_user}:{uuid.uuid4().hex[:12]}"
     session_db = open_team_db()
@@ -4587,7 +4606,7 @@ async def run_supervisor_team_reply(
         session_db=session_db,
         catalog=active_catalog,
         site_context=site_text,
-        enterprise_rules=enterprise_rules,
+        enterprise_rules=(*enterprise_rules, wechat_rule),
         custom_glossary=session_glossary,
     )
     summary_text = clean_prompt[:24] + ("…" if len(clean_prompt) > 24 else "")
@@ -4604,13 +4623,13 @@ async def run_supervisor_team_reply(
 async def run_readonly_agno_agent(
     prompt: str,
     *,
-    agent_id: str = "director-brief",
-    agent_label: str = "控制室总监简报",
+    agent_id: str = "supervisor",
+    agent_label: str = "总管",
     instructions: str = "",
     include_erp_tools: bool = True,
     db: Any = None,
 ) -> dict[str, Any]:
-    """后台只读单 Agent（大屏控制室简报、早报筛选等）：绑定设备间主备路由、6 个只读 ERP 工具与用量回写。"""
+    """后台只读单 Agent（早报筛选等）：绑定设备间主备路由、6 个只读 ERP 工具与用量回写。"""
     from agno.agent import Agent
 
     clean_prompt = str(prompt or "").strip()

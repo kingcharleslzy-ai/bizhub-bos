@@ -92,8 +92,6 @@ description: 设计或审查 BizHub BOS 企业台账、生产队列、经营看�
 
 ### 图片、键盘和手机
 
-手机设计和施工先读项目唯一正本 [客户端设计规矩 · 手机](../../docs/current-contracts/frontend-design-system.md#手机)，按其中的生产与商贸分栏、悬浮控件、单层抽屉、确认回读和降级要求实看。
-
 列表只取图片数量或已有索引。卡片首次展开再懒加载 72×72 像素缩略图。
 给缩略图预留固定空间，点图打开获准原图，关闭后回到原卡；无图和加载失败分别显示。
 一行内把名称与辅助动作分成清楚的触控区。纯图标有名称、提示及键盘焦点。
@@ -117,4 +115,4 @@ description: 设计或审查 BizHub BOS 企业台账、生产队列、经营看�
 | 交付证据 | 实际页面、身份、期间、原单和点开结果 |
 
 实看时使用[交互审查清单](references/interaction-review.md)逐项走查。
-正式单据、权限与写入路径按[操作手册](../../docs/generic-bos-kit/operations.md)核对。
+正式单据、权限与写入路径按[操作手册](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/v0.12.1/plugins/bizhub-core/docs/generic-bos-kit/operations.md)核对。

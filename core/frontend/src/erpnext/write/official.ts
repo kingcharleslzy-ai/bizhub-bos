@@ -13,7 +13,7 @@ export interface OfficialStep {
    * menu：左边菜单的一层，name 是哪份菜单，values 是 { layer, items }，整份交给官方菜单的保存口。
    * rules：写给助手的规矩，values 是 { rules }（一行一条），只换规矩那一块，不碰同一栏里自动生成的公司地图。
    */
-  op: 'create' | 'update' | 'delete' | 'rename' | 'menu' | 'rules' | 'vat'
+  op: 'create' | 'update' | 'delete' | 'rename' | 'menu' | 'rules' | 'vat' | 'messages'
   doctype: string
   name: string
   /** 出这一步时单据的改动时间 */
@@ -36,11 +36,40 @@ export const RULES_METHOD = 'bizhub_erp.customize.read_rules'
 export interface RuleLines { rules: string[]; modified: string }
 export const readRules = () => frappeRequest<RuleLines>({ url: `/api/method/${RULES_METHOD}`, method: 'GET', params: {} })
 
+export const MESSAGES_METHOD = 'bizhub_erp.customize.read_messages'
+export interface OutboundTo { user: string; companies: string[]; name?: string; invalid?: boolean; condition?: string; all_companies?: boolean }
+export interface OutboundLastSent { at: string; text: string; to: OutboundTo[] }
+export interface OutboundKind {
+  key: string; name: string; about: string; enabled: boolean
+  when: { text: string; time: string }; by_company: boolean; to: OutboundTo[]; last: OutboundLastSent | null
+}
+export interface OutboundPerson { user: string; name: string; via: { channel: string; ok: boolean }[]; can_ask: boolean }
+export interface OutboundChannelInfo { channel: string; name: string }
+export interface OutboundMessages {
+  kinds: OutboundKind[]; people: OutboundPerson[]; companies: { id: string; name: string }[]
+  channels: OutboundChannelInfo[]; me: string; problems: string[]; modified: Record<string, string>
+}
+export const readMessages = () => frappeRequest<OutboundMessages>({ url: `/api/method/${MESSAGES_METHOD}`, method: 'GET', params: {} })
+
+function projectMessages(doc: OutboundMessages, sample: Values): Doc {
+  const out: Doc = { name: 'messages', modified: JSON.stringify(doc.modified || {}) }
+  if (Array.isArray(sample.kinds)) out.kinds = (sample.kinds as Values[]).map((p) => {
+    const c = doc.kinds.find(k => k.key === p.key)
+    const to = (c?.to || []).map(r => (!r.companies?.length && !r.invalid ? { ...r, all_companies: true } : r))
+    return { key: p.key, ...('enabled' in p ? { enabled: Boolean(c?.enabled) } : {}), ...('time' in p ? { time: c?.when?.time || '' } : {}), ...('to' in p ? { to } : {}) }
+  })
+  if (Array.isArray(sample.people)) out.people = (sample.people as Values[]).map((p) => ({
+    user: p.user, ...('can_ask' in p ? { can_ask: Boolean(doc.people.find(x => x.user === p.user)?.can_ask) } : {}),
+  }))
+  return out
+}
+
 const read = (step: OfficialStep): Promise<Doc> => {
   if (step.op === 'menu') {
     return readMenuLayer(step.name, step.values.layer).then(({ items, modified }) => ({ name: step.name, modified, layer: step.values.layer, items }))
   }
   if (step.op === 'vat') return vatPlan(step.name).then(plan => ({ name: step.name, ...plan }))
+  if (step.op === 'messages') return readMessages().then(found => projectMessages(found, Object.keys(step.before).length ? step.before : step.values))
   return step.op === 'rules' ? readRules().then(found => ({ name: step.name, ...found }))
     : call<Doc>('frappe.client.get', { doctype: step.doctype, name: step.name })
 }
@@ -63,7 +92,7 @@ export function saveError(error: unknown) {
   const text = type === 'TimestampMismatchError' ? STALE
     : type === 'DuplicateEntryError' ? '这个名字已经有了，换一个再存。'
     : status === 404 ? '这一条已经不在了，没有保存。'
-    : type === 'PermissionError' || status === 403 ? '您的账号没有改这一项的权限，没有保存。'
+    : type === 'PermissionError' || status === 403 ? refusalText(error) || '您的账号没有改这一项的权限，没有保存。'
       : (!status || status >= 500) ? '没连上账本，请再试一次。' : refusalText(error) || '没保存成功，请再试一次。'
   return Object.assign(new Error(text), { status })
 }
@@ -104,6 +133,22 @@ export async function saveOfficial(steps: OfficialStep[]): Promise<OfficialStep[
       if (step.op === 'rules') {
         await call('bizhub_erp.customize.save_rules', { rules: values.rules, modified: step.modified })
         undo.unshift({ ...step, values: step.before, before: values })
+        continue
+      }
+      if (step.op === 'messages') {
+        const withAll = (target: unknown, ref: unknown) => (Array.isArray(target) && Array.isArray(ref)
+          ? (target as Values[]).map((tk) => {
+            const rk = (ref as Values[]).find((k) => k.key === tk.key)
+            if (!Array.isArray(tk.to) || !Array.isArray(rk?.to)) return tk
+            return { ...tk, to: (tk.to as OutboundTo[]).map((row) => (!row.companies?.length && !row.invalid
+              && (rk.to as OutboundTo[]).find((r) => r.user === row.user)?.companies?.length ? { ...row, all_companies: true } : row)) }
+          }) : target)
+        const nextKinds = withAll(values.kinds, step.before.kinds)
+        const after = await call<OutboundMessages>('bizhub_erp.customize.save_messages',
+          { ...values, ...(nextKinds !== undefined ? { kinds: nextKinds } : {}), modified: step.modified })
+        const beforeKinds = withAll(step.before.kinds, values.kinds)
+        undo.unshift({ ...step, modified: JSON.stringify(after.modified || {}),
+          values: { ...step.before, ...(beforeKinds !== undefined ? { kinds: beforeKinds } : {}) }, before: values })
         continue
       }
       const doc = step.op === 'create'

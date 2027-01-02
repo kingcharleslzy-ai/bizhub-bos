@@ -518,7 +518,7 @@ def row_subject_zh(
             if isinstance(value, list):
                 numbers = [str(item) for item in value if _identity_text(item)]
                 if numbers:
-                    # 列表身份用登记的字段中文名领起（如“炉号 67、70”），通用层不写业务量词。
+                    # 列表身份用登记的字段中文名领起（如“工位号 01、02”），通用层不写业务量词。
                     label = review_field_labels(record_type).get(name, "")
                     parts.append(f"{label} {'、'.join(numbers)}".strip())
                     continue

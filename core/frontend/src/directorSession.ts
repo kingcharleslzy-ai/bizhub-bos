@@ -11,7 +11,7 @@ import { BEIJING_TIME_ZONE, parseServerTime } from '@bizhub-shared/snapshotFresh
 export const DOCK_STORAGE_PREFIX = 'bizhub_director_dock:'
 
 // 总管出的“请所有者确认”卡片：只展示要提交的内容；所有者本人点确认后，改账拿卡上的 request 用当前登录身份
-// 直接调站内确认口（和籽晶完结同一个），待办处理调现有待办入口。
+// 直接调站内确认口（与业务卡片直提共用），待办处理调现有待办入口。
 export type ConfirmChange = { field: string; label: string; before?: unknown; after: unknown; more?: boolean }
 export type ConfirmCard = {
   card_version: 1
@@ -189,6 +189,7 @@ export function directorCards(
       } catch (reason) {
         if (!current()) return
         const { status, message, undo } = reason as { status?: number; message: string; undo?: OfficialStep[] }
+        if (status === 417) void refresh().catch(() => {})
         // 几步里断在中间：前面存进去的如实说，给“撤回”，不让人再点一次把前面的重复存一遍。
         updateConfirm(id, undo?.length ? { state: 'partial', undo, message: `前 ${undo.length} 步存好了，后面没存成：${message}` }
           : status && status < 500 ? { state: status === 403 ? 'forbidden' : status === 417 || status === 404 ? 'stale' : 'failed', message }

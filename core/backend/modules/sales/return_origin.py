@@ -37,7 +37,7 @@ def _number(value):
 
 
 def _origin_evidence(row, *, crystal_id, customer_shipment_no, original_weight, po_number, shipment_number):
-    # 所有者 2026-11-27 原话：“只看编号，不看重量”。重量只记数、对账，不参与认原发货。
+    # 认原发货只看编号、不看重量。重量只记数、对账，不参与认原发货。
     # 来件写的原发重量和这一行不一样，只摆出 weight_matches 和一句备注，不因此不认。
     if not (crystal_id or customer_shipment_no):
         return {}
@@ -69,7 +69,7 @@ async def read_origins(ledger, *, customer, item_codes, stock_unit, before, need
                        customer_shipment_no=None, original_weight=None, po_number=None, shipment_number=None,
                        physical=True, posted_before=None, weight_tolerance_g=None):
     """Return every viable physical source and its exact native links, with the latest displayed first."""
-    evidence = bool(crystal_id or customer_shipment_no)  # 所有者 2026-11-27 原话：“只看编号，不看重量”
+    evidence = bool(crystal_id or customer_shipment_no)  # 认原发货只看编号，不看重量
     if not customer or not before or (not item_codes and not evidence):
         return []
     if reference is not None and (not isinstance(reference, Mapping)

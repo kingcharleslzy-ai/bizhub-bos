@@ -320,7 +320,7 @@ const messageItem = ref('')
 const failed = ref(false)
 const replyBox = ref<InstanceType<typeof Textarea> | null>(null)
 let lastCompositionEndAt: number | null = null
-// 待办详情做减法（所有者 12-10 拍板 #2）：不再常驻大输入框。点“自己写一句”或需要写原因的快捷按钮（转为关注、结案）才就地展开多行输入框。
+// 待办详情保持简洁：不再常驻大输入框。点“自己写一句”或需要写原因的快捷按钮（转为关注、结案）才就地展开多行输入框。
 type ComposeMode = 'reply' | 'watch' | 'close'
 const composeMode = ref<ComposeMode | null>(null)
 function resizeReplyBox() {

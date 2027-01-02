@@ -97,7 +97,7 @@ def task_links(doc, items, waybill, source):
     return "".join("<br>" + line for line in links)
 
 
-# 退货不另要复称（所有者 12-08：“只要退货的信息在群里就证明实物退货重量没问题了”）。群里的退货消息记成挂原发货行的
+# 退货不另要复称（群内退货单据已确认实物退货重量）。群里的退货消息记成挂原发货行的
 # 退货发货单，实物和重量就按它算；退货案只是把同一件退货的来件串起来，收货、回库、关案都看退货发货单（见 _received）。
 # 为什么：退货案原先自己记一套“待复称 → 已复称”，读单记退货发货单是另一条路，两边不联动，货早退回、关注还挂着。
 _RECEIVABLE = {"reported", "accepted", "in_transit", "received_pending_weigh", "weighed"}

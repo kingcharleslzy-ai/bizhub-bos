@@ -1,4 +1,4 @@
-// 全站唯一的总管（事项 #97 第 2 步，所有者 12-10 拍板）：电脑右侧边栏和手机“问”页共用这一份状态。
+// 全站唯一的总管状态：电脑右侧边栏和手机“问”页共用这一份状态。
 // - 对话：登录后读服务端按账号存的那一条对话（电脑、手机是同一条），流式问答走官方 AG-UI 客户端（api/bots.ts）。
 // - 思考和查账进度按回复保存在内存里，浏览器只记显示偏好。
 // - 改账确认卡：后端发来的卡片直接用现有 DirectorConfirmCard 和它的提交逻辑（directorSession.directorCards），不另写一套。
@@ -120,7 +120,7 @@ function setDisplayMode(mode: string) {
   writeLocal(DISPLAY_KEY, mode)
 }
 
-// ---- 老板、管理员本人换模型（12-13 拍板，owner-decisions 第十一节） ----
+// ---- 老板、管理员本人换模型 ----
 // 目录里带了可选单才出控件（后端只给老板、管理员本人发）。页面只传选项编号和这个模型合法的思考档，从下一问生效；
 // 这条对话记住所选，点“新会话”回到设备间默认。
 export type ModelEffort = { key: string; label: string }
@@ -659,7 +659,7 @@ async function send(text: string) {
       messages.value.push({
         key: newDockId('card'), role: 'assistant', content: '',
         confirm: { action_id: value.action_id,
-          card: { ...value.card!, can_confirm: Boolean(value.card!.can_confirm && pageWrite.value) },
+          card: { ...value.card!, can_confirm: Boolean(value.card!.can_confirm && (value.card!.kind === 'customize' || pageWrite.value)) },
           state: 'pending' },
       })
     },

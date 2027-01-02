@@ -64,5 +64,11 @@
   "name": "BizHub 所有者",
   "role_name": "BizHub 所有者",
   "desk_access": 1
+ },
+ {
+  "doctype": "Role",
+  "name": "BizHub 问总管",
+  "role_name": "BizHub 问总管",
+  "desk_access": 0
  }
 ]

@@ -19,6 +19,8 @@ const { about, canFill, cannotFill, way, server, fields, fill, busy, said, regis
       <div>
         <b>{{ step.t }}</b>
         <p v-if="step.d">{{ step.d }}</p>
+        <img v-if="step.qr" class="steps__qr" :src="step.qr" alt="加好友的码" />
+        <slot v-if="step.slot" :name="step.slot" />
         <Button v-if="step.link" variant="ghost" size="xs" :href="step.link[1]" icon-right="lucide-arrow-right">{{ step.link[0] }}</Button>
         <Button v-if="step.go" variant="ghost" size="xs" :route="step.go[1]" icon-right="lucide-arrow-right">{{ step.go[0] }}</Button>
         <CopyText v-if="step.copy" :text="step.copy" />
@@ -39,8 +41,9 @@ const { about, canFill, cannotFill, way, server, fields, fill, busy, said, regis
 .steps { display: grid; gap: var(--ds-space-4); margin: 0; padding: 0; list-style: none; counter-reset: step; }
 .steps li { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: var(--ds-space-3); }
 .steps li::before { counter-increment: step; content: counter(step); display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--ds-neutral-bg); color: var(--ds-secondary); font-size: var(--ds-fs-tag); }
-.steps div { display: grid; justify-items: start; gap: var(--ds-space-1); min-width: 0; }
+.steps li > div { display: grid; justify-items: start; gap: var(--ds-space-1); min-width: 0; }
 .steps b { font-size: var(--ds-fs-body); font-weight: var(--ds-weight-regular); }
 .steps p { margin: 0; color: var(--ds-muted); font-size: var(--ds-fs-caption); line-height: 1.6; }
+.steps__qr { width: 160px; aspect-ratio: 1; margin-top: var(--ds-space-1); border: 1px solid var(--ds-line); border-radius: var(--ds-radius); }
 .steps .copy, .steps :deep(.fill) { width: 100%; }
 </style>

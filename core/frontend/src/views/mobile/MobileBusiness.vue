@@ -107,7 +107,7 @@ const { readAll, readAt, readFailed, reading } = useMobileReads(() => {
 })
 
 // ---- 销售 ----
-// 净销售（已减退货），所有者 12-19「全站统一按净销售（已减退货）显示」；各月柱子同口径。
+// 净销售（已减退货），全站统一按净销售口径显示；各月柱子同口径。
 const month = computed(() => netSales(sales.value?.monthSales.data))
 const paid = computed(() => sales.value?.monthPaid.data?.[0])
 const bars = computed(() => {

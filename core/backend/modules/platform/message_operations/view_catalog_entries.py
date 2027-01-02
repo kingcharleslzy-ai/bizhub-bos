@@ -14,8 +14,8 @@ from typing import Any
 from scripts.architecture.view_catalog import list_source, report_source, same_source, source_param, view_nav as _nav, view_param as _param, view_entry as _view
 
 
-# 消息页（messages.review）的消息列表，页面怎么读就怎么登记（页面取数合同，#4271）。读的是微信群和邮件原文，
-# 全部标 owner_only：总管只对老板和管理员本人会话照这份取数（所有者 12-12 晚，读消息原文的页面跟“只对老板和管理员放开”走）。
+# 消息页（messages.review）的消息列表，页面怎么读就怎么登记（页面取数合同）。读的是微信群和邮件原文，
+# 全部标 owner_only：总管只对老板和管理员本人会话照这份取数。
 # 群消息认来源键、邮件认自带的媒介和类型（见 frontend/src/erpnext/messages.ts 开头）；筛选键的先后照页面原来那份，请求才一字不差。
 _MESSAGE_ORDER = "communication_date desc, name desc"
 _MESSAGE_LIST_FIELDS = ("name", "subject", "sender_full_name", "sender", "communication_date", "status", "_user_tags", "content",
@@ -63,7 +63,7 @@ MESSAGE_SOURCES = tuple(
 
 
 # 公司动态“记录”栏：值班台交过的结果，就是待办下带结果标记的评论（标记同 frontend/src/erpnext/companyActivity.ts 的 RESULT_MARK）。
-# 读的是评论原文，标 owner_only：总管只对老板和管理员本人会话照它取（所有者 12-13「好的 放开」）。
+# 读的是评论原文，标 owner_only：总管只对老板和管理员本人会话照它取。
 # 条数是第一页 60 条（页面 RECORD_PAGE）；页面“再看更早的”只是把条数加大，筛选、栏位、排序照这份。
 _DUTY_RECORDS = list_source(
     "records", "值班台处理记录：待办下的值班台结果评论，最新的在前", "Comment",
@@ -82,7 +82,7 @@ VIEW_CATALOG_ENTRIES: tuple[dict[str, Any], ...] = (
           params=(_param("view", "enum", values=("activity", "records", "todo", "attention",
                                                   "business_anomaly", "processing_blocked", "retained_attention", "progress"), default="activity"),
                   _param("business_date", "date")),
-          # 页面取数合同（所有者 12-12，#4271）：“今天”读报表 Company Activity（通用扩展包，企业分类经钩子挂进），
+          # 页面取数合同：“今天”读报表 Company Activity（通用扩展包，企业分类经钩子挂进），
           # 电脑公司动态、手机今天和生产两页、总管读同一份；单据评论、修改记录、原件照旧直读各自单据。
           sources=(
               report_source("activity", "某一天收货、发货、加工收回、入库、收付款、开票各办了什么：各种单都汇在这一份里，当天一组、补记一组，一件业务一行，带原单、关联单、明细和来源消息；几张合成一条的，indent 0 那行说总的，下面 indent 1 是里面每一张，数件数、加金额只算一层",

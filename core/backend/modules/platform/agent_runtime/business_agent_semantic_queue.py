@@ -41,9 +41,7 @@ from .group_agent_runtime_service import (
     build_group_agent_queue_payload,
     load_group_agent_primary_local_path_async,
     parse_group_agent_json_blob,
-    queue_group_agent_message,
 )
-from .parse_failure_record import ParseAttempt, record_parse_failure
 from .source_cluster_store import (
     BLOB_FIELDS,
     SourceClusterMemberRecord,
@@ -290,78 +288,6 @@ def _same_business_scope(
             message.group_name in adapter.runtime_spec.group_names
             for message in messages
         )
-    )
-
-
-async def queue_business_agent_semantic_message(
-    *,
-    message: SourceMessage,
-    db: AsyncSession,
-    adapter: SemanticGroupAgentAdapter,
-    image_format: str | None,
-    image_tier: str | None,
-    queue_reason: str,
-) -> ParseAttempt:
-    if _is_recalled_message(message):
-        return ParseAttempt(
-            wechat_message_id=message.id,
-            parser_version="business_agent_semantic_queue.v1",
-            status="skipped",
-            parsed_type=message.parsed_type or "source_recall",
-            parsed_data_json=message.parsed_data_json,
-        )
-    business_date = adapter.business_date_resolver(message)
-    if business_date is None:
-        task = ParseAttempt(
-            wechat_message_id=message.id,
-            parser_version="business_agent_semantic_queue.v1",
-            status="failed",
-            parsed_type=adapter.runtime_spec.queue_parsed_type,
-            error="business_agent_semantic_source_missing_business_date",
-        )
-        await save_parse_state(
-            message,
-            "failed",
-            parsed_type=adapter.runtime_spec.queue_parsed_type,
-            parsed_data_json=stable_json(
-                {
-                    "schema_version": "business_agent_technical_failure.v1",
-                    "runtime": SEMANTIC_RUNTIME_VERSION,
-                    "failure_category": "source_contract",
-                    "reason": "missing_business_date",
-                    "source_ref": f"wechat:{message.id}",
-                }
-            ),
-            parse_confidence=None,
-        )
-        # 读单出错记在这条消息上（读单状态写回之后）。
-        return await record_parse_failure(task, message=message)
-
-    local_path = await load_group_agent_primary_local_path_async(message)
-    payload = build_group_agent_queue_payload(
-        queue_parsed_type=adapter.runtime_spec.queue_parsed_type,
-        business_date=business_date,
-        local_path=local_path,
-        image_format=image_format,
-        image_tier=image_tier,
-        source_message_id=message.source_message_id,
-        extra_payload={
-            "runtime": SEMANTIC_RUNTIME_VERSION,
-            "queue_reason": queue_reason,
-            "msg_type": message.msg_type,
-            "group_name": message.group_name,
-            "sender": message.sender,
-            "content": message.content,
-        },
-    )
-    return await queue_group_agent_message(
-        message=message,
-        db=db,
-        parser_version="business_agent_semantic_queue.v1",
-        queue_parsed_type=adapter.runtime_spec.queue_parsed_type,
-        pending_parse_status=adapter.runtime_spec.pending_parse_status,
-        payload=payload,
-        confidence=1.0,
     )
 
 

@@ -12,6 +12,7 @@ defineProps<{ label: string; for?: string }>()
 
 <style scoped>
 .customize-field { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: 4px var(--ds-space-3); padding: var(--ds-space-3) 0; border-top: 1px solid var(--ds-line); }
+.customize-field:first-child { padding-top: 0; border-top: 0; }
 .customize-field__label { padding-top: 6px; color: var(--ds-muted); font-size: var(--ds-fs-caption); }
 .customize-field__body { display: grid; gap: var(--ds-space-2); align-content: center; min-width: 0; min-height: 32px; overflow-wrap: anywhere; }
 .customize-field__body :deep(p) { margin: 0; }

@@ -932,8 +932,7 @@ async def _bind_answered_master_data(
             }
         if actor.startswith(f"ai-duty-desk:{SOURCE_EVIDENCE_ANSWER_PREFIX}") and existing_party is None and attributes.get("roles") != ["supplier"] and (
                 domain == "party" or (await compiler_policy().context_data.resolve_master_data(db, domain, canonical_name)).label != canonical_name):
-            # 真新建只认老板的话，挂到账上已有的不算新建。为什么：值班台自己建过新客户（#4795）。只有供应商例外，原件上印着
-            # 全称就照原件建，所有者 09-01 原话：“ai 值班台应该有权限自己加供应商才对”。
+            # 真新建客户/货品需经负责人确认，挂到账上已有的不算新建；供应商原件上印有全称则允许值班台直接照原件建档。
             raise AnsweredReviewExecutionError("answered_review_creation_needs_owner",
                 f"账上没有“{canonical_name}”，新建要老板说了是新的才行：先查是不是已有那一家的别的写法，不是就 ask 一句。")
         targets = []
@@ -1505,12 +1504,10 @@ async def execute_answered_wechat_review(
             alias_original_payload.get("lines") or [], owner_payload.get("lines") or [])):  # 填上就不算“用账上的价”，也就不停下来给人看了（#4945）
         raise AnsweredReviewExecutionError("answered_review_field_value_invalid", "原件没写的单价你不能替它填。老板说过价的，answer_id 换成领到的那个再填；没说过的，别的补好就交，价会停给老板看")
     action_evidence = None
-    # 所有者 2026-11-14 原话：“两笔数据按照可能性最大的记录 但是备注要备注上思考过程自己为什么这么选择，
-    # 以后碰到类似情况都要这样，怀疑的事件都可以加备注字段”；2026-11-27 又答“证据明确就照记”，
-    # 并定单据备注最多两句（按什么记的、还有哪种可能），证据和推理留在待办或时间线。
+    # 证据明确时按最可能解释入账，有疑点可加备注（单据备注最多两句：按什么记的、还有哪种可能），
+    # 完整证据和推理留在待办或时间线。
     # 负责方动作也一样：值班台凭自己重看的来源可以执行，理由写进 answer_text、由负责方记进备注；
-    # 要不要先问所有者由值班台按规矩判断，入口不一刀切（所有者 2026-09-03 原话：“我的设想里 除非这个
-    # 异常确实是数据出问题，那么值班台确实解决不了的可以上报”）。
+    # 仅在数据本身存在无法自解的异常时才上报负责人，入口不做一刀切拦截。
     if requested_action is not None:
         action_id, action, arguments = requested_action
         try:

@@ -37,8 +37,8 @@ EXTERNAL_SYNC_BROWSER_TABS_PATH_ENV = "BIZHUB_EXTERNAL_SYNC_BROWSER_TABS_PATH"
 
 DEFAULT_TENCENT_LOCAL_HEALTH_DIR = settings.deploy_path("data", "local-health")
 # 采集器跑在 Mac 上时写状态的根目录，只作“没配专门路径、本机 local-health 也没有”时的最后一个候选；
-# 正式机读 data/local-health，不走这里。目录名不写死在通用代码里：用 BIZHUB_MAC_STATE_ROOT 指定，默认通用名 bizhub
-# （第五期 5.1 公开前清私有词；企业沿用老目录的在环境里写老目录即可）。
+# 服务端默认读 data/local-health，不走这里。目录名不写死在通用代码里：用 BIZHUB_MAC_STATE_ROOT 指定，默认通用名 bizhub
+# （企业沿用历史目录的可在环境变量里指定）。
 MAC_STATE_ROOT = Path(
     os.environ.get("BIZHUB_MAC_STATE_ROOT") or Path.home() / "Library" / "Application Support" / "bizhub"
 ).expanduser()
@@ -508,9 +508,7 @@ async def _boss_wechat_row() -> dict[str, Any] | None:
     sent = next((row for row in events if row["status"] == "sent"), None)
     return _hub_row("boss_wechat", "老板微信", {"ok": "ok", "warning": "notice"}.get(status, "error"),
                     "" if status == "ok" else "发微信的那台平板没有回话", last_message_at=_iso(_parse_datetime((sent or {}).get("updated_at"))),
-                    switch="ext:boss_wechat",
-                    toggles=[{"key": key, "label": label, "enabled": connector_switch_enabled(key)} for key, label in (
-                        ("daily_brief_push_enabled", "每天发早报、晚报和考勤条"), ("runtime_alert_enabled", "系统出大毛病时马上发一条"))])
+                    switch="ext:boss_wechat")
 
 
 async def build_external_sync_status_payload(

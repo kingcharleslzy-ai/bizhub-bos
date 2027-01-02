@@ -109,7 +109,7 @@ interface PurchaseLine extends GoodsLine { item_code?: string | null }
 interface PurchaseDoc { is_opening?: string; is_return?: number | boolean; posting_date?: string; items?: PurchaseLine[] }
 
 /** 期初单（ERPNext 自带“是否期初”）是开账前欠下的钱，不是这次买的货，只说这几个字，不报数量、单价、收货。
- *  为什么：付去年的欠款，页面写成“1 片镀膜费”（所有者 12-31，#5342）。年中开账、欠款也在今年的说“期初欠款”。 */
+ *  为什么：避免付去年欠款时在页面误显示成普通货品/加工费明细。年中开账、欠款也在今年的说“期初欠款”。 */
 export const openingDebt = (doc: PurchaseDoc) =>
   doc.is_opening !== 'Yes' ? '' : (doc.posting_date || '') <= `${thisYear()}-01-01` ? '上年欠款' : '期初欠款'
 

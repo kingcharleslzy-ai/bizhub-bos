@@ -5,7 +5,7 @@
 //    和待办的“打开原单据”同一个判断（companyActivity 的 pinpointPage）。
 // 2. 销售单、发货单、客户收款、销项票：销售页只能筛到那一天，就在原地弹销售页同款详情（SalesDocumentDetail）。
 // 3. 其余：通用只读单据卡（ErpnextDocumentContents，登记过的按登记栏目，没登记的按 ERPNext 元数据显示中文）。
-// 不放“去 ERPNext 后台”的外跳链接：所有者 12-02 定“清退到后台办外跳链接”（owner-decisions 第十一节），
+// 不放“去 ERPNext 后台”的外跳链接：
 // 后台在另一个网址要再登录，手机 App 里还会被踢去外部浏览器。
 import { Button } from 'frappe-ui'
 import { computed, ref, watch } from 'vue'

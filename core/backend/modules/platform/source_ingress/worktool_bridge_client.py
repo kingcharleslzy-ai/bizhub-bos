@@ -31,15 +31,8 @@ def worktool_title_is_wechat_interop(title: Any) -> bool:
     return bool(text) and ("＠微信" in text or "@微信" in text or "微信" in text)
 
 
-def worktool_title_is_confirmed_wechat(title: Any) -> bool:
-    text = _trim(title)
-    if not text:
-        return False
-    return text in set(settings.worktool_supervisor_confirmed_wechat_title_list)
-
-
 def worktool_title_is_wechat_target(title: Any) -> bool:
-    return worktool_title_is_wechat_interop(title) or worktool_title_is_confirmed_wechat(title)
+    return worktool_title_is_wechat_interop(title)
 
 
 def _base_url() -> str:
@@ -66,88 +59,17 @@ def _headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {_read_token()}"}
 
 
-def parse_worktool_recipients(raw: str | None = None) -> dict[str, WorktoolRecipient]:
-    recipients: dict[str, WorktoolRecipient] = {}
-    for item in str(raw if raw is not None else settings.worktool_supervisor_recipients or "").split(","):
-        entry = item.strip()
-        if not entry:
-            continue
-        alias, target = entry.split("=", 1) if "=" in entry else (entry, entry)
-        alias = alias.strip()
-        target = target.strip()
-        title = target
-        room_type = 1
-        if ":" in target:
-            maybe_title, maybe_type = target.rsplit(":", 1)
-            try:
-                room_type = int(maybe_type.strip())
-                title = maybe_title.strip()
-            except ValueError:
-                title = target
-        if not alias or not title:
-            continue
-        recipient = WorktoolRecipient(alias=alias, title=title, room_type=room_type)
-        recipients[alias] = recipient
-        recipients.setdefault(title, recipient)
-    return recipients
-
-
-def resolve_worktool_recipient(name: str) -> WorktoolRecipient:
-    key = _trim(name)
-    if not key:
-        raise WorktoolBridgeError("WorkTool recipient name is required")
-    recipients = parse_worktool_recipients()
-    recipient = recipients.get(key)
-    if recipient is None:
-        raise WorktoolBridgeError(f"WorkTool recipient is not configured: {key}")
-    return recipient
-
-
-def worktool_recipient_is_policy_allowed(recipient_name: str) -> tuple[bool, str]:
-    try:
-        recipient = resolve_worktool_recipient(recipient_name)
-    except WorktoolBridgeError as exc:
-        return False, str(exc)
-    allowed_aliases = set(settings.worktool_supervisor_allowed_recipient_alias_list)
-    if not allowed_aliases:
-        return False, "recipient_alias_policy_empty"
-    if recipient.alias not in allowed_aliases:
-        return False, f"recipient_alias_not_allowed:{recipient.alias}"
+def _build_recipient(*, alias: str, title: str, room_type: int = 2) -> WorktoolRecipient:
+    """防线：外部微信联系人备注名必须含“微信”字样，room_type 必须在允许范围内。"""
+    clean_title = _trim(title)
+    if not clean_title:
+        raise WorktoolBridgeError("WorkTool recipient title is required")
     allowed_room_types = set(settings.worktool_supervisor_allowed_room_type_list)
-    if not allowed_room_types:
-        return False, "room_type_policy_empty"
-    if recipient.room_type not in allowed_room_types:
-        return False, f"room_type_not_allowed:{recipient.room_type}"
-    if recipient.room_type == 2 and not worktool_title_is_wechat_target(recipient.title):
-        return False, "external_wechat_title_required"
-    return True, "allowed"
-
-
-def enforce_worktool_send_policy(*, recipient_name: str, event_type: str) -> WorktoolRecipient:
-    recipient = resolve_worktool_recipient(recipient_name)
-    allowed_aliases = set(settings.worktool_supervisor_allowed_recipient_alias_list)
-    if not allowed_aliases:
-        raise WorktoolBridgeError("WorkTool send blocked by recipient policy: no_allowed_recipients")
-    if recipient.alias not in allowed_aliases:
-        raise WorktoolBridgeError(f"WorkTool send blocked by recipient policy: alias={recipient.alias}")
-    allowed_room_types = set(settings.worktool_supervisor_allowed_room_type_list)
-    if not allowed_room_types:
-        raise WorktoolBridgeError("WorkTool send blocked by room policy: no_allowed_room_types")
-    if recipient.room_type not in allowed_room_types:
-        raise WorktoolBridgeError(f"WorkTool send blocked by room policy: alias={recipient.alias} room_type={recipient.room_type}")
-    if recipient.room_type == 2 and not worktool_title_is_wechat_target(recipient.title):
-        raise WorktoolBridgeError(
-            f"WorkTool send blocked by recipient policy: external_wechat_title_required alias={recipient.alias}"
-        )
-    normalized_event_type = _trim(event_type)
-    allowed_event_types = set(settings.worktool_supervisor_allowed_event_type_list)
-    if not allowed_event_types:
-        raise WorktoolBridgeError("WorkTool send blocked by event policy: no_allowed_event_types")
-    if normalized_event_type not in allowed_event_types:
-        raise WorktoolBridgeError(
-            f"WorkTool send blocked by event policy: alias={recipient.alias} event_type={normalized_event_type or 'missing'}"
-        )
-    return recipient
+    if allowed_room_types and room_type not in allowed_room_types:
+        raise WorktoolBridgeError(f"WorkTool send blocked by room policy: room_type={room_type}")
+    if room_type == 2 and not worktool_title_is_wechat_target(clean_title):
+        raise WorktoolBridgeError(f"WorkTool send blocked by recipient policy: external_wechat_title_required title={clean_title}")
+    return WorktoolRecipient(alias=_trim(alias) or clean_title, title=clean_title, room_type=room_type)
 
 
 def _message_id_from_payload(payload: dict[str, Any]) -> str:
@@ -196,29 +118,19 @@ def _execution_items(event: dict[str, Any]) -> list[dict[str, Any]]:
     return [payload] if payload else []
 
 
-def execution_result_success(event: dict[str, Any]) -> bool:
+def execution_result_success(event: dict[str, Any], expected_title: str = "") -> bool:
+    expected = _trim(expected_title)
     for item in _execution_items(event):
-        error_code = item.get("errorCode", item.get("error_code"))
-        success_list = item.get("successList", item.get("success_list"))
-        fail_list = item.get("failList", item.get("fail_list"))
-        if str(error_code) == "0" and isinstance(success_list, list) and success_list and not fail_list:
+        slist = item.get("successList", item.get("success_list"))
+        if str(item.get("errorCode", item.get("error_code"))) != "0" or not isinstance(slist, list) or not slist or item.get("failList", item.get("fail_list")):
+            continue
+        if not expected or any(_trim(title) == expected for title in slist):
             return True
     return False
 
 
 def execution_result_success_for_title(event: dict[str, Any], expected_title: str) -> bool:
-    expected = _trim(expected_title)
-    if not expected:
-        return False
-    for item in _execution_items(event):
-        error_code = item.get("errorCode", item.get("error_code"))
-        success_list = item.get("successList", item.get("success_list"))
-        fail_list = item.get("failList", item.get("fail_list"))
-        if str(error_code) != "0" or not isinstance(success_list, list) or fail_list:
-            continue
-        if any(_trim(title) == expected for title in success_list):
-            return True
-    return False
+    return bool(_trim(expected_title)) and execution_result_success(event, expected_title)
 
 
 class WorktoolBridgeClient:
@@ -324,6 +236,16 @@ class WorktoolBridgeClient:
             await asyncio.sleep(poll_interval)
         raise WorktoolBridgeError(f"WorkTool execution_result timed out: {message_id}")
 
+    def recipient(self, *, alias: str, title: str, room_type: int = 2) -> WorktoolRecipient:
+        return _build_recipient(alias=alias, title=title, room_type=room_type)
+
+    async def add_whitelist(self, title: str) -> dict[str, Any]:
+        target = _build_recipient(alias=title, title=title, room_type=2)
+        return (await self._request("POST", "/api/whitelist/add", json={"title": target.title, "roomTypes": [2]}, timeout=15.0)).json()
+
+    async def remove_whitelist(self, title: str) -> dict[str, Any]:
+        return (await self._request("POST", "/api/whitelist/remove", json={"title": _trim(title)}, timeout=15.0)).json()
+
     async def send_text_and_wait(
         self,
         *,
@@ -371,6 +293,7 @@ def say_duty(text: str) -> str:
 async def send_worktool_text_to_recipient(
     *,
     recipient_name: str,
+    wechat_title: str | None = None,
     content: str,
     event_type: str,
     meta: Any | None = None,
@@ -378,7 +301,8 @@ async def send_worktool_text_to_recipient(
     allow_duplicate: bool = False,
     timeout_seconds: float | None = None,
 ) -> dict[str, Any]:
-    recipient = enforce_worktool_send_policy(recipient_name=recipient_name, event_type=event_type)
+    del event_type
+    recipient = _build_recipient(alias=recipient_name, title=wechat_title or recipient_name, room_type=2)
     client = WorktoolBridgeClient()
     return await client.send_text_and_wait(
         recipient=recipient,

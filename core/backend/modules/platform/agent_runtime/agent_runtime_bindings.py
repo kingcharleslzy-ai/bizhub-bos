@@ -20,7 +20,6 @@ class AgentRuntimeBinding:
     runtime_spec: Any
     adapter: Any
     resolve_business_date: Callable[[Any], str | None]
-    queue_text: Callable[..., Awaitable[Any]]
     digest_order: int
     draft_record_types: frozenset[str] = frozenset()
     finalize_review_linked_context: Callable[..., Awaitable[Any]] | None = None
@@ -110,7 +109,7 @@ GENERIC_READER = "generic-reader"
 
 def intake_shift(
     *, name: str, agent_name: str, group_names: tuple[str, ...], queue_tag: str, interval_seconds: int, quiet_seconds: int,
-    cluster_gap_seconds: int, digest_order: int, queue_reason: str, role: str | None = None, start_delay_seconds: int = 0,
+    cluster_gap_seconds: int, digest_order: int, role: str | None = None, start_delay_seconds: int = 0,
     require_enabled: Callable[[], None] = lambda: None,
     finalize_review_linked_context: Callable[..., Awaitable[Any]] | None = None, **spec_options: Any,
 ) -> AgentRuntimeBinding:
@@ -129,18 +128,9 @@ def intake_shift(
 
     adapter = SemanticGroupAgentAdapter(agent_name, role or name, spec, business_date, cluster_gap_seconds)
 
-    async def queue_text(*, message, db):
-        from .business_agent_semantic_queue import queue_business_agent_semantic_message
-
-        require_enabled()
-        if spec.readable is not None and not (message.group_name in group_names and spec.readable(message)):
-            raise PermissionError("来源未绑定到本岗位")
-        return await queue_business_agent_semantic_message(
-            message=message, db=db, adapter=adapter, image_format=None, image_tier=None, queue_reason=queue_reason)
-
     return AgentRuntimeBinding(
         agent_name=agent_name, runtime_spec=spec, adapter=adapter, resolve_business_date=business_date,
-        queue_text=queue_text, digest_order=digest_order,
+        digest_order=digest_order,
         finalize_review_linked_context=finalize_review_linked_context, start_delay_seconds=start_delay_seconds,
         require_enabled=require_enabled)
 
@@ -187,7 +177,7 @@ def generic_reader_binding() -> AgentRuntimeBinding:
         name=GENERIC_READER, agent_name=GENERIC_READER, role="generic", group_names=groups, queue_tag="generic_reader",
         interval_seconds=settings.generic_reader_consumer_interval_seconds, quiet_seconds=settings.generic_reader_queue_quiet_seconds,
         private_quiet_seconds=settings.generic_reader_private_quiet_seconds, cluster_gap_seconds=settings.generic_reader_cluster_gap_seconds,
-        digest_order=1, queue_reason="generic_source", readable=readable, max_lanes=settings.generic_reader_max_lanes)
+        digest_order=1, readable=readable, max_lanes=settings.generic_reader_max_lanes)
 
 
 async def generic_reader_once():

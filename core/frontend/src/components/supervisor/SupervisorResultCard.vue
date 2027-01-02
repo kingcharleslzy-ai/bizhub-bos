@@ -107,7 +107,7 @@ function openRow(index: number) {
 .sv-rc__notice { margin: 0; color: var(--ds-warn); font-size: var(--ds-fs-caption); }
 .sv-rc__muted { color: var(--ds-muted); }
 .sv-rc__digest { margin: 0; overflow-wrap: anywhere; }
-/* 汇总格的名称和值由本轮查账结果给出，可能是一串炉号或长单号：在卡里换行、不截断（首屏汇总条默认一行不换，放到窄边栏会撑出横滚）。 */
+/* 汇总格的名称和值由本轮查账结果给出，可能是一串长编号或长单号：在卡里换行、不截断（首屏汇总条默认一行不换，放到窄边栏会撑出横滚）。 */
 .sv-rc__stats .ui-stat > span, .sv-rc__stats .ui-stat b { white-space: normal; overflow-wrap: anywhere; }
 .sv-rc__table { display: none; width: 100%; border-collapse: collapse; font-size: var(--ds-fs-caption); font-variant-numeric: tabular-nums; }
 .sv-rc__table :deep(th), .sv-rc__table td { padding: 6px 8px; border-bottom: 1px solid var(--ds-line); text-align: left; vertical-align: top; overflow-wrap: anywhere; }

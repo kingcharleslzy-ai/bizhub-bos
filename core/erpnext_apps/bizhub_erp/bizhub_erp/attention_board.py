@@ -1,7 +1,7 @@
 """异常和关注工作台：开着的带编号待办（ToDo）按编号并成一件，认模块、类别，并上值班台已关的副本，
 去掉值班台已接手的待审，再看待办下的评论认“在问你”“值班台在办”，分到 要你处理／值班台在办／异常／关注 四栏。
 
-为什么在这里：页面取数合同（所有者 12-12，原话见 owner-decisions 第一节“页面取数合同”）要求页面上的数总管也能照样取到，
+为什么在这里：页面取数合同要求页面上的数总管也能照样取到，
 算法不许只写在网页里。原来这套归并只在网页 ``frontend/src/erpnext/attention.ts``（``groupTodos``、``useAttentionBoard``、
 ``askingOf``、``dutyWorkOf``、``attentionTabOf``）里，这里照它一条一条搬过来，页面和总管读同一张报表“Attention Board”。
 
@@ -220,7 +220,7 @@ def kept_by_person(rows, owner, desk) -> bool:
 	"""老板收回自己办、或交给了某个人：只看待办派给谁、谁派的（谁改派就记谁，native_attention.note_assigner）。
 	和后台 duty_todo_store.kept_by_person 同一条，改一处要一起改。
 
-	为什么：以前网页往留言里藏记号，在账本后台直接改派的没有，同一件事两边说法不一（所有者 12-27“一件事只有一份数据”，#5098）。
+	为什么：以前网页往留言里藏记号，在账本后台直接改派的没有，同一件事两边说法不一（坚持一件事只有一份数据）。
 	待审、交办这几种只在老板和值班台之间来回，派在别人名下就是交出去了；各模块自己的提醒本来就派给车间、仓库的人，值班台照旧去核。"""
 	return any(row["status"] == "Open" and row.get("allocated_to") and row["allocated_to"] not in desk and (
 		row.get("assigned_by") in owner or row["allocated_to"] not in owner and (
@@ -332,9 +332,9 @@ def duty_work_of(item, comments, sources, now):
 
 def tab_of(item, work, asking, handled, with_todo=True):
 	"""分到哪一栏（网页 ``attentionTabOf``）：在问你的进“要你处理”，读单故障、停住的进“异常”，交开发的异常进“异常”，
-	值班台领在手上的和待核对的单进“值班台在办”（所有者 12-09），其余按分类分关注、异常。
+	值班台领在手上的和待核对的单进“值班台在办”，其余按分类分关注、异常。
 
-	交开发的（不管原来是不是关注）都进“异常”，修好为止（所有者 12-27）：程序办不成就是异常，留在关注没人看见。"""
+	交开发的（不管原来是不是关注）都进“异常”，修好为止：程序办不成就是异常，留在关注没人看见。"""
 	if handled:
 		return None
 	if asking:
@@ -372,8 +372,8 @@ OWNER_ROLE = "BizHub 所有者"
 
 def owner_users(*, fallback=True):
 	"""所有者是谁：站点里分配了所有者角色、还在用的账号。为什么不认当前登录人：总管服务号、电视号来读时，
-	所有者已经回过的话也该算“已回话”，同一件事不能因为谁在看而一会儿在问你、一会儿不在（12-19 体检 P1-11，
-	所有者 12-01“三处统一读原生待办同一口径”）。站点没分配这个角色（通用试用站）才退回当前登录人。"""
+	所有者已经回过的话也该算“已回话”，同一件事不能因为谁在看而一会儿在问你、一会儿不在（各处统一读原生待办同一口径）。
+	站点没分配这个角色（通用试用站）才退回当前登录人。"""
 	users = frappe.get_all("Has Role", filters={"role": OWNER_ROLE, "parenttype": "User"}, pluck="parent")
 	enabled = set(frappe.get_all("User", filters={"name": ["in", users], "enabled": 1}, pluck="name")) if users else set()
 	return enabled or ({frappe.session.user} if fallback else set())

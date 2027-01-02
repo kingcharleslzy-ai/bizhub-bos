@@ -24,8 +24,8 @@ VIEW_CATALOG_ENTRIES: tuple[dict[str, Any], ...] = (
     _view("office.daily", "办公室日报", ("日报", "办公室", "office daily"), "办公室日报月历：当月和上个月并排，没收到的日子标出，点一天看原图。", "office",
           params=(_param("month", "month"),),
           nav=_nav("office", "日报"),
-          # 页面取数合同（所有者 12-12，#4271）。日报是员工发的原文和原图：总管只对老板和管理员本人会话照这份取数
-          # （所有者 12-12 晚定，读消息原文的页面跟“只对老板和管理员放开”走）；页面自己照旧按 ERPNext 权限显示。
+          # 页面取数合同：日报包含员工原文和原图，总管只对老板和管理员本人会话照这份取数；
+          # 页面本身照旧按 ERPNext 权限显示。
           sources=(
               _report("calendar", "某年的日报月历：每天收到没有、最近一份的时间", "Office Daily Calendar",
                       filters={"company": "$company", "year": "$param.year", "page": 1},

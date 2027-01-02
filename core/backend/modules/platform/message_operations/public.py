@@ -76,7 +76,7 @@ def __getattr__(name: str):
         from . import message_platform_service as _message_platform_service
 
         return getattr(_message_platform_service, name)
-    if name in {"INBOUND_SWITCH_KEYS", "OUTBOUND_SWITCH_KEYS", "SWITCH_KEYS", "connector_switch_enabled",
+    if name in {"INBOUND_SWITCH_KEYS", "SWITCH_KEYS", "connector_switch_enabled",
                 "closed_by_plugins", "load_ai_patrol_push_state", "plugins", "registered", "set_connector_switch"}:
         from . import ai_patrol_push_switch as _switch
 
@@ -94,7 +94,7 @@ def __getattr__(name: str):
 
 def edit_datasets():
     """统一更正入口里本模块管的数据集：重开关注（原生关注待办改回打开并留评论）；值班台兜底用的通用更正
-    （任意 ERPNext 单据改栏位、作废重做、作废，所有者 12-07 定，写法在平台运维层 ``erpnext_document_dataset``）。"""
+    （任意 ERPNext 单据改栏位、作废重做、作废，写法在平台运维层 ``erpnext_document_dataset``）。"""
     from backend.architecture.profile_registry import get_runtime_registry
     from backend.modules.platform.evidence.public import EditDatasetContribution
 

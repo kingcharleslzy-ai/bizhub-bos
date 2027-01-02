@@ -322,7 +322,7 @@ def submit_separate_delivery(action):
 
 
 def _check_duplicate_delivery(doc, config):
-    # 所有者 2026-08-26 原话：“同一天 同一规格 同一数量 同一客户， 就凭这4条就必须拦截才对”。
+    # 同一天、同一规格、同一数量、同一客户的重复发货触发硬拦截。
     rows = [row for row in (doc.get("items") or []) if not _item_in_group(row.item_code, config["roughGroup"])]
     if not rows:
         return

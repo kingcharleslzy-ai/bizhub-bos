@@ -24,7 +24,7 @@ def active_role_recipients(roles, *, required=True):
 # 那几行 All 权限不动（录单岗、值班台、所有者照常指派和上传），只按角色把纯只读号的写拦下；
 # ERPNext 自己连带建的（不核权限，比如预先生成的报表文件、指派）不受影响。
 READONLY_ROLES = frozenset({"BizHub 只读查询", "BizHub 只读查看", "BizHub 库存结存报表只读"})
-_AUTOMATIC_ROLES = frozenset({"All", "Guest", "Desk User"})
+_AUTOMATIC_ROLES = frozenset({"All", "Guest", "Desk User", "BizHub 问总管"})
 
 
 def readonly_side_table_permission(doc, ptype=None, user=None, debug=False):

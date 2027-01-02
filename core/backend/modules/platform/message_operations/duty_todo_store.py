@@ -77,7 +77,7 @@ MESSAGE_EVENT_KINDS = frozenset({"wechat_review", "mail_review", "wechat_technic
 def duty_key(event: dict[str, Any]) -> str:
     """一件事一张值班台待办。群消息、邮件按读单批次成一件（``duty:event:wechat:<这批第一条消息号>``、
     ``duty:event:mail:<邮件号>``）：同一批的每一轮待审、技术失败、重读都是这一件，不按待审号各开一张
-    （所有者 12-08 批 #3902：“整个事件都没串起来”）。其他来源仍用登记的事项身份。"""
+    （避免同一事件因多轮重审被拆成多条互相脱节的待办）。其他来源仍用登记的事项身份。"""
     identity = str(event.get("incident_key") or "")
     identity = identity[len("incident:"):] if identity.startswith("incident:") else str(event["event_key"])
     if event.get("event_kind") in MESSAGE_EVENT_KINDS:
@@ -303,7 +303,7 @@ def choices(review: Any, spoken: Any) -> dict[str, Any] | None:
     risks = json.loads(review.payload_json or "{}").get("risks") or []
     asked = next((value for risk in risks if isinstance(value := risk.get("observed_value"), dict) and (value.get("occurrence_identity") or value.get("asks"))), None)
     if asked and (asked.get("occurrence_identity") or {}).get("candidate_ids"):  # 收付款像是同一笔：两条轨共用的问法，答法在这里补
-        # 停到这儿的都没有流水号，两句都要老板说过话才给。为什么：手册写了“没号的问老板”，它还是把同一天同金额的第二笔真付款当重复件点掉了，漏记一笔（样板机 12-26）。
+        # 停到这儿的都没有流水号，两句都要负责人说过话才给。为什么：防把同一天同金额的第二笔真付款误判为重复件导致漏记。
         asked = {"owner_answers": {"就是已经记过的那一笔：不入账": {"disposition": "ignore_source"}, "是另外一笔：照记": {"occurrence_decision": "distinct"}}}
     elif asked and asked.get("asks"):  # 每行多少钱：老板也可能说这张不用记
         asked = {"owner_answers": {**asked.get("owner_answers", {}), "这张不用记：不入账": {"disposition": "ignore_source"}}}

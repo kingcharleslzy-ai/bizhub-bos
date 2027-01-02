@@ -15,7 +15,6 @@ from .worktool_bridge_client import say_duty
 logger = logging.getLogger(__name__)
 
 MAX_WECOM_REPLY_CHARS = 3800
-CHATID_COMMANDS = {"chatid", "/chatid", "会话id", "会话ID"}
 
 
 class WeComSupervisorBotError(RuntimeError):
@@ -69,7 +68,7 @@ def _trim_text(text: str, *, limit: int = MAX_WECOM_REPLY_CHARS) -> str:
     return value[: limit - len(suffix)].rstrip() + suffix
 
 
-def _require_bot_config(*, require_chatid: bool = False, intake: bool = False) -> None:
+def _require_bot_config(*, intake: bool = False) -> None:
     from . import message_store as store
 
     # 通用收件与问答共用同一机器人身份、同一条连接，不另开第二条长连接。
@@ -77,8 +76,6 @@ def _require_bot_config(*, require_chatid: bool = False, intake: bool = False) -
         raise WeComSupervisorBotError("WECOM_SUPERVISOR_BOT_ENABLED is not enabled")
     if not settings.wecom_supervisor_bot_id or not settings.wecom_supervisor_bot_secret:
         raise WeComSupervisorBotError("WECOM_SUPERVISOR_BOT_ID / WECOM_SUPERVISOR_BOT_SECRET are required")
-    if require_chatid and not settings.wecom_supervisor_bot_home_chatid:
-        raise WeComSupervisorBotError("WECOM_SUPERVISOR_BOT_HOME_CHATID is required for proactive daily report")
 
 
 def _load_sdk() -> tuple[Any, Any]:
@@ -211,9 +208,6 @@ async def _answer_text_message(client: Any, frame: dict[str, Any]) -> None:
 
 
 async def _answer_enter_chat(client: Any, frame: dict[str, Any]) -> None:
-    chatid = _extract_chatid(frame)
-    if chatid and not settings.wecom_supervisor_bot_home_chatid:
-        logger.info("wecom supervisor bot entered chatid=%s", chatid)
     await client.reply_welcome(
         frame,
         {
@@ -301,54 +295,3 @@ async def run_wecom_supervisor_bot(*, intake: bool = False) -> None:
                 await client.disconnect()
             finally:
                 raise ConnectionError(lost_why)
-
-
-def _daily_brief_push_enabled() -> bool:
-    import json
-    from pathlib import Path
-
-    try:
-        data = json.loads(Path(settings.ai_patrol_push_state_path).expanduser().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return True
-    val = data.get("daily_brief_push_enabled") if isinstance(data, dict) else None
-    return val if isinstance(val, bool) else True
-
-
-async def send_supervisor_daily_report(
-    *,
-    chatid: str | None = None,
-    target_date: date | None = None,
-) -> dict[str, Any]:
-    """Send one proactive daily report over the WeCom WebSocket channel."""
-    if not _daily_brief_push_enabled():
-        return {"status": "skipped", "reason": "daily_brief_push_disabled"}
-
-    _require_bot_config(require_chatid=chatid is None)
-    actual_chatid = chatid or settings.wecom_supervisor_bot_home_chatid
-    build_report = ingress_policy().require("build_supervisor_daily_report")
-    client = _build_client()
-    try:
-        await _connect_and_wait_authenticated(client)
-        report = await build_report(target_date=target_date)
-        frame = await client.send_message(
-            actual_chatid,
-            {
-                "msgtype": "markdown",
-                "markdown": {"content": _trim_text(report.text)},
-            },
-        )
-        return {
-            "status": "ok",
-            "chatid": actual_chatid,
-            "target_date": report.target_date.isoformat(),
-            "response": {
-                "errcode": frame.get("errcode"),
-                "errmsg": frame.get("errmsg"),
-            } if isinstance(frame, dict) else {},
-        }
-    finally:
-        try:
-            await client.disconnect()
-        except Exception:
-            logger.exception("failed to disconnect wecom supervisor bot client")

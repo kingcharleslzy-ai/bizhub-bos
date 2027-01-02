@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 单子认出来以后（规则页最后一步点开）：认得清的直接记，还是先给老板看（所有者 12-24 点头）。先定这一种单，再给一个“每种单都这样”。
+// 单子认出来以后（规则页最后一步点开）：配置认得清的直接记，还是先给负责人确认。先定这一种单，再给一个“每种单都这样”。
 import { Button, Radio, RadioGroup } from 'frappe-ui'
 import { computed, ref } from 'vue'
 import { publishPageWrite, setReaderWriteModes, type ReaderWriteModes } from '../../api'

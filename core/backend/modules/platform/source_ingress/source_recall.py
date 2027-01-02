@@ -713,7 +713,7 @@ async def mark_planned_message_recalled(buf: MessageBuffer, detail: dict[str, An
             "_review_reason": "这条消息撤回了，可单子已经记上账。系统不自动删，作废还是留着请您定。" + standing["said"],
             "documents": standing["documents"],
             "_review_reason_code": RECALL_REVIEW_REASON_CODE,
-            # 同一批的都写上：一张单的几张照片挨个撤，只留一张复核（所有者 10-19“一次撤回只留一条”）。
+            # 同一批的都写上：一张单的几张照片挨个撤回时合并只留一条复核记录。
             "source_message_ids": [int(item.id) for item in await _recall_cluster_rows(buf, row=row, previous_payload=payload)],
             "previous_parsed_type": previous_type or None,
             "previous_parse_status": previous_status or None,

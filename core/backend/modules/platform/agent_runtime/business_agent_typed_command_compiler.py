@@ -197,7 +197,7 @@ def _carry_chosen_identifiers(
     """这次答复/编辑新定下的负责方栏位随同一行带进入账草稿。
 
     事实格式里没有这些栏位，重新编译会把它筛掉：主数据编号（如续办 master_data 的 formal_ref），
-    以及明细行上只在入账格式登记、事实格式没有的栏位（如加工任务选定的领料凭证、籽晶数量）。
+    以及明细行上只在入账格式登记、事实格式没有的栏位（如加工任务选定的领料凭证、辅助用料数量）。
     原样没动的旧主数据编号不带：名称改了就按新名称重认，不让旧编号顶替。工作台补记的“原内容”就是这次编辑，
     所以入账格式独有的栏有值就带。
     """
@@ -210,7 +210,7 @@ def _carry_chosen_identifiers(
             if src.get(field) in (None, ""):
                 continue
             if field in owner_only:
-                # 入账格式独有的栏（领料凭证、籽晶数量）：编译没给值才带，编译算出来的（应收、金额）以编译为准。
+                # 入账格式独有的栏（如领料凭证、辅助用料数量）：编译没给值才带，编译算出来的（应收、金额）以编译为准。
                 if dst.get(field) in (None, ""):
                     dst[field] = src[field]
             elif src.get(field) != before.get(field):

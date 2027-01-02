@@ -24,7 +24,7 @@ WECOM_INGEST_RUNNING_GRACE_SECONDS = 10 * 60
 WECOM_ARCHIVE_QA_DEFAULT_STALE_SECONDS = 120
 # 微信这几项（私聊问答、平板发送、会话存档收件）每项只在算快照那一刻取一次样，快照 10 分钟一份：
 # 平板心跳晚到 15 秒、服务重启那一两秒、收件某一分钟没成，大屏就红 10 分钟，哪怕几秒后就好了。
-# 所有者 12-10：“今天在大屏上 偶尔会有几分钟 闪过微信通道异常 今天我看到好几次”（#4104，当天逐个对过快照时刻）。
+# 单次瞬时波动会导致大屏短时闪红造成误报。
 # 照 Kubernetes 探针 failureThreshold／periodSeconds 的成熟做法：没过的项隔 45 秒再探，连着 3 次都没过才算
 # （共 90 秒：盖住每分钟一轮的收件，也盖住发布时服务停的那一分钟），中间有一次过了就算好。真断了照样在这一轮报出来，只晚 90 秒。
 WECHAT_CHANNEL_CONFIRM_PROBES = 3
@@ -103,12 +103,6 @@ def _wecom_archive_qa_coverage() -> dict[str, Any]:
             "name": "企业微信私聊问答",
             "status": "error",
             "detail": f"状态：异常。说明：后台服务未运行，systemd 状态为 {state}。",
-        }
-    if not settings.wecom_supervisor_archive_qa_sender_recipients.strip():
-        return {
-            "name": "企业微信私聊问答",
-            "status": "error",
-            "detail": "状态：异常。说明：私聊 sender 到发送别名的映射未配置。",
         }
     state_path = Path(settings.wecom_supervisor_archive_qa_state_path).expanduser()
     try:

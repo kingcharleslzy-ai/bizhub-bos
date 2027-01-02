@@ -17,8 +17,8 @@ def year_bounds(year: int | None = None) -> tuple[date, date]:
     return date(scoped_year, 1, 1), date(scoped_year + 1, 1, 1)
 
 
-# 全站时间口径：北京时间（UTC+8，``settings.business_timezone``）。所有者 12-08 定：“客户端页面、后端的时间都要按照
-# UTC+8 这个时区来设置”；协调员同日定只改进出口、历史数据不迁（迁存储风险大，还会碰 ERPNext 原生字段）。
+# 全站时间口径统一为北京时间（UTC+8，``settings.business_timezone``），客户端页面与后端保持一致；
+# 仅统一进出口口径、不迁移历史存储（避免改动 ERPNext 原生字段带来风险）。
 # - 页面：一律按北京时间读和显示；不带时区的时刻当北京时间（和 ERPNext 站点一致）。两端只用共用的 parseServerTime。
 # - 接口：交给页面的时刻一律带 +08:00，只经 ``business_iso()`` 出；不再交出不带时区的时刻。
 # - 后端内部：业务时刻（群消息时间、ERPNext 站点时刻 creation/modified 等）不带时区＝北京时间；程序自己记的

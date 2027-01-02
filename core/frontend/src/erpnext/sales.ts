@@ -446,7 +446,7 @@ export function useTradeNetSales(date: string, scope: string) {
   })
 }
 
-/** 净销售（已减退货）：销售单和红字退货两行相加。所有者 12-19「全站统一按净销售（已减退货）显示」。 */
+/** 净销售（已减退货）：销售单和红字退货两行相加，全站统一按净销售口径显示。 */
 export function netSales(rows?: ReadonlyArray<{ n?: number; total?: number }> | null) {
   return { total: sumAmount((rows || []).map((row) => row.total)), n: (rows || []).reduce((sum, row) => sum + Number(row.n || 0), 0) }
 }

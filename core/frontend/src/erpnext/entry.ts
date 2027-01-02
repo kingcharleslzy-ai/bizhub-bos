@@ -321,8 +321,8 @@ export async function downscaleImage(file: File, limitBytes = 4 * 1024 * 1024, e
   return new Promise((resolve) => canvas.toBlob(blob => resolve(blob || file), 'image/jpeg', 0.85))
 }
 
-/** 原件挂到草稿：官方上传（私有附件），挂在这张单上。 */
-export async function attachOriginal(doctype: string, name: string, blob: Blob, filename: string) {
+/** 原件挂到草稿：官方上传（私有附件），挂在这张单上并返回附件地址。 */
+export async function attachOriginal(doctype: string, name: string, blob: Blob, filename: string): Promise<string> {
   const form = new FormData()
   form.append('file', blob, filename)
   form.append('is_private', '1')
@@ -332,7 +332,14 @@ export async function attachOriginal(doctype: string, name: string, blob: Blob, 
     method: 'POST', credentials: 'include', body: form,
     headers: window.csrf_token ? { 'X-Frappe-CSRF-Token': window.csrf_token } : {},
   })
-  if (!response.ok) throw new Error('原件没传上，请再试一次')
+  const data = await response.json().catch(() => null)
+  if (!response.ok) {
+    let raw: unknown[] = []
+    try { raw = Array.isArray(data?._server_messages) ? data._server_messages : typeof data?._server_messages === 'string' ? JSON.parse(data._server_messages) : [] } catch { raw = [] }
+    const text = raw.map((m) => { try { return JSON.parse(String(m)).message } catch { return String(m) } }).filter(Boolean).join('；')
+    throw new Error(String(text || data?.message || '').replace(/<[^>]+>/g, '').trim() || '原件没传上，请再试一次')
+  }
+  return String(data?.message?.file_url || '')
 }
 
 /** 输入法正在拼字时不响应快捷键（isComposing 或 keyCode 229）。 */

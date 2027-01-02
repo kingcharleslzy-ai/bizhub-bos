@@ -32,7 +32,7 @@ def OWNER_THRESHOLD_DEFAULTS() -> dict[str, dict[str, Any]]:
     from backend.modules.platform.agent_attention.public import attention_rules
 
     source = "platform/agent_runtime/owner_threshold_defaults.py"
-    # 30 天：所有者 12-31 定“先放着”的默认 30 天再看一次；值班台等外面补来的也最多等这么久。
+    # 30 天：“先放着”的默认复查周期；值班台等待外部补充资料也以此为默认上限。
     return {"watch_days": {"value": 30, "unit": "天", "source": source, "note": "关注最多放几天，到期没等来就重新核"},
             **{f"watch_days:{rule_id}": {"value": rule.watch_days, "unit": "天", "source": source, "note": f"“{rule.label_zh}”最多等几天，没好就转异常"}
                for rule_id, rule in attention_rules().items() if rule.watch_days}, **{f"{PREFIX}{spec.record_type}": {

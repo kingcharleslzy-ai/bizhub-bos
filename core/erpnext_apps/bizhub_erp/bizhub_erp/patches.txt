@@ -18,3 +18,5 @@ execute:frappe.db.sql("update `tabPayment Entry` set remarks = if(custom_remarks
 execute:from bizhub_erp.production_permissions import let_owner_answer; let_owner_answer()
 # “收付款按先后也挂不下”换成了“付款可能多付了”（#5218）：老名字在各站大多关着，沿用会跟着关，所以换新名字、撤掉老的。
 execute:frappe.delete_doc("Notification", "BizHub 收付款按先后也挂不下", ignore_missing=True, force=True)
+# 主动发消息收进自带单据（#5517）：首次补建角色、7 张 Notification 与 3 条 Scheduled Job Type，已有的一概不覆盖。
+execute:from bizhub_erp.outbound_notify import prepare; prepare()

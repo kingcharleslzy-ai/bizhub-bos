@@ -311,7 +311,6 @@ export const confirmLogisticsShipmentDelivered = (shipmentId: number | string, d
 export const revokeLogisticsShipmentDelivered = (shipmentId: number | string, data?: { revoked_by?: string; reason?: string | null }) =>
   api.post(`/api/logistics/shipments/${shipmentId}/confirm-delivered/revoke`, data || {})
     .then(invalidatedAfterWrite)
-export const getExternalSyncStatus = () => liveApiGet('/api/ops/external-sync/status')
 // WeChat
 export const getMessagePlatformSummary = () =>
   liveApiGet('/api/message-platform/summary')
@@ -636,8 +635,6 @@ export const resetAgentRoute = (agentId: string, expected_digest: string) =>
     `/api/supervisor/agent-team/agents/${encodeURIComponent(agentId)}/route/reset`, { method: 'POST', body: JSON.stringify({ expected_digest }) })
 export const getAgentChannels = () =>
   supervisorRequest<AgentTeamOverview['channels']>('/api/supervisor/agent-team/channels', undefined, AGENT_TEAM_TIMEOUT_MS)
-export const probeAgentChannels = () =>
-  supervisorRequest<AgentTeamOverview['channels']>('/api/supervisor/agent-team/channels/probe', { method: 'POST' }, AGENT_TEAM_TIMEOUT_MS)
 // 设置页填钥匙：只认管理员；回包只有“谁在什么时候填的”，从不带钥匙。
 export type WebKey = {
   key: string; label: string; group: 'model' | 'intake'; fields: { key: string; label: string }[]

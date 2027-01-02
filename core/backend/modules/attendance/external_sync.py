@@ -22,7 +22,7 @@ from backend.modules.platform.operations.public import (
     _source_status,
 )
 
-# 正式机 bizhub-deli-attendance-sync.timer 08:20 导昨日终版、18:00 导当日终版，每次都新建一个导入批次。
+# 考勤同步定时任务每日 08:20 导昨日终版、18:00 导当日终版，每次都新建一个导入批次。
 DELI_ATTENDANCE_SCHEDULE = SyncSchedule(
     label="08:20 昨日终版；18:00 当日终版",
     times=(time(8, 20), time(18, 0)),

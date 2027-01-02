@@ -1,4 +1,4 @@
-"""公司动态的后台唯一入口：大屏（控制室快照、AI 工作量）、总监简报、动态接口和企业数据工具都经这里。
+"""公司动态的后台唯一入口：大屏（控制室快照、AI 工作量）、动态接口和企业数据工具都经这里。
 
 算法只在账本报表 Company Activity 里（通用扩展包 ``bizhub_erp.company_activity``＋企业钩子），
 这里只用服务账号调 ``frappe.desk.query_report.run``，按本人的模块读授权筛行、分“当天/补记”、分页截断，
@@ -29,12 +29,6 @@ _REPORT_ONLY = ("late", "period", "party", "tags", "version", "document")
 
 def _iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat()
-
-
-async def read_today_company_plans(db, *, business_date: date, limit: int = 6):
-    """旧 SQLite 单据计划表已封存停用。"""
-    _ = (db, business_date, limit)
-    return {"items": [], "total": None, "status": "unknown", "error": "legacy_plans_unavailable"}
 
 
 async def _run_report(filters: dict[str, Any]) -> dict[str, Any]:

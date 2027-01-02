@@ -29,7 +29,7 @@ from backend.modules.sales_settlement.public import structure_payment_party
 _TEXT = {"type": ["string", "null"]}
 
 # 读单自己查 ERPNext 选定供应商，把正式档名交下来；负责方按这一张核对在不在、停没停，不再拿原文另认。
-# 为什么：模型查到的对象原来被丢、后面再按叫法重认，认错过多次（#4070，所有者 12-10 同意“读单交正式编号、负责方只核不猜”）。
+# 为什么：避免丢弃模型已查到的正式对象后再按叫法重认导致误匹配，坚持读单交正式编号、负责方只核不猜。
 SUPPLIER_CODE_FIELD = {**_TEXT, "description": (
     '供应商在 ERPNext 的档名（Supplier 的 name），用 list_documents 查 Supplier 选定后照抄（可按 supplier_name、'
     '叫法子表 [["BizHub Alias","alias","like","%叫法%"]] 查）；水电、快递这类没建档的、认不出唯一一家的写 null')}

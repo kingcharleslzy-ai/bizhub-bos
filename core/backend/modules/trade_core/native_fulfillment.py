@@ -672,7 +672,7 @@ async def record_movement(*, record_type: str, payload: dict[str, Any], message:
             elif ordering or not original:
                 doc, masters = await direct.draft(erp, request, target=action.target, company=company, party=party, day=day, asker=asker, likely=seen["status"] == "ask")
                 told = orders.finish_order(request, doc, target=action.target, day=day) if ordering else ""
-                # 没有订单、原件又没写单价，用的是账上的价：直接记也要先给人看一眼（所有者 12-24“缺东西的停下来问”）。订单也停：
+                # 没有订单、原件又没写单价，用的是账上的价：缺关键要素的单据直接记前也先让人看一眼。订单也停：
                 # 照订单发货时按订单价开应收，不再停。
                 guessed = direct.unpriced_text(request, doc["items"])
             elif grant:

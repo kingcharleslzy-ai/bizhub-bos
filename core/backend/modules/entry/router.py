@@ -398,7 +398,7 @@ async def _scan_direct(claims) -> bool:
 
 
 async def _scan_supervisors(erp, claims) -> list[dict]:
-    """扫码草稿可指派的人：仓管或主管，去掉所有者账号（所有者 12-18：扫码草稿不推老板）。"""
+    """扫码草稿可指派的人：仓管或主管，去掉所有者账号（扫码草稿不直接推给企业负责人）。"""
     owner = str(settings.erpnext_reminder_user or "").strip()
     return [row for row in await _supervisors(erp, claims) if row["user"] not in {owner, "Administrator"}]
 

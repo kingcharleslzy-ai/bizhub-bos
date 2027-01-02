@@ -1069,7 +1069,7 @@ def _amend_in_place(original, doc: dict, *, cancelled: list | None = None):
 	return new_doc
 
 
-# 通用更正（所有者 12-07：「为什么不把这种权限全部放开给值班台？？ 非要碰到事情一点一点补吗？」「好的 就这样做」）：
+# 通用更正：统一放开按权限校验的改单能力，避免按单据类型逐个补写专用写口。
 # 值班台对任意单据改栏位、作废重做、作废，不再按单据类型逐个登记写口。只守三条底线：改前整份备份成私有附件（``attach``）、
 # 改完在同一事务里回读并核总账借贷（``verify``，对不上整个请求回滚，库里什么都不留）、原单和新单时间线各留一句（``comment``）。
 # - revise：已提交的单原生作废＋修订 {"ref","op":"revise","doctype","name","expected_modified","doc":{改好的整份单据}}；
@@ -1083,7 +1083,7 @@ def _amend_in_place(original, doc: dict, *, cancelled: list | None = None):
 #   可提交的单接着 submit（和 /api/resource 新建同一条路，必填、链接、重复等由 ERPNext 自己校验）。新建没有“改前”，
 #   留痕靠后面的 comment；同样内容重交按时间线里的重放键认回同一张有效单，不建第二张。
 # - rename：改名或合并 {"op":"rename","doctype","name":原名,"new_name":新名,"merge":false}，见 ``_rename_document``。
-# 以下四种是 ERPNext 16.61 自带能力的薄壳（#4596，所有者 12-17「全部一起接」）：
+# 以下四种是 ERPNext 16.61 自带能力的薄壳，统一接入：
 # - create 带 "from":{"doctype":来源单据类型,"name":来源单号|"$引用"}：官方“从来源单生成”出底稿，
 #   "doc" 改表头，"rows":[{"table","row":来源明细行号,"values"|"delete":true}] 改或去底稿里来自那一行的行，见 ``_mapped_draft``。
 # - files：给单挂上站上已有的文件、或把挂着的解绑 {"op":"files","doctype","name","attach":[文件地址],"detach":[文件地址]}。
@@ -1769,7 +1769,7 @@ def _execute(request: dict) -> dict:
 			from bizhub_erp.document_change import cancel_document
 			expected = action.get("expected_modified")
 			doc = frappe.get_doc(action["doctype"], action["name"], for_update=True)
-			# 草稿单据尚未提交，不能走作废并假报成功（所有者 2026-12-10 拍板，#4127）；要丢弃草稿的写明 ``draft``，走自带的“丢弃”。
+			# 草稿单据尚未提交，不能走作废并假报成功；要丢弃草稿的写明 ``draft``，走自带的“丢弃”。
 			if int(doc.docstatus or 0) == 0:
 				if not action.get("draft"):
 					frappe.throw("草稿单据尚未提交，不能执行作废")
@@ -2621,7 +2621,7 @@ def _resolve_todo(action, *, execute=False):
 	同一来源键下其余人的副本一起处理，不要求调用方列全。
 
 	``watch`` 转为关注（原因记在 ``bizhub_watch_reason``，最晚等到哪天记在待办自带的到期日 ``date``，没写日子的不收：
-	所有者 12-31“放进关注的要写清等什么、等到哪天”，没日子的一搁就没人管）；到期没等来的 ``restore`` 带 ``overdue``，规则本身是“待审”的也回“异常”；``restore`` 清掉关注原因、回到异常（分类标签写“异常”，
+	放进关注的必须写清等什么、等到哪天，避免无期限搁置无人跟进）；到期没等来的 ``restore`` 带 ``overdue``，规则本身是“待审”的也回“异常”；``restore`` 清掉关注原因、回到异常（分类标签写“异常”，
 	原因有字就记一条评论）——天生默认就是关注的待办也是走它升成异常；但规则本身是“待审”的只清原因、标签仍是“待审”，值班台到期复核走这条路时不会把暂挂的待审改成异常；``close`` 结案；
 	``cancel`` 取消（看过了，根本不是公司的事）。"""
 	from bizhub_erp.native_attention import todo_kind, todo_kind_tag, write_todo_kind
@@ -2686,7 +2686,7 @@ def _resolve_todo(action, *, execute=False):
 			doc.save(ignore_permissions=True)
 			if ended and doc.reference_type and doc.reference_name and doc.reference_type != "ToDo":
 				ref = (doc.reference_type, doc.reference_name)
-				# 所有者 12-06 原话：“关闭异常必须写合理理由进备注”。
+				# 关闭异常时必须将合理理由写入原单据备注。
 				# 为什么：只在待办里关掉，事后看原单据不知道为什么放过这条异常。
 				if ref not in closed_refs and frappe.db.exists(doc.reference_type, doc.reference_name):
 					closed_refs.add(ref)
@@ -2928,7 +2928,7 @@ def _sync_sales_delivery_todos(order_name, *, line_idx=None, recipient=None, pre
 		ended = order_ended or ("这行已发完" if flt(row.delivered_qty) >= flt(row.qty) else None)
 		if ended:
 			# 为什么：这条关注只由原生通知在“交期后第 7 天”建一次，以前没有任何一条路在发完后关它，
-			# 发货后关注一直挂着（所有者 12-07：“今天发货了之前关注的计划订单 关注也没去掉”）。
+			# 导致已发货的计划订单仍长期挂着关注。
 			# 发完、订单关闭或完成就当场关；已关的编号待办留着，同一行不会再被通知重开。
 			for todo in todos:
 				if todo.status != "Open":

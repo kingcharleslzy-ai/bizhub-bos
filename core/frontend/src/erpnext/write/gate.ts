@@ -51,7 +51,7 @@ export function salesInvoiceAmounts(lines?: Allocation[], amountOf: (amount: num
   return totals
 }
 
-// 站内确认口（总管确认卡、籽晶完结共用）：预览和确认交同一份内容，权限、版本冲突、重复提交都由站内按本人判。
+// 站内确认口（总管确认卡与业务卡片直提共用）：预览和确认交同一份内容，权限、版本冲突、重复提交都由站内按本人判。
 export interface PageRequest { key: string; actions: Record<string, unknown>[]; reason?: string; expect?: string }
 export const newConfirmKey = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
   (byte) => byte.toString(16).padStart(2, '0')).join('')

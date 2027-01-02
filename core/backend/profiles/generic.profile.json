@@ -117,6 +117,12 @@
       "module": "backend.modules.platform.operations.public",
       "module_id": "platform.operations",
       "symbol": "voice_asr_router"
+    },
+    {
+      "dependency": "none",
+      "module": "backend.modules.platform.operations.public",
+      "module_id": "platform.operations",
+      "symbol": "outbound_internal_router"
     }
   ],
   "startup_hooks": []

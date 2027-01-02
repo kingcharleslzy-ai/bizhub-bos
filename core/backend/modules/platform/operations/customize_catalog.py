@@ -38,6 +38,38 @@ def setting_items() -> list[dict[str, Any]]:
     return customize_catalog()["settings"]
 
 
+def _messages_hint() -> str:
+    """给总管看的主动发消息说明：不列本站没有的种类，现值先调只读口，新加微信带去加一个人页。"""
+    has_evening, has_attendance = False, True
+    try:
+        from .supervisor_policy import supervisor_policy
+
+        policy = supervisor_policy()
+        has_evening = policy.build_supervisor_daily_report is not None
+        has_attendance = bool(
+            policy.attendance_module_is_enabled
+            and policy.build_morning_attendance_brief_result
+            and policy.attendance_module_is_enabled()
+        )
+    except Exception:
+        pass
+    kinds = ["morning（早报）"]
+    if has_evening:
+        kinds.append("evening（晚报）")
+    if has_attendance:
+        kinds.append("attendance（考勤条）")
+    kinds.extend(["issue（有新异常）", "outage（系统出故障）", "tax（税局登录链接，按公司分）", "mail（客户来信）"])
+    return (
+        "发不发、几点发、发给谁、已有收件人能不能微信问总管；"
+        '查现值先调 erp_call_method("bizhub_erp.customize.read_messages")，以返回的 kinds 为准，没有的种类直说没有、不猜。'
+        f"种类：{'、'.join(kinds)}及规则页提醒。"
+        '写法：{"item":"messages","kind":"morning","enabled":true,"time":"08:30","to":["人名或我"]}，'
+        '增减用 add_to/remove_to，按公司只发用 company+only_to；'
+        '改已有收件人问答权用 {"item":"messages","person":"人名","can_ask":true|false}。'
+        '新加微信收件人不出确认卡（须本人扫码、发配对码、平板改备注试发），调 open_erp_view("operations.wechat",\'{"person":"new"}\') 带去「加一个人」页'
+    )
+
+
 def catalog_hint() -> str:
     """给总管看的一行一项：键、中文名、能填什么。只能看的不列。
     装好时关着的插件也列：总管不知道有它，问生产就答没有、问报工就指去“录入”。"""
@@ -54,7 +86,10 @@ def catalog_hint() -> str:
             lines.append(f"  - {name}＝{spec['label']}（{'；'.join(filter(None, (picks, spec.get('note'), usual)))}）")
         for sample in item.get("templates") or ():
             lines.append(f"  - 现成的：{sample['title']}，{sample['instructions']}给{value_text(item['fields']['roles'], sample['roles'])}")
-    lines += [f"- {part['key']}：{part['label']}（{part['note']}）" for part in (customize_catalog()["menu"], customize_catalog()["rules"], customize_catalog()["vat"])]
+    lines += [f"- {part['key']}：{part['label']}（{part['note']}）" for part in (
+        customize_catalog()["menu"], customize_catalog()["rules"], customize_catalog()["vat"])]
+    msg = customize_catalog()["messages"]
+    lines.append(f"- {msg['key']}：{msg['label']}（{_messages_hint()}）")
     lines += [f"- 插件“{one['name']}”：装好时关着，不在这里改，用 show_setup_card 弹卡（connector 填 {one['key']}），"
               f"开没开卡上写着，请老板点“打开”。{one['gain']}" for one in plugins() if one.get("starts_off")]
     return "\n".join(lines)
@@ -201,6 +236,18 @@ async def plan_customize_card(erp: Any, changes: Sequence[Mapping[str, Any]]) ->
                 steps.append(step)
             shown.append(row)
             titles.append(f"改{row['label']}")
+        elif key == customize_catalog()["messages"]["key"]:
+            if key not in singles:
+                singles[key] = await _messages_bundle(erp)
+            bundle = singles[key]
+            rows, title = _messages_change(bundle, change)
+            if not rows:
+                continue
+            if bundle["step"] not in steps:
+                steps.append(bundle["step"])
+            shown += rows
+            warnings += bundle.pop("warnings", [])
+            titles.append(title)
         elif key in records:
             added, rows, title = await _record_steps(erp, records[key], change)
             if added:
@@ -308,6 +355,130 @@ def _rules_change(lines: list[str], change: Mapping[str, Any]) -> dict[str, Any]
         return {**row, "before": line, "after": "删掉"}
     lines[at] = line.removeprefix(stopped) if action == "use" else stopped + line.removeprefix(stopped)
     return {**row, "before": line, "after": lines[at]} if lines[at] != line else None
+
+
+async def _messages_bundle(erp: Any) -> dict[str, Any]:
+    await _allowed(erp, "System Settings", "System Settings", "write")
+    state = await erp.read_method_get("bizhub_erp.customize.read_messages")
+    me = str(await erp.read_method_get("frappe.auth.get_logged_user") or "").strip()
+    step = {"op": "messages", "doctype": "Notification", "name": "messages",
+            "modified": json.dumps(state.get("modified") or {}, ensure_ascii=False, separators=(",", ":")), "values": {}, "before": {}}
+    return {"state": state, "me": me, "step": step,
+            "kinds": {k["key"]: dict(k) for k in state.get("kinds") or []}, "people": {p["user"]: dict(p) for p in state.get("people") or []}}
+
+
+def _pick_one(token: Any, table: Mapping[str, str], label: str) -> str:
+    raw = str(token or "").strip()
+    if raw in table:
+        return raw
+    for hits in ([k for k, v in table.items() if v == raw], [k for k, v in table.items() if raw and (raw in v or raw in k)]):
+        if len(hits) == 1:
+            return hits[0]
+    raise CustomizeRefused(f"{label}里{'有几个都匹配' if len(hits) > 1 else '找不到'}“{raw}”，现在有：{'、'.join(table.values()) or '空'}")
+
+
+def _msg_bool(val: Any, label: str) -> bool:
+    if isinstance(val, bool):
+        return val
+    t = str(val if val is not None else "").strip().lower()
+    if t in _ON:
+        return True
+    if t in _OFF | {"停用", "停", "停止"}:
+        return False
+    raise CustomizeRefused(f"“{label}”只能开或关")
+
+
+def _messages_change(bundle: dict[str, Any], change: Mapping[str, Any]) -> tuple[list[dict[str, Any]], str]:
+    state, me, step, people, kinds = bundle["state"], bundle["me"], bundle["step"], bundle["people"], bundle["kinds"]
+    companies = list(state.get("companies") or [])
+    cids, pmap, cmap = [c["id"] for c in companies], {u: str(p.get("name") or u) for u, p in people.items()}, {c["id"]: str(c.get("name") or c["id"]) for c in companies}
+    def person(tok: Any) -> str:
+        if str(tok or "").strip() in {"我", "自己", "本人", "me", "ME"}:
+            if me in people:
+                return me
+            raise CustomizeRefused("您的账号还没绑在收件人名单里，请先到「谁在收」里加上自己")
+        return _pick_one(tok, pmap, "收件人")
+    def fmt_to(rows: list[dict[str, Any]]) -> str:
+        return "、".join(f"{pmap.get(r['user'], r['user'])}（{'、'.join(r['companies'])}）" if r.get("companies") and len(cids) > 1 else pmap.get(r["user"], r["user"]) for r in rows) or "还没选人"
+
+    if change.get("person") and "can_ask" in change:
+        u = person(change["person"])
+        bef, aft = bool(people[u].get("can_ask")), _msg_bool(change["can_ask"], f"{pmap[u]}能不能问总管")
+        if bef == aft:
+            return [], ""
+        people[u]["can_ask"] = aft
+        vp, bp = step["values"].setdefault("people", []), step["before"].setdefault("people", [])
+        vp[:] = [p for p in vp if p["user"] != u] + [{"user": u, "can_ask": aft}]
+        if not any(p["user"] == u for p in bp):
+            bp.append({"user": u, "can_ask": bef})
+        if aft:
+            # 微信里问总管共用同一个只读身份，打开的人能问到全公司所有的账，确认卡上必须明示。
+            bundle.setdefault("warnings", []).append("打开后，他在微信里能问到公司所有的账。")
+        return [{"field": f"messages.person.{u}.can_ask", "label": f"{pmap[u]} · 微信里问总管", "before": "能" if bef else "不能", "after": "能" if aft else "不能"}], f"改“{pmap[u]}”问答权限"
+
+    kmap = {k: v["name"] for k, v in kinds.items()}
+    key = _pick_one(change.get("kind"), kmap, "消息种类")
+    spec = kinds[key]
+    o_on, o_tm = bool(spec["enabled"]), str((spec.get("when") or {}).get("time") or "")
+    o_to = [{"user": r["user"], "companies": list(r.get("companies") or [])} for r in spec.get("to") or []]
+    n_on = _msg_bool(change["enabled"], f"{spec['name']}发不发") if "enabled" in change else o_on
+    n_tm = str(change.get("time") or "").strip() if change.get("time") not in (None, "") else o_tm
+    if n_tm != o_tm and (not o_tm or not re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", n_tm)):
+        raise CustomizeRefused(f"“{spec['name']}”是有事才发的，不能改时间" if not o_tm else "时间要按 24 小时制写，例如 08:30 或 18:30")
+
+    n_to = [{"user": r["user"], "companies": list(r["companies"])} for r in o_to]
+    as_list = lambda v: v if isinstance(v, list) else [v]
+    norm_c = lambda cs: [] if (not cs or (cids and set(cs) >= set(cids))) else list(dict.fromkeys(cs))
+    if "company" in change and "only_to" in change:
+        if not spec.get("by_company"):
+            raise CustomizeRefused(f"“{spec['name']}”不分家，不能按公司分开设")
+        cid, only = _pick_one(change["company"], cmap, "公司"), {person(t) for t in as_list(change["only_to"])}
+        held = {r["user"]: set(r["companies"] or cids) for r in o_to}
+        for u in list(held):
+            if u not in only:
+                held[u].discard(cid)
+        for u in only:
+            held.setdefault(u, set()).add(cid)
+        n_to = [{"user": u, "companies": [] if set(cids) <= cs else [c for c in cids if c in cs]} for u, cs in held.items() if cs]
+    elif "to" in change:
+        n_to = [{"user": person(i.get("user") or i.get("name") if isinstance(i, Mapping) else i),
+                 "companies": norm_c([_pick_one(c, cmap, "公司") for c in (i.get("companies") or [])] if isinstance(i, Mapping) and spec.get("by_company") else [])}
+                for i in as_list(change["to"])]
+    else:
+        for i in as_list(change["add_to"]) if "add_to" in change else ():
+            u = person(i.get("user") if isinstance(i, Mapping) else i)
+            cs = [_pick_one(c, cmap, "公司") for c in (i.get("companies") or [])] if isinstance(i, Mapping) and spec.get("by_company") else []
+            hit = next((r for r in n_to if r["user"] == u), None)
+            if hit is None:
+                n_to.append({"user": u, "companies": norm_c(cs)})
+            else:
+                hit["companies"] = norm_c([*hit["companies"], *cs]) if (cs and hit["companies"]) else []
+            if "enabled" not in change and not o_on:
+                n_on = True
+        if "remove_to" in change:
+            rms = {person(i.get("user") if isinstance(i, Mapping) else i) for i in as_list(change["remove_to"])}
+            n_to = [r for r in n_to if r["user"] not in rms]
+
+    rows, patch, prior = [], {"key": key}, {"key": key}
+    for fld, lbl, ov, nv, f in (("enabled", "发不发", o_on, n_on, lambda x: "开" if x else "关"),
+                                ("time", "时间", o_tm, n_tm, str), ("to", "发给谁", o_to, n_to, fmt_to)):
+        if nv != ov:
+            patch[fld], prior[fld] = nv, ov
+            rows.append({"field": f"messages.{key}.{fld}", "label": f"{spec['name']} · {lbl}", "before": f(ov), "after": f(nv)})
+    if not rows:
+        return [], ""
+    spec.update(enabled=n_on, to=n_to, **({"when": {"text": f"每天 {n_tm}", "time": n_tm}} if n_tm else {}))
+    vk, bk = step["values"].setdefault("kinds", []), step["before"].setdefault("kinds", [])
+    if ev := next((k for k in vk if k["key"] == key), None):
+        ev.update(patch)
+    else:
+        vk.append(patch)
+    if eb := next((k for k in bk if k["key"] == key), None):
+        for f, v in prior.items():
+            eb.setdefault(f, v)
+    else:
+        bk.append(prior)
+    return rows, f"改“{spec['name']}”设置"
 
 
 async def _stored(erp: Any, spec: Mapping[str, Any], value: Any) -> Any:

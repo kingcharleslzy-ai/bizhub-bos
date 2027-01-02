@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// 让我的 AI 来改（所有者 12-24 点头的样图）：客户自己的 AI 用他的账号连账本官方接口，照“怎么定制”手册改。
-// 登录、允许、收回都是账本官方的登录授权。只许跳回本人电脑（所有者 12-24，#4834）；弹不出登录页的用钥匙连。
+// 让我的 AI 来改：客户自己的 AI 用他的账号连账本官方接口，照“怎么定制”手册改。
+// 登录、允许、收回都是账本官方的登录授权。只许跳回本人电脑；弹不出登录页的用钥匙连。
 import { ref } from 'vue'
 import { Button, call, toast, useCall } from 'frappe-ui'
 import { downloadWorkbuddyPluginZip } from '../api/bots'

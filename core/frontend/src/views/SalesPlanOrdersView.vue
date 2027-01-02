@@ -130,8 +130,8 @@ function clearFilters() {
 <template>
   <div class="desktop-sales-page">
     <UiPageHeader title="待发货" />
-    <!-- 筛选栏只占一行（所有者 12-09 批，共用 UiFilterBar）：左边发货状态和收起的搜索；中间下单渠道下拉；来源附件收进“筛选 (N)”。
-         渠道原是第二组分段，展开总管后整行折成两行（12-14 实拍），按规矩改成中间的下拉。 -->
+    <!-- 筛选栏只占一行（共用 UiFilterBar）：左边发货状态和收起的搜索；中间下单渠道下拉；来源附件收进“筛选 (N)”。
+         渠道原是第二组分段，展开总管后整行会折成两行，因此改为中间的下拉。 -->
     <UiFilterBar label="待发货筛选" :applied="appliedFilters" :more-count="appliedFilters.length"
       :clearable="['q', 'channel', 'source'].some((key) => route.query[key])" refresh :refreshing="Boolean(orders?.loading)"
       @remove="filter($event, '')" @clear="clearFilters" @refresh="orders?.reload(); originals?.reload()">

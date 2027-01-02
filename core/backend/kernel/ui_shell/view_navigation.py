@@ -24,7 +24,7 @@ VIEW_NAV_MODULES: dict[str, dict[str, Any]] = {
     "logistics": {"section_catalog": "section.logistics", "active_prefixes": ["/logistics"]},
     # W54：办公室（考勤 · 日报 · 用电）；用电从运行预警挪来，地址不变。
     "office": {"section_catalog": "section.office", "active_prefixes": ["/attendance", "/office", "/ops/electricity"]},
-    # 12-24 所有者点头的“定制”：助手、规则、连接器、插件四个页签并成左边一项，原来的“智能助手”“规则地图”两项
+    # “定制”入口：助手、规则、连接器、插件四个页签合并为左侧一项，原来的“智能助手”“规则地图”两项
     # 和设置里的“连接器中心”收进来，旧地址自动跳过来。页签由 CustomizeFrame.vue 画，各页权限照旧，
     # 左边这一项落到本人能开的第一个页签（landing 的先后）。
     "customize": {"active_prefixes": ["/customize"]},

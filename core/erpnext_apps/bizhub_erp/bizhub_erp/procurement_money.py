@@ -86,9 +86,9 @@ def _same_house(supplier):
 
 
 def _expense_now(supplier, company, account, posting):
-	"""写明是费用（房租、水电、快递、维修）的付款，要不要当时就记成费用（所有者 12-26，#5047：发票很晚或不来的，利润一直多报）。回 (要不要, 不记时备注里要说的)。
+	"""写明是费用（房租、水电、快递、维修）的付款，要不要当时就记成费用（发票很晚或不来的若一直挂预付会导致利润虚高）。回 (要不要, 不记时备注里要说的)。
 	还有应付可挂的照旧去挂；勾了“这家付款先挂着”的不动；近三个月里有两个月以上另外记过账单的（电费、话费），账单还会来，照旧先挂预付等它冲，
-	不然一笔钱记两遍。只看收款这一家：别家名下有没有同一笔，由看过回单的认（所有者 12-27），真是同一家的在供应商档案里合并。"""
+	不然一笔钱记两遍。只看收款这一家：别家名下有没有同一笔，由核对回单的人确认，真是同一家的在供应商档案里合并。"""
 	from erpnext.accounts.utils import get_outstanding_invoices
 
 	if held("Supplier", supplier) or get_outstanding_invoices("Supplier", supplier, [account]):
@@ -125,7 +125,7 @@ def owed_before(payment, distinct=()):
 
 
 def tell_opening_debt(doc, method=None):
-	"""补记了上年欠款，告诉老板一声（所有者 12-31：“直接补记上年欠款，记完告诉老板”，#5342）；以前补记过的不挡，笔数、合计写上，付重了由 TA 一眼看出。"""
+	"""补记了上年欠款后通知负责人：以前补记过的不挡，将笔数与合计写明，便于一眼核查是否重复付款。"""
 	from bizhub_erp.api import active_role_recipients
 	from bizhub_erp.attention_board import OWNER_ROLE
 

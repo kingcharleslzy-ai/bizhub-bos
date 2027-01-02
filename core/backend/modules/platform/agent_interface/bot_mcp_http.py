@@ -173,7 +173,7 @@ def _opened(patch: Mapping[str, Any], dataset_key: str) -> list[tuple[str, Mappi
 
 
 async def _require_new_masters(session: Any, patch: Mapping[str, Any], owner_said: bool, dataset_key: str) -> None:
-    """新建客户、货品要老板说过；供应商原件上有全称就能建（所有者 09-01）。供应商、客户先认已有的，和网页“建档并记”同一套认法。
+    """新建客户、货品需经负责人确认；供应商原件上印有全称可直接建档。供应商、客户先认已有的，和网页“建档并记”同一套认法。
 
     只是写法相近的，老板说了是另一家就放行，不然问完还是建不成；同名、同税号的谁说都不建第二家（#5043）。"""
     from backend.architecture.profile_registry import get_runtime_registry

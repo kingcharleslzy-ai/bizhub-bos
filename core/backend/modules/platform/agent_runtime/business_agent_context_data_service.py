@@ -475,7 +475,7 @@ async def _formal_relation_candidates(
         tracking_scoped = True
     # An exact waybill is already the strongest bounded relation anchor.  The
     # candidate spec supplied by semantic inference may still be raw wording
-    # (for example ``6*6*3镀膜``) while the formal order stores the canonical
+    # (for example ``6*6*3-surface``) while the formal order stores the canonical
     # spec (``6*6*3``).  Do not let that pre-normalized hint erase an otherwise
     # exact logistics relation; the compiler and Owner validate canonical
     # business identity after context retrieval.

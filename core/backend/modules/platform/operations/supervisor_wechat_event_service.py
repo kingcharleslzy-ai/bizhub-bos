@@ -11,21 +11,22 @@ from __future__ import annotations
 import hashlib
 import logging
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.config import settings
-from backend.modules.platform.operations.clawbot_supervisor_brief_state import (
-    LOCAL_TZ,
-    brief_due_at,
-    local_now,
-)
 from .erpnext_client import ErpClient, LedgerError
+from .ops_health_contract import BUSINESS_TZ
 from .supervisor_service import (
     read_latest_supervisor_health_snapshot,
 )
+
+LOCAL_TZ = BUSINESS_TZ
+
+
+def local_now() -> datetime:
+    return datetime.now(BUSINESS_TZ)
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,8 @@ _EVENT_LABELS = {
     "evening_brief": "晚报",
     "morning_attendance": "考勤条",
     "runtime_alert": "运行告警",
+    "business_issue": "有新异常",
+    "tax_fetch": "税局链接",
     "mail_watch": "客户来信",
     "outbound_reply": "回复",
     "inbound_user": "私聊问题",
@@ -112,8 +115,8 @@ def delivery_identity(idempotency_key: str) -> str:
 def _identity(*, event_type: str, recipient_name: str | None, due_at: datetime | None,
               idempotency_key: str | None, meta: dict[str, Any]) -> str:
     if due_at is not None:
-        # 定点发的（早晚报、考勤条）：同一个人同一个点只有一条，两条发送通道一样认。
-        return due_identity(event_type, recipient_name, due_at)
+        # 定点发的（早晚报、考勤条）：按账号算身份，免得两个同名的人互相顶掉。
+        return due_identity(event_type, str(meta.get("recipient_user") or recipient_name or ""), due_at)
     if meta.get("fingerprint"):
         # 运行告警：每发一次一条，同一指纹的在页面上按时间合在一起看。
         return f"{_key_part(meta.get('fingerprint'), limit=16)}.{uuid.uuid4().hex[:12]}"
@@ -470,32 +473,28 @@ async def list_wechat_events(
     return ordered, next_before_id
 
 
-def _recipient_names() -> list[str]:
-    return settings.clawbot_recipient_list or ["wx-a", "wx-b"]
-
-
 async def _brief_statuses_for_today() -> list[dict[str, Any]]:
-    """今天早晚报每人发没发：直接看往来记录。"""
-
     now = local_now()
+    try:
+        cfg = await _with_erp(lambda erp: erp.read_method_get("bizhub_erp.customize.read_messages")) or {}
+    except Exception:
+        return []
+    names = {p["user"]: p.get("name") or p["user"] for p in cfg.get("people") or []}
+    kinds = {k["key"]: k for k in cfg.get("kinds") or []}
     result: list[dict[str, Any]] = []
-    for kind, label in (("morning", "早报"), ("evening", "晚报")):
-        due_at = brief_due_at(kind, now.date())
-        sent = {row["recipient_name"]: row for row in reversed(await find_wechat_events(
+    for kind, label, fallback in (("morning", "早报", "08:30"), ("evening", "晚报", "18:00")):
+        spec = kinds.get(kind) or {}
+        h, m = (int(x) for x in str((spec.get("when") or {}).get("time") or fallback).split(":", 1))
+        due_at = datetime.combine(now.date(), time(h, m, tzinfo=LOCAL_TZ))
+        sent = {r["recipient_name"]: r for r in reversed(await find_wechat_events(
             direction="outbound", event_type=f"{kind}_brief", since=due_at))} if now >= due_at else {}
-        for recipient_name in _recipient_names():
-            row = sent.get(recipient_name) or {}
-            result.append(
-                {
-                    "recipient_name": recipient_name,
-                    "kind": kind,
-                    "label": label,
-                    "due_at": due_at.isoformat(),
-                    "status": row.get("status") or ("pending" if now < due_at else "not_sent"),
-                    "updated_at": row.get("updated_at"),
-                    "error": None,
-                }
-            )
+        for entry in spec.get("to") or []:
+            who = names.get(entry.get("user"), entry.get("user") or "")
+            row = sent.get(who) or {}
+            if who:
+                result.append({"recipient_name": who, "kind": kind, "label": label, "due_at": due_at.isoformat(),
+                               "status": row.get("status") or ("pending" if now < due_at else "not_sent"),
+                               "updated_at": row.get("updated_at"), "error": None})
     return result
 
 
