@@ -64,10 +64,3 @@ metadata-stripped synthetic images. It rejects unknown fields, URLs, markup,
 tool/session/secret fields and images that are not public synthetic pack
 images. Data must stay within 250 KiB gzip (first screen 350 KiB). Nothing is
 published to the website by this command.
-
-## Rebuilding the pack
-
-`scripts/build_qingyu_sample.py` regenerates everything except `expected/`
-(hand-written) on macOS: glyphs come from an OFL font through
-`scripts/rasterize_text.swift`, all encoders use the Python standard library,
-and the output is byte-for-byte repeatable. Installers never run it.

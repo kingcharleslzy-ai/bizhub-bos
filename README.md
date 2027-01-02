@@ -85,15 +85,15 @@ codex plugin list --json
 以下命令会执行仓库代码：
 
 ```bash
-python3 scripts/update_checksums.py
-python3 scripts/verify_checksums.py
+git ls-files -z | grep -zv '^install/CHECKSUMS\.sha256$' | LC_ALL=C sort -z | xargs -0 shasum -a 256 > install/CHECKSUMS.sha256
+shasum -a 256 -c -s install/CHECKSUMS.sha256
 python3 -m venv .venv
 .venv/bin/pip install pytest==8.3.5
 .venv/bin/pytest -q tests
 ./bizhubctl sample verify-pack --pack examples/qingyu-trading
 ```
 
-提交任何新增或修改的受跟踪文件前，用 `python3 scripts/update_checksums.py`
+提交任何新增或修改的受跟踪文件前，用上面的 `shasum` 命令
 重新生成 `install/CHECKSUMS.sha256` 并一起提交；CI 会在桌面端构建之前先核对
 校验和清单。Docker 核验必须在干净环境里进行，`PYTHONPATH` 上不能有客户私有
 仓库。发布证据要分清“已实现”“本地测过”“全新 Ubuntu 上测过”。
