@@ -5,7 +5,7 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
 
 # 必知 · BizHub BOS 开箱与智能建站唯一手册（bizhub-bootstrap）
 
-动手前先读一遍[共享 Agent 合同](references/agent-contract.md)与[26 项 ERPNext `v16.61.0` 官方高频配置只读查证表](references/erpnext-v16-official-settings.md)。
+动手前先读一遍[共享 Agent 合同](references/agent-contract.md)与[26 项 ERPNext v16（当前 `v16.64.0`）官方高频配置只读查证表](references/erpnext-v16-official-settings.md)。
 本文件是公开仓唯一权威安装、开放业务、备份与建站定制操作正文（`/app/llms.txt` 与根 `AGENTS.md` 均指向此处），不套用任何单一客户的私有规则。
 
 部署与宿主机运维只认仓库里的 `bizhubctl`；安装与只读体检插件只认唯一的 `bizhub-mcp`；管理员显式开放业务后（`site_stage: "live"`），账本配置与批量导入直连账本原生 `POST /api/v2/mcp`（13 个内置工具）与标准 REST 接口，权限边界 `100%` 由 ERPNext 原生账号与角色体系决定。
@@ -35,13 +35,13 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
 核对仓库、发布标签、提交号和 `install/CHECKSUMS.sha256`（用户没指定版本的，用 `docs/install.md` 固定版本表里标“推荐”的那个，告诉他一声，不让他挑；绝不用移动分支 `main`）。
 
 - **有插件命令的助手**：回读确认当前会话只启用唯一一个装在已核验发布提交上的 `bizhub-core@bizhub-public`、唯一一个 `bizhub-bootstrap` 技能与唯一一个 `bizhub-mcp`。
-- **没有插件命令的助手（如 WorkBuddy）**：不装插件和 MCP，也不在用户电脑上装 git。先按下面第 2 步连上服务器，在服务器上取固定版本、跑 `python3 scripts/verify_checksums.py`（连不动 GitHub 时照 `docs/install.md` 的“源码克隆卡住”），再读那份代码里的本文件继续。用 WorkBuddy 的，另照 `docs/install.md` 的“用 WorkBuddy 装，助手多做这六件”做。下文提到 `bizhub_…` 工具的地方，改在服务器上用 `bizhubctl` 或读网页的 `/backup-status.json`。
+- **没有插件命令的助手（如 WorkBuddy）**：不装插件和 MCP，也不在用户电脑上装 git。先按下面第 2 步连上服务器，在服务器上取固定版本、跑 `python3 scripts/verify_checksums.py`（连不动 GitHub 时照 `docs/install.md` 的“取固定版本”），再读那份代码里的本文件继续。用 WorkBuddy 的，另照 `docs/install.md` 的“用 WorkBuddy 装，助手多做这六件”做。下文提到 `bizhub_…` 工具的地方，改在服务器上用 `bizhubctl` 或读网页的 `/backup-status.json`。
 
 ### 2. 用大白话问清三件事（目标机器、访问方式、公司信息）
 
 装了插件的先调用 `bizhub_bootstrap_status`，再按 `deployment`、`access`、`company` 顺序逐段确认：
 
-- **目标机器**：Ubuntu 24.04（x86_64）云服务器或办公室 24 小时常开主机。还没买的，照 `docs/install.md` 的“买云服务器时这样选”告诉他。
+- **目标机器**：Ubuntu 22.04+ / Debian 12+（x86_64，推荐 Ubuntu 24.04）云服务器或办公室 24 小时常开主机。还没买的，照 `docs/install.md` 的“买云服务器时这样选”告诉他。
   - **连上去**：只问公网地址和登录用户名，不要服务器密码。在用户电脑上生成一把专用钥匙（如 `~/.ssh/bizhub_server`，不带口令、不覆盖已有的），把下面这行填好公钥给他，请他打开云厂商网页的“远程登录”窗口贴进去、按回车：
     `mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '<公钥整行>' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys`
     然后用这把钥匙连（首次用 `-o StrictHostKeyChecking=accept-new`）。连不上先查用户名对不对、22 端口开没开。
@@ -50,7 +50,7 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
   - 推荐：4 核、16 GB 内存、100 GB 硬盘（低于最低起步如实劝退，不用会合盖休眠的笔记本）。
 - **访问方式**：只问一句“只在您自己这台电脑上用，还是手机和同事也要用？有没有自己的域名？”，由你对应，不把下面的英文选项念给他：
   - 云服务器、没有域名：用 `loopback`，装好后由你在他电脑上拉加密通道（见 `docs/install.md` 的“云服务器还没有域名”），替他打开 `http://127.0.0.1:8080/app`。先说清：现在只有这台电脑能用；手机和同事要用，等他办好域名（国内服务器要备案），你照 `docs/operations.md` 的“先没域名装好的，换成有域名”换过去，不用重装。
-  - 其余按情况选：`private`（公司内网固定私有 IPv4，明文 HTTP 须显式加 `--allow-http-private`）、`domain`（自有域名 HTTPS）或 `cloudflare`（Cloudflare Tunnel，主机不暴露公网端口）。
+  - 其余按情况选：`private`（公司内网固定私有 IPv4；不写 `--hostname` 时默认允许明文 HTTP，只有同时传了 `--hostname` 又走明文 HTTP 时才须显式加 `--allow-http-private`）、`domain`（自有域名 HTTPS）或 `cloudflare`（Cloudflare Tunnel，主机不暴露公网端口）。
 - **公司信息**：法定全称、显示名称、品牌简称（1～6 字符）、时区、币种、管理员用户名。
 
 ### 3. 预检 → 生成计划 → 等用户确认校验码 → 用户亲手输密码安装
@@ -124,7 +124,7 @@ description: 按 kingcharleslzy-ai/bizhub-bos 的固定版本，用大白话中�
 
 ### 第 3 步：官方开关、选填自定义栏日常页显示、送货单套打与 `_NO_WORKFLOW_DOCTYPES` 铁律
 
-1. **业务开关**：先核对[26 项 ERPNext `v16.61.0` 官方配置只读查证表](references/erpnext-v16-official-settings.md)，用 `update_document` 调整 `Company`、`Selling Settings`、`Buying Settings`、`Stock Settings`、`Accounts Settings` 及税率模板（`Sales/Purchase Taxes and Charges Template`）。
+1. **业务开关**：先核对[26 项 ERPNext v16（当前 `v16.64.0`）官方配置只读查证表](references/erpnext-v16-official-settings.md)，用 `update_document` 调整 `Company`、`Selling Settings`、`Buying Settings`、`Stock Settings`、`Accounts Settings` 及税率模板（`Sales/Purchase Taxes and Charges Template`）。
 2. **选填自定义栏在 `/app/` 日常页面显示（`customFormFields`）**：
    - 用 `create_document("Custom Field", ...)` 在目标单据（如 `Item`）创建自定义栏（建议 `custom_` 前缀）；
    - 日常 `/app/` 表单默认只自动兜底显示无默认值的必填栏。为了让**选填自定义栏（`reqd=0`）**也在 `/app/` 新建、编辑抽屉里显示，准备纯数据 JSON 文件（严禁含任何密钥）并在目标机执行：

@@ -75,7 +75,7 @@
 
 1. **选机器**：闲置的 x86 台式机，或千元级 x86 迷你主机（4 核、配到 8–16 GB
    内存、带固态硬盘）。在 BIOS 里打开“来电自动开机”，最好配一个小型 UPS 防停电。
-2. **装系统**：全新安装 Ubuntu 24.04（x86_64）和 Docker，用网线接入公司网络，
+2. **装系统**：全新安装 Ubuntu 24.04（或 Ubuntu 22.04+ / Debian 12+，x86_64）和 Docker，用网线接入公司网络，
    在路由器上给它固定一个内网地址（路由器后台的“静态地址分配”或“DHCP 保留”）。安装时填的就是这个地址，
    以后地址一变页面就打不开，处理办法见[服务器地址变了](operations.md#address-changed)。
 3. **选访问方式**（安装计划里的“访问方式”）：
@@ -88,8 +88,8 @@
      [`deploy/cloudflared-config.example.yaml`](../deploy/cloudflared-config.example.yaml)。
    - **只在自己电脑上用**：选 `loopback`，见[云服务器还没有域名](#no-domain)。
 4. **不建议装在个人笔记本上**：合盖会休眠，账本、定时备份和收件都会停；
-   电池、无线网络切换和随身携带也让数据更容易出事。另外本系统只支持
-   Ubuntu 24.04 服务器，不支持在 Windows/macOS 上跑。
+   电池、无线网络切换和随身携带也让数据更容易出事。另外本系统支持
+   Ubuntu 22.04+ / Debian 12+（x86_64，推荐 Ubuntu 24.04），不支持在 Windows/macOS 上跑。
 
 ## 从零到上线：五步
 
@@ -104,36 +104,9 @@
 
 | 渠道 | 固定版本 | 身份 | 用途 |
 | --- | --- | --- | --- |
-| 正式通用版（推荐） | [`v0.12.1`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.12.1) | 按官方标签解析安装器提交，右侧底座号仅用于核对镜像 | 通用底座 `781b7ff93189`，重送红字票先核原蓝票，修正退货对账与跨年日报 |
+| 正式通用版（推荐） | [`v0.12.1`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.12.1) | `9d049160719c84d19b8b2726fa76d14d96ed2765` | 通用底座 `781b7ff93189`，重送红字票先核原蓝票，修正退货对账与跨年日报 |
 | 上一正式版 | [`v0.12.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.12.0) | `3c38c0995ac095dacff82e761411b720e6453a89` | 通用底座 `4fba947c8163`，自选栏目沿用单据类型，跨年保留未结事项 |
 | 旧正式版 | [`v0.11.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.11.0) | `527f8da4b59a01511240575bb0f093f11903556f` | 通用底座 `0df2c46f5fbf`，支持按公司分税、按岗位包建号和客户自助加页 |
-| 旧正式版 | [`v0.10.5`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.5) | `846d13ea0343d3ed20f23787b252fa2cd189e9d7` | 通用底座 `9477a32c8b6f`，收付款核对账户，定金按原单结转，改提醒类别保留答复，耗材断线后能查回原单 |
-| 旧正式版 | [`v0.10.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.3) | `3402c0ce190af87acbb8174961552cad003db350` | 通用底座 `9794a8dd6e9b`，不是管理员的老板也能把单子办完，投了单看得到走到哪一步，先收货后来票价钱不一样也记得进，银行流水表能直接导 |
-| 旧正式版 | [`v0.10.1`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.1) | `401197202b917238770105c70b684b8ef9789566` | 通用底座 `68dd8024883c`，收了货没记应付首页会写明，规矩能只管某一个群，同一张单重读不会记两遍 |
-| 旧正式版 | [`v0.10.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.0) | `32c4d0ca9847adef45c5e6d116e07282ae8d07d3` | 通用底座 `a04ff3ab1fd0`，照片和文件能自动读、自动记账，钥匙、收件和菜单都在网页上办 |
-| 旧正式版 | [`v0.9.5`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.5) | `b779ffebc6b5a4397dd078521c8d497e9ce00d73` | 通用底座 `aac3b7b39d42`（和 v0.9.3 同一套镜像），和总管说过话以后每晚备份、升级不再失败 |
-| 旧正式版 | [`v0.9.4`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.4) | `cce7be96e2d0c994d6f0c79af38c3d813e1dedfa` | 通用底座 `aac3b7b39d42`（和 v0.9.3 同一套镜像），国内安装和升级先走国内镜像站 |
-| 旧正式版 | [`v0.9.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.3) | `66c45dd9e9394e4d5d1c054944915f517997786c` | 通用底座 `aac3b7b39d42`，修正指定仓库、采购合计、现金余额和客户对账，改进新站建档 |
-| 旧正式版 | [`v0.9.2`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.2) | `8e7c13963e7b0457fd54ee52cf0f1a5d19a69a08` | 通用底座 `6060149b579b`，修复登录后停在原页和带端口访问时实时推送中断的问题 |
-| 旧正式版 | [`v0.9.1`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.1) | `88cf24c0235fa94129abf3d79461383e52d2449b` | 通用底座 `c9623f3a5451`，管理员批准后即可开业 |
-| 旧正式版 | [`v0.9.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.9.0) | `ea0ced8a1d4b8a7e5898dd1efcdac7726f4a18db` | 通用底座 `5f35bf867411`，开放业务前须通过异地恢复演练 |
-| 旧正式版 | [`v0.8.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0) | 解析并核验这个固定标签 | 通用底座 `360724781273`，供已装用户核验或回退对照 |
-| 旧稳定版 | [`v0.3.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.3.0) | `1782417f4b05bb8abf657066f217453410128b92` | 旧版单公司部署（早期内核，不含上文通用版能力） |
-| 旧预览版 | [`v0.8.0-preview.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0-preview.3) | 解析并核验这个固定标签 | 通用版的早期预览（通用底座 `3b94d5fce13c`），仅供已装用户对照 |
-
-`v0.10.4` 未发布，保留原标签供核对。请使用 `v0.12.1`。
-
-> [!WARNING]
-> **`v0.9.5` 及更早的版本请升级。** 有人开着网页没关，备份就会失败，还把整站停住；看不到成本和毛利的员工，能从别处问到；测试数据也可能写进账本。`v0.10.0` 都已修好。这里说的是成本和毛利，订单、收货单上的进货单价，仓管现在仍看得到。
-> 旧版留着，只为已经装着的公司换机器时能用同一版恢复备份，新装不要选。
-
-> [!IMPORTANT]
-> **仓库改名后的旧版本取法。** 本仓已从 `bizhub-installer` 改名为 `bizhub-bos`，
-> GitHub 会把旧地址自动转到这里。表中 `v0.8.0-preview.3`、`v0.3.0` 这两个固定版本
-> 里的 `bizhubctl` 只认旧仓库地址，在目标机上取这两个版本时请用旧地址克隆：
-> `git clone https://github.com/kingcharleslzy-ai/bizhub-installer.git`，再切到固定标签；
-> 不要把它的 `origin` 改成新地址，否则安装器会以“来源不是官方公开仓”拒绝。
-> 改名后发布的固定版本起只认新地址 `kingcharleslzy-ai/bizhub-bos`。
 
 正式通用版 `v0.12.1` 的发布工作流在全新 Ubuntu 24.04 上匿名拉取三件镜像，跑通冷装、九步业务流、备份恢复和
 升级回退，再对校验和清单与镜像清单做 GitHub 制品证明。每套真实部署在客户数据进入前，仍须自行核验自己的 HTTPS 证书、域名或

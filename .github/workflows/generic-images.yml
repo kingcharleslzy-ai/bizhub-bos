@@ -97,11 +97,13 @@ jobs:
               erp) target="$IMAGE_PREFIX/bizhub-erp:generic-$GITHUB_SHA"
                    args=(-f erpnext_apps/bizhub_erp/Containerfile) ;;
               runtime) args=(-f packaging/runtime.Dockerfile --build-arg PYTHON_IMAGE --build-arg RUNTIME_LOCK=requirements-runtime.lock) ;;
-              edge) args=(-f packaging/edge.Dockerfile --build-arg NODE_IMAGE --build-arg EDGE_IMAGE --build-arg GITHUB_SHA) ;;
+              edge) install -D -m 0644 ../llms.txt frontend/public/llms.txt
+                    args=(-f packaging/edge.Dockerfile --build-arg NODE_IMAGE --build-arg EDGE_IMAGE --build-arg GITHUB_SHA) ;;
             esac
             [[ "$name" == erp ]] || labels+=(--label "com.bizhub.layer=generic-$name"
               --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY")
             "${build[@]}" "${args[@]}" --tag "$target" "${labels[@]}" --push --metadata-file "$STAGE/$name.json" .
+            [[ "$name" == edge ]] && rm -f frontend/public/llms.txt
           done
           python3 packaging/generate_generic_manifest.py --stage "$STAGE" --runtime-lock requirements-runtime.lock
           cd "$STAGE/out"

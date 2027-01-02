@@ -257,8 +257,7 @@ Each checkpoint requires separate authorization:
 1. **Desktop-D0:** accepted on 2026-08-25; no executable change.
 2. **Desktop-D1:** implementation candidate completed locally on 2026-08-25;
    prove the public shell can open an approved cloud Runtime without starting
-   Python or creating SQLite. See the
-   [local verification record](verification/desktop-d1-cloud-shell-2026-08-25.md).
+   Python or creating SQLite.
 3. **Desktop-D2:** completed and merged to public `main` on 2026-08-25;
    on macOS arm64 with synthetic data, proves Generic local setup,
    authentication, Owner preview/apply/readback, idempotent replay, restart,
@@ -266,16 +265,13 @@ Each checkpoint requires separate authorization:
    lifecycle, and interrupted-setup recovery. Its first external code review
    returned three narrow lifecycle/trust fixes; the repaired fixed head passed
    its clean macOS arm64 workflow before the project Owner authorized the merge.
-   See the
-   [verification record](verification/desktop-d2-local-generic-2026-08-25.md).
 4. **Desktop-D3:** implemented as an external-review candidate on 2026-08-26.
    Its fixed Runtime and Owner chain passed on Windows x64 with Squirrel
    installation, Shell/installer signing mechanics, uninstall data
    preservation, and zero-residual-process evidence. Squirrel is prevented from
    mutating the independently trusted Runtime subtree. Synthetic signing and the
    unsigned fixed sidecar remain review-only; production signing remains a
-   separate release gate. See the
-   [verification record](verification/desktop-d3-windows-x64-2026-08-26.md).
+   separate release gate.
 5. **Desktop-W1:** current account-to-Workspace product-flow candidate. It
    proves account-only lookup, signed cloud authority, explicit cloud/local
    selection, cloud launch, bounded streaming directory receipt, last-lookup

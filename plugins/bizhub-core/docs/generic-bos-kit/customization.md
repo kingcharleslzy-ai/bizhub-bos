@@ -1,7 +1,5 @@
 # 企业定制接入规范
 
-> “实施时怎样判归属”以前的内容，正本是 [`core/docs/generic-bos-kit/customization.md`](https://github.com/kingcharleslzy-ai/bizhub-bos/blob/main/core/docs/generic-bos-kit/customization.md)，要改就改那份，这里照抄一份，给只装了插件的人看。从那一节起只有这里有。
-
 接新企业的验收目标是通用底座改动 **0 行**。先选一条业务链，拿企业确认的样单、原页面和单据关系，逐项写清“谁在什么时候、按哪种单位、在哪个入口办什么”。把差异送进已有参数口。若确实缺少各企业都能用的能力，单独评审通用能力，再通过同一个接口接入客户。
 
 ## 客户给自己加一页

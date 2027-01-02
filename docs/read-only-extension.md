@@ -21,7 +21,7 @@
 
 ### 路径二：定制报表与客户自己的页面（`customer-pack` 离线 `.pth` 派生叠层）
 
-只需要在业务菜单里加一页，请直接按[客户给自己加一页](../core/docs/generic-bos-kit/customization.md#客户给自己加一页)做。[发货与未收示例](../examples/customer-page.json)是整份配置，旧包只追加其中的一页。
+只需要在业务菜单里加一页，请直接按[客户给自己加一页](../plugins/bizhub-core/docs/generic-bos-kit/customization.md#客户给自己加一页)做。[发货与未收示例](../examples/customer-page.json)是整份配置，旧包只追加其中的一页。
 
 当企业确实需要多表关联查询报表、单据校验钩子、全新自定义业务单据或自带报表排不下的客户页面时，走宿主机受控离线派生镜像流程，**严禁在 `customer-pack` 内放置 `fixtures/`（避免升级迁移覆盖数据库现有栏位配置）**：
 
