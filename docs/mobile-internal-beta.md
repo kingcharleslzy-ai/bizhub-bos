@@ -57,6 +57,6 @@ npm --prefix mobile run sync:web
 # 2. 运行全部单元测试（单源白名单与外链隔离、同步白名单与瘦身契约、15s 短热保持与 150ms 预录顺序、按住移出按钮松手停录、Ed25519 验签）
 npm --prefix mobile test
 
-# 3. 运行公开边界自检（零客户私有词、零硬编码团队号、禁设远程 server.url、公钥指纹一致性、权限声明最小化）
+# 3. 运行公开边界自检（凭据扫描、零硬编码团队号、禁设远程 server.url、公钥指纹一致性、权限声明最小化）
 npm --prefix mobile run verify:boundary
 ```

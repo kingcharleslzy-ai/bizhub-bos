@@ -316,8 +316,8 @@ def _validate_page(view: dict, seen_ids: set, seen_routes: set) -> None:
         if not ok:
             raise ValueError(f"站内页 {vid!r} {where}：{reason}")
 
-    def keys(item, expected):
-        missing, extra = expected - item.keys(), item.keys() - expected
+    def keys(item, expected, optional=()):
+        missing, extra = (expected - item.keys()).difference(optional), item.keys() - expected
         if missing:
             hint = ("status 填状态栏名，stages 按顺序列出状态原值" if {"status", "stages"} & missing
                     else "params 固定填 []" if "params" in missing else "请按示例补齐")
@@ -359,7 +359,7 @@ def _validate_page(view: dict, seen_ids: set, seen_routes: set) -> None:
           and perms[0] in KNOWN_VIEW_PERMISSIONS, "permissions 只选一项：" + "、".join(catalog["permissions"]))
     layout, columns, sources = view["layout"], view["columns"], view["sources"]
     check(isinstance(layout, str) and layout in catalog["layouts"], "layout 请选择 " + "、".join(catalog["layouts"]))
-    check(isinstance(columns, list) and 1 <= len(columns) <= 12, "columns 请填 1 到 12 个数值列")
+    check(isinstance(columns, list) and 1 <= len(columns) <= 12, "columns 请填 1 到 12 列")
     check(layout != "大屏" or len(columns) == 4, "大屏的 columns 需要四列")
     check(isinstance(sources, list) and 1 <= len(sources) <= 16, "sources 请填 1 到 16 个来源")
     ids = set()
@@ -399,12 +399,13 @@ def _validate_page(view: dict, seen_ids: set, seen_routes: set) -> None:
             check(field(src["document"]), "document 请填原单号栏名")
     for i, col in enumerate(columns, 1):
         where = f"第 {i} 列"
-        check(isinstance(col, dict), "用大括号填写 source、field、label、unit")
-        keys(col, set(catalog["column"]))
+        check(isinstance(col, dict), "用大括号填写 source、field、label")
+        keys(col, set(catalog["column"]), ("unit", "aggregate"))
         check(field(col["source"]) and col["source"] in ids, "source 请选择 " + "、".join(sorted(ids)))
-        check(field(col["field"]), "field 请填数值栏名")
+        check(field(col["field"]), "field 请填原栏名")
         check(text(col["label"]), "label 请填列名")
-        check(text(col["unit"]), "unit 请填单位，如 件、千克、CNY 或 元")
+        check("unit" not in col or text(col["unit"]), "unit 可省略，旧单位请填文字")
+        check("aggregate" not in col or col["aggregate"] in ("最近一次", "最早一次"), "aggregate 请选择最近一次或最早一次")
     for src in sources:
         where = f"来源 {src['id']}"
         used = {col["field"] for col in columns if col["source"] == src["id"]}
@@ -1348,6 +1349,10 @@ PROPERTY_SETTER_EXPORT_KEYS = (
 )
 
 
+class PageError(RuntimeError):
+    """只有明确的栏目提示能从原站带回，不能原样输出数据库或报表异常。"""
+
+
 def validate_custom_report_cost_roles(report_name: str, columns: list[object], report_roles: list[str]) -> None:
     policy = _page_catalog()
     exposed = sorted({fname for col in (columns or []) if (fname := (str(col.get("fieldname") or "") if isinstance(col, dict) else str(col).split(":", 1)[0]).strip()) in policy["cost_fields"]})
@@ -1356,7 +1361,7 @@ def validate_custom_report_cost_roles(report_name: str, columns: list[object], r
     cleaned = {str(r).strip() for r in (report_roles or []) if str(r).strip()}
     if not cleaned or (unauthorized := sorted(cleaned.difference(policy["cost_roles"]))):
         reason = "还没有限制岗位" if not cleaned else "请移除岗位 " + "、".join(unauthorized)
-        raise RuntimeError(f"报表 {report_name} 的成本或毛利栏（{'、'.join(exposed)}）只供限权岗位查看，{reason}（non-finance/entry roles）")
+        raise PageError(f"报表 {report_name} 的成本或毛利栏（{'、'.join(exposed)}）只供限权岗位查看，{reason}（non-finance/entry roles）")
 NON_COLUMN_FIELDTYPES = frozenset({
     "Section Break", "Column Break", "Tab Break", "HTML", "Button", "Image", "Fold", "Heading",
     "Table", "Table MultiSelect",
@@ -1445,6 +1450,22 @@ def export_custom_schema(spec: dict[str, object]) -> dict[str, object]:
                     if isinstance(v, list) else v)
                 for k, v in raw_doc.items() if k not in strip_meta
             })
+        if pages := spec.get("pages"):
+            from frappe.desk import query_report
+
+            # 只运行现站已有的读取入口，候选包新带的单据和报表等隔离试装时再核。
+            frappe.db.sql("SET SESSION TRANSACTION READ ONLY")
+            frappe.db.rollback()
+            user = _resolve_target_erp_user(spec["username"], site)
+            if not frappe.db.get_value("User", user, "enabled"):
+                return {"page_error": "原站安装账号不存在或已停用，请核对查看权限"}
+            for view in pages:
+                try:
+                    _try_page(frappe, query_report, view, spec["company"], user)
+                except PageError as exc:
+                    return {"page_error": str(exc)}
+                except (frappe.PermissionError, frappe.ValidationError, frappe.DoesNotExistError):
+                    return {"page_error": f"站内页 {view['title']}：请核对来源、筛选条件和安装账号的查看权限"}
         return {
             "status": "ok",
             "site": site,
@@ -1631,12 +1652,12 @@ def verify_closed_pre_traffic(spec: dict[str, object]) -> dict[str, object]:
 
 def _try_report(frappe, query_report, name, filters):
     if not frappe.db.exists("Report", name):
-        raise ValueError(f"找不到报表 {name}")
+        raise PageError(f"找不到报表 {name}")
     def run():
         return query_report.run(name, filters=filters, ignore_prepared_report=True, are_default_filters=False)
     out = run()
     if not isinstance(out, dict) or "columns" not in out or "result" not in out:
-        raise RuntimeError(f"报表 {name} 没有直接返回列和明细")
+        raise PageError(f"报表 {name} 没有直接返回列和明细")
     roles = [r.role for r in frappe.get_doc("Report", name).roles or [] if r.role]
     validate_custom_report_cost_roles(name, out["columns"], roles)
     frappe.set_user("Guest")
@@ -1644,15 +1665,17 @@ def _try_report(frappe, query_report, name, filters):
         run()
     except frappe.PermissionError:
         return out
-    raise RuntimeError(f"访客也能看报表 {name}，请改用受限来源")
+    raise PageError(f"访客也能看报表 {name}，请改用受限来源")
 
 
 def _try_page(frappe, query_report, view, company, user):
-    from bizhub_erp.customize import page_issue
+    from copy import deepcopy
+    from bizhub_erp.customize import page_columns, prepare_page
 
     frappe.set_user(user)
-    if problem := page_issue(view, company):
-        raise ValueError(f"站内页 {view['title']}：{problem}")
+    view = deepcopy(view)
+    if problem := prepare_page(view, company):
+        raise PageError(f"站内页 {view['title']}：{problem}")
     today = frappe.utils.today()
     variables = {"$company": company, "$month_start": today[:8] + "01", "$today": today,
                  "$this_year": int(today[:4]), "$user": user}
@@ -1667,60 +1690,31 @@ def _try_page(frappe, query_report, view, company, user):
         filters = {k: fill(v) for k, v in src["filters"].items()}
         if src["kind"] == "list":
             meta = frappe.get_meta(dt)
-            options = {f.fieldname: f.options for f in meta.fields if f.fieldtype == "Currency"}
-            fields = {f.fieldname: f.fieldtype for f in meta.fields}
-            fields.update(name="Data", docstatus="Int", creation="Datetime", modified="Datetime", owner="Data")
-            required = set(src["fields"]) | set(filters)
             if meta.istable or meta.issingle or meta.is_virtual:
-                raise ValueError(f"{label} 的 doctype 请选择普通单据")
-            if missing := required - fields.keys():
-                raise ValueError(f"{label} 请按 {dt} 的原栏名改 fields 或 filters：" + "、".join(sorted(missing)))
-            if "status" in src and fields[src["status"]] == "Select":
+                raise PageError(f"{label} 的 doctype 请选择普通单据")
+            if "status" in src and getattr(meta.get_field(src["status"]), "fieldtype", None) == "Select":
                 # 只核本栏允许的选项；筛选可能有意限定阶段，没出现的状态不强求全列。
                 stages = (meta.get_field(src["status"]).options or "").splitlines()
                 if stages and not set(src["stages"]).issubset(stages):
-                    raise ValueError(f"{label} 的 stages 请按 {src['status']} 原值填写，可选：" + "、".join(filter(None, stages)))
+                    raise PageError(f"{label} 的 stages 请按 {src['status']} 原值填写，可选：" + "、".join(filter(None, stages)))
             frappe.get_list(dt, fields=src["fields"], filters=filters, order_by=src["order_by"], limit_page_length=1)
         else:
             result = _try_report(frappe, query_report, src["report_name"], {"company": company, **filters})
             if not isinstance(result["result"], list) or not result["columns"]:
-                raise ValueError(f"{label} 请换能直接读到原单明细的报表")
-            columns = [c for c in result["columns"] if isinstance(c, dict) and c.get("fieldname")]
-            fields = {c["fieldname"]: c.get("fieldtype") for c in columns}
-            options = {c["fieldname"]: c.get("options") for c in columns if c.get("fieldtype") == "Currency"}
+                raise PageError(f"{label} 请换能直接读到原单明细的报表")
+            fields = {c["fieldname"]: c for c in result["columns"] if isinstance(c, dict) and c.get("fieldname")}
+            if problem := page_columns(view, src, fields):
+                raise PageError(f"{label}：{problem}")
             for key in ("group", "date", "document", "status"):
                 if key in src and src[key] not in fields:
-                    raise ValueError(f"{label} 的 {key} 请填报表返回的栏名，找不到 {src[key]}")
-            link = next(c for c in result["columns"] if isinstance(c, dict) and c.get("fieldname") == src["document"])
+                    raise PageError(f"{label} 的 {key} 请填报表返回的栏名，找不到 {src[key]}")
+            link = fields[src["document"]]
             if not ((link.get("fieldtype") == "Link" and link.get("options") == dt)
                     or (link.get("fieldtype") == "Dynamic Link" and link.get("options") in fields)):
-                raise ValueError(f"{label} 原单号栏要能链接到所选单据")
+                raise PageError(f"{label} 原单号栏要能链接到所选单据")
         frappe.set_user("Guest")
         if frappe.has_permission(dt, "read"):
-            raise ValueError(f"{label} 访客也能查看，请改用受限来源")
-        if fields.get(src["date"]) not in ("Date", "Datetime"):
-            raise ValueError(f"{label} 的 date 请换成日期栏，当前填了 {src['date']}")
-        for col in view["columns"]:
-            if col["source"] != src["id"]:
-                continue
-            key, unit = col["field"], col["unit"]
-            if fields.get(key) == "Currency":
-                # 隔离试装没有客户原单。按栏位的币种设置和明确的筛选来核，不能拿公司本币冒充外币。
-                ref = options[key]
-                if not ref or ref == "Company:company:default_currency":
-                    currency = frappe.get_cached_value("Company", company, "default_currency")
-                elif re.fullmatch("[A-Z]{3}", ref):
-                    currency = ref
-                else:
-                    currency = filters.get(ref)
-                    if isinstance(currency, list) and currency[0] == "=":
-                        currency = currency[1]
-                    if not isinstance(currency, str) or not re.fullmatch("[A-Z]{3}", currency):
-                        raise ValueError(f"{label} 的 {key} 按 {ref} 计价，请在 filters 用 {ref} 限定一个币种，并把 unit 填成相同代码")
-                if unit != currency and not (currency == "CNY" and unit == "元"):
-                    raise ValueError(f"{label} 的 {key} 是 {currency} 金额，unit 请填 {currency}，当前填了 {unit}")
-            if fields.get(key) not in ("Currency", "Int", "Float", "Long Int"):
-                raise ValueError(f"{label} 的 field 请换成金额或数值栏，当前填了 {key}")
+            raise PageError(f"{label} 访客也能查看，请改用受限来源")
 
 
 def smoke_test_custom_pack(spec: dict[str, object]) -> dict[str, object]:

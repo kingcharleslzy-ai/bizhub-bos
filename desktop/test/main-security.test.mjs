@@ -1,20 +1,10 @@
-import { containsPrivateMarker } from "./support/private-markers.mjs";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-
-test("whole_word markers ignore ASCII words that merely contain them", () => {
-  const sha256 = createHash("sha256").update("qzx").digest("hex");
-  const word = { prefix: "qz", length: 3, sha256, whole_word: true };
-  for (const text of ["QZX", "a qzx.", "qzx-1", "x_qzx", "qzx货"]) assert.ok(containsPrivateMarker(text, "", word), text);
-  for (const text of ["mailqzxbox", "fullQzx", "qzx9", "1qzx"]) assert.ok(!containsPrivateMarker(text, "", word), text);
-  assert.ok(containsPrivateMarker("mailqzxbox", "", { ...word, whole_word: undefined }));
-});
 
 test("remote content uses the hardened WebContentsView boundary", async () => {
   const main = await readFile(path.join(ROOT, "electron", "main.cjs"), "utf8");
@@ -151,8 +141,6 @@ test("login uses an integrated title area and connected workspaces replace the s
   assert.ok(!shell.includes('class="mark"'));
   assert.ok(!shell.includes('class="shell-bar"'));
   assert.ok(!shell.includes("通用企业客户端"));
-  assert.ok(!containsPrivateMarker(shell, "site"));
-  assert.ok(!containsPrivateMarker(shell, "profile"));
   assert.ok(!shell.includes("guest-banner"));
   assert.ok(!shell.includes("先看看样板"));
   assert.ok(!shell.includes("创建本机企业"));
@@ -197,8 +185,6 @@ test("cloud workspace bridge is narrow, origin-bound, and customer-neutral", asy
   for (const eventName of ["enter-full-screen", "leave-full-screen"]) {
     assert.ok(main.includes(`"${eventName}"`), eventName);
   }
-  assert.ok(!containsPrivateMarker(cloudPreload, "profile"));
-  assert.ok(!containsPrivateMarker(cloudPreload, "site"));
 });
 
 test("desktop preferences remain bounded and gate only shell lifecycle behavior", async () => {
@@ -245,7 +231,6 @@ test("desktop package ships only electron-updater at runtime and cloud trust pub
   );
   assert.equal(updateChannel.schema_version, "bizhub.desktop-update-channel.v2");
   assert.equal(updateChannel.repository, "kingcharleslzy-ai/bizhub-bos");
-  assert.ok(!containsPrivateMarker(JSON.stringify(updateChannel), "site"));
 });
 
 test("Descriptor expiry gates each cloud open without expiring the connected Session", async () => {

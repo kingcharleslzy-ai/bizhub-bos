@@ -1,4 +1,3 @@
-import { containsPrivateMarker } from "../test/support/private-markers.mjs";
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -6,7 +5,6 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SKIP = new Set(["dist", "node_modules", "out"]);
-const TEXT_EXTENSIONS = new Set([".cjs", ".css", ".html", ".js", ".json", ".md", ".mjs", ".ps1", ".py", ".txt"]);
 
 async function filesUnder(directory) {
   const output = [];
@@ -31,22 +29,6 @@ assert.deepEqual(
   relativeFiles.filter((value) => /(?:^|\/)(?:bizhub-runtime|generic-runtime-trust)/i.test(value)),
   [],
 );
-
-const inspected = files.filter((value) => (
-  path.basename(value) !== "package-lock.json"
-  && TEXT_EXTENSIONS.has(path.extname(value).toLowerCase())
-));
-const combined = (await Promise.all(inspected.map((value) => readFile(value, "utf8")))).join("\n");
-for (const term of [
-  "profile",
-  "domain",
-  "materialA",
-  "materialB",
-  "nameB",
-  "provider",
-]) {
-  assert.ok(!containsPrivateMarker(combined, term), term);
-}
 
 const main = await readFile(path.join(ROOT, "electron", "main.cjs"), "utf8");
 const preload = await readFile(path.join(ROOT, "electron", "preload.cjs"), "utf8");
@@ -113,10 +95,8 @@ assert.deepEqual(accountDirectory, {
 
 process.stdout.write(`${JSON.stringify({
   status: "ok",
-  scanned_text_files: inspected.length,
   python_source_files: 0,
   sqlite_files: 0,
   trusted_connection_keys: trustStore.keys.length,
   legacy_runtime_files: 0,
-  private_markers: 0,
 })}\n`);

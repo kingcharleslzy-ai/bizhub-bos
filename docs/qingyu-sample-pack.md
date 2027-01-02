@@ -44,7 +44,7 @@ sudo ./bizhubctl sample init --pack examples/qingyu-trading --sample-root /srv/q
 
 `verify-pack` checks the manifest schema and every SHA-256, rejects extra or
 symlinked files, executable expressions, URLs, XML entities, active PDF
-elements, spreadsheet formulas, real-looking contacts and private markers, then
+elements, spreadsheet formulas and real-looking contacts, then
 replays all 30 days through an independent double-entry and stock model and
 compares each day with `expected/`.
 

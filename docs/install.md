@@ -100,12 +100,13 @@
 
 **绝不从 `main` 或其他会变动的分支直接装机。**
 
-安装包和镜像各有一个号。先在[官方发布页](https://github.com/kingcharleslzy-ai/bizhub-bos/releases)确认版本已经发布，再按下面的下载步骤取标签。在下载好的目录运行 `git rev-parse 'refs/tags/v0.11.0^{commit}'`（版本换成所选标签），输出的 40 位才是安装包提交号。表中“通用底座”和清单里的 `core_source_commit` 只用来核对镜像来源，不能拿来安装或填进 `expected`。
+安装包和镜像各有一个号。先在[官方发布页](https://github.com/kingcharleslzy-ai/bizhub-bos/releases)确认版本已经发布，再按下面的下载步骤取标签。在下载好的目录运行 `git rev-parse 'refs/tags/v0.12.0^{commit}'`（版本换成所选标签），输出的 40 位才是安装包提交号。表中“通用底座”和清单里的 `core_source_commit` 只用来核对镜像来源，不能拿来安装或填进 `expected`。
 
 | 渠道 | 固定版本 | 身份 | 用途 |
 | --- | --- | --- | --- |
-| 正式通用版（推荐） | [`v0.11.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.11.0) | 按官方标签解析安装器提交，右侧底座号仅用于核对镜像 | 通用底座 `0df2c46f5fbf`，支持按公司分税、按岗位包建号和客户自助加页 |
-| 上一正式版 | [`v0.10.5`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.5) | `846d13ea0343d3ed20f23787b252fa2cd189e9d7` | 通用底座 `9477a32c8b6f`，收付款核对账户，定金按原单结转，改提醒类别保留答复，耗材断线后能查回原单 |
+| 正式通用版（推荐） | [`v0.12.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.12.0) | 按官方标签解析安装器提交，右侧底座号仅用于核对镜像 | 通用底座 `4fba947c8163`，自选栏目沿用单据类型，跨年保留未结事项 |
+| 上一正式版 | [`v0.11.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.11.0) | `527f8da4b59a01511240575bb0f093f11903556f` | 通用底座 `0df2c46f5fbf`，支持按公司分税、按岗位包建号和客户自助加页 |
+| 旧正式版 | [`v0.10.5`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.5) | `846d13ea0343d3ed20f23787b252fa2cd189e9d7` | 通用底座 `9477a32c8b6f`，收付款核对账户，定金按原单结转，改提醒类别保留答复，耗材断线后能查回原单 |
 | 旧正式版 | [`v0.10.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.3) | `3402c0ce190af87acbb8174961552cad003db350` | 通用底座 `9794a8dd6e9b`，不是管理员的老板也能把单子办完，投了单看得到走到哪一步，先收货后来票价钱不一样也记得进，银行流水表能直接导 |
 | 旧正式版 | [`v0.10.1`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.1) | `401197202b917238770105c70b684b8ef9789566` | 通用底座 `68dd8024883c`，收了货没记应付首页会写明，规矩能只管某一个群，同一张单重读不会记两遍 |
 | 旧正式版 | [`v0.10.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.10.0) | `32c4d0ca9847adef45c5e6d116e07282ae8d07d3` | 通用底座 `a04ff3ab1fd0`，照片和文件能自动读、自动记账，钥匙、收件和菜单都在网页上办 |
@@ -119,7 +120,7 @@
 | 旧稳定版 | [`v0.3.0`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.3.0) | `1782417f4b05bb8abf657066f217453410128b92` | 旧版单公司部署（早期内核，不含上文通用版能力） |
 | 旧预览版 | [`v0.8.0-preview.3`](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.8.0-preview.3) | 解析并核验这个固定标签 | 通用版的早期预览（通用底座 `3b94d5fce13c`），仅供已装用户对照 |
 
-`v0.10.4` 未发布，保留原标签供核对。请使用 `v0.11.0`。
+`v0.10.4` 未发布，保留原标签供核对。请使用 `v0.12.0`。
 
 > [!WARNING]
 > **`v0.9.5` 及更早的版本请升级。** 有人开着网页没关，备份就会失败，还把整站停住；看不到成本和毛利的员工，能从别处问到；测试数据也可能写进账本。`v0.10.0` 都已修好。这里说的是成本和毛利，订单、收货单上的进货单价，仓管现在仍看得到。
@@ -133,7 +134,7 @@
 > 不要把它的 `origin` 改成新地址，否则安装器会以“来源不是官方公开仓”拒绝。
 > 改名后发布的固定版本起只认新地址 `kingcharleslzy-ai/bizhub-bos`。
 
-正式通用版 `v0.11.0` 的发布工作流先检查私有词，在全新 Ubuntu 24.04 上匿名拉取三件镜像，跑通冷装、九步业务流、备份恢复和
+正式通用版 `v0.12.0` 的发布工作流在全新 Ubuntu 24.04 上匿名拉取三件镜像，跑通冷装、九步业务流、备份恢复和
 升级回退，再对校验和清单与镜像清单做 GitHub 制品证明。每套真实部署在客户数据进入前，仍须自行核验自己的 HTTPS 证书、域名或
 Cloudflare Tunnel。固定版本不授权迁移客户数据、切换正式写入方或装进已有的私有系统。
 
@@ -226,14 +227,14 @@ codex plugin list --json
 <a id="fetch-release"></a>
 #### 取固定版本（新装、升级和助手共用）
 
-通过已批准的 SSH 会话，在目标服务器的终端里整段运行。会在主目录新建 `bizhub-bos-v0.11.0`，已有目录不会覆盖。先从官方取指定标签，断线或长时间没有进展会自动换到第三方加速站再试。只对这次下载使用兼容协议，不改全机设置。
+通过已批准的 SSH 会话，在目标服务器的终端里整段运行。会在主目录新建 `bizhub-bos-v0.12.0`，已有目录不会覆盖。先从官方取指定标签，断线或长时间没有进展会自动换到第三方加速站再试。只对这次下载使用兼容协议，不改全机设置。
 
-助手已从[官方发布页](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.11.0)核对过完整提交号的，把下方 `expected=''` 的引号里填上那 40 位，尤其适合服务器连不上 GitHub 的情况。自己照做可以留空，使用加速站前会向 GitHub 查询，核不准就停。不要从加速站取核对用的号码。
+助手已从[官方发布页](https://github.com/kingcharleslzy-ai/bizhub-bos/releases/tag/v0.12.0)核对过完整提交号的，把下方 `expected=''` 的引号里填上那 40 位，尤其适合服务器连不上 GitHub 的情况。自己照做可以留空，使用加速站前会向 GitHub 查询，核不准就停。不要从加速站取核对用的号码。
 
 ```bash
-bash <<'BASH' && cd "$HOME/bizhub-bos-v0.11.0"
+bash <<'BASH' && cd "$HOME/bizhub-bos-v0.12.0"
 set -eu
-tag=v0.11.0
+tag=v0.12.0
 expected=''
 repo=kingcharleslzy-ai/bizhub-bos
 origin=https://github.com/$repo.git
@@ -413,6 +414,8 @@ sudo ./bizhubctl restart --open-business --approve open-business:EXACT_PLAN_HASH
 接上大模型以后还有个省事的办法：在网页上跟总管说“录老底子”，发一张表格或照片，或者直接报给它听。库存、别人欠您的、您欠别人的、客户名单都能这样录，先给您看每一行和合计，点了才进账。一份最多 500 行，录过的不会重复。
 
 想改成自己的样子，到“定制 → 让我的 AI 来改”，照页面连上你的助手，再说要改什么。“改过什么”里能撤的只有账本开关、左边菜单、送货单抬头、助手和规矩；打折、货品单位、价目、自定义栏不在里面，改之前让它把原来是什么写给你。
+想在侧栏加一页，照[客户给自己加一页](../plugins/bizhub-core/docs/generic-bos-kit/customization.md#客户给自己加一页)试装、切换和退回。
+
 满量打折的客户订单，点“预览入账”后才显示折后价。仓管看得到订单、收货单上的单价和金额，这一版还藏不住。
 
 开账和助手替你记的，都走“预览 → 你明确批准 → 写入 → 精确回读”。详细步骤见
@@ -530,7 +533,7 @@ sudo ./bizhubctl restart --open-business --approve open-business:EXACT_PLAN_HASH
 - **企业微信、飞书、钉钉**：点开那一家，两种建法任选。“扫码建”用手机扫一下、照手机上说的确认，机器人替你建好，编号和密钥自动存上，不用抄；
   扫不成的（比如公司规定不许这样建）用“自己建”，页面上一步一步写着去哪点、抄哪两样。
 
-接好后那一页会写连上了没有；平台不认，会把平台的原话写出来。接好先自己发一张样例单试试：v0.10.1 到 v0.11.0 发版前没有再拿真手机从微信群、飞书发过；企业微信、飞书、钉钉上一次用真手机发、收到并记上，是 v0.10.0 发版前。
+接好后那一页会写连上了没有；平台不认，会把平台的原话写出来。接好先自己发一张样例单试试：v0.10.1 到 v0.12.0 发版前没有再拿真手机从微信群、飞书发过；企业微信、飞书、钉钉上一次用真手机发、收到并记上，是 v0.10.0 发版前。
 
 **接通以后怎么用**，那一页也写着：
 
