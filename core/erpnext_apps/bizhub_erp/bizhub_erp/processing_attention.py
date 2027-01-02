@@ -3,10 +3,11 @@
 from datetime import date
 
 import frappe
-from frappe.utils import now_datetime
+from frappe.utils import get_time, now_datetime
 
 from bizhub_erp.business_rule_errors import BusinessRuleRejected
-from bizhub_erp.ledger_apply import _fresh_key
+from bizhub_erp.document_change import _amended_copy
+from bizhub_erp.ledger_apply import _amend_in_place, _fresh_key
 from bizhub_erp.native_attention import day, is_opening_record, settings_for
 from bizhub_erp.processing_completion import TASK
 from bizhub_erp.production_config import msg, term
@@ -62,8 +63,9 @@ def _seed_issue_task_name(key):
     prefix = f"bizhub:{SEED_ISSUE_SOURCE}:"
     if not key or not key.startswith(prefix):
         return None
-    name, separator, suffix = key[len(prefix):].partition("~")
-    if not separator or (suffix.isascii() and suffix.isdecimal()):
+    # 每次修订都在上一次的来源键后追加数字后缀。
+    name, *suffixes = key[len(prefix):].split("~")
+    if all(part.isascii() and part.isdecimal() for part in suffixes):
         return name
 
 
@@ -101,14 +103,22 @@ def reconcile_seed_rough(doc, method=None):
             frappe.throw(msg("seed_issue_batch_ambiguous", name=previous.name), BusinessRuleRejected)
         previous_batch = batch_numbers.pop()
 
-    if previous_batch == doc.batch and previous.get("bizhub_input_stock_entry") == doc.pickup_stock_entry:
-        return None
+    same_pickup = previous_batch == doc.batch and previous.get("bizhub_input_stock_entry") == doc.pickup_stock_entry
+    confirmed = day(doc.seed_quantity_confirmed_date) or day(doc.business_date)
+    if same_pickup:
+        # 只跟随这次保存的日期更正，日扫和无关编辑不能追改历史耗用。
+        before = doc.get_doc_before_save()
+        if not before or confirmed == (day(before.seed_quantity_confirmed_date) or day(before.business_date)):
+            return None
 
     for batch in sorted({previous_batch, doc.batch} - {None}):
         frappe.db.get_value("Batch", batch, "name", for_update=True)
 
     config = settings_for("processing")
     pickup = frappe.get_doc(PICKUP, doc.pickup_stock_entry, for_update=True) if config else None
+    posting_date = max(confirmed, day(pickup.posting_date)) if pickup else None
+    if same_pickup and posting_date == day(previous.posting_date):
+        return None
     if (not pickup or pickup.docstatus != 1 or pickup.get("stock_entry_type") not in config["pickupTypes"]
             or doc.batch not in pickup_batches(pickup, config) or not current_pickup(pickup, doc.batch, config)):
         if previous:
@@ -120,6 +130,16 @@ def reconcile_seed_rough(doc, method=None):
             frappe.throw("已有未完成的耗用凭证，请核对原单。", BusinessRuleRejected)
         return None
 
+    posting = {"posting_date": posting_date, "set_posting_time": 1}
+    if posting_date == day(pickup.posting_date):
+        # 同日也得先领后耗，直接沿用原单或当前时刻可能早于领料。
+        clock = get_time(previous.posting_time) if same_pickup else now_datetime().time()
+        posting["posting_time"] = max(clock, get_time(pickup.posting_time))
+    if same_pickup:
+        # 原耗用已扣库存，照原行修订，不能再按当前余量取数。
+        amended = _amended_copy(previous.as_dict())
+        amended.update(posting)
+        return _amend_in_place(previous, amended).name
     if previous:
         previous.cancel()
     lines = []
@@ -135,11 +155,10 @@ def reconcile_seed_rough(doc, method=None):
         if previous:
             frappe.throw(msg("seed_issue_no_stock"), BusinessRuleRejected)
         return None
-    confirmed = day(doc.seed_quantity_confirmed_date) or day(doc.business_date)
     grams = "、".join(f"{line['qty']:g} 克" for line in lines)
     entry = frappe.get_doc({
         "doctype": PICKUP, "company": pickup.company, "stock_entry_type": "Material Issue", "purpose": "Material Issue",
-        "posting_date": max(confirmed, day(pickup.posting_date)), "set_posting_time": 1,
+        **posting,
         "remarks": msg("seed_issue_remarks", qty=doc.seed_quantity, unit=term("byproduct_unit"),
                        name=doc.name, grams=grams),
         "bizhub_source_key": _fresh_key(PICKUP, seed_issue_key(doc)), "bizhub_source": SEED_ISSUE_SOURCE,

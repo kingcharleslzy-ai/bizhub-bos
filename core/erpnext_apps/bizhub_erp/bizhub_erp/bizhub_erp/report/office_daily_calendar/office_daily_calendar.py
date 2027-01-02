@@ -21,11 +21,11 @@ NOTE_FIELDS = [
 ]
 
 
-def _notes(first, last):
+def _notes(first, last, *, earliest=False):
     if first > last:
         return []
     return frappe.get_list("Note", filters={"bizhub_office_date": ["between", [first, last]], "bizhub_office_voided": 0},
-                           fields=NOTE_FIELDS, page_length=0,
+                           fields=["bizhub_office_date"] if earliest else NOTE_FIELDS, page_length=1 if earliest else 0,
                            order_by="bizhub_office_date asc, bizhub_office_source_time asc, bizhub_office_message asc, name asc")
 
 
@@ -69,7 +69,8 @@ def execute(filters=None):
     except (ValueError, TypeError):
         frappe.throw("请选择有效的日报年份")
     archive_start = (frappe.conf.get("bizhub_profile_pack") or {}).get("officeDailyArchiveStart")
-    lower = max(getdate(archive_start), start) if archive_start else start
+    archive = getdate(archive_start) if archive_start else date(1000, 1, 1)
+    lower = max(archive, start)
     if filters.get("day"):
         day = getdate(filters["day"])
         rows = _notes(day, day) if lower <= day <= end else []
@@ -83,7 +84,9 @@ def execute(filters=None):
         stamp = note.get("bizhub_office_source_time")
         if stamp and (latest_time is None or stamp > latest_time):
             latest_time = stamp
-    first = next(iter(by_day), None)
+    # 分年显示不能把收报起点也重置。往年只取当前用户可见的第一份日期。
+    prior = _notes(archive, start - timedelta(days=1), earliest=True) if archive < start else []
+    first = prior[0].bizhub_office_date if prior else next(iter(by_day), None)
     year_days = (start + timedelta(days=offset) for offset in range((end - start).days + 1))
     company = filters.get("company") or frappe.defaults.get_user_default("Company") or frappe.defaults.get_global_default("company")
     rest = _rest_days(company, start, end)
@@ -96,7 +99,7 @@ def execute(filters=None):
             continue
         days = [date(year, month, number) for number in range(1, monthrange(year, month)[1] + 1)]
         count = sum(len(by_day.get(day, ())) for day in days)
-        if count or (year == today.year and (not first or key >= first.isoformat()[:7])):
+        if (first and days[-1] >= first) or (not first and year == today.year):
             keys = [day.isoformat() for day in days]
             months.append({"row_kind": "month", "month": key, "n": month, "days": keys, "count": count,
                            "received": sum(states[day] == "received" for day in keys),

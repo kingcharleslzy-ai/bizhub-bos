@@ -82,19 +82,7 @@ def build(orders, deliveries, invoices, products, reviews=(), openings=(), *, as
                                    "invoice_amount": Decimal(0), "documents": []})
     originals = {(line["name"], line["line"]): line for line in deliveries if not line["is_return"]}
     posted = defaultdict(set)
-    # 发货行已记的销售单克重。所有者同意少结时销售单比发货少，
-    # 少的那段按扣重计，不能永远挂在“未开票”，和客户总数对账按销售单计同一个数。
-    settled, settled_day = defaultdict(Decimal), {}
-    for line in invoices:
-        if not line["is_return"] and line["delivery_note"] and line["dn_detail"]:
-            key = (line["delivery_note"], line["dn_detail"])
-            settled[key] += _amount(line["stock_qty"])
-            settled_day[key] = max(str(line["date"]), settled_day.get(key, ""))
     physical_returns = {line["name"] for line in deliveries if line["is_return"]}
-    # 实物退回的那段已按“实物退回”记拒收，少结只算已开销售单的发货行发货减已结减已退剩下的。
-    for line in deliveries:
-        if line["is_return"] and (key := (line["return_against"], line.origin)) in settled:
-            settled[key] += abs(_amount(line["stock_qty"]))
     sale_lines = {line["line"]: line for line in invoices if not line["is_return"]}
 
     def add(line, day, kind, doctype, grams, amount=0, note="", happened=None):
@@ -131,10 +119,14 @@ def build(orders, deliveries, invoices, products, reviews=(), openings=(), *, as
                     posted[key].update((line.get("bizhub_line_key") or None, line["name"]))
             continue
         add(line, line["date"], "shipped_g", "Delivery Note", qty)
-        short = qty - settled.get((line["name"], line["line"]), qty)
+        if not line.bills:
+            continue
+        # 少结计扣重。共用归行已认定原行的实退和红字，只有未冲红的回货能抵少结。
+        uncredited = max(0, line.returned - line.credited)
+        short = qty - sum(_amount(bill.stock_qty) for bill in line.bills) - uncredited
         if short > 0:
             add(line, line["date"], "rejected_g", "Delivery Note", short, note="少结",
-                happened=settled_day.get((line["name"], line["line"])))
+                happened=max(bill.date for bill in line.bills))
     for case in reviews:
         note = " · ".join(filter(None, (case["case_no"], case.get("po_number"))))
         for kind, item_name, origin, grams in _review_weights(case, originals, posted, products):

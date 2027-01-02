@@ -168,9 +168,8 @@ def _face(payload: dict[str, Any]) -> tuple[str, str, dict[str, Decimal]]:
     if net + tax != total or not total:
         raise NeedsAnswer(f"票面金额对不上：不含税 {net:,} 加税额 {tax:,} 是 {net + tax:,}，价税合计却是 {total:,}。照原件改对再入账",
                           code="source_text_conflict", field="grand_total")
-    if total < 0 and not (original := canonical_invoice_number(payload.get("original_invoice_number"))):
-        raise NeedsAnswer("这是红字票，没写冲的是哪张蓝字发票。照原件填上原发票号再入账", field="original_invoice_number")
-    return number, original if total < 0 else "", {"net_total": net, "tax_amount": tax, "grand_total": total}
+    original = canonical_invoice_number(payload.get("original_invoice_number")) if total < 0 else ""
+    return number, original, {"net_total": net, "tax_amount": tax, "grand_total": total}
 
 
 async def _about_goods(message_id: int, ticket: str) -> bool:
@@ -222,8 +221,24 @@ async def record_invoice(*, record_type: str, payload: dict[str, Any], message: 
         party = await ledger_party(db, payload, side.role) if payload.get(f"{side.role}_party_id") else ""
         day = _day(payload)
         who = party or str(payload.get(f"{side.role}_name") or "").strip()  # 没认出是哪家的比票面名字：旧式纸票本会撞号，不比就把别家的票当成已记过
-        found = [] if amends else await erp.list("VAT Invoice", live=True, fields=["name", "posting_date", "party", "party_name", "net_total", "tax_amount", "grand_total", "unallocated_amount", "invoice_status", "invoice_type"], filters=[
-            ["payer_entity", "=", entity], ["direction", "=", side.direction], ["invoice_no", "=", number], ["docstatus", "=", 1]])
+        scope = [["payer_entity", "=", entity], ["direction", "=", side.direction]]
+        found = [] if amends else await erp.list("VAT Invoice", live=True, fields=["name", "posting_date", "party", "party_name", "net_total", "tax_amount", "grand_total", "unallocated_amount", "invoice_status", "invoice_type", "return_against"],
+                                                filters=[*scope, ["invoice_no", "=", number], ["docstatus", "=", 1]])
+        if total < 0 and found:
+            # 重送可能只改标签或补原件，根本不走新票保存。先核票面号对应的生效蓝票就是原关联，修订换过单号也不能猜。
+            linked = found[0].get("return_against")
+            blues = await erp.list("VAT Invoice", live=True, fields=["name", "invoice_no", "docstatus", "invoice_status"],
+                                   filters=[*scope, ["is_return", "=", 0]], or_filters=[["invoice_no", "=", reversed_no], ["name", "=", linked or ""]])
+            matches = [row["name"] for row in blues if row["invoice_no"] == reversed_no and row["docstatus"] == 1 and row["invoice_status"] != "已作废"]
+            if len(found) != 1 or not reversed_no or matches != [linked]:
+                old = next((row["invoice_no"] for row in blues if row["name"] == linked), None)
+                if old and old == reversed_no:
+                    raise NeedsAnswer(f"红票 {number} 账上挂的蓝票号也是 {old}，但无法确认原单仍是唯一有效的一张。请核对原蓝票是否作废、修订或有重号", field="original_invoice_number")
+                why = ("没写原蓝票号" if not reversed_no else f"原蓝票号 {reversed_no} 账上没有有效蓝票" if not matches else
+                       f"原蓝票号 {reversed_no} 跟已挂的原单不是同一张" if len(matches) == len(found) == 1 and old else "无法唯一确认原蓝票")
+                raise NeedsAnswer(f"红票 {number} 这次{why}。{f'账上挂的蓝票号是 {old}。' if old else ''}请对照原件核实原蓝票号再送", field="original_invoice_number")
+        elif total < 0 and not reversed_no:
+            raise NeedsAnswer("这是红字票，没写冲的是哪张蓝字发票。照原件填上原发票号再入账", field="original_invoice_number")
         if recorded := next(iter(found), None):
             name, named = recorded["name"], lambda key: default_normalize_name("party", recorded.get(key)) == default_normalize_name("party", who)
             differs = [f"{label}已记 {was}、这次 {now}" for label, was, now in (

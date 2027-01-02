@@ -1971,8 +1971,11 @@ def _checked_wait(task: Task, wait: Any) -> tuple[str, str]:
         until = date.fromisoformat(str(wait["until"])).isoformat()
     except ValueError as exc:
         raise ValueError("wait.until 写成 年-月-日") from exc
-    if not _today() < until <= latest:
-        raise ValueError(f"最晚哪天要在今天以后、不晚于 {latest}" + ("（上回定的日子，不能往后挪）" if task.until else ""))
+    # 最后一天早上复核还没到，原期限仍有效；新开等待不能填今天。
+    today = _today()
+    if not (today < until <= latest or until == task.until == today):
+        raise ValueError(f"最晚哪天仍填今天 {today}" if task.until == today else
+                         f"最晚哪天要在今天以后、不晚于 {latest}" + ("（上回定的日子，不能往后挪）" if task.until else ""))
     return waits, until
 
 
@@ -2109,7 +2112,7 @@ async def finish_task(db: AsyncSession, *, task_id: str, claim_token: str, outco
             elif outcome == "shelved":
                 # 照规矩等资料的，每天核一遍、日子不往后挪；过了才重新起数。
                 await _resolve_task(task, "watch", basis["owner_quote"][:500], **(
-                    {"date": task.until} if basis["kind"] == "standing_rule" and task.until > _today() else {}))
+                    {"date": task.until} if basis["kind"] == "standing_rule" and task.until >= _today() else {}))
     return {"status": "finished", "task_id": task.key, **result, "at": utc_now().isoformat()}
 
 
