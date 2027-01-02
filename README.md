@@ -11,7 +11,7 @@ AI 回答问题读的是同一本账；助手替你改账，要你先看预览�
 | --- | --- |
 | **先了解产品** | [产品官网](https://qilinshuzhi.com/bizhub)：功能演示、客户端下载与版本说明 |
 | **在线试用**（真系统临时副本，最长 6 小时清空，别填真资料） | [免费试用](https://bos.qilinshuzhi.com)：免注册直接进，真录单、真查账、真问 AI，与最新正式版一致 |
-| **在线试玩**（不用买机器，静态录包先看大概） | [在线试玩](https://qilinshuzhi.com/bizhub/try)：跟着引导点一遍 30 天虚构样例账 |
+| **在线试玩**（不用买机器，先看录好的演示） | [在线试玩](https://qilinshuzhi.com/bizhub/try)：跟着引导点一遍 30 天虚构样例账 |
 | **让 AI 助手帮我装** | 见下方[让 AI 助手帮你装](#让-ai-助手帮你装) |
 | **自己动手装 / 看硬件要求** | [自己动手装](docs/install.md)：Ubuntu 22.04+ / Debian 12+（推荐 Ubuntu 24.04 x86_64），最低 4 核、8 GB 内存（另配 4 GB 交换空间）、50 GB 硬盘 |
 
@@ -85,15 +85,15 @@ codex plugin list --json
 以下命令会执行仓库代码：
 
 ```bash
-python3 scripts/update_checksums.py
-python3 scripts/verify_checksums.py
+git ls-files -z | grep -zv '^install/CHECKSUMS\.sha256$' | LC_ALL=C sort -z | xargs -0 shasum -a 256 > install/CHECKSUMS.sha256
+shasum -a 256 -c -s install/CHECKSUMS.sha256
 python3 -m venv .venv
 .venv/bin/pip install pytest==8.3.5
 .venv/bin/pytest -q tests
 ./bizhubctl sample verify-pack --pack examples/qingyu-trading
 ```
 
-提交任何新增或修改的受跟踪文件前，用 `python3 scripts/update_checksums.py`
+提交任何新增或修改的受跟踪文件前，用上面的 `shasum` 命令
 重新生成 `install/CHECKSUMS.sha256` 并一起提交；CI 会在桌面端构建之前先核对
 校验和清单。Docker 核验必须在干净环境里进行，`PYTHONPATH` 上不能有客户私有
 仓库。发布证据要分清“已实现”“本地测过”“全新 Ubuntu 上测过”。

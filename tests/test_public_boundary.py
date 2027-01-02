@@ -1,45 +1,22 @@
 from __future__ import annotations
 
-import re
+import shutil
+import subprocess
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SKIP_PARTS = {
-    ".git",
-    ".runtime-venv",
-    ".venv",
-    "__pycache__",
-    "dist",
-    "node_modules",
-    "out",
-    "runtime-build",
-    "runtime-dist",
-    "static",
-}
-
-
-def public_files():
-    for path in ROOT.rglob("*"):
-        if path.is_file() and path.name != "package-lock.json" and not any(part in SKIP_PARTS for part in path.parts):
-            yield path
+SKIP_PARTS = {".git", ".runtime-venv", ".venv", "__pycache__", "dist", "node_modules", "out", "runtime-build", "runtime-dist", "static"}
 
 
 def test_no_likely_secret_material_is_committed():
-    patterns = [
-        re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
-        re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}"),
-        re.compile(r"AKIA[0-9A-Z]{16}"),
-    ]
-    findings = []
-    for path in public_files():
-        try:
-            text = path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            continue
-        if any(pattern.search(text) for pattern in patterns):
-            findings.append(str(path.relative_to(ROOT)))
-    assert findings == []
+    gitleaks = shutil.which("gitleaks")
+    assert gitleaks, "gitleaks is required for secret scanning"
+    proc = subprocess.run(
+        [gitleaks, "dir", "--no-banner", "--redact", "--config", str(ROOT / ".gitleaks.toml"), str(ROOT)],
+        capture_output=True, text=True, check=False,
+    )
+    assert proc.returncode == 0, (proc.stdout + proc.stderr).strip()
 
 
 def test_public_core_does_not_import_from_private_paths():

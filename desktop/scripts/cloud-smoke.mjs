@@ -1,18 +1,10 @@
-import { spawn } from "node:child_process";
-import {
-  generateKeyPairSync,
-  sign,
-} from "node:crypto";
-import {
-  mkdtemp,
-  readFile,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { _electron as electron } from "playwright-core";
 import { smokeKeychainArguments } from "./macos-smoke-app.mjs";
 
 const require = createRequire(import.meta.url);
@@ -60,15 +52,13 @@ try {
   envelope.signature = sign(null, signatureInput(envelope), privateKey).toString("base64url");
   const trustStore = {
     schema_version: "bizhub.desktop-trust-store.v1",
-    keys: [
-      {
-        algorithm: "Ed25519",
-        key_id: keyId,
-        public_key_pem: publicKey.export({ type: "spki", format: "pem" }),
-        valid_from: new Date(now - 60_000).toISOString(),
-        valid_until: new Date(now + 10 * 60_000).toISOString(),
-      },
-    ],
+    keys: [{
+      algorithm: "Ed25519",
+      key_id: keyId,
+      public_key_pem: publicKey.export({ type: "spki", format: "pem" }),
+      valid_from: new Date(now - 60_000).toISOString(),
+      valid_until: new Date(now + 10 * 60_000).toISOString(),
+    }],
   };
   await Promise.all([
     writeFile(profilePath, `${JSON.stringify(envelope, null, 2)}\n`, { mode: 0o600 }),
@@ -77,19 +67,16 @@ try {
 
   if (packagedTrustStore) {
     originalPackagedTrustStore = await readFile(packagedTrustStore);
-    const existing = JSON.parse(originalPackagedTrustStore.toString("utf8"));
-    const expected = JSON.parse(
-      await readFile(path.join(ROOT, "config", "trusted-connection-keys.json"), "utf8"),
-    );
-    if (JSON.stringify(existing) !== JSON.stringify(expected)) {
+    const expected = await readFile(path.join(ROOT, "config", "trusted-connection-keys.json"), "utf8");
+    if (JSON.stringify(JSON.parse(originalPackagedTrustStore.toString("utf8"))) !== JSON.stringify(JSON.parse(expected))) {
       throw new Error("desktop_smoke_packaged_trust_store_mismatch");
     }
     await writeFile(packagedTrustStore, `${JSON.stringify(trustStore, null, 2)}\n`);
   }
 
-  const developmentExecutable = require("electron");
-  const executable = packagedExecutable || developmentExecutable;
-  const child = spawn(executable, [...smokeKeychainArguments(), ...(packagedExecutable ? [] : [ROOT])], {
+  const app = await electron.launch({
+    executablePath: packagedExecutable || require("electron"),
+    args: [...smokeKeychainArguments(), ...(packagedExecutable ? [] : [ROOT])],
     cwd: ROOT,
     env: {
       ...process.env,
@@ -98,35 +85,21 @@ try {
       BIZHUB_DESKTOP_USER_DATA_ROOT: path.join(temporaryRoot, "user-data"),
       ...(packagedExecutable ? {} : { BIZHUB_DESKTOP_TRUSTED_KEYS: trustStorePath }),
     },
-    stdio: ["ignore", "pipe", "pipe"],
   });
   let stdout = "";
   let stderr = "";
-  child.stdout.on("data", (chunk) => { stdout += chunk; });
-  child.stderr.on("data", (chunk) => { stderr += chunk; });
+  app.process().stdout?.on("data", (chunk) => { stdout += chunk; });
+  app.process().stderr?.on("data", (chunk) => { stderr += chunk; });
   const exitCode = await new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      child.kill("SIGTERM");
-      reject(new Error("desktop_cloud_smoke_timeout"));
-    }, 45_000);
-    child.once("error", reject);
-    child.once("exit", (code) => {
-      clearTimeout(timeout);
-      resolve(code);
-    });
+    const timer = setTimeout(() => { app.process().kill("SIGTERM"); reject(new Error("desktop_cloud_smoke_timeout")); }, 45_000);
+    app.process().once("exit", (code) => { clearTimeout(timer); resolve(code); });
   });
   const connectedMarker = stdout.includes('"status":"connected"');
   if (exitCode !== 0 || (!packagedExecutable && !connectedMarker)) {
     throw new Error(`desktop_cloud_smoke_failed:${exitCode}:${stderr.trim()}:${stdout.trim()}`);
   }
-  process.stdout.write(`${JSON.stringify({
-    status: "connected",
-    origin: "https://example.com",
-    process_marker: connectedMarker,
-  })}\n`);
+  process.stdout.write(`${JSON.stringify({ status: "connected", origin: "https://example.com", process_marker: connectedMarker })}\n`);
 } finally {
-  if (packagedTrustStore && originalPackagedTrustStore) {
-    await writeFile(packagedTrustStore, originalPackagedTrustStore);
-  }
+  if (packagedTrustStore && originalPackagedTrustStore) await writeFile(packagedTrustStore, originalPackagedTrustStore);
   await rm(temporaryRoot, { recursive: true, force: true });
 }

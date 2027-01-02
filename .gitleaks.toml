@@ -1,0 +1,18 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Non-secret Vue table props"
+regexes = [
+  '''^row-(?:clickable|expandable)=$''',
+]
+
+[[rules]]
+id = "generic-api-key"
+
+  [[rules.allowlists]]
+  description = "Synthetic secret-rejection test fixture in contract tests"
+  regexTarget = "line"
+  regexes = [
+    '''"customGlossary": "token abcdefghijklmnop:1234567890abcdef"''',
+  ]
